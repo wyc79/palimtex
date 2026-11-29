@@ -1,0 +1,348 @@
+import {
+  baseKeymap,
+  chainCommands,
+  deleteSelection,
+  joinBackward,
+  selectNodeBackward,
+  toggleMark,
+} from 'prosemirror-commands';
+import { history, redo, undo } from 'prosemirror-history';
+
+export { redo, undo };
+import {
+  InputRule,
+  inputRules,
+  textblockTypeInputRule,
+  wrappingInputRule,
+} from 'prosemirror-inputrules';
+import { keymap } from 'prosemirror-keymap';
+import type { Node as PMNode } from 'prosemirror-model';
+import { splitListItem } from 'prosemirror-schema-list';
+import {
+  type Command,
+  EditorState,
+  NodeSelection,
+  Plugin,
+  PluginKey,
+  type Transaction,
+} from 'prosemirror-state';
+import { type SourceOp, applyOps } from '@palimtex/core/browser';
+import {
+  type ProjectionResult,
+  diffProjectedBlocksToSourceOps,
+  projectLatexToDoc,
+} from './projection.js';
+import type { EditorMode } from './protocol.js';
+import { palimtexSchema } from './schema.js';
+
+const ATOMIC_INLINE_NAMES = new Set([
+  'inline_math',
+  'citation_chip',
+  'ref_chip',
+  'label_chip',
+  'protected_macro',
+  'escape_char',
+]);
+
+const PROTECTED_BLOCK_NAMES = new Set(['raw_latex_block', 'figure_block']);
+
+function findBlockBeforePos(doc: PMNode, pos: number): PMNode | null {
+  const $pos = doc.resolve(pos);
+  if ($pos.depth < 1) return null;
+  const topIndex = $pos.index(0);
+  if (topIndex <= 0) return null;
+  return doc.child(topIndex - 1);
+}
+
+function findBlockAfterPos(doc: PMNode, pos: number): PMNode | null {
+  const $pos = doc.resolve(pos);
+  if ($pos.depth < 1) return null;
+  const topIndex = $pos.index(0);
+  if (topIndex + 1 >= doc.childCount) return null;
+  return doc.child(topIndex + 1);
+}
+
+/**
+ * Atomic-macro-safe Backspace:
+ * - Never deletes an atomic inline macro/math/cite chip without first selecting it via NodeSelection.
+ * - Never merges backwards into a `raw_latex_block` or `figure_block`.
+ */
+export const safeBackspace: Command = (state, dispatch) => {
+  const { selection } = state;
+  if (!selection.empty) {
+    return deleteSelection(state, dispatch);
+  }
+
+  const $cursor = selection.$from;
+  if ($cursor.parentOffset === 0) {
+    const prevBlock = findBlockBeforePos(state.doc, $cursor.pos);
+    if (prevBlock && PROTECTED_BLOCK_NAMES.has(prevBlock.type.name)) {
+      return true;
+    }
+    return chainCommands(joinBackward, selectNodeBackward)(state, dispatch);
+  }
+
+  const nodeBefore = $cursor.nodeBefore;
+  if (nodeBefore && ATOMIC_INLINE_NAMES.has(nodeBefore.type.name)) {
+    if (dispatch) {
+      const atomPos = $cursor.pos - nodeBefore.nodeSize;
+      dispatch(state.tr.setSelection(NodeSelection.create(state.doc, atomPos)));
+    }
+    return true;
+  }
+
+  return baseKeymap['Backspace']!(state, dispatch);
+};
+
+/**
+ * Atomic-macro-safe Delete:
+ * - Selects an adjacent atomic inline node first instead of silently deleting it.
+ * - Never merges forward into a `raw_latex_block` or `figure_block`.
+ */
+export const safeDelete: Command = (state, dispatch) => {
+  const { selection } = state;
+  if (!selection.empty) {
+    return deleteSelection(state, dispatch);
+  }
+
+  const $cursor = selection.$from;
+  if ($cursor.parentOffset === $cursor.parent.content.size) {
+    const nextBlock = findBlockAfterPos(state.doc, $cursor.pos);
+    if (nextBlock && PROTECTED_BLOCK_NAMES.has(nextBlock.type.name)) {
+      return true;
+    }
+  }
+
+  const nodeAfter = $cursor.nodeAfter;
+  if (nodeAfter && ATOMIC_INLINE_NAMES.has(nodeAfter.type.name)) {
+    if (dispatch) {
+      dispatch(state.tr.setSelection(NodeSelection.create(state.doc, $cursor.pos)));
+    }
+    return true;
+  }
+
+  return baseKeymap['Delete']!(state, dispatch);
+};
+
+export const toggleBoldCommand: Command = toggleMark(palimtexSchema.marks.bold);
+export const toggleItalicCommand: Command = toggleMark(palimtexSchema.marks.italic, {
+  cmd: 'emph',
+});
+
+export const safeEnterCommand: Command = chainCommands(
+  splitListItem(palimtexSchema.nodes.list_item),
+  baseKeymap['Enter']!,
+);
+
+export function createPalimtexInputRules(): InputRule[] {
+  const headingRule = textblockTypeInputRule(/^(#{1,3})\s$/, palimtexSchema.nodes.heading, (m) => {
+    const level = m[1]!.length;
+    const latexCmd = level === 1 ? 'section' : level === 2 ? 'subsection' : 'subsubsection';
+    return { level, latexCmd, starred: false };
+  });
+
+  const bulletRule = wrappingInputRule(/^\s*([-*])\s$/, palimtexSchema.nodes.bullet_list);
+  const orderedRule = wrappingInputRule(/^(\d+)\.\s$/, palimtexSchema.nodes.ordered_list);
+
+  return [headingRule, bulletRule, orderedRule];
+}
+
+export const reviewingGuardKey = new PluginKey<{ mode: EditorMode }>('palimtex-reviewing-guard');
+
+export function createReviewingGuardPlugin(getMode: () => EditorMode): Plugin {
+  return new Plugin({
+    key: reviewingGuardKey,
+    filterTransaction(tr) {
+      if (getMode() === 'reviewing' && tr.docChanged) {
+        return false;
+      }
+      return true;
+    },
+  });
+}
+
+export function createNativeEditingPlugins(opts: { getMode?: () => EditorMode } = {}): Plugin[] {
+  const getMode = opts.getMode ?? (() => 'editing');
+  return [
+    createReviewingGuardPlugin(getMode),
+    inputRules({ rules: createPalimtexInputRules() }),
+    history(),
+    keymap({
+      ...baseKeymap,
+      Backspace: safeBackspace,
+      Delete: safeDelete,
+      Enter: safeEnterCommand,
+      'Mod-b': toggleBoldCommand,
+      'Mod-B': toggleBoldCommand,
+      'Mod-i': toggleItalicCommand,
+      'Mod-I': toggleItalicCommand,
+      'Mod-z': undo,
+      'Mod-y': redo,
+      'Shift-Mod-z': redo,
+    }),
+  ];
+}
+
+export interface ImeCompositionGuard {
+  readonly composing: boolean;
+  start(): void;
+  end(): void;
+}
+
+export function createImeCompositionGuard(): ImeCompositionGuard {
+  let composing = false;
+  return {
+    get composing() {
+      return composing;
+    },
+    start() {
+      composing = true;
+    },
+    end() {
+      composing = false;
+    },
+  };
+}
+
+export interface NativeEditingControllerOptions {
+  relPath: string;
+  source: string;
+  mode?: EditorMode;
+  onEmitOps?: (ops: SourceOp[]) => void;
+}
+
+/**
+ * Headless ProseMirror editing controller supporting Native Editing, IME buffering,
+ * Markdown-like input rules, protected atomic macros, and byte-exact undo/redo.
+ */
+export class NativeEditingController {
+  readonly relPath: string;
+  private source: string;
+  private mode: EditorMode;
+  private baseProjection: ProjectionResult;
+  private state: EditorState;
+  private readonly ime = createImeCompositionGuard();
+  private readonly onEmitOps?: (ops: SourceOp[]) => void;
+  private readonly rules = createPalimtexInputRules();
+
+  constructor(opts: NativeEditingControllerOptions) {
+    this.relPath = opts.relPath;
+    this.source = opts.source;
+    this.mode = opts.mode ?? 'editing';
+    this.onEmitOps = opts.onEmitOps;
+    this.baseProjection = projectLatexToDoc(this.source);
+    this.state = EditorState.create({
+      schema: palimtexSchema,
+      doc: this.baseProjection.doc,
+      plugins: createNativeEditingPlugins({ getMode: () => this.mode }),
+    });
+  }
+
+  getMode(): EditorMode {
+    return this.mode;
+  }
+
+  setMode(mode: EditorMode): void {
+    this.mode = mode;
+  }
+
+  getSource(): string {
+    return this.source;
+  }
+
+  getState(): EditorState {
+    return this.state;
+  }
+
+  isComposing(): boolean {
+    return this.ime.composing;
+  }
+
+  startComposition(): void {
+    this.ime.start();
+  }
+
+  endComposition(): SourceOp[] {
+    this.ime.end();
+    return this.flushPendingOps();
+  }
+
+  private flushPendingOps(): SourceOp[] {
+    if (this.mode !== 'editing') return [];
+    const ops = diffProjectedBlocksToSourceOps(
+      this.source,
+      this.relPath,
+      this.baseProjection,
+      this.state.doc,
+    );
+    if (ops.length > 0) {
+      this.source = applyOps(this.source, ops);
+      this.baseProjection = projectLatexToDoc(this.source);
+      this.onEmitOps?.(ops);
+    }
+    return ops;
+  }
+
+  dispatch(tr: Transaction): SourceOp[] {
+    const nextState = this.state.apply(tr);
+    if (nextState === this.state) {
+      return [];
+    }
+    this.state = nextState;
+    if (this.ime.composing || !tr.docChanged) {
+      return [];
+    }
+    return this.flushPendingOps();
+  }
+
+  execCommand(cmd: Command): { handled: boolean; ops: SourceOp[] } {
+    let emitted: SourceOp[] = [];
+    const handled = cmd(this.state, (tr) => {
+      emitted = this.dispatch(tr);
+    });
+    return { handled, ops: emitted };
+  }
+
+  /**
+   * Simulate typing text at the current cursor (firing input rules when not composing).
+   */
+  typeText(text: string): SourceOp[] {
+    const { from, to } = this.state.selection;
+    let ops = this.dispatch(this.state.tr.insertText(text, from, to));
+    if (this.ime.composing) {
+      return ops;
+    }
+
+    const $pos = this.state.selection.$from;
+    const textBefore = $pos.parent.textBetween(0, $pos.parentOffset, undefined, '\ufffc');
+    for (const rule of this.rules as unknown as Array<{
+      match: RegExp;
+      handler: (
+        state: EditorState,
+        match: RegExpExecArray,
+        start: number,
+        end: number,
+      ) => Transaction | null;
+    }>) {
+      const m = rule.match.exec(textBefore);
+      if (m) {
+        const end = $pos.pos;
+        const start = end - m[0].length;
+        const ruleTr = rule.handler(this.state, m, start, end);
+        if (ruleTr) {
+          ops = [...ops, ...this.dispatch(ruleTr)];
+          break;
+        }
+      }
+    }
+    return ops;
+  }
+
+  undo(): { handled: boolean; ops: SourceOp[] } {
+    return this.execCommand(undo);
+  }
+
+  redo(): { handled: boolean; ops: SourceOp[] } {
+    return this.execCommand(redo);
+  }
+}

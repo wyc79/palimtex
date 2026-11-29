@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import { EXIT_CODES, type ExitCode } from '../index.js';
-import { sha256 } from '../util/hash.js';
+import { sha256Pure } from '../util/sha256-pure.js';
+
+const OP_EXIT_VALIDATION = 2 as const;
 
 export type SourceOpKind =
   | 'insert'
@@ -28,7 +28,7 @@ export type OpErrorCode = 'out_of_range' | 'expected_mismatch' | 'overlap';
 
 export class OpError extends Error {
   readonly code: OpErrorCode;
-  readonly exitCode: ExitCode = EXIT_CODES.VALIDATION;
+  readonly exitCode = OP_EXIT_VALIDATION;
 
   constructor(code: OpErrorCode, message: string) {
     super(message);
@@ -60,9 +60,9 @@ export function makeOp(
     throw new OpError('out_of_range', `Range [${from}, ${to}] out of bounds [0, ${text.length}]`);
   }
   return {
-    opId: `OP-${randomUUID().slice(0, 8)}`,
+    opId: `OP-${globalThis.crypto.randomUUID().slice(0, 8)}`,
     relPath,
-    baseSha256: sha256(text),
+    baseSha256: sha256Pure(text),
     from,
     to,
     expectedOriginal: text.slice(from, to),
@@ -80,7 +80,7 @@ export function validateOp(text: string, op: SourceOp): ValidateOpResult {
   if (text.slice(op.from, op.to) !== op.expectedOriginal) {
     return { ok: false, code: 'expected_mismatch' };
   }
-  return { ok: true, stale: sha256(text) !== op.baseSha256 };
+  return { ok: true, stale: sha256Pure(text) !== op.baseSha256 };
 }
 
 export function applyOps(text: string, ops: SourceOp[]): string {
@@ -224,7 +224,7 @@ export function rebaseOp(liveText: string, op: SourceOp): RebaseResult {
         ...op,
         from: located.from,
         to: located.to,
-        baseSha256: sha256(liveText),
+        baseSha256: sha256Pure(liveText),
       },
       confidence: located.confidence,
     };

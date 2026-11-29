@@ -1,4 +1,4 @@
-import { stripComments } from '../project/index.js';
+import { stripComments } from '../project/strip-comments.js';
 
 export type BlockKind =
   | 'preamble'
