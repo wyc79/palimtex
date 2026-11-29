@@ -50,3 +50,20 @@ export function fail(
     },
   };
 }
+
+export { sha256 } from './util/hash.js';
+export {
+  ProjectError,
+  buildTexGraph,
+  discoverRootTex,
+  findProjectRoot,
+  initProject,
+  stripComments,
+  type InitProjectOptions,
+  type InitProjectResult,
+  type PalimtexConfig,
+  type ProjectErrorCode,
+  type RootDiscoveryResult,
+  type TexGraph,
+  type TexGraphFile,
+} from './project/index.js';

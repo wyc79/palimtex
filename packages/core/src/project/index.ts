@@ -1,0 +1,391 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
+import { sha256 } from '../util/hash.js';
+
+export type ProjectErrorCode = 'ambiguous_root' | 'root_not_found' | 'invalid_config';
+
+export class ProjectError extends Error {
+  readonly code: ProjectErrorCode;
+  readonly candidates: string[];
+  readonly exitCode: ExitCode;
+
+  constructor(
+    code: ProjectErrorCode,
+    message: string,
+    candidates: string[] = [],
+    exitCode: ExitCode = EXIT_CODES.PROJECT_NOT_FOUND,
+  ) {
+    super(message);
+    this.name = 'ProjectError';
+    this.code = code;
+    this.candidates = candidates;
+    this.exitCode = exitCode;
+  }
+}
+
+export interface PalimtexConfig {
+  schemaVersion: number;
+  rootTex: string;
+  gitPolicy: 'track-history' | 'ignore-all';
+  compileMode: 'latexmk' | 'latex-workshop' | 'pdflatex';
+}
+
+export interface RootDiscoveryResult {
+  rootTex: string;
+  via: 'config' | 'magic-comment' | 'documentclass';
+}
+
+export interface TexGraphFile {
+  relPath: string;
+  sha256: string;
+  children: string[];
+}
+
+export interface TexGraph {
+  files: TexGraphFile[];
+  missing: string[];
+  cycles: string[][];
+  bibFiles: string[];
+  graphicsPaths: string[];
+}
+
+const DEFAULT_GITIGNORE = 'staging/\nstate/\nbuild/\nsnapshots/\n';
+
+function toPosix(p: string): string {
+  return p.split(path.sep).join('/');
+}
+
+/**
+ * Remove content from the first unescaped `%` in a single line.
+ * A `%` preceded by an odd number of backslashes is escaped (`\%`).
+ */
+export function stripComments(line: string): string {
+  let backslashes = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '\\') {
+      backslashes++;
+      continue;
+    }
+    if (ch === '%' && backslashes % 2 === 0) {
+      return line.slice(0, i);
+    }
+    backslashes = 0;
+  }
+  return line;
+}
+
+/**
+ * Walk up from `startDir` looking for `palimtex/config.json`.
+ */
+export function findProjectRoot(startDir: string): string | null {
+  let current = path.resolve(startDir);
+  while (true) {
+    const configPath = path.join(current, 'palimtex', 'config.json');
+    if (fs.existsSync(configPath)) {
+      return current;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return null;
+    }
+    current = parent;
+  }
+}
+
+/**
+ * Discover the root `.tex` file inside `dir`.
+ * Order: `palimtex/config.json` -> `% !TEX root = ...` -> uncommented `\documentclass`.
+ */
+export function discoverRootTex(dir: string): RootDiscoveryResult {
+  const absDir = path.resolve(dir);
+  const configPath = path.join(absDir, 'palimtex', 'config.json');
+  if (fs.existsSync(configPath)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    } catch {
+      throw new ProjectError(
+        'invalid_config',
+        `Invalid JSON in ${configPath}`,
+        [],
+        EXIT_CODES.VALIDATION,
+      );
+    }
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'rootTex' in parsed &&
+      typeof (parsed as { rootTex: unknown }).rootTex === 'string' &&
+      (parsed as { rootTex: string }).rootTex.trim().length > 0
+    ) {
+      return {
+        rootTex: toPosix((parsed as { rootTex: string }).rootTex.trim()),
+        via: 'config',
+      };
+    }
+  }
+
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(absDir, { withFileTypes: true });
+  } catch {
+    throw new ProjectError('root_not_found', `Cannot read directory: ${absDir}`);
+  }
+
+  const topTexFiles = entries
+    .filter((e) => e.isFile() && e.name.endsWith('.tex'))
+    .map((e) => e.name)
+    .sort();
+
+  const magicTargets = new Set<string>();
+  for (const name of topTexFiles) {
+    const content = fs.readFileSync(path.join(absDir, name), 'utf8');
+    const lines = content.split(/\r?\n/, 5);
+    for (const line of lines) {
+      const m = line.match(/^\s*%\s*!TEX\s+root\s*=\s*(.+?)\s*$/i);
+      if (m?.[1]) {
+        const resolvedAbs = path.resolve(absDir, m[1]);
+        const rel = toPosix(path.relative(absDir, resolvedAbs));
+        magicTargets.add(rel);
+      }
+    }
+  }
+
+  if (magicTargets.size === 1) {
+    const [only] = [...magicTargets];
+    return { rootTex: only!, via: 'magic-comment' };
+  }
+  if (magicTargets.size > 1) {
+    const candidates = [...magicTargets].sort();
+    throw new ProjectError(
+      'ambiguous_root',
+      `Multiple !TEX root targets found: ${candidates.join(', ')}`,
+      candidates,
+    );
+  }
+
+  const docClassCandidates: string[] = [];
+  for (const name of topTexFiles) {
+    const content = fs.readFileSync(path.join(absDir, name), 'utf8');
+    const lines = content.split(/\r?\n/);
+    const hasDocClass = lines.some((l) =>
+      /\\documentclass(?:\s*\[[^\]]*\])?\s*\{/.test(stripComments(l)),
+    );
+    if (hasDocClass) {
+      docClassCandidates.push(name);
+    }
+  }
+
+  if (docClassCandidates.length === 1) {
+    return { rootTex: docClassCandidates[0]!, via: 'documentclass' };
+  }
+  if (docClassCandidates.length > 1) {
+    if (docClassCandidates.includes('main.tex')) {
+      return { rootTex: 'main.tex', via: 'documentclass' };
+    }
+    throw new ProjectError(
+      'ambiguous_root',
+      `Multiple root .tex candidates found: ${docClassCandidates.join(', ')}`,
+      docClassCandidates,
+    );
+  }
+
+  throw new ProjectError('root_not_found', `No root .tex file found in ${absDir}`);
+}
+
+function normalizeTexTarget(rawTarget: string): string {
+  const trimmed = rawTarget.trim();
+  const normalized = path.posix.normalize(trimmed.replace(/\\/g, '/'));
+  return path.posix.extname(normalized) === '' ? `${normalized}.tex` : normalized;
+}
+
+function normalizeBibTarget(rawTarget: string): string {
+  const trimmed = rawTarget.trim();
+  const normalized = path.posix.normalize(trimmed.replace(/\\/g, '/'));
+  return path.posix.extname(normalized) === '' ? `${normalized}.bib` : normalized;
+}
+
+function normalizeDirPath(rawDir: string): string {
+  const cleaned = rawDir.trim().replace(/\\/g, '/');
+  return cleaned.endsWith('/') ? cleaned : `${cleaned}/`;
+}
+
+/**
+ * Build the `.tex` `\input`/`\include` dependency graph starting at `rootTex`.
+ */
+export function buildTexGraph(dir: string, rootTex: string): TexGraph {
+  const absDir = path.resolve(dir);
+  const normalizedRoot = path.posix.normalize(rootTex.replace(/\\/g, '/'));
+
+  const files: TexGraphFile[] = [];
+  const missingSet = new Set<string>();
+  const cycles: string[][] = [];
+  const bibSet = new Set<string>();
+  const graphicsSet = new Set<string>();
+
+  const visited = new Set<string>();
+  const stack: string[] = [];
+  const inStack = new Set<string>();
+
+  function visit(relPath: string): void {
+    const absFile = path.resolve(absDir, relPath);
+    const relFromRoot = toPosix(path.relative(absDir, absFile));
+    if (relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
+      missingSet.add(relPath);
+      return;
+    }
+    if (!fs.existsSync(absFile) || !fs.statSync(absFile).isFile()) {
+      missingSet.add(relPath);
+      return;
+    }
+    if (visited.has(relPath)) {
+      return;
+    }
+
+    visited.add(relPath);
+    inStack.add(relPath);
+    stack.push(relPath);
+
+    const raw = fs.readFileSync(absFile, 'utf8');
+    const fileSha = sha256(raw);
+    const uncommented = raw
+      .split(/\r?\n/)
+      .map((l) => stripComments(l))
+      .join('\n');
+
+    const children: string[] = [];
+
+    const inputRegex = /\\(?:input|include)\s*\{([^}]+)\}/g;
+    let match: RegExpExecArray | null;
+    while ((match = inputRegex.exec(uncommented)) !== null) {
+      if (match[1]) {
+        const child = normalizeTexTarget(match[1]);
+        children.push(child);
+      }
+    }
+
+    const bibRegex = /\\bibliography\s*\{([^}]+)\}/g;
+    while ((match = bibRegex.exec(uncommented)) !== null) {
+      if (match[1]) {
+        for (const item of match[1].split(',')) {
+          if (item.trim()) {
+            bibSet.add(normalizeBibTarget(item));
+          }
+        }
+      }
+    }
+
+    const addBibRegex = /\\addbibresource(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}/g;
+    while ((match = addBibRegex.exec(uncommented)) !== null) {
+      if (match[1]) {
+        bibSet.add(normalizeBibTarget(match[1]));
+      }
+    }
+
+    const graphicsRegex = /\\graphicspath\s*\{((?:\s*\{[^}]*\}\s*)+)\}/g;
+    while ((match = graphicsRegex.exec(uncommented)) !== null) {
+      const inner = match[1];
+      if (inner) {
+        const dirRegex = /\{([^}]+)\}/g;
+        let dirMatch: RegExpExecArray | null;
+        while ((dirMatch = dirRegex.exec(inner)) !== null) {
+          if (dirMatch[1]) {
+            graphicsSet.add(normalizeDirPath(dirMatch[1]));
+          }
+        }
+      }
+    }
+
+    files.push({
+      relPath,
+      sha256: fileSha,
+      children,
+    });
+
+    for (const child of children) {
+      if (inStack.has(child)) {
+        const cycleStart = stack.indexOf(child);
+        cycles.push([...stack.slice(cycleStart), child]);
+        continue;
+      }
+      visit(child);
+    }
+
+    stack.pop();
+    inStack.delete(relPath);
+  }
+
+  visit(normalizedRoot);
+
+  if (graphicsSet.size === 0 && fs.existsSync(path.join(absDir, 'figures'))) {
+    graphicsSet.add('figures/');
+  }
+
+  return {
+    files,
+    missing: [...missingSet],
+    cycles,
+    bibFiles: [...bibSet],
+    graphicsPaths: [...graphicsSet],
+  };
+}
+
+export interface InitProjectOptions {
+  rootTex?: string;
+}
+
+export interface InitProjectResult {
+  rootDir: string;
+  config: PalimtexConfig;
+  createdConfig: boolean;
+}
+
+/**
+ * Initialize `palimtex/` directory structure, `.gitignore`, and `config.json`.
+ */
+export function initProject(dir: string, opts: InitProjectOptions = {}): InitProjectResult {
+  const absDir = path.resolve(dir);
+  const palimtexDir = path.join(absDir, 'palimtex');
+  const dirs = [
+    palimtexDir,
+    path.join(palimtexDir, 'history'),
+    path.join(palimtexDir, 'state'),
+    path.join(palimtexDir, 'staging', 'assets'),
+    path.join(palimtexDir, 'staging', 'sessions'),
+  ];
+  for (const d of dirs) {
+    fs.mkdirSync(d, { recursive: true });
+  }
+
+  const gitignorePath = path.join(palimtexDir, '.gitignore');
+  if (!fs.existsSync(gitignorePath)) {
+    fs.writeFileSync(gitignorePath, DEFAULT_GITIGNORE, 'utf8');
+  }
+
+  const configPath = path.join(palimtexDir, 'config.json');
+  if (fs.existsSync(configPath)) {
+    const existing = JSON.parse(fs.readFileSync(configPath, 'utf8')) as PalimtexConfig;
+    return {
+      rootDir: absDir,
+      config: existing,
+      createdConfig: false,
+    };
+  }
+
+  const rootTex = opts.rootTex ? toPosix(opts.rootTex) : discoverRootTex(absDir).rootTex;
+  const config: PalimtexConfig = {
+    schemaVersion: SCHEMA_VERSION,
+    rootTex,
+    gitPolicy: 'track-history',
+    compileMode: 'latexmk',
+  };
+  fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+
+  return {
+    rootDir: absDir,
+    config,
+    createdConfig: true,
+  };
+}
