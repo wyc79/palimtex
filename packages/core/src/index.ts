@@ -52,6 +52,28 @@ export function fail(
 }
 
 export { sha256 } from './util/hash.js';
+export { canonicalJson } from './util/canonical-json.js';
+export {
+  EventLogError,
+  LockError,
+  computeEventHash,
+  createInitialState,
+  nextId,
+  projectState,
+  readEvents,
+  transact,
+  verifyChain,
+  withEventLock,
+  type EventActor,
+  type EventDraft,
+  type EventType,
+  type IdKind,
+  type LockOptions,
+  type PalimtexEvent,
+  type ProjectedCounters,
+  type ProjectedState,
+  type RoundRecord,
+} from './events/index.js';
 export {
   ProjectError,
   buildTexGraph,
