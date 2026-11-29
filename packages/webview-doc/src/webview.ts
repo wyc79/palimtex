@@ -5,6 +5,7 @@ import type { Node as PMNode } from 'prosemirror-model';
 import { EditorState, Plugin, PluginKey, TextSelection } from 'prosemirror-state';
 import { DecorationSet, EditorView, type NodeView } from 'prosemirror-view';
 import type { BatchConflict, Comment, Revision, RevisionBatch } from '@palimtex/core';
+import { tokenizeInline } from '@palimtex/core/browser';
 import {
   createImeCompositionGuard,
   createNativeEditingPlugins,
@@ -21,6 +22,13 @@ import {
   resolveSelectionToSourceRange,
   resolveSourceRangeToPmRange,
 } from './popover.js';
+import {
+  extractAllBalancedCommandArgs,
+  extractBalancedCommandArg,
+  extractIncludeGraphicsPaths,
+  parseLatexTable,
+  prepareKatexLatex,
+} from './preview.js';
 import {
   type ProjectionResult,
   diffProjectedBlocksToSourceOps,
@@ -44,15 +52,62 @@ declare function acquireVsCodeApi(): VsCodeWebviewApi;
 
 const suggestionPluginKey = new PluginKey<DecorationSet>('palimtex-suggestions');
 
-function renderKatexInline(latex: string, displayMode: boolean): string {
-  const cleaned = latex.replace(/^\$+|\$+$/g, '').replace(/^\\\(|\\\)$/g, '');
+function renderKatexPrepared(
+  latex: string,
+  displayMode: boolean,
+): { html: string; labels: string[] } {
+  const prepared = prepareKatexLatex(latex, displayMode);
   try {
-    return katex.renderToString(cleaned, {
-      displayMode,
-      throwOnError: false,
-    });
+    return {
+      html: katex.renderToString(prepared.latex, {
+        displayMode,
+        throwOnError: false,
+      }),
+      labels: prepared.labels,
+    };
   } catch {
-    return latex;
+    return { html: '', labels: prepared.labels };
+  }
+}
+
+function renderRichLatexSnippet(target: HTMLElement, text: string): void {
+  target.innerHTML = '';
+  const tokens = tokenizeInline(text, 0);
+  for (const tok of tokens) {
+    if (tok.kind === 'comment') continue;
+    if (tok.kind === 'math') {
+      const span = document.createElement('span');
+      const { html } = renderKatexPrepared(tok.raw, false);
+      if (html) span.innerHTML = html;
+      else span.textContent = tok.raw;
+      target.appendChild(span);
+    } else if (
+      tok.kind === 'format' &&
+      tok.meta?.innerFrom !== undefined &&
+      tok.meta?.innerTo !== undefined
+    ) {
+      const inner = text.slice(tok.meta.innerFrom, tok.meta.innerTo);
+      const el = document.createElement(tok.meta.command === 'textbf' ? 'strong' : 'em');
+      renderRichLatexSnippet(el, inner);
+      target.appendChild(el);
+    } else if (tok.kind === 'cite') {
+      const keys = tok.meta?.keys ?? [];
+      target.appendChild(
+        document.createTextNode(keys.length > 0 ? `[${keys.join(', ')}]` : tok.raw),
+      );
+    } else if (tok.kind === 'ref') {
+      target.appendChild(
+        document.createTextNode(tok.meta?.target ? `↗ ${tok.meta.target}` : tok.raw),
+      );
+    } else if (tok.kind === 'escape') {
+      target.appendChild(
+        document.createTextNode(
+          tok.raw.startsWith('\\') && tok.raw.length === 2 ? tok.raw[1]! : tok.raw,
+        ),
+      );
+    } else {
+      target.appendChild(document.createTextNode(tok.raw));
+    }
   }
 }
 
@@ -67,7 +122,9 @@ function createInlineAtomNodeView(node: PMNode, className: string, label?: strin
   dom.title = raw;
 
   if (node.type.name === 'inline_math') {
-    dom.innerHTML = renderKatexInline(raw, false);
+    const { html } = renderKatexPrepared(raw, false);
+    if (html) dom.innerHTML = html;
+    else dom.textContent = raw;
   } else if (label !== undefined) {
     dom.textContent = label;
   } else if (node.type.name === 'citation_chip') {
@@ -139,6 +196,7 @@ function createRawBlockNodeView(
   node: PMNode,
   onJumpToSource: (offset: number) => void,
   onOpenInclude: (targetRelPath: string) => void,
+  getImageUri: (rawPath: string) => string | undefined,
   onSubSelection: (range: {
     from: number;
     to: number;
@@ -240,31 +298,149 @@ function createRawBlockNodeView(
     return { dom, stopEvent: () => true };
   }
 
-  // 5. Remaining raw/math/table/command blocks
+  // 5. Equations, Tables, Multi-image Figures, or generic raw LaTeX
   dom.className = 'palimtex-raw-block';
+  const previewKind = String(node.attrs.previewKind ?? 'raw');
+  const parsedTable =
+    previewKind === 'table' || /\\begin\s*\{tabular/.test(rawLatex)
+      ? parseLatexTable(rawLatex)
+      : null;
+  const multiImgPaths = previewKind === 'figure' ? extractIncludeGraphicsPaths(rawLatex) : [];
+
   const header = document.createElement('div');
   header.className = 'palimtex-raw-header';
   const badge = document.createElement('span');
-  badge.textContent = envName || (latexCmd ? `\\${latexCmd}` : 'LaTeX Block');
+  const headerActions = document.createElement('div');
+  headerActions.className = 'palimtex-raw-header-actions';
+
   const jumpBtn = document.createElement('button');
   jumpBtn.type = 'button';
   jumpBtn.textContent = 'Edit in Source';
   jumpBtn.addEventListener('click', () => {
     onJumpToSource(sourceFrom);
   });
-  header.append(badge, jumpBtn);
-  dom.appendChild(header);
 
-  const body = document.createElement('div');
-  if (node.attrs.previewKind === 'math') {
-    body.innerHTML = renderKatexInline(rawLatex, true);
-  } else {
-    const pre = document.createElement('pre');
-    pre.textContent = rawLatex;
-    wireSelectablePre(pre, node, onSubSelection);
-    body.appendChild(pre);
+  const rawPre = document.createElement('pre');
+  rawPre.textContent = rawLatex;
+  wireSelectablePre(rawPre, node, onSubSelection);
+
+  const renderedWrap = document.createElement('div');
+  let hasVisualPreview = false;
+
+  if (previewKind === 'math') {
+    const { html, labels } = renderKatexPrepared(rawLatex, true);
+    badge.textContent =
+      labels.length > 0
+        ? `${envName || 'equation'} · # ${labels.join(', ')}`
+        : envName || 'equation';
+    if (html) {
+      hasVisualPreview = true;
+      renderedWrap.className = 'palimtex-math-body';
+      renderedWrap.innerHTML = html;
+    }
+  } else if (parsedTable) {
+    hasVisualPreview = true;
+    badge.textContent =
+      parsedTable.labels.length > 0
+        ? `${envName || 'table'} · # ${parsedTable.labels.join(', ')}`
+        : envName || 'table';
+    renderedWrap.className = 'palimtex-table-wrap';
+
+    const tbl = document.createElement('table');
+    tbl.className = 'palimtex-table';
+    if (parsedTable.headerRows.length > 0) {
+      const thead = document.createElement('thead');
+      for (const row of parsedTable.headerRows) {
+        const tr = document.createElement('tr');
+        for (const cell of row) {
+          const th = document.createElement('th');
+          if (cell.colSpan > 1) th.colSpan = cell.colSpan;
+          if (cell.rowSpan > 1) th.rowSpan = cell.rowSpan;
+          if (cell.align) th.style.textAlign = cell.align;
+          renderRichLatexSnippet(th, cell.text);
+          tr.appendChild(th);
+        }
+        thead.appendChild(tr);
+      }
+      tbl.appendChild(thead);
+    }
+    const tbody = document.createElement('tbody');
+    for (const row of parsedTable.bodyRows) {
+      const tr = document.createElement('tr');
+      for (const cell of row) {
+        const td = document.createElement('td');
+        if (cell.colSpan > 1) td.colSpan = cell.colSpan;
+        if (cell.rowSpan > 1) td.rowSpan = cell.rowSpan;
+        if (cell.align) td.style.textAlign = cell.align;
+        renderRichLatexSnippet(td, cell.text);
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    tbl.appendChild(tbody);
+    renderedWrap.appendChild(tbl);
+
+    if (parsedTable.caption) {
+      const cap = document.createElement('div');
+      cap.className = 'palimtex-caption';
+      renderRichLatexSnippet(cap, parsedTable.caption);
+      renderedWrap.appendChild(cap);
+    }
+  } else if (previewKind === 'figure' && multiImgPaths.length > 0) {
+    const labels = extractAllBalancedCommandArgs(rawLatex, 'label');
+    const caption = extractBalancedCommandArg(rawLatex, 'caption');
+    badge.textContent =
+      labels.length > 0 ? `${envName || 'figure'} · # ${labels.join(', ')}` : envName || 'figure';
+    const previewBox = document.createElement('div');
+    previewBox.className = 'palimtex-figure-preview';
+    let anyLoaded = false;
+    for (const imgPath of multiImgPaths) {
+      const uri = getImageUri(imgPath);
+      if (uri) {
+        anyLoaded = true;
+        const img = document.createElement('img');
+        img.src = uri;
+        img.alt = imgPath;
+        img.draggable = false;
+        previewBox.appendChild(img);
+      }
+    }
+    if (anyLoaded) {
+      hasVisualPreview = true;
+      renderedWrap.appendChild(previewBox);
+      if (caption) {
+        const cap = document.createElement('div');
+        cap.className = 'palimtex-caption';
+        renderRichLatexSnippet(cap, caption);
+        renderedWrap.appendChild(cap);
+      }
+    }
   }
-  dom.appendChild(body);
+
+  if (!badge.textContent) {
+    badge.textContent = envName || (latexCmd ? `\\${latexCmd}` : 'LaTeX Block');
+  }
+
+  if (hasVisualPreview) {
+    let showingRaw = false;
+    rawPre.style.display = 'none';
+    const toggleRawBtn = document.createElement('button');
+    toggleRawBtn.type = 'button';
+    toggleRawBtn.textContent = 'Show Raw';
+    toggleRawBtn.addEventListener('click', () => {
+      showingRaw = !showingRaw;
+      rawPre.style.display = showingRaw ? 'block' : 'none';
+      renderedWrap.style.display = showingRaw ? 'none' : 'block';
+      toggleRawBtn.textContent = showingRaw ? 'Show Preview' : 'Show Raw';
+    });
+    headerActions.append(toggleRawBtn, jumpBtn);
+    header.append(badge, headerActions);
+    dom.append(header, renderedWrap, rawPre);
+  } else {
+    headerActions.appendChild(jumpBtn);
+    header.append(badge, headerActions);
+    dom.append(header, rawPre);
+  }
 
   return {
     dom,
@@ -272,8 +448,15 @@ function createRawBlockNodeView(
   };
 }
 
+function autoResizeTextarea(ta: HTMLTextAreaElement): void {
+  ta.style.height = 'auto';
+  const nextHeight = Math.max(48, ta.scrollHeight + 2);
+  ta.style.height = `${nextHeight}px`;
+}
+
 function createFigureCardNodeView(
   node: PMNode,
+  getImageUri: (rawPath: string) => string | undefined,
   onUpdateFigure: (
     blockFrom: number,
     blockTo: number,
@@ -290,11 +473,16 @@ function createFigureCardNodeView(
   const dom = document.createElement('div');
   dom.className = 'palimtex-figure-card';
   dom.contentEditable = 'false';
+  dom.draggable = false;
+  dom.addEventListener('dragstart', (e) => e.preventDefault());
+
+  const imageRelPath = String(node.attrs.imageRelPath ?? '');
+  const captionText = String(node.attrs.caption ?? '');
 
   const header = document.createElement('div');
   header.className = 'palimtex-raw-header';
   const title = document.createElement('strong');
-  title.textContent = `Figure Card (${String(node.attrs.imageRelPath || 'unassigned')})`;
+  title.textContent = `Figure Card (${imageRelPath || 'unassigned'})`;
   const jumpBtn = document.createElement('button');
   jumpBtn.type = 'button';
   jumpBtn.textContent = 'Edit in Source';
@@ -302,11 +490,29 @@ function createFigureCardNodeView(
     onJumpToSource(Math.max(0, Number(node.attrs.sourceFrom ?? 0)));
   });
   header.append(title, jumpBtn);
+  dom.appendChild(header);
+
+  const imgUri = imageRelPath ? getImageUri(imageRelPath) : undefined;
+  if (imgUri) {
+    const previewBox = document.createElement('div');
+    previewBox.className = 'palimtex-figure-preview';
+    const img = document.createElement('img');
+    img.src = imgUri;
+    img.alt = captionText || imageRelPath;
+    img.draggable = false;
+    previewBox.appendChild(img);
+    dom.appendChild(previewBox);
+  } else if (imageRelPath) {
+    const missing = document.createElement('div');
+    missing.className = 'palimtex-figure-placeholder';
+    missing.textContent = `No browser-renderable preview found for "${imageRelPath}" (vector .pdf/.eps or missing file — use Edit in Source or attach PNG/JPG/SVG).`;
+    dom.appendChild(missing);
+  }
 
   const grid = document.createElement('div');
   grid.className = 'palimtex-figure-grid';
 
-  const mkRow = (labelText: string, value: string) => {
+  const mkInputRow = (labelText: string, value: string) => {
     const lbl = document.createElement('label');
     lbl.textContent = labelText;
     const inp = document.createElement('input');
@@ -315,18 +521,55 @@ function createFigureCardNodeView(
     return inp;
   };
 
-  const imgInput = mkRow('Image path', String(node.attrs.imageRelPath ?? ''));
-  const widthInput = mkRow('Width', String(node.attrs.width ?? '\\linewidth'));
-  const placeInput = mkRow('Placement', String(node.attrs.placement ?? 't'));
-  const captionInput = mkRow('Caption', String(node.attrs.caption ?? ''));
-  const labelInput = mkRow('Label', String(node.attrs.label ?? ''));
+  const initialNorm = {
+    imageRelPath: imageRelPath.trim(),
+    width: String(node.attrs.width ?? '\\linewidth').trim() || '\\linewidth',
+    placement: String(node.attrs.placement ?? 't').trim() || 't',
+    caption: captionText.trim(),
+    label: String(node.attrs.label ?? '').trim(),
+  };
+
+  const imgInput = mkInputRow('Image path', imageRelPath);
+  const widthInput = mkInputRow('Width', String(node.attrs.width ?? '\\linewidth'));
+  const placeInput = mkInputRow('Placement', String(node.attrs.placement ?? 't'));
+
+  const capLabel = document.createElement('label');
+  capLabel.textContent = 'Caption';
+  const captionInput = document.createElement('textarea');
+  captionInput.rows = Math.min(8, Math.max(2, Math.ceil(Math.max(1, captionText.length) / 56)));
+  captionInput.value = captionText;
+  grid.append(capLabel, captionInput);
+
+  const labelInput = mkInputRow('Label', String(node.attrs.label ?? ''));
+
+  const hasCardChanges = () =>
+    imgInput.value.trim() !== initialNorm.imageRelPath ||
+    (widthInput.value.trim() || '\\linewidth') !== initialNorm.width ||
+    (placeInput.value.trim() || 't') !== initialNorm.placement ||
+    captionInput.value.trim() !== initialNorm.caption ||
+    labelInput.value.trim() !== initialNorm.label;
 
   const actions = document.createElement('div');
   actions.className = 'palimtex-figure-actions';
   const applyBtn = document.createElement('button');
   applyBtn.type = 'button';
   applyBtn.textContent = 'Apply Figure';
+  applyBtn.disabled = true;
+
+  const syncDirtyState = () => {
+    applyBtn.disabled = !hasCardChanges();
+  };
+  captionInput.addEventListener('input', () => {
+    autoResizeTextarea(captionInput);
+    syncDirtyState();
+  });
+  for (const inp of [imgInput, widthInput, placeInput, labelInput]) {
+    inp.addEventListener('input', syncDirtyState);
+  }
+
   applyBtn.addEventListener('click', () => {
+    if (!hasCardChanges()) return;
+    applyBtn.disabled = true;
     onUpdateFigure(Number(node.attrs.sourceFrom ?? 0), Number(node.attrs.sourceTo ?? 0), {
       imageRelPath: imgInput.value.trim(),
       width: widthInput.value.trim() || '\\linewidth',
@@ -337,7 +580,8 @@ function createFigureCardNodeView(
   });
   actions.appendChild(applyBtn);
 
-  dom.append(header, grid, actions);
+  dom.append(grid, actions);
+  queueMicrotask(() => autoResizeTextarea(captionInput));
 
   return {
     dom,
@@ -540,6 +784,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let currentRevisions: Revision[] = [];
   let currentBatches: RevisionBatch[] = [];
   let currentConflicts: BatchConflict[] = [];
+  let currentImageUris: Record<string, string> = {};
   let currentSelection: ResolvedSelectionRange | null = null;
   let suggestingController: SuggestingController | null = null;
   let suggestFlushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -938,6 +1183,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       figure_block: (n) =>
         createFigureCardNodeView(
           n,
+          (rawPath) => currentImageUris[rawPath],
           (blockFrom, blockTo, spec) => {
             vscode?.postMessage({
               type: 'figure.updateCard',
@@ -960,6 +1206,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           (targetRelPath) => {
             vscode?.postMessage({ type: 'outline.openFile', relPath: targetRelPath });
           },
+          (rawPath) => currentImageUris[rawPath],
           (range) => {
             if (!currentRelPath) return;
             currentSelection = {
@@ -1209,6 +1456,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentRevisions = msg.revisions;
         currentBatches = msg.batches;
         currentConflicts = msg.conflicts;
+        currentImageUris = msg.imageUris ?? {};
 
         modeSelect.value = msg.mode;
         viewModeBtn.textContent =

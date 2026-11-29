@@ -12,8 +12,12 @@ import {
   rejectRevision,
   sha256,
 } from '@palimtex/core';
-import { makeUpdateFigureOp } from '@palimtex/webview-doc';
-import { insertFigureTransaction, listProjectImages } from '../src/figure-bridge.js';
+import { extractBalancedCommandArg, makeUpdateFigureOp } from '@palimtex/webview-doc';
+import {
+  insertFigureTransaction,
+  listProjectImages,
+  resolveDocumentImageFiles,
+} from '../src/figure-bridge.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const PNG_BYTES = Buffer.from(
@@ -133,6 +137,16 @@ describe('figure insertion and asset transactions (T2.5)', () => {
       contentEnd -= 1;
     }
 
+    // No-op update with identical semantic fields returns null even if nothing changed
+    const noopOp = makeUpdateFigureOp(text, resultsRel, figBlock.from, contentEnd, {
+      imageRelPath: 'results',
+      width: '\\linewidth',
+      placement: 't',
+      caption: extractBalancedCommandArg(figBlock.raw, 'caption') ?? '',
+      label: 'fig:results',
+    });
+    expect(noopOp).toBeNull();
+
     const op = makeUpdateFigureOp(text, resultsRel, figBlock.from, contentEnd, {
       imageRelPath: 'results',
       width: '0.8\\textwidth',
@@ -140,9 +154,24 @@ describe('figure insertion and asset transactions (T2.5)', () => {
       caption: 'Updated latency scaling caption.',
       label: 'fig:results-updated',
     });
-    const updated = applyOps(text, [op]);
+    expect(op).not.toBeNull();
+    const updated = applyOps(text, [op!]);
     expect(updated).toContain('width=0.8\\textwidth');
     expect(updated).toContain('\\caption{Updated latency scaling caption.}');
     expect(updated).toContain('\\label{fig:results-updated}');
+  });
+
+  it('resolves extensionless, nested-section, and sibling raster image paths for figure preview', () => {
+    const dir = copyBasicPaper();
+    const resultsAbs = path.join(dir, 'sections', 'results.tex');
+    const resultsText = fs.readFileSync(resultsAbs, 'utf8');
+
+    const map = resolveDocumentImageFiles(dir, resultsAbs, resultsText);
+    expect(map['results']).toBe(path.join(dir, 'figures', 'results.png'));
+
+    // Sibling PNG fallback for a .pdf includegraphics target
+    const pdfFallbackText = '\\includegraphics{figures/results.pdf}\n';
+    const pdfMap = resolveDocumentImageFiles(dir, resultsAbs, pdfFallbackText);
+    expect(pdfMap['figures/results.pdf']).toBe(path.join(dir, 'figures', 'results.png'));
   });
 });

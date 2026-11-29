@@ -8,6 +8,7 @@ import {
   partition,
   tokenizeInline,
 } from '@palimtex/core/browser';
+import { extractBalancedCommandArg } from './preview.js';
 import { palimtexSchema } from './schema.js';
 
 export interface ProjectedBlockEntry {
@@ -41,7 +42,18 @@ const MATH_ENVS = new Set([
   'displaymath',
 ]);
 
-const TABLE_ENVS = new Set(['table', 'table*', 'tabular', 'longtable']);
+const TABLE_ENVS = new Set([
+  'table',
+  'table*',
+  'sidewaystable',
+  'tabular',
+  'tabular*',
+  'tabularx',
+  'tabulary',
+  'longtable',
+]);
+
+const FIGURE_RAW_ENVS = new Set(['figure', 'figure*', 'wrapfigure']);
 
 function trimTrailingEol(text: string): { content: string; eol: string } {
   let end = text.length;
@@ -275,7 +287,12 @@ function projectList(block: Block, blockId: string): PMNode | null {
 }
 
 function projectFigure(block: Block, blockId: string): PMNode | null {
-  if (block.meta.malformed || block.meta.envName !== 'figure') return null;
+  if (
+    block.meta.malformed ||
+    (block.meta.envName !== 'figure' && block.meta.envName !== 'figure*')
+  ) {
+    return null;
+  }
   const { content } = trimTrailingEol(block.raw);
   const graphicsMatches = [
     ...content.matchAll(/\\includegraphics(?:\s*\[([^\]]*)\])?\s*\{([^}]+)\}/g),
@@ -283,17 +300,15 @@ function projectFigure(block: Block, blockId: string): PMNode | null {
   if (graphicsMatches.length !== 1) return null;
 
   const gfx = graphicsMatches[0]!;
-  const placementMatch = content.match(/\\begin\{figure\}\s*\[([^\]]*)\]/);
+  const placementMatch = content.match(/\\begin\{figure\*?\}\s*\[([^\]]*)\]/);
   const placement = placementMatch?.[1]?.trim() ?? 't';
   const opts = gfx[1] ?? '';
   const widthMatch = opts.match(/width\s*=\s*([^,\]]+)/);
   const width = widthMatch?.[1]?.trim() ?? '\\linewidth';
   const imageRelPath = gfx[2]!.trim();
 
-  const captionMatch = content.match(/\\caption\s*\{([^}]*)\}/);
-  const caption = captionMatch?.[1]?.trim() ?? '';
-  const labelMatch = content.match(/\\label\s*\{([^}]*)\}/);
-  const label = labelMatch?.[1]?.trim() ?? '';
+  const caption = extractBalancedCommandArg(content, 'caption') ?? '';
+  const label = extractBalancedCommandArg(content, 'label') ?? '';
 
   return palimtexSchema.nodes.figure_block.create({
     blockId,
@@ -309,10 +324,11 @@ function projectFigure(block: Block, blockId: string): PMNode | null {
   });
 }
 
-function rawPreviewKind(block: Block): 'math' | 'table' | 'raw' {
+function rawPreviewKind(block: Block): 'math' | 'table' | 'figure' | 'raw' {
   const env = block.meta.envName;
   if (env && MATH_ENVS.has(env)) return 'math';
   if (env && TABLE_ENVS.has(env)) return 'table';
+  if (env && FIGURE_RAW_ENVS.has(env)) return 'figure';
   return 'raw';
 }
 
@@ -410,14 +426,14 @@ export function serializeBlockNode(node: PMNode): string {
       if (raw.length > 0) {
         // Check whether editable fields match rawLatex; if unchanged, return verbatim rawLatex.
         const imgMatch = raw.match(/\\includegraphics(?:\s*\[([^\]]*)\])?\s*\{([^}]+)\}/);
-        const capMatch = raw.match(/\\caption\s*\{([^}]*)\}/);
-        const lblMatch = raw.match(/\\label\s*\{([^}]*)\}/);
-        const plcMatch = raw.match(/\\begin\{figure\}\s*\[([^\]]*)\]/);
+        const capVal = extractBalancedCommandArg(raw, 'caption') ?? '';
+        const lblVal = extractBalancedCommandArg(raw, 'label') ?? '';
+        const plcMatch = raw.match(/\\begin\{figure\*?\}\s*\[([^\]]*)\]/);
         const curWidthMatch = imgMatch?.[1]?.match(/width\s*=\s*([^,\]]+)/);
         const same =
           (imgMatch?.[2]?.trim() ?? '') === String(node.attrs.imageRelPath ?? '') &&
-          (capMatch?.[1]?.trim() ?? '') === String(node.attrs.caption ?? '') &&
-          (lblMatch?.[1]?.trim() ?? '') === String(node.attrs.label ?? '') &&
+          capVal === String(node.attrs.caption ?? '') &&
+          lblVal === String(node.attrs.label ?? '') &&
           (plcMatch?.[1]?.trim() ?? 't') === String(node.attrs.placement ?? 't') &&
           (curWidthMatch?.[1]?.trim() ?? '\\linewidth') ===
             String(node.attrs.width ?? '\\linewidth');
