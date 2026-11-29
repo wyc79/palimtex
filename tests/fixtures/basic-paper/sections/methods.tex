@@ -1,0 +1,28 @@
+\section{Methodology}
+\label{sec:methods}
+
+Our formulation treats a \LaTeX{} document $S$ as a contiguous sequence of source-mapped blocks. When an author edits prose adjacent to \method{} tokens, atomic inline protection prevents accidental brace corruption. We compute the projection invariant $\mathcal{I}(S)$ as \emph{byte-exact concatenation}.
+
+\begin{itemize}
+  \item \textbf{Block Scanner:} Partitions sections, paragraphs, lists, and verbatim environments.
+  \item \textbf{Inline Tokenizer:} Preserves citations \cite{lamport1994latex}, cross-references \ref{sec:intro}, and inline math $\alpha + \beta = 1$.
+\end{itemize}
+
+\begin{enumerate}
+  \item Validate source hashes before applying any patch.
+  \item Stage binary assets outside canonical directories.
+\end{enumerate}
+
+\begin{equation}
+\label{eq:concat}
+\bigoplus_{i=1}^{k} \text{raw}(b_i) = S
+\end{equation}
+
+\begin{align}
+\Delta_t &= \text{op}(S_t) \\
+S_{t+1} &= S_t \oplus \Delta_t
+\end{align}
+
+\begin{proofsketch}
+By induction on the number of partitioned blocks $k$, every character index in $[0, |S|)$ belongs to exactly one block, so concatenation recovers $S$ identically.
+\end{proofsketch}

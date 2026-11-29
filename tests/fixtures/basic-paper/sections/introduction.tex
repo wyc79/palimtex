@@ -1,0 +1,15 @@
+\section{Introduction}
+\label{sec:intro}
+
+Collaborative academic writing in \LaTeX{} requires reconciling direct prose authoring with deterministic source preservation \cite{lamport1994latex,knuth1984texbook}. In this paper, we present \textbf{\method{}}, an architecture that separates editorial proposals from canonical source files until explicit human approval.
+
+% This comment block documents the duplicated benchmark claim used across sections.
+% Do not remove without updating ambiguity tests.
+Across all evaluated manuscripts, our lossless block-partitioned representation achieves a 99.4\% round-trip fidelity rate under simulated editing sessions while keeping memory overhead below $O(n)$ in document length \cite{vaswani2017attention}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{architecture}
+\caption{Overview of the \method{} dual-surface review pipeline.}
+\label{fig:architecture}
+\end{figure}

@@ -1,0 +1,6 @@
+\section{Related Work}
+\label{sec:related}
+
+Prior visual editors for \LaTeX{} fall into two categories: full-AST converters and raw-buffer overlays \cite{overleaf2023,lyx2022}. Full-AST converters frequently strip custom macros or alter whitespace, whereas raw-buffer overlays expose markup tokens during prose editing.
+
+As shown in Figure~\ref{fig:architecture}, \method{} avoids both pitfalls by projecting only structured prose blocks while leaving complex environments untouched \cite{unifiedlatex2021}.
