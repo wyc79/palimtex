@@ -1,27 +1,994 @@
 #!/usr/bin/env node
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
-import { ok } from '@palimtex/core';
+import {
+  EXIT_CODES,
+  EventLogError,
+  type ExitCode,
+  LockError,
+  OpError,
+  ProjectError,
+  type ProposeRevisionItemInput,
+  type ProposeRevisionsInput,
+  ReviewError,
+  SessionError,
+  type SourceOp,
+  type SourceOpKind,
+  TransactionError,
+  acceptRevisions,
+  anchorFromLineRange,
+  buildContextBundle,
+  buildTexGraph,
+  captureSession,
+  checkUnsavedBuffers,
+  completeRound,
+  createComment,
+  detectOverlappingComments,
+  detectRevisionConflicts,
+  discardSession,
+  fail,
+  findProjectRoot,
+  formatRevisionDiff,
+  getHistoryItem,
+  getSessionStatus,
+  initProject,
+  makeOp,
+  nextId,
+  ok,
+  projectState,
+  proposeRevisions,
+  readCurrentState,
+  readEvents,
+  recoverIncompleteTransaction,
+  rejectRevision,
+  reopenComment,
+  replyComment,
+  resolveComment,
+  searchHistory,
+  startRound,
+  startSession,
+  transact,
+  validateProposalInputs,
+  verifyChain,
+  verifyProject,
+} from '@palimtex/core';
+
+class CliError extends Error {
+  readonly code: string;
+  readonly exitCode: ExitCode;
+
+  constructor(code: string, message: string, exitCode: ExitCode = EXIT_CODES.VALIDATION) {
+    super(message);
+    this.name = 'CliError';
+    this.code = code;
+    this.exitCode = exitCode;
+  }
+}
+
+interface ProposalOpInput {
+  opId?: string;
+  relPath: string;
+  baseSha256?: string;
+  from?: number;
+  to?: number;
+  expectedOriginal: string;
+  replacement: string;
+  contextPrefix?: string;
+  contextSuffix?: string;
+  kind?: SourceOpKind;
+}
+
+interface ProposalFileJson {
+  batchName?: string;
+  roundId?: string;
+  agentName?: string;
+  instruction?: string;
+  revisions: Array<{
+    commentIds?: string[];
+    groupId?: string;
+    dependsOnRevisionIds?: string[];
+    sourceOps?: ProposalOpInput[];
+    assetOps?: ProposeRevisionItemInput['assetOps'];
+    explanation: string;
+    citedHistoryIds?: string[];
+    verificationFindings?: string[];
+  }>;
+}
+
+function resolveProjectRoot(projectOpt?: string): string {
+  const start = path.resolve(projectOpt ?? process.cwd());
+  const root = findProjectRoot(start);
+  if (!root) {
+    throw new CliError(
+      'PROJECT_NOT_FOUND',
+      `No palimtex/config.json found from ${start}. Run "palimtex init" first.`,
+      EXIT_CODES.PROJECT_NOT_FOUND,
+    );
+  }
+  return root;
+}
+
+function findUniqueSubstringOffset(haystack: string, needle: string, relPath: string): number {
+  if (needle.length === 0) {
+    throw new CliError('INVALID_QUOTE', `Empty quote/target in ${relPath}.`);
+  }
+  const first = haystack.indexOf(needle);
+  if (first === -1) {
+    throw new CliError('TARGET_NOT_FOUND', `Quote/target not found in ${relPath}.`);
+  }
+  const second = haystack.indexOf(needle, first + 1);
+  if (second !== -1) {
+    throw new CliError(
+      'AMBIGUOUS_TARGET',
+      `Quote/target appears multiple times in ${relPath}; specify --from/--to or --line.`,
+    );
+  }
+  return first;
+}
+
+function normalizeProposalFile(
+  root: string,
+  filePath: string,
+  cliOpts: { batchName?: string; roundId?: string; agent?: string },
+): ProposeRevisionsInput {
+  const absFile = path.resolve(filePath);
+  if (!fs.existsSync(absFile)) {
+    throw new CliError('PROPOSAL_FILE_NOT_FOUND', `Proposal file not found: ${filePath}`);
+  }
+
+  let parsed: ProposalFileJson;
+  try {
+    parsed = JSON.parse(fs.readFileSync(absFile, 'utf8')) as ProposalFileJson;
+  } catch (err) {
+    throw new CliError('INVALID_JSON', `Invalid proposal JSON: ${(err as Error).message}`);
+  }
+  if (!parsed || !Array.isArray(parsed.revisions)) {
+    throw new CliError('INVALID_PROPOSAL', 'Proposal JSON must contain a revisions[] array.');
+  }
+
+  const revisions: ProposeRevisionItemInput[] = parsed.revisions.map((item) => {
+    const sourceOps: SourceOp[] = (item.sourceOps ?? []).map((rawOp) => {
+      if (
+        rawOp.opId &&
+        rawOp.baseSha256 &&
+        rawOp.from !== undefined &&
+        rawOp.to !== undefined &&
+        rawOp.contextPrefix !== undefined &&
+        rawOp.contextSuffix !== undefined &&
+        rawOp.kind
+      ) {
+        return rawOp as SourceOp;
+      }
+      const absTarget = path.resolve(root, rawOp.relPath);
+      const exists = fs.existsSync(absTarget);
+      if (!exists && rawOp.from === 0 && rawOp.to === 0 && rawOp.expectedOriginal === '') {
+        return makeOp('', rawOp.relPath, 0, 0, rawOp.replacement, rawOp.kind ?? 'insert');
+      }
+      if (!exists) {
+        throw new CliError('FILE_NOT_FOUND', `Target source file not found: ${rawOp.relPath}`);
+      }
+      const liveText = fs.readFileSync(absTarget, 'utf8');
+      let from = rawOp.from;
+      let to = rawOp.to;
+      if (from === undefined || to === undefined) {
+        const idx = findUniqueSubstringOffset(liveText, rawOp.expectedOriginal, rawOp.relPath);
+        from = idx;
+        to = idx + rawOp.expectedOriginal.length;
+      }
+      const built = makeOp(
+        liveText,
+        rawOp.relPath,
+        from,
+        to,
+        rawOp.replacement,
+        rawOp.kind ?? 'replace',
+      );
+      if (built.expectedOriginal !== rawOp.expectedOriginal) {
+        built.expectedOriginal = rawOp.expectedOriginal;
+      }
+      return built;
+    });
+
+    return {
+      commentIds: item.commentIds,
+      groupId: item.groupId,
+      dependsOnRevisionIds: item.dependsOnRevisionIds,
+      sourceOps,
+      assetOps: item.assetOps,
+      explanation: item.explanation,
+      citedHistoryIds: item.citedHistoryIds,
+      verificationFindings: item.verificationFindings,
+    };
+  });
+
+  return {
+    batchName: cliOpts.batchName ?? parsed.batchName,
+    roundId: cliOpts.roundId ?? parsed.roundId,
+    origin: 'agent_structured',
+    agentName: cliOpts.agent ?? parsed.agentName,
+    instruction: parsed.instruction,
+    revisions,
+  };
+}
+
+function mapError(err: unknown): { code: string; message: string; exitCode: ExitCode | number } {
+  if (
+    err instanceof CliError ||
+    err instanceof ProjectError ||
+    err instanceof ReviewError ||
+    err instanceof TransactionError ||
+    err instanceof SessionError ||
+    err instanceof OpError ||
+    err instanceof LockError ||
+    err instanceof EventLogError
+  ) {
+    return { code: err.code, message: err.message, exitCode: err.exitCode };
+  }
+  return {
+    code: 'UNEXPECTED_ERROR',
+    message: err instanceof Error ? err.message : String(err),
+    exitCode: EXIT_CODES.VALIDATION,
+  };
+}
 
 export function createProgram(): Command {
   const program = new Command();
-  program.name('palimtex').description('PalimTeX CLI').version('0.0.0');
+  program
+    .name('palimtex')
+    .description('PalimTeX local-first LaTeX review & track-changes CLI')
+    .version('0.0.0')
+    .option('--project <dir>', 'Project root directory (defaults to searching from cwd)')
+    .option('--pretty', 'Pretty-print JSON output', false);
 
+  const printEnvelope = (payload: unknown): void => {
+    const pretty = Boolean(program.opts().pretty);
+    console.log(JSON.stringify(payload, null, pretty ? 2 : 0));
+  };
+
+  const runAction = <T>(fn: () => T): void => {
+    try {
+      const data = fn();
+      printEnvelope(ok(data));
+      process.exitCode = EXIT_CODES.OK;
+    } catch (err) {
+      const mapped = mapError(err);
+      printEnvelope(fail(mapped.code, mapped.message, mapped.exitCode));
+      process.exitCode = mapped.exitCode;
+    }
+  };
+
+  // 1. init
+  program
+    .command('init')
+    .description('Initialize PalimTeX in an existing LaTeX project')
+    .option('--root <tex>', 'Explicit root .tex file')
+    .option('--git-policy <policy>', 'Git policy: track-history or ignore-all', 'track-history')
+    .option('--start-round <name>', 'Optionally start Round 1 immediately with this name')
+    .action((opts: { root?: string; gitPolicy: string; startRound?: string }) =>
+      runAction(() => {
+        if (opts.gitPolicy !== 'track-history' && opts.gitPolicy !== 'ignore-all') {
+          throw new CliError(
+            'INVALID_GIT_POLICY',
+            `Invalid --git-policy "${opts.gitPolicy}"; expected track-history or ignore-all.`,
+          );
+        }
+        const targetDir = path.resolve(
+          (program.opts().project as string | undefined) ?? process.cwd(),
+        );
+        const res = initProject(targetDir, {
+          rootTex: opts.root,
+          gitPolicy: opts.gitPolicy,
+        });
+        const graph = buildTexGraph(res.rootDir, res.config.rootTex);
+
+        let activeRoundId: string | null = null;
+        transact(res.rootDir, { kind: 'human', name: 'cli' }, (state) => {
+          const drafts = [];
+          if (!state.initialized) {
+            drafts.push({
+              type: 'project.initialized',
+              payload: { rootTex: res.config.rootTex, gitPolicy: res.config.gitPolicy },
+            });
+          }
+          if (opts.startRound && !state.activeRoundId) {
+            const roundId = nextId(state, 'round');
+            activeRoundId = roundId;
+            drafts.push({
+              type: 'round.started',
+              payload: { roundId, name: opts.startRound },
+            });
+          } else {
+            activeRoundId = state.activeRoundId ?? null;
+          }
+          return drafts;
+        });
+
+        return {
+          rootDir: res.rootDir,
+          config: res.config,
+          createdConfig: res.createdConfig,
+          activeRoundId,
+          graph: {
+            fileCount: graph.files.length,
+            files: graph.files.map((f) => f.relPath),
+            bibFiles: graph.bibFiles,
+            graphicsPaths: graph.graphicsPaths,
+            missing: graph.missing,
+            cycles: graph.cycles,
+          },
+        };
+      }),
+    );
+
+  // 2. status
   program
     .command('status')
-    .description('Show PalimTeX project status')
-    .action(() => {
-      console.log(JSON.stringify(ok({ stub: true })));
-    });
+    .description('Show PalimTeX project status, open counts, and conflict alerts')
+    .action(() =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const { events, truncatedTail } = readEvents(root);
+        const chain = verifyChain(events);
+        const state = projectState(events);
+        const txJournalPending = fs.existsSync(
+          path.join(root, 'palimtex', 'state', 'tx-journal.json'),
+        );
+
+        const comments = [...state.comments.values()];
+        const openComments = comments.filter(
+          (c) => c.status !== 'resolved' && c.status !== 'superseded',
+        );
+        const batches = [...state.batches.values()];
+        const revisions = [...state.revisions.values()];
+        const sessions = [...state.sessions.values()];
+        const overlappingComments = detectOverlappingComments(comments);
+        const conflictingRevisions = detectRevisionConflicts(revisions);
+        const touchedFiles = [
+          ...new Set(
+            revisions
+              .filter((r) => r.status === 'pending')
+              .flatMap((r) => r.sourceOps.map((o) => o.relPath)),
+          ),
+        ];
+        const unsavedBuffers = checkUnsavedBuffers(root, touchedFiles);
+
+        return {
+          rootDir: root,
+          rootTex: state.rootTex ?? null,
+          activeRoundId: state.activeRoundId ?? null,
+          chainValid: chain.ok,
+          truncatedTail,
+          txJournalPending,
+          counts: {
+            events: events.length,
+            rounds: state.rounds.size,
+            commentsOpen: openComments.length,
+            commentsTotal: comments.length,
+            batchesOpen: batches.filter((b) => b.status !== 'settled').length,
+            revisionsPending: revisions.filter((r) => r.status === 'pending').length,
+            sessionsActive: sessions.filter((s) => s.status === 'active').length,
+          },
+          conflicts: {
+            overlappingComments,
+            conflictingRevisions,
+            unsavedBuffers,
+          },
+        };
+      }),
+    );
+
+  // 3. round
+  const roundCmd = program.command('round').description('Manage review rounds');
+  roundCmd
+    .command('start')
+    .description('Start a new review round')
+    .option('--name <name>', 'Optional round label')
+    .option('--author <name>', 'Human actor name', 'human')
+    .action((opts: { name?: string; author: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return startRound(root, { kind: 'human', name: opts.author }, { name: opts.name });
+      }),
+    );
+  roundCmd
+    .command('complete')
+    .description('Complete an active review round')
+    .option('--id <roundId>', 'Round ID (defaults to active round)')
+    .option('--git-commit <sha>', 'Optional Git commit SHA snapshot reference')
+    .option('--author <name>', 'Human actor name', 'human')
+    .action((opts: { id?: string; gitCommit?: string; author: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return completeRound(
+          root,
+          { kind: 'human', name: opts.author },
+          { roundId: opts.id, gitCommit: opts.gitCommit },
+        );
+      }),
+    );
+  roundCmd
+    .command('list')
+    .description('List all review rounds')
+    .action(() =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const state = readCurrentState(root);
+        return {
+          activeRoundId: state.activeRoundId ?? null,
+          rounds: [...state.rounds.values()],
+        };
+      }),
+    );
+
+  // 4. comments
+  const commentsCmd = program.command('comments').description('Manage manuscript comments');
+  commentsCmd
+    .command('list')
+    .description('List comments')
+    .option('--open', 'Show only unresolved/non-superseded comments')
+    .option('--all', 'Show all comments')
+    .option('--round <id>', 'Filter by round ID')
+    .option('--file <path>', 'Filter by project-relative file path')
+    .action((opts: { open?: boolean; all?: boolean; round?: string; file?: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const state = readCurrentState(root);
+        let list = [...state.comments.values()];
+        const onlyOpen = opts.all ? false : (opts.open ?? true);
+        if (onlyOpen) {
+          list = list.filter((c) => c.status !== 'resolved' && c.status !== 'superseded');
+        }
+        if (opts.round) {
+          list = list.filter((c) => c.roundId === opts.round);
+        }
+        if (opts.file) {
+          list = list.filter((c) => c.anchor.historical.relPath === opts.file);
+        }
+        return { comments: list };
+      }),
+    );
+
+  commentsCmd
+    .command('get <id>')
+    .description('Get a comment by ID')
+    .action((id: string) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const state = readCurrentState(root);
+        const comment = state.comments.get(id);
+        if (!comment) {
+          throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${id}`);
+        }
+        return comment;
+      }),
+    );
+
+  commentsCmd
+    .command('add')
+    .description('Create an anchored comment on a .tex or .bib file')
+    .requiredOption('--file <relPath>', 'Project-relative source path')
+    .requiredOption('--body <text>', 'Comment body')
+    .option('--line <start[:end]>', '1-based line or start:end line range')
+    .option('--quote <text>', 'Unique text quote inside file')
+    .option('--from <n>', 'UTF-16 start offset')
+    .option('--to <n>', 'UTF-16 end offset')
+    .option('--round <id>', 'Round ID')
+    .option('--supersedes <ids>', 'Comma-separated comment IDs superseded by this comment')
+    .option('--author <name>', 'Human author name', 'human')
+    .action(
+      (opts: {
+        file: string;
+        body: string;
+        line?: string;
+        quote?: string;
+        from?: string;
+        to?: string;
+        round?: string;
+        supersedes?: string;
+        author: string;
+      }) =>
+        runAction(() => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          const absFile = path.resolve(root, opts.file);
+          if (!fs.existsSync(absFile)) {
+            throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${opts.file}`);
+          }
+          const text = fs.readFileSync(absFile, 'utf8');
+          const supersedesCommentIds = opts.supersedes
+            ? opts.supersedes
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean)
+            : undefined;
+
+          if (opts.line) {
+            const parts = opts.line.split(':');
+            const startLine = Number.parseInt(parts[0] ?? '', 10);
+            const endLine = parts[1] ? Number.parseInt(parts[1], 10) : startLine;
+            if (!Number.isFinite(startLine) || !Number.isFinite(endLine)) {
+              throw new CliError('INVALID_LINE_RANGE', `Invalid --line value: ${opts.line}`);
+            }
+            const prebuilt = anchorFromLineRange('ANC-TEMP', opts.file, text, startLine, endLine);
+            return createComment(
+              root,
+              { kind: 'human', name: opts.author },
+              {
+                body: opts.body,
+                roundId: opts.round,
+                anchor: { kind: 'prebuilt', anchor: prebuilt },
+                supersedesCommentIds,
+              },
+            );
+          }
+
+          if (opts.quote !== undefined) {
+            const idx = findUniqueSubstringOffset(text, opts.quote, opts.file);
+            return createComment(
+              root,
+              { kind: 'human', name: opts.author },
+              {
+                body: opts.body,
+                roundId: opts.round,
+                anchor: { relPath: opts.file, from: idx, to: idx + opts.quote.length },
+                supersedesCommentIds,
+              },
+            );
+          }
+
+          if (opts.from !== undefined && opts.to !== undefined) {
+            const from = Number.parseInt(opts.from, 10);
+            const to = Number.parseInt(opts.to, 10);
+            if (!Number.isFinite(from) || !Number.isFinite(to)) {
+              throw new CliError('INVALID_RANGE', 'Invalid --from/--to offsets.');
+            }
+            return createComment(
+              root,
+              { kind: 'human', name: opts.author },
+              {
+                body: opts.body,
+                roundId: opts.round,
+                anchor: { relPath: opts.file, from, to },
+                supersedesCommentIds,
+              },
+            );
+          }
+
+          throw new CliError(
+            'ANCHOR_REQUIRED',
+            'Specify --line, --quote, or --from/--to to anchor the comment.',
+          );
+        }),
+    );
+
+  commentsCmd
+    .command('reply <id>')
+    .description('Reply to a comment')
+    .requiredOption('--body <text>', 'Reply body')
+    .option('--needs-clarification', 'Mark comment as needs_clarification', false)
+    .option('--actor-kind <kind>', 'Actor kind: human or agent', 'human')
+    .option('--author <name>', 'Actor name', 'human')
+    .action(
+      (
+        id: string,
+        opts: { body: string; needsClarification: boolean; actorKind: string; author: string },
+      ) =>
+        runAction(() => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
+            throw new CliError('INVALID_ACTOR', `Invalid --actor-kind: ${opts.actorKind}`);
+          }
+          return replyComment(root, { kind: opts.actorKind, name: opts.author }, id, opts.body, {
+            markNeedsClarification: opts.needsClarification,
+          });
+        }),
+    );
+
+  commentsCmd
+    .command('resolve <id>')
+    .description('Mark a comment resolved (human only)')
+    .option('--reason <text>', 'Optional resolution reason')
+    .option('--author <name>', 'Human actor name', 'human')
+    .action((id: string, opts: { reason?: string; author: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return resolveComment(root, { kind: 'human', name: opts.author }, id, opts.reason);
+      }),
+    );
+
+  commentsCmd
+    .command('reopen <id>')
+    .description('Reopen a resolved comment')
+    .option('--reason <text>', 'Optional reopen reason')
+    .option('--author <name>', 'Human actor name', 'human')
+    .action((id: string, opts: { reason?: string; author: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return reopenComment(root, { kind: 'human', name: opts.author }, id, opts.reason);
+      }),
+    );
+
+  // 5. revisions
+  const revCmd = program.command('revisions').description('Inspect, propose, and decide revisions');
+  revCmd
+    .command('list')
+    .description('List revisions')
+    .option('--pending', 'Show only pending revisions')
+    .option('--all', 'Show all revisions')
+    .option('--batch <id>', 'Filter by batch ID')
+    .action((opts: { pending?: boolean; all?: boolean; batch?: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const state = readCurrentState(root);
+        let list = [...state.revisions.values()];
+        const onlyPending = opts.all ? false : (opts.pending ?? true);
+        if (onlyPending) {
+          list = list.filter((r) => r.status === 'pending');
+        }
+        if (opts.batch) {
+          list = list.filter((r) => r.batchId === opts.batch);
+        }
+        return { revisions: list };
+      }),
+    );
+
+  revCmd
+    .command('show <id>')
+    .description('Show a revision and optionally its unified diff')
+    .option('--diff', 'Include unified diff patch', false)
+    .action((id: string, opts: { diff: boolean }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const state = readCurrentState(root);
+        const revision = state.revisions.get(id);
+        if (!revision) {
+          throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${id}`);
+        }
+        return opts.diff ? { revision, diff: formatRevisionDiff(root, revision) } : { revision };
+      }),
+    );
+
+  revCmd
+    .command('validate')
+    .description('Validate a proposal JSON file without modifying state or canonical files')
+    .requiredOption('--file <proposal.json>', 'Path to proposal JSON file')
+    .option('--agent <name>', 'Agent name', 'agent')
+    .option('--batch-name <name>', 'Override batch name')
+    .option('--round <id>', 'Target round ID')
+    .action((opts: { file: string; agent: string; batchName?: string; round?: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const input = normalizeProposalFile(root, opts.file, {
+          batchName: opts.batchName,
+          roundId: opts.round,
+          agent: opts.agent,
+        });
+        return validateProposalInputs(root, { kind: 'agent', name: opts.agent }, input);
+      }),
+    );
+
+  revCmd
+    .command('propose')
+    .description('Propose a RevisionBatch from a JSON proposal file (canonical untouched)')
+    .requiredOption('--file <proposal.json>', 'Path to proposal JSON file')
+    .option('--agent <name>', 'Agent name', 'agent')
+    .option('--batch-name <name>', 'Override batch name')
+    .option('--round <id>', 'Target round ID')
+    .action((opts: { file: string; agent: string; batchName?: string; round?: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const input = normalizeProposalFile(root, opts.file, {
+          batchName: opts.batchName,
+          roundId: opts.round,
+          agent: opts.agent,
+        });
+        return proposeRevisions(root, { kind: 'agent', name: opts.agent }, input);
+      }),
+    );
+
+  revCmd
+    .command('accept <ids...>')
+    .description('Accept pending revision(s) into canonical files (requires --human-confirm)')
+    .option('--human-confirm', 'Explicit human approval confirmation flag', false)
+    .option('--reason <text>', 'Optional acceptance note')
+    .option('--author <name>', 'Human actor name', 'human')
+    .action((ids: string[], opts: { humanConfirm: boolean; reason?: string; author: string }) =>
+      runAction(() => {
+        if (!opts.humanConfirm) {
+          throw new CliError(
+            'HUMAN_CONFIRM_REQUIRED',
+            'Refusing unguarded revision acceptance: pass --human-confirm to mutate canonical files.',
+            EXIT_CODES.VALIDATION,
+          );
+        }
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return acceptRevisions(root, { kind: 'human', name: opts.author }, ids, {
+          reason: opts.reason,
+        });
+      }),
+    );
+
+  revCmd
+    .command('reject <id>')
+    .description('Reject a pending revision and preserve it in history')
+    .option('--reason <text>', 'Rejection reason')
+    .option('--author <name>', 'Human actor name', 'human')
+    .action((id: string, opts: { reason?: string; author: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return rejectRevision(root, { kind: 'human', name: opts.author }, id, opts.reason);
+      }),
+    );
+
+  // 6. batch
+  const batchCmd = program.command('batch').description('Inspect or accept revision batches');
+  batchCmd
+    .command('list')
+    .description('List revision batches')
+    .option('--open', 'Show only open or partially decided batches')
+    .option('--all', 'Show all batches')
+    .action((opts: { open?: boolean; all?: boolean }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const state = readCurrentState(root);
+        let batches = [...state.batches.values()];
+        const onlyOpen = opts.all ? false : (opts.open ?? true);
+        if (onlyOpen) {
+          batches = batches.filter((b) => b.status !== 'settled');
+        }
+        return { batches };
+      }),
+    );
+
+  batchCmd
+    .command('show <id>')
+    .description('Show a batch and its revisions')
+    .option('--diff', 'Include unified diff for each revision', false)
+    .action((id: string, opts: { diff: boolean }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const state = readCurrentState(root);
+        const batch = state.batches.get(id);
+        if (!batch) {
+          throw new ReviewError('BATCH_NOT_FOUND', `Batch not found: ${id}`);
+        }
+        const revisions = batch.revisionIds
+          .map((rid) => state.revisions.get(rid))
+          .filter((r): r is NonNullable<typeof r> => r !== undefined);
+        return opts.diff
+          ? {
+              batch,
+              revisions,
+              diff: revisions
+                .map((r) => `=== ${r.revisionId} ===\n${formatRevisionDiff(root, r)}`)
+                .join('\n\n'),
+            }
+          : { batch, revisions };
+      }),
+    );
+
+  batchCmd
+    .command('accept <id>')
+    .description('Accept all pending revisions in a batch (requires --human-confirm)')
+    .option('--human-confirm', 'Explicit human approval confirmation flag', false)
+    .option('--reason <text>', 'Optional acceptance note')
+    .option('--author <name>', 'Human actor name', 'human')
+    .action((id: string, opts: { humanConfirm: boolean; reason?: string; author: string }) =>
+      runAction(() => {
+        if (!opts.humanConfirm) {
+          throw new CliError(
+            'HUMAN_CONFIRM_REQUIRED',
+            'Refusing unguarded batch acceptance: pass --human-confirm to mutate canonical files.',
+            EXIT_CODES.VALIDATION,
+          );
+        }
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const state = readCurrentState(root);
+        const batch = state.batches.get(id);
+        if (!batch) {
+          throw new ReviewError('BATCH_NOT_FOUND', `Batch not found: ${id}`);
+        }
+        const pendingIds = batch.revisionIds.filter(
+          (rid) => state.revisions.get(rid)?.status === 'pending',
+        );
+        if (pendingIds.length === 0) {
+          throw new ReviewError('NO_PENDING_REVISIONS', `Batch ${id} has no pending revisions.`);
+        }
+        return acceptRevisions(root, { kind: 'human', name: opts.author }, pendingIds, {
+          reason: opts.reason,
+        });
+      }),
+    );
+
+  // 7. session
+  const sessionCmd = program.command('session').description('Manage isolated staging sessions');
+  sessionCmd
+    .command('start')
+    .description('Start an isolated staging workspace for general-purpose agent edits')
+    .option('--name <slug>', 'Session label')
+    .option('--instruction <text>', 'Task instruction recorded in provenance')
+    .option('--agent <name>', 'Agent name', 'agent')
+    .action((opts: { name?: string; instruction?: string; agent: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return startSession(
+          root,
+          { kind: 'agent', name: opts.agent },
+          {
+            name: opts.name,
+            instruction: opts.instruction,
+          },
+        );
+      }),
+    );
+
+  sessionCmd
+    .command('status <id>')
+    .description('Inspect modified/added/deleted files in a staging session')
+    .action((id: string) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return getSessionStatus(root, id);
+      }),
+    );
+
+  sessionCmd
+    .command('capture <id>')
+    .description('Capture staging session changes into a pending RevisionBatch')
+    .option(
+      '--incremental',
+      'Keep session active and advance baseline for subsequent captures',
+      false,
+    )
+    .option('--batch-name <name>', 'Custom RevisionBatch name')
+    .option('--instruction <text>', 'Instruction note recorded on captured batch')
+    .option('--round <id>', 'Target round ID')
+    .option('--agent <name>', 'Agent name', 'agent')
+    .action(
+      (
+        id: string,
+        opts: {
+          incremental: boolean;
+          batchName?: string;
+          instruction?: string;
+          round?: string;
+          agent: string;
+        },
+      ) =>
+        runAction(() => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          return captureSession(root, { kind: 'agent', name: opts.agent }, id, {
+            incremental: opts.incremental,
+            batchName: opts.batchName,
+            instruction: opts.instruction,
+            roundId: opts.round,
+          });
+        }),
+    );
+
+  sessionCmd
+    .command('discard <id>')
+    .description('Discard a staging session without altering canonical files or captured batches')
+    .option('--author <name>', 'Actor name', 'human')
+    .action((id: string, opts: { author: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return discardSession(root, { kind: 'human', name: opts.author }, id);
+      }),
+    );
+
+  // 8. history
+  const historyCmd = program.command('history').description('Query persistent editorial memory');
+  historyCmd
+    .command('search <query>')
+    .description('Search historical comments, revisions, batches, and rounds')
+    .option('--section <id>', 'Filter by section ID')
+    .option('--file <path>', 'Filter by project-relative file path')
+    .option('--no-rejected', 'Exclude rejected revisions')
+    .option('--limit <n>', 'Maximum hits to return', '20')
+    .action(
+      (
+        query: string,
+        opts: { section?: string; file?: string; rejected: boolean; limit: string },
+      ) =>
+        runAction(() => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          const limit = Number.parseInt(opts.limit, 10);
+          return {
+            hits: searchHistory(root, query, {
+              sectionId: opts.section,
+              relPath: opts.file,
+              includeRejected: opts.rejected,
+              limit: Number.isFinite(limit) ? limit : 20,
+            }),
+          };
+        }),
+    );
+
+  historyCmd
+    .command('get <id>')
+    .description('Look up any entity by ID (Cxxx, REV-xxx, BATCH-xxx, Rxxx, SES-xxx, ANC-xxxx)')
+    .action((id: string) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const found = getHistoryItem(root, id);
+        if (!found) {
+          throw new ReviewError('HISTORY_ITEM_NOT_FOUND', `No entity found for ID: ${id}`);
+        }
+        return found;
+      }),
+    );
+
+  // 9. context
+  program
+    .command('context')
+    .description('Build a progressive context bundle for a comment, round, or file')
+    .option('--comment <id>', 'Comment ID')
+    .option('--round <id>', 'Round ID')
+    .option('--file <path>', 'Project-relative file path')
+    .action((opts: { comment?: string; round?: string; file?: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return buildContextBundle(root, {
+          commentId: opts.comment,
+          roundId: opts.round,
+          relPath: opts.file,
+        });
+      }),
+    );
+
+  // 10. verify
+  program
+    .command('verify')
+    .description(
+      'Run deterministic citation, reference, asset, syntax, and optional shadow compile checks',
+    )
+    .option('--round <id>', 'Verify pending revisions in round in-memory')
+    .option('--batch <id>', 'Verify pending revisions in batch in-memory')
+    .option(
+      '--compile',
+      'Also run shadow latexmk compilation without touching canonical files',
+      false,
+    )
+    .action((opts: { round?: string; batch?: string; compile: boolean }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return verifyProject(root, {
+          roundId: opts.round,
+          batchId: opts.batch,
+          shadowCompile: opts.compile,
+        });
+      }),
+    );
+
+  // 11. recover
+  program
+    .command('recover')
+    .description('Recover or roll back any incomplete WAL transaction')
+    .action(() =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return recoverIncompleteTransaction(root);
+      }),
+    );
 
   return program;
 }
 
-const isMain =
-  typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
-  process.argv[1] !== undefined &&
-  import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/'));
+function isRunningAsMain(): boolean {
+  if (typeof process === 'undefined' || !Array.isArray(process.argv) || !process.argv[1]) {
+    return false;
+  }
+  try {
+    const selfPath = fs.realpathSync(fileURLToPath(import.meta.url));
+    const entryPath = fs.realpathSync(process.argv[1]);
+    return selfPath === entryPath;
+  } catch {
+    return false;
+  }
+}
 
-if (isMain) {
+if (isRunningAsMain()) {
   createProgram().parse(process.argv);
 }

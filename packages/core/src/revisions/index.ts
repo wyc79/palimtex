@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { createPatch } from 'diff';
 import {
   createPdfOnlyAnchor,
   createSourceAnchor,
@@ -824,4 +825,58 @@ export function getDependencyGroup(state: ProjectedState, revisionId: string): R
   }
 
   return ordered;
+}
+
+/**
+ * Dry-run validation for a proposed batch against current state and disk files without writing events.
+ */
+export function validateProposalInputs(
+  root: string,
+  actor: EventActor,
+  input: ProposeRevisionsInput,
+): { ok: true; revisionCount: number; conflicts: BatchConflict[] } {
+  const state = readCurrentState(root);
+  const built = buildProposedDrafts(root, actor, state, input, new Date().toISOString());
+  const conflicts = detectRevisionConflicts([...state.revisions.values(), ...built.revisions]);
+  return {
+    ok: true,
+    revisionCount: built.revisions.length,
+    conflicts,
+  };
+}
+
+/**
+ * Format a unified diff (plus asset summary) for a revision using `diff.createPatch`.
+ */
+export function formatRevisionDiff(root: string, revision: Revision): string {
+  const parts: string[] = [];
+  const opsByFile = new Map<string, SourceOp[]>();
+  for (const op of revision.sourceOps) {
+    const arr = opsByFile.get(op.relPath) ?? [];
+    arr.push(op);
+    opsByFile.set(op.relPath, arr);
+  }
+
+  for (const [relPath, ops] of [...opsByFile.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const abs = resolveInsideRoot(root, relPath);
+    const liveText = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
+    try {
+      const patched = applyOps(liveText, ops);
+      parts.push(createPatch(relPath, liveText, patched, 'canonical', 'proposed').trimEnd());
+    } catch {
+      for (const op of ops) {
+        const before = `${op.contextPrefix}${op.expectedOriginal}${op.contextSuffix}`;
+        const after = `${op.contextPrefix}${op.replacement}${op.contextSuffix}`;
+        parts.push(createPatch(relPath, before, after, 'before', 'after').trimEnd());
+      }
+    }
+  }
+
+  for (const aop of revision.assetOps) {
+    parts.push(
+      `[asset:${aop.kind}] ${aop.targetRelPath} (${aop.bytes} bytes, sha256=${aop.sha256.slice(0, 12)})`,
+    );
+  }
+
+  return parts.join('\n\n');
 }
