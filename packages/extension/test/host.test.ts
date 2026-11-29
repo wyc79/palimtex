@@ -8,12 +8,14 @@ import {
   checkUnsavedBuffers,
   initProject,
   makeOp,
+  proposeRevisions,
+  readCurrentState,
   transact,
 } from '@palimtex/core';
 import { EditorBufferRegistry } from '../src/buffer-sync.js';
 import { EventLogTailer } from '../src/event-watcher.js';
 import { buildManuscriptOutline } from '../src/outline.js';
-import { sourceOpsToLineColEdits } from '../src/workspace-bridge.js';
+import { reconcileExternalTextChange, sourceOpsToLineColEdits } from '../src/workspace-bridge.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const tempDirs: string[] = [];
@@ -112,5 +114,63 @@ describe('extension host pure core helpers (T2.1)', () => {
       { startLine: 2, startChar: 9, endLine: 2, endChar: 15, newText: '2nd' },
       { startLine: 1, startChar: 9, endLine: 1, endChar: 15, newText: 'goal' },
     ]);
+  });
+
+  it('reconciles external raw edits against pending revisions and flags only overlapping revisions as conflicting', () => {
+    const dir = copyBasicPaper();
+    const introRel = 'sections/introduction.tex';
+    const introAbs = path.join(dir, introRel);
+    const origText = fs.readFileSync(introAbs, 'utf8');
+
+    const anchor1From = origText.indexOf('Introduction');
+    const anchor2From = Math.max(anchor1From + 40, origText.length - 35);
+    const target2 = origText.slice(anchor2From, anchor2From + 16);
+    const opOverlap = makeOp(
+      origText,
+      introRel,
+      anchor1From,
+      anchor1From + 'Introduction'.length,
+      'Overview',
+      'replace',
+    );
+    const opNonOverlap = makeOp(
+      origText,
+      introRel,
+      anchor2From,
+      anchor2From + target2.length,
+      target2.toUpperCase(),
+      'replace',
+    );
+
+    proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'claude-code' },
+      {
+        batchName: 'External conflict check',
+        origin: 'agent_structured',
+        revisions: [
+          { sourceOps: [opOverlap], explanation: 'Rename section heading' },
+          { sourceOps: [opNonOverlap], explanation: 'Disjoint downstream edit' },
+        ],
+      },
+    );
+
+    const nextText =
+      origText.slice(0, anchor1From) +
+      'Background' +
+      origText.slice(anchor1From + 'Introduction'.length);
+
+    const res = reconcileExternalTextChange(dir, introRel, origText, nextText, [
+      {
+        rangeOffset: anchor1From,
+        rangeLength: 'Introduction'.length,
+        text: 'Background',
+      },
+    ]);
+
+    expect(res.conflictingRevisionIds).toEqual(['REV-001']);
+    const state = readCurrentState(dir);
+    expect(state.revisions.get('REV-001')?.status).toBe('conflicting');
+    expect(state.revisions.get('REV-002')?.status).toBe('pending');
   });
 });

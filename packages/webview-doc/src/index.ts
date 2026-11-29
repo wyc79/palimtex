@@ -45,3 +45,13 @@ export {
   normalizeFigureIncludePath,
   type FigureSpec,
 } from './figures.js';
+export {
+  buildCommentAction,
+  buildDeterministicReplaceAction,
+  buildRevisionCards,
+  resolveSelectionToSourceRange,
+  type CommentPopoverAction,
+  type ReplacePopoverAction,
+  type ResolvedSelectionRange,
+  type RevisionCardModel,
+} from './popover.js';

@@ -22,6 +22,8 @@ PalimTeX is a local-first, dual-surface LaTeX review and editing system—combin
   - `verify/index.ts`: `verifyProject` (cite/ref/asset/malformed checks + optional shadow `latexmk`).
   - `util/hash.ts` & `util/canonical-json.ts`: `sha256`, `canonicalJson`.
 - `packages/cli/src/`: Thin CLI wrapper (`@palimtex/cli`, `commander`, JSON envelope `ok`/`fail` + `EXIT_CODES` from `@palimtex/core`): `init`, `status`, `round`, `comments`, `revisions`, `batch`, `session`, `history`, `context`, `verify`, `recover`.
+- `packages/webview-doc/src/`: Pure + browser Document View surface (`@palimtex/webview-doc`, `prosemirror-*`, `katex`): `protocol.ts`, `schema.ts`, `projection.ts`, `structural-decorations.ts`, `editing.ts`, `suggesting.ts`, `figures.ts`, `popover.ts`, `styles.css`, `webview.ts`.
+- `packages/extension/src/`: VS Code Extension Host (`@palimtex/extension`, `esbuild` bundle to `dist/`): `extension.ts`, `buffer-sync.ts`, `event-watcher.ts`, `outline.ts`, `workspace-bridge.ts`, `figure-bridge.ts`, plus `scripts/bundle.mjs`.
 - `tests/fixtures/`:
   - `basic-paper/`: Compiling 2-column multi-file manuscript (6 sections + `references.bib` + `figures/*.png` + duplicated paragraph for ambiguity tests).
   - `cjk-paper/`: CJK + emoji (`xeCJK`) fixture.
@@ -31,7 +33,7 @@ PalimTeX is a local-first, dual-surface LaTeX review and editing system—combin
 ## Toolchain & checks
 
 - **Runtime & modules:** Node.js `>=20`, npm workspaces, ESM with `NodeNext` (`"type": "module"`). All relative imports inside TypeScript source must use `.js` extensions (e.g. `import { sha256 } from '../util/hash.js'`).
-- **Standard checks:** Run `npm run check` (`tsc -p tsconfig.json` + `eslint .` + `prettier --check .` + `vitest run`) and `npm run build` (`tsc -b packages/core packages/cli`). Use `npm run format` to auto-format.
+- **Standard checks:** Run `npm run check` (`tsc -p tsconfig.json` + `eslint .` + `prettier --check .` + `vitest run`) and `npm run build` (`tsc -b packages/core packages/cli packages/webview-doc packages/extension && npm run bundle:extension`). Use `npm run format` to auto-format.
 - **Fixture compilation:** Verify `tests/fixtures/basic-paper` only in a temporary copy (e.g. `/tmp/bp` with `latexmk -pdf -synctex=1 -interaction=nonstopmode main.tex`). Never leave TeX build artifacts in the repo.
 - **Environment notes:** On this macOS setup, `/usr/bin/git` hits an `xcode-select` error inside the sandbox; use `/Library/Developer/CommandLineTools/usr/bin/git` (git writes to `.git/` require running outside the sandbox). `npm install` also requires network access.
 
