@@ -222,4 +222,32 @@ describe('ProseMirror schema and lossless LaTeX projection (T2.2)', () => {
       expect(spec).toBeDefined();
     });
   });
+
+  it('projects abstract body as editable ProseMirror paragraphs and marks atom blocks non-draggable', () => {
+    const abstractSample = [
+      '\\begin{abstract}',
+      '\\section{}',
+      '',
+      'Bayesian neural networks give a predictive distribution with \\textbf{calibrated uncertainty}.',
+      '\\end{abstract}',
+      '',
+    ].join('\n');
+
+    const proj = projectLatexToDoc(abstractSample);
+    expect(
+      diffProjectedBlocksToSourceOps(abstractSample, 'sections/00_abstract.tex', proj, proj.doc),
+    ).toEqual([]);
+
+    const paragraphs: string[] = [];
+    proj.doc.forEach((node) => {
+      if (node.type.name === 'paragraph') {
+        paragraphs.push(node.textContent);
+      }
+    });
+    expect(paragraphs).toEqual([
+      'Bayesian neural networks give a predictive distribution with calibrated uncertainty.',
+    ]);
+    expect(palimtexSchema.nodes.raw_latex_block.spec.draggable).toBe(false);
+    expect(palimtexSchema.nodes.figure_block.spec.draggable).toBe(false);
+  });
 });

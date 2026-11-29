@@ -59,10 +59,29 @@ function createInlineAtomNodeView(node: PMNode, className: string, label?: strin
   const dom = document.createElement('span');
   dom.className = className;
   dom.contentEditable = 'false';
+  dom.draggable = false;
+  dom.addEventListener('dragstart', (e) => e.preventDefault());
+
+  const raw = String(node.attrs.raw ?? '');
+  dom.title = raw;
+
   if (node.type.name === 'inline_math') {
-    dom.innerHTML = renderKatexInline(String(node.attrs.raw ?? ''), false);
+    dom.innerHTML = renderKatexInline(raw, false);
+  } else if (label !== undefined) {
+    dom.textContent = label;
+  } else if (node.type.name === 'citation_chip') {
+    const keys = Array.isArray(node.attrs.keys) ? (node.attrs.keys as string[]) : [];
+    dom.textContent = keys.length > 0 ? `[${keys.join(', ')}]` : raw;
+  } else if (node.type.name === 'ref_chip') {
+    const target = String(node.attrs.target ?? '');
+    dom.textContent = target ? `↗ ${target}` : raw;
+  } else if (node.type.name === 'label_chip') {
+    const target = String(node.attrs.target ?? '');
+    dom.textContent = target ? `# ${target}` : raw;
+  } else if (node.type.name === 'escape_char') {
+    dom.textContent = raw.startsWith('\\') && raw.length === 2 ? raw[1]! : raw;
   } else {
-    dom.textContent = label ?? String(node.attrs.raw ?? '');
+    dom.textContent = raw;
   }
   return {
     dom,
@@ -70,30 +89,178 @@ function createInlineAtomNodeView(node: PMNode, className: string, label?: strin
   };
 }
 
-function createRawBlockNodeView(node: PMNode, onJumpToSource: (offset: number) => void): NodeView {
-  const dom = document.createElement('div');
-  dom.className = 'palimtex-raw-block';
-  dom.contentEditable = 'false';
+function extractIncludeTarget(rawLatex: string): string | null {
+  const m = rawLatex.match(/\\(?:input|include|subfile)\s*\{([^}]+)\}/);
+  if (!m?.[1]) return null;
+  const trimmed = m[1].trim();
+  return trimmed.endsWith('.tex') ? trimmed : `${trimmed}.tex`;
+}
 
+function wireSelectablePre(
+  pre: HTMLElement,
+  node: PMNode,
+  onSubSelection: (range: {
+    from: number;
+    to: number;
+    exactText: string;
+    blockId: string;
+    rect: DOMRect;
+  }) => void,
+): void {
+  const handleSelect = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+    const domRange = sel.getRangeAt(0);
+    if (!pre.contains(domRange.startContainer) || !pre.contains(domRange.endContainer)) {
+      return;
+    }
+    const text = domRange.toString();
+    if (!text) return;
+
+    const prefixRange = document.createRange();
+    prefixRange.setStart(pre, 0);
+    prefixRange.setEnd(domRange.startContainer, domRange.startOffset);
+    const startOffset = prefixRange.toString().length;
+    const sourceFrom = Math.max(0, Number(node.attrs.sourceFrom ?? 0));
+    onSubSelection({
+      from: sourceFrom + startOffset,
+      to: sourceFrom + startOffset + text.length,
+      exactText: text,
+      blockId: String(node.attrs.blockId ?? ''),
+      rect: domRange.getBoundingClientRect(),
+    });
+  };
+  pre.addEventListener('mouseup', handleSelect);
+  pre.addEventListener('keyup', handleSelect);
+}
+
+function createRawBlockNodeView(
+  node: PMNode,
+  onJumpToSource: (offset: number) => void,
+  onOpenInclude: (targetRelPath: string) => void,
+  onSubSelection: (range: {
+    from: number;
+    to: number;
+    exactText: string;
+    blockId: string;
+    rect: DOMRect;
+  }) => void,
+): NodeView {
+  const blockKind = String(node.attrs.blockKind ?? 'raw');
+  const envName = node.attrs.envName ? String(node.attrs.envName) : '';
+  const latexCmd = node.attrs.latexCmd ? String(node.attrs.latexCmd) : '';
+  const rawLatex = String(node.attrs.rawLatex ?? '');
+  const sourceFrom = Math.max(0, Number(node.attrs.sourceFrom ?? 0));
+
+  const dom = document.createElement('div');
+  dom.contentEditable = 'false';
+  dom.draggable = false;
+  dom.addEventListener('dragstart', (e) => e.preventDefault());
+
+  // 1. Wrapper env begin/end dividers (`abstract`, `quote`, `theorem`, ...)
+  if (blockKind === 'command' && (latexCmd === 'begin' || latexCmd === 'end') && envName) {
+    dom.className = 'palimtex-env-marker';
+    const label = document.createElement('span');
+    label.textContent =
+      latexCmd === 'begin'
+        ? envName[0]!.toUpperCase() + envName.slice(1)
+        : `End ${envName[0]!.toUpperCase() + envName.slice(1)}`;
+    const srcBtn = document.createElement('button');
+    srcBtn.type = 'button';
+    srcBtn.textContent = 'Source';
+    srcBtn.addEventListener('click', () => onJumpToSource(sourceFrom));
+    dom.append(label, srcBtn);
+    return { dom, stopEvent: () => true };
+  }
+
+  // 2. Section includes (`\input{...}`, `\include{...}`, `\subfile{...}`)
+  if (
+    blockKind === 'command' &&
+    (latexCmd === 'input' || latexCmd === 'include' || latexCmd === 'subfile')
+  ) {
+    const target = extractIncludeTarget(rawLatex);
+    if (target) {
+      dom.className = 'palimtex-include-card';
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'palimtex-include-link';
+      openBtn.textContent = `Open ${target} →`;
+      openBtn.addEventListener('click', () => onOpenInclude(target));
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.textContent = 'Edit in Source';
+      jumpBtn.addEventListener('click', () => onJumpToSource(sourceFrom));
+      dom.append(openBtn, jumpBtn);
+      return { dom, stopEvent: () => true };
+    }
+  }
+
+  // 3. Preamble & Postamble: collapsed by default so prose leads
+  if (blockKind === 'preamble' || blockKind === 'postamble') {
+    dom.className = 'palimtex-collapsed-block';
+    const lineCount = rawLatex.split('\n').length;
+    const head = document.createElement('div');
+    head.className = 'palimtex-collapsed-head';
+    let expanded = false;
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    const titlePrefix = blockKind === 'preamble' ? 'Preamble' : 'Postamble';
+    toggleBtn.textContent = `▸ ${titlePrefix} (${lineCount} lines)`;
+    const jumpBtn = document.createElement('button');
+    jumpBtn.type = 'button';
+    jumpBtn.textContent = 'Edit in Source';
+    jumpBtn.addEventListener('click', () => onJumpToSource(sourceFrom));
+
+    const pre = document.createElement('pre');
+    pre.style.display = 'none';
+    pre.textContent = rawLatex;
+    wireSelectablePre(pre, node, onSubSelection);
+
+    toggleBtn.addEventListener('click', () => {
+      expanded = !expanded;
+      pre.style.display = expanded ? 'block' : 'none';
+      toggleBtn.textContent = `${expanded ? '▾' : '▸'} ${titlePrefix} (${lineCount} lines)`;
+    });
+
+    head.append(toggleBtn, jumpBtn);
+    dom.append(head, pre);
+    return { dom, stopEvent: () => true };
+  }
+
+  // 4. LaTeX comments
+  if (blockKind === 'comment') {
+    dom.className = 'palimtex-comment-note';
+    const pre = document.createElement('pre');
+    pre.style.margin = '0';
+    pre.style.whiteSpace = 'pre-wrap';
+    pre.textContent = rawLatex;
+    wireSelectablePre(pre, node, onSubSelection);
+    dom.appendChild(pre);
+    return { dom, stopEvent: () => true };
+  }
+
+  // 5. Remaining raw/math/table/command blocks
+  dom.className = 'palimtex-raw-block';
   const header = document.createElement('div');
   header.className = 'palimtex-raw-header';
   const badge = document.createElement('span');
-  badge.textContent = String(node.attrs.envName ?? 'LaTeX Block');
+  badge.textContent = envName || (latexCmd ? `\\${latexCmd}` : 'LaTeX Block');
   const jumpBtn = document.createElement('button');
   jumpBtn.type = 'button';
   jumpBtn.textContent = 'Edit in Source';
   jumpBtn.addEventListener('click', () => {
-    onJumpToSource(Math.max(0, Number(node.attrs.sourceFrom ?? 0)));
+    onJumpToSource(sourceFrom);
   });
   header.append(badge, jumpBtn);
   dom.appendChild(header);
 
   const body = document.createElement('div');
   if (node.attrs.previewKind === 'math') {
-    body.innerHTML = renderKatexInline(String(node.attrs.rawLatex ?? ''), true);
+    body.innerHTML = renderKatexInline(rawLatex, true);
   } else {
     const pre = document.createElement('pre');
-    pre.textContent = String(node.attrs.rawLatex ?? '');
+    pre.textContent = rawLatex;
+    wireSelectablePre(pre, node, onSubSelection);
     body.appendChild(pre);
   }
   dom.appendChild(body);
@@ -655,9 +822,31 @@ export function mountDocumentWebview(container: HTMLElement): void {
           },
         ),
       raw_latex_block: (n) =>
-        createRawBlockNodeView(n, (offset) => {
-          vscode?.postMessage({ type: 'source.jumpToOffset', relPath: currentRelPath, offset });
-        }),
+        createRawBlockNodeView(
+          n,
+          (offset) => {
+            vscode?.postMessage({ type: 'source.jumpToOffset', relPath: currentRelPath, offset });
+          },
+          (targetRelPath) => {
+            vscode?.postMessage({ type: 'outline.openFile', relPath: targetRelPath });
+          },
+          (range) => {
+            if (!currentRelPath) return;
+            currentSelection = {
+              relPath: currentRelPath,
+              from: range.from,
+              to: range.to,
+              exactText: range.exactText,
+              blockId: range.blockId,
+            };
+            popPreview.textContent = `[${range.from}:${range.to}] ${range.exactText}`;
+            popReplaceInput.disabled = currentMode === 'reviewing';
+            popReplaceBtn.disabled = currentMode === 'reviewing';
+            popover.style.left = `${Math.max(12, Math.min(window.innerWidth - 330, range.rect.left))}px`;
+            popover.style.top = `${Math.max(48, Math.min(window.innerHeight - 220, range.rect.bottom + 8))}px`;
+            popover.style.display = 'flex';
+          },
+        ),
     },
     handleDOMEvents: {
       compositionstart: () => {

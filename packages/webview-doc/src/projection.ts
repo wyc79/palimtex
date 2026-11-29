@@ -320,7 +320,9 @@ function makeRawNode(block: Block, blockId: string): PMNode {
   const { content } = trimTrailingEol(block.raw);
   return palimtexSchema.nodes.raw_latex_block.create({
     blockId,
+    blockKind: block.kind,
     envName: block.meta.envName ?? null,
+    latexCmd: block.meta.latexCmd ?? null,
     previewKind: rawPreviewKind(block),
     rawLatex: content,
     malformed: Boolean(block.meta.malformed),
