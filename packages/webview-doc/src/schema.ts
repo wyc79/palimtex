@@ -80,6 +80,7 @@ export const palimtexSchema = new Schema({
     figure_block: {
       group: 'block',
       atom: true,
+      draggable: false,
       attrs: {
         blockId: { default: '' },
         imageRelPath: { default: '' },
@@ -106,9 +107,12 @@ export const palimtexSchema = new Schema({
     raw_latex_block: {
       group: 'block',
       atom: true,
+      draggable: false,
       attrs: {
         blockId: { default: '' },
+        blockKind: { default: 'raw' },
         envName: { default: null },
+        latexCmd: { default: null },
         previewKind: { default: 'raw' },
         rawLatex: { default: '' },
         malformed: { default: false },

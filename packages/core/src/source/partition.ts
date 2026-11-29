@@ -51,6 +51,25 @@ const COMMAND_RE =
 const LITERAL_ENVS = new Set(['verbatim', 'lstlisting', 'minted', 'comment']);
 const LIST_ENVS = new Set(['itemize', 'enumerate', 'description']);
 const FIGURE_ENVS = new Set(['figure', 'figure*']);
+const PROSE_WRAPPER_ENVS = new Set([
+  'abstract',
+  'quote',
+  'quotation',
+  'center',
+  'flushleft',
+  'flushright',
+  'theorem',
+  'lemma',
+  'proposition',
+  'corollary',
+  'definition',
+  'remark',
+  'proof',
+  'example',
+  'appendices',
+  'acknowledgments',
+  'acknowledgements',
+]);
 
 function splitLinesWithOffsets(source: string): LineSpan[] {
   if (source.length === 0) return [];
@@ -290,6 +309,18 @@ function findDisplayMathEnd(
   return { endIdx, malformed: true };
 }
 
+function isStandaloneBeginEnv(raw: string, envName: string): boolean {
+  const escaped = escapeRegExp(envName);
+  const cleaned = stripComments(raw).trim();
+  return new RegExp(`^\\\\begin\\s*\\{${escaped}\\}(?:\\s*\\[[^\\]]*\\])?$`).test(cleaned);
+}
+
+function isStandaloneEndEnv(raw: string, envName: string): boolean {
+  const escaped = escapeRegExp(envName);
+  const cleaned = stripComments(raw).trim();
+  return new RegExp(`^\\\\end\\s*\\{${escaped}\\}$`).test(cleaned);
+}
+
 function makeBlock(
   source: string,
   lines: LineSpan[],
@@ -307,6 +338,129 @@ function makeBlock(
     raw: source.slice(from, to),
     meta,
   };
+}
+
+function partitionLineRange(
+  source: string,
+  lines: LineSpan[],
+  startIdx: number,
+  endIdx: number,
+  blocks: Block[],
+): void {
+  let i = startIdx;
+  while (i <= endIdx) {
+    const raw = lines[i]!.raw;
+
+    if (isBlankLine(raw)) {
+      let j = i;
+      while (j + 1 <= endIdx && isBlankLine(lines[j + 1]!.raw)) {
+        j += 1;
+      }
+      blocks.push(makeBlock(source, lines, i, j, 'blank'));
+      i = j + 1;
+      continue;
+    }
+
+    if (isCommentLine(raw)) {
+      let j = i;
+      while (
+        j + 1 <= endIdx &&
+        !isBlankLine(lines[j + 1]!.raw) &&
+        isCommentLine(lines[j + 1]!.raw)
+      ) {
+        j += 1;
+      }
+      blocks.push(makeBlock(source, lines, i, j, 'comment'));
+      i = j + 1;
+      continue;
+    }
+
+    const heading = matchHeading(raw);
+    if (heading) {
+      const { endIdx: hEnd, malformed } = scanHeadingEnd(lines, i, endIdx);
+      const meta: BlockMeta = {
+        latexCmd: heading.latexCmd,
+        level: heading.level,
+        starred: heading.starred,
+      };
+      if (malformed) meta.malformed = true;
+      blocks.push(makeBlock(source, lines, i, hEnd, 'heading', meta));
+      i = hEnd + 1;
+      continue;
+    }
+
+    const envName = matchBeginEnv(raw);
+    if (envName !== null) {
+      const { endIdx: envEnd, malformed } = findMatchingEnvEnd(lines, i, endIdx, envName);
+      if (
+        !malformed &&
+        PROSE_WRAPPER_ENVS.has(envName) &&
+        envEnd > i &&
+        isStandaloneBeginEnv(lines[i]!.raw, envName) &&
+        isStandaloneEndEnv(lines[envEnd]!.raw, envName)
+      ) {
+        blocks.push(makeBlock(source, lines, i, i, 'command', { latexCmd: 'begin', envName }));
+        if (i + 1 <= envEnd - 1) {
+          partitionLineRange(source, lines, i + 1, envEnd - 1, blocks);
+        }
+        blocks.push(
+          makeBlock(source, lines, envEnd, envEnd, 'command', { latexCmd: 'end', envName }),
+        );
+        i = envEnd + 1;
+        continue;
+      }
+
+      const kind: BlockKind = malformed
+        ? 'raw'
+        : LIST_ENVS.has(envName)
+          ? 'list'
+          : FIGURE_ENVS.has(envName)
+            ? 'figure'
+            : 'raw';
+      const meta: BlockMeta = { envName };
+      if (malformed) meta.malformed = true;
+      blocks.push(makeBlock(source, lines, i, envEnd, kind, meta));
+      i = envEnd + 1;
+      continue;
+    }
+
+    const mathDelim = matchDisplayMathStart(raw);
+    if (mathDelim !== null) {
+      const { endIdx: mathEnd, malformed } = findDisplayMathEnd(lines, i, endIdx, mathDelim);
+      const meta: BlockMeta = { envName: 'displaymath' };
+      if (malformed) meta.malformed = true;
+      blocks.push(makeBlock(source, lines, i, mathEnd, 'raw', meta));
+      i = mathEnd + 1;
+      continue;
+    }
+
+    const cmd = matchCommand(raw);
+    if (cmd !== null) {
+      blocks.push(makeBlock(source, lines, i, i, 'command', { latexCmd: cmd }));
+      i += 1;
+      continue;
+    }
+
+    // Rule 8: paragraph
+    let j = i;
+    while (j + 1 <= endIdx && !isNonParagraphTrigger(lines[j + 1]!.raw)) {
+      j += 1;
+    }
+    let balance = 0;
+    let malformed = false;
+    for (let k = i; k <= j; k++) {
+      const { delta, minDelta } = findEscapedAwareBalanceDelta(stripComments(lines[k]!.raw));
+      if (balance + minDelta < 0) {
+        malformed = true;
+      }
+      balance += delta;
+    }
+    if (balance !== 0) {
+      malformed = true;
+    }
+    blocks.push(makeBlock(source, lines, i, j, 'paragraph', malformed ? { malformed: true } : {}));
+    i = j + 1;
+  }
 }
 
 /**
@@ -337,102 +491,7 @@ export function partition(source: string): Block[] {
     }
   }
 
-  let i = bodyStart;
-  while (i <= bodyEnd) {
-    const raw = lines[i]!.raw;
-
-    if (isBlankLine(raw)) {
-      let j = i;
-      while (j + 1 <= bodyEnd && isBlankLine(lines[j + 1]!.raw)) {
-        j += 1;
-      }
-      blocks.push(makeBlock(source, lines, i, j, 'blank'));
-      i = j + 1;
-      continue;
-    }
-
-    if (isCommentLine(raw)) {
-      let j = i;
-      while (
-        j + 1 <= bodyEnd &&
-        !isBlankLine(lines[j + 1]!.raw) &&
-        isCommentLine(lines[j + 1]!.raw)
-      ) {
-        j += 1;
-      }
-      blocks.push(makeBlock(source, lines, i, j, 'comment'));
-      i = j + 1;
-      continue;
-    }
-
-    const heading = matchHeading(raw);
-    if (heading) {
-      const { endIdx, malformed } = scanHeadingEnd(lines, i, bodyEnd);
-      const meta: BlockMeta = {
-        latexCmd: heading.latexCmd,
-        level: heading.level,
-        starred: heading.starred,
-      };
-      if (malformed) meta.malformed = true;
-      blocks.push(makeBlock(source, lines, i, endIdx, 'heading', meta));
-      i = endIdx + 1;
-      continue;
-    }
-
-    const envName = matchBeginEnv(raw);
-    if (envName !== null) {
-      const { endIdx, malformed } = findMatchingEnvEnd(lines, i, bodyEnd, envName);
-      const kind: BlockKind = malformed
-        ? 'raw'
-        : LIST_ENVS.has(envName)
-          ? 'list'
-          : FIGURE_ENVS.has(envName)
-            ? 'figure'
-            : 'raw';
-      const meta: BlockMeta = { envName };
-      if (malformed) meta.malformed = true;
-      blocks.push(makeBlock(source, lines, i, endIdx, kind, meta));
-      i = endIdx + 1;
-      continue;
-    }
-
-    const mathDelim = matchDisplayMathStart(raw);
-    if (mathDelim !== null) {
-      const { endIdx, malformed } = findDisplayMathEnd(lines, i, bodyEnd, mathDelim);
-      const meta: BlockMeta = { envName: 'displaymath' };
-      if (malformed) meta.malformed = true;
-      blocks.push(makeBlock(source, lines, i, endIdx, 'raw', meta));
-      i = endIdx + 1;
-      continue;
-    }
-
-    const cmd = matchCommand(raw);
-    if (cmd !== null) {
-      blocks.push(makeBlock(source, lines, i, i, 'command', { latexCmd: cmd }));
-      i += 1;
-      continue;
-    }
-
-    // Rule 8: paragraph
-    let j = i;
-    while (j + 1 <= bodyEnd && !isNonParagraphTrigger(lines[j + 1]!.raw)) {
-      j += 1;
-    }
-    let balance = 0;
-    let malformed = false;
-    for (let k = i; k <= j; k++) {
-      const { delta, minDelta } = findEscapedAwareBalanceDelta(stripComments(lines[k]!.raw));
-      if (balance + minDelta < 0) {
-        malformed = true;
-      }
-      balance += delta;
-    }
-    if (balance !== 0) {
-      malformed = true;
-    }
-    blocks.push(makeBlock(source, lines, i, j, 'paragraph', malformed ? { malformed: true } : {}));
-    i = j + 1;
-  }
+  partitionLineRange(source, lines, bodyStart, bodyEnd, blocks);
 
   if (beginDocIdx !== -1 && bodyEnd < lines.length - 1) {
     blocks.push(makeBlock(source, lines, bodyEnd + 1, lines.length - 1, 'postamble'));

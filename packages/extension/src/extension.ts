@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
@@ -311,7 +312,15 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
           }
           case 'outline.openFile': {
-            const targetUri = vscode.Uri.file(path.resolve(projectRoot, msg.relPath));
+            const docDir = path.dirname(document.uri.fsPath);
+            const candidates = [
+              path.resolve(projectRoot, msg.relPath),
+              path.resolve(projectRoot, `${msg.relPath}.tex`),
+              path.resolve(docDir, msg.relPath),
+              path.resolve(docDir, `${msg.relPath}.tex`),
+            ];
+            const resolved = candidates.find((p) => fs.existsSync(p)) ?? candidates[0]!;
+            const targetUri = vscode.Uri.file(resolved);
             await vscode.commands.executeCommand(
               'vscode.openWith',
               targetUri,

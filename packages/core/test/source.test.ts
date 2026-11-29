@@ -157,6 +157,32 @@ describe('LaTeX block partitioner, inline tokenizer, and SourceOp', () => {
     expect(blocks.map((b) => b.kind)).toEqual(['heading', 'blank', 'paragraph']);
   });
 
+  it('unwraps prose container environments like abstract into inner blocks losslessly', () => {
+    const absTex = [
+      '\\begin{abstract}',
+      '\\section{}',
+      '',
+      'Bayesian neural networks give a predictive distribution.',
+      '',
+      '\\begin{itemize}',
+      '  \\item Calibration improves.',
+      '\\end{itemize}',
+      '\\end{abstract}',
+      '',
+    ].join('\n');
+    const blocks = assertPartitionInvariants(absTex);
+    const nonBlank = blocks.filter((b) => b.kind !== 'blank');
+    expect(nonBlank.map((b) => b.kind)).toEqual([
+      'command',
+      'heading',
+      'paragraph',
+      'list',
+      'command',
+    ]);
+    expect(nonBlank[0]?.meta).toEqual({ latexCmd: 'begin', envName: 'abstract' });
+    expect(nonBlank[4]?.meta).toEqual({ latexCmd: 'end', envName: 'abstract' });
+  });
+
   it('satisfies fast-check lossless and contiguity properties on random full-unicode strings', () => {
     fc.assert(
       fc.property(fc.string({ unit: 'binary' }), (s) => {
