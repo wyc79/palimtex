@@ -197,3 +197,28 @@ export {
   type StartSessionOptions,
   type StartSessionResult,
 } from './sessions/index.js';
+export {
+  DATA_END_DELIMITER,
+  DATA_START_DELIMITER,
+  UNTRUSTED_DATA_POLICY,
+  buildContextBundle,
+  extractKeywords,
+  getHistoryItem,
+  searchHistory,
+  wrapUntrustedData,
+  type CommentContextBundle,
+  type ContextBundle,
+  type FileContextBundle,
+  type HistoryItemLookup,
+  type HistorySearchHit,
+  type RoundContextBundle,
+  type SearchHistoryOptions,
+} from './history/index.js';
+export {
+  verifyProject,
+  type ShadowCompileResult,
+  type VerificationFinding,
+  type VerificationSeverity,
+  type VerifyOptions,
+  type VerifyReport,
+} from './verify/index.js';
