@@ -1,0 +1,200 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as fc from 'fast-check';
+import { EditorState } from 'prosemirror-state';
+import { describe, expect, it } from 'vitest';
+import { applyOps, invertOp } from '@palimtex/core';
+import {
+  buildSuggestionDecorations,
+  diffProjectedBlocksToSourceOps,
+  palimtexSchema,
+  projectLatexToDoc,
+} from '@palimtex/webview-doc';
+
+const FIXTURES_DIR = fileURLToPath(new URL('../../../tests/fixtures', import.meta.url));
+
+function collectTexFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...collectTexFiles(full));
+    } else if (entry.isFile() && entry.name.endsWith('.tex')) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+const GRAMMAR_FRAGMENTS = [
+  '\\documentclass{article}\n\\begin{document}\n',
+  '\\end{document}\n',
+  '\\section{Methods}\n',
+  'Plain prose with \\textbf{bold} and \\emph{italic} and 50\\% gain.\n',
+  'Text adjacent to \\method{} and $\\alpha + \\beta$ and \\cite{lamport1994latex}.\n',
+  '\\begin{itemize}\n  \\item First item.\n  \\item Second item.\n\\end{itemize}\n',
+  '\\begin{equation}\nE = mc^2\n\\end{equation}\n',
+  '% comment line\n',
+  '\\label{sec:test}\n',
+  '\n',
+];
+
+describe('ProseMirror schema and lossless LaTeX projection (T2.2)', () => {
+  it('projects every .tex fixture without throwing and emits 0 SourceOps on zero-edit diff', () => {
+    const files = collectTexFiles(FIXTURES_DIR);
+    expect(files.length).toBeGreaterThanOrEqual(9);
+    for (const file of files) {
+      const source = fs.readFileSync(file, 'utf8');
+      const proj = projectLatexToDoc(source);
+      const ops = diffProjectedBlocksToSourceOps(source, file, proj, proj.doc);
+      expect(ops).toEqual([]);
+    }
+  });
+
+  it('projects methods.tex, results.tex, and malformed fixture with expected node types', () => {
+    const methods = fs.readFileSync(
+      path.join(FIXTURES_DIR, 'basic-paper', 'sections', 'methods.tex'),
+      'utf8',
+    );
+    const methodsProj = projectLatexToDoc(methods);
+    const methodNodeTypes: string[] = [];
+    methodsProj.doc.forEach((n) => methodNodeTypes.push(n.type.name));
+    expect(methodNodeTypes).toContain('heading');
+    expect(methodNodeTypes).toContain('paragraph');
+    expect(methodNodeTypes).toContain('bullet_list');
+    expect(methodNodeTypes).toContain('ordered_list');
+    expect(methodNodeTypes).toContain('raw_latex_block');
+
+    const results = fs.readFileSync(
+      path.join(FIXTURES_DIR, 'basic-paper', 'sections', 'results.tex'),
+      'utf8',
+    );
+    const resultsProj = projectLatexToDoc(results);
+    let figNode: { attrs: Record<string, unknown> } | undefined;
+    resultsProj.doc.forEach((n) => {
+      if (n.type.name === 'figure_block') figNode = n;
+    });
+    expect(figNode).toBeDefined();
+    expect(figNode?.attrs.imageRelPath).toBe('results');
+    expect(figNode?.attrs.label).toBe('fig:results');
+    expect(String(figNode?.attrs.caption)).toContain('Latency scaling');
+
+    const malformed = fs.readFileSync(path.join(FIXTURES_DIR, 'malformed', 'main.tex'), 'utf8');
+    const badProj = projectLatexToDoc(malformed);
+    let malformedCount = 0;
+    badProj.doc.forEach((n) => {
+      if (n.type.name === 'raw_latex_block' && n.attrs.malformed === true) {
+        malformedCount += 1;
+      }
+    });
+    expect(malformedCount).toBeGreaterThanOrEqual(2);
+  });
+
+  it('edits prose adjacent to \\method{} cleanly and restores canonical source via invertOp', () => {
+    const methodsPath = path.join(FIXTURES_DIR, 'basic-paper', 'sections', 'methods.tex');
+    const source = fs.readFileSync(methodsPath, 'utf8');
+    const proj = projectLatexToDoc(source);
+
+    let state = EditorState.create({ schema: palimtexSchema, doc: proj.doc });
+    let replaceFrom = -1;
+    state.doc.descendants((node, pos) => {
+      if (node.isText && node.text?.includes('edits prose adjacent')) {
+        const idx = node.text.indexOf('edits prose adjacent');
+        replaceFrom = pos + idx;
+        return false;
+      }
+      return true;
+    });
+    expect(replaceFrom).toBeGreaterThan(0);
+
+    const tr = state.tr.insertText('carefully ', replaceFrom);
+    state = state.apply(tr);
+
+    const ops = diffProjectedBlocksToSourceOps(source, 'sections/methods.tex', proj, state.doc);
+    expect(ops).toHaveLength(1);
+    expect(ops[0]?.replacement).toBe('carefully ');
+
+    const nextSource = applyOps(source, ops);
+    expect(nextSource).toContain('carefully edits prose adjacent to \\method{}');
+    expect(nextSource).toContain('\\begin{proofsketch}');
+    expect(nextSource).toContain('\\begin{equation}');
+
+    const inv = invertOp(source, ops[0]!);
+    expect(applyOps(nextSource, [inv])).toBe(source);
+  });
+
+  it('produces paragraph_split and paragraph_merge ops and builds structural suggestion decorations', () => {
+    const source = 'First sentence. Second sentence.\n';
+    const proj = projectLatexToDoc(source);
+    let state = EditorState.create({ schema: palimtexSchema, doc: proj.doc });
+
+    const splitPos = 1 + 'First sentence.'.length;
+    state = state.apply(state.tr.split(splitPos));
+
+    const splitOps = diffProjectedBlocksToSourceOps(source, 'a.tex', proj, state.doc);
+    expect(splitOps).toHaveLength(1);
+    expect(splitOps[0]?.kind).toBe('paragraph_split');
+    const splitText = applyOps(source, splitOps);
+    expect(splitText).toBe('First sentence.\n\n Second sentence.\n');
+
+    // Now test merge back from splitText
+    const proj2 = projectLatexToDoc(splitText);
+    let state2 = EditorState.create({ schema: palimtexSchema, doc: proj2.doc });
+    const secondBlockStart = 1 + proj2.doc.child(0)!.nodeSize;
+    state2 = state2.apply(state2.tr.join(secondBlockStart - 1));
+    const mergeOps = diffProjectedBlocksToSourceOps(splitText, 'a.tex', proj2, state2.doc);
+    expect(mergeOps).toHaveLength(1);
+    expect(mergeOps[0]?.kind).toBe('paragraph_merge');
+    expect(applyOps(splitText, mergeOps)).toBe(source);
+
+    // Structural suggestion decoration prototype (Q2)
+    const deco = buildSuggestionDecorations(proj.doc, [
+      {
+        revisionId: 'REV-001',
+        batchId: 'BATCH-001',
+        commentIds: [],
+        dependsOnRevisionIds: [],
+        sourceOps: splitOps,
+        assetOps: [],
+        status: 'pending',
+        explanation: 'Split paragraph for readability',
+        citedHistoryIds: [],
+        verificationFindings: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ]);
+    expect(deco.structuralBadges).toHaveLength(1);
+    expect(deco.structuralBadges[0]?.label).toBe('Split ¶');
+  });
+
+  it('satisfies fast-check zero-throw and zero-edit zero-op property across 200 grammar docs', () => {
+    const docArb = fc
+      .array(fc.constantFrom(...GRAMMAR_FRAGMENTS), { minLength: 0, maxLength: 18 })
+      .map((parts) => parts.join(''));
+
+    fc.assert(
+      fc.property(docArb, (doc) => {
+        const proj = projectLatexToDoc(doc);
+        const ops = diffProjectedBlocksToSourceOps(doc, 'prop.tex', proj, proj.doc);
+        expect(ops).toEqual([]);
+      }),
+      { numRuns: 200 },
+    );
+  });
+
+  it('projects methods.tex (< 50 KB) in under 15 ms', () => {
+    const methods = fs.readFileSync(
+      path.join(FIXTURES_DIR, 'basic-paper', 'sections', 'methods.tex'),
+      'utf8',
+    );
+    // Warmup
+    projectLatexToDoc(methods);
+    const t0 = performance.now();
+    projectLatexToDoc(methods);
+    const dt = performance.now() - t0;
+    console.info(`[perf] projectLatexToDoc methods.tex=${dt.toFixed(2)}ms`);
+    expect(dt).toBeLessThan(15);
+  });
+});
