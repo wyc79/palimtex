@@ -1,0 +1,208 @@
+import { execFileSync, spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  LockError,
+  canonicalJson,
+  initProject,
+  nextId,
+  projectState,
+  readEvents,
+  transact,
+  verifyChain,
+} from '@palimtex/core';
+
+const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
+const CORE_DIST = fileURLToPath(new URL('../dist/index.js', import.meta.url));
+
+const tempDirs: string[] = [];
+
+function makeTempProject(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-evt-'));
+  tempDirs.push(dir);
+  fs.writeFileSync(path.join(dir, 'main.tex'), '\\documentclass{article}\n');
+  initProject(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const d = tempDirs.pop()!;
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+describe('event log, locking, and state projector', () => {
+  it('serializes canonical JSON deterministically regardless of key order', () => {
+    expect(canonicalJson({ b: 1, a: { d: 4, c: 3 }, u: undefined })).toBe(
+      canonicalJson({ a: { c: 3, d: 4 }, b: 1 }),
+    );
+  });
+
+  it('appends events, verifies hash chain, and projects round state', () => {
+    const root = makeTempProject();
+    const actor = { kind: 'human' as const, name: 'alice' };
+
+    const batch1 = transact(root, actor, (state) => {
+      const roundId = nextId(state, 'round');
+      expect(roundId).toBe('R001');
+      expect(nextId(state, 'comment')).toBe('C001');
+      expect(nextId(state, 'revision')).toBe('REV-001');
+      expect(nextId(state, 'batch')).toBe('BATCH-001');
+      expect(nextId(state, 'anchor')).toBe('ANC-0001');
+      expect(nextId(state, 'session')).toBe('SES-001');
+      return [
+        { type: 'project.initialized', payload: { rootTex: 'main.tex' } },
+        { type: 'round.started', payload: { roundId, name: 'Initial review' } },
+      ];
+    });
+    expect(batch1).toHaveLength(2);
+    expect(batch1[0]?.seq).toBe(1);
+    expect(batch1[0]?.eventId).toBe('EVT-000001');
+    expect(batch1[1]?.seq).toBe(2);
+
+    transact(root, actor, (state) => [
+      { type: 'round.completed', payload: { roundId: state.activeRoundId, gitCommit: 'abc123' } },
+      // Forward-compat unknown event type should be ignored cleanly by projector.
+      { type: 'future.custom_event', payload: { x: 1 } },
+    ]);
+
+    const { events, truncatedTail } = readEvents(root);
+    expect(truncatedTail).toBe(false);
+    expect(events).toHaveLength(4);
+    expect(verifyChain(events)).toEqual({ ok: true });
+
+    const state = projectState(events);
+    expect(state.initialized).toBe(true);
+    expect(state.rootTex).toBe('main.tex');
+    expect(state.activeRoundId).toBeUndefined();
+    expect(state.rounds.get('R001')).toMatchObject({
+      roundId: 'R001',
+      status: 'completed',
+      gitCommit: 'abc123',
+    });
+
+    // Tamper detection
+    const tampered = events.map((e, idx) =>
+      idx === 1 ? { ...e, payload: { ...e.payload, name: 'tampered' } } : e,
+    );
+    expect(verifyChain(tampered)).toEqual({ ok: false, badSeq: 2 });
+  });
+
+  it('tolerates a truncated final line without newline and rejects mid-file corruption', () => {
+    const root = makeTempProject();
+    const actor = { kind: 'system' as const, name: 'test' };
+    transact(root, actor, () => [
+      { type: 'project.initialized', payload: { rootTex: 'main.tex' } },
+    ]);
+
+    const eventsPath = path.join(root, 'palimtex', 'history', 'events.jsonl');
+    fs.appendFileSync(eventsPath, '{"schemaVersion":1,"seq":2,"trun');
+
+    const res = readEvents(root);
+    expect(res.truncatedTail).toBe(true);
+    expect(res.events).toHaveLength(1);
+
+    // Mid-file corrupt line (terminated with newline) must throw.
+    fs.appendFileSync(eventsPath, 'cated\n');
+    expect(() => readEvents(root)).toThrow();
+  });
+
+  it('recovers stale lock left by dead pid and fails with LockError when held by live pid', () => {
+    const root = makeTempProject();
+    const lockPath = path.join(root, 'palimtex', 'state', 'events.lock');
+
+    // Fake dead pid
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 999999, at: new Date().toISOString() }));
+    const created = transact(root, { kind: 'system', name: 'test' }, () => [
+      { type: 'project.initialized', payload: { rootTex: 'main.tex' } },
+    ]);
+    expect(created).toHaveLength(1);
+
+    // Live pid (current process) holding lock -> LockError after short timeout
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    expect(() =>
+      transact(
+        root,
+        { kind: 'system', name: 'test' },
+        () => [{ type: 'round.started', payload: { roundId: 'R001' } }],
+        { timeoutMs: 80, staleMs: 30_000 },
+      ),
+    ).toThrowError(LockError);
+    fs.unlinkSync(lockPath);
+  });
+
+  it('maintains contiguous seq and valid hash chain across 4 concurrent worker processes', async () => {
+    execFileSync('npx', ['tsc', '-b', 'packages/core'], { cwd: REPO_ROOT, stdio: 'pipe' });
+
+    const root = makeTempProject();
+    const workerPath = path.join(root, 'worker.mjs');
+    fs.writeFileSync(
+      workerPath,
+      [
+        `import { transact } from ${JSON.stringify(CORE_DIST)};`,
+        'const [root, workerId, countStr] = process.argv.slice(2);',
+        'const count = Number(countStr);',
+        'for (let i = 0; i < count; i++) {',
+        '  transact(root, { kind: "agent", name: workerId }, (state) => [{',
+        '    type: "round.started",',
+        '    payload: { roundId: `R${String(state.counters.round + 1).padStart(3, "0")}`, workerId, i },',
+        '  }]);',
+        '}',
+      ].join('\n'),
+    );
+
+    const runWorker = (id: string) =>
+      new Promise<void>((resolve, reject) => {
+        const child = spawn(process.execPath, [workerPath, root, id, '25'], {
+          stdio: 'pipe',
+        });
+        let stderr = '';
+        child.stderr.on('data', (chunk) => {
+          stderr += String(chunk);
+        });
+        child.on('exit', (code) => {
+          if (code === 0) resolve();
+          else reject(new Error(`Worker ${id} exited with ${code}: ${stderr}`));
+        });
+      });
+
+    await Promise.all([runWorker('w1'), runWorker('w2'), runWorker('w3'), runWorker('w4')]);
+
+    const { events, truncatedTail } = readEvents(root);
+    expect(truncatedTail).toBe(false);
+    expect(events).toHaveLength(100);
+    expect(events.map((e) => e.seq)).toEqual(Array.from({ length: 100 }, (_, i) => i + 1));
+    expect(verifyChain(events)).toEqual({ ok: true });
+  }, 15_000);
+
+  it('replays 2,000 events in under 50 ms', () => {
+    const root = makeTempProject();
+    const actor = { kind: 'system' as const, name: 'bench' };
+    transact(root, actor, () => {
+      const drafts = [];
+      for (let i = 0; i < 2000; i++) {
+        drafts.push({
+          type: i % 2 === 0 ? 'round.started' : 'round.completed',
+          payload: { roundId: `R${String(Math.floor(i / 2) + 1).padStart(3, '0')}` },
+        });
+      }
+      return drafts;
+    });
+
+    const { events } = readEvents(root);
+    expect(events).toHaveLength(2000);
+
+    // Warmup + timed replay
+    projectState(events);
+    const t0 = performance.now();
+    const state = projectState(events);
+    const elapsed = performance.now() - t0;
+
+    expect(state.rounds.size).toBe(1000);
+    expect(elapsed).toBeLessThan(50);
+  });
+});
