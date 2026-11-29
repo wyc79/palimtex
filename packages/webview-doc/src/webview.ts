@@ -2,7 +2,7 @@ import 'katex/dist/katex.min.css';
 import './styles.css';
 import katex from 'katex';
 import type { Node as PMNode } from 'prosemirror-model';
-import { EditorState, Plugin, PluginKey } from 'prosemirror-state';
+import { EditorState, Plugin, PluginKey, TextSelection } from 'prosemirror-state';
 import { DecorationSet, EditorView, type NodeView } from 'prosemirror-view';
 import type { BatchConflict, Comment, Revision, RevisionBatch } from '@palimtex/core';
 import {
@@ -19,6 +19,7 @@ import {
   buildDeterministicReplaceAction,
   buildRevisionCards,
   resolveSelectionToSourceRange,
+  resolveSourceRangeToPmRange,
 } from './popover.js';
 import {
   type ProjectionResult,
@@ -405,6 +406,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
   figBtn.type = 'button';
   figBtn.textContent = '+ Figure';
 
+  const draftBadge = document.createElement('span');
+  draftBadge.className = 'palimtex-draft-pill';
+  draftBadge.textContent = 'Tracking draft...';
+
   const spacer = document.createElement('div');
   spacer.className = 'palimtex-toolbar-spacer';
 
@@ -421,6 +426,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     undoBtn,
     redoBtn,
     figBtn,
+    draftBadge,
     spacer,
     rawBtn,
   );
@@ -545,13 +551,23 @@ export function mountDocumentWebview(container: HTMLElement): void {
       key: suggestionPluginKey,
       state: {
         init(_cfg, state) {
-          return buildSuggestionDecorations(state.doc, currentRevisions, currentViewMode)
-            .decorationSet;
+          return buildSuggestionDecorations(
+            state.doc,
+            currentRevisions,
+            currentViewMode,
+            currentProj,
+            currentRelPath || undefined,
+          ).decorationSet;
         },
         apply(tr, oldSet, _oldState, newState) {
           if (tr.docChanged || tr.getMeta(suggestionPluginKey)) {
-            return buildSuggestionDecorations(newState.doc, currentRevisions, currentViewMode)
-              .decorationSet;
+            return buildSuggestionDecorations(
+              newState.doc,
+              currentRevisions,
+              currentViewMode,
+              currentProj,
+              currentRelPath || undefined,
+            ).decorationSet;
           }
           return oldSet.map(tr.mapping, tr.doc);
         },
@@ -564,15 +580,46 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }),
   ];
 
-  const resetViewToCanonical = () => {
+  const resetViewToCanonical = (targetSourceOffset?: number) => {
+    const prevScrollTop = editorPane.scrollTop;
+    const hadFocus = view.hasFocus();
+    let desiredSourceOffset = targetSourceOffset;
+    if (desiredSourceOffset === undefined && currentRelPath && !currentProj.isEmptyPlaceholder) {
+      const sel = view.state.selection;
+      const mapped = resolveSelectionToSourceRange(
+        currentProj,
+        currentSource,
+        currentRelPath,
+        sel.from,
+        sel.to,
+      );
+      if (mapped) desiredSourceOffset = mapped.to;
+    }
+
     currentProj = projectLatexToDoc(currentSource);
-    view.updateState(
-      EditorState.create({
-        schema: palimtexSchema,
-        doc: currentProj.doc,
-        plugins: createPlugins(),
-      }),
-    );
+    let nextState = EditorState.create({
+      schema: palimtexSchema,
+      doc: currentProj.doc,
+      plugins: createPlugins(),
+    });
+
+    if (desiredSourceOffset !== undefined && !currentProj.isEmptyPlaceholder) {
+      const pmTarget = resolveSourceRangeToPmRange(
+        currentProj,
+        desiredSourceOffset,
+        desiredSourceOffset,
+      );
+      if (pmTarget) {
+        const clamped = Math.max(0, Math.min(pmTarget.from, nextState.doc.content.size));
+        nextState = nextState.apply(
+          nextState.tr.setSelection(TextSelection.near(nextState.doc.resolve(clamped))),
+        );
+      }
+    }
+
+    view.updateState(nextState);
+    editorPane.scrollTop = prevScrollTop;
+    if (hadFocus) view.focus();
   };
 
   const initSuggestingController = () => {
@@ -585,7 +632,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
           batchName: draft.batchName,
           revisions: [{ sourceOps: draft.sourceOps, explanation: draft.explanation }],
         });
-        resetViewToCanonical();
       },
     });
   };
@@ -595,6 +641,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       clearTimeout(suggestFlushTimer);
       suggestFlushTimer = null;
     }
+    draftBadge.style.display = 'none';
     if (!suggestingController || currentMode !== 'suggesting') return;
     const ops = diffProjectedBlocksToSourceOps(
       currentSource,
@@ -606,11 +653,48 @@ export function mountDocumentWebview(container: HTMLElement): void {
       suggestingController.flushDraft();
       return;
     }
+
+    const nowIso = new Date().toISOString();
+    const optimisticDrafts: Revision[] = ops.map((op, idx) => ({
+      revisionId: `DRAFT-${Date.now()}-${idx}`,
+      batchId: 'BATCH-DRAFT',
+      commentIds: [],
+      dependsOnRevisionIds: [],
+      sourceOps: [op],
+      assetOps: [],
+      status: 'draft',
+      explanation: `Suggested ${op.kind} in ${currentRelPath}`,
+      citedHistoryIds: [],
+      verificationFindings: [],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    }));
+
     for (const op of ops) {
       suggestingController.recordEdit(op.from, op.to, op.replacement, op.kind);
       suggestingController.flushDraft();
     }
-    resetViewToCanonical();
+
+    currentRevisions = [
+      ...currentRevisions.filter((r) => !r.revisionId.startsWith('DRAFT-')),
+      ...optimisticDrafts,
+    ];
+    const lastOp = ops[ops.length - 1];
+    resetViewToCanonical(lastOp ? lastOp.to : undefined);
+    refreshCardsRail();
+  };
+
+  const focusRevisionInEditor = (revisionId: string) => {
+    const matches = editorHost.querySelectorAll<HTMLElement>(
+      `[data-revision-id="${CSS.escape(revisionId)}"]`,
+    );
+    const first = matches[0];
+    if (!first) return;
+    first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    matches.forEach((node) => {
+      node.classList.add('palimtex-rev-focus');
+      setTimeout(() => node.classList.remove('palimtex-rev-focus'), 1500);
+    });
   };
 
   const refreshCardsRail = () => {
@@ -662,6 +746,38 @@ export function mountDocumentWebview(container: HTMLElement): void {
         el.appendChild(exp);
       }
 
+      const diffBox = document.createElement('div');
+      diffBox.className = 'palimtex-card-diff';
+      let hasDiff = false;
+      for (const rev of card.revisions) {
+        for (const op of rev.sourceOps) {
+          if (op.expectedOriginal) {
+            const delSpan = document.createElement('span');
+            delSpan.className = 'palimtex-diff-del';
+            delSpan.textContent = `- ${op.expectedOriginal}`;
+            diffBox.appendChild(delSpan);
+            hasDiff = true;
+          }
+          if (op.replacement) {
+            const insSpan = document.createElement('span');
+            insSpan.className = 'palimtex-diff-ins';
+            insSpan.textContent = `+ ${op.replacement}`;
+            diffBox.appendChild(insSpan);
+            hasDiff = true;
+          }
+        }
+      }
+      if (hasDiff) {
+        el.appendChild(diffBox);
+      }
+
+      el.style.cursor = 'pointer';
+      el.addEventListener('click', (e) => {
+        if ((e.target as HTMLElement).closest('button')) return;
+        const targetId = card.revisionIds[0];
+        if (targetId) focusRevisionInEditor(targetId);
+      });
+
       if (card.citedHistoryIds.length > 0) {
         const cited = document.createElement('div');
         cited.style.fontSize = '11px';
@@ -681,12 +797,19 @@ export function mountDocumentWebview(container: HTMLElement): void {
       const actions = document.createElement('div');
       actions.className = 'palimtex-card-actions';
 
+      const disableCardButtons = () => {
+        actions.querySelectorAll('button').forEach((btn) => {
+          btn.disabled = true;
+        });
+      };
+
       if (card.canAcceptSingle) {
         const acc = document.createElement('button');
         acc.type = 'button';
         acc.className = 'primary';
         acc.textContent = 'Accept';
         acc.addEventListener('click', () => {
+          disableCardButtons();
           flushSuggestingNow();
           vscode?.postMessage({ type: 'revision.accept', revisionIds: card.revisionIds });
         });
@@ -697,6 +820,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         accGrp.className = 'primary';
         accGrp.textContent = `Accept Group (${card.revisionIds.length})`;
         accGrp.addEventListener('click', () => {
+          disableCardButtons();
           flushSuggestingNow();
           vscode?.postMessage({ type: 'revision.accept', revisionIds: card.revisionIds });
         });
@@ -708,6 +832,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         accBatch.type = 'button';
         accBatch.textContent = `Accept Batch (${card.batchPendingRevisionIds.length})`;
         accBatch.addEventListener('click', () => {
+          disableCardButtons();
           flushSuggestingNow();
           vscode?.postMessage({ type: 'batch.accept', batchId: card.batchId });
         });
@@ -718,11 +843,16 @@ export function mountDocumentWebview(container: HTMLElement): void {
       rej.type = 'button';
       rej.textContent = card.canAcceptGroup ? 'Reject Group' : 'Reject';
       rej.addEventListener('click', () => {
+        disableCardButtons();
         for (const revId of card.revisionIds) {
           vscode?.postMessage({ type: 'revision.reject', revisionId: revId });
         }
       });
       actions.appendChild(rej);
+
+      if (card.revisionIds.some((id) => id.startsWith('DRAFT-'))) {
+        disableCardButtons();
+      }
 
       el.appendChild(actions);
       cardsRail.appendChild(el);
@@ -874,6 +1004,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
             vscode?.postMessage({ type: 'edit.applyOps', ops });
           }
         } else if (currentMode === 'suggesting') {
+          draftBadge.style.display = 'inline-block';
           if (suggestFlushTimer) clearTimeout(suggestFlushTimer);
           suggestFlushTimer = setTimeout(() => {
             flushSuggestingNow();

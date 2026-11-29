@@ -50,8 +50,10 @@ export {
   buildDeterministicReplaceAction,
   buildRevisionCards,
   resolveSelectionToSourceRange,
+  resolveSourceRangeToPmRange,
   type CommentPopoverAction,
   type ReplacePopoverAction,
+  type ResolvedPmRange,
   type ResolvedSelectionRange,
   type RevisionCardModel,
 } from './popover.js';
