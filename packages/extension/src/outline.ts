@@ -15,36 +15,64 @@ function extractHeadingTitle(raw: string): string {
   return raw.trim();
 }
 
+function extractOutlineEntry(absRoot: string, relPath: string): OutlineFile | null {
+  const absFile = path.join(absRoot, relPath);
+  if (!fs.existsSync(absFile)) return null;
+  const text = fs.readFileSync(absFile, 'utf8');
+  const blocks = partition(text);
+  const headings: OutlineHeading[] = [];
+  for (const block of blocks) {
+    if (block.kind === 'heading') {
+      headings.push({
+        level: block.meta.level ?? 1,
+        title: extractHeadingTitle(block.raw),
+        from: block.from,
+        to: block.to,
+      });
+    }
+  }
+  return {
+    relPath: relPath.split(path.sep).join('/'),
+    headings,
+  };
+}
+
 /**
  * Build an ordered manuscript outline (`\input`/`\include`/`\subfile` tree + section headings)
- * for cross-file navigation from the per-file Document View.
+ * for cross-file navigation from the per-file Document View. Falls back to `fallbackRootRelPath`
+ * when a folder has multiple standalone roots or no initialized `palimtex/` metadata.
  */
-export function buildManuscriptOutline(projectRoot: string): OutlineFile[] {
+export function buildManuscriptOutline(
+  projectRoot: string,
+  fallbackRootRelPath?: string,
+): OutlineFile[] {
   const absRoot = path.resolve(projectRoot);
-  const { rootTex } = discoverRootTex(absRoot);
-  const graph = buildTexGraph(absRoot, rootTex);
+  let rootTex: string | undefined;
+  try {
+    rootTex = discoverRootTex(absRoot).rootTex;
+  } catch {
+    rootTex = fallbackRootRelPath;
+  }
 
   const outline: OutlineFile[] = [];
-  for (const file of graph.files) {
-    const absFile = path.join(absRoot, file.relPath);
-    if (!fs.existsSync(absFile)) continue;
-    const text = fs.readFileSync(absFile, 'utf8');
-    const blocks = partition(text);
-    const headings: OutlineHeading[] = [];
-    for (const block of blocks) {
-      if (block.kind === 'heading') {
-        headings.push({
-          level: block.meta.level ?? 1,
-          title: extractHeadingTitle(block.raw),
-          from: block.from,
-          to: block.to,
-        });
+  if (rootTex) {
+    try {
+      const graph = buildTexGraph(absRoot, rootTex);
+      for (const file of graph.files) {
+        const entry = extractOutlineEntry(absRoot, file.relPath);
+        if (entry) outline.push(entry);
       }
+    } catch {
+      // Fall through to single-file fallback below.
     }
-    outline.push({
-      relPath: file.relPath,
-      headings,
-    });
+  }
+
+  if (fallbackRootRelPath) {
+    const normFallback = fallbackRootRelPath.split(path.sep).join('/');
+    if (!outline.some((entry) => entry.relPath === normFallback)) {
+      const entry = extractOutlineEntry(absRoot, fallbackRootRelPath);
+      if (entry) outline.unshift(entry);
+    }
   }
 
   return outline;

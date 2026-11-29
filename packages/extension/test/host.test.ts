@@ -173,4 +173,23 @@ describe('extension host pure core helpers (T2.1)', () => {
     expect(state.revisions.get('REV-001')?.status).toBe('conflicting');
     expect(state.revisions.get('REV-002')?.status).toBe('pending');
   });
+
+  it('falls back to fallbackRootRelPath when building outline in an uninitialized multi-root folder', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-multiroot-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(
+      path.join(dir, 'main_revised.tex'),
+      '\\documentclass{article}\n\\begin{document}\n\\section{Main Intro}\nHello.\n\\end{document}\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'supp_revised.tex'),
+      '\\documentclass{article}\n\\begin{document}\n\\section{Appendix}\nSupp.\n\\end{document}\n',
+      'utf8',
+    );
+
+    const outline = buildManuscriptOutline(dir, 'main_revised.tex');
+    expect(outline.map((f) => f.relPath)).toEqual(['main_revised.tex']);
+    expect(outline[0]?.headings.map((h) => h.title)).toEqual(['Main Intro']);
+  });
 });

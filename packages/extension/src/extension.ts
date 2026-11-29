@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
+  type ProjectedState,
   type SourceOp,
   acceptRevisions,
   createComment,
+  createInitialState,
   detectOverlappingComments,
   detectRevisionConflicts,
   findProjectRoot,
@@ -87,7 +89,12 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
   ): HostToWebviewMessage {
     const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
     const text = document.getText();
-    const state = readCurrentState(projectRoot);
+    let state: ProjectedState;
+    try {
+      state = readCurrentState(projectRoot);
+    } catch {
+      state = createInitialState();
+    }
     const comments = [...state.comments.values()];
     const revisions = [...state.revisions.values()];
     const batches = [...state.batches.values()];
@@ -97,9 +104,12 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     ];
     let outline: ReturnType<typeof buildManuscriptOutline> = [];
     try {
-      outline = buildManuscriptOutline(projectRoot);
+      outline = buildManuscriptOutline(projectRoot, relPath);
     } catch {
       outline = [];
+    }
+    if (!outline.some((entry) => entry.relPath === relPath)) {
+      outline.unshift({ relPath, headings: [] });
     }
 
     return {
@@ -163,7 +173,6 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
         vscode.Uri.file(projectRoot),
       ],
     };
-    webviewPanel.webview.html = this.buildHtml(webviewPanel.webview);
 
     const record = { panel: webviewPanel, document, projectRoot, relPath };
     this.webviews.add(record);
@@ -419,6 +428,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       changeDocSub.dispose();
       msgSub.dispose();
     });
+
+    webviewPanel.webview.html = this.buildHtml(webviewPanel.webview);
   }
 
   dispose(): void {
