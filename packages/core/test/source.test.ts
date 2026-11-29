@@ -1,0 +1,298 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+import {
+  OpError,
+  applyOps,
+  invertOp,
+  makeOp,
+  partition,
+  rebaseOp,
+  tokenizeInline,
+  validateOp,
+} from '@palimtex/core';
+
+const FIXTURES_DIR = fileURLToPath(new URL('../../../tests/fixtures', import.meta.url));
+
+function collectTexFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...collectTexFiles(full));
+    } else if (entry.isFile() && entry.name.endsWith('.tex')) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function assertPartitionInvariants(source: string) {
+  const blocks = partition(source);
+  if (source.length === 0) {
+    expect(blocks).toEqual([]);
+    return blocks;
+  }
+  expect(blocks[0]?.from).toBe(0);
+  expect(blocks[blocks.length - 1]?.to).toBe(source.length);
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i]!;
+    expect(b.raw).toBe(source.slice(b.from, b.to));
+    if (i > 0) {
+      expect(b.from).toBe(blocks[i - 1]!.to);
+    }
+  }
+  expect(blocks.map((b) => b.raw).join('')).toBe(source);
+  return blocks;
+}
+
+function assertTokenInvariants(text: string, baseOffset = 0) {
+  const tokens = tokenizeInline(text, baseOffset);
+  if (text.length === 0) {
+    expect(tokens).toEqual([]);
+    return tokens;
+  }
+  expect(tokens[0]?.from).toBe(baseOffset);
+  expect(tokens[tokens.length - 1]?.to).toBe(baseOffset + text.length);
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    expect(t.raw).toBe(text.slice(t.from - baseOffset, t.to - baseOffset));
+    if (i > 0) {
+      expect(t.from).toBe(tokens[i - 1]!.to);
+    }
+  }
+  expect(tokens.map((t) => t.raw).join('')).toBe(text);
+  return tokens;
+}
+
+const LATEX_FRAGMENTS = [
+  '\\documentclass{article}\n\\begin{document}\n',
+  '\\end{document}\n',
+  '\\section{Intro}\n',
+  '\\subsection*{Multi\nline title}\n',
+  'Plain prose with \\textbf{bold} and \\emph{italic} and 99\\% accuracy.\n',
+  'CJK 中文测试 🧪 with $\\alpha + \\beta$ and \\cite[p.~1]{a,b} and \\ref{sec:1}.\n',
+  '\\begin{itemize}\n  \\item One\n  \\item Two\n\\end{itemize}\n',
+  '\\begin{equation}\nE = mc^2\n\\end{equation}\n',
+  '\\begin{verbatim}\n% not a comment \\begin{verbatim}\n\\end{verbatim}\n',
+  '\\begin{itemize}\n  \\item unclosed list\n',
+  '$$\nx = y\n$$\n',
+  '\\[\na = b\n',
+  '% comment line\n',
+  '\\input{sections/methods}\n',
+  'Unbalanced { brace line.\n',
+  '\n',
+  '\r\n',
+];
+
+describe('LaTeX block partitioner, inline tokenizer, and SourceOp', () => {
+  it('partitions every .tex fixture losslessly and contiguously', () => {
+    const files = collectTexFiles(FIXTURES_DIR);
+    expect(files.length).toBeGreaterThanOrEqual(9);
+    for (const file of files) {
+      const content = fs.readFileSync(file, 'utf8');
+      const blocks = assertPartitionInvariants(content);
+      for (const b of blocks) {
+        assertTokenInvariants(b.raw, b.from);
+      }
+    }
+  });
+
+  it('extracts expected block kinds from basic-paper methods.tex and results.tex', () => {
+    const methods = fs.readFileSync(
+      path.join(FIXTURES_DIR, 'basic-paper', 'sections', 'methods.tex'),
+      'utf8',
+    );
+    const methodBlocks = assertPartitionInvariants(methods);
+    const kinds = methodBlocks.map((b) => b.kind);
+    expect(kinds).toContain('heading');
+    expect(kinds).toContain('command');
+    expect(kinds).toContain('paragraph');
+    expect(kinds).toContain('list');
+    expect(kinds).toContain('raw');
+
+    const rawEnvs = methodBlocks.filter((b) => b.kind === 'raw').map((b) => b.meta.envName);
+    expect(rawEnvs).toEqual(['equation', 'align', 'proofsketch']);
+
+    const results = fs.readFileSync(
+      path.join(FIXTURES_DIR, 'basic-paper', 'sections', 'results.tex'),
+      'utf8',
+    );
+    const resultBlocks = assertPartitionInvariants(results);
+    expect(resultBlocks.some((b) => b.kind === 'figure' && b.meta.envName === 'figure')).toBe(true);
+    expect(resultBlocks.some((b) => b.kind === 'raw' && b.meta.envName === 'table')).toBe(true);
+  });
+
+  it('flags malformed blocks without throwing on malformed fixture', () => {
+    const malformed = fs.readFileSync(path.join(FIXTURES_DIR, 'malformed', 'main.tex'), 'utf8');
+    const blocks = assertPartitionInvariants(malformed);
+    const flagged = blocks.filter((b) => b.meta.malformed);
+    expect(flagged.length).toBeGreaterThanOrEqual(2);
+    expect(flagged.some((b) => b.kind === 'paragraph')).toBe(true);
+    expect(flagged.some((b) => b.kind === 'raw' && b.meta.envName === 'itemize')).toBe(true);
+  });
+
+  it('tokenizes inline math, citations, refs, labels, formatting, escapes, comments, and macros', () => {
+    const line =
+      'See \\cite[Ch.~1]{lamport1994,knuth1984} and \\eqref{eq:1} \\label{l1} \\textbf{bold} 50\\% $x+y$ \\(a\\) \\method{} % end';
+    const tokens = assertTokenInvariants(line, 100);
+    const byKind = new Map(tokens.map((t) => [t.kind, t]));
+    expect(byKind.get('cite')?.meta?.keys).toEqual(['lamport1994', 'knuth1984']);
+    expect(byKind.get('ref')?.meta?.target).toBe('eq:1');
+    expect(byKind.get('label')?.meta?.target).toBe('l1');
+    const fmt = byKind.get('format');
+    expect(fmt?.meta?.command).toBe('textbf');
+    expect(line.slice(fmt!.meta!.innerFrom! - 100, fmt!.meta!.innerTo! - 100)).toBe('bold');
+    expect(byKind.get('escape')?.raw).toBe('\\%');
+    expect(byKind.get('macro')?.raw).toBe('\\method{}');
+    expect(byKind.get('comment')?.raw).toBe('% end');
+    expect(tokens.filter((t) => t.kind === 'math').map((t) => t.raw)).toEqual(['$x+y$', '\\(a\\)']);
+  });
+
+  it('handles CRLF strings losslessly', () => {
+    const crlf = '\\section{Title}\r\n\r\nFirst line.\r\nSecond line.\r\n';
+    const blocks = assertPartitionInvariants(crlf);
+    expect(blocks.map((b) => b.kind)).toEqual(['heading', 'blank', 'paragraph']);
+  });
+
+  it('satisfies fast-check lossless and contiguity properties on random full-unicode strings', () => {
+    fc.assert(
+      fc.property(fc.string({ unit: 'binary' }), (s) => {
+        assertPartitionInvariants(s);
+        assertTokenInvariants(s, 7);
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  it('satisfies fast-check lossless and contiguity properties on grammar-built LaTeX documents', () => {
+    const docArb = fc
+      .array(fc.constantFrom(...LATEX_FRAGMENTS), { minLength: 0, maxLength: 25 })
+      .map((parts) => parts.join(''));
+
+    fc.assert(
+      fc.property(docArb, (doc) => {
+        const blocks = assertPartitionInvariants(doc);
+        for (const b of blocks) {
+          assertTokenInvariants(b.raw, b.from);
+        }
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  it('satisfies fast-check invertibility and rebase properties on SourceOp', () => {
+    fc.assert(
+      fc.property(
+        fc.string({ minLength: 1, maxLength: 120 }),
+        fc.string({ minLength: 0, maxLength: 40 }),
+        fc.string({ minLength: 1, maxLength: 40 }),
+        (base, replacement, prefixInsert) => {
+          const a = Math.floor(base.length / 4);
+          const b = Math.max(a, Math.floor((base.length * 3) / 4));
+          const op = makeOp(base, 'sections/a.tex', a, b, replacement, 'replace');
+          expect(validateOp(base, op)).toEqual({ ok: true, stale: false });
+
+          const after = applyOps(base, [op]);
+          const inv = invertOp(base, op);
+          expect(applyOps(after, [inv])).toBe(base);
+
+          // Unique prefix avoids accidental duplicate matches in short random strings.
+          const marker = `<<UNIQUE-${prefixInsert}>>`;
+          const shifted = marker + base;
+          const rebased = rebaseOp(shifted, op);
+          if (op.contextPrefix.length + op.expectedOriginal.length + op.contextSuffix.length > 0) {
+            if (rebased.status === 'rebased') {
+              expect(shifted.slice(rebased.op!.from, rebased.op!.to)).toBe(op.expectedOriginal);
+            } else {
+              expect(['valid', 'ambiguous']).toContain(rebased.status);
+            }
+          }
+        },
+      ),
+      { numRuns: 500 },
+    );
+  });
+
+  it('validates, detects overlaps/stale hashes, and rebases SourceOps deterministically', () => {
+    const text =
+      'Introductory sentence with unique anchor phrase for testing. Second sentence follows here.';
+    const idx = text.indexOf('unique anchor phrase');
+    const op = makeOp(
+      text,
+      'sections/intro.tex',
+      idx,
+      idx + 'unique anchor phrase'.length,
+      'revised phrase',
+      'replace',
+    );
+
+    // Non-overlapping edit at the end keeps exact range valid with stale=true
+    const appended = `${text} Extra tail.`;
+    expect(validateOp(appended, op)).toEqual({ ok: true, stale: true });
+    expect(rebaseOp(appended, op)).toMatchObject({ status: 'valid', confidence: 1.0 });
+
+    // Inserting before shifts range -> rebased with 0.95 confidence
+    const prepended = `New leading paragraph.\n\n${text}`;
+    const r = rebaseOp(prepended, op);
+    expect(r.status).toBe('rebased');
+    expect(r.confidence).toBe(0.95);
+    expect(prepended.slice(r.op!.from, r.op!.to)).toBe('unique anchor phrase');
+
+    // Removing context while keeping >=8 char target unique -> 0.7 confidence
+    const strippedCtx =
+      'Completely different prefix. unique anchor phrase. Completely different suffix.';
+    const r2 = rebaseOp(strippedCtx, op);
+    expect(r2.status).toBe('rebased');
+    expect(r2.confidence).toBe(0.7);
+
+    // Duplicate target -> ambiguous
+    const dup = `${prepended} ${text}`;
+    expect(rebaseOp(dup, op).status).toBe('ambiguous');
+
+    // Missing target -> conflict
+    expect(rebaseOp('unrelated content', op).status).toBe('conflict');
+
+    // Overlapping ops throw OpError('overlap')
+    const op2 = makeOp(text, 'sections/intro.tex', idx + 2, idx + 8, 'x', 'replace');
+    expect(() => applyOps(text, [op, op2])).toThrowError(OpError);
+  });
+
+  it('partitions ~250 KB manuscript in under 50 ms median of 5 warm runs', () => {
+    const sectionFiles = [
+      'introduction.tex',
+      'related.tex',
+      'methods.tex',
+      'results.tex',
+      'discussion.tex',
+      'conclusion.tex',
+    ];
+    const combined = sectionFiles
+      .map((f) => fs.readFileSync(path.join(FIXTURES_DIR, 'basic-paper', 'sections', f), 'utf8'))
+      .join('\n');
+    const targetBytes = 250 * 1024;
+    const repeats = Math.ceil(targetBytes / Buffer.byteLength(combined, 'utf8'));
+    const largeDoc = Array.from({ length: repeats }, () => combined).join('\n');
+    expect(Buffer.byteLength(largeDoc, 'utf8')).toBeGreaterThanOrEqual(targetBytes);
+
+    // Warm up JIT
+    assertPartitionInvariants(largeDoc);
+
+    const times: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const t0 = performance.now();
+      const blocks = partition(largeDoc);
+      const dt = performance.now() - t0;
+      expect(blocks.length).toBeGreaterThan(100);
+      times.push(dt);
+    }
+    times.sort((a, b) => a - b);
+    const median = times[2]!;
+    console.info(
+      `[perf] partition ~250KB median=${median.toFixed(2)}ms (runs=${times.map((t) => t.toFixed(2)).join(', ')})`,
+    );
+    expect(median).toBeLessThan(50);
+  });
+});
