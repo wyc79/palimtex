@@ -1,6 +1,15 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type { Anchor } from '../anchors/index.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
+import type {
+  Comment,
+  CommentReply,
+  CommentStatus,
+  Revision,
+  RevisionBatch,
+  SessionRecord,
+} from '../revisions/types.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 
@@ -97,10 +106,11 @@ export interface ProjectedState {
   rootTex?: string;
   rounds: Map<string, RoundRecord>;
   activeRoundId?: string;
-  comments: Map<string, Record<string, unknown>>;
-  batches: Map<string, Record<string, unknown>>;
-  revisions: Map<string, Record<string, unknown>>;
-  sessions: Map<string, Record<string, unknown>>;
+  anchors: Map<string, Anchor>;
+  comments: Map<string, Comment>;
+  batches: Map<string, RevisionBatch>;
+  revisions: Map<string, Revision>;
+  sessions: Map<string, SessionRecord>;
   counters: ProjectedCounters;
 }
 
@@ -325,6 +335,62 @@ function parseNumericSuffix(id: unknown, prefix: string): number {
   return Number.isFinite(num) && num > 0 ? num : 0;
 }
 
+function recomputeBatchStatus(state: ProjectedState, batchId: string): void {
+  const batch = state.batches.get(batchId);
+  if (!batch || batch.revisionIds.length === 0) return;
+
+  let activeCount = 0;
+  let settledCount = 0;
+  for (const revId of batch.revisionIds) {
+    const rev = state.revisions.get(revId);
+    if (!rev) continue;
+    if (rev.status === 'accepted' || rev.status === 'rejected' || rev.status === 'superseded') {
+      settledCount += 1;
+    } else {
+      activeCount += 1;
+    }
+  }
+
+  if (settledCount === 0) {
+    batch.status = 'open';
+  } else if (activeCount === 0) {
+    batch.status = 'settled';
+  } else {
+    batch.status = 'partially_decided';
+  }
+}
+
+function syncCommentStatusFromRevisions(state: ProjectedState, comment: Comment, at: string): void {
+  if (comment.status === 'resolved' || comment.status === 'superseded') {
+    return;
+  }
+  const linked = comment.linkedRevisionIds
+    .map((id) => state.revisions.get(id))
+    .filter((r): r is Revision => r !== undefined);
+
+  const hasActive = linked.some(
+    (r) => r.status === 'pending' || r.status === 'draft' || r.status === 'conflicting',
+  );
+  const hasAccepted = linked.some((r) => r.status === 'accepted');
+
+  if (hasActive) {
+    if (
+      comment.status === 'open' ||
+      comment.status === 'reopened' ||
+      comment.status === 'needs_clarification'
+    ) {
+      comment.status = 'proposed';
+      comment.updatedAt = at;
+    }
+  } else if (hasAccepted) {
+    comment.status = 'addressed';
+    comment.updatedAt = at;
+  } else if (comment.status === 'proposed' || comment.status === 'addressed') {
+    comment.status = 'open';
+    comment.updatedAt = at;
+  }
+}
+
 type Reducer = (state: ProjectedState, event: PalimtexEvent) => void;
 
 const REDUCERS: Record<string, Reducer> = {
@@ -368,12 +434,227 @@ const REDUCERS: Record<string, Reducer> = {
       state.activeRoundId = undefined;
     }
   },
+  'comment.created': (state, event) => {
+    const raw = event.payload.comment as Comment | undefined;
+    if (!raw || typeof raw.commentId !== 'string') return;
+    const cNum = parseNumericSuffix(raw.commentId, 'C');
+    if (cNum > state.counters.comment) state.counters.comment = cNum;
+    const aNum = parseNumericSuffix(raw.anchor?.anchorId, 'ANC-');
+    if (aNum > state.counters.anchor) state.counters.anchor = aNum;
+
+    const comment: Comment = {
+      ...raw,
+      replies: [...(raw.replies ?? [])],
+      linkedRevisionIds: [...(raw.linkedRevisionIds ?? [])],
+      conflictsWithCommentIds: [...(raw.conflictsWithCommentIds ?? [])],
+    };
+    state.comments.set(comment.commentId, comment);
+    if (comment.anchor?.anchorId) {
+      state.anchors.set(comment.anchor.anchorId, comment.anchor);
+    }
+
+    for (const conflictId of comment.conflictsWithCommentIds) {
+      const other = state.comments.get(conflictId);
+      if (other && !other.conflictsWithCommentIds.includes(comment.commentId)) {
+        other.conflictsWithCommentIds.push(comment.commentId);
+      }
+    }
+  },
+  'comment.replied': (state, event) => {
+    const commentId = event.payload.commentId;
+    const reply = event.payload.reply as CommentReply | undefined;
+    if (typeof commentId !== 'string' || !reply) return;
+    const comment = state.comments.get(commentId);
+    if (!comment) return;
+    comment.replies.push(reply);
+    comment.updatedAt = event.at;
+    if (event.payload.needsClarification === true) {
+      comment.status = 'needs_clarification';
+    } else if (comment.status === 'needs_clarification' && event.actor.kind === 'human') {
+      comment.status = 'open';
+    }
+  },
+  'comment.status_changed': (state, event) => {
+    const commentId = event.payload.commentId;
+    const status = event.payload.status as CommentStatus | undefined;
+    if (typeof commentId !== 'string' || !status) return;
+    const comment = state.comments.get(commentId);
+    if (!comment) return;
+    comment.status = status;
+    comment.updatedAt = event.at;
+  },
+  'comment.superseded': (state, event) => {
+    const commentId = event.payload.commentId;
+    if (typeof commentId !== 'string') return;
+    const comment = state.comments.get(commentId);
+    if (!comment) return;
+    comment.status = 'superseded';
+    if (typeof event.payload.supersededByCommentId === 'string') {
+      comment.supersededByCommentId = event.payload.supersededByCommentId;
+    }
+    comment.updatedAt = event.at;
+  },
+  'comment.reopened': (state, event) => {
+    const commentId = event.payload.commentId;
+    if (typeof commentId !== 'string') return;
+    const comment = state.comments.get(commentId);
+    if (!comment) return;
+    comment.status = 'reopened';
+    comment.updatedAt = event.at;
+  },
+  'batch.created': (state, event) => {
+    const raw = event.payload.batch as RevisionBatch | undefined;
+    if (!raw || typeof raw.batchId !== 'string') return;
+    const bNum = parseNumericSuffix(raw.batchId, 'BATCH-');
+    if (bNum > state.counters.batch) state.counters.batch = bNum;
+    state.batches.set(raw.batchId, {
+      ...raw,
+      revisionIds: [...(raw.revisionIds ?? [])],
+    });
+  },
+  'revision.proposed': (state, event) => {
+    const raw = event.payload.revision as Revision | undefined;
+    if (!raw || typeof raw.revisionId !== 'string') return;
+    const rNum = parseNumericSuffix(raw.revisionId, 'REV-');
+    if (rNum > state.counters.revision) state.counters.revision = rNum;
+
+    const rev: Revision = {
+      ...raw,
+      commentIds: [...(raw.commentIds ?? [])],
+      dependsOnRevisionIds: [...(raw.dependsOnRevisionIds ?? [])],
+      sourceOps: [...(raw.sourceOps ?? [])],
+      assetOps: [...(raw.assetOps ?? [])],
+      citedHistoryIds: [...(raw.citedHistoryIds ?? [])],
+      verificationFindings: [...(raw.verificationFindings ?? [])],
+    };
+    state.revisions.set(rev.revisionId, rev);
+
+    const batch = state.batches.get(rev.batchId);
+    if (batch) {
+      if (!batch.revisionIds.includes(rev.revisionId)) {
+        batch.revisionIds.push(rev.revisionId);
+      }
+      recomputeBatchStatus(state, rev.batchId);
+    }
+
+    for (const cid of rev.commentIds) {
+      const comment = state.comments.get(cid);
+      if (comment) {
+        if (!comment.linkedRevisionIds.includes(rev.revisionId)) {
+          comment.linkedRevisionIds.push(rev.revisionId);
+        }
+        syncCommentStatusFromRevisions(state, comment, event.at);
+      }
+    }
+  },
+  'revision.accepted': (state, event) => {
+    const revisionId = event.payload.revisionId;
+    if (typeof revisionId !== 'string') return;
+    const rev = state.revisions.get(revisionId);
+    if (!rev) return;
+    rev.status = 'accepted';
+    rev.updatedAt = event.at;
+    rev.decision = {
+      outcome: 'accepted',
+      actor: event.actor,
+      reason: typeof event.payload.reason === 'string' ? event.payload.reason : undefined,
+      at: event.at,
+    };
+    recomputeBatchStatus(state, rev.batchId);
+    for (const cid of rev.commentIds) {
+      const comment = state.comments.get(cid);
+      if (comment) {
+        syncCommentStatusFromRevisions(state, comment, event.at);
+      }
+    }
+  },
+  'revision.rejected': (state, event) => {
+    const revisionId = event.payload.revisionId;
+    if (typeof revisionId !== 'string') return;
+    const rev = state.revisions.get(revisionId);
+    if (!rev) return;
+    rev.status = 'rejected';
+    rev.updatedAt = event.at;
+    rev.decision = {
+      outcome: 'rejected',
+      actor: event.actor,
+      reason: typeof event.payload.reason === 'string' ? event.payload.reason : undefined,
+      at: event.at,
+    };
+    recomputeBatchStatus(state, rev.batchId);
+    for (const cid of rev.commentIds) {
+      const comment = state.comments.get(cid);
+      if (comment) {
+        syncCommentStatusFromRevisions(state, comment, event.at);
+      }
+    }
+  },
+  'revision.superseded': (state, event) => {
+    const revisionId = event.payload.revisionId;
+    if (typeof revisionId !== 'string') return;
+    const rev = state.revisions.get(revisionId);
+    if (!rev) return;
+    rev.status = 'superseded';
+    rev.updatedAt = event.at;
+    rev.decision = {
+      outcome: 'superseded',
+      actor: event.actor,
+      reason: typeof event.payload.reason === 'string' ? event.payload.reason : undefined,
+      at: event.at,
+    };
+    recomputeBatchStatus(state, rev.batchId);
+    for (const cid of rev.commentIds) {
+      const comment = state.comments.get(cid);
+      if (comment) {
+        syncCommentStatusFromRevisions(state, comment, event.at);
+      }
+    }
+  },
+  'revision.conflicted': (state, event) => {
+    const revisionId = event.payload.revisionId;
+    if (typeof revisionId !== 'string') return;
+    const rev = state.revisions.get(revisionId);
+    if (!rev) return;
+    rev.status = 'conflicting';
+    rev.updatedAt = event.at;
+  },
+  'session.started': (state, event) => {
+    const raw = event.payload.session as SessionRecord | undefined;
+    if (!raw || typeof raw.sessionId !== 'string') return;
+    const sNum = parseNumericSuffix(raw.sessionId, 'SES-');
+    if (sNum > state.counters.session) state.counters.session = sNum;
+    state.sessions.set(raw.sessionId, {
+      ...raw,
+      capturedBatchIds: [...(raw.capturedBatchIds ?? [])],
+    });
+  },
+  'session.captured': (state, event) => {
+    const sessionId = event.payload.sessionId;
+    const batchId = event.payload.batchId;
+    if (typeof sessionId !== 'string') return;
+    const session = state.sessions.get(sessionId);
+    if (!session) return;
+    if (typeof batchId === 'string' && !session.capturedBatchIds.includes(batchId)) {
+      session.capturedBatchIds.push(batchId);
+    }
+    session.status = event.payload.incremental === true ? 'active' : 'captured';
+    session.updatedAt = event.at;
+  },
+  'session.discarded': (state, event) => {
+    const sessionId = event.payload.sessionId;
+    if (typeof sessionId !== 'string') return;
+    const session = state.sessions.get(sessionId);
+    if (!session) return;
+    session.status = 'discarded';
+    session.updatedAt = event.at;
+  },
 };
 
 export function createInitialState(): ProjectedState {
   return {
     initialized: false,
     rounds: new Map(),
+    anchors: new Map(),
     comments: new Map(),
     batches: new Map(),
     revisions: new Map(),

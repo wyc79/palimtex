@@ -1,0 +1,827 @@
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  createPdfOnlyAnchor,
+  createSourceAnchor,
+  type Anchor,
+  type AnchorHistoricalPdf,
+} from '../anchors/index.js';
+import {
+  nextId,
+  projectState,
+  readEvents,
+  transact,
+  type EventActor,
+  type EventDraft,
+  type ProjectedState,
+  type RoundRecord,
+} from '../events/index.js';
+import { EXIT_CODES, type ExitCode } from '../index.js';
+import { applyOps, rangesOverlap, validateOp, type SourceOp } from '../source/ops.js';
+import type {
+  AssetOp,
+  BatchConflict,
+  BatchOrigin,
+  Comment,
+  CommentReply,
+  CommentStatus,
+  Revision,
+  RevisionBatch,
+} from './types.js';
+
+export type {
+  AssetOp,
+  AssetOpKind,
+  BatchConflict,
+  BatchConflictKind,
+  BatchOrigin,
+  BatchProvenance,
+  BatchStatus,
+  Comment,
+  CommentReply,
+  CommentStatus,
+  Revision,
+  RevisionBatch,
+  RevisionDecision,
+  RevisionStatus,
+  SessionRecord,
+  SessionStatus,
+} from './types.js';
+
+export class ReviewError extends Error {
+  readonly code: string;
+  readonly exitCode: ExitCode;
+
+  constructor(code: string, message: string, exitCode: ExitCode = EXIT_CODES.VALIDATION) {
+    super(message);
+    this.name = 'ReviewError';
+    this.code = code;
+    this.exitCode = exitCode;
+  }
+}
+
+function resolveInsideRoot(root: string, relPath: string): string {
+  const absRoot = path.resolve(root);
+  const absTarget = path.resolve(absRoot, relPath);
+  const rel = path.relative(absRoot, absTarget);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new ReviewError('PATH_OUTSIDE_ROOT', `Path escapes project root: ${relPath}`);
+  }
+  return absTarget;
+}
+
+function resolveInsideStagingAssets(root: string, stagedRelPath: string): string | null {
+  const stagingRoot = path.resolve(root, 'palimtex', 'staging', 'assets');
+  const absTarget = path.resolve(root, stagedRelPath);
+  const rel = path.relative(stagingRoot, absTarget);
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return null;
+  }
+  return absTarget;
+}
+
+export function readCurrentState(root: string): ProjectedState {
+  const { events } = readEvents(root);
+  return projectState(events);
+}
+
+export function startRound(
+  root: string,
+  actor: EventActor,
+  opts: { name?: string } = {},
+): RoundRecord {
+  let createdRound: RoundRecord | undefined;
+  transact(root, actor, (state) => {
+    const roundId = nextId(state, 'round');
+    const at = new Date().toISOString();
+    createdRound = {
+      roundId,
+      name: opts.name,
+      status: 'active',
+      startedAt: at,
+    };
+    return [
+      {
+        type: 'round.started',
+        at,
+        payload: {
+          roundId,
+          ...(opts.name ? { name: opts.name } : {}),
+        },
+      },
+    ];
+  });
+  return createdRound!;
+}
+
+export function completeRound(
+  root: string,
+  actor: EventActor,
+  opts: { roundId?: string; gitCommit?: string } = {},
+): RoundRecord {
+  let targetRoundId: string | undefined;
+  transact(root, actor, (state) => {
+    targetRoundId = opts.roundId ?? state.activeRoundId;
+    if (!targetRoundId || !state.rounds.has(targetRoundId)) {
+      throw new ReviewError(
+        'ROUND_NOT_FOUND',
+        `Round not found: ${targetRoundId ?? '(none active)'}`,
+      );
+    }
+    return [
+      {
+        type: 'round.completed',
+        payload: {
+          roundId: targetRoundId,
+          ...(opts.gitCommit ? { gitCommit: opts.gitCommit } : {}),
+        },
+      },
+    ];
+  });
+  const updated = readCurrentState(root).rounds.get(targetRoundId!);
+  return updated!;
+}
+
+export type CreateCommentAnchorInput =
+  | {
+      kind?: 'source_range' | 'source_block';
+      relPath: string;
+      from: number;
+      to: number;
+      sectionId?: string;
+      fileId?: string;
+    }
+  | {
+      kind: 'pdf_only';
+      pdf: AnchorHistoricalPdf;
+      sectionId?: string;
+    }
+  | {
+      kind: 'prebuilt';
+      anchor: Anchor;
+    };
+
+export interface CreateCommentInput {
+  body: string;
+  roundId?: string;
+  anchor: CreateCommentAnchorInput;
+  supersedesCommentIds?: string[];
+  conflictsWithCommentIds?: string[];
+}
+
+export function createComment(root: string, actor: EventActor, input: CreateCommentInput): Comment {
+  if (!input.body.trim()) {
+    throw new ReviewError('EMPTY_COMMENT_BODY', 'Comment body cannot be empty');
+  }
+
+  let preloadedText: string | undefined;
+  if (
+    input.anchor.kind === undefined ||
+    input.anchor.kind === 'source_range' ||
+    input.anchor.kind === 'source_block'
+  ) {
+    const absFile = resolveInsideRoot(root, input.anchor.relPath);
+    if (!fs.existsSync(absFile)) {
+      throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${input.anchor.relPath}`);
+    }
+    preloadedText = fs.readFileSync(absFile, 'utf8');
+  }
+
+  let createdComment: Comment | undefined;
+
+  transact(root, actor, (state) => {
+    const roundId = input.roundId ?? state.activeRoundId;
+    if (input.roundId && !state.rounds.has(input.roundId)) {
+      throw new ReviewError('ROUND_NOT_FOUND', `Round not found: ${input.roundId}`);
+    }
+
+    const supersedes = input.supersedesCommentIds ?? [];
+    for (const oldId of supersedes) {
+      if (!state.comments.has(oldId)) {
+        throw new ReviewError('COMMENT_NOT_FOUND', `Superseded comment not found: ${oldId}`);
+      }
+    }
+
+    const conflictsWith = input.conflictsWithCommentIds ?? [];
+    for (const conflictId of conflictsWith) {
+      if (!state.comments.has(conflictId)) {
+        throw new ReviewError('COMMENT_NOT_FOUND', `Conflicting comment not found: ${conflictId}`);
+      }
+    }
+
+    const commentId = nextId(state, 'comment');
+    const anchorId = nextId(state, 'anchor');
+    const at = new Date().toISOString();
+
+    let anchor: Anchor;
+    if (input.anchor.kind === 'prebuilt') {
+      anchor = { ...input.anchor.anchor, anchorId };
+    } else if (input.anchor.kind === 'pdf_only') {
+      anchor = createPdfOnlyAnchor(anchorId, input.anchor.pdf, {
+        sectionId: input.anchor.sectionId,
+      });
+    } else {
+      anchor = createSourceAnchor(
+        anchorId,
+        input.anchor.relPath,
+        preloadedText!,
+        input.anchor.from,
+        input.anchor.to,
+        {
+          kind: input.anchor.kind ?? 'source_range',
+          sectionId: input.anchor.sectionId,
+          fileId: input.anchor.fileId,
+        },
+      );
+    }
+
+    createdComment = {
+      commentId,
+      roundId,
+      anchor,
+      body: input.body,
+      author: actor,
+      status: 'open',
+      replies: [],
+      linkedRevisionIds: [],
+      conflictsWithCommentIds: [...conflictsWith],
+      createdAt: at,
+      updatedAt: at,
+    };
+
+    const drafts: EventDraft[] = [
+      {
+        type: 'comment.created',
+        at,
+        payload: { comment: createdComment },
+      },
+    ];
+
+    for (const oldId of supersedes) {
+      drafts.push({
+        type: 'comment.superseded',
+        at,
+        payload: {
+          commentId: oldId,
+          supersededByCommentId: commentId,
+        },
+      });
+    }
+
+    return drafts;
+  });
+
+  return createdComment!;
+}
+
+export function replyComment(
+  root: string,
+  actor: EventActor,
+  commentId: string,
+  body: string,
+  opts: { markNeedsClarification?: boolean } = {},
+): Comment {
+  if (!body.trim()) {
+    throw new ReviewError('EMPTY_REPLY_BODY', 'Reply body cannot be empty');
+  }
+
+  transact(root, actor, (state) => {
+    const existing = state.comments.get(commentId);
+    if (!existing) {
+      throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${commentId}`);
+    }
+    const at = new Date().toISOString();
+    const reply: CommentReply = {
+      replyId: `REP-${randomUUID().slice(0, 8)}`,
+      actor,
+      body,
+      at,
+    };
+    return [
+      {
+        type: 'comment.replied',
+        at,
+        payload: {
+          commentId,
+          reply,
+          needsClarification: opts.markNeedsClarification === true,
+        },
+      },
+    ];
+  });
+
+  return readCurrentState(root).comments.get(commentId)!;
+}
+
+export function setCommentStatus(
+  root: string,
+  actor: EventActor,
+  commentId: string,
+  status: CommentStatus,
+  reason?: string,
+): Comment {
+  if (status === 'resolved' && actor.kind === 'agent') {
+    throw new ReviewError(
+      'AGENT_CANNOT_RESOLVE',
+      'Only a human actor may transition a comment to resolved',
+    );
+  }
+
+  transact(root, actor, (state) => {
+    const existing = state.comments.get(commentId);
+    if (!existing) {
+      throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${commentId}`);
+    }
+    const at = new Date().toISOString();
+    if (status === 'reopened') {
+      return [
+        {
+          type: 'comment.reopened',
+          at,
+          payload: { commentId, ...(reason ? { reason } : {}) },
+        },
+      ];
+    }
+    return [
+      {
+        type: 'comment.status_changed',
+        at,
+        payload: { commentId, status, ...(reason ? { reason } : {}) },
+      },
+    ];
+  });
+
+  return readCurrentState(root).comments.get(commentId)!;
+}
+
+export function resolveComment(
+  root: string,
+  actor: EventActor,
+  commentId: string,
+  reason?: string,
+): Comment {
+  return setCommentStatus(root, actor, commentId, 'resolved', reason);
+}
+
+export function reopenComment(
+  root: string,
+  actor: EventActor,
+  commentId: string,
+  reason?: string,
+): Comment {
+  return setCommentStatus(root, actor, commentId, 'reopened', reason);
+}
+
+export interface ProposeRevisionItemInput {
+  commentIds?: string[];
+  groupId?: string;
+  dependsOnRevisionIds?: string[];
+  sourceOps?: SourceOp[];
+  assetOps?: AssetOp[];
+  explanation: string;
+  citedHistoryIds?: string[];
+  verificationFindings?: string[];
+}
+
+export interface ProposeRevisionsInput {
+  batchName?: string;
+  roundId?: string;
+  origin?: BatchOrigin;
+  agentName?: string;
+  sessionId?: string;
+  instruction?: string;
+  revisions: ProposeRevisionItemInput[];
+}
+
+function validateSourceOpsAgainstDisk(root: string, sourceOps: SourceOp[]): void {
+  const byFile = new Map<string, SourceOp[]>();
+  for (const op of sourceOps) {
+    const arr = byFile.get(op.relPath) ?? [];
+    arr.push(op);
+    byFile.set(op.relPath, arr);
+  }
+
+  for (const [relPath, ops] of byFile.entries()) {
+    const absPath = resolveInsideRoot(root, relPath);
+    const exists = fs.existsSync(absPath);
+    if (!exists) {
+      const allNewFileInserts = ops.every(
+        (op) => op.from === 0 && op.to === 0 && op.expectedOriginal === '',
+      );
+      if (!allNewFileInserts || ops.length > 1) {
+        throw new ReviewError(
+          'INVALID_SOURCE_OP',
+          `Target file ${relPath} does not exist for non-creation source ops`,
+        );
+      }
+      continue;
+    }
+
+    const liveText = fs.readFileSync(absPath, 'utf8');
+    for (const op of ops) {
+      const check = validateOp(liveText, op);
+      if (!check.ok) {
+        throw new ReviewError(
+          'INVALID_SOURCE_OP',
+          `SourceOp ${op.opId} on ${relPath} failed validation: ${check.code}`,
+        );
+      }
+    }
+    try {
+      applyOps(liveText, ops);
+    } catch (err) {
+      throw new ReviewError('INVALID_SOURCE_OP', (err as Error).message);
+    }
+  }
+}
+
+function buildProposedDrafts(
+  root: string,
+  actor: EventActor,
+  state: ProjectedState,
+  input: ProposeRevisionsInput,
+  at: string,
+): { batch: RevisionBatch; revisions: Revision[]; drafts: EventDraft[] } {
+  if (input.revisions.length === 0) {
+    throw new ReviewError('EMPTY_PROPOSAL', 'Proposal must include at least one revision');
+  }
+  const roundId = input.roundId ?? state.activeRoundId;
+  if (input.roundId && !state.rounds.has(input.roundId)) {
+    throw new ReviewError('ROUND_NOT_FOUND', `Round not found: ${input.roundId}`);
+  }
+
+  const batchId = nextId(state, 'batch');
+  const origin: BatchOrigin =
+    input.origin ?? (actor.kind === 'agent' ? 'agent_structured' : 'manual_suggesting');
+
+  const revisions: Revision[] = [];
+  for (const item of input.revisions) {
+    const commentIds = item.commentIds ?? [];
+    for (const cid of commentIds) {
+      if (!state.comments.has(cid)) {
+        throw new ReviewError('COMMENT_NOT_FOUND', `Referenced comment not found: ${cid}`);
+      }
+    }
+
+    const sourceOps = item.sourceOps ?? [];
+    const assetOps = item.assetOps ?? [];
+    validateSourceOpsAgainstDisk(root, sourceOps);
+
+    const revisionId = nextId(state, 'revision');
+    revisions.push({
+      revisionId,
+      batchId,
+      roundId,
+      groupId: item.groupId,
+      commentIds: [...commentIds],
+      dependsOnRevisionIds: [...(item.dependsOnRevisionIds ?? [])],
+      sourceOps: [...sourceOps],
+      assetOps: [...assetOps],
+      status: 'pending',
+      explanation: item.explanation,
+      citedHistoryIds: [...(item.citedHistoryIds ?? [])],
+      verificationFindings: [...(item.verificationFindings ?? [])],
+      createdAt: at,
+      updatedAt: at,
+    });
+  }
+
+  const batchIdsSet = new Set(revisions.map((r) => r.revisionId));
+  for (const rev of revisions) {
+    for (const depId of rev.dependsOnRevisionIds) {
+      if (!state.revisions.has(depId) && !batchIdsSet.has(depId)) {
+        throw new ReviewError(
+          'REVISION_NOT_FOUND',
+          `Dependency revision not found: ${depId} (referenced by ${rev.revisionId})`,
+        );
+      }
+    }
+  }
+
+  const batch: RevisionBatch = {
+    batchId,
+    name: input.batchName ?? `Batch ${batchId}`,
+    roundId,
+    origin,
+    provenance: {
+      author: actor.name,
+      agentName: input.agentName ?? (actor.kind === 'agent' ? actor.name : undefined),
+      sessionId: input.sessionId,
+      instruction: input.instruction,
+      createdAt: at,
+    },
+    status: 'open',
+    revisionIds: [],
+  };
+
+  const drafts: EventDraft[] = [
+    {
+      type: 'batch.created',
+      at,
+      payload: { batch },
+    },
+    ...revisions.map((revision) => ({
+      type: 'revision.proposed',
+      at,
+      payload: { revision },
+    })),
+  ];
+
+  batch.revisionIds = revisions.map((r) => r.revisionId);
+  return { batch, revisions, drafts };
+}
+
+export function proposeRevisions(
+  root: string,
+  actor: EventActor,
+  input: ProposeRevisionsInput,
+): { batch: RevisionBatch; revisions: Revision[] } {
+  let result: { batch: RevisionBatch; revisions: Revision[] } | undefined;
+
+  transact(root, actor, (state) => {
+    const at = new Date().toISOString();
+    const built = buildProposedDrafts(root, actor, state, input, at);
+    result = { batch: built.batch, revisions: built.revisions };
+    return built.drafts;
+  });
+
+  return result!;
+}
+
+export function rejectRevision(
+  root: string,
+  actor: EventActor,
+  revisionId: string,
+  reason?: string,
+): Revision {
+  const candidateStagedPaths: string[] = [];
+
+  transact(root, actor, (state) => {
+    const rev = state.revisions.get(revisionId);
+    if (!rev) {
+      throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${revisionId}`);
+    }
+    if (rev.status !== 'pending' && rev.status !== 'draft' && rev.status !== 'conflicting') {
+      throw new ReviewError(
+        'INVALID_REVISION_STATE',
+        `Cannot reject revision ${revisionId} in status ${rev.status}`,
+      );
+    }
+
+    const stillReferencedElsewhere = new Set<string>();
+    for (const other of state.revisions.values()) {
+      if (other.revisionId === revisionId) continue;
+      if (
+        other.status === 'pending' ||
+        other.status === 'draft' ||
+        other.status === 'conflicting'
+      ) {
+        for (const aop of other.assetOps) {
+          if (aop.stagedRelPath) stillReferencedElsewhere.add(aop.stagedRelPath);
+        }
+      }
+    }
+
+    for (const aop of rev.assetOps) {
+      if (
+        (aop.kind === 'import_new' || aop.kind === 'replace_asset') &&
+        aop.stagedRelPath &&
+        !stillReferencedElsewhere.has(aop.stagedRelPath)
+      ) {
+        candidateStagedPaths.push(aop.stagedRelPath);
+      }
+    }
+
+    return [
+      {
+        type: 'revision.rejected',
+        payload: {
+          revisionId,
+          ...(reason ? { reason } : {}),
+        },
+      },
+    ];
+  });
+
+  for (const rel of candidateStagedPaths) {
+    const absStaged = resolveInsideStagingAssets(root, rel);
+    if (absStaged && fs.existsSync(absStaged)) {
+      fs.rmSync(absStaged, { force: true });
+    }
+  }
+
+  return readCurrentState(root).revisions.get(revisionId)!;
+}
+
+export function supersedeRevision(
+  root: string,
+  actor: EventActor,
+  oldRevisionId: string,
+  replacementInput: ProposeRevisionsInput,
+  reason?: string,
+): { supersededRevisionId: string; batch: RevisionBatch; revisions: Revision[] } {
+  let out:
+    { supersededRevisionId: string; batch: RevisionBatch; revisions: Revision[] } | undefined;
+
+  transact(root, actor, (state) => {
+    const oldRev = state.revisions.get(oldRevisionId);
+    if (!oldRev) {
+      throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${oldRevisionId}`);
+    }
+    if (
+      oldRev.status !== 'pending' &&
+      oldRev.status !== 'draft' &&
+      oldRev.status !== 'conflicting'
+    ) {
+      throw new ReviewError(
+        'INVALID_REVISION_STATE',
+        `Cannot supersede revision ${oldRevisionId} in status ${oldRev.status}`,
+      );
+    }
+
+    const at = new Date().toISOString();
+    const built = buildProposedDrafts(root, actor, state, replacementInput, at);
+    out = {
+      supersededRevisionId: oldRevisionId,
+      batch: built.batch,
+      revisions: built.revisions,
+    };
+
+    return [
+      {
+        type: 'revision.superseded',
+        at,
+        payload: {
+          revisionId: oldRevisionId,
+          supersededByRevisionIds: built.revisions.map((r) => r.revisionId),
+          ...(reason ? { reason } : {}),
+        },
+      },
+      ...built.drafts,
+    ];
+  });
+
+  return out!;
+}
+
+export function detectRevisionConflicts(revisions: Revision[]): BatchConflict[] {
+  const active = revisions.filter(
+    (r) => r.status === 'draft' || r.status === 'pending' || r.status === 'conflicting',
+  );
+  const conflicts: BatchConflict[] = [];
+
+  for (let i = 0; i < active.length; i++) {
+    for (let j = i + 1; j < active.length; j++) {
+      const a = active[i]!;
+      const b = active[j]!;
+      let overlapRelPath: string | undefined;
+
+      for (const opA of a.sourceOps) {
+        for (const opB of b.sourceOps) {
+          if (opA.relPath === opB.relPath && rangesOverlap(opA.from, opA.to, opB.from, opB.to)) {
+            overlapRelPath = opA.relPath;
+            break;
+          }
+        }
+        if (overlapRelPath) break;
+      }
+
+      if (overlapRelPath) {
+        const sameBatch = a.batchId === b.batchId;
+        conflicts.push({
+          kind: sameBatch ? 'internal_op_overlap' : 'pending_op_overlap',
+          relPath: overlapRelPath,
+          revisionIds: [a.revisionId, b.revisionId],
+          commentIds: [...new Set([...a.commentIds, ...b.commentIds])],
+          message: `Overlapping SourceOps in ${overlapRelPath} between ${a.revisionId} and ${b.revisionId}`,
+        });
+      }
+    }
+  }
+
+  return conflicts;
+}
+
+export function detectOverlappingComments(comments: Comment[]): BatchConflict[] {
+  const active = comments.filter(
+    (c) =>
+      (c.status === 'open' ||
+        c.status === 'needs_clarification' ||
+        c.status === 'proposed' ||
+        c.status === 'reopened') &&
+      c.anchor.current.relPath !== undefined &&
+      c.anchor.current.from !== undefined &&
+      c.anchor.current.to !== undefined,
+  );
+  const conflicts: BatchConflict[] = [];
+
+  for (let i = 0; i < active.length; i++) {
+    for (let j = i + 1; j < active.length; j++) {
+      const a = active[i]!;
+      const b = active[j]!;
+      const ac = a.anchor.current;
+      const bc = b.anchor.current;
+      if (
+        ac.relPath === bc.relPath &&
+        ac.from !== undefined &&
+        ac.to !== undefined &&
+        bc.from !== undefined &&
+        bc.to !== undefined &&
+        rangesOverlap(ac.from, ac.to, bc.from, bc.to)
+      ) {
+        conflicts.push({
+          kind: 'contradictory_comments',
+          relPath: ac.relPath,
+          revisionIds: [...new Set([...a.linkedRevisionIds, ...b.linkedRevisionIds])],
+          commentIds: [a.commentId, b.commentId],
+          message: `Overlapping comments ${a.commentId} and ${b.commentId} on ${ac.relPath}`,
+        });
+      }
+    }
+  }
+
+  return conflicts;
+}
+
+/**
+ * Return the full atomic dependency group (same `groupId` + transitive `dependsOnRevisionIds`)
+ * in topological order (dependencies before dependents).
+ */
+export function getDependencyGroup(state: ProjectedState, revisionId: string): Revision[] {
+  const seed = state.revisions.get(revisionId);
+  if (!seed) {
+    throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${revisionId}`);
+  }
+
+  const groupMembers = new Set<string>([revisionId]);
+  const queue: string[] = [revisionId];
+
+  if (seed.groupId) {
+    for (const rev of state.revisions.values()) {
+      if (rev.groupId === seed.groupId && !groupMembers.has(rev.revisionId)) {
+        groupMembers.add(rev.revisionId);
+        queue.push(rev.revisionId);
+      }
+    }
+  }
+
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    const rev = state.revisions.get(id);
+    if (!rev) {
+      throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${id}`);
+    }
+    if (rev.groupId) {
+      for (const candidate of state.revisions.values()) {
+        if (candidate.groupId === rev.groupId && !groupMembers.has(candidate.revisionId)) {
+          groupMembers.add(candidate.revisionId);
+          queue.push(candidate.revisionId);
+        }
+      }
+    }
+    for (const depId of rev.dependsOnRevisionIds) {
+      const dep = state.revisions.get(depId);
+      if (!dep) {
+        throw new ReviewError(
+          'REVISION_NOT_FOUND',
+          `Dependency revision not found: ${depId} (referenced by ${id})`,
+        );
+      }
+      if (
+        (dep.status === 'pending' || dep.status === 'draft' || dep.status === 'conflicting') &&
+        !groupMembers.has(depId)
+      ) {
+        groupMembers.add(depId);
+        queue.push(depId);
+      }
+    }
+  }
+
+  const ordered: Revision[] = [];
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+
+  function visit(id: string): void {
+    if (visited.has(id)) return;
+    if (visiting.has(id)) {
+      throw new ReviewError('DEPENDENCY_CYCLE', `Dependency cycle detected involving ${id}`);
+    }
+    visiting.add(id);
+    const rev = state.revisions.get(id)!;
+    for (const depId of rev.dependsOnRevisionIds) {
+      if (groupMembers.has(depId)) {
+        visit(depId);
+      }
+    }
+    visiting.delete(id);
+    visited.add(id);
+    ordered.push(rev);
+  }
+
+  for (const id of [...groupMembers].sort()) {
+    visit(id);
+  }
+
+  return ordered;
+}

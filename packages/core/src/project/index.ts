@@ -257,7 +257,7 @@ export function buildTexGraph(dir: string, rootTex: string): TexGraph {
 
     const children: string[] = [];
 
-    const inputRegex = /\\(?:input|include)\s*\{([^}]+)\}/g;
+    const inputRegex = /\\(?:input|include|subfile)\s*\{([^}]+)\}/g;
     let match: RegExpExecArray | null;
     while ((match = inputRegex.exec(uncommented)) !== null) {
       if (match[1]) {
@@ -334,6 +334,7 @@ export function buildTexGraph(dir: string, rootTex: string): TexGraph {
 
 export interface InitProjectOptions {
   rootTex?: string;
+  gitPolicy?: 'track-history' | 'ignore-all';
 }
 
 export interface InitProjectResult {
@@ -359,9 +360,10 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
     fs.mkdirSync(d, { recursive: true });
   }
 
+  const gitPolicy = opts.gitPolicy ?? 'track-history';
   const gitignorePath = path.join(palimtexDir, '.gitignore');
   if (!fs.existsSync(gitignorePath)) {
-    fs.writeFileSync(gitignorePath, DEFAULT_GITIGNORE, 'utf8');
+    fs.writeFileSync(gitignorePath, gitPolicy === 'ignore-all' ? '*\n' : DEFAULT_GITIGNORE, 'utf8');
   }
 
   const configPath = path.join(palimtexDir, 'config.json');
@@ -378,7 +380,7 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
   const config: PalimtexConfig = {
     schemaVersion: SCHEMA_VERSION,
     rootTex,
-    gitPolicy: 'track-history',
+    gitPolicy,
     compileMode: 'latexmk',
   };
   fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
