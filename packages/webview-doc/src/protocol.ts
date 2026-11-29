@@ -62,10 +62,16 @@ export type HostToWebviewMessage =
       type: 'asset.picked';
       requestId: string;
       assetOp: AssetOp;
+    }
+  | {
+      type: 'images.listed';
+      images: string[];
     };
 
 export type WebviewToHostMessage =
   | { type: 'ready' }
+  | { type: 'mode.changed'; mode: EditorMode }
+  | { type: 'viewMode.changed'; viewMode: ViewMode }
   | { type: 'edit.applyOps'; ops: SourceOp[] }
   | {
       type: 'suggest.propose';
@@ -88,8 +94,44 @@ export type WebviewToHostMessage =
   | { type: 'revision.accept'; revisionIds: string[]; reason?: string }
   | { type: 'revision.reject'; revisionId: string; reason?: string }
   | { type: 'batch.accept'; batchId: string; reason?: string }
+  | { type: 'images.list' }
   | { type: 'figure.pickExisting'; requestId: string }
   | { type: 'figure.importLocal'; requestId: string; targetRelPath?: string }
+  | {
+      type: 'figure.insertExisting';
+      relPath: string;
+      insertOffset: number;
+      existingRelPath: string;
+      caption: string;
+      label?: string;
+      width?: string;
+      placement?: string;
+    }
+  | {
+      type: 'figure.dropImage';
+      requestId: string;
+      relPath: string;
+      insertOffset: number;
+      fileName: string;
+      dataBase64: string;
+      caption: string;
+      label?: string;
+      width?: string;
+      placement?: string;
+    }
+  | {
+      type: 'figure.updateCard';
+      relPath: string;
+      blockFrom: number;
+      blockTo: number;
+      spec: {
+        imageRelPath: string;
+        width?: string;
+        placement?: string;
+        caption: string;
+        label?: string;
+      };
+    }
   | { type: 'source.jumpToOffset'; relPath: string; offset: number }
   | { type: 'outline.openFile'; relPath: string; offset?: number }
   | { type: 'undo.request' }

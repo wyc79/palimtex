@@ -1,0 +1,187 @@
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import {
+  type AssetOp,
+  type EventActor,
+  type Revision,
+  type RevisionBatch,
+  ReviewError,
+  acceptRevisions,
+  buildTexGraph,
+  discoverRootTex,
+  proposeRevisions,
+  referenceExistingAsset,
+  stageAsset,
+} from '@palimtex/core';
+import {
+  type EditorMode,
+  makeInsertFigureOp,
+  normalizeFigureIncludePath,
+} from '@palimtex/webview-doc';
+
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.pdf', '.eps', '.svg']);
+const SKIP_DIRS = new Set(['palimtex', '.git', 'node_modules']);
+
+function toPosix(p: string): string {
+  return p.split(path.sep).join('/');
+}
+
+function getGraphicsPaths(projectRoot: string): string[] {
+  try {
+    const { rootTex } = discoverRootTex(projectRoot);
+    const graph = buildTexGraph(projectRoot, rootTex);
+    return graph.graphicsPaths.length > 0 ? graph.graphicsPaths : ['figures/'];
+  } catch {
+    return ['figures/'];
+  }
+}
+
+/**
+ * List existing project image assets under declared `graphicsPaths` and `figures/`.
+ */
+export function listProjectImages(projectRoot: string): string[] {
+  const absRoot = path.resolve(projectRoot);
+  const dirsToScan = new Set<string>([
+    'figures',
+    ...getGraphicsPaths(absRoot).map((g) => g.replace(/\/+$/, '')),
+  ]);
+  const found = new Set<string>();
+
+  function walk(absDir: string): void {
+    if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) return;
+    for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+      if (SKIP_DIRS.has(entry.name)) continue;
+      const full = path.join(absDir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile()) {
+        if (IMAGE_EXTS.has(path.extname(entry.name).toLowerCase())) {
+          found.add(toPosix(path.relative(absRoot, full)));
+        }
+      }
+    }
+  }
+
+  for (const relDir of dirsToScan) {
+    if (!relDir || relDir === '.') continue;
+    const absDir = path.resolve(absRoot, relDir);
+    const rel = path.relative(absRoot, absDir);
+    if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
+      walk(absDir);
+    }
+  }
+
+  return [...found].sort();
+}
+
+export interface InsertFigureOptions {
+  relPath: string;
+  insertOffset: number;
+  caption: string;
+  label?: string;
+  width?: string;
+  placement?: string;
+  existingRelPath?: string;
+  sourceFilePath?: string;
+  droppedImage?: {
+    fileName: string;
+    dataBase64: string;
+  };
+  targetRelPath?: string;
+}
+
+export interface InsertFigureResult {
+  batch: RevisionBatch;
+  revision: Revision;
+  assetOp: AssetOp;
+  committed: boolean;
+}
+
+/**
+ * Insert a figure + asset through the shared `@palimtex/core` revision & WAL transaction pipeline.
+ * - In `'suggesting'` mode: stages binary asset and proposes pending revision (canonical untouched).
+ * - In `'editing'` mode: stages, proposes, and commits atomically via `acceptRevisions`.
+ */
+export function insertFigureTransaction(
+  projectRoot: string,
+  mode: EditorMode,
+  actor: EventActor,
+  opts: InsertFigureOptions,
+): InsertFigureResult {
+  if (mode === 'reviewing') {
+    throw new ReviewError('REVIEWING_READ_ONLY', 'Cannot insert figures in Reviewing mode.');
+  }
+
+  const absRoot = path.resolve(projectRoot);
+  const absTex = path.resolve(absRoot, opts.relPath);
+  if (!fs.existsSync(absTex)) {
+    throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${opts.relPath}`);
+  }
+  const sourceText = fs.readFileSync(absTex, 'utf8');
+  const graphicsPaths = getGraphicsPaths(absRoot);
+
+  let assetOp: AssetOp;
+  if (opts.existingRelPath) {
+    assetOp = referenceExistingAsset(absRoot, opts.existingRelPath);
+  } else if (opts.sourceFilePath) {
+    const base = path.basename(opts.sourceFilePath);
+    const targetRel = opts.targetRelPath ?? path.posix.join('figures', base);
+    assetOp = stageAsset(absRoot, opts.sourceFilePath, targetRel, 'import_new');
+  } else if (opts.droppedImage) {
+    const safeName = path.basename(opts.droppedImage.fileName).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const targetRel = opts.targetRelPath ?? path.posix.join('figures', safeName);
+    const tmpFile = path.join(os.tmpdir(), `palimtex-drop-${randomUUID().slice(0, 8)}-${safeName}`);
+    fs.writeFileSync(tmpFile, Buffer.from(opts.droppedImage.dataBase64, 'base64'));
+    try {
+      assetOp = stageAsset(absRoot, tmpFile, targetRel, 'import_new');
+    } finally {
+      fs.rmSync(tmpFile, { force: true });
+    }
+  } else {
+    throw new ReviewError(
+      'ASSET_REQUIRED',
+      'insertFigureTransaction requires existingRelPath, sourceFilePath, or droppedImage.',
+    );
+  }
+
+  const includePath = normalizeFigureIncludePath(assetOp.targetRelPath, graphicsPaths);
+  const op = makeInsertFigureOp(sourceText, opts.relPath, opts.insertOffset, {
+    imageRelPath: includePath,
+    width: opts.width,
+    placement: opts.placement,
+    caption: opts.caption,
+    label: opts.label,
+  });
+
+  const proposed = proposeRevisions(absRoot, actor, {
+    batchName: `Insert figure ${path.posix.basename(assetOp.targetRelPath)}`,
+    origin: 'manual_suggesting',
+    revisions: [
+      {
+        sourceOps: [op],
+        assetOps: [assetOp],
+        explanation: `Insert figure ${assetOp.targetRelPath}`,
+      },
+    ],
+  });
+
+  const rev = proposed.revisions[0]!;
+  if (mode === 'editing') {
+    acceptRevisions(absRoot, actor, [rev.revisionId]);
+    return {
+      batch: proposed.batch,
+      revision: { ...rev, status: 'accepted' },
+      assetOp,
+      committed: true,
+    };
+  }
+
+  return {
+    batch: proposed.batch,
+    revision: rev,
+    assetOp,
+    committed: false,
+  };
+}

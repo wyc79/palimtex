@@ -38,3 +38,10 @@ export {
   type EditingOverPendingResult,
   type SuggestingSessionOptions,
 } from './suggesting.js';
+export {
+  buildFigureLatex,
+  makeInsertFigureOp,
+  makeUpdateFigureOp,
+  normalizeFigureIncludePath,
+  type FigureSpec,
+} from './figures.js';

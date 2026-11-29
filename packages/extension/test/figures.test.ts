@@ -1,0 +1,148 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  acceptRevisions,
+  applyOps,
+  initProject,
+  partition,
+  readCurrentState,
+  rejectRevision,
+  sha256,
+} from '@palimtex/core';
+import { makeUpdateFigureOp } from '@palimtex/webview-doc';
+import { insertFigureTransaction, listProjectImages } from '../src/figure-bridge.js';
+
+const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
+const PNG_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+const tempDirs: string[] = [];
+
+function copyBasicPaper(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-fig-'));
+  tempDirs.push(dir);
+  fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+  initProject(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('figure insertion and asset transactions (T2.5)', () => {
+  it('lists existing project images and keeps reference_existing untouched on reject', () => {
+    const dir = copyBasicPaper();
+    const human = { kind: 'human' as const, name: 'alice' };
+
+    expect(listProjectImages(dir)).toEqual(['figures/architecture.png', 'figures/results.png']);
+
+    const archAbs = path.join(dir, 'figures', 'architecture.png');
+    const archSha = sha256(fs.readFileSync(archAbs));
+    const resultsRel = 'sections/results.tex';
+    const resultsAbs = path.join(dir, resultsRel);
+    const resultsBefore = fs.readFileSync(resultsAbs, 'utf8');
+    const resultsSha = sha256(resultsBefore);
+
+    const inserted = insertFigureTransaction(dir, 'suggesting', human, {
+      relPath: resultsRel,
+      insertOffset: resultsBefore.length,
+      existingRelPath: 'figures/architecture.png',
+      caption: 'Re-referenced architecture diagram.',
+      label: 'fig:arch-ref',
+    });
+
+    expect(inserted.committed).toBe(false);
+    expect(inserted.assetOp.kind).toBe('reference_existing');
+    expect(sha256(fs.readFileSync(resultsAbs, 'utf8'))).toBe(resultsSha);
+
+    rejectRevision(dir, human, inserted.revision.revisionId, 'Duplicate diagram');
+    expect(fs.existsSync(archAbs)).toBe(true);
+    expect(sha256(fs.readFileSync(archAbs))).toBe(archSha);
+  });
+
+  it('stages dropped image in Suggesting mode, commits atomically on accept, and supports Editing mode', () => {
+    const dir = copyBasicPaper();
+    const human = { kind: 'human' as const, name: 'alice' };
+    const resultsRel = 'sections/results.tex';
+    const resultsAbs = path.join(dir, resultsRel);
+    const resultsBefore = fs.readFileSync(resultsAbs, 'utf8');
+    const resultsSha = sha256(resultsBefore);
+
+    const res = insertFigureTransaction(dir, 'suggesting', human, {
+      relPath: resultsRel,
+      insertOffset: resultsBefore.length,
+      droppedImage: {
+        fileName: 'ablation-new.png',
+        dataBase64: PNG_BYTES.toString('base64'),
+      },
+      caption: 'Ablation results.',
+      label: 'fig:ablation',
+    });
+
+    expect(res.committed).toBe(false);
+    expect(res.assetOp.kind).toBe('import_new');
+    expect(fs.existsSync(path.join(dir, 'figures', 'ablation-new.png'))).toBe(false);
+    expect(sha256(fs.readFileSync(resultsAbs, 'utf8'))).toBe(resultsSha);
+
+    acceptRevisions(dir, human, [res.revision.revisionId]);
+    expect(fs.existsSync(path.join(dir, 'figures', 'ablation-new.png'))).toBe(true);
+    expect(fs.readFileSync(resultsAbs, 'utf8')).toContain(
+      '\\includegraphics[width=\\linewidth]{ablation-new}',
+    );
+    expect(readCurrentState(dir).revisions.get(res.revision.revisionId)?.status).toBe('accepted');
+
+    // Editing mode commits immediately via WAL
+    const introRel = 'sections/introduction.tex';
+    const introAbs = path.join(dir, introRel);
+    const introBefore = fs.readFileSync(introAbs, 'utf8');
+    const editRes = insertFigureTransaction(dir, 'editing', human, {
+      relPath: introRel,
+      insertOffset: introBefore.length,
+      droppedImage: {
+        fileName: 'overview-edit.png',
+        dataBase64: PNG_BYTES.toString('base64'),
+      },
+      caption: 'Direct edit figure.',
+    });
+    expect(editRes.committed).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'figures', 'overview-edit.png'))).toBe(true);
+    expect(fs.readFileSync(introAbs, 'utf8')).toContain('overview-edit');
+  });
+
+  it('builds valid SourceOp to update an existing figure card caption, label, and width', () => {
+    const dir = copyBasicPaper();
+    const resultsRel = 'sections/results.tex';
+    const text = fs.readFileSync(path.join(dir, resultsRel), 'utf8');
+    const figBlock = partition(text).find((b) => b.kind === 'figure')!;
+    expect(figBlock).toBeDefined();
+
+    // Trim trailing newline to match projection's contentFrom..contentTo
+    let contentEnd = figBlock.to;
+    while (
+      contentEnd > figBlock.from &&
+      (text[contentEnd - 1] === '\n' || text[contentEnd - 1] === '\r')
+    ) {
+      contentEnd -= 1;
+    }
+
+    const op = makeUpdateFigureOp(text, resultsRel, figBlock.from, contentEnd, {
+      imageRelPath: 'results',
+      width: '0.8\\textwidth',
+      placement: 'htbp',
+      caption: 'Updated latency scaling caption.',
+      label: 'fig:results-updated',
+    });
+    const updated = applyOps(text, [op]);
+    expect(updated).toContain('width=0.8\\textwidth');
+    expect(updated).toContain('\\caption{Updated latency scaling caption.}');
+    expect(updated).toContain('\\label{fig:results-updated}');
+  });
+});
