@@ -1,6 +1,7 @@
 import type { Node as PMNode } from 'prosemirror-model';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import type { Revision, SourceOpKind } from '@palimtex/core';
+import type { ViewMode } from './protocol.js';
 
 export interface StructuralBadgeSpec {
   revisionId: string;
@@ -38,6 +39,7 @@ function badgeLabelForKind(kind: SourceOpKind): string {
 export function buildSuggestionDecorations(
   doc: PMNode,
   revisions: Revision[],
+  viewMode: ViewMode = 'redline',
 ): { decorationSet: DecorationSet; structuralBadges: StructuralBadgeSpec[] } {
   const decorations: Decoration[] = [];
   const structuralBadges: StructuralBadgeSpec[] = [];
@@ -67,6 +69,16 @@ export function buildSuggestionDecorations(
       const targetBlock =
         blockRanges.find((b) => op.from >= b.sourceFrom && op.from <= b.sourceTo) ?? blockRanges[0];
       if (!targetBlock) continue;
+
+      if (viewMode === 'clean_proposed') {
+        decorations.push(
+          Decoration.node(targetBlock.pos, targetBlock.end, {
+            class: 'palimtex-clean-proposed-block',
+            'data-revision-id': rev.revisionId,
+          }),
+        );
+        continue;
+      }
 
       if (STRUCTURAL_KINDS.has(op.kind)) {
         const label = badgeLabelForKind(op.kind);
@@ -98,7 +110,7 @@ export function buildSuggestionDecorations(
       } else {
         decorations.push(
           Decoration.node(targetBlock.pos, targetBlock.end, {
-            class: 'palimtex-pending-block',
+            class: 'palimtex-pending-block palimtex-redline-block',
             'data-revision-id': rev.revisionId,
           }),
         );
