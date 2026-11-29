@@ -1,0 +1,339 @@
+import { randomUUID } from 'node:crypto';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import {
+  type SourceOp,
+  acceptRevisions,
+  createComment,
+  detectOverlappingComments,
+  detectRevisionConflicts,
+  findProjectRoot,
+  proposeRevisions,
+  readCurrentState,
+  recoverIncompleteTransaction,
+  rejectRevision,
+  sha256,
+  supersedeRevision,
+} from '@palimtex/core';
+import type {
+  EditorMode,
+  HostToWebviewMessage,
+  ViewMode,
+  WebviewToHostMessage,
+} from '@palimtex/webview-doc';
+import { EditorBufferRegistry } from './buffer-sync.js';
+import { EventLogTailer } from './event-watcher.js';
+import { buildManuscriptOutline } from './outline.js';
+import { offsetToLineCol, sourceOpsToLineColEdits } from './workspace-bridge.js';
+
+function toPosix(p: string): string {
+  return p.split(path.sep).join('/');
+}
+
+class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider {
+  private readonly webviews = new Set<{
+    panel: vscode.WebviewPanel;
+    document: vscode.TextDocument;
+    projectRoot: string;
+    relPath: string;
+  }>();
+  private readonly tailers = new Map<string, EventLogTailer>();
+
+  constructor(
+    private readonly context: vscode.ExtensionContext,
+    private readonly bufferRegistry: EditorBufferRegistry,
+  ) {}
+
+  private ensureTailer(projectRoot: string): void {
+    if (this.tailers.has(projectRoot)) return;
+    const tailer = new EventLogTailer(projectRoot, (_newEvents, state) => {
+      const comments = [...state.comments.values()];
+      const revisions = [...state.revisions.values()];
+      const batches = [...state.batches.values()];
+      const conflicts = [
+        ...detectOverlappingComments(comments),
+        ...detectRevisionConflicts(revisions),
+      ];
+      for (const entry of this.webviews) {
+        if (entry.projectRoot === projectRoot) {
+          const msg: HostToWebviewMessage = {
+            type: 'state.update',
+            comments,
+            revisions,
+            batches,
+            conflicts,
+          };
+          void entry.panel.webview.postMessage(msg);
+        }
+      }
+    });
+    tailer.start();
+    this.tailers.set(projectRoot, tailer);
+  }
+
+  private buildLoadMessage(
+    projectRoot: string,
+    document: vscode.TextDocument,
+    mode: EditorMode,
+    viewMode: ViewMode,
+  ): HostToWebviewMessage {
+    const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
+    const text = document.getText();
+    const state = readCurrentState(projectRoot);
+    const comments = [...state.comments.values()];
+    const revisions = [...state.revisions.values()];
+    const batches = [...state.batches.values()];
+    const conflicts = [
+      ...detectOverlappingComments(comments),
+      ...detectRevisionConflicts(revisions),
+    ];
+    let outline: ReturnType<typeof buildManuscriptOutline> = [];
+    try {
+      outline = buildManuscriptOutline(projectRoot);
+    } catch {
+      outline = [];
+    }
+
+    return {
+      type: 'document.load',
+      relPath,
+      text,
+      baseSha256: sha256(text),
+      mode,
+      viewMode,
+      outline,
+      comments,
+      revisions,
+      batches,
+      conflicts,
+    };
+  }
+
+  private buildHtml(webview: vscode.Webview): string {
+    const nonce = randomUUID().replace(/-/g, '');
+    const scriptUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'webview-doc.js'),
+    );
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src ${webview.cspSource} data:; img-src ${webview.cspSource} data:;" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PalimTeX Document View</title>
+</head>
+<body>
+  <div id="app"></div>
+  <script nonce="${nonce}" src="${scriptUri.toString()}"></script>
+</body>
+</html>`;
+  }
+
+  async resolveCustomTextEditor(
+    document: vscode.TextDocument,
+    webviewPanel: vscode.WebviewPanel,
+  ): Promise<void> {
+    const projectRoot =
+      findProjectRoot(path.dirname(document.uri.fsPath)) ?? path.dirname(document.uri.fsPath);
+    const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
+    const mode: EditorMode = 'suggesting';
+    const viewMode: ViewMode = 'redline';
+
+    recoverIncompleteTransaction(projectRoot);
+    this.ensureTailer(projectRoot);
+
+    webviewPanel.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [
+        vscode.Uri.joinPath(this.context.extensionUri, 'dist'),
+        vscode.Uri.file(projectRoot),
+      ],
+    };
+    webviewPanel.webview.html = this.buildHtml(webviewPanel.webview);
+
+    const record = { panel: webviewPanel, document, projectRoot, relPath };
+    this.webviews.add(record);
+
+    const syncDocument = () => {
+      void webviewPanel.webview.postMessage(
+        this.buildLoadMessage(projectRoot, document, mode, viewMode),
+      );
+    };
+
+    const changeDocSub = vscode.workspace.onDidChangeTextDocument((e) => {
+      if (e.document.uri.toString() === document.uri.toString()) {
+        if (e.document.isDirty) {
+          this.bufferRegistry.markDirty(relPath, e.document.getText());
+        } else {
+          this.bufferRegistry.markClean(relPath, e.document.getText());
+        }
+        syncDocument();
+      }
+    });
+
+    const msgSub = webviewPanel.webview.onDidReceiveMessage(async (msg: WebviewToHostMessage) => {
+      const actor = { kind: 'human' as const, name: 'vscode-user' };
+      try {
+        switch (msg.type) {
+          case 'ready':
+            syncDocument();
+            break;
+          case 'edit.applyOps': {
+            const edits = sourceOpsToLineColEdits(document.getText(), msg.ops as SourceOp[]);
+            const wsEdit = new vscode.WorkspaceEdit();
+            for (const edit of edits) {
+              wsEdit.replace(
+                document.uri,
+                new vscode.Range(edit.startLine, edit.startChar, edit.endLine, edit.endChar),
+                edit.newText,
+              );
+            }
+            await vscode.workspace.applyEdit(wsEdit);
+            break;
+          }
+          case 'suggest.propose':
+            proposeRevisions(projectRoot, actor, {
+              batchName: msg.batchName,
+              origin: 'manual_suggesting',
+              revisions: msg.revisions,
+            });
+            break;
+          case 'suggest.supersede':
+            supersedeRevision(projectRoot, actor, msg.oldRevisionId, {
+              batchName: msg.batchName,
+              origin: 'manual_suggesting',
+              revisions: msg.revisions,
+            });
+            break;
+          case 'comment.create':
+            createComment(projectRoot, actor, {
+              body: msg.body,
+              anchor: { relPath: msg.relPath, from: msg.from, to: msg.to },
+            });
+            break;
+          case 'revision.accept': {
+            if (document.isDirty) {
+              await document.save();
+            }
+            acceptRevisions(projectRoot, actor, msg.revisionIds, { reason: msg.reason });
+            syncDocument();
+            break;
+          }
+          case 'revision.reject':
+            rejectRevision(projectRoot, actor, msg.revisionId, msg.reason);
+            break;
+          case 'batch.accept': {
+            const state = readCurrentState(projectRoot);
+            const batch = state.batches.get(msg.batchId);
+            if (batch) {
+              const pending = batch.revisionIds.filter(
+                (rid) => state.revisions.get(rid)?.status === 'pending',
+              );
+              if (pending.length > 0) {
+                if (document.isDirty) await document.save();
+                acceptRevisions(projectRoot, actor, pending, { reason: msg.reason });
+              }
+            }
+            syncDocument();
+            break;
+          }
+          case 'source.jumpToOffset': {
+            const targetUri = vscode.Uri.file(path.resolve(projectRoot, msg.relPath));
+            const doc = await vscode.workspace.openTextDocument(targetUri);
+            const editor = await vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside);
+            const pos = offsetToLineCol(doc.getText(), msg.offset);
+            const vPos = new vscode.Position(pos.line, pos.character);
+            editor.selection = new vscode.Selection(vPos, vPos);
+            editor.revealRange(new vscode.Range(vPos, vPos));
+            break;
+          }
+          case 'outline.openFile': {
+            const targetUri = vscode.Uri.file(path.resolve(projectRoot, msg.relPath));
+            await vscode.commands.executeCommand(
+              'vscode.openWith',
+              targetUri,
+              'palimtex.documentView',
+            );
+            break;
+          }
+          default:
+            break;
+        }
+      } catch (err) {
+        void vscode.window.showErrorMessage(
+          `PalimTeX: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    });
+
+    webviewPanel.onDidDispose(() => {
+      this.webviews.delete(record);
+      changeDocSub.dispose();
+      msgSub.dispose();
+    });
+  }
+
+  dispose(): void {
+    for (const tailer of this.tailers.values()) {
+      tailer.dispose();
+    }
+    this.tailers.clear();
+  }
+}
+
+export function activate(context: vscode.ExtensionContext): void {
+  const workspaceFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const projectRoot = workspaceFolder
+    ? (findProjectRoot(workspaceFolder) ?? workspaceFolder)
+    : null;
+  const bufferRegistry = new EditorBufferRegistry(projectRoot ?? process.cwd());
+
+  if (projectRoot) {
+    recoverIncompleteTransaction(projectRoot);
+  }
+
+  const provider = new PalimtexDocumentEditorProvider(context, bufferRegistry);
+  context.subscriptions.push(
+    vscode.window.registerCustomEditorProvider('palimtex.documentView', provider, {
+      supportsMultipleEditorsPerDocument: false,
+    }),
+    provider,
+  );
+
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeTextDocument((e) => {
+      if (projectRoot && e.document.uri.scheme === 'file' && e.document.isDirty) {
+        bufferRegistry.markDirty(e.document.uri.fsPath, e.document.getText());
+      }
+    }),
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      if (projectRoot && doc.uri.scheme === 'file') {
+        bufferRegistry.markClean(doc.uri.fsPath, doc.getText());
+      }
+    }),
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      if (projectRoot && doc.uri.scheme === 'file') {
+        bufferRegistry.remove(doc.uri.fsPath);
+      }
+    }),
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('palimtex.openDocumentView', async (uri?: vscode.Uri) => {
+      const target = uri ?? vscode.window.activeTextEditor?.document.uri;
+      if (target) {
+        await vscode.commands.executeCommand('vscode.openWith', target, 'palimtex.documentView');
+      }
+    }),
+    vscode.commands.registerCommand('palimtex.openRawSource', async (uri?: vscode.Uri) => {
+      const target = uri ?? vscode.window.activeTextEditor?.document.uri;
+      if (target) {
+        await vscode.commands.executeCommand('vscode.openWith', target, 'default');
+      }
+    }),
+  );
+}
+
+export function deactivate(): void {
+  // Subscriptions disposed automatically by VS Code.
+}

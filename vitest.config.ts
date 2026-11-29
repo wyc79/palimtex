@@ -8,6 +8,9 @@ export default defineConfig({
   resolve: {
     alias: {
       '@palimtex/core': fileURLToPath(new URL('./packages/core/src/index.ts', import.meta.url)),
+      '@palimtex/webview-doc': fileURLToPath(
+        new URL('./packages/webview-doc/src/index.ts', import.meta.url),
+      ),
     },
   },
 });
