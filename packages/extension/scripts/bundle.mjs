@@ -9,6 +9,28 @@ const EXTENSION_DIR = fileURLToPath(new URL('..', import.meta.url));
 const REPO_ROOT = path.resolve(EXTENSION_DIR, '../..');
 const DIST_DIR = path.join(EXTENSION_DIR, 'dist');
 
+const EXACT_ALIASES = new Map([
+  ['@palimtex/core', path.join(REPO_ROOT, 'packages', 'core', 'src', 'index.ts')],
+  ['@palimtex/core/browser', path.join(REPO_ROOT, 'packages', 'core', 'src', 'browser.ts')],
+  ['@palimtex/webview-doc', path.join(REPO_ROOT, 'packages', 'webview-doc', 'src', 'index.ts')],
+]);
+
+/**
+ * Exact-match module resolver for workspace packages so `@palimtex/core`
+ * does not prefix-match `@palimtex/core/browser`.
+ *
+ * @type {esbuild.Plugin}
+ */
+const palimtexResolvePlugin = {
+  name: 'palimtex-exact-resolve',
+  setup(build) {
+    build.onResolve({ filter: /^@palimtex\// }, (args) => {
+      const resolved = EXACT_ALIASES.get(args.path);
+      return resolved ? { path: resolved } : undefined;
+    });
+  },
+};
+
 fs.mkdirSync(DIST_DIR, { recursive: true });
 
 await esbuild.build({
@@ -20,10 +42,7 @@ await esbuild.build({
   target: 'node20',
   external: ['vscode'],
   sourcemap: true,
-  alias: {
-    '@palimtex/core': path.join(REPO_ROOT, 'packages', 'core', 'src', 'index.ts'),
-    '@palimtex/webview-doc': path.join(REPO_ROOT, 'packages', 'webview-doc', 'src', 'index.ts'),
-  },
+  plugins: [palimtexResolvePlugin],
 });
 
 await esbuild.build({
@@ -34,9 +53,12 @@ await esbuild.build({
   format: 'iife',
   target: 'es2022',
   sourcemap: true,
-  alias: {
-    '@palimtex/core/browser': path.join(REPO_ROOT, 'packages', 'core', 'src', 'browser.ts'),
+  loader: {
+    '.woff2': 'dataurl',
+    '.woff': 'dataurl',
+    '.ttf': 'dataurl',
   },
+  plugins: [palimtexResolvePlugin],
 });
 
 console.log(

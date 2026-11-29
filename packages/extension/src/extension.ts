@@ -11,18 +11,22 @@ import {
   proposeRevisions,
   readCurrentState,
   recoverIncompleteTransaction,
+  referenceExistingAsset,
   rejectRevision,
   sha256,
+  stageAsset,
   supersedeRevision,
 } from '@palimtex/core';
-import type {
-  EditorMode,
-  HostToWebviewMessage,
-  ViewMode,
-  WebviewToHostMessage,
+import {
+  type EditorMode,
+  type HostToWebviewMessage,
+  type ViewMode,
+  type WebviewToHostMessage,
+  makeUpdateFigureOp,
 } from '@palimtex/webview-doc';
 import { EditorBufferRegistry } from './buffer-sync.js';
 import { EventLogTailer } from './event-watcher.js';
+import { insertFigureTransaction, listProjectImages } from './figure-bridge.js';
 import { buildManuscriptOutline } from './outline.js';
 import { offsetToLineCol, sourceOpsToLineColEdits } from './workspace-bridge.js';
 
@@ -136,8 +140,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     const projectRoot =
       findProjectRoot(path.dirname(document.uri.fsPath)) ?? path.dirname(document.uri.fsPath);
     const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
-    const mode: EditorMode = 'suggesting';
-    const viewMode: ViewMode = 'redline';
+    let mode: EditorMode = 'suggesting';
+    let viewMode: ViewMode = 'redline';
 
     recoverIncompleteTransaction(projectRoot);
     this.ensureTailer(projectRoot);
@@ -177,6 +181,12 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
         switch (msg.type) {
           case 'ready':
             syncDocument();
+            break;
+          case 'mode.changed':
+            mode = msg.mode;
+            break;
+          case 'viewMode.changed':
+            viewMode = msg.viewMode;
             break;
           case 'edit.applyOps': {
             const edits = sourceOpsToLineColEdits(document.getText(), msg.ops as SourceOp[]);
@@ -254,6 +264,100 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               targetUri,
               'palimtex.documentView',
             );
+            break;
+          }
+          case 'images.list': {
+            const images = listProjectImages(projectRoot);
+            void webviewPanel.webview.postMessage({ type: 'images.listed', images });
+            break;
+          }
+          case 'figure.pickExisting': {
+            const images = listProjectImages(projectRoot);
+            const picked = await vscode.window.showQuickPick(images, {
+              placeHolder: 'Select an existing project image',
+            });
+            if (picked) {
+              const assetOp = referenceExistingAsset(projectRoot, picked);
+              void webviewPanel.webview.postMessage({
+                type: 'asset.picked',
+                requestId: msg.requestId,
+                assetOp,
+              });
+            }
+            break;
+          }
+          case 'figure.importLocal': {
+            const uris = await vscode.window.showOpenDialog({
+              canSelectMany: false,
+              filters: { Images: ['png', 'jpg', 'jpeg', 'pdf', 'eps', 'svg'] },
+            });
+            const srcUri = uris?.[0];
+            if (srcUri) {
+              const targetRel =
+                msg.targetRelPath ?? path.posix.join('figures', path.basename(srcUri.fsPath));
+              const assetOp = stageAsset(projectRoot, srcUri.fsPath, targetRel, 'import_new');
+              void webviewPanel.webview.postMessage({
+                type: 'asset.picked',
+                requestId: msg.requestId,
+                assetOp,
+              });
+            }
+            break;
+          }
+          case 'figure.insertExisting': {
+            if (mode === 'editing' && document.isDirty) await document.save();
+            insertFigureTransaction(projectRoot, mode, actor, {
+              relPath: msg.relPath,
+              insertOffset: msg.insertOffset,
+              existingRelPath: msg.existingRelPath,
+              caption: msg.caption,
+              label: msg.label,
+              width: msg.width,
+              placement: msg.placement,
+            });
+            syncDocument();
+            break;
+          }
+          case 'figure.dropImage': {
+            if (mode === 'editing' && document.isDirty) await document.save();
+            insertFigureTransaction(projectRoot, mode, actor, {
+              relPath: msg.relPath,
+              insertOffset: msg.insertOffset,
+              droppedImage: { fileName: msg.fileName, dataBase64: msg.dataBase64 },
+              caption: msg.caption,
+              label: msg.label,
+              width: msg.width,
+              placement: msg.placement,
+            });
+            syncDocument();
+            break;
+          }
+          case 'figure.updateCard': {
+            const op = makeUpdateFigureOp(
+              document.getText(),
+              msg.relPath,
+              msg.blockFrom,
+              msg.blockTo,
+              msg.spec,
+            );
+            if (mode === 'editing') {
+              const edits = sourceOpsToLineColEdits(document.getText(), [op]);
+              const wsEdit = new vscode.WorkspaceEdit();
+              for (const edit of edits) {
+                wsEdit.replace(
+                  document.uri,
+                  new vscode.Range(edit.startLine, edit.startChar, edit.endLine, edit.endChar),
+                  edit.newText,
+                );
+              }
+              await vscode.workspace.applyEdit(wsEdit);
+            } else if (mode === 'suggesting') {
+              proposeRevisions(projectRoot, actor, {
+                batchName: `Update figure in ${msg.relPath}`,
+                origin: 'manual_suggesting',
+                revisions: [{ sourceOps: [op], explanation: 'Update figure card properties' }],
+              });
+            }
             break;
           }
           default:
