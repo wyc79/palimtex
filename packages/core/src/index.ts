@@ -183,3 +183,17 @@ export {
   type TxSourceTarget,
   type UnsavedBufferCheckResult,
 } from './transactions/index.js';
+export {
+  SessionError,
+  captureSession,
+  discardSession,
+  getSessionStatus,
+  startSession,
+  type CaptureSessionOptions,
+  type CaptureSessionResult,
+  type SessionBaseline,
+  type SessionFileEntry,
+  type SessionStatusDiff,
+  type StartSessionOptions,
+  type StartSessionResult,
+} from './sessions/index.js';

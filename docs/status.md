@@ -12,7 +12,10 @@ Live milestone and task tracker referenced by [AGENTS.md](../AGENTS.md) and [doc
 | M1 / T1.2: Project discovery & `.tex` `\input` graph | done | `packages/core/src/project/index.ts` |
 | M1 / T1.3: Hash-chained JSONL event log, advisory lock & projector | done | `packages/core/src/events/index.ts` |
 | M1 / T1.4: Lossless block partitioner, inline tokenizer & `SourceOp` | done | `packages/core/src/source/` |
-| M1 / T1.5–T1.9: Anchors/comments/revisions/batches, asset WAL, staging sessions, history/verifier, full CLI | next | Starts at T1.5 (`m1/t1.5-*`) |
+| M1 / T1.5: Anchors, comments, revisions, batches, reducers & conflict/group logic | done | `packages/core/src/anchors/`, `packages/core/src/revisions/` |
+| M1 / T1.6: Asset staging, WAL transactions (`tx-journal.json`) & crash recovery | done | `packages/core/src/transactions/index.ts` |
+| M1 / T1.7: Isolated agent staging sessions (`start`/`status`/`capture`/`discard`) | done | `packages/core/src/sessions/index.ts` |
+| M1 / T1.8–T1.9: Historical retrieval, deterministic verifier & full `palimtex` CLI | next | Starts at T1.8 (`m1/t1.8-*`) |
 | M2: VS Code Extension + ProseMirror Document View + Suggesting mode | not started | — |
 | M3: PDF.js View, SyncTeX uncertainty anchoring & Unified Sidebar | not started | — |
 | M4: Companion Skill (`palimtex-review`) via `wyc79/skill-skill` | not started | — |
@@ -21,4 +24,4 @@ Live milestone and task tracker referenced by [AGENTS.md](../AGENTS.md) and [doc
 ## Last Verified
 
 - **Date:** 2026-11-29
-- **Check:** `npm run check` (`tsc -p tsconfig.json`, `eslint .`, `prettier --check .`, `vitest run`) — **5 test files, 24 tests passing**.
+- **Check:** `npm run check` (`tsc -p tsconfig.json`, `eslint .`, `prettier --check .`, `vitest run`) — **8 test files, 33 tests passing**.

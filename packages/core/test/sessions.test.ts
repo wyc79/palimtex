@@ -1,0 +1,181 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  SessionError,
+  acceptRevisions,
+  captureSession,
+  discardSession,
+  getSessionStatus,
+  initProject,
+  readCurrentState,
+  rejectRevision,
+  sha256,
+  startSession,
+} from '@palimtex/core';
+
+const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
+const PNG_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+const tempDirs: string[] = [];
+
+function copyBasicPaper(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-ses-'));
+  tempDirs.push(dir);
+  fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+  // Simulate an existing .git folder that must never be copied into staging.
+  fs.mkdirSync(path.join(dir, '.git'));
+  fs.writeFileSync(path.join(dir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  initProject(dir);
+  return dir;
+}
+
+function snapshotCanonicalHashes(root: string): Map<string, string> {
+  const hashes = new Map<string, string>();
+  function walk(dir: string, relPrefix: string): void {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (relPrefix === '' && (entry.name === 'palimtex' || entry.name === '.git')) continue;
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(abs, rel);
+      } else if (entry.isFile()) {
+        hashes.set(rel, sha256(fs.readFileSync(abs)));
+      }
+    }
+  }
+  walk(root, '');
+  return hashes;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('isolated agent editing staging sessions (T1.7)', () => {
+  it('captures multi-file text + bib + new binary figure while keeping canonical SHA-256 unchanged', () => {
+    const dir = copyBasicPaper();
+    const human = { kind: 'human' as const, name: 'alice' };
+    const agent = { kind: 'agent' as const, name: 'claude' };
+
+    const canonicalHashesBefore = snapshotCanonicalHashes(dir);
+
+    const started = startSession(dir, agent, {
+      name: 'polish-intro',
+      instruction: 'Tighten intro, add ablation figure, and add citation in references.bib',
+    });
+    expect(started.session.sessionId).toBe('SES-001');
+    expect(fs.existsSync(path.join(started.stagingDir, 'palimtex'))).toBe(false);
+    expect(fs.existsSync(path.join(started.stagingDir, '.git'))).toBe(false);
+    expect(fs.existsSync(path.join(started.stagingDir, 'sections', 'introduction.tex'))).toBe(true);
+
+    // Agent edits intro, references.bib, adds figures/ablation.png, and leaves LaTeX build junk
+    const stagedIntroPath = path.join(started.stagingDir, 'sections', 'introduction.tex');
+    const stagedIntro = fs.readFileSync(stagedIntroPath, 'utf8');
+    fs.writeFileSync(
+      stagedIntroPath,
+      stagedIntro.replace('reconciling direct prose authoring', 'unifying visual prose authoring') +
+        '\n\\begin{figure}[t]\n\\includegraphics[width=\\linewidth]{ablation}\n\\caption{Ablation.}\n\\end{figure}\n',
+    );
+
+    const stagedBibPath = path.join(started.stagingDir, 'references.bib');
+    fs.appendFileSync(
+      stagedBibPath,
+      '\n@misc{palim2026,\n  title={PalimTeX Review},\n  year={2026}\n}\n',
+    );
+
+    fs.writeFileSync(path.join(started.stagingDir, 'figures', 'ablation.png'), PNG_BYTES);
+    // Build artifacts that MUST be ignored during capture
+    fs.writeFileSync(path.join(started.stagingDir, 'main.aux'), 'aux junk\n');
+    fs.writeFileSync(path.join(started.stagingDir, 'main.log'), 'log junk\n');
+    fs.writeFileSync(path.join(started.stagingDir, 'main.pdf'), '%PDF-1.5\n');
+
+    const status = getSessionStatus(dir, started.session.sessionId);
+    expect(status.modifiedText).toEqual(['references.bib', 'sections/introduction.tex']);
+    expect(status.addedBinary).toEqual(['figures/ablation.png']);
+    expect(status.addedText).toEqual([]);
+
+    const captured = captureSession(dir, agent, started.session.sessionId, {
+      batchName: 'BATCH-GP-202',
+    });
+    expect(captured.batch.origin).toBe('agent_staging_workspace');
+    expect(captured.batch.name).toBe('BATCH-GP-202');
+    expect(captured.revisions).toHaveLength(2);
+    for (const rev of captured.revisions) {
+      expect(rev.commentIds).toEqual([]);
+    }
+
+    const introRev = captured.revisions.find((r) =>
+      r.sourceOps.some((op) => op.relPath === 'sections/introduction.tex'),
+    )!;
+    expect(introRev.assetOps).toHaveLength(1);
+    expect(introRev.assetOps[0]?.targetRelPath).toBe('figures/ablation.png');
+
+    // Canonical files MUST remain 100% SHA-256 identical prior to human accept
+    expect(snapshotCanonicalHashes(dir)).toEqual(canonicalHashesBefore);
+
+    // Rejecting bib revision leaves canonical references.bib unchanged
+    const bibRev = captured.revisions.find((r) =>
+      r.sourceOps.some((op) => op.relPath === 'references.bib'),
+    )!;
+    rejectRevision(dir, human, bibRev.revisionId, 'Do not cite unpublished draft');
+    expect(sha256(fs.readFileSync(path.join(dir, 'references.bib')))).toBe(
+      canonicalHashesBefore.get('references.bib'),
+    );
+
+    // Accepting intro revision commits both introduction.tex and figures/ablation.png
+    const accepted = acceptRevisions(dir, human, [introRev.revisionId]);
+    expect(accepted.copiedAssets).toEqual(['figures/ablation.png']);
+    expect(fs.readFileSync(path.join(dir, 'sections', 'introduction.tex'), 'utf8')).toContain(
+      'unifying visual prose authoring',
+    );
+    expect(fs.existsSync(path.join(dir, 'figures', 'ablation.png'))).toBe(true);
+  });
+
+  it('supports incremental captures without duplicating hunks and clean discardSession', () => {
+    const dir = copyBasicPaper();
+    const human = { kind: 'human' as const, name: 'alice' };
+    const agent = { kind: 'agent' as const, name: 'codex' };
+
+    const { session, stagingDir } = startSession(dir, agent, { name: 'iterative-edit' });
+    const stagedConclusion = path.join(stagingDir, 'sections', 'conclusion.tex');
+
+    // Pass 1
+    fs.appendFileSync(stagedConclusion, '\nFirst incremental sentence.\n');
+    const cap1 = captureSession(dir, agent, session.sessionId, { incremental: true });
+    expect(cap1.revisions).toHaveLength(1);
+    expect(readCurrentState(dir).sessions.get(session.sessionId)?.status).toBe('active');
+
+    // Pass 2: only captures second edit and depends on cap1 revision
+    fs.appendFileSync(stagedConclusion, 'Second incremental sentence.\n');
+    const cap2 = captureSession(dir, agent, session.sessionId, { incremental: true });
+    expect(cap2.revisions).toHaveLength(1);
+    expect(cap2.revisions[0]!.sourceOps[0]!.replacement).toBe('Second incremental sentence.\n');
+    expect(cap2.revisions[0]!.sourceOps[0]!.replacement).not.toContain('First incremental');
+    expect(cap2.revisions[0]!.dependsOnRevisionIds).toEqual([cap1.revisions[0]!.revisionId]);
+
+    // Accepting cap2 commits both cap1 and cap2 in order via dependency closure
+    const res = acceptRevisions(dir, human, [cap2.revisions[0]!.revisionId]);
+    expect(res.acceptedRevisionIds).toEqual([
+      cap1.revisions[0]!.revisionId,
+      cap2.revisions[0]!.revisionId,
+    ]);
+    const finalConclusion = fs.readFileSync(path.join(dir, 'sections', 'conclusion.tex'), 'utf8');
+    expect(finalConclusion).toContain('First incremental sentence.');
+    expect(finalConclusion).toContain('Second incremental sentence.');
+
+    // Discard cleans up staging dir without erasing captured batches
+    const discarded = discardSession(dir, human, session.sessionId);
+    expect(discarded.status).toBe('discarded');
+    expect(fs.existsSync(stagingDir)).toBe(false);
+    expect(readCurrentState(dir).batches.size).toBe(2);
+    expect(() => getSessionStatus(dir, session.sessionId)).toThrowError(SessionError);
+  });
+});
