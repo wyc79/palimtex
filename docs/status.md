@@ -15,8 +15,9 @@ Live milestone and task tracker referenced by [AGENTS.md](../AGENTS.md) and [doc
 | M1 / T1.5: Anchors, comments, revisions, batches, reducers & conflict/group logic | done | `packages/core/src/anchors/`, `packages/core/src/revisions/` |
 | M1 / T1.6: Asset staging, WAL transactions (`tx-journal.json`) & crash recovery | done | `packages/core/src/transactions/index.ts` |
 | M1 / T1.7: Isolated agent staging sessions (`start`/`status`/`capture`/`discard`) | done | `packages/core/src/sessions/index.ts` |
-| M1 / T1.8–T1.9: Historical retrieval, deterministic verifier & full `palimtex` CLI | next | Starts at T1.8 (`m1/t1.8-*`) |
-| M2: VS Code Extension + ProseMirror Document View + Suggesting mode | not started | — |
+| M1 / T1.8: Historical retrieval, progressive context & deterministic verifier | done | `packages/core/src/history/`, `packages/core/src/verify/` |
+| M1 / T1.9: Full `palimtex` CLI & existing-paper transfer quickstart | done | `packages/cli/src/index.ts`, [docs/quickstart-m1.md](quickstart-m1.md) |
+| M2: VS Code Extension + ProseMirror Document View + Suggesting mode | next | Starts at T2.1 (`m2/t2.1-*`) |
 | M3: PDF.js View, SyncTeX uncertainty anchoring & Unified Sidebar | not started | — |
 | M4: Companion Skill (`palimtex-review`) via `wyc79/skill-skill` | not started | — |
 | M5: Hardening, performance verification, packaging & 28-step demo | not started | — |
@@ -24,4 +25,4 @@ Live milestone and task tracker referenced by [AGENTS.md](../AGENTS.md) and [doc
 ## Last Verified
 
 - **Date:** 2026-11-29
-- **Check:** `npm run check` (`tsc -p tsconfig.json`, `eslint .`, `prettier --check .`, `vitest run`) — **8 test files, 33 tests passing**.
+- **Check:** `npm run check` (`tsc -p tsconfig.json`, `eslint .`, `prettier --check .`, `vitest run`) — **10 test files, 38 tests passing**; `npm run build` clean.

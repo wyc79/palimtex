@@ -13,9 +13,15 @@ PalimTeX is a local-first, dual-surface LaTeX review and editing system—combin
   - `events/index.ts`: `readEvents`, `verifyChain`, `withEventLock`, `transact`, `projectState`, `createInitialState`, `nextId`, `LockError`, `EventLogError`.
   - `source/partition.ts`: `partition` (lossless contiguous block scanner).
   - `source/inline.ts`: `tokenizeInline` (lossless inline math/cite/ref/label/format/macro/escape/comment tokenizer).
-  - `source/ops.ts`: `makeOp`, `validateOp`, `applyOps`, `invertOp`, `rebaseOp`, `OpError`.
+  - `source/ops.ts`: `makeOp`, `validateOp`, `applyOps`, `invertOp`, `locateTextAnchor`, `rangesOverlap`, `rebaseOp`, `OpError`.
+  - `anchors/index.ts`: `createSourceAnchor`, `anchorFromLineRange`, `createPdfAnchor`, `createPdfOnlyAnchor`, `rebaseAnchor`, `findEnclosingSectionId`.
+  - `revisions/index.ts` & `revisions/types.ts`: `startRound`, `completeRound`, `createComment`, `replyComment`, `resolveComment`, `reopenComment`, `proposeRevisions`, `validateProposalInputs`, `rejectRevision`, `supersedeRevision`, `formatRevisionDiff`, `detectRevisionConflicts`, `detectOverlappingComments`, `getDependencyGroup`, `ReviewError`.
+  - `transactions/index.ts`: `stageAsset`, `referenceExistingAsset`, `checkUnsavedBuffers`, `acceptRevisions`, `recoverIncompleteTransaction`, `TransactionError`, `SimulatedCrashError`.
+  - `sessions/index.ts`: `startSession`, `getSessionStatus`, `captureSession`, `discardSession`, `SessionError`.
+  - `history/index.ts`: `searchHistory`, `getHistoryItem`, `buildContextBundle`, `wrapUntrustedData`, `extractKeywords`.
+  - `verify/index.ts`: `verifyProject` (cite/ref/asset/malformed checks + optional shadow `latexmk`).
   - `util/hash.ts` & `util/canonical-json.ts`: `sha256`, `canonicalJson`.
-- `packages/cli/src/`: Thin CLI wrapper (`@palimtex/cli`, `commander`, JSON envelope `ok`/`fail` + `EXIT_CODES` from `@palimtex/core`). Currently has `status` stub; full commands land in T1.9.
+- `packages/cli/src/`: Thin CLI wrapper (`@palimtex/cli`, `commander`, JSON envelope `ok`/`fail` + `EXIT_CODES` from `@palimtex/core`): `init`, `status`, `round`, `comments`, `revisions`, `batch`, `session`, `history`, `context`, `verify`, `recover`.
 - `tests/fixtures/`:
   - `basic-paper/`: Compiling 2-column multi-file manuscript (6 sections + `references.bib` + `figures/*.png` + duplicated paragraph for ambiguity tests).
   - `cjk-paper/`: CJK + emoji (`xeCJK`) fixture.
