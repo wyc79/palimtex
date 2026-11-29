@@ -1,0 +1,121 @@
+import type { Anchor } from '../anchors/index.js';
+import type { EventActor } from '../events/index.js';
+import type { SourceOp } from '../source/ops.js';
+
+export type CommentStatus =
+  | 'open'
+  | 'needs_clarification'
+  | 'proposed'
+  | 'addressed'
+  | 'verified'
+  | 'resolved'
+  | 'reopened'
+  | 'superseded';
+
+export interface CommentReply {
+  replyId: string;
+  actor: EventActor;
+  body: string;
+  at: string;
+}
+
+export interface Comment {
+  commentId: string;
+  roundId?: string;
+  anchor: Anchor;
+  body: string;
+  author: EventActor;
+  status: CommentStatus;
+  replies: CommentReply[];
+  linkedRevisionIds: string[];
+  supersededByCommentId?: string;
+  conflictsWithCommentIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AssetOpKind = 'import_new' | 'reference_existing' | 'replace_asset';
+
+export interface AssetOp {
+  assetOpId: string;
+  kind: AssetOpKind;
+  stagedRelPath?: string;
+  targetRelPath: string;
+  sha256: string;
+  bytes: number;
+}
+
+export type RevisionStatus =
+  'draft' | 'pending' | 'conflicting' | 'accepted' | 'rejected' | 'superseded';
+
+export interface RevisionDecision {
+  outcome: 'accepted' | 'rejected' | 'superseded';
+  actor: EventActor;
+  reason?: string;
+  at: string;
+}
+
+export interface Revision {
+  revisionId: string;
+  batchId: string;
+  roundId?: string;
+  groupId?: string;
+  commentIds: string[];
+  dependsOnRevisionIds: string[];
+  sourceOps: SourceOp[];
+  assetOps: AssetOp[];
+  status: RevisionStatus;
+  explanation: string;
+  citedHistoryIds: string[];
+  verificationFindings: string[];
+  createdAt: string;
+  updatedAt: string;
+  decision?: RevisionDecision;
+}
+
+export type BatchOrigin =
+  'manual_suggesting' | 'manual_replace' | 'agent_structured' | 'agent_staging_workspace';
+
+export type BatchStatus = 'open' | 'partially_decided' | 'settled';
+
+export interface BatchProvenance {
+  author: string;
+  agentName?: string;
+  sessionId?: string;
+  instruction?: string;
+  createdAt: string;
+}
+
+export interface RevisionBatch {
+  batchId: string;
+  name: string;
+  roundId?: string;
+  origin: BatchOrigin;
+  provenance: BatchProvenance;
+  status: BatchStatus;
+  revisionIds: string[];
+}
+
+export type SessionStatus = 'active' | 'captured' | 'discarded';
+
+export interface SessionRecord {
+  sessionId: string;
+  name: string;
+  instruction?: string;
+  stagingRelDir: string;
+  status: SessionStatus;
+  createdAt: string;
+  updatedAt: string;
+  capturedBatchIds: string[];
+}
+
+export type BatchConflictKind =
+  'internal_op_overlap' | 'pending_op_overlap' | 'contradictory_comments' | 'unsaved_buffer';
+
+export interface BatchConflict {
+  kind: BatchConflictKind;
+  relPath?: string;
+  revisionIds: string[];
+  commentIds: string[];
+  message: string;
+}

@@ -139,59 +139,98 @@ function findAllOccurrences(haystack: string, needle: string): number[] {
   return indices;
 }
 
-export function rebaseOp(liveText: string, op: SourceOp): RebaseResult {
-  if (
-    op.from >= 0 &&
-    op.to >= op.from &&
-    op.to <= liveText.length &&
-    liveText.slice(op.from, op.to) === op.expectedOriginal
-  ) {
-    return { status: 'valid', op, confidence: 1.0 };
+export function rangesOverlap(aFrom: number, aTo: number, bFrom: number, bTo: number): boolean {
+  if (aFrom === aTo && bFrom === bTo) {
+    return aFrom === bFrom;
+  }
+  return Math.max(aFrom, bFrom) < Math.min(aTo, bTo);
+}
+
+export interface LocatedTextAnchor {
+  status: 'valid' | 'rebased' | 'ambiguous' | 'not_found';
+  from?: number;
+  to?: number;
+  confidence: number;
+  candidateCount?: number;
+}
+
+export function locateTextAnchor(
+  liveText: string,
+  from: number,
+  to: number,
+  quote: string,
+  contextPrefix = '',
+  contextSuffix = '',
+): LocatedTextAnchor {
+  if (from >= 0 && to >= from && to <= liveText.length && liveText.slice(from, to) === quote) {
+    return { status: 'valid', from, to, confidence: 1.0, candidateCount: 1 };
   }
 
-  const hasContext = op.contextPrefix.length > 0 || op.contextSuffix.length > 0;
-  const fullNeedle = op.contextPrefix + op.expectedOriginal + op.contextSuffix;
+  const hasContext = contextPrefix.length > 0 || contextSuffix.length > 0;
+  const fullNeedle = contextPrefix + quote + contextSuffix;
   if (hasContext && fullNeedle.length > 0) {
     const contextMatches = findAllOccurrences(liveText, fullNeedle);
     if (contextMatches.length === 1) {
-      const newFrom = contextMatches[0]! + op.contextPrefix.length;
-      const newTo = newFrom + op.expectedOriginal.length;
+      const newFrom = contextMatches[0]! + contextPrefix.length;
       return {
         status: 'rebased',
-        op: {
-          ...op,
-          from: newFrom,
-          to: newTo,
-          baseSha256: sha256(liveText),
-        },
+        from: newFrom,
+        to: newFrom + quote.length,
         confidence: 0.95,
+        candidateCount: 1,
       };
     }
     if (contextMatches.length > 1) {
-      return { status: 'ambiguous', confidence: 0 };
+      return { status: 'ambiguous', confidence: 0, candidateCount: contextMatches.length };
     }
   }
 
-  if (op.expectedOriginal.length >= 8) {
-    const exactMatches = findAllOccurrences(liveText, op.expectedOriginal);
+  if (quote.length >= 8) {
+    const exactMatches = findAllOccurrences(liveText, quote);
     if (exactMatches.length === 1) {
       const newFrom = exactMatches[0]!;
-      const newTo = newFrom + op.expectedOriginal.length;
       return {
         status: 'rebased',
-        op: {
-          ...op,
-          from: newFrom,
-          to: newTo,
-          baseSha256: sha256(liveText),
-        },
+        from: newFrom,
+        to: newFrom + quote.length,
         confidence: 0.7,
+        candidateCount: 1,
       };
     }
     if (exactMatches.length > 1) {
-      return { status: 'ambiguous', confidence: 0 };
+      return { status: 'ambiguous', confidence: 0, candidateCount: exactMatches.length };
     }
   }
 
+  return { status: 'not_found', confidence: 0, candidateCount: 0 };
+}
+
+export function rebaseOp(liveText: string, op: SourceOp): RebaseResult {
+  const located = locateTextAnchor(
+    liveText,
+    op.from,
+    op.to,
+    op.expectedOriginal,
+    op.contextPrefix,
+    op.contextSuffix,
+  );
+  if (located.status === 'valid') {
+    return { status: 'valid', op, confidence: 1.0 };
+  }
+  if (located.status === 'rebased' && located.from !== undefined && located.to !== undefined) {
+    return {
+      status: 'rebased',
+      op: {
+        ...op,
+        from: located.from,
+        to: located.to,
+        baseSha256: sha256(liveText),
+      },
+      confidence: located.confidence,
+    };
+  }
+  if (located.status === 'ambiguous') {
+    return { status: 'ambiguous', confidence: 0 };
+  }
   return { status: 'conflict', confidence: 0 };
 }
