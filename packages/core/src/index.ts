@@ -167,3 +167,19 @@ export {
   type SessionRecord,
   type SessionStatus,
 } from './revisions/index.js';
+export {
+  SimulatedCrashError,
+  TransactionError,
+  acceptRevisions,
+  checkUnsavedBuffers,
+  recoverIncompleteTransaction,
+  referenceExistingAsset,
+  stageAsset,
+  type AcceptRevisionsOptions,
+  type AcceptRevisionsResult,
+  type RecoveryResult,
+  type TxAssetTarget,
+  type TxJournal,
+  type TxSourceTarget,
+  type UnsavedBufferCheckResult,
+} from './transactions/index.js';
