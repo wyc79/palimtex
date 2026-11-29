@@ -1,0 +1,12 @@
+{
+  "name": "@palimtex/cli",
+  "version": "0.0.0",
+  "type": "module",
+  "bin": {
+    "palimtex": "dist/index.js"
+  },
+  "dependencies": {
+    "@palimtex/core": "*",
+    "commander": "^15.1.0"
+  }
+}
