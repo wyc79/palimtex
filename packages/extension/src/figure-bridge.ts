@@ -17,11 +17,13 @@ import {
 } from '@palimtex/core';
 import {
   type EditorMode,
+  extractIncludeGraphicsPaths,
   makeInsertFigureOp,
   normalizeFigureIncludePath,
 } from '@palimtex/webview-doc';
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.pdf', '.eps', '.svg']);
+const RASTER_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif'];
 const SKIP_DIRS = new Set(['palimtex', '.git', 'node_modules']);
 
 function toPosix(p: string): string {
@@ -184,4 +186,95 @@ export function insertFigureTransaction(
     assetOp,
     committed: false,
   };
+}
+
+function extractInlineGraphicsPaths(text: string): string[] {
+  const m = text.match(/\\graphicspath\s*\{([\s\S]*?)\}/);
+  if (!m?.[1]) return [];
+  return [...m[1].matchAll(/\{([^}]+)\}/g)].map((g) => g[1]!.trim()).filter(Boolean);
+}
+
+/**
+ * Resolve every `\includegraphics{target}` path in `text` to an existing browser-renderable
+ * raster/SVG file on disk (handling extensionless paths, sibling previews for `.pdf`/`.eps`,
+ * `\graphicspath`, `../` relative paths, and multi-folder layouts).
+ */
+export function resolveDocumentImageFiles(
+  projectRoot: string,
+  documentFsPath: string,
+  text: string,
+  workspaceRoots: string[] = [],
+): Record<string, string> {
+  const targets = extractIncludeGraphicsPaths(text);
+  if (targets.length === 0) return {};
+
+  const absRoot = path.resolve(projectRoot);
+  const docDir = path.dirname(path.resolve(documentFsPath));
+  const parentDir = path.dirname(docDir);
+
+  const searchBases = [
+    ...new Set([docDir, absRoot, parentDir, ...workspaceRoots.map((w) => path.resolve(w))]),
+  ];
+
+  const graphicsSubdirs = [
+    '',
+    ...getGraphicsPaths(absRoot),
+    ...extractInlineGraphicsPaths(text),
+    'figures',
+    'figs',
+    'images',
+    'img',
+  ];
+
+  const candidateDirs: string[] = [];
+  const seenDirs = new Set<string>();
+  for (const base of searchBases) {
+    for (const sub of graphicsSubdirs) {
+      const dir = sub ? path.resolve(base, sub) : base;
+      if (!seenDirs.has(dir)) {
+        seenDirs.add(dir);
+        candidateDirs.push(dir);
+      }
+    }
+  }
+
+  const resolved: Record<string, string> = {};
+  for (const rawTarget of targets) {
+    if (resolved[rawTarget]) continue;
+    const ext = path.extname(rawTarget).toLowerCase();
+    const stem =
+      ext === '.pdf' || ext === '.eps'
+        ? rawTarget.slice(0, rawTarget.length - ext.length)
+        : rawTarget;
+
+    const fileVariants: string[] = [];
+    if (RASTER_EXTS.includes(ext)) {
+      fileVariants.push(rawTarget);
+    } else if (!ext) {
+      for (const rExt of RASTER_EXTS) {
+        fileVariants.push(`${rawTarget}${rExt}`);
+      }
+    } else if (ext === '.pdf' || ext === '.eps') {
+      for (const rExt of RASTER_EXTS) {
+        fileVariants.push(`${stem}${rExt}`);
+      }
+    }
+
+    for (const dir of candidateDirs) {
+      let found: string | undefined;
+      for (const variant of fileVariants) {
+        const candidate = path.resolve(dir, variant);
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          found = candidate;
+          break;
+        }
+      }
+      if (found) {
+        resolved[rawTarget] = found;
+        break;
+      }
+    }
+  }
+
+  return resolved;
 }

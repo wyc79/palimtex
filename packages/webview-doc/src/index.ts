@@ -57,3 +57,14 @@ export {
   type ResolvedSelectionRange,
   type RevisionCardModel,
 } from './popover.js';
+export {
+  extractAllBalancedCommandArgs,
+  extractBalancedCommandArg,
+  extractIncludeGraphicsPaths,
+  parseLatexTable,
+  prepareKatexLatex,
+  type ParsedLatexTable,
+  type ParsedTableCell,
+  type PreparedKatex,
+  type TableAlign,
+} from './preview.js';

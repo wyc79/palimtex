@@ -1,5 +1,6 @@
 import type { SourceOp } from '@palimtex/core';
 import { makeOp } from '@palimtex/core/browser';
+import { extractBalancedCommandArg } from './preview.js';
 
 export interface FigureSpec {
   imageRelPath: string;
@@ -7,6 +8,7 @@ export interface FigureSpec {
   placement?: string;
   caption: string;
   label?: string;
+  starred?: boolean;
 }
 
 const STRIP_IMAGE_EXT_RE = /\.(png|jpe?g|pdf|eps)$/i;
@@ -35,10 +37,11 @@ export function normalizeFigureIncludePath(
  * Build a clean LaTeX `figure` environment string from a `FigureSpec`.
  */
 export function buildFigureLatex(spec: FigureSpec): string {
+  const env = spec.starred ? 'figure*' : 'figure';
   const placement = (spec.placement ?? 't').trim() || 't';
   const width = (spec.width ?? '\\linewidth').trim() || '\\linewidth';
   const lines = [
-    `\\begin{figure}[${placement}]`,
+    `\\begin{${env}}[${placement}]`,
     '\\centering',
     `\\includegraphics[width=${width}]{${spec.imageRelPath}}`,
   ];
@@ -48,7 +51,7 @@ export function buildFigureLatex(spec: FigureSpec): string {
   if (spec.label && spec.label.trim().length > 0) {
     lines.push(`\\label{${spec.label.trim()}}`);
   }
-  lines.push('\\end{figure}');
+  lines.push(`\\end{${spec.starred ? 'figure*' : 'figure'}}`);
   return lines.join('\n');
 }
 
@@ -81,7 +84,8 @@ export function makeInsertFigureOp(
 }
 
 /**
- * Create a validated `replace` `SourceOp` updating an existing `figure` block.
+ * Create a validated `replace` `SourceOp` updating an existing `figure` block,
+ * or return `null` when none of the figure fields or resulting LaTeX actually changed.
  */
 export function makeUpdateFigureOp(
   source: string,
@@ -89,6 +93,46 @@ export function makeUpdateFigureOp(
   blockFrom: number,
   blockTo: number,
   spec: FigureSpec,
-): SourceOp {
-  return makeOp(source, relPath, blockFrom, blockTo, buildFigureLatex(spec), 'replace');
+): SourceOp | null {
+  const original = source.slice(blockFrom, blockTo);
+  const envMatch = original.match(/\\begin\{(figure\*?)\}(?:\s*\[([^\]]*)\])?/);
+  const isStarred = spec.starred ?? envMatch?.[1] === 'figure*';
+  const origPlacement = (envMatch?.[2]?.trim() ?? 't') || 't';
+
+  const gfxMatch = original.match(/\\includegraphics(?:\s*\[([^\]]*)\])?\s*\{([^}]+)\}/);
+  const origWidth =
+    (gfxMatch?.[1]?.match(/width\s*=\s*([^,\]]+)/)?.[1]?.trim() ?? '\\linewidth') || '\\linewidth';
+  const origImage = gfxMatch?.[2]?.trim() ?? '';
+  const origCaption = (extractBalancedCommandArg(original, 'caption') ?? '').trim();
+  const origLabel = (extractBalancedCommandArg(original, 'label') ?? '').trim();
+
+  const nextImage = spec.imageRelPath.trim();
+  const nextWidth = (spec.width ?? '\\linewidth').trim() || '\\linewidth';
+  const nextPlacement = (spec.placement ?? 't').trim() || 't';
+  const nextCaption = spec.caption.trim();
+  const nextLabel = (spec.label ?? '').trim();
+
+  if (
+    origImage === nextImage &&
+    origWidth === nextWidth &&
+    origPlacement === nextPlacement &&
+    origCaption === nextCaption &&
+    origLabel === nextLabel
+  ) {
+    return null;
+  }
+
+  const nextLatex = buildFigureLatex({
+    imageRelPath: nextImage,
+    width: nextWidth,
+    placement: nextPlacement,
+    caption: nextCaption,
+    ...(nextLabel ? { label: nextLabel } : {}),
+    starred: isStarred,
+  });
+  if (nextLatex === original) {
+    return null;
+  }
+
+  return makeOp(source, relPath, blockFrom, blockTo, nextLatex, 'replace');
 }

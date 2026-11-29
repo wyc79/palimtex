@@ -36,6 +36,7 @@ export type HostToWebviewMessage =
       revisions: Revision[];
       batches: RevisionBatch[];
       conflicts: BatchConflict[];
+      imageUris?: Record<string, string>;
     }
   | {
       type: 'state.update';
@@ -43,6 +44,7 @@ export type HostToWebviewMessage =
       revisions: Revision[];
       batches: RevisionBatch[];
       conflicts: BatchConflict[];
+      imageUris?: Record<string, string>;
     }
   | {
       type: 'mode.set';

@@ -29,7 +29,11 @@ import {
 } from '@palimtex/webview-doc';
 import { EditorBufferRegistry } from './buffer-sync.js';
 import { EventLogTailer } from './event-watcher.js';
-import { insertFigureTransaction, listProjectImages } from './figure-bridge.js';
+import {
+  insertFigureTransaction,
+  listProjectImages,
+  resolveDocumentImageFiles,
+} from './figure-bridge.js';
 import { buildManuscriptOutline } from './outline.js';
 import {
   offsetToLineCol,
@@ -109,6 +113,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
   }
 
   private buildLoadMessage(
+    webview: vscode.Webview,
     projectRoot: string,
     document: vscode.TextDocument,
     mode: EditorMode,
@@ -139,6 +144,18 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       outline.unshift({ relPath, headings: [] });
     }
 
+    const wsRoots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+    const resolvedImages = resolveDocumentImageFiles(
+      projectRoot,
+      document.uri.fsPath,
+      text,
+      wsRoots,
+    );
+    const imageUris: Record<string, string> = {};
+    for (const [rawTarget, absPath] of Object.entries(resolvedImages)) {
+      imageUris[rawTarget] = webview.asWebviewUri(vscode.Uri.file(absPath)).toString();
+    }
+
     return {
       type: 'document.load',
       relPath,
@@ -151,6 +168,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       revisions,
       batches,
       conflicts,
+      imageUris,
     };
   }
 
@@ -198,6 +216,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       localResourceRoots: [
         vscode.Uri.joinPath(this.context.extensionUri, 'dist'),
         vscode.Uri.file(projectRoot),
+        vscode.Uri.file(path.dirname(projectRoot)),
+        ...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri),
       ],
     };
 
@@ -207,7 +227,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     const syncDocument = () => {
       lastKnownText = document.getText();
       void webviewPanel.webview.postMessage(
-        this.buildLoadMessage(projectRoot, document, mode, viewMode),
+        this.buildLoadMessage(webviewPanel.webview, projectRoot, document, mode, viewMode),
       );
     };
 
@@ -436,6 +456,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               msg.blockTo,
               msg.spec,
             );
+            if (!op) {
+              break;
+            }
             if (mode === 'editing') {
               const edits = sourceOpsToLineColEdits(document.getText(), [op]);
               const wsEdit = new vscode.WorkspaceEdit();
