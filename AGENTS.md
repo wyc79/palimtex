@@ -1,0 +1,65 @@
+# AGENTS.md
+
+Guidance for AI agents (and people) working in this repo.
+
+## What this is
+
+PalimTeX is a local-first, dual-surface LaTeX review and editing system—combining a VS Code extension (Document View + PDF View + Unified Review Sidebar), a headless local CLI (`palimtex`), and a companion agent skill (`palimtex-review`) over one shared TypeScript review core (`@palimtex/core`). All work follows the phased roadmap in [docs/plans/mvp-plan.md](docs/plans/mvp-plan.md), the architecture in [docs/architecture/system-design.md](docs/architecture/system-design.md), and the research baselines under [docs/research/](docs/research/).
+
+## Current status
+
+| Phase / Task | Status | Where / Notes |
+|---|---|---|
+| Phase 0: Research, architecture & MVP plan decisions | done | [docs/plans/mvp-plan.md](docs/plans/mvp-plan.md) |
+| M1 / T1.1: Monorepo scaffold (`@palimtex/core`, `@palimtex/cli`) | done | `package.json`, `packages/core/`, `packages/cli/` |
+| M1 / T1.1b: Standardized LaTeX fixtures (`basic-paper`, `cjk-paper`, `malformed`) | done | `tests/fixtures/` (`basic-paper` compiles via `latexmk`) |
+| M1 / T1.2: Project discovery & `.tex` `\input` graph | done | `packages/core/src/project/index.ts` |
+| M1 / T1.3: Hash-chained JSONL event log, advisory lock & projector | done | `packages/core/src/events/index.ts` |
+| M1 / T1.4: Lossless block partitioner, inline tokenizer & `SourceOp` | done | `packages/core/src/source/` |
+| M1 / T1.5–T1.9: Anchors/comments/revisions/batches, asset WAL, staging sessions, history/verifier, full CLI | next | Starts at T1.5 (`m1/t1.5-*`) |
+| M2: VS Code Extension + ProseMirror Document View + Suggesting mode | not started | — |
+| M3: PDF.js View, SyncTeX uncertainty anchoring & Unified Sidebar | not started | — |
+| M4: Companion Skill (`palimtex-review`) via `wyc79/skill-skill` | not started | — |
+| M5: Hardening, performance verification, packaging & 28-step demo | not started | — |
+
+## Layout & existing utilities to reuse
+
+- `packages/core/src/`: Pure TypeScript core (`@palimtex/core`, zero VS Code/DOM/LLM dependencies), re-exported from `packages/core/src/index.ts`:
+  - `project/index.ts`: `findProjectRoot`, `discoverRootTex`, `stripComments`, `buildTexGraph`, `initProject`, `ProjectError`.
+  - `events/index.ts`: `readEvents`, `verifyChain`, `withEventLock`, `transact`, `projectState`, `createInitialState`, `nextId`, `LockError`, `EventLogError`.
+  - `source/partition.ts`: `partition` (lossless contiguous block scanner).
+  - `source/inline.ts`: `tokenizeInline` (lossless inline math/cite/ref/label/format/macro/escape/comment tokenizer).
+  - `source/ops.ts`: `makeOp`, `validateOp`, `applyOps`, `invertOp`, `rebaseOp`, `OpError`.
+  - `util/hash.ts` & `util/canonical-json.ts`: `sha256`, `canonicalJson`.
+- `packages/cli/src/`: Thin CLI wrapper (`@palimtex/cli`, `commander`, JSON envelope `ok`/`fail` + `EXIT_CODES` from `@palimtex/core`). Currently has `status` stub; full commands land in T1.9.
+- `tests/fixtures/`:
+  - `basic-paper/`: Compiling 2-column multi-file manuscript (6 sections + `references.bib` + `figures/*.png` + duplicated paragraph for ambiguity tests).
+  - `cjk-paper/`: CJK + emoji (`xeCJK`) fixture.
+  - `malformed/`: Unbalanced braces, unclosed environment, stray delimiters.
+- `docs/`: Research (`competitive-analysis.md`, `technical-feasibility.md`, `naming.md`), architecture (`system-design.md`), and execution plan (`mvp-plan.md`).
+
+## Toolchain & checks
+
+- **Runtime & modules:** Node.js `>=20`, npm workspaces, ESM with `NodeNext` (`"type": "module"`). All relative imports inside TypeScript source must use `.js` extensions (e.g. `import { sha256 } from '../util/hash.js'`).
+- **Standard checks:** Run `npm run check` (`tsc -p tsconfig.json` + `eslint .` + `prettier --check .` + `vitest run`) and `npm run build` (`tsc -b packages/core packages/cli`). Use `npm run format` to auto-format.
+- **Fixture compilation:** Verify `tests/fixtures/basic-paper` only in a temporary copy (e.g. `/tmp/bp` with `latexmk -pdf -synctex=1 -interaction=nonstopmode main.tex`). Never leave TeX build artifacts in the repo.
+- **Environment notes:** On this macOS setup, `/usr/bin/git` hits an `xcode-select` error inside the sandbox; use `/Library/Developer/CommandLineTools/usr/bin/git` (git writes to `.git/` require running outside the sandbox). `npm install` also requires network access.
+
+## Branch workflow
+
+- Work on one branch per task from `main`: `m1/t1.N-<slug>` for milestone tasks or `docs/<slug>` for documentation updates.
+- Keep `npm run check` green before committing.
+- Merge into `main` with `--no-ff` (`Merge <branch>`) and delete the merged branch (`git branch -d <branch>`).
+- Never commit directly to `main` outside initial doc setup, and push, publish, or change licensing only when explicitly asked.
+
+## How to work
+
+- **Reuse before writing new.** Before adding a helper, store, parser, validator, or script, search existing modules (especially `@palimtex/core`) and extend them. Write something new only when the existing code cannot cover the job, and explain why in your report. Keep one pipeline per job and one interface for similar mechanisms (for example, manual Suggesting edits, structured agent proposals, and isolated staging-workspace captures all produce `Revision` objects through `@palimtex/core`). If a task's file list excludes the file holding what should be reused, stop and ask for it to be added.
+- **Modular design & one-way dependencies.** Each responsibility has one owner module behind a small interface. Dependencies point one way: VS Code extension / Webviews / CLI / Skill → `@palimtex/core`. Keep `@palimtex/core` free of VS Code, DOM, and LLM dependencies so it builds and tests headlessly.
+- **Core invariants:**
+  - Never mutate canonical `.tex`, `.bib`, or project image files outside explicit human acceptance (or direct Editing mode).
+  - Preserve lossless block and inline partitioning (`blocks.map(b => b.raw).join('') === source` and `tokens.map(t => t.raw).join('') === text`), guarded by `fast-check` property tests.
+  - Allocate all IDs (`R001`, `C001`, `REV-001`, `BATCH-001`, `ANC-0001`, `SES-001`) inside `transact` under `palimtex/state/events.lock`.
+- **Verify in proportion.** Write tests for real behavior and edge cases, add property tests for invariants, and run `npm run check` before merging.
+- **Human-readable reports & measured numbers only.** Lead with what changed and what it means in plain language. Use short sections and tables, report only directly observed file paths/results/timings, and state plainly when something was not measured.
+- **Keep status current.** Update the status table in this file and decisions in [docs/plans/mvp-plan.md](docs/plans/mvp-plan.md) as tasks merge.
