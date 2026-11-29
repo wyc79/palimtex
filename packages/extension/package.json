@@ -1,0 +1,43 @@
+{
+  "name": "@palimtex/extension",
+  "displayName": "PalimTeX",
+  "description": "Local-first dual-surface LaTeX review, visual editing, and track changes",
+  "version": "0.0.0",
+  "type": "module",
+  "main": "./dist/extension.cjs",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "activationEvents": [
+    "onCustomEditor:palimtex.documentView",
+    "workspaceContains:**/*.tex"
+  ],
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "palimtex.documentView",
+        "displayName": "PalimTeX Document View",
+        "selector": [
+          {
+            "filenamePattern": "*.tex"
+          }
+        ],
+        "priority": "option"
+      }
+    ],
+    "commands": [
+      {
+        "command": "palimtex.openDocumentView",
+        "title": "PalimTeX: Open in Document View"
+      },
+      {
+        "command": "palimtex.openRawSource",
+        "title": "PalimTeX: Jump to Raw LaTeX Source"
+      }
+    ]
+  },
+  "dependencies": {
+    "@palimtex/core": "*",
+    "@palimtex/webview-doc": "*"
+  }
+}

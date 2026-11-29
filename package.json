@@ -9,7 +9,8 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc -b packages/core packages/cli",
+    "build": "tsc -b packages/core packages/cli packages/webview-doc packages/extension && npm run bundle:extension",
+    "bundle:extension": "node packages/extension/scripts/bundle.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint .",
     "format": "prettier --write .",
@@ -20,6 +21,8 @@
   "devDependencies": {
     "@eslint/js": "^9.39.5",
     "@types/node": "^26.6.11",
+    "@types/vscode": "^1.146.0",
+    "esbuild": "^0.28.2",
     "eslint": "^9.39.5",
     "fast-check": "^4.11.0",
     "prettier": "^3.10.1",

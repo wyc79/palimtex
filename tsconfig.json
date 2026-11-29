@@ -3,7 +3,8 @@
   "compilerOptions": {
     "noEmit": true,
     "paths": {
-      "@palimtex/core": ["./packages/core/src/index.ts"]
+      "@palimtex/core": ["./packages/core/src/index.ts"],
+      "@palimtex/webview-doc": ["./packages/webview-doc/src/index.ts"]
     }
   },
   "include": ["packages/*/src/**/*", "packages/*/test/**/*", "vitest.config.ts"]
