@@ -188,5 +188,45 @@ describe('Suggesting mode coalescing and in-place revision editing (T2.4 / Exper
     expect(
       buildSuggestionDecorations(proj.doc, [revStruct], 'clean_proposed').structuralBadges,
     ).toHaveLength(0);
+
+    // Inline Word-like Track Changes (redline vs clean_proposed) with ProjectionResult
+    const repStart = methodsSource.indexOf('contiguous');
+    const repEnd = repStart + 'contiguous'.length;
+    const inlineOp = makeOp(methodsSource, methodsRel, repStart, repEnd, 'ordered', 'replace');
+    const inlineRev = {
+      ...revisions[0]!,
+      revisionId: 'REV-INLINE',
+      sourceOps: [inlineOp],
+    };
+
+    const redlineDeco = buildSuggestionDecorations(
+      proj.doc,
+      [inlineRev],
+      'redline',
+      proj,
+      methodsRel,
+    ).decorationSet.find();
+    expect(redlineDeco).toHaveLength(2);
+    expect(redlineDeco.some((d) => d.from < d.to)).toBe(true); // inline strikethrough span
+    expect(redlineDeco.some((d) => d.from === d.to)).toBe(true); // inline insertion widget
+
+    const cleanDeco = buildSuggestionDecorations(
+      proj.doc,
+      [inlineRev],
+      'clean_proposed',
+      proj,
+      methodsRel,
+    ).decorationSet.find();
+    expect(cleanDeco).toHaveLength(2);
+
+    // Filtered out when viewing another file
+    const otherFileDeco = buildSuggestionDecorations(
+      proj.doc,
+      [inlineRev],
+      'redline',
+      proj,
+      'sections/other.tex',
+    ).decorationSet.find();
+    expect(otherFileDeco).toHaveLength(0);
   });
 });

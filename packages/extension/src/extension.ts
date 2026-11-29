@@ -56,30 +56,56 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
   ) {}
 
   private ensureTailer(projectRoot: string): void {
-    if (this.tailers.has(projectRoot)) return;
-    const tailer = new EventLogTailer(projectRoot, (_newEvents, state) => {
-      const comments = [...state.comments.values()];
-      const revisions = [...state.revisions.values()];
-      const batches = [...state.batches.values()];
-      const conflicts = [
-        ...detectOverlappingComments(comments),
-        ...detectRevisionConflicts(revisions),
-      ];
-      for (const entry of this.webviews) {
-        if (entry.projectRoot === projectRoot) {
-          const msg: HostToWebviewMessage = {
-            type: 'state.update',
-            comments,
-            revisions,
-            batches,
-            conflicts,
-          };
-          void entry.panel.webview.postMessage(msg);
-        }
+    const existing = this.tailers.get(projectRoot);
+    if (existing) {
+      if (
+        !existing.isWatching() &&
+        fs.existsSync(path.join(projectRoot, 'palimtex', 'history', 'events.jsonl'))
+      ) {
+        existing.dispose();
+        this.tailers.delete(projectRoot);
+      } else {
+        return;
       }
+    }
+    const tailer = new EventLogTailer(projectRoot, (_newEvents, state) => {
+      this.broadcastProjectedState(projectRoot, state);
     });
     tailer.start();
     this.tailers.set(projectRoot, tailer);
+  }
+
+  private broadcastProjectedState(projectRoot: string, state: ProjectedState): void {
+    const comments = [...state.comments.values()];
+    const revisions = [...state.revisions.values()];
+    const batches = [...state.batches.values()];
+    const conflicts = [
+      ...detectOverlappingComments(comments),
+      ...detectRevisionConflicts(revisions),
+    ];
+    for (const entry of this.webviews) {
+      if (entry.projectRoot === projectRoot) {
+        const msg: HostToWebviewMessage = {
+          type: 'state.update',
+          comments,
+          revisions,
+          batches,
+          conflicts,
+        };
+        void entry.panel.webview.postMessage(msg);
+      }
+    }
+  }
+
+  private broadcastState(projectRoot: string): void {
+    let state: ProjectedState;
+    try {
+      state = readCurrentState(projectRoot);
+    } catch {
+      state = createInitialState();
+    }
+    this.ensureTailer(projectRoot);
+    this.broadcastProjectedState(projectRoot, state);
   }
 
   private buildLoadMessage(
@@ -251,6 +277,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               origin: 'manual_suggesting',
               revisions: msg.revisions,
             });
+            this.broadcastState(projectRoot);
             break;
           case 'suggest.supersede':
             supersedeRevision(projectRoot, actor, msg.oldRevisionId, {
@@ -258,12 +285,14 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               origin: 'manual_suggesting',
               revisions: msg.revisions,
             });
+            this.broadcastState(projectRoot);
             break;
           case 'comment.create':
             createComment(projectRoot, actor, {
               body: msg.body,
               anchor: { relPath: msg.relPath, from: msg.from, to: msg.to },
             });
+            this.broadcastState(projectRoot);
             break;
           case 'revision.accept': {
             if (document.isDirty) {
@@ -276,10 +305,12 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               applyingAcceptedRevision = false;
             }
             syncDocument();
+            this.broadcastState(projectRoot);
             break;
           }
           case 'revision.reject':
             rejectRevision(projectRoot, actor, msg.revisionId, msg.reason);
+            this.broadcastState(projectRoot);
             break;
           case 'batch.accept': {
             const state = readCurrentState(projectRoot);
@@ -299,6 +330,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               }
             }
             syncDocument();
+            this.broadcastState(projectRoot);
             break;
           }
           case 'source.jumpToOffset': {
@@ -378,6 +410,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               placement: msg.placement,
             });
             syncDocument();
+            this.broadcastState(projectRoot);
             break;
           }
           case 'figure.dropImage': {
@@ -392,6 +425,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               placement: msg.placement,
             });
             syncDocument();
+            this.broadcastState(projectRoot);
             break;
           }
           case 'figure.updateCard': {
@@ -419,6 +453,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                 origin: 'manual_suggesting',
                 revisions: [{ sourceOps: [op], explanation: 'Update figure card properties' }],
               });
+              this.broadcastState(projectRoot);
             }
             break;
           }

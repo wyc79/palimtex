@@ -15,6 +15,7 @@ import {
   buildRevisionCards,
   projectLatexToDoc,
   resolveSelectionToSourceRange,
+  resolveSourceRangeToPmRange,
 } from '../src/index.js';
 
 const METHODS_TEX_PATH = fileURLToPath(
@@ -272,5 +273,37 @@ describe('selection popover and revision cards (T2.6)', () => {
     expect(conflictCard.revisionIds).toEqual(['REV-003']);
     expect(conflictCard.status).toBe('conflicting');
     expect(conflictCard.conflictReasons).toContain('Overlaps raw source edit');
+  });
+
+  it('inverts source offsets back to exact ProseMirror positions across formatted text and macros', () => {
+    const source = [
+      '\\section{Methods}',
+      '',
+      'Use \\method{} for \\textbf{calibrated predictions} today.',
+    ].join('\n');
+    const proj = projectLatexToDoc(source);
+
+    // 1. Replacement inside bold text
+    const boldStart = source.indexOf('calibrated');
+    const boldEnd = boldStart + 'calibrated predictions'.length;
+    const pmBold = resolveSourceRangeToPmRange(proj, boldStart, boldEnd);
+    const boldSpan = findTextSpan(proj.doc, 'calibrated predictions');
+    expect(pmBold).toEqual({ from: boldSpan.from, to: boldSpan.to, inline: true });
+
+    // 2. Insertion right after `\method{}`
+    const insertOffset = source.indexOf(' for ');
+    const pmIns = resolveSourceRangeToPmRange(proj, insertOffset, insertOffset);
+    const afterSpan = findTextSpan(proj.doc, ' for ');
+    expect(pmIns).toEqual({ from: afterSpan.from, to: afterSpan.from, inline: true });
+
+    // 3. Round-trip back via resolveSelectionToSourceRange
+    const roundTrip = resolveSelectionToSourceRange(
+      proj,
+      source,
+      'sections/methods.tex',
+      pmBold!.from,
+      pmBold!.to,
+    );
+    expect(roundTrip?.exactText).toBe('calibrated predictions');
   });
 });

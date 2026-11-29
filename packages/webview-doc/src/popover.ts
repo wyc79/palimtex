@@ -306,6 +306,181 @@ export function resolveSelectionToSourceRange(
   };
 }
 
+function origOffsetToSerIdx(
+  entry: ProjectedBlockEntry,
+  origOffset: number,
+  prefixLen: number,
+): number {
+  if (origOffset <= entry.contentFrom) {
+    return Math.min(prefixLen, entry.offsetMap.length);
+  }
+  if (origOffset >= entry.contentTo) {
+    return entry.offsetMap.length;
+  }
+  for (let i = 0; i < entry.offsetMap.length; i++) {
+    if (entry.offsetMap[i]! >= origOffset) {
+      return i;
+    }
+  }
+  return entry.offsetMap.length;
+}
+
+function resolveSerializedIndexToInlinePmOffset(
+  container: PMNode,
+  prefixLen: number,
+  targetSerIdx: number,
+  isEnd: boolean,
+): number {
+  if (targetSerIdx <= prefixLen) {
+    return 0;
+  }
+
+  let serLen = prefixLen;
+  let pmOffset = 0;
+  const openMarks: Mark[] = [];
+
+  let resolved: number | null = null;
+  container.forEach((child) => {
+    if (resolved !== null) return;
+
+    const childFmt = formatMarksOf(child.marks);
+    let common = 0;
+    while (
+      common < openMarks.length &&
+      common < childFmt.length &&
+      openMarks[common]!.eq(childFmt[common]!)
+    ) {
+      common += 1;
+    }
+    while (openMarks.length > common) {
+      openMarks.pop();
+      serLen += 1;
+    }
+    if (targetSerIdx <= serLen) {
+      resolved = pmOffset;
+      return;
+    }
+
+    while (openMarks.length < childFmt.length) {
+      const m = childFmt[openMarks.length]!;
+      openMarks.push(m);
+      serLen += openTagForMark(m).length;
+    }
+    if (targetSerIdx <= serLen) {
+      resolved = pmOffset;
+      return;
+    }
+
+    if (child.isText) {
+      const textLen = child.text?.length ?? 0;
+      const textEndSer = serLen + textLen;
+      if (targetSerIdx <= textEndSer) {
+        const delta = Math.max(0, Math.min(targetSerIdx - serLen, textLen));
+        resolved = pmOffset + delta;
+        return;
+      }
+      serLen = textEndSer;
+    } else {
+      const rawLen = String(child.attrs.raw ?? '').length;
+      const atomEndSer = serLen + rawLen;
+      if (targetSerIdx <= serLen) {
+        resolved = pmOffset;
+        return;
+      }
+      if (targetSerIdx < atomEndSer) {
+        resolved = isEnd ? pmOffset + child.nodeSize : pmOffset;
+        return;
+      }
+      serLen = atomEndSer;
+    }
+
+    pmOffset += child.nodeSize;
+  });
+
+  return resolved ?? container.content.size;
+}
+
+export interface ResolvedPmRange {
+  from: number;
+  to: number;
+  inline: boolean;
+}
+
+/**
+ * Inverse of `resolveSelectionToSourceRange`: maps canonical `[sourceFrom, sourceTo]`
+ * back into exact ProseMirror document positions (`{ from, to, inline }`) so Track Changes
+ * inline redlines and cursor preservation stay anchored to the exact word/character.
+ */
+export function resolveSourceRangeToPmRange(
+  proj: ProjectionResult,
+  sourceFrom: number,
+  sourceTo: number,
+): ResolvedPmRange | null {
+  if (proj.isEmptyPlaceholder || proj.entries.length === 0) {
+    return null;
+  }
+
+  const normFrom = Math.max(0, Math.min(sourceFrom, sourceTo));
+  const normTo = Math.max(normFrom, Math.max(sourceFrom, sourceTo));
+
+  const blockInfos: Array<{
+    node: PMNode;
+    entry: ProjectedBlockEntry;
+    pos: number;
+    end: number;
+  }> = [];
+
+  let cursorPos = 0;
+  let idx = 0;
+  proj.doc.forEach((child) => {
+    const entry = proj.entries[idx];
+    const end = cursorPos + child.nodeSize;
+    if (entry) {
+      blockInfos.push({ node: child, entry, pos: cursorPos, end });
+    }
+    cursorPos = end;
+    idx += 1;
+  });
+
+  if (blockInfos.length === 0) return null;
+
+  const startBlock =
+    blockInfos.find((b) => normFrom >= b.entry.block.from && normFrom <= b.entry.block.to) ??
+    blockInfos.find((b) => normFrom < b.entry.block.from) ??
+    blockInfos[blockInfos.length - 1]!;
+  const endBlock =
+    blockInfos.find((b) => normTo >= b.entry.block.from && normTo <= b.entry.block.to) ??
+    startBlock;
+
+  const mapOffsetInBlock = (
+    block: (typeof blockInfos)[number],
+    offset: number,
+    isEnd: boolean,
+  ): number => {
+    const { node, entry, pos, end } = block;
+    if (node.type.name === 'paragraph' || node.type.name === 'heading') {
+      const prefixLen = node.type.name === 'heading' ? headingPrefixLen(node) : 0;
+      const serIdx = origOffsetToSerIdx(entry, offset, prefixLen);
+      const rel = resolveSerializedIndexToInlinePmOffset(node, prefixLen, serIdx, isEnd);
+      return Math.max(pos + 1, Math.min(pos + 1 + rel, end - 1));
+    }
+    return isEnd && offset >= entry.contentTo ? end : pos;
+  };
+
+  if (
+    startBlock.entry.blockId === endBlock.entry.blockId &&
+    (startBlock.node.type.name === 'paragraph' || startBlock.node.type.name === 'heading')
+  ) {
+    const pmFrom = mapOffsetInBlock(startBlock, normFrom, false);
+    const pmTo = Math.max(pmFrom, mapOffsetInBlock(startBlock, normTo, true));
+    return { from: pmFrom, to: pmTo, inline: true };
+  }
+
+  const pmFrom = mapOffsetInBlock(startBlock, normFrom, false);
+  const pmTo = Math.max(pmFrom, mapOffsetInBlock(endBlock, normTo, true));
+  return { from: pmFrom, to: pmTo, inline: false };
+}
+
 /**
  * Build a comment-creation popover action. Explicitly guarantees `autoInvokeAgent: false`
  * so creating a comment never triggers an autonomous agent run.

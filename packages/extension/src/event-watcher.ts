@@ -70,6 +70,10 @@ export class EventLogTailer {
     return state;
   }
 
+  isWatching(): boolean {
+    return this.watcher !== null || this.dirWatcher !== null;
+  }
+
   poll(): PalimtexEvent[] {
     const { events } = readEvents(this.projectRoot);
     const newEvents = events.filter((ev) => ev.seq > this.lastSeq);

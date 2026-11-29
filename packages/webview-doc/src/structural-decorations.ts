@@ -1,6 +1,8 @@
 import type { Node as PMNode } from 'prosemirror-model';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import type { Revision, SourceOpKind } from '@palimtex/core';
+import { resolveSourceRangeToPmRange } from './popover.js';
+import type { ProjectionResult } from './projection.js';
 import type { ViewMode } from './protocol.js';
 
 export interface StructuralBadgeSpec {
@@ -32,24 +34,42 @@ function badgeLabelForKind(kind: SourceOpKind): string {
   }
 }
 
+function createInsertionWidget(
+  revisionId: string,
+  text: string,
+  className: string,
+  explanation: string,
+): HTMLElement {
+  const span = document.createElement('span');
+  span.className = className;
+  span.dataset.revisionId = revisionId;
+  span.title = explanation ? `${revisionId}: ${explanation}` : revisionId;
+  span.textContent = text;
+  return span;
+}
+
 /**
- * Pure helper (Q2 structural-suggestion prototype) creating ProseMirror decorations
- * for pending structural and inline revisions.
+ * Pure helper creating Word/Docs-style inline Track Changes decorations (`palimtex-rev-del`,
+ * `palimtex-rev-ins`, `palimtex-rev-hidden`, `palimtex-rev-clean-ins`) and structural badges
+ * for active (`draft`, `pending`, `conflicting`) revisions.
  */
 export function buildSuggestionDecorations(
   doc: PMNode,
   revisions: Revision[],
   viewMode: ViewMode = 'redline',
+  proj?: ProjectionResult,
+  relPath?: string,
 ): { decorationSet: DecorationSet; structuralBadges: StructuralBadgeSpec[] } {
   const decorations: Decoration[] = [];
   const structuralBadges: StructuralBadgeSpec[] = [];
 
-  const pending = revisions.filter((r) => r.status === 'pending' || r.status === 'draft');
+  const pending = revisions.filter(
+    (r) => r.status === 'pending' || r.status === 'draft' || r.status === 'conflicting',
+  );
   if (pending.length === 0) {
     return { decorationSet: DecorationSet.empty, structuralBadges };
   }
 
-  // Index top-level blocks by their sourceFrom..sourceTo spans
   const blockRanges: Array<{ pos: number; end: number; sourceFrom: number; sourceTo: number }> = [];
   doc.forEach((node, offset) => {
     const sourceFrom = Number(node.attrs.sourceFrom ?? -1);
@@ -65,22 +85,24 @@ export function buildSuggestionDecorations(
   });
 
   for (const rev of pending) {
+    const isConflict = rev.status === 'conflicting';
     for (const op of rev.sourceOps) {
+      if (relPath && op.relPath !== relPath) continue;
+
       const targetBlock =
         blockRanges.find((b) => op.from >= b.sourceFrom && op.from <= b.sourceTo) ?? blockRanges[0];
       if (!targetBlock) continue;
 
-      if (viewMode === 'clean_proposed') {
-        decorations.push(
-          Decoration.node(targetBlock.pos, targetBlock.end, {
-            class: 'palimtex-clean-proposed-block',
-            'data-revision-id': rev.revisionId,
-          }),
-        );
-        continue;
-      }
-
       if (STRUCTURAL_KINDS.has(op.kind)) {
+        if (viewMode === 'clean_proposed') {
+          decorations.push(
+            Decoration.node(targetBlock.pos, targetBlock.end, {
+              class: 'palimtex-clean-proposed-block',
+              'data-revision-id': rev.revisionId,
+            }),
+          );
+          continue;
+        }
         const label = badgeLabelForKind(op.kind);
         structuralBadges.push({
           revisionId: rev.revisionId,
@@ -107,14 +129,77 @@ export function buildSuggestionDecorations(
             { side: -1 },
           ),
         );
-      } else {
-        decorations.push(
-          Decoration.node(targetBlock.pos, targetBlock.end, {
-            class: 'palimtex-pending-block palimtex-redline-block',
-            'data-revision-id': rev.revisionId,
-          }),
-        );
+        continue;
       }
+
+      const mapped = proj ? resolveSourceRangeToPmRange(proj, op.from, op.to) : null;
+      if (mapped && mapped.inline) {
+        if (viewMode === 'clean_proposed') {
+          if (mapped.to > mapped.from) {
+            decorations.push(
+              Decoration.inline(mapped.from, mapped.to, {
+                class: 'palimtex-rev-hidden',
+                'data-revision-id': rev.revisionId,
+              }),
+            );
+          }
+          if (op.replacement.length > 0) {
+            decorations.push(
+              Decoration.widget(
+                mapped.to,
+                () =>
+                  createInsertionWidget(
+                    rev.revisionId,
+                    op.replacement,
+                    isConflict
+                      ? 'palimtex-rev-clean-ins palimtex-rev-conflict'
+                      : 'palimtex-rev-clean-ins',
+                    rev.explanation,
+                  ),
+                { side: 1, key: `clean-ins-${rev.revisionId}-${op.opId}` },
+              ),
+            );
+          }
+        } else {
+          if (mapped.to > mapped.from) {
+            decorations.push(
+              Decoration.inline(mapped.from, mapped.to, {
+                class: isConflict ? 'palimtex-rev-del palimtex-rev-conflict' : 'palimtex-rev-del',
+                'data-revision-id': rev.revisionId,
+                title: rev.explanation ? `${rev.revisionId}: ${rev.explanation}` : rev.revisionId,
+              }),
+            );
+          }
+          if (op.replacement.length > 0) {
+            decorations.push(
+              Decoration.widget(
+                mapped.to,
+                () =>
+                  createInsertionWidget(
+                    rev.revisionId,
+                    op.replacement,
+                    isConflict ? 'palimtex-rev-ins palimtex-rev-conflict' : 'palimtex-rev-ins',
+                    rev.explanation,
+                  ),
+                { side: 1, key: `redline-ins-${rev.revisionId}-${op.opId}` },
+              ),
+            );
+          }
+        }
+        continue;
+      }
+
+      decorations.push(
+        Decoration.node(targetBlock.pos, targetBlock.end, {
+          class:
+            viewMode === 'clean_proposed'
+              ? 'palimtex-clean-proposed-block'
+              : isConflict
+                ? 'palimtex-pending-block palimtex-rev-conflict'
+                : 'palimtex-pending-block palimtex-redline-block',
+          'data-revision-id': rev.revisionId,
+        }),
+      );
     }
   }
 
