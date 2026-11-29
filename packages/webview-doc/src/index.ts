@@ -15,3 +15,19 @@ export {
   type ProjectionResult,
 } from './projection.js';
 export { buildSuggestionDecorations, type StructuralBadgeSpec } from './structural-decorations.js';
+export {
+  NativeEditingController,
+  createImeCompositionGuard,
+  createNativeEditingPlugins,
+  createPalimtexInputRules,
+  createReviewingGuardPlugin,
+  redo,
+  safeBackspace,
+  safeDelete,
+  safeEnterCommand,
+  toggleBoldCommand,
+  toggleItalicCommand,
+  undo,
+  type ImeCompositionGuard,
+  type NativeEditingControllerOptions,
+} from './editing.js';

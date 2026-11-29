@@ -7,7 +7,7 @@ import {
   makeOp,
   partition,
   tokenizeInline,
-} from '@palimtex/core';
+} from '@palimtex/core/browser';
 import { palimtexSchema } from './schema.js';
 
 export interface ProjectedBlockEntry {

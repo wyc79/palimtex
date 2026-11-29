@@ -17,7 +17,10 @@ Live milestone and task tracker referenced by [AGENTS.md](../AGENTS.md) and [doc
 | M1 / T1.7: Isolated agent staging sessions (`start`/`status`/`capture`/`discard`) | done | `packages/core/src/sessions/index.ts` |
 | M1 / T1.8: Historical retrieval, progressive context & deterministic verifier | done | `packages/core/src/history/`, `packages/core/src/verify/` |
 | M1 / T1.9: Full `palimtex` CLI & existing-paper transfer quickstart | done | `packages/cli/src/index.ts`, [docs/quickstart-m1.md](quickstart-m1.md) |
-| M2: VS Code Extension + ProseMirror Document View + Suggesting mode | next | Starts at T2.1 (`m2/t2.1-*`) |
+| M2 / T2.1: Extension host, buffer sync, event tailer & webview protocol | done | `packages/extension/`, `packages/webview-doc/src/protocol.ts` |
+| M2 / T2.2: ProseMirror schema, lossless projection & structural decorations | done | `packages/webview-doc/src/{schema,projection,structural-decorations}.ts` |
+| M2 / T2.3: Native Editing mode, atomic macro protection, IME guard & undo/redo | done | `packages/webview-doc/src/{editing,webview}.ts`, `@palimtex/core/browser` |
+| M2 / T2.4–T2.6: Suggesting mode coalescing, figure cards, popover & inline controls | next | Starts at T2.4 (`m2/t2.4-*`) |
 | M3: PDF.js View, SyncTeX uncertainty anchoring & Unified Sidebar | not started | — |
 | M4: Companion Skill (`palimtex-review`) via `wyc79/skill-skill` | not started | — |
 | M5: Hardening, performance verification, packaging & 28-step demo | not started | — |
@@ -25,4 +28,4 @@ Live milestone and task tracker referenced by [AGENTS.md](../AGENTS.md) and [doc
 ## Last Verified
 
 - **Date:** 2026-11-29
-- **Check:** `npm run check` (`tsc -p tsconfig.json`, `eslint .`, `prettier --check .`, `vitest run`) — **10 test files, 38 tests passing**; `npm run build` clean.
+- **Check:** `npm run check` (`tsc -p tsconfig.json`, `eslint .`, `prettier --check .`, `vitest run`) — **13 test files, 51 tests passing**; `npm run build` clean (`extension.cjs` 90K, `webview-doc.js` 1.0M).

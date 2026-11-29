@@ -1,0 +1,206 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { TextSelection } from 'prosemirror-state';
+import { describe, expect, it } from 'vitest';
+import {
+  NativeEditingController,
+  safeBackspace,
+  safeDelete,
+  toggleBoldCommand,
+  toggleItalicCommand,
+} from '@palimtex/webview-doc';
+
+const FIXTURES_DIR = fileURLToPath(new URL('../../../tests/fixtures', import.meta.url));
+
+function findTextCursor(
+  controller: NativeEditingController,
+  substring: string,
+  atEnd = true,
+): number {
+  let found = -1;
+  controller.getState().doc.descendants((node, pos) => {
+    if (node.isText && node.text?.includes(substring)) {
+      const idx = node.text.indexOf(substring);
+      found = pos + idx + (atEnd ? substring.length : 0);
+      return false;
+    }
+    return true;
+  });
+  return found;
+}
+
+describe('ProseMirror Native Editing mode (T2.3 / Experiment A)', () => {
+  it('types prose adjacent to \\method{}, protects atomic macros and raw blocks, and restores byte-exact via undo', () => {
+    const methodsPath = path.join(FIXTURES_DIR, 'basic-paper', 'sections', 'methods.tex');
+    const original = fs.readFileSync(methodsPath, 'utf8');
+    const ctrl = new NativeEditingController({
+      relPath: 'sections/methods.tex',
+      source: original,
+      mode: 'editing',
+    });
+
+    // Place cursor right after "adjacent to " (immediately before \method{})
+    const posBeforeMacro = findTextCursor(ctrl, 'adjacent to ', true);
+    expect(posBeforeMacro).toBeGreaterThan(0);
+    ctrl.dispatch(
+      ctrl.getState().tr.setSelection(TextSelection.create(ctrl.getState().doc, posBeforeMacro)),
+    );
+
+    const ops1 = ctrl.typeText('cleanly ');
+    expect(ops1.length).toBeGreaterThanOrEqual(1);
+    expect(ctrl.getSource()).toContain('adjacent to cleanly \\method{}');
+    expect(ctrl.getSource()).toContain('\\begin{proofsketch}');
+    expect(ctrl.getSource()).toContain('\\begin{equation}');
+
+    // Position cursor right AFTER \method{} atomic node and press Backspace:
+    // First Backspace must select the atom (NodeSelection) without corrupting or deleting \method{}
+    let afterMacroPos = -1;
+    ctrl.getState().doc.descendants((node, pos) => {
+      if (node.type.name === 'protected_macro' && node.attrs.raw === '\\method{}') {
+        afterMacroPos = pos + node.nodeSize;
+        return false;
+      }
+      return true;
+    });
+    expect(afterMacroPos).toBeGreaterThan(0);
+    ctrl.dispatch(
+      ctrl.getState().tr.setSelection(TextSelection.create(ctrl.getState().doc, afterMacroPos)),
+    );
+    const bs = ctrl.execCommand(safeBackspace);
+    expect(bs.handled).toBe(true);
+    expect(bs.ops).toEqual([]);
+    expect(ctrl.getSource()).toContain('\\method{}');
+
+    // Undo restores byte-exact original methods.tex
+    const u = ctrl.undo();
+    expect(u.handled).toBe(true);
+    expect(ctrl.getSource()).toBe(original);
+
+    // Redo re-applies cleanly
+    const r = ctrl.redo();
+    expect(r.handled).toBe(true);
+    expect(ctrl.getSource()).toContain('adjacent to cleanly \\method{}');
+  });
+
+  it('buffers CJK + emoji IME composition with 0 commits until compositionend', () => {
+    const cjkPath = path.join(FIXTURES_DIR, 'cjk-paper', 'main.tex');
+    const original = fs.readFileSync(cjkPath, 'utf8');
+    const emittedBatches: number[] = [];
+
+    const ctrl = new NativeEditingController({
+      relPath: 'main.tex',
+      source: original,
+      mode: 'editing',
+      onEmitOps: (ops) => emittedBatches.push(ops.length),
+    });
+
+    const cursorPos = findTextCursor(ctrl, '测试文本编辑与分词。', true);
+    expect(cursorPos).toBeGreaterThan(0);
+    ctrl.dispatch(
+      ctrl.getState().tr.setSelection(TextSelection.create(ctrl.getState().doc, cursorPos)),
+    );
+
+    ctrl.startComposition();
+    expect(ctrl.isComposing()).toBe(true);
+    expect(ctrl.typeText('ni')).toEqual([]);
+    expect(ctrl.typeText('你')).toEqual([]);
+    // Replace intermediate pinyin with final composed string
+    const curSel = ctrl.getState().selection.from;
+    ctrl.dispatch(ctrl.getState().tr.insertText('你好 (中文测试 🧪)', curSel - 3, curSel));
+    expect(emittedBatches).toEqual([]);
+    expect(ctrl.getSource()).toBe(original);
+
+    const flushed = ctrl.endComposition();
+    expect(ctrl.isComposing()).toBe(false);
+    expect(flushed).toHaveLength(1);
+    expect(emittedBatches).toHaveLength(1);
+    expect(ctrl.getSource()).toContain('你好 (中文测试 🧪)');
+
+    // Undo reverts cleanly
+    ctrl.undo();
+    expect(ctrl.getSource()).toBe(original);
+  });
+
+  it('supports bold/italic formatting, Markdown input rules, and raw-block delete guard', () => {
+    const source = 'Target word.\n\nSecond paragraph.\n';
+    const ctrl = new NativeEditingController({
+      relPath: 'doc.tex',
+      source,
+      mode: 'editing',
+    });
+
+    // Toggle bold on "Target"
+    const start = findTextCursor(ctrl, 'Target', false);
+    ctrl.dispatch(
+      ctrl.getState().tr.setSelection(TextSelection.create(ctrl.getState().doc, start, start + 6)),
+    );
+    ctrl.execCommand(toggleBoldCommand);
+    expect(ctrl.getSource()).toContain('\\textbf{Target}');
+
+    // Toggle italic on "word"
+    const wStart = findTextCursor(ctrl, 'word', false);
+    ctrl.dispatch(
+      ctrl
+        .getState()
+        .tr.setSelection(TextSelection.create(ctrl.getState().doc, wStart, wStart + 4)),
+    );
+    ctrl.execCommand(toggleItalicCommand);
+    expect(ctrl.getSource()).toContain('\\emph{word}');
+
+    // Input rules: "## " -> heading, "- " -> bullet_list, "1. " -> ordered_list
+    const mdCtrl = new NativeEditingController({
+      relPath: 'md.tex',
+      source: 'intro\n',
+      mode: 'editing',
+    });
+    const docStart = 1;
+    mdCtrl.dispatch(
+      mdCtrl.getState().tr.setSelection(TextSelection.create(mdCtrl.getState().doc, docStart)),
+    );
+    mdCtrl.typeText('## ');
+    expect(mdCtrl.getSource()).toContain('\\subsection{intro}');
+
+    const listCtrl = new NativeEditingController({
+      relPath: 'list.tex',
+      source: 'item one\n',
+      mode: 'editing',
+    });
+    listCtrl.dispatch(
+      listCtrl.getState().tr.setSelection(TextSelection.create(listCtrl.getState().doc, 1)),
+    );
+    listCtrl.typeText('- ');
+    expect(listCtrl.getSource()).toContain('\\begin{itemize}');
+
+    const ordCtrl = new NativeEditingController({
+      relPath: 'ord.tex',
+      source: 'step one\n',
+      mode: 'editing',
+    });
+    ordCtrl.dispatch(
+      ordCtrl.getState().tr.setSelection(TextSelection.create(ordCtrl.getState().doc, 1)),
+    );
+    ordCtrl.typeText('1. ');
+    expect(ordCtrl.getSource()).toContain('\\begin{enumerate}');
+
+    // Protected raw block cannot be merged into by Backspace or Delete
+    const rawDoc = '\\begin{equation}\nx=1\n\\end{equation}\n\nAfter.\n';
+    const rawCtrl = new NativeEditingController({
+      relPath: 'raw.tex',
+      source: rawDoc,
+      mode: 'editing',
+    });
+    const afterStart = findTextCursor(rawCtrl, 'After', false);
+    rawCtrl.dispatch(
+      rawCtrl.getState().tr.setSelection(TextSelection.create(rawCtrl.getState().doc, afterStart)),
+    );
+    rawCtrl.execCommand(safeBackspace);
+    rawCtrl.execCommand(safeDelete);
+    expect(rawCtrl.getSource()).toContain('\\begin{equation}');
+
+    // Reviewing mode blocks all mutations
+    rawCtrl.setMode('reviewing');
+    expect(rawCtrl.typeText('blocked')).toEqual([]);
+    expect(rawCtrl.getSource()).not.toContain('blocked');
+  });
+});

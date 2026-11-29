@@ -35,7 +35,7 @@ await esbuild.build({
   target: 'es2022',
   sourcemap: true,
   alias: {
-    '@palimtex/core': path.join(REPO_ROOT, 'packages', 'core', 'src', 'index.ts'),
+    '@palimtex/core/browser': path.join(REPO_ROOT, 'packages', 'core', 'src', 'browser.ts'),
   },
 });
 
