@@ -1,0 +1,147 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  ProjectError,
+  buildTexGraph,
+  discoverRootTex,
+  findProjectRoot,
+  initProject,
+  sha256,
+  stripComments,
+} from '@palimtex/core';
+
+const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = 'palimtex-proj-'): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const d = tempDirs.pop()!;
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+describe('project discovery and .tex graph', () => {
+  it('strips comments while preserving escaped percent signs', () => {
+    expect(stripComments('hello % world')).toBe('hello ');
+    expect(stripComments('99.4\\% accuracy % real comment')).toBe('99.4\\% accuracy ');
+    // 2 literal backslashes (`\\`) followed by unescaped `%`:
+    expect(stripComments('\\\\% comment after escaped backslash')).toBe('\\\\');
+    // 3 literal backslashes (`\\` + `\%`):
+    expect(stripComments('\\\\\\% kept')).toBe('\\\\\\% kept');
+    expect(stripComments('no comment')).toBe('no comment');
+    expect(stripComments('100\\%')).toBe('100\\%');
+  });
+
+  it('discovers basic-paper root and builds full 6-section graph', () => {
+    const discovered = discoverRootTex(BASIC_PAPER);
+    expect(discovered).toEqual({ rootTex: 'main.tex', via: 'documentclass' });
+
+    const graph = buildTexGraph(BASIC_PAPER, discovered.rootTex);
+    expect(graph.missing).toEqual([]);
+    expect(graph.cycles).toEqual([]);
+    expect(graph.bibFiles).toEqual(['references.bib']);
+    expect(graph.graphicsPaths).toEqual(['figures/']);
+
+    const sectionPaths = graph.files.map((f) => f.relPath);
+    expect(sectionPaths).toEqual([
+      'main.tex',
+      'sections/introduction.tex',
+      'sections/related.tex',
+      'sections/methods.tex',
+      'sections/results.tex',
+      'sections/discussion.tex',
+      'sections/conclusion.tex',
+    ]);
+    expect(graph.files[0]?.sha256).toBe(
+      sha256(fs.readFileSync(path.join(BASIC_PAPER, 'main.tex'), 'utf8')),
+    );
+  });
+
+  it('discovers root via !TEX root magic comment', () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, 'chapter1.tex'), '% !TEX root = thesis.tex\n\\section{One}\n');
+    fs.writeFileSync(
+      path.join(dir, 'thesis.tex'),
+      '\\documentclass{book}\n\\begin{document}\n\\end{document}\n',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'other.tex'),
+      '\\documentclass{article}\n\\begin{document}\n\\end{document}\n',
+    );
+
+    expect(discoverRootTex(dir)).toEqual({ rootTex: 'thesis.tex', via: 'magic-comment' });
+  });
+
+  it('throws ambiguous_root when multiple documentclass files exist without main.tex', () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, 'paper_a.tex'), '\\documentclass{article}\n');
+    fs.writeFileSync(path.join(dir, 'paper_b.tex'), '\\documentclass{article}\n');
+
+    expect(() => discoverRootTex(dir)).toThrowError(ProjectError);
+    try {
+      discoverRootTex(dir);
+    } catch (err) {
+      expect(err).toBeInstanceOf(ProjectError);
+      const pe = err as ProjectError;
+      expect(pe.code).toBe('ambiguous_root');
+      expect(pe.candidates).toEqual(['paper_a.tex', 'paper_b.tex']);
+    }
+  });
+
+  it('reports missing inputs, detects cycles without infinite recursion, and ignores commented inputs', () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, 'sec'));
+    fs.writeFileSync(
+      path.join(dir, 'main.tex'),
+      [
+        '\\documentclass{article}',
+        '\\begin{document}',
+        '% \\input{sec/ignored}',
+        '\\input{sec/a}',
+        '\\input{sec/missing}',
+        '\\end{document}',
+      ].join('\n'),
+    );
+    fs.writeFileSync(path.join(dir, 'sec', 'a.tex'), '\\input{sec/b}\n');
+    fs.writeFileSync(path.join(dir, 'sec', 'b.tex'), '\\input{sec/a}\n');
+
+    const graph = buildTexGraph(dir, 'main.tex');
+    expect(graph.files.map((f) => f.relPath)).toEqual(['main.tex', 'sec/a.tex', 'sec/b.tex']);
+    expect(graph.missing).toEqual(['sec/missing.tex']);
+    expect(graph.cycles).toEqual([['sec/a.tex', 'sec/b.tex', 'sec/a.tex']]);
+  });
+
+  it('initializes palimtex directory without overwriting existing config and finds project root from subdirs', () => {
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, 'sections'));
+    fs.writeFileSync(path.join(dir, 'paper.tex'), '\\documentclass{article}\n');
+
+    const first = initProject(dir);
+    expect(first.createdConfig).toBe(true);
+    expect(first.config.rootTex).toBe('paper.tex');
+    expect(fs.readFileSync(path.join(dir, 'palimtex', '.gitignore'), 'utf8')).toBe(
+      'staging/\nstate/\nbuild/\nsnapshots/\n',
+    );
+    expect(fs.existsSync(path.join(dir, 'palimtex', 'history'))).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'palimtex', 'state'))).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'palimtex', 'staging', 'assets'))).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'palimtex', 'staging', 'sessions'))).toBe(true);
+
+    expect(findProjectRoot(path.join(dir, 'sections'))).toBe(dir);
+    expect(discoverRootTex(dir)).toEqual({ rootTex: 'paper.tex', via: 'config' });
+
+    const second = initProject(dir, { rootTex: 'override.tex' });
+    expect(second.createdConfig).toBe(false);
+    expect(second.config.rootTex).toBe('paper.tex');
+  });
+});
