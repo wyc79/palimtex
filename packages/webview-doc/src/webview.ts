@@ -870,69 +870,79 @@ export function mountDocumentWebview(container: HTMLElement): void {
     redo(view.state, view.dispatch);
   });
 
+  const showErrorBanner = (err: unknown) => {
+    const msgText = err instanceof Error ? err.message : String(err);
+    conflictBannerMsg.textContent = `PalimTeX Webview Error: ${msgText}`;
+    conflictBanner.style.display = 'flex';
+  };
+
   window.addEventListener('message', (event: MessageEvent<HostToWebviewMessage>) => {
-    const msg = event.data;
-    if (!msg) return;
-    if (msg.type === 'document.load') {
-      currentRelPath = msg.relPath;
-      currentSource = msg.text;
-      currentMode = msg.mode;
-      currentViewMode = msg.viewMode;
-      currentComments = msg.comments;
-      currentRevisions = msg.revisions;
-      currentBatches = msg.batches;
-      currentConflicts = msg.conflicts;
+    try {
+      const msg = event.data;
+      if (!msg) return;
+      if (msg.type === 'document.load') {
+        currentRelPath = msg.relPath;
+        currentSource = msg.text;
+        currentMode = msg.mode;
+        currentViewMode = msg.viewMode;
+        currentComments = msg.comments;
+        currentRevisions = msg.revisions;
+        currentBatches = msg.batches;
+        currentConflicts = msg.conflicts;
 
-      modeSelect.value = msg.mode;
-      viewModeBtn.textContent =
-        currentViewMode === 'redline' ? 'View: Redline' : 'View: Clean Proposed';
+        modeSelect.value = msg.mode;
+        viewModeBtn.textContent =
+          currentViewMode === 'redline' ? 'View: Redline' : 'View: Clean Proposed';
 
-      fileSelect.innerHTML = '';
-      for (const file of msg.outline) {
-        const opt = document.createElement('option');
-        opt.value = file.relPath;
-        opt.textContent = file.relPath;
-        opt.selected = file.relPath === msg.relPath;
-        fileSelect.appendChild(opt);
-      }
+        fileSelect.innerHTML = '';
+        for (const file of msg.outline) {
+          const opt = document.createElement('option');
+          opt.value = file.relPath;
+          opt.textContent = file.relPath;
+          opt.selected = file.relPath === msg.relPath;
+          fileSelect.appendChild(opt);
+        }
 
-      initSuggestingController();
-      resetViewToCanonical();
-      hidePopover();
-      refreshCardsRail();
-    } else if (msg.type === 'state.update') {
-      currentComments = msg.comments;
-      currentRevisions = msg.revisions;
-      currentBatches = msg.batches;
-      currentConflicts = msg.conflicts;
-      view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
-      refreshCardsRail();
-    } else if (msg.type === 'mode.set') {
-      currentMode = msg.mode;
-      modeSelect.value = msg.mode;
-      suggestingController?.setMode(currentMode);
-    } else if (msg.type === 'viewMode.set') {
-      currentViewMode = msg.viewMode;
-      viewModeBtn.textContent =
-        currentViewMode === 'redline' ? 'View: Redline' : 'View: Clean Proposed';
-      view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
-      refreshCardsRail();
-    } else if (msg.type === 'images.listed') {
-      figImgSelect.innerHTML = '<option value="">-- Choose project image --</option>';
-      for (const img of msg.images) {
-        const opt = document.createElement('option');
-        opt.value = img;
-        opt.textContent = img;
-        figImgSelect.appendChild(opt);
+        initSuggestingController();
+        resetViewToCanonical();
+        hidePopover();
+        refreshCardsRail();
+      } else if (msg.type === 'state.update') {
+        currentComments = msg.comments;
+        currentRevisions = msg.revisions;
+        currentBatches = msg.batches;
+        currentConflicts = msg.conflicts;
+        view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+        refreshCardsRail();
+      } else if (msg.type === 'mode.set') {
+        currentMode = msg.mode;
+        modeSelect.value = msg.mode;
+        suggestingController?.setMode(currentMode);
+      } else if (msg.type === 'viewMode.set') {
+        currentViewMode = msg.viewMode;
+        viewModeBtn.textContent =
+          currentViewMode === 'redline' ? 'View: Redline' : 'View: Clean Proposed';
+        view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+        refreshCardsRail();
+      } else if (msg.type === 'images.listed') {
+        figImgSelect.innerHTML = '<option value="">-- Choose project image --</option>';
+        for (const img of msg.images) {
+          const opt = document.createElement('option');
+          opt.value = img;
+          opt.textContent = img;
+          figImgSelect.appendChild(opt);
+        }
+        if (!figCustomPath.value && msg.images[0]) {
+          figCustomPath.value = msg.images[0];
+        }
+      } else if (msg.type === 'asset.picked') {
+        figCustomPath.value = msg.assetOp.targetRelPath;
+      } else if (msg.type === 'external.conflict') {
+        conflictBannerMsg.textContent = `${msg.message} (${msg.conflictingRevisionIds.join(', ')})`;
+        conflictBanner.style.display = 'flex';
       }
-      if (!figCustomPath.value && msg.images[0]) {
-        figCustomPath.value = msg.images[0];
-      }
-    } else if (msg.type === 'asset.picked') {
-      figCustomPath.value = msg.assetOp.targetRelPath;
-    } else if (msg.type === 'external.conflict') {
-      conflictBannerMsg.textContent = `${msg.message} (${msg.conflictingRevisionIds.join(', ')})`;
-      conflictBanner.style.display = 'flex';
+    } catch (err) {
+      showErrorBanner(err);
     }
   });
 
@@ -942,6 +952,16 @@ export function mountDocumentWebview(container: HTMLElement): void {
 if (typeof document !== 'undefined') {
   const mountPoint = document.getElementById('app') ?? document.body;
   if (mountPoint) {
-    mountDocumentWebview(mountPoint);
+    try {
+      mountDocumentWebview(mountPoint);
+    } catch (err) {
+      const box = document.createElement('pre');
+      box.style.padding = '16px';
+      box.style.color = '#f87171';
+      box.textContent = `PalimTeX failed to mount Document View:\n${
+        err instanceof Error ? (err.stack ?? err.message) : String(err)
+      }`;
+      mountPoint.appendChild(box);
+    }
   }
 }

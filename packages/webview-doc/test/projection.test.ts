@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as fc from 'fast-check';
+import { DOMSerializer } from 'prosemirror-model';
 import { EditorState } from 'prosemirror-state';
 import { describe, expect, it } from 'vitest';
 import { applyOps, invertOp } from '@palimtex/core';
@@ -196,5 +197,29 @@ describe('ProseMirror schema and lossless LaTeX projection (T2.2)', () => {
     const dt = performance.now() - t0;
     console.info(`[perf] projectLatexToDoc methods.tex=${dt.toFixed(2)}ms`);
     expect(dt).toBeLessThan(15);
+  });
+
+  it('defines toDOM specs for every non-text node and mark in palimtexSchema', () => {
+    const serializer = DOMSerializer.fromSchema(palimtexSchema);
+    expect(serializer).toBeDefined();
+
+    for (const [name, nodeType] of Object.entries(palimtexSchema.nodes)) {
+      if (name === 'doc' || name === 'text') continue;
+      expect(typeof nodeType.spec.toDOM, `Node ${name} missing toDOM`).toBe('function');
+    }
+    for (const [name, markType] of Object.entries(palimtexSchema.marks)) {
+      expect(typeof markType.spec.toDOM, `Mark ${name} missing toDOM`).toBe('function');
+    }
+
+    const methods = fs.readFileSync(
+      path.join(FIXTURES_DIR, 'basic-paper', 'sections', 'methods.tex'),
+      'utf8',
+    );
+    const proj = projectLatexToDoc(methods);
+    proj.doc.descendants((node) => {
+      if (node.isText) return;
+      const spec = node.type.spec.toDOM?.(node);
+      expect(spec).toBeDefined();
+    });
   });
 });

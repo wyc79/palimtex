@@ -27,8 +27,17 @@ export class EventLogTailer {
     this.lastSeq = events.length > 0 ? events[events.length - 1]!.seq : 0;
     const state = projectState(events);
 
+    const palimtexDir = path.join(this.projectRoot, 'palimtex');
+    if (!fs.existsSync(palimtexDir)) {
+      return state;
+    }
+
     const historyDir = path.dirname(this.eventsPath);
-    fs.mkdirSync(historyDir, { recursive: true });
+    try {
+      fs.mkdirSync(historyDir, { recursive: true });
+    } catch {
+      return state;
+    }
 
     const schedulePoll = () => {
       if (this.debounceTimer) clearTimeout(this.debounceTimer);
@@ -37,17 +46,25 @@ export class EventLogTailer {
       }, this.debounceMs);
     };
 
-    if (fs.existsSync(this.eventsPath)) {
-      this.watcher = fs.watch(this.eventsPath, schedulePoll);
-    } else {
-      this.dirWatcher = fs.watch(historyDir, (_evt, filename) => {
-        if (filename === 'events.jsonl') {
-          if (!this.watcher && fs.existsSync(this.eventsPath)) {
-            this.watcher = fs.watch(this.eventsPath, schedulePoll);
+    try {
+      if (fs.existsSync(this.eventsPath)) {
+        this.watcher = fs.watch(this.eventsPath, schedulePoll);
+      } else {
+        this.dirWatcher = fs.watch(historyDir, (_evt, filename) => {
+          if (filename === 'events.jsonl') {
+            if (!this.watcher && fs.existsSync(this.eventsPath)) {
+              try {
+                this.watcher = fs.watch(this.eventsPath, schedulePoll);
+              } catch {
+                // Ignore watcher failure on cloud/virtual filesystems.
+              }
+            }
+            schedulePoll();
           }
-          schedulePoll();
-        }
-      });
+        });
+      }
+    } catch {
+      // Ignore watcher failure on cloud/virtual filesystems.
     }
 
     return state;
