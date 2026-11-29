@@ -4,23 +4,7 @@ Guidance for AI agents (and people) working in this repo.
 
 ## What this is
 
-PalimTeX is a local-first, dual-surface LaTeX review and editing system—combining a VS Code extension (Document View + PDF View + Unified Review Sidebar), a headless local CLI (`palimtex`), and a companion agent skill (`palimtex-review`) over one shared TypeScript review core (`@palimtex/core`). All work follows the phased roadmap in [docs/plans/mvp-plan.md](docs/plans/mvp-plan.md), the architecture in [docs/architecture/system-design.md](docs/architecture/system-design.md), and the research baselines under [docs/research/](docs/research/).
-
-## Current status
-
-| Phase / Task | Status | Where / Notes |
-|---|---|---|
-| Phase 0: Research, architecture & MVP plan decisions | done | [docs/plans/mvp-plan.md](docs/plans/mvp-plan.md) |
-| M1 / T1.1: Monorepo scaffold (`@palimtex/core`, `@palimtex/cli`) | done | `package.json`, `packages/core/`, `packages/cli/` |
-| M1 / T1.1b: Standardized LaTeX fixtures (`basic-paper`, `cjk-paper`, `malformed`) | done | `tests/fixtures/` (`basic-paper` compiles via `latexmk`) |
-| M1 / T1.2: Project discovery & `.tex` `\input` graph | done | `packages/core/src/project/index.ts` |
-| M1 / T1.3: Hash-chained JSONL event log, advisory lock & projector | done | `packages/core/src/events/index.ts` |
-| M1 / T1.4: Lossless block partitioner, inline tokenizer & `SourceOp` | done | `packages/core/src/source/` |
-| M1 / T1.5–T1.9: Anchors/comments/revisions/batches, asset WAL, staging sessions, history/verifier, full CLI | next | Starts at T1.5 (`m1/t1.5-*`) |
-| M2: VS Code Extension + ProseMirror Document View + Suggesting mode | not started | — |
-| M3: PDF.js View, SyncTeX uncertainty anchoring & Unified Sidebar | not started | — |
-| M4: Companion Skill (`palimtex-review`) via `wyc79/skill-skill` | not started | — |
-| M5: Hardening, performance verification, packaging & 28-step demo | not started | — |
+PalimTeX is a local-first, dual-surface LaTeX review and editing system—combining a VS Code extension (Document View + PDF View + Unified Review Sidebar), a headless local CLI (`palimtex`), and a companion agent skill (`palimtex-review`) over one shared TypeScript review core (`@palimtex/core`). All work follows the phased roadmap in [docs/plans/mvp-plan.md](docs/plans/mvp-plan.md), the architecture in [docs/architecture/system-design.md](docs/architecture/system-design.md), and the research baselines under [docs/research/](docs/research/). Check [docs/status.md](docs/status.md) for live milestone and task progress.
 
 ## Layout & existing utilities to reuse
 
@@ -61,5 +45,5 @@ PalimTeX is a local-first, dual-surface LaTeX review and editing system—combin
   - Preserve lossless block and inline partitioning (`blocks.map(b => b.raw).join('') === source` and `tokens.map(t => t.raw).join('') === text`), guarded by `fast-check` property tests.
   - Allocate all IDs (`R001`, `C001`, `REV-001`, `BATCH-001`, `ANC-0001`, `SES-001`) inside `transact` under `palimtex/state/events.lock`.
 - **Verify in proportion.** Write tests for real behavior and edge cases, add property tests for invariants, and run `npm run check` before merging.
-- **Human-readable reports & measured numbers only.** Lead with what changed and what it means in plain language. Use short sections and tables, report only directly observed file paths/results/timings, and state plainly when something was not measured.
-- **Keep status current.** Update the status table in this file and decisions in [docs/plans/mvp-plan.md](docs/plans/mvp-plan.md) as tasks merge.
+- **Always end with a human-readable summary & measured numbers only.** After finishing any task, always return a brief, human-readable summary to the user—leading in plain language with what changed and why it matters, using short sections/tables, citing only directly measured results/timings (stating plainly when something was not measured), and naming the next step.
+- **Keep status current.** Update [docs/status.md](docs/status.md) and decisions in [docs/plans/mvp-plan.md](docs/plans/mvp-plan.md) as tasks merge.
