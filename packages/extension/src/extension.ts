@@ -28,7 +28,11 @@ import { EditorBufferRegistry } from './buffer-sync.js';
 import { EventLogTailer } from './event-watcher.js';
 import { insertFigureTransaction, listProjectImages } from './figure-bridge.js';
 import { buildManuscriptOutline } from './outline.js';
-import { offsetToLineCol, sourceOpsToLineColEdits } from './workspace-bridge.js';
+import {
+  offsetToLineCol,
+  reconcileExternalTextChange,
+  sourceOpsToLineColEdits,
+} from './workspace-bridge.js';
 
 function toPosix(p: string): string {
   return p.split(path.sep).join('/');
@@ -118,12 +122,16 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     const scriptUri = webview.asWebviewUri(
       vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'webview-doc.js'),
     );
+    const styleUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'webview-doc.css'),
+    );
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src ${webview.cspSource} data:; img-src ${webview.cspSource} data:;" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="stylesheet" href="${styleUri.toString()}" />
   <title>PalimTeX Document View</title>
 </head>
 <body>
@@ -142,6 +150,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
     let mode: EditorMode = 'suggesting';
     let viewMode: ViewMode = 'redline';
+    let lastKnownText = document.getText();
+    let applyingAcceptedRevision = false;
 
     recoverIncompleteTransaction(projectRoot);
     this.ensureTailer(projectRoot);
@@ -159,6 +169,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     this.webviews.add(record);
 
     const syncDocument = () => {
+      lastKnownText = document.getText();
       void webviewPanel.webview.postMessage(
         this.buildLoadMessage(projectRoot, document, mode, viewMode),
       );
@@ -166,11 +177,34 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
 
     const changeDocSub = vscode.workspace.onDidChangeTextDocument((e) => {
       if (e.document.uri.toString() === document.uri.toString()) {
+        const nextText = e.document.getText();
         if (e.document.isDirty) {
-          this.bufferRegistry.markDirty(relPath, e.document.getText());
+          this.bufferRegistry.markDirty(relPath, nextText);
         } else {
-          this.bufferRegistry.markClean(relPath, e.document.getText());
+          this.bufferRegistry.markClean(relPath, nextText);
         }
+        if (!applyingAcceptedRevision && nextText !== lastKnownText) {
+          const { conflictingRevisionIds } = reconcileExternalTextChange(
+            projectRoot,
+            relPath,
+            lastKnownText,
+            nextText,
+            e.contentChanges.map((ch) => ({
+              rangeOffset: ch.rangeOffset,
+              rangeLength: ch.rangeLength,
+              text: ch.text,
+            })),
+          );
+          if (conflictingRevisionIds.length > 0) {
+            void webviewPanel.webview.postMessage({
+              type: 'external.conflict',
+              relPath,
+              message: 'External or raw .tex edit overlapped pending suggestions.',
+              conflictingRevisionIds,
+            });
+          }
+        }
+        lastKnownText = nextText;
         syncDocument();
       }
     });
@@ -225,7 +259,12 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             if (document.isDirty) {
               await document.save();
             }
-            acceptRevisions(projectRoot, actor, msg.revisionIds, { reason: msg.reason });
+            applyingAcceptedRevision = true;
+            try {
+              acceptRevisions(projectRoot, actor, msg.revisionIds, { reason: msg.reason });
+            } finally {
+              applyingAcceptedRevision = false;
+            }
             syncDocument();
             break;
           }
@@ -241,7 +280,12 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               );
               if (pending.length > 0) {
                 if (document.isDirty) await document.save();
-                acceptRevisions(projectRoot, actor, pending, { reason: msg.reason });
+                applyingAcceptedRevision = true;
+                try {
+                  acceptRevisions(projectRoot, actor, pending, { reason: msg.reason });
+                } finally {
+                  applyingAcceptedRevision = false;
+                }
               }
             }
             syncDocument();

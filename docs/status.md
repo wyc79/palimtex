@@ -1,31 +1,27 @@
-# PalimTeX Project Status
+# PalimTeX Status
 
-Live milestone and task tracker referenced by [AGENTS.md](../AGENTS.md) and [docs/plans/mvp-plan.md](plans/mvp-plan.md).
+**Current Milestone:** M2 Complete — **M3 Next** (PDF.js View, SyncTeX & Unified Review Sidebar)  
+**Latest Verified Run on M2 (`m2/t2.6-popover-controls`):** `npm run check` (`tsc -p tsconfig.json`, `eslint .`, `prettier --check .`, `vitest run`: **16 test files, 61 tests passing**, `5.34s`) + `npm run build` (`extension.cjs` 261 KB, `webview-doc.js` 1.1 MB, `webview-doc.css` 1.4 MB; `projectLatexToDoc methods.tex = 0.13ms`). VS Code Extension Development Host interactive UI verification is pending human launch.
 
-## Current Status
+## Milestones & Tasks
 
-| Phase / Task | Status | Where / Notes |
+| Milestone / Task | Status | Scope & Verified Artifact |
 |---|---|---|
-| Phase 0: Research, architecture & MVP plan decisions | done | [docs/plans/mvp-plan.md](plans/mvp-plan.md) |
-| M1 / T1.1: Monorepo scaffold (`@palimtex/core`, `@palimtex/cli`) | done | `package.json`, `packages/core/`, `packages/cli/` |
-| M1 / T1.1b: Standardized LaTeX fixtures (`basic-paper`, `cjk-paper`, `malformed`) | done | `tests/fixtures/` (`basic-paper` compiles via `latexmk`) |
-| M1 / T1.2: Project discovery & `.tex` `\input` graph | done | `packages/core/src/project/index.ts` |
-| M1 / T1.3: Hash-chained JSONL event log, advisory lock & projector | done | `packages/core/src/events/index.ts` |
-| M1 / T1.4: Lossless block partitioner, inline tokenizer & `SourceOp` | done | `packages/core/src/source/` |
-| M1 / T1.5: Anchors, comments, revisions, batches, reducers & conflict/group logic | done | `packages/core/src/anchors/`, `packages/core/src/revisions/` |
-| M1 / T1.6: Asset staging, WAL transactions (`tx-journal.json`) & crash recovery | done | `packages/core/src/transactions/index.ts` |
-| M1 / T1.7: Isolated agent staging sessions (`start`/`status`/`capture`/`discard`) | done | `packages/core/src/sessions/index.ts` |
-| M1 / T1.8: Historical retrieval, progressive context & deterministic verifier | done | `packages/core/src/history/`, `packages/core/src/verify/` |
-| M1 / T1.9: Full `palimtex` CLI & existing-paper transfer quickstart | done | `packages/cli/src/index.ts`, [docs/quickstart-m1.md](quickstart-m1.md) |
-| M2 / T2.1: Extension host, buffer sync, event tailer & webview protocol | done | `packages/extension/`, `packages/webview-doc/src/protocol.ts` |
-| M2 / T2.2: ProseMirror schema, lossless projection & structural decorations | done | `packages/webview-doc/src/{schema,projection,structural-decorations}.ts` |
-| M2 / T2.3: Native Editing mode, atomic macro protection, IME guard & undo/redo | done | `packages/webview-doc/src/{editing,webview}.ts`, `@palimtex/core/browser` |
-| M2 / T2.4–T2.6: Suggesting mode coalescing, figure cards, popover & inline controls | next | Starts at T2.4 (`m2/t2.4-*`) |
-| M3: PDF.js View, SyncTeX uncertainty anchoring & Unified Sidebar | not started | — |
-| M4: Companion Skill (`palimtex-review`) via `wyc79/skill-skill` | not started | — |
-| M5: Hardening, performance verification, packaging & 28-step demo | not started | — |
+| **M0** Foundation & Fixtures | Done | Docs, roadmap, `tests/fixtures/{basic-paper,cjk-paper,malformed}` (`basic-paper` compiled via `latexmk` in `/tmp`) |
+| **M1 (T1.1–T1.9)** Core & CLI | Done | `@palimtex/core` & `@palimtex/cli` (`init`, `status`, `round`, `comments`, `revisions`, `batch`, `session`, `history`, `context`, `verify`, `recover`) |
+| **M2 / T2.1** Extension Host & Outline | Done | `CustomTextEditorProvider`, `EditorBufferRegistry`, `EventLogTailer`, manuscript outline, UTF-16→line/col bridge |
+| **M2 / T2.2** ProseMirror Schema & Projection | Done | Lossless LaTeX ↔ ProseMirror projection (`projectLatexToDoc`, `diffProjectedBlocksToSourceOps`) & `structural-decorations.ts` |
+| **M2 / T2.3** Native Rich-Text Editing | Done | `@palimtex/core/browser`, `NativeEditingController`, bold/italic/Enter/Backspace/InputRules, IME guard, Reviewing read-only |
+| **M2 / T2.4** Suggesting Mode & View Toggle | Done | `SuggestingController` (1500 ms coalescing, edit-in-place supersede), `reconcileEditingOverPending`, Redline vs Clean Proposed toggle |
+| **M2 / T2.5** Figures & Asset Bridge | Done | Editable `figure_block` card ops, `listProjectImages`, QuickPick/import/drop image Staging/Reference transactions |
+| **M2 / T2.6** Selection Popover, Inline Cards & External Reconciliation | Done | Selection→source resolver, `Comment` (`autoInvokeAgent: false`) + deterministic `Replace`, dependency/batch cards, full UI & external conflict detection |
+| **M3** PDF.js View, SyncTeX & Sidebar | Pending | PDF.js viewer + area selection, SyncTeX uncertainty (`anchors`), Unified Review Sidebar |
+| **M4** `palimtex-review` Skill & Agent Adapters | Pending | Companion skill & structured/workspace workflow integration |
+| **M5** Polish, Packaging & Performance | Pending | Full packaging, docs & end-to-end polish |
 
-## Last Verified
+## Decisions Recorded
 
-- **Date:** 2026-11-29
-- **Check:** `npm run check` (`tsc -p tsconfig.json`, `eslint .`, `prettier --check .`, `vitest run`) — **13 test files, 51 tests passing**; `npm run build` clean (`extension.cjs` 90K, `webview-doc.js` 1.0M).
+- **Q1:** Per-file `CustomTextEditorProvider` + outline rail for P0.
+- **Q2:** Structural-suggestion decorations prototyped (`Split ¶` / `Merge ¶` / `Format` / `+ Figure`).
+- **Q3:** Immutable snapshot batch per `session capture`.
+- **Q4:** Publishing and licensing deferred until later.

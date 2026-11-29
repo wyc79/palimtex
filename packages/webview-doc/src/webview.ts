@@ -1,7 +1,10 @@
+import 'katex/dist/katex.min.css';
+import './styles.css';
 import katex from 'katex';
 import type { Node as PMNode } from 'prosemirror-model';
-import { EditorState } from 'prosemirror-state';
-import { EditorView, type NodeView } from 'prosemirror-view';
+import { EditorState, Plugin, PluginKey } from 'prosemirror-state';
+import { DecorationSet, EditorView, type NodeView } from 'prosemirror-view';
+import type { BatchConflict, Comment, Revision, RevisionBatch } from '@palimtex/core';
 import {
   createImeCompositionGuard,
   createNativeEditingPlugins,
@@ -11,18 +14,34 @@ import {
   undo,
 } from './editing.js';
 import {
+  type ResolvedSelectionRange,
+  buildCommentAction,
+  buildDeterministicReplaceAction,
+  buildRevisionCards,
+  resolveSelectionToSourceRange,
+} from './popover.js';
+import {
   type ProjectionResult,
   diffProjectedBlocksToSourceOps,
   projectLatexToDoc,
 } from './projection.js';
-import type { EditorMode, HostToWebviewMessage, WebviewToHostMessage } from './protocol.js';
+import type {
+  EditorMode,
+  HostToWebviewMessage,
+  ViewMode,
+  WebviewToHostMessage,
+} from './protocol.js';
 import { palimtexSchema } from './schema.js';
+import { buildSuggestionDecorations } from './structural-decorations.js';
+import { SuggestingController } from './suggesting.js';
 
 interface VsCodeWebviewApi {
   postMessage(message: WebviewToHostMessage): void;
 }
 
 declare function acquireVsCodeApi(): VsCodeWebviewApi;
+
+const suggestionPluginKey = new PluginKey<DecorationSet>('palimtex-suggestions');
 
 function renderKatexInline(latex: string, displayMode: boolean): string {
   const cleaned = latex.replace(/^\$+|\$+$/g, '').replace(/^\\\(|\\\)$/g, '');
@@ -59,7 +78,7 @@ function createRawBlockNodeView(node: PMNode, onJumpToSource: (offset: number) =
   const header = document.createElement('div');
   header.className = 'palimtex-raw-header';
   const badge = document.createElement('span');
-  badge.textContent = String(node.attrs.envName ?? 'LaTeX');
+  badge.textContent = String(node.attrs.envName ?? 'LaTeX Block');
   const jumpBtn = document.createElement('button');
   jumpBtn.type = 'button';
   jumpBtn.textContent = 'Edit in Source';
@@ -85,50 +104,532 @@ function createRawBlockNodeView(node: PMNode, onJumpToSource: (offset: number) =
   };
 }
 
+function createFigureCardNodeView(
+  node: PMNode,
+  onUpdateFigure: (
+    blockFrom: number,
+    blockTo: number,
+    spec: {
+      imageRelPath: string;
+      width?: string;
+      placement?: string;
+      caption: string;
+      label?: string;
+    },
+  ) => void,
+  onJumpToSource: (offset: number) => void,
+): NodeView {
+  const dom = document.createElement('div');
+  dom.className = 'palimtex-figure-card';
+  dom.contentEditable = 'false';
+
+  const header = document.createElement('div');
+  header.className = 'palimtex-raw-header';
+  const title = document.createElement('strong');
+  title.textContent = `Figure Card (${String(node.attrs.imageRelPath || 'unassigned')})`;
+  const jumpBtn = document.createElement('button');
+  jumpBtn.type = 'button';
+  jumpBtn.textContent = 'Edit in Source';
+  jumpBtn.addEventListener('click', () => {
+    onJumpToSource(Math.max(0, Number(node.attrs.sourceFrom ?? 0)));
+  });
+  header.append(title, jumpBtn);
+
+  const grid = document.createElement('div');
+  grid.className = 'palimtex-figure-grid';
+
+  const mkRow = (labelText: string, value: string) => {
+    const lbl = document.createElement('label');
+    lbl.textContent = labelText;
+    const inp = document.createElement('input');
+    inp.value = value;
+    grid.append(lbl, inp);
+    return inp;
+  };
+
+  const imgInput = mkRow('Image path', String(node.attrs.imageRelPath ?? ''));
+  const widthInput = mkRow('Width', String(node.attrs.width ?? '\\linewidth'));
+  const placeInput = mkRow('Placement', String(node.attrs.placement ?? 't'));
+  const captionInput = mkRow('Caption', String(node.attrs.caption ?? ''));
+  const labelInput = mkRow('Label', String(node.attrs.label ?? ''));
+
+  const actions = document.createElement('div');
+  actions.className = 'palimtex-figure-actions';
+  const applyBtn = document.createElement('button');
+  applyBtn.type = 'button';
+  applyBtn.textContent = 'Apply Figure';
+  applyBtn.addEventListener('click', () => {
+    onUpdateFigure(Number(node.attrs.sourceFrom ?? 0), Number(node.attrs.sourceTo ?? 0), {
+      imageRelPath: imgInput.value.trim(),
+      width: widthInput.value.trim() || '\\linewidth',
+      placement: placeInput.value.trim() || 't',
+      caption: captionInput.value.trim(),
+      ...(labelInput.value.trim() ? { label: labelInput.value.trim() } : {}),
+    });
+  });
+  actions.appendChild(applyBtn);
+
+  dom.append(header, grid, actions);
+
+  return {
+    dom,
+    stopEvent: () => true,
+  };
+}
+
+function readImageAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = res.indexOf(',');
+      resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : res);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('Failed reading dropped image'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export function mountDocumentWebview(container: HTMLElement): void {
   const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : null;
   container.innerHTML = '';
 
+  const shell = document.createElement('div');
+  shell.className = 'palimtex-shell';
+
   const toolbar = document.createElement('div');
   toolbar.className = 'palimtex-toolbar';
+
   const fileSelect = document.createElement('select');
+  fileSelect.title = 'Manuscript file';
+
   const modeSelect = document.createElement('select');
+  modeSelect.title = 'Editing mode';
   for (const m of ['suggesting', 'editing', 'reviewing'] as const) {
     const opt = document.createElement('option');
     opt.value = m;
     opt.textContent = m[0]!.toUpperCase() + m.slice(1);
     modeSelect.appendChild(opt);
   }
+
+  const viewModeBtn = document.createElement('button');
+  viewModeBtn.type = 'button';
+  viewModeBtn.textContent = 'View: Redline';
+
   const boldBtn = document.createElement('button');
   boldBtn.type = 'button';
   boldBtn.textContent = 'B';
+  boldBtn.title = 'Bold (\\textbf)';
+
   const italicBtn = document.createElement('button');
   italicBtn.type = 'button';
   italicBtn.textContent = 'I';
+  italicBtn.title = 'Italic (\\emph)';
+
   const undoBtn = document.createElement('button');
   undoBtn.type = 'button';
   undoBtn.textContent = 'Undo';
+
   const redoBtn = document.createElement('button');
   redoBtn.type = 'button';
   redoBtn.textContent = 'Redo';
 
-  toolbar.append(fileSelect, modeSelect, boldBtn, italicBtn, undoBtn, redoBtn);
+  const figBtn = document.createElement('button');
+  figBtn.type = 'button';
+  figBtn.textContent = '+ Figure';
 
+  const spacer = document.createElement('div');
+  spacer.className = 'palimtex-toolbar-spacer';
+
+  const rawBtn = document.createElement('button');
+  rawBtn.type = 'button';
+  rawBtn.textContent = 'Open Raw .tex';
+
+  toolbar.append(
+    fileSelect,
+    modeSelect,
+    viewModeBtn,
+    boldBtn,
+    italicBtn,
+    undoBtn,
+    redoBtn,
+    figBtn,
+    spacer,
+    rawBtn,
+  );
+
+  // External conflict banner
+  const conflictBanner = document.createElement('div');
+  conflictBanner.className = 'palimtex-banner-conflict';
+  conflictBanner.style.display = 'none';
+  const conflictBannerMsg = document.createElement('span');
+  const conflictDismiss = document.createElement('button');
+  conflictDismiss.type = 'button';
+  conflictDismiss.textContent = 'Dismiss';
+  conflictDismiss.addEventListener('click', () => {
+    conflictBanner.style.display = 'none';
+  });
+  conflictBanner.append(conflictBannerMsg, conflictDismiss);
+
+  // Figure insertion dialog
+  const figureDialog = document.createElement('div');
+  figureDialog.className = 'palimtex-figure-dialog';
+  const figImgSelect = document.createElement('select');
+  const figCustomPath = document.createElement('input');
+  figCustomPath.placeholder = 'Image path (e.g. figures/arch.png)';
+  const figCaptionInput = document.createElement('input');
+  figCaptionInput.placeholder = 'Caption';
+  const figLabelInput = document.createElement('input');
+  figLabelInput.placeholder = 'Label (optional, e.g. fig:arch)';
+  const figWidthInput = document.createElement('input');
+  figWidthInput.value = '\\linewidth';
+  const figPlaceInput = document.createElement('input');
+  figPlaceInput.value = 't';
+
+  const figRow1 = document.createElement('div');
+  figRow1.style.display = 'flex';
+  figRow1.style.gap = '6px';
+  const figPickBtn = document.createElement('button');
+  figPickBtn.type = 'button';
+  figPickBtn.textContent = 'Quick Pick...';
+  const figImportBtn = document.createElement('button');
+  figImportBtn.type = 'button';
+  figImportBtn.textContent = 'Import Local...';
+  figRow1.append(figImgSelect, figPickBtn, figImportBtn);
+
+  const figRow2 = document.createElement('div');
+  figRow2.style.display = 'grid';
+  figRow2.style.gridTemplateColumns = '1fr 1fr 1fr 80px 60px';
+  figRow2.style.gap = '6px';
+  figRow2.append(figCustomPath, figCaptionInput, figLabelInput, figWidthInput, figPlaceInput);
+
+  const figRow3 = document.createElement('div');
+  figRow3.style.display = 'flex';
+  figRow3.style.gap = '6px';
+  const figInsertBtn = document.createElement('button');
+  figInsertBtn.type = 'button';
+  figInsertBtn.className = 'primary';
+  figInsertBtn.textContent = 'Insert Figure';
+  const figCancelBtn = document.createElement('button');
+  figCancelBtn.type = 'button';
+  figCancelBtn.textContent = 'Cancel';
+  figRow3.append(figInsertBtn, figCancelBtn);
+  figureDialog.append(figRow1, figRow2, figRow3);
+
+  // Workspace split: Editor + Cards Rail
+  const workspace = document.createElement('div');
+  workspace.className = 'palimtex-workspace';
+  const editorPane = document.createElement('div');
+  editorPane.className = 'palimtex-editor-pane';
   const editorHost = document.createElement('div');
   editorHost.className = 'palimtex-editor';
-  container.append(toolbar, editorHost);
+  editorPane.appendChild(editorHost);
+
+  const cardsRail = document.createElement('aside');
+  cardsRail.className = 'palimtex-cards-rail';
+  workspace.append(editorPane, cardsRail);
+
+  // Floating selection popover
+  const popover = document.createElement('div');
+  popover.className = 'palimtex-popover';
+  const popPreview = document.createElement('div');
+  popPreview.className = 'palimtex-popover-preview';
+  const popCommentBox = document.createElement('textarea');
+  popCommentBox.rows = 2;
+  popCommentBox.placeholder = 'Comment or instruction for review (no auto agent call)...';
+  const popCommentBtn = document.createElement('button');
+  popCommentBtn.type = 'button';
+  popCommentBtn.className = 'primary';
+  popCommentBtn.textContent = 'Save Comment';
+  const popReplaceInput = document.createElement('input');
+  popReplaceInput.placeholder = 'Deterministic replacement text...';
+  const popReplaceBtn = document.createElement('button');
+  popReplaceBtn.type = 'button';
+  popReplaceBtn.textContent = 'Apply Replace';
+  const popCloseBtn = document.createElement('button');
+  popCloseBtn.type = 'button';
+  popCloseBtn.textContent = 'Close';
+  const popBtnRow = document.createElement('div');
+  popBtnRow.style.display = 'flex';
+  popBtnRow.style.gap = '6px';
+  popBtnRow.append(popCommentBtn, popReplaceBtn, popCloseBtn);
+  popover.append(popPreview, popCommentBox, popReplaceInput, popBtnRow);
+
+  shell.append(toolbar, conflictBanner, figureDialog, workspace, popover);
+  container.appendChild(shell);
 
   let currentRelPath = '';
   let currentSource = '';
   let currentMode: EditorMode = 'suggesting';
+  let currentViewMode: ViewMode = 'redline';
   let currentProj: ProjectionResult = projectLatexToDoc('');
+  let currentComments: Comment[] = [];
+  let currentRevisions: Revision[] = [];
+  let currentBatches: RevisionBatch[] = [];
+  let currentConflicts: BatchConflict[] = [];
+  let currentSelection: ResolvedSelectionRange | null = null;
+  let suggestingController: SuggestingController | null = null;
+  let suggestFlushTimer: ReturnType<typeof setTimeout> | null = null;
   const ime = createImeCompositionGuard();
+
+  const createPlugins = () => [
+    ...createNativeEditingPlugins({ getMode: () => currentMode }),
+    new Plugin<DecorationSet>({
+      key: suggestionPluginKey,
+      state: {
+        init(_cfg, state) {
+          return buildSuggestionDecorations(state.doc, currentRevisions, currentViewMode)
+            .decorationSet;
+        },
+        apply(tr, oldSet, _oldState, newState) {
+          if (tr.docChanged || tr.getMeta(suggestionPluginKey)) {
+            return buildSuggestionDecorations(newState.doc, currentRevisions, currentViewMode)
+              .decorationSet;
+          }
+          return oldSet.map(tr.mapping, tr.doc);
+        },
+      },
+      props: {
+        decorations(state) {
+          return suggestionPluginKey.getState(state) ?? DecorationSet.empty;
+        },
+      },
+    }),
+  ];
+
+  const resetViewToCanonical = () => {
+    currentProj = projectLatexToDoc(currentSource);
+    view.updateState(
+      EditorState.create({
+        schema: palimtexSchema,
+        doc: currentProj.doc,
+        plugins: createPlugins(),
+      }),
+    );
+  };
+
+  const initSuggestingController = () => {
+    suggestingController = new SuggestingController({
+      relPath: currentRelPath,
+      source: currentSource,
+      onCommitDraft: (draft) => {
+        vscode?.postMessage({
+          type: 'suggest.propose',
+          batchName: draft.batchName,
+          revisions: [{ sourceOps: draft.sourceOps, explanation: draft.explanation }],
+        });
+        resetViewToCanonical();
+      },
+    });
+  };
+
+  const flushSuggestingNow = () => {
+    if (suggestFlushTimer) {
+      clearTimeout(suggestFlushTimer);
+      suggestFlushTimer = null;
+    }
+    if (!suggestingController || currentMode !== 'suggesting') return;
+    const ops = diffProjectedBlocksToSourceOps(
+      currentSource,
+      currentRelPath,
+      currentProj,
+      view.state.doc,
+    );
+    if (ops.length === 0) {
+      suggestingController.flushDraft();
+      return;
+    }
+    for (const op of ops) {
+      suggestingController.recordEdit(op.from, op.to, op.replacement, op.kind);
+      suggestingController.flushDraft();
+    }
+    resetViewToCanonical();
+  };
+
+  const refreshCardsRail = () => {
+    cardsRail.innerHTML = '';
+    const revHeader = document.createElement('div');
+    revHeader.className = 'palimtex-rail-title';
+    revHeader.textContent = `Revisions (${currentViewMode === 'redline' ? 'Redline' : 'Clean Proposed'})`;
+    cardsRail.appendChild(revHeader);
+
+    const cards = buildRevisionCards(
+      currentRevisions,
+      currentBatches,
+      currentConflicts,
+      currentRelPath || undefined,
+    );
+
+    if (cards.length === 0) {
+      const empty = document.createElement('div');
+      empty.style.opacity = '0.7';
+      empty.textContent = 'No active suggestions for this file.';
+      cardsRail.appendChild(empty);
+    }
+
+    for (const card of cards) {
+      const el = document.createElement('div');
+      el.className = `palimtex-card${card.status === 'conflicting' ? ' palimtex-card-conflict' : ''}`;
+
+      const head = document.createElement('div');
+      head.className = 'palimtex-card-head';
+      const title = document.createElement('strong');
+      title.textContent = card.revisionIds.join(', ');
+      const pill = document.createElement('span');
+      pill.className = 'palimtex-pill';
+      pill.textContent = card.provenance.agentName
+        ? `${card.origin} · ${card.provenance.agentName}`
+        : `${card.origin} · ${card.provenance.author}`;
+      head.append(title, pill);
+      el.appendChild(head);
+
+      const batchLine = document.createElement('div');
+      batchLine.style.fontSize = '11px';
+      batchLine.style.opacity = '0.8';
+      batchLine.textContent = `${card.batchId}: ${card.batchName}`;
+      el.appendChild(batchLine);
+
+      if (card.explanation) {
+        const exp = document.createElement('div');
+        exp.textContent = card.explanation;
+        el.appendChild(exp);
+      }
+
+      if (card.citedHistoryIds.length > 0) {
+        const cited = document.createElement('div');
+        cited.style.fontSize = '11px';
+        cited.style.opacity = '0.85';
+        cited.textContent = `Cited history: ${card.citedHistoryIds.join(', ')}`;
+        el.appendChild(cited);
+      }
+
+      if (card.conflictReasons.length > 0) {
+        const warn = document.createElement('div');
+        warn.style.color = '#f59e0b';
+        warn.style.fontSize = '11px';
+        warn.textContent = `Conflict: ${card.conflictReasons.join('; ')}`;
+        el.appendChild(warn);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'palimtex-card-actions';
+
+      if (card.canAcceptSingle) {
+        const acc = document.createElement('button');
+        acc.type = 'button';
+        acc.className = 'primary';
+        acc.textContent = 'Accept';
+        acc.addEventListener('click', () => {
+          flushSuggestingNow();
+          vscode?.postMessage({ type: 'revision.accept', revisionIds: card.revisionIds });
+        });
+        actions.appendChild(acc);
+      } else if (card.canAcceptGroup) {
+        const accGrp = document.createElement('button');
+        accGrp.type = 'button';
+        accGrp.className = 'primary';
+        accGrp.textContent = `Accept Group (${card.revisionIds.length})`;
+        accGrp.addEventListener('click', () => {
+          flushSuggestingNow();
+          vscode?.postMessage({ type: 'revision.accept', revisionIds: card.revisionIds });
+        });
+        actions.appendChild(accGrp);
+      }
+
+      if (card.canAcceptBatch) {
+        const accBatch = document.createElement('button');
+        accBatch.type = 'button';
+        accBatch.textContent = `Accept Batch (${card.batchPendingRevisionIds.length})`;
+        accBatch.addEventListener('click', () => {
+          flushSuggestingNow();
+          vscode?.postMessage({ type: 'batch.accept', batchId: card.batchId });
+        });
+        actions.appendChild(accBatch);
+      }
+
+      const rej = document.createElement('button');
+      rej.type = 'button';
+      rej.textContent = card.canAcceptGroup ? 'Reject Group' : 'Reject';
+      rej.addEventListener('click', () => {
+        for (const revId of card.revisionIds) {
+          vscode?.postMessage({ type: 'revision.reject', revisionId: revId });
+        }
+      });
+      actions.appendChild(rej);
+
+      el.appendChild(actions);
+      cardsRail.appendChild(el);
+    }
+
+    const fileComments = currentComments.filter((c) => {
+      const cRelPath = c.anchor.current.relPath ?? c.anchor.historical.relPath;
+      return (
+        (!currentRelPath || cRelPath === currentRelPath) &&
+        c.status !== 'resolved' &&
+        c.status !== 'superseded'
+      );
+    });
+    const cmtHeader = document.createElement('div');
+    cmtHeader.className = 'palimtex-rail-title';
+    cmtHeader.textContent = `Open Comments (${fileComments.length})`;
+    cardsRail.appendChild(cmtHeader);
+
+    for (const cmt of fileComments) {
+      const el = document.createElement('div');
+      el.className = 'palimtex-card';
+      const head = document.createElement('div');
+      head.className = 'palimtex-card-head';
+      head.innerHTML = `<strong>${cmt.commentId}</strong><span class="palimtex-pill">${cmt.status}</span>`;
+      const body = document.createElement('div');
+      body.textContent = cmt.body;
+      el.append(head, body);
+      cardsRail.appendChild(el);
+    }
+  };
+
+  const hidePopover = () => {
+    popover.style.display = 'none';
+    currentSelection = null;
+  };
+
+  const updatePopoverFromSelection = (editorView: EditorView) => {
+    const sel = editorView.state.selection;
+    if (sel.empty || ime.composing || editorView.composing || !currentRelPath) {
+      hidePopover();
+      return;
+    }
+    const resolved = resolveSelectionToSourceRange(
+      currentProj,
+      currentSource,
+      currentRelPath,
+      sel.from,
+      sel.to,
+    );
+    if (!resolved) {
+      hidePopover();
+      return;
+    }
+    currentSelection = resolved;
+    popPreview.textContent = `[${resolved.from}:${resolved.to}] ${resolved.exactText}`;
+    popReplaceInput.disabled = currentMode === 'reviewing';
+    popReplaceBtn.disabled = currentMode === 'reviewing';
+
+    try {
+      const coords = editorView.coordsAtPos(sel.from);
+      popover.style.left = `${Math.max(12, Math.min(window.innerWidth - 330, coords.left))}px`;
+      popover.style.top = `${Math.max(48, Math.min(window.innerHeight - 220, coords.bottom + 8))}px`;
+    } catch {
+      popover.style.left = '24px';
+      popover.style.top = '80px';
+    }
+    popover.style.display = 'flex';
+  };
 
   const view = new EditorView(editorHost, {
     state: EditorState.create({
       schema: palimtexSchema,
       doc: currentProj.doc,
-      plugins: createNativeEditingPlugins({ getMode: () => currentMode }),
+      plugins: createPlugins(),
     }),
     nodeViews: {
       inline_math: (n) => createInlineAtomNodeView(n, 'palimtex-chip-math'),
@@ -137,6 +638,22 @@ export function mountDocumentWebview(container: HTMLElement): void {
       label_chip: (n) => createInlineAtomNodeView(n, 'palimtex-chip-label'),
       protected_macro: (n) => createInlineAtomNodeView(n, 'palimtex-chip-macro'),
       escape_char: (n) => createInlineAtomNodeView(n, 'palimtex-chip-escape'),
+      figure_block: (n) =>
+        createFigureCardNodeView(
+          n,
+          (blockFrom, blockTo, spec) => {
+            vscode?.postMessage({
+              type: 'figure.updateCard',
+              relPath: currentRelPath,
+              blockFrom,
+              blockTo,
+              spec,
+            });
+          },
+          (offset) => {
+            vscode?.postMessage({ type: 'source.jumpToOffset', relPath: currentRelPath, offset });
+          },
+        ),
       raw_latex_block: (n) =>
         createRawBlockNodeView(n, (offset) => {
           vscode?.postMessage({ type: 'source.jumpToOffset', relPath: currentRelPath, offset });
@@ -155,26 +672,189 @@ export function mountDocumentWebview(container: HTMLElement): void {
     dispatchTransaction(tr) {
       const nextState = view.state.apply(tr);
       view.updateState(nextState);
-      if (currentMode === 'editing' && tr.docChanged && !ime.composing && !view.composing) {
-        const ops = diffProjectedBlocksToSourceOps(
-          currentSource,
-          currentRelPath,
-          currentProj,
-          nextState.doc,
-        );
-        if (ops.length > 0) {
-          vscode?.postMessage({ type: 'edit.applyOps', ops });
+
+      if (tr.docChanged && !ime.composing && !view.composing) {
+        if (currentMode === 'editing') {
+          const ops = diffProjectedBlocksToSourceOps(
+            currentSource,
+            currentRelPath,
+            currentProj,
+            nextState.doc,
+          );
+          if (ops.length > 0) {
+            vscode?.postMessage({ type: 'edit.applyOps', ops });
+          }
+        } else if (currentMode === 'suggesting') {
+          if (suggestFlushTimer) clearTimeout(suggestFlushTimer);
+          suggestFlushTimer = setTimeout(() => {
+            flushSuggestingNow();
+          }, 1500);
         }
+      }
+
+      if (tr.selectionSet && !tr.docChanged) {
+        updatePopoverFromSelection(view);
+      } else if (tr.docChanged) {
+        hidePopover();
       }
     },
   });
 
+  // Image drag & drop + paste onto editor surface
+  const handleImageFile = async (file: File) => {
+    if (!currentRelPath || !file.type.startsWith('image/')) return;
+    const dataBase64 = await readImageAsBase64(file);
+    const sel = view.state.selection;
+    const range = resolveSelectionToSourceRange(
+      currentProj,
+      currentSource,
+      currentRelPath,
+      sel.from,
+      sel.to,
+    );
+    const insertOffset = range ? range.to : currentSource.length;
+    vscode?.postMessage({
+      type: 'figure.dropImage',
+      requestId: `drop-${Date.now()}`,
+      relPath: currentRelPath,
+      insertOffset,
+      fileName: file.name || `figure-${Date.now()}.png`,
+      dataBase64,
+      caption: 'Dropped figure',
+    });
+  };
+
+  editorHost.addEventListener('dragover', (e: DragEvent) => {
+    if (e.dataTransfer?.types.includes('Files')) {
+      e.preventDefault();
+    }
+  });
+  editorHost.addEventListener('drop', (e: DragEvent) => {
+    const file = [...(e.dataTransfer?.files ?? [])].find((f) => f.type.startsWith('image/'));
+    if (file) {
+      e.preventDefault();
+      void handleImageFile(file);
+    }
+  });
+  editorHost.addEventListener('paste', (e: ClipboardEvent) => {
+    const file = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'));
+    if (file) {
+      e.preventDefault();
+      void handleImageFile(file);
+    }
+  });
+
+  // Popover actions
+  popCommentBtn.addEventListener('click', () => {
+    if (!currentSelection) return;
+    const body = popCommentBox.value.trim();
+    if (!body) return;
+    const action = buildCommentAction(currentSelection, body);
+    vscode?.postMessage(action.message);
+    popCommentBox.value = '';
+    hidePopover();
+  });
+
+  popReplaceBtn.addEventListener('click', () => {
+    if (!currentSelection) return;
+    const action = buildDeterministicReplaceAction(
+      currentSource,
+      currentSelection,
+      popReplaceInput.value,
+      currentMode,
+    );
+    if (action.message) {
+      vscode?.postMessage(action.message);
+    }
+    popReplaceInput.value = '';
+    hidePopover();
+  });
+
+  popCloseBtn.addEventListener('click', hidePopover);
+
+  // Figure dialog handlers
+  figImgSelect.addEventListener('change', () => {
+    if (figImgSelect.value) {
+      figCustomPath.value = figImgSelect.value;
+    }
+  });
+  figBtn.addEventListener('click', () => {
+    flushSuggestingNow();
+    figureDialog.style.display = figureDialog.style.display === 'flex' ? 'none' : 'flex';
+    vscode?.postMessage({ type: 'images.list' });
+  });
+  figCancelBtn.addEventListener('click', () => {
+    figureDialog.style.display = 'none';
+  });
+  figPickBtn.addEventListener('click', () => {
+    vscode?.postMessage({ type: 'figure.pickExisting', requestId: `pick-${Date.now()}` });
+  });
+  figImportBtn.addEventListener('click', () => {
+    vscode?.postMessage({ type: 'figure.importLocal', requestId: `import-${Date.now()}` });
+  });
+  figInsertBtn.addEventListener('click', () => {
+    const imagePath = figCustomPath.value.trim();
+    if (!imagePath || !currentRelPath) return;
+    const sel = view.state.selection;
+    const range = resolveSelectionToSourceRange(
+      currentProj,
+      currentSource,
+      currentRelPath,
+      sel.from,
+      sel.to,
+    );
+    vscode?.postMessage({
+      type: 'figure.insertExisting',
+      relPath: currentRelPath,
+      insertOffset: range ? range.to : currentSource.length,
+      existingRelPath: imagePath,
+      caption: figCaptionInput.value.trim() || 'Figure caption',
+      ...(figLabelInput.value.trim() ? { label: figLabelInput.value.trim() } : {}),
+      width: figWidthInput.value.trim() || '\\linewidth',
+      placement: figPlaceInput.value.trim() || 't',
+    });
+    figureDialog.style.display = 'none';
+  });
+
+  // Toolbar handlers
   modeSelect.addEventListener('change', () => {
+    flushSuggestingNow();
     currentMode = modeSelect.value as EditorMode;
+    suggestingController?.setMode(currentMode);
+    vscode?.postMessage({ type: 'mode.changed', mode: currentMode });
+    if (currentSelection) updatePopoverFromSelection(view);
+  });
+
+  viewModeBtn.addEventListener('click', () => {
+    currentViewMode = currentViewMode === 'redline' ? 'clean_proposed' : 'redline';
+    viewModeBtn.textContent =
+      currentViewMode === 'redline' ? 'View: Redline' : 'View: Clean Proposed';
+    suggestingController?.setViewMode(currentViewMode);
+    vscode?.postMessage({ type: 'viewMode.changed', viewMode: currentViewMode });
+    view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+    refreshCardsRail();
   });
 
   fileSelect.addEventListener('change', () => {
+    flushSuggestingNow();
     vscode?.postMessage({ type: 'outline.openFile', relPath: fileSelect.value });
+  });
+
+  rawBtn.addEventListener('click', () => {
+    if (!currentRelPath) return;
+    const sel = view.state.selection;
+    const range = resolveSelectionToSourceRange(
+      currentProj,
+      currentSource,
+      currentRelPath,
+      sel.from,
+      sel.to,
+    );
+    vscode?.postMessage({
+      type: 'source.jumpToOffset',
+      relPath: currentRelPath,
+      offset: range?.from ?? 0,
+    });
   });
 
   boldBtn.addEventListener('click', () => {
@@ -197,8 +877,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
       currentRelPath = msg.relPath;
       currentSource = msg.text;
       currentMode = msg.mode;
+      currentViewMode = msg.viewMode;
+      currentComments = msg.comments;
+      currentRevisions = msg.revisions;
+      currentBatches = msg.batches;
+      currentConflicts = msg.conflicts;
+
       modeSelect.value = msg.mode;
-      currentProj = projectLatexToDoc(msg.text);
+      viewModeBtn.textContent =
+        currentViewMode === 'redline' ? 'View: Redline' : 'View: Clean Proposed';
 
       fileSelect.innerHTML = '';
       for (const file of msg.outline) {
@@ -209,16 +896,43 @@ export function mountDocumentWebview(container: HTMLElement): void {
         fileSelect.appendChild(opt);
       }
 
-      view.updateState(
-        EditorState.create({
-          schema: palimtexSchema,
-          doc: currentProj.doc,
-          plugins: createNativeEditingPlugins({ getMode: () => currentMode }),
-        }),
-      );
+      initSuggestingController();
+      resetViewToCanonical();
+      hidePopover();
+      refreshCardsRail();
+    } else if (msg.type === 'state.update') {
+      currentComments = msg.comments;
+      currentRevisions = msg.revisions;
+      currentBatches = msg.batches;
+      currentConflicts = msg.conflicts;
+      view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+      refreshCardsRail();
     } else if (msg.type === 'mode.set') {
       currentMode = msg.mode;
       modeSelect.value = msg.mode;
+      suggestingController?.setMode(currentMode);
+    } else if (msg.type === 'viewMode.set') {
+      currentViewMode = msg.viewMode;
+      viewModeBtn.textContent =
+        currentViewMode === 'redline' ? 'View: Redline' : 'View: Clean Proposed';
+      view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+      refreshCardsRail();
+    } else if (msg.type === 'images.listed') {
+      figImgSelect.innerHTML = '<option value="">-- Choose project image --</option>';
+      for (const img of msg.images) {
+        const opt = document.createElement('option');
+        opt.value = img;
+        opt.textContent = img;
+        figImgSelect.appendChild(opt);
+      }
+      if (!figCustomPath.value && msg.images[0]) {
+        figCustomPath.value = msg.images[0];
+      }
+    } else if (msg.type === 'asset.picked') {
+      figCustomPath.value = msg.assetOp.targetRelPath;
+    } else if (msg.type === 'external.conflict') {
+      conflictBannerMsg.textContent = `${msg.message} (${msg.conflictingRevisionIds.join(', ')})`;
+      conflictBanner.style.display = 'flex';
     }
   });
 
