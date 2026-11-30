@@ -75,6 +75,39 @@ export const LATEX_COMMAND_CATALOG: readonly LatexCommandDef[] = [
     requiresPackage: 'natbib',
   },
   {
+    id: 'citeyear',
+    cmdKey: 'citeyear',
+    latexName: '\\citeyear',
+    description: 'Year-only citation (natbib)',
+    category: 'citation',
+    interaction: 'parameterized',
+    paramHint: 'Pick entries',
+    paramKind: 'citation',
+    requiresPackage: 'natbib',
+  },
+  {
+    id: 'citealp',
+    cmdKey: 'citealp',
+    latexName: '\\citealp',
+    description: 'Citation without parentheses (natbib)',
+    category: 'citation',
+    interaction: 'parameterized',
+    paramHint: 'Pick entries',
+    paramKind: 'citation',
+    requiresPackage: 'natbib',
+  },
+  {
+    id: 'citealt',
+    cmdKey: 'citealt',
+    latexName: '\\citealt',
+    description: 'Textual citation without parentheses (natbib)',
+    category: 'citation',
+    interaction: 'parameterized',
+    paramHint: 'Pick entries',
+    paramKind: 'citation',
+    requiresPackage: 'natbib',
+  },
+  {
     id: 'parencite',
     cmdKey: 'parencite',
     latexName: '\\parencite',
@@ -90,6 +123,28 @@ export const LATEX_COMMAND_CATALOG: readonly LatexCommandDef[] = [
     cmdKey: 'textcite',
     latexName: '\\textcite',
     description: 'Textual citation (biblatex)',
+    category: 'citation',
+    interaction: 'parameterized',
+    paramHint: 'Pick entries',
+    paramKind: 'citation',
+    requiresPackage: 'biblatex',
+  },
+  {
+    id: 'autocite',
+    cmdKey: 'autocite',
+    latexName: '\\autocite',
+    description: 'Automatic style citation (biblatex)',
+    category: 'citation',
+    interaction: 'parameterized',
+    paramHint: 'Pick entries',
+    paramKind: 'citation',
+    requiresPackage: 'biblatex',
+  },
+  {
+    id: 'footcite',
+    cmdKey: 'footcite',
+    latexName: '\\footcite',
+    description: 'Footnote citation (biblatex)',
     category: 'citation',
     interaction: 'parameterized',
     paramHint: 'Pick entries',
@@ -129,6 +184,17 @@ export const LATEX_COMMAND_CATALOG: readonly LatexCommandDef[] = [
     requiresPackage: 'cleveref',
   },
   {
+    id: 'Cref',
+    cmdKey: 'Cref',
+    latexName: '\\Cref',
+    description: 'Capitalized smart reference (cleveref)',
+    category: 'reference',
+    interaction: 'parameterized',
+    paramHint: 'Pick label',
+    paramKind: 'reference',
+    requiresPackage: 'cleveref',
+  },
+  {
     id: 'autoref',
     cmdKey: 'autoref',
     latexName: '\\autoref',
@@ -138,6 +204,16 @@ export const LATEX_COMMAND_CATALOG: readonly LatexCommandDef[] = [
     paramHint: 'Pick label',
     paramKind: 'reference',
     requiresPackage: 'hyperref',
+  },
+  {
+    id: 'pageref',
+    cmdKey: 'pageref',
+    latexName: '\\pageref',
+    description: 'Page number reference',
+    category: 'reference',
+    interaction: 'parameterized',
+    paramHint: 'Pick label',
+    paramKind: 'reference',
   },
   {
     id: 'textbf',
@@ -219,6 +295,17 @@ export const LATEX_COMMAND_CATALOG: readonly LatexCommandDef[] = [
     blockOnly: true,
   },
   {
+    id: 'subsubsection',
+    cmdKey: 'subsubsection',
+    latexName: '\\subsubsection',
+    description: 'Insert subsubsection heading',
+    category: 'structure',
+    interaction: 'parameterized',
+    paramHint: 'Heading title',
+    paramKind: 'section',
+    blockOnly: true,
+  },
+  {
     id: 'begin',
     cmdKey: 'begin',
     latexName: '\\begin',
@@ -266,12 +353,13 @@ export function filterLatexCommands(
     return [];
   }
 
-  const q = rawQuery.trim().replace(/^\\/, '').toLowerCase();
-  const scored: Array<{ cmd: LatexCommandDef; score: number }> = [];
+  const rawTrimmed = rawQuery.trim().replace(/^\\/, '');
+  const q = rawTrimmed.toLowerCase();
+  const primary: Array<{ cmd: LatexCommandDef; score: number }> = [];
+  const exactVariantFallbacks: Array<{ cmd: LatexCommandDef; score: number }> = [];
+  const prefixVariantFallbacks: Array<{ cmd: LatexCommandDef; score: number }> = [];
 
   for (const cmd of LATEX_COMMAND_CATALOG) {
-    if (!isPackageAvailable(cmd, ctx.packages)) continue;
-
     if (cmd.blockOnly) {
       if (ctx.allowBlockCommands === false || ctx.insideHeadingOrCaption) continue;
       if (!ctx.atBlockStart && q.length === 0) continue;
@@ -279,36 +367,57 @@ export function filterLatexCommands(
 
     if (ctx.insideMath && cmd.category === 'format') continue;
 
+    const pkgOk = isPackageAvailable(cmd, ctx.packages);
+
     if (rawQuery.trim() === '\\' && cmd.id === 'backslash') {
-      scored.push({ cmd, score: 200 });
+      primary.push({ cmd, score: 200 });
       continue;
     }
 
     if (!q) {
+      if (!pkgOk) continue;
       let base = 10;
       if (cmd.category === 'citation') base += 20;
       if (cmd.category === 'reference') base += 15;
       if (ctx.hasSelection && cmd.category === 'format') base += 25;
       if (ctx.atBlockStart && cmd.blockOnly) base += 12;
       if (cmd.id === 'backslash') base = 1;
-      scored.push({ cmd, score: base });
+      primary.push({ cmd, score: base });
       continue;
     }
 
     const keyLower = cmd.cmdKey.toLowerCase();
     const descLower = cmd.description.toLowerCase();
-    let score = -1;
-    if (keyLower === q) score = 120;
-    else if (keyLower.startsWith(q)) score = 90 - keyLower.length;
-    else if (keyLower.includes(q)) score = 60;
-    else if (descLower.includes(q)) score = 30;
-    else if (cmd.id === 'backslash' && ('backslash'.includes(q) || q === '\\')) score = 20;
+    const exactCaseBonus = cmd.cmdKey === rawTrimmed ? 5 : 0;
 
-    if (score >= 0) {
-      if (ctx.hasSelection && cmd.category === 'format') score += 8;
-      scored.push({ cmd, score });
+    if (pkgOk) {
+      let score = -1;
+      if (keyLower === q) score = 120 + exactCaseBonus;
+      else if (keyLower.startsWith(q)) score = 90 - keyLower.length;
+      else if (keyLower.includes(q)) score = 60;
+      else if (descLower.includes(q)) score = 30;
+      else if (cmd.id === 'backslash' && ('backslash'.includes(q) || q === '\\')) score = 20;
+
+      if (score >= 0) {
+        if (ctx.hasSelection && cmd.category === 'format') score += 8;
+        primary.push({ cmd, score });
+      }
+      continue;
+    }
+
+    // Also allow typing supported LaTeX command variants (e.g. \citep, \parencite, \cref)
+    // explicitly even when package detection did not detect that package in preamble.
+    if (keyLower === q) {
+      exactVariantFallbacks.push({ cmd, score: 115 + exactCaseBonus });
+    } else if (keyLower.startsWith(q)) {
+      prefixVariantFallbacks.push({ cmd, score: 85 - keyLower.length });
     }
   }
+
+  const scored =
+    primary.length > 0
+      ? [...primary, ...exactVariantFallbacks]
+      : [...exactVariantFallbacks, ...prefixVariantFallbacks];
 
   scored.sort((a, b) => b.score - a.score || a.cmd.cmdKey.localeCompare(b.cmd.cmdKey));
   return scored.map((s) => s.cmd);

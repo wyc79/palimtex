@@ -84,7 +84,19 @@ export interface ParameterPickerController {
   updateIndex(index: LatexProjectIndex): void;
 }
 
-const CITE_VARIANTS = ['cite', 'citep', 'citet', 'citeauthor', 'parencite', 'textcite', 'autocite'];
+const CITE_VARIANTS = [
+  'cite',
+  'citep',
+  'citet',
+  'citeauthor',
+  'citeyear',
+  'citealp',
+  'citealt',
+  'parencite',
+  'textcite',
+  'autocite',
+  'footcite',
+];
 const REF_VARIANTS = ['ref', 'eqref', 'cref', 'Cref', 'autoref', 'pageref'];
 
 /**

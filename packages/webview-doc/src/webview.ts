@@ -76,6 +76,7 @@ import { SuggestingController } from './suggesting.js';
 import {
   applyPendingInsertRange,
   extractTrackedRuns,
+  hasStaleTrackChangesInDoc,
   hydrateInlineRevisionsIntoDoc,
   isHydratableInlineRevision,
   patchRevisionIdsOnMarks,
@@ -1137,7 +1138,23 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let suggestingController: SuggestingController | null = null;
   let suggestFlushTimer: ReturnType<typeof setTimeout> | null = null;
   let hydratedRevisionIds = new Set<string>();
+  const sessionTrackedRevisionIds = new Set<string>();
+  let preSyncActiveRevIds = new Set<string>();
   let inFlightSuggestSync = false;
+
+  const getActiveRelPathRevIds = (): Set<string> => {
+    const ids = new Set<string>();
+    if (!currentRelPath) return ids;
+    for (const r of currentRevisions) {
+      if (
+        (r.status === 'pending' || r.status === 'draft' || r.status === 'conflicting') &&
+        r.sourceOps.some((op) => op.relPath === currentRelPath)
+      ) {
+        ids.add(r.revisionId);
+      }
+    }
+    return ids;
+  };
   let needsResyncAfterUpdate = false;
   let imeCompStartPos: number | null = null;
   const ime = createImeCompositionGuard();
@@ -1410,6 +1427,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
       return;
     }
 
+    const prevScrollTop = cmdMenu.scrollTop;
+    let activeItemEl: HTMLButtonElement | null = null;
+
     cmdMenu.innerHTML = '';
     if (state.candidates.length === 0) {
       const empty = document.createElement('div');
@@ -1421,7 +1441,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
       state.candidates.forEach((cmd, idx) => {
         const item = document.createElement('button');
         item.type = 'button';
-        item.className = `palimtex-cmd-menu-item${idx === state.selectedIndex ? ' active' : ''}`;
+        const isActive = idx === state.selectedIndex;
+        item.className = `palimtex-cmd-menu-item${isActive ? ' active' : ''}`;
+        if (isActive) activeItemEl = item;
         const mainCol = document.createElement('div');
         mainCol.className = 'palimtex-cmd-menu-main';
         const nameSpan = document.createElement('span');
@@ -1461,6 +1483,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
     cmdMenu.style.left = `${left}px`;
     cmdMenu.style.top = `${top}px`;
     cmdMenu.style.visibility = 'visible';
+    cmdMenu.scrollTop = prevScrollTop;
+    (activeItemEl as HTMLButtonElement | null)?.scrollIntoView({ block: 'nearest' });
   };
 
   const handleCommandKeyEvent = (
@@ -1790,7 +1814,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
   });
 
   const createPlugins = () => [
-    ...createNativeEditingPlugins({ getMode: () => currentMode }),
     createCommandCompositionPlugin({
       getMode: () => currentMode,
       isImeComposing: () => ime.composing,
@@ -1824,6 +1847,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       },
       onKeyCommand: handleCommandKeyEvent,
     }),
+    ...createNativeEditingPlugins({ getMode: () => currentMode }),
     new Plugin<DecorationSet>({
       key: suggestionPluginKey,
       state: {
@@ -1982,12 +2006,14 @@ export function mountDocumentWebview(container: HTMLElement): void {
       view.state.doc,
       currentRevisions,
       hydratedRevisionIds,
+      sessionTrackedRevisionIds,
     );
     if (plan.syncOps.length === 0) {
       draftBadge.style.display = 'none';
       return;
     }
 
+    preSyncActiveRevIds = getActiveRelPathRevIds();
     inFlightSuggestSync = true;
     draftBadge.textContent = 'Syncing suggestion...';
     draftBadge.style.display = 'inline-block';
@@ -2203,6 +2229,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
       rej.type = 'button';
       rej.textContent = card.canAcceptGroup ? 'Reject Group' : 'Reject';
       rej.addEventListener('click', () => {
+        if (suggestFlushTimer) {
+          clearTimeout(suggestFlushTimer);
+          suggestFlushTimer = null;
+        }
         disableCardButtons();
         for (const revId of card.revisionIds) {
           vscode?.postMessage({ type: 'revision.reject', revisionId: revId });
@@ -3288,6 +3318,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
         inFlightSuggestSync = false;
         needsResyncAfterUpdate = false;
+        sessionTrackedRevisionIds.clear();
+        preSyncActiveRevIds.clear();
         if (suggestFlushTimer) {
           clearTimeout(suggestFlushTimer);
           suggestFlushTimer = null;
@@ -3323,8 +3355,22 @@ export function mountDocumentWebview(container: HTMLElement): void {
           editingRevisionId = null;
         }
 
+        const activeRelPathIds = getActiveRelPathRevIds();
+
         if (inFlightSuggestSync) {
           inFlightSuggestSync = false;
+          for (const id of activeRelPathIds) {
+            if (!preSyncActiveRevIds.has(id)) {
+              sessionTrackedRevisionIds.add(id);
+            }
+          }
+          for (const id of [...sessionTrackedRevisionIds]) {
+            if (!activeRelPathIds.has(id)) {
+              sessionTrackedRevisionIds.delete(id);
+            }
+          }
+          preSyncActiveRevIds.clear();
+
           if (currentMode === 'suggesting') {
             hydratedRevisionIds = computeMatchingHydratedIds(view.state.doc);
             const patchTr = patchRevisionIdsOnMarks(
@@ -3339,8 +3385,17 @@ export function mountDocumentWebview(container: HTMLElement): void {
             if (needsResyncAfterUpdate) {
               needsResyncAfterUpdate = false;
               flushSuggestingNow();
-            } else if (!suggestFlushTimer) {
-              draftBadge.style.display = 'none';
+            } else {
+              if (!suggestFlushTimer) {
+                draftBadge.style.display = 'none';
+              }
+              if (
+                !suggestFlushTimer &&
+                currentRelPath &&
+                hasStaleTrackChangesInDoc(view.state.doc, currentProj, activeRelPathIds)
+              ) {
+                rebuildEditorView();
+              }
             }
           } else {
             needsResyncAfterUpdate = false;
@@ -3356,7 +3411,20 @@ export function mountDocumentWebview(container: HTMLElement): void {
           const setsDiffer =
             expectedIds.size !== hydratedRevisionIds.size ||
             [...expectedIds].some((id) => !hydratedRevisionIds.has(id));
-          if (setsDiffer) {
+          const trackedRevRemoved = [...sessionTrackedRevisionIds].some(
+            (id) => !activeRelPathIds.has(id),
+          );
+          for (const id of [...sessionTrackedRevisionIds]) {
+            if (!activeRelPathIds.has(id)) {
+              sessionTrackedRevisionIds.delete(id);
+            }
+          }
+          const staleInDoc = hasStaleTrackChangesInDoc(
+            view.state.doc,
+            currentProj,
+            activeRelPathIds,
+          );
+          if (setsDiffer || trackedRevRemoved || staleInDoc) {
             rebuildEditorView();
           }
         }
@@ -3370,6 +3438,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
         parameterPicker.updateIndex(msg.index);
       } else if (msg.type === 'mode.set') {
         flushSuggestingNow();
+        sessionTrackedRevisionIds.clear();
+        preSyncActiveRevIds.clear();
         currentMode = msg.mode;
         cmdController.updateContext({ mode: currentMode });
         if (currentMode === 'reviewing') {

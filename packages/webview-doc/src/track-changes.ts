@@ -877,16 +877,25 @@ export function planSuggestingSync(
   liveDoc: PMNode,
   currentRevisions: Revision[],
   hydratedRevisionIds: ReadonlySet<string>,
+  sessionTrackedRevisionIds?: ReadonlySet<string>,
 ): SuggestingSyncPlan {
   const extractedRuns = extractTrackedRuns(source, relPath, canonicalProj, liveDoc);
   const candidateRevs = currentRevisions.filter((r) => {
-    if (r.status !== 'pending' && r.status !== 'draft') return false;
-    if (hydratedRevisionIds.has(r.revisionId)) return true;
+    if (r.status !== 'pending' && r.status !== 'draft' && r.status !== 'conflicting') {
+      return false;
+    }
+    if (hydratedRevisionIds.has(r.revisionId) || sessionTrackedRevisionIds?.has(r.revisionId)) {
+      return true;
+    }
+    if (r.sourceOps.length !== 1 || r.sourceOps[0]!.relPath !== relPath) {
+      return false;
+    }
+    const op = r.sourceOps[0]!;
     return (
-      r.sourceOps.length === 1 &&
-      r.sourceOps[0]!.relPath === relPath &&
-      SIMPLE_INLINE_KINDS.has(r.sourceOps[0]!.kind) &&
-      !/[\r\n]/.test(r.sourceOps[0]!.replacement)
+      (SIMPLE_INLINE_KINDS.has(op.kind) && !/[\r\n]/.test(op.replacement)) ||
+      op.kind === 'paragraph_split' ||
+      op.kind === 'paragraph_merge' ||
+      op.kind === 'format'
     );
   });
 
@@ -947,10 +956,17 @@ export function planSuggestingSync(
     }
   }
 
-  for (const revId of hydratedRevisionIds) {
+  const revertableIds = new Set<string>([
+    ...hydratedRevisionIds,
+    ...(sessionTrackedRevisionIds ?? []),
+  ]);
+  for (const revId of revertableIds) {
     if (matchedRevIds.has(revId)) continue;
     const rev = currentRevisions.find((r) => r.revisionId === revId);
-    if (rev && (rev.status === 'pending' || rev.status === 'draft')) {
+    if (
+      rev &&
+      (rev.status === 'pending' || rev.status === 'draft' || rev.status === 'conflicting')
+    ) {
       syncOps.push({
         action: 'reject',
         revisionId: revId,
@@ -960,6 +976,43 @@ export function planSuggestingSync(
   }
 
   return { syncOps, extractedRuns };
+}
+
+/**
+ * Detect whether the live ProseMirror document still contains stale `pending_insert` /
+ * `pending_delete` marks or leftover structural edits whose backend revisions are no longer active.
+ */
+export function hasStaleTrackChangesInDoc(
+  liveDoc: PMNode,
+  canonicalProj: ProjectionResult,
+  activeRelPathRevisionIds: ReadonlySet<string>,
+): boolean {
+  let hasStaleMark = false;
+  liveDoc.descendants((node) => {
+    if (hasStaleMark) return false;
+    if (!node.isInline) return undefined;
+    for (const mark of node.marks) {
+      if (mark.type.name !== 'pending_insert' && mark.type.name !== 'pending_delete') {
+        continue;
+      }
+      const rid = String(mark.attrs.revisionId ?? '');
+      if (rid && !rid.startsWith('DRAFT-') && !activeRelPathRevisionIds.has(rid)) {
+        hasStaleMark = true;
+        return false;
+      }
+      if ((!rid || rid.startsWith('DRAFT-')) && activeRelPathRevisionIds.size === 0) {
+        hasStaleMark = true;
+        return false;
+      }
+    }
+    return undefined;
+  });
+  if (hasStaleMark) return true;
+
+  if (activeRelPathRevisionIds.size === 0 && !canonicalProj.isEmptyPlaceholder) {
+    return JSON.stringify(liveDoc.toJSON()) !== JSON.stringify(canonicalProj.doc.toJSON());
+  }
+  return false;
 }
 
 /**
@@ -974,7 +1027,7 @@ export function patchRevisionIdsOnMarks(
 ): Transaction | null {
   const activeRevs = revisions.filter(
     (r) =>
-      (r.status === 'pending' || r.status === 'draft') &&
+      (r.status === 'pending' || r.status === 'draft' || r.status === 'conflicting') &&
       r.sourceOps.some((op) => op.relPath === relPath),
   );
   if (activeRevs.length === 0) return null;

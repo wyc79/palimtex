@@ -21,6 +21,7 @@ export {
   applyPendingInsertRange,
   extractTrackedRuns,
   findAdjacentRevisionId,
+  hasStaleTrackChangesInDoc,
   hydrateInlineRevisionsIntoDoc,
   isHydratableInlineRevision,
   patchRevisionIdsOnMarks,

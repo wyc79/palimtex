@@ -369,4 +369,39 @@ describe('ProseMirror Native Editing mode (T2.3 / Experiment A)', () => {
     });
     expect(hasKeymap).toBe(true);
   });
+
+  it('creates a normal paragraph rather than a \\section heading on Enter', () => {
+    const initial = 'First sentence.';
+    const ctrl = new NativeEditingController({ relPath: 'main.tex', source: initial });
+    const endPos = ctrl.getState().doc.content.size - 1;
+    ctrl.dispatch(
+      ctrl.getState().tr.setSelection(TextSelection.create(ctrl.getState().doc, endPos)),
+    );
+
+    const enterRes = ctrl.execCommand(safeEnterCommand);
+    expect(enterRes.handled).toBe(true);
+    expect(ctrl.getState().doc.childCount).toBe(2);
+    expect(ctrl.getState().doc.child(0).type.name).toBe('paragraph');
+    expect(ctrl.getState().doc.child(1).type.name).toBe('paragraph');
+
+    ctrl.typeText('Second line.');
+    expect(ctrl.getSource().trimEnd()).toBe('First sentence.\n\nSecond line.');
+    expect(ctrl.getSource()).not.toContain('\\section');
+
+    // Pressing Enter at the end of a heading also creates a paragraph, not another heading
+    const headingCtrl = new NativeEditingController({
+      relPath: 'sec.tex',
+      source: '\\section{Intro}',
+    });
+    const hEnd = headingCtrl.getState().doc.content.size - 1;
+    headingCtrl.dispatch(
+      headingCtrl
+        .getState()
+        .tr.setSelection(TextSelection.create(headingCtrl.getState().doc, hEnd)),
+    );
+    headingCtrl.execCommand(safeEnterCommand);
+    expect(headingCtrl.getState().doc.childCount).toBe(2);
+    expect(headingCtrl.getState().doc.child(0).type.name).toBe('heading');
+    expect(headingCtrl.getState().doc.child(1).type.name).toBe('paragraph');
+  });
 });

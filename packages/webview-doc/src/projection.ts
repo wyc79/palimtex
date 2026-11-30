@@ -728,11 +728,29 @@ export function diffProjectedBlocksToSourceOps(
       if (
         nextIdAttr === prevEntry.blockId &&
         afterNext &&
+        afterNext.type.name !== 'figure_block' &&
         (String(afterNext.attrs.blockId ?? '') === prevEntry.blockId ||
           String(afterNext.attrs.blockId ?? '') === '') &&
         (prevResult.entries[prevIdx + 1]?.blockId ?? '') !== String(afterNext.attrs.blockId ?? '')
       ) {
-        const combined = `${serializeBlockNode(nextNode)}\n\n${serializeBlockNode(afterNext)}`;
+        let splitEnd = nextIdx + 2;
+        while (splitEnd < nextNodes.length) {
+          const cand = nextNodes[splitEnd]!;
+          const candId = String(cand.attrs.blockId ?? '');
+          if (
+            cand.type.name !== 'figure_block' &&
+            (candId === prevEntry.blockId || candId === '') &&
+            (prevResult.entries[prevIdx + 1]?.blockId ?? '') !== candId
+          ) {
+            splitEnd += 1;
+          } else {
+            break;
+          }
+        }
+        const combined = nextNodes
+          .slice(nextIdx, splitEnd)
+          .map((n) => serializeBlockNode(n))
+          .join('\n\n');
         ops.push(
           makeOp(
             originalSource,
@@ -744,7 +762,7 @@ export function diffProjectedBlocksToSourceOps(
           ),
         );
         prevIdx += 1;
-        nextIdx += 2;
+        nextIdx = splitEnd;
         continue;
       }
 

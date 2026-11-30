@@ -5,6 +5,19 @@ export const palimtexSchema = new Schema({
     doc: {
       content: 'block+',
     },
+    paragraph: {
+      group: 'block',
+      content: 'inline*',
+      attrs: {
+        blockId: { default: '' },
+        sourceFrom: { default: -1 },
+        sourceTo: { default: -1 },
+      },
+      parseDOM: [{ tag: 'p' }],
+      toDOM(node) {
+        return ['p', { 'data-block-id': String(node.attrs.blockId ?? '') }, 0];
+      },
+    },
     heading: {
       group: 'block',
       content: 'inline*',
@@ -28,19 +41,6 @@ export const palimtexSchema = new Schema({
       toDOM(node) {
         const level = Math.max(1, Math.min(6, Number(node.attrs.level || 1)));
         return [`h${level}`, { 'data-block-id': String(node.attrs.blockId ?? '') }, 0];
-      },
-    },
-    paragraph: {
-      group: 'block',
-      content: 'inline*',
-      attrs: {
-        blockId: { default: '' },
-        sourceFrom: { default: -1 },
-        sourceTo: { default: -1 },
-      },
-      parseDOM: [{ tag: 'p' }],
-      toDOM(node) {
-        return ['p', { 'data-block-id': String(node.attrs.blockId ?? '') }, 0];
       },
     },
     bullet_list: {
