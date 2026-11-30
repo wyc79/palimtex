@@ -474,27 +474,34 @@ export function deleteComment(
   return readCurrentState(root).comments.get(commentId)!;
 }
 
+export type ReanchorCommentInput =
+  | { relPath: string; from: number; to: number }
+  | { kind: 'prebuilt'; anchor: Omit<Anchor, 'anchorId'> };
+
 /**
- * Update the source range anchor of an existing non-deleted comment (e.g. via drag handles).
+ * Update the source or PDF anchor of an existing non-deleted comment (e.g. via drag handles).
  */
 export function reanchorComment(
   root: string,
   actor: EventActor,
   commentId: string,
-  input: { relPath: string; from: number; to: number },
+  input: ReanchorCommentInput,
 ): Comment {
-  if (!Number.isInteger(input.from) || !Number.isInteger(input.to) || input.to <= input.from) {
-    throw new ReviewError(
-      'INVALID_COMMENT_ANCHOR',
-      `Comment reanchor requires valid integer span with to > from (got ${input.from}..${input.to})`,
-    );
-  }
+  let sourceText: string | undefined;
+  if (!('kind' in input)) {
+    if (!Number.isInteger(input.from) || !Number.isInteger(input.to) || input.to <= input.from) {
+      throw new ReviewError(
+        'INVALID_COMMENT_ANCHOR',
+        `Comment reanchor requires valid integer span with to > from (got ${input.from}..${input.to})`,
+      );
+    }
 
-  const absTarget = path.resolve(root, input.relPath);
-  if (!fs.existsSync(absTarget)) {
-    throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${input.relPath}`);
+    const absTarget = resolveInsideRoot(root, input.relPath);
+    if (!fs.existsSync(absTarget)) {
+      throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${input.relPath}`);
+    }
+    sourceText = fs.readFileSync(absTarget, 'utf8');
   }
-  const sourceText = fs.readFileSync(absTarget, 'utf8');
 
   transact(root, actor, (state) => {
     const existing = state.comments.get(commentId);
@@ -504,18 +511,21 @@ export function reanchorComment(
     if (existing.status === 'deleted') {
       throw new ReviewError('COMMENT_DELETED', `Cannot reanchor deleted comment: ${commentId}`);
     }
-    const anchor = createSourceAnchor(
-      existing.anchor.anchorId,
-      input.relPath,
-      sourceText,
-      input.from,
-      input.to,
-      {
-        kind: existing.anchor.kind === 'source_block' ? 'source_block' : 'source_range',
-        sectionId: existing.anchor.historical.sectionId,
-        fileId: existing.anchor.historical.fileId,
-      },
-    );
+    const anchor: Anchor =
+      'kind' in input
+        ? { ...input.anchor, anchorId: existing.anchor.anchorId }
+        : createSourceAnchor(
+            existing.anchor.anchorId,
+            input.relPath,
+            sourceText!,
+            input.from,
+            input.to,
+            {
+              kind: existing.anchor.kind === 'source_block' ? 'source_block' : 'source_range',
+              sectionId: existing.anchor.historical.sectionId,
+              fileId: existing.anchor.historical.fileId,
+            },
+          );
     const at = new Date().toISOString();
     return [
       {

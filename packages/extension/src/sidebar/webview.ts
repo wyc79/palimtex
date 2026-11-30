@@ -169,7 +169,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         vscode?.postMessage({ type: 'comment.resolve', commentId: c.commentId });
       });
       const delBtn = document.createElement('button');
-      delBtn.textContent = '×';
+      delBtn.className = 'ptx-sb-trash-btn';
+      delBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.2h11"/><path d="M6 4.2V2.7c0-.4.3-.7.7-.7h2.6c.4 0 .7.3.7.7v1.5"/><path d="M3.8 4.2l.7 8.4c0 .5.4.9.9.9h5.2c.5 0 .9-.4.9-.9l.7-8.4"/><path d="M6.5 6.8v4.3"/><path d="M9.5 6.8v4.3"/></svg>`;
+      delBtn.setAttribute('aria-label', 'Delete comment');
       delBtn.title = 'Delete comment';
       delBtn.addEventListener('click', () => {
         vscode?.postMessage({ type: 'comment.delete', commentId: c.commentId });

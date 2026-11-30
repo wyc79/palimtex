@@ -800,14 +800,16 @@ html,
 
 .palimtex-card-close-btn {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
   background: transparent;
   color: inherit;
-  opacity: 0.6;
+  opacity: 0.65;
   cursor: pointer;
-  font-size: 14px;
   line-height: 1;
-  padding: 0 4px;
+  padding: 3px 4px;
   border-radius: 4px;
 }
 

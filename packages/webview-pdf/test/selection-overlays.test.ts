@@ -5,11 +5,13 @@ import {
   buildPdfCommentCards,
   buildPdfRevisionCards,
   clampRegionRect,
+  computePdfTextRangeFromPoints,
   extractSelectedPdfRegion,
   formatAnchorBadge,
   groupOverlaysByPage,
   mergeLineRects,
   pdfPtRectToViewportPx,
+  resizeRegionRectFromHandle,
   viewportPxRectToPdfPt,
 } from '@palimtex/webview-pdf';
 
@@ -58,6 +60,34 @@ describe('PDF.js selection extraction and dual-surface overlay cards (T3.2/T3.4)
     const px = pdfPtRectToViewportPx({ x: 100, y: 200, w: 50, h: 20 }, 1.5);
     expect(px).toEqual({ x: 150, y: 300, w: 75, h: 30 });
     expect(viewportPxRectToPdfPt(px, 1.5)).toEqual({ x: 100, y: 200, w: 50, h: 20 });
+  });
+
+  it('recomputes text selection and region rect cleanly from dragged start/end handles', () => {
+    const pageWidth = 612;
+    const items: PdfTextItem[] = [
+      { str: '1', x: 35, y: 100, w: 10, h: 10 },
+      { str: 'First', x: 75, y: 100, w: 28, h: 10 },
+      { str: 'second', x: 108, y: 100, w: 36, h: 10 },
+      { str: 'third', x: 148, y: 100, w: 26, h: 10 },
+      { str: 'fourth', x: 75, y: 116, w: 34, h: 10 },
+    ];
+
+    const ranged = computePdfTextRangeFromPoints(
+      items,
+      pageWidth,
+      { x: 112, y: 104 },
+      { x: 90, y: 120 },
+    );
+    expect(ranged.filteredLinenoCount).toBe(1);
+    expect(ranged.text).toBe('second third fourth');
+    expect(ranged.rects).toHaveLength(2);
+
+    const origRect = { x: 100, y: 100, w: 100, h: 80 };
+    const resizedStart = resizeRegionRectFromHandle(origRect, 'start', { x: 80, y: 90 }, 612, 792);
+    expect(resizedStart).toEqual({ x: 80, y: 90, w: 120, h: 90 });
+
+    const resizedEnd = resizeRegionRectFromHandle(origRect, 'end', { x: 230, y: 210 }, 612, 792);
+    expect(resizedEnd).toEqual({ x: 100, y: 100, w: 130, h: 110 });
   });
 
   it('groups overlay pins by page and builds synchronized comment/revision cards', () => {

@@ -1,6 +1,13 @@
 import './styles.css';
 import { GlobalWorkerOptions, type PDFDocumentProxy, TextLayer, getDocument } from 'pdfjs-dist';
-import type { BatchConflict, Comment, PdfRect, Revision, RevisionBatch } from '@palimtex/core';
+import type {
+  AnchorStatus,
+  BatchConflict,
+  Comment,
+  PdfRect,
+  Revision,
+  RevisionBatch,
+} from '@palimtex/core';
 import type { PdfTextItem } from '@palimtex/core/browser';
 import {
   buildPdfCommentCards,
@@ -17,8 +24,10 @@ import type {
 } from './protocol.js';
 import {
   clampRegionRect,
+  computePdfTextRangeFromPoints,
   extractSelectedPdfRegion,
   pdfPtRectToViewportPx,
+  resizeRegionRectFromHandle,
   viewportPxRectToPdfPt,
 } from './selection.js';
 import { createHostTransport } from './transport.js';
@@ -33,6 +42,35 @@ interface RenderedPageState {
   textItems: PdfTextItem[];
 }
 
+interface PendingSelectionState {
+  page: number;
+  rects: PdfRect[];
+  selectedText?: string;
+  isRegionSelection: boolean;
+  requestId: string;
+  resolved?: {
+    status: AnchorStatus;
+    confidence: number;
+    candidateCount?: number;
+    relPath?: string;
+    from?: number;
+    to?: number;
+    rawLatex?: string;
+  };
+}
+
+interface DraggingHandleState {
+  target: 'draft' | 'comment';
+  commentId?: string;
+  page: number;
+  side: 'start' | 'end';
+  isRegionSelection: boolean;
+  fixedEdgePt: { x: number; y: number };
+  origRect?: PdfRect;
+  previewRects: PdfRect[];
+  previewText?: string;
+}
+
 function decodeBase64ToUint8Array(base64: string): Uint8Array {
   const bin = atob(base64);
   const bytes = new Uint8Array(bin.length);
@@ -40,6 +78,32 @@ function decodeBase64ToUint8Array(base64: string): Uint8Array {
     bytes[i] = bin.charCodeAt(i);
   }
   return bytes;
+}
+
+function createTrashSvg(): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '13');
+  svg.setAttribute('height', '13');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of [
+    'M3 6h18',
+    'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6',
+    'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2',
+    'M10 11v6',
+    'M14 11v6',
+  ]) {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  }
+  return svg;
 }
 
 export function mountPdfWebview(mountEl: HTMLElement): void {
@@ -58,12 +122,10 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   let activeFocusId: string | null = null;
   const renderedPages = new Map<number, RenderedPageState>();
 
-  let pendingSelection: {
-    page: number;
-    rects: PdfRect[];
-    selectedText?: string;
-    isRegionSelection: boolean;
-  } | null = null;
+  let pendingSelection: PendingSelectionState | null = null;
+  let draggingHandle: DraggingHandleState | null = null;
+  let isPointerSelecting = false;
+  let reqCounter = 0;
 
   // Build shell DOM
   const shell = document.createElement('div');
@@ -170,24 +232,49 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   workspace.append(viewport, rail);
 
-  // Floating comment creation popover
+  // Floating comment + deterministic replacement popover
   const popover = document.createElement('div');
   popover.className = 'ptx-pdf-popover';
   const popHeader = document.createElement('strong');
-  popHeader.textContent = 'Add PDF Comment';
+  popHeader.textContent = 'Comment / Ask Agent';
   const popQuote = document.createElement('div');
   popQuote.className = 'ptx-pdf-popover-quote';
   const popTextarea = document.createElement('textarea');
   popTextarea.placeholder = 'Comment or ask agent...';
-  const popActions = document.createElement('div');
-  popActions.className = 'ptx-pdf-popover-actions';
+  const popCommentActions = document.createElement('div');
+  popCommentActions.className = 'ptx-pdf-popover-actions';
   const popCancel = document.createElement('button');
   popCancel.textContent = 'Cancel';
   const popSubmit = document.createElement('button');
   popSubmit.className = 'primary';
   popSubmit.textContent = 'Comment';
-  popActions.append(popCancel, popSubmit);
-  popover.append(popHeader, popQuote, popTextarea, popActions);
+  popCommentActions.append(popCancel, popSubmit);
+
+  const popReplaceSection = document.createElement('div');
+  popReplaceSection.className = 'ptx-pdf-popover-section';
+  const popReplaceTitle = document.createElement('strong');
+  popReplaceTitle.textContent = 'Suggest deterministic replacement';
+  const popReplaceStatus = document.createElement('div');
+  popReplaceStatus.className = 'ptx-pdf-popover-status';
+  const popRawLatexPreview = document.createElement('div');
+  popRawLatexPreview.className = 'ptx-pdf-popover-raw';
+  const popReplaceBox = document.createElement('textarea');
+  popReplaceBox.placeholder = 'Replacement LaTeX...';
+  const popReplaceActions = document.createElement('div');
+  popReplaceActions.className = 'ptx-pdf-popover-actions';
+  const popReplaceBtn = document.createElement('button');
+  popReplaceBtn.className = 'primary';
+  popReplaceBtn.textContent = 'Propose Replace';
+  popReplaceActions.appendChild(popReplaceBtn);
+  popReplaceSection.append(
+    popReplaceTitle,
+    popReplaceStatus,
+    popRawLatexPreview,
+    popReplaceBox,
+    popReplaceActions,
+  );
+
+  popover.append(popHeader, popQuote, popTextarea, popCommentActions, popReplaceSection);
 
   shell.append(toolbar, banner, workspace, popover);
   mountEl.innerHTML = '';
@@ -212,29 +299,107 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     syncToolbarState();
   });
 
+  function syncPopoverReplaceUI(): void {
+    const resolved = pendingSelection?.resolved;
+    if (!pendingSelection) {
+      popReplaceStatus.textContent = '';
+      popRawLatexPreview.style.display = 'none';
+      popReplaceBox.disabled = true;
+      popReplaceBtn.disabled = true;
+      return;
+    }
+    if (!resolved) {
+      popReplaceStatus.textContent = 'Resolving LaTeX source via SyncTeX...';
+      popRawLatexPreview.style.display = 'none';
+      popReplaceBox.value = '';
+      popReplaceBox.disabled = true;
+      popReplaceBtn.disabled = true;
+      return;
+    }
+
+    const canReplace =
+      resolved.status !== 'ambiguous' &&
+      resolved.status !== 'pdf_only' &&
+      Boolean(resolved.relPath) &&
+      resolved.from !== undefined &&
+      resolved.to !== undefined &&
+      resolved.rawLatex !== undefined;
+
+    if (canReplace && resolved.rawLatex !== undefined) {
+      const pct = Math.round(resolved.confidence * 100);
+      popReplaceStatus.textContent = `Anchored in ${resolved.relPath} (${pct}%)`;
+      popRawLatexPreview.textContent = resolved.rawLatex;
+      popRawLatexPreview.style.display = 'block';
+      popReplaceBox.value = resolved.rawLatex;
+      popReplaceBox.disabled = false;
+      popReplaceBtn.disabled = true;
+    } else if (resolved.status === 'ambiguous') {
+      popReplaceStatus.textContent = `Ambiguous (${resolved.candidateCount ?? 2}+ matches) — refine selection or use Comment.`;
+      popRawLatexPreview.style.display = 'none';
+      popReplaceBox.value = '';
+      popReplaceBox.disabled = true;
+      popReplaceBtn.disabled = true;
+    } else {
+      popReplaceStatus.textContent =
+        'PDF-only (no unique LaTeX match) — use Comment / Ask Agent above.';
+      popRawLatexPreview.style.display = 'none';
+      popReplaceBox.value = '';
+      popReplaceBox.disabled = true;
+      popReplaceBtn.disabled = true;
+    }
+  }
+
+  popReplaceBox.addEventListener('input', () => {
+    const orig = pendingSelection?.resolved?.rawLatex;
+    popReplaceBtn.disabled = orig === undefined || popReplaceBox.value === orig;
+  });
+
+  function requestResolveForPending(): void {
+    if (!pendingSelection) return;
+    const reqId = `sel-${++reqCounter}`;
+    pendingSelection.requestId = reqId;
+    pendingSelection.resolved = undefined;
+    syncPopoverReplaceUI();
+    transport.postMessage({
+      type: 'pdf.resolveSelection',
+      requestId: reqId,
+      page: pendingSelection.page,
+      rects: pendingSelection.rects,
+      ...(pendingSelection.selectedText ? { selectedText: pendingSelection.selectedText } : {}),
+      isRegionSelection: pendingSelection.isRegionSelection,
+    });
+  }
+
   function hidePopover(): void {
     popover.style.display = 'none';
     popTextarea.value = '';
+    popReplaceBox.value = '';
     pendingSelection = null;
+    renderPageOverlays();
   }
 
   function showPopover(
     clientX: number,
     clientY: number,
-    sel: NonNullable<typeof pendingSelection>,
+    sel: Omit<PendingSelectionState, 'requestId' | 'resolved'>,
   ): void {
-    pendingSelection = sel;
+    pendingSelection = {
+      ...sel,
+      requestId: '',
+    };
     popHeader.textContent = sel.isRegionSelection
-      ? `Comment on Region (p.${sel.page})`
-      : `Comment on Selection (p.${sel.page})`;
+      ? `Region Selection (p.${sel.page})`
+      : `Text Selection (p.${sel.page})`;
     popQuote.textContent = sel.selectedText
       ? `"${sel.selectedText}"`
-      : `Region box (${Math.round(sel.rects[0]?.w ?? 0)}x${Math.round(sel.rects[0]?.h ?? 0)} pt)`;
-    const left = Math.min(window.innerWidth - 316, Math.max(12, clientX + 8));
-    const top = Math.min(window.innerHeight - 190, Math.max(12, clientY + 8));
+      : `Region box (${Math.round(sel.rects[0]?.w ?? 0)}×${Math.round(sel.rects[0]?.h ?? 0)} pt)`;
+    const left = Math.min(window.innerWidth - 356, Math.max(12, clientX + 10));
+    const top = Math.min(window.innerHeight - 360, Math.max(12, clientY + 12));
     popover.style.left = `${left}px`;
     popover.style.top = `${top}px`;
     popover.style.display = 'flex';
+    renderPageOverlays(sel.page);
+    requestResolveForPending();
     popTextarea.focus();
   }
 
@@ -254,6 +419,54 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     hidePopover();
   });
 
+  popReplaceBtn.addEventListener('click', () => {
+    const res = pendingSelection?.resolved;
+    if (
+      !pendingSelection ||
+      !res ||
+      !res.relPath ||
+      res.from === undefined ||
+      res.to === undefined ||
+      res.rawLatex === undefined
+    ) {
+      return;
+    }
+    const replacement = popReplaceBox.value;
+    if (replacement === res.rawLatex) return;
+    transport.postMessage({
+      type: 'pdf.proposeReplace',
+      relPath: res.relPath,
+      from: res.from,
+      to: res.to,
+      expectedOriginal: res.rawLatex,
+      replacement,
+      explanation: `Replace "${pendingSelection.selectedText ?? res.rawLatex.slice(0, 40)}" from PDF View`,
+    });
+    hidePopover();
+  });
+
+  window.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && pendingSelection) {
+      hidePopover();
+    }
+  });
+
+  function createHandleElement(
+    side: 'start' | 'end',
+    rectPx: PdfRect,
+    onPointerDown: (ev: PointerEvent) => void,
+  ): HTMLElement {
+    const h = document.createElement('div');
+    h.className = `ptx-pdf-handle ptx-pdf-handle-${side}`;
+    const leftPx = side === 'start' ? rectPx.x - 1 : rectPx.x + Math.max(8, rectPx.w) - 1;
+    h.style.left = `${leftPx}px`;
+    h.style.top = `${rectPx.y}px`;
+    h.style.height = `${Math.max(12, rectPx.h)}px`;
+    h.title = side === 'start' ? 'Drag to adjust selection start' : 'Drag to adjust selection end';
+    h.addEventListener('pointerdown', onPointerDown);
+    return h;
+  }
+
   function renderPageOverlays(pageNum?: number): void {
     const grouped = groupOverlaysByPage(currentOverlays);
     const pages =
@@ -263,11 +476,22 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     for (const pState of pages) {
       if (!pState) continue;
       pState.overlayEl.innerHTML = '';
+
+      // 1. Saved comment & revision pins
       const pins = grouped.get(pState.pageNumber) ?? [];
       for (const pin of pins) {
-        const rects = pin.rects.length > 0 ? pin.rects : [{ x: 36, y: 36, w: 28, h: 14 }];
-        rects.forEach((r, idx) => {
-          const px = pdfPtRectToViewportPx(r, pState.scale);
+        const isBeingDragged =
+          draggingHandle?.target === 'comment' &&
+          draggingHandle.commentId === pin.id &&
+          draggingHandle.page === pState.pageNumber;
+        const rects = isBeingDragged
+          ? draggingHandle!.previewRects
+          : pin.rects.length > 0
+            ? pin.rects
+            : [{ x: 36, y: 36, w: 28, h: 14 }];
+        const pxRects = rects.map((r) => pdfPtRectToViewportPx(r, pState.scale));
+
+        pxRects.forEach((px, idx) => {
           const box = document.createElement('div');
           box.className = `ptx-pdf-pin-box ${pin.kind} ${pin.anchorStatus ?? ''}`;
           if (activeFocusId === pin.id) {
@@ -302,9 +526,162 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           });
           pState.overlayEl.appendChild(box);
         });
+
+        // Draggable start & end handles on active comment
+        if (pin.kind === 'comment' && activeFocusId === pin.id && pxRects.length > 0) {
+          const firstPt = rects[0]!;
+          const lastPt = rects[rects.length - 1]!;
+          const isRegion = Boolean(pin.anchorStatus === 'pdf_only' && rects.length === 1);
+          const startHandle = createHandleElement('start', pxRects[0]!, (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            draggingHandle = {
+              target: 'comment',
+              commentId: pin.id,
+              page: pState.pageNumber,
+              side: 'start',
+              isRegionSelection: isRegion,
+              fixedEdgePt: { x: lastPt.x + lastPt.w, y: lastPt.y + lastPt.h / 2 },
+              origRect: firstPt,
+              previewRects: [...rects],
+            };
+          });
+          const endHandle = createHandleElement('end', pxRects[pxRects.length - 1]!, (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            draggingHandle = {
+              target: 'comment',
+              commentId: pin.id,
+              page: pState.pageNumber,
+              side: 'end',
+              isRegionSelection: isRegion,
+              fixedEdgePt: { x: firstPt.x, y: firstPt.y + firstPt.h / 2 },
+              origRect: firstPt,
+              previewRects: [...rects],
+            };
+          });
+          pState.overlayEl.append(startHandle, endHandle);
+        }
+      }
+
+      // 2. Persistent draft selection highlight + start/end handles while typing (text OR region)
+      if (pendingSelection && pendingSelection.page === pState.pageNumber) {
+        const draftRects = pendingSelection.rects;
+        const pxRects = draftRects.map((r) => pdfPtRectToViewportPx(r, pState.scale));
+        for (const px of pxRects) {
+          const hl = document.createElement('div');
+          hl.className = `ptx-pdf-draft-highlight${pendingSelection.isRegionSelection ? ' region' : ''}`;
+          hl.style.left = `${px.x}px`;
+          hl.style.top = `${px.y}px`;
+          hl.style.width = `${Math.max(8, px.w)}px`;
+          hl.style.height = `${Math.max(8, px.h)}px`;
+          pState.overlayEl.appendChild(hl);
+        }
+        if (pxRects.length > 0) {
+          const firstPt = draftRects[0]!;
+          const lastPt = draftRects[draftRects.length - 1]!;
+          const isRegion = pendingSelection.isRegionSelection;
+          const startHandle = createHandleElement('start', pxRects[0]!, (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            draggingHandle = {
+              target: 'draft',
+              page: pState.pageNumber,
+              side: 'start',
+              isRegionSelection: isRegion,
+              fixedEdgePt: { x: lastPt.x + lastPt.w, y: lastPt.y + lastPt.h / 2 },
+              origRect: firstPt,
+              previewRects: [...draftRects],
+              previewText: pendingSelection?.selectedText,
+            };
+          });
+          const endHandle = createHandleElement('end', pxRects[pxRects.length - 1]!, (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            draggingHandle = {
+              target: 'draft',
+              page: pState.pageNumber,
+              side: 'end',
+              isRegionSelection: isRegion,
+              fixedEdgePt: { x: firstPt.x, y: firstPt.y + firstPt.h / 2 },
+              origRect: firstPt,
+              previewRects: [...draftRects],
+              previewText: pendingSelection?.selectedText,
+            };
+          });
+          pState.overlayEl.append(startHandle, endHandle);
+        }
       }
     }
   }
+
+  window.addEventListener('pointermove', (ev) => {
+    if (!draggingHandle) return;
+    const pState = renderedPages.get(draggingHandle.page);
+    if (!pState) return;
+    const wrapRect = pState.wrapEl.getBoundingClientRect();
+    const pointerPt = {
+      x: Math.max(0, Math.min(pState.pageWidthPt, (ev.clientX - wrapRect.left) / pState.scale)),
+      y: Math.max(0, Math.min(pState.pageHeightPt, (ev.clientY - wrapRect.top) / pState.scale)),
+    };
+
+    if (draggingHandle.isRegionSelection && draggingHandle.origRect) {
+      const nextBox = resizeRegionRectFromHandle(
+        draggingHandle.origRect,
+        draggingHandle.side,
+        pointerPt,
+        pState.pageWidthPt,
+        pState.pageHeightPt,
+      );
+      if (nextBox) {
+        const extracted = extractSelectedPdfRegion(pState.textItems, pState.pageWidthPt, [nextBox]);
+        draggingHandle.previewRects = [nextBox];
+        draggingHandle.previewText = extracted.text || undefined;
+      }
+    } else {
+      const ranged = computePdfTextRangeFromPoints(
+        pState.textItems,
+        pState.pageWidthPt,
+        draggingHandle.side === 'start' ? pointerPt : draggingHandle.fixedEdgePt,
+        draggingHandle.side === 'start' ? draggingHandle.fixedEdgePt : pointerPt,
+      );
+      if (ranged.rects.length > 0) {
+        draggingHandle.previewRects = ranged.rects;
+        draggingHandle.previewText = ranged.text || undefined;
+      }
+    }
+
+    if (draggingHandle.target === 'draft' && pendingSelection) {
+      pendingSelection.rects = draggingHandle.previewRects;
+      pendingSelection.selectedText = draggingHandle.previewText;
+      popQuote.textContent = pendingSelection.selectedText
+        ? `"${pendingSelection.selectedText}"`
+        : `Region box (${Math.round(pendingSelection.rects[0]?.w ?? 0)}×${Math.round(pendingSelection.rects[0]?.h ?? 0)} pt)`;
+    }
+    renderPageOverlays(draggingHandle.page);
+  });
+
+  window.addEventListener('pointerup', () => {
+    if (!draggingHandle) return;
+    const finished = draggingHandle;
+    draggingHandle = null;
+
+    if (finished.target === 'draft' && pendingSelection) {
+      pendingSelection.rects = finished.previewRects;
+      pendingSelection.selectedText = finished.previewText;
+      renderPageOverlays(finished.page);
+      requestResolveForPending();
+    } else if (finished.target === 'comment' && finished.commentId) {
+      transport.postMessage({
+        type: 'pdf.reanchorComment',
+        commentId: finished.commentId,
+        page: finished.page,
+        rects: finished.previewRects,
+        ...(finished.previewText ? { selectedText: finished.previewText } : {}),
+        isRegionSelection: finished.isRegionSelection,
+      });
+    }
+  });
 
   function scrollToPagePin(page: number, id?: string): void {
     if (id) activeFocusId = id;
@@ -433,6 +810,14 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         const badge = document.createElement('span');
         badge.className = `ptx-pdf-badge ${cmt.anchorStatus}`;
         badge.textContent = formatAnchorBadge(cmt.anchorStatus, cmt.confidence, cmt.candidateCount);
+        if (cmt.anchorStatus === 'valid' || cmt.anchorStatus === 'rebased') {
+          const pct = Math.round((cmt.confidence ?? 1) * 100);
+          badge.title = `SyncTeX + normalized text alignment confidence (${pct}%). Values between 85%–99% happen when inline macros (e.g. \\method{}), \\cite{}/\\ref{}, or line-wrap hyphens differ slightly between PDF text and raw LaTeX.`;
+        } else if (cmt.anchorStatus === 'ambiguous') {
+          badge.title = 'Multiple matching passages exist; refine selection or review manually.';
+        } else if (cmt.anchorStatus === 'pdf_only') {
+          badge.title = 'Anchored to PDF page coordinates only (no unique LaTeX source match).';
+        }
         head.append(title, badge);
 
         const body = document.createElement('div');
@@ -499,8 +884,10 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           actions.appendChild(reoBtn);
         }
         const delBtn = document.createElement('button');
-        delBtn.textContent = '×';
+        delBtn.className = 'ptx-trash-btn';
         delBtn.title = 'Delete comment';
+        delBtn.setAttribute('aria-label', 'Delete comment');
+        delBtn.appendChild(createTrashSvg());
         delBtn.addEventListener('click', () => {
           transport.postMessage({ type: 'pdf.commentDelete', commentId: cmt.commentId });
         });
@@ -597,12 +984,22 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       };
       renderedPages.set(pageNo, pageState);
 
-      // Region box drag & text selection handlers
+      // Region box drag & text selection handlers (popover shown ONLY after pointer release)
       let dragStart: { x: number; y: number } | null = null;
       let dragEl: HTMLElement | null = null;
 
       wrap.addEventListener('mousedown', (ev) => {
         if (ev.button !== 0) return;
+        const target = ev.target as HTMLElement | null;
+        if (target?.closest('.ptx-pdf-handle') || target?.closest('.ptx-pdf-pin-box')) {
+          return;
+        }
+        // Hide any previous popover/draft highlight while user starts a new selection
+        if (pendingSelection) {
+          hidePopover();
+        }
+        isPointerSelecting = true;
+
         const useRegion = currentTool === 'region' || ev.shiftKey;
         if (!useRegion) return;
         ev.preventDefault();
@@ -630,6 +1027,10 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       });
 
       wrap.addEventListener('mouseup', (ev) => {
+        if (draggingHandle) return;
+        const wasSelecting = isPointerSelecting;
+        isPointerSelecting = false;
+
         if (dragStart && dragEl) {
           const rect = wrap.getBoundingClientRect();
           const curX = ev.clientX - rect.left;
@@ -662,7 +1063,9 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           return;
         }
 
-        // Standard column-aware text selection on mouseup
+        if (!wasSelecting) return;
+
+        // Standard column-aware text selection on mouseup (popover opens only on release)
         const sel = window.getSelection();
         if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
           return;
@@ -806,6 +1209,19 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       if (msg.mode === currentMode) {
         statusSpan.textContent =
           msg.status === 'building' ? 'Compiling...' : (msg.message ?? msg.status);
+      }
+    } else if (msg.type === 'pdf.selectionResolved') {
+      if (pendingSelection && pendingSelection.requestId === msg.requestId) {
+        pendingSelection.resolved = {
+          status: msg.status,
+          confidence: msg.confidence,
+          candidateCount: msg.candidateCount,
+          relPath: msg.relPath,
+          from: msg.from,
+          to: msg.to,
+          rawLatex: msg.rawLatex,
+        };
+        syncPopoverReplaceUI();
       }
     }
   });

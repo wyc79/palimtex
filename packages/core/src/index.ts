@@ -171,6 +171,7 @@ export {
   type CreateCommentInput,
   type ProposeRevisionItemInput,
   type ProposeRevisionsInput,
+  type ReanchorCommentInput,
   type Revision,
   type RevisionBatch,
   type RevisionDecision,
