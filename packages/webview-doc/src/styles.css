@@ -499,6 +499,17 @@ html,
   padding-left: 8px;
 }
 
+.palimtex-comment-highlight {
+  background: rgba(234, 179, 8, 0.2);
+  border-bottom: 2px solid rgba(234, 179, 8, 0.7);
+  border-radius: 2px;
+}
+
+.palimtex-comment-agent {
+  background: rgba(99, 102, 241, 0.22);
+  border-bottom: 2px solid #818cf8;
+}
+
 .palimtex-cards-rail {
   border-left: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.28));
   padding: 12px;

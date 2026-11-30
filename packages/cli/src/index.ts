@@ -478,7 +478,8 @@ export function createProgram(): Command {
     .option('--to <n>', 'UTF-16 end offset')
     .option('--round <id>', 'Round ID')
     .option('--supersedes <ids>', 'Comma-separated comment IDs superseded by this comment')
-    .option('--author <name>', 'Human author name', 'human')
+    .option('--author <name>', 'Author name', 'human')
+    .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
     .action(
       (opts: {
         file: string;
@@ -490,9 +491,14 @@ export function createProgram(): Command {
         round?: string;
         supersedes?: string;
         author: string;
+        actorKind: string;
       }) =>
         runAction(() => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
+          if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
+            throw new ReviewError('INVALID_ACTOR_KIND', `Invalid actor kind: ${opts.actorKind}`);
+          }
+          const actor = { kind: opts.actorKind as 'human' | 'agent', name: opts.author };
           const absFile = path.resolve(root, opts.file);
           if (!fs.existsSync(absFile)) {
             throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${opts.file}`);
@@ -513,30 +519,22 @@ export function createProgram(): Command {
               throw new CliError('INVALID_LINE_RANGE', `Invalid --line value: ${opts.line}`);
             }
             const prebuilt = anchorFromLineRange('ANC-TEMP', opts.file, text, startLine, endLine);
-            return createComment(
-              root,
-              { kind: 'human', name: opts.author },
-              {
-                body: opts.body,
-                roundId: opts.round,
-                anchor: { kind: 'prebuilt', anchor: prebuilt },
-                supersedesCommentIds,
-              },
-            );
+            return createComment(root, actor, {
+              body: opts.body,
+              roundId: opts.round,
+              anchor: { kind: 'prebuilt', anchor: prebuilt },
+              supersedesCommentIds,
+            });
           }
 
           if (opts.quote !== undefined) {
             const idx = findUniqueSubstringOffset(text, opts.quote, opts.file);
-            return createComment(
-              root,
-              { kind: 'human', name: opts.author },
-              {
-                body: opts.body,
-                roundId: opts.round,
-                anchor: { relPath: opts.file, from: idx, to: idx + opts.quote.length },
-                supersedesCommentIds,
-              },
-            );
+            return createComment(root, actor, {
+              body: opts.body,
+              roundId: opts.round,
+              anchor: { relPath: opts.file, from: idx, to: idx + opts.quote.length },
+              supersedesCommentIds,
+            });
           }
 
           if (opts.from !== undefined && opts.to !== undefined) {
@@ -545,16 +543,12 @@ export function createProgram(): Command {
             if (!Number.isFinite(from) || !Number.isFinite(to)) {
               throw new CliError('INVALID_RANGE', 'Invalid --from/--to offsets.');
             }
-            return createComment(
-              root,
-              { kind: 'human', name: opts.author },
-              {
-                body: opts.body,
-                roundId: opts.round,
-                anchor: { relPath: opts.file, from, to },
-                supersedesCommentIds,
-              },
-            );
+            return createComment(root, actor, {
+              body: opts.body,
+              roundId: opts.round,
+              anchor: { relPath: opts.file, from, to },
+              supersedesCommentIds,
+            });
           }
 
           throw new CliError(

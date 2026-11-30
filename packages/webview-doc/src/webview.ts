@@ -810,6 +810,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
             currentViewMode,
             currentProj,
             currentRelPath || undefined,
+            currentComments,
           ).decorationSet;
         },
         apply(tr, oldSet, _oldState, newState) {
@@ -820,6 +821,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
               currentViewMode,
               currentProj,
               currentRelPath || undefined,
+              currentComments,
             ).decorationSet;
           }
           return oldSet.map(tr.mapping, tr.doc);
@@ -1127,12 +1129,40 @@ export function mountDocumentWebview(container: HTMLElement): void {
     for (const cmt of fileComments) {
       const el = document.createElement('div');
       el.className = 'palimtex-card';
+      el.style.cursor = 'pointer';
       const head = document.createElement('div');
       head.className = 'palimtex-card-head';
-      head.innerHTML = `<strong>${cmt.commentId}</strong><span class="palimtex-pill">${cmt.status}</span>`;
+      const strongId = document.createElement('strong');
+      strongId.textContent = cmt.commentId;
+      const authorPill = document.createElement('span');
+      authorPill.className = 'palimtex-pill';
+      authorPill.textContent = `${cmt.author.kind} · ${cmt.author.name} (${cmt.status})`;
+      head.append(strongId, authorPill);
+      el.appendChild(head);
+
+      const quote = cmt.anchor.historical.quote;
+      if (quote) {
+        const quoteEl = document.createElement('div');
+        quoteEl.style.fontSize = '11px';
+        quoteEl.style.opacity = '0.78';
+        quoteEl.style.fontStyle = 'italic';
+        quoteEl.textContent = `"${quote.slice(0, 120)}${quote.length > 120 ? '...' : ''}"`;
+        el.appendChild(quoteEl);
+      }
+
       const body = document.createElement('div');
       body.textContent = cmt.body;
-      el.append(head, body);
+      el.appendChild(body);
+      el.addEventListener('click', () => {
+        const match = editorHost.querySelector<HTMLElement>(
+          `[data-comment-id="${CSS.escape(cmt.commentId)}"]`,
+        );
+        if (match) {
+          match.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          match.classList.add('palimtex-rev-focus');
+          setTimeout(() => match.classList.remove('palimtex-rev-focus'), 1500);
+        }
+      });
       cardsRail.appendChild(el);
     }
   };
