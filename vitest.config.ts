@@ -14,6 +14,9 @@ export default defineConfig({
       '@palimtex/webview-doc': fileURLToPath(
         new URL('./packages/webview-doc/src/index.ts', import.meta.url),
       ),
+      '@palimtex/webview-pdf': fileURLToPath(
+        new URL('./packages/webview-pdf/src/index.ts', import.meta.url),
+      ),
     },
   },
 });

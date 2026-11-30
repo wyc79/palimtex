@@ -6,5 +6,5 @@
     "outDir": "dist"
   },
   "include": ["src"],
-  "references": [{ "path": "../core" }, { "path": "../webview-doc" }]
+  "references": [{ "path": "../core" }, { "path": "../webview-doc" }, { "path": "../webview-pdf" }]
 }

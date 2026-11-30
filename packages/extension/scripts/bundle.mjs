@@ -13,6 +13,7 @@ const EXACT_ALIASES = new Map([
   ['@palimtex/core', path.join(REPO_ROOT, 'packages', 'core', 'src', 'index.ts')],
   ['@palimtex/core/browser', path.join(REPO_ROOT, 'packages', 'core', 'src', 'browser.ts')],
   ['@palimtex/webview-doc', path.join(REPO_ROOT, 'packages', 'webview-doc', 'src', 'index.ts')],
+  ['@palimtex/webview-pdf', path.join(REPO_ROOT, 'packages', 'webview-pdf', 'src', 'index.ts')],
 ]);
 
 /**
@@ -61,7 +62,30 @@ await esbuild.build({
   plugins: [palimtexResolvePlugin],
 });
 
+await esbuild.build({
+  entryPoints: [path.join(REPO_ROOT, 'packages', 'webview-pdf', 'src', 'webview.ts')],
+  outfile: path.join(DIST_DIR, 'webview-pdf.js'),
+  bundle: true,
+  platform: 'browser',
+  format: 'esm',
+  target: 'es2022',
+  sourcemap: true,
+  plugins: [palimtexResolvePlugin],
+});
+
+const pdfWorkerSrc = path.join(
+  REPO_ROOT,
+  'node_modules',
+  'pdfjs-dist',
+  'build',
+  'pdf.worker.min.mjs',
+);
+if (!fs.existsSync(pdfWorkerSrc)) {
+  throw new Error(`Missing PDF.js worker at ${pdfWorkerSrc}`);
+}
+fs.copyFileSync(pdfWorkerSrc, path.join(DIST_DIR, 'webview-pdf.worker.mjs'));
+
 console.log(
-  `Bundled extension -> ${path.relative(REPO_ROOT, path.join(DIST_DIR, 'extension.cjs'))} and webview-doc.js`,
+  `Bundled extension -> ${path.relative(REPO_ROOT, path.join(DIST_DIR, 'extension.cjs'))}, webview-doc.js, webview-pdf.js, and webview-pdf.worker.mjs`,
 );
 process.exit(0);

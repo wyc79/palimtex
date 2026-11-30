@@ -1,0 +1,166 @@
+import { describe, expect, it } from 'vitest';
+import type { Comment, Revision, RevisionBatch } from '@palimtex/core';
+import type { PdfTextItem } from '@palimtex/core/browser';
+import {
+  buildPdfCommentCards,
+  buildPdfRevisionCards,
+  clampRegionRect,
+  extractSelectedPdfRegion,
+  formatAnchorBadge,
+  groupOverlaysByPage,
+  mergeLineRects,
+  pdfPtRectToViewportPx,
+  viewportPxRectToPdfPt,
+} from '@palimtex/webview-pdf';
+
+describe('PDF.js selection extraction and dual-surface overlay cards (T3.2/T3.4)', () => {
+  it('filters lineno margin items, orders two columns, expands ligatures, and rejoins hyphens', () => {
+    const pageWidth = 612;
+    const items: PdfTextItem[] = [
+      { str: '10', x: 35, y: 100, w: 10, h: 9 },
+      { str: 'Ef\uFB01cient', x: 75, y: 100, w: 42, h: 9 },
+      { str: 'source-', x: 240, y: 100, w: 36, h: 9 },
+      { str: '11', x: 35, y: 114, w: 10, h: 9 },
+      { str: 'mapped', x: 75, y: 114, w: 38, h: 9 },
+      { str: '42', x: 302, y: 100, w: 10, h: 9 },
+      { str: 'work\uFB02ow.', x: 330, y: 100, w: 44, h: 9 },
+    ];
+
+    const res = extractSelectedPdfRegion(items, pageWidth, [
+      { x: 30, y: 98, w: 260, h: 28 },
+      { x: 298, y: 98, w: 90, h: 16 },
+    ]);
+
+    expect(res.filteredLinenoCount).toBe(3);
+    expect(res.text).toBe('Efficient source- mapped workflow.');
+    expect(res.rects.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('clamps region rectangles, merges same-line rects, and converts point <-> px coordinates', () => {
+    expect(clampRegionRect({ x: -10, y: 50, w: 20, h: 20 }, 612, 792)).toEqual({
+      x: 0,
+      y: 50,
+      w: 10,
+      h: 20,
+    });
+    expect(clampRegionRect({ x: 10, y: 10, w: 2, h: 2 }, 612, 792)).toBeNull();
+
+    const merged = mergeLineRects([
+      { x: 72, y: 100, w: 40, h: 10 },
+      { x: 116, y: 101, w: 50, h: 10 },
+      { x: 72, y: 120, w: 80, h: 10 },
+    ]);
+    expect(merged).toEqual([
+      { x: 72, y: 100, w: 94, h: 11 },
+      { x: 72, y: 120, w: 80, h: 10 },
+    ]);
+
+    const px = pdfPtRectToViewportPx({ x: 100, y: 200, w: 50, h: 20 }, 1.5);
+    expect(px).toEqual({ x: 150, y: 300, w: 75, h: 30 });
+    expect(viewportPxRectToPdfPt(px, 1.5)).toEqual({ x: 100, y: 200, w: 50, h: 20 });
+  });
+
+  it('groups overlay pins by page and builds synchronized comment/revision cards', () => {
+    const comments: Comment[] = [
+      {
+        commentId: 'C001',
+        body: 'Clarify claim',
+        author: { kind: 'human', name: 'alice' },
+        status: 'open',
+        replies: [],
+        linkedRevisionIds: ['REV-001'],
+        conflictsWithCommentIds: [],
+        createdAt: '2026-11-30T00:00:00Z',
+        updatedAt: '2026-11-30T00:00:00Z',
+        anchor: {
+          anchorId: 'ANC-0001',
+          kind: 'pdf_only',
+          historical: { pdf: { page: 2, rects: [{ x: 72, y: 120, w: 100, h: 14 }] } },
+          current: {
+            status: 'ambiguous',
+            confidence: 0,
+            candidateCount: 2,
+            pdf: { page: 2, rects: [{ x: 72, y: 120, w: 100, h: 14 }] },
+          },
+        },
+      },
+    ];
+    const batches: RevisionBatch[] = [
+      {
+        batchId: 'BATCH-001',
+        name: 'Tighten intro',
+        origin: 'agent_structured',
+        provenance: { author: 'claude', createdAt: '2026-11-30T00:00:00Z' },
+        status: 'open',
+        revisionIds: ['REV-001'],
+      },
+    ];
+    const revisions: Revision[] = [
+      {
+        revisionId: 'REV-001',
+        batchId: 'BATCH-001',
+        commentIds: ['C001'],
+        dependsOnRevisionIds: [],
+        sourceOps: [
+          {
+            opId: 'OP-1',
+            relPath: 'sections/introduction.tex',
+            baseSha256: 'abc',
+            from: 10,
+            to: 15,
+            expectedOriginal: 'claim',
+            replacement: 'finding',
+            contextPrefix: '',
+            contextSuffix: '',
+            kind: 'replace',
+          },
+        ],
+        assetOps: [],
+        status: 'pending',
+        explanation: 'Replace claim with finding',
+        citedHistoryIds: [],
+        verificationFindings: [],
+        createdAt: '2026-11-30T00:00:00Z',
+        updatedAt: '2026-11-30T00:00:00Z',
+      },
+    ];
+
+    const overlays = [
+      {
+        id: 'C001',
+        kind: 'comment' as const,
+        page: 2,
+        rects: [{ x: 72, y: 120, w: 100, h: 14 }],
+        status: 'open',
+        anchorStatus: 'ambiguous' as const,
+        candidateCount: 2,
+        label: 'Clarify claim',
+      },
+      {
+        id: 'REV-001',
+        kind: 'revision' as const,
+        page: 1,
+        rects: [{ x: 72, y: 200, w: 150, h: 12 }],
+        status: 'pending',
+        label: 'Replace claim with finding',
+        relPath: 'sections/introduction.tex',
+        from: 10,
+        to: 15,
+      },
+    ];
+
+    const grouped = groupOverlaysByPage(overlays);
+    expect(grouped.get(1)).toHaveLength(1);
+    expect(grouped.get(2)).toHaveLength(1);
+
+    const cCards = buildPdfCommentCards(comments, overlays);
+    expect(cCards).toHaveLength(1);
+    expect(cCards[0]!.anchorStatus).toBe('ambiguous');
+    expect(formatAnchorBadge('ambiguous', 0, 2)).toBe('Ambiguous (2+ matches)');
+
+    const rCards = buildPdfRevisionCards(revisions, batches, overlays);
+    expect(rCards).toHaveLength(1);
+    expect(rCards[0]!.page).toBe(1);
+    expect(rCards[0]!.batchName).toBe('Tighten intro');
+  });
+});

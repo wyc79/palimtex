@@ -110,6 +110,14 @@ export type HostToWebviewMessage =
   | {
       type: 'editor.command';
       command: EditorCommandName;
+    }
+  | {
+      type: 'reveal.range';
+      relPath: string;
+      from?: number;
+      to?: number;
+      commentId?: string;
+      revisionId?: string;
     };
 
 export type WebviewToHostMessage =
@@ -188,5 +196,12 @@ export type WebviewToHostMessage =
   | { type: 'outline.openFile'; relPath: string; offset?: number }
   | { type: 'pdf.render'; mode?: 'canonical' | 'proposed' }
   | { type: 'pdf.chooseOutputDir' }
+  | {
+      type: 'pdf.showAtOffset';
+      relPath: string;
+      offset: number;
+      commentId?: string;
+      revisionId?: string;
+    }
   | { type: 'undo.request' }
   | { type: 'redo.request' };

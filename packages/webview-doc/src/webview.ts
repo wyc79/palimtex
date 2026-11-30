@@ -1170,6 +1170,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
   renderPdfBtn.title =
     'Compile shadow Clean/Proposed PDF via latexmk without modifying source files';
 
+  const showPdfBtn = document.createElement('button');
+  showPdfBtn.type = 'button';
+  showPdfBtn.textContent = 'Show in PDF';
+  showPdfBtn.title = 'Locate the current cursor/selection in PalimTeX PDF View via SyncTeX';
+
   const outputDirBtn = document.createElement('button');
   outputDirBtn.type = 'button';
   outputDirBtn.textContent = 'Folder...';
@@ -1192,6 +1197,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     draftBadge,
     spacer,
     renderPdfBtn,
+    showPdfBtn,
     outputDirBtn,
     rawBtn,
   );
@@ -1896,6 +1902,25 @@ export function mountDocumentWebview(container: HTMLElement): void {
         refreshCardsRail();
       });
 
+      if (cRelPath && (cmt.anchor.current.from ?? cmt.anchor.historical.from) !== undefined) {
+        const cardFoot = document.createElement('div');
+        cardFoot.className = 'palimtex-card-actions';
+        const pdfLocBtn = document.createElement('button');
+        pdfLocBtn.type = 'button';
+        pdfLocBtn.textContent = 'Show in PDF';
+        pdfLocBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          vscode?.postMessage({
+            type: 'pdf.showAtOffset',
+            relPath: cRelPath,
+            offset: cmt.anchor.current.from ?? cmt.anchor.historical.from ?? 0,
+            commentId: cmt.commentId,
+          });
+        });
+        cardFoot.appendChild(pdfLocBtn);
+        el.appendChild(cardFoot);
+      }
+
       cardsRail.appendChild(el);
     }
   };
@@ -2399,6 +2424,24 @@ export function mountDocumentWebview(container: HTMLElement): void {
     });
   });
 
+  showPdfBtn.addEventListener('click', () => {
+    if (!currentRelPath) return;
+    const sel = view.state.selection;
+    const range = resolveSelectionToSourceRange(
+      currentProj,
+      currentSource,
+      currentRelPath,
+      sel.from,
+      sel.to,
+      view.state.doc,
+    );
+    vscode?.postMessage({
+      type: 'pdf.showAtOffset',
+      relPath: currentRelPath,
+      offset: range?.from ?? 0,
+    });
+  });
+
   outputDirBtn.addEventListener('click', () => {
     vscode?.postMessage({ type: 'pdf.chooseOutputDir' });
   });
@@ -2633,6 +2676,41 @@ export function mountDocumentWebview(container: HTMLElement): void {
         outputDirBtn.title = `Rendered PDF output folder: ${msg.outputDir} (click to change)`;
       } else if (msg.type === 'editor.command') {
         runEditorCommand(msg.command, true);
+      } else if (msg.type === 'reveal.range') {
+        if (msg.relPath !== currentRelPath) return;
+        if (msg.commentId) {
+          activeCommentId = msg.commentId;
+          view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+          refreshTableCommentHighlights();
+          refreshCardsRail();
+        }
+        if (msg.from !== undefined && currentProj) {
+          const toOffset = msg.to ?? msg.from + 1;
+          const mapped = resolveSourceRangeToPmRange(
+            currentProj,
+            msg.from,
+            toOffset,
+            view.state.doc,
+          );
+          if (mapped) {
+            const safePos = Math.max(1, Math.min(mapped.from, view.state.doc.content.size));
+            view.dispatch(
+              view.state.tr
+                .setSelection(TextSelection.create(view.state.doc, safePos))
+                .scrollIntoView(),
+            );
+          }
+        }
+        if (msg.commentId) {
+          const match = editorHost.querySelector<HTMLElement>(
+            `[data-comment-id="${CSS.escape(msg.commentId)}"]`,
+          );
+          if (match) {
+            match.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            match.classList.add('palimtex-rev-focus');
+            setTimeout(() => match.classList.remove('palimtex-rev-focus'), 1500);
+          }
+        }
       }
     } catch (err) {
       showErrorBanner(err);
