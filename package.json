@@ -11,6 +11,7 @@
   "scripts": {
     "build": "tsc -b packages/core packages/cli packages/webview-doc packages/extension && npm run bundle:extension",
     "bundle:extension": "node packages/extension/scripts/bundle.mjs",
+    "package:vsix": "npm run build && node packages/extension/scripts/package-vsix.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint .",
     "format": "prettier --write .",

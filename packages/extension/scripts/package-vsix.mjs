@@ -1,0 +1,71 @@
+import { spawnSync } from 'node:child_process';
+import console from 'node:console';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import process from 'node:process';
+import { URL, fileURLToPath } from 'node:url';
+
+const EXTENSION_DIR = fileURLToPath(new URL('..', import.meta.url));
+const REPO_ROOT = path.resolve(EXTENSION_DIR, '../..');
+const DIST_DIR = path.join(EXTENSION_DIR, 'dist');
+const REQUIRED_FILES = ['extension.cjs', 'webview-doc.js', 'webview-doc.css'];
+
+for (const file of REQUIRED_FILES) {
+  if (!fs.existsSync(path.join(DIST_DIR, file))) {
+    console.error(`Missing built bundle: packages/extension/dist/${file}`);
+    console.error('Run "npm run build" first.');
+    process.exit(1);
+  }
+}
+
+const rawPkg = JSON.parse(fs.readFileSync(path.join(EXTENSION_DIR, 'package.json'), 'utf8'));
+
+const stagedPkg = {
+  ...rawPkg,
+  name: 'palimtex',
+  publisher: 'palimtex',
+  version: rawPkg.version === '0.0.0' || !rawPkg.version ? '0.1.0' : rawPkg.version,
+  dependencies: {},
+};
+
+const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-vsix-'));
+const outVsix = path.join(REPO_ROOT, 'palimtex.vsix');
+
+try {
+  fs.writeFileSync(path.join(stageDir, 'package.json'), `${JSON.stringify(stagedPkg, null, 2)}\n`);
+  const stageDist = path.join(stageDir, 'dist');
+  fs.mkdirSync(stageDist, { recursive: true });
+  for (const file of REQUIRED_FILES) {
+    fs.copyFileSync(path.join(DIST_DIR, file), path.join(stageDist, file));
+  }
+  for (const docFile of ['README.md', 'LICENSE']) {
+    const src = path.join(REPO_ROOT, docFile);
+    if (fs.existsSync(src)) {
+      fs.copyFileSync(src, path.join(stageDir, docFile));
+    }
+  }
+
+  const npxCmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+  const res = spawnSync(
+    npxCmd,
+    ['--yes', '@vscode/vsce', 'package', '--no-dependencies', '-o', outVsix],
+    {
+      cwd: stageDir,
+      stdio: 'inherit',
+    },
+  );
+
+  if (res.status !== 0) {
+    console.error('\nFailed to create palimtex.vsix via @vscode/vsce.');
+    console.error(
+      'If offline or npx failed, see Option B in README.md to copy packages/extension/dist directly into your VS Code extensions folder.',
+    );
+    process.exit(res.status ?? 1);
+  }
+
+  console.log(`\nCreated ${path.relative(REPO_ROOT, outVsix)}`);
+  console.log('Install with: code --install-extension palimtex.vsix');
+} finally {
+  fs.rmSync(stageDir, { recursive: true, force: true });
+}
