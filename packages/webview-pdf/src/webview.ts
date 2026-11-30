@@ -1,3 +1,4 @@
+import 'katex/dist/katex.min.css';
 import './styles.css';
 import { GlobalWorkerOptions, type PDFDocumentProxy, TextLayer, getDocument } from 'pdfjs-dist';
 import type {
@@ -9,6 +10,7 @@ import type {
   RevisionBatch,
 } from '@palimtex/core';
 import type { PdfTextItem } from '@palimtex/core/browser';
+import { computeMinimalSnippetDiff, createDocSnippetEditor } from '@palimtex/webview-doc';
 import {
   buildPdfCommentCards,
   buildPdfRevisionCards,
@@ -252,25 +254,32 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   const popReplaceSection = document.createElement('div');
   popReplaceSection.className = 'ptx-pdf-popover-section';
+  const popReplaceHead = document.createElement('div');
+  popReplaceHead.className = 'ptx-pdf-popover-section-head';
   const popReplaceTitle = document.createElement('strong');
   popReplaceTitle.textContent = 'Suggest deterministic replacement';
+  const popModeToggle = document.createElement('button');
+  popModeToggle.type = 'button';
+  popModeToggle.className = 'ptx-pdf-mode-toggle';
+  popModeToggle.style.display = 'none';
+  popModeToggle.textContent = 'Raw LaTeX';
+  popReplaceHead.append(popReplaceTitle, popModeToggle);
   const popReplaceStatus = document.createElement('div');
   popReplaceStatus.className = 'ptx-pdf-popover-status';
-  const popRawLatexPreview = document.createElement('div');
-  popRawLatexPreview.className = 'ptx-pdf-popover-raw';
-  const popReplaceBox = document.createElement('textarea');
-  popReplaceBox.placeholder = 'Replacement LaTeX...';
+  const popReplaceEditorHost = document.createElement('div');
+  popReplaceEditorHost.className = 'ptx-pdf-replace-editor';
+  popReplaceEditorHost.style.display = 'none';
   const popReplaceActions = document.createElement('div');
   popReplaceActions.className = 'ptx-pdf-popover-actions';
   const popReplaceBtn = document.createElement('button');
   popReplaceBtn.className = 'primary';
   popReplaceBtn.textContent = 'Propose Replace';
+  popReplaceBtn.disabled = true;
   popReplaceActions.appendChild(popReplaceBtn);
   popReplaceSection.append(
-    popReplaceTitle,
+    popReplaceHead,
     popReplaceStatus,
-    popRawLatexPreview,
-    popReplaceBox,
+    popReplaceEditorHost,
     popReplaceActions,
   );
 
@@ -279,6 +288,55 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   shell.append(toolbar, banner, workspace, popover);
   mountEl.innerHTML = '';
   mountEl.appendChild(shell);
+
+  function submitDeterministicReplace(): void {
+    const res = pendingSelection?.resolved;
+    if (
+      !pendingSelection ||
+      !res ||
+      !res.relPath ||
+      res.from === undefined ||
+      res.to === undefined ||
+      res.rawLatex === undefined
+    ) {
+      return;
+    }
+    const { latex, changed } = replaceEditor.getValue();
+    const diff = computeMinimalSnippetDiff(res.from, res.rawLatex, latex);
+    if (!changed || !diff) return;
+    transport.postMessage({
+      type: 'pdf.proposeReplace',
+      relPath: res.relPath,
+      from: diff.from,
+      to: diff.to,
+      expectedOriginal: diff.expectedOriginal,
+      replacement: diff.replacement,
+      explanation: `Replace "${pendingSelection.selectedText ?? res.rawLatex.slice(0, 40)}" from PDF View`,
+    });
+    hidePopover();
+  }
+
+  const replaceEditor = createDocSnippetEditor(popReplaceEditorHost, {
+    onChange: (_latex, changed) => {
+      popReplaceBtn.disabled = !changed;
+    },
+    onSubmit: () => {
+      if (!popReplaceBtn.disabled) {
+        submitDeterministicReplace();
+      }
+    },
+  });
+
+  popModeToggle.addEventListener('click', () => {
+    const { mode, canUseDoc } = replaceEditor.toggleMode();
+    if (!canUseDoc) {
+      popModeToggle.style.display = 'none';
+      return;
+    }
+    popModeToggle.style.display = 'inline-block';
+    popModeToggle.textContent = mode === 'doc' ? 'Raw LaTeX' : 'Doc View';
+    replaceEditor.focus();
+  });
 
   function syncToolbarState(): void {
     for (const [m, btn] of modeButtons.entries()) {
@@ -302,17 +360,18 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   function syncPopoverReplaceUI(): void {
     const resolved = pendingSelection?.resolved;
     if (!pendingSelection) {
+      replaceEditor.clear();
       popReplaceStatus.textContent = '';
-      popRawLatexPreview.style.display = 'none';
-      popReplaceBox.disabled = true;
+      popReplaceEditorHost.style.display = 'none';
+      popModeToggle.style.display = 'none';
       popReplaceBtn.disabled = true;
       return;
     }
     if (!resolved) {
+      replaceEditor.clear();
       popReplaceStatus.textContent = 'Resolving LaTeX source via SyncTeX...';
-      popRawLatexPreview.style.display = 'none';
-      popReplaceBox.value = '';
-      popReplaceBox.disabled = true;
+      popReplaceEditorHost.style.display = 'none';
+      popModeToggle.style.display = 'none';
       popReplaceBtn.disabled = true;
       return;
     }
@@ -325,34 +384,33 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       resolved.to !== undefined &&
       resolved.rawLatex !== undefined;
 
-    if (canReplace && resolved.rawLatex !== undefined) {
+    if (canReplace && resolved.rawLatex !== undefined && resolved.relPath) {
       const pct = Math.round(resolved.confidence * 100);
       popReplaceStatus.textContent = `Anchored in ${resolved.relPath} (${pct}%)`;
-      popRawLatexPreview.textContent = resolved.rawLatex;
-      popRawLatexPreview.style.display = 'block';
-      popReplaceBox.value = resolved.rawLatex;
-      popReplaceBox.disabled = false;
+      popReplaceEditorHost.style.display = 'block';
+      const { mode, canUseDoc } = replaceEditor.load(resolved.rawLatex, resolved.relPath);
+      if (canUseDoc) {
+        popModeToggle.style.display = 'inline-block';
+        popModeToggle.textContent = mode === 'doc' ? 'Raw LaTeX' : 'Doc View';
+      } else {
+        popModeToggle.style.display = 'none';
+      }
       popReplaceBtn.disabled = true;
     } else if (resolved.status === 'ambiguous') {
+      replaceEditor.clear();
       popReplaceStatus.textContent = `Ambiguous (${resolved.candidateCount ?? 2}+ matches) — refine selection or use Comment.`;
-      popRawLatexPreview.style.display = 'none';
-      popReplaceBox.value = '';
-      popReplaceBox.disabled = true;
+      popReplaceEditorHost.style.display = 'none';
+      popModeToggle.style.display = 'none';
       popReplaceBtn.disabled = true;
     } else {
+      replaceEditor.clear();
       popReplaceStatus.textContent =
         'PDF-only (no unique LaTeX match) — use Comment / Ask Agent above.';
-      popRawLatexPreview.style.display = 'none';
-      popReplaceBox.value = '';
-      popReplaceBox.disabled = true;
+      popReplaceEditorHost.style.display = 'none';
+      popModeToggle.style.display = 'none';
       popReplaceBtn.disabled = true;
     }
   }
-
-  popReplaceBox.addEventListener('input', () => {
-    const orig = pendingSelection?.resolved?.rawLatex;
-    popReplaceBtn.disabled = orig === undefined || popReplaceBox.value === orig;
-  });
 
   function requestResolveForPending(): void {
     if (!pendingSelection) return;
@@ -373,7 +431,10 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   function hidePopover(): void {
     popover.style.display = 'none';
     popTextarea.value = '';
-    popReplaceBox.value = '';
+    replaceEditor.clear();
+    popReplaceEditorHost.style.display = 'none';
+    popModeToggle.style.display = 'none';
+    popReplaceBtn.disabled = true;
     pendingSelection = null;
     renderPageOverlays();
   }
@@ -393,7 +454,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     popQuote.textContent = sel.selectedText
       ? `"${sel.selectedText}"`
       : `Region box (${Math.round(sel.rects[0]?.w ?? 0)}×${Math.round(sel.rects[0]?.h ?? 0)} pt)`;
-    const left = Math.min(window.innerWidth - 356, Math.max(12, clientX + 10));
+    const left = Math.min(window.innerWidth - 376, Math.max(12, clientX + 10));
     const top = Math.min(window.innerHeight - 360, Math.max(12, clientY + 12));
     popover.style.left = `${left}px`;
     popover.style.top = `${top}px`;
@@ -419,31 +480,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     hidePopover();
   });
 
-  popReplaceBtn.addEventListener('click', () => {
-    const res = pendingSelection?.resolved;
-    if (
-      !pendingSelection ||
-      !res ||
-      !res.relPath ||
-      res.from === undefined ||
-      res.to === undefined ||
-      res.rawLatex === undefined
-    ) {
-      return;
-    }
-    const replacement = popReplaceBox.value;
-    if (replacement === res.rawLatex) return;
-    transport.postMessage({
-      type: 'pdf.proposeReplace',
-      relPath: res.relPath,
-      from: res.from,
-      to: res.to,
-      expectedOriginal: res.rawLatex,
-      replacement,
-      explanation: `Replace "${pendingSelection.selectedText ?? res.rawLatex.slice(0, 40)}" from PDF View`,
-    });
-    hidePopover();
-  });
+  popReplaceBtn.addEventListener('click', submitDeterministicReplace);
 
   window.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape' && pendingSelection) {

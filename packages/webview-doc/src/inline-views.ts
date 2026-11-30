@@ -1,0 +1,252 @@
+import katex from 'katex';
+import type { Node as PMNode } from 'prosemirror-model';
+import type { NodeView } from 'prosemirror-view';
+import { tokenizeInline } from '@palimtex/core/browser';
+import { expandPreviewMacros, extractBalancedCommandArg, prepareKatexLatex } from './preview.js';
+
+export function renderKatexPrepared(
+  latex: string,
+  displayMode: boolean,
+): { html: string; labels: string[] } {
+  const prepared = prepareKatexLatex(latex, displayMode);
+  try {
+    return {
+      html: katex.renderToString(prepared.latex, {
+        displayMode,
+        throwOnError: false,
+      }),
+      labels: prepared.labels,
+    };
+  } catch {
+    return { html: '', labels: prepared.labels };
+  }
+}
+
+export function replaceUnescapedTilde(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '\\') {
+      const len = i + 1 < text.length ? 2 : 1;
+      out += text.slice(i, i + len);
+      i += len - 1;
+      continue;
+    }
+    out += ch === '~' ? '\u00A0' : ch;
+  }
+  return out;
+}
+
+export function appendPreviewTextSegment(target: HTMLElement, raw: string): void {
+  const parts = raw.split(/\\\\(?:\s*\[[^\]]*\])?/);
+  for (let idx = 0; idx < parts.length; idx++) {
+    if (idx > 0) {
+      target.appendChild(document.createElement('br'));
+    }
+    const clean = replaceUnescapedTilde(parts[idx]!);
+    if (clean.length > 0) {
+      target.appendChild(document.createTextNode(clean));
+    }
+  }
+}
+
+export function extractCommandArgs(raw: string, command: string): string[] {
+  const m = new RegExp(`^\\\\${command}\\*?`).exec(raw.trim());
+  if (!m) return [];
+  let i = m[0].length;
+  const trimmed = raw.trim();
+  const args: string[] = [];
+  while (i < trimmed.length) {
+    while (i < trimmed.length && /\s/.test(trimmed[i]!)) i += 1;
+    if (trimmed[i] === '[') {
+      let depth = 1;
+      i += 1;
+      while (i < trimmed.length && depth > 0) {
+        if (trimmed[i] === '[' && trimmed[i - 1] !== '\\') depth += 1;
+        else if (trimmed[i] === ']' && trimmed[i - 1] !== '\\') depth -= 1;
+        i += 1;
+      }
+      continue;
+    }
+    if (trimmed[i] !== '{') break;
+    i += 1;
+    const start = i;
+    let depth = 1;
+    while (i < trimmed.length && depth > 0) {
+      if (trimmed[i] === '{' && trimmed[i - 1] !== '\\') depth += 1;
+      else if (trimmed[i] === '}' && trimmed[i - 1] !== '\\') depth -= 1;
+      if (depth > 0) i += 1;
+    }
+    args.push(trimmed.slice(start, i));
+    i += 1;
+  }
+  return args;
+}
+
+export function renderProtectedMacro(el: HTMLElement, command: string, raw: string): boolean {
+  const cmd = (command || (/^\\([A-Za-z@]+)/.exec(raw.trim())?.[1] ?? '')).replace(/\*$/, '');
+  if (!cmd) return false;
+
+  if (cmd === 'texttt' || cmd === 'code') {
+    const arg = extractBalancedCommandArg(raw, cmd);
+    if (arg === null) return false;
+    el.classList.add('palimtex-inline-code');
+    renderRichLatexSnippet(el, arg, true);
+    return true;
+  }
+  if (cmd === 'textsc') {
+    const arg = extractBalancedCommandArg(raw, cmd);
+    if (arg === null) return false;
+    el.classList.add('palimtex-inline-smallcaps');
+    renderRichLatexSnippet(el, arg);
+    return true;
+  }
+  if (cmd === 'underline') {
+    const arg = extractBalancedCommandArg(raw, cmd);
+    if (arg === null) return false;
+    el.classList.add('palimtex-inline-underline');
+    renderRichLatexSnippet(el, arg);
+    return true;
+  }
+  if (cmd === 'textsf' || cmd === 'textrm' || cmd === 'textnormal' || cmd === 'text') {
+    const arg = extractBalancedCommandArg(raw, cmd);
+    if (arg === null) return false;
+    el.classList.add('palimtex-inline-text');
+    renderRichLatexSnippet(el, arg);
+    return true;
+  }
+  if (cmd === 'url') {
+    const arg = extractBalancedCommandArg(raw, cmd);
+    if (arg === null) return false;
+    el.classList.add('palimtex-inline-code');
+    el.textContent = arg;
+    return true;
+  }
+  if (cmd === 'href') {
+    const args = extractCommandArgs(raw, cmd);
+    if (args.length < 2 || args[1] === undefined) return false;
+    el.classList.add('palimtex-inline-underline');
+    renderRichLatexSnippet(el, args[1]);
+    return true;
+  }
+  if (cmd === 'num' || cmd === 'SI' || cmd === 'si') {
+    const expanded = expandPreviewMacros(raw);
+    if (!expanded || expanded === raw) return false;
+    el.classList.add('palimtex-inline-text');
+    el.textContent = expanded;
+    return true;
+  }
+  return false;
+}
+
+export function renderRichLatexSnippet(
+  target: HTMLElement,
+  text: string,
+  literalText = false,
+): void {
+  target.innerHTML = '';
+  const tokens = tokenizeInline(text, 0);
+  for (const tok of tokens) {
+    if (tok.kind === 'comment') continue;
+    if (tok.kind === 'math') {
+      const span = document.createElement('span');
+      const { html } = renderKatexPrepared(tok.raw, false);
+      if (html) span.innerHTML = html;
+      else span.textContent = tok.raw;
+      target.appendChild(span);
+    } else if (
+      tok.kind === 'format' &&
+      tok.meta?.innerFrom !== undefined &&
+      tok.meta?.innerTo !== undefined
+    ) {
+      const inner = text.slice(tok.meta.innerFrom, tok.meta.innerTo);
+      const tagName =
+        tok.meta.command === 'textbf' ? 'strong' : tok.meta.command === 'underline' ? 'u' : 'em';
+      const el = document.createElement(tagName);
+      renderRichLatexSnippet(el, inner, literalText);
+      target.appendChild(el);
+    } else if (tok.kind === 'cite') {
+      const keys = tok.meta?.keys ?? [];
+      target.appendChild(
+        document.createTextNode(keys.length > 0 ? `[${keys.join(', ')}]` : tok.raw),
+      );
+    } else if (tok.kind === 'ref') {
+      target.appendChild(
+        document.createTextNode(tok.meta?.target ? `↗ ${tok.meta.target}` : tok.raw),
+      );
+    } else if (tok.kind === 'escape') {
+      target.appendChild(
+        document.createTextNode(
+          tok.raw.startsWith('\\') && tok.raw.length === 2 ? tok.raw[1]! : tok.raw,
+        ),
+      );
+    } else if (tok.kind === 'macro') {
+      const span = document.createElement('span');
+      if (renderProtectedMacro(span, String(tok.meta?.command ?? ''), tok.raw)) {
+        target.appendChild(span);
+      } else {
+        target.appendChild(document.createTextNode(tok.raw));
+      }
+    } else if (tok.kind === 'text') {
+      if (literalText) target.appendChild(document.createTextNode(tok.raw));
+      else appendPreviewTextSegment(target, tok.raw);
+    } else {
+      target.appendChild(document.createTextNode(tok.raw));
+    }
+  }
+}
+
+export function createInlineAtomNodeView(
+  node: PMNode,
+  className: string,
+  label?: string,
+): NodeView {
+  const dom = document.createElement('span');
+  dom.className = className;
+  dom.contentEditable = 'false';
+  dom.draggable = false;
+  dom.addEventListener('dragstart', (e) => e.preventDefault());
+
+  const raw = String(node.attrs.raw ?? '');
+  dom.title = raw;
+
+  if (node.type.name === 'inline_math') {
+    const { html } = renderKatexPrepared(raw, false);
+    if (html) dom.innerHTML = html;
+    else dom.textContent = raw;
+  } else if (label !== undefined) {
+    dom.textContent = label;
+  } else if (node.type.name === 'citation_chip') {
+    const keys = Array.isArray(node.attrs.keys) ? (node.attrs.keys as string[]) : [];
+    dom.textContent = keys.length > 0 ? `[${keys.join(', ')}]` : raw;
+  } else if (node.type.name === 'ref_chip') {
+    const target = String(node.attrs.target ?? '');
+    dom.textContent = target ? `↗ ${target}` : raw;
+  } else if (node.type.name === 'label_chip') {
+    const target = String(node.attrs.target ?? '');
+    dom.textContent = target ? `# ${target}` : raw;
+  } else if (node.type.name === 'escape_char') {
+    dom.textContent = raw.startsWith('\\') && raw.length === 2 ? raw[1]! : raw;
+  } else if (node.type.name === 'protected_macro') {
+    if (!renderProtectedMacro(dom, String(node.attrs.command ?? ''), raw)) {
+      dom.textContent = raw;
+    }
+  } else {
+    dom.textContent = raw;
+  }
+  return {
+    dom,
+    stopEvent: () => true,
+  };
+}
+
+export function createInlineAtomNodeViews(): Record<string, (node: PMNode) => NodeView> {
+  return {
+    inline_math: (n) => createInlineAtomNodeView(n, 'palimtex-chip-math'),
+    citation_chip: (n) => createInlineAtomNodeView(n, 'palimtex-chip-cite'),
+    ref_chip: (n) => createInlineAtomNodeView(n, 'palimtex-chip-ref'),
+    label_chip: (n) => createInlineAtomNodeView(n, 'palimtex-chip-label'),
+    protected_macro: (n) => createInlineAtomNodeView(n, 'palimtex-chip-macro'),
+    escape_char: (n) => createInlineAtomNodeView(n, 'palimtex-chip-escape'),
+  };
+}

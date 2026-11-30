@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@palimtex/core": "*",
+    "@palimtex/webview-doc": "*",
     "pdfjs-dist": "^4.10.38"
   }
 }

@@ -70,6 +70,11 @@ await esbuild.build({
   format: 'esm',
   target: 'es2022',
   sourcemap: true,
+  loader: {
+    '.woff2': 'dataurl',
+    '.woff': 'dataurl',
+    '.ttf': 'dataurl',
+  },
   plugins: [palimtexResolvePlugin],
 });
 

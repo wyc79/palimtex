@@ -409,14 +409,9 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
                 `Target LaTeX changed on disk at ${msg.relPath}:${msg.from}..${msg.to}; re-select and try again.`,
               );
             }
-            const op = makeOp(
-              sourceText,
-              msg.relPath,
-              msg.from,
-              msg.to,
-              msg.replacement,
-              'replace',
-            );
+            const opKind =
+              msg.from === msg.to ? 'insert' : msg.replacement.length === 0 ? 'delete' : 'replace';
+            const op = makeOp(sourceText, msg.relPath, msg.from, msg.to, msg.replacement, opKind);
             proposeRevisions(entry.projectRoot, actor, {
               batchName: `PDF Replace in ${path.basename(msg.relPath)}`,
               origin: 'manual_replace',
