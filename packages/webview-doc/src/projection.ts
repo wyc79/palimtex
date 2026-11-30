@@ -139,7 +139,9 @@ export function inlineTokensToPMNodes(
       const mark =
         cmd === 'textbf'
           ? palimtexSchema.marks.bold.create()
-          : palimtexSchema.marks.italic.create({ cmd });
+          : cmd === 'underline'
+            ? palimtexSchema.marks.underline.create()
+            : palimtexSchema.marks.italic.create({ cmd });
       const nextMarks = mark.addToSet(activeMarks);
 
       // Map prefix `\textbf{` and suffix `}` lengths around inner offsets
@@ -359,7 +361,9 @@ function serializeInlineNodes(node: PMNode): string {
   };
 
   const formatMarksOf = (marks: readonly Mark[]) =>
-    marks.filter((m) => m.type.name === 'bold' || m.type.name === 'italic');
+    marks.filter(
+      (m) => m.type.name === 'bold' || m.type.name === 'italic' || m.type.name === 'underline',
+    );
 
   node.forEach((child) => {
     const childFmt = formatMarksOf(child.marks);
@@ -380,6 +384,8 @@ function serializeInlineNodes(node: PMNode): string {
       openFormatMarks.push(m);
       if (m.type.name === 'bold') {
         out += '\\textbf{';
+      } else if (m.type.name === 'underline') {
+        out += '\\underline{';
       } else {
         const cmd = m.attrs.cmd === 'textit' ? 'textit' : 'emph';
         out += `\\${cmd}{`;

@@ -45,6 +45,63 @@
       {
         "command": "palimtex.consolidateStores",
         "title": "PalimTeX: Consolidate Nested palimtex Folders"
+      },
+      {
+        "command": "palimtex.doc.toggleBold",
+        "title": "PalimTeX: Toggle Bold"
+      },
+      {
+        "command": "palimtex.doc.toggleItalic",
+        "title": "PalimTeX: Toggle Italic"
+      },
+      {
+        "command": "palimtex.doc.toggleUnderline",
+        "title": "PalimTeX: Toggle Underline"
+      },
+      {
+        "command": "palimtex.doc.undo",
+        "title": "PalimTeX: Undo in Document View"
+      },
+      {
+        "command": "palimtex.doc.redo",
+        "title": "PalimTeX: Redo in Document View"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "palimtex.doc.toggleBold",
+        "key": "ctrl+b",
+        "mac": "cmd+b",
+        "when": "activeCustomEditorId == 'palimtex.documentView' && !terminalFocus && !sideBarFocus && !panelFocus && !inQuickOpen"
+      },
+      {
+        "command": "palimtex.doc.toggleItalic",
+        "key": "ctrl+i",
+        "mac": "cmd+i",
+        "when": "activeCustomEditorId == 'palimtex.documentView' && !terminalFocus && !sideBarFocus && !panelFocus && !inQuickOpen"
+      },
+      {
+        "command": "palimtex.doc.toggleUnderline",
+        "key": "ctrl+u",
+        "mac": "cmd+u",
+        "when": "activeCustomEditorId == 'palimtex.documentView' && !terminalFocus && !sideBarFocus && !panelFocus && !inQuickOpen"
+      },
+      {
+        "command": "palimtex.doc.undo",
+        "key": "ctrl+z",
+        "mac": "cmd+z",
+        "when": "activeCustomEditorId == 'palimtex.documentView' && !terminalFocus && !sideBarFocus && !panelFocus && !inQuickOpen"
+      },
+      {
+        "command": "palimtex.doc.redo",
+        "key": "ctrl+y",
+        "mac": "cmd+shift+z",
+        "when": "activeCustomEditorId == 'palimtex.documentView' && !terminalFocus && !sideBarFocus && !panelFocus && !inQuickOpen"
+      },
+      {
+        "command": "palimtex.doc.redo",
+        "key": "ctrl+shift+z",
+        "when": "activeCustomEditorId == 'palimtex.documentView' && !terminalFocus && !sideBarFocus && !panelFocus && !inQuickOpen"
       }
     ],
     "menus": {

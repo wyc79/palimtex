@@ -247,6 +247,12 @@ export const palimtexSchema = new Schema({
         return ['em', 0];
       },
     },
+    underline: {
+      parseDOM: [{ tag: 'u' }],
+      toDOM() {
+        return ['u', 0];
+      },
+    },
     comment_highlight: {
       inclusive: false,
       attrs: {

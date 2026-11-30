@@ -33,6 +33,7 @@ import {
   supersedeRevisions,
 } from '@palimtex/core';
 import {
+  type EditorCommandName,
   type EditorMode,
   type HostToWebviewMessage,
   type ViewMode,
@@ -854,6 +855,19 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     }
   }
 
+  sendEditorCommandToActive(command: EditorCommandName): boolean {
+    for (const entry of this.webviews) {
+      if (entry.panel.active) {
+        void entry.panel.webview.postMessage({
+          type: 'editor.command',
+          command,
+        });
+        return true;
+      }
+    }
+    return false;
+  }
+
   refreshAllForRoot(projectRoot: string): void {
     this.broadcastState(projectRoot);
   }
@@ -984,6 +998,21 @@ export function activate(context: vscode.ExtensionContext): void {
         }
       },
     ),
+    vscode.commands.registerCommand('palimtex.doc.toggleBold', () => {
+      provider.sendEditorCommandToActive('toggleBold');
+    }),
+    vscode.commands.registerCommand('palimtex.doc.toggleItalic', () => {
+      provider.sendEditorCommandToActive('toggleItalic');
+    }),
+    vscode.commands.registerCommand('palimtex.doc.toggleUnderline', () => {
+      provider.sendEditorCommandToActive('toggleUnderline');
+    }),
+    vscode.commands.registerCommand('palimtex.doc.undo', () => {
+      provider.sendEditorCommandToActive('undo');
+    }),
+    vscode.commands.registerCommand('palimtex.doc.redo', () => {
+      provider.sendEditorCommandToActive('redo');
+    }),
   );
 }
 

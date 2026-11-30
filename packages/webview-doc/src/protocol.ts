@@ -10,6 +10,7 @@ import type {
 
 export type EditorMode = 'editing' | 'suggesting' | 'reviewing';
 export type ViewMode = 'redline' | 'clean_proposed';
+export type EditorCommandName = 'toggleBold' | 'toggleItalic' | 'toggleUnderline' | 'undo' | 'redo';
 
 export type SuggestSyncAction =
   | {
@@ -105,6 +106,10 @@ export type HostToWebviewMessage =
   | {
       type: 'pdf.outputDir';
       outputDir: string;
+    }
+  | {
+      type: 'editor.command';
+      command: EditorCommandName;
     };
 
 export type WebviewToHostMessage =

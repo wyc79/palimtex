@@ -547,6 +547,7 @@ const PREVIEW_KEEP_COMMANDS = new Set([
   'textbf',
   'textit',
   'emph',
+  'underline',
   'texttt',
   'cite',
   'citep',
@@ -573,7 +574,6 @@ const PREVIEW_UNWRAP_SINGLE = new Set([
   'textsf',
   'textsc',
   'textnormal',
-  'underline',
 ]);
 
 const PREVIEW_SIZED_UNWRAP_BRACE_COUNT: Record<string, number> = {
