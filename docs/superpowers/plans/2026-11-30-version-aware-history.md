@@ -51,6 +51,70 @@
 - `packages/webview-pdf/src/protocol.ts`, `webview.ts`, `styles.css`: history/status UI and actions.
 - `skills/palimtex-review-skill/`: incremental workflow, protocol reference, tests, and evals.
 
+### Task 0: Windows Baseline Portability
+
+**Files:**
+- Create: `packages/core/src/verify/latex-runner.ts`
+- Create: `packages/core/test/latex-runner.test.ts`
+- Modify: `packages/core/src/verify/index.ts`
+- Modify: `packages/core/src/pdf/synctex.ts`
+- Modify: `packages/core/test/events.test.ts`
+- Modify: `packages/cli/test/cli.test.ts`
+- Modify: `packages/cli/test/m4-skill.test.ts`
+
+**Interfaces:**
+- Consumes: existing TeX engine selection and process environment.
+- Produces: `runLatexCompileSync(options): LatexCompileResult`, `runLatexCompile(options): Promise<LatexCompileResult>`, and platform-correct test command resolution.
+
+- [ ] **Step 1: Preserve the observed failing baseline as RED evidence**
+
+The pre-implementation run must show `spawnSync npx ENOENT` on Windows and default `latexmk`
+failure when MiKTeX is installed without Perl. Record both in the ledger.
+
+- [ ] **Step 2: Write a failing compiler-fallback test**
+
+Add a real temporary-project test that places controlled fake compiler executables on `PATH`. Assert
+that a failing default `latexmk` attempt falls back to the selected direct engine, produces a valid
+PDF/SyncTeX result, and that an explicit custom compiler failure does not silently change commands.
+
+- [ ] **Step 3: Run the focused test and verify RED**
+
+Run: `npx vitest run packages/core/test/latex-runner.test.ts`  
+Expected: FAIL because the shared runner and fallback do not exist.
+
+- [ ] **Step 4: Implement the shared Windows-safe compiler runner**
+
+Run the default `latexmk` first. If it cannot start or produces no PDF, retry with the selected
+`pdflatex`/`xelatex`/`lualatex` engine using `-synctex=1`, nonstop interaction, and file-line errors;
+run BibTeX only when the generated `.aux` requests bibliography data, then finish deterministic
+engine passes. Never replace an explicit custom command.
+
+- [ ] **Step 5: Route render and verify compilation through the runner**
+
+Keep cancellation, log tails, exit codes, warning behavior, Workspace Trust, and shell-escape policy.
+
+- [ ] **Step 6: Fix the cross-platform test launcher**
+
+Use `npx.cmd` on Windows and `npx` elsewhere at the three existing child-process test boundaries;
+do not invoke a shell or change production CLI behavior.
+
+- [ ] **Step 7: Audit executable/path assumptions**
+
+Search production and tests for hard-coded Unix executable paths, `/tmp`, shell scripts, chmod/link
+assumptions, and child-process `.cmd` calls. Add a regression test for each user-visible Windows bug
+found; ledger harmless documentation/dev-only occurrences.
+
+- [ ] **Step 8: Verify and commit Task 0**
+
+Run: `npm test`  
+Expected: all baseline tests pass or platform-dependent TeX tests explicitly skip only when no usable
+engine exists; no unexplained failures.
+
+```powershell
+git add packages/core/src packages/core/test packages/cli/test
+git commit -m "fix: make compiler and tests Windows portable"
+```
+
 ### Task 1: Project Identity and Deterministic Source Snapshots
 
 **Files:**
