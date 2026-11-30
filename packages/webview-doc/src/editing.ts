@@ -134,6 +134,7 @@ export const toggleBoldCommand: Command = toggleMark(palimtexSchema.marks.bold);
 export const toggleItalicCommand: Command = toggleMark(palimtexSchema.marks.italic, {
   cmd: 'emph',
 });
+export const toggleUnderlineCommand: Command = toggleMark(palimtexSchema.marks.underline);
 
 const blockEnterInCaption: Command = (state) =>
   state.selection.$from.parent.type.name === 'caption_block';
@@ -199,7 +200,7 @@ export function createPalimtexInputRules(): InputRule[] {
   );
 
   const inlineMacroRule = new InputRule(
-    /\\(texttt|textsc|underline)\{([^{}\n]+)\}$/,
+    /\\(texttt|textsc)\{([^{}\n]+)\}$/,
     (state, match, start, end) => {
       const fullMacro = match[0]!;
       const command = match[1]!;
@@ -213,7 +214,23 @@ export function createPalimtexInputRules(): InputRule[] {
     },
   );
 
-  return [headingRule, bulletRule, orderedRule, inlineMathRule, refRule, citeRule, inlineMacroRule];
+  const underlineRule = new InputRule(/\\underline\{([^{}\n]+)\}$/, (state, match, start, end) => {
+    const inner = match[1] ?? '';
+    if (!inner) return null;
+    const mark = palimtexSchema.marks.underline.create();
+    return state.tr.replaceWith(start, end, palimtexSchema.text(inner, [mark]));
+  });
+
+  return [
+    headingRule,
+    bulletRule,
+    orderedRule,
+    inlineMathRule,
+    refRule,
+    citeRule,
+    inlineMacroRule,
+    underlineRule,
+  ];
 }
 
 export const reviewingGuardKey = new PluginKey<{ mode: EditorMode }>('palimtex-reviewing-guard');
@@ -245,6 +262,8 @@ export function createNativeEditingPlugins(opts: { getMode?: () => EditorMode } 
       'Mod-B': toggleBoldCommand,
       'Mod-i': toggleItalicCommand,
       'Mod-I': toggleItalicCommand,
+      'Mod-u': toggleUnderlineCommand,
+      'Mod-U': toggleUnderlineCommand,
       'Mod-z': undo,
       'Mod-y': redo,
       'Shift-Mod-z': redo,

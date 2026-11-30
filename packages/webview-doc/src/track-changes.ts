@@ -35,7 +35,9 @@ function isInlineBlockType(name: string): boolean {
 }
 
 function getFormatMarks(marks: readonly Mark[]): Mark[] {
-  return marks.filter((m) => m.type.name === 'bold' || m.type.name === 'italic');
+  return marks.filter(
+    (m) => m.type.name === 'bold' || m.type.name === 'italic' || m.type.name === 'underline',
+  );
 }
 
 function getPendingInsertMark(node: PMNode): Mark | undefined {
@@ -48,6 +50,7 @@ function getPendingDeleteMark(node: PMNode): Mark | undefined {
 
 function openTagForFormatMark(mark: Mark): string {
   if (mark.type.name === 'bold') return '\\textbf{';
+  if (mark.type.name === 'underline') return '\\underline{';
   const cmd = mark.attrs.cmd === 'textit' ? 'textit' : 'emph';
   return `\\${cmd}{`;
 }

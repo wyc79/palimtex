@@ -56,7 +56,9 @@ export interface RevisionCardModel {
 }
 
 function formatMarksOf(marks: readonly Mark[]): Mark[] {
-  return marks.filter((m) => m.type.name === 'bold' || m.type.name === 'italic');
+  return marks.filter(
+    (m) => m.type.name === 'bold' || m.type.name === 'italic' || m.type.name === 'underline',
+  );
 }
 
 function hasPendingInsertMark(node: PMNode): boolean {
@@ -65,6 +67,7 @@ function hasPendingInsertMark(node: PMNode): boolean {
 
 function openTagForMark(mark: Mark): string {
   if (mark.type.name === 'bold') return '\\textbf{';
+  if (mark.type.name === 'underline') return '\\underline{';
   const cmd = mark.attrs.cmd === 'textit' ? 'textit' : 'emph';
   return `\\${cmd}{`;
 }

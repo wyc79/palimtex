@@ -286,4 +286,54 @@ describe('extension host pure core helpers (T2.1)', () => {
 
     expect(buildOsDictationCommand('linux')).toBeNull();
   });
+
+  it('contributes contextual Document View keybindings for Bold/Italic/Underline/Undo/Redo without affecting PDF or non-PalimTeX views', () => {
+    const pkgPath = fileURLToPath(new URL('../package.json', import.meta.url));
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+      contributes: {
+        commands: Array<{ command: string; title: string }>;
+        keybindings: Array<{ command: string; key: string; mac?: string; when: string }>;
+      };
+    };
+
+    const cmdIds = pkg.contributes.commands.map((c) => c.command);
+    expect(cmdIds).toEqual(
+      expect.arrayContaining([
+        'palimtex.doc.toggleBold',
+        'palimtex.doc.toggleItalic',
+        'palimtex.doc.toggleUnderline',
+        'palimtex.doc.undo',
+        'palimtex.doc.redo',
+      ]),
+    );
+
+    const expectedWhen =
+      "activeCustomEditorId == 'palimtex.documentView' && !terminalFocus && !sideBarFocus && !panelFocus && !inQuickOpen";
+    const bindings = pkg.contributes.keybindings;
+    expect(bindings).toHaveLength(6);
+    for (const kb of bindings) {
+      expect(kb.when).toBe(expectedWhen);
+    }
+
+    expect(bindings.find((b) => b.command === 'palimtex.doc.toggleBold')).toMatchObject({
+      key: 'ctrl+b',
+      mac: 'cmd+b',
+    });
+    expect(bindings.find((b) => b.command === 'palimtex.doc.toggleItalic')).toMatchObject({
+      key: 'ctrl+i',
+      mac: 'cmd+i',
+    });
+    expect(bindings.find((b) => b.command === 'palimtex.doc.toggleUnderline')).toMatchObject({
+      key: 'ctrl+u',
+      mac: 'cmd+u',
+    });
+    expect(bindings.find((b) => b.command === 'palimtex.doc.undo')).toMatchObject({
+      key: 'ctrl+z',
+      mac: 'cmd+z',
+    });
+    const redoBindings = bindings.filter((b) => b.command === 'palimtex.doc.redo');
+    expect(redoBindings).toHaveLength(2);
+    expect(redoBindings.map((b) => b.key).sort()).toEqual(['ctrl+shift+z', 'ctrl+y']);
+    expect(redoBindings.some((b) => b.mac === 'cmd+shift+z')).toBe(true);
+  });
 });

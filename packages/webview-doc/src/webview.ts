@@ -12,6 +12,7 @@ import {
   redo,
   toggleBoldCommand,
   toggleItalicCommand,
+  toggleUnderlineCommand,
   undo,
 } from './editing.js';
 import {
@@ -39,6 +40,7 @@ import {
   projectLatexToDoc,
 } from './projection.js';
 import type {
+  EditorCommandName,
   EditorMode,
   HostToWebviewMessage,
   ViewMode,
@@ -219,7 +221,9 @@ function renderRichLatexSnippet(target: HTMLElement, text: string, literalText =
       tok.meta?.innerTo !== undefined
     ) {
       const inner = text.slice(tok.meta.innerFrom, tok.meta.innerTo);
-      const el = document.createElement(tok.meta.command === 'textbf' ? 'strong' : 'em');
+      const tagName =
+        tok.meta.command === 'textbf' ? 'strong' : tok.meta.command === 'underline' ? 'u' : 'em';
+      const el = document.createElement(tagName);
       renderRichLatexSnippet(el, inner, literalText);
       target.appendChild(el);
     } else if (tok.kind === 'cite') {
@@ -1123,20 +1127,30 @@ export function mountDocumentWebview(container: HTMLElement): void {
   const boldBtn = document.createElement('button');
   boldBtn.type = 'button';
   boldBtn.textContent = 'B';
-  boldBtn.title = 'Bold (\\textbf)';
+  boldBtn.style.fontWeight = '700';
+  boldBtn.title = 'Bold (Cmd+B / Ctrl+B)';
 
   const italicBtn = document.createElement('button');
   italicBtn.type = 'button';
   italicBtn.textContent = 'I';
-  italicBtn.title = 'Italic (\\emph)';
+  italicBtn.style.fontStyle = 'italic';
+  italicBtn.title = 'Italic (Cmd+I / Ctrl+I)';
+
+  const underlineBtn = document.createElement('button');
+  underlineBtn.type = 'button';
+  underlineBtn.textContent = 'U';
+  underlineBtn.style.textDecoration = 'underline';
+  underlineBtn.title = 'Underline (Cmd+U / Ctrl+U)';
 
   const undoBtn = document.createElement('button');
   undoBtn.type = 'button';
   undoBtn.textContent = 'Undo';
+  undoBtn.title = 'Undo (Cmd+Z / Ctrl+Z)';
 
   const redoBtn = document.createElement('button');
   redoBtn.type = 'button';
   redoBtn.textContent = 'Redo';
+  redoBtn.title = 'Redo (Cmd+Shift+Z / Ctrl+Y)';
 
   const figBtn = document.createElement('button');
   figBtn.type = 'button';
@@ -1171,6 +1185,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     viewModeBtn,
     boldBtn,
     italicBtn,
+    underlineBtn,
     undoBtn,
     redoBtn,
     figBtn,
@@ -2406,17 +2421,82 @@ export function mountDocumentWebview(container: HTMLElement): void {
     });
   });
 
+  const lastLocalShortcutAt: Partial<Record<EditorCommandName, number>> = {};
+
+  const isTextInputFocused = (): boolean => {
+    const active = document.activeElement;
+    return active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
+  };
+
+  editorHost.addEventListener(
+    'keydown',
+    (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || isTextInputFocused()) return;
+      const key = e.key.toLowerCase();
+      let cmd: EditorCommandName | null = null;
+      if (key === 'b' && !e.shiftKey) cmd = 'toggleBold';
+      else if (key === 'i' && !e.shiftKey) cmd = 'toggleItalic';
+      else if (key === 'u' && !e.shiftKey) cmd = 'toggleUnderline';
+      else if (key === 'z') cmd = e.shiftKey ? 'redo' : 'undo';
+      else if (key === 'y' && !e.shiftKey) cmd = 'redo';
+      if (cmd) {
+        lastLocalShortcutAt[cmd] = Date.now();
+      }
+    },
+    true,
+  );
+
+  const runEditorCommand = (cmd: EditorCommandName, fromHost: boolean) => {
+    if (fromHost) {
+      if (isTextInputFocused()) {
+        if (cmd === 'undo' || cmd === 'redo') {
+          try {
+            document.execCommand(cmd);
+          } catch {
+            // Native input undo/redo fallback
+          }
+        }
+        return;
+      }
+      if (Date.now() - (lastLocalShortcutAt[cmd] ?? 0) < 100) {
+        return;
+      }
+    }
+
+    switch (cmd) {
+      case 'toggleBold':
+        toggleBoldCommand(view.state, view.dispatch);
+        break;
+      case 'toggleItalic':
+        toggleItalicCommand(view.state, view.dispatch);
+        break;
+      case 'toggleUnderline':
+        toggleUnderlineCommand(view.state, view.dispatch);
+        break;
+      case 'undo':
+        undo(view.state, view.dispatch);
+        break;
+      case 'redo':
+        redo(view.state, view.dispatch);
+        break;
+    }
+    view.focus();
+  };
+
   boldBtn.addEventListener('click', () => {
-    toggleBoldCommand(view.state, view.dispatch);
+    runEditorCommand('toggleBold', false);
   });
   italicBtn.addEventListener('click', () => {
-    toggleItalicCommand(view.state, view.dispatch);
+    runEditorCommand('toggleItalic', false);
+  });
+  underlineBtn.addEventListener('click', () => {
+    runEditorCommand('toggleUnderline', false);
   });
   undoBtn.addEventListener('click', () => {
-    undo(view.state, view.dispatch);
+    runEditorCommand('undo', false);
   });
   redoBtn.addEventListener('click', () => {
-    redo(view.state, view.dispatch);
+    runEditorCommand('redo', false);
   });
 
   window.addEventListener('message', (event: MessageEvent<HostToWebviewMessage>) => {
@@ -2551,6 +2631,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
         }
       } else if (msg.type === 'pdf.outputDir') {
         outputDirBtn.title = `Rendered PDF output folder: ${msg.outputDir} (click to change)`;
+      } else if (msg.type === 'editor.command') {
+        runEditorCommand(msg.command, true);
       }
     } catch (err) {
       showErrorBanner(err);

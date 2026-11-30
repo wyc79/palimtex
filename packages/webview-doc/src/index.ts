@@ -1,4 +1,5 @@
 export {
+  type EditorCommandName,
   type EditorMode,
   type HostToWebviewMessage,
   type OutlineFile,
@@ -48,6 +49,7 @@ export {
   safeEnterCommand,
   toggleBoldCommand,
   toggleItalicCommand,
+  toggleUnderlineCommand,
   undo,
   type ImeCompositionGuard,
   type NativeEditingControllerOptions,

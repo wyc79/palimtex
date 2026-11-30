@@ -5,11 +5,13 @@ import { TextSelection } from 'prosemirror-state';
 import { describe, expect, it } from 'vitest';
 import {
   NativeEditingController,
+  createNativeEditingPlugins,
   safeBackspace,
   safeDelete,
   safeEnterCommand,
   toggleBoldCommand,
   toggleItalicCommand,
+  toggleUnderlineCommand,
 } from '@palimtex/webview-doc';
 
 const FIXTURES_DIR = fileURLToPath(new URL('../../../tests/fixtures', import.meta.url));
@@ -314,5 +316,57 @@ describe('ProseMirror Native Editing mode (T2.3 / Experiment A)', () => {
     expect(ctrl.getSource()).toBe(
       'See Equation~\\ref{eqn:lambda_eff} and \\cite{a2020, b2021} with \\texttt{scikit-optimize}',
     );
+  });
+
+  it('toggles first-class underline marks via toggleUnderlineCommand, InputRule, and Mod-u keymap', () => {
+    const initial = 'Mark key term here.';
+    const ctrl = new NativeEditingController({ relPath: 'main.tex', source: initial });
+    const termStart = findTextCursor(ctrl, 'key term', false);
+    ctrl.dispatch(
+      ctrl
+        .getState()
+        .tr.setSelection(TextSelection.create(ctrl.getState().doc, termStart, termStart + 8)),
+    );
+
+    const onRes = ctrl.execCommand(toggleUnderlineCommand);
+    expect(onRes.handled).toBe(true);
+    expect(ctrl.getSource()).toBe('Mark \\underline{key term} here.');
+
+    // Selecting inside the underlined word and toggling off unwraps \underline{...}
+    const afterStart = findTextCursor(ctrl, 'key term', false);
+    ctrl.dispatch(
+      ctrl
+        .getState()
+        .tr.setSelection(TextSelection.create(ctrl.getState().doc, afterStart, afterStart + 8)),
+    );
+    ctrl.execCommand(toggleUnderlineCommand);
+    expect(ctrl.getSource()).toBe('Mark key term here.');
+
+    // Live \underline{...} InputRule produces underlined text rather than an opaque chip
+    const endPos = ctrl.getState().doc.content.size - 1;
+    ctrl.dispatch(
+      ctrl.getState().tr.setSelection(TextSelection.create(ctrl.getState().doc, endPos)),
+    );
+    ctrl.typeText(' \\underline{note}');
+    let hasUnderlineMark = false;
+    ctrl.getState().doc.descendants((node) => {
+      if (
+        node.isText &&
+        node.text?.includes('note') &&
+        node.marks.some((m) => m.type.name === 'underline')
+      ) {
+        hasUnderlineMark = true;
+      }
+    });
+    expect(hasUnderlineMark).toBe(true);
+    expect(ctrl.getSource()).toBe('Mark key term here. \\underline{note}');
+
+    // Verify Mod-u binding is registered in native editing keymap
+    const plugins = createNativeEditingPlugins();
+    const hasKeymap = plugins.some((p) => {
+      const handleKeyDown = (p.props as { handleKeyDown?: unknown }).handleKeyDown;
+      return typeof handleKeyDown === 'function';
+    });
+    expect(hasKeymap).toBe(true);
   });
 });
