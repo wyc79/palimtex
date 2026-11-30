@@ -36,6 +36,7 @@ import {
   formatRevisionDiff,
   getHistoryItem,
   getSessionStatus,
+  importExternalPdfAnnotations,
   initProject,
   makeOp,
   nextId,
@@ -254,6 +255,18 @@ export function createProgram(): Command {
   const runAction = <T>(fn: () => T): void => {
     try {
       const data = fn();
+      printEnvelope(ok(data));
+      process.exitCode = EXIT_CODES.OK;
+    } catch (err) {
+      const mapped = mapError(err);
+      printEnvelope(fail(mapped.code, mapped.message, mapped.exitCode));
+      process.exitCode = mapped.exitCode;
+    }
+  };
+
+  const runAsyncAction = async <T>(fn: () => Promise<T>): Promise<void> => {
+    try {
+      const data = await fn();
       printEnvelope(ok(data));
       process.exitCode = EXIT_CODES.OK;
     } catch (err) {
@@ -1025,7 +1038,56 @@ export function createProgram(): Command {
         }),
     );
 
-  // 13. consolidate
+  // 13. pdf
+  const pdfCmd = program.command('pdf').description('PDF annotation import and inspection');
+  pdfCmd
+    .command('import-annotations <annotatedPdf>')
+    .description(
+      'Import comments and highlights from an externally annotated PDF with SyncTeX anchoring and provenance',
+    )
+    .option('--synctex <path>', 'Explicit .synctex.gz file path')
+    .option('--round <id>', 'Associate imported comments with a review round')
+    .option('--author <name>', 'Human actor name for imported comments', 'human')
+    .option('--use-pdf-author', 'Attribute comments to each annotation /T author field', false)
+    .option('--history-mode <mode>', 'Override history mode: single | per-user')
+    .action(
+      (
+        annotatedPdf: string,
+        opts: {
+          synctex?: string;
+          round?: string;
+          author: string;
+          usePdfAuthor: boolean;
+          historyMode?: string;
+        },
+      ) =>
+        runAsyncAction(async () => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          if (
+            opts.historyMode &&
+            opts.historyMode !== 'per-user' &&
+            opts.historyMode !== 'single'
+          ) {
+            throw new CliError(
+              'INVALID_HISTORY_MODE',
+              `Invalid --history-mode "${opts.historyMode}"; expected per-user or single.`,
+            );
+          }
+          return importExternalPdfAnnotations(
+            root,
+            { kind: 'human', name: opts.author },
+            {
+              pdfPath: path.resolve(annotatedPdf),
+              ...(opts.synctex ? { synctexPath: path.resolve(opts.synctex) } : {}),
+              ...(opts.round ? { roundId: opts.round } : {}),
+              usePdfAuthor: opts.usePdfAuthor,
+              ...(opts.historyMode ? { historyMode: opts.historyMode as HistoryMode } : {}),
+            },
+          );
+        }),
+    );
+
+  // 14. consolidate
   program
     .command('consolidate')
     .description(
@@ -1057,5 +1119,5 @@ function isRunningAsMain(): boolean {
 }
 
 if (isRunningAsMain()) {
-  createProgram().parse(process.argv);
+  void createProgram().parseAsync(process.argv);
 }

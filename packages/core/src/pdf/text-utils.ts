@@ -566,12 +566,29 @@ export function alignNormalizedQuoteToSourceWindow(
       }
 
       if (bestScore >= ANCHOR_CONFIDENCE_THRESHOLD) {
-        if (bestIndices.length > 1) {
-          return { status: 'ambiguous', confidence: 0, candidateCount: bestIndices.length };
+        // Cluster overlapping sliding-window hits so one passage with an unmatched edge word
+        // is not falsely reported as multiple ambiguous occurrences.
+        const clusters: number[][] = [];
+        for (const idx of bestIndices) {
+          const prevCluster = clusters[clusters.length - 1];
+          if (!prevCluster || idx >= prevCluster[0]! + winSize) {
+            clusters.push([idx]);
+          } else {
+            prevCluster.push(idx);
+          }
         }
-        const bestIdx = bestIndices[0]!;
-        const firstWord = wordMatches[bestIdx]!;
-        const lastWord = wordMatches[bestIdx + winSize - 1]!;
+        if (clusters.length > 1) {
+          return { status: 'ambiguous', confidence: 0, candidateCount: clusters.length };
+        }
+        const cluster = clusters[0]!;
+        const spanStart = cluster[0]!;
+        const spanEnd = cluster[cluster.length - 1]! + winSize - 1;
+        const matchedInCluster = wordMatches
+          .slice(spanStart, spanEnd + 1)
+          .filter((w) => quoteSet.has(w.word));
+        const firstWord = matchedInCluster[0] ?? wordMatches[spanStart]!;
+        const lastWord =
+          matchedInCluster[matchedInCluster.length - 1] ?? wordMatches[spanStart + winSize - 1]!;
         const rawFrom = windowFrom + (normToRaw[firstWord.start] ?? 0);
         const rawTo = windowFrom + (normToRaw[Math.max(0, lastWord.end - 1)] ?? 0) + 1;
         return {

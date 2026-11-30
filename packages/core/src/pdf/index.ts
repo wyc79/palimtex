@@ -1,4 +1,13 @@
 export {
+  importExternalPdfAnnotations,
+  parseExternalPdfAnnotations,
+  parsePdfDate,
+  type ImportExternalPdfAnnotationsOptions,
+  type ImportExternalPdfAnnotationsResult,
+  type ParseExternalPdfAnnotationsOptions,
+  type ParsedExternalAnnotation,
+} from './annotations.js';
+export {
   ANCHOR_CONFIDENCE_THRESHOLD,
   MAX_LINE_HEIGHT_PT,
   alignNormalizedQuoteToSourceWindow,
