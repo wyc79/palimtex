@@ -47,6 +47,67 @@ function toPosix(p: string): string {
   return p.split(path.sep).join('/');
 }
 
+let sharedOutputChannel: vscode.OutputChannel | undefined;
+function getOutputChannel(): vscode.OutputChannel {
+  if (!sharedOutputChannel) {
+    sharedOutputChannel = vscode.window.createOutputChannel('PalimTeX');
+  }
+  return sharedOutputChannel;
+}
+
+function resolveConfiguredRenderOutputDir(projectRoot: string): string {
+  const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? projectRoot;
+  const configured = vscode.workspace
+    .getConfiguration('palimtex')
+    .get<string>('renderOutputDir', '')
+    .trim();
+  if (!configured) {
+    return path.join(wsRoot, 'rendered_pdfs');
+  }
+  return path.isAbsolute(configured) ? configured : path.resolve(wsRoot, configured);
+}
+
+async function chooseRenderOutputDir(
+  projectRoot: string,
+  folderUri?: vscode.Uri,
+): Promise<string | undefined> {
+  const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const currentDefault = resolveConfiguredRenderOutputDir(projectRoot);
+  let chosenPath = folderUri?.fsPath;
+
+  if (!chosenPath) {
+    const picked = await vscode.window.showOpenDialog({
+      canSelectFiles: false,
+      canSelectFolders: true,
+      canSelectMany: false,
+      defaultUri: vscode.Uri.file(fs.existsSync(currentDefault) ? currentDefault : projectRoot),
+      openLabel: 'Set as Render Output Folder',
+    });
+    chosenPath = picked?.[0]?.fsPath;
+  }
+  if (!chosenPath) {
+    return undefined;
+  }
+
+  let storedValue = chosenPath;
+  if (wsRoot) {
+    const rel = path.relative(wsRoot, chosenPath);
+    if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+      storedValue = rel || '.';
+    }
+  }
+
+  const target =
+    vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0
+      ? vscode.ConfigurationTarget.Workspace
+      : vscode.ConfigurationTarget.Global;
+  await vscode.workspace
+    .getConfiguration('palimtex')
+    .update('renderOutputDir', storedValue, target);
+  void vscode.window.showInformationMessage(`PalimTeX render output folder set to: ${chosenPath}`);
+  return chosenPath;
+}
+
 async function renderPdfForUri(
   projectRoot: string,
   docUri: vscode.Uri,
@@ -54,6 +115,7 @@ async function renderPdfForUri(
   isDirty: boolean,
   mode: 'canonical' | 'proposed',
   webview?: vscode.Webview,
+  onOutputDirChanged?: (newDir: string) => void,
 ): Promise<void> {
   const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? projectRoot;
   const resolvedRoot = findRootTexForFile(wsRoot, docUri.fsPath);
@@ -62,6 +124,7 @@ async function renderPdfForUri(
   const relToCompile = toPosix(path.relative(compileRoot, docUri.fsPath));
   const unsavedOverrides =
     isDirty && !relToCompile.startsWith('..') ? { [relToCompile]: docText } : undefined;
+  const outputDir = resolveConfiguredRenderOutputDir(projectRoot);
 
   const result = await vscode.window.withProgress(
     {
@@ -75,19 +138,37 @@ async function renderPdfForUri(
         ...(rootTex ? { rootTex } : {}),
         currentFileFsPath: docUri.fsPath,
         mode,
+        outputDir,
+        timestamp: true,
         ...(unsavedOverrides ? { unsavedOverrides } : {}),
       }),
   );
 
+  const outChannel = getOutputChannel();
+  outChannel.appendLine(
+    `[Render ${new Date().toISOString()}] root=${result.rootTex} mode=${result.mode} engine=${result.engine} ok=${String(result.ok)} exit=${result.exitCode} duration=${result.durationMs}ms out=${result.pdfPath ?? result.outputDir}`,
+  );
+  if (result.warningsSummary) {
+    outChannel.appendLine(`Warnings / BibTeX notes:\n${result.warningsSummary}`);
+  }
+  if (!result.ok && result.logTail) {
+    outChannel.appendLine(result.logTail);
+  }
+
+  const outName = result.pdfPath ? path.basename(result.pdfPath) : result.rootTex;
   const summaryMsg = result.ok
-    ? `Rendered ${result.rootTex} (${result.mode}, ${result.engine}) in ${result.durationMs} ms`
+    ? result.hasWarnings
+      ? `Rendered ${outName} (with BibTeX/LaTeX warnings) in ${result.durationMs} ms`
+      : `Rendered ${outName} (${result.mode}, ${result.engine}) in ${result.durationMs} ms`
     : `PDF render failed for ${result.rootTex} (exit ${result.exitCode}): ${result.logTail.slice(-300)}`;
 
   if (webview) {
     void webview.postMessage({
       type: 'pdf.rendered',
       ok: result.ok,
+      hasWarnings: result.hasWarnings,
       ...(result.pdfPath ? { pdfPath: result.pdfPath } : {}),
+      outputDir: result.outputDir,
       mode: result.mode,
       durationMs: result.durationMs,
       message: summaryMsg,
@@ -104,12 +185,25 @@ async function renderPdfForUri(
     } catch {
       // Fallback handled by notification button below.
     }
-    const action = await vscode.window.showInformationMessage(summaryMsg, 'Open in System Preview');
+    const buttons = result.hasWarnings
+      ? ['Open in System Preview', 'Show Log', 'Change Output Folder']
+      : ['Open in System Preview', 'Change Output Folder'];
+    const action = result.hasWarnings
+      ? await vscode.window.showWarningMessage(summaryMsg, ...buttons)
+      : await vscode.window.showInformationMessage(summaryMsg, ...buttons);
     if (action === 'Open in System Preview') {
       await vscode.env.openExternal(pdfUri);
+    } else if (action === 'Show Log') {
+      outChannel.show(true);
+    } else if (action === 'Change Output Folder') {
+      const updated = await chooseRenderOutputDir(projectRoot);
+      if (updated) onOutputDirChanged?.(updated);
     }
   } else {
-    void vscode.window.showErrorMessage(`PalimTeX: ${summaryMsg}`);
+    const action = await vscode.window.showErrorMessage(`PalimTeX: ${summaryMsg}`, 'Show Log');
+    if (action === 'Show Log') {
+      outChannel.show(true);
+    }
   }
 }
 
@@ -237,6 +331,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       batches,
       conflicts,
       imageUris,
+      renderOutputDir: resolveConfiguredRenderOutputDir(projectRoot),
     };
   }
 
@@ -556,7 +651,15 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               document.isDirty,
               msg.mode ?? 'proposed',
               webviewPanel.webview,
+              (newDir) => this.notifyOutputDirChanged(newDir),
             );
+            break;
+          }
+          case 'pdf.chooseOutputDir': {
+            const newDir = await chooseRenderOutputDir(projectRoot);
+            if (newDir) {
+              this.notifyOutputDirChanged(newDir);
+            }
             break;
           }
           default:
@@ -576,6 +679,15 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     });
 
     webviewPanel.webview.html = this.buildHtml(webviewPanel.webview);
+  }
+
+  notifyOutputDirChanged(outputDir: string): void {
+    for (const entry of this.webviews) {
+      void entry.panel.webview.postMessage({
+        type: 'pdf.outputDir',
+        outputDir,
+      });
+    }
   }
 
   dispose(): void {
@@ -652,6 +764,17 @@ export function activate(context: vscode.ExtensionContext): void {
         path.dirname(doc.uri.fsPath);
       await renderPdfForUri(docRoot, doc.uri, doc.getText(), doc.isDirty, 'proposed');
     }),
+    vscode.commands.registerCommand(
+      'palimtex.chooseRenderOutputDir',
+      async (folderUri?: vscode.Uri) => {
+        const fallbackRoot =
+          projectRoot ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
+        const chosen = await chooseRenderOutputDir(fallbackRoot, folderUri);
+        if (chosen) {
+          provider.notifyOutputDirChanged(chosen);
+        }
+      },
+    ),
   );
 }
 

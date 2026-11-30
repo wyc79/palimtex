@@ -65,21 +65,31 @@ export interface RenderPdfOptions {
   currentFileFsPath?: string;
   mode?: 'canonical' | 'proposed';
   engine?: 'auto' | LatexEngine;
+  /** Destination directory for final timestamped PDF (defaults to `<projectRoot>/rendered_pdfs`). */
+  outputDir?: string;
+  /** Backward-compatible alias for `outputDir`. */
   outDir?: string;
+  /** Append `_YYYYMMDD-HHmmss` to the output PDF filename (default: `true`). */
+  timestamp?: boolean;
   unsavedOverrides?: Record<string, string>;
 }
 
 export interface RenderPdfResult {
   ok: boolean;
+  hasWarnings: boolean;
   compileRoot: string;
   rootTex: string;
   mode: 'canonical' | 'proposed';
   engine: LatexEngine;
+  outputDir: string;
+  /** Alias of `outputDir` for backward compatibility. */
   outDir: string;
+  timestamp?: string;
   pdfPath?: string;
   synctexPath?: string;
   exitCode: number;
   durationMs: number;
+  warningsSummary?: string;
   logTail: string;
 }
 
@@ -90,7 +100,26 @@ const SKIP_COPY_TOP = new Set([
   'node_modules',
   'rendered_main',
   'rendered_supplementary',
+  'rendered_pdfs',
 ]);
+const TEX_INTERMEDIATE_SUFFIXES = [
+  '.aux',
+  '.bbl',
+  '.blg',
+  '.log',
+  '.out',
+  '.toc',
+  '.lof',
+  '.lot',
+  '.fls',
+  '.fdb_latexmk',
+  '.synctex.gz',
+  '.nav',
+  '.snm',
+  '.vrb',
+  '.bcf',
+  '.run.xml',
+];
 
 function toPosix(p: string): string {
   return p.split(path.sep).join('/');
@@ -216,18 +245,52 @@ function scanInlineRecursive(text: string, out: ExtractedTexRefs, depth = 0): vo
   }
 }
 
-function copyProjectTreeForShadow(srcRoot: string, dstRoot: string): void {
+function isTexIntermediateFile(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  return TEX_INTERMEDIATE_SUFFIXES.some((suffix) => lower.endsWith(suffix));
+}
+
+function copyProjectTreeForShadow(
+  srcRoot: string,
+  dstRoot: string,
+  opts?: { skipAbsDir?: string; skipRootPdfName?: string; isTopLevel?: boolean },
+): void {
+  const isTop = opts?.isTopLevel ?? true;
+  const skipAbsDir = opts?.skipAbsDir ? path.resolve(opts.skipAbsDir) : undefined;
   const entries = fs.readdirSync(srcRoot, { withFileTypes: true });
   for (const entry of entries) {
-    if (SKIP_COPY_TOP.has(entry.name)) continue;
+    if (isTop && SKIP_COPY_TOP.has(entry.name)) continue;
     const src = path.join(srcRoot, entry.name);
     const dst = path.join(dstRoot, entry.name);
+    if (skipAbsDir && path.resolve(src) === skipAbsDir) continue;
     if (entry.isDirectory()) {
-      fs.cpSync(src, dst, { recursive: true });
+      fs.mkdirSync(dst, { recursive: true });
+      copyProjectTreeForShadow(src, dst, { skipAbsDir, isTopLevel: false });
     } else if (entry.isFile()) {
+      if (isTexIntermediateFile(entry.name)) continue;
+      if (isTop && opts?.skipRootPdfName && entry.name === opts.skipRootPdfName) continue;
       fs.copyFileSync(src, dst);
     }
   }
+}
+
+function cleanShadowBuildDir(shadowDir: string, rootPdfName: string): void {
+  if (!fs.existsSync(shadowDir)) return;
+  const targetPdf = path.join(shadowDir, rootPdfName);
+  if (fs.existsSync(targetPdf)) {
+    fs.rmSync(targetPdf, { force: true });
+  }
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && isTexIntermediateFile(entry.name)) {
+        fs.rmSync(full, { force: true });
+      }
+    }
+  };
+  walk(shadowDir);
 }
 
 function assetExists(
@@ -720,15 +783,25 @@ function buildTexProcessEnv(): NodeJS.ProcessEnv {
   return { ...process.env, PATH: parts.join(path.delimiter) };
 }
 
+function formatLocalTimestamp(d = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+}
+
 interface PreparedRenderJob {
   compileRoot: string;
   rootTex: string;
+  baseName: string;
   mode: 'canonical' | 'proposed';
   engine: LatexEngine;
-  outDir: string;
+  shadowDir: string;
+  outputDir: string;
+  timestamp?: string;
   args: string[];
-  pdfPath: string;
-  synctexPath: string;
+  compiledPdfPath: string;
+  compiledSynctexPath: string;
+  finalPdfPath: string;
+  finalSynctexPath: string;
 }
 
 function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): PreparedRenderJob {
@@ -758,22 +831,32 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
   const engine: LatexEngine =
     !opts.engine || opts.engine === 'auto' ? detectLatexEngine(rootContent) : opts.engine;
 
-  const hasPalimtex = fs.existsSync(path.join(absProjectRoot, 'palimtex'));
-  const outDir = opts.outDir
-    ? path.resolve(opts.outDir)
-    : hasPalimtex
-      ? path.join(absProjectRoot, 'palimtex', 'build', `pdf-${mode}`)
-      : path.join(
-          os.tmpdir(),
-          `palimtex-pdf-${sha256(`${compileRoot}:${rootTex}:${mode}`).slice(0, 12)}`,
-        );
+  const baseName = rootTex.replace(/\.tex$/i, '');
+  const useTimestamp = opts.timestamp ?? true;
+  const timestamp = useTimestamp ? formatLocalTimestamp() : undefined;
+  const requestedOut = opts.outputDir ?? opts.outDir;
+  const outputDir = requestedOut
+    ? path.resolve(requestedOut)
+    : path.join(absProjectRoot, 'rendered_pdfs');
 
-  fs.mkdirSync(outDir, { recursive: true });
-  copyProjectTreeForShadow(compileRoot, outDir);
+  const hasPalimtex = fs.existsSync(path.join(absProjectRoot, 'palimtex'));
+  const shadowDir = hasPalimtex
+    ? path.join(absProjectRoot, 'palimtex', 'build', `shadow-${mode}`)
+    : path.join(
+        os.tmpdir(),
+        `palimtex-pdf-${sha256(`${compileRoot}:${rootTex}:${mode}`).slice(0, 12)}`,
+      );
+
+  fs.mkdirSync(shadowDir, { recursive: true });
+  cleanShadowBuildDir(shadowDir, `${baseName}.pdf`);
+  copyProjectTreeForShadow(compileRoot, shadowDir, {
+    skipAbsDir: outputDir,
+    skipRootPdfName: `${baseName}.pdf`,
+  });
 
   if (opts.unsavedOverrides) {
     for (const [relPath, text] of Object.entries(opts.unsavedOverrides)) {
-      const dst = path.join(outDir, relPath);
+      const dst = path.join(shadowDir, relPath);
       fs.mkdirSync(path.dirname(dst), { recursive: true });
       fs.writeFileSync(dst, text, 'utf8');
     }
@@ -796,7 +879,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
       for (const aop of rev.assetOps) {
         if ((aop.kind === 'import_new' || aop.kind === 'replace_asset') && aop.stagedRelPath) {
           const src = path.join(absProjectRoot, aop.stagedRelPath);
-          const dst = path.join(outDir, aop.targetRelPath);
+          const dst = path.join(shadowDir, aop.targetRelPath);
           if (fs.existsSync(src)) {
             fs.mkdirSync(path.dirname(dst), { recursive: true });
             fs.copyFileSync(src, dst);
@@ -816,7 +899,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
     }
 
     for (const [relPath, revsForFile] of revOpsByFile.entries()) {
-      const targetDst = path.join(outDir, relPath);
+      const targetDst = path.join(shadowDir, relPath);
       let current = fs.existsSync(targetDst) ? fs.readFileSync(targetDst, 'utf8') : '';
       const allOps = revsForFile.flatMap((r) => r.sourceOps.map((op) => ({ ...op, relPath })));
       if (allOps.every((op) => validateOp(current, op).ok)) {
@@ -843,21 +926,50 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
 
   const engineFlag =
     engine === 'xelatex' ? '-xelatex' : engine === 'lualatex' ? '-lualatex' : '-pdf';
-  const baseName = rootTex.replace(/\.tex$/i, '');
-  const pdfPath = path.join(outDir, `${baseName}.pdf`);
-  const synctexPath = path.join(outDir, `${baseName}.synctex.gz`);
-  const args = [engineFlag, '-synctex=1', '-interaction=nonstopmode', '-file-line-error', rootTex];
+  const compiledPdfPath = path.join(shadowDir, `${baseName}.pdf`);
+  const compiledSynctexPath = path.join(shadowDir, `${baseName}.synctex.gz`);
+  const finalStem = timestamp ? `${baseName}_${timestamp}` : baseName;
+  const finalPdfPath = path.join(outputDir, `${finalStem}.pdf`);
+  const finalSynctexPath = path.join(outputDir, `${finalStem}.synctex.gz`);
+  const args = [
+    engineFlag,
+    '-f',
+    '-synctex=1',
+    '-interaction=nonstopmode',
+    '-file-line-error',
+    rootTex,
+  ];
 
   return {
     compileRoot,
     rootTex,
+    baseName,
     mode,
     engine,
-    outDir,
+    shadowDir,
+    outputDir,
+    ...(timestamp ? { timestamp } : {}),
     args,
-    pdfPath,
-    synctexPath,
+    compiledPdfPath,
+    compiledSynctexPath,
+    finalPdfPath,
+    finalSynctexPath,
   };
+}
+
+function readBlgErrorSummary(shadowDir: string, baseName: string): string | undefined {
+  const blgPath = path.join(shadowDir, `${baseName}.blg`);
+  if (!fs.existsSync(blgPath)) return undefined;
+  try {
+    const lines = fs
+      .readFileSync(blgPath, 'utf8')
+      .split(/\r?\n/)
+      .filter((line) => /warning--|error|i couldn't|there was|repeated entry/i.test(line));
+    if (lines.length === 0) return undefined;
+    return lines.slice(0, 10).join('\n');
+  } catch {
+    return undefined;
+  }
 }
 
 function finalizeRenderResult(
@@ -866,20 +978,58 @@ function finalizeRenderResult(
   durationMs: number,
   combinedOutput: string,
 ): RenderPdfResult {
-  const hasPdf = fs.existsSync(job.pdfPath);
-  const ok = exitCode === 0 && hasPdf;
+  const hasFreshPdf =
+    fs.existsSync(job.compiledPdfPath) && fs.statSync(job.compiledPdfPath).size > 0;
+  const blgSummary = exitCode !== 0 ? readBlgErrorSummary(job.shadowDir, job.baseName) : undefined;
+  const enrichedLog = blgSummary
+    ? `${combinedOutput}\n--- BibTeX (.blg) ---\n${blgSummary}`
+    : combinedOutput;
+
+  if (hasFreshPdf) {
+    fs.mkdirSync(job.outputDir, { recursive: true });
+    fs.copyFileSync(job.compiledPdfPath, job.finalPdfPath);
+    let hasSynctex = false;
+    if (fs.existsSync(job.compiledSynctexPath)) {
+      fs.copyFileSync(job.compiledSynctexPath, job.finalSynctexPath);
+      hasSynctex = true;
+    }
+    const hasWarnings = exitCode !== 0;
+    const warningsSummary = hasWarnings
+      ? (blgSummary ?? enrichedLog.slice(-600).trim())
+      : undefined;
+    return {
+      ok: true,
+      hasWarnings,
+      compileRoot: job.compileRoot,
+      rootTex: job.rootTex,
+      mode: job.mode,
+      engine: job.engine,
+      outputDir: job.outputDir,
+      outDir: job.outputDir,
+      ...(job.timestamp ? { timestamp: job.timestamp } : {}),
+      pdfPath: job.finalPdfPath,
+      ...(hasSynctex ? { synctexPath: job.finalSynctexPath } : {}),
+      exitCode,
+      durationMs,
+      ...(warningsSummary ? { warningsSummary } : {}),
+      logTail: enrichedLog.slice(-1600),
+    };
+  }
+
   return {
-    ok,
+    ok: false,
+    hasWarnings: true,
     compileRoot: job.compileRoot,
     rootTex: job.rootTex,
     mode: job.mode,
     engine: job.engine,
-    outDir: job.outDir,
-    ...(hasPdf ? { pdfPath: job.pdfPath } : {}),
-    ...(fs.existsSync(job.synctexPath) ? { synctexPath: job.synctexPath } : {}),
+    outputDir: job.outputDir,
+    outDir: job.outputDir,
+    ...(job.timestamp ? { timestamp: job.timestamp } : {}),
     exitCode,
     durationMs,
-    logTail: combinedOutput.slice(-1200),
+    ...(blgSummary ? { warningsSummary: blgSummary } : {}),
+    logTail: enrichedLog.slice(-1600),
   };
 }
 
@@ -890,7 +1040,7 @@ export function renderPdf(projectRoot: string, opts: RenderPdfOptions = {}): Ren
   const job = prepareRenderJob(projectRoot, opts);
   const t0 = performance.now();
   const res = spawnSync('latexmk', job.args, {
-    cwd: job.outDir,
+    cwd: job.shadowDir,
     encoding: 'utf8',
     env: buildTexProcessEnv(),
   });
@@ -911,7 +1061,7 @@ export function renderPdfAsync(
 
   return new Promise((resolve) => {
     const child = spawn('latexmk', job.args, {
-      cwd: job.outDir,
+      cwd: job.shadowDir,
       env: buildTexProcessEnv(),
     });
     let output = '';

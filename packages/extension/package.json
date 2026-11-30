@@ -37,8 +37,31 @@
       {
         "command": "palimtex.renderPdf",
         "title": "PalimTeX: Render PDF"
+      },
+      {
+        "command": "palimtex.chooseRenderOutputDir",
+        "title": "PalimTeX: Set Render Output Folder"
       }
-    ]
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "palimtex.chooseRenderOutputDir",
+          "when": "explorerResourceIsFolder",
+          "group": "palimtex@1"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "PalimTeX",
+      "properties": {
+        "palimtex.renderOutputDir": {
+          "type": "string",
+          "default": "",
+          "description": "Default output folder for rendered PDFs. Leave empty for <projectRoot>/rendered_pdfs. Relative paths resolve from the workspace root."
+        }
+      }
+    }
   },
   "dependencies": {
     "@palimtex/core": "*",
