@@ -1,7 +1,7 @@
 # PalimTeX Status
 
 **Current Milestone:** M4 Complete (Headless & Contract Verified) & M3 Partial (**Quick Render PDF** Done) — **M3 Remaining Next** (PDF.js View, SyncTeX & Unified Review Sidebar)  
-**Latest Verified Run:** `npm run check` (`tsc -p tsconfig.json`, `eslint .`, `prettier --check .`, `vitest run`: **18 test files, 78 tests passing**, `8.47s`) + `npm run build` (`extension.cjs`, `webview-doc.js`, `webview-doc.css`).
+**Latest Verified Run:** `npm run check` (`tsc -p tsconfig.json`, `eslint .`, `prettier --check .`, `vitest run`: **18 test files, 80 tests passing**, `8.23s`) + `npm run build` (`extension.cjs`, `webview-doc.js`, `webview-doc.css`).
 
 ## Milestones & Tasks
 

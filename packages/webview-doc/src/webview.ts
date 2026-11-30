@@ -1630,8 +1630,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
   });
 
   fileSelect.addEventListener('change', () => {
+    const targetRel = fileSelect.value;
+    if (!targetRel || targetRel === currentRelPath) return;
     flushSuggestingNow();
-    vscode?.postMessage({ type: 'outline.openFile', relPath: fileSelect.value });
+    vscode?.postMessage({ type: 'outline.openFile', relPath: targetRel });
+    fileSelect.value = currentRelPath;
   });
 
   renderPdfBtn.addEventListener('click', () => {

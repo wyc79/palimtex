@@ -220,6 +220,60 @@ describe('extension host pure core helpers (T2.1)', () => {
     expect(outline[0]?.headings.map((h) => h.title)).toEqual(['Main Intro']);
   });
 
+  it('builds connected manuscript outline for nested latex_source root from both main and child .tex files', () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-nested-outline-'));
+    tempDirs.push(ws);
+    const nested = path.join(ws, 'latex_source');
+    fs.mkdirSync(path.join(nested, 'sections'), { recursive: true });
+    fs.writeFileSync(
+      path.join(nested, 'main_revised.tex'),
+      [
+        '\\documentclass{article}',
+        '\\begin{document}',
+        '\\input{00_abstract}',
+        '\\input{sections/03_methods}',
+        '\\end{document}',
+      ].join('\n'),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(nested, '00_abstract.tex'),
+      '\\section*{Abstract}\nAbs text.\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(nested, 'sections', '03_methods.tex'),
+      '\\section{Methods}\nBody.\n',
+      'utf8',
+    );
+    // Standalone sibling root in latex_source/ to verify child-to-root matching picks main_revised.tex
+    fs.writeFileSync(
+      path.join(nested, 'supp_revised.tex'),
+      '\\documentclass{article}\n\\begin{document}\n\\section{Appendix}\nSupp.\n\\end{document}\n',
+      'utf8',
+    );
+
+    const expectedConnected = [
+      'latex_source/main_revised.tex',
+      'latex_source/00_abstract.tex',
+      'latex_source/sections/03_methods.tex',
+    ];
+
+    // Even when opened with workspace root uninitialized, opening main_revised OR a child section
+    // lists the full connected manuscript tree:
+    expect(
+      buildManuscriptOutline(ws, 'latex_source/main_revised.tex').map((f) => f.relPath),
+    ).toEqual(expectedConnected);
+    expect(
+      buildManuscriptOutline(ws, 'latex_source/sections/03_methods.tex').map((f) => f.relPath),
+    ).toEqual(expectedConnected);
+
+    // Sibling standalone root gets its own graph rather than silently inheriting main_revised.tex
+    expect(
+      buildManuscriptOutline(ws, 'latex_source/supp_revised.tex').map((f) => f.relPath),
+    ).toEqual(['latex_source/supp_revised.tex']);
+  });
+
   it('builds platform-specific OS dictation trigger commands cleanly', () => {
     const mac = buildOsDictationCommand('darwin');
     expect(mac?.command).toBe('osascript');

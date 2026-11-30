@@ -192,4 +192,49 @@ describe('project discovery and .tex graph', () => {
     expect(comments).toHaveLength(1);
     expect(comments[0]?.anchor.current.relPath).toBe('latex_source/sections/intro.tex');
   });
+
+  it('resolves nested rootTex \\input/\\include/\\import/bib/figures paths relative to the manuscript directory', () => {
+    const ws = makeTempDir('palimtex-nested-graph-');
+    const nested = path.join(ws, 'latex_source');
+    fs.mkdirSync(path.join(nested, 'sections', 'sub'), { recursive: true });
+    fs.mkdirSync(path.join(nested, 'figures'), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(nested, 'main_revised.tex'),
+      [
+        '\\documentclass{article}',
+        '\\begin{document}',
+        '\\input{00_abstract}',
+        '\\include{sections/03_methods}',
+        '\\import{sections/sub/}{04_extra}',
+        '\\bibliography{refs}',
+        '\\end{document}',
+      ].join('\n'),
+      'utf8',
+    );
+    fs.writeFileSync(path.join(nested, '00_abstract.tex'), '\\section{Abstract}\nSummary.\n');
+    fs.writeFileSync(
+      path.join(nested, 'sections', '03_methods.tex'),
+      '\\section{Methods}\n\\input{detail}\n',
+    );
+    fs.writeFileSync(path.join(nested, 'sections', 'detail.tex'), 'Detailed derivation.\n');
+    fs.writeFileSync(
+      path.join(nested, 'sections', 'sub', '04_extra.tex'),
+      '\\subsection{Extra}\nAdditional results.\n',
+    );
+    fs.writeFileSync(path.join(nested, 'refs.bib'), '@article{k2025, title={X}}\n');
+
+    const graph = buildTexGraph(ws, 'latex_source/main_revised.tex');
+    expect(graph.missing).toEqual([]);
+    expect(graph.cycles).toEqual([]);
+    expect(graph.files.map((f) => f.relPath)).toEqual([
+      'latex_source/main_revised.tex',
+      'latex_source/00_abstract.tex',
+      'latex_source/sections/03_methods.tex',
+      'latex_source/sections/detail.tex',
+      'latex_source/sections/sub/04_extra.tex',
+    ]);
+    expect(graph.bibFiles).toEqual(['latex_source/refs.bib']);
+    expect(graph.graphicsPaths).toEqual(['latex_source/figures/']);
+  });
 });

@@ -696,7 +696,21 @@ export function findRootTexForFile(
   const absSearchRoot = path.resolve(searchRoot);
 
   if (fs.existsSync(absFile) && fs.statSync(absFile).isFile()) {
-    const content = stripComments(fs.readFileSync(absFile, 'utf8'));
+    const rawContent = fs.readFileSync(absFile, 'utf8');
+    const firstLines = rawContent.split(/\r?\n/, 5);
+    for (const line of firstLines) {
+      const m = line.match(/^\s*%\s*!TEX\s+root\s*=\s*(.+?)\s*$/i);
+      if (m?.[1]) {
+        const targetAbs = path.resolve(path.dirname(absFile), m[1].trim());
+        if (fs.existsSync(targetAbs) && fs.statSync(targetAbs).isFile()) {
+          return {
+            compileRoot: path.dirname(targetAbs),
+            rootTex: path.basename(targetAbs),
+          };
+        }
+      }
+    }
+    const content = stripComments(rawContent);
     if (DOC_CLASS_RE.test(content)) {
       return {
         compileRoot: path.dirname(absFile),
@@ -707,7 +721,7 @@ export function findRootTexForFile(
 
   const candidateDirs: string[] = [];
   let cursor = path.dirname(absFile);
-  for (let depth = 0; depth < 3; depth++) {
+  for (let depth = 0; depth < 5; depth++) {
     candidateDirs.push(cursor);
     if (cursor === absSearchRoot) break;
     const parent = path.dirname(cursor);
