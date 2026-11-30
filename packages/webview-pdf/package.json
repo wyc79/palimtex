@@ -1,0 +1,17 @@
+{
+  "name": "@palimtex/webview-pdf",
+  "version": "0.0.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@palimtex/core": "*",
+    "pdfjs-dist": "^4.10.38"
+  }
+}

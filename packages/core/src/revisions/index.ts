@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createPatch } from 'diff';
 import {
+  createPdfAnchor,
   createPdfOnlyAnchor,
   createSourceAnchor,
   type Anchor,
@@ -154,6 +155,14 @@ export type CreateCommentAnchorInput =
       fileId?: string;
     }
   | {
+      kind: 'pdf_region';
+      pdf: AnchorHistoricalPdf;
+      relPath: string;
+      from: number;
+      to: number;
+      sectionId?: string;
+    }
+  | {
       kind: 'pdf_only';
       pdf: AnchorHistoricalPdf;
       sectionId?: string;
@@ -180,7 +189,8 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
   if (
     input.anchor.kind === undefined ||
     input.anchor.kind === 'source_range' ||
-    input.anchor.kind === 'source_block'
+    input.anchor.kind === 'source_block' ||
+    input.anchor.kind === 'pdf_region'
   ) {
     const absFile = resolveInsideRoot(root, input.anchor.relPath);
     if (!fs.existsSync(absFile)) {
@@ -220,6 +230,14 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
       anchor = { ...input.anchor.anchor, anchorId };
     } else if (input.anchor.kind === 'pdf_only') {
       anchor = createPdfOnlyAnchor(anchorId, input.anchor.pdf, {
+        sectionId: input.anchor.sectionId,
+      });
+    } else if (input.anchor.kind === 'pdf_region') {
+      anchor = createPdfAnchor(anchorId, 'pdf_region', input.anchor.pdf, {
+        relPath: input.anchor.relPath,
+        text: preloadedText!,
+        from: input.anchor.from,
+        to: input.anchor.to,
         sectionId: input.anchor.sectionId,
       });
     } else {

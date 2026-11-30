@@ -140,6 +140,7 @@
   },
   "dependencies": {
     "@palimtex/core": "*",
-    "@palimtex/webview-doc": "*"
+    "@palimtex/webview-doc": "*",
+    "@palimtex/webview-pdf": "*"
   }
 }

@@ -1,5 +1,21 @@
 export { stripComments } from './project/strip-comments.js';
 export {
+  ANCHOR_CONFIDENCE_THRESHOLD,
+  MAX_LINE_HEIGHT_PT,
+  alignNormalizedQuoteToSourceWindow,
+  detectColumnBands,
+  expandLigatures,
+  filterLinenoMarginItems,
+  findBlockAtLine,
+  normalizePdfSelectionText,
+  orderColumnAwareItems,
+  rejoinHyphenatedWords,
+  stripLatexWithOffsetMap,
+  type ColumnBand,
+  type PdfTextItem,
+  type QuoteAlignmentResult,
+} from './pdf/text-utils.js';
+export {
   OpError,
   applyOps,
   invertOp,
