@@ -22,6 +22,9 @@ export type EventType =
   | 'comment.status_changed'
   | 'comment.superseded'
   | 'comment.reopened'
+  | 'comment.edited'
+  | 'comment.reanchored'
+  | 'comment.deleted'
   | 'batch.created'
   | 'revision.proposed'
   | 'revision.accepted'
@@ -500,6 +503,35 @@ const REDUCERS: Record<string, Reducer> = {
     const comment = state.comments.get(commentId);
     if (!comment) return;
     comment.status = 'reopened';
+    comment.updatedAt = event.at;
+  },
+  'comment.edited': (state, event) => {
+    const commentId = event.payload.commentId;
+    const body = event.payload.body;
+    if (typeof commentId !== 'string' || typeof body !== 'string') return;
+    const comment = state.comments.get(commentId);
+    if (!comment) return;
+    comment.body = body;
+    comment.updatedAt = event.at;
+  },
+  'comment.reanchored': (state, event) => {
+    const commentId = event.payload.commentId;
+    const rawAnchor = event.payload.anchor as Anchor | undefined;
+    if (typeof commentId !== 'string' || !rawAnchor || typeof rawAnchor.anchorId !== 'string') {
+      return;
+    }
+    const comment = state.comments.get(commentId);
+    if (!comment) return;
+    comment.anchor = rawAnchor;
+    comment.updatedAt = event.at;
+    state.anchors.set(rawAnchor.anchorId, rawAnchor);
+  },
+  'comment.deleted': (state, event) => {
+    const commentId = event.payload.commentId;
+    if (typeof commentId !== 'string') return;
+    const comment = state.comments.get(commentId);
+    if (!comment) return;
+    comment.status = 'deleted';
     comment.updatedAt = event.at;
   },
   'batch.created': (state, event) => {

@@ -244,5 +244,23 @@ describe('Suggesting mode coalescing and in-place revision editing (T2.4 / Exper
     ]).decorationSet.find();
     expect(commentDecos).toHaveLength(1);
     expect(commentDecos[0]!.to).toBeGreaterThan(commentDecos[0]!.from);
+
+    // Active comment renders highlight + start and end drag handle widgets
+    const activeDecos = buildSuggestionDecorations(
+      proj.doc,
+      [],
+      'redline',
+      proj,
+      methodsRel,
+      [cmt],
+      cmt.commentId,
+    ).decorationSet.find();
+    expect(activeDecos).toHaveLength(3);
+
+    // Deleted comments produce no decorations
+    const deletedDecos = buildSuggestionDecorations(proj.doc, [], 'redline', proj, methodsRel, [
+      { ...cmt, status: 'deleted' },
+    ]).decorationSet.find();
+    expect(deletedDecos).toHaveLength(0);
   });
 });

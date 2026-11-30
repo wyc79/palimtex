@@ -198,6 +198,61 @@ function headingPrefixLen(node: PMNode): number {
   return `\\${cmd}${star}{`.length;
 }
 
+interface ProjectedBlockInfo {
+  node: PMNode;
+  entry: ProjectedBlockEntry;
+  pos: number;
+  end: number;
+}
+
+function collectBlockInfos(proj: ProjectionResult): ProjectedBlockInfo[] {
+  const blockInfos: ProjectedBlockInfo[] = [];
+  let cursorPos = 0;
+  let idx = 0;
+  proj.doc.forEach((child) => {
+    const entry = proj.entries[idx];
+    const end = cursorPos + child.nodeSize;
+    if (entry) {
+      blockInfos.push({ node: child, entry, pos: cursorPos, end });
+    }
+    cursorPos = end;
+    idx += 1;
+  });
+  return blockInfos;
+}
+
+function mapPmPosInBlock(block: ProjectedBlockInfo, pmPos: number, isEnd: boolean): number {
+  const { node, entry, end } = block;
+  if (node.type.name === 'figure_block' || node.type.name === 'raw_latex_block') {
+    return isEnd && pmPos >= end ? entry.contentTo : entry.contentFrom;
+  }
+  if (node.type.name === 'paragraph' || node.type.name === 'heading') {
+    const innerStart = block.pos + 1;
+    const prefixLen = node.type.name === 'heading' ? headingPrefixLen(node) : 0;
+    const rel = Math.max(0, Math.min(pmPos - innerStart, node.content.size));
+    const [sIdx] = resolveInlinePairToSerializedIndices(node, prefixLen, rel, rel);
+    return serIdxToOrigOffset(entry, sIdx);
+  }
+  return isEnd ? entry.contentTo : entry.contentFrom;
+}
+
+/**
+ * Map a single ProseMirror position in the projected Document View back to its
+ * canonical source offset (for handle dragging and caret mapping).
+ */
+export function resolvePmPosToSourceOffset(proj: ProjectionResult, pmPos: number): number | null {
+  if (proj.isEmptyPlaceholder || proj.entries.length === 0) {
+    return null;
+  }
+  const blockInfos = collectBlockInfos(proj);
+  if (blockInfos.length === 0) return null;
+
+  const target =
+    blockInfos.find((b) => pmPos >= b.pos && pmPos <= b.end) ??
+    (pmPos < blockInfos[0]!.pos ? blockInfos[0]! : blockInfos[blockInfos.length - 1]!);
+  return mapPmPosInBlock(target, pmPos, pmPos >= target.end - 1);
+}
+
 /**
  * Map a ProseMirror `(selFrom, selTo)` range in the projected Document View back
  * to exact canonical byte/UTF-16 offsets in `source`.
@@ -216,25 +271,7 @@ export function resolveSelectionToSourceRange(
   const normFrom = Math.max(0, Math.min(selFrom, selTo));
   const normTo = Math.max(normFrom, Math.max(selFrom, selTo));
 
-  const blockInfos: Array<{
-    node: PMNode;
-    entry: ProjectedBlockEntry;
-    pos: number;
-    end: number;
-  }> = [];
-
-  let cursorPos = 0;
-  let idx = 0;
-  proj.doc.forEach((child) => {
-    const entry = proj.entries[idx];
-    const end = cursorPos + child.nodeSize;
-    if (entry) {
-      blockInfos.push({ node: child, entry, pos: cursorPos, end });
-    }
-    cursorPos = end;
-    idx += 1;
-  });
-
+  const blockInfos = collectBlockInfos(proj);
   if (blockInfos.length === 0) return null;
 
   const startBlock =
@@ -245,25 +282,6 @@ export function resolveSelectionToSourceRange(
     blockInfos.find((b) => normTo > b.pos && normTo <= b.end) ??
     blockInfos.find((b) => b.pos <= normTo && b.end >= normTo) ??
     startBlock;
-
-  const mapPointInBlock = (
-    block: (typeof blockInfos)[number],
-    pmPos: number,
-    isEnd: boolean,
-  ): number => {
-    const { node, entry, pos, end } = block;
-    if (node.type.name === 'figure_block' || node.type.name === 'raw_latex_block') {
-      return isEnd && pmPos >= end ? entry.contentTo : entry.contentFrom;
-    }
-    if (node.type.name === 'paragraph' || node.type.name === 'heading') {
-      const innerStart = pos + 1;
-      const prefixLen = node.type.name === 'heading' ? headingPrefixLen(node) : 0;
-      const rel = Math.max(0, Math.min(pmPos - innerStart, node.content.size));
-      const [sIdx] = resolveInlinePairToSerializedIndices(node, prefixLen, rel, rel);
-      return serIdxToOrigOffset(entry, sIdx);
-    }
-    return isEnd ? entry.contentTo : entry.contentFrom;
-  };
 
   if (startBlock.entry.blockId === endBlock.entry.blockId) {
     const { node, entry, pos } = startBlock;
@@ -295,8 +313,8 @@ export function resolveSelectionToSourceRange(
     };
   }
 
-  const from = mapPointInBlock(startBlock, normFrom, false);
-  const to = Math.max(from, mapPointInBlock(endBlock, normTo, true));
+  const from = mapPmPosInBlock(startBlock, normFrom, false);
+  const to = Math.max(from, mapPmPosInBlock(endBlock, normTo, true));
   return {
     relPath,
     from,

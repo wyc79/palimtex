@@ -14,6 +14,7 @@ import {
   buildDeterministicReplaceAction,
   buildRevisionCards,
   projectLatexToDoc,
+  resolvePmPosToSourceOffset,
   resolveSelectionToSourceRange,
   resolveSourceRangeToPmRange,
 } from '../src/index.js';
@@ -111,6 +112,17 @@ describe('selection popover and revision cards (T2.6)', () => {
     // 6. Empty placeholder doc returns null
     const emptyProj = projectLatexToDoc('');
     expect(resolveSelectionToSourceRange(emptyProj, '', 'empty.tex', 1, 1)).toBeNull();
+    expect(resolvePmPosToSourceOffset(emptyProj, 1)).toBeNull();
+
+    // 7. Single-position offset mapper agrees with plain & macro boundary endpoints (for handle drag)
+    expect(resolvePmPosToSourceOffset(proj, beforeSpan.from)).toBe(source.indexOf('We propose '));
+    expect(resolvePmPosToSourceOffset(proj, beforeSpan.to)).toBe(
+      source.indexOf('We propose ') + 'We propose '.length,
+    );
+    expect(resolvePmPosToSourceOffset(proj, boldSpan.from)).toBe(
+      source.indexOf('adaptive training'),
+    );
+    expect(resolvePmPosToSourceOffset(proj, boldSpan.to)).toBe(source.indexOf('} with loss') + 1);
   });
 
   it('builds comment actions with autoInvokeAgent=false and rejects blank bodies', () => {

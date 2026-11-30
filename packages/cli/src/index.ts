@@ -340,7 +340,7 @@ export function createProgram(): Command {
 
         const comments = [...state.comments.values()];
         const openComments = comments.filter(
-          (c) => c.status !== 'resolved' && c.status !== 'superseded',
+          (c) => c.status !== 'resolved' && c.status !== 'superseded' && c.status !== 'deleted',
         );
         const batches = [...state.batches.values()];
         const revisions = [...state.revisions.values()];
@@ -440,7 +440,9 @@ export function createProgram(): Command {
         let list = [...state.comments.values()];
         const onlyOpen = opts.all ? false : (opts.open ?? true);
         if (onlyOpen) {
-          list = list.filter((c) => c.status !== 'resolved' && c.status !== 'superseded');
+          list = list.filter(
+            (c) => c.status !== 'resolved' && c.status !== 'superseded' && c.status !== 'deleted',
+          );
         }
         if (opts.round) {
           list = list.filter((c) => c.roundId === opts.round);

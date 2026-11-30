@@ -503,11 +503,60 @@ html,
   background: rgba(234, 179, 8, 0.2);
   border-bottom: 2px solid rgba(234, 179, 8, 0.7);
   border-radius: 2px;
+  cursor: pointer;
 }
 
 .palimtex-comment-agent {
   background: rgba(99, 102, 241, 0.22);
   border-bottom: 2px solid #818cf8;
+}
+
+.palimtex-comment-active {
+  background: rgba(234, 179, 8, 0.34);
+  outline: 1px solid rgba(234, 179, 8, 0.8);
+}
+
+.palimtex-comment-agent.palimtex-comment-active {
+  background: rgba(99, 102, 241, 0.34);
+  outline: 1px solid #818cf8;
+}
+
+.palimtex-comment-handle {
+  display: inline-block;
+  position: relative;
+  width: 2px;
+  height: 1.15em;
+  vertical-align: text-bottom;
+  background: #eab308;
+  cursor: ew-resize;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  z-index: 6;
+}
+
+.palimtex-comment-handle::before {
+  content: '';
+  position: absolute;
+  left: -4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: #eab308;
+  border: 1.5px solid #18181b;
+}
+
+.palimtex-comment-handle-start::before {
+  top: -5px;
+}
+
+.palimtex-comment-handle-end::before {
+  bottom: -5px;
+}
+
+.palimtex-comment-handle-agent,
+.palimtex-comment-handle-agent::before {
+  background: #818cf8;
 }
 
 .palimtex-cards-rail {
@@ -543,12 +592,49 @@ html,
   border-color: #f59e0b;
 }
 
+.palimtex-card-active {
+  border-color: #eab308;
+  box-shadow: 0 0 0 1px rgba(234, 179, 8, 0.45);
+}
+
 .palimtex-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   font-size: 11px;
+}
+
+.palimtex-card-close-btn {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+
+.palimtex-card-close-btn:hover {
+  opacity: 1;
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+
+.palimtex-comment-edit-box {
+  width: 100%;
+  min-height: 52px;
+  resize: vertical;
+  font: inherit;
+  font-size: 12px;
+  color: var(--vscode-input-foreground, inherit);
+  background: var(--vscode-input-background, rgba(128, 128, 128, 0.14));
+  border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35));
+  border-radius: 4px;
+  padding: 5px 7px;
 }
 
 .palimtex-pill {

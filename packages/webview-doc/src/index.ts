@@ -49,6 +49,7 @@ export {
   buildCommentAction,
   buildDeterministicReplaceAction,
   buildRevisionCards,
+  resolvePmPosToSourceOffset,
   resolveSelectionToSourceRange,
   resolveSourceRangeToPmRange,
   type CommentPopoverAction,
