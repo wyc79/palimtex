@@ -635,13 +635,21 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           }
           case 'outline.openFile': {
             const docDir = path.dirname(document.uri.fsPath);
+            const resolvedRoot = findRootTexForFile(projectRoot, document.uri.fsPath);
             const candidates = [
               path.resolve(projectRoot, msg.relPath),
               path.resolve(projectRoot, `${msg.relPath}.tex`),
+              ...(resolvedRoot
+                ? [
+                    path.resolve(resolvedRoot.compileRoot, msg.relPath),
+                    path.resolve(resolvedRoot.compileRoot, `${msg.relPath}.tex`),
+                  ]
+                : []),
               path.resolve(docDir, msg.relPath),
               path.resolve(docDir, `${msg.relPath}.tex`),
             ];
-            const resolved = candidates.find((p) => fs.existsSync(p)) ?? candidates[0]!;
+            const resolved =
+              candidates.find((p) => fs.existsSync(p) && fs.statSync(p).isFile()) ?? candidates[0]!;
             const targetUri = vscode.Uri.file(resolved);
             await vscode.commands.executeCommand(
               'vscode.openWith',

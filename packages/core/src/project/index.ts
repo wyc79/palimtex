@@ -198,28 +198,93 @@ export function discoverRootTex(dir: string): RootDiscoveryResult {
 }
 
 function normalizeTexTarget(rawTarget: string): string {
-  const trimmed = rawTarget.trim();
+  const trimmed = rawTarget
+    .trim()
+    .replace(/^"(.*)"$/, '$1')
+    .trim();
   const normalized = path.posix.normalize(trimmed.replace(/\\/g, '/'));
   return path.posix.extname(normalized) === '' ? `${normalized}.tex` : normalized;
 }
 
 function normalizeBibTarget(rawTarget: string): string {
-  const trimmed = rawTarget.trim();
+  const trimmed = rawTarget
+    .trim()
+    .replace(/^"(.*)"$/, '$1')
+    .trim();
   const normalized = path.posix.normalize(trimmed.replace(/\\/g, '/'));
   return path.posix.extname(normalized) === '' ? `${normalized}.bib` : normalized;
 }
 
 function normalizeDirPath(rawDir: string): string {
-  const cleaned = rawDir.trim().replace(/\\/g, '/');
+  const cleaned = rawDir
+    .trim()
+    .replace(/^"(.*)"$/, '$1')
+    .replace(/\\/g, '/');
   return cleaned.endsWith('/') ? cleaned : `${cleaned}/`;
 }
 
+function existsInGraphRoot(absDir: string, relPosix: string, expectDir = false): boolean {
+  if (
+    !relPosix ||
+    relPosix === '.' ||
+    relPosix.startsWith('..') ||
+    path.posix.isAbsolute(relPosix)
+  ) {
+    return false;
+  }
+  const absCandidate = path.resolve(absDir, relPosix);
+  const relFromRoot = toPosix(path.relative(absDir, absCandidate));
+  if (relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
+    return false;
+  }
+  if (!fs.existsSync(absCandidate)) return false;
+  const st = fs.statSync(absCandidate);
+  return expectDir ? st.isDirectory() : st.isFile();
+}
+
+function resolveGraphPath(
+  absDir: string,
+  rootDirRel: string,
+  currentFileRel: string,
+  normalizedTarget: string,
+  expectDir = false,
+): string {
+  const fromRootDir =
+    rootDirRel === '.'
+      ? path.posix.normalize(normalizedTarget)
+      : path.posix.normalize(path.posix.join(rootDirRel, normalizedTarget));
+  if (existsInGraphRoot(absDir, fromRootDir, expectDir)) {
+    return fromRootDir;
+  }
+
+  const curDirRel = path.posix.dirname(currentFileRel);
+  if (curDirRel !== rootDirRel) {
+    const fromCurDir =
+      curDirRel === '.'
+        ? path.posix.normalize(normalizedTarget)
+        : path.posix.normalize(path.posix.join(curDirRel, normalizedTarget));
+    if (existsInGraphRoot(absDir, fromCurDir, expectDir)) {
+      return fromCurDir;
+    }
+  }
+
+  if (rootDirRel !== '.') {
+    const directRel = path.posix.normalize(normalizedTarget);
+    if (existsInGraphRoot(absDir, directRel, expectDir)) {
+      return directRel;
+    }
+  }
+
+  return fromRootDir;
+}
+
 /**
- * Build the `.tex` `\input`/`\include` dependency graph starting at `rootTex`.
+ * Build the `.tex` `\input`/`\include`/`\subfile`/`\import` dependency graph starting at `rootTex`.
  */
 export function buildTexGraph(dir: string, rootTex: string): TexGraph {
   const absDir = path.resolve(dir);
   const normalizedRoot = path.posix.normalize(rootTex.replace(/\\/g, '/'));
+  const rootDirRel = path.posix.dirname(normalizedRoot);
 
   const files: TexGraphFile[] = [];
   const missingSet = new Set<string>();
@@ -263,8 +328,24 @@ export function buildTexGraph(dir: string, rootTex: string): TexGraph {
     let match: RegExpExecArray | null;
     while ((match = inputRegex.exec(uncommented)) !== null) {
       if (match[1]) {
-        const child = normalizeTexTarget(match[1]);
-        children.push(child);
+        const rawNorm = normalizeTexTarget(match[1]);
+        children.push(resolveGraphPath(absDir, rootDirRel, relPath, rawNorm));
+      }
+    }
+
+    const importRegex = /\\(?:sub)?import\*?\s*\{([^}]+)\}\s*\{([^}]+)\}/g;
+    while ((match = importRegex.exec(uncommented)) !== null) {
+      if (match[1] && match[2]) {
+        const dirPart = match[1]
+          .trim()
+          .replace(/^"(.*)"$/, '$1')
+          .replace(/\\/g, '/');
+        const filePart = match[2]
+          .trim()
+          .replace(/^"(.*)"$/, '$1')
+          .replace(/\\/g, '/');
+        const rawNorm = normalizeTexTarget(path.posix.join(dirPart, filePart));
+        children.push(resolveGraphPath(absDir, rootDirRel, relPath, rawNorm));
       }
     }
 
@@ -273,7 +354,7 @@ export function buildTexGraph(dir: string, rootTex: string): TexGraph {
       if (match[1]) {
         for (const item of match[1].split(',')) {
           if (item.trim()) {
-            bibSet.add(normalizeBibTarget(item));
+            bibSet.add(resolveGraphPath(absDir, rootDirRel, relPath, normalizeBibTarget(item)));
           }
         }
       }
@@ -282,7 +363,7 @@ export function buildTexGraph(dir: string, rootTex: string): TexGraph {
     const addBibRegex = /\\addbibresource(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}/g;
     while ((match = addBibRegex.exec(uncommented)) !== null) {
       if (match[1]) {
-        bibSet.add(normalizeBibTarget(match[1]));
+        bibSet.add(resolveGraphPath(absDir, rootDirRel, relPath, normalizeBibTarget(match[1])));
       }
     }
 
@@ -294,7 +375,9 @@ export function buildTexGraph(dir: string, rootTex: string): TexGraph {
         let dirMatch: RegExpExecArray | null;
         while ((dirMatch = dirRegex.exec(inner)) !== null) {
           if (dirMatch[1]) {
-            graphicsSet.add(normalizeDirPath(dirMatch[1]));
+            const rawDirNorm = path.posix.normalize(dirMatch[1].trim().replace(/\\/g, '/'));
+            const resolvedDir = resolveGraphPath(absDir, rootDirRel, relPath, rawDirNorm, true);
+            graphicsSet.add(normalizeDirPath(resolvedDir));
           }
         }
       }
@@ -321,8 +404,13 @@ export function buildTexGraph(dir: string, rootTex: string): TexGraph {
 
   visit(normalizedRoot);
 
-  if (graphicsSet.size === 0 && fs.existsSync(path.join(absDir, 'figures'))) {
-    graphicsSet.add('figures/');
+  if (graphicsSet.size === 0) {
+    const primaryFigures = rootDirRel === '.' ? 'figures' : path.posix.join(rootDirRel, 'figures');
+    if (existsInGraphRoot(absDir, primaryFigures, true)) {
+      graphicsSet.add(normalizeDirPath(primaryFigures));
+    } else if (rootDirRel !== '.' && existsInGraphRoot(absDir, 'figures', true)) {
+      graphicsSet.add('figures/');
+    }
   }
 
   return {

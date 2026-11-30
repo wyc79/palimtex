@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { buildTexGraph, discoverRootTex, partition } from '@palimtex/core';
+import { buildTexGraph, discoverRootTex, findRootTexForFile, partition } from '@palimtex/core';
 import type { OutlineFile, OutlineHeading } from '@palimtex/webview-doc';
 
 function extractHeadingTitle(raw: string): string {
@@ -37,42 +37,68 @@ function extractOutlineEntry(absRoot: string, relPath: string): OutlineFile | nu
   };
 }
 
+function extractGraphOutline(absRoot: string, rootRelPath: string): OutlineFile[] {
+  const outline: OutlineFile[] = [];
+  try {
+    const graph = buildTexGraph(absRoot, rootRelPath);
+    for (const file of graph.files) {
+      const entry = extractOutlineEntry(absRoot, file.relPath);
+      if (entry) outline.push(entry);
+    }
+  } catch {
+    return [];
+  }
+  return outline;
+}
+
 /**
- * Build an ordered manuscript outline (`\input`/`\include`/`\subfile` tree + section headings)
- * for cross-file navigation from the per-file Document View. Falls back to `fallbackRootRelPath`
+ * Build an ordered manuscript outline (`\input`/`\include`/`\subfile`/`\import` tree + section headings)
+ * for cross-file navigation from the per-file Document View. Resolves the enclosing root `.tex`
+ * (including nested manuscript directories inside a workspace root) and falls back gracefully
  * when a folder has multiple standalone roots or no initialized `palimtex/` metadata.
  */
 export function buildManuscriptOutline(
   projectRoot: string,
-  fallbackRootRelPath?: string,
+  currentFileRelPath?: string,
 ): OutlineFile[] {
   const absRoot = path.resolve(projectRoot);
-  let rootTex: string | undefined;
+  const normCurrent = currentFileRelPath
+    ? path.posix.normalize(currentFileRelPath.split(path.sep).join('/'))
+    : undefined;
+
+  let outline: OutlineFile[] = [];
   try {
-    rootTex = discoverRootTex(absRoot).rootTex;
+    const { rootTex } = discoverRootTex(absRoot);
+    const candidate = extractGraphOutline(absRoot, rootTex);
+    if (!normCurrent || candidate.some((entry) => entry.relPath === normCurrent)) {
+      outline = candidate;
+    }
   } catch {
-    rootTex = fallbackRootRelPath;
+    // Fall through to file-scoped root discovery below.
   }
 
-  const outline: OutlineFile[] = [];
-  if (rootTex) {
-    try {
-      const graph = buildTexGraph(absRoot, rootTex);
-      for (const file of graph.files) {
-        const entry = extractOutlineEntry(absRoot, file.relPath);
-        if (entry) outline.push(entry);
+  if (outline.length === 0 && normCurrent) {
+    const absCurrent = path.resolve(absRoot, normCurrent);
+    const resolved = findRootTexForFile(absRoot, absCurrent);
+    if (resolved) {
+      const relRoot = path.posix.normalize(
+        path
+          .relative(absRoot, path.join(resolved.compileRoot, resolved.rootTex))
+          .split(path.sep)
+          .join('/'),
+      );
+      if (relRoot && !relRoot.startsWith('..') && !path.posix.isAbsolute(relRoot)) {
+        outline = extractGraphOutline(absRoot, relRoot);
       }
-    } catch {
-      // Fall through to single-file fallback below.
+    }
+    if (outline.length === 0) {
+      outline = extractGraphOutline(absRoot, normCurrent);
     }
   }
 
-  if (fallbackRootRelPath) {
-    const normFallback = fallbackRootRelPath.split(path.sep).join('/');
-    if (!outline.some((entry) => entry.relPath === normFallback)) {
-      const entry = extractOutlineEntry(absRoot, fallbackRootRelPath);
-      if (entry) outline.unshift(entry);
-    }
+  if (normCurrent && !outline.some((entry) => entry.relPath === normCurrent)) {
+    const entry = extractOutlineEntry(absRoot, normCurrent);
+    if (entry) outline.unshift(entry);
   }
 
   return outline;
