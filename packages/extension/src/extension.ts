@@ -8,6 +8,7 @@ import {
   type ProjectedState,
   type SourceOp,
   acceptRevisions,
+  completeRound,
   consolidateNestedPalimtex,
   createComment,
   createInitialState,
@@ -29,8 +30,10 @@ import {
   renderPdfAsync,
   sha256,
   stageAsset,
+  startRound,
   supersedeRevision,
   supersedeRevisions,
+  verifyProject,
 } from '@palimtex/core';
 import {
   type EditorCommandName,
@@ -52,6 +55,7 @@ import {
 } from './figure-bridge.js';
 import { buildManuscriptOutline } from './outline.js';
 import { PalimtexPdfViewManager } from './pdf-view.js';
+import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import {
   offsetToLineCol,
   reconcileExternalTextChange,
@@ -316,6 +320,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     document: vscode.TextDocument;
     projectRoot: string;
     relPath: string;
+    mode: EditorMode;
+    viewMode: ViewMode;
   }>();
   private readonly tailers = new Map<string, EventLogTailer>();
   private stateListeners: Array<(projectRoot: string, opts?: { resyncDocs?: boolean }) => void> =
@@ -399,8 +405,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               entry.panel.webview,
               projectRoot,
               entry.document,
-              'suggesting',
-              'redline',
+              entry.mode,
+              entry.viewMode,
             ),
           );
         }
@@ -524,13 +530,33 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       ],
     };
 
-    const record = { panel: webviewPanel, document, projectRoot, relPath };
+    const record: {
+      panel: vscode.WebviewPanel;
+      document: vscode.TextDocument;
+      projectRoot: string;
+      relPath: string;
+      mode: EditorMode;
+      viewMode: ViewMode;
+    } = {
+      panel: webviewPanel,
+      document,
+      projectRoot,
+      relPath,
+      mode,
+      viewMode,
+    };
     this.webviews.add(record);
 
     const syncDocument = () => {
       lastKnownText = document.getText();
       void webviewPanel.webview.postMessage(
-        this.buildLoadMessage(webviewPanel.webview, projectRoot, document, mode, viewMode),
+        this.buildLoadMessage(
+          webviewPanel.webview,
+          projectRoot,
+          document,
+          record.mode,
+          record.viewMode,
+        ),
       );
     };
 
@@ -577,9 +603,11 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
           case 'mode.changed':
             mode = msg.mode;
+            record.mode = msg.mode;
             break;
           case 'viewMode.changed':
             viewMode = msg.viewMode;
+            record.viewMode = msg.viewMode;
             break;
           case 'edit.applyOps': {
             const edits = sourceOpsToLineColEdits(document.getText(), msg.ops as SourceOp[]);
@@ -1042,6 +1070,50 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   provider.setPdfManager(pdfManager);
 
+  const resolveActiveProjectRoot = (): string | null => {
+    const activeUri = vscode.window.activeTextEditor?.document.uri;
+    if (activeUri && activeUri.scheme === 'file') {
+      return resolveProjectRootForUri(activeUri);
+    }
+    return projectRoot ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null;
+  };
+
+  const sidebarProvider = new PalimtexSidebarProvider(context, {
+    resolveProjectRoot: resolveActiveProjectRoot,
+    resolveAuthor: () => ({ kind: 'human', name: resolveAuthorName() }),
+    onStateMutated: (root, opts) => {
+      provider.refreshAllForRoot(root, opts);
+      sidebarProvider.refresh(root);
+    },
+    openPdfView: async (root) => {
+      await pdfManager.openOrCompileProjectPdf(root, 'proposed');
+    },
+    importPdfAnnotations: async (root) => {
+      await pdfManager.importAnnotationsPrompt(root);
+    },
+    revealInDocumentView: (root, relPath, from, to, commentId, revisionId) =>
+      provider.revealInDocumentView(root, relPath, from, to, commentId, revisionId),
+    revealInPdfView: async (root, relPath, offset, commentId, revisionId) => {
+      if (relPath && offset !== undefined) {
+        await pdfManager.showSourceOffsetInPdf(root, relPath, offset, commentId, revisionId);
+      } else {
+        await pdfManager.openOrCompileProjectPdf(root, 'proposed');
+      }
+    },
+    jumpToSourceOffset: async (root, relPath, offset) => {
+      const targetUri = vscode.Uri.file(path.resolve(root, relPath));
+      const doc = await vscode.workspace.openTextDocument(targetUri);
+      const editor = await vscode.window.showTextDocument(doc, vscode.ViewColumn.One);
+      const pos = offsetToLineCol(doc.getText(), offset);
+      const vPos = new vscode.Position(pos.line, pos.character);
+      editor.selection = new vscode.Selection(vPos, vPos);
+      editor.revealRange(new vscode.Range(vPos, vPos));
+    },
+  });
+  provider.onStateBroadcast((root) => {
+    sidebarProvider.refresh(root);
+  });
+
   const runConsolidate = async (targetRoot: string) => {
     const res = consolidateNestedPalimtex(targetRoot);
     provider.refreshAllForRoot(res.rootDir);
@@ -1079,6 +1151,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.registerCustomEditorProvider('palimtex.pdfView', pdfManager, {
       supportsMultipleEditorsPerDocument: false,
     }),
+    vscode.window.registerWebviewViewProvider('palimtex.reviewSidebar', sidebarProvider),
     provider,
     pdfManager,
   );
@@ -1155,6 +1228,46 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       await pdfManager.importAnnotationsPrompt(targetRoot, uri?.fsPath);
+    }),
+    vscode.commands.registerCommand('palimtex.runVerification', () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot) {
+        void vscode.window.showWarningMessage('PalimTeX: Open a LaTeX workspace first.');
+        return;
+      }
+      const report = verifyProject(targetRoot, { shadowCompile: false });
+      sidebarProvider.refresh(targetRoot);
+      void vscode.window.showInformationMessage(
+        `PalimTeX Verify: ${report.summary.errors} error(s), ${report.summary.warnings} warning(s) across ${report.summary.filesChecked} file(s).`,
+      );
+    }),
+    vscode.commands.registerCommand('palimtex.startRound', async () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot) {
+        void vscode.window.showWarningMessage('PalimTeX: Open a LaTeX workspace first.');
+        return;
+      }
+      const name = await vscode.window.showInputBox({
+        prompt: 'Review Round name (optional)',
+        placeHolder: 'e.g. Round 2 — Camera-Ready',
+      });
+      const created = startRound(
+        targetRoot,
+        { kind: 'human', name: resolveAuthorName() },
+        { ...(name ? { name } : {}) },
+      );
+      provider.refreshAllForRoot(targetRoot);
+      void vscode.window.showInformationMessage(`PalimTeX started ${created.roundId}.`);
+    }),
+    vscode.commands.registerCommand('palimtex.completeRound', () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot) {
+        void vscode.window.showWarningMessage('PalimTeX: Open a LaTeX workspace first.');
+        return;
+      }
+      const completed = completeRound(targetRoot, { kind: 'human', name: resolveAuthorName() });
+      provider.refreshAllForRoot(targetRoot);
+      void vscode.window.showInformationMessage(`PalimTeX completed ${completed.roundId}.`);
     }),
     vscode.commands.registerCommand('palimtex.consolidateStores', async () => {
       const targetRoot =

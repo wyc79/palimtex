@@ -336,4 +336,53 @@ describe('extension host pure core helpers (T2.1)', () => {
     expect(redoBindings.map((b) => b.key).sort()).toEqual(['ctrl+shift+z', 'ctrl+y']);
     expect(redoBindings.some((b) => b.mac === 'cmd+shift+z')).toBe(true);
   });
+
+  it('registers PDF.js CustomReadonlyEditorProvider, Unified Review Sidebar view container, and M3 commands/settings', () => {
+    const pkgPath = fileURLToPath(new URL('../package.json', import.meta.url));
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+      activationEvents: string[];
+      contributes: {
+        customEditors: Array<{ viewType: string; priority: string }>;
+        viewsContainers: { activitybar: Array<{ id: string; icon: string }> };
+        views: Record<string, Array<{ id: string; type: string }>>;
+        commands: Array<{ command: string }>;
+        configuration: { properties: Record<string, { default: unknown }> };
+      };
+    };
+
+    expect(pkg.activationEvents).toEqual(
+      expect.arrayContaining([
+        'onCustomEditor:palimtex.documentView',
+        'onCustomEditor:palimtex.pdfView',
+        'onView:palimtex.reviewSidebar',
+      ]),
+    );
+    expect(pkg.contributes.customEditors.some((e) => e.viewType === 'palimtex.pdfView')).toBe(true);
+    expect(pkg.contributes.viewsContainers.activitybar[0]?.id).toBe('palimtex');
+    const iconAbs = fileURLToPath(
+      new URL(`../${pkg.contributes.viewsContainers.activitybar[0]!.icon}`, import.meta.url),
+    );
+    expect(fs.existsSync(iconAbs)).toBe(true);
+    expect(pkg.contributes.views.palimtex?.[0]?.id).toBe('palimtex.reviewSidebar');
+
+    const cmdIds = pkg.contributes.commands.map((c) => c.command);
+    expect(cmdIds).toEqual(
+      expect.arrayContaining([
+        'palimtex.openPdfView',
+        'palimtex.importPdfAnnotations',
+        'palimtex.runVerification',
+        'palimtex.startRound',
+        'palimtex.completeRound',
+      ]),
+    );
+    expect(pkg.contributes.configuration.properties['palimtex.pdfOpenMode']?.default).toBe(
+      'builtin',
+    );
+    expect(
+      pkg.contributes.configuration.properties['palimtex.autoRefreshProposedPdf']?.default,
+    ).toBe(true);
+    expect(pkg.contributes.configuration.properties['palimtex.allowShellEscape']?.default).toBe(
+      false,
+    );
+  });
 });

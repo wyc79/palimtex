@@ -10,6 +10,8 @@
   },
   "activationEvents": [
     "onCustomEditor:palimtex.documentView",
+    "onCustomEditor:palimtex.pdfView",
+    "onView:palimtex.reviewSidebar",
     "workspaceContains:**/*.tex"
   ],
   "contributes": {
@@ -23,8 +25,36 @@
           }
         ],
         "priority": "option"
+      },
+      {
+        "viewType": "palimtex.pdfView",
+        "displayName": "PalimTeX PDF View",
+        "selector": [
+          {
+            "filenamePattern": "*.pdf"
+          }
+        ],
+        "priority": "option"
       }
     ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "palimtex",
+          "title": "PalimTeX Review",
+          "icon": "media/palimtex-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "palimtex": [
+        {
+          "type": "webview",
+          "id": "palimtex.reviewSidebar",
+          "name": "Review & History"
+        }
+      ]
+    },
     "commands": [
       {
         "command": "palimtex.openDocumentView",
@@ -37,6 +67,26 @@
       {
         "command": "palimtex.renderPdf",
         "title": "PalimTeX: Render PDF"
+      },
+      {
+        "command": "palimtex.openPdfView",
+        "title": "PalimTeX: Open PDF View"
+      },
+      {
+        "command": "palimtex.importPdfAnnotations",
+        "title": "PalimTeX: Import External PDF Annotations"
+      },
+      {
+        "command": "palimtex.runVerification",
+        "title": "PalimTeX: Run Deterministic Verification"
+      },
+      {
+        "command": "palimtex.startRound",
+        "title": "PalimTeX: Start Review Round"
+      },
+      {
+        "command": "palimtex.completeRound",
+        "title": "PalimTeX: Complete Active Review Round"
       },
       {
         "command": "palimtex.chooseRenderOutputDir",
@@ -134,6 +184,25 @@
           "type": "string",
           "default": "",
           "description": "Default output folder for rendered PDFs. Leave empty for <projectRoot>/rendered_pdfs. Relative paths resolve from the workspace root."
+        },
+        "palimtex.pdfOpenMode": {
+          "type": "string",
+          "enum": [
+            "builtin",
+            "external"
+          ],
+          "default": "builtin",
+          "description": "Open rendered PDFs in PalimTeX's built-in PDF.js Webview (with SyncTeX & commenting) or your OS System Preview app."
+        },
+        "palimtex.autoRefreshProposedPdf": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically trigger a debounced shadow Proposed PDF refresh when pending revisions change while PDF View is open."
+        },
+        "palimtex.allowShellEscape": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow -shell-escape / -enable-write18 flags from LaTeX Workshop recipes in trusted workspaces. Disabled by default for safety."
         }
       }
     }

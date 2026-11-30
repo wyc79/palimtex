@@ -16,6 +16,8 @@ const REQUIRED_FILES = [
   'webview-pdf.js',
   'webview-pdf.css',
   'webview-pdf.worker.mjs',
+  'webview-sidebar.js',
+  'webview-sidebar.css',
 ];
 
 for (const file of REQUIRED_FILES) {
@@ -45,6 +47,12 @@ try {
   fs.mkdirSync(stageDist, { recursive: true });
   for (const file of REQUIRED_FILES) {
     fs.copyFileSync(path.join(DIST_DIR, file), path.join(stageDist, file));
+  }
+  const mediaSrc = path.join(EXTENSION_DIR, 'media', 'palimtex-icon.svg');
+  if (fs.existsSync(mediaSrc)) {
+    const stageMedia = path.join(stageDir, 'media');
+    fs.mkdirSync(stageMedia, { recursive: true });
+    fs.copyFileSync(mediaSrc, path.join(stageMedia, 'palimtex-icon.svg'));
   }
   for (const docFile of ['README.md', 'LICENSE']) {
     const src = path.join(REPO_ROOT, docFile);
