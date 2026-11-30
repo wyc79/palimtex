@@ -28,9 +28,11 @@ import {
   expandPreviewMacros,
   extractAllBalancedCommandArgs,
   extractBalancedCommandArg,
+  extractBalancedCommandArgSpan,
   extractIncludeGraphicsPaths,
   parseLatexTable,
   prepareKatexLatex,
+  resolveCaptionCommentRange,
 } from './preview.js';
 import {
   type ProjectionResult,
@@ -187,16 +189,20 @@ function extractIncludeTarget(rawLatex: string): string | null {
   return trimmed.endsWith('.tex') ? trimmed : `${trimmed}.tex`;
 }
 
+interface SubSelectionRange {
+  from: number;
+  to: number;
+  exactText: string;
+  blockId: string;
+  rect: DOMRect;
+  relPath?: string;
+  previewLabel?: string;
+}
+
 function wireSelectablePre(
   pre: HTMLElement,
   node: PMNode,
-  onSubSelection: (range: {
-    from: number;
-    to: number;
-    exactText: string;
-    blockId: string;
-    rect: DOMRect;
-  }) => void,
+  onSubSelection: (range: SubSelectionRange) => void,
 ): void {
   const handleSelect = () => {
     const sel = window.getSelection();
@@ -226,10 +232,45 @@ function wireSelectablePre(
 }
 
 interface RawBlockExtras {
+  getCurrentRelPath: () => string;
   getInputContent: (rawTarget: string) => { relPath: string; text: string } | undefined;
-  canEditCells: () => boolean;
-  onCellEditStart: () => void;
-  onEditCell: (from: number, to: number, newText: string) => void;
+  canEdit: () => boolean;
+  onHidePopover: () => void;
+  onApplyCaption: (from: number, to: number, newCaption: string) => void;
+}
+
+function wireCaptionCommentControls(opts: {
+  captionInput: HTMLTextAreaElement;
+  commentBtn: HTMLButtonElement;
+  getBlockRaw: () => string;
+  sourceFrom: number;
+  blockId: string;
+  onSubSelection: (range: SubSelectionRange) => void;
+}): void {
+  const emitCaptionRange = (useSelectionOnly: boolean) => {
+    const selStart = opts.captionInput.selectionStart ?? 0;
+    const selEnd = opts.captionInput.selectionEnd ?? 0;
+    if (useSelectionOnly && selEnd <= selStart) return;
+    const resolved = resolveCaptionCommentRange(
+      opts.sourceFrom,
+      opts.getBlockRaw(),
+      opts.captionInput.value,
+      selStart,
+      selEnd,
+    );
+    if (!resolved) return;
+    opts.onSubSelection({
+      from: resolved.from,
+      to: resolved.to,
+      exactText: resolved.exactText,
+      blockId: opts.blockId,
+      rect: opts.captionInput.getBoundingClientRect(),
+    });
+  };
+
+  opts.captionInput.addEventListener('mouseup', () => emitCaptionRange(true));
+  opts.captionInput.addEventListener('keyup', () => emitCaptionRange(true));
+  opts.commentBtn.addEventListener('click', () => emitCaptionRange(false));
 }
 
 function findActiveTableInput(
@@ -281,13 +322,7 @@ function createRawBlockNodeView(
   onJumpToSource: (offset: number) => void,
   onOpenInclude: (targetRelPath: string) => void,
   getImageUri: (rawPath: string) => string | undefined,
-  onSubSelection: (range: {
-    from: number;
-    to: number;
-    exactText: string;
-    blockId: string;
-    rect: DOMRect;
-  }) => void,
+  onSubSelection: (range: SubSelectionRange) => void,
   extras: RawBlockExtras,
 ): NodeView {
   const blockKind = String(node.attrs.blockKind ?? 'raw');
@@ -392,8 +427,10 @@ function createRawBlockNodeView(
     /\\begin\s*\{(tabular\*?|tabularx|tabulary|longtable)\}/.test(rawLatex);
 
   let parsedTable: ParsedLatexTable | null = isTableCandidate ? parseLatexTable(rawLatex) : null;
-  let readOnlyCells = false;
   let includedRelPath: string | null = null;
+  let tableTargetRelPath = extras.getCurrentRelPath();
+  let tableBaseOffset = sourceFrom;
+  let tableSourceText = rawLatex;
 
   if (
     !parsedTable &&
@@ -404,13 +441,20 @@ function createRawBlockNodeView(
     if (activeInput) {
       const included = lookupInputEntry(activeInput.target, extras.getInputContent);
       if (included) {
-        const previewSource =
-          rawLatex.slice(0, activeInput.start) + included.text + rawLatex.slice(activeInput.end);
-        const parsedFromInclude = parseLatexTable(previewSource);
+        const parsedFromInclude = parseLatexTable(included.text);
         if (parsedFromInclude) {
-          parsedTable = parsedFromInclude;
-          readOnlyCells = true;
+          const floatCaption =
+            extractBalancedCommandArg(rawLatex, 'caption') ?? parsedFromInclude.caption;
+          const floatLabels = extractAllBalancedCommandArgs(rawLatex, 'label');
+          parsedTable = {
+            ...parsedFromInclude,
+            ...(floatCaption ? { caption: floatCaption } : {}),
+            labels: floatLabels.length > 0 ? floatLabels : parsedFromInclude.labels,
+          };
           includedRelPath = included.relPath;
+          tableTargetRelPath = included.relPath;
+          tableBaseOffset = 0;
+          tableSourceText = included.text;
         }
       }
     }
@@ -438,6 +482,77 @@ function createRawBlockNodeView(
   const renderedWrap = document.createElement('div');
   let hasVisualPreview = false;
 
+  const appendSeparatedCaptionSection = (labels: string[]) => {
+    const capSpan = extractBalancedCommandArgSpan(rawLatex, 'caption');
+    if (!capSpan) return;
+
+    const section = document.createElement('div');
+    section.className = 'palimtex-card-caption-section';
+
+    const grid = document.createElement('div');
+    grid.className = 'palimtex-figure-grid';
+
+    const capLabel = document.createElement('label');
+    capLabel.textContent = 'Caption';
+    const captionInput = document.createElement('textarea');
+    captionInput.rows = Math.min(8, Math.max(2, Math.ceil(Math.max(1, capSpan.arg.length) / 56)));
+    captionInput.value = capSpan.arg;
+    grid.append(capLabel, captionInput);
+
+    if (labels.length > 0) {
+      const lblLabel = document.createElement('label');
+      lblLabel.textContent = 'Label';
+      const lblReadonly = document.createElement('input');
+      lblReadonly.value = labels.join(', ');
+      lblReadonly.readOnly = true;
+      grid.append(lblLabel, lblReadonly);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'palimtex-figure-actions';
+
+    const commentCapBtn = document.createElement('button');
+    commentCapBtn.type = 'button';
+    commentCapBtn.textContent = 'Comment Caption';
+
+    const applyCapBtn = document.createElement('button');
+    applyCapBtn.type = 'button';
+    applyCapBtn.textContent = 'Apply Caption';
+    applyCapBtn.disabled = true;
+
+    const initialNormCap = capSpan.arg.trim();
+    captionInput.addEventListener('input', () => {
+      autoResizeTextarea(captionInput);
+      extras.onHidePopover();
+      applyCapBtn.disabled = !extras.canEdit() || captionInput.value.trim() === initialNormCap;
+    });
+
+    wireCaptionCommentControls({
+      captionInput,
+      commentBtn: commentCapBtn,
+      getBlockRaw: () => rawLatex,
+      sourceFrom,
+      blockId: String(node.attrs.blockId ?? ''),
+      onSubSelection,
+    });
+
+    applyCapBtn.addEventListener('click', () => {
+      const nextCaption = captionInput.value.trim();
+      if (!extras.canEdit() || nextCaption === initialNormCap) return;
+      applyCapBtn.disabled = true;
+      extras.onApplyCaption(
+        sourceFrom + capSpan.innerFrom,
+        sourceFrom + capSpan.innerTo,
+        nextCaption,
+      );
+    });
+
+    actions.append(commentCapBtn, applyCapBtn);
+    section.append(grid, actions);
+    renderedWrap.appendChild(section);
+    queueMicrotask(() => autoResizeTextarea(captionInput));
+  };
+
   if (previewKind === 'math') {
     const { html, labels } = renderKatexPrepared(rawLatex, true);
     badge.textContent =
@@ -453,169 +568,191 @@ function createRawBlockNodeView(
     hasVisualPreview = true;
     const baseLabel =
       parsedTable.labels.length > 0
-        ? `${envName || 'table'} · # ${parsedTable.labels.join(', ')}`
-        : envName || 'table';
+        ? `Table Card · # ${parsedTable.labels.join(', ')}`
+        : 'Table Card';
     badge.textContent = includedRelPath ? `${baseLabel} · from ${includedRelPath}` : baseLabel;
     renderedWrap.className = 'palimtex-table-wrap';
 
-    const renderCellDisplay = (el: HTMLTableCellElement, rawCellText: string) => {
-      renderRichLatexSnippet(el, expandPreviewMacros(rawCellText));
-    };
-
-    const populateCell = (el: HTMLTableCellElement, cell: ParsedTableCell) => {
-      if (cell.colSpan > 1) el.colSpan = cell.colSpan;
-      if (cell.rowSpan > 1) el.rowSpan = cell.rowSpan;
-      if (cell.align) el.style.textAlign = cell.align;
-      renderCellDisplay(el, cell.text);
-
-      if (!readOnlyCells) {
-        const absFrom = sourceFrom + cell.contentFrom;
-        const absTo = sourceFrom + cell.contentTo;
-        el.className = 'palimtex-table-cell';
-        el.dataset.srcFrom = String(absFrom);
-        el.dataset.srcTo = String(absTo);
-        el.addEventListener('dblclick', (e) => {
-          if (!extras.canEditCells() || el.querySelector('.palimtex-cell-editor')) return;
-          e.preventDefault();
-          e.stopPropagation();
-          window.getSelection()?.removeAllRanges();
-          extras.onCellEditStart();
-
-          const initialRaw = rawLatex.slice(cell.contentFrom, cell.contentTo);
-          el.innerHTML = '';
-          const ta = document.createElement('textarea');
-          ta.className = 'palimtex-cell-editor';
-          ta.value = initialRaw;
-          el.appendChild(ta);
-          ta.focus();
-
-          let done = false;
-          const finish = (applyEdit: boolean) => {
-            if (done) return;
-            done = true;
-            const nextVal = ta.value;
-            if (applyEdit && nextVal !== initialRaw) {
-              extras.onEditCell(absFrom, absTo, nextVal);
-              renderCellDisplay(el, nextVal);
-            } else {
-              renderCellDisplay(el, cell.text);
-            }
-          };
-
-          ta.addEventListener('keydown', (ke) => {
-            ke.stopPropagation();
-            if (ke.key === 'Enter' && !ke.shiftKey) {
-              ke.preventDefault();
-              finish(true);
-            } else if (ke.key === 'Escape') {
-              ke.preventDefault();
-              finish(false);
-            }
-          });
-          ta.addEventListener('blur', () => finish(true));
-        });
-      }
-    };
-
     const tbl = document.createElement('table');
     tbl.className = 'palimtex-table';
+    let rowCursor = 0;
+
+    const appendRows = (parent: HTMLElement, tagName: 'th' | 'td', rows: ParsedTableCell[][]) => {
+      for (const row of rows) {
+        const tr = document.createElement('tr');
+        let colCursor = 0;
+        for (const cell of row) {
+          const el = document.createElement(tagName);
+          if (cell.colSpan > 1) el.colSpan = cell.colSpan;
+          if (cell.rowSpan > 1) el.rowSpan = cell.rowSpan;
+          if (cell.align) el.style.textAlign = cell.align;
+
+          const colStart = colCursor;
+          const colEnd = colCursor + cell.colSpan - 1;
+          colCursor += cell.colSpan;
+
+          el.className = 'palimtex-table-cell';
+          el.dataset.rowIdx = String(rowCursor);
+          el.dataset.colStart = String(colStart);
+          el.dataset.colEnd = String(colEnd);
+          el.dataset.relPath = tableTargetRelPath;
+          el.dataset.srcFrom = String(tableBaseOffset + cell.contentFrom);
+          el.dataset.srcTo = String(tableBaseOffset + cell.contentTo);
+          el.dataset.rawFrom = String(tableBaseOffset + cell.rawFrom);
+          el.dataset.rawTo = String(tableBaseOffset + cell.rawTo);
+          el.title = 'Click cell or drag across cells to comment';
+
+          renderRichLatexSnippet(el, expandPreviewMacros(cell.text));
+          tr.appendChild(el);
+        }
+        parent.appendChild(tr);
+        rowCursor += 1;
+      }
+    };
+
     if (parsedTable.headerRows.length > 0) {
       const thead = document.createElement('thead');
-      for (const row of parsedTable.headerRows) {
-        const tr = document.createElement('tr');
-        for (const cell of row) {
-          const th = document.createElement('th');
-          populateCell(th, cell);
-          tr.appendChild(th);
-        }
-        thead.appendChild(tr);
-      }
+      appendRows(thead, 'th', parsedTable.headerRows);
       tbl.appendChild(thead);
     }
     const tbody = document.createElement('tbody');
-    for (const row of parsedTable.bodyRows) {
-      const tr = document.createElement('tr');
-      for (const cell of row) {
-        const td = document.createElement('td');
-        populateCell(td, cell);
-        tr.appendChild(td);
-      }
-      tbody.appendChild(tr);
-    }
+    appendRows(tbody, 'td', parsedTable.bodyRows);
     tbl.appendChild(tbody);
     renderedWrap.appendChild(tbl);
 
-    if (!readOnlyCells) {
-      const handleTableSelection = () => {
-        const sel = window.getSelection();
-        if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
-        const domRange = sel.getRangeAt(0);
-        if (
-          !renderedWrap.contains(domRange.startContainer) ||
-          !renderedWrap.contains(domRange.endContainer)
-        ) {
-          return;
-        }
-        const startEl =
-          domRange.startContainer instanceof Element
-            ? domRange.startContainer
-            : domRange.startContainer.parentElement;
-        const endEl =
-          domRange.endContainer instanceof Element
-            ? domRange.endContainer
-            : domRange.endContainer.parentElement;
-        if (startEl?.closest('.palimtex-cell-editor') || endEl?.closest('.palimtex-cell-editor')) {
-          return;
-        }
-        const startCell = startEl?.closest<HTMLTableCellElement>('.palimtex-table-cell');
-        const endCell = endEl?.closest<HTMLTableCellElement>('.palimtex-table-cell');
-        if (!startCell || !endCell) return;
+    const allCellEls = () => tbl.querySelectorAll<HTMLTableCellElement>('.palimtex-table-cell');
 
-        const startFrom = Number(startCell.dataset.srcFrom);
-        const endTo = Number(endCell.dataset.srcTo);
-        if (!Number.isFinite(startFrom) || !Number.isFinite(endTo)) return;
+    const effectiveCellSpan = (cellEl: HTMLTableCellElement): { from: number; to: number } => {
+      const sf = Number(cellEl.dataset.srcFrom);
+      const st = Number(cellEl.dataset.srcTo);
+      const rf = Number(cellEl.dataset.rawFrom);
+      const rt = Number(cellEl.dataset.rawTo);
+      return st > sf ? { from: sf, to: st } : { from: rf, to: rt };
+    };
 
-        let from = Math.min(startFrom, Number(endCell.dataset.srcFrom ?? startFrom));
-        let to = Math.max(endTo, Number(startCell.dataset.srcTo ?? endTo));
+    tbl.addEventListener('pointerdown', (downEvt: PointerEvent) => {
+      if (downEvt.button !== 0) return;
+      const anchorEl = (downEvt.target as Element | null)?.closest<HTMLTableCellElement>(
+        '.palimtex-table-cell',
+      );
+      if (!anchorEl) return;
 
-        if (startCell === endCell) {
-          const selText = domRange.toString().trim();
-          const cf = startFrom - sourceFrom;
-          const ct = endTo - sourceFrom;
-          const cellRaw = rawLatex.slice(cf, ct);
-          if (selText) {
-            const firstIdx = cellRaw.indexOf(selText);
-            const lastIdx = cellRaw.lastIndexOf(selText);
-            if (firstIdx !== -1 && firstIdx === lastIdx) {
-              from = sourceFrom + cf + firstIdx;
-              to = from + selText.length;
-            }
-          }
-        }
+      downEvt.preventDefault();
+      downEvt.stopPropagation();
 
-        if (to > from) {
-          onSubSelection({
-            from,
-            to,
-            exactText: rawLatex.slice(from - sourceFrom, to - sourceFrom),
-            blockId: String(node.attrs.blockId ?? ''),
-            rect: domRange.getBoundingClientRect(),
-          });
+      const anchorRow = Number(anchorEl.dataset.rowIdx);
+      const anchorC0 = Number(anchorEl.dataset.colStart);
+      const anchorC1 = Number(anchorEl.dataset.colEnd);
+      if (!Number.isFinite(anchorRow) || !Number.isFinite(anchorC0) || !Number.isFinite(anchorC1)) {
+        return;
+      }
+
+      const rootContainer = tbl.closest('.palimtex-editor') ?? document;
+      rootContainer
+        .querySelectorAll<HTMLElement>('.palimtex-table-cell-selected')
+        .forEach((prev) => prev.classList.remove('palimtex-table-cell-selected'));
+
+      let rMin = anchorRow;
+      let rMax = anchorRow;
+      let cMin = anchorC0;
+      let cMax = anchorC1;
+
+      const paintRegion = (targetCell: HTMLTableCellElement) => {
+        const tRow = Number(targetCell.dataset.rowIdx);
+        const tC0 = Number(targetCell.dataset.colStart);
+        const tC1 = Number(targetCell.dataset.colEnd);
+        if (!Number.isFinite(tRow) || !Number.isFinite(tC0) || !Number.isFinite(tC1)) return;
+        rMin = Math.min(anchorRow, tRow);
+        rMax = Math.max(anchorRow, tRow);
+        cMin = Math.min(anchorC0, tC0);
+        cMax = Math.max(anchorC1, tC1);
+
+        allCellEls().forEach((cell) => {
+          const cr = Number(cell.dataset.rowIdx);
+          const cc0 = Number(cell.dataset.colStart);
+          const cc1 = Number(cell.dataset.colEnd);
+          const hit = cr >= rMin && cr <= rMax && cc1 >= cMin && cc0 <= cMax;
+          cell.classList.toggle('palimtex-table-cell-selected', hit);
+        });
+      };
+
+      paintRegion(anchorEl);
+
+      const handleMove = (moveEvt: PointerEvent) => {
+        const hitEl =
+          (moveEvt.target as Element | null)?.closest<HTMLTableCellElement>(
+            '.palimtex-table-cell',
+          ) ??
+          document
+            .elementFromPoint(moveEvt.clientX, moveEvt.clientY)
+            ?.closest<HTMLTableCellElement>('.palimtex-table-cell');
+        if (hitEl && tbl.contains(hitEl)) {
+          paintRegion(hitEl);
         }
       };
-      renderedWrap.addEventListener('mouseup', handleTableSelection);
-      renderedWrap.addEventListener('keyup', handleTableSelection);
-    }
 
-    if (parsedTable.caption) {
-      const cap = document.createElement('div');
-      cap.className = 'palimtex-caption';
-      renderRichLatexSnippet(cap, expandPreviewMacros(parsedTable.caption));
-      renderedWrap.appendChild(cap);
-    }
+      const handleUp = () => {
+        tbl.removeEventListener('pointermove', handleMove);
+        const selected = [
+          ...tbl.querySelectorAll<HTMLTableCellElement>('.palimtex-table-cell-selected'),
+        ];
+        if (selected.length === 0) return;
+
+        const spans = selected.map(effectiveCellSpan).filter((s) => s.to > s.from);
+        if (spans.length === 0) return;
+
+        const from = Math.min(...spans.map((s) => s.from));
+        const to = Math.max(...spans.map((s) => s.to));
+        if (to <= from) return;
+
+        let left = Number.POSITIVE_INFINITY;
+        let top = Number.POSITIVE_INFINITY;
+        let right = Number.NEGATIVE_INFINITY;
+        let bottom = Number.NEGATIVE_INFINITY;
+        for (const cell of selected) {
+          const r = cell.getBoundingClientRect();
+          left = Math.min(left, r.left);
+          top = Math.min(top, r.top);
+          right = Math.max(right, r.right);
+          bottom = Math.max(bottom, r.bottom);
+        }
+        const unionRect = new DOMRect(
+          left,
+          top,
+          Math.max(1, right - left),
+          Math.max(1, bottom - top),
+        );
+
+        const relStart = Math.max(0, from - tableBaseOffset);
+        const relEnd = Math.min(tableSourceText.length, to - tableBaseOffset);
+        const exactText = tableSourceText.slice(relStart, relEnd);
+        const fileTag =
+          tableTargetRelPath !== extras.getCurrentRelPath()
+            ? `${tableTargetRelPath.split('/').pop()} `
+            : '';
+        const previewLabel =
+          selected.length === 1
+            ? `${fileTag}[${from}:${to}] ${exactText.trim().slice(0, 60) || '(empty cell)'}`
+            : `${fileTag}Table R${rMin + 1}C${cMin + 1}–R${rMax + 1}C${cMax + 1} [${from}:${to}]`;
+
+        onSubSelection({
+          from,
+          to,
+          exactText,
+          blockId: String(node.attrs.blockId ?? ''),
+          rect: unionRect,
+          relPath: tableTargetRelPath,
+          previewLabel,
+        });
+      };
+
+      tbl.addEventListener('pointermove', handleMove);
+      window.addEventListener('pointerup', handleUp, { once: true });
+    });
+
+    appendSeparatedCaptionSection(parsedTable.labels);
   } else if (previewKind === 'figure' && multiImgPaths.length > 0) {
     const labels = extractAllBalancedCommandArgs(rawLatex, 'label');
-    const caption = extractBalancedCommandArg(rawLatex, 'caption');
     badge.textContent =
       labels.length > 0 ? `${envName || 'figure'} · # ${labels.join(', ')}` : envName || 'figure';
     const previewBox = document.createElement('div');
@@ -635,12 +772,7 @@ function createRawBlockNodeView(
     if (anyLoaded) {
       hasVisualPreview = true;
       renderedWrap.appendChild(previewBox);
-      if (caption) {
-        const cap = document.createElement('div');
-        cap.className = 'palimtex-caption';
-        renderRichLatexSnippet(cap, caption);
-        renderedWrap.appendChild(cap);
-      }
+      appendSeparatedCaptionSection(labels);
     }
   }
 
@@ -704,6 +836,11 @@ function createFigureCardNodeView(
     },
   ) => void,
   onJumpToSource: (offset: number) => void,
+  extras: {
+    getBlockRaw: () => string;
+    onSubSelection: (range: SubSelectionRange) => void;
+    onHidePopover: () => void;
+  },
 ): NodeView {
   const dom = document.createElement('div');
   dom.className = 'palimtex-figure-card';
@@ -786,6 +923,9 @@ function createFigureCardNodeView(
 
   const actions = document.createElement('div');
   actions.className = 'palimtex-figure-actions';
+  const commentCapBtn = document.createElement('button');
+  commentCapBtn.type = 'button';
+  commentCapBtn.textContent = 'Comment Caption';
   const applyBtn = document.createElement('button');
   applyBtn.type = 'button';
   applyBtn.textContent = 'Apply Figure';
@@ -796,11 +936,21 @@ function createFigureCardNodeView(
   };
   captionInput.addEventListener('input', () => {
     autoResizeTextarea(captionInput);
+    extras.onHidePopover();
     syncDirtyState();
   });
   for (const inp of [imgInput, widthInput, placeInput, labelInput]) {
     inp.addEventListener('input', syncDirtyState);
   }
+
+  wireCaptionCommentControls({
+    captionInput,
+    commentBtn: commentCapBtn,
+    getBlockRaw: extras.getBlockRaw,
+    sourceFrom: Math.max(0, Number(node.attrs.sourceFrom ?? 0)),
+    blockId: String(node.attrs.blockId ?? ''),
+    onSubSelection: extras.onSubSelection,
+  });
 
   applyBtn.addEventListener('click', () => {
     if (!hasCardChanges()) return;
@@ -813,7 +963,7 @@ function createFigureCardNodeView(
       ...(labelInput.value.trim() ? { label: labelInput.value.trim() } : {}),
     });
   });
-  actions.appendChild(applyBtn);
+  actions.append(commentCapBtn, applyBtn);
 
   dom.append(grid, actions);
   queueMicrotask(() => autoResizeTextarea(captionInput));
@@ -1144,6 +1294,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
 
     view.updateState(nextState);
+    refreshTableCommentHighlights();
     editorPane.scrollTop = prevScrollTop;
     if (hadFocus) view.focus();
   };
@@ -1208,6 +1359,45 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const lastOp = ops[ops.length - 1];
     resetViewToCanonical(lastOp ? lastOp.to : undefined);
     refreshCardsRail();
+  };
+
+  const refreshTableCommentHighlights = () => {
+    const openComments = currentComments.filter(
+      (c) => c.status !== 'resolved' && c.status !== 'superseded' && c.status !== 'deleted',
+    );
+    editorHost.querySelectorAll<HTMLElement>('.palimtex-table-cell').forEach((cell) => {
+      const cellRel = cell.dataset.relPath ?? currentRelPath;
+      const sf = Number(cell.dataset.srcFrom);
+      const st = Number(cell.dataset.srcTo);
+      const rf = Number(cell.dataset.rawFrom);
+      const rt = Number(cell.dataset.rawTo);
+      const cellFrom = st > sf ? sf : rf;
+      const cellTo = st > sf ? st : rt;
+      let hasAny = false;
+      let hasActive = false;
+
+      if (Number.isFinite(cellFrom) && Number.isFinite(cellTo) && cellTo > cellFrom) {
+        for (const cmt of openComments) {
+          const cRel = cmt.anchor.current.relPath ?? cmt.anchor.historical.relPath;
+          if (cRel !== cellRel) continue;
+          const cFrom = cmt.anchor.current.from ?? cmt.anchor.historical.from;
+          const cTo = cmt.anchor.current.to ?? cmt.anchor.historical.to;
+          if (
+            typeof cFrom === 'number' &&
+            typeof cTo === 'number' &&
+            cTo > cellFrom &&
+            cFrom < cellTo
+          ) {
+            hasAny = true;
+            if (cmt.commentId === activeCommentId) {
+              hasActive = true;
+            }
+          }
+        }
+      }
+      cell.classList.toggle('palimtex-table-cell-commented', hasAny);
+      cell.classList.toggle('palimtex-table-cell-commented-active', hasActive);
+    });
   };
 
   const focusRevisionInEditor = (revisionId: string) => {
@@ -1384,10 +1574,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
       cardsRail.appendChild(el);
     }
 
+    const includedRelPaths = new Set(Object.values(currentInputContents).map((v) => v.relPath));
     const fileComments = currentComments.filter((c) => {
       const cRelPath = c.anchor.current.relPath ?? c.anchor.historical.relPath;
       return (
-        (!currentRelPath || cRelPath === currentRelPath) &&
+        (!currentRelPath ||
+          cRelPath === currentRelPath ||
+          (cRelPath ? includedRelPaths.has(cRelPath) : false)) &&
         c.status !== 'resolved' &&
         c.status !== 'superseded' &&
         c.status !== 'deleted'
@@ -1410,7 +1603,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
       strongId.textContent = cmt.commentId;
       const authorPill = document.createElement('span');
       authorPill.className = 'palimtex-pill';
-      authorPill.textContent = `${cmt.author.kind} · ${cmt.author.name} (${cmt.status})`;
+      const cRelPath = cmt.anchor.current.relPath ?? cmt.anchor.historical.relPath;
+      const fileTag =
+        cRelPath && cRelPath !== currentRelPath ? ` · ${cRelPath.split('/').pop()}` : '';
+      authorPill.textContent = `${cmt.author.kind} · ${cmt.author.name} (${cmt.status})${fileTag}`;
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'palimtex-card-close-btn';
@@ -1499,10 +1695,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
         if ((e.target as HTMLElement).closest('button, textarea, input')) return;
         activeCommentId = cmt.commentId;
         view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+        refreshTableCommentHighlights();
         refreshCardsRail();
-        const match = editorHost.querySelector<HTMLElement>(
-          `[data-comment-id="${CSS.escape(cmt.commentId)}"]`,
-        );
+        const match =
+          editorHost.querySelector<HTMLElement>(
+            `[data-comment-id="${CSS.escape(cmt.commentId)}"]`,
+          ) ?? editorHost.querySelector<HTMLElement>('.palimtex-table-cell-commented-active');
         if (match) {
           match.scrollIntoView({ behavior: 'smooth', block: 'center' });
           match.classList.add('palimtex-rev-focus');
@@ -1527,9 +1725,36 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const hadSelection = currentSelection !== null;
     popover.style.display = 'none';
     currentSelection = null;
+    editorHost
+      .querySelectorAll<HTMLElement>('.palimtex-table-cell-selected')
+      .forEach((cell) => cell.classList.remove('palimtex-table-cell-selected'));
     if (hadSelection && viewReady) {
       view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
     }
+  };
+
+  const openSubSelectionPopover = (range: SubSelectionRange) => {
+    const targetRel = range.relPath ?? currentRelPath;
+    if (!targetRel) return;
+    currentSelection = {
+      relPath: targetRel,
+      from: range.from,
+      to: range.to,
+      exactText: range.exactText,
+      blockId: range.blockId,
+    };
+    if (viewReady) {
+      view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+    }
+    if (range.previewLabel) {
+      popPreview.textContent = range.previewLabel;
+    } else {
+      const filePrefix = targetRel !== currentRelPath ? `${targetRel.split('/').pop()} ` : '';
+      popPreview.textContent = `${filePrefix}[${range.from}:${range.to}] ${range.exactText}`;
+    }
+    popover.style.left = `${Math.max(12, Math.min(window.innerWidth - 330, range.rect.left))}px`;
+    popover.style.top = `${Math.max(48, Math.min(window.innerHeight - 220, range.rect.bottom + 8))}px`;
+    popover.style.display = 'flex';
   };
 
   const updatePopoverFromSelection = (editorView: EditorView) => {
@@ -1599,6 +1824,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
           (offset) => {
             vscode?.postMessage({ type: 'source.jumpToOffset', relPath: currentRelPath, offset });
           },
+          {
+            getBlockRaw: () => {
+              const sf = Math.max(0, Number(n.attrs.sourceFrom ?? 0));
+              const st = Math.max(sf, Number(n.attrs.sourceTo ?? sf));
+              return currentSource.slice(sf, st) || String(n.attrs.rawLatex ?? '');
+            },
+            onSubSelection: openSubSelectionPopover,
+            onHidePopover: hidePopover,
+          },
         ),
       raw_latex_block: (n) =>
         createRawBlockNodeView(
@@ -1610,40 +1844,25 @@ export function mountDocumentWebview(container: HTMLElement): void {
             vscode?.postMessage({ type: 'outline.openFile', relPath: targetRelPath });
           },
           (rawPath) => currentImageUris[rawPath],
-          (range) => {
-            if (!currentRelPath) return;
-            currentSelection = {
-              relPath: currentRelPath,
-              from: range.from,
-              to: range.to,
-              exactText: range.exactText,
-              blockId: range.blockId,
-            };
-            if (viewReady) {
-              view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
-            }
-            popPreview.textContent = `[${range.from}:${range.to}] ${range.exactText}`;
-            popover.style.left = `${Math.max(12, Math.min(window.innerWidth - 330, range.rect.left))}px`;
-            popover.style.top = `${Math.max(48, Math.min(window.innerHeight - 220, range.rect.bottom + 8))}px`;
-            popover.style.display = 'flex';
-          },
+          openSubSelectionPopover,
           {
+            getCurrentRelPath: () => currentRelPath,
             getInputContent: (rawTarget) => currentInputContents[rawTarget],
-            canEditCells: () => currentMode !== 'reviewing',
-            onCellEditStart: () => hidePopover(),
-            onEditCell: (from, to, newText) => {
+            canEdit: () => currentMode !== 'reviewing',
+            onHidePopover: hidePopover,
+            onApplyCaption: (from, to, newCaption) => {
               if (!currentRelPath) return;
               flushSuggestingNow();
               try {
-                const kind = newText === '' ? 'delete' : from === to ? 'insert' : 'replace';
-                const op = makeOp(currentSource, currentRelPath, from, to, newText, kind);
+                const kind = newCaption === '' ? 'delete' : from === to ? 'insert' : 'replace';
+                const op = makeOp(currentSource, currentRelPath, from, to, newCaption, kind);
                 if (currentMode === 'editing') {
                   vscode?.postMessage({ type: 'edit.applyOps', ops: [op] });
                 } else if (currentMode === 'suggesting') {
                   vscode?.postMessage({
                     type: 'suggest.propose',
-                    batchName: `Edit table cell in ${currentRelPath}`,
-                    revisions: [{ sourceOps: [op], explanation: 'Edit table cell' }],
+                    batchName: `Update table caption in ${currentRelPath}`,
+                    revisions: [{ sourceOps: [op], explanation: 'Update caption' }],
                   });
                 }
               } catch (err) {
@@ -1990,6 +2209,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentBatches = msg.batches;
         currentConflicts = msg.conflicts;
         view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+        refreshTableCommentHighlights();
         refreshCardsRail();
       } else if (msg.type === 'mode.set') {
         currentMode = msg.mode;
