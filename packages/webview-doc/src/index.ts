@@ -96,3 +96,12 @@ export {
   type PreparedKatex,
   type TableAlign,
 } from './preview.js';
+export {
+  canEditSnippetAsRichDoc,
+  computeMinimalSnippetDiff,
+  computeSnippetLatexFromDoc,
+  createDocSnippetEditor,
+  type DocSnippetEditor,
+  type DocSnippetEditorOptions,
+  type MinimalSnippetDiff,
+} from './snippet-editor.js';
