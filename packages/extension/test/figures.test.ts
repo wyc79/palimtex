@@ -17,6 +17,7 @@ import {
   insertFigureTransaction,
   listProjectImages,
   resolveDocumentImageFiles,
+  resolveDocumentTableInputs,
 } from '../src/figure-bridge.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
@@ -173,5 +174,52 @@ describe('figure insertion and asset transactions (T2.5)', () => {
     const pdfFallbackText = '\\includegraphics{figures/results.pdf}\n';
     const pdfMap = resolveDocumentImageFiles(dir, resultsAbs, pdfFallbackText);
     expect(pdfMap['figures/results.pdf']).toBe(path.join(dir, 'figures', 'results.png'));
+  });
+
+  it('resolves \\input-ed tabular files relative to compile root while ignoring non-table inputs', () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-tbl-input-'));
+    tempDirs.push(ws);
+    const latexDir = path.join(ws, 'latex_source');
+    fs.mkdirSync(path.join(latexDir, 'tables'), { recursive: true });
+    fs.mkdirSync(path.join(latexDir, 'sections'), { recursive: true });
+
+    const calText = [
+      '\\begin{tabular}{lr}',
+      '\\toprule',
+      'Model & ECE \\\\',
+      '\\midrule',
+      'Ours & 0.012 \\\\',
+      '\\bottomrule',
+      '\\end{tabular}',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(latexDir, 'tables', 'cal.tex'), calText, 'utf8');
+    fs.writeFileSync(
+      path.join(latexDir, 'sections', 'intro.tex'),
+      '\\section{Intro}\nNot a table.\n',
+      'utf8',
+    );
+
+    const mainText = [
+      '\\documentclass{article}',
+      '\\begin{document}',
+      '\\input{sections/intro}',
+      '\\begin{table}[H]',
+      '\\caption{Calibration.}',
+      '\\label{tab:calibration}',
+      '\\input{tables/cal}',
+      '\\end{table}',
+      '\\end{document}',
+    ].join('\n');
+    const mainAbs = path.join(latexDir, 'main.tex');
+    fs.writeFileSync(mainAbs, mainText, 'utf8');
+
+    const resolved = resolveDocumentTableInputs(ws, mainAbs, mainText);
+    expect(resolved).toEqual({
+      'tables/cal': {
+        relPath: 'latex_source/tables/cal.tex',
+        text: calText,
+      },
+    });
   });
 });

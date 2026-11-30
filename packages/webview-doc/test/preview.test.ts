@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  expandPreviewMacros,
   extractBalancedCommandArg,
   extractIncludeGraphicsPaths,
   parseLatexTable,
@@ -100,5 +101,58 @@ describe('math, figure, and table preview helpers', () => {
     expect(parsed!.headerRows[0]![0]!.text).toBe('Model Config');
     expect(parsed!.bodyRows).toHaveLength(2);
     expect(parsed!.bodyRows[1]![1]!.text).toBe('Laplace');
+  });
+
+  it('preserves exact source offsets for table cells across comments, booktabs rules, and \\multicolumn', () => {
+    const raw = [
+      '\\begin{table}[t]',
+      '\\begin{tabular}{lcc}',
+      '\\toprule % top rule comment',
+      'Variant & \\makecell[b]{\\swatch{figconv} Conv\\\\layers} & \\multicolumn{2}{c}{  Span  } \\\\',
+      '\\midrule',
+      'Head-only & $\\checkmark$ &  \\\\',
+      '\\bottomrule',
+      '\\end{tabular}',
+      '\\end{table}',
+    ].join('\n');
+
+    const parsed = parseLatexTable(raw);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.headerRows).toHaveLength(1);
+    expect(parsed!.bodyRows).toHaveLength(1);
+
+    const headerCells = parsed!.headerRows[0]!;
+    expect(headerCells.map((c) => raw.slice(c.contentFrom, c.contentTo))).toEqual([
+      'Variant',
+      '\\makecell[b]{\\swatch{figconv} Conv\\\\layers}',
+      'Span',
+    ]);
+    expect(headerCells[2]!.colSpan).toBe(2);
+    expect(headerCells[2]!.text).toBe('Span');
+
+    const bodyCells = parsed!.bodyRows[0]!;
+    expect(bodyCells.map((c) => raw.slice(c.contentFrom, c.contentTo))).toEqual([
+      'Head-only',
+      '$\\checkmark$',
+      '',
+    ]);
+  });
+
+  it('expands \\makecell, custom macros, siunitx, and symbols without breaking math or inline tokens', () => {
+    expect(expandPreviewMacros('\\makecell[b]{\\swatch{figconv} Conv\\\\layers}')).toBe(
+      '▪ Conv\\\\layers',
+    );
+    expect(expandPreviewMacros('\\makecell[b]{\\swatch{figconv}\nConv\\\\layers}')).toBe(
+      '▪ Conv\\\\layers',
+    );
+    expect(expandPreviewMacros('\\makecell[rb]{Share\\\\(\\%)}')).toBe('Share\\\\(\\%)');
+
+    const siOut = expandPreviewMacros('\\SI{5}{\\milli\\second}');
+    expect(siOut.startsWith('5')).toBe(true);
+    expect(siOut).not.toContain('\\');
+
+    expect(expandPreviewMacros('$\\checkmark$')).toBe('$\\checkmark$');
+    expect(expandPreviewMacros('\\textbf{\\num{0.02}}')).toBe('\\textbf{0.02}');
+    expect(expandPreviewMacros('Figure~\\ref{fig:a}')).toBe('Figure~\\ref{fig:a}');
   });
 });

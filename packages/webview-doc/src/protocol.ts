@@ -37,6 +37,7 @@ export type HostToWebviewMessage =
       batches: RevisionBatch[];
       conflicts: BatchConflict[];
       imageUris?: Record<string, string>;
+      inputContents?: Record<string, { relPath: string; text: string }>;
       renderOutputDir?: string;
     }
   | {
@@ -46,6 +47,7 @@ export type HostToWebviewMessage =
       batches: RevisionBatch[];
       conflicts: BatchConflict[];
       imageUris?: Record<string, string>;
+      inputContents?: Record<string, { relPath: string; text: string }>;
       renderOutputDir?: string;
     }
   | {

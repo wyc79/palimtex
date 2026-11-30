@@ -11,9 +11,11 @@ import {
   acceptRevisions,
   buildTexGraph,
   discoverRootTex,
+  findRootTexForFile,
   proposeRevisions,
   referenceExistingAsset,
   stageAsset,
+  stripComments,
 } from '@palimtex/core';
 import {
   type EditorMode,
@@ -277,4 +279,65 @@ export function resolveDocumentImageFiles(
   }
 
   return resolved;
+}
+
+const MAX_INPUT_TABLE_BYTES = 256 * 1024;
+const TABULAR_ENV_RE = /\\begin\s*\{(tabular\*?|tabularx|tabulary|longtable)\}/;
+
+/**
+ * Resolve `\input`/`\include`/`\subfile` targets in `text` whose files define a LaTeX
+ * `tabular*`/`tabularx`/`tabulary`/`longtable` environment so `table` floats that wrap an
+ * external `.tex` snippet can render read-only in Document View.
+ */
+export function resolveDocumentTableInputs(
+  projectRoot: string,
+  documentFsPath: string,
+  text: string,
+): Record<string, { relPath: string; text: string }> {
+  const uncommented = text
+    .split(/\r?\n/)
+    .map((line) => stripComments(line))
+    .join('\n');
+
+  const absRoot = path.resolve(projectRoot);
+  const docDir = path.dirname(path.resolve(documentFsPath));
+  const resolvedRoot = findRootTexForFile(absRoot, documentFsPath);
+  const searchBases = [
+    ...new Set([
+      ...(resolvedRoot ? [path.resolve(resolvedRoot.compileRoot)] : []),
+      docDir,
+      absRoot,
+    ]),
+  ];
+
+  const out: Record<string, { relPath: string; text: string }> = {};
+  const inputRe = /\\(?:input|include|subfile)\s*\{([^}]+)\}/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = inputRe.exec(uncommented)) !== null) {
+    const rawTarget = match[1]?.trim();
+    if (!rawTarget || out[rawTarget]) continue;
+    const normalized = rawTarget.replace(/\\/g, '/');
+    const fileName = path.posix.extname(normalized) === '' ? `${normalized}.tex` : normalized;
+
+    for (const base of searchBases) {
+      const candidate = path.resolve(base, fileName);
+      try {
+        if (!fs.existsSync(candidate)) continue;
+        const stat = fs.statSync(candidate);
+        if (!stat.isFile() || stat.size > MAX_INPUT_TABLE_BYTES) continue;
+        const content = fs.readFileSync(candidate, 'utf8');
+        if (!TABULAR_ENV_RE.test(content)) continue;
+        out[rawTarget] = {
+          relPath: toPosix(path.relative(absRoot, candidate)),
+          text: content,
+        };
+        break;
+      } catch {
+        // Skip unreadable candidates cleanly.
+      }
+    }
+  }
+
+  return out;
 }

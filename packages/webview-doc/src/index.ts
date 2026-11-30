@@ -59,6 +59,7 @@ export {
   type RevisionCardModel,
 } from './popover.js';
 export {
+  expandPreviewMacros,
   extractAllBalancedCommandArgs,
   extractBalancedCommandArg,
   extractIncludeGraphicsPaths,
