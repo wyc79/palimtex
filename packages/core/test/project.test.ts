@@ -9,6 +9,7 @@ import {
   consolidateNestedPalimtex,
   createComment,
   discoverRootTex,
+  ensureProjectIdentity,
   findNestedPalimtexDirs,
   findProjectRoot,
   initProject,
@@ -35,6 +36,41 @@ afterEach(() => {
 });
 
 describe('project discovery and .tex graph', () => {
+  it('atomically adds stable history identity and defaults without changing schema-1 settings', () => {
+    const dir = makeTempDir('palimtex-config-migration-');
+    fs.mkdirSync(path.join(dir, 'palimtex'));
+    const configPath = path.join(dir, 'palimtex', 'config.json');
+    const legacyConfig = {
+      schemaVersion: 1,
+      rootTex: 'paper.tex',
+      gitPolicy: 'ignore-all',
+      compileMode: 'pdflatex',
+      historyMode: 'per-user',
+      futureField: { preserve: true },
+    };
+    fs.writeFileSync(configPath, `${JSON.stringify(legacyConfig, null, 2)}\n`, 'utf8');
+
+    const migrated = ensureProjectIdentity(dir);
+    expect(migrated.projectId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    expect(migrated).toMatchObject({
+      ...legacyConfig,
+      retention: { recentBuilds: 10, dailyCanonicalDays: 30 },
+      search: { enabled: true, maxResults: 50 },
+      context: { maxEstimatedTokens: 12_000, tasksPerBatch: 20, maxTraversalDepth: 2 },
+    });
+    expect(JSON.parse(fs.readFileSync(configPath, 'utf8'))).toEqual(migrated);
+    expect(
+      fs.readdirSync(path.dirname(configPath)).filter((name) => name.includes('.tmp-')),
+    ).toEqual([]);
+
+    const firstBytes = fs.readFileSync(configPath, 'utf8');
+    const second = ensureProjectIdentity(dir);
+    expect(second.projectId).toBe(migrated.projectId);
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(firstBytes);
+  });
+
   it('strips comments while preserving escaped percent signs', () => {
     expect(stripComments('hello % world')).toBe('hello ');
     expect(stripComments('99.4\\% accuracy % real comment')).toBe('99.4\\% accuracy ');
