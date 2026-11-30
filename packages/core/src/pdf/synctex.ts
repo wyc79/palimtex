@@ -303,6 +303,8 @@ export interface AnchorPdfSelectionOptions {
   rects: PdfRect[];
   selectedText?: string;
   isRegionSelection?: boolean;
+  isPointSelection?: boolean;
+  point?: { x: number; y: number };
   pdfBuildHash?: string;
   isRedlinePdf?: boolean;
 }
@@ -365,15 +367,71 @@ export function anchorPdfSelectionToSource(
   const absRoot = path.resolve(opts.projectRoot);
   const rects = opts.rects.length > 0 ? opts.rects : [{ x: 72, y: 72, w: 20, h: 12 }];
   const normalizedQuote = opts.selectedText ? normalizePdfSelectionText(opts.selectedText) : '';
+  const anchorPoint =
+    opts.point ??
+    (opts.isPointSelection
+      ? {
+          x: Number((rects[0]!.x + rects[0]!.w / 2).toFixed(2)),
+          y: Number((rects[0]!.y + rects[0]!.h / 2).toFixed(2)),
+        }
+      : undefined);
   const pdfMeta: AnchorHistoricalPdf = {
     page: Math.max(1, opts.page),
     rects,
     ...(opts.pdfBuildHash ? { pdfBuildHash: opts.pdfBuildHash } : {}),
     ...(normalizedQuote ? { selectedText: normalizedQuote } : {}),
+    ...(opts.isPointSelection ? { isPoint: true } : {}),
+    ...(anchorPoint ? { point: anchorPoint } : {}),
   };
 
   // Never map flattened latexdiff SyncTeX back onto canonical files.
   if (opts.isRedlinePdf) {
+    return {
+      anchor: createPdfOnlyAnchor('ANC-PENDING', pdfMeta),
+    };
+  }
+
+  // Point-based comment: only snap to a single enclosing figure/raw block if SyncTeX cleanly hits one;
+  // otherwise keep a valid PDF-only point anchor without inventing a source span.
+  if (opts.isPointSelection && anchorPoint) {
+    if (opts.pdfPath && fs.existsSync(opts.pdfPath)) {
+      const m = runSynctexEdit(
+        opts.pdfPath,
+        pdfMeta.page,
+        anchorPoint.x,
+        anchorPoint.y,
+        opts.synctexPath,
+      );
+      if (m) {
+        const inferredShadowDir =
+          opts.shadowDir ??
+          (m.inputPath.includes(`${path.sep}palimtex${path.sep}build${path.sep}`)
+            ? path.dirname(opts.pdfPath)
+            : undefined);
+        const rp = mapSynctexInputToProjectRelPath(
+          absRoot,
+          opts.compileRoot,
+          inferredShadowDir,
+          m.inputPath,
+        );
+        if (rp) {
+          const sourceText = fs.readFileSync(path.join(absRoot, rp), 'utf8');
+          const blk = findBlockAtLine(sourceText, m.line);
+          if (blk && (blk.kind === 'figure' || blk.kind === 'raw')) {
+            const sectionId = findEnclosingSectionId(sourceText, blk.from);
+            const anchor = createPdfAnchor('ANC-PENDING', 'pdf_region', pdfMeta, {
+              relPath: rp,
+              text: sourceText,
+              from: blk.from,
+              to: blk.to,
+              sectionId,
+            });
+            anchor.current.confidence = 0.9;
+            return { anchor, matchedRelPath: rp, matchedLine: m.line };
+          }
+        }
+      }
+    }
     return {
       anchor: createPdfOnlyAnchor('ANC-PENDING', pdfMeta),
     };

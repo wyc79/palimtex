@@ -38,6 +38,8 @@ import {
   getSessionStatus,
   importExternalPdfAnnotations,
   initProject,
+  isActionableComment,
+  isHighlightComment,
   makeOp,
   nextId,
   ok,
@@ -363,9 +365,10 @@ export function createProgram(): Command {
         );
 
         const comments = [...state.comments.values()];
-        const openComments = comments.filter(
-          (c) => c.status !== 'resolved' && c.status !== 'superseded' && c.status !== 'deleted',
-        );
+        const openComments = comments.filter((c) => isActionableComment(c));
+        const highlightsTotal = comments.filter(
+          (c) => isHighlightComment(c) && c.status !== 'deleted',
+        ).length;
         const batches = [...state.batches.values()];
         const revisions = [...state.revisions.values()];
         const sessions = [...state.sessions.values()];
@@ -392,6 +395,7 @@ export function createProgram(): Command {
             rounds: state.rounds.size,
             commentsOpen: openComments.length,
             commentsTotal: comments.length,
+            highlightsTotal,
             batchesOpen: batches.filter((b) => b.status !== 'settled').length,
             revisionsPending: revisions.filter((r) => r.status === 'pending').length,
             sessionsActive: sessions.filter((s) => s.status === 'active').length,
@@ -455,27 +459,38 @@ export function createProgram(): Command {
     .description('List comments')
     .option('--open', 'Show only unresolved/non-superseded comments')
     .option('--all', 'Show all comments')
+    .option('--include-highlights', 'Include PDF reading highlights alongside comments')
     .option('--round <id>', 'Filter by round ID')
     .option('--file <path>', 'Filter by project-relative file path')
-    .action((opts: { open?: boolean; all?: boolean; round?: string; file?: string }) =>
-      runAction(() => {
-        const root = resolveProjectRoot(program.opts().project as string | undefined);
-        const state = readCurrentState(root);
-        let list = [...state.comments.values()];
-        const onlyOpen = opts.all ? false : (opts.open ?? true);
-        if (onlyOpen) {
-          list = list.filter(
-            (c) => c.status !== 'resolved' && c.status !== 'superseded' && c.status !== 'deleted',
-          );
-        }
-        if (opts.round) {
-          list = list.filter((c) => c.roundId === opts.round);
-        }
-        if (opts.file) {
-          list = list.filter((c) => c.anchor.historical.relPath === opts.file);
-        }
-        return { comments: list };
-      }),
+    .action(
+      (opts: {
+        open?: boolean;
+        all?: boolean;
+        includeHighlights?: boolean;
+        round?: string;
+        file?: string;
+      }) =>
+        runAction(() => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          const state = readCurrentState(root);
+          let list = [...state.comments.values()];
+          const onlyOpen = opts.all ? false : (opts.open ?? true);
+          if (!opts.includeHighlights) {
+            list = list.filter((c) => !isHighlightComment(c));
+          }
+          if (onlyOpen) {
+            list = list.filter(
+              (c) => c.status !== 'resolved' && c.status !== 'superseded' && c.status !== 'deleted',
+            );
+          }
+          if (opts.round) {
+            list = list.filter((c) => c.roundId === opts.round);
+          }
+          if (opts.file) {
+            list = list.filter((c) => c.anchor.historical.relPath === opts.file);
+          }
+          return { comments: list };
+        }),
     );
 
   commentsCmd

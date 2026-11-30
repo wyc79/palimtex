@@ -3,15 +3,20 @@ import type { Comment, Revision, RevisionBatch } from '@palimtex/core';
 import type { PdfTextItem } from '@palimtex/core/browser';
 import {
   buildPdfCommentCards,
+  buildPdfHighlightCards,
   buildPdfRevisionCards,
   clampRegionRect,
   computePdfTextRangeFromPoints,
   extractSelectedPdfRegion,
   formatAnchorBadge,
   groupOverlaysByPage,
+  isPointNearRects,
+  makePointAnchorRect,
   mergeLineRects,
+  pdfPtPointToViewportPx,
   pdfPtRectToViewportPx,
   resizeRegionRectFromHandle,
+  viewportPxPointToPdfPt,
   viewportPxRectToPdfPt,
 } from '@palimtex/webview-pdf';
 
@@ -192,5 +197,89 @@ describe('PDF.js selection extraction and dual-surface overlay cards (T3.2/T3.4)
     expect(rCards).toHaveLength(1);
     expect(rCards[0]!.page).toBe(1);
     expect(rCards[0]!.batchName).toBe('Tighten intro');
+  });
+
+  it('separates reading highlights from actionable comment cards and preserves point coordinates across zoom', () => {
+    const comments: Comment[] = [
+      {
+        commentId: 'C001',
+        annotationKind: 'comment',
+        body: 'Actionable note',
+        author: { kind: 'human', name: 'alice' },
+        status: 'open',
+        replies: [],
+        linkedRevisionIds: [],
+        conflictsWithCommentIds: [],
+        createdAt: '2026-11-30T00:00:00Z',
+        updatedAt: '2026-11-30T00:00:00Z',
+        anchor: {
+          anchorId: 'ANC-0001',
+          kind: 'pdf_only',
+          historical: {
+            pdf: {
+              page: 1,
+              rects: [{ x: 100, y: 200, w: 12, h: 12 }],
+              isPoint: true,
+              point: { x: 106, y: 206 },
+            },
+          },
+          current: {
+            status: 'pdf_only',
+            confidence: 1,
+            pdf: {
+              page: 1,
+              rects: [{ x: 100, y: 200, w: 12, h: 12 }],
+              isPoint: true,
+              point: { x: 106, y: 206 },
+            },
+          },
+        },
+      },
+      {
+        commentId: 'C002',
+        annotationKind: 'highlight',
+        body: '',
+        author: { kind: 'human', name: 'alice' },
+        status: 'open',
+        replies: [],
+        linkedRevisionIds: [],
+        conflictsWithCommentIds: [],
+        createdAt: '2026-11-30T00:00:00Z',
+        updatedAt: '2026-11-30T00:00:00Z',
+        anchor: {
+          anchorId: 'ANC-0002',
+          kind: 'pdf_only',
+          historical: {
+            pdf: {
+              page: 2,
+              rects: [{ x: 72, y: 140, w: 90, h: 11 }],
+              selectedText: 'Important span',
+            },
+          },
+          current: {
+            status: 'pdf_only',
+            confidence: 1,
+            pdf: { page: 2, rects: [{ x: 72, y: 140, w: 90, h: 11 }] },
+          },
+        },
+      },
+    ];
+
+    const cCards = buildPdfCommentCards(comments, []);
+    const hCards = buildPdfHighlightCards(comments, []);
+    expect(cCards.map((c) => c.commentId)).toEqual(['C001']);
+    expect(hCards.map((h) => h.commentId)).toEqual(['C002']);
+    expect(hCards[0]?.quotedText).toBe('Important span');
+
+    // Zoom scale 2.0 round-trip
+    const pxPt = { x: 300, y: 450 };
+    const pt = viewportPxPointToPdfPt(pxPt, 2.0, 612, 792);
+    expect(pt).toEqual({ x: 150, y: 225 });
+    expect(pdfPtPointToViewportPx(pt, 2.0)).toEqual(pxPt);
+    expect(makePointAnchorRect(pt, 612, 792, 6)).toEqual({ x: 144, y: 219, w: 12, h: 12 });
+
+    // Nearby vs distant right-click selection detection
+    expect(isPointNearRects({ x: 100, y: 145 }, [{ x: 72, y: 140, w: 90, h: 11 }], 8)).toBe(true);
+    expect(isPointNearRects({ x: 300, y: 300 }, [{ x: 72, y: 140, w: 90, h: 11 }], 8)).toBe(false);
   });
 });

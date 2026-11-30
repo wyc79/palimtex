@@ -627,6 +627,12 @@ const REDUCERS: Record<string, Reducer> = {
     const comment = state.comments.get(commentId);
     if (!comment) return;
     comment.body = body;
+    if (
+      event.payload.annotationKind === 'comment' ||
+      event.payload.annotationKind === 'highlight'
+    ) {
+      comment.annotationKind = event.payload.annotationKind;
+    }
     comment.updatedAt = event.at;
   },
   'comment.reanchored': (state, event) => {

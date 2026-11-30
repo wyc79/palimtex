@@ -13,6 +13,7 @@ import type { PdfTextItem } from '@palimtex/core/browser';
 import { computeMinimalSnippetDiff, createDocSnippetEditor } from '@palimtex/webview-doc';
 import {
   buildPdfCommentCards,
+  buildPdfHighlightCards,
   buildPdfRevisionCards,
   formatAnchorBadge,
   groupOverlaysByPage,
@@ -28,8 +29,12 @@ import {
   clampRegionRect,
   computePdfTextRangeFromPoints,
   extractSelectedPdfRegion,
+  isPointNearRects,
+  makePointAnchorRect,
+  pdfPtPointToViewportPx,
   pdfPtRectToViewportPx,
   resizeRegionRectFromHandle,
+  viewportPxPointToPdfPt,
   viewportPxRectToPdfPt,
 } from './selection.js';
 import { createHostTransport } from './transport.js';
@@ -49,6 +54,8 @@ interface PendingSelectionState {
   rects: PdfRect[];
   selectedText?: string;
   isRegionSelection: boolean;
+  isPointSelection?: boolean;
+  point?: { x: number; y: number };
   requestId: string;
   resolved?: {
     status: AnchorStatus;
@@ -245,12 +252,17 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   popTextarea.placeholder = 'Comment or ask agent...';
   const popCommentActions = document.createElement('div');
   popCommentActions.className = 'ptx-pdf-popover-actions';
+  const popHighlightBtn = document.createElement('button');
+  popHighlightBtn.type = 'button';
+  popHighlightBtn.className = 'ptx-pdf-highlight-btn';
+  popHighlightBtn.textContent = 'Highlight';
+  popHighlightBtn.title = 'Save a persistent reading highlight (no comment required)';
   const popCancel = document.createElement('button');
   popCancel.textContent = 'Cancel';
   const popSubmit = document.createElement('button');
   popSubmit.className = 'primary';
   popSubmit.textContent = 'Comment';
-  popCommentActions.append(popCancel, popSubmit);
+  popCommentActions.append(popHighlightBtn, popCancel, popSubmit);
 
   const popReplaceSection = document.createElement('div');
   popReplaceSection.className = 'ptx-pdf-popover-section';
@@ -285,7 +297,55 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   popover.append(popHeader, popQuote, popTextarea, popCommentActions, popReplaceSection);
 
-  shell.append(toolbar, banner, workspace, popover);
+  // Minimal PDF context menu (only "Add Comment Here")
+  const contextMenu = document.createElement('div');
+  contextMenu.className = 'ptx-pdf-context-menu';
+  const ctxAddCommentBtn = document.createElement('button');
+  ctxAddCommentBtn.type = 'button';
+  ctxAddCommentBtn.textContent = 'Add Comment Here';
+  contextMenu.appendChild(ctxAddCommentBtn);
+
+  let pendingContextTarget: {
+    clientX: number;
+    clientY: number;
+    sel: Omit<PendingSelectionState, 'requestId' | 'resolved'>;
+  } | null = null;
+
+  function hideContextMenu(): void {
+    contextMenu.style.display = 'none';
+    pendingContextTarget = null;
+  }
+
+  function openContextMenu(
+    clientX: number,
+    clientY: number,
+    sel: Omit<PendingSelectionState, 'requestId' | 'resolved'>,
+  ): void {
+    pendingContextTarget = { clientX, clientY, sel };
+    contextMenu.style.display = 'flex';
+    const left = Math.min(window.innerWidth - 170, Math.max(8, clientX));
+    const top = Math.min(window.innerHeight - 44, Math.max(8, clientY));
+    contextMenu.style.left = `${left}px`;
+    contextMenu.style.top = `${top}px`;
+  }
+
+  ctxAddCommentBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const target = pendingContextTarget;
+    hideContextMenu();
+    if (!target) return;
+    showPopover(target.clientX, target.clientY, target.sel);
+  });
+
+  window.addEventListener('mousedown', (ev) => {
+    const target = ev.target as HTMLElement | null;
+    if (!target?.closest('.ptx-pdf-context-menu')) {
+      hideContextMenu();
+    }
+  });
+  viewport.addEventListener('scroll', hideContextMenu);
+
+  shell.append(toolbar, banner, workspace, popover, contextMenu);
   mountEl.innerHTML = '';
   mountEl.appendChild(shell);
 
@@ -444,25 +504,52 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     clientY: number,
     sel: Omit<PendingSelectionState, 'requestId' | 'resolved'>,
   ): void {
+    hideContextMenu();
     pendingSelection = {
       ...sel,
       requestId: '',
     };
-    popHeader.textContent = sel.isRegionSelection
-      ? `Region Selection (p.${sel.page})`
-      : `Text Selection (p.${sel.page})`;
+    popHeader.textContent = sel.isPointSelection
+      ? `Point Comment (p.${sel.page})`
+      : sel.isRegionSelection
+        ? `Region Selection (p.${sel.page})`
+        : `Text Selection (p.${sel.page})`;
     popQuote.textContent = sel.selectedText
       ? `"${sel.selectedText}"`
-      : `Region box (${Math.round(sel.rects[0]?.w ?? 0)}×${Math.round(sel.rects[0]?.h ?? 0)} pt)`;
+      : sel.isPointSelection && sel.point
+        ? `Pinned location (${Math.round(sel.point.x)}, ${Math.round(sel.point.y)} pt)`
+        : `Region box (${Math.round(sel.rects[0]?.w ?? 0)}×${Math.round(sel.rects[0]?.h ?? 0)} pt)`;
+    popHighlightBtn.style.display =
+      !sel.isRegionSelection && !sel.isPointSelection ? 'inline-block' : 'none';
+    popReplaceSection.style.display = sel.isPointSelection ? 'none' : 'flex';
     const left = Math.min(window.innerWidth - 376, Math.max(12, clientX + 10));
     const top = Math.min(window.innerHeight - 360, Math.max(12, clientY + 12));
     popover.style.left = `${left}px`;
     popover.style.top = `${top}px`;
     popover.style.display = 'flex';
     renderPageOverlays(sel.page);
-    requestResolveForPending();
+    if (!sel.isPointSelection) {
+      requestResolveForPending();
+    }
     popTextarea.focus();
   }
+
+  popHighlightBtn.addEventListener('click', () => {
+    if (
+      !pendingSelection ||
+      pendingSelection.isRegionSelection ||
+      pendingSelection.isPointSelection
+    ) {
+      return;
+    }
+    transport.postMessage({
+      type: 'pdf.createHighlight',
+      page: pendingSelection.page,
+      rects: pendingSelection.rects,
+      ...(pendingSelection.selectedText ? { selectedText: pendingSelection.selectedText } : {}),
+    });
+    hidePopover();
+  });
 
   popCancel.addEventListener('click', hidePopover);
   popSubmit.addEventListener('click', () => {
@@ -475,6 +562,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       rects: pendingSelection.rects,
       ...(pendingSelection.selectedText ? { selectedText: pendingSelection.selectedText } : {}),
       isRegionSelection: pendingSelection.isRegionSelection,
+      ...(pendingSelection.isPointSelection ? { isPointSelection: true } : {}),
+      ...(pendingSelection.point ? { point: pendingSelection.point } : {}),
       body,
     });
     hidePopover();
@@ -483,8 +572,12 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   popReplaceBtn.addEventListener('click', submitDeterministicReplace);
 
   window.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && pendingSelection) {
-      hidePopover();
+    if (ev.key === 'Escape') {
+      if (pendingContextTarget) {
+        hideContextMenu();
+      } else if (pendingSelection) {
+        hidePopover();
+      }
     }
   });
 
@@ -528,6 +621,27 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
             : [{ x: 36, y: 36, w: 28, h: 14 }];
         const pxRects = rects.map((r) => pdfPtRectToViewportPx(r, pState.scale));
 
+        if (pin.isPoint && pin.point) {
+          const ptPx = pdfPtPointToViewportPx(pin.point, pState.scale);
+          const dot = document.createElement('div');
+          dot.className = `ptx-pdf-point-pin${activeFocusId === pin.id ? ' pulse' : ''}`;
+          dot.style.left = `${ptPx.x}px`;
+          dot.style.top = `${ptPx.y}px`;
+          dot.title = `${pin.id}: ${pin.label}`;
+          const tag = document.createElement('span');
+          tag.className = 'ptx-pdf-pin-tag';
+          tag.textContent = pin.id;
+          dot.appendChild(tag);
+          dot.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            activeFocusId = pin.id;
+            renderPageOverlays();
+            renderCardsRail();
+          });
+          pState.overlayEl.appendChild(dot);
+          continue;
+        }
+
         pxRects.forEach((px, idx) => {
           const box = document.createElement('div');
           box.className = `ptx-pdf-pin-box ${pin.kind} ${pin.anchorStatus ?? ''}`;
@@ -538,8 +652,9 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           box.style.top = `${px.y}px`;
           box.style.width = `${Math.max(8, px.w)}px`;
           box.style.height = `${Math.max(8, px.h)}px`;
-          box.title = `${pin.id}: ${pin.label}`;
-          if (idx === 0) {
+          box.title =
+            pin.kind === 'highlight' ? `${pin.id}: Reading highlight` : `${pin.id}: ${pin.label}`;
+          if (idx === 0 && pin.kind !== 'highlight') {
             const tag = document.createElement('span');
             tag.className = 'ptx-pdf-pin-tag';
             tag.textContent = pin.id;
@@ -554,7 +669,9 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
                 relPath: pin.relPath,
                 from: pin.from,
                 to: pin.to,
-                ...(pin.kind === 'comment' ? { commentId: pin.id } : { revisionId: pin.id }),
+                ...(pin.kind === 'comment' || pin.kind === 'highlight'
+                  ? { commentId: pin.id }
+                  : { revisionId: pin.id }),
               });
               return;
             }
@@ -601,8 +718,17 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         }
       }
 
-      // 2. Persistent draft selection highlight + start/end handles while typing (text OR region)
+      // 2. Persistent draft selection highlight + start/end handles while typing (text, region, or point)
       if (pendingSelection && pendingSelection.page === pState.pageNumber) {
+        if (pendingSelection.isPointSelection && pendingSelection.point) {
+          const ptPx = pdfPtPointToViewportPx(pendingSelection.point, pState.scale);
+          const dot = document.createElement('div');
+          dot.className = 'ptx-pdf-point-pin draft';
+          dot.style.left = `${ptPx.x}px`;
+          dot.style.top = `${ptPx.y}px`;
+          pState.overlayEl.appendChild(dot);
+          continue;
+        }
         const draftRects = pendingSelection.rects;
         const pxRects = draftRects.map((r) => pdfPtRectToViewportPx(r, pState.scale));
         for (const px of pxRects) {
@@ -934,6 +1060,90 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         rail.appendChild(card);
       }
     }
+
+    const highlightCards = buildPdfHighlightCards(currentComments, currentOverlays);
+    if (highlightCards.length > 0) {
+      const hlHeader = document.createElement('h3');
+      hlHeader.textContent = `Highlights (${highlightCards.length})`;
+      rail.appendChild(hlHeader);
+
+      for (const hl of highlightCards) {
+        const card = document.createElement('div');
+        card.className = `ptx-pdf-card${activeFocusId === hl.commentId ? ' active' : ''}`;
+
+        const head = document.createElement('div');
+        head.className = 'ptx-pdf-card-head';
+        const title = document.createElement('strong');
+        title.textContent = hl.page ? `${hl.commentId} · p.${hl.page}` : hl.commentId;
+        const badge = document.createElement('span');
+        badge.className = 'ptx-pdf-badge';
+        badge.textContent = 'Highlight';
+        head.append(title, badge);
+
+        const body = document.createElement('div');
+        body.className = 'ptx-pdf-card-body';
+        body.textContent = hl.quotedText ? `"${hl.quotedText}"` : 'PDF highlight';
+
+        const actions = document.createElement('div');
+        actions.className = 'ptx-pdf-card-actions';
+        if (hl.page) {
+          const locBtn = document.createElement('button');
+          locBtn.textContent = 'Locate';
+          locBtn.addEventListener('click', () => scrollToPagePin(hl.page!, hl.commentId));
+          actions.appendChild(locBtn);
+        }
+
+        const promoteBtn = document.createElement('button');
+        promoteBtn.textContent = 'Add Comment';
+        const delBtn = document.createElement('button');
+        delBtn.className = 'ptx-trash-btn';
+        delBtn.title = 'Remove highlight';
+        delBtn.setAttribute('aria-label', 'Remove highlight');
+        delBtn.appendChild(createTrashSvg());
+        delBtn.addEventListener('click', () => {
+          transport.postMessage({ type: 'pdf.commentDelete', commentId: hl.commentId });
+        });
+        actions.append(promoteBtn, delBtn);
+
+        const promoteForm = document.createElement('div');
+        promoteForm.style.display = 'none';
+        promoteForm.style.flexDirection = 'column';
+        promoteForm.style.gap = '4px';
+        const promoteInput = document.createElement('textarea');
+        promoteInput.rows = 2;
+        promoteInput.placeholder = 'Convert highlight into a comment...';
+        const promoteRow = document.createElement('div');
+        promoteRow.className = 'ptx-pdf-popover-actions';
+        const cancelPromote = document.createElement('button');
+        cancelPromote.textContent = 'Cancel';
+        const savePromote = document.createElement('button');
+        savePromote.className = 'primary';
+        savePromote.textContent = 'Convert';
+        promoteRow.append(cancelPromote, savePromote);
+        promoteForm.append(promoteInput, promoteRow);
+
+        promoteBtn.addEventListener('click', () => {
+          promoteForm.style.display = 'flex';
+          promoteInput.focus();
+        });
+        cancelPromote.addEventListener('click', () => {
+          promoteForm.style.display = 'none';
+          promoteInput.value = '';
+        });
+        savePromote.addEventListener('click', () => {
+          const text = promoteInput.value.trim();
+          if (!text) return;
+          transport.postMessage({
+            type: 'pdf.promoteHighlight',
+            commentId: hl.commentId,
+            body: text,
+          });
+        });
+
+        card.append(head, body, actions, promoteForm);
+        rail.appendChild(card);
+      }
+    }
   }
 
   async function renderPdfPages(preserveScroll = false): Promise<void> {
@@ -1145,6 +1355,70 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
             isRegionSelection: false,
           });
         }
+      });
+
+      wrap.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const wrapRect = wrap.getBoundingClientRect();
+        const clickPt = viewportPxPointToPdfPt(
+          { x: ev.clientX - wrapRect.left, y: ev.clientY - wrapRect.top },
+          pageState.scale,
+          pageState.pageWidthPt,
+          pageState.pageHeightPt,
+        );
+
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+          const range = sel.getRangeAt(0);
+          if (wrap.contains(range.commonAncestorContainer)) {
+            const ptRects: PdfRect[] = [];
+            for (const cr of Array.from(range.getClientRects())) {
+              if (cr.width < 2 || cr.height < 2) continue;
+              const clamped = clampRegionRect(
+                viewportPxRectToPdfPt(
+                  {
+                    x: cr.left - wrapRect.left,
+                    y: cr.top - wrapRect.top,
+                    w: cr.width,
+                    h: cr.height,
+                  },
+                  pageState.scale,
+                ),
+                pageState.pageWidthPt,
+                pageState.pageHeightPt,
+                2,
+              );
+              if (clamped) ptRects.push(clamped);
+            }
+            if (isPointNearRects(clickPt, ptRects, 8)) {
+              const extracted = extractSelectedPdfRegion(
+                pageState.textItems,
+                pageState.pageWidthPt,
+                ptRects,
+                sel.toString(),
+              );
+              if (extracted.text && extracted.rects.length > 0) {
+                openContextMenu(ev.clientX, ev.clientY, {
+                  page: pageNo,
+                  rects: extracted.rects,
+                  selectedText: extracted.text,
+                  isRegionSelection: false,
+                  isPointSelection: false,
+                });
+                return;
+              }
+            }
+          }
+        }
+
+        openContextMenu(ev.clientX, ev.clientY, {
+          page: pageNo,
+          rects: [makePointAnchorRect(clickPt, pageState.pageWidthPt, pageState.pageHeightPt)],
+          isRegionSelection: false,
+          isPointSelection: true,
+          point: clickPt,
+        });
       });
 
       renderPageOverlays(pageNo);

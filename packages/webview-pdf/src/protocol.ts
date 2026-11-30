@@ -12,7 +12,7 @@ export type PdfSelectionTool = 'text' | 'region';
 
 export interface PdfOverlayPin {
   id: string;
-  kind: 'comment' | 'revision';
+  kind: 'comment' | 'revision' | 'highlight';
   page: number;
   rects: PdfRect[];
   status: string;
@@ -28,6 +28,8 @@ export interface PdfOverlayPin {
   batchId?: string;
   oversized?: boolean;
   externalSource?: string;
+  isPoint?: boolean;
+  point?: { x: number; y: number };
 }
 
 export type PdfHostToWebviewMessage =
@@ -121,8 +123,17 @@ export type PdfWebviewToHostMessage =
       rects: PdfRect[];
       selectedText?: string;
       isRegionSelection: boolean;
+      isPointSelection?: boolean;
+      point?: { x: number; y: number };
       body: string;
     }
+  | {
+      type: 'pdf.createHighlight';
+      page: number;
+      rects: PdfRect[];
+      selectedText?: string;
+    }
+  | { type: 'pdf.promoteHighlight'; commentId: string; body: string }
   | { type: 'pdf.commentReply'; commentId: string; body: string }
   | { type: 'pdf.commentEdit'; commentId: string; body: string }
   | { type: 'pdf.commentDelete'; commentId: string }

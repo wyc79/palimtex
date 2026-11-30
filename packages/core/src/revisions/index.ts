@@ -20,18 +20,22 @@ import {
   type RoundRecord,
 } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
+import { isActionableComment, isHighlightComment } from '../browser.js';
 import { applyOps, rangesOverlap, validateOp, type SourceOp } from '../source/ops.js';
 import type {
   AssetOp,
   BatchConflict,
   BatchOrigin,
   Comment,
+  CommentAnnotationKind,
   CommentReply,
   CommentStatus,
   ExternalPdfAnnotationProvenance,
   Revision,
   RevisionBatch,
 } from './types.js';
+
+export { isActionableComment, isHighlightComment };
 
 export type {
   AssetOp,
@@ -42,6 +46,7 @@ export type {
   BatchProvenance,
   BatchStatus,
   Comment,
+  CommentAnnotationKind,
   CommentReply,
   CommentStatus,
   ExternalPdfAnnotationProvenance,
@@ -177,6 +182,7 @@ export type CreateCommentAnchorInput =
 
 export interface CreateCommentInput {
   body: string;
+  annotationKind?: CommentAnnotationKind;
   roundId?: string;
   anchor: CreateCommentAnchorInput;
   supersedesCommentIds?: string[];
@@ -186,7 +192,8 @@ export interface CreateCommentInput {
 }
 
 export function createComment(root: string, actor: EventActor, input: CreateCommentInput): Comment {
-  if (!input.body.trim()) {
+  const annotationKind: CommentAnnotationKind = input.annotationKind ?? 'comment';
+  if (annotationKind !== 'highlight' && !input.body.trim()) {
     throw new ReviewError('EMPTY_COMMENT_BODY', 'Comment body cannot be empty');
   }
 
@@ -269,8 +276,9 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
       createdComment = {
         commentId,
         roundId,
+        ...(annotationKind === 'highlight' ? { annotationKind: 'highlight' } : {}),
         anchor,
-        body: input.body,
+        body: annotationKind === 'highlight' ? (input.body ?? '') : input.body,
         author: actor,
         status: 'open',
         replies: [],
@@ -435,6 +443,40 @@ export function editComment(
         type: 'comment.edited',
         at,
         payload: { commentId, body },
+      },
+    ];
+  });
+
+  return readCurrentState(root).comments.get(commentId)!;
+}
+
+/**
+ * Promote a reading highlight annotation into an actionable review comment.
+ */
+export function promoteHighlightToComment(
+  root: string,
+  actor: EventActor,
+  commentId: string,
+  body: string,
+): Comment {
+  if (!body.trim()) {
+    throw new ReviewError('EMPTY_COMMENT_BODY', 'Comment body cannot be empty');
+  }
+
+  transact(root, actor, (state) => {
+    const existing = state.comments.get(commentId);
+    if (!existing) {
+      throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${commentId}`);
+    }
+    if (existing.status === 'deleted') {
+      throw new ReviewError('COMMENT_DELETED', `Cannot promote deleted comment: ${commentId}`);
+    }
+    const at = new Date().toISOString();
+    return [
+      {
+        type: 'comment.edited',
+        at,
+        payload: { commentId, body: body.trim(), annotationKind: 'comment' },
       },
     ];
   });
@@ -855,6 +897,91 @@ export function supersedeRevision(
   };
 }
 
+/**
+ * Amend an active pending/draft/conflicting revision (including agent proposals) while preserving
+ * its original baseline, provenance, comment associations, dependencies, and superseded audit trail.
+ * Refuses to overwrite settled historical (`accepted`, `rejected`, `superseded`) revisions.
+ */
+export function amendPendingRevision(
+  root: string,
+  actor: EventActor,
+  revisionId: string,
+  input: {
+    sourceOps: SourceOp[];
+    explanation?: string;
+    reason?: string;
+  },
+): { supersededRevisionId: string; batch: RevisionBatch; revision: Revision } {
+  let result:
+    { supersededRevisionId: string; batch: RevisionBatch; revision: Revision } | undefined;
+
+  transact(root, actor, (state) => {
+    const oldRev = state.revisions.get(revisionId);
+    if (!oldRev) {
+      throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${revisionId}`);
+    }
+    if (
+      oldRev.status !== 'pending' &&
+      oldRev.status !== 'draft' &&
+      oldRev.status !== 'conflicting'
+    ) {
+      throw new ReviewError(
+        'INVALID_REVISION_STATE',
+        `Cannot amend revision ${revisionId} in status ${oldRev.status}; historical revisions are immutable`,
+      );
+    }
+
+    const oldBatch = state.batches.get(oldRev.batchId);
+    const at = new Date().toISOString();
+    const built = buildProposedDrafts(
+      root,
+      actor,
+      state,
+      {
+        batchName: oldBatch?.name ?? `Amended ${revisionId}`,
+        roundId: oldRev.roundId ?? oldBatch?.roundId,
+        origin: oldBatch?.origin ?? 'manual_suggesting',
+        agentName: oldBatch?.provenance.agentName,
+        sessionId: oldBatch?.provenance.sessionId,
+        instruction: oldBatch?.provenance.instruction,
+        revisions: [
+          {
+            commentIds: [...oldRev.commentIds],
+            ...(oldRev.groupId ? { groupId: oldRev.groupId } : {}),
+            dependsOnRevisionIds: [...oldRev.dependsOnRevisionIds],
+            citedHistoryIds: [...oldRev.citedHistoryIds],
+            sourceOps: input.sourceOps,
+            assetOps: [...oldRev.assetOps],
+            explanation: input.explanation?.trim() || oldRev.explanation || `Amended ${revisionId}`,
+          },
+        ],
+      },
+      at,
+    );
+
+    const newRev = built.revisions[0]!;
+    result = {
+      supersededRevisionId: revisionId,
+      batch: built.batch,
+      revision: newRev,
+    };
+
+    const supersedeDraft: EventDraft = {
+      type: 'revision.superseded',
+      at,
+      payload: {
+        revisionId,
+        supersededByRevisionIds: [newRev.revisionId],
+        reason: input.reason ?? 'Amended pending proposal',
+      },
+    };
+
+    return [supersedeDraft, ...built.drafts];
+  });
+
+  return result!;
+}
+
 export function detectRevisionConflicts(revisions: Revision[]): BatchConflict[] {
   const active = revisions.filter(
     (r) => r.status === 'draft' || r.status === 'pending' || r.status === 'conflicting',
@@ -896,10 +1023,7 @@ export function detectRevisionConflicts(revisions: Revision[]): BatchConflict[] 
 export function detectOverlappingComments(comments: Comment[]): BatchConflict[] {
   const active = comments.filter(
     (c) =>
-      (c.status === 'open' ||
-        c.status === 'needs_clarification' ||
-        c.status === 'proposed' ||
-        c.status === 'reopened') &&
+      isActionableComment(c) &&
       c.anchor.current.relPath !== undefined &&
       c.anchor.current.from !== undefined &&
       c.anchor.current.to !== undefined,

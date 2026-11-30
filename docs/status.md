@@ -1,7 +1,7 @@
 # PalimTeX Status
 
-**Current Milestone:** M3 Complete (VS Code Extension MVP Feature-Complete) & M4 Complete (Headless & Contract Verified) — **M5 Next** (Hardening, Packaging & End-to-End Demo)  
-**Latest Verified Run:** `npm run check` (`tsc -p tsconfig.json`, `eslint .`, `prettier --check .`, `vitest run`: **24 test files, 117 tests passing**, `13.09s`) + `npm run build` (`extension.cjs`, `webview-doc.js`, `webview-doc.css`, `webview-pdf.js`, `webview-pdf.css`, `webview-pdf.worker.mjs`, `webview-sidebar.js`, `webview-sidebar.css`).
+**Current Milestone:** M3 Complete (VS Code Extension MVP + Structured LaTeX Commands & PDF Highlight/Context UX Polish) & M4 Complete (Headless & Contract Verified) — **M5 Next** (Hardening, Packaging & End-to-End Demo)  
+**Latest Verified Run:** Updated with structured backslash LaTeX command composition, shared Citation/Reference Picker (`parseBibtexEntries`, `discoverProjectBibliography`, `discoverProjectLabels`, `amendPendingRevision`), and PDF one-click Highlights + minimal `Add Comment Here` context menu (`npm run build && npm run format && npm run check`).
 
 ## Milestones & Tasks
 

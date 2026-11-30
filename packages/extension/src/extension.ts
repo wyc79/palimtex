@@ -8,6 +8,8 @@ import {
   type ProjectedState,
   type SourceOp,
   acceptRevisions,
+  amendPendingRevision,
+  buildLatexProjectIndex,
   completeRound,
   consolidateNestedPalimtex,
   createComment,
@@ -462,6 +464,12 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       imageUris[rawTarget] = webview.asWebviewUri(vscode.Uri.file(absPath)).toString();
     }
     const inputContents = resolveDocumentTableInputs(projectRoot, document.uri.fsPath, text);
+    let latexIndex: ReturnType<typeof buildLatexProjectIndex> | undefined;
+    try {
+      latexIndex = buildLatexProjectIndex(projectRoot);
+    } catch {
+      latexIndex = undefined;
+    }
 
     return {
       type: 'document.load',
@@ -478,6 +486,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       imageUris,
       ...(Object.keys(inputContents).length > 0 ? { inputContents } : {}),
       renderOutputDir: resolveConfiguredRenderOutputDir(projectRoot),
+      ...(latexIndex ? { latexIndex } : {}),
     };
   }
 
@@ -750,6 +759,22 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           case 'revision.reject':
             rejectRevision(projectRoot, actor, msg.revisionId, msg.reason);
             this.broadcastState(projectRoot);
+            break;
+          case 'revision.amend':
+            amendPendingRevision(projectRoot, actor, msg.revisionId, {
+              sourceOps: msg.sourceOps,
+              explanation: msg.explanation,
+              reason: msg.reason,
+            });
+            this.broadcastState(projectRoot);
+            break;
+          case 'latex.requestIndex':
+            try {
+              const index = buildLatexProjectIndex(projectRoot);
+              void webviewPanel.webview.postMessage({ type: 'latex.index', index });
+            } catch {
+              // Ignore index refresh failure on malformed projects
+            }
             break;
           case 'batch.accept': {
             const state = readCurrentState(projectRoot);

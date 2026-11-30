@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import {
   type ProjectedState,
   type ResolvedPdfTarget,
+  isHighlightComment,
   resolveSourceOffsetsToPdfBoxes,
 } from '@palimtex/core';
 import type { PdfOverlayPin } from '@palimtex/webview-pdf';
@@ -79,9 +80,12 @@ export function resolvePdfOverlaysForState(opts: ResolveOverlaysOptions): PdfOve
 
     if (!page || !rects || rects.length === 0) continue;
 
+    const isPoint = Boolean(storedPdf?.isPoint);
+    const point = storedPdf?.point;
+
     pins.push({
       id: comment.commentId,
-      kind: 'comment',
+      kind: isHighlightComment(comment) ? 'highlight' : 'comment',
       page,
       rects,
       status: comment.status,
@@ -94,6 +98,8 @@ export function resolvePdfOverlaysForState(opts: ResolveOverlaysOptions): PdfOve
       ...(from !== undefined ? { from } : {}),
       ...(to !== undefined ? { to } : {}),
       oversized,
+      ...(isPoint ? { isPoint: true } : {}),
+      ...(point ? { point } : {}),
       ...(comment.externalPdfProvenance
         ? {
             externalSource: `${comment.externalPdfProvenance.sourcePdfFileName} (${comment.externalPdfProvenance.subtype})`,

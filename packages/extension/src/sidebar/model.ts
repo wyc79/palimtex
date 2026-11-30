@@ -8,6 +8,7 @@ import {
   detectOverlappingComments,
   detectRevisionConflicts,
   formatRevisionDiff,
+  isHighlightComment,
   readCurrentState,
   searchHistory,
   verifyProject,
@@ -111,7 +112,9 @@ export function buildSidebarSnapshot(
   const activeRound =
     (state.activeRoundId ? state.rounds.get(state.activeRoundId) : undefined) ?? null;
 
-  const allComments = [...state.comments.values()].filter((c) => c.status !== 'deleted');
+  const allComments = [...state.comments.values()].filter(
+    (c) => c.status !== 'deleted' && !isHighlightComment(c),
+  );
   const openComments = allComments
     .filter((c) => c.status !== 'resolved' && c.status !== 'superseded')
     .map(toSidebarComment);

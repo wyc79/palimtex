@@ -40,3 +40,36 @@ export {
   type SourceOpKind,
   type ValidateOpResult,
 } from './source/index.js';
+export type { CommentAnnotationKind } from './revisions/types.js';
+
+export function isHighlightComment(c: { annotationKind?: 'comment' | 'highlight' }): boolean {
+  return c.annotationKind === 'highlight';
+}
+
+export function isActionableComment(c: {
+  annotationKind?: 'comment' | 'highlight';
+  status: string;
+}): boolean {
+  return (
+    !isHighlightComment(c) &&
+    c.status !== 'resolved' &&
+    c.status !== 'superseded' &&
+    c.status !== 'deleted'
+  );
+}
+export {
+  formatCitationCommand,
+  formatCitationDisplay,
+  formatReferenceCommand,
+  parseBibtexEntries,
+  parseCitationCommand,
+  parseReferenceCommand,
+  searchBibEntries,
+  searchLabelEntries,
+  type BibEntry,
+  type LabelEntry,
+  type LatexPackageInfo,
+  type LatexProjectIndex,
+  type ParsedCitationCommand,
+  type ParsedReferenceCommand,
+} from './latex/commands.js';

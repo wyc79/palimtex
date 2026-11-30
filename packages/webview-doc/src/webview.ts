@@ -3,8 +3,27 @@ import './styles.css';
 import type { Node as PMNode } from 'prosemirror-model';
 import { EditorState, Plugin, PluginKey, TextSelection } from 'prosemirror-state';
 import { DecorationSet, EditorView, type NodeView } from 'prosemirror-view';
-import type { BatchConflict, Comment, Revision, RevisionBatch } from '@palimtex/core';
-import { makeOp, tokenizeInline } from '@palimtex/core/browser';
+import type {
+  BatchConflict,
+  Comment,
+  LatexProjectIndex,
+  Revision,
+  RevisionBatch,
+} from '@palimtex/core';
+import {
+  formatCitationDisplay,
+  isActionableComment,
+  makeOp,
+  parseCitationCommand,
+  parseReferenceCommand,
+  tokenizeInline,
+} from '@palimtex/core/browser';
+import type { LatexCommandDef } from './command-catalog.js';
+import {
+  CommandCompositionController,
+  createCommandCompositionPlugin,
+  setCommandCompositionPreedit,
+} from './command-composition.js';
 import {
   createImeCompositionGuard,
   createNativeEditingPlugins,
@@ -14,6 +33,8 @@ import {
   toggleUnderlineCommand,
   undo,
 } from './editing.js';
+import { createParameterPicker } from './parameter-picker.js';
+import { type DocSnippetEditor, createDocSnippetEditor } from './snippet-editor.js';
 import {
   createInlineAtomNodeViews,
   renderKatexPrepared,
@@ -1074,11 +1095,17 @@ export function mountDocumentWebview(container: HTMLElement): void {
   popBtnRow.append(popCommentBtn, popDictateBtn, popCloseBtn);
   popover.append(popPreview, popCommentBox, popBtnRow);
 
-  shell.append(toolbar, conflictBanner, figureDialog, workspace, popover);
+  // Floating backslash command completion menu & shared parameter picker
+  const cmdMenu = document.createElement('div');
+  cmdMenu.className = 'palimtex-cmd-menu';
+  const parameterPicker = createParameterPicker(shell);
+
+  shell.append(toolbar, conflictBanner, figureDialog, workspace, popover, cmdMenu);
   container.appendChild(shell);
 
   let currentRelPath = '';
   let currentSource = '';
+  let currentBaseSha256 = '';
   let currentMode: EditorMode = 'suggesting';
   let currentViewMode: ViewMode = 'redline';
   let currentProj: ProjectionResult = projectLatexToDoc('');
@@ -1088,9 +1115,21 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let currentConflicts: BatchConflict[] = [];
   let currentImageUris: Record<string, string> = {};
   let currentInputContents: Record<string, { relPath: string; text: string }> = {};
+  let currentLatexIndex: LatexProjectIndex = {
+    bibEntries: [],
+    registeredBibFiles: [],
+    unregisteredBibFiles: [],
+    duplicateKeys: {},
+    labels: [],
+    packages: { packages: [], citationPackage: 'standard', citationStyle: 'numeric' },
+  };
   let currentSelection: ResolvedSelectionRange | null = null;
   let activeCommentId: string | null = null;
   let editingCommentId: string | null = null;
+  let editingRevisionId: string | null = null;
+  let activeSnippetEditor: DocSnippetEditor | null = null;
+  let pendingRestoreOffset: number | null = null;
+  let pendingRestoreFocus = false;
   let previewCommentRange: PreviewCommentRange | null = null;
   let draggingHandle: { commentId: string; fixedEdge: number } | null = null;
   let isPointerDraggingInEditor = false;
@@ -1102,6 +1141,388 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let needsResyncAfterUpdate = false;
   let imeCompStartPos: number | null = null;
   const ime = createImeCompositionGuard();
+  const cmdController = new CommandCompositionController({
+    mode: currentMode,
+    packages: currentLatexIndex.packages,
+  });
+  let cmdTarget:
+    | {
+        kind: 'main';
+      }
+    | {
+        kind: 'snippet';
+        snippetEditor: DocSnippetEditor;
+        snippetView: EditorView;
+      }
+    | null = null;
+
+  const getCitationDisplayLabel = (keys: string[], raw: string): string =>
+    formatCitationDisplay(keys, raw, currentLatexIndex);
+
+  const cancelCommandComposition = () => {
+    const activeTarget = cmdTarget;
+    cmdTarget = null;
+    cmdController.cancel();
+    cmdMenu.style.display = 'none';
+    if (activeTarget?.kind === 'main' && viewReady) {
+      setCommandCompositionPreedit(view, { active: false, pmFrom: 0, query: '' });
+    } else if (activeTarget?.kind === 'snippet') {
+      setCommandCompositionPreedit(activeTarget.snippetView, {
+        active: false,
+        pmFrom: 0,
+        query: '',
+      });
+    }
+  };
+
+  const commitSourceRangeCommand = (
+    from: number,
+    to: number,
+    latex: string,
+    explanation: string,
+  ) => {
+    if (!currentRelPath || currentMode === 'reviewing') return;
+    const opKind = from === to ? 'insert' : latex.length === 0 ? 'delete' : 'replace';
+    const op = makeOp(currentSource, currentRelPath, from, to, latex, opKind);
+    if (currentMode === 'editing') {
+      pendingRestoreOffset = from + latex.length;
+      pendingRestoreFocus = true;
+      vscode?.postMessage({ type: 'edit.applyOps', ops: [op] });
+    } else if (currentMode === 'suggesting') {
+      flushSuggestingNow();
+      vscode?.postMessage({
+        type: 'suggest.propose',
+        batchName: `${explanation} in ${currentRelPath}`,
+        revisions: [{ sourceOps: [op], explanation }],
+      });
+    }
+  };
+
+  const openCommandParameterEditor = (
+    cmd: LatexCommandDef,
+    anchor: NonNullable<ReturnType<CommandCompositionController['getState']>['anchor']>,
+    target: NonNullable<typeof cmdTarget>,
+    anchorRect: { left: number; right: number; top: number; bottom: number },
+    preservedParams?: Record<string, unknown>,
+  ) => {
+    cmdMenu.style.display = 'none';
+    if (target.kind === 'main' && viewReady) {
+      setCommandCompositionPreedit(view, { active: false, pmFrom: 0, query: '' });
+    } else if (target.kind === 'snippet') {
+      setCommandCompositionPreedit(target.snippetView, { active: false, pmFrom: 0, query: '' });
+    }
+
+    const commitParamOutput = (latex: string, explanation: string) => {
+      if (target.kind === 'snippet') {
+        cmdTarget = null;
+        cmdController.cancel();
+        target.snippetEditor.replaceSpanWithLatex(anchor.pmFrom, anchor.pmTo, latex);
+        return;
+      }
+      const reval = cmdController.revalidateAnchor(currentSource, currentBaseSha256);
+      cmdTarget = null;
+      cmdController.cancel();
+      if (!reval.ok) {
+        showErrorBanner(reval.reason);
+        return;
+      }
+      commitSourceRangeCommand(reval.from, reval.to, latex, explanation);
+    };
+
+    const handleGoBack = (draft?: Record<string, unknown>) => {
+      cmdController.goBackToCommands(draft);
+      renderCommandMenu(anchorRect, target);
+      if (target.kind === 'main') {
+        setCommandCompositionPreedit(view, {
+          active: true,
+          pmFrom: anchor.pmFrom,
+          query: cmdController.getState().query,
+        });
+        view.focus();
+      } else {
+        setCommandCompositionPreedit(target.snippetView, {
+          active: true,
+          pmFrom: anchor.pmFrom,
+          query: cmdController.getState().query,
+        });
+        target.snippetView.focus();
+      }
+    };
+
+    if (cmd.paramKind === 'citation') {
+      const savedKeys = Array.isArray(preservedParams?.keys)
+        ? (preservedParams.keys as string[])
+        : [];
+      const savedCmd =
+        typeof preservedParams?.command === 'string' ? preservedParams.command : cmd.cmdKey;
+      parameterPicker.open(
+        {
+          kind: 'citation',
+          title: `Citation (${cmd.latexName})`,
+          command: savedCmd,
+          keys: savedKeys,
+          prenote: typeof preservedParams?.prenote === 'string' ? preservedParams.prenote : '',
+          postnote: typeof preservedParams?.postnote === 'string' ? preservedParams.postnote : '',
+          canGoBack: true,
+          index: currentLatexIndex,
+          onConfirm: ({ latex }) => commitParamOutput(latex, `Insert ${cmd.latexName}`),
+          onBack: (draft) => handleGoBack(draft),
+          onCancel: cancelCommandComposition,
+        },
+        anchorRect,
+      );
+      return;
+    }
+
+    if (cmd.paramKind === 'reference') {
+      const savedCmd =
+        typeof preservedParams?.command === 'string' ? preservedParams.command : cmd.cmdKey;
+      parameterPicker.open(
+        {
+          kind: 'reference',
+          title: `Reference (${cmd.latexName})`,
+          command: savedCmd,
+          target: typeof preservedParams?.target === 'string' ? preservedParams.target : '',
+          canGoBack: true,
+          index: currentLatexIndex,
+          onConfirm: ({ latex }) => commitParamOutput(latex, `Insert ${cmd.latexName}`),
+          onBack: (draft) => handleGoBack(draft),
+          onCancel: cancelCommandComposition,
+        },
+        anchorRect,
+      );
+      return;
+    }
+
+    if (cmd.paramKind === 'environment') {
+      parameterPicker.open(
+        {
+          kind: 'environment',
+          canGoBack: true,
+          onConfirmEnv: (env, latex) => {
+            if (env === 'figure' && target.kind === 'main') {
+              cancelCommandComposition();
+              flushSuggestingNow();
+              figureDialog.style.display = 'flex';
+              vscode?.postMessage({ type: 'images.list' });
+              return;
+            }
+            const resolvedLatex =
+              latex ||
+              `\\begin{figure}[t]\n\\centering\n\\includegraphics[width=\\linewidth]{figure.png}\n\\caption{Caption}\n\\end{figure}`;
+            commitParamOutput(resolvedLatex, `Insert \\begin{${env}}`);
+          },
+          onBack: () => handleGoBack(),
+          onCancel: cancelCommandComposition,
+        },
+        anchorRect,
+      );
+      return;
+    }
+
+    const placeholderMap: Record<string, string> = {
+      footnote: 'Footnote text...',
+      label: 'Label key (e.g. sec:intro, eq:loss)...',
+      section: 'Heading title...',
+    };
+    parameterPicker.open(
+      {
+        kind: 'text',
+        command: cmd.cmdKey,
+        title: `Insert ${cmd.latexName}`,
+        placeholder: placeholderMap[cmd.paramKind ?? 'footnote'] ?? 'Parameter value...',
+        initialValue:
+          typeof preservedParams?.value === 'string'
+            ? preservedParams.value
+            : anchor.quote && anchor.hasSelection
+              ? anchor.quote
+              : '',
+        canGoBack: true,
+        formatLatex: (val) => `${cmd.latexName}{${val.trim()}}`,
+        onConfirm: ({ latex }) => commitParamOutput(latex, `Insert ${cmd.latexName}`),
+        onBack: (draft) => handleGoBack(draft),
+        onCancel: cancelCommandComposition,
+      },
+      anchorRect,
+    );
+  };
+
+  const executeConfirmedCommandResult = (
+    confirmed: ReturnType<CommandCompositionController['confirmCommand']>,
+    target: NonNullable<typeof cmdTarget>,
+    anchorRect: { left: number; right: number; top: number; bottom: number },
+  ) => {
+    if (confirmed.kind === 'none') {
+      renderCommandMenu(anchorRect, target);
+      return;
+    }
+    if (confirmed.kind === 'commit_direct') {
+      const { command, anchor } = confirmed;
+      cancelCommandComposition();
+      const targetView = target.kind === 'snippet' ? target.snippetView : view;
+      if (command.id === 'backslash') {
+        if (target.kind === 'snippet') {
+          target.snippetEditor.replaceSpanWithLatex(anchor.pmFrom, anchor.pmTo, '\\');
+        } else {
+          const reval = locateRebasedOrOriginal(anchor);
+          if (!reval.ok) {
+            showErrorBanner(reval.reason);
+            return;
+          }
+          commitSourceRangeCommand(reval.from, reval.to, '\\', 'Insert backslash');
+        }
+        return;
+      }
+      if (command.id === 'textbf') toggleBoldCommand(targetView.state, targetView.dispatch);
+      else if (command.id === 'textit' || command.id === 'emph') {
+        toggleItalicCommand(targetView.state, targetView.dispatch);
+      } else if (command.id === 'underline') {
+        toggleUnderlineCommand(targetView.state, targetView.dispatch);
+      }
+      targetView.focus();
+      return;
+    }
+
+    openCommandParameterEditor(
+      confirmed.command,
+      confirmed.anchor,
+      target,
+      anchorRect,
+      confirmed.preservedParams,
+    );
+  };
+
+  const locateRebasedOrOriginal = (
+    snap: NonNullable<ReturnType<CommandCompositionController['getState']>['anchor']>,
+  ) => {
+    const tmp = new CommandCompositionController();
+    tmp.start(snap);
+    return tmp.revalidateAnchor(currentSource, currentBaseSha256);
+  };
+
+  const renderCommandMenu = (
+    anchorRect: { left: number; right: number; top: number; bottom: number },
+    target: NonNullable<typeof cmdTarget>,
+  ) => {
+    const state = cmdController.getState();
+    if (state.stage !== 'composing' || !state.anchor) {
+      cmdMenu.style.display = 'none';
+      return;
+    }
+
+    cmdMenu.innerHTML = '';
+    if (state.candidates.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'palimtex-picker-muted';
+      empty.style.padding = '6px 8px';
+      empty.textContent = `No matching command for "\\${state.query}" (Esc to cancel)`;
+      cmdMenu.appendChild(empty);
+    } else {
+      state.candidates.forEach((cmd, idx) => {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = `palimtex-cmd-menu-item${idx === state.selectedIndex ? ' active' : ''}`;
+        const mainCol = document.createElement('div');
+        mainCol.className = 'palimtex-cmd-menu-main';
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'palimtex-cmd-menu-name';
+        nameSpan.textContent = cmd.latexName;
+        const descSpan = document.createElement('span');
+        descSpan.className = 'palimtex-cmd-menu-desc';
+        descSpan.textContent = cmd.description;
+        mainCol.append(nameSpan, descSpan);
+        item.appendChild(mainCol);
+        if (cmd.paramHint) {
+          const badge = document.createElement('span');
+          badge.className = 'palimtex-cmd-menu-badge';
+          badge.textContent = cmd.paramHint;
+          item.appendChild(badge);
+        }
+        item.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
+        });
+        item.addEventListener('click', () => {
+          cmdController.setSelectedIndex(idx);
+          const confirmed = cmdController.confirmCommand(cmd);
+          executeConfirmedCommandResult(confirmed, target, anchorRect);
+        });
+        cmdMenu.appendChild(item);
+      });
+    }
+
+    cmdMenu.style.visibility = 'hidden';
+    cmdMenu.style.display = 'flex';
+    const left = Math.min(window.innerWidth - 332, Math.max(12, anchorRect.left));
+    const h = cmdMenu.offsetHeight || 220;
+    let top = anchorRect.bottom + 6;
+    if (top + h > window.innerHeight - 12) {
+      top = Math.max(48, anchorRect.top - h - 6);
+    }
+    cmdMenu.style.left = `${left}px`;
+    cmdMenu.style.top = `${top}px`;
+    cmdMenu.style.visibility = 'visible';
+  };
+
+  const handleCommandKeyEvent = (
+    key: 'type' | 'backspace' | 'up' | 'down' | 'confirm' | 'escape',
+    char?: string,
+  ) => {
+    if (!cmdTarget) return;
+    const state = cmdController.getState();
+    if (state.stage !== 'composing' || !state.anchor) return;
+    const target = cmdTarget;
+    const targetView = target.kind === 'snippet' ? target.snippetView : view;
+    const coords = targetView.coordsAtPos(state.anchor.pmFrom);
+    const anchorRect = {
+      left: coords.left,
+      right: coords.right,
+      top: coords.top,
+      bottom: coords.bottom,
+    };
+
+    if (key === 'escape') {
+      cancelCommandComposition();
+      return;
+    }
+    if (key === 'up') {
+      cmdController.moveSelection(-1);
+      renderCommandMenu(anchorRect, target);
+      return;
+    }
+    if (key === 'down') {
+      cmdController.moveSelection(1);
+      renderCommandMenu(anchorRect, target);
+      return;
+    }
+    if (key === 'backspace') {
+      if (state.query.length === 0) {
+        cancelCommandComposition();
+        return;
+      }
+      const next = cmdController.setQuery(state.query.slice(0, -1));
+      setCommandCompositionPreedit(targetView, {
+        active: true,
+        pmFrom: next.anchor!.pmFrom,
+        query: next.query,
+      });
+      renderCommandMenu(anchorRect, target);
+      return;
+    }
+    if (key === 'type' && char) {
+      const next = cmdController.setQuery(state.query + char);
+      setCommandCompositionPreedit(targetView, {
+        active: true,
+        pmFrom: next.anchor!.pmFrom,
+        query: next.query,
+      });
+      renderCommandMenu(anchorRect, target);
+      return;
+    }
+    if (key === 'confirm') {
+      const confirmed = cmdController.confirmCommand();
+      executeConfirmedCommandResult(confirmed, target, anchorRect);
+    }
+  };
 
   const syncViewModeClass = () => {
     editorHost.classList.toggle('palimtex-view-clean', currentViewMode === 'clean_proposed');
@@ -1137,8 +1558,272 @@ export function mountDocumentWebview(container: HTMLElement): void {
     });
   };
 
+  const buildCompositionSnapshot = (
+    targetView: EditorView,
+    from: number,
+    to: number,
+    proj: ProjectionResult | null,
+    sourceText: string,
+    relPath: string,
+    baseSha: string,
+  ) => {
+    let sourceFrom = 0;
+    let sourceTo = 0;
+    let blockId = '';
+    if (proj && sourceText !== undefined) {
+      if (to > from) {
+        const mapped = resolveSelectionToSourceRange(
+          proj,
+          sourceText,
+          relPath,
+          from,
+          to,
+          targetView.state.doc,
+        );
+        if (mapped) {
+          sourceFrom = mapped.from;
+          sourceTo = mapped.to;
+          blockId = mapped.blockId;
+        }
+      } else {
+        const mappedOffset = resolvePmPosToSourceOffset(proj, from, targetView.state.doc);
+        if (mappedOffset !== null) {
+          sourceFrom = mappedOffset;
+          sourceTo = mappedOffset;
+        }
+      }
+    }
+    const $from = targetView.state.doc.resolve(from);
+    const parentType = $from.parent.type.name;
+    return {
+      pmFrom: from,
+      pmTo: to,
+      sourceFrom,
+      sourceTo,
+      quote: sourceText.slice(sourceFrom, sourceTo),
+      prefix: sourceText.slice(Math.max(0, sourceFrom - 40), sourceFrom),
+      suffix: sourceText.slice(sourceTo, Math.min(sourceText.length, sourceTo + 40)),
+      relPath,
+      baseSha256: baseSha,
+      hasSelection: to > from,
+      atBlockStart: $from.parentOffset === 0,
+      insideHeadingOrCaption: parentType === 'heading' || parentType === 'caption_block',
+      blockId,
+    };
+  };
+
+  const handleMainAtomActivate = (
+    node: PMNode,
+    dom: HTMLElement,
+    getPos: () => number | undefined,
+  ) => {
+    const pos = getPos();
+    if (pos === undefined || !currentRelPath) return;
+    const raw = String(node.attrs.raw ?? '');
+    const anchorRect = dom.getBoundingClientRect();
+
+    if (currentMode === 'reviewing') {
+      showErrorBanner(
+        'Cannot edit citations or references in Reviewing mode; switch to Suggesting or Editing mode.',
+      );
+      return;
+    }
+
+    const pendingMark = node.marks.find((m) => m.type.name === 'pending_insert');
+    const pendingRevId = pendingMark ? String(pendingMark.attrs.revisionId ?? '') : '';
+    if (pendingRevId && !pendingRevId.startsWith('DRAFT-')) {
+      const targetRev = currentRevisions.find((r) => r.revisionId === pendingRevId);
+      const targetOp = targetRev?.sourceOps.length === 1 ? targetRev.sourceOps[0] : undefined;
+      if (targetRev && targetOp && targetOp.replacement.includes(raw)) {
+        const openPendingFallback = () => {
+          editingRevisionId = targetRev.revisionId;
+          refreshCardsRail();
+        };
+        const commitPendingAtomReplacement = (newLatex: string) => {
+          const nextReplacement = targetOp.replacement.replace(raw, newLatex);
+          if (nextReplacement === targetOp.replacement) return;
+          vscode?.postMessage({
+            type: 'revision.amend',
+            revisionId: targetRev.revisionId,
+            sourceOps: [{ ...targetOp, replacement: nextReplacement }],
+            explanation: targetRev.explanation,
+            reason: 'Updated citation/reference in pending proposal',
+          });
+        };
+        if (node.type.name === 'citation_chip') {
+          const parsed = parseCitationCommand(raw);
+          if (!parsed) {
+            openPendingFallback();
+            return;
+          }
+          parameterPicker.open(
+            {
+              kind: 'citation',
+              title: `Edit Pending Citation (${targetRev.revisionId})`,
+              command: parsed.command,
+              starred: parsed.starred,
+              keys: parsed.keys,
+              prenote: parsed.prenote,
+              postnote: parsed.postnote,
+              rawLatex: raw,
+              confirmLabel: 'Update Proposal',
+              allowRawFallback: true,
+              index: currentLatexIndex,
+              onConfirm: ({ latex }) => commitPendingAtomReplacement(latex),
+              onRawFallback: openPendingFallback,
+            },
+            anchorRect,
+          );
+          return;
+        }
+        if (node.type.name === 'ref_chip') {
+          const parsed = parseReferenceCommand(raw);
+          if (!parsed) {
+            openPendingFallback();
+            return;
+          }
+          parameterPicker.open(
+            {
+              kind: 'reference',
+              title: `Edit Pending Reference (${targetRev.revisionId})`,
+              command: parsed.command,
+              target: parsed.target,
+              rawLatex: raw,
+              confirmLabel: 'Update Proposal',
+              allowRawFallback: true,
+              index: currentLatexIndex,
+              onConfirm: ({ latex }) => commitPendingAtomReplacement(latex),
+              onRawFallback: openPendingFallback,
+            },
+            anchorRect,
+          );
+          return;
+        }
+      }
+    }
+
+    const mapped = resolveSelectionToSourceRange(
+      currentProj,
+      currentSource,
+      currentRelPath,
+      pos,
+      pos + node.nodeSize,
+      view.state.doc,
+    );
+    if (!mapped || currentSource.slice(mapped.from, mapped.to) !== raw) {
+      if (mapped) {
+        vscode?.postMessage({
+          type: 'source.jumpToOffset',
+          relPath: currentRelPath,
+          offset: mapped.from,
+        });
+      }
+      return;
+    }
+
+    const openRawSource = () => {
+      vscode?.postMessage({
+        type: 'source.jumpToOffset',
+        relPath: currentRelPath,
+        offset: mapped.from,
+      });
+    };
+
+    if (node.type.name === 'citation_chip') {
+      const parsed = parseCitationCommand(raw);
+      if (!parsed) {
+        openRawSource();
+        return;
+      }
+      parameterPicker.open(
+        {
+          kind: 'citation',
+          title: 'Edit Citation',
+          command: parsed.command,
+          starred: parsed.starred,
+          keys: parsed.keys,
+          prenote: parsed.prenote,
+          postnote: parsed.postnote,
+          rawLatex: raw,
+          confirmLabel: currentMode === 'editing' ? 'Update' : 'Propose Update',
+          allowRawFallback: true,
+          index: currentLatexIndex,
+          onConfirm: ({ latex }) =>
+            commitSourceRangeCommand(mapped.from, mapped.to, latex, `Update citation`),
+          onRawFallback: openRawSource,
+        },
+        anchorRect,
+      );
+      return;
+    }
+
+    if (node.type.name === 'ref_chip') {
+      const parsed = parseReferenceCommand(raw);
+      if (!parsed) {
+        openRawSource();
+        return;
+      }
+      parameterPicker.open(
+        {
+          kind: 'reference',
+          title: 'Edit Cross-Reference',
+          command: parsed.command,
+          target: parsed.target,
+          rawLatex: raw,
+          confirmLabel: currentMode === 'editing' ? 'Update' : 'Propose Update',
+          allowRawFallback: true,
+          index: currentLatexIndex,
+          onConfirm: ({ latex }) =>
+            commitSourceRangeCommand(mapped.from, mapped.to, latex, `Update reference`),
+          onRawFallback: openRawSource,
+        },
+        anchorRect,
+      );
+    }
+  };
+
+  window.addEventListener('mousedown', (ev) => {
+    const t = ev.target as HTMLElement | null;
+    if (cmdController.getState().stage === 'composing' && !t?.closest('.palimtex-cmd-menu')) {
+      cancelCommandComposition();
+    }
+  });
+
   const createPlugins = () => [
     ...createNativeEditingPlugins({ getMode: () => currentMode }),
+    createCommandCompositionPlugin({
+      getMode: () => currentMode,
+      isImeComposing: () => ime.composing,
+      isActive: () => cmdTarget?.kind === 'main' && cmdController.getState().stage === 'composing',
+      onTrigger: ({ view: triggerView, from, to }) => {
+        hidePopover();
+        parameterPicker.close();
+        const snap = buildCompositionSnapshot(
+          triggerView,
+          from,
+          to,
+          currentProj,
+          currentSource,
+          currentRelPath,
+          currentBaseSha256,
+        );
+        cmdController.updateContext({
+          mode: currentMode,
+          packages: currentLatexIndex.packages,
+          allowBlockCommands: true,
+        });
+        cmdTarget = { kind: 'main' };
+        cmdController.start(snap);
+        setCommandCompositionPreedit(triggerView, { active: true, pmFrom: from, query: '' });
+        const coords = triggerView.coordsAtPos(from);
+        renderCommandMenu(
+          { left: coords.left, right: coords.right, top: coords.top, bottom: coords.bottom },
+          cmdTarget,
+        );
+        vscode?.postMessage({ type: 'latex.requestIndex' });
+      },
+      onKeyCommand: handleCommandKeyEvent,
+    }),
     new Plugin<DecorationSet>({
       key: suggestionPluginKey,
       state: {
@@ -1310,9 +1995,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
 
   const refreshTableCommentHighlights = () => {
-    const openComments = currentComments.filter(
-      (c) => c.status !== 'resolved' && c.status !== 'superseded' && c.status !== 'deleted',
-    );
+    const openComments = currentComments.filter((c) => isActionableComment(c));
     editorHost
       .querySelectorAll<HTMLElement>('.palimtex-table-cell, .palimtex-math-block')
       .forEach((cell) => {
@@ -1371,6 +2054,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
 
   const refreshCardsRail = () => {
+    if (activeSnippetEditor) {
+      activeSnippetEditor.destroy();
+      activeSnippetEditor = null;
+    }
     cardsRail.innerHTML = '';
     const revHeader = document.createElement('div');
     revHeader.className = 'palimtex-rail-title';
@@ -1527,7 +2214,245 @@ export function mountDocumentWebview(container: HTMLElement): void {
         disableCardButtons();
       }
 
+      const singleRev = card.revisions.length === 1 ? card.revisions[0]! : null;
+      const singleOp =
+        singleRev && singleRev.sourceOps.length === 1 ? singleRev.sourceOps[0]! : null;
+      const isEditablePending = Boolean(
+        singleRev && singleOp && !singleRev.revisionId.startsWith('DRAFT-'),
+      );
+
+      if (isEditablePending && singleRev) {
+        const editRevBtn = document.createElement('button');
+        editRevBtn.type = 'button';
+        editRevBtn.textContent = editingRevisionId === singleRev.revisionId ? 'Close Edit' : 'Edit';
+        editRevBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          editingRevisionId =
+            editingRevisionId === singleRev.revisionId ? null : singleRev.revisionId;
+          refreshCardsRail();
+        });
+        actions.appendChild(editRevBtn);
+      }
+
       el.appendChild(actions);
+
+      if (
+        isEditablePending &&
+        singleRev &&
+        singleOp &&
+        editingRevisionId === singleRev.revisionId
+      ) {
+        const panel = document.createElement('div');
+        panel.className = 'palimtex-rev-edit-panel';
+        panel.addEventListener('click', (e) => e.stopPropagation());
+
+        const panelHead = document.createElement('div');
+        panelHead.className = 'palimtex-card-head';
+        const panelTitle = document.createElement('strong');
+        panelTitle.textContent = `Amend ${singleRev.revisionId}`;
+        const modeToggleBtn = document.createElement('button');
+        modeToggleBtn.type = 'button';
+        modeToggleBtn.textContent = 'Raw LaTeX';
+        panelHead.append(panelTitle, modeToggleBtn);
+
+        const editorWrap = document.createElement('div');
+        const expInput = document.createElement('input');
+        expInput.type = 'text';
+        expInput.className = 'palimtex-picker-input';
+        expInput.placeholder = 'Amendment explanation...';
+        expInput.value = singleRev.explanation;
+
+        const saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'primary';
+        saveBtn.textContent = 'Save Amendment';
+        saveBtn.disabled = true;
+
+        const cancelEditBtn = document.createElement('button');
+        cancelEditBtn.type = 'button';
+        cancelEditBtn.textContent = 'Cancel';
+
+        const revEditorRef: { current: DocSnippetEditor | null } = { current: null };
+
+        const revCmdPlugin = createCommandCompositionPlugin({
+          getMode: () => 'suggesting',
+          isImeComposing: () => false,
+          isActive: () =>
+            cmdTarget?.kind === 'snippet' &&
+            cmdTarget.snippetEditor === revEditorRef.current &&
+            cmdController.getState().stage === 'composing',
+          onTrigger: ({ view: snippetView, from, to }) => {
+            if (!revEditorRef.current) return;
+            parameterPicker.close();
+            const snap = buildCompositionSnapshot(
+              snippetView,
+              from,
+              to,
+              null,
+              revEditorRef.current.getValue().latex,
+              singleOp.relPath,
+              '',
+            );
+            cmdController.updateContext({
+              mode: 'suggesting',
+              packages: currentLatexIndex.packages,
+              allowBlockCommands: false,
+            });
+            cmdTarget = { kind: 'snippet', snippetEditor: revEditorRef.current, snippetView };
+            cmdController.start(snap);
+            setCommandCompositionPreedit(snippetView, { active: true, pmFrom: from, query: '' });
+            const coords = snippetView.coordsAtPos(from);
+            renderCommandMenu(
+              { left: coords.left, right: coords.right, top: coords.top, bottom: coords.bottom },
+              cmdTarget,
+            );
+            vscode?.postMessage({ type: 'latex.requestIndex' });
+          },
+          onKeyCommand: handleCommandKeyEvent,
+        });
+
+        const handleRevisionAtomActivate = (
+          node: PMNode,
+          dom: HTMLElement,
+          getPos: () => number | undefined,
+        ) => {
+          const ed = revEditorRef.current;
+          if (!ed) return;
+          const atomPos = getPos();
+          if (atomPos === undefined) return;
+          const raw = String(node.attrs.raw ?? '');
+          const rect = dom.getBoundingClientRect();
+          if (node.type.name === 'citation_chip') {
+            const parsed = parseCitationCommand(raw);
+            if (!parsed) {
+              if (ed.getMode() === 'doc') {
+                const res = ed.toggleMode();
+                modeToggleBtn.textContent = res.mode === 'doc' ? 'Raw LaTeX' : 'Doc View';
+              }
+              return;
+            }
+            parameterPicker.open(
+              {
+                kind: 'citation',
+                title: `Edit Citation in ${singleRev.revisionId}`,
+                command: parsed.command,
+                starred: parsed.starred,
+                keys: parsed.keys,
+                prenote: parsed.prenote,
+                postnote: parsed.postnote,
+                rawLatex: raw,
+                confirmLabel: 'Apply to Proposal',
+                allowRawFallback: true,
+                index: currentLatexIndex,
+                onConfirm: ({ latex }) => {
+                  ed.replaceSpanWithLatex(atomPos, atomPos + node.nodeSize, latex);
+                },
+                onRawFallback: () => {
+                  if (ed.getMode() === 'doc') {
+                    const res = ed.toggleMode();
+                    modeToggleBtn.textContent = res.mode === 'doc' ? 'Raw LaTeX' : 'Doc View';
+                  }
+                },
+              },
+              rect,
+            );
+            return;
+          }
+          if (node.type.name === 'ref_chip') {
+            const parsed = parseReferenceCommand(raw);
+            if (!parsed) {
+              if (ed.getMode() === 'doc') {
+                const res = ed.toggleMode();
+                modeToggleBtn.textContent = res.mode === 'doc' ? 'Raw LaTeX' : 'Doc View';
+              }
+              return;
+            }
+            parameterPicker.open(
+              {
+                kind: 'reference',
+                title: `Edit Reference in ${singleRev.revisionId}`,
+                command: parsed.command,
+                target: parsed.target,
+                rawLatex: raw,
+                confirmLabel: 'Apply to Proposal',
+                allowRawFallback: true,
+                index: currentLatexIndex,
+                onConfirm: ({ latex }) => {
+                  ed.replaceSpanWithLatex(atomPos, atomPos + node.nodeSize, latex);
+                },
+                onRawFallback: () => {
+                  if (ed.getMode() === 'doc') {
+                    const res = ed.toggleMode();
+                    modeToggleBtn.textContent = res.mode === 'doc' ? 'Raw LaTeX' : 'Doc View';
+                  }
+                },
+              },
+              rect,
+            );
+          }
+        };
+
+        const submitAmendment = () => {
+          const ed = revEditorRef.current;
+          if (!ed) return;
+          const { latex, changed } = ed.getValue();
+          const expChanged = expInput.value.trim() !== singleRev.explanation.trim();
+          if (!changed && !expChanged) return;
+          const amendedOp = {
+            ...singleOp,
+            replacement: latex,
+          };
+          editingRevisionId = null;
+          vscode?.postMessage({
+            type: 'revision.amend',
+            revisionId: singleRev.revisionId,
+            sourceOps: [amendedOp],
+            explanation: expInput.value.trim() || singleRev.explanation,
+            reason: 'Amended pending proposal in Document View',
+          });
+        };
+
+        const snippetEditor = createDocSnippetEditor(editorWrap, {
+          extraPlugins: [revCmdPlugin],
+          getCitationLabel: getCitationDisplayLabel,
+          onAtomActivate: handleRevisionAtomActivate,
+          onChange: (_nextLatex, changed) => {
+            saveBtn.disabled = !changed && expInput.value.trim() === singleRev.explanation.trim();
+          },
+          onSubmit: submitAmendment,
+        });
+        revEditorRef.current = snippetEditor;
+        activeSnippetEditor = snippetEditor;
+        const loadState = snippetEditor.load(singleOp.replacement, singleOp.relPath);
+        modeToggleBtn.style.display = loadState.canUseDoc ? 'inline-block' : 'none';
+        modeToggleBtn.textContent = loadState.mode === 'doc' ? 'Raw LaTeX' : 'Doc View';
+
+        modeToggleBtn.addEventListener('click', () => {
+          const next = snippetEditor.toggleMode();
+          if (!next.canUseDoc) {
+            modeToggleBtn.style.display = 'none';
+            return;
+          }
+          modeToggleBtn.textContent = next.mode === 'doc' ? 'Raw LaTeX' : 'Doc View';
+          snippetEditor.focus();
+        });
+        expInput.addEventListener('input', () => {
+          const { changed } = snippetEditor.getValue();
+          saveBtn.disabled = !changed && expInput.value.trim() === singleRev.explanation.trim();
+        });
+        saveBtn.addEventListener('click', submitAmendment);
+        cancelEditBtn.addEventListener('click', () => {
+          editingRevisionId = null;
+          refreshCardsRail();
+        });
+
+        const editBtnRow = document.createElement('div');
+        editBtnRow.className = 'palimtex-card-actions';
+        editBtnRow.append(cancelEditBtn, saveBtn);
+        panel.append(panelHead, editorWrap, expInput, editBtnRow);
+        el.appendChild(panel);
+      }
+
       cardsRail.appendChild(el);
     }
 
@@ -1538,9 +2463,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         (!currentRelPath ||
           cRelPath === currentRelPath ||
           (cRelPath ? includedRelPaths.has(cRelPath) : false)) &&
-        c.status !== 'resolved' &&
-        c.status !== 'superseded' &&
-        c.status !== 'deleted'
+        isActionableComment(c)
       );
     });
     const cmtHeader = document.createElement('div');
@@ -1822,7 +2745,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
       plugins: createPlugins(),
     }),
     nodeViews: {
-      ...createInlineAtomNodeViews(),
+      ...createInlineAtomNodeViews({
+        getCitationLabel: getCitationDisplayLabel,
+        onAtomActivate: handleMainAtomActivate,
+      }),
       figure_block: (n) => {
         const sf = Math.max(0, Number(n.attrs.sourceFrom ?? 0));
         const st = Math.max(sf, Number(n.attrs.sourceTo ?? sf));
@@ -2159,6 +3085,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
   modeSelect.addEventListener('change', () => {
     flushSuggestingNow();
     currentMode = modeSelect.value as EditorMode;
+    cmdController.updateContext({ mode: currentMode });
+    if (currentMode === 'reviewing') {
+      cancelCommandComposition();
+      parameterPicker.close();
+    }
     suggestingController?.setMode(currentMode);
     vscode?.postMessage({ type: 'mode.changed', mode: currentMode });
     rebuildEditorView();
@@ -2318,8 +3249,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
       const msg = event.data;
       if (!msg) return;
       if (msg.type === 'document.load') {
+        const externalTextChanged = currentSource !== '' && msg.text !== currentSource;
         currentRelPath = msg.relPath;
         currentSource = msg.text;
+        currentBaseSha256 = msg.baseSha256;
         currentMode = msg.mode;
         currentViewMode = msg.viewMode;
         currentComments = msg.comments;
@@ -2328,6 +3261,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentConflicts = msg.conflicts;
         currentImageUris = msg.imageUris ?? {};
         currentInputContents = msg.inputContents ?? {};
+        if (msg.latexIndex) {
+          currentLatexIndex = msg.latexIndex;
+        }
+        cmdController.updateContext({ mode: currentMode, packages: currentLatexIndex.packages });
+        if (externalTextChanged && cmdController.getState().stage === 'composing') {
+          cancelCommandComposition();
+        }
         if (msg.renderOutputDir) {
           outputDirBtn.title = `Rendered PDF output folder: ${msg.renderOutputDir} (click to change)`;
         }
@@ -2354,7 +3294,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
         }
         draftBadge.style.display = 'none';
         initSuggestingController();
-        rebuildEditorView();
+        const restoreOffset = pendingRestoreOffset ?? undefined;
+        const restoreFocus = pendingRestoreFocus;
+        pendingRestoreOffset = null;
+        pendingRestoreFocus = false;
+        rebuildEditorView(restoreOffset);
+        if (restoreFocus) view.focus();
         hidePopover();
         refreshCardsRail();
       } else if (msg.type === 'state.update') {
@@ -2362,6 +3307,21 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentRevisions = msg.revisions;
         currentBatches = msg.batches;
         currentConflicts = msg.conflicts;
+        if (msg.latexIndex) {
+          currentLatexIndex = msg.latexIndex;
+          cmdController.updateContext({ packages: currentLatexIndex.packages });
+          parameterPicker.updateIndex(currentLatexIndex);
+        }
+        if (
+          editingRevisionId &&
+          !currentRevisions.some(
+            (r) =>
+              r.revisionId === editingRevisionId &&
+              (r.status === 'pending' || r.status === 'draft' || r.status === 'conflicting'),
+          )
+        ) {
+          editingRevisionId = null;
+        }
 
         if (inFlightSuggestSync) {
           inFlightSuggestSync = false;
@@ -2404,9 +3364,18 @@ export function mountDocumentWebview(container: HTMLElement): void {
         view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
         refreshTableCommentHighlights();
         refreshCardsRail();
+      } else if (msg.type === 'latex.index') {
+        currentLatexIndex = msg.index;
+        cmdController.updateContext({ packages: msg.index.packages });
+        parameterPicker.updateIndex(msg.index);
       } else if (msg.type === 'mode.set') {
         flushSuggestingNow();
         currentMode = msg.mode;
+        cmdController.updateContext({ mode: currentMode });
+        if (currentMode === 'reviewing') {
+          cancelCommandComposition();
+          parameterPicker.close();
+        }
         modeSelect.value = msg.mode;
         suggestingController?.setMode(currentMode);
         rebuildEditorView();

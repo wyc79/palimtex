@@ -2,6 +2,7 @@ import type {
   AssetOp,
   BatchConflict,
   Comment,
+  LatexProjectIndex,
   ProposeRevisionItemInput,
   Revision,
   RevisionBatch,
@@ -59,6 +60,7 @@ export type HostToWebviewMessage =
       imageUris?: Record<string, string>;
       inputContents?: Record<string, { relPath: string; text: string }>;
       renderOutputDir?: string;
+      latexIndex?: LatexProjectIndex;
     }
   | {
       type: 'state.update';
@@ -69,6 +71,11 @@ export type HostToWebviewMessage =
       imageUris?: Record<string, string>;
       inputContents?: Record<string, { relPath: string; text: string }>;
       renderOutputDir?: string;
+      latexIndex?: LatexProjectIndex;
+    }
+  | {
+      type: 'latex.index';
+      index: LatexProjectIndex;
     }
   | {
       type: 'mode.set';
@@ -153,7 +160,15 @@ export type WebviewToHostMessage =
   | { type: 'comment.dictate' }
   | { type: 'revision.accept'; revisionIds: string[]; reason?: string }
   | { type: 'revision.reject'; revisionId: string; reason?: string }
+  | {
+      type: 'revision.amend';
+      revisionId: string;
+      sourceOps: SourceOp[];
+      explanation?: string;
+      reason?: string;
+    }
   | { type: 'batch.accept'; batchId: string; reason?: string }
+  | { type: 'latex.requestIndex' }
   | { type: 'images.list' }
   | { type: 'figure.pickExisting'; requestId: string }
   | { type: 'figure.importLocal'; requestId: string; targetRelPath?: string }
