@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   LockError,
   canonicalJson,
+  createComment,
   initProject,
   nextId,
   projectState,
@@ -204,5 +205,66 @@ describe('event log, locking, and state projector', () => {
 
     expect(state.rounds.size).toBe(1000);
     expect(elapsed).toBeLessThan(50);
+  });
+
+  it('writes conflict-free per-user streams + Markdown diff logs and deduplicates cloud-sync copies', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-peruser-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(
+      path.join(dir, 'main.tex'),
+      '\\documentclass{article}\n\\begin{document}\nFirst sentence here. Second sentence here.\n\\end{document}\n',
+      'utf8',
+    );
+    initProject(dir, { historyMode: 'per-user' });
+
+    const text = fs.readFileSync(path.join(dir, 'main.tex'), 'utf8');
+    const cAlice = createComment(
+      dir,
+      { kind: 'human', name: 'Alice' },
+      {
+        body: 'Clarify first sentence.',
+        anchor: {
+          relPath: 'main.tex',
+          from: text.indexOf('First'),
+          to: text.indexOf('First') + 'First sentence'.length,
+        },
+      },
+    );
+    const cBob = createComment(
+      dir,
+      { kind: 'human', name: 'Bob' },
+      {
+        body: 'Expand second sentence.',
+        anchor: {
+          relPath: 'main.tex',
+          from: text.indexOf('Second'),
+          to: text.indexOf('Second') + 'Second sentence'.length,
+        },
+      },
+    );
+
+    expect(cAlice.commentId).toMatch(/^C-alice-/);
+    expect(cBob.commentId).toMatch(/^C-bob-/);
+
+    const aliceJsonl = path.join(dir, 'palimtex', 'history', 'users', 'human-alice.jsonl');
+    const aliceDiff = path.join(dir, 'palimtex', 'history', 'users', 'human-alice.diff.md');
+    const bobJsonl = path.join(dir, 'palimtex', 'history', 'users', 'human-bob.jsonl');
+    expect(fs.existsSync(aliceJsonl)).toBe(true);
+    expect(fs.existsSync(bobJsonl)).toBe(true);
+    expect(fs.existsSync(aliceDiff)).toBe(true);
+    expect(fs.readFileSync(aliceDiff, 'utf8')).toContain('Clarify first sentence.');
+
+    // Simulate a Google Drive / Box conflict copy of Alice's stream file
+    fs.copyFileSync(
+      aliceJsonl,
+      path.join(dir, 'palimtex', 'history', 'users', 'human-alice (1).jsonl'),
+    );
+
+    const { events, truncatedTail } = readEvents(dir);
+    expect(truncatedTail).toBe(false);
+    expect(events).toHaveLength(2);
+    expect(verifyChain(events)).toEqual({ ok: true });
+    const projected = projectState(events);
+    expect(projected.comments.size).toBe(2);
   });
 });

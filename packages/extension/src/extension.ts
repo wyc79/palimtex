@@ -1,19 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
+  type HistoryMode,
   type ProjectedState,
   type SourceOp,
   acceptRevisions,
+  consolidateNestedPalimtex,
   createComment,
   createInitialState,
   deleteComment,
   detectOverlappingComments,
   detectRevisionConflicts,
+  discoverRootTex,
   editComment,
+  findNestedPalimtexDirs,
   findProjectRoot,
   findRootTexForFile,
+  initProject,
   proposeRevisions,
   readCurrentState,
   reanchorComment,
@@ -49,6 +55,60 @@ import {
 
 function toPosix(p: string): string {
   return p.split(path.sep).join('/');
+}
+
+function resolveAuthorName(): string {
+  const configured = vscode.workspace
+    .getConfiguration('palimtex')
+    .get<string>('authorName', '')
+    .trim();
+  if (configured) return configured;
+  try {
+    const user = os.userInfo().username.trim();
+    if (user) return user;
+  } catch {
+    // Fallback below if OS userInfo unavailable.
+  }
+  return 'human';
+}
+
+function resolveConfiguredHistoryMode(): HistoryMode {
+  const raw = vscode.workspace.getConfiguration('palimtex').get<string>('historyMode', 'per-user');
+  return raw === 'single' ? 'single' : 'per-user';
+}
+
+function resolveProjectRootForUri(uri: vscode.Uri): string {
+  const wsFolder = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
+  const searchStop = wsFolder ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  if (searchStop) {
+    return findProjectRoot(path.dirname(uri.fsPath), searchStop) ?? searchStop;
+  }
+  return findProjectRoot(path.dirname(uri.fsPath)) ?? path.dirname(uri.fsPath);
+}
+
+function ensureWorkspaceHistoryStore(projectRoot: string): void {
+  const desiredMode = resolveConfiguredHistoryMode();
+  const configPath = path.join(projectRoot, 'palimtex', 'config.json');
+  if (fs.existsSync(configPath)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { historyMode?: string };
+      if (!cfg.historyMode && desiredMode === 'per-user') {
+        initProject(projectRoot, { historyMode: 'per-user' });
+      }
+    } catch {
+      // Ignore malformed config here.
+    }
+    return;
+  }
+  if (desiredMode === 'per-user') {
+    let rootTex = 'main.tex';
+    try {
+      rootTex = discoverRootTex(projectRoot).rootTex;
+    } catch {
+      // Multi-root or subfolder manuscript: keep default rootTex cleanly without failing.
+    }
+    initProject(projectRoot, { rootTex, historyMode: 'per-user' });
+  }
 }
 
 let sharedOutputChannel: vscode.OutputChannel | undefined;
@@ -367,14 +427,14 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     document: vscode.TextDocument,
     webviewPanel: vscode.WebviewPanel,
   ): Promise<void> {
-    const projectRoot =
-      findProjectRoot(path.dirname(document.uri.fsPath)) ?? path.dirname(document.uri.fsPath);
+    const projectRoot = resolveProjectRootForUri(document.uri);
     const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
     let mode: EditorMode = 'suggesting';
     let viewMode: ViewMode = 'redline';
     let lastKnownText = document.getText();
     let applyingAcceptedRevision = false;
 
+    ensureWorkspaceHistoryStore(projectRoot);
     recoverIncompleteTransaction(projectRoot);
     this.ensureTailer(projectRoot);
 
@@ -433,7 +493,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     });
 
     const msgSub = webviewPanel.webview.onDidReceiveMessage(async (msg: WebviewToHostMessage) => {
-      const actor = { kind: 'human' as const, name: 'vscode-user' };
+      const actor = { kind: 'human' as const, name: resolveAuthorName() };
       try {
         switch (msg.type) {
           case 'ready':
@@ -737,6 +797,10 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     }
   }
 
+  refreshAllForRoot(projectRoot: string): void {
+    this.broadcastState(projectRoot);
+  }
+
   dispose(): void {
     for (const tailer of this.tailers.values()) {
       tailer.dispose();
@@ -748,15 +812,47 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
 export function activate(context: vscode.ExtensionContext): void {
   const workspaceFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   const projectRoot = workspaceFolder
-    ? (findProjectRoot(workspaceFolder) ?? workspaceFolder)
+    ? (findProjectRoot(workspaceFolder, workspaceFolder) ?? workspaceFolder)
     : null;
   const bufferRegistry = new EditorBufferRegistry(projectRoot ?? process.cwd());
 
   if (projectRoot) {
+    ensureWorkspaceHistoryStore(projectRoot);
     recoverIncompleteTransaction(projectRoot);
   }
 
   const provider = new PalimtexDocumentEditorProvider(context, bufferRegistry);
+
+  const runConsolidate = async (targetRoot: string) => {
+    const res = consolidateNestedPalimtex(targetRoot);
+    provider.refreshAllForRoot(res.rootDir);
+    if (res.consolidatedDirs.length === 0) {
+      void vscode.window.showInformationMessage(
+        'PalimTeX: No nested palimtex/ folders found under workspace root.',
+      );
+      return;
+    }
+    void vscode.window.showInformationMessage(
+      `PalimTeX consolidated ${res.consolidatedDirs.length} folder(s) (${res.importedEvents} event(s)) into ${path.join(res.rootDir, 'palimtex', 'history', 'users')}.`,
+    );
+  };
+
+  if (workspaceFolder) {
+    const nested = findNestedPalimtexDirs(workspaceFolder);
+    if (nested.length > 0) {
+      const relList = nested.map((d) => toPosix(path.relative(workspaceFolder, d))).join(', ');
+      void vscode.window
+        .showInformationMessage(
+          `PalimTeX found nested palimtex/ store(s) in: ${relList}. Merge into one overarching workspace root store?`,
+          'Consolidate Now',
+        )
+        .then((pick) => {
+          if (pick === 'Consolidate Now') {
+            void runConsolidate(workspaceFolder);
+          }
+        });
+    }
+  }
   context.subscriptions.push(
     vscode.window.registerCustomEditorProvider('palimtex.documentView', provider, {
       supportsMultipleEditorsPerDocument: false,
@@ -805,11 +901,20 @@ export function activate(context: vscode.ExtensionContext): void {
         void vscode.window.showWarningMessage('PalimTeX: Open a .tex file first to render PDF.');
         return;
       }
-      const docRoot =
-        findProjectRoot(path.dirname(doc.uri.fsPath)) ??
-        projectRoot ??
-        path.dirname(doc.uri.fsPath);
+      const docRoot = resolveProjectRootForUri(doc.uri);
       await renderPdfForUri(docRoot, doc.uri, doc.getText(), doc.isDirty, 'proposed');
+    }),
+    vscode.commands.registerCommand('palimtex.consolidateStores', async () => {
+      const targetRoot =
+        vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ??
+        projectRoot ??
+        vscode.workspace.textDocuments.find((d) => d.fileName.endsWith('.tex'))?.uri.fsPath;
+      if (!targetRoot) {
+        void vscode.window.showWarningMessage('PalimTeX: Open a workspace folder first.');
+        return;
+      }
+      const rootDir = fs.statSync(targetRoot).isDirectory() ? targetRoot : path.dirname(targetRoot);
+      await runConsolidate(rootDir);
     }),
     vscode.commands.registerCommand(
       'palimtex.chooseRenderOutputDir',

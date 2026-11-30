@@ -138,10 +138,13 @@ For always-on zero-mutation paper guardrails inside a manuscript repository, app
    palimtex init --start-round "Round 1"
    ```
 3. **Edit, review & comment:**
-   - Select text in Document View to attach a **Comment** or propose a **Replace**.
+   - Select text in Document View to attach a **Comment** (type or click **🎙 Dictate** for OS Dictation). Double-click any open comment card to edit it, click **`×`** to delete, or click a highlight and drag its **start/end handles** to resize the range.
    - Type directly in **Suggesting** mode for Word-style inline Track Changes.
    - Click **Render PDF** (or run **`PalimTeX: Render PDF`**) to compile a timestamped PDF into `rendered_pdfs/` with pending edits applied. Right-click any folder in Explorer → **`PalimTeX: Set Render Output Folder`** (or click **`Folder...`** in Document View) to change the default output location.
 4. **Accept / Reject revisions:** Review cards in the right rail and click **Accept** or **Reject** (human acceptance is required before canonical `.tex` files change).
+5. **Collaborating on Google Drive, Box, or Git:**
+   - PalimTeX keeps one overarching `palimtex/` folder at the workspace root and writes per-collaborator timestamped streams under `palimtex/history/users/<actor>.jsonl` alongside human-readable Markdown diffs in `<actor>.diff.md` (with collision-free IDs such as `C-alice-001` / `REV-bob-001`). Set your name in VS Code Settings via `palimtex.authorName`.
+   - If older edits created nested `palimtex/` subfolders (e.g. inside `latex_source/`), run **`PalimTeX: Consolidate Nested palimtex Folders`** (or `palimtex consolidate`) to merge them into the single workspace root store.
 
 ---
 
