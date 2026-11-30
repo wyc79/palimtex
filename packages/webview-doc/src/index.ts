@@ -3,17 +3,31 @@ export {
   type HostToWebviewMessage,
   type OutlineFile,
   type OutlineHeading,
+  type SuggestSyncAction,
   type ViewMode,
   type WebviewToHostMessage,
 } from './protocol.js';
 export { palimtexSchema } from './schema.js';
 export {
   diffProjectedBlocksToSourceOps,
+  inlineTokensToPMNodes,
   projectLatexToDoc,
   serializeBlockNode,
   type ProjectedBlockEntry,
   type ProjectionResult,
 } from './projection.js';
+export {
+  extractTrackedRuns,
+  hydrateInlineRevisionsIntoDoc,
+  isHydratableInlineRevision,
+  patchRevisionIdsOnMarks,
+  planSuggestingSync,
+  rewriteSuggestingTransaction,
+  trackChangesMetaKey,
+  trackChangesPatchMetaKey,
+  type ExtractedTrackedRun,
+  type SuggestingSyncPlan,
+} from './track-changes.js';
 export {
   buildSuggestionDecorations,
   isDisplayEquationLatex,

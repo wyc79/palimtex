@@ -736,6 +736,66 @@ export function rejectRevision(
   return readCurrentState(root).revisions.get(revisionId)!;
 }
 
+/**
+ * Atomically mark one or more active revisions superseded and propose their consolidated replacement.
+ */
+export function supersedeRevisions(
+  root: string,
+  actor: EventActor,
+  oldRevisionIds: string[],
+  replacementInput: ProposeRevisionsInput,
+  reason?: string,
+): { supersededRevisionIds: string[]; batch: RevisionBatch; revisions: Revision[] } {
+  const uniqueOldIds = [...new Set(oldRevisionIds)];
+  if (uniqueOldIds.length === 0) {
+    throw new ReviewError('REVISION_NOT_FOUND', 'At least one revisionId is required to supersede');
+  }
+
+  let out:
+    { supersededRevisionIds: string[]; batch: RevisionBatch; revisions: Revision[] } | undefined;
+
+  transact(root, actor, (state) => {
+    for (const oldId of uniqueOldIds) {
+      const oldRev = state.revisions.get(oldId);
+      if (!oldRev) {
+        throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${oldId}`);
+      }
+      if (
+        oldRev.status !== 'pending' &&
+        oldRev.status !== 'draft' &&
+        oldRev.status !== 'conflicting'
+      ) {
+        throw new ReviewError(
+          'INVALID_REVISION_STATE',
+          `Cannot supersede revision ${oldId} in status ${oldRev.status}`,
+        );
+      }
+    }
+
+    const at = new Date().toISOString();
+    const built = buildProposedDrafts(root, actor, state, replacementInput, at);
+    out = {
+      supersededRevisionIds: uniqueOldIds,
+      batch: built.batch,
+      revisions: built.revisions,
+    };
+
+    const supersededDrafts: EventDraft[] = uniqueOldIds.map((oldId) => ({
+      type: 'revision.superseded',
+      at,
+      payload: {
+        revisionId: oldId,
+        supersededByRevisionIds: built.revisions.map((r) => r.revisionId),
+        ...(reason ? { reason } : {}),
+      },
+    }));
+
+    return [...supersededDrafts, ...built.drafts];
+  });
+
+  return out!;
+}
+
 export function supersedeRevision(
   root: string,
   actor: EventActor,
@@ -743,48 +803,12 @@ export function supersedeRevision(
   replacementInput: ProposeRevisionsInput,
   reason?: string,
 ): { supersededRevisionId: string; batch: RevisionBatch; revisions: Revision[] } {
-  let out:
-    { supersededRevisionId: string; batch: RevisionBatch; revisions: Revision[] } | undefined;
-
-  transact(root, actor, (state) => {
-    const oldRev = state.revisions.get(oldRevisionId);
-    if (!oldRev) {
-      throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${oldRevisionId}`);
-    }
-    if (
-      oldRev.status !== 'pending' &&
-      oldRev.status !== 'draft' &&
-      oldRev.status !== 'conflicting'
-    ) {
-      throw new ReviewError(
-        'INVALID_REVISION_STATE',
-        `Cannot supersede revision ${oldRevisionId} in status ${oldRev.status}`,
-      );
-    }
-
-    const at = new Date().toISOString();
-    const built = buildProposedDrafts(root, actor, state, replacementInput, at);
-    out = {
-      supersededRevisionId: oldRevisionId,
-      batch: built.batch,
-      revisions: built.revisions,
-    };
-
-    return [
-      {
-        type: 'revision.superseded',
-        at,
-        payload: {
-          revisionId: oldRevisionId,
-          supersededByRevisionIds: built.revisions.map((r) => r.revisionId),
-          ...(reason ? { reason } : {}),
-        },
-      },
-      ...built.drafts,
-    ];
-  });
-
-  return out!;
+  const res = supersedeRevisions(root, actor, [oldRevisionId], replacementInput, reason);
+  return {
+    supersededRevisionId: oldRevisionId,
+    batch: res.batch,
+    revisions: res.revisions,
+  };
 }
 
 export function detectRevisionConflicts(revisions: Revision[]): BatchConflict[] {

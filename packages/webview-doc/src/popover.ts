@@ -59,6 +59,10 @@ function formatMarksOf(marks: readonly Mark[]): Mark[] {
   return marks.filter((m) => m.type.name === 'bold' || m.type.name === 'italic');
 }
 
+function hasPendingInsertMark(node: PMNode): boolean {
+  return node.marks.some((m) => m.type.name === 'pending_insert');
+}
+
 function openTagForMark(mark: Mark): string {
   if (mark.type.name === 'bold') return '\\textbf{';
   const cmd = mark.attrs.cmd === 'textit' ? 'textit' : 'emph';
@@ -109,6 +113,18 @@ function resolveInlinePairToSerializedIndices(
   container.forEach((child) => {
     const childStart = pmOffset;
     const childEnd = childStart + child.nodeSize;
+    if (hasPendingInsertMark(child)) {
+      if (outFrom === null && clampedFrom >= childStart && clampedFrom < childEnd) {
+        outFrom = serLen;
+        marksDepthAtFrom = openMarks.length;
+      }
+      if (outTo === null && clampedTo >= childStart && clampedTo <= childEnd) {
+        outTo = serLen;
+      }
+      pmOffset = childEnd;
+      return;
+    }
+
     const childFmt = formatMarksOf(child.marks);
 
     let common = 0;
@@ -205,12 +221,14 @@ interface ProjectedBlockInfo {
   end: number;
 }
 
-function collectBlockInfos(proj: ProjectionResult): ProjectedBlockInfo[] {
+function collectBlockInfos(proj: ProjectionResult, liveDoc?: PMNode): ProjectedBlockInfo[] {
+  const docToWalk = liveDoc ?? proj.doc;
   const blockInfos: ProjectedBlockInfo[] = [];
   let cursorPos = 0;
   let idx = 0;
-  proj.doc.forEach((child) => {
-    const entry = proj.entries[idx];
+  docToWalk.forEach((child) => {
+    const bId = String(child.attrs.blockId ?? '');
+    const entry = (bId ? proj.entryById.get(bId) : undefined) ?? proj.entries[idx];
     const end = cursorPos + child.nodeSize;
     if (entry) {
       blockInfos.push({ node: child, entry, pos: cursorPos, end });
@@ -248,11 +266,15 @@ function mapPmPosInBlock(block: ProjectedBlockInfo, pmPos: number, isEnd: boolea
  * Map a single ProseMirror position in the projected Document View back to its
  * canonical source offset (for handle dragging and caret mapping).
  */
-export function resolvePmPosToSourceOffset(proj: ProjectionResult, pmPos: number): number | null {
+export function resolvePmPosToSourceOffset(
+  proj: ProjectionResult,
+  pmPos: number,
+  liveDoc?: PMNode,
+): number | null {
   if (proj.isEmptyPlaceholder || proj.entries.length === 0) {
     return null;
   }
-  const blockInfos = collectBlockInfos(proj);
+  const blockInfos = collectBlockInfos(proj, liveDoc);
   if (blockInfos.length === 0) return null;
 
   const target =
@@ -271,6 +293,7 @@ export function resolveSelectionToSourceRange(
   relPath: string,
   selFrom: number,
   selTo: number,
+  liveDoc?: PMNode,
 ): ResolvedSelectionRange | null {
   if (proj.isEmptyPlaceholder || proj.entries.length === 0) {
     return null;
@@ -279,7 +302,7 @@ export function resolveSelectionToSourceRange(
   const normFrom = Math.max(0, Math.min(selFrom, selTo));
   const normTo = Math.max(normFrom, Math.max(selFrom, selTo));
 
-  const blockInfos = collectBlockInfos(proj);
+  const blockInfos = collectBlockInfos(proj, liveDoc);
   if (blockInfos.length === 0) return null;
 
   const startBlock =
@@ -368,6 +391,10 @@ function resolveSerializedIndexToInlinePmOffset(
   let resolved: number | null = null;
   container.forEach((child) => {
     if (resolved !== null) return;
+    if (hasPendingInsertMark(child)) {
+      pmOffset += child.nodeSize;
+      return;
+    }
 
     const childFmt = formatMarksOf(child.marks);
     let common = 0;
@@ -441,6 +468,7 @@ export function resolveSourceRangeToPmRange(
   proj: ProjectionResult,
   sourceFrom: number,
   sourceTo: number,
+  liveDoc?: PMNode,
 ): ResolvedPmRange | null {
   if (proj.isEmptyPlaceholder || proj.entries.length === 0) {
     return null;
@@ -449,24 +477,7 @@ export function resolveSourceRangeToPmRange(
   const normFrom = Math.max(0, Math.min(sourceFrom, sourceTo));
   const normTo = Math.max(normFrom, Math.max(sourceFrom, sourceTo));
 
-  const blockInfos: Array<{
-    node: PMNode;
-    entry: ProjectedBlockEntry;
-    pos: number;
-    end: number;
-  }> = [];
-
-  let cursorPos = 0;
-  let idx = 0;
-  proj.doc.forEach((child) => {
-    const entry = proj.entries[idx];
-    const end = cursorPos + child.nodeSize;
-    if (entry) {
-      blockInfos.push({ node: child, entry, pos: cursorPos, end });
-    }
-    cursorPos = end;
-    idx += 1;
-  });
+  const blockInfos = collectBlockInfos(proj, liveDoc);
 
   if (blockInfos.length === 0) return null;
 

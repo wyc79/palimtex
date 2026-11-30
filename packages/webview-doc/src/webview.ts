@@ -47,6 +47,16 @@ import type {
 import { palimtexSchema } from './schema.js';
 import { type PreviewCommentRange, buildSuggestionDecorations } from './structural-decorations.js';
 import { SuggestingController } from './suggesting.js';
+import {
+  extractTrackedRuns,
+  hydrateInlineRevisionsIntoDoc,
+  isHydratableInlineRevision,
+  patchRevisionIdsOnMarks,
+  planSuggestingSync,
+  rewriteSuggestingTransaction,
+  trackChangesMetaKey,
+  trackChangesPatchMetaKey,
+} from './track-changes.js';
 
 interface VsCodeWebviewApi {
   postMessage(message: WebviewToHostMessage): void;
@@ -1290,7 +1300,16 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let viewReady = false;
   let suggestingController: SuggestingController | null = null;
   let suggestFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  let hydratedRevisionIds = new Set<string>();
+  let inFlightSuggestSync = false;
+  let needsResyncAfterUpdate = false;
+  let imeCompStartPos: number | null = null;
   const ime = createImeCompositionGuard();
+
+  const syncViewModeClass = () => {
+    editorHost.classList.toggle('palimtex-view-clean', currentViewMode === 'clean_proposed');
+  };
+  syncViewModeClass();
 
   const renderSuggestionContent = (el: HTMLElement, text: string, isDisplayBlock: boolean) => {
     if (isDisplayBlock) {
@@ -1338,6 +1357,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
             previewCommentRange,
             currentSelection ? { from: currentSelection.from, to: currentSelection.to } : null,
             renderSuggestionContent,
+            hydratedRevisionIds,
           ).decorationSet;
         },
         apply(tr, oldSet, _oldState, newState) {
@@ -1353,6 +1373,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
               previewCommentRange,
               currentSelection ? { from: currentSelection.from, to: currentSelection.to } : null,
               renderSuggestionContent,
+              hydratedRevisionIds,
             ).decorationSet;
           }
           return oldSet.map(tr.mapping, tr.doc);
@@ -1366,7 +1387,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }),
   ];
 
-  const resetViewToCanonical = (targetSourceOffset?: number) => {
+  const rebuildEditorView = (targetSourceOffset?: number) => {
     const prevScrollTop = editorPane.scrollTop;
     const hadFocus = view.hasFocus();
     let desiredSourceOffset = targetSourceOffset;
@@ -1378,14 +1399,29 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentRelPath,
         sel.from,
         sel.to,
+        view.state.doc,
       );
       if (mapped) desiredSourceOffset = mapped.to;
     }
 
     currentProj = projectLatexToDoc(currentSource);
+    let initialDoc = currentProj.doc;
+    if (currentMode === 'suggesting' && currentRelPath && !currentProj.isEmptyPlaceholder) {
+      const hydrated = hydrateInlineRevisionsIntoDoc(
+        currentSource,
+        currentRelPath,
+        currentProj,
+        currentRevisions,
+      );
+      initialDoc = hydrated.doc;
+      hydratedRevisionIds = hydrated.hydratedRevisionIds;
+    } else {
+      hydratedRevisionIds = new Set<string>();
+    }
+
     let nextState = EditorState.create({
       schema: palimtexSchema,
-      doc: currentProj.doc,
+      doc: initialDoc,
       plugins: createPlugins(),
     });
 
@@ -1394,6 +1430,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentProj,
         desiredSourceOffset,
         desiredSourceOffset,
+        nextState.doc,
       );
       if (pmTarget) {
         const clamped = Math.max(0, Math.min(pmTarget.from, nextState.doc.content.size));
@@ -1413,14 +1450,33 @@ export function mountDocumentWebview(container: HTMLElement): void {
     suggestingController = new SuggestingController({
       relPath: currentRelPath,
       source: currentSource,
-      onCommitDraft: (draft) => {
-        vscode?.postMessage({
-          type: 'suggest.propose',
-          batchName: draft.batchName,
-          revisions: [{ sourceOps: draft.sourceOps, explanation: draft.explanation }],
-        });
-      },
     });
+  };
+
+  const computeMatchingHydratedIds = (doc: PMNode): Set<string> => {
+    if (!currentRelPath || currentProj.isEmptyPlaceholder) return new Set<string>();
+    const runs = extractTrackedRuns(currentSource, currentRelPath, currentProj, doc);
+    const nextHydrated = new Set<string>();
+    const occupied: Array<{ from: number; to: number }> = [];
+    for (const rev of currentRevisions) {
+      if (!isHydratableInlineRevision(rev, currentRelPath, currentProj, occupied)) continue;
+      const matchesRun = runs.some((run) =>
+        rev.sourceOps.some(
+          (op) =>
+            op.relPath === currentRelPath &&
+            (op.from === op.to && run.op.from === run.op.to
+              ? op.from === run.op.from
+              : op.from <= run.op.to && run.op.from <= op.to),
+        ),
+      );
+      if (matchesRun) {
+        nextHydrated.add(rev.revisionId);
+        for (const op of rev.sourceOps) {
+          occupied.push({ from: op.from, to: op.to });
+        }
+      }
+    }
+    return nextHydrated;
   };
 
   const flushSuggestingNow = () => {
@@ -1428,47 +1484,32 @@ export function mountDocumentWebview(container: HTMLElement): void {
       clearTimeout(suggestFlushTimer);
       suggestFlushTimer = null;
     }
-    draftBadge.style.display = 'none';
-    if (!suggestingController || currentMode !== 'suggesting') return;
-    const ops = diffProjectedBlocksToSourceOps(
+    if (currentMode !== 'suggesting' || !currentRelPath || !vscode) {
+      draftBadge.style.display = 'none';
+      return;
+    }
+    if (inFlightSuggestSync) {
+      needsResyncAfterUpdate = true;
+      return;
+    }
+
+    const plan = planSuggestingSync(
       currentSource,
       currentRelPath,
       currentProj,
       view.state.doc,
+      currentRevisions,
+      hydratedRevisionIds,
     );
-    if (ops.length === 0) {
-      suggestingController.flushDraft();
+    if (plan.syncOps.length === 0) {
+      draftBadge.style.display = 'none';
       return;
     }
 
-    const nowIso = new Date().toISOString();
-    const optimisticDrafts: Revision[] = ops.map((op, idx) => ({
-      revisionId: `DRAFT-${Date.now()}-${idx}`,
-      batchId: 'BATCH-DRAFT',
-      commentIds: [],
-      dependsOnRevisionIds: [],
-      sourceOps: [op],
-      assetOps: [],
-      status: 'draft',
-      explanation: `Suggested ${op.kind} in ${currentRelPath}`,
-      citedHistoryIds: [],
-      verificationFindings: [],
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    }));
-
-    for (const op of ops) {
-      suggestingController.recordEdit(op.from, op.to, op.replacement, op.kind);
-      suggestingController.flushDraft();
-    }
-
-    currentRevisions = [
-      ...currentRevisions.filter((r) => !r.revisionId.startsWith('DRAFT-')),
-      ...optimisticDrafts,
-    ];
-    const lastOp = ops[ops.length - 1];
-    resetViewToCanonical(lastOp ? lastOp.to : undefined);
-    refreshCardsRail();
+    inFlightSuggestSync = true;
+    draftBadge.textContent = 'Syncing suggestion...';
+    draftBadge.style.display = 'inline-block';
+    vscode.postMessage({ type: 'suggest.sync', ops: plan.syncOps });
   };
 
   const refreshTableCommentHighlights = () => {
@@ -1913,8 +1954,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
       currentRelPath,
       sel.from,
       sel.to,
+      editorView.state.doc,
     );
-    if (!resolved) {
+    if (!resolved || resolved.to <= resolved.from) {
       hidePopover();
       return;
     }
@@ -2035,19 +2077,53 @@ export function mountDocumentWebview(container: HTMLElement): void {
     },
     handleDOMEvents: {
       compositionstart: () => {
+        imeCompStartPos = view.state.selection.from;
         ime.start();
         return false;
       },
       compositionend: () => {
         ime.end();
+        if (currentMode === 'suggesting' && imeCompStartPos !== null) {
+          const endPos = view.state.selection.to;
+          const startPos = Math.min(imeCompStartPos, endPos);
+          imeCompStartPos = null;
+          if (endPos > startPos) {
+            const insMark = palimtexSchema.marks.pending_insert.create({
+              revisionId: '',
+              kind: 'insert',
+            });
+            const markTr = view.state.tr
+              .addMark(startPos, endPos, insMark)
+              .setMeta(trackChangesMetaKey, true);
+            view.dispatch(markTr);
+            draftBadge.textContent = 'Suggesting draft...';
+            draftBadge.style.display = 'inline-block';
+            if (suggestFlushTimer) clearTimeout(suggestFlushTimer);
+            suggestFlushTimer = setTimeout(() => {
+              flushSuggestingNow();
+            }, 1000);
+          }
+        } else {
+          imeCompStartPos = null;
+        }
         return false;
       },
     },
     dispatchTransaction(tr) {
-      const nextState = view.state.apply(tr);
+      const effectiveTr =
+        currentMode === 'suggesting' &&
+        tr.docChanged &&
+        !ime.composing &&
+        !view.composing &&
+        !tr.getMeta(trackChangesMetaKey) &&
+        !tr.getMeta('history$')
+          ? rewriteSuggestingTransaction(view.state, tr)
+          : tr;
+
+      const nextState = view.state.apply(effectiveTr);
       view.updateState(nextState);
 
-      if (tr.docChanged && !ime.composing && !view.composing) {
+      if (effectiveTr.docChanged && !ime.composing && !view.composing) {
         if (currentMode === 'editing') {
           const ops = diffProjectedBlocksToSourceOps(
             currentSource,
@@ -2058,20 +2134,21 @@ export function mountDocumentWebview(container: HTMLElement): void {
           if (ops.length > 0) {
             vscode?.postMessage({ type: 'edit.applyOps', ops });
           }
-        } else if (currentMode === 'suggesting') {
+        } else if (currentMode === 'suggesting' && !effectiveTr.getMeta(trackChangesPatchMetaKey)) {
+          draftBadge.textContent = 'Suggesting draft...';
           draftBadge.style.display = 'inline-block';
           if (suggestFlushTimer) clearTimeout(suggestFlushTimer);
           suggestFlushTimer = setTimeout(() => {
             flushSuggestingNow();
-          }, 1500);
+          }, 1000);
         }
       }
 
-      if (tr.selectionSet && !tr.docChanged) {
+      if (effectiveTr.selectionSet && !effectiveTr.docChanged) {
         if (!isPointerDraggingInEditor) {
           updatePopoverFromSelection(view);
         }
-      } else if (tr.docChanged) {
+      } else if (effectiveTr.docChanged) {
         hidePopover();
       }
     },
@@ -2089,6 +2166,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       currentRelPath,
       sel.from,
       sel.to,
+      view.state.doc,
     );
     const insertOffset = range ? range.to : currentSource.length;
     vscode?.postMessage({
@@ -2188,7 +2266,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     if (!draggingHandle) return;
     const posRes = view.posAtCoords({ left: e.clientX, top: e.clientY });
     if (!posRes) return;
-    const offset = resolvePmPosToSourceOffset(currentProj, posRes.pos);
+    const offset = resolvePmPosToSourceOffset(currentProj, posRes.pos, view.state.doc);
     if (offset === null) return;
 
     const rawFrom = Math.min(offset, draggingHandle.fixedEdge);
@@ -2260,6 +2338,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       currentRelPath,
       sel.from,
       sel.to,
+      view.state.doc,
     );
     vscode?.postMessage({
       type: 'figure.insertExisting',
@@ -2280,6 +2359,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     currentMode = modeSelect.value as EditorMode;
     suggestingController?.setMode(currentMode);
     vscode?.postMessage({ type: 'mode.changed', mode: currentMode });
+    rebuildEditorView();
     if (currentSelection) updatePopoverFromSelection(view);
   });
 
@@ -2287,6 +2367,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     currentViewMode = currentViewMode === 'redline' ? 'clean_proposed' : 'redline';
     viewModeBtn.textContent =
       currentViewMode === 'redline' ? 'View: Redline' : 'View: Clean Proposed';
+    syncViewModeClass();
     suggestingController?.setViewMode(currentViewMode);
     vscode?.postMessage({ type: 'viewMode.changed', viewMode: currentViewMode });
     view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
@@ -2325,6 +2406,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       currentRelPath,
       sel.from,
       sel.to,
+      view.state.doc,
     );
     vscode?.postMessage({
       type: 'source.jumpToOffset',
@@ -2368,6 +2450,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         modeSelect.value = msg.mode;
         viewModeBtn.textContent =
           currentViewMode === 'redline' ? 'View: Redline' : 'View: Clean Proposed';
+        syncViewModeClass();
 
         fileSelect.innerHTML = '';
         for (const file of msg.outline) {
@@ -2378,8 +2461,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
           fileSelect.appendChild(opt);
         }
 
+        inFlightSuggestSync = false;
+        needsResyncAfterUpdate = false;
+        if (suggestFlushTimer) {
+          clearTimeout(suggestFlushTimer);
+          suggestFlushTimer = null;
+        }
+        draftBadge.style.display = 'none';
         initSuggestingController();
-        resetViewToCanonical();
+        rebuildEditorView();
         hidePopover();
         refreshCardsRail();
       } else if (msg.type === 'state.update') {
@@ -2387,17 +2477,59 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentRevisions = msg.revisions;
         currentBatches = msg.batches;
         currentConflicts = msg.conflicts;
+
+        if (inFlightSuggestSync) {
+          inFlightSuggestSync = false;
+          if (currentMode === 'suggesting') {
+            hydratedRevisionIds = computeMatchingHydratedIds(view.state.doc);
+            const patchTr = patchRevisionIdsOnMarks(
+              view.state,
+              currentProj,
+              currentRelPath,
+              currentRevisions,
+            );
+            if (patchTr) {
+              view.updateState(view.state.apply(patchTr));
+            }
+            if (needsResyncAfterUpdate) {
+              needsResyncAfterUpdate = false;
+              flushSuggestingNow();
+            } else if (!suggestFlushTimer) {
+              draftBadge.style.display = 'none';
+            }
+          } else {
+            needsResyncAfterUpdate = false;
+            draftBadge.style.display = 'none';
+          }
+        } else if (currentMode === 'suggesting' && !suggestFlushTimer && currentRelPath) {
+          const expectedIds = hydrateInlineRevisionsIntoDoc(
+            currentSource,
+            currentRelPath,
+            currentProj,
+            currentRevisions,
+          ).hydratedRevisionIds;
+          const setsDiffer =
+            expectedIds.size !== hydratedRevisionIds.size ||
+            [...expectedIds].some((id) => !hydratedRevisionIds.has(id));
+          if (setsDiffer) {
+            rebuildEditorView();
+          }
+        }
+
         view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
         refreshTableCommentHighlights();
         refreshCardsRail();
       } else if (msg.type === 'mode.set') {
+        flushSuggestingNow();
         currentMode = msg.mode;
         modeSelect.value = msg.mode;
         suggestingController?.setMode(currentMode);
+        rebuildEditorView();
       } else if (msg.type === 'viewMode.set') {
         currentViewMode = msg.viewMode;
         viewModeBtn.textContent =
           currentViewMode === 'redline' ? 'View: Redline' : 'View: Clean Proposed';
+        syncViewModeClass();
         view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
         refreshCardsRail();
       } else if (msg.type === 'images.listed') {
