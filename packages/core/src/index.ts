@@ -249,6 +249,15 @@ export {
   type VerifyReport,
 } from './verify/index.js';
 export {
+  runLatexCompile,
+  runLatexCompileSync,
+  type DirectLatexCommandSpec,
+  type LatexCommandSpec,
+  type LatexCompileOptions,
+  type LatexCompileResult,
+  type LatexEngineName,
+} from './verify/latex-runner.js';
+export {
   ANCHOR_CONFIDENCE_THRESHOLD,
   MAX_LINE_HEIGHT_PT,
   alignNormalizedQuoteToSourceWindow,

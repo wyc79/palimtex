@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -17,6 +17,7 @@ import { applyOps, validateOp } from '../source/ops.js';
 import { partition } from '../source/partition.js';
 import { checkUnsavedBuffers } from '../transactions/index.js';
 import { sha256 } from '../util/hash.js';
+import { runLatexCompile, runLatexCompileSync } from './latex-runner.js';
 
 export type VerificationSeverity = 'error' | 'warning' | 'info';
 
@@ -656,21 +657,29 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
         }
       }
       const t0 = performance.now();
-      const res = spawnSync(
-        'latexmk',
-        ['-pdf', '-synctex=1', '-interaction=nonstopmode', rootTex],
-        { cwd: shadowDir, encoding: 'utf8' },
-      );
+      const engine = detectLatexEngine(fs.readFileSync(path.join(shadowDir, rootTex), 'utf8'));
+      const res = runLatexCompileSync({
+        cwd: shadowDir,
+        targetTex: rootTex,
+        baseName: rootTex.replace(/\.tex$/i, ''),
+        engine,
+        primary: {
+          command: 'latexmk',
+          args: ['-pdf', '-synctex=1', '-interaction=nonstopmode', rootTex],
+        },
+        allowEngineFallback: true,
+        env: buildTexProcessEnv(),
+      });
       const durationMs = Math.round(performance.now() - t0);
-      const exitCode = res.status ?? 1;
+      const exitCode = res.exitCode;
       const ok = exitCode === 0;
-      const stderrTail = res.stderr ? res.stderr.slice(-500) : undefined;
+      const stderrTail = res.output ? res.output.slice(-500) : undefined;
       shadowCompile = { ran: true, ok, exitCode, durationMs, stderrTail };
       if (!ok) {
         findings.push({
           severity: 'error',
           code: 'SHADOW_COMPILE_FAILED',
-          message: `Shadow latexmk compilation failed with exit code ${exitCode}.`,
+          message: `Shadow LaTeX compilation failed with exit code ${exitCode}.`,
           details: { exitCode, durationMs },
         });
       }
@@ -833,7 +842,99 @@ interface PreparedRenderJob {
   finalPdfPath: string;
   finalSynctexPath: string;
   nonFatalError?: string;
+  preflightWarning?: string;
   isRedline?: boolean;
+}
+
+const NATIVE_REDLINE_PREAMBLE = [
+  '\\usepackage{xcolor}',
+  '\\long\\def\\PALIMTEXdeleted#1{{\\color{red}#1}}',
+  '\\long\\def\\PALIMTEXadded#1{{\\color{blue}#1}}',
+].join('\n');
+
+function injectNativeRedlinePreamble(source: string): string {
+  const documentClass = /\\documentclass(?:\[[^\]]*\])?\{[^}]+\}/.exec(source);
+  if (!documentClass || documentClass.index === undefined) {
+    return `${NATIVE_REDLINE_PREAMBLE}\n${source}`;
+  }
+  const at = documentClass.index + documentClass[0].length;
+  return `${source.slice(0, at)}\n${NATIVE_REDLINE_PREAMBLE}${source.slice(at)}`;
+}
+
+function markNativeRedlineChanges(canonical: string, proposed: string): string {
+  if (canonical === proposed) return proposed;
+
+  const maxPrefix = Math.min(canonical.length, proposed.length);
+  let prefixLength = 0;
+  while (prefixLength < maxPrefix && canonical[prefixLength] === proposed[prefixLength]) {
+    prefixLength += 1;
+  }
+  const lineStart = canonical.lastIndexOf('\n', Math.max(0, prefixLength - 1)) + 1;
+
+  const maxSuffix = Math.min(canonical.length - lineStart, proposed.length - lineStart);
+  let suffixLength = 0;
+  while (
+    suffixLength < maxSuffix &&
+    canonical[canonical.length - 1 - suffixLength] === proposed[proposed.length - 1 - suffixLength]
+  ) {
+    suffixLength += 1;
+  }
+
+  let canonicalSuffixStart = canonical.length - suffixLength;
+  let proposedSuffixStart = proposed.length - suffixLength;
+  const commonSuffix = canonical.slice(canonicalSuffixStart);
+  const nextLine = commonSuffix.indexOf('\n');
+  if (nextLine >= 0) {
+    canonicalSuffixStart += nextLine + 1;
+    proposedSuffixStart += nextLine + 1;
+  } else {
+    canonicalSuffixStart = canonical.length;
+    proposedSuffixStart = proposed.length;
+  }
+
+  const deleted = canonical.slice(lineStart, canonicalSuffixStart);
+  const added = proposed.slice(lineStart, proposedSuffixStart);
+  return [
+    canonical.slice(0, lineStart),
+    deleted ? `\\PALIMTEXdeleted{${deleted}}` : '',
+    added ? `\\PALIMTEXadded{${added}}` : '',
+    canonical.slice(canonicalSuffixStart),
+  ].join('');
+}
+
+function createNativeRedlineProject(
+  canonicalDir: string,
+  proposedDir: string,
+  redlineDir: string,
+  rootTex: string,
+): void {
+  const visit = (relativeDir: string): void => {
+    const proposedPath = path.join(proposedDir, relativeDir);
+    for (const entry of fs.readdirSync(proposedPath, { withFileTypes: true })) {
+      const relativePath = path.join(relativeDir, entry.name);
+      if (entry.isDirectory()) {
+        visit(relativePath);
+        continue;
+      }
+      if (!entry.isFile() || path.extname(entry.name).toLowerCase() !== '.tex') continue;
+
+      const canonicalPath = path.join(canonicalDir, relativePath);
+      if (!fs.existsSync(canonicalPath)) continue;
+      let canonical = fs.readFileSync(canonicalPath, 'utf8');
+      let proposed = fs.readFileSync(path.join(proposedDir, relativePath), 'utf8');
+      const isRoot = path.normalize(relativePath) === path.normalize(rootTex);
+      if (isRoot) {
+        canonical = injectNativeRedlinePreamble(canonical);
+        proposed = injectNativeRedlinePreamble(proposed);
+      }
+      const target = isRoot
+        ? path.join(redlineDir, 'diff.tex')
+        : path.join(redlineDir, relativePath);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, markNativeRedlineChanges(canonical, proposed), 'utf8');
+    }
+  };
+  visit('');
 }
 
 function resolveShadowDir(
@@ -1071,6 +1172,27 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
     const invocation = buildCompilerInvocation(engine, 'diff.tex', opts);
 
     if (diffRes.error || diffRes.status !== 0 || diffOut.trim().length === 0) {
+      if (!opts.latexdiffBin) {
+        createNativeRedlineProject(canonicalDir, proposedDir, redlineDir, rootTex);
+        return {
+          compileRoot,
+          rootTex,
+          baseName: 'diff',
+          mode,
+          engine,
+          shadowDir: redlineDir,
+          outputDir,
+          ...(timestamp ? { timestamp } : {}),
+          command: invocation.command,
+          args: invocation.args,
+          compiledPdfPath: path.join(redlineDir, 'diff.pdf'),
+          compiledSynctexPath: path.join(redlineDir, 'diff.synctex.gz'),
+          finalPdfPath,
+          finalSynctexPath,
+          preflightWarning: `latexdiff unavailable; used the built-in redline fallback: ${diffErr || `exit ${diffRes.status ?? 1}`}`,
+          isRedline: true,
+        };
+      }
       return {
         compileRoot,
         rootTex,
@@ -1180,9 +1302,12 @@ function finalizeRenderResult(
     fs.existsSync(job.compiledPdfPath) &&
     fs.statSync(job.compiledPdfPath).size > 0;
   const blgSummary = exitCode !== 0 ? readBlgErrorSummary(job.shadowDir, job.baseName) : undefined;
-  const enrichedLog = blgSummary
-    ? `${combinedOutput}\n--- BibTeX (.blg) ---\n${blgSummary}`
+  const compileLog = job.preflightWarning
+    ? `${job.preflightWarning}\n${combinedOutput}`
     : combinedOutput;
+  const enrichedLog = blgSummary
+    ? `${compileLog}\n--- BibTeX (.blg) ---\n${blgSummary}`
+    : compileLog;
 
   if (hasFreshPdf) {
     fs.mkdirSync(job.outputDir, { recursive: true });
@@ -1193,9 +1318,9 @@ function finalizeRenderResult(
       hasSynctex = true;
     }
     const pdfBuildHash = sha256(fs.readFileSync(job.finalPdfPath));
-    const hasWarnings = exitCode !== 0;
+    const hasWarnings = exitCode !== 0 || Boolean(job.preflightWarning);
     const warningsSummary = hasWarnings
-      ? (blgSummary ?? enrichedLog.slice(-600).trim())
+      ? (blgSummary ?? job.preflightWarning ?? enrichedLog.slice(-600).trim())
       : undefined;
     return {
       ok: true,
@@ -1248,14 +1373,17 @@ export function renderPdf(projectRoot: string, opts: RenderPdfOptions = {}): Ren
     return finalizeRenderResult(job, 1, 0, job.nonFatalError);
   }
   const t0 = performance.now();
-  const res = spawnSync(job.command, job.args, {
+  const res = runLatexCompileSync({
     cwd: job.shadowDir,
-    encoding: 'utf8',
+    targetTex: job.isRedline ? 'diff.tex' : job.rootTex,
+    baseName: job.baseName,
+    engine: job.engine,
+    primary: { command: job.command, args: job.args },
+    allowEngineFallback: !opts.customCommand,
     env: buildTexProcessEnv(),
   });
   const durationMs = Math.round(performance.now() - t0);
-  const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
-  return finalizeRenderResult(job, res.status ?? 1, durationMs, combined);
+  return finalizeRenderResult(job, res.exitCode, durationMs, res.output);
 }
 
 /**
@@ -1274,50 +1402,22 @@ export function renderPdfAsync(
   }
 
   const t0 = performance.now();
-
-  return new Promise((resolve) => {
-    const child = spawn(job.command, job.args, {
-      cwd: job.shadowDir,
-      env: buildTexProcessEnv(),
-    });
-    let output = '';
-    let settled = false;
-
-    const cleanup = () => {
-      opts.signal?.removeEventListener('abort', onAbort);
-    };
-
-    const finish = (code: number, extra: { cancelled?: boolean } = {}) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(finalizeRenderResult(job, code, Math.round(performance.now() - t0), output, extra));
-    };
-
-    const onAbort = () => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // Ignore kill race.
-      }
-      output = `${output}\nBuild cancelled by newer request.`;
-      finish(1, { cancelled: true });
-    };
-
-    opts.signal?.addEventListener('abort', onAbort, { once: true });
-
-    child.stdout.on('data', (chunk: Buffer) => {
-      output = `${output}${chunk.toString('utf8')}`.slice(-8000);
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      output = `${output}${chunk.toString('utf8')}`.slice(-8000);
-    });
-    child.on('error', (err) => {
-      output = `${output}\n${err.message}`;
-      finish(1);
-    });
-    child.on('close', (code) => {
-      finish(code ?? 1);
-    });
-  });
+  return runLatexCompile({
+    cwd: job.shadowDir,
+    targetTex: job.isRedline ? 'diff.tex' : job.rootTex,
+    baseName: job.baseName,
+    engine: job.engine,
+    primary: { command: job.command, args: job.args },
+    allowEngineFallback: !opts.customCommand,
+    signal: opts.signal,
+    env: buildTexProcessEnv(),
+  }).then((result) =>
+    finalizeRenderResult(
+      job,
+      result.exitCode,
+      Math.round(performance.now() - t0),
+      result.output,
+      result.cancelled ? { cancelled: true } : {},
+    ),
+  );
 }

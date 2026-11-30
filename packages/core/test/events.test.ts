@@ -2,7 +2,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   LockError,
@@ -17,7 +18,8 @@ import {
 } from '@palimtex/core';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
-const CORE_DIST = fileURLToPath(new URL('../dist/index.js', import.meta.url));
+const CORE_DIST = pathToFileURL(fileURLToPath(new URL('../dist/index.js', import.meta.url))).href;
+const TSC_BIN = createRequire(import.meta.url).resolve('typescript/bin/tsc');
 
 const tempDirs: string[] = [];
 
@@ -137,7 +139,10 @@ describe('event log, locking, and state projector', () => {
   });
 
   it('maintains contiguous seq and valid hash chain across 4 concurrent worker processes', async () => {
-    execFileSync('npx', ['tsc', '-b', 'packages/core'], { cwd: REPO_ROOT, stdio: 'pipe' });
+    execFileSync(process.execPath, [TSC_BIN, '-b', 'packages/core'], {
+      cwd: REPO_ROOT,
+      stdio: 'pipe',
+    });
 
     const root = makeTempProject();
     const workerPath = path.join(root, 'worker.mjs');

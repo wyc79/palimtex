@@ -3,6 +3,10 @@
   "displayName": "PalimTeX",
   "description": "Local-first dual-surface LaTeX review, visual editing, and track changes",
   "version": "0.0.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wyc79/palimtex.git"
+  },
   "type": "module",
   "main": "./dist/extension.cjs",
   "engines": {

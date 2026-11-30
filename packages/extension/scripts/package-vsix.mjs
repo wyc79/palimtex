@@ -61,10 +61,16 @@ try {
     }
   }
 
-  const npxCmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+  const npmCli =
+    process.env.npm_execpath ??
+    path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  if (!fs.existsSync(npmCli)) {
+    console.error(`Unable to locate npm CLI: ${npmCli}`);
+    process.exit(1);
+  }
   const res = spawnSync(
-    npxCmd,
-    ['--yes', '@vscode/vsce', 'package', '--no-dependencies', '-o', outVsix],
+    process.execPath,
+    [npmCli, 'exec', '--yes', '@vscode/vsce', '--', 'package', '--no-dependencies', '-o', outVsix],
     {
       cwd: stageDir,
       stdio: 'inherit',

@@ -286,7 +286,9 @@ export function withEventLock<T>(root: string, fn: () => T, opts: LockOptions = 
       break;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (code !== 'EEXIST') {
+      const isWindowsLockContention =
+        process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES');
+      if (code !== 'EEXIST' && !isWindowsLockContention) {
         throw err;
       }
       if (tryBreakStaleLock(lockPath, staleMs)) {

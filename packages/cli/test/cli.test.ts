@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { PDFArray, PDFDocument, PDFName, PDFString } from 'pdf-lib';
@@ -10,6 +11,7 @@ import { createComment, initProject, renderPdf, sha256 } from '@palimtex/core';
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
+const TSC_BIN = createRequire(import.meta.url).resolve('typescript/bin/tsc');
 const PNG_BYTES = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
   'base64',
@@ -51,7 +53,7 @@ function snapshotCanonicalHashes(root: string): Map<string, string> {
 }
 
 beforeAll(() => {
-  execFileSync('npx', ['tsc', '-b', 'packages/core', 'packages/cli'], {
+  execFileSync(process.execPath, [TSC_BIN, '-b', 'packages/core', 'packages/cli'], {
     cwd: REPO_ROOT,
     stdio: 'pipe',
   });

@@ -54,13 +54,17 @@
 ### Task 0: Windows Baseline Portability
 
 **Files:**
+- Modify: `.gitattributes`
 - Create: `packages/core/src/verify/latex-runner.ts`
 - Create: `packages/core/test/latex-runner.test.ts`
+- Modify: `packages/core/src/events/index.ts`
 - Modify: `packages/core/src/verify/index.ts`
 - Modify: `packages/core/src/pdf/synctex.ts`
 - Modify: `packages/core/test/events.test.ts`
 - Modify: `packages/cli/test/cli.test.ts`
 - Modify: `packages/cli/test/m4-skill.test.ts`
+- Modify: `packages/extension/package.json`
+- Modify: `packages/extension/scripts/package-vsix.mjs`
 
 **Interfaces:**
 - Consumes: existing TeX engine selection and process environment.
@@ -95,14 +99,17 @@ Keep cancellation, log tails, exit codes, warning behavior, Workspace Trust, and
 
 - [ ] **Step 6: Fix the cross-platform test launcher**
 
-Use `npx.cmd` on Windows and `npx` elsewhere at the three existing child-process test boundaries;
-do not invoke a shell or change production CLI behavior.
+Invoke local JavaScript CLIs through `process.execPath` at the three existing child-process test
+boundaries. This avoids Node 24's Windows `spawnSync` failures for both `npx` (`ENOENT`) and
+`npx.cmd` (`EINVAL`) without invoking a shell or changing production CLI behavior.
 
 - [ ] **Step 7: Audit executable/path assumptions**
 
 Search production and tests for hard-coded Unix executable paths, `/tmp`, shell scripts, chmod/link
-assumptions, and child-process `.cmd` calls. Add a regression test for each user-visible Windows bug
-found; ledger harmless documentation/dev-only occurrences.
+assumptions, child-process `.cmd` calls, and Windows lock contention codes. Add a regression test for
+each user-visible Windows bug found; ledger harmless documentation/dev-only occurrences. Package
+VSIX via the local npm JavaScript CLI, retry `EPERM`/`EACCES` lock contention on Windows, and retain a
+built-in redline fallback when MiKTeX cannot launch Perl-backed `latexdiff`.
 
 - [ ] **Step 8: Verify and commit Task 0**
 
