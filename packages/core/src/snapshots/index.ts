@@ -117,6 +117,11 @@ export interface SourceSnapshotCapture {
   inventory: BuildInputInventory;
 }
 
+export interface SourceSnapshotIdentity {
+  snapshotId: string;
+  inventory: BuildInputInventory;
+}
+
 interface BufferedInput extends BuildInputEntry {
   data: Buffer;
 }
@@ -362,10 +367,18 @@ export function readSnapshotSource(
   }
 }
 
-export function captureSourceSnapshot(
+interface PreparedSnapshotInputs {
+  absProjectRoot: string;
+  bufferedInputs: BufferedInput[];
+  externalInputs: ExternalSnapshotInput[];
+  snapshotRootTex: string;
+  inventory: BuildInputInventory;
+}
+
+function prepareSnapshotInputs(
   projectRoot: string,
   options: CaptureSourceSnapshotOptions = {},
-): SourceSnapshotCapture {
+): PreparedSnapshotInputs {
   const absProjectRoot = path.resolve(projectRoot);
   const compileRoot = path.resolve(options.compileRoot ?? absProjectRoot);
   const realCompileRoot = fs.realpathSync(compileRoot);
@@ -446,16 +459,90 @@ export function captureSourceSnapshot(
     externalInputs,
     sourceStateHash,
   };
+  return { absProjectRoot, bufferedInputs, externalInputs, snapshotRootTex, inventory };
+}
 
+/** Compute the current deterministic build-input inventory without writing a snapshot. */
+export function computeBuildInputInventory(
+  projectRoot: string,
+  options: CaptureSourceSnapshotOptions = {},
+): BuildInputInventory {
+  return prepareSnapshotInputs(projectRoot, options).inventory;
+}
+
+function identityFromPrepared(prepared: PreparedSnapshotInputs): {
+  snapshotId: string;
+  files: SourceSnapshotFile[];
+} {
+  const files: SourceSnapshotFile[] = prepared.bufferedInputs
+    .filter((input) => input.kind !== 'binary')
+    .map((input) => ({
+      relPath: input.logicalPath,
+      sha256: input.sha256,
+      bytes: input.bytes,
+      storedRelPath: `source/${input.logicalPath}`,
+    }));
+  const contentHash = sha256(canonicalJson(contentPreimage(prepared.snapshotRootTex, files)));
+  return { snapshotId: `SRC-${contentHash}`, files };
+}
+
+/** Compute deterministic snapshot and source-state identities without writing snapshot files. */
+export function computeSourceSnapshotIdentity(
+  projectRoot: string,
+  options: CaptureSourceSnapshotOptions = {},
+): SourceSnapshotIdentity {
+  const prepared = prepareSnapshotInputs(projectRoot, options);
+  return {
+    snapshotId: identityFromPrepared(prepared).snapshotId,
+    inventory: prepared.inventory,
+  };
+}
+
+/** Recompute a build-input state hash from an exact publication-time logical input set. */
+export function computeSourceStateHashForInputs(
+  inputRoot: string,
+  inventoryRootTex: string,
+  recordedInputs: readonly BuildInputEntry[],
+): string | null {
+  const absInputRoot = path.resolve(inputRoot);
+  const realInputRoot = fs.realpathSync(absInputRoot);
+  const inputs: BuildInputEntry[] = [];
+  for (const input of recordedInputs) {
+    const normalized = normalizeRelativePath(input.logicalPath);
+    if (!normalized) return null;
+    const target = path.resolve(absInputRoot, normalized);
+    if (!isContained(absInputRoot, target) || !fs.existsSync(target)) return null;
+    const realTarget = fs.realpathSync(target);
+    if (!isContained(realInputRoot, realTarget) || !fs.statSync(realTarget).isFile()) return null;
+    const data = fs.readFileSync(realTarget);
+    inputs.push({
+      logicalPath: input.logicalPath,
+      sha256: sha256(data),
+      bytes: data.length,
+      kind: input.kind,
+    });
+  }
+  return sha256(
+    canonicalJson({
+      rootTex: inventoryRootTex,
+      inputs: inputs.map(({ logicalPath, sha256: digest, bytes }) => ({
+        logicalPath,
+        sha256: digest,
+        bytes,
+      })),
+    }),
+  );
+}
+
+export function captureSourceSnapshot(
+  projectRoot: string,
+  options: CaptureSourceSnapshotOptions = {},
+): SourceSnapshotCapture {
+  const prepared = prepareSnapshotInputs(projectRoot, options);
+  const { absProjectRoot, bufferedInputs, externalInputs, snapshotRootTex, inventory } = prepared;
+  const { snapshotId, files } = identityFromPrepared(prepared);
+  const contentHash = snapshotId.slice('SRC-'.length);
   const navigable = bufferedInputs.filter((input) => input.kind !== 'binary');
-  const files: SourceSnapshotFile[] = navigable.map((input) => ({
-    relPath: input.logicalPath,
-    sha256: input.sha256,
-    bytes: input.bytes,
-    storedRelPath: `source/${input.logicalPath}`,
-  }));
-  const contentHash = sha256(canonicalJson(contentPreimage(snapshotRootTex, files)));
-  const snapshotId = `SRC-${contentHash}`;
   const snapshotsRoot = path.join(absProjectRoot, 'palimtex', 'snapshots');
   const snapshotDir = path.join(snapshotsRoot, snapshotId);
   const existing = getSourceSnapshot(absProjectRoot, snapshotId);

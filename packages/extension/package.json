@@ -203,6 +203,18 @@
           "default": true,
           "description": "Automatically trigger a debounced shadow Proposed PDF refresh when pending revisions change while PDF View is open."
         },
+        "palimtex.pdfArchiveRecentBuilds": {
+          "type": "number",
+          "default": 10,
+          "minimum": 0,
+          "description": "Recent successful PDF builds retained for each root and build type."
+        },
+        "palimtex.pdfArchiveDailyCanonicalDays": {
+          "type": "number",
+          "default": 30,
+          "minimum": 0,
+          "description": "UTC days retaining one canonical PDF build per root per day."
+        },
         "palimtex.allowShellEscape": {
           "type": "boolean",
           "default": false,

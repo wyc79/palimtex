@@ -253,6 +253,12 @@ git commit -m "feat(core): publish versioned PDF builds"
 - Modify: `packages/core/src/events/index.ts`
 - Modify: `packages/core/test/pdf-archive.test.ts`
 - Modify: `packages/core/src/revisions/types.ts`
+- Modify: `packages/core/src/revisions/index.ts`
+- Modify: `packages/core/src/snapshots/index.ts`
+- Modify: `packages/core/src/verify/index.ts`
+- Modify: `packages/core/src/index.ts`
+- Modify: `packages/core/src/pdf/index.ts`
+- Modify: `packages/core/test/history-verify.test.ts`
 - Modify: `packages/cli/src/index.ts`
 - Modify: `packages/cli/test/cli.test.ts`
 - Modify: `packages/extension/package.json`
@@ -261,46 +267,46 @@ git commit -m "feat(core): publish versioned PDF builds"
 - Consumes: Task 2 build records/archive lock and existing comments/revisions/projected state.
 - Produces: `getPdfBuildStatus`, `setPdfBuildPinned`, `acquireViewerLease`, `renewViewerLease`, `releaseViewerLease`, `updatePdfArchiveSettings`, `planPdfArchiveCleanup`, `cleanupPdfArchive`, and `getPdfArchiveStats`.
 
-- [ ] **Step 1: Write failing protection and retention tests**
+- [x] **Step 1: Write failing protection and retention tests**
 
 Assert latest-per-stream, newest 10, one daily canonical for 30 UTC days, non-deleted annotations, resolved annotations, pins, explicit revision/review `retainedBuildIds`, and unexpired viewer leases protect builds; deleted-only annotations and expired leases do not.
 
 Also assert snapshots referenced by any retained/protected build survive cleanup, while an orphaned
 snapshot is eligible only after no build or annotation relationship needs it.
 
-- [ ] **Step 2: Add the concurrent cleanup review-focus test**
+- [x] **Step 2: Add the concurrent cleanup review-focus test**
 
 Pause cleanup before its final eligibility check, append a comment referencing the candidate build, resume cleanup, and assert the build survives with an annotation protection reason.
 
-- [ ] **Step 3: Write failing availability/restoration tests**
+- [x] **Step 3: Write failing availability/restoration tests**
 
 Assert missing is derived without an event, a matching returned file becomes available, a mismatched file is corrupt, explicit cleanup remains removed, and validated `pdf.build_artifacts_restored` returns lifecycle to retained.
 
-- [ ] **Step 4: Run core archive tests and confirm failures**
+- [x] **Step 4: Run core archive tests and confirm failures**
 
 Run: `npx vitest run packages/core/test/pdf-archive.test.ts`  
 Expected: FAIL on missing retention/status APIs.
 
-- [ ] **Step 5: Implement protection, leases, dry-run, and cleanup**
+- [x] **Step 5: Implement protection, leases, dry-run, and cleanup**
 
 Use relationship traversal rather than counts, return every protection reason, re-read projected state under the archive lock immediately before deletion, containment-check all targets, mark lifecycle removed, and preserve record/source context.
 
-- [ ] **Step 6: Write failing CLI tests**
+- [x] **Step 6: Write failing CLI tests**
 
 Test JSON for `pdf history`, `pdf info`, `pdf context`, `pdf pin/unpin`, `pdf archive status`,
 `pdf archive configure --recent 10 --daily-days 30`, dry-run cleanup, refusal of protected cleanup,
 and forced cleanup impact reports. Assert extension settings expose the same defaults.
 
-- [ ] **Step 7: Add thin archive CLI commands**
+- [x] **Step 7: Add thin archive CLI commands**
 
 Wire exact core return values; do not reproduce policy in the CLI.
 
-- [ ] **Step 8: Verify Task 3**
+- [x] **Step 8: Verify Task 3**
 
 Run: `npx vitest run packages/core/test/pdf-archive.test.ts packages/cli/test/cli.test.ts`  
 Expected: PASS.
 
-- [ ] **Step 9: Commit Task 3**
+- [x] **Step 9: Commit Task 3**
 
 ```powershell
 git add packages/core/src packages/core/test/pdf-archive.test.ts packages/cli/src/index.ts packages/cli/test/cli.test.ts

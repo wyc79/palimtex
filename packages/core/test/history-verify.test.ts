@@ -12,6 +12,7 @@ import {
   createComment,
   detectLatexEngine,
   findRootTexForFile,
+  getPdfBuildStatus,
   getHistoryItem,
   initProject,
   listPdfBuilds,
@@ -248,6 +249,7 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
     expect(renderRes.buildId).toMatch(/^BLD-/);
     expect(renderRes.sourceSnapshotId).toMatch(/^SRC-[a-f0-9]{64}$/);
     expect(renderRes.archivedPdfPath && fs.existsSync(renderRes.archivedPdfPath)).toBe(true);
+    expect(getPdfBuildStatus(dir, renderRes.buildId!).matchesCurrentSource).toBe(true);
     expect(renderRes.shadowDir).toMatch(/palimtex[\\/]build[\\/]work[\\/][0-9a-f-]+[\\/]proposed$/);
     expect(sha256(fs.readFileSync(methodsAbs, 'utf8'))).toBe(shaBefore);
 

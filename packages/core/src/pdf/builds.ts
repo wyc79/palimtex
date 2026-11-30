@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import { projectState, readEvents } from '../events/index.js';
+import type { BuildInputEntry } from '../snapshots/index.js';
 
 export type PdfBuildType = 'canonical' | 'proposed' | 'redline';
 
@@ -13,15 +14,22 @@ export interface PdfBuildRecord {
   buildId: string;
   projectId: string;
   rootTex: string;
+  /** Project-relative root identity; `rootTex` remains relative to the compiler working directory. */
+  projectRootTex?: string;
   buildType: PdfBuildType;
   streamKey: string;
   compiledAt: string;
   publishedAt: string;
   sourceSnapshotId: string;
   sourceStateHash: string;
+  compileRootRelPath?: string;
+  sourceInventoryRootTex?: string;
+  sourceInputs?: BuildInputEntry[];
   proposalFingerprint?: string;
   canonicalParentSnapshotId?: string;
   proposedParentSnapshotId?: string;
+  canonicalParentSourceStateHash?: string;
+  proposedParentSourceStateHash?: string;
   pdfSha256: string;
   synctexSha256?: string;
   artifacts: PdfBuildArtifacts;
@@ -34,6 +42,7 @@ export interface PdfBuildReservation {
   buildId: string;
   projectId: string;
   rootTex: string;
+  projectRootTex?: string;
   buildType: PdfBuildType;
   streamKey: string;
   reservedAt: string;
@@ -70,7 +79,8 @@ export function listPdfBuilds(root: string, filter: ListPdfBuildsFilter = {}): P
     .filter(
       (build) =>
         (!filter.projectId || build.projectId === filter.projectId) &&
-        (!filter.rootTex || build.rootTex === toPosix(path.normalize(filter.rootTex))) &&
+        (!filter.rootTex ||
+          (build.projectRootTex ?? build.rootTex) === toPosix(path.normalize(filter.rootTex))) &&
         (!filter.buildType || build.buildType === filter.buildType),
     )
     .sort(

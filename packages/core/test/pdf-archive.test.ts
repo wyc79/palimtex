@@ -6,18 +6,33 @@ import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  acquireViewerLease,
   captureSourceSnapshot,
+  cleanupPdfArchive,
+  computeProposalFingerprint,
   ensureProjectIdentity,
+  getPdfArchiveStats,
+  getPdfBuildStatus,
   initProject,
   listPdfBuilds,
   nextId,
   pdfBuildStreamKey,
+  planPdfArchiveCleanup,
+  proposeRevisions,
   publishPdfBuild,
+  projectState,
   readPdfBuildPointer,
+  readEvents,
   readSnapshotSource,
+  releaseViewerLease,
   recoverPdfPublications,
+  renewViewerLease,
+  restorePdfBuildArtifacts,
+  setPdfBuildPinned,
   sha256,
   transact,
+  updatePdfArchiveSettings,
+  withEventLock,
   type EventActor,
   type PdfArchiveManifest,
   type PdfBuildRecord,
@@ -70,16 +85,20 @@ function publish(
   buildType: PdfBuildType,
   name: string,
   rootTex = 'main.tex',
+  publishedAt = PUBLISHED_AT,
 ): PdfBuildRecord {
   const snapshot = captureSourceSnapshot(root, { rootTex });
   const artifacts = writeArtifacts(root, name);
   return publishPdfBuild(root, ACTOR, {
     rootTex,
     buildType,
-    compiledAt: PUBLISHED_AT,
-    publishedAt: PUBLISHED_AT,
+    compiledAt: publishedAt,
+    publishedAt,
     sourceSnapshotId: snapshot.manifest.snapshotId,
     sourceStateHash: snapshot.inventory.sourceStateHash,
+    compileRootRelPath: '.',
+    sourceInventoryRootTex: snapshot.inventory.rootTex,
+    sourceInputs: snapshot.inventory.inputs,
     ...artifacts,
   });
 }
@@ -92,6 +111,680 @@ afterEach(() => {
   while (tempDirs.length > 0) {
     fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
+});
+
+describe('PDF archive retention, protection, and availability', () => {
+  function addCommentRelationship(
+    root: string,
+    buildId: string,
+    status: 'open' | 'resolved' | 'deleted',
+    commentId: string,
+  ): void {
+    transact(root, { kind: 'human', name: 'reviewer' }, () => [
+      {
+        type: 'comment.created',
+        payload: {
+          comment: {
+            commentId,
+            annotationKind: 'comment',
+            anchor: {
+              anchorId: `ANC-${commentId.slice(1).padStart(4, '0')}`,
+              kind: 'pdf_only',
+              historical: {
+                pdf: { buildId, page: 1, rects: [], selectedText: 'evidence' },
+              },
+              current: { status: 'pdf_only', confidence: 1 },
+            },
+            body: 'Historical PDF evidence',
+            author: { kind: 'human', name: 'reviewer' },
+            status,
+            replies: [],
+            linkedRevisionIds: [],
+            conflictsWithCommentIds: [],
+            createdAt: PUBLISHED_AT,
+            updatedAt: PUBLISHED_AT,
+          },
+        },
+        at: PUBLISHED_AT,
+      },
+    ]);
+  }
+
+  it('plans retention from authoritative pins, relationships, leases, and lifecycle state', () => {
+    const root = makeProject();
+    updatePdfArchiveSettings(root, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    const builds = [
+      publish(root, 'canonical', 'retain-pin', 'main.tex', '2026-11-24T12:00:00.000Z'),
+      publish(root, 'canonical', 'retain-revision', 'main.tex', '2026-11-25T12:00:00.000Z'),
+      publish(root, 'canonical', 'retain-comment', 'main.tex', '2026-11-26T12:00:00.000Z'),
+      publish(root, 'canonical', 'retain-lease', 'main.tex', '2026-11-27T12:00:00.000Z'),
+      publish(root, 'canonical', 'deleted-only', 'main.tex', '2026-11-28T12:00:00.000Z'),
+      publish(root, 'canonical', 'latest', 'main.tex', '2026-11-29T12:00:00.000Z'),
+    ];
+    setPdfBuildPinned(root, ACTOR, builds[0]!.buildId, true);
+    proposeRevisions(
+      root,
+      { kind: 'agent', name: 'reviewer' },
+      {
+        revisions: [
+          {
+            sourceOps: [],
+            explanation: 'Uses archived visual evidence',
+            retainedBuildIds: [builds[1]!.buildId],
+          },
+        ],
+      },
+    );
+    addCommentRelationship(root, builds[2]!.buildId, 'resolved', 'C001');
+    addCommentRelationship(root, builds[4]!.buildId, 'deleted', 'C002');
+    const lease = acquireViewerLease(root, builds[3]!.buildId, {
+      now: '2026-11-30T00:00:00.000Z',
+      ttlMs: 10_000,
+    });
+    renewViewerLease(root, lease.leaseId, {
+      now: '2026-11-30T00:00:05.000Z',
+      ttlMs: 60_000,
+    });
+    acquireViewerLease(root, builds[4]!.buildId, {
+      now: '2026-11-29T00:00:00.000Z',
+      ttlMs: 60_000,
+    });
+
+    const plan = planPdfArchiveCleanup(root, { now: '2026-11-30T00:00:30.000Z' });
+    expect(plan.eligibleBuilds.map((item) => item.buildId)).toEqual([builds[4]!.buildId]);
+    expect(plan.builds.find((item) => item.buildId === builds[0]!.buildId)?.reasons).toContainEqual(
+      expect.objectContaining({ kind: 'pinned' }),
+    );
+    expect(plan.builds.find((item) => item.buildId === builds[1]!.buildId)?.reasons).toContainEqual(
+      expect.objectContaining({ kind: 'revision', relationshipId: 'REV-001' }),
+    );
+    expect(plan.builds.find((item) => item.buildId === builds[2]!.buildId)?.reasons).toContainEqual(
+      expect.objectContaining({ kind: 'annotation', relationshipId: 'C001' }),
+    );
+    expect(plan.builds.find((item) => item.buildId === builds[3]!.buildId)?.reasons).toContainEqual(
+      expect.objectContaining({ kind: 'viewer_lease' }),
+    );
+    expect(plan.builds.find((item) => item.buildId === builds[5]!.buildId)?.reasons).toContainEqual(
+      expect.objectContaining({ kind: 'latest_stream' }),
+    );
+    transact(root, ACTOR, () => [
+      {
+        type: 'pdf.build_protection_released',
+        payload: { ownerId: 'REV-001', buildId: builds[1]!.buildId },
+      },
+    ]);
+    expect(releaseViewerLease(root, lease.leaseId)).toBe(true);
+    expect(
+      planPdfArchiveCleanup(root, { now: '2026-11-30T00:00:30.000Z' }).eligibleBuilds.map(
+        (item) => item.buildId,
+      ),
+    ).toEqual([builds[1]!.buildId, builds[3]!.buildId, builds[4]!.buildId]);
+  });
+
+  it('reports current proposal matching independently from latest-stream state', () => {
+    const root = makeProject();
+    proposeRevisions(
+      root,
+      { kind: 'agent', name: 'reviewer' },
+      {
+        revisions: [{ sourceOps: [], explanation: 'Proposal A' }],
+      },
+    );
+    const state = projectState(readEvents(root).events);
+    const snapshot = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+    const build = publishPdfBuild(root, ACTOR, {
+      rootTex: 'main.tex',
+      buildType: 'proposed',
+      compiledAt: PUBLISHED_AT,
+      publishedAt: PUBLISHED_AT,
+      sourceSnapshotId: snapshot.manifest.snapshotId,
+      sourceStateHash: snapshot.inventory.sourceStateHash,
+      compileRootRelPath: '.',
+      sourceInventoryRootTex: snapshot.inventory.rootTex,
+      sourceInputs: snapshot.inventory.inputs,
+      proposalFingerprint: computeProposalFingerprint(state.revisions.values()),
+      ...writeArtifacts(root, 'proposal-status'),
+    });
+    expect(getPdfBuildStatus(root, build.buildId)).toMatchObject({
+      isLatestForStream: true,
+      matchesCurrentSource: true,
+      matchesCurrentProposal: true,
+    });
+
+    const sourcePath = path.join(root, 'main.tex');
+    const sourceBefore = fs.readFileSync(sourcePath, 'utf8');
+    fs.writeFileSync(sourcePath, `${sourceBefore}\nCanonical source changed.\n`);
+    expect(getPdfBuildStatus(root, build.buildId)).toMatchObject({
+      isLatestForStream: true,
+      matchesCurrentSource: false,
+      matchesCurrentProposal: true,
+    });
+    fs.writeFileSync(sourcePath, sourceBefore);
+
+    proposeRevisions(
+      root,
+      { kind: 'agent', name: 'reviewer' },
+      {
+        revisions: [{ sourceOps: [], explanation: 'Proposal B' }],
+      },
+    );
+    expect(getPdfBuildStatus(root, build.buildId)).toMatchObject({
+      isLatestForStream: true,
+      matchesCurrentSource: false,
+      matchesCurrentProposal: false,
+    });
+  });
+
+  it('tracks recorder-specific binary inputs per build even when snapshots deduplicate', () => {
+    const root = makeProject();
+    const firstImage = path.join(root, 'first.png');
+    const secondImage = path.join(root, 'second.png');
+    fs.writeFileSync(firstImage, 'first-image-v1');
+    fs.writeFileSync(secondImage, 'second-image-v1');
+    const firstRecorder = path.join(root, 'first.fls');
+    const secondRecorder = path.join(root, 'second.fls');
+    fs.writeFileSync(firstRecorder, `INPUT ${path.join(root, 'main.tex')}\nINPUT ${firstImage}\n`);
+    fs.writeFileSync(
+      secondRecorder,
+      `INPUT ${path.join(root, 'main.tex')}\nINPUT ${secondImage}\n`,
+    );
+    const firstSnapshot = captureSourceSnapshot(root, {
+      rootTex: 'main.tex',
+      recorderPath: firstRecorder,
+    });
+    const secondSnapshot = captureSourceSnapshot(root, {
+      rootTex: 'main.tex',
+      recorderPath: secondRecorder,
+    });
+    expect(firstSnapshot.manifest.snapshotId).toBe(secondSnapshot.manifest.snapshotId);
+    expect(firstSnapshot.inventory.sourceStateHash).not.toBe(
+      secondSnapshot.inventory.sourceStateHash,
+    );
+
+    const publishRecorded = (name: string, snapshot: typeof firstSnapshot) =>
+      publishPdfBuild(root, ACTOR, {
+        rootTex: 'main.tex',
+        buildType: 'canonical',
+        compiledAt: PUBLISHED_AT,
+        publishedAt: PUBLISHED_AT,
+        sourceSnapshotId: snapshot.manifest.snapshotId,
+        sourceStateHash: snapshot.inventory.sourceStateHash,
+        compileRootRelPath: '.',
+        sourceInventoryRootTex: snapshot.inventory.rootTex,
+        sourceInputs: snapshot.inventory.inputs,
+        ...writeArtifacts(root, name),
+      });
+    const firstBuild = publishRecorded('recorded-first', firstSnapshot);
+    const secondBuild = publishRecorded('recorded-second', secondSnapshot);
+    expect(getPdfBuildStatus(root, firstBuild.buildId).matchesCurrentSource).toBe(true);
+    expect(getPdfBuildStatus(root, secondBuild.buildId).matchesCurrentSource).toBe(true);
+
+    fs.writeFileSync(firstImage, 'first-image-v2');
+    expect(getPdfBuildStatus(root, firstBuild.buildId).matchesCurrentSource).toBe(false);
+    expect(getPdfBuildStatus(root, secondBuild.buildId).matchesCurrentSource).toBe(true);
+  });
+
+  it('invalidates redline parent freshness when a binary figure changes', () => {
+    const root = makeProject();
+    const mainPath = path.join(root, 'main.tex');
+    fs.writeFileSync(
+      mainPath,
+      '\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\\includegraphics{figure.png}\n\\end{document}\n',
+    );
+    const figurePath = path.join(root, 'figure.png');
+    fs.writeFileSync(figurePath, 'figure-v1');
+    const canonicalParent = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+    const proposedParent = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+    const state = projectState(readEvents(root).events);
+    const build = publishPdfBuild(root, ACTOR, {
+      rootTex: 'main.tex',
+      buildType: 'redline',
+      compiledAt: PUBLISHED_AT,
+      publishedAt: PUBLISHED_AT,
+      sourceSnapshotId: proposedParent.manifest.snapshotId,
+      sourceStateHash: proposedParent.inventory.sourceStateHash,
+      compileRootRelPath: '.',
+      proposalFingerprint: computeProposalFingerprint(state.revisions.values()),
+      canonicalParentSnapshotId: canonicalParent.manifest.snapshotId,
+      proposedParentSnapshotId: proposedParent.manifest.snapshotId,
+      canonicalParentSourceStateHash: canonicalParent.inventory.sourceStateHash,
+      proposedParentSourceStateHash: proposedParent.inventory.sourceStateHash,
+      ...writeArtifacts(root, 'redline-figure'),
+    });
+    expect(getPdfBuildStatus(root, build.buildId).matchesCurrentSource).toBe(true);
+
+    fs.writeFileSync(figurePath, 'figure-v2');
+    expect(getPdfBuildStatus(root, build.buildId).matchesCurrentSource).toBe(false);
+  });
+
+  it('keeps same-named roots in separate streams and evaluates nested-root freshness', () => {
+    const root = makeTempDir('palimtex-nested-root-');
+    const firstCompileRoot = path.join(root, 'paper-a');
+    const secondCompileRoot = path.join(root, 'paper-b');
+    fs.mkdirSync(firstCompileRoot);
+    fs.mkdirSync(secondCompileRoot);
+    const firstMainPath = path.join(firstCompileRoot, 'main.tex');
+    const secondMainPath = path.join(secondCompileRoot, 'main.tex');
+    fs.writeFileSync(
+      firstMainPath,
+      '\\documentclass{article}\n\\begin{document}\nFirst.\n\\end{document}\n',
+    );
+    fs.writeFileSync(
+      secondMainPath,
+      '\\documentclass{article}\n\\begin{document}\nSecond.\n\\end{document}\n',
+    );
+    initProject(root, { rootTex: 'paper-a/main.tex' });
+    ensureProjectIdentity(root);
+    const publishNested = (compileRoot: string, compileRootRelPath: string, name: string) => {
+      const snapshot = captureSourceSnapshot(root, { compileRoot, rootTex: 'main.tex' });
+      return publishPdfBuild(root, ACTOR, {
+        rootTex: 'main.tex',
+        buildType: 'canonical',
+        compiledAt: PUBLISHED_AT,
+        publishedAt: PUBLISHED_AT,
+        sourceSnapshotId: snapshot.manifest.snapshotId,
+        sourceStateHash: snapshot.inventory.sourceStateHash,
+        compileRootRelPath,
+        sourceInventoryRootTex: snapshot.inventory.rootTex,
+        sourceInputs: snapshot.inventory.inputs,
+        ...writeArtifacts(root, name),
+      });
+    };
+    const firstBuild = publishNested(firstCompileRoot, 'paper-a', 'nested-root-a');
+    const secondBuild = publishNested(secondCompileRoot, 'paper-b', 'nested-root-b');
+    expect(firstBuild.projectRootTex).toBe('paper-a/main.tex');
+    expect(secondBuild.projectRootTex).toBe('paper-b/main.tex');
+    expect(firstBuild.streamKey).not.toBe(secondBuild.streamKey);
+    expect(readPdfBuildPointer(root, 'paper-a/main.tex', 'canonical')?.buildId).toBe(
+      firstBuild.buildId,
+    );
+    expect(readPdfBuildPointer(root, 'paper-b/main.tex', 'canonical')?.buildId).toBe(
+      secondBuild.buildId,
+    );
+    expect(getPdfBuildStatus(root, firstBuild.buildId)).toMatchObject({
+      isLatestForStream: true,
+      matchesCurrentSource: true,
+    });
+    expect(getPdfBuildStatus(root, secondBuild.buildId)).toMatchObject({
+      isLatestForStream: true,
+      matchesCurrentSource: true,
+    });
+
+    fs.appendFileSync(firstMainPath, '% changed\n');
+    expect(getPdfBuildStatus(root, firstBuild.buildId).matchesCurrentSource).toBe(false);
+    expect(getPdfBuildStatus(root, secondBuild.buildId).matchesCurrentSource).toBe(true);
+  });
+
+  it('keeps one daily canonical build and reports forced protected-build impact', () => {
+    const root = makeProject();
+    updatePdfArchiveSettings(root, { recentBuilds: 0, dailyCanonicalDays: 3 });
+    const tooOld = publish(
+      root,
+      'canonical',
+      'daily-too-old',
+      'main.tex',
+      '2026-11-27T21:00:00.000Z',
+    );
+    const early = publish(root, 'canonical', 'daily-early', 'main.tex', '2026-11-29T01:00:00.000Z');
+    const daily = publish(root, 'canonical', 'daily-late', 'main.tex', '2026-11-29T12:00:00.000Z');
+    publish(root, 'canonical', 'daily-latest', 'main.tex', '2026-11-30T12:00:00.000Z');
+    const plan = planPdfArchiveCleanup(root, { now: '2026-11-30T20:00:00.000Z' });
+    expect(plan.eligibleBuilds.map((item) => item.buildId)).toEqual([
+      tooOld.buildId,
+      early.buildId,
+    ]);
+    expect(plan.builds.find((item) => item.buildId === daily.buildId)?.reasons).toContainEqual(
+      expect.objectContaining({ kind: 'daily_canonical_retention' }),
+    );
+
+    setPdfBuildPinned(root, ACTOR, early.buildId, true);
+    const forced = cleanupPdfArchive(root, ACTOR, {
+      now: '2026-11-30T20:00:00.000Z',
+      forceBuildIds: [early.buildId],
+    });
+    expect(forced.removedBuildIds).toEqual([tooOld.buildId, early.buildId]);
+    expect(forced.forcedImpact).toContainEqual(
+      expect.objectContaining({
+        buildId: early.buildId,
+        reasons: expect.arrayContaining([expect.objectContaining({ kind: 'pinned' })]),
+      }),
+    );
+  });
+
+  it('serializes retention-setting updates behind the archive lock', async () => {
+    execFileSync(process.execPath, [TSC_BIN, '-b', 'packages/core'], {
+      cwd: REPO_ROOT,
+      stdio: 'pipe',
+    });
+    const root = makeProject();
+    updatePdfArchiveSettings(root, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    const signalPath = path.join(root, 'settings-worker-started');
+    const workerPath = path.join(root, 'settings-worker.mjs');
+    fs.writeFileSync(
+      workerPath,
+      [
+        `import { updatePdfArchiveSettings } from ${JSON.stringify(CORE_DIST)};`,
+        "import fs from 'node:fs';",
+        'const [root, signalPath] = process.argv.slice(2);',
+        "fs.writeFileSync(signalPath, 'started');",
+        'updatePdfArchiveSettings(root, { recentBuilds: 5 });',
+      ].join('\n'),
+    );
+    let child!: ReturnType<typeof spawn>;
+    let childDone!: Promise<void>;
+    withEventLock(
+      root,
+      () => {
+        child = spawn(process.execPath, [workerPath, root, signalPath], { stdio: 'pipe' });
+        childDone = new Promise<void>((resolve, reject) => {
+          let stderr = '';
+          child.stderr?.on('data', (chunk) => {
+            stderr += String(chunk);
+          });
+          child.on('exit', (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`Settings worker exited with ${code}: ${stderr}`));
+          });
+        });
+        const wait = new Int32Array(new SharedArrayBuffer(4));
+        const deadline = Date.now() + 2_000;
+        while (!fs.existsSync(signalPath) && Date.now() < deadline) Atomics.wait(wait, 0, 0, 10);
+        expect(fs.existsSync(signalPath)).toBe(true);
+        Atomics.wait(wait, 0, 0, 100);
+        expect(ensureProjectIdentity(root).retention?.recentBuilds).toBe(1);
+      },
+      { lockName: 'build-publish.lock' },
+    );
+    await childDone;
+    expect(ensureProjectIdentity(root).retention?.recentBuilds).toBe(5);
+  });
+
+  it('revalidates protection under the archive lock before deleting', () => {
+    const root = makeProject();
+    updatePdfArchiveSettings(root, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    const candidate = publish(
+      root,
+      'canonical',
+      'concurrent-candidate',
+      'main.tex',
+      '2026-11-28T00:00:00.000Z',
+    );
+    publish(root, 'canonical', 'concurrent-latest', 'main.tex', '2026-11-29T00:00:00.000Z');
+    initProject(root, { historyMode: 'per-user' });
+
+    const result = cleanupPdfArchive(root, ACTOR, {
+      now: '2026-11-30T00:00:00.000Z',
+      beforeFinalEligibilityCheck: () =>
+        addCommentRelationship(root, candidate.buildId, 'open', 'C001'),
+    });
+
+    expect(result.removedBuildIds).toEqual([]);
+    expect(result.skippedBuilds).toContainEqual(
+      expect.objectContaining({
+        buildId: candidate.buildId,
+        reasons: expect.arrayContaining([expect.objectContaining({ kind: 'annotation' })]),
+      }),
+    );
+    expect(fs.existsSync(absoluteFromRel(root, candidate.artifacts.pdfRelPath!))).toBe(true);
+  });
+
+  it('refuses cleanup through a Windows junction or directory symlink escaping the archive', () => {
+    const root = makeProject();
+    updatePdfArchiveSettings(root, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    const candidate = publish(
+      root,
+      'canonical',
+      'junction-candidate',
+      'main.tex',
+      '2026-11-28T00:00:00.000Z',
+    );
+    publish(root, 'canonical', 'junction-latest', 'main.tex', '2026-11-29T00:00:00.000Z');
+    const archiveDir = path.dirname(absoluteFromRel(root, candidate.artifacts.manifestRelPath));
+    const externalRoot = makeTempDir('palimtex-archive-external-');
+    const externalArchive = path.join(externalRoot, candidate.buildId);
+    fs.renameSync(archiveDir, externalArchive);
+    fs.symlinkSync(externalArchive, archiveDir, process.platform === 'win32' ? 'junction' : 'dir');
+
+    expect(() => cleanupPdfArchive(root, ACTOR, { now: '2026-11-30T00:00:00.000Z' })).toThrow(
+      /unmanaged archive path/i,
+    );
+    expect(fs.existsSync(path.join(externalArchive, 'manuscript.pdf'))).toBe(true);
+  });
+
+  it('prevalidates every cleanup target before recording or deleting any candidate', () => {
+    const root = makeProject();
+    updatePdfArchiveSettings(root, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    const first = publish(
+      root,
+      'canonical',
+      'prevalidate-first',
+      'main.tex',
+      '2026-11-27T00:00:00.000Z',
+    );
+    const invalid = publish(
+      root,
+      'canonical',
+      'prevalidate-invalid',
+      'main.tex',
+      '2026-11-28T00:00:00.000Z',
+    );
+    publish(root, 'canonical', 'prevalidate-latest', 'main.tex', '2026-11-29T00:00:00.000Z');
+    const invalidArchive = path.dirname(absoluteFromRel(root, invalid.artifacts.manifestRelPath));
+    const externalRoot = makeTempDir('palimtex-prevalidate-external-');
+    const externalArchive = path.join(externalRoot, invalid.buildId);
+    fs.renameSync(invalidArchive, externalArchive);
+    fs.symlinkSync(
+      externalArchive,
+      invalidArchive,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+
+    expect(() => cleanupPdfArchive(root, ACTOR, { now: '2026-11-30T00:00:00.000Z' })).toThrow(
+      /unmanaged archive path/i,
+    );
+    expect(getPdfBuildStatus(root, first.buildId).build.artifactLifecycle).toBe('retained');
+    expect(getPdfBuildStatus(root, invalid.buildId).build.artifactLifecycle).toBe('retained');
+    expect(fs.existsSync(absoluteFromRel(root, first.artifacts.pdfRelPath!))).toBe(true);
+    expect(fs.existsSync(path.join(externalArchive, 'manuscript.pdf'))).toBe(true);
+  });
+
+  it('refuses cleanup when archive or snapshot managed roots are junctions outside the project', () => {
+    const prepare = (prefix: string) => {
+      const root = makeProject();
+      updatePdfArchiveSettings(root, { recentBuilds: 1, dailyCanonicalDays: 0 });
+      const candidate = publish(
+        root,
+        'canonical',
+        `${prefix}-candidate`,
+        'main.tex',
+        '2026-11-28T00:00:00.000Z',
+      );
+      publish(root, 'canonical', `${prefix}-latest`, 'main.tex', '2026-11-29T00:00:00.000Z');
+      return { root, candidate };
+    };
+    const replaceWithExternalJunction = (target: string, prefix: string) => {
+      const externalRoot = makeTempDir(prefix);
+      const externalTarget = path.join(externalRoot, path.basename(target));
+      fs.renameSync(target, externalTarget);
+      fs.symlinkSync(externalTarget, target, process.platform === 'win32' ? 'junction' : 'dir');
+      return externalTarget;
+    };
+
+    const archiveCase = prepare('archive-root');
+    const archiveRoot = path.join(archiveCase.root, 'palimtex', 'build', 'archive');
+    const externalArchiveRoot = replaceWithExternalJunction(
+      archiveRoot,
+      'palimtex-external-archive-root-',
+    );
+    expect(() =>
+      cleanupPdfArchive(archiveCase.root, ACTOR, { now: '2026-11-30T00:00:00.000Z' }),
+    ).toThrow(/managed storage root escapes/i);
+    expect(
+      fs.existsSync(
+        path.join(
+          externalArchiveRoot,
+          '2026-11-28',
+          archiveCase.candidate.buildId,
+          'manuscript.pdf',
+        ),
+      ),
+    ).toBe(true);
+
+    const snapshotCase = prepare('snapshot-root');
+    const snapshotsRoot = path.join(snapshotCase.root, 'palimtex', 'snapshots');
+    const externalSnapshotsRoot = replaceWithExternalJunction(
+      snapshotsRoot,
+      'palimtex-external-snapshot-root-',
+    );
+    expect(() =>
+      cleanupPdfArchive(snapshotCase.root, ACTOR, { now: '2026-11-30T00:00:00.000Z' }),
+    ).toThrow(/managed storage root escapes/i);
+    expect(
+      fs.existsSync(path.join(externalSnapshotsRoot, snapshotCase.candidate.sourceSnapshotId)),
+    ).toBe(true);
+    expect(
+      fs.existsSync(
+        absoluteFromRel(snapshotCase.root, snapshotCase.candidate.artifacts.pdfRelPath!),
+      ),
+    ).toBe(true);
+  });
+
+  it('retains canonical and proposed parent snapshots for a retained redline build', () => {
+    const root = makeProject();
+    updatePdfArchiveSettings(root, { recentBuilds: 0, dailyCanonicalDays: 0 });
+    const sourcePath = path.join(root, 'main.tex');
+    fs.writeFileSync(sourcePath, '\\documentclass{article}\nCanonical parent.\n');
+    const canonical = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+    fs.writeFileSync(sourcePath, '\\documentclass{article}\nProposed parent.\n');
+    const proposed = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+    fs.writeFileSync(sourcePath, '\\documentclass{article}\nGenerated redline.\n');
+    const redline = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+    fs.writeFileSync(sourcePath, '\\documentclass{article}\nUnreferenced snapshot.\n');
+    const orphan = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+    publishPdfBuild(root, ACTOR, {
+      rootTex: 'main.tex',
+      buildType: 'redline',
+      compiledAt: PUBLISHED_AT,
+      publishedAt: PUBLISHED_AT,
+      sourceSnapshotId: redline.manifest.snapshotId,
+      sourceStateHash: redline.inventory.sourceStateHash,
+      canonicalParentSnapshotId: canonical.manifest.snapshotId,
+      proposedParentSnapshotId: proposed.manifest.snapshotId,
+      ...writeArtifacts(root, 'redline-parent-snapshots'),
+    });
+
+    cleanupPdfArchive(root, ACTOR, { now: '2026-11-30T21:00:00.000Z' });
+    for (const snapshotId of [
+      canonical.manifest.snapshotId,
+      proposed.manifest.snapshotId,
+      redline.manifest.snapshotId,
+    ]) {
+      expect(fs.existsSync(path.join(root, 'palimtex', 'snapshots', snapshotId))).toBe(true);
+    }
+    expect(
+      fs.existsSync(path.join(root, 'palimtex', 'snapshots', orphan.manifest.snapshotId)),
+    ).toBe(false);
+  });
+
+  it('restores the latest stream pointer atomically with validated artifacts', () => {
+    const root = makeProject();
+    updatePdfArchiveSettings(root, { recentBuilds: 0, dailyCanonicalDays: 0 });
+    const older = publish(
+      root,
+      'canonical',
+      'restore-pointer-older',
+      'main.tex',
+      '2026-11-28T00:00:00.000Z',
+    );
+    const latest = publish(
+      root,
+      'canonical',
+      'restore-pointer-latest',
+      'main.tex',
+      '2026-11-29T00:00:00.000Z',
+    );
+    setPdfBuildPinned(root, ACTOR, older.buildId, true);
+    const latestArchive = path.dirname(absoluteFromRel(root, latest.artifacts.manifestRelPath));
+    const backup = path.join(makeTempDir('palimtex-archive-restore-'), latest.buildId);
+    fs.cpSync(latestArchive, backup, { recursive: true });
+
+    cleanupPdfArchive(root, ACTOR, {
+      now: '2026-11-30T00:00:00.000Z',
+      forceBuildIds: [latest.buildId],
+    });
+    expect(readPdfBuildPointer(root, 'main.tex', 'canonical')?.buildId).toBe(older.buildId);
+    fs.cpSync(backup, latestArchive, { recursive: true });
+    restorePdfBuildArtifacts(root, ACTOR, latest.buildId);
+    expect(readPdfBuildPointer(root, 'main.tex', 'canonical')?.buildId).toBe(latest.buildId);
+  });
+
+  it('derives missing/corrupt availability and requires a restore event after cleanup', () => {
+    const root = makeProject();
+    updatePdfArchiveSettings(root, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\nOld snapshot.\n');
+    const old = publish(
+      root,
+      'canonical',
+      'availability-old',
+      'main.tex',
+      '2026-11-28T00:00:00.000Z',
+    );
+    fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\nNew snapshot.\n');
+    const latest = publish(
+      root,
+      'canonical',
+      'availability-new',
+      'main.tex',
+      '2026-11-29T00:00:00.000Z',
+    );
+    const pdfPath = absoluteFromRel(root, old.artifacts.pdfRelPath!);
+    const synctexPath = absoluteFromRel(root, old.artifacts.synctexRelPath!);
+    const pdfBytes = fs.readFileSync(pdfPath);
+    const synctexBytes = fs.readFileSync(synctexPath);
+    const manifestPath = absoluteFromRel(root, old.artifacts.manifestRelPath);
+    const manifestBytes = fs.readFileSync(manifestPath);
+    const snapshotPath = path.join(root, 'palimtex', 'snapshots', old.sourceSnapshotId);
+    const snapshotBackup = path.join(
+      makeTempDir('palimtex-snapshot-backup-'),
+      old.sourceSnapshotId,
+    );
+    fs.cpSync(snapshotPath, snapshotBackup, { recursive: true });
+
+    fs.rmSync(pdfPath);
+    expect(getPdfBuildStatus(root, old.buildId).artifactAvailability).toBe('missing');
+    fs.writeFileSync(pdfPath, pdfBytes);
+    expect(getPdfBuildStatus(root, old.buildId).artifactAvailability).toBe('available');
+    fs.rmSync(manifestPath);
+    expect(getPdfBuildStatus(root, old.buildId).artifactAvailability).toBe('missing');
+    fs.writeFileSync(manifestPath, '{"broken":true}\n');
+    expect(getPdfBuildStatus(root, old.buildId).artifactAvailability).toBe('corrupt');
+    fs.writeFileSync(manifestPath, manifestBytes);
+    fs.writeFileSync(pdfPath, 'corrupt');
+    expect(getPdfBuildStatus(root, old.buildId).artifactAvailability).toBe('corrupt');
+    fs.writeFileSync(pdfPath, pdfBytes);
+
+    const cleanup = cleanupPdfArchive(root, ACTOR, { now: '2026-11-30T00:00:00.000Z' });
+    expect(cleanup.removedBuildIds).toEqual([old.buildId]);
+    expect(getPdfBuildStatus(root, old.buildId).artifactAvailability).toBe('removed');
+    expect(fs.existsSync(snapshotPath)).toBe(false);
+    expect(fs.existsSync(path.join(root, 'palimtex', 'snapshots', latest.sourceSnapshotId))).toBe(
+      true,
+    );
+
+    fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
+    fs.writeFileSync(pdfPath, pdfBytes);
+    fs.writeFileSync(synctexPath, synctexBytes);
+    fs.writeFileSync(manifestPath, manifestBytes);
+    expect(getPdfBuildStatus(root, old.buildId).artifactAvailability).toBe('removed');
+    const recovery = recoverPdfPublications(root, ACTOR);
+    expect(recovery.quarantinedRelPaths).toEqual([]);
+    expect(getPdfBuildStatus(root, old.buildId).artifactAvailability).toBe('removed');
+    expect(() => restorePdfBuildArtifacts(root, ACTOR, old.buildId)).toThrow(/source snapshot/i);
+    fs.cpSync(snapshotBackup, snapshotPath, { recursive: true });
+    restorePdfBuildArtifacts(root, ACTOR, old.buildId);
+    expect(getPdfBuildStatus(root, old.buildId).artifactAvailability).toBe('available');
+    expect(getPdfArchiveStats(root).retainedBuilds).toBe(2);
+  });
 });
 
 describe('event-native PDF archive publication', () => {
@@ -135,6 +828,7 @@ describe('event-native PDF archive publication', () => {
     expect(readPdfBuildPointer(root, 'main.tex', 'canonical')).toMatchObject({
       buildId: canonical2.buildId,
     });
+    expect(getPdfBuildStatus(root, canonical2.buildId).matchesCurrentSource).toBe(true);
     expect(readPdfBuildPointer(root, 'main.tex', 'proposed')).toMatchObject({
       buildId: proposed.buildId,
     });
@@ -191,6 +885,7 @@ describe('event-native PDF archive publication', () => {
     expect(readSnapshotSource(root, build.sourceSnapshotId, 'main.tex')).not.toContain(
       'Changed later.',
     );
+    expect(getPdfBuildStatus(root, build.buildId).matchesCurrentSource).toBe(false);
   });
 
   it('serializes concurrent Windows publishers without ID or archive collisions', async () => {

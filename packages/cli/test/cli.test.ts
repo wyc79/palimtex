@@ -6,7 +6,14 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { PDFArray, PDFDocument, PDFName, PDFString } from 'pdf-lib';
-import { createComment, initProject, renderPdf, sha256 } from '@palimtex/core';
+import {
+  captureSourceSnapshot,
+  createComment,
+  initProject,
+  publishPdfBuild,
+  renderPdf,
+  sha256,
+} from '@palimtex/core';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
@@ -66,6 +73,131 @@ afterEach(() => {
 });
 
 describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
+  it('manages versioned PDF history, pinning, configuration, and cleanup', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-pdf-archive-cli-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const publish = (name: string, publishedAt: string) => {
+      const snapshot = captureSourceSnapshot(dir, { rootTex: 'main.tex' });
+      const artifactDir = path.join(dir, 'compiled', name);
+      fs.mkdirSync(artifactDir, { recursive: true });
+      const pdfPath = path.join(artifactDir, `${name}.pdf`);
+      fs.writeFileSync(pdfPath, `%PDF-1.4\n${name}\n%%EOF\n`);
+      return publishPdfBuild(
+        dir,
+        { kind: 'system', name: 'cli-test' },
+        {
+          rootTex: 'main.tex',
+          buildType: 'canonical',
+          compiledAt: publishedAt,
+          publishedAt,
+          sourceSnapshotId: snapshot.manifest.snapshotId,
+          sourceStateHash: snapshot.inventory.sourceStateHash,
+          pdfPath,
+        },
+      );
+    };
+    const old = publish('old', '2026-11-28T00:00:00.000Z');
+    const latest = publish('latest', '2026-11-29T00:00:00.000Z');
+
+    const configured = runCli([
+      '--project',
+      dir,
+      'pdf',
+      'archive',
+      'configure',
+      '--recent',
+      '1',
+      '--daily-days',
+      '0',
+    ]);
+    expect(configured.status).toBe(0);
+    expect(configured.json.data).toEqual({ recentBuilds: 1, dailyCanonicalDays: 0 });
+
+    const history = runCli(['--project', dir, 'pdf', 'history']);
+    expect(history.status).toBe(0);
+    expect(
+      (history.json.data as { builds: Array<{ build: { buildId: string } }> }).builds.map(
+        (item) => item.build.buildId,
+      ),
+    ).toEqual([latest.buildId, old.buildId]);
+    expect(
+      (
+        runCli(['--project', dir, 'pdf', 'info', old.buildId]).json.data as {
+          artifactAvailability: string;
+        }
+      ).artifactAvailability,
+    ).toBe('available');
+    expect(
+      (
+        runCli(['--project', dir, 'pdf', 'context', old.buildId]).json.data as {
+          sourceSnapshot: { snapshotId: string };
+        }
+      ).sourceSnapshot.snapshotId,
+    ).toBe(old.sourceSnapshotId);
+
+    expect(runCli(['--project', dir, 'pdf', 'pin', old.buildId]).status).toBe(0);
+    const protectedPlan = runCli(['--project', dir, 'pdf', 'archive', 'cleanup', '--dry-run']).json
+      .data as { eligibleBuilds: Array<{ buildId: string }> };
+    expect(protectedPlan.eligibleBuilds).toEqual([]);
+    expect(runCli(['--project', dir, 'pdf', 'unpin', old.buildId]).status).toBe(0);
+    const proposalPath = path.join(dir, 'retain-build-proposal.json');
+    fs.writeFileSync(
+      proposalPath,
+      JSON.stringify({
+        revisions: [
+          {
+            explanation: 'Retain archived PDF evidence',
+            retainedBuildIds: [old.buildId],
+          },
+        ],
+      }),
+    );
+    expect(
+      runCli(['--project', dir, 'revisions', 'propose', '--file', proposalPath, '--agent', 'codex'])
+        .status,
+    ).toBe(0);
+    const revisionProtectedPlan = runCli([
+      '--project',
+      dir,
+      'pdf',
+      'archive',
+      'cleanup',
+      '--dry-run',
+    ]).json.data as { eligibleBuilds: Array<{ buildId: string }> };
+    expect(revisionProtectedPlan.eligibleBuilds).toEqual([]);
+
+    const cleanup = runCli(['--project', dir, 'pdf', 'archive', 'cleanup', '--force', old.buildId]);
+    expect(cleanup.status).toBe(0);
+    const cleanupData = cleanup.json.data as {
+      removedBuildIds: string[];
+      forcedImpact: Array<{ buildId: string; reasons: Array<{ kind: string }> }>;
+    };
+    expect(cleanupData.removedBuildIds).toEqual([old.buildId]);
+    expect(cleanupData.forcedImpact).toContainEqual(
+      expect.objectContaining({
+        buildId: old.buildId,
+        reasons: expect.arrayContaining([expect.objectContaining({ kind: 'revision' })]),
+      }),
+    );
+    const status = runCli(['--project', dir, 'pdf', 'archive', 'status']);
+    expect((status.json.data as { stats: { removedBuilds: number } }).stats.removedBuilds).toBe(1);
+    const extensionPackage = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, 'packages', 'extension', 'package.json'), 'utf8'),
+    ) as {
+      contributes: { configuration: { properties: Record<string, { default: number }> } };
+    };
+    expect(
+      extensionPackage.contributes.configuration.properties['palimtex.pdfArchiveRecentBuilds']
+        ?.default,
+    ).toBe(10);
+    expect(
+      extensionPackage.contributes.configuration.properties['palimtex.pdfArchiveDailyCanonicalDays']
+        ?.default,
+    ).toBe(30);
+  });
+
   it('returns exit code 4 (PROJECT_NOT_FOUND) outside an initialized project', () => {
     const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-empty-'));
     tempDirs.push(emptyDir);

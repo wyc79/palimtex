@@ -1,21 +1,33 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   type EventActor,
+  type PalimtexEvent,
+  type ProjectedState,
   nextId,
   projectState,
   readEvents,
   transact,
   withEventLock,
 } from '../events/index.js';
-import { ensureProjectIdentity } from '../project/index.js';
-import { getSourceSnapshot } from '../snapshots/index.js';
+import { type PalimtexConfig, ensureProjectIdentity } from '../project/index.js';
+import { computeProposalFingerprint } from '../revisions/index.js';
+import {
+  computeBuildInputInventory,
+  computeSourceSnapshotIdentity,
+  computeSourceStateHashForInputs,
+  getSourceSnapshot,
+  type BuildInputEntry,
+} from '../snapshots/index.js';
+import { applyOps, validateOp } from '../source/ops.js';
 import { sha256 } from '../util/hash.js';
 import {
   type PdfBuildRecord,
   type PdfBuildReservation,
   type PdfBuildType,
+  listPdfBuilds,
   pdfBuildStreamKey,
 } from './builds.js';
 
@@ -33,9 +45,14 @@ export interface PublishPdfBuildInput {
   publishedAt?: string;
   sourceSnapshotId: string;
   sourceStateHash: string;
+  compileRootRelPath?: string;
+  sourceInventoryRootTex?: string;
+  sourceInputs?: BuildInputEntry[];
   proposalFingerprint?: string;
   canonicalParentSnapshotId?: string;
   proposedParentSnapshotId?: string;
+  canonicalParentSourceStateHash?: string;
+  proposedParentSourceStateHash?: string;
   pdfPath: string;
   synctexPath?: string;
   warnings?: string[];
@@ -58,6 +75,86 @@ export interface PublicationRecoveryResult {
   missingArchiveBuildIds: string[];
   quarantinedRelPaths: string[];
   removedTemporaryPaths: string[];
+}
+
+export type PdfArtifactAvailability = 'available' | 'missing' | 'corrupt' | 'removed';
+
+export interface PdfBuildProtectionReason {
+  kind:
+    | 'latest_stream'
+    | 'recent_retention'
+    | 'daily_canonical_retention'
+    | 'current_pointer'
+    | 'pinned'
+    | 'annotation'
+    | 'revision'
+    | 'review_evidence'
+    | 'viewer_lease';
+  relationshipId?: string;
+}
+
+export interface PdfBuildStatus {
+  build: PdfBuildRecord;
+  isLatestForStream: boolean;
+  matchesCurrentSource: boolean;
+  matchesCurrentProposal: boolean;
+  artifactAvailability: PdfArtifactAvailability;
+  annotationCount: number;
+  protected: boolean;
+  protectionReasons: PdfBuildProtectionReason[];
+}
+
+export interface ViewerLease {
+  schemaVersion: number;
+  leaseId: string;
+  buildId: string;
+  expiresAt: string;
+}
+
+export interface ViewerLeaseOptions {
+  ttlMs?: number;
+  now?: string;
+}
+
+export interface PdfArchiveCleanupItem {
+  buildId: string;
+  bytes: number;
+  reasons: PdfBuildProtectionReason[];
+  eligible: boolean;
+}
+
+export interface PdfArchiveCleanupPlan {
+  generatedAt: string;
+  builds: PdfArchiveCleanupItem[];
+  eligibleBuilds: PdfArchiveCleanupItem[];
+  protectedBuilds: PdfArchiveCleanupItem[];
+  eligibleBytes: number;
+}
+
+export interface PdfArchiveCleanupOptions {
+  now?: string;
+  forceBuildIds?: string[];
+  /** Test/integration synchronization hook invoked under the archive lock before revalidation. */
+  beforeFinalEligibilityCheck?: () => void;
+}
+
+export interface PdfArchiveCleanupResult {
+  plan: PdfArchiveCleanupPlan;
+  removedBuildIds: string[];
+  removedSnapshotIds: string[];
+  removedBytes: number;
+  skippedBuilds: PdfArchiveCleanupItem[];
+  forcedImpact: PdfArchiveCleanupItem[];
+}
+
+export interface PdfArchiveStats {
+  builds: number;
+  retainedBuilds: number;
+  removedBuilds: number;
+  availableBuilds: number;
+  missingBuilds: number;
+  corruptBuilds: number;
+  bytes: number;
 }
 
 interface PublicationJournal {
@@ -85,6 +182,16 @@ function isContained(root: string, candidate: string): boolean {
     relative === '' ||
     (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))
   );
+}
+
+function normalizeCompileRootRelPath(root: string, value = '.'): string {
+  if (path.isAbsolute(value)) throw new Error(`Compile root must be project-relative: ${value}`);
+  const resolved = path.resolve(root, value);
+  if (!isContained(root, resolved)) {
+    throw new Error(`Compile root must be contained in the project: ${value}`);
+  }
+  const relative = projectRelative(root, resolved);
+  return relative || '.';
 }
 
 function writeAtomic(targetPath: string, data: string): void {
@@ -148,11 +255,12 @@ function pointerPath(root: string, rootTex: string, buildType: PdfBuildType): st
 }
 
 function pointerForBuild(root: string, build: PdfBuildRecord): PdfBuildPointer {
-  const absolutePath = pointerPath(root, build.rootTex, build.buildType);
+  const rootIdentity = build.projectRootTex ?? build.rootTex;
+  const absolutePath = pointerPath(root, rootIdentity, build.buildType);
   return {
     schemaVersion: ARCHIVE_SCHEMA_VERSION,
     streamKey: build.streamKey,
-    rootTex: build.rootTex,
+    rootTex: rootIdentity,
     buildType: build.buildType,
     buildId: build.buildId,
     publishedAt: build.publishedAt,
@@ -202,6 +310,7 @@ function reserveBuild(
   actor: EventActor,
   input: PublishPdfBuildInput,
   projectId: string,
+  projectRootTex: string,
   publishedAt: string,
 ): PdfBuildReservation {
   let reservation!: PdfBuildReservation;
@@ -212,8 +321,9 @@ function reserveBuild(
       buildId,
       projectId,
       rootTex: normalizedRoot,
+      projectRootTex,
       buildType: input.buildType,
-      streamKey: pdfBuildStreamKey(normalizedRoot, input.buildType),
+      streamKey: pdfBuildStreamKey(projectRootTex, input.buildType),
       reservedAt: publishedAt,
       status: 'reserved',
     };
@@ -310,11 +420,28 @@ export function publishPdfBuild(
     input.publishedAt ?? new Date().toISOString(),
     'publishedAt',
   );
+  const compileRootRelPath = normalizeCompileRootRelPath(absRoot, input.compileRootRelPath);
+  if (path.isAbsolute(input.rootTex)) {
+    throw new Error(`Root TeX path must be relative to the compile root: ${input.rootTex}`);
+  }
+  const compileRoot = path.resolve(absRoot, compileRootRelPath);
+  const absoluteRootTex = path.resolve(compileRoot, input.rootTex);
+  if (!isContained(compileRoot, absoluteRootTex)) {
+    throw new Error(`Root TeX path must be contained in the compile root: ${input.rootTex}`);
+  }
+  const projectRootTex = projectRelative(absRoot, absoluteRootTex);
 
   return withEventLock(
     absRoot,
     () => {
-      const reservation = reserveBuild(absRoot, actor, input, projectId, publishedAt);
+      const reservation = reserveBuild(
+        absRoot,
+        actor,
+        input,
+        projectId,
+        projectRootTex,
+        publishedAt,
+      );
       const date = publishedAt.slice(0, 10);
       const archiveDir = path.join(archiveRoot(absRoot), date, reservation.buildId);
       const tempDir = path.join(
@@ -330,18 +457,32 @@ export function publishPdfBuild(
         buildId: reservation.buildId,
         projectId,
         rootTex: reservation.rootTex,
+        projectRootTex: reservation.projectRootTex,
         buildType: reservation.buildType,
         streamKey: reservation.streamKey,
         compiledAt,
         publishedAt,
         sourceSnapshotId: input.sourceSnapshotId,
         sourceStateHash: input.sourceStateHash,
+        compileRootRelPath,
+        ...(input.sourceInventoryRootTex
+          ? { sourceInventoryRootTex: input.sourceInventoryRootTex }
+          : {}),
+        ...(input.sourceInputs
+          ? { sourceInputs: input.sourceInputs.map((sourceInput) => ({ ...sourceInput })) }
+          : {}),
         ...(input.proposalFingerprint ? { proposalFingerprint: input.proposalFingerprint } : {}),
         ...(input.canonicalParentSnapshotId
           ? { canonicalParentSnapshotId: input.canonicalParentSnapshotId }
           : {}),
         ...(input.proposedParentSnapshotId
           ? { proposedParentSnapshotId: input.proposedParentSnapshotId }
+          : {}),
+        ...(input.canonicalParentSourceStateHash
+          ? { canonicalParentSourceStateHash: input.canonicalParentSourceStateHash }
+          : {}),
+        ...(input.proposedParentSourceStateHash
+          ? { proposedParentSourceStateHash: input.proposedParentSourceStateHash }
           : {}),
         pdfSha256: sha256(pdfData),
         ...(synctexData ? { synctexSha256: sha256(synctexData) } : {}),
@@ -470,9 +611,11 @@ function archiveMatchesReservation(
     build.buildId === reservation.buildId &&
     build.projectId === reservation.projectId &&
     build.rootTex === reservation.rootTex &&
+    (build.projectRootTex ?? build.rootTex) ===
+      (reservation.projectRootTex ?? reservation.rootTex) &&
     build.buildType === reservation.buildType &&
     build.streamKey === reservation.streamKey &&
-    build.streamKey === pdfBuildStreamKey(build.rootTex, build.buildType) &&
+    build.streamKey === pdfBuildStreamKey(build.projectRootTex ?? build.rootTex, build.buildType) &&
     build.artifactLifecycle === 'retained' &&
     build.pinned === false &&
     getSourceSnapshot(root, build.sourceSnapshotId) !== null
@@ -530,16 +673,22 @@ export function recoverPdfPublications(root: string, actor: EventActor): Publica
         const manifestPath = fromProjectRel(absRoot, build.artifacts.manifestRelPath);
         const archiveDir = path.dirname(manifestPath);
         const manifest = validateArchive(absRoot, archiveDir);
-        if (!manifest || manifest.build.buildId !== build.buildId) {
-          result.missingArchiveBuildIds.push(build.buildId);
-          continue;
-        }
-        validBuilds.set(build.buildId, build);
         const scannedArchive = scanned.find(
           (candidate) =>
             candidate.buildId === build.buildId &&
             path.resolve(candidate.archiveDir) === path.resolve(archiveDir),
         );
+        if (build.artifactLifecycle === 'removed') {
+          if (manifest?.build.buildId === build.buildId && scannedArchive) {
+            remainingArchives.delete(scannedArchive);
+          }
+          continue;
+        }
+        if (!manifest || manifest.build.buildId !== build.buildId) {
+          result.missingArchiveBuildIds.push(build.buildId);
+          continue;
+        }
+        validBuilds.set(build.buildId, build);
         if (scannedArchive) remainingArchives.delete(scannedArchive);
       }
 
@@ -572,4 +721,790 @@ export function recoverPdfPublications(root: string, actor: EventActor): Publica
     },
     { lockName: 'build-publish.lock', timeoutMs: 10_000 },
   );
+}
+
+function requireBuild(root: string, buildId: string): PdfBuildRecord {
+  const build = projectState(readEvents(root).events).pdfBuilds.get(buildId);
+  if (!build) throw new Error(`PDF build not found: ${buildId}`);
+  return build;
+}
+
+function normalizeNow(value?: string): string {
+  return assertValidTimestamp(value ?? new Date().toISOString(), 'now');
+}
+
+function artifactBytes(root: string, build: PdfBuildRecord): number {
+  let bytes = 0;
+  for (const relPath of [build.artifacts.pdfRelPath, build.artifacts.synctexRelPath]) {
+    if (!relPath) continue;
+    try {
+      bytes += fs.statSync(fromProjectRel(root, relPath)).size;
+    } catch {
+      // Missing artifacts contribute no current disk bytes.
+    }
+  }
+  return bytes;
+}
+
+function artifactAvailability(root: string, build: PdfBuildRecord): PdfArtifactAvailability {
+  if (build.artifactLifecycle === 'removed') return 'removed';
+  const requiredPaths = [
+    build.artifacts.manifestRelPath,
+    build.artifacts.pdfRelPath,
+    build.artifacts.synctexRelPath,
+  ].filter((value): value is string => Boolean(value));
+  if (requiredPaths.some((relPath) => !fs.existsSync(fromProjectRel(root, relPath)))) {
+    return 'missing';
+  }
+  if (!managedArchiveDir(root, build)) return 'corrupt';
+  const archiveDir = path.dirname(fromProjectRel(root, build.artifacts.manifestRelPath));
+  const manifest = validateArchive(root, archiveDir);
+  return manifest?.build.buildId === build.buildId ? 'available' : 'corrupt';
+}
+
+function viewerLeaseDir(root: string): string {
+  return path.join(root, 'palimtex', 'state', 'viewers');
+}
+
+function viewerLeasePath(root: string, leaseId: string): string {
+  if (!/^[0-9a-f-]{36}$/i.test(leaseId)) throw new Error(`Invalid viewer lease ID: ${leaseId}`);
+  return path.join(viewerLeaseDir(root), `${leaseId}.json`);
+}
+
+function readViewerLeases(root: string): ViewerLease[] {
+  const dir = viewerLeaseDir(root);
+  if (!fs.existsSync(dir)) return [];
+  const leases: ViewerLease[] = [];
+  for (const name of fs.readdirSync(dir)) {
+    if (!/^[0-9a-f-]{36}\.json$/i.test(name)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')) as ViewerLease;
+      if (
+        parsed.schemaVersion === ARCHIVE_SCHEMA_VERSION &&
+        typeof parsed.leaseId === 'string' &&
+        typeof parsed.buildId === 'string' &&
+        Number.isFinite(Date.parse(parsed.expiresAt))
+      ) {
+        leases.push(parsed);
+      }
+    } catch {
+      // Ignore corrupt derived lease files.
+    }
+  }
+  return leases;
+}
+
+function writeViewerLease(root: string, lease: ViewerLease): void {
+  writeAtomic(viewerLeasePath(root, lease.leaseId), `${JSON.stringify(lease, null, 2)}\n`);
+}
+
+export function acquireViewerLease(
+  root: string,
+  buildId: string,
+  options: ViewerLeaseOptions = {},
+): ViewerLease {
+  const absRoot = path.resolve(root);
+  return withEventLock(
+    absRoot,
+    () => {
+      requireBuild(absRoot, buildId);
+      const now = Date.parse(normalizeNow(options.now));
+      const ttlMs = options.ttlMs ?? 60_000;
+      if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+        throw new Error('Viewer lease ttlMs must be positive');
+      }
+      const lease: ViewerLease = {
+        schemaVersion: ARCHIVE_SCHEMA_VERSION,
+        leaseId: randomUUID(),
+        buildId,
+        expiresAt: new Date(now + ttlMs).toISOString(),
+      };
+      writeViewerLease(absRoot, lease);
+      return lease;
+    },
+    { lockName: 'build-publish.lock', timeoutMs: 10_000 },
+  );
+}
+
+export function renewViewerLease(
+  root: string,
+  leaseId: string,
+  options: ViewerLeaseOptions = {},
+): ViewerLease {
+  const absRoot = path.resolve(root);
+  return withEventLock(
+    absRoot,
+    () => {
+      const target = viewerLeasePath(absRoot, leaseId);
+      if (!fs.existsSync(target)) throw new Error(`Viewer lease not found: ${leaseId}`);
+      const existing = JSON.parse(fs.readFileSync(target, 'utf8')) as ViewerLease;
+      requireBuild(absRoot, existing.buildId);
+      const now = Date.parse(normalizeNow(options.now));
+      const ttlMs = options.ttlMs ?? 60_000;
+      if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+        throw new Error('Viewer lease ttlMs must be positive');
+      }
+      const renewed = { ...existing, expiresAt: new Date(now + ttlMs).toISOString() };
+      writeViewerLease(absRoot, renewed);
+      return renewed;
+    },
+    { lockName: 'build-publish.lock', timeoutMs: 10_000 },
+  );
+}
+
+export function releaseViewerLease(root: string, leaseId: string): boolean {
+  const absRoot = path.resolve(root);
+  return withEventLock(
+    absRoot,
+    () => {
+      const target = viewerLeasePath(absRoot, leaseId);
+      if (!fs.existsSync(target)) return false;
+      fs.rmSync(target, { force: true });
+      return true;
+    },
+    { lockName: 'build-publish.lock', timeoutMs: 10_000 },
+  );
+}
+
+export function setPdfBuildPinned(
+  root: string,
+  actor: EventActor,
+  buildId: string,
+  pinned: boolean,
+): PdfBuildRecord {
+  const absRoot = path.resolve(root);
+  requireBuild(absRoot, buildId);
+  transact(absRoot, actor, () => [{ type: 'pdf.build_pin_changed', payload: { buildId, pinned } }]);
+  return requireBuild(absRoot, buildId);
+}
+
+export function updatePdfArchiveSettings(
+  root: string,
+  settings: { recentBuilds?: number; dailyCanonicalDays?: number },
+): { recentBuilds: number; dailyCanonicalDays: number } {
+  const absRoot = path.resolve(root);
+  return withEventLock(
+    absRoot,
+    () => {
+      const config = ensureProjectIdentity(absRoot);
+      const next = {
+        recentBuilds: settings.recentBuilds ?? config.retention!.recentBuilds,
+        dailyCanonicalDays: settings.dailyCanonicalDays ?? config.retention!.dailyCanonicalDays,
+      };
+      if (!Number.isInteger(next.recentBuilds) || next.recentBuilds < 0) {
+        throw new Error('recentBuilds must be a non-negative integer');
+      }
+      if (!Number.isInteger(next.dailyCanonicalDays) || next.dailyCanonicalDays < 0) {
+        throw new Error('dailyCanonicalDays must be a non-negative integer');
+      }
+      writeAtomic(
+        path.join(absRoot, 'palimtex', 'config.json'),
+        `${JSON.stringify({ ...config, retention: next }, null, 2)}\n`,
+      );
+      return next;
+    },
+    { lockName: 'build-publish.lock', timeoutMs: 10_000 },
+  );
+}
+
+function addReason(
+  reasons: Map<string, PdfBuildProtectionReason[]>,
+  buildId: string,
+  reason: PdfBuildProtectionReason,
+): void {
+  const list = reasons.get(buildId);
+  if (!list) return;
+  if (
+    !list.some((item) => item.kind === reason.kind && item.relationshipId === reason.relationshipId)
+  ) {
+    list.push(reason);
+  }
+}
+
+function collectNestedRetainedBuildIds(value: unknown, found: Set<string>): void {
+  if (!value || typeof value !== 'object') return;
+  if (Array.isArray(value)) {
+    for (const item of value) collectNestedRetainedBuildIds(item, found);
+    return;
+  }
+  const record = value as Record<string, unknown>;
+  if (Array.isArray(record.retainedBuildIds)) {
+    for (const id of record.retainedBuildIds) if (typeof id === 'string') found.add(id);
+  }
+  for (const nested of Object.values(record)) collectNestedRetainedBuildIds(nested, found);
+}
+
+function computeMaterializedProposalIdentity(
+  root: string,
+  compileRootRelPath: string,
+  rootTex: string,
+  state: ProjectedState,
+  sourceInventoryRootTex?: string,
+  sourceInputs?: readonly BuildInputEntry[],
+): { sourceStateHash: string; snapshotId: string } {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-status-'));
+  try {
+    const excluded = new Set([
+      '.git',
+      'node_modules',
+      'palimtex',
+      'rendered_pdfs',
+      'rendered_main',
+      'rendered_supplementary',
+    ]);
+    fs.cpSync(root, workspace, {
+      recursive: true,
+      filter: (source) => {
+        const relative = path.relative(root, source);
+        if (!relative) return true;
+        return !excluded.has(relative.split(path.sep)[0]!);
+      },
+    });
+
+    const activeRevisions = [...state.revisions.values()].filter(
+      (revision) => revision.status === 'pending' || revision.status === 'draft',
+    );
+    const revisionsByFile = new Map<string, typeof activeRevisions>();
+    for (const revision of activeRevisions) {
+      for (const assetOp of revision.assetOps) {
+        if (
+          (assetOp.kind === 'import_new' || assetOp.kind === 'replace_asset') &&
+          assetOp.stagedRelPath
+        ) {
+          const source = path.resolve(root, assetOp.stagedRelPath);
+          const target = path.resolve(workspace, assetOp.targetRelPath);
+          if (
+            isContained(root, source) &&
+            isContained(workspace, target) &&
+            fs.existsSync(source)
+          ) {
+            fs.mkdirSync(path.dirname(target), { recursive: true });
+            fs.copyFileSync(source, target);
+          }
+        }
+      }
+      for (const op of revision.sourceOps) {
+        const revisions = revisionsByFile.get(op.relPath) ?? [];
+        if (!revisions.includes(revision)) revisions.push(revision);
+        revisionsByFile.set(op.relPath, revisions);
+      }
+    }
+
+    for (const [relPath, revisions] of revisionsByFile) {
+      const target = path.resolve(workspace, relPath);
+      if (!isContained(workspace, target)) continue;
+      let current = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '';
+      const allOps = revisions.flatMap((revision) =>
+        revision.sourceOps.filter((op) => op.relPath === relPath),
+      );
+      if (allOps.every((op) => validateOp(current, op).ok)) {
+        try {
+          current = applyOps(current, allOps);
+          fs.mkdirSync(path.dirname(target), { recursive: true });
+          fs.writeFileSync(target, current, 'utf8');
+          continue;
+        } catch {
+          // Fall through to the same sequential best-effort materialization used by rendering.
+        }
+      }
+      for (const revision of revisions) {
+        try {
+          current = applyOps(
+            current,
+            revision.sourceOps.filter((op) => op.relPath === relPath),
+          );
+        } catch {
+          // An unapplicable pending revision is omitted from both render and status materialization.
+        }
+      }
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, current, 'utf8');
+    }
+
+    const workspaceCompileRoot = path.resolve(workspace, compileRootRelPath);
+    if (!isContained(workspace, workspaceCompileRoot)) {
+      throw new Error(`Compile root escapes materialized workspace: ${compileRootRelPath}`);
+    }
+    const identity = computeSourceSnapshotIdentity(workspaceCompileRoot, { rootTex });
+    return {
+      sourceStateHash:
+        sourceInventoryRootTex && sourceInputs
+          ? (computeSourceStateHashForInputs(
+              workspaceCompileRoot,
+              sourceInventoryRootTex,
+              sourceInputs,
+            ) ?? identity.inventory.sourceStateHash)
+          : identity.inventory.sourceStateHash,
+      snapshotId: identity.snapshotId,
+    };
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+}
+
+function buildPdfArchiveCleanupPlan(
+  absRoot: string,
+  now: string,
+  state: ProjectedState,
+  events: PalimtexEvent[],
+  config: PalimtexConfig,
+  leases: ViewerLease[],
+): PdfArchiveCleanupPlan {
+  const nowMs = Date.parse(now);
+  const builds = [...state.pdfBuilds.values()];
+  const reasons = new Map(builds.map((build) => [build.buildId, [] as PdfBuildProtectionReason[]]));
+
+  for (const stream of state.pdfBuildStreams.values()) {
+    const streamBuilds = builds
+      .filter(
+        (build) => build.streamKey === stream.streamKey && build.artifactLifecycle === 'retained',
+      )
+      .sort(
+        (a, b) => b.publishedAt.localeCompare(a.publishedAt) || b.buildId.localeCompare(a.buildId),
+      );
+    if (streamBuilds[0]) addReason(reasons, streamBuilds[0].buildId, { kind: 'latest_stream' });
+    for (const build of streamBuilds.slice(0, config.retention!.recentBuilds)) {
+      addReason(reasons, build.buildId, { kind: 'recent_retention' });
+    }
+  }
+
+  const nowDate = new Date(nowMs);
+  const currentUtcDay = Date.UTC(
+    nowDate.getUTCFullYear(),
+    nowDate.getUTCMonth(),
+    nowDate.getUTCDate(),
+  );
+  const dailyCutoff =
+    currentUtcDay - Math.max(0, config.retention!.dailyCanonicalDays - 1) * 24 * 60 * 60 * 1000;
+  const daily = new Map<string, PdfBuildRecord>();
+  if (config.retention!.dailyCanonicalDays > 0) {
+    for (const build of builds) {
+      if (
+        build.buildType !== 'canonical' ||
+        build.artifactLifecycle !== 'retained' ||
+        Date.parse(build.publishedAt) < dailyCutoff
+      ) {
+        continue;
+      }
+      const key = `${build.projectRootTex ?? build.rootTex}::${build.publishedAt.slice(0, 10)}`;
+      const previous = daily.get(key);
+      if (!previous || build.publishedAt > previous.publishedAt) daily.set(key, build);
+    }
+  }
+  for (const build of daily.values()) {
+    addReason(reasons, build.buildId, { kind: 'daily_canonical_retention' });
+  }
+
+  for (const build of builds) {
+    if (build.pinned) addReason(reasons, build.buildId, { kind: 'pinned' });
+    const pointer = readPdfBuildPointer(
+      absRoot,
+      build.projectRootTex ?? build.rootTex,
+      build.buildType,
+    );
+    if (pointer?.buildId === build.buildId) {
+      addReason(reasons, build.buildId, { kind: 'current_pointer' });
+    }
+  }
+  for (const comment of state.comments.values()) {
+    if (comment.status === 'deleted') continue;
+    const pdf = comment.anchor?.historical?.pdf as { buildId?: string } | undefined;
+    if (pdf?.buildId) {
+      addReason(reasons, pdf.buildId, { kind: 'annotation', relationshipId: comment.commentId });
+    }
+  }
+  const releasedRelationships = new Set(
+    events
+      .filter((event) => event.type === 'pdf.build_protection_released')
+      .flatMap((event) => {
+        const ownerId = event.payload.ownerId;
+        const buildId = event.payload.buildId;
+        return typeof ownerId === 'string' && typeof buildId === 'string'
+          ? [`${ownerId}\0${buildId}`]
+          : [];
+      }),
+  );
+  for (const revision of state.revisions.values()) {
+    for (const buildId of revision.retainedBuildIds ?? []) {
+      if (releasedRelationships.has(`${revision.revisionId}\0${buildId}`)) continue;
+      addReason(reasons, buildId, { kind: 'revision', relationshipId: revision.revisionId });
+    }
+  }
+  for (const event of events.filter((item) => item.type.startsWith('review.'))) {
+    const retained = new Set<string>();
+    collectNestedRetainedBuildIds(event.payload, retained);
+    const relationshipId =
+      ['reviewSessionId', 'sessionId', 'checkpointId', 'taskId']
+        .map((key) => event.payload[key])
+        .find((value): value is string => typeof value === 'string') ?? event.eventId;
+    for (const buildId of retained) {
+      if (releasedRelationships.has(`${relationshipId}\0${buildId}`)) continue;
+      addReason(reasons, buildId, { kind: 'review_evidence', relationshipId });
+    }
+  }
+  for (const lease of leases) {
+    if (Date.parse(lease.expiresAt) > nowMs) {
+      addReason(reasons, lease.buildId, { kind: 'viewer_lease', relationshipId: lease.leaseId });
+    }
+  }
+
+  const items = builds
+    .map((build) => {
+      const buildReasons = reasons.get(build.buildId)!;
+      return {
+        buildId: build.buildId,
+        bytes: artifactBytes(absRoot, build),
+        reasons: buildReasons,
+        eligible: build.artifactLifecycle === 'retained' && buildReasons.length === 0,
+      };
+    })
+    .sort((a, b) => a.buildId.localeCompare(b.buildId));
+  const eligibleBuilds = items.filter((item) => item.eligible);
+  return {
+    generatedAt: now,
+    builds: items,
+    eligibleBuilds,
+    protectedBuilds: items.filter((item) => item.reasons.length > 0),
+    eligibleBytes: eligibleBuilds.reduce((sum, item) => sum + item.bytes, 0),
+  };
+}
+
+export function planPdfArchiveCleanup(
+  root: string,
+  options: { now?: string } = {},
+): PdfArchiveCleanupPlan {
+  const absRoot = path.resolve(root);
+  const now = normalizeNow(options.now);
+  const config = ensureProjectIdentity(absRoot);
+  const { events } = readEvents(absRoot);
+  return buildPdfArchiveCleanupPlan(
+    absRoot,
+    now,
+    projectState(events),
+    events,
+    config,
+    readViewerLeases(absRoot),
+  );
+}
+
+function assertManagedStorageRoot(root: string, targetRoot: string): string {
+  const realProject = fs.realpathSync(root);
+  const realPalimtex = fs.realpathSync(path.join(root, 'palimtex'));
+  const realTarget = fs.realpathSync(targetRoot);
+  if (!isContained(realProject, realPalimtex) || !isContained(realPalimtex, realTarget)) {
+    throw new Error(`Managed storage root escapes the project: ${targetRoot}`);
+  }
+  return realTarget;
+}
+
+function managedArchiveDir(root: string, build: PdfBuildRecord): string | null {
+  const managedRoot = path.resolve(archiveRoot(root));
+  const archiveDir = path.resolve(
+    path.dirname(fromProjectRel(root, build.artifacts.manifestRelPath)),
+  );
+  const relative = path.relative(managedRoot, archiveDir);
+  const parts = relative.split(path.sep);
+  if (
+    !isContained(managedRoot, archiveDir) ||
+    parts.length !== 2 ||
+    !isValidUtcDateDirectory(parts[0]!) ||
+    parts[1] !== build.buildId
+  ) {
+    return null;
+  }
+  try {
+    const realRoot = assertManagedStorageRoot(root, managedRoot);
+    const realTarget = fs.realpathSync(archiveDir);
+    if (!isContained(realRoot, realTarget)) return null;
+  } catch {
+    try {
+      const realRoot = assertManagedStorageRoot(root, managedRoot);
+      const realParent = fs.realpathSync(path.dirname(archiveDir));
+      if (!isContained(realRoot, realParent)) return null;
+    } catch {
+      return null;
+    }
+  }
+  return archiveDir;
+}
+
+function cleanOrphanedSnapshots(root: string, protectedBuildIds: Set<string>): string[] {
+  const state = projectState(readEvents(root).events);
+  const needed = new Set<string>();
+  for (const build of state.pdfBuilds.values()) {
+    if (build.artifactLifecycle === 'retained' || protectedBuildIds.has(build.buildId)) {
+      for (const snapshotId of [
+        build.sourceSnapshotId,
+        build.canonicalParentSnapshotId,
+        build.proposedParentSnapshotId,
+      ]) {
+        if (snapshotId) needed.add(snapshotId);
+      }
+    }
+  }
+  const snapshotsDir = path.join(root, 'palimtex', 'snapshots');
+  if (!fs.existsSync(snapshotsDir)) return [];
+  const realSnapshotsDir = assertManagedStorageRoot(root, snapshotsDir);
+  const removed: string[] = [];
+  for (const entry of fs.readdirSync(snapshotsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^SRC-[a-f0-9]{64}$/.test(entry.name) || needed.has(entry.name)) {
+      continue;
+    }
+    const target = path.join(snapshotsDir, entry.name);
+    const realTarget = fs.realpathSync(target);
+    if (!isContained(realSnapshotsDir, realTarget)) {
+      throw new Error(`Snapshot path escapes managed storage: ${target}`);
+    }
+    fs.rmSync(target, { recursive: true, force: true });
+    removed.push(entry.name);
+  }
+  return removed.sort();
+}
+
+export function cleanupPdfArchive(
+  root: string,
+  actor: EventActor,
+  options: PdfArchiveCleanupOptions = {},
+): PdfArchiveCleanupResult {
+  const absRoot = path.resolve(root);
+  if (fs.existsSync(archiveRoot(absRoot))) assertManagedStorageRoot(absRoot, archiveRoot(absRoot));
+  const snapshotsRoot = path.join(absRoot, 'palimtex', 'snapshots');
+  if (fs.existsSync(snapshotsRoot)) assertManagedStorageRoot(absRoot, snapshotsRoot);
+  const initialPlan = planPdfArchiveCleanup(absRoot, { now: options.now });
+  const initialCandidates = new Set(initialPlan.eligibleBuilds.map((item) => item.buildId));
+  for (const buildId of options.forceBuildIds ?? []) initialCandidates.add(buildId);
+
+  return withEventLock(
+    absRoot,
+    () => {
+      options.beforeFinalEligibilityCheck?.();
+      const now = normalizeNow(options.now);
+      const force = new Set(options.forceBuildIds ?? []);
+      const removedBuildIds: string[] = [];
+      const skippedBuilds: PdfArchiveCleanupItem[] = [];
+      const forcedImpact: PdfArchiveCleanupItem[] = [];
+      let removedBytes = 0;
+      let plan!: PdfArchiveCleanupPlan;
+      const removals: Array<{ buildId: string; archiveDir: string; bytes: number }> = [];
+
+      transact(absRoot, actor, (state) => {
+        const events = readEvents(absRoot).events;
+        plan = buildPdfArchiveCleanupPlan(
+          absRoot,
+          now,
+          state,
+          events,
+          ensureProjectIdentity(absRoot),
+          readViewerLeases(absRoot),
+        );
+        const planById = new Map(plan.builds.map((item) => [item.buildId, item]));
+        const drafts: Array<{
+          type: 'pdf.build_artifacts_removed';
+          payload: Record<string, unknown>;
+          at: string;
+        }> = [];
+
+        for (const buildId of initialCandidates) {
+          const item = planById.get(buildId);
+          const build = state.pdfBuilds.get(buildId);
+          if (!item || !build || build.artifactLifecycle !== 'retained') continue;
+          if (!item.eligible && !force.has(buildId)) {
+            skippedBuilds.push(item);
+            continue;
+          }
+          if (!item.eligible) forcedImpact.push(item);
+          const archiveDir = managedArchiveDir(absRoot, build);
+          if (!archiveDir) {
+            throw new Error(`Refusing to remove unmanaged archive path for ${buildId}`);
+          }
+          const bytes = artifactBytes(absRoot, build);
+          removals.push({ buildId, archiveDir, bytes });
+          drafts.push({
+            type: 'pdf.build_artifacts_removed',
+            payload: { buildId, bytes: item.bytes, forced: !item.eligible },
+            at: now,
+          });
+        }
+        return drafts;
+      });
+
+      for (const removal of removals) {
+        fs.rmSync(removal.archiveDir, { recursive: true, force: true });
+        removedBytes += removal.bytes;
+        removedBuildIds.push(removal.buildId);
+      }
+
+      const state = projectState(readEvents(absRoot).events);
+      for (const stream of state.pdfBuildStreams.values()) {
+        const latest = [...state.pdfBuilds.values()]
+          .filter(
+            (build) =>
+              build.streamKey === stream.streamKey && build.artifactLifecycle === 'retained',
+          )
+          .sort(
+            (a, b) =>
+              b.publishedAt.localeCompare(a.publishedAt) || b.buildId.localeCompare(a.buildId),
+          )[0];
+        const target = pointerPath(absRoot, stream.rootTex, stream.buildType);
+        if (latest) writePointer(absRoot, latest);
+        else fs.rmSync(target, { force: true });
+      }
+      let removedSnapshotIds: string[] = [];
+      transact(absRoot, actor, (lockedState) => {
+        const events = readEvents(absRoot).events;
+        const snapshotPlan = buildPdfArchiveCleanupPlan(
+          absRoot,
+          now,
+          lockedState,
+          events,
+          ensureProjectIdentity(absRoot),
+          readViewerLeases(absRoot),
+        );
+        const protectedIds = new Set(snapshotPlan.protectedBuilds.map((item) => item.buildId));
+        removedSnapshotIds = cleanOrphanedSnapshots(absRoot, protectedIds);
+        return [];
+      });
+      return {
+        plan,
+        removedBuildIds: removedBuildIds.sort(),
+        removedSnapshotIds,
+        removedBytes,
+        skippedBuilds,
+        forcedImpact,
+      };
+    },
+    { lockName: 'build-publish.lock', timeoutMs: 10_000 },
+  );
+}
+
+export function restorePdfBuildArtifacts(
+  root: string,
+  actor: EventActor,
+  buildId: string,
+): PdfBuildRecord {
+  const absRoot = path.resolve(root);
+  return withEventLock(
+    absRoot,
+    () => {
+      const build = requireBuild(absRoot, buildId);
+      const candidate = { ...build, artifactLifecycle: 'retained' as const };
+      const availability = artifactAvailability(absRoot, candidate);
+      if (availability !== 'available') {
+        throw new Error(`Cannot restore ${buildId}: artifacts are ${availability}`);
+      }
+      for (const snapshotId of [
+        build.sourceSnapshotId,
+        build.canonicalParentSnapshotId,
+        build.proposedParentSnapshotId,
+      ]) {
+        if (snapshotId && !getSourceSnapshot(absRoot, snapshotId)) {
+          throw new Error(
+            `Cannot restore ${buildId}: source snapshot is unavailable: ${snapshotId}`,
+          );
+        }
+      }
+      transact(absRoot, actor, () => [
+        { type: 'pdf.build_artifacts_restored', payload: { buildId } },
+      ]);
+      const restored = requireBuild(absRoot, buildId);
+      const state = projectState(readEvents(absRoot).events);
+      if (state.pdfBuildStreams.get(restored.streamKey)?.latestBuildId === buildId) {
+        writePointer(absRoot, restored);
+      }
+      return restored;
+    },
+    { lockName: 'build-publish.lock', timeoutMs: 10_000 },
+  );
+}
+
+export function getPdfBuildStatus(root: string, buildId: string): PdfBuildStatus {
+  const absRoot = path.resolve(root);
+  const build = requireBuild(absRoot, buildId);
+  const state = projectState(readEvents(absRoot).events);
+  const planItem = planPdfArchiveCleanup(absRoot).builds.find((item) => item.buildId === buildId)!;
+  const annotationCount = [...state.comments.values()].filter((comment) => {
+    if (comment.status === 'deleted') return false;
+    const pdf = comment.anchor?.historical?.pdf as { buildId?: string } | undefined;
+    return pdf?.buildId === buildId;
+  }).length;
+  const currentProposalFingerprint = computeProposalFingerprint(state.revisions.values());
+  const matchesCurrentProposal =
+    build.buildType === 'canonical' ||
+    (build.proposalFingerprint ?? undefined) === currentProposalFingerprint;
+  let matchesCurrentSource = false;
+  try {
+    const compileRootRelPath = normalizeCompileRootRelPath(
+      absRoot,
+      build.compileRootRelPath ?? '.',
+    );
+    const compileRoot = path.resolve(absRoot, compileRootRelPath);
+    if (build.buildType === 'canonical') {
+      matchesCurrentSource =
+        (build.sourceInventoryRootTex && build.sourceInputs
+          ? computeSourceStateHashForInputs(
+              compileRoot,
+              build.sourceInventoryRootTex,
+              build.sourceInputs,
+            )
+          : computeBuildInputInventory(compileRoot, { rootTex: build.rootTex }).sourceStateHash) ===
+        build.sourceStateHash;
+    } else {
+      const materialized = computeMaterializedProposalIdentity(
+        absRoot,
+        compileRootRelPath,
+        build.rootTex,
+        state,
+        build.sourceInventoryRootTex,
+        build.sourceInputs,
+      );
+      matchesCurrentSource =
+        build.buildType === 'proposed'
+          ? matchesCurrentProposal && materialized.sourceStateHash === build.sourceStateHash
+          : (() => {
+              if (!build.canonicalParentSourceStateHash || !build.proposedParentSourceStateHash) {
+                return false;
+              }
+              const canonical = computeSourceSnapshotIdentity(compileRoot, {
+                rootTex: build.rootTex,
+              });
+              return (
+                matchesCurrentProposal &&
+                materialized.snapshotId === build.proposedParentSnapshotId &&
+                materialized.sourceStateHash === build.proposedParentSourceStateHash &&
+                canonical.snapshotId === build.canonicalParentSnapshotId &&
+                canonical.inventory.sourceStateHash === build.canonicalParentSourceStateHash
+              );
+            })();
+    }
+  } catch {
+    matchesCurrentSource = false;
+  }
+  return {
+    build,
+    isLatestForStream: state.pdfBuildStreams.get(build.streamKey)?.latestBuildId === buildId,
+    matchesCurrentSource,
+    matchesCurrentProposal,
+    artifactAvailability: artifactAvailability(absRoot, build),
+    annotationCount,
+    protected: planItem.reasons.length > 0,
+    protectionReasons: planItem.reasons,
+  };
+}
+
+export function getPdfArchiveStats(root: string): PdfArchiveStats {
+  const absRoot = path.resolve(root);
+  const builds = listPdfBuilds(absRoot);
+  const statuses = builds.map((build) => ({
+    build,
+    availability: artifactAvailability(absRoot, build),
+  }));
+  return {
+    builds: builds.length,
+    retainedBuilds: builds.filter((build) => build.artifactLifecycle === 'retained').length,
+    removedBuilds: builds.filter((build) => build.artifactLifecycle === 'removed').length,
+    availableBuilds: statuses.filter((item) => item.availability === 'available').length,
+    missingBuilds: statuses.filter((item) => item.availability === 'missing').length,
+    corruptBuilds: statuses.filter((item) => item.availability === 'corrupt').length,
+    bytes: builds.reduce((sum, build) => sum + artifactBytes(absRoot, build), 0),
+  };
 }

@@ -15,6 +15,7 @@ import { ProjectError, buildTexGraph, discoverRootTex, stripComments } from '../
 import { buildTexProcessEnv } from '../pdf/synctex.js';
 import {
   type Revision,
+  computeProposalFingerprint,
   detectOverlappingComments,
   detectRevisionConflicts,
   getDependencyGroup,
@@ -24,7 +25,6 @@ import { applyOps, validateOp } from '../source/ops.js';
 import { partition } from '../source/partition.js';
 import { checkUnsavedBuffers } from '../transactions/index.js';
 import { captureSourceSnapshot } from '../snapshots/index.js';
-import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { runLatexCompile, runLatexCompileSync } from './latex-runner.js';
 
@@ -870,18 +870,6 @@ interface PreparedRenderJob {
   redlineParentDirs?: { canonical: string; proposed: string };
 }
 
-function proposalFingerprint(revisions: readonly Revision[]): string | undefined {
-  const fingerprintInput = [...revisions]
-    .sort((a, b) => a.revisionId.localeCompare(b.revisionId))
-    .map((revision) => ({
-      revisionId: revision.revisionId,
-      updatedAt: revision.updatedAt,
-      sourceOps: revision.sourceOps,
-      assetOps: revision.assetOps,
-    }));
-  return fingerprintInput.length > 0 ? sha256(canonicalJson(fingerprintInput)) : undefined;
-}
-
 const NATIVE_REDLINE_PREAMBLE = [
   '\\usepackage{xcolor}',
   '\\long\\def\\PALIMTEXdeleted#1{{\\color{red}#1}}',
@@ -1020,7 +1008,7 @@ function populateShadowTree(
   const activeRevs = [...state.revisions.values()].filter(
     (r) => r.status === 'pending' || r.status === 'draft',
   );
-  const frozenProposalFingerprint = proposalFingerprint(activeRevs);
+  const frozenProposalFingerprint = computeProposalFingerprint(activeRevs);
   const revOpsByFile = new Map<string, (typeof activeRevs)[number][]>();
   for (const rev of activeRevs) {
     for (const aop of rev.assetOps) {
@@ -1048,7 +1036,17 @@ function populateShadowTree(
   for (const [relPath, revsForFile] of revOpsByFile.entries()) {
     const targetDst = path.join(shadowDir, relPath);
     let current = fs.existsSync(targetDst) ? fs.readFileSync(targetDst, 'utf8') : '';
-    const allOps = revsForFile.flatMap((r) => r.sourceOps.map((op) => ({ ...op, relPath })));
+    const opsForFile = (revision: Revision) =>
+      revision.sourceOps
+        .filter((op) => {
+          const mappedRel =
+            compileRoot === absProjectRoot
+              ? op.relPath
+              : toPosix(path.relative(compileRoot, path.resolve(absProjectRoot, op.relPath)));
+          return mappedRel === relPath;
+        })
+        .map((op) => ({ ...op, relPath }));
+    const allOps = revsForFile.flatMap(opsForFile);
     if (allOps.every((op) => validateOp(current, op).ok)) {
       try {
         current = applyOps(current, allOps);
@@ -1061,7 +1059,7 @@ function populateShadowTree(
     }
     for (const rev of revsForFile) {
       try {
-        current = applyOps(current, rev.sourceOps);
+        current = applyOps(current, opsForFile(rev));
       } catch {
         // Leave unapplicable overlapping op out of shadow build cleanly.
       }
@@ -1390,25 +1388,37 @@ function finalizeRenderResult(
         });
         let canonicalParentSnapshotId: string | undefined;
         let proposedParentSnapshotId: string | undefined;
+        let canonicalParentSourceStateHash: string | undefined;
+        let proposedParentSourceStateHash: string | undefined;
         if (job.redlineParentDirs) {
-          canonicalParentSnapshotId = captureSourceSnapshot(job.projectRoot, {
+          const canonicalParent = captureSourceSnapshot(job.projectRoot, {
             compileRoot: job.redlineParentDirs.canonical,
             rootTex: job.rootTex,
-          }).manifest.snapshotId;
-          proposedParentSnapshotId = captureSourceSnapshot(job.projectRoot, {
+          });
+          const proposedParent = captureSourceSnapshot(job.projectRoot, {
             compileRoot: job.redlineParentDirs.proposed,
             rootTex: job.rootTex,
-          }).manifest.snapshotId;
+          });
+          canonicalParentSnapshotId = canonicalParent.manifest.snapshotId;
+          proposedParentSnapshotId = proposedParent.manifest.snapshotId;
+          canonicalParentSourceStateHash = canonicalParent.inventory.sourceStateHash;
+          proposedParentSourceStateHash = proposedParent.inventory.sourceStateHash;
         }
+        const compileRootRelPath = path.relative(job.projectRoot, job.compileRoot) || '.';
         const published = publishPdfBuild(job.projectRoot, job.actor, {
           rootTex: job.rootTex,
           buildType: job.mode,
           compiledAt: new Date(Date.now() - durationMs).toISOString(),
           sourceSnapshotId: sourceSnapshot.manifest.snapshotId,
           sourceStateHash: sourceSnapshot.inventory.sourceStateHash,
+          compileRootRelPath,
+          sourceInventoryRootTex: sourceSnapshot.inventory.rootTex,
+          sourceInputs: sourceSnapshot.inventory.inputs,
           ...(job.proposalFingerprint ? { proposalFingerprint: job.proposalFingerprint } : {}),
           ...(canonicalParentSnapshotId ? { canonicalParentSnapshotId } : {}),
           ...(proposedParentSnapshotId ? { proposedParentSnapshotId } : {}),
+          ...(canonicalParentSourceStateHash ? { canonicalParentSourceStateHash } : {}),
+          ...(proposedParentSourceStateHash ? { proposedParentSourceStateHash } : {}),
           pdfPath: job.compiledPdfPath,
           ...(hasSynctex ? { synctexPath: job.compiledSynctexPath } : {}),
           ...(warningsSummary ? { warnings: [warningsSummary] } : {}),

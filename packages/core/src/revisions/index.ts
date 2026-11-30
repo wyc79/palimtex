@@ -22,6 +22,8 @@ import {
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import { isActionableComment, isHighlightComment } from '../browser.js';
 import { applyOps, rangesOverlap, validateOp, type SourceOp } from '../source/ops.js';
+import { canonicalJson } from '../util/canonical-json.js';
+import { sha256 } from '../util/hash.js';
 import type {
   AssetOp,
   BatchConflict,
@@ -590,6 +592,7 @@ export interface ProposeRevisionItemInput {
   explanation: string;
   citedHistoryIds?: string[];
   verificationFindings?: string[];
+  retainedBuildIds?: string[];
 }
 
 export interface ProposeRevisionsInput {
@@ -600,6 +603,19 @@ export interface ProposeRevisionsInput {
   sessionId?: string;
   instruction?: string;
   revisions: ProposeRevisionItemInput[];
+}
+
+export function computeProposalFingerprint(revisions: Iterable<Revision>): string | undefined {
+  const fingerprintInput = [...revisions]
+    .filter((revision) => revision.status === 'pending' || revision.status === 'draft')
+    .sort((a, b) => a.revisionId.localeCompare(b.revisionId))
+    .map((revision) => ({
+      revisionId: revision.revisionId,
+      updatedAt: revision.updatedAt,
+      sourceOps: revision.sourceOps,
+      assetOps: revision.assetOps,
+    }));
+  return fingerprintInput.length > 0 ? sha256(canonicalJson(fingerprintInput)) : undefined;
 }
 
 function validateSourceOpsAgainstDisk(root: string, sourceOps: SourceOp[]): void {
@@ -674,6 +690,12 @@ function buildProposedDrafts(
 
     const sourceOps = item.sourceOps ?? [];
     const assetOps = item.assetOps ?? [];
+    const retainedBuildIds = [...new Set(item.retainedBuildIds ?? [])];
+    for (const buildId of retainedBuildIds) {
+      if (!state.pdfBuilds.has(buildId)) {
+        throw new ReviewError('PDF_BUILD_NOT_FOUND', `Retained PDF build not found: ${buildId}`);
+      }
+    }
     validateSourceOpsAgainstDisk(root, sourceOps);
 
     const revisionId = nextId(state, 'revision');
@@ -690,6 +712,7 @@ function buildProposedDrafts(
       explanation: item.explanation,
       citedHistoryIds: [...(item.citedHistoryIds ?? [])],
       verificationFindings: [...(item.verificationFindings ?? [])],
+      retainedBuildIds,
       createdAt: at,
       updatedAt: at,
     });

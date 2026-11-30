@@ -87,6 +87,7 @@ export interface Revision {
   explanation: string;
   citedHistoryIds: string[];
   verificationFindings: string[];
+  retainedBuildIds?: string[];
   createdAt: string;
   updatedAt: string;
   decision?: RevisionDecision;

@@ -37,7 +37,11 @@ export type EventType =
   | 'session.discarded'
   | 'pdf.build_reserved'
   | 'pdf.build_published'
-  | 'pdf.build_publication_aborted';
+  | 'pdf.build_publication_aborted'
+  | 'pdf.build_pin_changed'
+  | 'pdf.build_artifacts_removed'
+  | 'pdf.build_artifacts_restored'
+  | 'pdf.build_protection_released';
 
 export interface EventActor {
   kind: 'human' | 'agent' | 'system';
@@ -549,6 +553,7 @@ const REDUCERS: Record<string, Reducer> = {
     const build: PdfBuildRecord = {
       ...raw,
       artifacts: { ...raw.artifacts },
+      sourceInputs: raw.sourceInputs?.map((input) => ({ ...input })),
       warnings: raw.warnings ? [...raw.warnings] : undefined,
     };
     state.pdfBuilds.set(build.buildId, build);
@@ -561,6 +566,7 @@ const REDUCERS: Record<string, Reducer> = {
         buildId: build.buildId,
         projectId: build.projectId,
         rootTex: build.rootTex,
+        projectRootTex: build.projectRootTex,
         buildType: build.buildType,
         streamKey: build.streamKey,
         reservedAt: event.at,
@@ -570,7 +576,7 @@ const REDUCERS: Record<string, Reducer> = {
     }
     state.pdfBuildStreams.set(build.streamKey, {
       streamKey: build.streamKey,
-      rootTex: build.rootTex,
+      rootTex: build.projectRootTex ?? build.rootTex,
       buildType: build.buildType,
       latestBuildId: build.buildId,
     });
@@ -584,6 +590,33 @@ const REDUCERS: Record<string, Reducer> = {
     reservation.abortedAt = event.at;
     reservation.abortReason =
       typeof event.payload.reason === 'string' ? event.payload.reason : undefined;
+  },
+  'pdf.build_pin_changed': (state, event) => {
+    const buildId = event.payload.buildId;
+    if (typeof buildId !== 'string') return;
+    const build = state.pdfBuilds.get(buildId);
+    if (build && typeof event.payload.pinned === 'boolean') build.pinned = event.payload.pinned;
+  },
+  'pdf.build_artifacts_removed': (state, event) => {
+    const buildId = event.payload.buildId;
+    if (typeof buildId !== 'string') return;
+    const build = state.pdfBuilds.get(buildId);
+    if (build) build.artifactLifecycle = 'removed';
+  },
+  'pdf.build_artifacts_restored': (state, event) => {
+    const buildId = event.payload.buildId;
+    if (typeof buildId !== 'string') return;
+    const build = state.pdfBuilds.get(buildId);
+    if (build) build.artifactLifecycle = 'retained';
+  },
+  'pdf.build_protection_released': (state, event) => {
+    const buildId = event.payload.buildId;
+    const ownerId = event.payload.ownerId;
+    if (typeof buildId !== 'string' || typeof ownerId !== 'string') return;
+    const revision = state.revisions.get(ownerId);
+    if (revision?.retainedBuildIds) {
+      revision.retainedBuildIds = revision.retainedBuildIds.filter((id) => id !== buildId);
+    }
   },
   'round.started': (state, event) => {
     const roundId =
@@ -742,6 +775,7 @@ const REDUCERS: Record<string, Reducer> = {
       ...raw,
       commentIds: [...(raw.commentIds ?? [])],
       dependsOnRevisionIds: [...(raw.dependsOnRevisionIds ?? [])],
+      retainedBuildIds: raw.retainedBuildIds ? [...raw.retainedBuildIds] : undefined,
       sourceOps: [...(raw.sourceOps ?? [])],
       assetOps: [...(raw.assetOps ?? [])],
       citedHistoryIds: [...(raw.citedHistoryIds ?? [])],
@@ -1017,65 +1051,72 @@ export function transact(
     ? { ...opts, lockName: opts.lockName ?? `events-${streamId}.lock` }
     : opts;
 
-  return withEventLock(
-    root,
-    () => {
-      const { events } = readEvents(root);
-      const state = projectState(events);
-      if (streamId) {
-        state.idNamespace = shortNamespaceForActor(actor);
-      }
-      const drafts = fn(state, events);
-      if (drafts.length === 0) {
-        return [];
-      }
+  const runTransaction = () =>
+    withEventLock(
+      root,
+      () => {
+        const { events } = readEvents(root);
+        const state = projectState(events);
+        if (streamId) {
+          state.idNamespace = shortNamespaceForActor(actor);
+        }
+        const drafts = fn(state, events);
+        if (drafts.length === 0) {
+          return [];
+        }
 
-      const streamEvents = streamId
-        ? events.filter((e) => e.streamId === streamId)
-        : events.filter((e) => !e.streamId);
-      let seq = streamEvents.length > 0 ? streamEvents[streamEvents.length - 1]!.seq : 0;
-      let prevHash = streamEvents.length > 0 ? streamEvents[streamEvents.length - 1]!.hash : '';
+        const streamEvents = streamId
+          ? events.filter((e) => e.streamId === streamId)
+          : events.filter((e) => !e.streamId);
+        let seq = streamEvents.length > 0 ? streamEvents[streamEvents.length - 1]!.seq : 0;
+        let prevHash = streamEvents.length > 0 ? streamEvents[streamEvents.length - 1]!.hash : '';
 
-      const created: PalimtexEvent[] = [];
-      for (const draft of drafts) {
-        seq += 1;
-        const withoutHash: Omit<PalimtexEvent, 'hash'> = {
-          schemaVersion: SCHEMA_VERSION,
-          seq,
-          eventId: formatEventId(seq, streamId),
-          ...(streamId ? { streamId } : {}),
-          type: draft.type,
-          at: draft.at ?? new Date().toISOString(),
-          actor,
-          payload: draft.payload,
-          prevHash,
-        };
-        const hash = computeEventHash(withoutHash);
-        const full: PalimtexEvent = { ...withoutHash, hash };
-        created.push(full);
-        prevHash = hash;
-      }
+        const created: PalimtexEvent[] = [];
+        for (const draft of drafts) {
+          seq += 1;
+          const withoutHash: Omit<PalimtexEvent, 'hash'> = {
+            schemaVersion: SCHEMA_VERSION,
+            seq,
+            eventId: formatEventId(seq, streamId),
+            ...(streamId ? { streamId } : {}),
+            type: draft.type,
+            at: draft.at ?? new Date().toISOString(),
+            actor,
+            payload: draft.payload,
+            prevHash,
+          };
+          const hash = computeEventHash(withoutHash);
+          const full: PalimtexEvent = { ...withoutHash, hash };
+          created.push(full);
+          prevHash = hash;
+        }
 
-      const filePath = streamId
-        ? path.join(usersHistoryDir(root), `${streamId}.jsonl`)
-        : eventsFilePath(root);
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      const chunk = `${created.map((e) => JSON.stringify(e)).join('\n')}\n`;
-      const fd = fs.openSync(filePath, 'a');
-      try {
-        fs.writeSync(fd, chunk, undefined, 'utf8');
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
+        const filePath = streamId
+          ? path.join(usersHistoryDir(root), `${streamId}.jsonl`)
+          : eventsFilePath(root);
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        const chunk = `${created.map((e) => JSON.stringify(e)).join('\n')}\n`;
+        const fd = fs.openSync(filePath, 'a');
+        try {
+          fs.writeSync(fd, chunk, undefined, 'utf8');
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
 
-      if (streamId) {
-        const diffPath = path.join(usersHistoryDir(root), `${streamId}.diff.md`);
-        fs.appendFileSync(diffPath, formatEventsAsDiffMarkdown(created), 'utf8');
-      }
+        if (streamId) {
+          const diffPath = path.join(usersHistoryDir(root), `${streamId}.diff.md`);
+          fs.appendFileSync(diffPath, formatEventsAsDiffMarkdown(created), 'utf8');
+        }
 
-      return created;
-    },
-    lockOpts,
-  );
+        return created;
+      },
+      lockOpts,
+    );
+  if (!streamId) return runTransaction();
+  return withEventLock(root, runTransaction, {
+    timeoutMs: opts.timeoutMs,
+    staleMs: opts.staleMs,
+    lockName: 'events.lock',
+  });
 }
