@@ -373,6 +373,27 @@ html,
   padding: 5px 8px;
   border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
   vertical-align: top;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.palimtex-table-cell:hover {
+  outline: 1px dashed var(--vscode-focusBorder, #3b82f6);
+}
+
+.palimtex-cell-editor {
+  width: 100%;
+  min-height: 2.2em;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  box-sizing: border-box;
+  color: var(--vscode-input-foreground, inherit);
+  background: var(--vscode-input-background, rgba(128, 128, 128, 0.14));
+  border: 1px solid var(--vscode-focusBorder, #3b82f6);
+  border-radius: 3px;
+  padding: 3px 5px;
+  resize: vertical;
 }
 
 .palimtex-table thead th {

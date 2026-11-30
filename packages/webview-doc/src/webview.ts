@@ -5,7 +5,7 @@ import type { Node as PMNode } from 'prosemirror-model';
 import { EditorState, Plugin, PluginKey, TextSelection } from 'prosemirror-state';
 import { DecorationSet, EditorView, type NodeView } from 'prosemirror-view';
 import type { BatchConflict, Comment, Revision, RevisionBatch } from '@palimtex/core';
-import { tokenizeInline } from '@palimtex/core/browser';
+import { makeOp, tokenizeInline } from '@palimtex/core/browser';
 import {
   createImeCompositionGuard,
   createNativeEditingPlugins,
@@ -23,6 +23,9 @@ import {
   resolveSourceRangeToPmRange,
 } from './popover.js';
 import {
+  type ParsedLatexTable,
+  type ParsedTableCell,
+  expandPreviewMacros,
   extractAllBalancedCommandArgs,
   extractBalancedCommandArg,
   extractIncludeGraphicsPaths,
@@ -70,6 +73,34 @@ function renderKatexPrepared(
   }
 }
 
+function replaceUnescapedTilde(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '\\') {
+      const len = i + 1 < text.length ? 2 : 1;
+      out += text.slice(i, i + len);
+      i += len - 1;
+      continue;
+    }
+    out += ch === '~' ? '\u00A0' : ch;
+  }
+  return out;
+}
+
+function appendPreviewTextSegment(target: HTMLElement, raw: string): void {
+  const parts = raw.split(/\\\\(?:\s*\[[^\]]*\])?/);
+  for (let idx = 0; idx < parts.length; idx++) {
+    if (idx > 0) {
+      target.appendChild(document.createElement('br'));
+    }
+    const clean = replaceUnescapedTilde(parts[idx]!);
+    if (clean.length > 0) {
+      target.appendChild(document.createTextNode(clean));
+    }
+  }
+}
+
 function renderRichLatexSnippet(target: HTMLElement, text: string): void {
   target.innerHTML = '';
   const tokens = tokenizeInline(text, 0);
@@ -105,6 +136,8 @@ function renderRichLatexSnippet(target: HTMLElement, text: string): void {
           tok.raw.startsWith('\\') && tok.raw.length === 2 ? tok.raw[1]! : tok.raw,
         ),
       );
+    } else if (tok.kind === 'text') {
+      appendPreviewTextSegment(target, tok.raw);
     } else {
       target.appendChild(document.createTextNode(tok.raw));
     }
@@ -192,6 +225,57 @@ function wireSelectablePre(
   pre.addEventListener('keyup', handleSelect);
 }
 
+interface RawBlockExtras {
+  getInputContent: (rawTarget: string) => { relPath: string; text: string } | undefined;
+  canEditCells: () => boolean;
+  onCellEditStart: () => void;
+  onEditCell: (from: number, to: number, newText: string) => void;
+}
+
+function findActiveTableInput(
+  rawLatex: string,
+): { target: string; start: number; end: number } | null {
+  const blanked = rawLatex
+    .split('\n')
+    .map((line) => {
+      for (let i = 0; i < line.length; i++) {
+        if (line[i] === '\\') {
+          i += 1;
+          continue;
+        }
+        if (line[i] === '%') {
+          return line.slice(0, i) + ' '.repeat(line.length - i);
+        }
+      }
+      return line;
+    })
+    .join('\n');
+  const m = blanked.match(/\\(?:input|include)\s*\{([^}]+)\}/);
+  if (!m?.[1] || m.index === undefined) return null;
+  return {
+    target: m[1].trim(),
+    start: m.index,
+    end: m.index + m[0].length,
+  };
+}
+
+function lookupInputEntry(
+  rawTarget: string,
+  getInputContent: RawBlockExtras['getInputContent'],
+): { relPath: string; text: string } | undefined {
+  const candidates = [rawTarget];
+  if (rawTarget.endsWith('.tex')) {
+    candidates.push(rawTarget.slice(0, -4));
+  } else {
+    candidates.push(`${rawTarget}.tex`);
+  }
+  for (const cand of candidates) {
+    const hit = getInputContent(cand);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
 function createRawBlockNodeView(
   node: PMNode,
   onJumpToSource: (offset: number) => void,
@@ -204,6 +288,7 @@ function createRawBlockNodeView(
     blockId: string;
     rect: DOMRect;
   }) => void,
+  extras: RawBlockExtras,
 ): NodeView {
   const blockKind = String(node.attrs.blockKind ?? 'raw');
   const envName = node.attrs.envName ? String(node.attrs.envName) : '';
@@ -301,10 +386,36 @@ function createRawBlockNodeView(
   // 5. Equations, Tables, Multi-image Figures, or generic raw LaTeX
   dom.className = 'palimtex-raw-block';
   const previewKind = String(node.attrs.previewKind ?? 'raw');
-  const parsedTable =
-    previewKind === 'table' || /\\begin\s*\{tabular/.test(rawLatex)
-      ? parseLatexTable(rawLatex)
-      : null;
+  const isTableCandidate =
+    previewKind === 'table' ||
+    envName.startsWith('table') ||
+    /\\begin\s*\{(tabular\*?|tabularx|tabulary|longtable)\}/.test(rawLatex);
+
+  let parsedTable: ParsedLatexTable | null = isTableCandidate ? parseLatexTable(rawLatex) : null;
+  let readOnlyCells = false;
+  let includedRelPath: string | null = null;
+
+  if (
+    !parsedTable &&
+    (previewKind === 'table' || envName.startsWith('table')) &&
+    !/\\begin\s*\{(tabular\*?|tabularx|tabulary|longtable)\}/.test(rawLatex)
+  ) {
+    const activeInput = findActiveTableInput(rawLatex);
+    if (activeInput) {
+      const included = lookupInputEntry(activeInput.target, extras.getInputContent);
+      if (included) {
+        const previewSource =
+          rawLatex.slice(0, activeInput.start) + included.text + rawLatex.slice(activeInput.end);
+        const parsedFromInclude = parseLatexTable(previewSource);
+        if (parsedFromInclude) {
+          parsedTable = parsedFromInclude;
+          readOnlyCells = true;
+          includedRelPath = included.relPath;
+        }
+      }
+    }
+  }
+
   const multiImgPaths = previewKind === 'figure' ? extractIncludeGraphicsPaths(rawLatex) : [];
 
   const header = document.createElement('div');
@@ -340,11 +451,71 @@ function createRawBlockNodeView(
     }
   } else if (parsedTable) {
     hasVisualPreview = true;
-    badge.textContent =
+    const baseLabel =
       parsedTable.labels.length > 0
         ? `${envName || 'table'} · # ${parsedTable.labels.join(', ')}`
         : envName || 'table';
+    badge.textContent = includedRelPath ? `${baseLabel} · from ${includedRelPath}` : baseLabel;
     renderedWrap.className = 'palimtex-table-wrap';
+
+    const renderCellDisplay = (el: HTMLTableCellElement, rawCellText: string) => {
+      renderRichLatexSnippet(el, expandPreviewMacros(rawCellText));
+    };
+
+    const populateCell = (el: HTMLTableCellElement, cell: ParsedTableCell) => {
+      if (cell.colSpan > 1) el.colSpan = cell.colSpan;
+      if (cell.rowSpan > 1) el.rowSpan = cell.rowSpan;
+      if (cell.align) el.style.textAlign = cell.align;
+      renderCellDisplay(el, cell.text);
+
+      if (!readOnlyCells) {
+        const absFrom = sourceFrom + cell.contentFrom;
+        const absTo = sourceFrom + cell.contentTo;
+        el.className = 'palimtex-table-cell';
+        el.dataset.srcFrom = String(absFrom);
+        el.dataset.srcTo = String(absTo);
+        el.addEventListener('dblclick', (e) => {
+          if (!extras.canEditCells() || el.querySelector('.palimtex-cell-editor')) return;
+          e.preventDefault();
+          e.stopPropagation();
+          window.getSelection()?.removeAllRanges();
+          extras.onCellEditStart();
+
+          const initialRaw = rawLatex.slice(cell.contentFrom, cell.contentTo);
+          el.innerHTML = '';
+          const ta = document.createElement('textarea');
+          ta.className = 'palimtex-cell-editor';
+          ta.value = initialRaw;
+          el.appendChild(ta);
+          ta.focus();
+
+          let done = false;
+          const finish = (applyEdit: boolean) => {
+            if (done) return;
+            done = true;
+            const nextVal = ta.value;
+            if (applyEdit && nextVal !== initialRaw) {
+              extras.onEditCell(absFrom, absTo, nextVal);
+              renderCellDisplay(el, nextVal);
+            } else {
+              renderCellDisplay(el, cell.text);
+            }
+          };
+
+          ta.addEventListener('keydown', (ke) => {
+            ke.stopPropagation();
+            if (ke.key === 'Enter' && !ke.shiftKey) {
+              ke.preventDefault();
+              finish(true);
+            } else if (ke.key === 'Escape') {
+              ke.preventDefault();
+              finish(false);
+            }
+          });
+          ta.addEventListener('blur', () => finish(true));
+        });
+      }
+    };
 
     const tbl = document.createElement('table');
     tbl.className = 'palimtex-table';
@@ -354,10 +525,7 @@ function createRawBlockNodeView(
         const tr = document.createElement('tr');
         for (const cell of row) {
           const th = document.createElement('th');
-          if (cell.colSpan > 1) th.colSpan = cell.colSpan;
-          if (cell.rowSpan > 1) th.rowSpan = cell.rowSpan;
-          if (cell.align) th.style.textAlign = cell.align;
-          renderRichLatexSnippet(th, cell.text);
+          populateCell(th, cell);
           tr.appendChild(th);
         }
         thead.appendChild(tr);
@@ -369,10 +537,7 @@ function createRawBlockNodeView(
       const tr = document.createElement('tr');
       for (const cell of row) {
         const td = document.createElement('td');
-        if (cell.colSpan > 1) td.colSpan = cell.colSpan;
-        if (cell.rowSpan > 1) td.rowSpan = cell.rowSpan;
-        if (cell.align) td.style.textAlign = cell.align;
-        renderRichLatexSnippet(td, cell.text);
+        populateCell(td, cell);
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
@@ -380,10 +545,72 @@ function createRawBlockNodeView(
     tbl.appendChild(tbody);
     renderedWrap.appendChild(tbl);
 
+    if (!readOnlyCells) {
+      const handleTableSelection = () => {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+        const domRange = sel.getRangeAt(0);
+        if (
+          !renderedWrap.contains(domRange.startContainer) ||
+          !renderedWrap.contains(domRange.endContainer)
+        ) {
+          return;
+        }
+        const startEl =
+          domRange.startContainer instanceof Element
+            ? domRange.startContainer
+            : domRange.startContainer.parentElement;
+        const endEl =
+          domRange.endContainer instanceof Element
+            ? domRange.endContainer
+            : domRange.endContainer.parentElement;
+        if (startEl?.closest('.palimtex-cell-editor') || endEl?.closest('.palimtex-cell-editor')) {
+          return;
+        }
+        const startCell = startEl?.closest<HTMLTableCellElement>('.palimtex-table-cell');
+        const endCell = endEl?.closest<HTMLTableCellElement>('.palimtex-table-cell');
+        if (!startCell || !endCell) return;
+
+        const startFrom = Number(startCell.dataset.srcFrom);
+        const endTo = Number(endCell.dataset.srcTo);
+        if (!Number.isFinite(startFrom) || !Number.isFinite(endTo)) return;
+
+        let from = Math.min(startFrom, Number(endCell.dataset.srcFrom ?? startFrom));
+        let to = Math.max(endTo, Number(startCell.dataset.srcTo ?? endTo));
+
+        if (startCell === endCell) {
+          const selText = domRange.toString().trim();
+          const cf = startFrom - sourceFrom;
+          const ct = endTo - sourceFrom;
+          const cellRaw = rawLatex.slice(cf, ct);
+          if (selText) {
+            const firstIdx = cellRaw.indexOf(selText);
+            const lastIdx = cellRaw.lastIndexOf(selText);
+            if (firstIdx !== -1 && firstIdx === lastIdx) {
+              from = sourceFrom + cf + firstIdx;
+              to = from + selText.length;
+            }
+          }
+        }
+
+        if (to > from) {
+          onSubSelection({
+            from,
+            to,
+            exactText: rawLatex.slice(from - sourceFrom, to - sourceFrom),
+            blockId: String(node.attrs.blockId ?? ''),
+            rect: domRange.getBoundingClientRect(),
+          });
+        }
+      };
+      renderedWrap.addEventListener('mouseup', handleTableSelection);
+      renderedWrap.addEventListener('keyup', handleTableSelection);
+    }
+
     if (parsedTable.caption) {
       const cap = document.createElement('div');
       cap.className = 'palimtex-caption';
-      renderRichLatexSnippet(cap, parsedTable.caption);
+      renderRichLatexSnippet(cap, expandPreviewMacros(parsedTable.caption));
       renderedWrap.appendChild(cap);
     }
   } else if (previewKind === 'figure' && multiImgPaths.length > 0) {
@@ -433,7 +660,15 @@ function createRawBlockNodeView(
       renderedWrap.style.display = showingRaw ? 'none' : 'block';
       toggleRawBtn.textContent = showingRaw ? 'Show Preview' : 'Show Raw';
     });
-    headerActions.append(toggleRawBtn, jumpBtn);
+    if (includedRelPath) {
+      const openIncludedBtn = document.createElement('button');
+      openIncludedBtn.type = 'button';
+      openIncludedBtn.textContent = `Open ${includedRelPath} →`;
+      openIncludedBtn.addEventListener('click', () => onOpenInclude(includedRelPath!));
+      headerActions.append(toggleRawBtn, openIncludedBtn, jumpBtn);
+    } else {
+      headerActions.append(toggleRawBtn, jumpBtn);
+    }
     header.append(badge, headerActions);
     dom.append(header, renderedWrap, rawPre);
   } else {
@@ -799,6 +1034,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let currentBatches: RevisionBatch[] = [];
   let currentConflicts: BatchConflict[] = [];
   let currentImageUris: Record<string, string> = {};
+  let currentInputContents: Record<string, { relPath: string; text: string }> = {};
   let currentSelection: ResolvedSelectionRange | null = null;
   let activeCommentId: string | null = null;
   let editingCommentId: string | null = null;
@@ -808,6 +1044,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let suggestingController: SuggestingController | null = null;
   let suggestFlushTimer: ReturnType<typeof setTimeout> | null = null;
   const ime = createImeCompositionGuard();
+
+  const showErrorBanner = (err: unknown) => {
+    const msgText = err instanceof Error ? err.message : String(err);
+    conflictBannerMsg.textContent = `PalimTeX Webview Error: ${msgText}`;
+    conflictBanner.style.display = 'flex';
+  };
 
   const wireDictateButton = (btn: HTMLButtonElement, targetBox: HTMLTextAreaElement) => {
     btn.addEventListener('click', (e) => {
@@ -1385,6 +1627,30 @@ export function mountDocumentWebview(container: HTMLElement): void {
             popover.style.top = `${Math.max(48, Math.min(window.innerHeight - 220, range.rect.bottom + 8))}px`;
             popover.style.display = 'flex';
           },
+          {
+            getInputContent: (rawTarget) => currentInputContents[rawTarget],
+            canEditCells: () => currentMode !== 'reviewing',
+            onCellEditStart: () => hidePopover(),
+            onEditCell: (from, to, newText) => {
+              if (!currentRelPath) return;
+              flushSuggestingNow();
+              try {
+                const kind = newText === '' ? 'delete' : from === to ? 'insert' : 'replace';
+                const op = makeOp(currentSource, currentRelPath, from, to, newText, kind);
+                if (currentMode === 'editing') {
+                  vscode?.postMessage({ type: 'edit.applyOps', ops: [op] });
+                } else if (currentMode === 'suggesting') {
+                  vscode?.postMessage({
+                    type: 'suggest.propose',
+                    batchName: `Edit table cell in ${currentRelPath}`,
+                    revisions: [{ sourceOps: [op], explanation: 'Edit table cell' }],
+                  });
+                }
+              } catch (err) {
+                showErrorBanner(err);
+              }
+            },
+          },
         ),
     },
     handleDOMEvents: {
@@ -1682,12 +1948,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
     redo(view.state, view.dispatch);
   });
 
-  const showErrorBanner = (err: unknown) => {
-    const msgText = err instanceof Error ? err.message : String(err);
-    conflictBannerMsg.textContent = `PalimTeX Webview Error: ${msgText}`;
-    conflictBanner.style.display = 'flex';
-  };
-
   window.addEventListener('message', (event: MessageEvent<HostToWebviewMessage>) => {
     try {
       const msg = event.data;
@@ -1702,6 +1962,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentBatches = msg.batches;
         currentConflicts = msg.conflicts;
         currentImageUris = msg.imageUris ?? {};
+        currentInputContents = msg.inputContents ?? {};
         if (msg.renderOutputDir) {
           outputDirBtn.title = `Rendered PDF output folder: ${msg.renderOutputDir} (click to change)`;
         }

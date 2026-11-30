@@ -45,6 +45,7 @@ import {
   insertFigureTransaction,
   listProjectImages,
   resolveDocumentImageFiles,
+  resolveDocumentTableInputs,
 } from './figure-bridge.js';
 import { buildManuscriptOutline } from './outline.js';
 import {
@@ -381,6 +382,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     for (const [rawTarget, absPath] of Object.entries(resolvedImages)) {
       imageUris[rawTarget] = webview.asWebviewUri(vscode.Uri.file(absPath)).toString();
     }
+    const inputContents = resolveDocumentTableInputs(projectRoot, document.uri.fsPath, text);
 
     return {
       type: 'document.load',
@@ -395,6 +397,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       batches,
       conflicts,
       imageUris,
+      ...(Object.keys(inputContents).length > 0 ? { inputContents } : {}),
       renderOutputDir: resolveConfiguredRenderOutputDir(projectRoot),
     };
   }
