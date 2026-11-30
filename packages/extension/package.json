@@ -3,6 +3,10 @@
   "displayName": "PalimTeX",
   "description": "Local-first dual-surface LaTeX review, visual editing, and track changes",
   "version": "0.0.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wyc79/palimtex.git"
+  },
   "type": "module",
   "main": "./dist/extension.cjs",
   "engines": {
@@ -198,6 +202,18 @@
           "type": "boolean",
           "default": true,
           "description": "Automatically trigger a debounced shadow Proposed PDF refresh when pending revisions change while PDF View is open."
+        },
+        "palimtex.pdfArchiveRecentBuilds": {
+          "type": "number",
+          "default": 10,
+          "minimum": 0,
+          "description": "Recent successful PDF builds retained for each root and build type."
+        },
+        "palimtex.pdfArchiveDailyCanonicalDays": {
+          "type": "number",
+          "default": 30,
+          "minimum": 0,
+          "description": "UTC days retaining one canonical PDF build per root per day."
         },
         "palimtex.allowShellEscape": {
           "type": "boolean",

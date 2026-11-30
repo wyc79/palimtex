@@ -242,7 +242,7 @@ sequenceDiagram
 ```
 
 ### 6.2 Local CLI Surface (`palimtex`)
-All commands support `--json` (default machine-readable envelope `{ schemaVersion: 1, ok: true|false, data?, error? }`), deterministic exit codes (`0` success, `2` validation/stale-conflict error, `3` lock/concurrency error, `4` project not found), and project-root auto-discovery (`palimtex/config.json`).
+All commands support `--json` (default machine-readable envelope `{ schemaVersion: 2, ok: true|false, data?, error? }`), deterministic exit codes (`0` success, `2` validation/stale-conflict error, `3` lock/concurrency error, `4` project not found), and project-root auto-discovery (`palimtex/config.json`). Schema-1 event history remains readable for backward compatibility.
 
 - `palimtex status` — active round, open comment counts, pending batches, dirty/conflict alerts.
 - `palimtex comments list [--open|--all|--round R002]` / `comments get <id>` / `comments reply <id> --body ...` (for agent clarification questions).

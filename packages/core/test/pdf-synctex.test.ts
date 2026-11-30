@@ -12,8 +12,12 @@ import {
   detectColumnBands,
   expandLigatures,
   filterLinenoMarginItems,
+  getSourceSnapshot,
+  getHistoricalSourceContext,
   initProject,
+  listPdfBuilds,
   makeOp,
+  mapSynctexInputToProjectRelPath,
   normalizePdfSelectionText,
   orderColumnAwareItems,
   parseSynctexEditOutput,
@@ -44,6 +48,15 @@ afterEach(() => {
 });
 
 describe('PDF text normalization, lineno filtering, and SyncTeX parsing (T3.2/T3.3)', () => {
+  it('rejects relative SyncTeX inputs that traverse an in-project junction', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-synctex-junction-'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-synctex-outside-'));
+    tempDirs.push(root, outside);
+    fs.writeFileSync(path.join(outside, 'outside.tex'), 'outside');
+    fs.symlinkSync(outside, path.join(root, 'linked'), 'junction');
+    expect(mapSynctexInputToProjectRelPath(root, root, undefined, 'linked/outside.tex')).toBeNull();
+  });
+
   it('expands ligatures and rejoins hyphenated line-wrapped words', () => {
     expect(expandLigatures('e\uFB00ect \uFB01nding \uFB02ow \uFB03ce \uFB04')).toBe(
       'effect finding flow ffice ffl',
@@ -193,6 +206,7 @@ describe('Real latexmk + synctex + latexdiff integration on basic-paper (T3.1/T3
     expect(canonical.pdfPath).toBeTruthy();
     expect(canonical.synctexPath).toBeTruthy();
     expect(canonical.pdfBuildHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(canonical.buildId).toMatch(/^BLD-/);
 
     const proseOffset = introText.indexOf('reconciling direct prose authoring');
     const proseBox = resolveSourceOffsetsToPdfBoxes({
@@ -210,6 +224,8 @@ describe('Real latexmk + synctex + latexdiff integration on basic-paper (T3.1/T3
 
     // 2. Reverse SyncTeX + ±10-line alignment back to source
     const firstRect = proseBox!.rects[0]!;
+    const historicalPrefix = '% canonical changed after archived build\n';
+    fs.writeFileSync(path.join(dir, introRel), `${historicalPrefix}${introText}`);
     const anchored = anchorPdfSelectionToSource({
       projectRoot: dir,
       shadowDir: canonical.shadowDir,
@@ -219,11 +235,25 @@ describe('Real latexmk + synctex + latexdiff integration on basic-paper (T3.1/T3
       rects: [firstRect],
       selectedText: 'reconciling direct prose authoring with deterministic source preservation',
       pdfBuildHash: canonical.pdfBuildHash,
+      buildId: canonical.buildId,
+      sourceSnapshotId: canonical.sourceSnapshotId,
+      buildPublishedAt: listPdfBuilds(dir, { buildType: 'canonical' })[0]!.publishedAt,
+      createdAt: '2026-11-30T21:00:00.000Z',
     });
     expect(anchored.anchor.kind).toBe('pdf_region');
     expect(anchored.anchor.current.relPath).toBe(introRel);
-    expect(anchored.anchor.current.status).toBe('valid');
+    expect(anchored.anchor.current.status).toBe('rebased');
+    expect(anchored.anchor.current.from).toBe(
+      anchored.anchor.historical.from! + historicalPrefix.length,
+    );
     expect(anchored.anchor.current.confidence).toBeGreaterThanOrEqual(0.85);
+    expect(anchored.anchor.historical.pdf).toMatchObject({
+      buildId: canonical.buildId,
+      sourceSnapshotId: canonical.sourceSnapshotId,
+      createdAt: '2026-11-30T21:00:00.000Z',
+      buildAssociation: 'exact',
+    });
+    fs.writeFileSync(path.join(dir, introRel), introText);
 
     // 3. Duplicate paragraph without authoritative SyncTeX line must explicitly flag ambiguous
     const dupText =
@@ -261,6 +291,8 @@ describe('Real latexmk + synctex + latexdiff integration on basic-paper (T3.1/T3
       selectedText: 'Figure 1: Overview of the PalimNet dual-surface review pipeline.',
       isRegionSelection: true,
       pdfBuildHash: canonical.pdfBuildHash,
+      buildId: canonical.buildId,
+      sourceSnapshotId: canonical.sourceSnapshotId,
     });
     expect(figRegionAnchor.anchor.kind).toBe('pdf_region');
     expect(figRegionAnchor.anchor.current.relPath).toBe(introRel);
@@ -286,6 +318,15 @@ describe('Real latexmk + synctex + latexdiff integration on basic-paper (T3.1/T3
     expect(redline.isRedline).toBe(true);
     expect(redline.ok).toBe(true);
     expect(redline.pdfPath).toBeTruthy();
+    expect(redline.buildId).toMatch(/^BLD-/);
+    const redlineSnapshot = getSourceSnapshot(dir, redline.sourceSnapshotId!);
+    expect(redlineSnapshot?.rootTex).toBe('_generated/diff.tex');
+    expect(redlineSnapshot?.files.some((file) => file.relPath === '_generated/diff.tex')).toBe(
+      true,
+    );
+    const redlineBuild = listPdfBuilds(dir, { buildType: 'redline' })[0]!;
+    expect(redlineBuild.canonicalParentSnapshotId).toMatch(/^SRC-/);
+    expect(redlineBuild.proposedParentSnapshotId).toMatch(/^SRC-/);
 
     // Redline PDF selection must NEVER map onto canonical .tex via redline SyncTeX
     const redlineAnchor = anchorPdfSelectionToSource({
@@ -325,12 +366,29 @@ describe('Real latexmk + synctex + latexdiff integration on basic-paper (T3.1/T3
         },
       },
     );
+    const displayedOtherBuildAnchor = {
+      ...anchored.anchor,
+      historical: {
+        ...anchored.anchor.historical,
+        pdf: {
+          ...anchored.anchor.historical.pdf!,
+          buildId: redline.buildId,
+          sourceSnapshotId: redline.sourceSnapshotId,
+          createdAt: '2026-11-30T22:00:00.000Z',
+        },
+      },
+    };
     const reanchored = reanchorComment(dir, { kind: 'human', name: 'tester' }, created.commentId, {
       kind: 'prebuilt',
-      anchor: anchored.anchor,
+      anchor: displayedOtherBuildAnchor,
     });
     expect(reanchored.anchor.anchorId).toBe(created.anchor.anchorId);
+    expect(reanchored.anchor.historical).toEqual(created.anchor.historical);
     expect(reanchored.anchor.current.relPath).toBe(introRel);
     expect(reanchored.anchor.current.pdf?.rects).toEqual([firstRect]);
+    const reanchoredContext = getHistoricalSourceContext(dir, created.commentId);
+    expect(reanchoredContext.originalText).toBeNull();
+    expect(reanchoredContext.rebasedAnchor.current.relPath).toBe(introRel);
+    expect(['valid', 'rebased']).toContain(reanchoredContext.rebasedAnchor.current.status);
   }, 60_000);
 });

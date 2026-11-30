@@ -86,6 +86,9 @@ export type PdfHostToWebviewMessage =
       from?: number;
       to?: number;
       rawLatex?: string;
+      buildId?: string;
+      sourceSnapshotId?: string;
+      selectionToken?: string;
     };
 
 export type PdfWebviewToHostMessage =
@@ -102,10 +105,13 @@ export type PdfWebviewToHostMessage =
     }
   | {
       type: 'pdf.proposeReplace';
+      selectionToken: string;
       relPath: string;
       from: number;
       to: number;
       expectedOriginal: string;
+      buildId?: string;
+      sourceSnapshotId?: string;
       replacement: string;
       explanation?: string;
     }

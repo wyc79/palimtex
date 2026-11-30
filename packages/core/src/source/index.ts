@@ -12,6 +12,7 @@ export {
   locateTextAnchor,
   makeOp,
   rangesOverlap,
+  replacementRangesOverlap,
   rebaseOp,
   validateOp,
   type LocatedTextAnchor,

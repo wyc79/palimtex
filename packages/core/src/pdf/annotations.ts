@@ -569,10 +569,38 @@ export async function importExternalPdfAnnotations(
   const sourcePdfRelPath =
     !relFromRoot.startsWith('..') && !path.isAbsolute(relFromRoot) ? relFromRoot : undefined;
 
-  const synctexPath = discoverSynctexForExternalImport(absRoot, absPdf, opts.synctexPath);
+  const existingState = readCurrentState(absRoot);
+  const matchingBuilds = [...existingState.pdfBuilds.values()].filter(
+    (build) => build.pdfSha256 === pdfBuildHash,
+  );
+  const associatedBuild = matchingBuilds.length === 1 ? matchingBuilds[0] : undefined;
+  let synctexPath = discoverSynctexForExternalImport(absRoot, absPdf, opts.synctexPath);
   // `synctex edit` expects <pdfStem>.synctex.gz matching the queried PDF file.
   let synctexTargetPdfPath: string | undefined = absPdf;
-  if (synctexPath) {
+  if (associatedBuild) {
+    const archivedPdf = associatedBuild.artifacts.pdfRelPath
+      ? path.join(absRoot, ...associatedBuild.artifacts.pdfRelPath.split('/'))
+      : undefined;
+    const archivedSynctex = associatedBuild.artifacts.synctexRelPath
+      ? path.join(absRoot, ...associatedBuild.artifacts.synctexRelPath.split('/'))
+      : undefined;
+    if (
+      associatedBuild.artifactLifecycle === 'retained' &&
+      archivedPdf &&
+      archivedSynctex &&
+      fs.existsSync(archivedPdf) &&
+      fs.existsSync(archivedSynctex) &&
+      sha256(fs.readFileSync(archivedPdf)) === associatedBuild.pdfSha256 &&
+      Boolean(associatedBuild.synctexSha256) &&
+      sha256(fs.readFileSync(archivedSynctex)) === associatedBuild.synctexSha256
+    ) {
+      synctexTargetPdfPath = archivedPdf;
+      synctexPath = archivedSynctex;
+    } else {
+      synctexTargetPdfPath = undefined;
+      synctexPath = undefined;
+    }
+  } else if (synctexPath) {
     const synBase = path.basename(synctexPath).replace(/\.synctex(?:\.gz)?$/i, '');
     const siblingPdf = path.join(path.dirname(synctexPath), `${synBase}.pdf`);
     if (fs.existsSync(siblingPdf)) {
@@ -587,7 +615,6 @@ export async function importExternalPdfAnnotations(
     extractPageTextItems: opts.extractPageTextItems,
   });
 
-  const existingState = readCurrentState(absRoot);
   const seenFingerprints = new Set<string>();
   const seenFileAnnotKeys = new Set<string>();
   for (const existing of existingState.comments.values()) {
@@ -630,6 +657,15 @@ export async function importExternalPdfAnnotations(
       selectedText: annot.quotedText,
       isRegionSelection: annot.subtype === 'Text' && !annot.quotedText,
       pdfBuildHash,
+      ...(associatedBuild
+        ? {
+            buildId: associatedBuild.buildId,
+            sourceSnapshotId: associatedBuild.sourceSnapshotId,
+            buildPublishedAt: associatedBuild.publishedAt,
+            buildAssociation: 'hash_unique' as const,
+          }
+        : { buildAssociation: 'legacy_unknown' as const }),
+      createdAt: new Date().toISOString(),
     });
 
     if (anchored.anchor.current.status === 'ambiguous') {

@@ -1,6 +1,6 @@
 # PalimTeX CLI & JSON Protocol Reference
 
-All `palimtex` commands emit `{ "schemaVersion": 1, "ok": true, "data": ... }` on success (exit `0`), or `{ "ok": false, "error": { "code", "message", "exitCode" } }` on error (`2` validation, `3` lock timeout, `4` project not found).
+All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": ... }` on success (exit `0`), or `{ "schemaVersion": 2, "ok": false, "error": { "code", "message", "exitCode" } }` on error (`2` validation, `3` lock timeout, `4` project not found). Readers should continue accepting schema-version 1 event history created by older projects.
 
 ## Key Commands for Agents
 

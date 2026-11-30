@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { type EventDraft, type HistoryMode, readEvents, transact } from '../events/index.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import { sha256 } from '../util/hash.js';
@@ -34,7 +35,51 @@ export interface PalimtexConfig {
   gitPolicy: 'track-history' | 'ignore-all';
   compileMode: 'latexmk' | 'latex-workshop' | 'pdflatex';
   historyMode?: HistoryMode;
+  projectId?: string;
+  retention?: ArchiveRetentionSettings;
+  search?: HistorySearchSettings;
+  context?: ReviewContextSettings;
 }
+
+export interface ArchiveRetentionSettings {
+  recentBuilds: number;
+  dailyCanonicalDays: number;
+}
+
+export interface HistorySearchSettings {
+  enabled: boolean;
+  maxResults: number;
+}
+
+export interface ReviewContextSettings {
+  maxEstimatedTokens: number;
+  maxCharacters: number;
+  maxResults: number;
+  maxExcerptCharacters: number;
+  maxSourceContextCharacters: number;
+  tasksPerBatch: number;
+  maxTraversalDepth: number;
+}
+
+const DEFAULT_RETENTION: ArchiveRetentionSettings = {
+  recentBuilds: 10,
+  dailyCanonicalDays: 30,
+};
+
+const DEFAULT_SEARCH: HistorySearchSettings = {
+  enabled: true,
+  maxResults: 50,
+};
+
+const DEFAULT_CONTEXT: ReviewContextSettings = {
+  maxEstimatedTokens: 12_000,
+  maxCharacters: 48_000,
+  maxResults: 50,
+  maxExcerptCharacters: 1_200,
+  maxSourceContextCharacters: 4_000,
+  tasksPerBatch: 20,
+  maxTraversalDepth: 2,
+};
 
 export interface RootDiscoveryResult {
   rootTex: string;
@@ -434,6 +479,64 @@ export interface InitProjectResult {
   createdConfig: boolean;
 }
 
+function writeConfigAtomic(configPath: string, config: PalimtexConfig): void {
+  const tmpPath = `${configPath}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+  const fd = fs.openSync(tmpPath, 'wx');
+  try {
+    fs.writeSync(fd, `${JSON.stringify(config, null, 2)}\n`, undefined, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    fs.renameSync(tmpPath, configPath);
+  } catch (error) {
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // Preserve the original atomic rename failure.
+    }
+    throw error;
+  }
+}
+
+/**
+ * Add stable project identity and history defaults to an existing configuration without changing
+ * its compile, Git, root, or event-stream policies.
+ */
+export function ensureProjectIdentity(root: string): PalimtexConfig {
+  const absRoot = path.resolve(root);
+  const configPath = path.join(absRoot, 'palimtex', 'config.json');
+  if (!fs.existsSync(configPath)) {
+    initProject(absRoot);
+  }
+
+  let existing: PalimtexConfig;
+  try {
+    existing = JSON.parse(fs.readFileSync(configPath, 'utf8')) as PalimtexConfig;
+  } catch (error) {
+    throw new ProjectError(
+      'invalid_config',
+      `Unable to read PalimTeX config: ${error instanceof Error ? error.message : String(error)}`,
+      [],
+      EXIT_CODES.VALIDATION,
+    );
+  }
+
+  const migrated: PalimtexConfig = {
+    ...existing,
+    schemaVersion: SCHEMA_VERSION,
+    projectId: existing.projectId ?? randomUUID(),
+    retention: { ...DEFAULT_RETENTION, ...existing.retention },
+    search: { ...DEFAULT_SEARCH, ...existing.search },
+    context: { ...DEFAULT_CONTEXT, ...existing.context },
+  };
+  if (JSON.stringify(migrated) !== JSON.stringify(existing)) {
+    writeConfigAtomic(configPath, migrated);
+  }
+  return migrated;
+}
+
 /**
  * Initialize `palimtex/` directory structure, `.gitignore`, and `config.json`.
  */
@@ -468,7 +571,7 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
     }
     return {
       rootDir: absDir,
-      config: existing,
+      config: ensureProjectIdentity(absDir),
       createdConfig: false,
     };
   }

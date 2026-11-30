@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type Anchor, rebaseAnchor } from '../anchors/index.js';
 import { type PalimtexEvent, type RoundRecord, projectState, readEvents } from '../events/index.js';
+import type { PdfBuildRecord } from '../pdf/builds.js';
 import {
   type BatchConflict,
   type Comment,
@@ -13,6 +14,8 @@ import {
   isHighlightComment,
 } from '../revisions/index.js';
 import { type Block, partition } from '../source/partition.js';
+import { type SourceOp, makeOp, replacementRangesOverlap, validateOp } from '../source/ops.js';
+import { readSnapshotSource } from '../snapshots/index.js';
 
 export const DATA_START_DELIMITER = '<<<UNTRUSTED_MANUSCRIPT_DATA>>>';
 export const DATA_END_DELIMITER = '<<<END_UNTRUSTED_MANUSCRIPT_DATA>>>';
@@ -343,7 +346,17 @@ function readLiveFile(root: string, relPath?: string): string | null {
   const rel = path.relative(path.resolve(root), abs);
   if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
+  const realRoot = fs.realpathSync(path.resolve(root));
+  const realAbs = fs.realpathSync(abs);
+  const realRel = path.relative(realRoot, realAbs);
+  if (realRel.startsWith('..') || path.isAbsolute(realRel)) return null;
   return fs.readFileSync(abs, 'utf8');
+}
+
+function sameProjectPath(root: string, left: string, right: string): boolean {
+  const a = path.resolve(root, left);
+  const b = path.resolve(root, right);
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
 export interface CommentContextBundle {
@@ -383,6 +396,208 @@ export interface FileContextBundle {
 }
 
 export type ContextBundle = CommentContextBundle | RoundContextBundle | FileContextBundle;
+
+export interface HistoricalSourceContext {
+  comment: Comment;
+  buildAssociation: 'exact' | 'hash_unique' | 'legacy_unknown';
+  build?: PdfBuildRecord;
+  sourceSnapshotId?: string;
+  originalText: string | null;
+  originalExcerpt: string;
+  currentText: string | null;
+  currentExcerpt: string;
+  rebasedAnchor: Anchor;
+}
+
+function resolveAnchorBuild(
+  state: ReturnType<typeof projectState>,
+  anchor: Anchor,
+): { association: HistoricalSourceContext['buildAssociation']; build?: PdfBuildRecord } {
+  const pdf = anchor.historical.pdf;
+  if (pdf?.buildId) {
+    const build = state.pdfBuilds.get(pdf.buildId);
+    if (
+      build &&
+      (!pdf.pdfBuildHash || pdf.pdfBuildHash === build.pdfSha256) &&
+      (!pdf.sourceSnapshotId || pdf.sourceSnapshotId === build.sourceSnapshotId)
+    ) {
+      if (pdf.buildAssociation === 'legacy_unknown') return { association: 'legacy_unknown' };
+      return {
+        association: pdf.buildAssociation === 'hash_unique' ? 'hash_unique' : 'exact',
+        build,
+      };
+    }
+    return { association: 'legacy_unknown' };
+  }
+  if (pdf?.pdfBuildHash) {
+    if (pdf.buildAssociation === 'legacy_unknown') return { association: 'legacy_unknown' };
+    const matches = [...state.pdfBuilds.values()].filter(
+      (build) => build.pdfSha256 === pdf.pdfBuildHash,
+    );
+    if (
+      matches.length === 1 &&
+      (!pdf.sourceSnapshotId || pdf.sourceSnapshotId === matches[0]!.sourceSnapshotId)
+    ) {
+      return { association: 'hash_unique', build: matches[0] };
+    }
+  }
+  return { association: 'legacy_unknown' };
+}
+
+function snapshotRelPath(build: PdfBuildRecord | undefined, relPath: string): string | null {
+  const compileRoot = (build?.compileRootRelPath ?? '.').replace(/\\/g, '/').replace(/^\.\//, '');
+  const normalized = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!compileRoot || compileRoot === '.') return normalized;
+  return normalized.startsWith(`${compileRoot}/`) ? normalized.slice(compileRoot.length + 1) : null;
+}
+
+/** Return immutable snapshot context beside the independently rebased live source context. */
+export function getHistoricalSourceContext(
+  root: string,
+  commentId: string,
+): HistoricalSourceContext {
+  const state = projectState(readEvents(root).events);
+  const comment = state.comments.get(commentId);
+  if (!comment) throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${commentId}`);
+  const { association, build } = resolveAnchorBuild(state, comment.anchor);
+  const historicalRelPath = comment.anchor.historical.relPath;
+  const relPath = historicalRelPath ?? comment.anchor.current.relPath;
+  const snapshotId = build?.sourceSnapshotId;
+  const snapshotPath = historicalRelPath ? snapshotRelPath(build, historicalRelPath) : null;
+  const originalText =
+    snapshotId && snapshotPath ? readSnapshotSource(root, snapshotId, snapshotPath) : null;
+  const currentText = readLiveFile(root, relPath);
+  let rebasedAnchor: Anchor;
+  if (
+    !comment.anchor.historical.relPath &&
+    comment.anchor.current.relPath &&
+    comment.anchor.current.from !== undefined &&
+    comment.anchor.current.to !== undefined &&
+    comment.anchor.current.quote !== undefined
+  ) {
+    const currentEvidenceAnchor: Anchor = {
+      ...comment.anchor,
+      kind: 'source_range',
+      historical: {
+        relPath: comment.anchor.current.relPath,
+        from: comment.anchor.current.from,
+        to: comment.anchor.current.to,
+        quote: comment.anchor.current.quote,
+        prefix: comment.anchor.current.prefix,
+        suffix: comment.anchor.current.suffix,
+        baseSha256: comment.anchor.current.baseSha256,
+      },
+    };
+    const mapped = rebaseAnchor(currentEvidenceAnchor, currentText);
+    rebasedAnchor = { ...comment.anchor, kind: comment.anchor.kind, current: mapped.current };
+  } else {
+    rebasedAnchor = rebaseAnchor(comment.anchor, currentText);
+  }
+  const originalOffset = comment.anchor.historical.from ?? 0;
+  const currentOffset = rebasedAnchor.current.from ?? originalOffset;
+  return {
+    comment,
+    buildAssociation: association,
+    ...(build ? { build } : {}),
+    ...(snapshotId ? { sourceSnapshotId: snapshotId } : {}),
+    originalText,
+    originalExcerpt: originalText
+      ? extractLineWindow(originalText, originalOffset, 5)
+      : (comment.anchor.historical.quote ?? comment.anchor.current.quote ?? ''),
+    currentText,
+    currentExcerpt: currentText ? extractLineWindow(currentText, currentOffset, 5) : '',
+    rebasedAnchor,
+  };
+}
+
+export interface HistoricalReplacementInput {
+  commentId: string;
+  expectedBuildId?: string;
+  expectedSourceSnapshotId?: string;
+  expectedOriginal: string;
+  replacement: string;
+}
+
+export interface HistoricalReplacementValidation {
+  safe: boolean;
+  recommendation: 'propose_revision' | 'comment_only';
+  reason?: string;
+  op?: SourceOp;
+  rebasedAnchor: Anchor;
+}
+
+/** Rebase and validate a replacement without trusting offsets captured from an older PDF. */
+export function validateHistoricalReplacement(
+  root: string,
+  input: HistoricalReplacementInput,
+): HistoricalReplacementValidation {
+  const context = getHistoricalSourceContext(root, input.commentId);
+  const anchor = context.comment.anchor;
+  const pdf = anchor.historical.pdf;
+  const reject = (reason: string): HistoricalReplacementValidation => ({
+    safe: false,
+    recommendation: 'comment_only',
+    reason,
+    rebasedAnchor: context.rebasedAnchor,
+  });
+  if (!input.expectedBuildId || !input.expectedSourceSnapshotId) {
+    return reject('A verified PDF build and source snapshot are required for replacement.');
+  }
+  if (
+    !context.build ||
+    context.buildAssociation === 'legacy_unknown' ||
+    context.build.buildId !== input.expectedBuildId ||
+    context.build.sourceSnapshotId !== input.expectedSourceSnapshotId ||
+    context.sourceSnapshotId !== context.build.sourceSnapshotId ||
+    (pdf?.pdfBuildHash !== undefined && pdf.pdfBuildHash !== context.build.pdfSha256) ||
+    (pdf?.buildId !== undefined && pdf.buildId !== context.build.buildId) ||
+    (pdf?.sourceSnapshotId !== undefined && pdf.sourceSnapshotId !== context.build.sourceSnapshotId)
+  ) {
+    return reject('Displayed PDF build or source snapshot does not match authoritative history.');
+  }
+  if ((anchor.historical.quote ?? anchor.current.quote) !== input.expectedOriginal) {
+    return reject('Expected text does not match the immutable historical selection.');
+  }
+  const relPath = context.rebasedAnchor.current.relPath;
+  const from = context.rebasedAnchor.current.from;
+  const to = context.rebasedAnchor.current.to;
+  if (
+    !context.currentText ||
+    !relPath ||
+    from === undefined ||
+    to === undefined ||
+    (context.rebasedAnchor.current.status !== 'valid' &&
+      context.rebasedAnchor.current.status !== 'rebased')
+  ) {
+    return reject(`Historical selection is ${context.rebasedAnchor.current.status}.`);
+  }
+  if (context.rebasedAnchor.current.confidence < 0.8) {
+    return reject('Historical selection does not have a high-confidence unique current target.');
+  }
+  if (context.currentText.slice(from, to) !== input.expectedOriginal) {
+    return reject('The uniquely rebased target no longer contains the expected text.');
+  }
+  const state = projectState(readEvents(root).events);
+  const overlapsPending = [...state.revisions.values()]
+    .filter((revision) => revision.status === 'pending' || revision.status === 'draft')
+    .flatMap((revision) => revision.sourceOps)
+    .some(
+      (pending) =>
+        sameProjectPath(root, pending.relPath, relPath) &&
+        replacementRangesOverlap(from, to, pending.from, pending.to),
+    );
+  if (overlapsPending) return reject('The rebased target overlaps a pending revision.');
+  const kind = from === to ? 'insert' : input.replacement.length === 0 ? 'delete' : 'replace';
+  const op = makeOp(context.currentText, relPath, from, to, input.replacement, kind);
+  const validation = validateOp(context.currentText, op);
+  if (!validation.ok) return reject(`Replacement validation failed: ${validation.code}.`);
+  return {
+    safe: true,
+    recommendation: 'propose_revision',
+    op,
+    rebasedAnchor: context.rebasedAnchor,
+  };
+}
 
 /**
  * Assemble progressive historical + conflict + passage context for a comment, round, or file.

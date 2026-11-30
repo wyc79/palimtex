@@ -5,10 +5,13 @@ import { fileURLToPath } from 'node:url';
 import { PDFArray, PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  captureSourceSnapshot,
+  getHistoricalSourceContext,
   importExternalPdfAnnotations,
   initProject,
   parseExternalPdfAnnotations,
   parsePdfDate,
+  publishPdfBuild,
   readCurrentState,
   renderPdf,
   resolveSourceOffsetsToPdfBoxes,
@@ -141,6 +144,24 @@ describe('External PDF reader annotations import & provenance (T3.6)', () => {
 
     const annotatedPdfPath = path.join(dir, 'reviewed-by-external.pdf');
     fs.writeFileSync(annotatedPdfPath, await pdfDoc.save());
+    const associatedSnapshot = captureSourceSnapshot(dir, { rootTex: 'main.tex' });
+    const associatedBuild = publishPdfBuild(
+      dir,
+      { kind: 'system', name: 'annotation-test' },
+      {
+        rootTex: 'main.tex',
+        buildType: 'canonical',
+        compiledAt: '2026-11-30T21:00:00.000Z',
+        publishedAt: '2026-11-30T21:00:00.000Z',
+        sourceSnapshotId: associatedSnapshot.manifest.snapshotId,
+        sourceStateHash: associatedSnapshot.inventory.sourceStateHash,
+        compileRootRelPath: '.',
+        sourceInventoryRootTex: associatedSnapshot.inventory.rootTex,
+        sourceInputs: associatedSnapshot.inventory.inputs,
+        pdfPath: annotatedPdfPath,
+        synctexPath: canonical.synctexPath,
+      },
+    );
 
     // Direct parse check
     const parsed = await parseExternalPdfAnnotations(fs.readFileSync(annotatedPdfPath), {
@@ -158,7 +179,9 @@ describe('External PDF reader annotations import & provenance (T3.6)', () => {
     expect(parsed[0]!.externalTimestamp).toBe('2026-11-30T16:00:00.000Z');
     expect(parsed[0]!.quotedText).toBeTruthy();
 
-    // First import into per-user history stream
+    // First import maps against the associated archived snapshot, then rebases to changed live source.
+    const livePrefix = '% changed after archived review PDF\n';
+    fs.writeFileSync(path.join(dir, introRel), `${livePrefix}${introText}`);
     const firstImport = await importExternalPdfAnnotations(
       dir,
       { kind: 'human', name: 'alice' },
@@ -176,6 +199,18 @@ describe('External PDF reader annotations import & provenance (T3.6)', () => {
     expect(state.comments.size).toBe(5);
     const hlComment = firstImport.imported[0]!;
     expect(hlComment.anchor.current.relPath).toBe(introRel);
+    expect(hlComment.anchor.current.status).toBe('rebased');
+    expect(hlComment.anchor.historical.pdf).toMatchObject({
+      buildId: associatedBuild.buildId,
+      sourceSnapshotId: associatedBuild.sourceSnapshotId,
+      buildAssociation: 'hash_unique',
+    });
+    expect(hlComment.anchor.current.from).toBe(
+      hlComment.anchor.historical.from! + livePrefix.length,
+    );
+    expect(getHistoricalSourceContext(dir, hlComment.commentId).buildAssociation).toBe(
+      'hash_unique',
+    );
     expect(hlComment.externalPdfProvenance).toMatchObject({
       sourcePdfFileName: 'reviewed-by-external.pdf',
       externalAnnotationId: 'preview-hl-001',
@@ -203,6 +238,37 @@ describe('External PDF reader annotations import & provenance (T3.6)', () => {
     expect(secondImport.imported).toHaveLength(0);
     expect(secondImport.skippedDuplicates).toBe(5);
 
+    const corruptDir = copyBasicPaper('single');
+    const corruptSnapshot = captureSourceSnapshot(corruptDir, { rootTex: 'main.tex' });
+    const corruptBuild = publishPdfBuild(
+      corruptDir,
+      { kind: 'system', name: 'annotation-test' },
+      {
+        rootTex: 'main.tex',
+        buildType: 'canonical',
+        compiledAt: '2026-11-30T21:30:00.000Z',
+        publishedAt: '2026-11-30T21:30:00.000Z',
+        sourceSnapshotId: corruptSnapshot.manifest.snapshotId,
+        sourceStateHash: corruptSnapshot.inventory.sourceStateHash,
+        compileRootRelPath: '.',
+        sourceInventoryRootTex: corruptSnapshot.inventory.rootTex,
+        sourceInputs: corruptSnapshot.inventory.inputs,
+        pdfPath: annotatedPdfPath,
+        synctexPath: canonical.synctexPath,
+      },
+    );
+    fs.writeFileSync(
+      path.join(corruptDir, ...corruptBuild.artifacts.synctexRelPath!.split('/')),
+      'corrupt synctex',
+    );
+    const corruptImport = await importExternalPdfAnnotations(
+      corruptDir,
+      { kind: 'human', name: 'alice' },
+      { pdfPath: annotatedPdfPath },
+    );
+    expect(corruptImport.anchoredToSource).toBe(0);
+    expect(corruptImport.pdfOnly).toBe(5);
+
     // Unmapped external annotation on a standalone PDF without SyncTeX degrades cleanly to pdf_only
     const standaloneDoc = await PDFDocument.create();
     const p = standaloneDoc.addPage([612, 792]);
@@ -225,6 +291,23 @@ describe('External PDF reader annotations import & provenance (T3.6)', () => {
     fs.writeFileSync(standalonePath, await standaloneDoc.save());
     try {
       const noSynDir = copyBasicPaper('single');
+      const noSynSnapshot = captureSourceSnapshot(noSynDir, { rootTex: 'main.tex' });
+      publishPdfBuild(
+        noSynDir,
+        { kind: 'system', name: 'annotation-test' },
+        {
+          rootTex: 'main.tex',
+          buildType: 'canonical',
+          compiledAt: '2026-11-30T22:00:00.000Z',
+          publishedAt: '2026-11-30T22:00:00.000Z',
+          sourceSnapshotId: noSynSnapshot.manifest.snapshotId,
+          sourceStateHash: noSynSnapshot.inventory.sourceStateHash,
+          compileRootRelPath: '.',
+          sourceInventoryRootTex: noSynSnapshot.inventory.rootTex,
+          sourceInputs: noSynSnapshot.inventory.inputs,
+          pdfPath: standalonePath,
+        },
+      );
       const unmappedRes = await importExternalPdfAnnotations(
         noSynDir,
         { kind: 'human', name: 'alice' },

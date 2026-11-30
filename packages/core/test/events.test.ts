@@ -2,14 +2,17 @@ import { execFileSync, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   LockError,
+  type PalimtexEvent,
   canonicalJson,
   createComment,
   initProject,
   nextId,
+  pdfBuildStreamKey,
   projectState,
   readEvents,
   transact,
@@ -17,7 +20,8 @@ import {
 } from '@palimtex/core';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
-const CORE_DIST = fileURLToPath(new URL('../dist/index.js', import.meta.url));
+const CORE_DIST = pathToFileURL(fileURLToPath(new URL('../dist/index.js', import.meta.url))).href;
+const TSC_BIN = createRequire(import.meta.url).resolve('typescript/bin/tsc');
 
 const tempDirs: string[] = [];
 
@@ -93,6 +97,175 @@ describe('event log, locking, and state projector', () => {
     expect(verifyChain(tampered)).toEqual({ ok: false, badSeq: 2 });
   });
 
+  it('replays schema-1 events with empty version-aware history state', () => {
+    const legacyEvents: PalimtexEvent[] = [
+      {
+        schemaVersion: 1,
+        seq: 1,
+        eventId: 'EVT-000001',
+        type: 'project.initialized',
+        at: '2025-01-01T00:00:00.000Z',
+        actor: { kind: 'system', name: 'legacy' },
+        payload: { rootTex: 'legacy.tex' },
+        prevHash: '',
+        hash: 'legacy-1',
+      },
+      {
+        schemaVersion: 1,
+        seq: 2,
+        eventId: 'EVT-000002',
+        type: 'round.started',
+        at: '2025-01-01T00:01:00.000Z',
+        actor: { kind: 'human', name: 'alice' },
+        payload: { roundId: 'R001', name: 'Legacy round' },
+        prevHash: 'legacy-1',
+        hash: 'legacy-2',
+      },
+    ];
+
+    const state = projectState(legacyEvents);
+    expect(state.rootTex).toBe('legacy.tex');
+    expect(state.rounds.get('R001')).toMatchObject({ status: 'active', name: 'Legacy round' });
+    expect(state.pdfBuilds.size).toBe(0);
+    expect(state.pdfBuildReservations.size).toBe(0);
+    expect(state.pdfBuildStreams.size).toBe(0);
+    expect(state.counters.build).toBe(0);
+  });
+
+  it('projects reserved, published, and aborted PDF builds into independent latest streams', () => {
+    const root = makeTempProject();
+    const actor = { kind: 'system' as const, name: 'builder' };
+    const at = '2026-11-30T20:00:00.000Z';
+    const publish = (
+      rootTex: string,
+      buildType: 'canonical' | 'proposed' | 'redline',
+      abort = false,
+    ) =>
+      transact(root, actor, (state) => {
+        const buildId = nextId(state, 'build');
+        const streamKey = pdfBuildStreamKey(rootTex, buildType);
+        const reservation = {
+          buildId,
+          projectId: '00000000-0000-4000-8000-000000000001',
+          rootTex,
+          buildType,
+          streamKey,
+          reservedAt: at,
+        };
+        if (abort) {
+          return [
+            { type: 'pdf.build_reserved', payload: { reservation }, at },
+            {
+              type: 'pdf.build_publication_aborted',
+              payload: { buildId, reason: 'simulated failure' },
+              at,
+            },
+          ];
+        }
+        const build = {
+          ...reservation,
+          compiledAt: at,
+          publishedAt: at,
+          sourceSnapshotId: `SRC-${'a'.repeat(64)}`,
+          sourceStateHash: 'b'.repeat(64),
+          pdfSha256: 'c'.repeat(64),
+          synctexSha256: 'd'.repeat(64),
+          artifacts: {
+            pdfRelPath: `palimtex/build/archive/2026-11-30/${buildId}/manuscript.pdf`,
+            synctexRelPath: `palimtex/build/archive/2026-11-30/${buildId}/manuscript.synctex.gz`,
+            manifestRelPath: `palimtex/build/archive/2026-11-30/${buildId}/manifest.json`,
+          },
+          artifactLifecycle: 'retained' as const,
+          pinned: false,
+        };
+        return [
+          { type: 'pdf.build_reserved', payload: { reservation }, at },
+          { type: 'pdf.build_published', payload: { build }, at },
+        ];
+      });
+
+    const canonical = publish('main.tex', 'canonical');
+    const aborted = publish('main.tex', 'proposed', true);
+    const proposed = publish('main.tex', 'proposed');
+    const supplement = publish('supplement.tex', 'canonical');
+    expect(canonical[0]?.payload.reservation).toMatchObject({ buildId: 'BLD-000001' });
+    expect(aborted[0]?.payload.reservation).toMatchObject({ buildId: 'BLD-000002' });
+    expect(proposed[0]?.payload.reservation).toMatchObject({ buildId: 'BLD-000003' });
+    expect(supplement[0]?.payload.reservation).toMatchObject({ buildId: 'BLD-000004' });
+
+    const state = projectState(readEvents(root).events);
+    expect(state.counters.build).toBe(4);
+    expect(state.pdfBuilds.size).toBe(3);
+    expect(state.pdfBuildReservations.get('BLD-000002')).toMatchObject({
+      status: 'aborted',
+      abortReason: 'simulated failure',
+    });
+    expect(state.pdfBuildStreams.get(pdfBuildStreamKey('main.tex', 'canonical'))).toMatchObject({
+      latestBuildId: 'BLD-000001',
+    });
+    expect(state.pdfBuildStreams.get(pdfBuildStreamKey('main.tex', 'proposed'))).toMatchObject({
+      latestBuildId: 'BLD-000003',
+    });
+    expect(
+      state.pdfBuildStreams.get(pdfBuildStreamKey('supplement.tex', 'canonical')),
+    ).toMatchObject({ latestBuildId: 'BLD-000004' });
+    expect(state.pdfBuilds.get('BLD-000001')).toMatchObject({
+      rootTex: 'main.tex',
+      buildType: 'canonical',
+      pinned: false,
+      artifactLifecycle: 'retained',
+    });
+  });
+
+  it('does not downgrade a terminal build reservation when per-user streams merge out of order', () => {
+    const root = makeTempProject();
+    const configPath = path.join(root, 'palimtex', 'config.json');
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+    fs.writeFileSync(
+      configPath,
+      `${JSON.stringify({ ...config, historyMode: 'per-user' }, null, 2)}\n`,
+    );
+    const at = '2026-11-30T20:00:00.000Z';
+    const buildId = 'BLD-000001';
+    const streamKey = pdfBuildStreamKey('main.tex', 'canonical');
+    const reservation = {
+      buildId,
+      projectId: '00000000-0000-4000-8000-000000000001',
+      rootTex: 'main.tex',
+      buildType: 'canonical' as const,
+      streamKey,
+      reservedAt: at,
+    };
+    const build = {
+      ...reservation,
+      compiledAt: at,
+      publishedAt: at,
+      sourceSnapshotId: `SRC-${'a'.repeat(64)}`,
+      sourceStateHash: 'b'.repeat(64),
+      pdfSha256: 'c'.repeat(64),
+      artifacts: {
+        pdfRelPath: `palimtex/build/archive/2026-11-30/${buildId}/manuscript.pdf`,
+        manifestRelPath: `palimtex/build/archive/2026-11-30/${buildId}/manifest.json`,
+      },
+      artifactLifecycle: 'retained' as const,
+      pinned: false,
+    };
+
+    transact(root, { kind: 'human', name: 'z' }, () => [
+      { type: 'pdf.build_reserved', payload: { reservation }, at },
+    ]);
+    transact(root, { kind: 'agent', name: 'a' }, () => [
+      { type: 'pdf.build_published', payload: { build }, at },
+    ]);
+
+    const events = readEvents(root).events;
+    expect(events.map((event) => event.type)).toEqual([
+      'pdf.build_published',
+      'pdf.build_reserved',
+    ]);
+    expect(projectState(events).pdfBuildReservations.get(buildId)?.status).toBe('published');
+  });
+
   it('tolerates a truncated final line without newline and rejects mid-file corruption', () => {
     const root = makeTempProject();
     const actor = { kind: 'system' as const, name: 'test' };
@@ -124,20 +297,26 @@ describe('event log, locking, and state projector', () => {
     expect(created).toHaveLength(1);
 
     // Live pid (current process) holding lock -> LockError after short timeout
-    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: process.pid, at: '2000-01-01T00:00:00.000Z' }),
+    );
     expect(() =>
       transact(
         root,
         { kind: 'system', name: 'test' },
         () => [{ type: 'round.started', payload: { roundId: 'R001' } }],
-        { timeoutMs: 80, staleMs: 30_000 },
+        { timeoutMs: 80, staleMs: 1 },
       ),
     ).toThrowError(LockError);
     fs.unlinkSync(lockPath);
   });
 
   it('maintains contiguous seq and valid hash chain across 4 concurrent worker processes', async () => {
-    execFileSync('npx', ['tsc', '-b', 'packages/core'], { cwd: REPO_ROOT, stdio: 'pipe' });
+    execFileSync(process.execPath, [TSC_BIN, '-b', 'packages/core'], {
+      cwd: REPO_ROOT,
+      stdio: 'pipe',
+    });
 
     const root = makeTempProject();
     const workerPath = path.join(root, 'worker.mjs');

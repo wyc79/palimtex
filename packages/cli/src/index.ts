@@ -20,6 +20,7 @@ import {
   type SourceOpKind,
   TransactionError,
   acceptRevisions,
+  cleanupPdfArchive,
   anchorFromLineRange,
   buildContextBundle,
   buildTexGraph,
@@ -31,19 +32,25 @@ import {
   detectOverlappingComments,
   detectRevisionConflicts,
   discardSession,
+  ensureProjectIdentity,
   fail,
   findProjectRoot,
   formatRevisionDiff,
+  getPdfArchiveStats,
+  getPdfBuildStatus,
+  getSourceSnapshot,
   getHistoryItem,
   getSessionStatus,
   importExternalPdfAnnotations,
   initProject,
   isActionableComment,
   isHighlightComment,
+  listPdfBuilds,
   makeOp,
   nextId,
   ok,
   projectState,
+  planPdfArchiveCleanup,
   proposeRevisions,
   readCurrentState,
   readEvents,
@@ -54,9 +61,11 @@ import {
   replyComment,
   resolveComment,
   searchHistory,
+  setPdfBuildPinned,
   startRound,
   startSession,
   transact,
+  updatePdfArchiveSettings,
   validateProposalInputs,
   verifyChain,
   verifyProject,
@@ -101,6 +110,7 @@ interface ProposalFileJson {
     explanation: string;
     citedHistoryIds?: string[];
     verificationFindings?: string[];
+    retainedBuildIds?: string[];
   }>;
 }
 
@@ -207,6 +217,7 @@ function normalizeProposalFile(
       explanation: item.explanation,
       citedHistoryIds: item.citedHistoryIds,
       verificationFindings: item.verificationFindings,
+      retainedBuildIds: item.retainedBuildIds,
     };
   });
 
@@ -1100,6 +1111,118 @@ export function createProgram(): Command {
             },
           );
         }),
+    );
+
+  pdfCmd
+    .command('history')
+    .description('List versioned PDF builds')
+    .option('--root <rootTex>', 'Filter by root TeX file')
+    .option('--type <buildType>', 'Filter by canonical | proposed | redline')
+    .action((opts: { root?: string; type?: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        if (opts.type && !['canonical', 'proposed', 'redline'].includes(opts.type)) {
+          throw new CliError('INVALID_BUILD_TYPE', `Invalid PDF build type: ${opts.type}`);
+        }
+        const builds = listPdfBuilds(root, {
+          ...(opts.root ? { rootTex: opts.root } : {}),
+          ...(opts.type ? { buildType: opts.type as 'canonical' | 'proposed' | 'redline' } : {}),
+        });
+        return { builds: builds.map((build) => getPdfBuildStatus(root, build.buildId)) };
+      }),
+    );
+
+  pdfCmd
+    .command('info <buildId>')
+    .description('Show build identity, availability, and protection details')
+    .action((buildId: string) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return getPdfBuildStatus(root, buildId);
+      }),
+    );
+
+  pdfCmd
+    .command('context <buildId>')
+    .description('Show historical source snapshot context for a PDF build')
+    .action((buildId: string) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const status = getPdfBuildStatus(root, buildId);
+        return {
+          ...status,
+          sourceSnapshot: getSourceSnapshot(root, status.build.sourceSnapshotId),
+        };
+      }),
+    );
+
+  for (const pinned of [true, false]) {
+    pdfCmd
+      .command(`${pinned ? 'pin' : 'unpin'} <buildId>`)
+      .description(`${pinned ? 'Pin' : 'Unpin'} a PDF build for archive retention`)
+      .option('--author <name>', 'Actor name', 'human')
+      .action((buildId: string, opts: { author: string }) =>
+        runAction(() => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          return setPdfBuildPinned(root, { kind: 'human', name: opts.author }, buildId, pinned);
+        }),
+      );
+  }
+
+  const pdfArchiveCmd = pdfCmd.command('archive').description('Inspect and clean PDF archives');
+  pdfArchiveCmd
+    .command('status')
+    .description('Show archive settings and measured artifact totals')
+    .action(() =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return {
+          settings: ensureProjectIdentity(root).retention,
+          stats: getPdfArchiveStats(root),
+          plan: planPdfArchiveCleanup(root),
+        };
+      }),
+    );
+  pdfArchiveCmd
+    .command('configure')
+    .description('Update PDF archive retention settings')
+    .option('--recent <count>', 'Recent successful builds retained per stream')
+    .option('--daily-days <count>', 'UTC days retaining one daily canonical build')
+    .action((opts: { recent?: string; dailyDays?: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const parseCount = (value: string | undefined, label: string): number | undefined => {
+          if (value === undefined) return undefined;
+          const parsed = Number(value);
+          if (!Number.isInteger(parsed) || parsed < 0) {
+            throw new CliError('INVALID_RETENTION', `${label} must be a non-negative integer`);
+          }
+          return parsed;
+        };
+        return updatePdfArchiveSettings(root, {
+          recentBuilds: parseCount(opts.recent, '--recent'),
+          dailyCanonicalDays: parseCount(opts.dailyDays, '--daily-days'),
+        });
+      }),
+    );
+  pdfArchiveCmd
+    .command('cleanup')
+    .description('Plan or remove retention-eligible PDF artifacts')
+    .option('--dry-run', 'Return the cleanup plan without removing files', false)
+    .option('--force <buildIds...>', 'Explicit protected build IDs to remove')
+    .option('--author <name>', 'Actor name', 'human')
+    .action((opts: { dryRun: boolean; force?: string[]; author: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        if (opts.dryRun) return planPdfArchiveCleanup(root);
+        return cleanupPdfArchive(
+          root,
+          { kind: 'human', name: opts.author },
+          {
+            forceBuildIds: opts.force,
+          },
+        );
+      }),
     );
 
   // 14. consolidate

@@ -65,6 +65,9 @@ interface PendingSelectionState {
     from?: number;
     to?: number;
     rawLatex?: string;
+    buildId?: string;
+    sourceSnapshotId?: string;
+    selectionToken?: string;
   };
 }
 
@@ -366,10 +369,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     if (!changed || !diff) return;
     transport.postMessage({
       type: 'pdf.proposeReplace',
+      selectionToken: res.selectionToken!,
       relPath: res.relPath,
       from: diff.from,
       to: diff.to,
       expectedOriginal: diff.expectedOriginal,
+      buildId: res.buildId,
+      sourceSnapshotId: res.sourceSnapshotId,
       replacement: diff.replacement,
       explanation: `Replace "${pendingSelection.selectedText ?? res.rawLatex.slice(0, 40)}" from PDF View`,
     });
@@ -442,7 +448,11 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       Boolean(resolved.relPath) &&
       resolved.from !== undefined &&
       resolved.to !== undefined &&
-      resolved.rawLatex !== undefined;
+      resolved.rawLatex !== undefined &&
+      resolved.confidence >= 0.8 &&
+      Boolean(resolved.buildId) &&
+      Boolean(resolved.sourceSnapshotId) &&
+      Boolean(resolved.selectionToken);
 
     if (canReplace && resolved.rawLatex !== undefined && resolved.relPath) {
       const pct = Math.round(resolved.confidence * 100);
@@ -1531,6 +1541,9 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           from: msg.from,
           to: msg.to,
           rawLatex: msg.rawLatex,
+          buildId: msg.buildId,
+          sourceSnapshotId: msg.sourceSnapshotId,
+          selectionToken: msg.selectionToken,
         };
         syncPopoverReplaceUI();
       }

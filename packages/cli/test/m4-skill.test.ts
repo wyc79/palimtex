@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
@@ -11,6 +12,7 @@ const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper',
 const SKILL_REPO_DIR = path.join(REPO_ROOT, 'skills', 'palimtex-review-skill');
 const SKILL_DIR = path.join(SKILL_REPO_DIR, 'palimtex-review');
 const EVALS_DIR = path.join(SKILL_REPO_DIR, 'evals');
+const TSC_BIN = createRequire(import.meta.url).resolve('typescript/bin/tsc');
 
 const tempDirs: string[] = [];
 
@@ -43,7 +45,7 @@ function copyPaper(prefix: string): string {
 }
 
 beforeAll(() => {
-  execFileSync('npx', ['tsc', '-b', 'packages/core', 'packages/cli'], {
+  execFileSync(process.execPath, [TSC_BIN, '-b', 'packages/core', 'packages/cli'], {
     cwd: REPO_ROOT,
     stdio: 'pipe',
   });
@@ -66,7 +68,7 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
 
     const skillMdPath = path.join(SKILL_DIR, 'SKILL.md');
     expect(fs.existsSync(skillMdPath)).toBe(true);
-    const skillMd = fs.readFileSync(skillMdPath, 'utf8');
+    const skillMd = fs.readFileSync(skillMdPath, 'utf8').replace(/\r\n/g, '\n');
     const lines = skillMd.split('\n');
     expect(lines.length).toBeLessThan(500);
     expect(skillMd.startsWith('---\nname: palimtex-review\n')).toBe(true);
