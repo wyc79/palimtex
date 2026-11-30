@@ -320,47 +320,57 @@ git commit -m "feat: add safe PDF archive retention"
 - Modify: `packages/core/src/pdf/synctex.ts`
 - Modify: `packages/core/src/pdf/annotations.ts`
 - Modify: `packages/core/src/history/index.ts`
+- Modify: `packages/core/src/events/index.ts`
+- Modify: `packages/core/src/revisions/index.ts`
+- Modify: `packages/core/src/source/ops.ts`
+- Modify: `packages/core/src/source/index.ts`
+- Modify: `packages/core/src/transactions/index.ts`
+- Modify: `packages/core/src/index.ts`
 - Modify: `packages/core/test/pdf-synctex.test.ts`
 - Modify: `packages/core/test/pdf-annotations.test.ts`
 - Modify: `packages/core/test/history-verify.test.ts`
 - Modify: `packages/extension/src/pdf-view.ts`
 - Modify: `packages/extension/test/pdf-overlays.test.ts`
+- Modify: `packages/webview-pdf/src/protocol.ts`
+- Modify: `packages/webview-pdf/src/webview.ts`
+- Modify: `packages/core/test/revisions.test.ts`
+- Modify: `packages/core/test/transactions.test.ts`
 
 **Interfaces:**
 - Consumes: Task 1 snapshot reads, Task 2 build lookup, existing anchor/rebase and SyncTeX mapping.
 - Produces: extended `AnchorHistoricalPdf`, `getHistoricalSourceContext(root, commentId)`, and `validateHistoricalReplacement(root, input): HistoricalReplacementValidation`.
 
-- [ ] **Step 1: Write failing provenance compatibility tests**
+- [x] **Step 1: Write failing provenance compatibility tests**
 
 Assert new comments preserve `buildId`, `sourceSnapshotId`, build/creation times, selected text, original coordinates, and confidence; schema-1 anchors remain readable as `legacy_unknown`; unique hash lookup may associate, ambiguous hash lookup may not.
 
-- [ ] **Step 2: Write failing historical mapping tests**
+- [x] **Step 2: Write failing historical mapping tests**
 
 Cover matching archived SyncTeX, unavailable SyncTeX falling back to PDF-only, valid/rebased/ambiguous/deleted/orphaned states, original snapshot excerpt plus current excerpt, and no mutation of historical anchor fields.
 
-- [ ] **Step 3: Write failing replacement-safety tests**
+- [x] **Step 3: Write failing replacement-safety tests**
 
 Assert an archived offset with changed text is rejected, a uniquely rebased quote passes through `makeOp`/`validateOp`, and overlap/ambiguity returns a comment-only recommendation.
 
-- [ ] **Step 4: Run focused tests and confirm new fields/APIs fail**
+- [x] **Step 4: Run focused tests and confirm new fields/APIs fail**
 
 Run: `npx vitest run packages/core/test/pdf-synctex.test.ts packages/core/test/pdf-annotations.test.ts packages/core/test/history-verify.test.ts packages/extension/test/pdf-overlays.test.ts`  
 Expected: FAIL on missing provenance/context/validation.
 
-- [ ] **Step 5: Extend anchors, imports, and historical context**
+- [x] **Step 5: Extend anchors, imports, and historical context**
 
 Keep all new anchor fields optional, bind build/snapshot identity at creation/import, use archived PDF+SyncTeX for original navigation, use snapshot text for original context, and existing `rebaseAnchor` for current context.
 
-- [ ] **Step 6: Route PDF replacement through historical validation**
+- [x] **Step 6: Route PDF replacement through historical validation**
 
 Include displayed build identity in the webview request and refuse unsafe replacement without creating an unrelated target.
 
-- [ ] **Step 7: Verify Task 4**
+- [x] **Step 7: Verify Task 4**
 
 Run the command from Step 4.  
 Expected: PASS.
 
-- [ ] **Step 8: Commit Task 4**
+- [x] **Step 8: Commit Task 4**
 
 ```powershell
 git add packages/core/src packages/core/test packages/extension/src/pdf-view.ts packages/extension/test/pdf-overlays.test.ts

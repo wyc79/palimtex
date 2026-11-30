@@ -80,6 +80,14 @@ function resolveInsideRoot(root: string, relPath: string): string {
   if (rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new ReviewError('PATH_OUTSIDE_ROOT', `Path escapes project root: ${relPath}`);
   }
+  if (fs.existsSync(absTarget)) {
+    const realRoot = fs.realpathSync(absRoot);
+    const realTarget = fs.realpathSync(absTarget);
+    const realRel = path.relative(realRoot, realTarget);
+    if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+      throw new ReviewError('PATH_OUTSIDE_ROOT', `Path escapes project root: ${relPath}`);
+    }
+  }
   return absTarget;
 }
 
@@ -555,7 +563,7 @@ export function reanchorComment(
     if (existing.status === 'deleted') {
       throw new ReviewError('COMMENT_DELETED', `Cannot reanchor deleted comment: ${commentId}`);
     }
-    const anchor: Anchor =
+    const proposedAnchor: Anchor =
       'kind' in input
         ? { ...input.anchor, anchorId: existing.anchor.anchorId }
         : createSourceAnchor(
@@ -570,6 +578,19 @@ export function reanchorComment(
               fileId: existing.anchor.historical.fileId,
             },
           );
+    const anchor: Anchor = {
+      ...existing.anchor,
+      kind: proposedAnchor.kind,
+      current: {
+        ...proposedAnchor.current,
+        ...(proposedAnchor.historical.baseSha256
+          ? { baseSha256: proposedAnchor.historical.baseSha256 }
+          : {}),
+        ...(proposedAnchor.historical.quote ? { quote: proposedAnchor.historical.quote } : {}),
+        ...(proposedAnchor.historical.prefix ? { prefix: proposedAnchor.historical.prefix } : {}),
+        ...(proposedAnchor.historical.suffix ? { suffix: proposedAnchor.historical.suffix } : {}),
+      },
+    };
     const at = new Date().toISOString();
     return [
       {

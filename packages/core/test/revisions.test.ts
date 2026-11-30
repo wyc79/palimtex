@@ -326,7 +326,7 @@ describe('anchors, comments, revisions, and dependency groups (T1.5)', () => {
     expect(reanchored.anchor.anchorId).toBe(c.anchor.anchorId);
     expect(reanchored.anchor.current.from).toBe(idx);
     expect(reanchored.anchor.current.to).toBe(newEnd);
-    expect(reanchored.anchor.historical.quote).toBe('Collaborative academic writing');
+    expect(reanchored.anchor.historical.quote).toBe('Collaborative');
 
     // Overlapping check still applies before delete, and agent cannot delete
     const c2 = createComment(dir, human, {

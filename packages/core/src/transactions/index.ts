@@ -92,6 +92,16 @@ function resolveInsideRoot(root: string, relPath: string): string {
   if (rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new TransactionError('PATH_OUTSIDE_ROOT', `Path escapes project root: ${relPath}`);
   }
+  const realRoot = fs.realpathSync(absRoot);
+  let existing = absTarget;
+  while (!fs.existsSync(existing) && existing !== path.dirname(existing)) {
+    existing = path.dirname(existing);
+  }
+  const realExisting = fs.realpathSync(existing);
+  const realRel = path.relative(realRoot, realExisting);
+  if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+    throw new TransactionError('PATH_OUTSIDE_ROOT', `Path escapes project root: ${relPath}`);
+  }
   return absTarget;
 }
 

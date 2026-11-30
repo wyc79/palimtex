@@ -146,6 +146,19 @@ export function rangesOverlap(aFrom: number, aTo: number, bFrom: number, bTo: nu
   return Math.max(aFrom, bFrom) < Math.min(aTo, bTo);
 }
 
+/** Replacement-safety overlap, including insertion points inside either range. */
+export function replacementRangesOverlap(
+  aFrom: number,
+  aTo: number,
+  bFrom: number,
+  bTo: number,
+): boolean {
+  if (rangesOverlap(aFrom, aTo, bFrom, bTo)) return true;
+  if (aFrom === aTo) return aFrom >= bFrom && aFrom <= bTo;
+  if (bFrom === bTo) return bFrom >= aFrom && bFrom <= aTo;
+  return false;
+}
+
 export interface LocatedTextAnchor {
   status: 'valid' | 'rebased' | 'ambiguous' | 'not_found';
   from?: number;

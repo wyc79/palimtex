@@ -8,16 +8,20 @@ import {
   DATA_START_DELIMITER,
   acceptRevisions,
   buildContextBundle,
+  captureSourceSnapshot,
   completeRound,
   createComment,
+  createPdfAnchor,
   detectLatexEngine,
   findRootTexForFile,
   getPdfBuildStatus,
+  getHistoricalSourceContext,
   getHistoryItem,
   initProject,
   listPdfBuilds,
   makeOp,
   proposeRevisions,
+  publishPdfBuild,
   rejectRevision,
   renderPdf,
   renderPdfAsync,
@@ -26,6 +30,7 @@ import {
   sha256,
   stageAsset,
   startRound,
+  validateHistoricalReplacement,
   verifyProject,
 } from '@palimtex/core';
 
@@ -55,6 +60,303 @@ afterEach(() => {
 });
 
 describe('historical retrieval and deterministic verifier (T1.8)', () => {
+  it('returns immutable snapshot context and validates only uniquely rebased replacements', () => {
+    const dir = copyFixture(BASIC_PAPER, 'palimtex-historical-anchor-');
+    const relPath = 'sections/introduction.tex';
+    const sourcePath = path.join(dir, relPath);
+    const original = fs.readFileSync(sourcePath, 'utf8');
+    const quote = 'direct prose authoring';
+    const from = original.indexOf(quote);
+    const snapshot = captureSourceSnapshot(dir, { rootTex: 'main.tex' });
+    const artifactDir = path.join(dir, 'test-artifact');
+    fs.mkdirSync(artifactDir);
+    const pdfPath = path.join(artifactDir, 'manuscript.pdf');
+    fs.writeFileSync(pdfPath, '%PDF-1.4\ntrailer\n<<>>\n%%EOF\n');
+    const build = publishPdfBuild(
+      dir,
+      { kind: 'system', name: 'test' },
+      {
+        rootTex: 'main.tex',
+        buildType: 'canonical',
+        compiledAt: '2026-11-30T20:00:00.000Z',
+        publishedAt: '2026-11-30T20:00:00.000Z',
+        sourceSnapshotId: snapshot.manifest.snapshotId,
+        sourceStateHash: snapshot.inventory.sourceStateHash,
+        compileRootRelPath: '.',
+        sourceInventoryRootTex: snapshot.inventory.rootTex,
+        sourceInputs: snapshot.inventory.inputs,
+        pdfPath,
+      },
+    );
+    const anchor = createPdfAnchor(
+      'ANC-PENDING',
+      'pdf_region',
+      {
+        page: 1,
+        rects: [{ x: 10, y: 20, w: 30, h: 8 }],
+        pdfBuildHash: build.pdfSha256,
+        buildId: build.buildId,
+        sourceSnapshotId: build.sourceSnapshotId,
+        buildPublishedAt: build.publishedAt,
+        createdAt: '2026-11-30T20:01:00.000Z',
+        selectedText: quote,
+        mappingConfidence: 0.95,
+        buildAssociation: 'exact',
+      },
+      { relPath, text: original, from, to: from + quote.length },
+    );
+    const comment = createComment(
+      dir,
+      { kind: 'human', name: 'reviewer' },
+      {
+        body: 'Revise this phrase.',
+        anchor: { kind: 'prebuilt', anchor },
+      },
+    );
+    const legacyComment = createComment(
+      dir,
+      { kind: 'human', name: 'reviewer' },
+      {
+        body: 'Legacy hash-only annotation.',
+        anchor: {
+          kind: 'prebuilt',
+          anchor: createPdfAnchor(
+            'ANC-PENDING',
+            'pdf_region',
+            { page: 1, rects: [], pdfBuildHash: build.pdfSha256 },
+            { relPath, text: original, from, to: from + quote.length },
+          ),
+        },
+      },
+    );
+    expect(getHistoricalSourceContext(dir, legacyComment.commentId).buildAssociation).toBe(
+      'hash_unique',
+    );
+    const hashConflictComment = createComment(
+      dir,
+      { kind: 'human', name: 'reviewer' },
+      {
+        body: 'Hash-only anchor with a conflicting snapshot.',
+        anchor: {
+          kind: 'prebuilt',
+          anchor: createPdfAnchor(
+            'ANC-PENDING',
+            'pdf_region',
+            {
+              page: 1,
+              rects: [],
+              pdfBuildHash: build.pdfSha256,
+              sourceSnapshotId: `SRC-${'e'.repeat(64)}`,
+            },
+            { relPath, text: original, from, to: from + quote.length },
+          ),
+        },
+      },
+    );
+    expect(getHistoricalSourceContext(dir, hashConflictComment.commentId)).toMatchObject({
+      buildAssociation: 'legacy_unknown',
+      originalText: null,
+    });
+    publishPdfBuild(
+      dir,
+      { kind: 'system', name: 'test' },
+      {
+        rootTex: 'main.tex',
+        buildType: 'canonical',
+        compiledAt: '2026-11-30T20:02:00.000Z',
+        publishedAt: '2026-11-30T20:02:00.000Z',
+        sourceSnapshotId: snapshot.manifest.snapshotId,
+        sourceStateHash: snapshot.inventory.sourceStateHash,
+        compileRootRelPath: '.',
+        sourceInventoryRootTex: snapshot.inventory.rootTex,
+        sourceInputs: snapshot.inventory.inputs,
+        pdfPath,
+      },
+    );
+    expect(getHistoricalSourceContext(dir, legacyComment.commentId).buildAssociation).toBe(
+      'legacy_unknown',
+    );
+    const conflictingComment = createComment(
+      dir,
+      { kind: 'human', name: 'reviewer' },
+      {
+        body: 'Conflicting provenance must not be called exact.',
+        anchor: {
+          kind: 'prebuilt',
+          anchor: createPdfAnchor(
+            'ANC-PENDING',
+            'pdf_region',
+            {
+              page: 1,
+              rects: [],
+              pdfBuildHash: build.pdfSha256,
+              buildId: build.buildId,
+              sourceSnapshotId: `SRC-${'f'.repeat(64)}`,
+            },
+            { relPath, text: original, from, to: from + quote.length },
+          ),
+        },
+      },
+    );
+    expect(getHistoricalSourceContext(dir, conflictingComment.commentId)).toMatchObject({
+      buildAssociation: 'legacy_unknown',
+      originalText: null,
+    });
+    fs.writeFileSync(sourcePath, `% inserted before anchor\n${original}`);
+
+    const context = getHistoricalSourceContext(dir, comment.commentId);
+    expect(context.buildAssociation).toBe('exact');
+    expect(context.originalText).toBe(original);
+    expect(context.currentText).toContain('% inserted before anchor');
+    expect(context.rebasedAnchor.current.status).toBe('rebased');
+    expect(context.comment.anchor.historical.pdf).toMatchObject({
+      buildId: build.buildId,
+      sourceSnapshotId: build.sourceSnapshotId,
+      createdAt: '2026-11-30T20:01:00.000Z',
+      selectedText: quote,
+      mappingConfidence: 0.95,
+    });
+    expect(
+      validateHistoricalReplacement(dir, {
+        commentId: comment.commentId,
+        expectedOriginal: quote,
+        replacement: 'missing identity',
+      }),
+    ).toMatchObject({ safe: false, recommendation: 'comment_only' });
+    expect(
+      validateHistoricalReplacement(dir, {
+        commentId: comment.commentId,
+        expectedBuildId: build.buildId,
+        expectedSourceSnapshotId: `SRC-${'0'.repeat(64)}`,
+        expectedOriginal: quote,
+        replacement: 'mismatched identity',
+      }),
+    ).toMatchObject({ safe: false, recommendation: 'comment_only' });
+
+    const validation = validateHistoricalReplacement(dir, {
+      commentId: comment.commentId,
+      expectedBuildId: build.buildId,
+      expectedSourceSnapshotId: build.sourceSnapshotId,
+      expectedOriginal: quote,
+      replacement: 'structured prose editing',
+    });
+    expect(validation.safe).toBe(true);
+    expect(validation.op?.from).toBe(from + '% inserted before anchor\n'.length);
+    const liveText = fs.readFileSync(sourcePath, 'utf8');
+    const pendingInsertion = makeOp(
+      liveText,
+      relPath,
+      validation.op!.from + 3,
+      validation.op!.from + 3,
+      'pending ',
+      'insert',
+    );
+    proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'reviewer' },
+      {
+        revisions: [
+          { sourceOps: [pendingInsertion], explanation: 'Pending insertion inside target' },
+        ],
+      },
+    );
+    expect(
+      validateHistoricalReplacement(dir, {
+        commentId: comment.commentId,
+        expectedBuildId: build.buildId,
+        expectedSourceSnapshotId: build.sourceSnapshotId,
+        expectedOriginal: quote,
+        replacement: 'second overlapping edit',
+      }),
+    ).toMatchObject({
+      safe: false,
+      recommendation: 'comment_only',
+      reason: 'The rebased target overlaps a pending revision.',
+    });
+
+    fs.writeFileSync(sourcePath, `${quote}\n${quote}\n`);
+    expect(
+      validateHistoricalReplacement(dir, {
+        commentId: comment.commentId,
+        expectedBuildId: build.buildId,
+        expectedSourceSnapshotId: build.sourceSnapshotId,
+        expectedOriginal: quote,
+        replacement: 'unsafe',
+      }),
+    ).toMatchObject({
+      safe: false,
+      recommendation: 'comment_only',
+      reason: expect.stringMatching(/ambiguous/),
+    });
+  });
+
+  it('rejects a historical replacement when its source directory becomes an outside junction', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-junction-source-'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-junction-outside-'));
+    tempDirs.push(dir, outside);
+    fs.mkdirSync(path.join(dir, 'linked'));
+    const quote = 'junction protected text';
+    fs.writeFileSync(
+      path.join(dir, 'main.tex'),
+      '\\documentclass{article}\n\\begin{document}\n\\input{linked/section}\n\\end{document}\n',
+    );
+    fs.writeFileSync(path.join(dir, 'linked', 'section.tex'), `${quote}\n`);
+    initProject(dir, { rootTex: 'main.tex' });
+    const snapshot = captureSourceSnapshot(dir, { rootTex: 'main.tex' });
+    const pdfPath = path.join(dir, 'junction.pdf');
+    fs.writeFileSync(pdfPath, '%PDF-1.4\ntrailer\n<<>>\n%%EOF\n');
+    const build = publishPdfBuild(
+      dir,
+      { kind: 'system', name: 'test' },
+      {
+        rootTex: 'main.tex',
+        buildType: 'canonical',
+        compiledAt: '2026-11-30T23:00:00.000Z',
+        sourceSnapshotId: snapshot.manifest.snapshotId,
+        sourceStateHash: snapshot.inventory.sourceStateHash,
+        compileRootRelPath: '.',
+        sourceInventoryRootTex: snapshot.inventory.rootTex,
+        sourceInputs: snapshot.inventory.inputs,
+        pdfPath,
+      },
+    );
+    const comment = createComment(
+      dir,
+      { kind: 'human', name: 'reviewer' },
+      {
+        body: 'Edit this safely.',
+        anchor: {
+          kind: 'prebuilt',
+          anchor: createPdfAnchor(
+            'ANC-PENDING',
+            'pdf_region',
+            {
+              page: 1,
+              rects: [],
+              pdfBuildHash: build.pdfSha256,
+              buildId: build.buildId,
+              sourceSnapshotId: build.sourceSnapshotId,
+            },
+            { relPath: 'linked/section.tex', text: `${quote}\n`, from: 0, to: quote.length },
+          ),
+        },
+      },
+    );
+    fs.rmSync(path.join(dir, 'linked'), { recursive: true });
+    fs.writeFileSync(path.join(outside, 'section.tex'), `${quote}\n`);
+    fs.symlinkSync(outside, path.join(dir, 'linked'), 'junction');
+
+    expect(
+      validateHistoricalReplacement(dir, {
+        commentId: comment.commentId,
+        expectedBuildId: build.buildId,
+        expectedSourceSnapshotId: build.sourceSnapshotId,
+        expectedOriginal: quote,
+        replacement: 'must not escape',
+      }),
+    ).toMatchObject({ safe: false, recommendation: 'comment_only' });
+  });
+
   it('retrieves Round 1 resolved comments and rejected revisions in Round 2 (Experiment G)', () => {
     const dir = copyFixture(BASIC_PAPER, 'palimtex-hist-');
     const human = { kind: 'human' as const, name: 'alice' };

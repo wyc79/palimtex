@@ -743,9 +743,9 @@ const REDUCERS: Record<string, Reducer> = {
     }
     const comment = state.comments.get(commentId);
     if (!comment) return;
-    comment.anchor = rawAnchor;
+    comment.anchor = { ...comment.anchor, kind: rawAnchor.kind, current: rawAnchor.current };
     comment.updatedAt = event.at;
-    state.anchors.set(rawAnchor.anchorId, rawAnchor);
+    state.anchors.set(comment.anchor.anchorId, comment.anchor);
   },
   'comment.deleted': (state, event) => {
     const commentId = event.payload.commentId;

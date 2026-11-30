@@ -17,6 +17,12 @@ export interface AnchorHistoricalPdf {
   page: number;
   rects: PdfRect[];
   pdfBuildHash?: string;
+  buildId?: string;
+  sourceSnapshotId?: string;
+  buildPublishedAt?: string;
+  createdAt?: string;
+  mappingConfidence?: number;
+  buildAssociation?: 'exact' | 'hash_unique' | 'legacy_unknown';
   selectedText?: string;
   point?: { x: number; y: number };
   isPoint?: boolean;
@@ -51,6 +57,10 @@ export interface AnchorCurrent {
   status: AnchorStatus;
   confidence: number;
   candidateCount?: number;
+  baseSha256?: string;
+  quote?: string;
+  prefix?: string;
+  suffix?: string;
   pdf?: AnchorCurrentPdf;
 }
 
@@ -120,6 +130,10 @@ export function createSourceAnchor(
       status: 'valid',
       confidence: 1.0,
       candidateCount: 1,
+      baseSha256: sha256(text),
+      quote,
+      prefix,
+      suffix,
     },
   };
 }
@@ -177,10 +191,11 @@ export function createPdfAnchor(
   sourceInfo?: { relPath: string; text: string; from: number; to: number; sectionId?: string },
 ): Anchor {
   if (kind === 'pdf_only' || !sourceInfo) {
+    const historicalPdf = { ...pdf, mappingConfidence: pdf.mappingConfidence ?? 0 };
     return {
       anchorId,
       kind: 'pdf_only',
-      historical: { pdf },
+      historical: { pdf: historicalPdf },
       current: {
         status: 'pdf_only',
         confidence: 1.0,
@@ -205,7 +220,10 @@ export function createPdfAnchor(
   return {
     anchorId,
     kind: 'pdf_region',
-    historical: { ...base.historical, pdf },
+    historical: {
+      ...base.historical,
+      pdf: { ...pdf, mappingConfidence: pdf.mappingConfidence ?? 1 },
+    },
     current: {
       ...base.current,
       pdf: {

@@ -8,8 +8,11 @@ import {
   createPdfAnchor,
   createPdfOnlyAnchor,
   findEnclosingSectionId,
+  rebaseAnchor,
 } from '../anchors/index.js';
 import { buildTexGraph, discoverRootTex } from '../project/index.js';
+import { listPdfBuilds } from './builds.js';
+import { readSnapshotSource } from '../snapshots/index.js';
 import { partition } from '../source/partition.js';
 import {
   MAX_LINE_HEIGHT_PT,
@@ -247,6 +250,13 @@ export function mapSynctexInputToProjectRelPath(
   }
   basesToTry.push(absCompileRoot, absProjectRoot);
 
+  const isSafeProjectFile = (candidate: string): boolean => {
+    if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) return false;
+    const realCandidate = safeRealpath(candidate);
+    const realRel = path.relative(absProjectRoot, realCandidate);
+    return !realRel.startsWith('..') && !path.isAbsolute(realRel);
+  };
+
   const tryRel = (absCandidate: string): string | null => {
     for (const base of basesToTry) {
       const relFromBase = path.relative(base, absCandidate);
@@ -258,8 +268,7 @@ export function mapSynctexInputToProjectRelPath(
           !relProject.startsWith('..') &&
           !relProject.startsWith('palimtex/') &&
           !path.isAbsolute(relProject) &&
-          fs.existsSync(mappedToCanonical) &&
-          fs.statSync(mappedToCanonical).isFile()
+          isSafeProjectFile(mappedToCanonical)
         ) {
           return relProject;
         }
@@ -277,20 +286,19 @@ export function mapSynctexInputToProjectRelPath(
       relCanonical &&
       !relCanonical.startsWith('..') &&
       !path.isAbsolute(relCanonical) &&
-      fs.existsSync(candidateAbs) &&
-      fs.statSync(candidateAbs).isFile()
+      isSafeProjectFile(candidateAbs)
     ) {
       return relCanonical;
     }
   } else {
     const cleanRel = normalizedInput.replace(/^\.\//, '');
     const fromCompile = path.resolve(absCompileRoot, cleanRel);
-    if (fs.existsSync(fromCompile) && fs.statSync(fromCompile).isFile()) {
+    if (isSafeProjectFile(fromCompile)) {
       const rel = toPosix(path.relative(absProjectRoot, fromCompile));
       if (!rel.startsWith('..') && !path.isAbsolute(rel)) return rel;
     }
     const fromRoot = path.resolve(absProjectRoot, cleanRel);
-    if (fs.existsSync(fromRoot) && fs.statSync(fromRoot).isFile()) {
+    if (isSafeProjectFile(fromRoot)) {
       return toPosix(path.relative(absProjectRoot, fromRoot));
     }
   }
@@ -311,6 +319,11 @@ export interface AnchorPdfSelectionOptions {
   isPointSelection?: boolean;
   point?: { x: number; y: number };
   pdfBuildHash?: string;
+  buildId?: string;
+  sourceSnapshotId?: string;
+  buildPublishedAt?: string;
+  createdAt?: string;
+  buildAssociation?: AnchorHistoricalPdf['buildAssociation'];
   isRedlinePdf?: boolean;
 }
 
@@ -318,6 +331,30 @@ export interface AnchorPdfSelectionResult {
   anchor: Omit<Anchor, 'anchorId'>;
   matchedRelPath?: string;
   matchedLine?: number;
+}
+
+function readSelectionSource(
+  projectRoot: string,
+  relPath: string,
+  opts: AnchorPdfSelectionOptions,
+): string | null {
+  if (opts.sourceSnapshotId) {
+    const build = opts.buildId
+      ? listPdfBuilds(projectRoot).find((candidate) => candidate.buildId === opts.buildId)
+      : undefined;
+    const compileRoot = (build?.compileRootRelPath ?? '.').replace(/\\/g, '/').replace(/^\.\//, '');
+    const normalized = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
+    const snapshotRel =
+      !compileRoot || compileRoot === '.'
+        ? normalized
+        : normalized.startsWith(`${compileRoot}/`)
+          ? normalized.slice(compileRoot.length + 1)
+          : null;
+    if (!snapshotRel) return null;
+    return readSnapshotSource(projectRoot, opts.sourceSnapshotId, snapshotRel);
+  }
+  const target = path.join(projectRoot, relPath);
+  return fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
 }
 
 function collectProjectTexFiles(projectRoot: string): string[] {
@@ -362,6 +399,30 @@ function buildPdfOnlyWithStatus(
   };
 }
 
+function setMappingConfidence(anchor: Omit<Anchor, 'anchorId'>, confidence: number): void {
+  anchor.current.confidence = confidence;
+  if (anchor.historical.pdf) anchor.historical.pdf.mappingConfidence = confidence;
+}
+
+function rebaseSnapshotAnchorToLive(
+  anchor: Anchor,
+  projectRoot: string,
+  opts: AnchorPdfSelectionOptions,
+): Anchor {
+  if (!opts.sourceSnapshotId || !anchor.historical.relPath) return anchor;
+  const livePath = path.join(projectRoot, anchor.historical.relPath);
+  let liveText: string | null = null;
+  if (fs.existsSync(livePath) && fs.statSync(livePath).isFile()) {
+    const realRoot = fs.realpathSync(projectRoot);
+    const realLive = fs.realpathSync(livePath);
+    const relative = path.relative(realRoot, realLive);
+    if (!relative.startsWith('..') && !path.isAbsolute(relative)) {
+      liveText = fs.readFileSync(realLive, 'utf8');
+    }
+  }
+  return rebaseAnchor(anchor, liveText);
+}
+
 /**
  * Resolve a PDF text or rectangular region selection into a shared `Anchor`
  * with explicit uncertainty (`valid`, `source_block`, `ambiguous`, or `pdf_only`).
@@ -370,6 +431,14 @@ export function anchorPdfSelectionToSource(
   opts: AnchorPdfSelectionOptions,
 ): AnchorPdfSelectionResult {
   const absRoot = path.resolve(opts.projectRoot);
+  const associatedBuild = opts.buildId
+    ? listPdfBuilds(absRoot).find((build) => build.buildId === opts.buildId)
+    : undefined;
+  const effectiveCompileRoot =
+    opts.compileRoot ??
+    (associatedBuild
+      ? path.resolve(absRoot, associatedBuild.compileRootRelPath ?? '.')
+      : undefined);
   const rects = opts.rects.length > 0 ? opts.rects : [{ x: 72, y: 72, w: 20, h: 12 }];
   const normalizedQuote = opts.selectedText ? normalizePdfSelectionText(opts.selectedText) : '';
   const anchorPoint =
@@ -384,6 +453,11 @@ export function anchorPdfSelectionToSource(
     page: Math.max(1, opts.page),
     rects,
     ...(opts.pdfBuildHash ? { pdfBuildHash: opts.pdfBuildHash } : {}),
+    ...(opts.buildId ? { buildId: opts.buildId } : {}),
+    ...(opts.sourceSnapshotId ? { sourceSnapshotId: opts.sourceSnapshotId } : {}),
+    ...(opts.buildPublishedAt ? { buildPublishedAt: opts.buildPublishedAt } : {}),
+    createdAt: opts.createdAt ?? new Date().toISOString(),
+    buildAssociation: opts.buildAssociation ?? (opts.buildId ? 'exact' : 'legacy_unknown'),
     ...(normalizedQuote ? { selectedText: normalizedQuote } : {}),
     ...(opts.isPointSelection ? { isPoint: true } : {}),
     ...(anchorPoint ? { point: anchorPoint } : {}),
@@ -415,12 +489,13 @@ export function anchorPdfSelectionToSource(
             : undefined);
         const rp = mapSynctexInputToProjectRelPath(
           absRoot,
-          opts.compileRoot,
+          effectiveCompileRoot,
           inferredShadowDir,
           m.inputPath,
         );
         if (rp) {
-          const sourceText = fs.readFileSync(path.join(absRoot, rp), 'utf8');
+          const sourceText = readSelectionSource(absRoot, rp, opts);
+          if (sourceText === null) return { anchor: createPdfOnlyAnchor('ANC-PENDING', pdfMeta) };
           const blk = findBlockAtLine(sourceText, m.line);
           if (blk && (blk.kind === 'figure' || blk.kind === 'raw')) {
             const sectionId = findEnclosingSectionId(sourceText, blk.from);
@@ -431,8 +506,12 @@ export function anchorPdfSelectionToSource(
               to: blk.to,
               sectionId,
             });
-            anchor.current.confidence = 0.9;
-            return { anchor, matchedRelPath: rp, matchedLine: m.line };
+            setMappingConfidence(anchor, 0.9);
+            return {
+              anchor: rebaseSnapshotAnchorToLive(anchor, absRoot, opts),
+              matchedRelPath: rp,
+              matchedLine: m.line,
+            };
           }
         }
       }
@@ -458,7 +537,7 @@ export function anchorPdfSelectionToSource(
           : undefined);
       relPath = mapSynctexInputToProjectRelPath(
         absRoot,
-        opts.compileRoot,
+        effectiveCompileRoot,
         inferredShadowDir,
         synMatch.inputPath,
       );
@@ -479,12 +558,13 @@ export function anchorPdfSelectionToSource(
           : undefined);
       const rp = mapSynctexInputToProjectRelPath(
         absRoot,
-        opts.compileRoot,
+        effectiveCompileRoot,
         inferredShadowDir,
         m.inputPath,
       );
       if (!rp) return null;
-      const sourceText = fs.readFileSync(path.join(absRoot, rp), 'utf8');
+      const sourceText = readSelectionSource(absRoot, rp, opts);
+      if (sourceText === null) return null;
       const blk = findBlockAtLine(sourceText, m.line);
       if (blk && (blk.kind === 'figure' || blk.kind === 'raw')) {
         return { relPath: rp, line: m.line, sourceText, blk };
@@ -521,8 +601,12 @@ export function anchorPdfSelectionToSource(
         to: onlyHit.blk.to,
         sectionId,
       });
-      anchor.current.confidence = 0.9;
-      return { anchor, matchedRelPath: onlyHit.relPath, matchedLine: onlyHit.line };
+      setMappingConfidence(anchor, 0.9);
+      return {
+        anchor: rebaseSnapshotAnchorToLive(anchor, absRoot, opts),
+        matchedRelPath: onlyHit.relPath,
+        matchedLine: onlyHit.line,
+      };
     }
 
     if (blockHits.size === 0 && normalizedQuote.length >= 10) {
@@ -570,8 +654,11 @@ export function anchorPdfSelectionToSource(
           to: only.to,
           sectionId,
         });
-        anchor.current.confidence = 0.9;
-        return { anchor, matchedRelPath: only.relPath };
+        setMappingConfidence(anchor, 0.9);
+        return {
+          anchor: rebaseSnapshotAnchorToLive(anchor, absRoot, opts),
+          matchedRelPath: only.relPath,
+        };
       }
     }
 
@@ -582,8 +669,10 @@ export function anchorPdfSelectionToSource(
 
   // Text selection with SyncTeX hit: ±10 line normalized alignment
   if (relPath && synMatch) {
-    const absTex = path.join(absRoot, relPath);
-    const sourceText = fs.readFileSync(absTex, 'utf8');
+    const sourceText = readSelectionSource(absRoot, relPath, opts);
+    if (sourceText === null) {
+      return { anchor: createPdfOnlyAnchor('ANC-PENDING', pdfMeta) };
+    }
     const aligned = alignNormalizedQuoteToSourceWindow(
       sourceText,
       synMatch.line,
@@ -615,13 +704,23 @@ export function anchorPdfSelectionToSource(
       if (aligned.status === 'source_block') {
         anchor.kind = 'source_block';
       }
-      anchor.current.confidence = aligned.confidence;
+      setMappingConfidence(anchor, aligned.confidence);
       anchor.current.candidateCount = aligned.candidateCount;
-      return { anchor, matchedRelPath: relPath, matchedLine: synMatch.line };
+      return {
+        anchor: rebaseSnapshotAnchorToLive(anchor, absRoot, opts),
+        matchedRelPath: relPath,
+        matchedLine: synMatch.line,
+      };
     }
   }
 
-  // Fallback when SyncTeX is unavailable: search across .tex files only if unique match exists.
+  // Historical builds without usable matching SyncTeX stay PDF-only; live-source search would
+  // fabricate original provenance after canonical source changed.
+  if (opts.sourceSnapshotId) {
+    return { anchor: createPdfOnlyAnchor('ANC-PENDING', pdfMeta) };
+  }
+
+  // Fallback when SyncTeX is unavailable: search across live .tex files only if unique match exists.
   if (normalizedQuote.length >= 12) {
     const texFiles = collectProjectTexFiles(absRoot);
     const matches: Array<{
@@ -680,7 +779,7 @@ export function anchorPdfSelectionToSource(
         to: only.to,
         sectionId,
       });
-      anchor.current.confidence = only.confidence;
+      setMappingConfidence(anchor, only.confidence);
       return { anchor, matchedRelPath: only.relPath };
     }
   }
