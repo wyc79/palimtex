@@ -374,6 +374,127 @@ export function reopenComment(
   return setCommentStatus(root, actor, commentId, 'reopened', reason);
 }
 
+/**
+ * Edit the body text of an existing non-deleted comment.
+ */
+export function editComment(
+  root: string,
+  actor: EventActor,
+  commentId: string,
+  body: string,
+): Comment {
+  if (!body.trim()) {
+    throw new ReviewError('EMPTY_COMMENT_BODY', 'Comment body cannot be empty');
+  }
+
+  transact(root, actor, (state) => {
+    const existing = state.comments.get(commentId);
+    if (!existing) {
+      throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${commentId}`);
+    }
+    if (existing.status === 'deleted') {
+      throw new ReviewError('COMMENT_DELETED', `Cannot edit deleted comment: ${commentId}`);
+    }
+    const at = new Date().toISOString();
+    return [
+      {
+        type: 'comment.edited',
+        at,
+        payload: { commentId, body },
+      },
+    ];
+  });
+
+  return readCurrentState(root).comments.get(commentId)!;
+}
+
+/**
+ * Mark an existing comment deleted (human only). Preserves hash-chained audit history while
+ * removing the comment from active UI lists and conflict checks.
+ */
+export function deleteComment(
+  root: string,
+  actor: EventActor,
+  commentId: string,
+  reason?: string,
+): Comment {
+  if (actor.kind === 'agent') {
+    throw new ReviewError('AGENT_CANNOT_DELETE_COMMENT', 'Only a human actor may delete a comment');
+  }
+
+  transact(root, actor, (state) => {
+    const existing = state.comments.get(commentId);
+    if (!existing) {
+      throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${commentId}`);
+    }
+    const at = new Date().toISOString();
+    return [
+      {
+        type: 'comment.deleted',
+        at,
+        payload: { commentId, ...(reason ? { reason } : {}) },
+      },
+    ];
+  });
+
+  return readCurrentState(root).comments.get(commentId)!;
+}
+
+/**
+ * Update the source range anchor of an existing non-deleted comment (e.g. via drag handles).
+ */
+export function reanchorComment(
+  root: string,
+  actor: EventActor,
+  commentId: string,
+  input: { relPath: string; from: number; to: number },
+): Comment {
+  if (!Number.isInteger(input.from) || !Number.isInteger(input.to) || input.to <= input.from) {
+    throw new ReviewError(
+      'INVALID_COMMENT_ANCHOR',
+      `Comment reanchor requires valid integer span with to > from (got ${input.from}..${input.to})`,
+    );
+  }
+
+  const absTarget = path.resolve(root, input.relPath);
+  if (!fs.existsSync(absTarget)) {
+    throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${input.relPath}`);
+  }
+  const sourceText = fs.readFileSync(absTarget, 'utf8');
+
+  transact(root, actor, (state) => {
+    const existing = state.comments.get(commentId);
+    if (!existing) {
+      throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${commentId}`);
+    }
+    if (existing.status === 'deleted') {
+      throw new ReviewError('COMMENT_DELETED', `Cannot reanchor deleted comment: ${commentId}`);
+    }
+    const anchor = createSourceAnchor(
+      existing.anchor.anchorId,
+      input.relPath,
+      sourceText,
+      input.from,
+      input.to,
+      {
+        kind: existing.anchor.kind === 'source_block' ? 'source_block' : 'source_range',
+        sectionId: existing.anchor.historical.sectionId,
+        fileId: existing.anchor.historical.fileId,
+      },
+    );
+    const at = new Date().toISOString();
+    return [
+      {
+        type: 'comment.reanchored',
+        at,
+        payload: { commentId, anchor },
+      },
+    ];
+  });
+
+  return readCurrentState(root).comments.get(commentId)!;
+}
+
 export interface ProposeRevisionItemInput {
   commentIds?: string[];
   groupId?: string;

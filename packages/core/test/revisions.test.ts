@@ -11,13 +11,17 @@ import {
   createComment,
   createPdfOnlyAnchor,
   createSourceAnchor,
+  deleteComment,
   detectOverlappingComments,
   detectRevisionConflicts,
+  editComment,
   getDependencyGroup,
   initProject,
   makeOp,
   proposeRevisions,
   readCurrentState,
+  readEvents,
+  reanchorComment,
   rebaseAnchor,
   rejectRevision,
   reopenComment,
@@ -27,6 +31,7 @@ import {
   startRound,
   supersedeRevision,
   transact,
+  verifyChain,
 } from '@palimtex/core';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
@@ -292,5 +297,48 @@ describe('anchors, comments, revisions, and dependency groups (T1.5)', () => {
     const r1 = state.revisions.get('REV-001')!;
     r1.dependsOnRevisionIds.push('REV-002');
     expect(() => getDependencyGroup(state, 'REV-002')).toThrowError(ReviewError);
+  });
+
+  it('edits comment body, reanchors range, deletes comment (human only), and preserves chain integrity', () => {
+    const dir = copyBasicPaper();
+    const human = { kind: 'human' as const, name: 'alice' };
+    const agent = { kind: 'agent' as const, name: 'codex' };
+    const introRel = 'sections/introduction.tex';
+    const intro = fs.readFileSync(path.join(dir, introRel), 'utf8');
+    const idx = intro.indexOf('Collaborative academic writing');
+
+    const c = createComment(dir, human, {
+      body: 'Initial draft comment',
+      anchor: { relPath: introRel, from: idx, to: idx + 'Collaborative'.length },
+    });
+
+    const edited = editComment(dir, human, c.commentId, 'Updated review instruction');
+    expect(edited.body).toBe('Updated review instruction');
+    expect(() => editComment(dir, human, c.commentId, '   ')).toThrowError(ReviewError);
+
+    const newEnd = idx + 'Collaborative academic writing'.length;
+    const reanchored = reanchorComment(dir, human, c.commentId, {
+      relPath: introRel,
+      from: idx,
+      to: newEnd,
+    });
+    expect(reanchored.anchor.anchorId).toBe(c.anchor.anchorId);
+    expect(reanchored.anchor.current.from).toBe(idx);
+    expect(reanchored.anchor.current.to).toBe(newEnd);
+    expect(reanchored.anchor.historical.quote).toBe('Collaborative academic writing');
+
+    // Overlapping check still applies before delete, and agent cannot delete
+    const c2 = createComment(dir, human, {
+      body: 'Overlapping',
+      anchor: { relPath: introRel, from: idx + 2, to: idx + 10 },
+    });
+    expect(detectOverlappingComments([reanchored, c2])).toHaveLength(1);
+    expect(() => deleteComment(dir, agent, c.commentId)).toThrowError(ReviewError);
+
+    const deleted = deleteComment(dir, human, c.commentId, 'No longer relevant');
+    expect(deleted.status).toBe('deleted');
+    expect(detectOverlappingComments([deleted, c2])).toHaveLength(0);
+    expect(() => editComment(dir, human, c.commentId, 'Nope')).toThrowError(ReviewError);
+    expect(verifyChain(readEvents(dir).events).ok).toBe(true);
   });
 });

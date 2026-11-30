@@ -53,6 +53,12 @@ function createInsertionWidget(
  * `palimtex-rev-ins`, `palimtex-rev-hidden`, `palimtex-rev-clean-ins`) and structural badges
  * for active (`draft`, `pending`, `conflicting`) revisions.
  */
+export interface PreviewCommentRange {
+  commentId: string;
+  from: number;
+  to: number;
+}
+
 export function buildSuggestionDecorations(
   doc: PMNode,
   revisions: Revision[],
@@ -60,6 +66,8 @@ export function buildSuggestionDecorations(
   proj?: ProjectionResult,
   relPath?: string,
   comments: Comment[] = [],
+  activeCommentId?: string | null,
+  previewCommentRange?: PreviewCommentRange | null,
 ): { decorationSet: DecorationSet; structuralBadges: StructuralBadgeSpec[] } {
   const decorations: Decoration[] = [];
   const structuralBadges: StructuralBadgeSpec[] = [];
@@ -67,7 +75,9 @@ export function buildSuggestionDecorations(
   const pending = revisions.filter(
     (r) => r.status === 'pending' || r.status === 'draft' || r.status === 'conflicting',
   );
-  const openComments = comments.filter((c) => c.status !== 'resolved' && c.status !== 'superseded');
+  const openComments = comments.filter(
+    (c) => c.status !== 'resolved' && c.status !== 'superseded' && c.status !== 'deleted',
+  );
   if (pending.length === 0 && openComments.length === 0) {
     return { decorationSet: DecorationSet.empty, structuralBadges };
   }
@@ -209,17 +219,28 @@ export function buildSuggestionDecorations(
     for (const comment of openComments) {
       const cRel = comment.anchor.current.relPath ?? comment.anchor.historical.relPath;
       if (relPath && cRel !== relPath) continue;
-      const from = comment.anchor.current.from ?? comment.anchor.historical.from;
-      const to = comment.anchor.current.to ?? comment.anchor.historical.to;
+      const usePreview = previewCommentRange && previewCommentRange.commentId === comment.commentId;
+      const from = usePreview
+        ? previewCommentRange.from
+        : (comment.anchor.current.from ?? comment.anchor.historical.from);
+      const to = usePreview
+        ? previewCommentRange.to
+        : (comment.anchor.current.to ?? comment.anchor.historical.to);
       if (typeof from !== 'number' || typeof to !== 'number' || to <= from) continue;
 
       const mapped = resolveSourceRangeToPmRange(proj, from, to);
       if (!mapped || !mapped.inline || mapped.to <= mapped.from) continue;
 
-      const cls =
-        comment.author.kind === 'agent'
-          ? 'palimtex-comment-highlight palimtex-comment-agent'
-          : 'palimtex-comment-highlight';
+      const isAgent = comment.author.kind === 'agent';
+      const isActive = comment.commentId === activeCommentId;
+      const cls = [
+        'palimtex-comment-highlight',
+        isAgent ? 'palimtex-comment-agent' : '',
+        isActive ? 'palimtex-comment-active' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
       decorations.push(
         Decoration.inline(mapped.from, mapped.to, {
           class: cls,
@@ -227,6 +248,40 @@ export function buildSuggestionDecorations(
           title: `${comment.commentId} (${comment.author.kind}: ${comment.author.name}): ${comment.body}`,
         }),
       );
+
+      if (isActive) {
+        const handleBase = `palimtex-comment-handle${isAgent ? ' palimtex-comment-handle-agent' : ''}`;
+        decorations.push(
+          Decoration.widget(
+            mapped.from,
+            () => {
+              const handle = document.createElement('span');
+              handle.className = `${handleBase} palimtex-comment-handle-start`;
+              handle.dataset.commentId = comment.commentId;
+              handle.dataset.handleSide = 'start';
+              handle.title = 'Drag to adjust comment start';
+              handle.contentEditable = 'false';
+              return handle;
+            },
+            { side: -1, key: `cmt-start-${comment.commentId}` },
+          ),
+        );
+        decorations.push(
+          Decoration.widget(
+            mapped.to,
+            () => {
+              const handle = document.createElement('span');
+              handle.className = `${handleBase} palimtex-comment-handle-end`;
+              handle.dataset.commentId = comment.commentId;
+              handle.dataset.handleSide = 'end';
+              handle.title = 'Drag to adjust comment end';
+              handle.contentEditable = 'false';
+              return handle;
+            },
+            { side: 1, key: `cmt-end-${comment.commentId}` },
+          ),
+        );
+      }
     }
   }
 

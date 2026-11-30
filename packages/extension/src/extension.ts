@@ -8,12 +8,15 @@ import {
   acceptRevisions,
   createComment,
   createInitialState,
+  deleteComment,
   detectOverlappingComments,
   detectRevisionConflicts,
+  editComment,
   findProjectRoot,
   findRootTexForFile,
   proposeRevisions,
   readCurrentState,
+  reanchorComment,
   recoverIncompleteTransaction,
   referenceExistingAsset,
   rejectRevision,
@@ -475,6 +478,28 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             createComment(projectRoot, actor, {
               body: msg.body,
               anchor: { relPath: msg.relPath, from: msg.from, to: msg.to },
+            });
+            this.broadcastState(projectRoot);
+            break;
+          case 'comment.edit':
+            editComment(projectRoot, actor, msg.commentId, msg.body);
+            this.broadcastState(projectRoot);
+            break;
+          case 'comment.delete':
+            deleteComment(projectRoot, actor, msg.commentId);
+            this.broadcastState(projectRoot);
+            break;
+          case 'comment.reanchor':
+            if (
+              document.isDirty &&
+              toPosix(path.relative(projectRoot, document.uri.fsPath)) === msg.relPath
+            ) {
+              await document.save();
+            }
+            reanchorComment(projectRoot, actor, msg.commentId, {
+              relPath: msg.relPath,
+              from: msg.from,
+              to: msg.to,
             });
             this.broadcastState(projectRoot);
             break;

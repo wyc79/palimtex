@@ -17,8 +17,8 @@ import {
 import {
   type ResolvedSelectionRange,
   buildCommentAction,
-  buildDeterministicReplaceAction,
   buildRevisionCards,
+  resolvePmPosToSourceOffset,
   resolveSelectionToSourceRange,
   resolveSourceRangeToPmRange,
 } from './popover.js';
@@ -41,7 +41,7 @@ import type {
   WebviewToHostMessage,
 } from './protocol.js';
 import { palimtexSchema } from './schema.js';
-import { buildSuggestionDecorations } from './structural-decorations.js';
+import { type PreviewCommentRange, buildSuggestionDecorations } from './structural-decorations.js';
 import { SuggestingController } from './suggesting.js';
 
 interface VsCodeWebviewApi {
@@ -776,11 +776,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
   popDictateBtn.type = 'button';
   popDictateBtn.textContent = '🎙 Dictate';
   popDictateBtn.title = 'Start OS Dictation in comment box (macOS: Fn Fn / Windows: Win+H)';
-  const popReplaceInput = document.createElement('input');
-  popReplaceInput.placeholder = 'Deterministic replacement text...';
-  const popReplaceBtn = document.createElement('button');
-  popReplaceBtn.type = 'button';
-  popReplaceBtn.textContent = 'Apply Replace';
   const popCloseBtn = document.createElement('button');
   popCloseBtn.type = 'button';
   popCloseBtn.textContent = 'Close';
@@ -788,8 +783,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
   popBtnRow.style.display = 'flex';
   popBtnRow.style.flexWrap = 'wrap';
   popBtnRow.style.gap = '6px';
-  popBtnRow.append(popCommentBtn, popDictateBtn, popReplaceBtn, popCloseBtn);
-  popover.append(popPreview, popCommentBox, popReplaceInput, popBtnRow);
+  popBtnRow.append(popCommentBtn, popDictateBtn, popCloseBtn);
+  popover.append(popPreview, popCommentBox, popBtnRow);
 
   shell.append(toolbar, conflictBanner, figureDialog, workspace, popover);
   container.appendChild(shell);
@@ -805,9 +800,25 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let currentConflicts: BatchConflict[] = [];
   let currentImageUris: Record<string, string> = {};
   let currentSelection: ResolvedSelectionRange | null = null;
+  let activeCommentId: string | null = null;
+  let editingCommentId: string | null = null;
+  let previewCommentRange: PreviewCommentRange | null = null;
+  let draggingHandle: { commentId: string; fixedEdge: number } | null = null;
   let suggestingController: SuggestingController | null = null;
   let suggestFlushTimer: ReturnType<typeof setTimeout> | null = null;
   const ime = createImeCompositionGuard();
+
+  const wireDictateButton = (btn: HTMLButtonElement, targetBox: HTMLTextAreaElement) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      targetBox.focus();
+      const end = targetBox.value.length;
+      targetBox.setSelectionRange(end, end);
+      setTimeout(() => {
+        vscode?.postMessage({ type: 'comment.dictate' });
+      }, 30);
+    });
+  };
 
   const createPlugins = () => [
     ...createNativeEditingPlugins({ getMode: () => currentMode }),
@@ -822,6 +833,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
             currentProj,
             currentRelPath || undefined,
             currentComments,
+            activeCommentId,
+            previewCommentRange,
           ).decorationSet;
         },
         apply(tr, oldSet, _oldState, newState) {
@@ -833,6 +846,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
               currentProj,
               currentRelPath || undefined,
               currentComments,
+              activeCommentId,
+              previewCommentRange,
             ).decorationSet;
           }
           return oldSet.map(tr.mapping, tr.doc);
@@ -1129,7 +1144,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
       return (
         (!currentRelPath || cRelPath === currentRelPath) &&
         c.status !== 'resolved' &&
-        c.status !== 'superseded'
+        c.status !== 'superseded' &&
+        c.status !== 'deleted'
       );
     });
     const cmtHeader = document.createElement('div');
@@ -1139,8 +1155,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
     for (const cmt of fileComments) {
       const el = document.createElement('div');
-      el.className = 'palimtex-card';
+      el.className = `palimtex-card${cmt.commentId === activeCommentId ? ' palimtex-card-active' : ''}`;
       el.style.cursor = 'pointer';
+      el.title = 'Click to highlight & show drag handles · Double-click to edit';
+
       const head = document.createElement('div');
       head.className = 'palimtex-card-head';
       const strongId = document.createElement('strong');
@@ -1148,7 +1166,18 @@ export function mountDocumentWebview(container: HTMLElement): void {
       const authorPill = document.createElement('span');
       authorPill.className = 'palimtex-pill';
       authorPill.textContent = `${cmt.author.kind} · ${cmt.author.name} (${cmt.status})`;
-      head.append(strongId, authorPill);
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'palimtex-card-close-btn';
+      delBtn.textContent = '×';
+      delBtn.title = 'Delete comment';
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (activeCommentId === cmt.commentId) activeCommentId = null;
+        if (editingCommentId === cmt.commentId) editingCommentId = null;
+        vscode?.postMessage({ type: 'comment.delete', commentId: cmt.commentId });
+      });
+      head.append(strongId, authorPill, delBtn);
       el.appendChild(head);
 
       const quote = cmt.anchor.historical.quote;
@@ -1161,10 +1190,71 @@ export function mountDocumentWebview(container: HTMLElement): void {
         el.appendChild(quoteEl);
       }
 
-      const body = document.createElement('div');
-      body.textContent = cmt.body;
-      el.appendChild(body);
-      el.addEventListener('click', () => {
+      if (editingCommentId === cmt.commentId) {
+        const editBox = document.createElement('textarea');
+        editBox.className = 'palimtex-comment-edit-box';
+        editBox.value = cmt.body;
+
+        const editActions = document.createElement('div');
+        editActions.className = 'palimtex-card-actions';
+
+        const saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'primary';
+        saveBtn.textContent = 'Save';
+        const dictateEditBtn = document.createElement('button');
+        dictateEditBtn.type = 'button';
+        dictateEditBtn.textContent = '🎙 Dictate';
+        dictateEditBtn.title = 'Start OS Dictation';
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.textContent = 'Cancel';
+
+        const commitEdit = () => {
+          const nextBody = editBox.value.trim();
+          if (!nextBody) return;
+          editingCommentId = null;
+          vscode?.postMessage({
+            type: 'comment.edit',
+            commentId: cmt.commentId,
+            body: nextBody,
+          });
+        };
+
+        saveBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          commitEdit();
+        });
+        wireDictateButton(dictateEditBtn, editBox);
+        cancelBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          editingCommentId = null;
+          refreshCardsRail();
+        });
+        editBox.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            editingCommentId = null;
+            refreshCardsRail();
+          } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            commitEdit();
+          }
+        });
+        editActions.append(saveBtn, dictateEditBtn, cancelBtn);
+        el.append(editBox, editActions);
+        requestAnimationFrame(() => editBox.focus());
+      } else {
+        const body = document.createElement('div');
+        body.textContent = cmt.body;
+        el.appendChild(body);
+      }
+
+      el.addEventListener('click', (e) => {
+        if ((e.target as HTMLElement).closest('button, textarea, input')) return;
+        activeCommentId = cmt.commentId;
+        view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+        refreshCardsRail();
         const match = editorHost.querySelector<HTMLElement>(
           `[data-comment-id="${CSS.escape(cmt.commentId)}"]`,
         );
@@ -1174,6 +1264,16 @@ export function mountDocumentWebview(container: HTMLElement): void {
           setTimeout(() => match.classList.remove('palimtex-rev-focus'), 1500);
         }
       });
+
+      el.addEventListener('dblclick', (e) => {
+        if ((e.target as HTMLElement).closest('button, textarea, input')) return;
+        e.stopPropagation();
+        activeCommentId = cmt.commentId;
+        editingCommentId = cmt.commentId;
+        view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+        refreshCardsRail();
+      });
+
       cardsRail.appendChild(el);
     }
   };
@@ -1202,8 +1302,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
     currentSelection = resolved;
     popPreview.textContent = `[${resolved.from}:${resolved.to}] ${resolved.exactText}`;
-    popReplaceInput.disabled = currentMode === 'reviewing';
-    popReplaceBtn.disabled = currentMode === 'reviewing';
 
     try {
       const coords = editorView.coordsAtPos(sel.from);
@@ -1266,8 +1364,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
               blockId: range.blockId,
             };
             popPreview.textContent = `[${range.from}:${range.to}] ${range.exactText}`;
-            popReplaceInput.disabled = currentMode === 'reviewing';
-            popReplaceBtn.disabled = currentMode === 'reviewing';
             popover.style.left = `${Math.max(12, Math.min(window.innerWidth - 330, range.rect.left))}px`;
             popover.style.top = `${Math.max(48, Math.min(window.innerHeight - 220, range.rect.bottom + 8))}px`;
             popover.style.display = 'flex';
@@ -1371,31 +1467,86 @@ export function mountDocumentWebview(container: HTMLElement): void {
     hidePopover();
   });
 
-  popDictateBtn.addEventListener('click', () => {
-    popCommentBox.focus();
-    const end = popCommentBox.value.length;
-    popCommentBox.setSelectionRange(end, end);
-    setTimeout(() => {
-      vscode?.postMessage({ type: 'comment.dictate' });
-    }, 30);
-  });
-
-  popReplaceBtn.addEventListener('click', () => {
-    if (!currentSelection) return;
-    const action = buildDeterministicReplaceAction(
-      currentSource,
-      currentSelection,
-      popReplaceInput.value,
-      currentMode,
-    );
-    if (action.message) {
-      vscode?.postMessage(action.message);
-    }
-    popReplaceInput.value = '';
-    hidePopover();
-  });
+  wireDictateButton(popDictateBtn, popCommentBox);
 
   popCloseBtn.addEventListener('click', hidePopover);
+
+  // Comment highlight selection + draggable range handle listeners
+  editorHost.addEventListener('pointerdown', (e: PointerEvent) => {
+    const handle = (e.target as HTMLElement).closest<HTMLElement>('.palimtex-comment-handle');
+    if (!handle) return;
+    const commentId = handle.dataset.commentId;
+    const side = handle.dataset.handleSide;
+    if (!commentId || (side !== 'start' && side !== 'end')) return;
+    const target = currentComments.find((c) => c.commentId === commentId);
+    if (!target) return;
+    const origFrom = target.anchor.current.from ?? target.anchor.historical.from;
+    const origTo = target.anchor.current.to ?? target.anchor.historical.to;
+    if (typeof origFrom !== 'number' || typeof origTo !== 'number') return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    activeCommentId = commentId;
+    draggingHandle = {
+      commentId,
+      fixedEdge: side === 'start' ? origTo : origFrom,
+    };
+    previewCommentRange = { commentId, from: origFrom, to: origTo };
+    view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+  });
+
+  editorHost.addEventListener('click', (e: MouseEvent) => {
+    if ((e.target as HTMLElement).closest('.palimtex-comment-handle')) return;
+    const hl = (e.target as HTMLElement).closest<HTMLElement>('.palimtex-comment-highlight');
+    const clickedId = hl?.dataset.commentId ?? null;
+    if (clickedId !== activeCommentId) {
+      activeCommentId = clickedId;
+      view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+      refreshCardsRail();
+    }
+  });
+
+  window.addEventListener('pointermove', (e: PointerEvent) => {
+    if (!draggingHandle) return;
+    const posRes = view.posAtCoords({ left: e.clientX, top: e.clientY });
+    if (!posRes) return;
+    const offset = resolvePmPosToSourceOffset(currentProj, posRes.pos);
+    if (offset === null) return;
+
+    const rawFrom = Math.min(offset, draggingHandle.fixedEdge);
+    const rawTo = Math.max(offset, draggingHandle.fixedEdge);
+    const nextFrom = rawFrom;
+    const nextTo = rawTo === rawFrom ? rawFrom + 1 : rawTo;
+    previewCommentRange = {
+      commentId: draggingHandle.commentId,
+      from: nextFrom,
+      to: nextTo,
+    };
+    view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+  });
+
+  window.addEventListener('pointerup', () => {
+    if (!draggingHandle) return;
+    const drag = draggingHandle;
+    const nextRange = previewCommentRange;
+    draggingHandle = null;
+    previewCommentRange = null;
+    view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+
+    if (!nextRange || !currentRelPath || nextRange.to <= nextRange.from) return;
+    const target = currentComments.find((c) => c.commentId === drag.commentId);
+    const prevFrom = target?.anchor.current.from ?? target?.anchor.historical.from;
+    const prevTo = target?.anchor.current.to ?? target?.anchor.historical.to;
+    if (nextRange.from !== prevFrom || nextRange.to !== prevTo) {
+      vscode?.postMessage({
+        type: 'comment.reanchor',
+        commentId: drag.commentId,
+        relPath: currentRelPath,
+        from: nextRange.from,
+        to: nextRange.to,
+      });
+    }
+  });
 
   // Figure dialog handlers
   figImgSelect.addEventListener('change', () => {

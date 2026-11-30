@@ -10,7 +10,8 @@ export type CommentStatus =
   | 'verified'
   | 'resolved'
   | 'reopened'
-  | 'superseded';
+  | 'superseded'
+  | 'deleted';
 
 export interface CommentReply {
   replyId: string;

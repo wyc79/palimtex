@@ -109,6 +109,9 @@ export type WebviewToHostMessage =
       to: number;
       body: string;
     }
+  | { type: 'comment.edit'; commentId: string; body: string }
+  | { type: 'comment.delete'; commentId: string }
+  | { type: 'comment.reanchor'; commentId: string; relPath: string; from: number; to: number }
   | { type: 'comment.dictate' }
   | { type: 'revision.accept'; revisionIds: string[]; reason?: string }
   | { type: 'revision.reject'; revisionId: string; reason?: string }
