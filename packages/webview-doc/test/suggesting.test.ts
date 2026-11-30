@@ -24,6 +24,7 @@ import {
   createNativeEditingPlugins,
   createPalimtexInputRules,
   extractTrackedRuns,
+  hasStaleTrackChangesInDoc,
   hydrateInlineRevisionsIntoDoc,
   isDisplayEquationLatex,
   palimtexSchema,
@@ -34,6 +35,8 @@ import {
   resolveSelectionToSourceRange,
   resolveSourceRangeToPmRange,
   rewriteSuggestingTransaction,
+  safeBackspace,
+  safeEnterCommand,
 } from '@palimtex/webview-doc';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
@@ -843,5 +846,135 @@ describe('Seamless Track Changes & Suggesting coalescing', () => {
         kind: 'insert',
       },
     ]);
+  });
+
+  it('supersedes repeated paragraph splits cleanly and rejects when reverted via Backspace without conflicts', () => {
+    const src = 'Alpha beta gamma.\n';
+    const proj = projectLatexToDoc(src);
+    const now = '2026-11-30T00:00:00.000Z';
+
+    let state = EditorState.create({
+      schema: palimtexSchema,
+      doc: proj.doc,
+      plugins: createNativeEditingPlugins({ getMode: () => 'suggesting' }),
+    });
+
+    // Place caret between "Alpha " and "beta" and press Enter
+    const splitPos = 1 + 'Alpha '.length;
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, splitPos)));
+    let splitTriggered = false;
+    expect(
+      safeEnterCommand(state, (tr) => {
+        splitTriggered = true;
+        state = state.apply(tr);
+      }),
+    ).toBe(true);
+    expect(splitTriggered).toBe(true);
+    expect(state.doc.childCount).toBe(2);
+
+    const plan1 = planSuggestingSync(src, 'a.tex', proj, state.doc, [], new Set(), new Set());
+    expect(plan1.syncOps).toHaveLength(1);
+    expect(plan1.syncOps[0]!.action).toBe('propose');
+    const splitOp =
+      plan1.syncOps[0]!.action === 'propose'
+        ? plan1.syncOps[0]!.revisions[0]!.sourceOps![0]!
+        : null;
+    expect(splitOp?.kind).toBe('paragraph_split');
+
+    const splitRev = {
+      revisionId: 'REV-SPLIT',
+      batchId: 'BATCH-1',
+      commentIds: [],
+      dependsOnRevisionIds: [],
+      sourceOps: [splitOp!],
+      assetOps: [],
+      status: 'pending' as const,
+      explanation: 'Suggested split',
+      citedHistoryIds: [],
+      verificationFindings: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    const sessionTracked = new Set(['REV-SPLIT']);
+
+    // Pressing Enter again supersedes REV-SPLIT instead of proposing a duplicate conflicting op
+    let secondState = state;
+    safeEnterCommand(secondState, (tr) => {
+      secondState = secondState.apply(tr);
+    });
+    const planSecondSplit = planSuggestingSync(
+      src,
+      'a.tex',
+      proj,
+      secondState.doc,
+      [splitRev],
+      new Set(),
+      sessionTracked,
+    );
+    expect(planSecondSplit.syncOps).toHaveLength(1);
+    expect(planSecondSplit.syncOps[0]!.action).toBe('supersede');
+    if (planSecondSplit.syncOps[0]!.action === 'supersede') {
+      expect(planSecondSplit.syncOps[0]!.oldRevisionIds).toEqual(['REV-SPLIT']);
+    }
+
+    // Pressing Backspace right after Enter restores the single paragraph and rejects REV-SPLIT
+    let bsTriggered = false;
+    expect(
+      safeBackspace(state, (tr) => {
+        bsTriggered = true;
+        state = state.apply(tr);
+      }),
+    ).toBe(true);
+    expect(bsTriggered).toBe(true);
+    expect(state.doc.childCount).toBe(1);
+
+    const planRevert = planSuggestingSync(
+      src,
+      'a.tex',
+      proj,
+      state.doc,
+      [splitRev],
+      new Set(),
+      sessionTracked,
+    );
+    expect(planRevert.syncOps).toEqual([
+      {
+        action: 'reject',
+        revisionId: 'REV-SPLIT',
+        reason: 'Reverted in Suggesting mode',
+      },
+    ]);
+  });
+
+  it('detects stale green pending_insert marks and structural leftovers when revisions are cleared', () => {
+    const src = 'Clean sentence.\n';
+    const proj = projectLatexToDoc(src);
+    expect(hasStaleTrackChangesInDoc(proj.doc, proj, new Set())).toBe(false);
+
+    // Non-hydrated pending_insert with a DRAFT-* id when zero revisions are active
+    const baseState = EditorState.create({ schema: palimtexSchema, doc: proj.doc });
+    const draftState = baseState.apply(baseState.tr.insertText('extra ', 1));
+    const markedTr = applyPendingInsertRange(draftState, 1, 7);
+    expect(markedTr).not.toBeNull();
+    const markedDoc = draftState.apply(markedTr!).doc;
+    expect(hasStaleTrackChangesInDoc(markedDoc, proj, new Set())).toBe(true);
+
+    // Explicitly stamped REV-OLD mark is stale whenever REV-OLD is absent from activeRelPathRevisionIds
+    const oldMark = palimtexSchema.marks.pending_insert.create({
+      revisionId: 'REV-OLD',
+      kind: 'insert',
+    });
+    const staleRevDoc = draftState.apply(draftState.tr.addMark(1, 7, oldMark)).doc;
+    expect(hasStaleTrackChangesInDoc(staleRevDoc, proj, new Set(['REV-OTHER']))).toBe(true);
+    expect(hasStaleTrackChangesInDoc(staleRevDoc, proj, new Set(['REV-OLD']))).toBe(false);
+
+    // Structural leftover with zero active revisions is also detected as stale
+    let splitState = baseState.apply(
+      baseState.tr.setSelection(TextSelection.create(baseState.doc, 6)),
+    );
+    safeEnterCommand(splitState, (tr) => {
+      splitState = splitState.apply(tr);
+    });
+    expect(hasStaleTrackChangesInDoc(splitState.doc, proj, new Set())).toBe(true);
   });
 });

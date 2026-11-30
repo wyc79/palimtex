@@ -153,7 +153,7 @@ export function createDocSnippetEditor(
       state: EditorState.create({
         schema: palimtexSchema,
         doc: baseProj.doc,
-        plugins: [...createNativeEditingPlugins(), ...(opts.extraPlugins ?? [])],
+        plugins: [...(opts.extraPlugins ?? []), ...createNativeEditingPlugins()],
       }),
       nodeViews: createInlineAtomNodeViews({
         getCitationLabel: opts.getCitationLabel,
