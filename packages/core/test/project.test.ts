@@ -6,9 +6,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   ProjectError,
   buildTexGraph,
+  consolidateNestedPalimtex,
+  createComment,
   discoverRootTex,
+  findNestedPalimtexDirs,
   findProjectRoot,
   initProject,
+  readCurrentState,
   sha256,
   stripComments,
 } from '@palimtex/core';
@@ -143,5 +147,49 @@ describe('project discovery and .tex graph', () => {
     const second = initProject(dir, { rootTex: 'override.tex' });
     expect(second.createdConfig).toBe(false);
     expect(second.config.rootTex).toBe('paper.tex');
+  });
+
+  it('prefers outermost overarching palimtex/ root and consolidates nested palimtex/ folders', () => {
+    const ws = makeTempDir('palimtex-consolidate-');
+    const nested = path.join(ws, 'latex_source');
+    const secDir = path.join(nested, 'sections');
+    fs.mkdirSync(secDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(nested, 'main_revised.tex'),
+      '\\documentclass{article}\n\\begin{document}\n\\input{sections/intro}\n\\end{document}\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(secDir, 'intro.tex'),
+      '\\section{Intro}\nSample introductory claim.\n',
+      'utf8',
+    );
+
+    // Create both an overarching root store and a stray nested store
+    initProject(ws, { rootTex: 'latex_source/main_revised.tex', historyMode: 'per-user' });
+    initProject(nested, { rootTex: 'main_revised.tex' });
+    createComment(
+      nested,
+      { kind: 'human', name: 'yuanchen' },
+      {
+        body: 'Tighten intro wording.',
+        anchor: { relPath: 'sections/intro.tex', from: 16, to: 28 },
+      },
+    );
+
+    // findProjectRoot must return the outermost workspace root even when nested palimtex/ exists
+    expect(findProjectRoot(secDir, ws)).toBe(ws);
+    expect(findNestedPalimtexDirs(ws)).toEqual([nested]);
+
+    const res = consolidateNestedPalimtex(ws);
+    expect(res.consolidatedDirs).toEqual(['latex_source']);
+    expect(res.importedEvents).toBeGreaterThanOrEqual(1);
+    expect(fs.existsSync(path.join(nested, 'palimtex'))).toBe(false);
+    expect(findNestedPalimtexDirs(ws)).toEqual([]);
+
+    const state = readCurrentState(ws);
+    const comments = [...state.comments.values()];
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.anchor.current.relPath).toBe('latex_source/sections/intro.tex');
   });
 });

@@ -87,6 +87,32 @@ describe('extension host pure core helpers (T2.1)', () => {
     expect(seen.map((e) => e.type)).toEqual(['project.initialized', 'round.started']);
   });
 
+  it('tails events across multiple per-user stream files in palimtex/history/users/', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-tail-users-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(path.join(dir, 'main.tex'), '\\documentclass{article}\n', 'utf8');
+    initProject(dir, { historyMode: 'per-user' });
+
+    const seen: PalimtexEvent[] = [];
+    const tailer = new EventLogTailer(dir, (newEvents) => {
+      seen.push(...newEvents);
+    });
+    tailer.start();
+
+    transact(dir, { kind: 'human', name: 'alice' }, () => [
+      { type: 'round.started', payload: { roundId: 'R-alice-001', name: 'R1' } },
+    ]);
+    transact(dir, { kind: 'human', name: 'bob' }, () => [
+      { type: 'round.started', payload: { roundId: 'R-bob-001', name: 'R2' } },
+    ]);
+
+    const pulled = tailer.poll();
+    tailer.dispose();
+
+    expect(pulled).toHaveLength(2);
+    expect(seen.map((e) => e.actor.name).sort()).toEqual(['alice', 'bob']);
+  });
+
   it('builds ordered manuscript outline across main.tex and all 6 sections', () => {
     const dir = copyBasicPaper();
     const outline = buildManuscriptOutline(dir);

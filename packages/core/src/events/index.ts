@@ -40,10 +40,13 @@ export interface EventActor {
   name: string;
 }
 
+export type HistoryMode = 'single' | 'per-user';
+
 export interface PalimtexEvent {
   schemaVersion: number;
   seq: number;
   eventId: string;
+  streamId?: string;
   type: EventType | string;
   at: string;
   actor: EventActor;
@@ -82,6 +85,8 @@ export class EventLogError extends Error {
 export interface LockOptions {
   timeoutMs?: number;
   staleMs?: number;
+  lockName?: string;
+  historyMode?: HistoryMode;
 }
 
 export interface RoundRecord {
@@ -107,6 +112,7 @@ export interface ProjectedCounters {
 export interface ProjectedState {
   initialized: boolean;
   rootTex?: string;
+  idNamespace?: string;
   rounds: Map<string, RoundRecord>;
   activeRoundId?: string;
   anchors: Map<string, Anchor>;
@@ -143,12 +149,63 @@ function eventsFilePath(root: string): string {
   return path.join(root, 'palimtex', 'history', 'events.jsonl');
 }
 
-function lockFilePath(root: string): string {
-  return path.join(root, 'palimtex', 'state', 'events.lock');
+function usersHistoryDir(root: string): string {
+  return path.join(root, 'palimtex', 'history', 'users');
 }
 
-function formatEventId(seq: number): string {
-  return `EVT-${String(seq).padStart(6, '0')}`;
+export function sanitizeActorSlug(actor: EventActor): string {
+  const cleanKind = actor.kind.replace(/[^a-z0-9]/gi, '').toLowerCase() || 'user';
+  const cleanName = actor.name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+  return cleanName ? `${cleanKind}-${cleanName}` : cleanKind;
+}
+
+function shortNamespaceForActor(actor: EventActor): string {
+  const clean = actor.name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '')
+    .slice(0, 12);
+  return clean || actor.kind;
+}
+
+function resolveHistoryMode(root: string, explicitMode?: HistoryMode): HistoryMode {
+  if (explicitMode) return explicitMode;
+  const configPath = path.join(root, 'palimtex', 'config.json');
+  if (fs.existsSync(configPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { historyMode?: unknown };
+      if (parsed.historyMode === 'per-user' || parsed.historyMode === 'single') {
+        return parsed.historyMode;
+      }
+    } catch {
+      // Ignore invalid config and fall back below.
+    }
+  }
+  const uDir = usersHistoryDir(root);
+  if (fs.existsSync(uDir)) {
+    try {
+      if (fs.readdirSync(uDir).some((f) => f.endsWith('.jsonl'))) {
+        return 'per-user';
+      }
+    } catch {
+      // Ignore unreadable directory.
+    }
+  }
+  return 'single';
+}
+
+function lockFilePath(root: string, lockName = 'events.lock'): string {
+  return path.join(root, 'palimtex', 'state', lockName);
+}
+
+function formatEventId(seq: number, streamId?: string): string {
+  const num = String(seq).padStart(6, '0');
+  return streamId ? `EVT-${streamId}-${num}` : `EVT-${num}`;
 }
 
 export function computeEventHash(recordWithoutHash: Omit<PalimtexEvent, 'hash'>): string {
@@ -209,7 +266,7 @@ function tryBreakStaleLock(lockPath: string, staleMs: number): boolean {
 export function withEventLock<T>(root: string, fn: () => T, opts: LockOptions = {}): T {
   const timeoutMs = opts.timeoutMs ?? 3000;
   const staleMs = opts.staleMs ?? 30_000;
-  const lockPath = lockFilePath(root);
+  const lockPath = lockFilePath(root, opts.lockName);
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
 
   const deadline = Date.now() + timeoutMs;
@@ -258,12 +315,10 @@ export function withEventLock<T>(root: string, fn: () => T, opts: LockOptions = 
   }
 }
 
-/**
- * Read `palimtex/history/events.jsonl`.
- * Tolerates a final incomplete line without a trailing newline and flags `truncatedTail`.
- */
-export function readEvents(root: string): { events: PalimtexEvent[]; truncatedTail: boolean } {
-  const filePath = eventsFilePath(root);
+function parseJsonlEventsFile(filePath: string): {
+  events: PalimtexEvent[];
+  truncatedTail: boolean;
+} {
   if (!fs.existsSync(filePath)) {
     return { events: [], truncatedTail: false };
   }
@@ -310,22 +365,80 @@ export function readEvents(root: string): { events: PalimtexEvent[]; truncatedTa
 }
 
 /**
- * Verify contiguous 1-based sequence numbers and SHA-256 hash chaining.
+ * Read `palimtex/history/events.jsonl` plus all per-user stream files in
+ * `palimtex/history/users/*.jsonl` (including cloud-sync conflict copies).
+ */
+export function readEvents(root: string): { events: PalimtexEvent[]; truncatedTail: boolean } {
+  const legacyRes = parseJsonlEventsFile(eventsFilePath(root));
+  const uDir = usersHistoryDir(root);
+  const userFiles = fs.existsSync(uDir)
+    ? fs
+        .readdirSync(uDir)
+        .filter((f) => f.endsWith('.jsonl'))
+        .sort()
+    : [];
+
+  if (userFiles.length === 0) {
+    return legacyRes;
+  }
+
+  let truncatedTail = legacyRes.truncatedTail;
+  const dedup = new Map<string, PalimtexEvent>();
+  const addAll = (items: PalimtexEvent[]) => {
+    for (const ev of items) {
+      const key = ev.eventId || ev.hash;
+      if (!dedup.has(key)) {
+        dedup.set(key, ev);
+      }
+    }
+  };
+
+  addAll(legacyRes.events);
+  for (const file of userFiles) {
+    const res = parseJsonlEventsFile(path.join(uDir, file));
+    truncatedTail = truncatedTail || res.truncatedTail;
+    addAll(res.events);
+  }
+
+  const merged = [...dedup.values()].sort((a, b) => {
+    const atCmp = a.at.localeCompare(b.at);
+    if (atCmp !== 0) return atCmp;
+    const sCmp = (a.streamId ?? '').localeCompare(b.streamId ?? '');
+    if (sCmp !== 0) return sCmp;
+    if (a.seq !== b.seq) return a.seq - b.seq;
+    return a.eventId.localeCompare(b.eventId);
+  });
+
+  return { events: merged, truncatedTail };
+}
+
+/**
+ * Verify contiguous 1-based sequence numbers and SHA-256 hash chaining per stream.
  */
 export function verifyChain(events: PalimtexEvent[]): { ok: true } | { ok: false; badSeq: number } {
-  let expectedPrevHash = '';
-  for (let i = 0; i < events.length; i++) {
-    const ev = events[i]!;
-    const expectedSeq = i + 1;
-    if (ev.seq !== expectedSeq || ev.prevHash !== expectedPrevHash) {
-      return { ok: false, badSeq: expectedSeq };
+  const streams = new Map<string, PalimtexEvent[]>();
+  for (const ev of events) {
+    const key = ev.streamId ?? '__legacy__';
+    const arr = streams.get(key) ?? [];
+    arr.push(ev);
+    streams.set(key, arr);
+  }
+
+  for (const streamEvents of streams.values()) {
+    let expectedPrevHash = '';
+    for (let i = 0; i < streamEvents.length; i++) {
+      const ev = streamEvents[i]!;
+      const expectedSeq = i + 1;
+      if (ev.seq !== expectedSeq || ev.prevHash !== expectedPrevHash) {
+        return { ok: false, badSeq: expectedSeq };
+      }
+      const { hash, ...withoutHash } = ev;
+      const expectedHash = computeEventHash(withoutHash);
+      if (hash !== expectedHash) {
+        return { ok: false, badSeq: expectedSeq };
+      }
+      expectedPrevHash = ev.hash;
     }
-    const { hash, ...withoutHash } = ev;
-    const expectedHash = computeEventHash(withoutHash);
-    if (hash !== expectedHash) {
-      return { ok: false, badSeq: expectedSeq };
-    }
-    expectedPrevHash = ev.hash;
   }
   return { ok: true };
 }
@@ -334,7 +447,9 @@ function parseNumericSuffix(id: unknown, prefix: string): number {
   if (typeof id !== 'string' || !id.startsWith(prefix)) {
     return 0;
   }
-  const num = Number.parseInt(id.slice(prefix.length), 10);
+  const m = id.match(/(\d+)$/);
+  if (!m?.[1]) return 0;
+  const num = Number.parseInt(m[1], 10);
   return Number.isFinite(num) && num > 0 ? num : 0;
 }
 
@@ -732,7 +847,75 @@ const ID_CONFIG: Record<IdKind, { prefix: string; width: number }> = {
 export function nextId(state: ProjectedState, kind: IdKind): string {
   state.counters[kind] += 1;
   const { prefix, width } = ID_CONFIG[kind];
-  return `${prefix}${String(state.counters[kind]).padStart(width, '0')}`;
+  const numStr = String(state.counters[kind]).padStart(width, '0');
+  if (!state.idNamespace) {
+    return `${prefix}${numStr}`;
+  }
+  const base = prefix.endsWith('-') ? prefix : `${prefix}-`;
+  return `${base}${state.idNamespace}-${numStr}`;
+}
+
+function formatEventsAsDiffMarkdown(events: PalimtexEvent[]): string {
+  const chunks: string[] = [];
+  for (const ev of events) {
+    const entityId =
+      (ev.payload.commentId as string | undefined) ??
+      (ev.payload.comment as Comment | undefined)?.commentId ??
+      (ev.payload.revisionId as string | undefined) ??
+      (ev.payload.revision as Revision | undefined)?.revisionId ??
+      (ev.payload.roundId as string | undefined) ??
+      ev.eventId;
+    const lines: string[] = [
+      `## ${ev.at} · ${ev.type} · ${ev.actor.kind}:${ev.actor.name} · ${entityId}`,
+    ];
+
+    if (ev.type === 'comment.created' && ev.payload.comment) {
+      const c = ev.payload.comment as Comment;
+      const rel = c.anchor.current.relPath ?? c.anchor.historical.relPath ?? 'unknown';
+      lines.push(`- File: \`${rel}\``);
+      if (c.anchor.historical.quote) {
+        lines.push(`- Quote: \`${c.anchor.historical.quote.replace(/\r?\n/g, ' ')}\``);
+      }
+      lines.push(`- Body: ${c.body}`);
+    } else if (ev.type === 'comment.edited') {
+      lines.push(`- Updated body: ${String(ev.payload.body ?? '')}`);
+    } else if (ev.type === 'comment.reanchored' && ev.payload.anchor) {
+      const a = ev.payload.anchor as Anchor;
+      lines.push(
+        `- New range: \`${a.current.relPath ?? ''}\` (${a.current.from ?? ''}..${a.current.to ?? ''})`,
+      );
+      if (a.historical.quote) {
+        lines.push(`- Quote: \`${a.historical.quote.replace(/\r?\n/g, ' ')}\``);
+      }
+    } else if (ev.type === 'comment.deleted') {
+      lines.push(`- Deleted comment ${String(ev.payload.commentId ?? '')}`);
+    } else if (ev.type === 'revision.proposed' && ev.payload.revision) {
+      const r = ev.payload.revision as Revision;
+      if (r.explanation) lines.push(`- Explanation: ${r.explanation}`);
+      for (const op of r.sourceOps ?? []) {
+        lines.push('```diff');
+        lines.push(`--- ${op.relPath}`);
+        lines.push(`+++ ${op.relPath} (${r.revisionId})`);
+        if (op.expectedOriginal) {
+          for (const l of op.expectedOriginal.split(/\r?\n/)) {
+            lines.push(`- ${l}`);
+          }
+        }
+        if (op.replacement) {
+          for (const l of op.replacement.split(/\r?\n/)) {
+            lines.push(`+ ${l}`);
+          }
+        }
+        lines.push('```');
+      }
+    } else if (ev.payload.reason) {
+      lines.push(`- Reason: ${String(ev.payload.reason)}`);
+    }
+
+    lines.push('');
+    chunks.push(lines.join('\n'));
+  }
+  return `${chunks.join('\n')}`;
 }
 
 /**
@@ -744,18 +927,30 @@ export function transact(
   fn: (state: ProjectedState, events: PalimtexEvent[]) => EventDraft[],
   opts: LockOptions = {},
 ): PalimtexEvent[] {
+  const mode = resolveHistoryMode(root, opts.historyMode);
+  const streamId = mode === 'per-user' ? sanitizeActorSlug(actor) : undefined;
+  const lockOpts: LockOptions = streamId
+    ? { ...opts, lockName: opts.lockName ?? `events-${streamId}.lock` }
+    : opts;
+
   return withEventLock(
     root,
     () => {
       const { events } = readEvents(root);
       const state = projectState(events);
+      if (streamId) {
+        state.idNamespace = shortNamespaceForActor(actor);
+      }
       const drafts = fn(state, events);
       if (drafts.length === 0) {
         return [];
       }
 
-      let seq = events.length > 0 ? events[events.length - 1]!.seq : 0;
-      let prevHash = events.length > 0 ? events[events.length - 1]!.hash : '';
+      const streamEvents = streamId
+        ? events.filter((e) => e.streamId === streamId)
+        : events.filter((e) => !e.streamId);
+      let seq = streamEvents.length > 0 ? streamEvents[streamEvents.length - 1]!.seq : 0;
+      let prevHash = streamEvents.length > 0 ? streamEvents[streamEvents.length - 1]!.hash : '';
 
       const created: PalimtexEvent[] = [];
       for (const draft of drafts) {
@@ -763,7 +958,8 @@ export function transact(
         const withoutHash: Omit<PalimtexEvent, 'hash'> = {
           schemaVersion: SCHEMA_VERSION,
           seq,
-          eventId: formatEventId(seq),
+          eventId: formatEventId(seq, streamId),
+          ...(streamId ? { streamId } : {}),
           type: draft.type,
           at: draft.at ?? new Date().toISOString(),
           actor,
@@ -776,7 +972,9 @@ export function transact(
         prevHash = hash;
       }
 
-      const filePath = eventsFilePath(root);
+      const filePath = streamId
+        ? path.join(usersHistoryDir(root), `${streamId}.jsonl`)
+        : eventsFilePath(root);
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
       const chunk = `${created.map((e) => JSON.stringify(e)).join('\n')}\n`;
       const fd = fs.openSync(filePath, 'a');
@@ -787,8 +985,13 @@ export function transact(
         fs.closeSync(fd);
       }
 
+      if (streamId) {
+        const diffPath = path.join(usersHistoryDir(root), `${streamId}.diff.md`);
+        fs.appendFileSync(diffPath, formatEventsAsDiffMarkdown(created), 'utf8');
+      }
+
       return created;
     },
-    opts,
+    lockOpts,
   );
 }

@@ -41,6 +41,10 @@
       {
         "command": "palimtex.chooseRenderOutputDir",
         "title": "PalimTeX: Set Render Output Folder"
+      },
+      {
+        "command": "palimtex.consolidateStores",
+        "title": "PalimTeX: Consolidate Nested palimtex Folders"
       }
     ],
     "menus": {
@@ -55,6 +59,20 @@
     "configuration": {
       "title": "PalimTeX",
       "properties": {
+        "palimtex.authorName": {
+          "type": "string",
+          "default": "",
+          "description": "Your collaborator name for comments, revisions, and per-user history files. Leave empty to use your OS username."
+        },
+        "palimtex.historyMode": {
+          "type": "string",
+          "enum": [
+            "per-user",
+            "single"
+          ],
+          "default": "per-user",
+          "description": "Store history in conflict-free per-user timestamped stream & diff files under palimtex/history/users/ (recommended for Google Drive, Box, and Git) or a single shared events.jsonl."
+        },
         "palimtex.renderOutputDir": {
           "type": "string",
           "default": "",

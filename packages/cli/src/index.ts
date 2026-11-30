@@ -7,6 +7,7 @@ import {
   EXIT_CODES,
   EventLogError,
   type ExitCode,
+  type HistoryMode,
   type LatexEngine,
   LockError,
   OpError,
@@ -25,6 +26,7 @@ import {
   captureSession,
   checkUnsavedBuffers,
   completeRound,
+  consolidateNestedPalimtex,
   createComment,
   detectOverlappingComments,
   detectRevisionConflicts,
@@ -267,61 +269,70 @@ export function createProgram(): Command {
     .description('Initialize PalimTeX in an existing LaTeX project')
     .option('--root <tex>', 'Explicit root .tex file')
     .option('--git-policy <policy>', 'Git policy: track-history or ignore-all', 'track-history')
+    .option('--history-mode <mode>', 'History mode: single | per-user', 'single')
     .option('--start-round <name>', 'Optionally start Round 1 immediately with this name')
-    .action((opts: { root?: string; gitPolicy: string; startRound?: string }) =>
-      runAction(() => {
-        if (opts.gitPolicy !== 'track-history' && opts.gitPolicy !== 'ignore-all') {
-          throw new CliError(
-            'INVALID_GIT_POLICY',
-            `Invalid --git-policy "${opts.gitPolicy}"; expected track-history or ignore-all.`,
+    .action(
+      (opts: { root?: string; gitPolicy: string; historyMode: string; startRound?: string }) =>
+        runAction(() => {
+          if (opts.gitPolicy !== 'track-history' && opts.gitPolicy !== 'ignore-all') {
+            throw new CliError(
+              'INVALID_GIT_POLICY',
+              `Invalid --git-policy "${opts.gitPolicy}"; expected track-history or ignore-all.`,
+            );
+          }
+          if (opts.historyMode !== 'per-user' && opts.historyMode !== 'single') {
+            throw new CliError(
+              'INVALID_HISTORY_MODE',
+              `Invalid --history-mode "${opts.historyMode}"; expected per-user or single.`,
+            );
+          }
+          const targetDir = path.resolve(
+            (program.opts().project as string | undefined) ?? process.cwd(),
           );
-        }
-        const targetDir = path.resolve(
-          (program.opts().project as string | undefined) ?? process.cwd(),
-        );
-        const res = initProject(targetDir, {
-          rootTex: opts.root,
-          gitPolicy: opts.gitPolicy,
-        });
-        const graph = buildTexGraph(res.rootDir, res.config.rootTex);
+          const res = initProject(targetDir, {
+            rootTex: opts.root,
+            gitPolicy: opts.gitPolicy,
+            historyMode: opts.historyMode as HistoryMode,
+          });
+          const graph = buildTexGraph(res.rootDir, res.config.rootTex);
 
-        let activeRoundId: string | null = null;
-        transact(res.rootDir, { kind: 'human', name: 'cli' }, (state) => {
-          const drafts = [];
-          if (!state.initialized) {
-            drafts.push({
-              type: 'project.initialized',
-              payload: { rootTex: res.config.rootTex, gitPolicy: res.config.gitPolicy },
-            });
-          }
-          if (opts.startRound && !state.activeRoundId) {
-            const roundId = nextId(state, 'round');
-            activeRoundId = roundId;
-            drafts.push({
-              type: 'round.started',
-              payload: { roundId, name: opts.startRound },
-            });
-          } else {
-            activeRoundId = state.activeRoundId ?? null;
-          }
-          return drafts;
-        });
+          let activeRoundId: string | null = null;
+          transact(res.rootDir, { kind: 'human', name: 'cli' }, (state) => {
+            const drafts = [];
+            if (!state.initialized) {
+              drafts.push({
+                type: 'project.initialized',
+                payload: { rootTex: res.config.rootTex, gitPolicy: res.config.gitPolicy },
+              });
+            }
+            if (opts.startRound && !state.activeRoundId) {
+              const roundId = nextId(state, 'round');
+              activeRoundId = roundId;
+              drafts.push({
+                type: 'round.started',
+                payload: { roundId, name: opts.startRound },
+              });
+            } else {
+              activeRoundId = state.activeRoundId ?? null;
+            }
+            return drafts;
+          });
 
-        return {
-          rootDir: res.rootDir,
-          config: res.config,
-          createdConfig: res.createdConfig,
-          activeRoundId,
-          graph: {
-            fileCount: graph.files.length,
-            files: graph.files.map((f) => f.relPath),
-            bibFiles: graph.bibFiles,
-            graphicsPaths: graph.graphicsPaths,
-            missing: graph.missing,
-            cycles: graph.cycles,
-          },
-        };
-      }),
+          return {
+            rootDir: res.rootDir,
+            config: res.config,
+            createdConfig: res.createdConfig,
+            activeRoundId,
+            graph: {
+              fileCount: graph.files.length,
+              files: graph.files.map((f) => f.relPath),
+              bibFiles: graph.bibFiles,
+              graphicsPaths: graph.graphicsPaths,
+              missing: graph.missing,
+              cycles: graph.cycles,
+            },
+          };
+        }),
     );
 
   // 2. status
@@ -1012,6 +1023,21 @@ export function createProgram(): Command {
             timestamp: opts.timestamp,
           });
         }),
+    );
+
+  // 13. consolidate
+  program
+    .command('consolidate')
+    .description(
+      'Consolidate nested palimtex/ directories into one overarching root store (per-user streams)',
+    )
+    .action(() =>
+      runAction(() => {
+        const targetDir = path.resolve(
+          (program.opts().project as string | undefined) ?? process.cwd(),
+        );
+        return consolidateNestedPalimtex(targetDir);
+      }),
     );
 
   return program;

@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { type EventDraft, type HistoryMode, readEvents, transact } from '../events/index.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import { sha256 } from '../util/hash.js';
 import { stripComments } from './strip-comments.js';
@@ -32,6 +33,7 @@ export interface PalimtexConfig {
   rootTex: string;
   gitPolicy: 'track-history' | 'ignore-all';
   compileMode: 'latexmk' | 'latex-workshop' | 'pdflatex';
+  historyMode?: HistoryMode;
 }
 
 export interface RootDiscoveryResult {
@@ -59,22 +61,39 @@ function toPosix(p: string): string {
   return p.split(path.sep).join('/');
 }
 
+function isPalimtexRootDir(dir: string): boolean {
+  return (
+    fs.existsSync(path.join(dir, 'palimtex', 'config.json')) ||
+    fs.existsSync(path.join(dir, 'palimtex', 'history'))
+  );
+}
+
 /**
- * Walk up from `startDir` looking for `palimtex/config.json`.
+ * Walk upward from `startDir` returning the **outermost** overarching ancestor directory
+ * containing `palimtex/config.json` or `palimtex/history` (bounded by `stopAtDir` or `.git`).
  */
-export function findProjectRoot(startDir: string): string | null {
+export function findProjectRoot(startDir: string, stopAtDir?: string): string | null {
   let current = path.resolve(startDir);
+  const absStop = stopAtDir ? path.resolve(stopAtDir) : undefined;
+  let outermostMatch: string | null = null;
+
   while (true) {
-    const configPath = path.join(current, 'palimtex', 'config.json');
-    if (fs.existsSync(configPath)) {
-      return current;
+    if (isPalimtexRootDir(current)) {
+      outermostMatch = current;
+    }
+    if (absStop && current === absStop) {
+      break;
+    }
+    if (!absStop && fs.existsSync(path.join(current, '.git'))) {
+      break;
     }
     const parent = path.dirname(current);
     if (parent === current) {
-      return null;
+      break;
     }
     current = parent;
   }
+  return outermostMatch;
 }
 
 /**
@@ -318,6 +337,7 @@ export function buildTexGraph(dir: string, rootTex: string): TexGraph {
 export interface InitProjectOptions {
   rootTex?: string;
   gitPolicy?: 'track-history' | 'ignore-all';
+  historyMode?: HistoryMode;
 }
 
 export interface InitProjectResult {
@@ -332,9 +352,11 @@ export interface InitProjectResult {
 export function initProject(dir: string, opts: InitProjectOptions = {}): InitProjectResult {
   const absDir = path.resolve(dir);
   const palimtexDir = path.join(absDir, 'palimtex');
+  const historyMode: HistoryMode = opts.historyMode ?? 'single';
   const dirs = [
     palimtexDir,
     path.join(palimtexDir, 'history'),
+    ...(historyMode === 'per-user' ? [path.join(palimtexDir, 'history', 'users')] : []),
     path.join(palimtexDir, 'state'),
     path.join(palimtexDir, 'staging', 'assets'),
     path.join(palimtexDir, 'staging', 'sessions'),
@@ -352,6 +374,10 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
   const configPath = path.join(palimtexDir, 'config.json');
   if (fs.existsSync(configPath)) {
     const existing = JSON.parse(fs.readFileSync(configPath, 'utf8')) as PalimtexConfig;
+    if (opts.historyMode && existing.historyMode !== opts.historyMode) {
+      existing.historyMode = opts.historyMode;
+      fs.writeFileSync(configPath, `${JSON.stringify(existing, null, 2)}\n`, 'utf8');
+    }
     return {
       rootDir: absDir,
       config: existing,
@@ -365,6 +391,7 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
     rootTex,
     gitPolicy,
     compileMode: 'latexmk',
+    ...(opts.historyMode ? { historyMode: opts.historyMode } : {}),
   };
   fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
 
@@ -372,5 +399,200 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
     rootDir: absDir,
     config,
     createdConfig: true,
+  };
+}
+
+const SKIP_NESTED_SCAN = new Set([
+  'palimtex',
+  '.git',
+  'node_modules',
+  'rendered_pdfs',
+  'rendered_main',
+  'rendered_supplementary',
+]);
+
+/**
+ * Find any subdirectory under `rootDir` containing its own stray `palimtex/` store.
+ */
+export function findNestedPalimtexDirs(rootDir: string): string[] {
+  const absRoot = path.resolve(rootDir);
+  if (!fs.existsSync(absRoot) || !fs.statSync(absRoot).isDirectory()) {
+    return [];
+  }
+  const found: string[] = [];
+
+  const scan = (dir: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (SKIP_NESTED_SCAN.has(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      if (isPalimtexRootDir(full)) {
+        found.push(full);
+      }
+      scan(full);
+    }
+  };
+
+  scan(absRoot);
+  return found.sort();
+}
+
+function prefixRelPath(prefix: string, rel: unknown): unknown {
+  if (typeof rel !== 'string' || rel.length === 0 || path.isAbsolute(rel)) {
+    return rel;
+  }
+  const norm = toPosix(rel);
+  if (norm === prefix || norm.startsWith(`${prefix}/`)) {
+    return norm;
+  }
+  return `${prefix}/${norm}`;
+}
+
+function remapAnchorRelPaths(anchor: unknown, prefix: string): unknown {
+  if (typeof anchor !== 'object' || anchor === null) return anchor;
+  const copy = structuredClone(anchor) as Record<string, unknown>;
+  if (typeof copy.historical === 'object' && copy.historical !== null) {
+    const hist = copy.historical as Record<string, unknown>;
+    hist.relPath = prefixRelPath(prefix, hist.relPath);
+  }
+  if (typeof copy.current === 'object' && copy.current !== null) {
+    const cur = copy.current as Record<string, unknown>;
+    cur.relPath = prefixRelPath(prefix, cur.relPath);
+  }
+  return copy;
+}
+
+function remapNestedPayload(
+  payload: Record<string, unknown>,
+  prefix: string,
+): Record<string, unknown> {
+  const copy = structuredClone(payload);
+  if (typeof copy.rootTex === 'string') {
+    copy.rootTex = String(prefixRelPath(prefix, copy.rootTex));
+  }
+  if (copy.anchor) {
+    copy.anchor = remapAnchorRelPaths(copy.anchor, prefix);
+  }
+  if (typeof copy.comment === 'object' && copy.comment !== null) {
+    const c = copy.comment as Record<string, unknown>;
+    if (c.anchor) {
+      c.anchor = remapAnchorRelPaths(c.anchor, prefix);
+    }
+  }
+  const remapRevision = (revObj: unknown) => {
+    if (typeof revObj !== 'object' || revObj === null) return;
+    const rev = revObj as Record<string, unknown>;
+    if (Array.isArray(rev.sourceOps)) {
+      for (const op of rev.sourceOps) {
+        if (typeof op === 'object' && op !== null) {
+          (op as Record<string, unknown>).relPath = prefixRelPath(
+            prefix,
+            (op as Record<string, unknown>).relPath,
+          );
+        }
+      }
+    }
+    if (Array.isArray(rev.assetOps)) {
+      for (const aop of rev.assetOps) {
+        if (typeof aop === 'object' && aop !== null) {
+          (aop as Record<string, unknown>).targetRelPath = prefixRelPath(
+            prefix,
+            (aop as Record<string, unknown>).targetRelPath,
+          );
+        }
+      }
+    }
+  };
+  remapRevision(copy.revision);
+  if (Array.isArray(copy.revisions)) {
+    for (const r of copy.revisions) remapRevision(r);
+  }
+  return copy;
+}
+
+export interface ConsolidateResult {
+  rootDir: string;
+  consolidatedDirs: string[];
+  importedEvents: number;
+}
+
+/**
+ * Consolidate all nested `palimtex/` stores underneath `rootDir` into the single overarching
+ * `<rootDir>/palimtex/` store using conflict-free `per-user` history streams.
+ */
+export function consolidateNestedPalimtex(rootDir: string): ConsolidateResult {
+  const absRoot = path.resolve(rootDir);
+  const nestedDirs = findNestedPalimtexDirs(absRoot);
+
+  // Ensure root config + per-user history directories exist
+  const configPath = path.join(absRoot, 'palimtex', 'config.json');
+  let rootTexFallback = 'main.tex';
+  try {
+    rootTexFallback = discoverRootTex(absRoot).rootTex;
+  } catch {
+    const firstNested = nestedDirs[0];
+    if (firstNested) {
+      const prefix = toPosix(path.relative(absRoot, firstNested));
+      try {
+        rootTexFallback = String(prefixRelPath(prefix, discoverRootTex(firstNested).rootTex));
+      } catch {
+        rootTexFallback = 'main.tex';
+      }
+    }
+  }
+  initProject(absRoot, {
+    rootTex: fs.existsSync(configPath) ? undefined : rootTexFallback,
+    historyMode: 'per-user',
+  });
+
+  if (nestedDirs.length === 0) {
+    return { rootDir: absRoot, consolidatedDirs: [], importedEvents: 0 };
+  }
+
+  let rootHasInit = readEvents(absRoot).events.some((e) => e.type === 'project.initialized');
+  let importedEvents = 0;
+  const consolidatedDirs: string[] = [];
+
+  for (const nestedAbs of nestedDirs) {
+    const prefix = toPosix(path.relative(absRoot, nestedAbs));
+    const { events } = readEvents(nestedAbs);
+    for (const ev of events) {
+      if (ev.type === 'project.initialized' && rootHasInit) {
+        continue;
+      }
+      if (ev.type === 'project.initialized') {
+        rootHasInit = true;
+      }
+      const remappedPayload = remapNestedPayload(ev.payload, prefix);
+      const draft: EventDraft = {
+        type: ev.type,
+        at: ev.at,
+        payload: remappedPayload,
+      };
+      transact(absRoot, ev.actor, () => [draft], { historyMode: 'per-user' });
+      importedEvents += 1;
+    }
+
+    const nestedStaging = path.join(nestedAbs, 'palimtex', 'staging');
+    if (fs.existsSync(nestedStaging)) {
+      fs.cpSync(nestedStaging, path.join(absRoot, 'palimtex', 'staging'), {
+        recursive: true,
+        force: false,
+      });
+    }
+    fs.rmSync(path.join(nestedAbs, 'palimtex'), { recursive: true, force: true });
+    consolidatedDirs.push(prefix);
+  }
+
+  return {
+    rootDir: absRoot,
+    consolidatedDirs,
+    importedEvents,
   };
 }
