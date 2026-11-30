@@ -68,6 +68,7 @@ export function buildSuggestionDecorations(
   comments: Comment[] = [],
   activeCommentId?: string | null,
   previewCommentRange?: PreviewCommentRange | null,
+  draftSelectionRange?: { from: number; to: number } | null,
 ): { decorationSet: DecorationSet; structuralBadges: StructuralBadgeSpec[] } {
   const decorations: Decoration[] = [];
   const structuralBadges: StructuralBadgeSpec[] = [];
@@ -78,7 +79,10 @@ export function buildSuggestionDecorations(
   const openComments = comments.filter(
     (c) => c.status !== 'resolved' && c.status !== 'superseded' && c.status !== 'deleted',
   );
-  if (pending.length === 0 && openComments.length === 0) {
+  const hasDraftSelection = Boolean(
+    draftSelectionRange && draftSelectionRange.to > draftSelectionRange.from,
+  );
+  if (pending.length === 0 && openComments.length === 0 && !hasDraftSelection) {
     return { decorationSet: DecorationSet.empty, structuralBadges };
   }
 
@@ -281,6 +285,34 @@ export function buildSuggestionDecorations(
             { side: 1, key: `cmt-end-${comment.commentId}` },
           ),
         );
+      }
+    }
+  }
+
+  if (proj && draftSelectionRange && draftSelectionRange.to > draftSelectionRange.from) {
+    const mappedDraft = resolveSourceRangeToPmRange(
+      proj,
+      draftSelectionRange.from,
+      draftSelectionRange.to,
+    );
+    if (mappedDraft && mappedDraft.to > mappedDraft.from) {
+      if (mappedDraft.inline) {
+        decorations.push(
+          Decoration.inline(mappedDraft.from, mappedDraft.to, {
+            class: 'palimtex-draft-selection',
+          }),
+        );
+      } else {
+        const targetBlock = blockRanges.find(
+          (b) => draftSelectionRange.from >= b.sourceFrom && draftSelectionRange.from <= b.sourceTo,
+        );
+        if (targetBlock) {
+          decorations.push(
+            Decoration.node(targetBlock.pos, targetBlock.end, {
+              class: 'palimtex-draft-selection',
+            }),
+          );
+        }
       }
     }
   }

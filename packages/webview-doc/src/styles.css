@@ -521,6 +521,12 @@ html,
   outline: 1px solid #818cf8;
 }
 
+.palimtex-draft-selection {
+  background: var(--vscode-editor-selectionBackground, rgba(59, 130, 246, 0.34));
+  border-bottom: 2px solid var(--vscode-focusBorder, #60a5fa);
+  border-radius: 2px;
+}
+
 .palimtex-comment-handle {
   display: inline-block;
   position: relative;
