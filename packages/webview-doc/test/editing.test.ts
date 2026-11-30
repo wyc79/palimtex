@@ -7,6 +7,7 @@ import {
   NativeEditingController,
   safeBackspace,
   safeDelete,
+  safeEnterCommand,
   toggleBoldCommand,
   toggleItalicCommand,
 } from '@palimtex/webview-doc';
@@ -202,5 +203,64 @@ describe('ProseMirror Native Editing mode (T2.3 / Experiment A)', () => {
     rawCtrl.setMode('reviewing');
     expect(rawCtrl.typeText('blocked')).toEqual([]);
     expect(rawCtrl.getSource()).not.toContain('blocked');
+  });
+
+  it('converts $10*a$ via inline math InputRule immediately without triggering on escaped \\$100 and keeps captions unsplit', () => {
+    const mathCtrl = new NativeEditingController({
+      relPath: 'math.tex',
+      source: 'Value ',
+      mode: 'editing',
+    });
+    const endPos = 1 + 'Value '.length;
+    mathCtrl.dispatch(
+      mathCtrl.getState().tr.setSelection(TextSelection.create(mathCtrl.getState().doc, endPos)),
+    );
+    mathCtrl.typeText('$10*a$');
+
+    let inlineMathRaw = '';
+    mathCtrl.getState().doc.descendants((node) => {
+      if (node.type.name === 'inline_math') {
+        inlineMathRaw = String(node.attrs.raw);
+        return false;
+      }
+      return true;
+    });
+    expect(inlineMathRaw).toBe('$10*a$');
+    expect(mathCtrl.getSource()).toBe('Value $10*a$');
+
+    // Escaped dollar price stays plain text
+    const priceCtrl = new NativeEditingController({
+      relPath: 'price.tex',
+      source: 'Cost ',
+      mode: 'editing',
+    });
+    priceCtrl.dispatch(
+      priceCtrl
+        .getState()
+        .tr.setSelection(TextSelection.create(priceCtrl.getState().doc, 1 + 'Cost '.length)),
+    );
+    priceCtrl.typeText('\\$100$');
+    let escapedMathCount = 0;
+    priceCtrl.getState().doc.descendants((node) => {
+      if (node.type.name === 'inline_math') escapedMathCount += 1;
+    });
+    expect(escapedMathCount).toBe(0);
+
+    // Enter inside caption_block never splits the caption node
+    const capDoc =
+      '\\begin{figure}[t]\n\\includegraphics{fig.png}\n\\caption{Caption sentence.}\n\\end{figure}\n';
+    const capCtrl = new NativeEditingController({
+      relPath: 'cap.tex',
+      source: capDoc,
+      mode: 'editing',
+    });
+    const capCursor = findTextCursor(capCtrl, 'Caption', true);
+    capCtrl.dispatch(
+      capCtrl.getState().tr.setSelection(TextSelection.create(capCtrl.getState().doc, capCursor)),
+    );
+    const enterRes = capCtrl.execCommand(safeEnterCommand);
+    expect(enterRes.handled).toBe(true);
+    expect(enterRes.ops).toEqual([]);
+    expect(capCtrl.getSource()).toBe(capDoc);
   });
 });

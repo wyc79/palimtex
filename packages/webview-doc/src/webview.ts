@@ -32,7 +32,6 @@ import {
   extractIncludeGraphicsPaths,
   parseLatexTable,
   prepareKatexLatex,
-  resolveCaptionCommentRange,
 } from './preview.js';
 import {
   type ProjectionResult,
@@ -235,42 +234,17 @@ interface RawBlockExtras {
   getCurrentRelPath: () => string;
   getInputContent: (rawTarget: string) => { relPath: string; text: string } | undefined;
   canEdit: () => boolean;
+  getEditFlushMs: () => number;
   onHidePopover: () => void;
-  onApplyCaption: (from: number, to: number, newCaption: string) => void;
+  onEditRawBlock: (from: number, to: number, newRaw: string, explanation: string) => void;
 }
 
-function wireCaptionCommentControls(opts: {
-  captionInput: HTMLTextAreaElement;
-  commentBtn: HTMLButtonElement;
-  getBlockRaw: () => string;
-  sourceFrom: number;
-  blockId: string;
-  onSubSelection: (range: SubSelectionRange) => void;
-}): void {
-  const emitCaptionRange = (useSelectionOnly: boolean) => {
-    const selStart = opts.captionInput.selectionStart ?? 0;
-    const selEnd = opts.captionInput.selectionEnd ?? 0;
-    if (useSelectionOnly && selEnd <= selStart) return;
-    const resolved = resolveCaptionCommentRange(
-      opts.sourceFrom,
-      opts.getBlockRaw(),
-      opts.captionInput.value,
-      selStart,
-      selEnd,
-    );
-    if (!resolved) return;
-    opts.onSubSelection({
-      from: resolved.from,
-      to: resolved.to,
-      exactText: resolved.exactText,
-      blockId: opts.blockId,
-      rect: opts.captionInput.getBoundingClientRect(),
-    });
-  };
-
-  opts.captionInput.addEventListener('mouseup', () => emitCaptionRange(true));
-  opts.captionInput.addEventListener('keyup', () => emitCaptionRange(true));
-  opts.commentBtn.addEventListener('click', () => emitCaptionRange(false));
+function hasProjectedInlineCaption(rawBlock: string): boolean {
+  const capSpan = extractBalancedCommandArgSpan(rawBlock, 'caption');
+  if (!capSpan) return false;
+  return !tokenizeInline(rawBlock.slice(capSpan.innerFrom, capSpan.innerTo), 0).some(
+    (t) => t.kind === 'comment',
+  );
 }
 
 function findActiveTableInput(
@@ -481,79 +455,23 @@ function createRawBlockNodeView(
 
   const renderedWrap = document.createElement('div');
   let hasVisualPreview = false;
+  let mathRawEditor: HTMLTextAreaElement | null = null;
+  let flushMathRaw: (() => void) | null = null;
 
-  const appendSeparatedCaptionSection = (labels: string[]) => {
-    const capSpan = extractBalancedCommandArgSpan(rawLatex, 'caption');
-    if (!capSpan) return;
-
-    const section = document.createElement('div');
-    section.className = 'palimtex-card-caption-section';
-
-    const grid = document.createElement('div');
-    grid.className = 'palimtex-figure-grid';
-
-    const capLabel = document.createElement('label');
-    capLabel.textContent = 'Caption';
-    const captionInput = document.createElement('textarea');
-    captionInput.rows = Math.min(8, Math.max(2, Math.ceil(Math.max(1, capSpan.arg.length) / 56)));
-    captionInput.value = capSpan.arg;
-    grid.append(capLabel, captionInput);
-
-    if (labels.length > 0) {
-      const lblLabel = document.createElement('label');
-      lblLabel.textContent = 'Label';
-      const lblReadonly = document.createElement('input');
-      lblReadonly.value = labels.join(', ');
-      lblReadonly.readOnly = true;
-      grid.append(lblLabel, lblReadonly);
-    }
-
-    const actions = document.createElement('div');
-    actions.className = 'palimtex-figure-actions';
-
-    const commentCapBtn = document.createElement('button');
-    commentCapBtn.type = 'button';
-    commentCapBtn.textContent = 'Comment Caption';
-
-    const applyCapBtn = document.createElement('button');
-    applyCapBtn.type = 'button';
-    applyCapBtn.textContent = 'Apply Caption';
-    applyCapBtn.disabled = true;
-
-    const initialNormCap = capSpan.arg.trim();
-    captionInput.addEventListener('input', () => {
-      autoResizeTextarea(captionInput);
-      extras.onHidePopover();
-      applyCapBtn.disabled = !extras.canEdit() || captionInput.value.trim() === initialNormCap;
-    });
-
-    wireCaptionCommentControls({
-      captionInput,
-      commentBtn: commentCapBtn,
-      getBlockRaw: () => rawLatex,
-      sourceFrom,
-      blockId: String(node.attrs.blockId ?? ''),
-      onSubSelection,
-    });
-
-    applyCapBtn.addEventListener('click', () => {
-      const nextCaption = captionInput.value.trim();
-      if (!extras.canEdit() || nextCaption === initialNormCap) return;
-      applyCapBtn.disabled = true;
-      extras.onApplyCaption(
-        sourceFrom + capSpan.innerFrom,
-        sourceFrom + capSpan.innerTo,
-        nextCaption,
-      );
-    });
-
-    actions.append(commentCapBtn, applyCapBtn);
-    section.append(grid, actions);
-    renderedWrap.appendChild(section);
-    queueMicrotask(() => autoResizeTextarea(captionInput));
+  const appendUnprojectedCaptionFallback = (captionText: string) => {
+    if (!captionText || hasProjectedInlineCaption(rawLatex)) return;
+    const cap = document.createElement('div');
+    cap.className = 'palimtex-caption';
+    renderRichLatexSnippet(cap, expandPreviewMacros(captionText));
+    renderedWrap.appendChild(cap);
   };
 
   if (previewKind === 'math') {
+    dom.classList.add('palimtex-math-block');
+    dom.dataset.relPath = extras.getCurrentRelPath();
+    dom.dataset.srcFrom = String(sourceFrom);
+    dom.dataset.srcTo = String(sourceFrom + rawLatex.length);
+
     const { html, labels } = renderKatexPrepared(rawLatex, true);
     badge.textContent =
       labels.length > 0
@@ -562,7 +480,79 @@ function createRawBlockNodeView(
     if (html) {
       hasVisualPreview = true;
       renderedWrap.className = 'palimtex-math-body';
+      renderedWrap.title = 'Click equation to comment · Use Show Raw to edit or select LaTeX';
       renderedWrap.innerHTML = html;
+      renderedWrap.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onSubSelection({
+          from: sourceFrom,
+          to: sourceFrom + rawLatex.length,
+          exactText: rawLatex,
+          blockId: String(node.attrs.blockId ?? ''),
+          rect: renderedWrap.getBoundingClientRect(),
+          previewLabel: `Equation [${sourceFrom}:${sourceFrom + rawLatex.length}]`,
+        });
+      });
+
+      const ta = document.createElement('textarea');
+      ta.className = 'palimtex-math-raw-editor';
+      ta.value = rawLatex;
+      ta.readOnly = !extras.canEdit();
+      ta.title = 'Edit raw LaTeX equation (auto-tracked) or highlight substring to comment';
+
+      let lastFlushed = rawLatex;
+      let mathTimer: ReturnType<typeof setTimeout> | null = null;
+      const doFlush = () => {
+        if (mathTimer) {
+          clearTimeout(mathTimer);
+          mathTimer = null;
+        }
+        if (!extras.canEdit()) return;
+        const nextVal = ta.value;
+        if (nextVal !== lastFlushed) {
+          lastFlushed = nextVal;
+          extras.onEditRawBlock(sourceFrom, sourceFrom + rawLatex.length, nextVal, 'Edit equation');
+        }
+      };
+      flushMathRaw = doFlush;
+
+      const emitMathSelection = () => {
+        const s = ta.selectionStart ?? 0;
+        const e = ta.selectionEnd ?? 0;
+        if (e <= s) return;
+        const selFrom = Math.min(sourceFrom + rawLatex.length, sourceFrom + s);
+        const selTo = Math.min(sourceFrom + rawLatex.length, Math.max(selFrom + 1, sourceFrom + e));
+        if (ta.value !== rawLatex) {
+          doFlush();
+        }
+        onSubSelection({
+          from: selFrom,
+          to: selTo,
+          exactText: ta.value.slice(s, e),
+          blockId: String(node.attrs.blockId ?? ''),
+          rect: ta.getBoundingClientRect(),
+        });
+      };
+
+      ta.addEventListener('keydown', (ke) => {
+        ke.stopPropagation();
+        if (ke.key === 'Enter' && (ke.metaKey || ke.ctrlKey)) {
+          ke.preventDefault();
+          doFlush();
+        }
+      });
+      ta.addEventListener('input', () => {
+        autoResizeTextarea(ta);
+        extras.onHidePopover();
+        if (!extras.canEdit()) return;
+        if (mathTimer) clearTimeout(mathTimer);
+        mathTimer = setTimeout(doFlush, extras.getEditFlushMs());
+      });
+      ta.addEventListener('blur', doFlush);
+      ta.addEventListener('mouseup', emitMathSelection);
+      ta.addEventListener('keyup', emitMathSelection);
+
+      mathRawEditor = ta;
     }
   } else if (parsedTable) {
     hasVisualPreview = true;
@@ -750,9 +740,12 @@ function createRawBlockNodeView(
       window.addEventListener('pointerup', handleUp, { once: true });
     });
 
-    appendSeparatedCaptionSection(parsedTable.labels);
+    if (parsedTable.caption) {
+      appendUnprojectedCaptionFallback(parsedTable.caption);
+    }
   } else if (previewKind === 'figure' && multiImgPaths.length > 0) {
     const labels = extractAllBalancedCommandArgs(rawLatex, 'label');
+    const caption = extractBalancedCommandArg(rawLatex, 'caption');
     badge.textContent =
       labels.length > 0 ? `${envName || 'figure'} · # ${labels.join(', ')}` : envName || 'figure';
     const previewBox = document.createElement('div');
@@ -772,7 +765,9 @@ function createRawBlockNodeView(
     if (anyLoaded) {
       hasVisualPreview = true;
       renderedWrap.appendChild(previewBox);
-      appendSeparatedCaptionSection(labels);
+      if (caption) {
+        appendUnprojectedCaptionFallback(caption);
+      }
     }
   }
 
@@ -781,16 +776,23 @@ function createRawBlockNodeView(
   }
 
   if (hasVisualPreview) {
+    const rawViewEl: HTMLElement = mathRawEditor ?? rawPre;
     let showingRaw = false;
-    rawPre.style.display = 'none';
+    rawViewEl.style.display = 'none';
     const toggleRawBtn = document.createElement('button');
     toggleRawBtn.type = 'button';
     toggleRawBtn.textContent = 'Show Raw';
     toggleRawBtn.addEventListener('click', () => {
       showingRaw = !showingRaw;
-      rawPre.style.display = showingRaw ? 'block' : 'none';
+      rawViewEl.style.display = showingRaw ? 'block' : 'none';
       renderedWrap.style.display = showingRaw ? 'none' : 'block';
       toggleRawBtn.textContent = showingRaw ? 'Show Preview' : 'Show Raw';
+      if (showingRaw && mathRawEditor) {
+        autoResizeTextarea(mathRawEditor);
+        mathRawEditor.focus();
+      } else if (!showingRaw && flushMathRaw) {
+        flushMathRaw();
+      }
     });
     if (includedRelPath) {
       const openIncludedBtn = document.createElement('button');
@@ -802,7 +804,7 @@ function createRawBlockNodeView(
       headerActions.append(toggleRawBtn, jumpBtn);
     }
     header.append(badge, headerActions);
-    dom.append(header, renderedWrap, rawPre);
+    dom.append(header, renderedWrap, rawViewEl);
   } else {
     headerActions.appendChild(jumpBtn);
     header.append(badge, headerActions);
@@ -837,8 +839,7 @@ function createFigureCardNodeView(
   ) => void,
   onJumpToSource: (offset: number) => void,
   extras: {
-    getBlockRaw: () => string;
-    onSubSelection: (range: SubSelectionRange) => void;
+    hasProjectedCaption: boolean;
     onHidePopover: () => void;
   },
 ): NodeView {
@@ -905,12 +906,15 @@ function createFigureCardNodeView(
   const widthInput = mkInputRow('Width', String(node.attrs.width ?? '\\linewidth'));
   const placeInput = mkInputRow('Placement', String(node.attrs.placement ?? 't'));
 
-  const capLabel = document.createElement('label');
-  capLabel.textContent = 'Caption';
-  const captionInput = document.createElement('textarea');
-  captionInput.rows = Math.min(8, Math.max(2, Math.ceil(Math.max(1, captionText.length) / 56)));
-  captionInput.value = captionText;
-  grid.append(capLabel, captionInput);
+  let captionInput: HTMLTextAreaElement | null = null;
+  if (!extras.hasProjectedCaption) {
+    const capLabel = document.createElement('label');
+    capLabel.textContent = 'Caption';
+    captionInput = document.createElement('textarea');
+    captionInput.rows = Math.min(8, Math.max(2, Math.ceil(Math.max(1, captionText.length) / 56)));
+    captionInput.value = captionText;
+    grid.append(capLabel, captionInput);
+  }
 
   const labelInput = mkInputRow('Label', String(node.attrs.label ?? ''));
 
@@ -918,14 +922,11 @@ function createFigureCardNodeView(
     imgInput.value.trim() !== initialNorm.imageRelPath ||
     (widthInput.value.trim() || '\\linewidth') !== initialNorm.width ||
     (placeInput.value.trim() || 't') !== initialNorm.placement ||
-    captionInput.value.trim() !== initialNorm.caption ||
+    (captionInput ? captionInput.value.trim() !== initialNorm.caption : false) ||
     labelInput.value.trim() !== initialNorm.label;
 
   const actions = document.createElement('div');
   actions.className = 'palimtex-figure-actions';
-  const commentCapBtn = document.createElement('button');
-  commentCapBtn.type = 'button';
-  commentCapBtn.textContent = 'Comment Caption';
   const applyBtn = document.createElement('button');
   applyBtn.type = 'button';
   applyBtn.textContent = 'Apply Figure';
@@ -934,23 +935,18 @@ function createFigureCardNodeView(
   const syncDirtyState = () => {
     applyBtn.disabled = !hasCardChanges();
   };
-  captionInput.addEventListener('input', () => {
-    autoResizeTextarea(captionInput);
-    extras.onHidePopover();
-    syncDirtyState();
-  });
+  if (captionInput) {
+    const capTa = captionInput;
+    capTa.addEventListener('input', () => {
+      autoResizeTextarea(capTa);
+      extras.onHidePopover();
+      syncDirtyState();
+    });
+    queueMicrotask(() => autoResizeTextarea(capTa));
+  }
   for (const inp of [imgInput, widthInput, placeInput, labelInput]) {
     inp.addEventListener('input', syncDirtyState);
   }
-
-  wireCaptionCommentControls({
-    captionInput,
-    commentBtn: commentCapBtn,
-    getBlockRaw: extras.getBlockRaw,
-    sourceFrom: Math.max(0, Number(node.attrs.sourceFrom ?? 0)),
-    blockId: String(node.attrs.blockId ?? ''),
-    onSubSelection: extras.onSubSelection,
-  });
 
   applyBtn.addEventListener('click', () => {
     if (!hasCardChanges()) return;
@@ -959,14 +955,13 @@ function createFigureCardNodeView(
       imageRelPath: imgInput.value.trim(),
       width: widthInput.value.trim() || '\\linewidth',
       placement: placeInput.value.trim() || 't',
-      caption: captionInput.value.trim(),
+      caption: captionInput ? captionInput.value.trim() : initialNorm.caption,
       ...(labelInput.value.trim() ? { label: labelInput.value.trim() } : {}),
     });
   });
-  actions.append(commentCapBtn, applyBtn);
+  actions.appendChild(applyBtn);
 
   dom.append(grid, actions);
-  queueMicrotask(() => autoResizeTextarea(captionInput));
 
   return {
     dom,
@@ -1190,10 +1185,22 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let editingCommentId: string | null = null;
   let previewCommentRange: PreviewCommentRange | null = null;
   let draggingHandle: { commentId: string; fixedEdge: number } | null = null;
+  let isPointerDraggingInEditor = false;
   let viewReady = false;
   let suggestingController: SuggestingController | null = null;
   let suggestFlushTimer: ReturnType<typeof setTimeout> | null = null;
   const ime = createImeCompositionGuard();
+
+  const renderSuggestionContent = (el: HTMLElement, text: string, isDisplayBlock: boolean) => {
+    if (isDisplayBlock) {
+      const { html } = renderKatexPrepared(text, true);
+      if (html) {
+        el.innerHTML = html;
+        return;
+      }
+    }
+    renderRichLatexSnippet(el, expandPreviewMacros(text));
+  };
 
   const showErrorBanner = (err: unknown) => {
     const msgText = err instanceof Error ? err.message : String(err);
@@ -1229,6 +1236,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
             activeCommentId,
             previewCommentRange,
             currentSelection ? { from: currentSelection.from, to: currentSelection.to } : null,
+            renderSuggestionContent,
           ).decorationSet;
         },
         apply(tr, oldSet, _oldState, newState) {
@@ -1243,6 +1251,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
               activeCommentId,
               previewCommentRange,
               currentSelection ? { from: currentSelection.from, to: currentSelection.to } : null,
+              renderSuggestionContent,
             ).decorationSet;
           }
           return oldSet.map(tr.mapping, tr.doc);
@@ -1365,39 +1374,48 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const openComments = currentComments.filter(
       (c) => c.status !== 'resolved' && c.status !== 'superseded' && c.status !== 'deleted',
     );
-    editorHost.querySelectorAll<HTMLElement>('.palimtex-table-cell').forEach((cell) => {
-      const cellRel = cell.dataset.relPath ?? currentRelPath;
-      const sf = Number(cell.dataset.srcFrom);
-      const st = Number(cell.dataset.srcTo);
-      const rf = Number(cell.dataset.rawFrom);
-      const rt = Number(cell.dataset.rawTo);
-      const cellFrom = st > sf ? sf : rf;
-      const cellTo = st > sf ? st : rt;
-      let hasAny = false;
-      let hasActive = false;
+    editorHost
+      .querySelectorAll<HTMLElement>('.palimtex-table-cell, .palimtex-math-block')
+      .forEach((cell) => {
+        const isMath = cell.classList.contains('palimtex-math-block');
+        const cellRel = cell.dataset.relPath ?? currentRelPath;
+        const sf = Number(cell.dataset.srcFrom);
+        const st = Number(cell.dataset.srcTo);
+        const rf = Number(cell.dataset.rawFrom);
+        const rt = Number(cell.dataset.rawTo);
+        const cellFrom = st > sf ? sf : rf;
+        const cellTo = st > sf ? st : rt;
+        let hasAny = false;
+        let hasActive = false;
 
-      if (Number.isFinite(cellFrom) && Number.isFinite(cellTo) && cellTo > cellFrom) {
-        for (const cmt of openComments) {
-          const cRel = cmt.anchor.current.relPath ?? cmt.anchor.historical.relPath;
-          if (cRel !== cellRel) continue;
-          const cFrom = cmt.anchor.current.from ?? cmt.anchor.historical.from;
-          const cTo = cmt.anchor.current.to ?? cmt.anchor.historical.to;
-          if (
-            typeof cFrom === 'number' &&
-            typeof cTo === 'number' &&
-            cTo > cellFrom &&
-            cFrom < cellTo
-          ) {
-            hasAny = true;
-            if (cmt.commentId === activeCommentId) {
-              hasActive = true;
+        if (Number.isFinite(cellFrom) && Number.isFinite(cellTo) && cellTo > cellFrom) {
+          for (const cmt of openComments) {
+            const cRel = cmt.anchor.current.relPath ?? cmt.anchor.historical.relPath;
+            if (cRel !== cellRel) continue;
+            const cFrom = cmt.anchor.current.from ?? cmt.anchor.historical.from;
+            const cTo = cmt.anchor.current.to ?? cmt.anchor.historical.to;
+            if (
+              typeof cFrom === 'number' &&
+              typeof cTo === 'number' &&
+              cTo > cellFrom &&
+              cFrom < cellTo
+            ) {
+              hasAny = true;
+              if (cmt.commentId === activeCommentId) {
+                hasActive = true;
+              }
             }
           }
         }
-      }
-      cell.classList.toggle('palimtex-table-cell-commented', hasAny);
-      cell.classList.toggle('palimtex-table-cell-commented-active', hasActive);
-    });
+        cell.classList.toggle(
+          isMath ? 'palimtex-math-block-commented' : 'palimtex-table-cell-commented',
+          hasAny,
+        );
+        cell.classList.toggle(
+          isMath ? 'palimtex-math-block-commented-active' : 'palimtex-table-cell-commented-active',
+          hasActive,
+        );
+      });
   };
 
   const focusRevisionInEditor = (revisionId: string) => {
@@ -1700,7 +1718,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
         const match =
           editorHost.querySelector<HTMLElement>(
             `[data-comment-id="${CSS.escape(cmt.commentId)}"]`,
-          ) ?? editorHost.querySelector<HTMLElement>('.palimtex-table-cell-commented-active');
+          ) ??
+          editorHost.querySelector<HTMLElement>(
+            '.palimtex-table-cell-commented-active, .palimtex-math-block-commented-active',
+          );
         if (match) {
           match.scrollIntoView({ behavior: 'smooth', block: 'center' });
           match.classList.add('palimtex-rev-focus');
@@ -1733,6 +1754,30 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
   };
 
+  const positionPopoverSmart = (anchorRect: {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+  }) => {
+    popover.style.visibility = 'hidden';
+    popover.style.display = 'flex';
+    const popW = Math.max(260, popover.offsetWidth || 300);
+    const popH = Math.max(110, popover.offsetHeight || 140);
+
+    let left = anchorRect.right + 8;
+    if (left + popW > window.innerWidth - 12) {
+      left = Math.max(12, window.innerWidth - popW - 12);
+    }
+    let top = anchorRect.bottom + 10;
+    if (top + popH > window.innerHeight - 12) {
+      top = Math.max(48, anchorRect.top - popH - 10);
+    }
+    popover.style.left = `${left}px`;
+    popover.style.top = `${top}px`;
+    popover.style.visibility = 'visible';
+  };
+
   const openSubSelectionPopover = (range: SubSelectionRange) => {
     const targetRel = range.relPath ?? currentRelPath;
     if (!targetRel) return;
@@ -1752,9 +1797,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       const filePrefix = targetRel !== currentRelPath ? `${targetRel.split('/').pop()} ` : '';
       popPreview.textContent = `${filePrefix}[${range.from}:${range.to}] ${range.exactText}`;
     }
-    popover.style.left = `${Math.max(12, Math.min(window.innerWidth - 330, range.rect.left))}px`;
-    popover.style.top = `${Math.max(48, Math.min(window.innerHeight - 220, range.rect.bottom + 8))}px`;
-    popover.style.display = 'flex';
+    positionPopoverSmart(range.rect);
   };
 
   const updatePopoverFromSelection = (editorView: EditorView) => {
@@ -1784,15 +1827,32 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
     popPreview.textContent = `[${resolved.from}:${resolved.to}] ${resolved.exactText}`;
 
+    let anchorRect: { left: number; right: number; top: number; bottom: number } | null = null;
     try {
-      const coords = editorView.coordsAtPos(sel.from);
-      popover.style.left = `${Math.max(12, Math.min(window.innerWidth - 330, coords.left))}px`;
-      popover.style.top = `${Math.max(48, Math.min(window.innerHeight - 220, coords.bottom + 8))}px`;
+      const domSel = window.getSelection();
+      if (domSel && !domSel.isCollapsed && domSel.rangeCount > 0) {
+        const r = domSel.getRangeAt(0);
+        if (editorHost.contains(r.startContainer) && editorHost.contains(r.endContainer)) {
+          const rect = r.getBoundingClientRect();
+          if (rect.width > 0 || rect.height > 0) {
+            anchorRect = rect;
+          }
+        }
+      }
+      if (!anchorRect) {
+        const c1 = editorView.coordsAtPos(sel.from);
+        const c2 = editorView.coordsAtPos(sel.to);
+        anchorRect = {
+          left: Math.min(c1.left, c2.left),
+          right: Math.max(c1.right, c2.right),
+          top: Math.min(c1.top, c2.top),
+          bottom: Math.max(c1.bottom, c2.bottom),
+        };
+      }
     } catch {
-      popover.style.left = '24px';
-      popover.style.top = '80px';
+      anchorRect = { left: 24, right: 200, top: 64, bottom: 80 };
     }
-    popover.style.display = 'flex';
+    positionPopoverSmart(anchorRect);
   };
 
   const view = new EditorView(editorHost, {
@@ -1808,8 +1868,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
       label_chip: (n) => createInlineAtomNodeView(n, 'palimtex-chip-label'),
       protected_macro: (n) => createInlineAtomNodeView(n, 'palimtex-chip-macro'),
       escape_char: (n) => createInlineAtomNodeView(n, 'palimtex-chip-escape'),
-      figure_block: (n) =>
-        createFigureCardNodeView(
+      figure_block: (n) => {
+        const sf = Math.max(0, Number(n.attrs.sourceFrom ?? 0));
+        const st = Math.max(sf, Number(n.attrs.sourceTo ?? sf));
+        const rawBlock = currentSource.slice(sf, st) || String(n.attrs.rawLatex ?? '');
+        return createFigureCardNodeView(
           n,
           (rawPath) => currentImageUris[rawPath],
           (blockFrom, blockTo, spec) => {
@@ -1825,15 +1888,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
             vscode?.postMessage({ type: 'source.jumpToOffset', relPath: currentRelPath, offset });
           },
           {
-            getBlockRaw: () => {
-              const sf = Math.max(0, Number(n.attrs.sourceFrom ?? 0));
-              const st = Math.max(sf, Number(n.attrs.sourceTo ?? sf));
-              return currentSource.slice(sf, st) || String(n.attrs.rawLatex ?? '');
-            },
-            onSubSelection: openSubSelectionPopover,
+            hasProjectedCaption: hasProjectedInlineCaption(rawBlock),
             onHidePopover: hidePopover,
           },
-        ),
+        );
+      },
       raw_latex_block: (n) =>
         createRawBlockNodeView(
           n,
@@ -1849,20 +1908,21 @@ export function mountDocumentWebview(container: HTMLElement): void {
             getCurrentRelPath: () => currentRelPath,
             getInputContent: (rawTarget) => currentInputContents[rawTarget],
             canEdit: () => currentMode !== 'reviewing',
+            getEditFlushMs: () => (currentMode === 'editing' ? 600 : 1200),
             onHidePopover: hidePopover,
-            onApplyCaption: (from, to, newCaption) => {
+            onEditRawBlock: (from, to, newRaw, explanation) => {
               if (!currentRelPath) return;
               flushSuggestingNow();
               try {
-                const kind = newCaption === '' ? 'delete' : from === to ? 'insert' : 'replace';
-                const op = makeOp(currentSource, currentRelPath, from, to, newCaption, kind);
+                const kind = newRaw === '' ? 'delete' : from === to ? 'insert' : 'replace';
+                const op = makeOp(currentSource, currentRelPath, from, to, newRaw, kind);
                 if (currentMode === 'editing') {
                   vscode?.postMessage({ type: 'edit.applyOps', ops: [op] });
                 } else if (currentMode === 'suggesting') {
                   vscode?.postMessage({
                     type: 'suggest.propose',
-                    batchName: `Update table caption in ${currentRelPath}`,
-                    revisions: [{ sourceOps: [op], explanation: 'Update caption' }],
+                    batchName: `${explanation} in ${currentRelPath}`,
+                    revisions: [{ sourceOps: [op], explanation }],
                   });
                 }
               } catch (err) {
@@ -1907,7 +1967,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
       }
 
       if (tr.selectionSet && !tr.docChanged) {
-        updatePopoverFromSelection(view);
+        if (!isPointerDraggingInEditor) {
+          updatePopoverFromSelection(view);
+        }
       } else if (tr.docChanged) {
         hidePopover();
       }
@@ -1976,8 +2038,20 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   // Comment highlight selection + draggable range handle listeners
   editorHost.addEventListener('pointerdown', (e: PointerEvent) => {
-    const handle = (e.target as HTMLElement).closest<HTMLElement>('.palimtex-comment-handle');
-    if (!handle) return;
+    const targetEl = e.target as HTMLElement | null;
+    const handle = targetEl?.closest<HTMLElement>('.palimtex-comment-handle');
+    if (!handle) {
+      if (
+        e.button === 0 &&
+        !targetEl?.closest(
+          '.palimtex-table-cell, .palimtex-math-body, .palimtex-math-raw-editor, button, input, textarea',
+        )
+      ) {
+        isPointerDraggingInEditor = true;
+        hidePopover();
+      }
+      return;
+    }
     const commentId = handle.dataset.commentId;
     const side = handle.dataset.handleSide;
     if (!commentId || (side !== 'start' && side !== 'end')) return;
@@ -2029,6 +2103,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
   });
 
   window.addEventListener('pointerup', () => {
+    if (isPointerDraggingInEditor) {
+      isPointerDraggingInEditor = false;
+      requestAnimationFrame(() => updatePopoverFromSelection(view));
+    }
     if (!draggingHandle) return;
     const drag = draggingHandle;
     const nextRange = previewCommentRange;

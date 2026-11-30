@@ -104,6 +104,33 @@ export const palimtexSchema = new Schema({
         ];
       },
     },
+    caption_block: {
+      group: 'block',
+      content: 'inline*',
+      defining: true,
+      isolating: true,
+      attrs: {
+        blockId: { default: '' },
+        parentKind: { default: 'figure' },
+        parentLabel: { default: '' },
+        sourceFrom: { default: -1 },
+        sourceTo: { default: -1 },
+      },
+      parseDOM: [{ tag: 'div.palimtex-caption-block' }],
+      toDOM(node) {
+        const label = String(node.attrs.parentLabel ?? '');
+        return [
+          'div',
+          {
+            class: 'palimtex-caption-block',
+            'data-block-id': String(node.attrs.blockId ?? ''),
+            'data-caption-kind': String(node.attrs.parentKind ?? 'figure'),
+            ...(label ? { 'data-caption-label': label } : {}),
+          },
+          0,
+        ];
+      },
+    },
     raw_latex_block: {
       group: 'block',
       atom: true,

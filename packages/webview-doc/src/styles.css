@@ -351,9 +351,73 @@ html,
   gap: 6px;
 }
 
+.palimtex-math-block {
+  border-color: rgba(139, 92, 246, 0.48);
+  border-left: 3px solid #8b5cf6;
+  background: rgba(139, 92, 246, 0.06);
+}
+
+.palimtex-math-block-commented {
+  background: rgba(234, 179, 8, 0.14);
+  box-shadow: inset 0 -2px 0 rgba(234, 179, 8, 0.72);
+}
+
+.palimtex-math-block-commented-active {
+  background: rgba(234, 179, 8, 0.24);
+  outline: 1.5px solid rgba(234, 179, 8, 0.9);
+}
+
 .palimtex-math-body {
   overflow-x: auto;
-  padding: 4px 0;
+  padding: 6px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.palimtex-math-body:hover {
+  background: rgba(139, 92, 246, 0.09);
+}
+
+.palimtex-math-raw-editor {
+  width: 100%;
+  min-height: 54px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  line-height: 1.45;
+  box-sizing: border-box;
+  color: var(--vscode-input-foreground, inherit);
+  background: var(--vscode-input-background, rgba(128, 128, 128, 0.12));
+  border: 1px solid rgba(139, 92, 246, 0.45);
+  border-radius: 4px;
+  padding: 6px 8px;
+  resize: vertical;
+}
+
+.palimtex-caption-block {
+  position: relative;
+  margin: -11px 0 10px;
+  padding: 8px 12px 10px;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.32));
+  border-top: 1px dashed var(--vscode-panel-border, rgba(128, 128, 128, 0.36));
+  border-radius: 0 0 6px 6px;
+  background: var(--vscode-editorWidget-background, rgba(128, 128, 128, 0.06));
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.palimtex-caption-block::before {
+  content: 'Caption';
+  display: inline-block;
+  margin-right: 8px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: rgba(59, 130, 246, 0.14);
+  color: var(--vscode-textLink-foreground, #60a5fa);
+  vertical-align: baseline;
 }
 
 .palimtex-table-wrap {
@@ -473,6 +537,32 @@ html,
 .palimtex-rev-conflict {
   background: rgba(245, 158, 11, 0.25);
   border-bottom: 2px dashed #f59e0b;
+}
+
+.palimtex-rev-eq-block {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(139, 92, 246, 0.55);
+  border-left: 3px solid #22c55e;
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.12), rgba(34, 197, 94, 0.08));
+  overflow-x: auto;
+}
+
+.palimtex-rev-eq-block.palimtex-rev-eq-clean {
+  border-left-color: #10b981;
+}
+
+.palimtex-rev-eq-head {
+  font-size: 11px;
+  font-weight: 600;
+  margin-bottom: 4px;
+  color: #c4b5fd;
+}
+
+.palimtex-rev-eq-body {
+  overflow-x: auto;
+  padding: 2px 0;
 }
 
 .palimtex-rev-hidden {

@@ -34,24 +34,92 @@ function badgeLabelForKind(kind: SourceOpKind): string {
   }
 }
 
+const DISPLAY_EQUATION_RE =
+  /\\begin\s*\{(equation|align|gather|multline|eqnarray|flalign|alignat)\*?\}|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]/;
+
+/**
+ * Return `true` when `text` contains a LaTeX display equation environment or `$$...$$` / `\[...\]` block.
+ */
+export function isDisplayEquationLatex(text: string): boolean {
+  return DISPLAY_EQUATION_RE.test(text);
+}
+
+export type SuggestionContentRenderer = (
+  el: HTMLElement,
+  text: string,
+  isDisplayBlock: boolean,
+) => void;
+
+function createEquationSuggestionCard(
+  revisionId: string,
+  text: string,
+  viewMode: ViewMode,
+  isConflict: boolean,
+  explanation: string,
+  renderSuggestionContent?: SuggestionContentRenderer,
+): HTMLElement {
+  const card = document.createElement('div');
+  card.className = [
+    'palimtex-rev-eq-block',
+    viewMode === 'clean_proposed' ? 'palimtex-rev-eq-clean' : '',
+    isConflict ? 'palimtex-rev-conflict' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  card.dataset.revisionId = revisionId;
+  card.title = explanation ? `${revisionId}: ${explanation}` : revisionId;
+
+  const head = document.createElement('div');
+  head.className = 'palimtex-rev-eq-head';
+  head.textContent = `${viewMode === 'clean_proposed' ? 'Proposed Equation' : 'Suggested Equation'} · ${revisionId}`;
+
+  const body = document.createElement('div');
+  body.className = 'palimtex-rev-eq-body';
+  if (renderSuggestionContent) {
+    renderSuggestionContent(body, text, true);
+  } else {
+    body.textContent = text;
+  }
+
+  card.append(head, body);
+  return card;
+}
+
 function createInsertionWidget(
   revisionId: string,
   text: string,
   className: string,
+  viewMode: ViewMode,
+  isConflict: boolean,
   explanation: string,
+  renderSuggestionContent?: SuggestionContentRenderer,
 ): HTMLElement {
+  if (isDisplayEquationLatex(text)) {
+    return createEquationSuggestionCard(
+      revisionId,
+      text,
+      viewMode,
+      isConflict,
+      explanation,
+      renderSuggestionContent,
+    );
+  }
   const span = document.createElement('span');
   span.className = className;
   span.dataset.revisionId = revisionId;
   span.title = explanation ? `${revisionId}: ${explanation}` : revisionId;
-  span.textContent = text;
+  if (renderSuggestionContent) {
+    renderSuggestionContent(span, text, false);
+  } else {
+    span.textContent = text;
+  }
   return span;
 }
 
 /**
  * Pure helper creating Word/Docs-style inline Track Changes decorations (`palimtex-rev-del`,
- * `palimtex-rev-ins`, `palimtex-rev-hidden`, `palimtex-rev-clean-ins`) and structural badges
- * for active (`draft`, `pending`, `conflicting`) revisions.
+ * `palimtex-rev-ins`, `palimtex-rev-hidden`, `palimtex-rev-clean-ins`), proposed equation cards,
+ * and structural badges for active (`draft`, `pending`, `conflicting`) revisions.
  */
 export interface PreviewCommentRange {
   commentId: string;
@@ -69,6 +137,7 @@ export function buildSuggestionDecorations(
   activeCommentId?: string | null,
   previewCommentRange?: PreviewCommentRange | null,
   draftSelectionRange?: { from: number; to: number } | null,
+  renderSuggestionContent?: SuggestionContentRenderer,
 ): { decorationSet: DecorationSet; structuralBadges: StructuralBadgeSpec[] } {
   const decorations: Decoration[] = [];
   const structuralBadges: StructuralBadgeSpec[] = [];
@@ -86,7 +155,14 @@ export function buildSuggestionDecorations(
     return { decorationSet: DecorationSet.empty, structuralBadges };
   }
 
-  const blockRanges: Array<{ pos: number; end: number; sourceFrom: number; sourceTo: number }> = [];
+  const blockRanges: Array<{
+    pos: number;
+    end: number;
+    sourceFrom: number;
+    sourceTo: number;
+    isCaption: boolean;
+    isMathBlock: boolean;
+  }> = [];
   doc.forEach((node, offset) => {
     const sourceFrom = Number(node.attrs.sourceFrom ?? -1);
     const sourceTo = Number(node.attrs.sourceTo ?? -1);
@@ -96,6 +172,8 @@ export function buildSuggestionDecorations(
         end: offset + node.nodeSize,
         sourceFrom,
         sourceTo,
+        isCaption: node.type.name === 'caption_block',
+        isMathBlock: node.type.name === 'raw_latex_block' && node.attrs.previewKind === 'math',
       });
     }
   });
@@ -106,7 +184,9 @@ export function buildSuggestionDecorations(
       if (relPath && op.relPath !== relPath) continue;
 
       const targetBlock =
-        blockRanges.find((b) => op.from >= b.sourceFrom && op.from <= b.sourceTo) ?? blockRanges[0];
+        blockRanges.find((b) => b.isCaption && op.from >= b.sourceFrom && op.to <= b.sourceTo) ??
+        blockRanges.find((b) => op.from >= b.sourceFrom && op.from <= b.sourceTo) ??
+        blockRanges[0];
       if (!targetBlock) continue;
 
       if (STRUCTURAL_KINDS.has(op.kind)) {
@@ -170,7 +250,10 @@ export function buildSuggestionDecorations(
                     isConflict
                       ? 'palimtex-rev-clean-ins palimtex-rev-conflict'
                       : 'palimtex-rev-clean-ins',
+                    viewMode,
+                    isConflict,
                     rev.explanation,
+                    renderSuggestionContent,
                   ),
                 { side: 1, key: `clean-ins-${rev.revisionId}-${op.opId}` },
               ),
@@ -195,7 +278,10 @@ export function buildSuggestionDecorations(
                     rev.revisionId,
                     op.replacement,
                     isConflict ? 'palimtex-rev-ins palimtex-rev-conflict' : 'palimtex-rev-ins',
+                    viewMode,
+                    isConflict,
                     rev.explanation,
+                    renderSuggestionContent,
                   ),
                 { side: 1, key: `redline-ins-${rev.revisionId}-${op.opId}` },
               ),
@@ -216,6 +302,26 @@ export function buildSuggestionDecorations(
           'data-revision-id': rev.revisionId,
         }),
       );
+      if (
+        (targetBlock.isMathBlock || isDisplayEquationLatex(op.replacement)) &&
+        op.replacement.trim().length > 0
+      ) {
+        decorations.push(
+          Decoration.widget(
+            targetBlock.end,
+            () =>
+              createEquationSuggestionCard(
+                rev.revisionId,
+                op.replacement,
+                viewMode,
+                isConflict,
+                rev.explanation,
+                renderSuggestionContent,
+              ),
+            { side: 1, key: `eq-block-${rev.revisionId}-${op.opId}` },
+          ),
+        );
+      }
     }
   }
 

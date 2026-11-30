@@ -221,12 +221,20 @@ function collectBlockInfos(proj: ProjectionResult): ProjectedBlockInfo[] {
   return blockInfos;
 }
 
+function isInlineTextBlock(node: PMNode): boolean {
+  return (
+    node.type.name === 'paragraph' ||
+    node.type.name === 'heading' ||
+    node.type.name === 'caption_block'
+  );
+}
+
 function mapPmPosInBlock(block: ProjectedBlockInfo, pmPos: number, isEnd: boolean): number {
   const { node, entry, end } = block;
   if (node.type.name === 'figure_block' || node.type.name === 'raw_latex_block') {
     return isEnd && pmPos >= end ? entry.contentTo : entry.contentFrom;
   }
-  if (node.type.name === 'paragraph' || node.type.name === 'heading') {
+  if (isInlineTextBlock(node)) {
     const innerStart = block.pos + 1;
     const prefixLen = node.type.name === 'heading' ? headingPrefixLen(node) : 0;
     const rel = Math.max(0, Math.min(pmPos - innerStart, node.content.size));
@@ -285,7 +293,7 @@ export function resolveSelectionToSourceRange(
 
   if (startBlock.entry.blockId === endBlock.entry.blockId) {
     const { node, entry, pos } = startBlock;
-    if (node.type.name === 'paragraph' || node.type.name === 'heading') {
+    if (isInlineTextBlock(node)) {
       const innerStart = pos + 1;
       const prefixLen = node.type.name === 'heading' ? headingPrefixLen(node) : 0;
       const relFrom = Math.max(0, Math.min(normFrom - innerStart, node.content.size));
@@ -463,10 +471,22 @@ export function resolveSourceRangeToPmRange(
   if (blockInfos.length === 0) return null;
 
   const startBlock =
+    blockInfos.find(
+      (b) =>
+        b.node.type.name === 'caption_block' &&
+        normFrom >= b.entry.contentFrom &&
+        normFrom <= b.entry.contentTo,
+    ) ??
     blockInfos.find((b) => normFrom >= b.entry.block.from && normFrom <= b.entry.block.to) ??
     blockInfos.find((b) => normFrom < b.entry.block.from) ??
     blockInfos[blockInfos.length - 1]!;
   const endBlock =
+    blockInfos.find(
+      (b) =>
+        b.node.type.name === 'caption_block' &&
+        normTo >= b.entry.contentFrom &&
+        normTo <= b.entry.contentTo,
+    ) ??
     blockInfos.find((b) => normTo >= b.entry.block.from && normTo <= b.entry.block.to) ??
     startBlock;
 
@@ -476,7 +496,7 @@ export function resolveSourceRangeToPmRange(
     isEnd: boolean,
   ): number => {
     const { node, entry, pos, end } = block;
-    if (node.type.name === 'paragraph' || node.type.name === 'heading') {
+    if (isInlineTextBlock(node)) {
       const prefixLen = node.type.name === 'heading' ? headingPrefixLen(node) : 0;
       const serIdx = origOffsetToSerIdx(entry, offset, prefixLen);
       const rel = resolveSerializedIndexToInlinePmOffset(node, prefixLen, serIdx, isEnd);
@@ -485,10 +505,7 @@ export function resolveSourceRangeToPmRange(
     return isEnd && offset >= entry.contentTo ? end : pos;
   };
 
-  if (
-    startBlock.entry.blockId === endBlock.entry.blockId &&
-    (startBlock.node.type.name === 'paragraph' || startBlock.node.type.name === 'heading')
-  ) {
+  if (startBlock.entry.blockId === endBlock.entry.blockId && isInlineTextBlock(startBlock.node)) {
     const pmFrom = mapOffsetInBlock(startBlock, normFrom, false);
     const pmTo = Math.max(pmFrom, mapOffsetInBlock(startBlock, normTo, true));
     return { from: pmFrom, to: pmTo, inline: true };

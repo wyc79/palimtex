@@ -8,7 +8,7 @@ import {
   partition,
   tokenizeInline,
 } from '@palimtex/core/browser';
-import { extractBalancedCommandArg } from './preview.js';
+import { extractBalancedCommandArg, extractBalancedCommandArgSpan } from './preview.js';
 import { palimtexSchema } from './schema.js';
 
 export interface ProjectedBlockEntry {
@@ -409,6 +409,7 @@ export function serializeBlockNode(node: PMNode): string {
       return `\\${cmd}${star}{${serializeInlineNodes(node)}}`;
     }
     case 'paragraph':
+    case 'caption_block':
       return serializeInlineNodes(node);
     case 'bullet_list':
     case 'ordered_list': {
@@ -538,6 +539,66 @@ export function projectLatexToDoc(source: string): ProjectionResult {
     nodes.push(node);
     entries.push(entry);
     entryById.set(blockId, entry);
+
+    const hasCaptionParent =
+      node.type.name === 'figure_block' ||
+      (node.type.name === 'raw_latex_block' &&
+        (node.attrs.previewKind === 'table' || node.attrs.previewKind === 'figure'));
+    if (hasCaptionParent) {
+      const capSpan = extractBalancedCommandArgSpan(content, 'caption');
+      if (capSpan) {
+        const capAbsFrom = contentFrom + capSpan.innerFrom;
+        const capAbsTo = contentFrom + capSpan.innerTo;
+        const capInner = content.slice(capSpan.innerFrom, capSpan.innerTo);
+        const capOffsetMap: number[] = [];
+        const capInline = inlineTokensToPMNodes(capInner, capAbsFrom, [], capOffsetMap);
+        if (!capInline.hasComment) {
+          const parentKind =
+            node.type.name === 'figure_block' || node.attrs.previewKind === 'figure'
+              ? 'figure'
+              : 'table';
+          const parentLabel = String(
+            node.attrs.label || extractBalancedCommandArg(content, 'label') || '',
+          );
+          const capBlockId = `${blockId}-cap`;
+          const capNode = palimtexSchema.nodes.caption_block.create(
+            {
+              blockId: capBlockId,
+              parentKind,
+              parentLabel,
+              sourceFrom: capAbsFrom,
+              sourceTo: capAbsTo,
+            },
+            capInline.nodes,
+          );
+          const capSerialized = serializeBlockNode(capNode);
+          let finalMap = capOffsetMap;
+          if (finalMap.length !== capSerialized.length) {
+            finalMap = [];
+            for (let i = 0; i < capSerialized.length; i++) {
+              finalMap.push(Math.min(capAbsTo, capAbsFrom + i));
+            }
+          }
+          const capEntry: ProjectedBlockEntry = {
+            blockId: capBlockId,
+            block: {
+              ...block,
+              from: capAbsFrom,
+              to: capAbsTo,
+            },
+            contentFrom: capAbsFrom,
+            contentTo: capAbsTo,
+            trailingEol: '',
+            initialJson: JSON.stringify(capNode.toJSON()),
+            initialSerialized: capSerialized,
+            offsetMap: finalMap,
+          };
+          nodes.push(capNode);
+          entries.push(capEntry);
+          entryById.set(capBlockId, capEntry);
+        }
+      }
+    }
   }
 
   let isEmptyPlaceholder = false;
@@ -643,6 +704,9 @@ export function diffProjectedBlocksToSourceOps(
   }
 
   const ops: SourceOp[] = [];
+  const deletedRanges: Array<[number, number]> = [];
+  const coveredByDeletedRange = (from: number, to: number) =>
+    deletedRanges.some(([df, dt]) => from >= df && to <= dt);
   let prevIdx = 0;
   let nextIdx = 0;
 
@@ -686,6 +750,8 @@ export function diffProjectedBlocksToSourceOps(
         prevNext &&
         prevEntry.block.kind === 'paragraph' &&
         prevNext.block.kind === 'paragraph' &&
+        !prevEntry.blockId.endsWith('-cap') &&
+        !prevNext.blockId.endsWith('-cap') &&
         (!afterMerged || String(afterMerged.attrs.blockId ?? '') !== prevNext.blockId)
       ) {
         const serialized = serializeBlockNode(nextNode);
@@ -730,7 +796,16 @@ export function diffProjectedBlocksToSourceOps(
       }
 
       // Deletion of prevEntry
-      const delEnd = prevNext ? prevNext.contentFrom : prevEntry.block.to;
+      if (
+        prevEntry.blockId.endsWith('-cap') &&
+        coveredByDeletedRange(prevEntry.contentFrom, prevEntry.contentTo)
+      ) {
+        prevIdx += 1;
+        continue;
+      }
+      const delEnd =
+        prevNext && !prevNext.blockId.endsWith('-cap') ? prevNext.contentFrom : prevEntry.block.to;
+      deletedRanges.push([prevEntry.contentFrom, delEnd]);
       ops.push(makeOp(originalSource, relPath, prevEntry.contentFrom, delEnd, '', 'delete'));
       prevIdx += 1;
       continue;
@@ -757,8 +832,16 @@ export function diffProjectedBlocksToSourceOps(
     }
 
     if (prevEntry && !nextNode) {
+      if (
+        prevEntry.blockId.endsWith('-cap') &&
+        coveredByDeletedRange(prevEntry.contentFrom, prevEntry.contentTo)
+      ) {
+        prevIdx += 1;
+        continue;
+      }
       const prevBefore = prevResult.entries[prevIdx - 1];
       const delFrom = prevBefore ? prevBefore.contentTo : prevEntry.contentFrom;
+      deletedRanges.push([delFrom, prevEntry.contentTo]);
       ops.push(makeOp(originalSource, relPath, delFrom, prevEntry.contentTo, '', 'delete'));
       prevIdx += 1;
     }
