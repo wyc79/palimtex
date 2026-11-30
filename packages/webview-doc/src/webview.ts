@@ -102,7 +102,96 @@ function appendPreviewTextSegment(target: HTMLElement, raw: string): void {
   }
 }
 
-function renderRichLatexSnippet(target: HTMLElement, text: string): void {
+function extractCommandArgs(raw: string, command: string): string[] {
+  const m = new RegExp(`^\\\\${command}\\*?`).exec(raw.trim());
+  if (!m) return [];
+  let i = m[0].length;
+  const trimmed = raw.trim();
+  const args: string[] = [];
+  while (i < trimmed.length) {
+    while (i < trimmed.length && /\s/.test(trimmed[i]!)) i += 1;
+    if (trimmed[i] === '[') {
+      let depth = 1;
+      i += 1;
+      while (i < trimmed.length && depth > 0) {
+        if (trimmed[i] === '[' && trimmed[i - 1] !== '\\') depth += 1;
+        else if (trimmed[i] === ']' && trimmed[i - 1] !== '\\') depth -= 1;
+        i += 1;
+      }
+      continue;
+    }
+    if (trimmed[i] !== '{') break;
+    i += 1;
+    const start = i;
+    let depth = 1;
+    while (i < trimmed.length && depth > 0) {
+      if (trimmed[i] === '{' && trimmed[i - 1] !== '\\') depth += 1;
+      else if (trimmed[i] === '}' && trimmed[i - 1] !== '\\') depth -= 1;
+      if (depth > 0) i += 1;
+    }
+    args.push(trimmed.slice(start, i));
+    i += 1;
+  }
+  return args;
+}
+
+function renderProtectedMacro(el: HTMLElement, command: string, raw: string): boolean {
+  const cmd = (command || (/^\\([A-Za-z@]+)/.exec(raw.trim())?.[1] ?? '')).replace(/\*$/, '');
+  if (!cmd) return false;
+
+  if (cmd === 'texttt' || cmd === 'code') {
+    const arg = extractBalancedCommandArg(raw, cmd);
+    if (arg === null) return false;
+    el.classList.add('palimtex-inline-code');
+    renderRichLatexSnippet(el, arg, true);
+    return true;
+  }
+  if (cmd === 'textsc') {
+    const arg = extractBalancedCommandArg(raw, cmd);
+    if (arg === null) return false;
+    el.classList.add('palimtex-inline-smallcaps');
+    renderRichLatexSnippet(el, arg);
+    return true;
+  }
+  if (cmd === 'underline') {
+    const arg = extractBalancedCommandArg(raw, cmd);
+    if (arg === null) return false;
+    el.classList.add('palimtex-inline-underline');
+    renderRichLatexSnippet(el, arg);
+    return true;
+  }
+  if (cmd === 'textsf' || cmd === 'textrm' || cmd === 'textnormal' || cmd === 'text') {
+    const arg = extractBalancedCommandArg(raw, cmd);
+    if (arg === null) return false;
+    el.classList.add('palimtex-inline-text');
+    renderRichLatexSnippet(el, arg);
+    return true;
+  }
+  if (cmd === 'url') {
+    const arg = extractBalancedCommandArg(raw, cmd);
+    if (arg === null) return false;
+    el.classList.add('palimtex-inline-code');
+    el.textContent = arg;
+    return true;
+  }
+  if (cmd === 'href') {
+    const args = extractCommandArgs(raw, cmd);
+    if (args.length < 2 || args[1] === undefined) return false;
+    el.classList.add('palimtex-inline-underline');
+    renderRichLatexSnippet(el, args[1]);
+    return true;
+  }
+  if (cmd === 'num' || cmd === 'SI' || cmd === 'si') {
+    const expanded = expandPreviewMacros(raw);
+    if (!expanded || expanded === raw) return false;
+    el.classList.add('palimtex-inline-text');
+    el.textContent = expanded;
+    return true;
+  }
+  return false;
+}
+
+function renderRichLatexSnippet(target: HTMLElement, text: string, literalText = false): void {
   target.innerHTML = '';
   const tokens = tokenizeInline(text, 0);
   for (const tok of tokens) {
@@ -120,7 +209,7 @@ function renderRichLatexSnippet(target: HTMLElement, text: string): void {
     ) {
       const inner = text.slice(tok.meta.innerFrom, tok.meta.innerTo);
       const el = document.createElement(tok.meta.command === 'textbf' ? 'strong' : 'em');
-      renderRichLatexSnippet(el, inner);
+      renderRichLatexSnippet(el, inner, literalText);
       target.appendChild(el);
     } else if (tok.kind === 'cite') {
       const keys = tok.meta?.keys ?? [];
@@ -137,8 +226,16 @@ function renderRichLatexSnippet(target: HTMLElement, text: string): void {
           tok.raw.startsWith('\\') && tok.raw.length === 2 ? tok.raw[1]! : tok.raw,
         ),
       );
+    } else if (tok.kind === 'macro') {
+      const span = document.createElement('span');
+      if (renderProtectedMacro(span, String(tok.meta?.command ?? ''), tok.raw)) {
+        target.appendChild(span);
+      } else {
+        target.appendChild(document.createTextNode(tok.raw));
+      }
     } else if (tok.kind === 'text') {
-      appendPreviewTextSegment(target, tok.raw);
+      if (literalText) target.appendChild(document.createTextNode(tok.raw));
+      else appendPreviewTextSegment(target, tok.raw);
     } else {
       target.appendChild(document.createTextNode(tok.raw));
     }
@@ -172,6 +269,10 @@ function createInlineAtomNodeView(node: PMNode, className: string, label?: strin
     dom.textContent = target ? `# ${target}` : raw;
   } else if (node.type.name === 'escape_char') {
     dom.textContent = raw.startsWith('\\') && raw.length === 2 ? raw[1]! : raw;
+  } else if (node.type.name === 'protected_macro') {
+    if (!renderProtectedMacro(dom, String(node.attrs.command ?? ''), raw)) {
+      dom.textContent = raw;
+    }
   } else {
     dom.textContent = raw;
   }

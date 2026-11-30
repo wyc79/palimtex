@@ -263,4 +263,56 @@ describe('ProseMirror Native Editing mode (T2.3 / Experiment A)', () => {
     expect(enterRes.ops).toEqual([]);
     expect(capCtrl.getSource()).toBe(capDoc);
   });
+
+  it('converts typed \\ref, \\cite, and \\texttt sequences via live InputRules losslessly', () => {
+    const initial = 'See Equation~';
+    const ctrl = new NativeEditingController({ relPath: 'main.tex', source: initial });
+    const end1 = ctrl.getState().doc.content.size - 1;
+    ctrl.dispatch(ctrl.getState().tr.setSelection(TextSelection.create(ctrl.getState().doc, end1)));
+    ctrl.typeText('\\ref{eqn:lambda_eff}');
+
+    let hasRefChip = false;
+    ctrl.getState().doc.descendants((node) => {
+      if (node.type.name === 'ref_chip' && node.attrs.target === 'eqn:lambda_eff') {
+        hasRefChip = true;
+      }
+    });
+    expect(hasRefChip).toBe(true);
+    expect(ctrl.getSource()).toBe('See Equation~\\ref{eqn:lambda_eff}');
+
+    const end2 = ctrl.getState().doc.content.size - 1;
+    ctrl.dispatch(ctrl.getState().tr.setSelection(TextSelection.create(ctrl.getState().doc, end2)));
+    ctrl.typeText(' and \\cite{a2020, b2021}');
+
+    let hasCiteChip = false;
+    ctrl.getState().doc.descendants((node) => {
+      if (
+        node.type.name === 'citation_chip' &&
+        Array.isArray(node.attrs.keys) &&
+        node.attrs.keys.join(',') === 'a2020,b2021'
+      ) {
+        hasCiteChip = true;
+      }
+    });
+    expect(hasCiteChip).toBe(true);
+
+    const end3 = ctrl.getState().doc.content.size - 1;
+    ctrl.dispatch(ctrl.getState().tr.setSelection(TextSelection.create(ctrl.getState().doc, end3)));
+    ctrl.typeText(' with \\texttt{scikit-optimize}');
+
+    let hasCodeMacro = false;
+    ctrl.getState().doc.descendants((node) => {
+      if (
+        node.type.name === 'protected_macro' &&
+        node.attrs.command === 'texttt' &&
+        node.attrs.raw === '\\texttt{scikit-optimize}'
+      ) {
+        hasCodeMacro = true;
+      }
+    });
+    expect(hasCodeMacro).toBe(true);
+    expect(ctrl.getSource()).toBe(
+      'See Equation~\\ref{eqn:lambda_eff} and \\cite{a2020, b2021} with \\texttt{scikit-optimize}',
+    );
+  });
 });

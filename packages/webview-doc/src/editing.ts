@@ -168,7 +168,52 @@ export function createPalimtexInputRules(): InputRule[] {
     },
   );
 
-  return [headingRule, bulletRule, orderedRule, inlineMathRule];
+  const refRule = new InputRule(
+    /\\(ref|eqref|cref|Cref|autoref|pageref)\{([^{}\s]+)\}$/,
+    (state, match, start, end) => {
+      const fullRef = match[0]!;
+      const target = match[2] ?? '';
+      return state.tr.replaceWith(
+        start,
+        end,
+        palimtexSchema.nodes.ref_chip.create({ raw: fullRef, target }),
+      );
+    },
+  );
+
+  const citeRule = new InputRule(
+    /\\(cite|citep|citet|citeauthor)\{([^{}]+)\}$/,
+    (state, match, start, end) => {
+      const fullCite = match[0]!;
+      const keys = (match[2] ?? '')
+        .split(',')
+        .map((k) => k.trim())
+        .filter(Boolean);
+      if (keys.length === 0) return null;
+      return state.tr.replaceWith(
+        start,
+        end,
+        palimtexSchema.nodes.citation_chip.create({ raw: fullCite, keys }),
+      );
+    },
+  );
+
+  const inlineMacroRule = new InputRule(
+    /\\(texttt|textsc|underline)\{([^{}\n]+)\}$/,
+    (state, match, start, end) => {
+      const fullMacro = match[0]!;
+      const command = match[1]!;
+      const inner = match[2] ?? '';
+      if (!inner) return null;
+      return state.tr.replaceWith(
+        start,
+        end,
+        palimtexSchema.nodes.protected_macro.create({ raw: fullMacro, command }),
+      );
+    },
+  );
+
+  return [headingRule, bulletRule, orderedRule, inlineMathRule, refRule, citeRule, inlineMacroRule];
 }
 
 export const reviewingGuardKey = new PluginKey<{ mode: EditorMode }>('palimtex-reviewing-guard');

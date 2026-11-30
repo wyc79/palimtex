@@ -291,21 +291,30 @@ export function buildSuggestionDecorations(
         continue;
       }
 
+      const isBlockDeletion = op.replacement.trim().length === 0;
+      const isReplacedByEqCard =
+        (targetBlock.isMathBlock || isDisplayEquationLatex(op.replacement)) &&
+        op.replacement.trim().length > 0;
+      const blockClass =
+        isBlockDeletion || isReplacedByEqCard
+          ? viewMode === 'clean_proposed'
+            ? 'palimtex-rev-hidden'
+            : isConflict
+              ? 'palimtex-pending-del-block palimtex-rev-conflict'
+              : 'palimtex-pending-del-block'
+          : viewMode === 'clean_proposed'
+            ? 'palimtex-clean-proposed-block'
+            : isConflict
+              ? 'palimtex-pending-block palimtex-rev-conflict'
+              : 'palimtex-pending-block palimtex-redline-block';
+
       decorations.push(
         Decoration.node(targetBlock.pos, targetBlock.end, {
-          class:
-            viewMode === 'clean_proposed'
-              ? 'palimtex-clean-proposed-block'
-              : isConflict
-                ? 'palimtex-pending-block palimtex-rev-conflict'
-                : 'palimtex-pending-block palimtex-redline-block',
+          class: blockClass,
           'data-revision-id': rev.revisionId,
         }),
       );
-      if (
-        (targetBlock.isMathBlock || isDisplayEquationLatex(op.replacement)) &&
-        op.replacement.trim().length > 0
-      ) {
+      if (isReplacedByEqCard) {
         decorations.push(
           Decoration.widget(
             targetBlock.end,

@@ -391,4 +391,62 @@ describe('Suggesting mode coalescing and in-place revision editing (T2.4 / Exper
       isDisplayBlock: true,
     });
   });
+
+  it('marks replaced or deleted equation blocks red in redline mode and hidden in clean_proposed mode', () => {
+    const src = '\\begin{equation}\nx = 1\n\\end{equation}\n';
+    const proj = projectLatexToDoc(src);
+    const now = '2026-11-29T00:00:00.000Z';
+    const oldStart = 0;
+    const oldEnd = src.indexOf('\\end{equation}') + '\\end{equation}'.length;
+    const eqOp = makeOp(
+      src,
+      'a.tex',
+      oldStart,
+      oldEnd,
+      '\\begin{equation}\nx = 2\n\\end{equation}',
+      'replace',
+    );
+    const rev = {
+      revisionId: 'REV-EQ-1',
+      batchId: 'BATCH-1',
+      commentIds: [],
+      dependsOnRevisionIds: [],
+      sourceOps: [eqOp],
+      assetOps: [],
+      status: 'pending' as const,
+      explanation: 'Replace equation',
+      citedHistoryIds: [],
+      verificationFindings: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const redlineDecos = buildSuggestionDecorations(
+      proj.doc,
+      [rev],
+      'redline',
+      proj,
+      'a.tex',
+    ).decorationSet.find();
+    const redlineClasses = redlineDecos.map((d) =>
+      String(
+        (d as unknown as { type: { attrs?: Record<string, string> } }).type.attrs?.class ?? '',
+      ),
+    );
+    expect(redlineClasses.some((c) => c.includes('palimtex-pending-del-block'))).toBe(true);
+
+    const cleanDecos = buildSuggestionDecorations(
+      proj.doc,
+      [rev],
+      'clean_proposed',
+      proj,
+      'a.tex',
+    ).decorationSet.find();
+    const cleanClasses = cleanDecos.map((d) =>
+      String(
+        (d as unknown as { type: { attrs?: Record<string, string> } }).type.attrs?.class ?? '',
+      ),
+    );
+    expect(cleanClasses.some((c) => c.includes('palimtex-rev-hidden'))).toBe(true);
+  });
 });
