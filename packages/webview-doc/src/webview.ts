@@ -48,6 +48,7 @@ import { palimtexSchema } from './schema.js';
 import { type PreviewCommentRange, buildSuggestionDecorations } from './structural-decorations.js';
 import { SuggestingController } from './suggesting.js';
 import {
+  applyPendingInsertRange,
   extractTrackedRuns,
   hydrateInlineRevisionsIntoDoc,
   isHydratableInlineRevision,
@@ -2088,20 +2089,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
           const startPos = Math.min(imeCompStartPos, endPos);
           imeCompStartPos = null;
           if (endPos > startPos) {
-            const insMark = palimtexSchema.marks.pending_insert.create({
-              revisionId: '',
-              kind: 'insert',
-            });
-            const markTr = view.state.tr
-              .addMark(startPos, endPos, insMark)
-              .setMeta(trackChangesMetaKey, true);
-            view.dispatch(markTr);
-            draftBadge.textContent = 'Suggesting draft...';
-            draftBadge.style.display = 'inline-block';
-            if (suggestFlushTimer) clearTimeout(suggestFlushTimer);
-            suggestFlushTimer = setTimeout(() => {
-              flushSuggestingNow();
-            }, 1000);
+            const markTr = applyPendingInsertRange(view.state, startPos, endPos);
+            if (markTr) {
+              view.dispatch(markTr);
+            }
           }
         } else {
           imeCompStartPos = null;

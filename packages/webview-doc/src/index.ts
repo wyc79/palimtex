@@ -17,7 +17,9 @@ export {
   type ProjectionResult,
 } from './projection.js';
 export {
+  applyPendingInsertRange,
   extractTrackedRuns,
+  findAdjacentRevisionId,
   hydrateInlineRevisionsIntoDoc,
   isHydratableInlineRevision,
   patchRevisionIdsOnMarks,

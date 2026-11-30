@@ -19,6 +19,7 @@ import { EditorState, TextSelection, type Transaction } from 'prosemirror-state'
 import {
   type CommittedDraftProposal,
   SuggestingController,
+  applyPendingInsertRange,
   buildSuggestionDecorations,
   createNativeEditingPlugins,
   createPalimtexInputRules,
@@ -781,5 +782,66 @@ describe('Seamless Track Changes & Suggesting coalescing', () => {
     expect(runs).toHaveLength(1);
     expect(runs[0]!.op.expectedOriginal).toBe('lo \\textbf{world}');
     expect(runs[0]!.op.replacement).toBe('');
+  });
+
+  it('merges adjacent pending_insert chunks across hydrate replace, typing, IME composition, and mark patching into one text node', () => {
+    const src = '3,783 pneumonia). Next.\n';
+    const proj = projectLatexToDoc(src);
+    const now = '2026-11-29T00:00:00.000Z';
+    const oldEnd = src.indexOf('. Next');
+    const rev = {
+      revisionId: 'REV-JOIN',
+      batchId: 'B1',
+      commentIds: [],
+      dependsOnRevisionIds: [],
+      sourceOps: [makeOp(src, 'a.tex', 0, oldEnd, 'here', 'replace')],
+      assetOps: [],
+      status: 'pending' as const,
+      explanation: 'Replace phrase',
+      citedHistoryIds: [],
+      verificationFindings: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const { doc } = hydrateInlineRevisionsIntoDoc(src, 'a.tex', proj, [rev]);
+    let state = EditorState.create({ schema: palimtexSchema, doc });
+
+    // Append typed text right after hydrated "here"
+    const afterHere = 1 + oldEnd + 'here'.length;
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, afterHere)));
+    state = applySuggesting(state, state.tr.insertText(' i try '));
+
+    // Simulate IME/dictation compositionend inserting "to add something" with mark patching
+    const imeStart = state.selection.from;
+    state = state.apply(state.tr.insertText('to add something', imeStart));
+    const imeTr = applyPendingInsertRange(state, imeStart, imeStart + 'to add something'.length);
+    expect(imeTr).not.toBeNull();
+    state = state.apply(imeTr!);
+
+    // Also verify patchRevisionIdsOnMarks keeps marks normalized
+    const patchTr = patchRevisionIdsOnMarks(state, proj, 'a.tex', [rev]);
+    if (patchTr) state = state.apply(patchTr);
+
+    const para = state.doc.child(0);
+    const insertedNodes: Array<{ text: string; revId: string; kind: string }> = [];
+    para.forEach((child) => {
+      const ins = child.marks.find((m) => m.type.name === 'pending_insert');
+      if (ins && child.isText) {
+        insertedNodes.push({
+          text: child.text ?? '',
+          revId: String(ins.attrs.revisionId),
+          kind: String(ins.attrs.kind),
+        });
+      }
+    });
+
+    expect(insertedNodes).toEqual([
+      {
+        text: 'here i try to add something',
+        revId: 'REV-JOIN',
+        kind: 'insert',
+      },
+    ]);
   });
 });
