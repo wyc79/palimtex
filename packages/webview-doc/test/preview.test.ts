@@ -4,10 +4,12 @@ import { describe, expect, it } from 'vitest';
 import {
   expandPreviewMacros,
   extractBalancedCommandArg,
+  extractBalancedCommandArgSpan,
   extractIncludeGraphicsPaths,
   parseLatexTable,
   prepareKatexLatex,
   projectLatexToDoc,
+  resolveCaptionCommentRange,
 } from '../src/index.js';
 
 const RESULTS_TEX_PATH = fileURLToPath(
@@ -136,6 +138,9 @@ describe('math, figure, and table preview helpers', () => {
       '$\\checkmark$',
       '',
     ]);
+    // Every cell—including empty cells—retains a non-empty rawFrom..rawTo source span for clicking/commenting
+    expect(bodyCells[2]!.rawTo).toBeGreaterThan(bodyCells[2]!.rawFrom);
+    expect(raw.slice(bodyCells[2]!.rawFrom, bodyCells[2]!.rawTo)).toBe('  ');
   });
 
   it('expands \\makecell, custom macros, siunitx, and symbols without breaking math or inline tokens', () => {
@@ -147,6 +152,10 @@ describe('math, figure, and table preview helpers', () => {
     );
     expect(expandPreviewMacros('\\makecell[rb]{Share\\\\(\\%)}')).toBe('Share\\\\(\\%)');
 
+    // Custom multi-arg / sub-row macros (e.g. confidence intervals) render actual values without stray ▪ dots
+    expect(expandPreviewMacros('\\ci{0.921}{0.955}')).toBe('0.921 0.955');
+    expect(expandPreviewMacros('\\subci{[0.91, 0.96]}')).toBe('[0.91, 0.96]');
+
     const siOut = expandPreviewMacros('\\SI{5}{\\milli\\second}');
     expect(siOut.startsWith('5')).toBe(true);
     expect(siOut).not.toContain('\\');
@@ -154,5 +163,35 @@ describe('math, figure, and table preview helpers', () => {
     expect(expandPreviewMacros('$\\checkmark$')).toBe('$\\checkmark$');
     expect(expandPreviewMacros('\\textbf{\\num{0.02}}')).toBe('\\textbf{0.02}');
     expect(expandPreviewMacros('Figure~\\ref{fig:a}')).toBe('Figure~\\ref{fig:a}');
+  });
+
+  it('resolves exact caption spans and textarea selections for Figure/Table caption commenting', () => {
+    const blockRaw = [
+      '\\begin{figure}[t]',
+      '% \\caption{commented out old caption}',
+      '\\caption{  A chest X-ray with \\textbf{CLAHE} enhancement.  }',
+      '\\label{fig:clahe}',
+      '\\end{figure}',
+    ].join('\n');
+
+    const span = extractBalancedCommandArgSpan(blockRaw, 'caption');
+    expect(span).not.toBeNull();
+    expect(span!.arg).toBe('A chest X-ray with \\textbf{CLAHE} enhancement.');
+    expect(blockRaw.slice(span!.innerFrom, span!.innerTo)).toBe(span!.arg);
+
+    const baseOffset = 120;
+    const partial = resolveCaptionCommentRange(baseOffset, blockRaw, span!.arg, 2, 13);
+    expect(partial).toEqual({
+      from: baseOffset + span!.innerFrom + 2,
+      to: baseOffset + span!.innerFrom + 13,
+      exactText: 'chest X-ray',
+    });
+
+    const fullCap = resolveCaptionCommentRange(baseOffset, blockRaw, span!.arg, 5, 5);
+    expect(fullCap).toEqual({
+      from: baseOffset + span!.innerFrom,
+      to: baseOffset + span!.innerTo,
+      exactText: span!.arg,
+    });
   });
 });

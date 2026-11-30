@@ -12,6 +12,16 @@ export interface ParsedTableCell {
   align?: TableAlign;
   contentFrom: number;
   contentTo: number;
+  rawFrom: number;
+  rawTo: number;
+}
+
+export interface CommandArgSpan {
+  start: number;
+  end: number;
+  innerFrom: number;
+  innerTo: number;
+  arg: string;
 }
 
 export interface ParsedLatexTable {
@@ -87,11 +97,8 @@ function blankUnescapedComments(text: string): string {
     .join('\n');
 }
 
-function scanCommandBalancedArgs(
-  text: string,
-  commandName: string,
-): Array<{ start: number; end: number; arg: string }> {
-  const results: Array<{ start: number; end: number; arg: string }> = [];
+function scanCommandBalancedArgs(text: string, commandName: string): CommandArgSpan[] {
+  const results: CommandArgSpan[] = [];
   const cmdRe = new RegExp(`\\\\${commandName}(?![A-Za-z*])`, 'g');
   let m: RegExpExecArray | null;
 
@@ -105,10 +112,17 @@ function scanCommandBalancedArgs(
     if (text[idx] !== '{') continue;
     const closeBrace = findBalancedEnd(text, idx, '{', '}');
     if (closeBrace === -1) continue;
+    const rawInner = text.slice(idx + 1, closeBrace);
+    const leadingWs = rawInner.length - rawInner.replace(/^\s+/, '').length;
+    const arg = rawInner.trim();
+    const innerFrom = idx + 1 + leadingWs;
+    const innerTo = innerFrom + arg.length;
     results.push({
       start: m.index,
       end: closeBrace + 1,
-      arg: text.slice(idx + 1, closeBrace).trim(),
+      innerFrom,
+      innerTo,
+      arg,
     });
     cmdRe.lastIndex = closeBrace + 1;
   }
@@ -122,6 +136,70 @@ function scanCommandBalancedArgs(
 export function extractBalancedCommandArg(text: string, commandName: string): string | null {
   const matches = scanCommandBalancedArgs(text, commandName);
   return matches[0]?.arg ?? null;
+}
+
+/**
+ * Extract the first brace-balanced `{...}` argument span (with exact offsets into `text`)
+ * while ignoring commented-out lines via comment blanking.
+ */
+export function extractBalancedCommandArgSpan(
+  text: string,
+  commandName: string,
+): CommandArgSpan | null {
+  const blanked = blankUnescapedComments(text);
+  const matches = scanCommandBalancedArgs(blanked, commandName);
+  return matches[0] ?? null;
+}
+
+/**
+ * Map a selection (or collapsed cursor) inside a Figure/Table Card caption textarea
+ * back to exact source offsets in `blockRaw` / file source.
+ */
+export function resolveCaptionCommentRange(
+  blockSourceFrom: number,
+  blockRaw: string,
+  textareaValue: string,
+  selStart: number,
+  selEnd: number,
+): { from: number; to: number; exactText: string } | null {
+  const capSpan = extractBalancedCommandArgSpan(blockRaw, 'caption');
+  if (!capSpan) return null;
+
+  const rawCap = blockRaw.slice(capSpan.innerFrom, capSpan.innerTo);
+  const capAbsFrom = blockSourceFrom + capSpan.innerFrom;
+  const capAbsTo = blockSourceFrom + capSpan.innerTo;
+  if (capAbsTo <= capAbsFrom) return null;
+
+  let from = capAbsFrom;
+  let to = capAbsTo;
+
+  if (selEnd > selStart) {
+    const selected = textareaValue.slice(selStart, selEnd);
+    if (textareaValue === rawCap) {
+      from = capAbsFrom + selStart;
+      to = capAbsFrom + selEnd;
+    } else if (selected.trim().length > 0) {
+      const exactIdx = rawCap.indexOf(selected);
+      if (exactIdx !== -1 && rawCap.indexOf(selected, exactIdx + 1) === -1) {
+        from = capAbsFrom + exactIdx;
+        to = from + selected.length;
+      } else {
+        const trimmedSel = selected.trim();
+        const trimmedIdx = rawCap.indexOf(trimmedSel);
+        if (trimmedIdx !== -1 && rawCap.indexOf(trimmedSel, trimmedIdx + 1) === -1) {
+          from = capAbsFrom + trimmedIdx;
+          to = from + trimmedSel.length;
+        }
+      }
+    }
+  }
+
+  if (to <= from) return null;
+  return {
+    from,
+    to,
+    exactText: blockRaw.slice(from - blockSourceFrom, to - blockSourceFrom),
+  };
 }
 
 /**
@@ -367,6 +445,8 @@ function parseTableCell(
 
   const contentFrom = offset;
   const contentTo = offset + work.length;
+  const rawFrom = cellFrom;
+  const rawTo = cellFrom + rawCell.length;
   const displayWork = work
     .replace(/~/g, ' ')
     .replace(/\\newline\b/g, ' ')
@@ -377,6 +457,8 @@ function parseTableCell(
     rowSpan,
     contentFrom,
     contentTo,
+    rawFrom,
+    rawTo,
     ...(align ? { align } : {}),
   };
 }
@@ -532,6 +614,8 @@ const PREVIEW_DROP_NO_ARG = new Set([
 ]);
 
 const PREVIEW_DROP_ONE_ARG = new Set(['rowcolor', 'cellcolor', 'color', 'hspace', 'vspace']);
+
+const PREVIEW_SWATCH_COMMANDS = new Set(['swatch', 'colorswatch', 'colorbullet', 'legendbox']);
 
 function cleanSiUnit(unit: string): string {
   return unit
@@ -796,23 +880,31 @@ export function expandPreviewMacros(text: string): string {
       }
     }
 
-    // Any other \name followed by one or more {...} args (e.g. \swatch{figconv}) -> '▪ '
+    // Custom swatch/legend commands -> '▪ '; other custom macros with {...} args -> expanded args joined by space
     let scan = skipOptionalBracketArgs(text, cmdEnd);
-    let braceArgCount = 0;
+    const braceArgs: string[] = [];
     let lastArgEnd = -1;
     while (scan < text.length && text[scan] === '{') {
       const close = findBalancedEnd(text, scan, '{', '}');
       if (close === -1) break;
-      braceArgCount += 1;
+      braceArgs.push(text.slice(scan + 1, close));
       lastArgEnd = close + 1;
       scan = skipHSpaces(text, lastArgEnd);
     }
-    if (braceArgCount > 0 && lastArgEnd !== -1) {
-      out += '▪ ';
-      let after = skipHSpaces(text, lastArgEnd);
-      if (text[after] === '\r') after += 1;
-      if (text[after] === '\n') after = skipHSpaces(text, after + 1);
-      i = after;
+    if (braceArgs.length > 0 && lastArgEnd !== -1) {
+      if (PREVIEW_SWATCH_COMMANDS.has(cmd)) {
+        out += '▪ ';
+        let after = skipHSpaces(text, lastArgEnd);
+        if (text[after] === '\r') after += 1;
+        if (text[after] === '\n') after = skipHSpaces(text, after + 1);
+        i = after;
+        continue;
+      }
+      const expandedParts = braceArgs
+        .map((arg) => expandPreviewMacros(arg).trim())
+        .filter((part) => part.length > 0);
+      out += expandedParts.join(' ');
+      i = lastArgEnd;
       continue;
     }
 
