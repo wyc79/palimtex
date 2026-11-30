@@ -1,6 +1,6 @@
 # PalimTeX MVP Implementation Plan
 
-> **Version:** 0.1 (Approved — M1 in progress (2026-11-29))  
+> **Version:** 0.2 (M1–M4 Complete; M3 VS Code Extension MVP Complete (2026-11-30); M5 Next)  
 > **Date:** 2026-11-29  
 > **Target Audience:** Any coding agent or engineer picking up this repository with zero prior conversation context. Read [system-design.md](../architecture/system-design.md), [technical-feasibility.md](../research/technical-feasibility.md), and [competitive-analysis.md](../research/competitive-analysis.md) before executing Phase 1.
 
