@@ -12,7 +12,9 @@ import {
   detectColumnBands,
   expandLigatures,
   filterLinenoMarginItems,
+  getSourceSnapshot,
   initProject,
+  listPdfBuilds,
   makeOp,
   normalizePdfSelectionText,
   orderColumnAwareItems,
@@ -193,6 +195,7 @@ describe('Real latexmk + synctex + latexdiff integration on basic-paper (T3.1/T3
     expect(canonical.pdfPath).toBeTruthy();
     expect(canonical.synctexPath).toBeTruthy();
     expect(canonical.pdfBuildHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(canonical.buildId).toMatch(/^BLD-/);
 
     const proseOffset = introText.indexOf('reconciling direct prose authoring');
     const proseBox = resolveSourceOffsetsToPdfBoxes({
@@ -286,6 +289,15 @@ describe('Real latexmk + synctex + latexdiff integration on basic-paper (T3.1/T3
     expect(redline.isRedline).toBe(true);
     expect(redline.ok).toBe(true);
     expect(redline.pdfPath).toBeTruthy();
+    expect(redline.buildId).toMatch(/^BLD-/);
+    const redlineSnapshot = getSourceSnapshot(dir, redline.sourceSnapshotId!);
+    expect(redlineSnapshot?.rootTex).toBe('_generated/diff.tex');
+    expect(redlineSnapshot?.files.some((file) => file.relPath === '_generated/diff.tex')).toBe(
+      true,
+    );
+    const redlineBuild = listPdfBuilds(dir, { buildType: 'redline' })[0]!;
+    expect(redlineBuild.canonicalParentSnapshotId).toMatch(/^SRC-/);
+    expect(redlineBuild.proposedParentSnapshotId).toMatch(/^SRC-/);
 
     // Redline PDF selection must NEVER map onto canonical .tex via redline SyncTeX
     const redlineAnchor = anchorPdfSelectionToSource({

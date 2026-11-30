@@ -180,56 +180,65 @@ git commit -m "feat(core): add deterministic source snapshots"
 - Create: `packages/core/src/pdf/archive.ts`
 - Create: `packages/core/test/pdf-archive.test.ts`
 - Modify: `packages/core/src/events/index.ts`
+- Modify: `packages/core/src/snapshots/index.ts`
 - Modify: `packages/core/src/verify/index.ts`
+- Modify: `packages/core/src/verify/latex-runner.ts`
 - Modify: `packages/core/src/pdf/index.ts`
+- Modify: `packages/core/src/pdf/synctex.ts`
 - Modify: `packages/core/src/index.ts`
+- Modify: `packages/core/src/project/index.ts`
 - Modify: `packages/core/test/events.test.ts`
 - Modify: `packages/core/test/history-verify.test.ts`
+- Modify: `packages/core/test/pdf-synctex.test.ts`
+- Modify: `packages/core/test/project.test.ts`
+- Modify: `packages/core/test/smoke.test.ts`
+- Modify: `docs/architecture/system-design.md`
+- Modify: `skills/palimtex-review-skill/palimtex-review/references/cli-protocol.md`
 
 **Interfaces:**
 - Consumes: Task 1 `captureSourceSnapshot`, existing `transact`, `withEventLock`, `nextId`, render modes, `sha256`, and compiler staging.
 - Produces: `PdfBuildRecord`, `PdfBuildStream`, `publishPdfBuild(root, actor, input): PdfBuildRecord`, `recoverPdfPublications(root, actor): PublicationRecoveryResult`, `listPdfBuilds(root, filter?): PdfBuildRecord[]`, and build identity fields on `RenderPdfResult`.
 
-- [ ] **Step 1: Write failing event-projection tests**
+- [x] **Step 1: Write failing event-projection tests**
 
 Assert new build counters/IDs, `reserved -> published`, aborted reservation, pin-independent immutable publication data, schema-1 replay, and separate latest streams for root/type.
 
-- [ ] **Step 2: Run the event tests and confirm missing build state**
+- [x] **Step 2: Run the event tests and confirm missing build state**
 
 Run: `npx vitest run packages/core/test/events.test.ts`  
 Expected: FAIL because projected builds and build events do not exist.
 
-- [ ] **Step 3: Add build types, IDs, reducers, and query helpers**
+- [x] **Step 3: Add build types, IDs, reducers, and query helpers**
 
 Extend `IdKind` with `build`; add projected `pdfBuilds`; implement `pdf.build_reserved`, `pdf.build_published`, and `pdf.build_publication_aborted` reducers with forward-compatible optional fields.
 
-- [ ] **Step 4: Write failing publication tests**
+- [x] **Step 4: Write failing publication tests**
 
 Test same-second unique builds, UTC archive paths, minimal PDF/SyncTeX/manifest artifacts, independent canonical/proposed/redline current pointers, immutable manifests, failed-build preservation, and a source mutation after worktree materialization.
 
-- [ ] **Step 5: Write failing crash-recovery truth-table tests**
+- [x] **Step 5: Write failing crash-recovery truth-table tests**
 
 Cover: unreserved temp, reserved/no archive, valid archive/no published event, published/no pointer, published/missing archive, and unreserved orphan archive quarantine. Assert idempotent second recovery.
 
-- [ ] **Step 6: Run archive tests and confirm missing publisher failure**
+- [x] **Step 6: Run archive tests and confirm missing publisher failure**
 
 Run: `npx vitest run packages/core/test/pdf-archive.test.ts`  
 Expected: FAIL because publication/recovery APIs are absent.
 
-- [ ] **Step 7: Implement unique render jobs and atomic publication**
+- [x] **Step 7: Implement unique render jobs and atomic publication**
 
 Change persistent shared compiler directories to unique `build/work/<uuid>` jobs, enable recorder output, validate PDF bytes, reserve ID after successful compilation, publish through sibling-temp rename, append the published event, atomically replace the derived pointer, and preserve existing `outputDir` copies for compatibility.
 
-- [ ] **Step 8: Implement idempotent journal recovery**
+- [x] **Step 8: Implement idempotent journal recovery**
 
 Use the design truth table and one lock order: archive lock then event lock. Quarantine unmatched archives; never adopt them silently.
 
-- [ ] **Step 9: Verify Task 2**
+- [x] **Step 9: Verify Task 2**
 
 Run: `npx vitest run packages/core/test/events.test.ts packages/core/test/pdf-archive.test.ts packages/core/test/history-verify.test.ts`  
 Expected: PASS.
 
-- [ ] **Step 10: Commit Task 2**
+- [x] **Step 10: Commit Task 2**
 
 ```powershell
 git add packages/core/src packages/core/test/events.test.ts packages/core/test/pdf-archive.test.ts packages/core/test/history-verify.test.ts

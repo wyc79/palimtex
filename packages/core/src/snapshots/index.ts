@@ -402,14 +402,19 @@ export function captureSourceSnapshot(
 
   const bufferedByLogicalPath = new Map<string, BufferedInput>();
   const externalByLogicalPath = new Map<string, ExternalSnapshotInput>();
+  let snapshotRootTex = rootTex;
   for (const rawInput of rawInputs.filter((input) => !isTransientInput(input))) {
     const { input, external } = bufferFilesystemInput(compileRoot, realCompileRoot, rawInput);
     if (input) bufferedByLogicalPath.set(input.logicalPath, input);
     if (external) externalByLogicalPath.set(external.logicalPath, external);
   }
   for (const generated of options.generatedSources ?? []) {
+    const originalRelPath = normalizeRelativePath(generated.relPath)!;
     const input = bufferGeneratedInput(generated, realCompileRoot);
+    bufferedByLogicalPath.delete(originalRelPath);
+    externalByLogicalPath.delete(originalRelPath);
     bufferedByLogicalPath.set(input.logicalPath, input);
+    if (rootTex === originalRelPath) snapshotRootTex = input.logicalPath;
   }
 
   const bufferedInputs = [...bufferedByLogicalPath.values()].sort((a, b) =>
@@ -426,7 +431,7 @@ export function captureSourceSnapshot(
   }));
   const sourceStateHash = sha256(
     canonicalJson({
-      rootTex,
+      rootTex: snapshotRootTex,
       inputs: inventoryEntries.map(({ logicalPath, sha256: digest, bytes }) => ({
         logicalPath,
         sha256: digest,
@@ -435,7 +440,7 @@ export function captureSourceSnapshot(
     }),
   );
   const inventory: BuildInputInventory = {
-    rootTex,
+    rootTex: snapshotRootTex,
     recorderUsed,
     inputs: inventoryEntries,
     externalInputs,
@@ -449,7 +454,7 @@ export function captureSourceSnapshot(
     bytes: input.bytes,
     storedRelPath: `source/${input.logicalPath}`,
   }));
-  const contentHash = sha256(canonicalJson(contentPreimage(rootTex, files)));
+  const contentHash = sha256(canonicalJson(contentPreimage(snapshotRootTex, files)));
   const snapshotId = `SRC-${contentHash}`;
   const snapshotsRoot = path.join(absProjectRoot, 'palimtex', 'snapshots');
   const snapshotDir = path.join(snapshotsRoot, snapshotId);
@@ -464,7 +469,7 @@ export function captureSourceSnapshot(
   const manifest: SourceSnapshotManifest = {
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
     snapshotId,
-    rootTex,
+    rootTex: snapshotRootTex,
     createdAt: new Date().toISOString(),
     files,
     externalInputs,

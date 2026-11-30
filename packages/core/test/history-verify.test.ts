@@ -14,10 +14,12 @@ import {
   findRootTexForFile,
   getHistoryItem,
   initProject,
+  listPdfBuilds,
   makeOp,
   proposeRevisions,
   rejectRevision,
   renderPdf,
+  renderPdfAsync,
   resolveComment,
   searchHistory,
   sha256,
@@ -243,6 +245,10 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
     expect(renderRes.pdfPath).toMatch(/main_\d{8}-\d{6}\.pdf$/);
     expect(renderRes.pdfPath && fs.existsSync(renderRes.pdfPath)).toBe(true);
     expect(renderRes.synctexPath && fs.existsSync(renderRes.synctexPath)).toBe(true);
+    expect(renderRes.buildId).toMatch(/^BLD-/);
+    expect(renderRes.sourceSnapshotId).toMatch(/^SRC-[a-f0-9]{64}$/);
+    expect(renderRes.archivedPdfPath && fs.existsSync(renderRes.archivedPdfPath)).toBe(true);
+    expect(renderRes.shadowDir).toMatch(/palimtex[\\/]build[\\/]work[\\/][0-9a-f-]+[\\/]proposed$/);
     expect(sha256(fs.readFileSync(methodsAbs, 'utf8'))).toBe(shaBefore);
 
     // Non-fatal unresolved citation + custom outputDir inside project
@@ -258,6 +264,108 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
     expect(warnRes.ok).toBe(true);
     expect(warnRes.outputDir).toBe(customOut);
     expect(warnRes.pdfPath && fs.existsSync(warnRes.pdfPath)).toBe(true);
+    expect(warnRes.buildId).toMatch(/^BLD-/);
+    expect(warnRes.buildId).not.toBe(renderRes.buildId);
+    expect(warnRes.shadowDir).not.toBe(renderRes.shadowDir);
+    expect(listPdfBuilds(dir, { rootTex: 'main.tex', buildType: 'proposed' })).toHaveLength(2);
     expect(sha256(fs.readFileSync(methodsAbs, 'utf8'))).toBe(shaBefore);
   }, 20_000);
+
+  it('does not replace or publish a PDF when an explicit compiler exits nonzero', () => {
+    const dir = copyFixture(BASIC_PAPER, 'palimtex-render-failed-');
+    const pdfScript =
+      "require('node:fs').writeFileSync('main.pdf', '%PDF-1.4\\n1 0 obj<<>>endobj\\n%%EOF\\n')";
+    const baseline = renderPdf(dir, {
+      mode: 'canonical',
+      timestamp: false,
+      customCommand: { command: process.execPath, args: ['-e', pdfScript] },
+    });
+    expect(baseline.ok).toBe(true);
+    expect(baseline.pdfPath).toBeTruthy();
+    const before = fs.readFileSync(baseline.pdfPath!);
+    const buildsBefore = listPdfBuilds(dir);
+
+    const failed = renderPdf(dir, {
+      mode: 'canonical',
+      timestamp: false,
+      customCommand: {
+        command: process.execPath,
+        args: ['-e', `${pdfScript}; process.exit(1)`],
+      },
+    });
+
+    expect(failed.ok).toBe(false);
+    expect(failed.buildId).toBeUndefined();
+    expect(fs.readFileSync(baseline.pdfPath!)).toEqual(before);
+    expect(listPdfBuilds(dir)).toEqual(buildsBefore);
+  });
+
+  it('freezes the proposal fingerprint when the render worktree is materialized', async () => {
+    const dir = copyFixture(BASIC_PAPER, 'palimtex-render-fingerprint-');
+    const actor = { kind: 'agent' as const, name: 'codex' };
+    const methodsRel = 'sections/methods.tex';
+    const methods = fs.readFileSync(path.join(dir, methodsRel), 'utf8');
+    proposeRevisions(dir, actor, {
+      batchName: 'Fingerprint A',
+      revisions: [
+        {
+          sourceOps: [
+            makeOp(
+              methods,
+              methodsRel,
+              methods.length,
+              methods.length,
+              '\nFingerprint A.\n',
+              'insert',
+            ),
+          ],
+          explanation: 'First proposal state',
+        },
+      ],
+    });
+    const pdfScript =
+      "require('node:fs').writeFileSync('main.pdf', '%PDF-1.4\\n1 0 obj<<>>endobj\\n%%EOF\\n')";
+    const first = renderPdf(dir, {
+      mode: 'proposed',
+      customCommand: { command: process.execPath, args: ['-e', pdfScript] },
+    });
+    expect(first.ok).toBe(true);
+    const firstBuild = listPdfBuilds(dir, { buildType: 'proposed' })[0]!;
+    expect(firstBuild.proposalFingerprint).toMatch(/^[a-f0-9]{64}$/);
+
+    const pending = renderPdfAsync(dir, {
+      mode: 'proposed',
+      customCommand: {
+        command: process.execPath,
+        args: ['-e', `setTimeout(() => { ${pdfScript} }, 250)`],
+      },
+    });
+    const resultsRel = 'sections/results.tex';
+    const results = fs.readFileSync(path.join(dir, resultsRel), 'utf8');
+    proposeRevisions(dir, actor, {
+      batchName: 'Fingerprint B',
+      revisions: [
+        {
+          sourceOps: [
+            makeOp(
+              results,
+              resultsRel,
+              results.length,
+              results.length,
+              '\nFingerprint B.\n',
+              'insert',
+            ),
+          ],
+          explanation: 'Proposal created after compile start',
+        },
+      ],
+    });
+
+    const second = await pending;
+    expect(second.ok).toBe(true);
+    const secondBuild = listPdfBuilds(dir, { buildType: 'proposed' }).find(
+      (build) => build.buildId === second.buildId,
+    );
+    expect(secondBuild?.proposalFingerprint).toBe(firstBuild.proposalFingerprint);
+  });
 });

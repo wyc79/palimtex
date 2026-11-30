@@ -36,7 +36,7 @@ afterEach(() => {
 });
 
 describe('project discovery and .tex graph', () => {
-  it('atomically adds stable history identity and defaults without changing schema-1 settings', () => {
+  it('atomically migrates schema-1 config while preserving existing settings', () => {
     const dir = makeTempDir('palimtex-config-migration-');
     fs.mkdirSync(path.join(dir, 'palimtex'));
     const configPath = path.join(dir, 'palimtex', 'config.json');
@@ -56,6 +56,7 @@ describe('project discovery and .tex graph', () => {
     );
     expect(migrated).toMatchObject({
       ...legacyConfig,
+      schemaVersion: 2,
       retention: { recentBuilds: 10, dailyCanonicalDays: 30 },
       search: { enabled: true, maxResults: 50 },
       context: { maxEstimatedTokens: 12_000, tasksPerBatch: 20, maxTraversalDepth: 2 },

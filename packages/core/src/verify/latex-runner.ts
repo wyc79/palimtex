@@ -54,6 +54,7 @@ function runCommand(
 function directEngineArgs(spec: DirectLatexCommandSpec, targetTex: string): string[] {
   return [
     ...(spec.argsPrefix ?? []),
+    '-recorder',
     '-synctex=1',
     '-interaction=nonstopmode',
     '-file-line-error',

@@ -3,7 +3,14 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createInitialState, projectState, readEvents, verifyChain } from '../events/index.js';
+import {
+  type EventActor,
+  createInitialState,
+  projectState,
+  readEvents,
+  verifyChain,
+} from '../events/index.js';
+import { publishPdfBuild } from '../pdf/archive.js';
 import { ProjectError, buildTexGraph, discoverRootTex, stripComments } from '../project/index.js';
 import { buildTexProcessEnv } from '../pdf/synctex.js';
 import {
@@ -16,6 +23,8 @@ import { tokenizeInline } from '../source/inline.js';
 import { applyOps, validateOp } from '../source/ops.js';
 import { partition } from '../source/partition.js';
 import { checkUnsavedBuffers } from '../transactions/index.js';
+import { captureSourceSnapshot } from '../snapshots/index.js';
+import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { runLatexCompile, runLatexCompileSync } from './latex-runner.js';
 
@@ -81,10 +90,14 @@ export interface RenderPdfOptions {
   customCommand?: { command: string; args: string[] };
   /** Optional AbortSignal to cancel an in-flight async build. */
   signal?: AbortSignal;
-  /** Keep persistent shadow directories (`palimtex/build/{canonical,proposed,redline}`). */
+  /** @deprecated Build inputs now always use unique retained `palimtex/build/work/<uuid>/` jobs. */
   persistShadowDir?: boolean;
   /** Optional override for `latexdiff` binary path (primarily for testing non-fatal failures). */
   latexdiffBin?: string;
+  /** Actor recorded on managed PDF build events. */
+  actor?: EventActor;
+  /** Disable managed archive publication while retaining compatibility output (default: false). */
+  skipArchivePublication?: boolean;
 }
 
 export interface RenderPdfResult {
@@ -102,6 +115,11 @@ export interface RenderPdfResult {
   pdfPath?: string;
   synctexPath?: string;
   pdfBuildHash?: string;
+  buildId?: string;
+  sourceSnapshotId?: string;
+  sourceStateHash?: string;
+  archivedPdfPath?: string;
+  archivedSynctexPath?: string;
   exitCode: number;
   durationMs: number;
   warningsSummary?: string;
@@ -827,6 +845,7 @@ export function sanitizeLatexArgs(args: readonly string[], allowShellEscape = fa
 }
 
 interface PreparedRenderJob {
+  projectRoot: string;
   compileRoot: string;
   rootTex: string;
   baseName: string;
@@ -844,6 +863,23 @@ interface PreparedRenderJob {
   nonFatalError?: string;
   preflightWarning?: string;
   isRedline?: boolean;
+  actor: EventActor;
+  publishArchive: boolean;
+  requireZeroExit: boolean;
+  proposalFingerprint?: string;
+  redlineParentDirs?: { canonical: string; proposed: string };
+}
+
+function proposalFingerprint(revisions: readonly Revision[]): string | undefined {
+  const fingerprintInput = [...revisions]
+    .sort((a, b) => a.revisionId.localeCompare(b.revisionId))
+    .map((revision) => ({
+      revisionId: revision.revisionId,
+      updatedAt: revision.updatedAt,
+      sourceOps: revision.sourceOps,
+      assetOps: revision.assetOps,
+    }));
+  return fingerprintInput.length > 0 ? sha256(canonicalJson(fingerprintInput)) : undefined;
 }
 
 const NATIVE_REDLINE_PREAMBLE = [
@@ -937,22 +973,12 @@ function createNativeRedlineProject(
   visit('');
 }
 
-function resolveShadowDir(
-  absProjectRoot: string,
-  compileRoot: string,
-  rootTex: string,
-  mode: RenderPdfMode,
-  persistShadowDir = false,
-): string {
+function resolveShadowDir(absProjectRoot: string, mode: RenderPdfMode, jobId: string): string {
   const hasPalimtex = fs.existsSync(path.join(absProjectRoot, 'palimtex'));
   if (hasPalimtex) {
-    const folder = persistShadowDir ? mode : `shadow-${mode}`;
-    return path.join(absProjectRoot, 'palimtex', 'build', folder);
+    return path.join(absProjectRoot, 'palimtex', 'build', 'work', jobId, mode);
   }
-  return path.join(
-    os.tmpdir(),
-    `palimtex-pdf-${sha256(`${compileRoot}:${rootTex}:${mode}`).slice(0, 12)}`,
-  );
+  return path.join(os.tmpdir(), `palimtex-pdf-${jobId}`, mode);
 }
 
 function populateShadowTree(
@@ -963,7 +989,7 @@ function populateShadowTree(
   outputDir: string,
   mode: 'canonical' | 'proposed',
   unsavedOverrides?: Record<string, string>,
-): void {
+): string | undefined {
   fs.mkdirSync(shadowDir, { recursive: true });
   cleanShadowBuildDir(shadowDir, `${baseName}.pdf`);
   copyProjectTreeForShadow(compileRoot, shadowDir, {
@@ -980,7 +1006,7 @@ function populateShadowTree(
   }
 
   if (mode !== 'proposed') {
-    return;
+    return undefined;
   }
 
   let state = createInitialState();
@@ -994,6 +1020,7 @@ function populateShadowTree(
   const activeRevs = [...state.revisions.values()].filter(
     (r) => r.status === 'pending' || r.status === 'draft',
   );
+  const frozenProposalFingerprint = proposalFingerprint(activeRevs);
   const revOpsByFile = new Map<string, (typeof activeRevs)[number][]>();
   for (const rev of activeRevs) {
     for (const aop of rev.assetOps) {
@@ -1042,6 +1069,7 @@ function populateShadowTree(
     fs.mkdirSync(path.dirname(targetDst), { recursive: true });
     fs.writeFileSync(targetDst, current, 'utf8');
   }
+  return frozenProposalFingerprint;
 }
 
 function buildCompilerInvocation(
@@ -1069,7 +1097,15 @@ function buildCompilerInvocation(
   return {
     command: 'latexmk',
     args: sanitizeLatexArgs(
-      [engineFlag, '-f', '-synctex=1', '-interaction=nonstopmode', '-file-line-error', targetTex],
+      [
+        engineFlag,
+        '-f',
+        '-recorder',
+        '-synctex=1',
+        '-interaction=nonstopmode',
+        '-file-line-error',
+        targetTex,
+      ],
       allowShell,
     ),
   };
@@ -1109,32 +1145,19 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
   const outputDir = requestedOut
     ? path.resolve(requestedOut)
     : path.join(absProjectRoot, 'rendered_pdfs');
+  const jobId = randomUUID();
+  const actor = opts.actor ?? { kind: 'system', name: 'palimtex-render' };
+  const publishArchive =
+    opts.skipArchivePublication !== true &&
+    fs.existsSync(path.join(absProjectRoot, 'palimtex', 'config.json'));
 
   if (mode === 'redline') {
-    const canonicalDir = resolveShadowDir(
-      absProjectRoot,
-      compileRoot,
-      rootTex,
-      'canonical',
-      opts.persistShadowDir,
-    );
-    const proposedDir = resolveShadowDir(
-      absProjectRoot,
-      compileRoot,
-      rootTex,
-      'proposed',
-      opts.persistShadowDir,
-    );
-    const redlineDir = resolveShadowDir(
-      absProjectRoot,
-      compileRoot,
-      rootTex,
-      'redline',
-      opts.persistShadowDir,
-    );
+    const canonicalDir = resolveShadowDir(absProjectRoot, 'canonical', jobId);
+    const proposedDir = resolveShadowDir(absProjectRoot, 'proposed', jobId);
+    const redlineDir = resolveShadowDir(absProjectRoot, 'redline', jobId);
 
     populateShadowTree(absProjectRoot, compileRoot, canonicalDir, baseName, outputDir, 'canonical');
-    populateShadowTree(
+    const frozenProposalFingerprint = populateShadowTree(
       absProjectRoot,
       compileRoot,
       proposedDir,
@@ -1175,6 +1198,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
       if (!opts.latexdiffBin) {
         createNativeRedlineProject(canonicalDir, proposedDir, redlineDir, rootTex);
         return {
+          projectRoot: absProjectRoot,
           compileRoot,
           rootTex,
           baseName: 'diff',
@@ -1191,9 +1215,15 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
           finalSynctexPath,
           preflightWarning: `latexdiff unavailable; used the built-in redline fallback: ${diffErr || `exit ${diffRes.status ?? 1}`}`,
           isRedline: true,
+          actor,
+          publishArchive,
+          requireZeroExit: Boolean(opts.customCommand),
+          ...(frozenProposalFingerprint ? { proposalFingerprint: frozenProposalFingerprint } : {}),
+          redlineParentDirs: { canonical: canonicalDir, proposed: proposedDir },
         };
       }
       return {
+        projectRoot: absProjectRoot,
         compileRoot,
         rootTex,
         baseName: 'diff',
@@ -1210,11 +1240,17 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
         finalSynctexPath,
         nonFatalError: `latexdiff failed (non-fatal): ${diffErr || `exit ${diffRes.status ?? 1}`}`,
         isRedline: true,
+        actor,
+        publishArchive,
+        requireZeroExit: Boolean(opts.customCommand),
+        ...(frozenProposalFingerprint ? { proposalFingerprint: frozenProposalFingerprint } : {}),
+        redlineParentDirs: { canonical: canonicalDir, proposed: proposedDir },
       };
     }
 
     fs.writeFileSync(diffTexPath, diffOut, 'utf8');
     return {
+      projectRoot: absProjectRoot,
       compileRoot,
       rootTex,
       baseName: 'diff',
@@ -1230,17 +1266,16 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
       finalPdfPath,
       finalSynctexPath,
       isRedline: true,
+      actor,
+      publishArchive,
+      requireZeroExit: Boolean(opts.customCommand),
+      ...(frozenProposalFingerprint ? { proposalFingerprint: frozenProposalFingerprint } : {}),
+      redlineParentDirs: { canonical: canonicalDir, proposed: proposedDir },
     };
   }
 
-  const shadowDir = resolveShadowDir(
-    absProjectRoot,
-    compileRoot,
-    rootTex,
-    mode,
-    opts.persistShadowDir,
-  );
-  populateShadowTree(
+  const shadowDir = resolveShadowDir(absProjectRoot, mode, jobId);
+  const frozenProposalFingerprint = populateShadowTree(
     absProjectRoot,
     compileRoot,
     shadowDir,
@@ -1258,6 +1293,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
   const invocation = buildCompilerInvocation(engine, rootTex, opts);
 
   return {
+    projectRoot: absProjectRoot,
     compileRoot,
     rootTex,
     baseName,
@@ -1272,6 +1308,10 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
     compiledSynctexPath,
     finalPdfPath,
     finalSynctexPath,
+    actor,
+    publishArchive,
+    requireZeroExit: Boolean(opts.customCommand),
+    ...(frozenProposalFingerprint ? { proposalFingerprint: frozenProposalFingerprint } : {}),
   };
 }
 
@@ -1299,6 +1339,7 @@ function finalizeRenderResult(
 ): RenderPdfResult {
   const hasFreshPdf =
     !extra.cancelled &&
+    (!job.requireZeroExit || exitCode === 0) &&
     fs.existsSync(job.compiledPdfPath) &&
     fs.statSync(job.compiledPdfPath).size > 0;
   const blgSummary = exitCode !== 0 ? readBlgErrorSummary(job.shadowDir, job.baseName) : undefined;
@@ -1319,12 +1360,84 @@ function finalizeRenderResult(
     }
     const pdfBuildHash = sha256(fs.readFileSync(job.finalPdfPath));
     const hasWarnings = exitCode !== 0 || Boolean(job.preflightWarning);
-    const warningsSummary = hasWarnings
+    let warningsSummary = hasWarnings
       ? (blgSummary ?? job.preflightWarning ?? enrichedLog.slice(-600).trim())
       : undefined;
+    let archiveRecord:
+      | {
+          buildId: string;
+          sourceSnapshotId: string;
+          sourceStateHash: string;
+          archivedPdfPath: string;
+          archivedSynctexPath?: string;
+        }
+      | undefined;
+    let archiveFailure: string | undefined;
+    if (job.publishArchive && exitCode === 0) {
+      try {
+        const targetTex = job.isRedline ? 'diff.tex' : job.rootTex;
+        const sourceSnapshot = captureSourceSnapshot(job.projectRoot, {
+          compileRoot: job.shadowDir,
+          rootTex: targetTex,
+          recorderPath: path.join(job.shadowDir, `${job.baseName}.fls`),
+          ...(job.isRedline
+            ? {
+                generatedSources: [
+                  { relPath: 'diff.tex', sourcePath: path.join(job.shadowDir, 'diff.tex') },
+                ],
+              }
+            : {}),
+        });
+        let canonicalParentSnapshotId: string | undefined;
+        let proposedParentSnapshotId: string | undefined;
+        if (job.redlineParentDirs) {
+          canonicalParentSnapshotId = captureSourceSnapshot(job.projectRoot, {
+            compileRoot: job.redlineParentDirs.canonical,
+            rootTex: job.rootTex,
+          }).manifest.snapshotId;
+          proposedParentSnapshotId = captureSourceSnapshot(job.projectRoot, {
+            compileRoot: job.redlineParentDirs.proposed,
+            rootTex: job.rootTex,
+          }).manifest.snapshotId;
+        }
+        const published = publishPdfBuild(job.projectRoot, job.actor, {
+          rootTex: job.rootTex,
+          buildType: job.mode,
+          compiledAt: new Date(Date.now() - durationMs).toISOString(),
+          sourceSnapshotId: sourceSnapshot.manifest.snapshotId,
+          sourceStateHash: sourceSnapshot.inventory.sourceStateHash,
+          ...(job.proposalFingerprint ? { proposalFingerprint: job.proposalFingerprint } : {}),
+          ...(canonicalParentSnapshotId ? { canonicalParentSnapshotId } : {}),
+          ...(proposedParentSnapshotId ? { proposedParentSnapshotId } : {}),
+          pdfPath: job.compiledPdfPath,
+          ...(hasSynctex ? { synctexPath: job.compiledSynctexPath } : {}),
+          ...(warningsSummary ? { warnings: [warningsSummary] } : {}),
+        });
+        archiveRecord = {
+          buildId: published.buildId,
+          sourceSnapshotId: published.sourceSnapshotId,
+          sourceStateHash: published.sourceStateHash,
+          archivedPdfPath: path.join(
+            job.projectRoot,
+            ...published.artifacts.pdfRelPath!.split('/'),
+          ),
+          ...(published.artifacts.synctexRelPath
+            ? {
+                archivedSynctexPath: path.join(
+                  job.projectRoot,
+                  ...published.artifacts.synctexRelPath.split('/'),
+                ),
+              }
+            : {}),
+        };
+      } catch (error) {
+        archiveFailure = `Managed PDF publication failed: ${error instanceof Error ? error.message : String(error)}`;
+        warningsSummary = archiveFailure;
+      }
+    }
     return {
-      ok: true,
-      hasWarnings,
+      ok: archiveFailure === undefined,
+      hasWarnings: hasWarnings || archiveFailure !== undefined,
       compileRoot: job.compileRoot,
       rootTex: job.rootTex,
       mode: job.mode,
@@ -1336,10 +1449,11 @@ function finalizeRenderResult(
       pdfPath: job.finalPdfPath,
       ...(hasSynctex ? { synctexPath: job.finalSynctexPath } : {}),
       pdfBuildHash,
-      exitCode,
+      ...(archiveRecord ?? {}),
+      exitCode: archiveFailure ? 1 : exitCode,
       durationMs,
       ...(warningsSummary ? { warningsSummary } : {}),
-      logTail: enrichedLog.slice(-1600),
+      logTail: `${enrichedLog}${archiveFailure ? `\n${archiveFailure}` : ''}`.slice(-1600),
       ...(job.isRedline ? { isRedline: true } : {}),
     };
   }

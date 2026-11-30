@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Anchor } from '../anchors/index.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
+import type { PdfBuildRecord, PdfBuildReservation, PdfBuildStream } from '../pdf/builds.js';
 import type {
   Comment,
   CommentReply,
@@ -33,7 +34,10 @@ export type EventType =
   | 'revision.conflicted'
   | 'session.started'
   | 'session.captured'
-  | 'session.discarded';
+  | 'session.discarded'
+  | 'pdf.build_reserved'
+  | 'pdf.build_published'
+  | 'pdf.build_publication_aborted';
 
 export interface EventActor {
   kind: 'human' | 'agent' | 'system';
@@ -98,7 +102,7 @@ export interface RoundRecord {
   gitCommit?: string;
 }
 
-export type IdKind = 'round' | 'comment' | 'revision' | 'batch' | 'anchor' | 'session';
+export type IdKind = 'round' | 'comment' | 'revision' | 'batch' | 'anchor' | 'session' | 'build';
 
 export interface ProjectedCounters {
   round: number;
@@ -107,6 +111,7 @@ export interface ProjectedCounters {
   batch: number;
   anchor: number;
   session: number;
+  build: number;
 }
 
 export interface ProjectedState {
@@ -120,6 +125,9 @@ export interface ProjectedState {
   batches: Map<string, RevisionBatch>;
   revisions: Map<string, Revision>;
   sessions: Map<string, SessionRecord>;
+  pdfBuilds: Map<string, PdfBuildRecord>;
+  pdfBuildReservations: Map<string, PdfBuildReservation>;
+  pdfBuildStreams: Map<string, PdfBuildStream>;
   counters: ProjectedCounters;
 }
 
@@ -226,8 +234,8 @@ function tryBreakStaleLock(lockPath: string, staleMs: number): boolean {
   let isStale = false;
   try {
     const parsed = JSON.parse(raw) as { pid?: unknown; at?: unknown };
-    if (typeof parsed.pid === 'number' && !isProcessAlive(parsed.pid)) {
-      isStale = true;
+    if (typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+      isStale = !isProcessAlive(parsed.pid);
     } else if (typeof parsed.at === 'string') {
       const age = Date.now() - Date.parse(parsed.at);
       if (Number.isFinite(age) && age > staleMs) {
@@ -519,6 +527,63 @@ const REDUCERS: Record<string, Reducer> = {
     if (typeof event.payload.rootTex === 'string') {
       state.rootTex = event.payload.rootTex;
     }
+  },
+  'pdf.build_reserved': (state, event) => {
+    const raw = event.payload.reservation as PdfBuildReservation | undefined;
+    if (!raw || typeof raw.buildId !== 'string') return;
+    const buildNumber = parseNumericSuffix(raw.buildId, 'BLD-');
+    if (buildNumber > state.counters.build) state.counters.build = buildNumber;
+    const existing = state.pdfBuildReservations.get(raw.buildId);
+    if (existing?.status === 'published' || existing?.status === 'aborted') return;
+    state.pdfBuildReservations.set(raw.buildId, {
+      ...raw,
+      status: 'reserved',
+      reservedAt: raw.reservedAt ?? event.at,
+    });
+  },
+  'pdf.build_published': (state, event) => {
+    const raw = event.payload.build as PdfBuildRecord | undefined;
+    if (!raw || typeof raw.buildId !== 'string' || typeof raw.streamKey !== 'string') return;
+    const buildNumber = parseNumericSuffix(raw.buildId, 'BLD-');
+    if (buildNumber > state.counters.build) state.counters.build = buildNumber;
+    const build: PdfBuildRecord = {
+      ...raw,
+      artifacts: { ...raw.artifacts },
+      warnings: raw.warnings ? [...raw.warnings] : undefined,
+    };
+    state.pdfBuilds.set(build.buildId, build);
+    const reservation = state.pdfBuildReservations.get(build.buildId);
+    if (reservation) {
+      reservation.status = 'published';
+      reservation.publishedAt = build.publishedAt ?? event.at;
+    } else {
+      state.pdfBuildReservations.set(build.buildId, {
+        buildId: build.buildId,
+        projectId: build.projectId,
+        rootTex: build.rootTex,
+        buildType: build.buildType,
+        streamKey: build.streamKey,
+        reservedAt: event.at,
+        status: 'published',
+        publishedAt: build.publishedAt ?? event.at,
+      });
+    }
+    state.pdfBuildStreams.set(build.streamKey, {
+      streamKey: build.streamKey,
+      rootTex: build.rootTex,
+      buildType: build.buildType,
+      latestBuildId: build.buildId,
+    });
+  },
+  'pdf.build_publication_aborted': (state, event) => {
+    const buildId = event.payload.buildId;
+    if (typeof buildId !== 'string') return;
+    const reservation = state.pdfBuildReservations.get(buildId);
+    if (!reservation || reservation.status === 'published') return;
+    reservation.status = 'aborted';
+    reservation.abortedAt = event.at;
+    reservation.abortReason =
+      typeof event.payload.reason === 'string' ? event.payload.reason : undefined;
   },
   'round.started': (state, event) => {
     const roundId =
@@ -814,6 +879,9 @@ export function createInitialState(): ProjectedState {
     batches: new Map(),
     revisions: new Map(),
     sessions: new Map(),
+    pdfBuilds: new Map(),
+    pdfBuildReservations: new Map(),
+    pdfBuildStreams: new Map(),
     counters: {
       round: 0,
       comment: 0,
@@ -821,6 +889,7 @@ export function createInitialState(): ProjectedState {
       batch: 0,
       anchor: 0,
       session: 0,
+      build: 0,
     },
   };
 }
@@ -847,6 +916,7 @@ const ID_CONFIG: Record<IdKind, { prefix: string; width: number }> = {
   batch: { prefix: 'BATCH-', width: 3 },
   anchor: { prefix: 'ANC-', width: 4 },
   session: { prefix: 'SES-', width: 3 },
+  build: { prefix: 'BLD-', width: 6 },
 };
 
 /**

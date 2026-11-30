@@ -1,4 +1,23 @@
 export {
+  publishPdfBuild,
+  readPdfBuildPointer,
+  recoverPdfPublications,
+  type PdfArchiveManifest,
+  type PdfBuildPointer,
+  type PublicationRecoveryResult,
+  type PublishPdfBuildInput,
+} from './archive.js';
+export {
+  listPdfBuilds,
+  pdfBuildStreamKey,
+  type ListPdfBuildsFilter,
+  type PdfBuildArtifacts,
+  type PdfBuildRecord,
+  type PdfBuildReservation,
+  type PdfBuildStream,
+  type PdfBuildType,
+} from './builds.js';
+export {
   importExternalPdfAnnotations,
   parseExternalPdfAnnotations,
   parsePdfDate,

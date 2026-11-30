@@ -6,7 +6,7 @@ describe('@palimtex/core smoke test', () => {
   it('exposes schema version, exit codes, envelopes, and matching pure sha256', () => {
     expect(sha256Pure('')).toBe(sha256(''));
     expect(sha256Pure('hello world 你好 🧪')).toBe(sha256('hello world 你好 🧪'));
-    expect(SCHEMA_VERSION).toBe(1);
+    expect(SCHEMA_VERSION).toBe(2);
     expect(EXIT_CODES).toEqual({
       OK: 0,
       VALIDATION: 2,
@@ -14,12 +14,12 @@ describe('@palimtex/core smoke test', () => {
       PROJECT_NOT_FOUND: 4,
     });
     expect(ok({ hello: 'world' })).toEqual({
-      schemaVersion: 1,
+      schemaVersion: 2,
       ok: true,
       data: { hello: 'world' },
     });
     expect(fail('BAD_INPUT', 'invalid', EXIT_CODES.VALIDATION)).toEqual({
-      schemaVersion: 1,
+      schemaVersion: 2,
       ok: false,
       error: {
         code: 'BAD_INPUT',

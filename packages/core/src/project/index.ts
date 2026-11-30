@@ -525,6 +525,7 @@ export function ensureProjectIdentity(root: string): PalimtexConfig {
 
   const migrated: PalimtexConfig = {
     ...existing,
+    schemaVersion: SCHEMA_VERSION,
     projectId: existing.projectId ?? randomUUID(),
     retention: { ...DEFAULT_RETENTION, ...existing.retention },
     search: { ...DEFAULT_SEARCH, ...existing.search },
@@ -570,7 +571,7 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
     }
     return {
       rootDir: absDir,
-      config: existing,
+      config: ensureProjectIdentity(absDir),
       createdConfig: false,
     };
   }

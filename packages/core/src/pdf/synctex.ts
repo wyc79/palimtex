@@ -202,7 +202,7 @@ function safeRealpath(p: string): string {
 
 /**
  * Map a `synctex edit` `Input:` path back to a canonical project-relative POSIX path.
- * Explicitly rejects `latexdiff` flattened `diff.tex` inside `palimtex/build/redline/`.
+ * Explicitly rejects generated redline sources in both legacy shared and unique work directories.
  */
 export function mapSynctexInputToProjectRelPath(
   projectRoot: string,
@@ -234,8 +234,13 @@ export function mapSynctexInputToProjectRelPath(
   if (candidateAbs) {
     const relFromBuild = path.relative(buildRoot, candidateAbs);
     if (!relFromBuild.startsWith('..') && !path.isAbsolute(relFromBuild)) {
-      const firstSeg = relFromBuild.split(path.sep)[0];
-      if (firstSeg && firstSeg !== 'redline' && firstSeg !== 'shadow-redline') {
+      const segments = relFromBuild.split(path.sep);
+      const firstSeg = segments[0];
+      if (firstSeg === 'work' && segments.length >= 4) {
+        const mode = segments[2];
+        if (mode === 'redline') return null;
+        basesToTry.push(path.join(buildRoot, segments[0]!, segments[1]!, mode!));
+      } else if (firstSeg && firstSeg !== 'redline' && firstSeg !== 'shadow-redline') {
         basesToTry.push(path.join(buildRoot, firstSeg));
       }
     }
