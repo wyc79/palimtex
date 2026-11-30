@@ -871,10 +871,16 @@ function formatEventsAsDiffMarkdown(events: PalimtexEvent[]): string {
 
     if (ev.type === 'comment.created' && ev.payload.comment) {
       const c = ev.payload.comment as Comment;
-      const rel = c.anchor.current.relPath ?? c.anchor.historical.relPath ?? 'unknown';
+      const rel = c.anchor.current.relPath ?? c.anchor.historical.relPath ?? 'pdf_only';
       lines.push(`- File: \`${rel}\``);
       if (c.anchor.historical.quote) {
         lines.push(`- Quote: \`${c.anchor.historical.quote.replace(/\r?\n/g, ' ')}\``);
+      }
+      if (c.externalPdfProvenance) {
+        const p = c.externalPdfProvenance;
+        lines.push(
+          `- External PDF: \`${p.sourcePdfFileName}\` (page ${p.page}, ${p.subtype}, id=${p.externalAnnotationId}${p.externalAuthor ? `, author=${p.externalAuthor}` : ''}${p.externalTimestamp ? `, at=${p.externalTimestamp}` : ''})`,
+        );
       }
       lines.push(`- Body: ${c.body}`);
     } else if (ev.type === 'comment.edited') {

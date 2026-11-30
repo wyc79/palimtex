@@ -28,6 +28,7 @@ import type {
   Comment,
   CommentReply,
   CommentStatus,
+  ExternalPdfAnnotationProvenance,
   Revision,
   RevisionBatch,
 } from './types.js';
@@ -43,6 +44,8 @@ export type {
   Comment,
   CommentReply,
   CommentStatus,
+  ExternalPdfAnnotationProvenance,
+  ExternalPdfAnnotationSubtype,
   Revision,
   RevisionBatch,
   RevisionDecision,
@@ -178,6 +181,8 @@ export interface CreateCommentInput {
   anchor: CreateCommentAnchorInput;
   supersedesCommentIds?: string[];
   conflictsWithCommentIds?: string[];
+  externalPdfProvenance?: ExternalPdfAnnotationProvenance;
+  historyMode?: 'single' | 'per-user';
 }
 
 export function createComment(root: string, actor: EventActor, input: CreateCommentInput): Comment {
@@ -201,95 +206,106 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
 
   let createdComment: Comment | undefined;
 
-  transact(root, actor, (state) => {
-    const roundId = input.roundId ?? state.activeRoundId;
-    if (input.roundId && !state.rounds.has(input.roundId)) {
-      throw new ReviewError('ROUND_NOT_FOUND', `Round not found: ${input.roundId}`);
-    }
-
-    const supersedes = input.supersedesCommentIds ?? [];
-    for (const oldId of supersedes) {
-      if (!state.comments.has(oldId)) {
-        throw new ReviewError('COMMENT_NOT_FOUND', `Superseded comment not found: ${oldId}`);
+  transact(
+    root,
+    actor,
+    (state) => {
+      const roundId = input.roundId ?? state.activeRoundId;
+      if (input.roundId && !state.rounds.has(input.roundId)) {
+        throw new ReviewError('ROUND_NOT_FOUND', `Round not found: ${input.roundId}`);
       }
-    }
 
-    const conflictsWith = input.conflictsWithCommentIds ?? [];
-    for (const conflictId of conflictsWith) {
-      if (!state.comments.has(conflictId)) {
-        throw new ReviewError('COMMENT_NOT_FOUND', `Conflicting comment not found: ${conflictId}`);
+      const supersedes = input.supersedesCommentIds ?? [];
+      for (const oldId of supersedes) {
+        if (!state.comments.has(oldId)) {
+          throw new ReviewError('COMMENT_NOT_FOUND', `Superseded comment not found: ${oldId}`);
+        }
       }
-    }
 
-    const commentId = nextId(state, 'comment');
-    const anchorId = nextId(state, 'anchor');
-    const at = new Date().toISOString();
+      const conflictsWith = input.conflictsWithCommentIds ?? [];
+      for (const conflictId of conflictsWith) {
+        if (!state.comments.has(conflictId)) {
+          throw new ReviewError(
+            'COMMENT_NOT_FOUND',
+            `Conflicting comment not found: ${conflictId}`,
+          );
+        }
+      }
 
-    let anchor: Anchor;
-    if (input.anchor.kind === 'prebuilt') {
-      anchor = { ...input.anchor.anchor, anchorId };
-    } else if (input.anchor.kind === 'pdf_only') {
-      anchor = createPdfOnlyAnchor(anchorId, input.anchor.pdf, {
-        sectionId: input.anchor.sectionId,
-      });
-    } else if (input.anchor.kind === 'pdf_region') {
-      anchor = createPdfAnchor(anchorId, 'pdf_region', input.anchor.pdf, {
-        relPath: input.anchor.relPath,
-        text: preloadedText!,
-        from: input.anchor.from,
-        to: input.anchor.to,
-        sectionId: input.anchor.sectionId,
-      });
-    } else {
-      anchor = createSourceAnchor(
-        anchorId,
-        input.anchor.relPath,
-        preloadedText!,
-        input.anchor.from,
-        input.anchor.to,
-        {
-          kind: input.anchor.kind ?? 'source_range',
+      const commentId = nextId(state, 'comment');
+      const anchorId = nextId(state, 'anchor');
+      const at = new Date().toISOString();
+
+      let anchor: Anchor;
+      if (input.anchor.kind === 'prebuilt') {
+        anchor = { ...input.anchor.anchor, anchorId };
+      } else if (input.anchor.kind === 'pdf_only') {
+        anchor = createPdfOnlyAnchor(anchorId, input.anchor.pdf, {
           sectionId: input.anchor.sectionId,
-          fileId: input.anchor.fileId,
+        });
+      } else if (input.anchor.kind === 'pdf_region') {
+        anchor = createPdfAnchor(anchorId, 'pdf_region', input.anchor.pdf, {
+          relPath: input.anchor.relPath,
+          text: preloadedText!,
+          from: input.anchor.from,
+          to: input.anchor.to,
+          sectionId: input.anchor.sectionId,
+        });
+      } else {
+        anchor = createSourceAnchor(
+          anchorId,
+          input.anchor.relPath,
+          preloadedText!,
+          input.anchor.from,
+          input.anchor.to,
+          {
+            kind: input.anchor.kind ?? 'source_range',
+            sectionId: input.anchor.sectionId,
+            fileId: input.anchor.fileId,
+          },
+        );
+      }
+
+      createdComment = {
+        commentId,
+        roundId,
+        anchor,
+        body: input.body,
+        author: actor,
+        status: 'open',
+        replies: [],
+        linkedRevisionIds: [],
+        conflictsWithCommentIds: [...conflictsWith],
+        ...(input.externalPdfProvenance
+          ? { externalPdfProvenance: input.externalPdfProvenance }
+          : {}),
+        createdAt: at,
+        updatedAt: at,
+      };
+
+      const drafts: EventDraft[] = [
+        {
+          type: 'comment.created',
+          at,
+          payload: { comment: createdComment },
         },
-      );
-    }
+      ];
 
-    createdComment = {
-      commentId,
-      roundId,
-      anchor,
-      body: input.body,
-      author: actor,
-      status: 'open',
-      replies: [],
-      linkedRevisionIds: [],
-      conflictsWithCommentIds: [...conflictsWith],
-      createdAt: at,
-      updatedAt: at,
-    };
+      for (const oldId of supersedes) {
+        drafts.push({
+          type: 'comment.superseded',
+          at,
+          payload: {
+            commentId: oldId,
+            supersededByCommentId: commentId,
+          },
+        });
+      }
 
-    const drafts: EventDraft[] = [
-      {
-        type: 'comment.created',
-        at,
-        payload: { comment: createdComment },
-      },
-    ];
-
-    for (const oldId of supersedes) {
-      drafts.push({
-        type: 'comment.superseded',
-        at,
-        payload: {
-          commentId: oldId,
-          supersededByCommentId: commentId,
-        },
-      });
-    }
-
-    return drafts;
-  });
+      return drafts;
+    },
+    input.historyMode ? { historyMode: input.historyMode } : undefined,
+  );
 
   return createdComment!;
 }

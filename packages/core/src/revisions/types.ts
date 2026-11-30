@@ -20,6 +20,20 @@ export interface CommentReply {
   at: string;
 }
 
+export type ExternalPdfAnnotationSubtype =
+  'Text' | 'Highlight' | 'StrikeOut' | 'Underline' | 'FreeText';
+
+export interface ExternalPdfAnnotationProvenance {
+  sourcePdfFileName: string;
+  sourcePdfRelPath?: string;
+  externalAnnotationId: string;
+  fingerprint: string;
+  subtype: ExternalPdfAnnotationSubtype;
+  externalAuthor?: string;
+  externalTimestamp?: string;
+  page: number;
+}
+
 export interface Comment {
   commentId: string;
   roundId?: string;
@@ -31,6 +45,7 @@ export interface Comment {
   linkedRevisionIds: string[];
   supersededByCommentId?: string;
   conflictsWithCommentIds: string[];
+  externalPdfProvenance?: ExternalPdfAnnotationProvenance;
   createdAt: string;
   updatedAt: string;
 }

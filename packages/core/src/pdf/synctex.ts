@@ -190,6 +190,15 @@ export function runSynctexView(
   return parseSynctexViewOutput(res.stdout);
 }
 
+function safeRealpath(p: string): string {
+  const resolved = path.resolve(p);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
 /**
  * Map a `synctex edit` `Input:` path back to a canonical project-relative POSIX path.
  * Explicitly rejects `latexdiff` flattened `diff.tex` inside `palimtex/build/redline/`.
@@ -200,13 +209,14 @@ export function mapSynctexInputToProjectRelPath(
   shadowDir: string | undefined,
   inputPath: string,
 ): string | null {
-  const absProjectRoot = path.resolve(projectRoot);
-  const absCompileRoot = compileRoot ? path.resolve(compileRoot) : absProjectRoot;
+  const absProjectRoot = safeRealpath(projectRoot);
+  const absCompileRoot = compileRoot ? safeRealpath(compileRoot) : absProjectRoot;
   const normalizedInput = inputPath.trim();
   if (!normalizedInput) return null;
 
-  const redlineDir = path.resolve(absProjectRoot, 'palimtex', 'build', 'redline');
-  const candidateAbs = path.isAbsolute(normalizedInput) ? path.resolve(normalizedInput) : undefined;
+  const redlineDir = path.join(absProjectRoot, 'palimtex', 'build', 'redline');
+  const buildRoot = path.join(absProjectRoot, 'palimtex', 'build');
+  const candidateAbs = path.isAbsolute(normalizedInput) ? safeRealpath(normalizedInput) : undefined;
 
   if (
     candidateAbs &&
@@ -219,7 +229,16 @@ export function mapSynctexInputToProjectRelPath(
   }
 
   const basesToTry: string[] = [];
-  if (shadowDir) basesToTry.push(path.resolve(shadowDir));
+  if (shadowDir) basesToTry.push(safeRealpath(shadowDir));
+  if (candidateAbs) {
+    const relFromBuild = path.relative(buildRoot, candidateAbs);
+    if (!relFromBuild.startsWith('..') && !path.isAbsolute(relFromBuild)) {
+      const firstSeg = relFromBuild.split(path.sep)[0];
+      if (firstSeg && firstSeg !== 'redline' && firstSeg !== 'shadow-redline') {
+        basesToTry.push(path.join(buildRoot, firstSeg));
+      }
+    }
+  }
   basesToTry.push(absCompileRoot, absProjectRoot);
 
   const tryRel = (absCandidate: string): string | null => {
@@ -231,6 +250,7 @@ export function mapSynctexInputToProjectRelPath(
         if (
           relProject &&
           !relProject.startsWith('..') &&
+          !relProject.startsWith('palimtex/') &&
           !path.isAbsolute(relProject) &&
           fs.existsSync(mappedToCanonical) &&
           fs.statSync(mappedToCanonical).isFile()

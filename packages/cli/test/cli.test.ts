@@ -4,7 +4,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { sha256 } from '@palimtex/core';
+import { PDFArray, PDFDocument, PDFName, PDFString } from 'pdf-lib';
+import { renderPdf, sha256 } from '@palimtex/core';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
@@ -311,4 +312,70 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
     expect(verifyRes.status).toBe(0);
     expect((verifyRes.json.data as { ok: boolean }).ok).toBe(true);
   }, 20_000);
+
+  it('imports external PDF reader annotations via "palimtex pdf import-annotations" and deduplicates repeats', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-cli-pdf-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+
+    expect(runCli(['--project', dir, 'init', '--start-round', 'R1']).status).toBe(0);
+    const rendered = renderPdf(dir, {
+      mode: 'canonical',
+      timestamp: false,
+      persistShadowDir: true,
+    });
+    expect(rendered.ok).toBe(true);
+
+    const pdfDoc = await PDFDocument.load(fs.readFileSync(rendered.pdfPath!));
+    const page = pdfDoc.getPage(0);
+    const { height } = page.getSize();
+    const ctx = pdfDoc.context;
+    const annots = PDFArray.withContext(ctx);
+    annots.push(
+      ctx.register(
+        ctx.obj({
+          Type: PDFName.of('Annot'),
+          Subtype: PDFName.of('Text'),
+          Rect: [72, height - 100, 92, height - 80],
+          Contents: PDFString.of('CLI external PDF note'),
+          T: PDFString.of('Reviewer1'),
+          NM: PDFString.of('cli-note-1'),
+        }),
+      ),
+    );
+    page.node.set(PDFName.of('Annots'), annots);
+    const annotatedPdf = path.join(dir, 'annotated.pdf');
+    fs.writeFileSync(annotatedPdf, await pdfDoc.save());
+
+    const import1 = runCli([
+      '--project',
+      dir,
+      'pdf',
+      'import-annotations',
+      annotatedPdf,
+      '--synctex',
+      rendered.synctexPath!,
+      '--author',
+      'cli-user',
+    ]);
+    expect(import1.status).toBe(0);
+    expect(
+      (import1.json.data as { imported: unknown[]; skippedDuplicates: number }).imported,
+    ).toHaveLength(1);
+
+    const import2 = runCli([
+      '--project',
+      dir,
+      'pdf',
+      'import-annotations',
+      annotatedPdf,
+      '--synctex',
+      rendered.synctexPath!,
+    ]);
+    expect(import2.status).toBe(0);
+    expect(
+      (import2.json.data as { imported: unknown[]; skippedDuplicates: number }).imported,
+    ).toHaveLength(0);
+    expect((import2.json.data as { skippedDuplicates: number }).skippedDuplicates).toBe(1);
+  }, 45_000);
 });
