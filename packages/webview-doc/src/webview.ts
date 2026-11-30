@@ -804,6 +804,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let editingCommentId: string | null = null;
   let previewCommentRange: PreviewCommentRange | null = null;
   let draggingHandle: { commentId: string; fixedEdge: number } | null = null;
+  let viewReady = false;
   let suggestingController: SuggestingController | null = null;
   let suggestFlushTimer: ReturnType<typeof setTimeout> | null = null;
   const ime = createImeCompositionGuard();
@@ -835,6 +836,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
             currentComments,
             activeCommentId,
             previewCommentRange,
+            currentSelection ? { from: currentSelection.from, to: currentSelection.to } : null,
           ).decorationSet;
         },
         apply(tr, oldSet, _oldState, newState) {
@@ -848,6 +850,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
               currentComments,
               activeCommentId,
               previewCommentRange,
+              currentSelection ? { from: currentSelection.from, to: currentSelection.to } : null,
             ).decorationSet;
           }
           return oldSet.map(tr.mapping, tr.doc);
@@ -1279,8 +1282,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
 
   const hidePopover = () => {
+    const hadSelection = currentSelection !== null;
     popover.style.display = 'none';
     currentSelection = null;
+    if (hadSelection && viewReady) {
+      view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+    }
   };
 
   const updatePopoverFromSelection = (editorView: EditorView) => {
@@ -1300,7 +1307,14 @@ export function mountDocumentWebview(container: HTMLElement): void {
       hidePopover();
       return;
     }
+    const selectionChanged =
+      !currentSelection ||
+      currentSelection.from !== resolved.from ||
+      currentSelection.to !== resolved.to;
     currentSelection = resolved;
+    if (selectionChanged && viewReady) {
+      view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+    }
     popPreview.textContent = `[${resolved.from}:${resolved.to}] ${resolved.exactText}`;
 
     try {
@@ -1363,6 +1377,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
               exactText: range.exactText,
               blockId: range.blockId,
             };
+            if (viewReady) {
+              view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+            }
             popPreview.textContent = `[${range.from}:${range.to}] ${range.exactText}`;
             popover.style.left = `${Math.max(12, Math.min(window.innerWidth - 330, range.rect.left))}px`;
             popover.style.top = `${Math.max(48, Math.min(window.innerHeight - 220, range.rect.bottom + 8))}px`;
@@ -1411,6 +1428,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       }
     },
   });
+  viewReady = true;
 
   // Image drag & drop + paste onto editor surface
   const handleImageFile = async (file: File) => {

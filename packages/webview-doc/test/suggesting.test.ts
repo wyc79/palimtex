@@ -262,5 +262,20 @@ describe('Suggesting mode coalescing and in-place revision editing (T2.4 / Exper
       { ...cmt, status: 'deleted' },
     ]).decorationSet.find();
     expect(deletedDecos).toHaveLength(0);
+
+    // Active draft comment selection keeps inline highlight while popover textarea is focused
+    const draftDecos = buildSuggestionDecorations(
+      proj.doc,
+      [],
+      'redline',
+      proj,
+      methodsRel,
+      [],
+      null,
+      null,
+      { from: repStart, to: repEnd },
+    ).decorationSet.find();
+    expect(draftDecos).toHaveLength(1);
+    expect(draftDecos[0]!.to).toBeGreaterThan(draftDecos[0]!.from);
   });
 });
