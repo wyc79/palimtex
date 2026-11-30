@@ -1,2 +1,167 @@
-# palimtex
+# PalimTeX
 
+Local-first dual-surface LaTeX manuscript review and editing system—combining a **VS Code Document View** (Markdown-like prose rendering, Word-style Track Changes, inline math/figures/tables, and shadow PDF compilation), a headless **`palimtex` CLI**, and the **`palimtex-review`** companion Agent Skill over one shared TypeScript review core (`@palimtex/core`).
+
+> **Note:** PalimTeX is not yet published on the VS Code Marketplace. Install it directly from this GitHub repository using any of the options below.
+
+---
+
+## Features at a Glance
+
+- **Visual LaTeX Document View in VS Code:** Unwraps prose environments (`abstract`, `quote`, theorems, etc.) cleanly, renders equations via KaTeX, previews HTML tables and inline **Figure Cards** (with expandable captions and image previews), and provides click-to-jump `\input` cards and raw `.tex` navigation.
+- **Word-Style Track Changes & Modes:** Switch between **Suggesting** (inline strikethrough/insertion redlines), **Editing** (direct canonical edits), and **Reviewing** (read-only), or toggle **Redline** vs. **Clean Proposed**.
+- **Shadow PDF Rendering:** Click **Render PDF** in Document View (or run `palimtex render`) to compile a timestamped PDF (`<name>_YYYYMMDD-HHmmss.pdf`) into `rendered_pdfs/` (or any folder selected from Explorer / the toolbar **`Folder...`** button) with your pending revisions and unsaved buffer edits applied—without dirtying or mutating canonical `.tex` files.
+- **Safe Human-in-the-Loop AI Workflow (`palimtex` CLI + `palimtex-review` Skill):** Agents can inspect comment batches, flag contradictions, cross-check prior round decisions/rejections, post anchored inline comments directly beside passages, and propose revisions via structured JSON or isolated staging sessions—never mutating canonical `.tex`, `.bib`, or image files until you click **Accept**.
+
+---
+
+## Prerequisites
+
+- **Node.js `>= 20`** and `npm`
+- **VS Code `>= 1.90`** (also works in Cursor, Antigravity, or VSCodium)
+- **TeX distribution with `latexmk`** (optional — needed for **Render PDF** and `palimtex verify --compile`, e.g., MacTeX / TeX Live / MiKTeX)
+
+---
+
+## Step 1 — Download & Build from GitHub
+
+Clone the repository (or click **Code → Download ZIP** on GitHub and extract it):
+
+```bash
+git clone https://github.com/wyc79/palimtex.git
+cd palimtex
+npm install
+npm run build
+```
+
+This builds `@palimtex/core`, `@palimtex/cli`, `@palimtex/webview-doc`, and the bundled VS Code extension under `packages/extension/dist/`.
+
+---
+
+## Step 2 — Install the VS Code Extension (No Marketplace Needed)
+
+Pick whichever installation method fits your workflow:
+
+### Option A — Build & Install a `.vsix` Package (Recommended)
+
+From the repo root, build a self-contained `.vsix` file (uses `@vscode/vsce` via `npx`) and install it permanently into VS Code:
+
+```bash
+npm run package:vsix
+code --install-extension palimtex.vsix
+```
+
+- **Install via UI instead of CLI:** Open VS Code → **Extensions** (`Cmd+Shift+X` / `Ctrl+Shift+X`) → **`...` (Views and More Actions)** → **Install from VSIX...** → select `palimtex.vsix` from this repo.
+- **macOS `code` command missing?** Open VS Code Command Palette (`Cmd+Shift+P`) → run **`Shell Command: Install 'code' command in PATH`**, or call `"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"` directly.
+
+### Option B — Offline Permanent Install into VS Code Extensions Folder (No `vsce` / No Network)
+
+If `npx @vscode/vsce` cannot run in an offline environment, copy the built extension directly into your VS Code extensions directory:
+
+**macOS / Linux:**
+
+```bash
+EXT_DIR="$HOME/.vscode/extensions/palimtex.palimtex-0.1.0"
+mkdir -p "$EXT_DIR"
+cp packages/extension/package.json "$EXT_DIR/"
+cp -R packages/extension/dist "$EXT_DIR/"
+```
+
+**Windows (PowerShell):**
+
+```powershell
+$ExtDir = "$env:USERPROFILE\.vscode\extensions\palimtex.palimtex-0.1.0"
+New-Item -ItemType Directory -Force -Path $ExtDir | Out-Null
+Copy-Item packages\extension\package.json $ExtDir\
+Copy-Item -Recurse -Force packages\extension\dist $ExtDir\
+```
+
+Then run **`Developer: Reload Window`** (`Cmd+Shift+P` / `Ctrl+Shift+P`) in VS Code. *(If using Cursor/Antigravity, replace `.vscode/extensions` with `.cursor/extensions` or `.antigravity/extensions`.)*
+
+### Option C — Run Directly Without Installing (`--extensionDevelopmentPath`)
+
+Useful if you want to test PalimTeX immediately without installing anything permanently into your editor profile:
+
+```bash
+code --extensionDevelopmentPath="$PWD/packages/extension" /path/to/your-latex-paper
+```
+
+---
+
+## Step 3 — Install the `palimtex` CLI (Optional, for Terminal & AI Agents)
+
+Link `@palimtex/cli` globally so `palimtex` is available anywhere in your shell:
+
+```bash
+npm link -w @palimtex/cli
+palimtex --help
+```
+
+Or run it directly from the repo without linking globally:
+
+```bash
+node /path/to/palimtex/packages/cli/dist/index.js --help
+```
+
+---
+
+## Step 4 — Install the `palimtex-review` Agent Skill (Optional)
+
+Install the companion skill (structured per [`wyc79/skill-skill`](https://github.com/wyc79/skill-skill)) into your coding agent's global skills folder:
+
+```bash
+# Generic Agents / Codex / Antigravity
+mkdir -p ~/.agents/skills
+cp -R skills/palimtex-review-skill/palimtex-review ~/.agents/skills/palimtex-review
+
+# Claude Code
+mkdir -p ~/.claude/skills
+cp -R skills/palimtex-review-skill/palimtex-review ~/.claude/skills/palimtex-review
+```
+
+Or install via the Agent Skills CLI once hosted on GitHub:
+
+```bash
+npx skills add wyc79/palimtex --skill palimtex-review
+```
+
+For always-on zero-mutation paper guardrails inside a manuscript repository, append [skills/palimtex-review-skill/palimtex-review/assets/AGENTS-template.md](skills/palimtex-review-skill/palimtex-review/assets/AGENTS-template.md) to that paper's `AGENTS.md`.
+
+---
+
+## Quick Start
+
+1. **Open any `.tex` file in VS Code:** Right-click the `.tex` file in Explorer → **Open With...** → **PalimTeX Document View** (or run **`PalimTeX: Open in Document View`** from the Command Palette).
+2. **Initialize review tracking in your manuscript folder (once per paper):**
+   ```bash
+   cd /path/to/your-latex-paper
+   palimtex init --start-round "Round 1"
+   ```
+3. **Edit, review & comment:**
+   - Select text in Document View to attach a **Comment** or propose a **Replace**.
+   - Type directly in **Suggesting** mode for Word-style inline Track Changes.
+   - Click **Render PDF** (or run **`PalimTeX: Render PDF`**) to compile a timestamped PDF into `rendered_pdfs/` with pending edits applied. Right-click any folder in Explorer → **`PalimTeX: Set Render Output Folder`** (or click **`Folder...`** in Document View) to change the default output location.
+4. **Accept / Reject revisions:** Review cards in the right rail and click **Accept** or **Reject** (human acceptance is required before canonical `.tex` files change).
+
+---
+
+## Repository Layout
+
+- `packages/core/` — Pure headless TypeScript core (`@palimtex/core`): event log, lossless block/inline scanner, OT/rebase ops, anchors, revisions, staging transactions, history search, verifier, and shadow PDF compiler.
+- `packages/cli/` — Headless CLI (`@palimtex/cli`) with structured JSON output envelopes.
+- `packages/webview-doc/` — ProseMirror + KaTeX visual Document View surface (`@palimtex/webview-doc`).
+- `packages/extension/` — VS Code Extension Host (`@palimtex/extension`) and `esbuild` bundler / `.vsix` packager.
+- `skills/palimtex-review-skill/` — Installable `palimtex-review` Agent Skill + eval suite (`requirements.md`, `evals.json`, `trigger_queries.json`, `grade.mjs`).
+- `docs/` — [System Design](docs/architecture/system-design.md), [MVP Roadmap](docs/plans/mvp-plan.md), and [Live Status](docs/status.md).
+
+## Development & Verification
+
+```bash
+npm run check   # TypeScript typecheck + ESLint + Prettier check + Vitest suite
+npm run build   # Build all workspaces + extension bundles
+npm run format  # Format files with Prettier
+```
+
+## License
+
+[MIT](LICENSE)

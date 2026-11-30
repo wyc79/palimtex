@@ -11,4 +11,5 @@ coverage/
 *.out
 *.bbl
 *.blg
+*.vsix
 tests/fixtures/**/*.pdf
