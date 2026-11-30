@@ -14,7 +14,12 @@ export {
   type ProjectedBlockEntry,
   type ProjectionResult,
 } from './projection.js';
-export { buildSuggestionDecorations, type StructuralBadgeSpec } from './structural-decorations.js';
+export {
+  buildSuggestionDecorations,
+  isDisplayEquationLatex,
+  type StructuralBadgeSpec,
+  type SuggestionContentRenderer,
+} from './structural-decorations.js';
 export {
   NativeEditingController,
   createImeCompositionGuard,

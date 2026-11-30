@@ -318,4 +318,37 @@ describe('selection popover and revision cards (T2.6)', () => {
     );
     expect(roundTrip?.exactText).toBe('calibrated predictions');
   });
+
+  it('maps edits and comments inside figure/table captions to inline ProseMirror caption_block positions', () => {
+    const source = [
+      '\\begin{table}[t]',
+      '\\caption{Selected hyperparameters with $N = 5032$ images.}',
+      '\\begin{tabular}{cc}',
+      'A & B \\\\',
+      '\\end{tabular}',
+      '\\end{table}',
+      '',
+    ].join('\n');
+    const proj = projectLatexToDoc(source);
+
+    const spanStart = source.indexOf('hyperparameters');
+    const spanEnd = spanStart + 'hyperparameters'.length;
+    const pmRange = resolveSourceRangeToPmRange(proj, spanStart, spanEnd);
+    const visualSpan = findTextSpan(proj.doc, 'hyperparameters');
+
+    expect(pmRange).toEqual({
+      from: visualSpan.from,
+      to: visualSpan.to,
+      inline: true,
+    });
+
+    const roundTrip = resolveSelectionToSourceRange(
+      proj,
+      source,
+      'sections/tab.tex',
+      pmRange!.from,
+      pmRange!.to,
+    );
+    expect(roundTrip?.exactText).toBe('hyperparameters');
+  });
 });

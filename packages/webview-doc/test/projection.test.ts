@@ -250,4 +250,59 @@ describe('ProseMirror schema and lossless LaTeX projection (T2.2)', () => {
     expect(palimtexSchema.nodes.raw_latex_block.spec.draggable).toBe(false);
     expect(palimtexSchema.nodes.figure_block.spec.draggable).toBe(false);
   });
+
+  it('projects figure and table captions into caption_block with inline math/refs and surgical caption diffs', () => {
+    const source = [
+      '\\begin{figure}[t]',
+      '\\includegraphics{figures/arch.png}',
+      '\\caption{Selected weights with $\\lambda_\\mathrm{eff}$ in Equation~\\ref{eqn:a}.}',
+      '\\label{fig:arch}',
+      '\\end{figure}',
+      '',
+      '\\begin{table}[t]',
+      '\\caption{Hyperparameters for \\textbf{ResNet}.}',
+      '\\begin{tabular}{lc}',
+      'A & 1 \\\\',
+      '\\end{tabular}',
+      '\\end{table}',
+      '',
+    ].join('\n');
+
+    const proj = projectLatexToDoc(source);
+    expect(diffProjectedBlocksToSourceOps(source, 'sec/results.tex', proj, proj.doc)).toEqual([]);
+
+    const captions: Array<{ kind: string; inlineTypes: string[] }> = [];
+    proj.doc.forEach((node) => {
+      if (node.type.name === 'caption_block') {
+        const inlineTypes: string[] = [];
+        node.forEach((child) => inlineTypes.push(child.isText ? 'text' : child.type.name));
+        captions.push({ kind: String(node.attrs.parentKind), inlineTypes });
+      }
+    });
+    expect(captions).toHaveLength(2);
+    expect(captions[0]!.kind).toBe('figure');
+    expect(captions[0]!.inlineTypes).toContain('inline_math');
+    expect(captions[0]!.inlineTypes).toContain('ref_chip');
+    expect(captions[1]!.kind).toBe('table');
+
+    // Edit text directly inside the figure caption_block -> emits surgical op inside \caption{...}
+    let state = EditorState.create({ schema: palimtexSchema, doc: proj.doc });
+    let replaceFrom = -1;
+    state.doc.descendants((node, pos) => {
+      if (node.isText && node.text?.includes('Selected weights')) {
+        replaceFrom = pos;
+        return false;
+      }
+      return true;
+    });
+    expect(replaceFrom).toBeGreaterThan(0);
+    state = state.apply(state.tr.insertText('Carefully ', replaceFrom));
+
+    const ops = diffProjectedBlocksToSourceOps(source, 'sec/results.tex', proj, state.doc);
+    expect(ops).toHaveLength(1);
+    expect(ops[0]!.replacement).toBe('Carefully ');
+    expect(applyOps(source, ops)).toContain(
+      '\\caption{Carefully Selected weights with $\\lambda_\\mathrm{eff}$ in Equation~\\ref{eqn:a}.}',
+    );
+  });
 });

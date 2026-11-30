@@ -44,7 +44,7 @@ const ATOMIC_INLINE_NAMES = new Set([
   'escape_char',
 ]);
 
-const PROTECTED_BLOCK_NAMES = new Set(['raw_latex_block', 'figure_block']);
+const PROTECTED_BLOCK_NAMES = new Set(['raw_latex_block', 'figure_block', 'caption_block']);
 
 function findBlockBeforePos(doc: PMNode, pos: number): PMNode | null {
   const $pos = doc.resolve(pos);
@@ -75,6 +75,9 @@ export const safeBackspace: Command = (state, dispatch) => {
 
   const $cursor = selection.$from;
   if ($cursor.parentOffset === 0) {
+    if ($cursor.parent.type.name === 'caption_block') {
+      return true;
+    }
     const prevBlock = findBlockBeforePos(state.doc, $cursor.pos);
     if (prevBlock && PROTECTED_BLOCK_NAMES.has(prevBlock.type.name)) {
       return true;
@@ -107,6 +110,9 @@ export const safeDelete: Command = (state, dispatch) => {
 
   const $cursor = selection.$from;
   if ($cursor.parentOffset === $cursor.parent.content.size) {
+    if ($cursor.parent.type.name === 'caption_block') {
+      return true;
+    }
     const nextBlock = findBlockAfterPos(state.doc, $cursor.pos);
     if (nextBlock && PROTECTED_BLOCK_NAMES.has(nextBlock.type.name)) {
       return true;
@@ -129,7 +135,11 @@ export const toggleItalicCommand: Command = toggleMark(palimtexSchema.marks.ital
   cmd: 'emph',
 });
 
+const blockEnterInCaption: Command = (state) =>
+  state.selection.$from.parent.type.name === 'caption_block';
+
 export const safeEnterCommand: Command = chainCommands(
+  blockEnterInCaption,
   splitListItem(palimtexSchema.nodes.list_item),
   baseKeymap['Enter']!,
 );
@@ -143,8 +153,22 @@ export function createPalimtexInputRules(): InputRule[] {
 
   const bulletRule = wrappingInputRule(/^\s*([-*])\s$/, palimtexSchema.nodes.bullet_list);
   const orderedRule = wrappingInputRule(/^(\d+)\.\s$/, palimtexSchema.nodes.ordered_list);
+  const inlineMathRule = new InputRule(
+    /(?:^|[^\\$])\$([^$\n]+)\$$/,
+    (state, match, _start, end) => {
+      const inner = match[1] ?? '';
+      if (!inner.trim()) return null;
+      const fullMath = `$${inner}$`;
+      const mathStart = end - fullMath.length;
+      return state.tr.replaceWith(
+        mathStart,
+        end,
+        palimtexSchema.nodes.inline_math.create({ raw: fullMath }),
+      );
+    },
+  );
 
-  return [headingRule, bulletRule, orderedRule];
+  return [headingRule, bulletRule, orderedRule, inlineMathRule];
 }
 
 export const reviewingGuardKey = new PluginKey<{ mode: EditorMode }>('palimtex-reviewing-guard');

@@ -19,6 +19,7 @@ import {
   type CommittedDraftProposal,
   SuggestingController,
   buildSuggestionDecorations,
+  isDisplayEquationLatex,
   projectLatexToDoc,
   reconcileEditingOverPending,
 } from '@palimtex/webview-doc';
@@ -277,5 +278,117 @@ describe('Suggesting mode coalescing and in-place revision editing (T2.4 / Exper
     ).decorationSet.find();
     expect(draftDecos).toHaveLength(1);
     expect(draftDecos[0]!.to).toBeGreaterThan(draftDecos[0]!.from);
+  });
+
+  it('invokes custom KaTeX/rich renderer for inline math ($10*a$) and display equation suggestion blocks', () => {
+    expect(isDisplayEquationLatex('\\begin{equation}\nx=1\n\\end{equation}')).toBe(true);
+    expect(isDisplayEquationLatex('$10*a$')).toBe(false);
+
+    const source = [
+      'Consider val here.',
+      '',
+      '\\begin{equation}',
+      'x = 1',
+      '\\end{equation}',
+      '',
+    ].join('\n');
+    const proj = projectLatexToDoc(source);
+    const now = '2026-11-29T00:00:00.000Z';
+
+    const valFrom = source.indexOf('val');
+    const inlineMathOp = makeOp(source, 'a.tex', valFrom, valFrom + 3, '$10*a$', 'replace');
+    const eqFrom = source.indexOf('\\begin{equation}');
+    const eqTo = source.indexOf('\\end{equation}') + '\\end{equation}'.length;
+    const eqOp = makeOp(
+      source,
+      'a.tex',
+      eqFrom,
+      eqTo,
+      '\\begin{equation}\ny = 2x\n\\end{equation}',
+      'replace',
+    );
+
+    const revs = [
+      {
+        revisionId: 'REV-M1',
+        batchId: 'BATCH-1',
+        commentIds: [],
+        dependsOnRevisionIds: [],
+        sourceOps: [inlineMathOp],
+        assetOps: [],
+        status: 'pending' as const,
+        explanation: 'Suggest inline math',
+        citedHistoryIds: [],
+        verificationFindings: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        revisionId: 'REV-M2',
+        batchId: 'BATCH-1',
+        commentIds: [],
+        dependsOnRevisionIds: [],
+        sourceOps: [eqOp],
+        assetOps: [],
+        status: 'pending' as const,
+        explanation: 'Suggest equation update',
+        citedHistoryIds: [],
+        verificationFindings: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+
+    const calls: Array<{ text: string; isDisplayBlock: boolean }> = [];
+    const decos = buildSuggestionDecorations(
+      proj.doc,
+      revs,
+      'redline',
+      proj,
+      'a.tex',
+      [],
+      null,
+      null,
+      null,
+      (el, text, isDisplayBlock) => {
+        calls.push({ text, isDisplayBlock });
+        el.textContent = text;
+      },
+    ).decorationSet.find();
+
+    // Expect inline strikethrough + inline math widget + eq block node highlight + proposed equation card widget
+    expect(decos.length).toBeGreaterThanOrEqual(4);
+
+    // Invoke widget DOM factories under a minimal mock document to verify renderSuggestionContent callbacks
+    const g = globalThis as { document?: unknown };
+    const prevDoc = g.document;
+    g.document = {
+      createElement: () => ({
+        className: '',
+        dataset: {},
+        title: '',
+        textContent: '',
+        children: [] as unknown[],
+        append(...nodes: unknown[]) {
+          this.children.push(...nodes);
+        },
+      }),
+    };
+    try {
+      for (const d of decos) {
+        const wType = (d as unknown as { type?: { toDOM?: (...args: unknown[]) => unknown } }).type;
+        if (typeof wType?.toDOM === 'function') {
+          wType.toDOM(null, d.from);
+        }
+      }
+    } finally {
+      g.document = prevDoc;
+    }
+
+    expect(calls).toContainEqual({ text: '$10*a$', isDisplayBlock: false });
+    expect(calls).toContainEqual({
+      text: '\\begin{equation}\ny = 2x\n\\end{equation}',
+      isDisplayBlock: true,
+    });
   });
 });
