@@ -976,28 +976,40 @@ export function createProgram(): Command {
     .option('--mode <mode>', 'Render mode: proposed | canonical', 'proposed')
     .option('--root <relPath>', 'Root TeX file path relative to project root')
     .option('--engine <engine>', 'LaTeX engine: auto | pdflatex | xelatex | lualatex', 'auto')
-    .option('--out-dir <dir>', 'Optional output build directory')
-    .action((opts: { mode: string; root?: string; engine: string; outDir?: string }) =>
-      runAction(() => {
-        const root = resolveProjectRoot(program.opts().project as string | undefined);
-        if (opts.mode !== 'proposed' && opts.mode !== 'canonical') {
-          throw new ReviewError('INVALID_MODE', `Invalid render mode: ${opts.mode}`);
-        }
-        if (
-          opts.engine !== 'auto' &&
-          opts.engine !== 'pdflatex' &&
-          opts.engine !== 'xelatex' &&
-          opts.engine !== 'lualatex'
-        ) {
-          throw new ReviewError('INVALID_ENGINE', `Invalid engine: ${opts.engine}`);
-        }
-        return renderPdf(root, {
-          mode: opts.mode,
-          ...(opts.root ? { rootTex: opts.root } : {}),
-          engine: opts.engine as 'auto' | LatexEngine,
-          ...(opts.outDir ? { outDir: opts.outDir } : {}),
-        });
-      }),
+    .option(
+      '--out-dir <dir>',
+      'Output directory for rendered PDF (defaults to <project>/rendered_pdfs)',
+    )
+    .option('--no-timestamp', 'Omit _YYYYMMDD-HHmmss timestamp suffix from output filename')
+    .action(
+      (opts: {
+        mode: string;
+        root?: string;
+        engine: string;
+        outDir?: string;
+        timestamp: boolean;
+      }) =>
+        runAction(() => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          if (opts.mode !== 'proposed' && opts.mode !== 'canonical') {
+            throw new ReviewError('INVALID_MODE', `Invalid render mode: ${opts.mode}`);
+          }
+          if (
+            opts.engine !== 'auto' &&
+            opts.engine !== 'pdflatex' &&
+            opts.engine !== 'xelatex' &&
+            opts.engine !== 'lualatex'
+          ) {
+            throw new ReviewError('INVALID_ENGINE', `Invalid engine: ${opts.engine}`);
+          }
+          return renderPdf(root, {
+            mode: opts.mode,
+            ...(opts.root ? { rootTex: opts.root } : {}),
+            engine: opts.engine as 'auto' | LatexEngine,
+            ...(opts.outDir ? { outputDir: opts.outDir } : {}),
+            timestamp: opts.timestamp,
+          });
+        }),
     );
 
   return program;

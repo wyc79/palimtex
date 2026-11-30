@@ -238,8 +238,26 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
       mode: 'proposed',
     });
     expect(renderRes.ok).toBe(true);
+    expect(renderRes.hasWarnings).toBe(false);
+    expect(renderRes.outputDir).toBe(path.join(dir, 'rendered_pdfs'));
+    expect(renderRes.pdfPath).toMatch(/main_\d{8}-\d{6}\.pdf$/);
     expect(renderRes.pdfPath && fs.existsSync(renderRes.pdfPath)).toBe(true);
     expect(renderRes.synctexPath && fs.existsSync(renderRes.synctexPath)).toBe(true);
     expect(sha256(fs.readFileSync(methodsAbs, 'utf8'))).toBe(shaBefore);
-  }, 15_000);
+
+    // Non-fatal unresolved citation + custom outputDir inside project
+    const customOut = path.join(dir, 'custom_renders');
+    const warnRes = renderPdf(dir, {
+      currentFileFsPath: methodsAbs,
+      mode: 'proposed',
+      outputDir: customOut,
+      unsavedOverrides: {
+        'sections/methods.tex': `${methodsBefore}\nUnresolved test cite \\cite{missing_ref_nonfatal}.\n`,
+      },
+    });
+    expect(warnRes.ok).toBe(true);
+    expect(warnRes.outputDir).toBe(customOut);
+    expect(warnRes.pdfPath && fs.existsSync(warnRes.pdfPath)).toBe(true);
+    expect(sha256(fs.readFileSync(methodsAbs, 'utf8'))).toBe(shaBefore);
+  }, 20_000);
 });

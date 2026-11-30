@@ -664,6 +664,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
   renderPdfBtn.title =
     'Compile shadow Clean/Proposed PDF via latexmk without modifying source files';
 
+  const outputDirBtn = document.createElement('button');
+  outputDirBtn.type = 'button';
+  outputDirBtn.textContent = 'Folder...';
+  outputDirBtn.title = 'Rendered PDF output folder (default: rendered_pdfs). Click to change.';
+
   const rawBtn = document.createElement('button');
   rawBtn.type = 'button';
   rawBtn.textContent = 'Open Raw .tex';
@@ -680,6 +685,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     draftBadge,
     spacer,
     renderPdfBtn,
+    outputDirBtn,
     rawBtn,
   );
 
@@ -1456,6 +1462,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
     });
   });
 
+  outputDirBtn.addEventListener('click', () => {
+    vscode?.postMessage({ type: 'pdf.chooseOutputDir' });
+  });
+
   rawBtn.addEventListener('click', () => {
     if (!currentRelPath) return;
     const sel = view.state.selection;
@@ -1506,6 +1516,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentBatches = msg.batches;
         currentConflicts = msg.conflicts;
         currentImageUris = msg.imageUris ?? {};
+        if (msg.renderOutputDir) {
+          outputDirBtn.title = `Rendered PDF output folder: ${msg.renderOutputDir} (click to change)`;
+        }
 
         modeSelect.value = msg.mode;
         viewModeBtn.textContent =
@@ -1560,10 +1573,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
       } else if (msg.type === 'pdf.rendered') {
         renderPdfBtn.disabled = false;
         renderPdfBtn.textContent = 'Render PDF';
+        if (msg.outputDir) {
+          outputDirBtn.title = `Rendered PDF output folder: ${msg.outputDir} (click to change)`;
+        }
         if (!msg.ok) {
           conflictBannerMsg.textContent = msg.message;
           conflictBanner.style.display = 'flex';
         }
+      } else if (msg.type === 'pdf.outputDir') {
+        outputDirBtn.title = `Rendered PDF output folder: ${msg.outputDir} (click to change)`;
       }
     } catch (err) {
       showErrorBanner(err);

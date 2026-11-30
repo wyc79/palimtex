@@ -37,6 +37,7 @@ export type HostToWebviewMessage =
       batches: RevisionBatch[];
       conflicts: BatchConflict[];
       imageUris?: Record<string, string>;
+      renderOutputDir?: string;
     }
   | {
       type: 'state.update';
@@ -45,6 +46,7 @@ export type HostToWebviewMessage =
       batches: RevisionBatch[];
       conflicts: BatchConflict[];
       imageUris?: Record<string, string>;
+      renderOutputDir?: string;
     }
   | {
       type: 'mode.set';
@@ -72,10 +74,16 @@ export type HostToWebviewMessage =
   | {
       type: 'pdf.rendered';
       ok: boolean;
+      hasWarnings?: boolean;
       pdfPath?: string;
+      outputDir?: string;
       mode: 'canonical' | 'proposed';
       durationMs: number;
       message: string;
+    }
+  | {
+      type: 'pdf.outputDir';
+      outputDir: string;
     };
 
 export type WebviewToHostMessage =
@@ -145,5 +153,6 @@ export type WebviewToHostMessage =
   | { type: 'source.jumpToOffset'; relPath: string; offset: number }
   | { type: 'outline.openFile'; relPath: string; offset?: number }
   | { type: 'pdf.render'; mode?: 'canonical' | 'proposed' }
+  | { type: 'pdf.chooseOutputDir' }
   | { type: 'undo.request' }
   | { type: 'redo.request' };
