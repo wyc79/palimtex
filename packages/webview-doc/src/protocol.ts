@@ -11,6 +11,25 @@ import type {
 export type EditorMode = 'editing' | 'suggesting' | 'reviewing';
 export type ViewMode = 'redline' | 'clean_proposed';
 
+export type SuggestSyncAction =
+  | {
+      action: 'propose';
+      batchName: string;
+      revisions: ProposeRevisionItemInput[];
+    }
+  | {
+      action: 'supersede';
+      oldRevisionIds: string[];
+      batchName: string;
+      revisions: ProposeRevisionItemInput[];
+      reason?: string;
+    }
+  | {
+      action: 'reject';
+      revisionId: string;
+      reason?: string;
+    };
+
 export interface OutlineHeading {
   level: number;
   title: string;
@@ -103,6 +122,10 @@ export type WebviewToHostMessage =
       oldRevisionId: string;
       batchName: string;
       revisions: ProposeRevisionItemInput[];
+    }
+  | {
+      type: 'suggest.sync';
+      ops: SuggestSyncAction[];
     }
   | {
       type: 'comment.create';

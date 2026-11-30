@@ -138,6 +138,7 @@ export function buildSuggestionDecorations(
   previewCommentRange?: PreviewCommentRange | null,
   draftSelectionRange?: { from: number; to: number } | null,
   renderSuggestionContent?: SuggestionContentRenderer,
+  hydratedRevisionIds?: ReadonlySet<string>,
 ): { decorationSet: DecorationSet; structuralBadges: StructuralBadgeSpec[] } {
   const decorations: Decoration[] = [];
   const structuralBadges: StructuralBadgeSpec[] = [];
@@ -179,6 +180,7 @@ export function buildSuggestionDecorations(
   });
 
   for (const rev of pending) {
+    if (hydratedRevisionIds?.has(rev.revisionId)) continue;
     const isConflict = rev.status === 'conflicting';
     for (const op of rev.sourceOps) {
       if (relPath && op.relPath !== relPath) continue;
@@ -228,7 +230,7 @@ export function buildSuggestionDecorations(
         continue;
       }
 
-      const mapped = proj ? resolveSourceRangeToPmRange(proj, op.from, op.to) : null;
+      const mapped = proj ? resolveSourceRangeToPmRange(proj, op.from, op.to, doc) : null;
       if (mapped && mapped.inline) {
         if (viewMode === 'clean_proposed') {
           if (mapped.to > mapped.from) {
@@ -347,7 +349,7 @@ export function buildSuggestionDecorations(
         : (comment.anchor.current.to ?? comment.anchor.historical.to);
       if (typeof from !== 'number' || typeof to !== 'number' || to <= from) continue;
 
-      const mapped = resolveSourceRangeToPmRange(proj, from, to);
+      const mapped = resolveSourceRangeToPmRange(proj, from, to, doc);
       if (!mapped || !mapped.inline || mapped.to <= mapped.from) continue;
 
       const isAgent = comment.author.kind === 'agent';
@@ -409,6 +411,7 @@ export function buildSuggestionDecorations(
       proj,
       draftSelectionRange.from,
       draftSelectionRange.to,
+      doc,
     );
     if (mappedDraft && mappedDraft.to > mappedDraft.from) {
       if (mappedDraft.inline) {

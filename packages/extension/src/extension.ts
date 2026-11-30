@@ -30,6 +30,7 @@ import {
   sha256,
   stageAsset,
   supersedeRevision,
+  supersedeRevisions,
 } from '@palimtex/core';
 import {
   type EditorMode,
@@ -537,6 +538,51 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             });
             this.broadcastState(projectRoot);
             break;
+          case 'suggest.sync': {
+            const ACTIVE_STATUSES = new Set(['pending', 'draft', 'conflicting']);
+            for (const item of msg.ops) {
+              if (item.action === 'propose') {
+                proposeRevisions(projectRoot, actor, {
+                  batchName: item.batchName,
+                  origin: 'manual_suggesting',
+                  revisions: item.revisions,
+                });
+              } else if (item.action === 'supersede') {
+                const state = readCurrentState(projectRoot);
+                const activeOldIds = item.oldRevisionIds.filter((id) => {
+                  const r = state.revisions.get(id);
+                  return r && ACTIVE_STATUSES.has(r.status);
+                });
+                if (activeOldIds.length > 0) {
+                  supersedeRevisions(
+                    projectRoot,
+                    actor,
+                    activeOldIds,
+                    {
+                      batchName: item.batchName,
+                      origin: 'manual_suggesting',
+                      revisions: item.revisions,
+                    },
+                    item.reason,
+                  );
+                } else {
+                  proposeRevisions(projectRoot, actor, {
+                    batchName: item.batchName,
+                    origin: 'manual_suggesting',
+                    revisions: item.revisions,
+                  });
+                }
+              } else if (item.action === 'reject') {
+                const state = readCurrentState(projectRoot);
+                const targetRev = state.revisions.get(item.revisionId);
+                if (targetRev && ACTIVE_STATUSES.has(targetRev.status)) {
+                  rejectRevision(projectRoot, actor, item.revisionId, item.reason);
+                }
+              }
+            }
+            this.broadcastState(projectRoot);
+            break;
+          }
           case 'comment.create':
             createComment(projectRoot, actor, {
               body: msg.body,

@@ -99,7 +99,7 @@ function appendVerbatimWithMap(raw: string, origBase: number, offsetMap: number[
   }
 }
 
-function inlineTokensToPMNodes(
+export function inlineTokensToPMNodes(
   text: string,
   origBase: number,
   activeMarks: readonly Mark[],

@@ -30,6 +30,7 @@ import {
   sha256,
   startRound,
   supersedeRevision,
+  supersedeRevisions,
   transact,
   verifyChain,
 } from '@palimtex/core';
@@ -339,6 +340,63 @@ describe('anchors, comments, revisions, and dependency groups (T1.5)', () => {
     expect(deleted.status).toBe('deleted');
     expect(detectOverlappingComments([deleted, c2])).toHaveLength(0);
     expect(() => editComment(dir, human, c.commentId, 'Nope')).toThrowError(ReviewError);
+    expect(verifyChain(readEvents(dir).events).ok).toBe(true);
+  });
+
+  it('atomically supersedes multiple active revisions into one consolidated revision without conflicts', () => {
+    const dir = copyBasicPaper();
+    const human = { kind: 'human' as const, name: 'alice' };
+    const introRel = 'sections/introduction.tex';
+    const intro = fs.readFileSync(path.join(dir, introRel), 'utf8');
+    const idx = intro.indexOf('Collaborative academic writing');
+
+    const op1 = makeOp(intro, introRel, idx, idx, 'Fast ', 'insert');
+    const op2 = makeOp(
+      intro,
+      introRel,
+      idx + 'Collaborative'.length,
+      idx + 'Collaborative'.length,
+      'ly',
+      'insert',
+    );
+    const b1 = proposeRevisions(dir, human, {
+      origin: 'manual_suggesting',
+      revisions: [{ sourceOps: [op1], explanation: 'First insert' }],
+    });
+    const b2 = proposeRevisions(dir, human, {
+      origin: 'manual_suggesting',
+      revisions: [{ sourceOps: [op2], explanation: 'Second nearby insert' }],
+    });
+    const r1 = b1.revisions[0]!.revisionId;
+    const r2 = b2.revisions[0]!.revisionId;
+
+    const mergedOp = makeOp(
+      intro,
+      introRel,
+      idx,
+      idx + 'Collaborative'.length,
+      'Fast Collaboratively',
+      'replace',
+    );
+    const consolidated = supersedeRevisions(
+      dir,
+      human,
+      [r1, r2],
+      {
+        batchName: 'Merged suggesting edit',
+        origin: 'manual_suggesting',
+        revisions: [{ sourceOps: [mergedOp], explanation: 'Coalesced edit' }],
+      },
+      'Merged adjacent edits',
+    );
+
+    expect(consolidated.supersededRevisionIds).toEqual([r1, r2]);
+    expect(consolidated.revisions).toHaveLength(1);
+    const after = readCurrentState(dir);
+    expect(after.revisions.get(r1)?.status).toBe('superseded');
+    expect(after.revisions.get(r2)?.status).toBe('superseded');
+    expect(after.revisions.get(consolidated.revisions[0]!.revisionId)?.status).toBe('pending');
+    expect(detectRevisionConflicts([...after.revisions.values()])).toHaveLength(0);
     expect(verifyChain(readEvents(dir).events).ok).toBe(true);
   });
 });

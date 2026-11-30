@@ -15,13 +15,24 @@ import {
   sha256,
   supersedeRevision,
 } from '@palimtex/core';
+import { EditorState, TextSelection, type Transaction } from 'prosemirror-state';
 import {
   type CommittedDraftProposal,
   SuggestingController,
   buildSuggestionDecorations,
+  createNativeEditingPlugins,
+  createPalimtexInputRules,
+  extractTrackedRuns,
+  hydrateInlineRevisionsIntoDoc,
   isDisplayEquationLatex,
+  palimtexSchema,
+  patchRevisionIdsOnMarks,
+  planSuggestingSync,
   projectLatexToDoc,
   reconcileEditingOverPending,
+  resolveSelectionToSourceRange,
+  resolveSourceRangeToPmRange,
+  rewriteSuggestingTransaction,
 } from '@palimtex/webview-doc';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
@@ -448,5 +459,327 @@ describe('Suggesting mode coalescing and in-place revision editing (T2.4 / Exper
       ),
     );
     expect(cleanClasses.some((c) => c.includes('palimtex-rev-hidden'))).toBe(true);
+  });
+});
+
+describe('Seamless Track Changes & Suggesting coalescing', () => {
+  const applySuggesting = (state: EditorState, tr: Transaction): EditorState =>
+    state.apply(rewriteSuggestingTransaction(state, tr));
+
+  it('coalesces hesitant typing and later appends at the back of an insertion into one supersede op', () => {
+    const src = 'We evaluate pneumonia detection.\n';
+    const proj = projectLatexToDoc(src);
+    const now = '2026-11-29T00:00:00.000Z';
+
+    let state = EditorState.create({
+      schema: palimtexSchema,
+      doc: proj.doc,
+      plugins: createNativeEditingPlugins({ getMode: () => 'suggesting' }),
+    });
+
+    // Type " here" at end of sentence (before '.')
+    const dotPos = 1 + src.indexOf('.');
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, dotPos)));
+    state = applySuggesting(state, state.tr.insertText(' here'));
+
+    const plan1 = planSuggestingSync(src, 'a.tex', proj, state.doc, [], new Set());
+    expect(plan1.syncOps).toHaveLength(1);
+    expect(plan1.syncOps[0]!.action).toBe('propose');
+    if (plan1.syncOps[0]!.action === 'propose') {
+      expect(plan1.syncOps[0]!.revisions[0]!.sourceOps![0]!.replacement).toBe(' here');
+    }
+
+    // Backend persists REV-1 and sends state.update without resetting view/cursor
+    const persistedOp1 =
+      plan1.syncOps[0]!.action === 'propose'
+        ? plan1.syncOps[0]!.revisions[0]!.sourceOps![0]!
+        : null;
+    expect(persistedOp1).not.toBeNull();
+    const rev1 = {
+      revisionId: 'REV-1',
+      batchId: 'BATCH-1',
+      commentIds: [],
+      dependsOnRevisionIds: [],
+      sourceOps: [persistedOp1!],
+      assetOps: [],
+      status: 'pending' as const,
+      explanation: 'Suggested insert',
+      citedHistoryIds: [],
+      verificationFindings: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    const hydratedIds = new Set(['REV-1']);
+    const patchTr = patchRevisionIdsOnMarks(state, proj, 'a.tex', [rev1]);
+    if (patchTr) state = state.apply(patchTr);
+
+    // Later, append " is more" at the back of " here" — no cursor jump, single supersede
+    const cursorAtEnd = state.selection.from;
+    state = applySuggesting(state, state.tr.insertText(' is', cursorAtEnd));
+    state = applySuggesting(state, state.tr.insertText(' more', state.selection.from));
+
+    const plan2 = planSuggestingSync(src, 'a.tex', proj, state.doc, [rev1], hydratedIds);
+    expect(plan2.syncOps).toHaveLength(1);
+    expect(plan2.syncOps[0]!.action).toBe('supersede');
+    if (plan2.syncOps[0]!.action === 'supersede') {
+      expect(plan2.syncOps[0]!.oldRevisionIds).toEqual(['REV-1']);
+      expect(plan2.syncOps[0]!.revisions[0]!.sourceOps![0]!.replacement).toBe(' here is more');
+      expect(plan2.syncOps[0]!.revisions[0]!.sourceOps![0]!.from).toBe(persistedOp1!.from);
+      expect(plan2.syncOps[0]!.revisions[0]!.sourceOps![0]!.to).toBe(persistedOp1!.to);
+    }
+  });
+
+  it('hydrates existing inline insertion, edits its middle, backspaces seamlessly into canonical text, and steps cleanly over pending_delete', () => {
+    const src = 'Alpha beta gamma.\n';
+    const proj = projectLatexToDoc(src);
+    const now = '2026-11-29T00:00:00.000Z';
+    const insertOffset = src.indexOf(' beta');
+    const op = makeOp(src, 'a.tex', insertOffset, insertOffset, ' quick', 'insert');
+    const rev = {
+      revisionId: 'REV-10',
+      batchId: 'BATCH-1',
+      commentIds: [],
+      dependsOnRevisionIds: [],
+      sourceOps: [op],
+      assetOps: [],
+      status: 'pending' as const,
+      explanation: 'Insert quick',
+      citedHistoryIds: [],
+      verificationFindings: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const { doc, hydratedRevisionIds } = hydrateInlineRevisionsIntoDoc(src, 'a.tex', proj, [rev]);
+    expect(hydratedRevisionIds.has('REV-10')).toBe(true);
+
+    let state = EditorState.create({
+      schema: palimtexSchema,
+      doc,
+      plugins: createNativeEditingPlugins({ getMode: () => 'suggesting' }),
+    });
+
+    // Insert "very " before "quick" (inside the hydrated insertion)
+    const quickStartPm = 1 + insertOffset + 1; // +1 for leading space of " quick"
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, quickStartPm)));
+    state = applySuggesting(state, state.tr.insertText('very '));
+
+    let runs = extractTrackedRuns(src, 'a.tex', proj, state.doc);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.op.replacement).toBe(' very quick');
+
+    // Backspace from right after "Alpha " across inserted space and into "Alpha"
+    const runBackspace = () => {
+      const pos = state.selection.from;
+      state = applySuggesting(state, state.tr.delete(pos - 1, pos));
+    };
+    const runDelete = () => {
+      const pos = state.selection.from;
+      state = applySuggesting(state, state.tr.delete(pos, pos + 1));
+    };
+
+    // Move right after 'a' in "Alpha" (at end of "Alpha ", i.e. before " very") -> backspace ' ' and 'a'
+    const spaceBeforeVery = 1 + insertOffset + 1;
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, spaceBeforeVery)));
+    runBackspace(); // removes inserted leading ' '
+    runBackspace(); // strikes canonical 'a' in "Alpha" (moves cursor left of 'a')
+    expect(state.selection.from).toBe(1 + src.indexOf('a '));
+    runBackspace(); // strikes canonical 'h' in "Alpha" (moves cursor left of 'h')
+
+    // Forward Delete across already-deleted 'h' and 'a' moves cursor right seamlessly without mutating doc text!
+    const beforeH = state.selection.from;
+    runDelete();
+    expect(state.selection.from).toBe(beforeH + 1);
+    runDelete();
+    expect(state.selection.from).toBe(beforeH + 2);
+
+    runs = extractTrackedRuns(src, 'a.tex', proj, state.doc);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.op.expectedOriginal).toBe('ha');
+    expect(runs[0]!.op.replacement).toBe('very quick');
+  });
+
+  it('emits reject when an entire hydrated insertion is backspaced away', () => {
+    const src = 'Simple sentence.\n';
+    const proj = projectLatexToDoc(src);
+    const now = '2026-11-29T00:00:00.000Z';
+    const op = makeOp(src, 'a.tex', 6, 6, ' test', 'insert');
+    const rev = {
+      revisionId: 'REV-DELME',
+      batchId: 'BATCH-1',
+      commentIds: [],
+      dependsOnRevisionIds: [],
+      sourceOps: [op],
+      assetOps: [],
+      status: 'pending' as const,
+      explanation: 'Insert test',
+      citedHistoryIds: [],
+      verificationFindings: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const { doc, hydratedRevisionIds } = hydrateInlineRevisionsIntoDoc(src, 'a.tex', proj, [rev]);
+    let state = EditorState.create({ schema: palimtexSchema, doc });
+    // Delete all of " test"
+    state = applySuggesting(state, state.tr.delete(1 + 6, 1 + 6 + 5));
+
+    const plan = planSuggestingSync(src, 'a.tex', proj, state.doc, [rev], hydratedRevisionIds);
+    expect(plan.syncOps).toEqual([
+      {
+        action: 'reject',
+        revisionId: 'REV-DELME',
+        reason: 'Reverted in Suggesting mode',
+      },
+    ]);
+  });
+
+  it('keeps two separated edits distinct and coalesces them via supersede when the gap between them is deleted', () => {
+    const src = 'One two three.\n';
+    const proj = projectLatexToDoc(src);
+    const now = '2026-11-29T00:00:00.000Z';
+    const pTwo = src.indexOf('two');
+    const pThree = src.indexOf('three');
+
+    const rev1 = {
+      revisionId: 'REV-A',
+      batchId: 'B1',
+      commentIds: [],
+      dependsOnRevisionIds: [],
+      sourceOps: [makeOp(src, 'a.tex', pTwo, pTwo + 3, '2', 'replace')],
+      assetOps: [],
+      status: 'pending' as const,
+      explanation: 'A',
+      citedHistoryIds: [],
+      verificationFindings: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    const rev2 = {
+      revisionId: 'REV-B',
+      batchId: 'B1',
+      commentIds: [],
+      dependsOnRevisionIds: [],
+      sourceOps: [makeOp(src, 'a.tex', pThree, pThree + 5, '3', 'replace')],
+      assetOps: [],
+      status: 'pending' as const,
+      explanation: 'B',
+      citedHistoryIds: [],
+      verificationFindings: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const { doc, hydratedRevisionIds } = hydrateInlineRevisionsIntoDoc(src, 'a.tex', proj, [
+      rev1,
+      rev2,
+    ]);
+    expect(hydratedRevisionIds).toEqual(new Set(['REV-A', 'REV-B']));
+
+    // Initially unchanged relative to persisted revisions -> 0 sync ops
+    const initialPlan = planSuggestingSync(
+      src,
+      'a.tex',
+      proj,
+      doc,
+      [rev1, rev2],
+      hydratedRevisionIds,
+    );
+    expect(initialPlan.syncOps).toHaveLength(0);
+
+    // Now delete the space between "two[2]" and "three[3]" -> marks space pending_delete, merging runs!
+    let state = EditorState.create({ schema: palimtexSchema, doc });
+    // After rev1 hydrated: "One " (4) + "two" (3) + "2" (1) + " " (1)
+    const spacePmPos = 1 + 4 + 3 + 1;
+    state = applySuggesting(state, state.tr.delete(spacePmPos, spacePmPos + 1));
+
+    const mergedPlan = planSuggestingSync(
+      src,
+      'a.tex',
+      proj,
+      state.doc,
+      [rev1, rev2],
+      hydratedRevisionIds,
+    );
+    expect(mergedPlan.syncOps).toHaveLength(1);
+    expect(mergedPlan.syncOps[0]!.action).toBe('supersede');
+    if (mergedPlan.syncOps[0]!.action === 'supersede') {
+      expect(mergedPlan.syncOps[0]!.oldRevisionIds).toEqual(['REV-A', 'REV-B']);
+      expect(mergedPlan.syncOps[0]!.revisions[0]!.sourceOps![0]!.expectedOriginal).toBe(
+        'two three',
+      );
+      expect(mergedPlan.syncOps[0]!.revisions[0]!.sourceOps![0]!.replacement).toBe('23');
+    }
+  });
+
+  it('preserves pending_insert on InputRule atom chips and maps canonical comments accurately across live insertions', () => {
+    const src = 'See equation and RSNA results.\n';
+    const proj = projectLatexToDoc(src);
+    let state = EditorState.create({ schema: palimtexSchema, doc: proj.doc });
+
+    const eqEnd = 1 + 'See equation'.length;
+    state = applySuggesting(state, state.tr.insertText(' \\ref{eqn:lambda_eff', eqEnd));
+    // Simulate closing '}' triggering InputRule replaceWith(ref_chip)
+    const rules = createPalimtexInputRules();
+    const refRule = rules.find((r) =>
+      String((r as unknown as { match: RegExp }).match).includes('eqref'),
+    ) as
+      | {
+          match: RegExp;
+          handler: (
+            s: EditorState,
+            m: RegExpExecArray,
+            from: number,
+            to: number,
+          ) => Transaction | null;
+        }
+      | undefined;
+    expect(refRule).toBeDefined();
+
+    state = applySuggesting(state, state.tr.insertText('}', state.selection.from));
+    const $pos = state.selection.$from;
+    const before = $pos.parent.textBetween(0, $pos.parentOffset, undefined, '\ufffc');
+    const m = refRule!.match.exec(before);
+    expect(m).not.toBeNull();
+    const ruleTr = refRule!.handler(state, m!, $pos.pos - m![0].length, $pos.pos);
+    expect(ruleTr).not.toBeNull();
+    state = applySuggesting(state, ruleTr!);
+
+    const runs = extractTrackedRuns(src, 'a.tex', proj, state.doc);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.op.replacement).toBe(' \\ref{eqn:lambda_eff}');
+
+    // Commenting on "RSNA" AFTER the live insertion still resolves to exact canonical source offsets
+    const rsnaOrigStart = src.indexOf('RSNA');
+    const rsnaOrigEnd = rsnaOrigStart + 'RSNA'.length;
+    const pmRsna = resolveSourceRangeToPmRange(proj, rsnaOrigStart, rsnaOrigEnd, state.doc);
+    expect(pmRsna).not.toBeNull();
+    expect(state.doc.textBetween(pmRsna!.from, pmRsna!.to)).toBe('RSNA');
+
+    const mappedBack = resolveSelectionToSourceRange(
+      proj,
+      src,
+      'a.tex',
+      pmRsna!.from,
+      pmRsna!.to,
+      state.doc,
+    );
+    expect(mappedBack).toMatchObject({ from: rsnaOrigStart, to: rsnaOrigEnd, exactText: 'RSNA' });
+  });
+
+  it('handles formatting boundaries cleanly when deleting across \\textbf{...}', () => {
+    const src = 'Hello \\textbf{world} today.\n';
+    const proj = projectLatexToDoc(src);
+    let state = EditorState.create({ schema: palimtexSchema, doc: proj.doc });
+
+    // Delete "lo world" starting from 'l' at "lo" across "\textbf{world}"
+    const delFrom = 1 + 3; // after "Hel"
+    const delTo = 1 + 11; // after "world"
+    state = applySuggesting(state, state.tr.delete(delFrom, delTo));
+
+    const runs = extractTrackedRuns(src, 'a.tex', proj, state.doc);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.op.expectedOriginal).toBe('lo \\textbf{world}');
+    expect(runs[0]!.op.replacement).toBe('');
   });
 });

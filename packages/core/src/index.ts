@@ -155,6 +155,7 @@ export {
   setCommentStatus,
   startRound,
   supersedeRevision,
+  supersedeRevisions,
   validateProposalInputs,
   type AssetOp,
   type AssetOpKind,
