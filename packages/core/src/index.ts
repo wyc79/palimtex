@@ -217,7 +217,14 @@ export {
   type SearchHistoryOptions,
 } from './history/index.js';
 export {
+  detectLatexEngine,
+  findRootTexForFile,
+  renderPdf,
+  renderPdfAsync,
   verifyProject,
+  type LatexEngine,
+  type RenderPdfOptions,
+  type RenderPdfResult,
   type ShadowCompileResult,
   type VerificationFinding,
   type VerificationSeverity,

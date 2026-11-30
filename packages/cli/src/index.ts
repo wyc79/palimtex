@@ -7,6 +7,7 @@ import {
   EXIT_CODES,
   EventLogError,
   type ExitCode,
+  type LatexEngine,
   LockError,
   OpError,
   ProjectError,
@@ -43,6 +44,7 @@ import {
   readEvents,
   recoverIncompleteTransaction,
   rejectRevision,
+  renderPdf,
   reopenComment,
   replyComment,
   resolveComment,
@@ -970,6 +972,37 @@ export function createProgram(): Command {
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         return recoverIncompleteTransaction(root);
+      }),
+    );
+
+  // 12. render
+  program
+    .command('render')
+    .description('Render canonical or proposed shadow manuscript to PDF + SyncTeX')
+    .option('--mode <mode>', 'Render mode: proposed | canonical', 'proposed')
+    .option('--root <relPath>', 'Root TeX file path relative to project root')
+    .option('--engine <engine>', 'LaTeX engine: auto | pdflatex | xelatex | lualatex', 'auto')
+    .option('--out-dir <dir>', 'Optional output build directory')
+    .action((opts: { mode: string; root?: string; engine: string; outDir?: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        if (opts.mode !== 'proposed' && opts.mode !== 'canonical') {
+          throw new ReviewError('INVALID_MODE', `Invalid render mode: ${opts.mode}`);
+        }
+        if (
+          opts.engine !== 'auto' &&
+          opts.engine !== 'pdflatex' &&
+          opts.engine !== 'xelatex' &&
+          opts.engine !== 'lualatex'
+        ) {
+          throw new ReviewError('INVALID_ENGINE', `Invalid engine: ${opts.engine}`);
+        }
+        return renderPdf(root, {
+          mode: opts.mode,
+          ...(opts.root ? { rootTex: opts.root } : {}),
+          engine: opts.engine as 'auto' | LatexEngine,
+          ...(opts.outDir ? { outDir: opts.outDir } : {}),
+        });
       }),
     );
 

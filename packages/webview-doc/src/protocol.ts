@@ -68,6 +68,14 @@ export type HostToWebviewMessage =
   | {
       type: 'images.listed';
       images: string[];
+    }
+  | {
+      type: 'pdf.rendered';
+      ok: boolean;
+      pdfPath?: string;
+      mode: 'canonical' | 'proposed';
+      durationMs: number;
+      message: string;
     };
 
 export type WebviewToHostMessage =
@@ -136,5 +144,6 @@ export type WebviewToHostMessage =
     }
   | { type: 'source.jumpToOffset'; relPath: string; offset: number }
   | { type: 'outline.openFile'; relPath: string; offset?: number }
+  | { type: 'pdf.render'; mode?: 'canonical' | 'proposed' }
   | { type: 'undo.request' }
   | { type: 'redo.request' };
