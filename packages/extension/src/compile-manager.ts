@@ -1,0 +1,280 @@
+import {
+  type LatexEngine,
+  type RenderPdfMode,
+  type RenderPdfOptions,
+  type RenderPdfResult,
+  renderPdfAsync,
+  sanitizeLatexArgs,
+} from '@palimtex/core';
+
+export interface LatexWorkshopToolConfig {
+  name?: string;
+  command?: string;
+  args?: unknown[];
+}
+
+export interface LatexWorkshopRecipeConfig {
+  name?: string;
+  tools?: unknown[];
+}
+
+export interface LatexWorkshopConfigInput {
+  recipes?: LatexWorkshopRecipeConfig[];
+  tools?: LatexWorkshopToolConfig[];
+}
+
+export interface DetectedCompileRecipe {
+  source: 'latex-workshop' | 'fallback';
+  recipeName?: string;
+  command: string;
+  args: string[];
+  engine?: LatexEngine;
+  strippedShellEscape: boolean;
+}
+
+const DEFAULT_FALLBACK_ARGS = [
+  '-pdf',
+  '-f',
+  '-synctex=1',
+  '-interaction=nonstopmode',
+  '-file-line-error',
+  '%DOC_EXT%',
+];
+
+/**
+ * Inspect `latex-workshop.latex` recipes/tools and extract a safe compile command.
+ * Strips `-shell-escape` / `-enable-write18` unless `allowShellEscape === true`.
+ */
+export function detectLatexWorkshopRecipe(
+  lwConfig: LatexWorkshopConfigInput | undefined,
+  allowShellEscape = false,
+): DetectedCompileRecipe {
+  const recipes = Array.isArray(lwConfig?.recipes) ? lwConfig.recipes : [];
+  const tools = Array.isArray(lwConfig?.tools) ? lwConfig.tools : [];
+
+  if (recipes.length > 0 && tools.length > 0) {
+    const toolMap = new Map<string, LatexWorkshopToolConfig>();
+    for (const t of tools) {
+      if (t && typeof t.name === 'string' && t.name.trim()) {
+        toolMap.set(t.name.trim(), t);
+      }
+    }
+
+    for (const recipe of recipes) {
+      const toolNames = Array.isArray(recipe?.tools) ? recipe.tools : [];
+      for (const rawName of toolNames) {
+        if (typeof rawName !== 'string') continue;
+        const tool = toolMap.get(rawName);
+        if (!tool || typeof tool.command !== 'string' || !tool.command.trim()) continue;
+        const cmd = tool.command.trim();
+        if (!/(?:latexmk|pdflatex|xelatex|lualatex)/i.test(cmd)) continue;
+
+        const rawArgs = Array.isArray(tool.args)
+          ? tool.args.filter((a): a is string => typeof a === 'string')
+          : [];
+        const sanitized = sanitizeLatexArgs(rawArgs, allowShellEscape);
+        const strippedShellEscape = sanitized.length !== rawArgs.length;
+
+        let engine: LatexEngine | undefined;
+        if (/xelatex/i.test(cmd) || sanitized.some((a) => a === '-xelatex')) {
+          engine = 'xelatex';
+        } else if (/lualatex/i.test(cmd) || sanitized.some((a) => a === '-lualatex')) {
+          engine = 'lualatex';
+        } else if (/pdflatex/i.test(cmd) || sanitized.some((a) => a === '-pdf')) {
+          engine = 'pdflatex';
+        }
+
+        // Ensure synctex & nonstopmode are present for dual-surface sync.
+        const args = [...sanitized];
+        if (!args.some((a) => a.includes('synctex'))) {
+          args.unshift('-synctex=1');
+        }
+        if (/latexmk/i.test(cmd) && !args.includes('-f')) {
+          args.unshift('-f');
+        }
+        if (!args.some((a) => a.includes('interaction='))) {
+          args.unshift('-interaction=nonstopmode');
+        }
+
+        return {
+          source: 'latex-workshop',
+          recipeName: typeof recipe.name === 'string' ? recipe.name : rawName,
+          command: cmd,
+          args,
+          ...(engine ? { engine } : {}),
+          strippedShellEscape,
+        };
+      }
+    }
+  }
+
+  return {
+    source: 'fallback',
+    command: 'latexmk',
+    args: [...DEFAULT_FALLBACK_ARGS],
+    strippedShellEscape: false,
+  };
+}
+
+/**
+ * Enforce VS Code Workspace Trust and safe `-shell-escape` defaults before running TeX compilers.
+ */
+export function checkCompileTrust(
+  isTrusted: boolean,
+  allowShellEscapeSetting: boolean,
+): { allowed: boolean; allowShellEscape: boolean; reason?: string } {
+  if (!isTrusted) {
+    return {
+      allowed: false,
+      allowShellEscape: false,
+      reason: 'Workspace is untrusted. Trust this workspace before running LaTeX compilation.',
+    };
+  }
+  return {
+    allowed: true,
+    allowShellEscape: allowShellEscapeSetting === true,
+  };
+}
+
+export type ShadowBuildRunner = (
+  projectRoot: string,
+  opts: RenderPdfOptions,
+) => Promise<RenderPdfResult>;
+
+export interface ShadowBuildListener {
+  onStart?: (key: { projectRoot: string; mode: RenderPdfMode }) => void;
+  onFinish?: (result: RenderPdfResult) => void;
+  onError?: (err: unknown, key: { projectRoot: string; mode: RenderPdfMode }) => void;
+}
+
+/**
+ * Coordinates debounced (`800ms`), cancellable shadow builds per `(projectRoot, mode)`
+ * and retains the latest build result per mode so Document View and PDF View stay responsive.
+ */
+export class ShadowBuildManager {
+  private readonly timers = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; cancelResolve: () => void }
+  >();
+  private readonly controllers = new Map<string, AbortController>();
+  private readonly latestResults = new Map<string, RenderPdfResult>();
+
+  constructor(
+    private readonly runner: ShadowBuildRunner = renderPdfAsync,
+    private readonly defaultDebounceMs = 800,
+  ) {}
+
+  private key(projectRoot: string, mode: RenderPdfMode): string {
+    return `${projectRoot}::${mode}`;
+  }
+
+  getLatestResult(projectRoot: string, mode: RenderPdfMode): RenderPdfResult | undefined {
+    return this.latestResults.get(this.key(projectRoot, mode));
+  }
+
+  setLatestResult(result: RenderPdfResult, projectRoot: string): void {
+    this.latestResults.set(this.key(projectRoot, result.mode), result);
+  }
+
+  cancel(projectRoot: string, mode?: RenderPdfMode): void {
+    const modes: RenderPdfMode[] = mode ? [mode] : ['canonical', 'proposed', 'redline'];
+    for (const m of modes) {
+      const k = this.key(projectRoot, m);
+      const pending = this.timers.get(k);
+      if (pending) {
+        clearTimeout(pending.timer);
+        this.timers.delete(k);
+        pending.cancelResolve();
+      }
+      const ctrl = this.controllers.get(k);
+      if (ctrl) {
+        ctrl.abort();
+        this.controllers.delete(k);
+      }
+    }
+  }
+
+  async runImmediate(
+    projectRoot: string,
+    opts: RenderPdfOptions,
+    listener?: ShadowBuildListener,
+  ): Promise<RenderPdfResult> {
+    const mode: RenderPdfMode = opts.mode ?? 'proposed';
+    const k = this.key(projectRoot, mode);
+    this.cancel(projectRoot, mode);
+
+    const ctrl = new AbortController();
+    this.controllers.set(k, ctrl);
+    listener?.onStart?.({ projectRoot, mode });
+
+    try {
+      const res = await this.runner(projectRoot, {
+        ...opts,
+        mode,
+        persistShadowDir: opts.persistShadowDir ?? true,
+        signal: ctrl.signal,
+      });
+      if (this.controllers.get(k) === ctrl) {
+        this.controllers.delete(k);
+      }
+      if (!res.cancelled) {
+        this.latestResults.set(k, res);
+      }
+      listener?.onFinish?.(res);
+      return res;
+    } catch (err) {
+      if (this.controllers.get(k) === ctrl) {
+        this.controllers.delete(k);
+      }
+      listener?.onError?.(err, { projectRoot, mode });
+      throw err;
+    }
+  }
+
+  scheduleBuild(
+    projectRoot: string,
+    opts: RenderPdfOptions,
+    listener?: ShadowBuildListener,
+    debounceMs = this.defaultDebounceMs,
+  ): Promise<RenderPdfResult> {
+    const mode: RenderPdfMode = opts.mode ?? 'proposed';
+    const k = this.key(projectRoot, mode);
+    this.cancel(projectRoot, mode);
+
+    return new Promise((resolve, reject) => {
+      const cancelResolve = () => {
+        resolve({
+          ok: false,
+          hasWarnings: false,
+          compileRoot: opts.compileRoot ?? projectRoot,
+          rootTex: opts.rootTex ?? 'main.tex',
+          mode,
+          engine: opts.engine && opts.engine !== 'auto' ? opts.engine : 'pdflatex',
+          outputDir: opts.outputDir ?? opts.outDir ?? `${projectRoot}/rendered_pdfs`,
+          outDir: opts.outputDir ?? opts.outDir ?? `${projectRoot}/rendered_pdfs`,
+          exitCode: 1,
+          durationMs: 0,
+          logTail: 'Debounced build superseded.',
+          cancelled: true,
+        });
+      };
+      const timer = setTimeout(() => {
+        this.timers.delete(k);
+        this.runImmediate(projectRoot, opts, listener).then(resolve, reject);
+      }, debounceMs);
+      this.timers.set(k, { timer, cancelResolve });
+    });
+  }
+
+  dispose(): void {
+    for (const pending of this.timers.values()) {
+      clearTimeout(pending.timer);
+      pending.cancelResolve();
+    }
+    this.timers.clear();
+    for (const ctrl of this.controllers.values()) {
+      ctrl.abort();
+    }
+    this.controllers.clear();
+  }
+}

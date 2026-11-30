@@ -1,0 +1,600 @@
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  type Anchor,
+  type AnchorHistoricalPdf,
+  type PdfRect,
+  createPdfAnchor,
+  createPdfOnlyAnchor,
+  findEnclosingSectionId,
+} from '../anchors/index.js';
+import { buildTexGraph, discoverRootTex } from '../project/index.js';
+import {
+  MAX_LINE_HEIGHT_PT,
+  alignNormalizedQuoteToSourceWindow,
+  findBlockAtLine,
+  normalizePdfSelectionText,
+} from './text-utils.js';
+
+export interface SynctexEditMatch {
+  inputPath: string;
+  line: number;
+  column: number;
+}
+
+export interface SynctexViewBox {
+  page: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  oversized?: boolean;
+}
+
+function toPosix(p: string): string {
+  return p.split(path.sep).join('/');
+}
+
+export function buildTexProcessEnv(): NodeJS.ProcessEnv {
+  const extraBins = ['/Library/TeX/texbin', '/opt/homebrew/bin', '/usr/local/bin'];
+  const currentPath = process.env.PATH ?? '';
+  const parts = currentPath.split(path.delimiter).filter(Boolean);
+  for (const bin of extraBins) {
+    if (!parts.includes(bin) && fs.existsSync(bin)) {
+      parts.unshift(bin);
+    }
+  }
+  return { ...process.env, PATH: parts.join(path.delimiter) };
+}
+
+/**
+ * Parse stdout from `synctex edit -o page:x:y:pdf`.
+ */
+export function parseSynctexEditOutput(stdout: string): SynctexEditMatch | null {
+  const inputMatch = stdout.match(/^Input:(.+)$/m);
+  const lineMatch = stdout.match(/^Line:(-?\d+)$/m);
+  const colMatch = stdout.match(/^Column:(-?\d+)$/m);
+  if (!inputMatch?.[1] || !lineMatch?.[1]) {
+    return null;
+  }
+  const line = Number.parseInt(lineMatch[1], 10);
+  if (!Number.isFinite(line) || line <= 0) {
+    return null;
+  }
+  const column = colMatch?.[1] ? Number.parseInt(colMatch[1], 10) : -1;
+  return {
+    inputPath: inputMatch[1].trim(),
+    line,
+    column: Number.isFinite(column) ? column : -1,
+  };
+}
+
+/**
+ * Parse stdout records from `synctex view -i line:col:input -o pdf`.
+ * Converts SyncTeX baseline `v` + height `H` into top-left PDF point rectangles.
+ */
+export function parseSynctexViewOutput(stdout: string): SynctexViewBox[] {
+  const boxes: SynctexViewBox[] = [];
+  const blocks = stdout.split(/SyncTeX result begin\r?\n/);
+  for (const blk of blocks) {
+    if (!blk.includes('Page:')) continue;
+    const recordPattern =
+      /Page:(\d+)\r?\nx:([-\d.]+)\r?\ny:([-\d.]+)\r?\nh:([-\d.]+)\r?\nv:([-\d.]+)\r?\nW:([-\d.]+)\r?\nH:([-\d.]+)/g;
+    let m: RegExpExecArray | null;
+    while ((m = recordPattern.exec(blk)) !== null) {
+      const page = Number.parseInt(m[1]!, 10);
+      const hVal = Number.parseFloat(m[4]!);
+      const vVal = Number.parseFloat(m[5]!);
+      const wVal = Math.max(1, Number.parseFloat(m[6]!));
+      const heightVal = Math.max(1, Number.parseFloat(m[7]!));
+      if (!Number.isFinite(page) || !Number.isFinite(hVal) || !Number.isFinite(vVal)) {
+        continue;
+      }
+      boxes.push({
+        page,
+        x: hVal,
+        y: Math.max(0, vVal - heightVal),
+        w: wVal,
+        h: heightVal,
+      });
+    }
+  }
+  return boxes;
+}
+
+/**
+ * Guard against oversized SyncTeX float/environment boxes (`H > 36pt`) distorting line pins.
+ */
+export function applyMaxLineHeightGuard(
+  boxes: readonly SynctexViewBox[],
+  maxHeightPt = MAX_LINE_HEIGHT_PT,
+): SynctexViewBox[] {
+  if (boxes.length === 0) return [];
+  const lineSized = boxes.filter((b) => b.h <= maxHeightPt);
+  if (lineSized.length > 0) {
+    return lineSized.map((b) => ({ ...b, oversized: false }));
+  }
+  const first = boxes[0]!;
+  return [
+    {
+      ...first,
+      h: Math.min(first.h, maxHeightPt),
+      oversized: true,
+    },
+  ];
+}
+
+function resolveSynctexCommandArgs(
+  pdfPath: string,
+  synctexPath?: string,
+): { targetPdf: string; extraDirArgs: string[] } {
+  const absPdf = path.resolve(pdfPath);
+  if (synctexPath) {
+    const absSyn = path.resolve(synctexPath);
+    const synDir = path.dirname(absSyn);
+    const pdfDir = path.dirname(absPdf);
+    const pdfStem = path.basename(absPdf, path.extname(absPdf));
+    const synBase = path.basename(absSyn);
+    const expectedSynNames = [`${pdfStem}.synctex.gz`, `${pdfStem}.synctex`];
+    if (synDir !== pdfDir && expectedSynNames.includes(synBase) && fs.existsSync(synDir)) {
+      return { targetPdf: absPdf, extraDirArgs: ['-d', synDir] };
+    }
+  }
+  return { targetPdf: absPdf, extraDirArgs: [] };
+}
+
+/**
+ * Run `synctex edit` for a 1-based page and top-left PDF point `(xPt, yPt)`.
+ */
+export function runSynctexEdit(
+  pdfPath: string,
+  page: number,
+  xPt: number,
+  yPt: number,
+  synctexPath?: string,
+): SynctexEditMatch | null {
+  if (!fs.existsSync(pdfPath)) return null;
+  const { targetPdf, extraDirArgs } = resolveSynctexCommandArgs(pdfPath, synctexPath);
+  const spec = `${Math.max(1, Math.round(page))}:${xPt.toFixed(2)}:${yPt.toFixed(2)}:${targetPdf}`;
+  const res = spawnSync('synctex', ['edit', '-o', spec, ...extraDirArgs], {
+    encoding: 'utf8',
+    env: buildTexProcessEnv(),
+  });
+  if (res.error || (res.status !== 0 && !res.stdout)) {
+    return null;
+  }
+  return parseSynctexEditOutput(res.stdout ?? '');
+}
+
+/**
+ * Run `synctex view` for a source file + 1-based line and return guarded PDF boxes.
+ */
+export function runSynctexView(
+  pdfPath: string,
+  texInputPath: string,
+  lineOneBased: number,
+  column = 0,
+  synctexPath?: string,
+): SynctexViewBox[] {
+  if (!fs.existsSync(pdfPath)) return [];
+  const { targetPdf, extraDirArgs } = resolveSynctexCommandArgs(pdfPath, synctexPath);
+  const spec = `${Math.max(1, lineOneBased)}:${Math.max(0, column)}:${texInputPath}`;
+  const res = spawnSync('synctex', ['view', '-i', spec, '-o', targetPdf, ...extraDirArgs], {
+    encoding: 'utf8',
+    env: buildTexProcessEnv(),
+  });
+  if (res.error || !res.stdout) {
+    return [];
+  }
+  return parseSynctexViewOutput(res.stdout);
+}
+
+/**
+ * Map a `synctex edit` `Input:` path back to a canonical project-relative POSIX path.
+ * Explicitly rejects `latexdiff` flattened `diff.tex` inside `palimtex/build/redline/`.
+ */
+export function mapSynctexInputToProjectRelPath(
+  projectRoot: string,
+  compileRoot: string | undefined,
+  shadowDir: string | undefined,
+  inputPath: string,
+): string | null {
+  const absProjectRoot = path.resolve(projectRoot);
+  const absCompileRoot = compileRoot ? path.resolve(compileRoot) : absProjectRoot;
+  const normalizedInput = inputPath.trim();
+  if (!normalizedInput) return null;
+
+  const redlineDir = path.resolve(absProjectRoot, 'palimtex', 'build', 'redline');
+  const candidateAbs = path.isAbsolute(normalizedInput) ? path.resolve(normalizedInput) : undefined;
+
+  if (
+    candidateAbs &&
+    (candidateAbs === redlineDir || !path.relative(redlineDir, candidateAbs).startsWith('..'))
+  ) {
+    return null;
+  }
+  if (toPosix(normalizedInput).endsWith('/palimtex/build/redline/diff.tex')) {
+    return null;
+  }
+
+  const basesToTry: string[] = [];
+  if (shadowDir) basesToTry.push(path.resolve(shadowDir));
+  basesToTry.push(absCompileRoot, absProjectRoot);
+
+  const tryRel = (absCandidate: string): string | null => {
+    for (const base of basesToTry) {
+      const relFromBase = path.relative(base, absCandidate);
+      if (!relFromBase.startsWith('..') && !path.isAbsolute(relFromBase)) {
+        const mappedToCanonical = path.resolve(absCompileRoot, relFromBase);
+        const relProject = toPosix(path.relative(absProjectRoot, mappedToCanonical));
+        if (
+          relProject &&
+          !relProject.startsWith('..') &&
+          !path.isAbsolute(relProject) &&
+          fs.existsSync(mappedToCanonical) &&
+          fs.statSync(mappedToCanonical).isFile()
+        ) {
+          return relProject;
+        }
+      }
+    }
+    return null;
+  };
+
+  if (candidateAbs) {
+    const direct = tryRel(candidateAbs);
+    if (direct) return direct;
+    // Direct canonical path?
+    const relCanonical = toPosix(path.relative(absProjectRoot, candidateAbs));
+    if (
+      relCanonical &&
+      !relCanonical.startsWith('..') &&
+      !path.isAbsolute(relCanonical) &&
+      fs.existsSync(candidateAbs) &&
+      fs.statSync(candidateAbs).isFile()
+    ) {
+      return relCanonical;
+    }
+  } else {
+    const cleanRel = normalizedInput.replace(/^\.\//, '');
+    const fromCompile = path.resolve(absCompileRoot, cleanRel);
+    if (fs.existsSync(fromCompile) && fs.statSync(fromCompile).isFile()) {
+      const rel = toPosix(path.relative(absProjectRoot, fromCompile));
+      if (!rel.startsWith('..') && !path.isAbsolute(rel)) return rel;
+    }
+    const fromRoot = path.resolve(absProjectRoot, cleanRel);
+    if (fs.existsSync(fromRoot) && fs.statSync(fromRoot).isFile()) {
+      return toPosix(path.relative(absProjectRoot, fromRoot));
+    }
+  }
+
+  return null;
+}
+
+export interface AnchorPdfSelectionOptions {
+  projectRoot: string;
+  compileRoot?: string;
+  shadowDir?: string;
+  pdfPath?: string;
+  synctexPath?: string;
+  page: number;
+  rects: PdfRect[];
+  selectedText?: string;
+  isRegionSelection?: boolean;
+  pdfBuildHash?: string;
+  isRedlinePdf?: boolean;
+}
+
+export interface AnchorPdfSelectionResult {
+  anchor: Omit<Anchor, 'anchorId'>;
+  matchedRelPath?: string;
+  matchedLine?: number;
+}
+
+function collectProjectTexFiles(projectRoot: string): string[] {
+  try {
+    const { rootTex } = discoverRootTex(projectRoot);
+    const graph = buildTexGraph(projectRoot, rootTex);
+    return graph.files.map((f) => f.relPath);
+  } catch {
+    const found: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === 'palimtex' || entry.name === '.git' || entry.name === 'node_modules') {
+          continue;
+        }
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.isFile() && entry.name.endsWith('.tex')) {
+          found.push(toPosix(path.relative(projectRoot, full)));
+        }
+      }
+    };
+    walk(projectRoot);
+    return found;
+  }
+}
+
+function buildPdfOnlyWithStatus(
+  pdf: AnchorHistoricalPdf,
+  status: 'pdf_only' | 'ambiguous',
+  candidateCount?: number,
+): Omit<Anchor, 'anchorId'> {
+  const base = createPdfOnlyAnchor('ANC-PENDING', pdf);
+  return {
+    kind: base.kind,
+    historical: base.historical,
+    current: {
+      ...base.current,
+      status,
+      confidence: 0,
+      ...(candidateCount !== undefined ? { candidateCount } : {}),
+    },
+  };
+}
+
+/**
+ * Resolve a PDF text or rectangular region selection into a shared `Anchor`
+ * with explicit uncertainty (`valid`, `source_block`, `ambiguous`, or `pdf_only`).
+ */
+export function anchorPdfSelectionToSource(
+  opts: AnchorPdfSelectionOptions,
+): AnchorPdfSelectionResult {
+  const absRoot = path.resolve(opts.projectRoot);
+  const rects = opts.rects.length > 0 ? opts.rects : [{ x: 72, y: 72, w: 20, h: 12 }];
+  const normalizedQuote = opts.selectedText ? normalizePdfSelectionText(opts.selectedText) : '';
+  const pdfMeta: AnchorHistoricalPdf = {
+    page: Math.max(1, opts.page),
+    rects,
+    ...(opts.pdfBuildHash ? { pdfBuildHash: opts.pdfBuildHash } : {}),
+    ...(normalizedQuote ? { selectedText: normalizedQuote } : {}),
+  };
+
+  // Never map flattened latexdiff SyncTeX back onto canonical files.
+  if (opts.isRedlinePdf) {
+    return {
+      anchor: createPdfOnlyAnchor('ANC-PENDING', pdfMeta),
+    };
+  }
+
+  let synMatch: SynctexEditMatch | null = null;
+  let relPath: string | null = null;
+
+  if (opts.pdfPath && fs.existsSync(opts.pdfPath)) {
+    const anchorRect = rects[0]!;
+    const cx = anchorRect.x + anchorRect.w / 2;
+    const cy = anchorRect.y + anchorRect.h / 2;
+    synMatch = runSynctexEdit(opts.pdfPath, pdfMeta.page, cx, cy, opts.synctexPath);
+    if (synMatch) {
+      const inferredShadowDir =
+        opts.shadowDir ??
+        (synMatch.inputPath.includes(`${path.sep}palimtex${path.sep}build${path.sep}`)
+          ? path.dirname(opts.pdfPath)
+          : undefined);
+      relPath = mapSynctexInputToProjectRelPath(
+        absRoot,
+        opts.compileRoot,
+        inferredShadowDir,
+        synMatch.inputPath,
+      );
+    }
+  }
+
+  // Region selection: snap only to a single enclosing float/table/math environment; else pdf_only.
+  if (opts.isRegionSelection) {
+    if (relPath && synMatch) {
+      const absTex = path.join(absRoot, relPath);
+      const sourceText = fs.readFileSync(absTex, 'utf8');
+      const blk = findBlockAtLine(sourceText, synMatch.line);
+      if (blk && (blk.kind === 'figure' || blk.kind === 'raw')) {
+        const sectionId = findEnclosingSectionId(sourceText, blk.from);
+        const anchor = createPdfAnchor('ANC-PENDING', 'pdf_region', pdfMeta, {
+          relPath,
+          text: sourceText,
+          from: blk.from,
+          to: blk.to,
+          sectionId,
+        });
+        anchor.current.confidence = 0.9;
+        return { anchor, matchedRelPath: relPath, matchedLine: synMatch.line };
+      }
+    }
+    return {
+      anchor: createPdfOnlyAnchor('ANC-PENDING', pdfMeta),
+    };
+  }
+
+  // Text selection with SyncTeX hit: ±10 line normalized alignment
+  if (relPath && synMatch) {
+    const absTex = path.join(absRoot, relPath);
+    const sourceText = fs.readFileSync(absTex, 'utf8');
+    const aligned = alignNormalizedQuoteToSourceWindow(
+      sourceText,
+      synMatch.line,
+      normalizedQuote,
+      10,
+    );
+
+    if (aligned.status === 'ambiguous') {
+      return {
+        anchor: buildPdfOnlyWithStatus(pdfMeta, 'ambiguous', aligned.candidateCount),
+        matchedRelPath: relPath,
+        matchedLine: synMatch.line,
+      };
+    }
+
+    if (
+      (aligned.status === 'valid' || aligned.status === 'source_block') &&
+      aligned.from !== undefined &&
+      aligned.to !== undefined
+    ) {
+      const sectionId = findEnclosingSectionId(sourceText, aligned.from);
+      const anchor = createPdfAnchor('ANC-PENDING', 'pdf_region', pdfMeta, {
+        relPath,
+        text: sourceText,
+        from: aligned.from,
+        to: aligned.to,
+        sectionId,
+      });
+      if (aligned.status === 'source_block') {
+        anchor.kind = 'source_block';
+      }
+      anchor.current.confidence = aligned.confidence;
+      anchor.current.candidateCount = aligned.candidateCount;
+      return { anchor, matchedRelPath: relPath, matchedLine: synMatch.line };
+    }
+  }
+
+  // Fallback when SyncTeX is unavailable: search across .tex files only if unique match exists.
+  if (normalizedQuote.length >= 12) {
+    const texFiles = collectProjectTexFiles(absRoot);
+    const matches: Array<{
+      relPath: string;
+      sourceText: string;
+      from: number;
+      to: number;
+      confidence: number;
+    }> = [];
+    let totalCandidates = 0;
+
+    for (const candidateRel of texFiles) {
+      const absTex = path.join(absRoot, candidateRel);
+      if (!fs.existsSync(absTex)) continue;
+      const sourceText = fs.readFileSync(absTex, 'utf8');
+      const aligned = alignNormalizedQuoteToSourceWindow(
+        sourceText,
+        undefined,
+        normalizedQuote,
+        10,
+      );
+      if (aligned.status === 'ambiguous') {
+        totalCandidates += aligned.candidateCount;
+      } else if (
+        aligned.status === 'valid' &&
+        aligned.from !== undefined &&
+        aligned.to !== undefined
+      ) {
+        totalCandidates += 1;
+        matches.push({
+          relPath: candidateRel,
+          sourceText,
+          from: aligned.from,
+          to: aligned.to,
+          confidence: aligned.confidence,
+        });
+      }
+    }
+
+    if (totalCandidates > 1 || matches.length > 1) {
+      return {
+        anchor: buildPdfOnlyWithStatus(
+          pdfMeta,
+          'ambiguous',
+          Math.max(totalCandidates, matches.length),
+        ),
+      };
+    }
+    if (matches.length === 1) {
+      const only = matches[0]!;
+      const sectionId = findEnclosingSectionId(only.sourceText, only.from);
+      const anchor = createPdfAnchor('ANC-PENDING', 'pdf_region', pdfMeta, {
+        relPath: only.relPath,
+        text: only.sourceText,
+        from: only.from,
+        to: only.to,
+        sectionId,
+      });
+      anchor.current.confidence = only.confidence;
+      return { anchor, matchedRelPath: only.relPath };
+    }
+  }
+
+  return {
+    anchor: createPdfOnlyAnchor('ANC-PENDING', pdfMeta),
+  };
+}
+
+export interface ResolveSourceToPdfOptions {
+  projectRoot: string;
+  compileRoot?: string;
+  shadowDir?: string;
+  pdfPath: string;
+  synctexPath?: string;
+  relPath: string;
+  offset: number;
+  sourceText?: string;
+}
+
+export interface ResolvedPdfTarget {
+  page: number;
+  rects: PdfRect[];
+  oversized: boolean;
+  line: number;
+}
+
+export function offsetToOneBasedLineCol(
+  text: string,
+  offset: number,
+): { line: number; col: number } {
+  const clamped = Math.max(0, Math.min(offset, text.length));
+  let line = 1;
+  let lastBreak = -1;
+  for (let i = 0; i < clamped; i++) {
+    if (text[i] === '\n') {
+      line += 1;
+      lastBreak = i;
+    }
+  }
+  return { line, col: clamped - lastBreak };
+}
+
+/**
+ * Map a canonical `(relPath, offset)` source position to guarded PDF page boxes via `synctex view`.
+ */
+export function resolveSourceOffsetsToPdfBoxes(
+  opts: ResolveSourceToPdfOptions,
+): ResolvedPdfTarget | null {
+  const absRoot = path.resolve(opts.projectRoot);
+  const absCompile = opts.compileRoot ? path.resolve(opts.compileRoot) : absRoot;
+  const absSource = path.resolve(absRoot, opts.relPath);
+  const text =
+    opts.sourceText ?? (fs.existsSync(absSource) ? fs.readFileSync(absSource, 'utf8') : undefined);
+  if (text === undefined) return null;
+
+  const { line, col } = offsetToOneBasedLineCol(text, opts.offset);
+  const relFromCompile = toPosix(path.relative(absCompile, absSource));
+  const candidates: string[] = [];
+
+  if (opts.shadowDir && !relFromCompile.startsWith('..')) {
+    candidates.push(path.join(path.resolve(opts.shadowDir), relFromCompile));
+    candidates.push(path.join(path.resolve(opts.shadowDir), opts.relPath));
+  }
+  if (!relFromCompile.startsWith('..')) {
+    candidates.push(relFromCompile);
+    candidates.push(`./${relFromCompile}`);
+  }
+  candidates.push(opts.relPath, `./${opts.relPath}`, absSource);
+
+  const tried = new Set<string>();
+  for (const inputCandidate of candidates) {
+    if (tried.has(inputCandidate)) continue;
+    tried.add(inputCandidate);
+    const rawBoxes = runSynctexView(opts.pdfPath, inputCandidate, line, col, opts.synctexPath);
+    if (rawBoxes.length > 0) {
+      const guarded = applyMaxLineHeightGuard(rawBoxes, MAX_LINE_HEIGHT_PT);
+      const firstPage = guarded[0]!.page;
+      const samePage = guarded.filter((b) => b.page === firstPage);
+      return {
+        page: firstPage,
+        rects: samePage.map((b) => ({ x: b.x, y: b.y, w: b.w, h: b.h })),
+        oversized: samePage.some((b) => b.oversized === true),
+        line,
+      };
+    }
+  }
+
+  return null;
+}
+
+export { MAX_LINE_HEIGHT_PT };

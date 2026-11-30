@@ -985,8 +985,8 @@ export function createProgram(): Command {
   // 12. render
   program
     .command('render')
-    .description('Render canonical or proposed shadow manuscript to PDF + SyncTeX')
-    .option('--mode <mode>', 'Render mode: proposed | canonical', 'proposed')
+    .description('Render canonical, proposed, or redline shadow manuscript to PDF + SyncTeX')
+    .option('--mode <mode>', 'Render mode: proposed | canonical | redline', 'proposed')
     .option('--root <relPath>', 'Root TeX file path relative to project root')
     .option('--engine <engine>', 'LaTeX engine: auto | pdflatex | xelatex | lualatex', 'auto')
     .option(
@@ -1004,7 +1004,7 @@ export function createProgram(): Command {
       }) =>
         runAction(() => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
-          if (opts.mode !== 'proposed' && opts.mode !== 'canonical') {
+          if (opts.mode !== 'proposed' && opts.mode !== 'canonical' && opts.mode !== 'redline') {
             throw new ReviewError('INVALID_MODE', `Invalid render mode: ${opts.mode}`);
           }
           if (
