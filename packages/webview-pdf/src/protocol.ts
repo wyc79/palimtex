@@ -73,12 +73,48 @@ export type PdfHostToWebviewMessage =
       mode: PdfMode;
       status: 'building' | 'ready' | 'error';
       message?: string;
+    }
+  | {
+      type: 'pdf.selectionResolved';
+      requestId: string;
+      status: AnchorStatus;
+      confidence: number;
+      candidateCount?: number;
+      relPath?: string;
+      from?: number;
+      to?: number;
+      rawLatex?: string;
     };
 
 export type PdfWebviewToHostMessage =
   | { type: 'pdf.ready' }
   | { type: 'pdf.switchMode'; mode: PdfMode }
   | { type: 'pdf.refresh' }
+  | {
+      type: 'pdf.resolveSelection';
+      requestId: string;
+      page: number;
+      rects: PdfRect[];
+      selectedText?: string;
+      isRegionSelection: boolean;
+    }
+  | {
+      type: 'pdf.proposeReplace';
+      relPath: string;
+      from: number;
+      to: number;
+      expectedOriginal: string;
+      replacement: string;
+      explanation?: string;
+    }
+  | {
+      type: 'pdf.reanchorComment';
+      commentId: string;
+      page: number;
+      rects: PdfRect[];
+      selectedText?: string;
+      isRegionSelection: boolean;
+    }
   | {
       type: 'pdf.createComment';
       page: number;

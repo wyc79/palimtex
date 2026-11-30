@@ -996,7 +996,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       (entry) => entry.projectRoot === projectRoot && entry.relPath === relPath,
     );
     if (existing) {
-      existing.panel.reveal(vscode.ViewColumn.One, false);
+      existing.panel.reveal(vscode.ViewColumn.Active, false);
       void existing.panel.webview.postMessage({
         type: 'reveal.range',
         relPath,
@@ -1010,7 +1010,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
 
     const targetUri = vscode.Uri.file(path.resolve(projectRoot, relPath));
     await vscode.commands.executeCommand('vscode.openWith', targetUri, 'palimtex.documentView', {
-      viewColumn: vscode.ViewColumn.One,
+      viewColumn: vscode.ViewColumn.Active,
     });
     setTimeout(() => {
       const opened = [...this.webviews].find(
@@ -1061,7 +1061,7 @@ export function activate(context: vscode.ExtensionContext): void {
     jumpToSourceOffset: async (root, relPath, offset) => {
       const targetUri = vscode.Uri.file(path.resolve(root, relPath));
       const doc = await vscode.workspace.openTextDocument(targetUri);
-      const editor = await vscode.window.showTextDocument(doc, vscode.ViewColumn.One);
+      const editor = await vscode.window.showTextDocument(doc, vscode.ViewColumn.Active);
       const pos = offsetToLineCol(doc.getText(), offset);
       const vPos = new vscode.Position(pos.line, pos.character);
       editor.selection = new vscode.Selection(vPos, vPos);
@@ -1103,7 +1103,7 @@ export function activate(context: vscode.ExtensionContext): void {
     jumpToSourceOffset: async (root, relPath, offset) => {
       const targetUri = vscode.Uri.file(path.resolve(root, relPath));
       const doc = await vscode.workspace.openTextDocument(targetUri);
-      const editor = await vscode.window.showTextDocument(doc, vscode.ViewColumn.One);
+      const editor = await vscode.window.showTextDocument(doc, vscode.ViewColumn.Active);
       const pos = offsetToLineCol(doc.getText(), offset);
       const vPos = new vscode.Position(pos.line, pos.character);
       editor.selection = new vscode.Selection(vPos, vPos);

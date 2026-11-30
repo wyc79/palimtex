@@ -138,3 +138,78 @@ export function extractSelectedPdfRegion(
     filteredLinenoCount: filteredCount,
   };
 }
+
+function findNearestItemIndex(items: readonly PdfTextItem[], pt: { x: number; y: number }): number {
+  let bestIdx = 0;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i]!;
+    const cx = Math.max(it.x, Math.min(pt.x, it.x + Math.max(1, it.w)));
+    const cy = Math.max(it.y, Math.min(pt.y, it.y + Math.max(1, it.h)));
+    const dx = pt.x - cx;
+    const dy = pt.y - cy;
+    // Weight vertical distance higher so same-line items stay preferred.
+    const dist = dy * dy * 4 + dx * dx;
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+/**
+ * Recompute a column-aware text selection between two PDF-point handle positions.
+ */
+export function computePdfTextRangeFromPoints(
+  pageItems: readonly PdfTextItem[],
+  pageWidth: number,
+  startPt: { x: number; y: number },
+  endPt: { x: number; y: number },
+): SelectionExtractionResult {
+  const { items: withoutLineno, filteredCount } = filterLinenoMarginItems(pageItems, pageWidth);
+  const nonEmpty = withoutLineno.filter((it) => it.str.trim().length > 0);
+  if (nonEmpty.length === 0) {
+    return { text: '', rects: [], filteredLinenoCount: filteredCount };
+  }
+  const ordered = orderColumnAwareItems(nonEmpty, pageWidth);
+  const iA = findNearestItemIndex(ordered, startPt);
+  const iB = findNearestItemIndex(ordered, endPt);
+  const lo = Math.min(iA, iB);
+  const hi = Math.max(iA, iB);
+  const slice = ordered.slice(lo, hi + 1);
+  const rawJoined = slice
+    .map((it) => it.str)
+    .join(' ')
+    .replace(/\s+([,.;:!?])/g, '$1');
+  const itemRects: PdfRect[] = slice.map((it) => ({
+    x: Number(it.x.toFixed(2)),
+    y: Number(it.y.toFixed(2)),
+    w: Number(Math.max(2, it.w).toFixed(2)),
+    h: Number(Math.max(2, it.h).toFixed(2)),
+  }));
+  return {
+    text: normalizePdfSelectionText(rawJoined),
+    rects: mergeLineRects(itemRects),
+    filteredLinenoCount: filteredCount,
+  };
+}
+
+/**
+ * Resize a rectangular region selection when dragging its `'start'` (top-left) or `'end'` (bottom-right) handle.
+ */
+export function resizeRegionRectFromHandle(
+  origRect: PdfRect,
+  handleSide: 'start' | 'end',
+  pointerPt: { x: number; y: number },
+  pageWidth: number,
+  pageHeight: number,
+): PdfRect | null {
+  const fixedX = handleSide === 'start' ? origRect.x + origRect.w : origRect.x;
+  const fixedY = handleSide === 'start' ? origRect.y + origRect.h : origRect.y;
+  const x = Math.min(fixedX, pointerPt.x);
+  const y = Math.min(fixedY, pointerPt.y);
+  const w = Math.abs(pointerPt.x - fixedX);
+  const h = Math.abs(pointerPt.y - fixedY);
+  return clampRegionRect({ x, y, w, h }, pageWidth, pageHeight, 6);
+}

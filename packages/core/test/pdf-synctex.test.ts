@@ -8,6 +8,7 @@ import {
   type PdfTextItem,
   anchorPdfSelectionToSource,
   applyMaxLineHeightGuard,
+  createComment,
   detectColumnBands,
   expandLigatures,
   filterLinenoMarginItems,
@@ -18,6 +19,7 @@ import {
   parseSynctexEditOutput,
   parseSynctexViewOutput,
   proposeRevisions,
+  reanchorComment,
   rejoinHyphenatedWords,
   renderPdf,
   resolveSourceOffsetsToPdfBoxes,
@@ -237,7 +239,34 @@ describe('Real latexmk + synctex + latexdiff integration on basic-paper (T3.1/T3
     expect(ambiguous.anchor.current.status).toBe('ambiguous');
     expect(ambiguous.anchor.current.candidateCount).toBeGreaterThanOrEqual(2);
 
-    // 4. Region selection on non-float or out-of-bounds area degrades cleanly to pdf_only
+    // 4. Region selection over a real figure block snaps to the enclosing \begin{figure}...\end{figure} block
+    const figOffset = introText.indexOf('\\begin{figure}');
+    const figBox = resolveSourceOffsetsToPdfBoxes({
+      projectRoot: dir,
+      shadowDir: canonical.shadowDir,
+      pdfPath: canonical.pdfPath!,
+      synctexPath: canonical.synctexPath,
+      relPath: introRel,
+      offset: figOffset + 20,
+      sourceText: introText,
+    });
+    expect(figBox).not.toBeNull();
+    const figRegionAnchor = anchorPdfSelectionToSource({
+      projectRoot: dir,
+      shadowDir: canonical.shadowDir,
+      pdfPath: canonical.pdfPath!,
+      synctexPath: canonical.synctexPath,
+      page: figBox!.page,
+      rects: [figBox!.rects[0]!],
+      selectedText: 'Figure 1: Overview of the PalimNet dual-surface review pipeline.',
+      isRegionSelection: true,
+      pdfBuildHash: canonical.pdfBuildHash,
+    });
+    expect(figRegionAnchor.anchor.kind).toBe('pdf_region');
+    expect(figRegionAnchor.anchor.current.relPath).toBe(introRel);
+    expect(figRegionAnchor.anchor.historical.quote).toContain('\\begin{figure}');
+
+    // Region selection on non-float or out-of-bounds area degrades cleanly to pdf_only
     const regionOnly = anchorPdfSelectionToSource({
       projectRoot: dir,
       page: 1,
@@ -283,5 +312,25 @@ describe('Real latexmk + synctex + latexdiff integration on basic-paper (T3.1/T3
     expect(brokenRedline.ok).toBe(false);
     expect(brokenRedline.nonFatal).toBe(true);
     expect(brokenRedline.isRedline).toBe(true);
+
+    // 7. Reanchoring an existing PDF comment preserves its anchorId and updates coordinates
+    const created = createComment(
+      dir,
+      { kind: 'human', name: 'tester' },
+      {
+        body: 'Adjust handle bounds',
+        anchor: {
+          kind: 'prebuilt',
+          anchor: { ...regionOnly.anchor, anchorId: 'ANC-PENDING' },
+        },
+      },
+    );
+    const reanchored = reanchorComment(dir, { kind: 'human', name: 'tester' }, created.commentId, {
+      kind: 'prebuilt',
+      anchor: anchored.anchor,
+    });
+    expect(reanchored.anchor.anchorId).toBe(created.anchor.anchorId);
+    expect(reanchored.anchor.current.relPath).toBe(introRel);
+    expect(reanchored.anchor.current.pdf?.rects).toEqual([firstRect]);
   }, 60_000);
 });

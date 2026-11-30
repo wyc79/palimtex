@@ -10,6 +10,7 @@ import {
   findEnclosingSectionId,
 } from '../anchors/index.js';
 import { buildTexGraph, discoverRootTex } from '../project/index.js';
+import { partition } from '../source/partition.js';
 import {
   MAX_LINE_HEIGHT_PT,
   alignNormalizedQuoteToSourceWindow,
@@ -401,25 +402,116 @@ export function anchorPdfSelectionToSource(
     }
   }
 
-  // Region selection: snap only to a single enclosing float/table/math environment; else pdf_only.
+  // Region selection: probe up to 5 points inside the box to snap to a single enclosing
+  // figure/table/math block, or fall back to caption/cell text inside a float block, else pdf_only.
   if (opts.isRegionSelection) {
-    if (relPath && synMatch) {
-      const absTex = path.join(absRoot, relPath);
-      const sourceText = fs.readFileSync(absTex, 'utf8');
-      const blk = findBlockAtLine(sourceText, synMatch.line);
+    const resolveSyncHit = (xPt: number, yPt: number) => {
+      if (!opts.pdfPath || !fs.existsSync(opts.pdfPath)) return null;
+      const m = runSynctexEdit(opts.pdfPath, pdfMeta.page, xPt, yPt, opts.synctexPath);
+      if (!m) return null;
+      const inferredShadowDir =
+        opts.shadowDir ??
+        (m.inputPath.includes(`${path.sep}palimtex${path.sep}build${path.sep}`)
+          ? path.dirname(opts.pdfPath)
+          : undefined);
+      const rp = mapSynctexInputToProjectRelPath(
+        absRoot,
+        opts.compileRoot,
+        inferredShadowDir,
+        m.inputPath,
+      );
+      if (!rp) return null;
+      const sourceText = fs.readFileSync(path.join(absRoot, rp), 'utf8');
+      const blk = findBlockAtLine(sourceText, m.line);
       if (blk && (blk.kind === 'figure' || blk.kind === 'raw')) {
-        const sectionId = findEnclosingSectionId(sourceText, blk.from);
+        return { relPath: rp, line: m.line, sourceText, blk };
+      }
+      return null;
+    };
+
+    const r0 = rects[0]!;
+    const probePoints: Array<[number, number]> = [
+      [r0.x + r0.w / 2, r0.y + r0.h / 2],
+      [r0.x + r0.w / 2, r0.y + r0.h * 0.85],
+      [r0.x + r0.w / 2, r0.y + r0.h * 0.15],
+      [r0.x + r0.w * 0.2, r0.y + r0.h / 2],
+      [r0.x + r0.w * 0.8, r0.y + r0.h / 2],
+    ];
+    const blockHits = new Map<
+      string,
+      { relPath: string; line: number; sourceText: string; blk: { from: number; to: number } }
+    >();
+    for (const [px, py] of probePoints) {
+      const hit = resolveSyncHit(px, py);
+      if (hit) {
+        blockHits.set(`${hit.relPath}:${hit.blk.from}:${hit.blk.to}`, hit);
+      }
+    }
+
+    if (blockHits.size === 1) {
+      const onlyHit = [...blockHits.values()][0]!;
+      const sectionId = findEnclosingSectionId(onlyHit.sourceText, onlyHit.blk.from);
+      const anchor = createPdfAnchor('ANC-PENDING', 'pdf_region', pdfMeta, {
+        relPath: onlyHit.relPath,
+        text: onlyHit.sourceText,
+        from: onlyHit.blk.from,
+        to: onlyHit.blk.to,
+        sectionId,
+      });
+      anchor.current.confidence = 0.9;
+      return { anchor, matchedRelPath: onlyHit.relPath, matchedLine: onlyHit.line };
+    }
+
+    if (blockHits.size === 0 && normalizedQuote.length >= 10) {
+      const texFiles = collectProjectTexFiles(absRoot);
+      const floatMatches: Array<{
+        relPath: string;
+        sourceText: string;
+        from: number;
+        to: number;
+      }> = [];
+      for (const candidateRel of texFiles) {
+        const absTex = path.join(absRoot, candidateRel);
+        if (!fs.existsSync(absTex)) continue;
+        const sourceText = fs.readFileSync(absTex, 'utf8');
+        const aligned = alignNormalizedQuoteToSourceWindow(
+          sourceText,
+          undefined,
+          normalizedQuote,
+          10,
+        );
+        if (aligned.status === 'valid' && aligned.from !== undefined && aligned.to !== undefined) {
+          const enclosing = partition(sourceText).find(
+            (b) =>
+              (b.kind === 'figure' || b.kind === 'raw') &&
+              aligned.from! >= b.from &&
+              aligned.to! <= b.to,
+          );
+          if (enclosing) {
+            floatMatches.push({
+              relPath: candidateRel,
+              sourceText,
+              from: enclosing.from,
+              to: enclosing.to,
+            });
+          }
+        }
+      }
+      if (floatMatches.length === 1) {
+        const only = floatMatches[0]!;
+        const sectionId = findEnclosingSectionId(only.sourceText, only.from);
         const anchor = createPdfAnchor('ANC-PENDING', 'pdf_region', pdfMeta, {
-          relPath,
-          text: sourceText,
-          from: blk.from,
-          to: blk.to,
+          relPath: only.relPath,
+          text: only.sourceText,
+          from: only.from,
+          to: only.to,
           sectionId,
         });
         anchor.current.confidence = 0.9;
-        return { anchor, matchedRelPath: relPath, matchedLine: synMatch.line };
+        return { anchor, matchedRelPath: only.relPath };
       }
     }
+
     return {
       anchor: createPdfOnlyAnchor('ANC-PENDING', pdfMeta),
     };

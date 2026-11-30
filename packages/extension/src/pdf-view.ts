@@ -18,7 +18,10 @@ import {
   editComment,
   findProjectRoot,
   importExternalPdfAnnotations,
+  makeOp,
+  proposeRevisions,
   readCurrentState,
+  reanchorComment,
   rejectRevision,
   reopenComment,
   replyComment,
@@ -348,6 +351,107 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               await this.runBuildForEntry(entry, entry.mode);
             }
             break;
+          case 'pdf.resolveSelection': {
+            const anchored = anchorPdfSelectionToSource({
+              projectRoot: entry.projectRoot,
+              compileRoot: entry.compileRoot,
+              shadowDir: entry.shadowDir,
+              pdfPath: entry.pdfPath,
+              synctexPath: entry.synctexPath,
+              page: msg.page,
+              rects: msg.rects,
+              selectedText: msg.selectedText,
+              isRegionSelection: msg.isRegionSelection,
+              pdfBuildHash: entry.pdfBuildHash,
+              isRedlinePdf: entry.mode === 'redline',
+            });
+            const relPath = anchored.anchor.current.relPath;
+            const from = anchored.anchor.current.from;
+            const to = anchored.anchor.current.to;
+            const uniquelyAnchored =
+              anchored.anchor.current.status !== 'ambiguous' &&
+              anchored.anchor.current.status !== 'pdf_only' &&
+              Boolean(relPath) &&
+              from !== undefined &&
+              to !== undefined &&
+              to > from;
+            let rawLatex: string | undefined;
+            if (uniquelyAnchored && relPath && from !== undefined && to !== undefined) {
+              const absTex = path.resolve(entry.projectRoot, relPath);
+              if (fs.existsSync(absTex)) {
+                rawLatex = fs.readFileSync(absTex, 'utf8').slice(from, to);
+              }
+            }
+            void entry.panel.webview.postMessage({
+              type: 'pdf.selectionResolved',
+              requestId: msg.requestId,
+              status: anchored.anchor.current.status,
+              confidence: anchored.anchor.current.confidence,
+              ...(anchored.anchor.current.candidateCount !== undefined
+                ? { candidateCount: anchored.anchor.current.candidateCount }
+                : {}),
+              ...(relPath ? { relPath } : {}),
+              ...(from !== undefined ? { from } : {}),
+              ...(to !== undefined ? { to } : {}),
+              ...(rawLatex !== undefined ? { rawLatex } : {}),
+            });
+            break;
+          }
+          case 'pdf.proposeReplace': {
+            const absTex = path.resolve(entry.projectRoot, msg.relPath);
+            if (!fs.existsSync(absTex)) {
+              throw new Error(`Source file not found: ${msg.relPath}`);
+            }
+            const sourceText = fs.readFileSync(absTex, 'utf8');
+            const liveSlice = sourceText.slice(msg.from, msg.to);
+            if (liveSlice !== msg.expectedOriginal) {
+              throw new Error(
+                `Target LaTeX changed on disk at ${msg.relPath}:${msg.from}..${msg.to}; re-select and try again.`,
+              );
+            }
+            const op = makeOp(
+              sourceText,
+              msg.relPath,
+              msg.from,
+              msg.to,
+              msg.replacement,
+              'replace',
+            );
+            proposeRevisions(entry.projectRoot, actor, {
+              batchName: `PDF Replace in ${path.basename(msg.relPath)}`,
+              origin: 'manual_replace',
+              revisions: [
+                {
+                  sourceOps: [op],
+                  explanation: msg.explanation?.trim() || 'Deterministic replacement from PDF View',
+                },
+              ],
+            });
+            this.callbacks.onStateMutated(entry.projectRoot);
+            this.scheduleProposedAutoRefresh(entry.projectRoot);
+            break;
+          }
+          case 'pdf.reanchorComment': {
+            const anchored = anchorPdfSelectionToSource({
+              projectRoot: entry.projectRoot,
+              compileRoot: entry.compileRoot,
+              shadowDir: entry.shadowDir,
+              pdfPath: entry.pdfPath,
+              synctexPath: entry.synctexPath,
+              page: msg.page,
+              rects: msg.rects,
+              selectedText: msg.selectedText,
+              isRegionSelection: msg.isRegionSelection,
+              pdfBuildHash: entry.pdfBuildHash,
+              isRedlinePdf: entry.mode === 'redline',
+            });
+            reanchorComment(entry.projectRoot, actor, msg.commentId, {
+              kind: 'prebuilt',
+              anchor: anchored.anchor,
+            });
+            this.callbacks.onStateMutated(entry.projectRoot);
+            break;
+          }
           case 'pdf.createComment': {
             const anchored = anchorPdfSelectionToSource({
               projectRoot: entry.projectRoot,
@@ -455,7 +559,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       const panel = vscode.window.createWebviewPanel(
         'palimtex.pdfPanel',
         result.pdfPath ? `PDF: ${path.basename(result.pdfPath)}` : 'PalimTeX PDF View',
-        { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
+        { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
         {
           enableScripts: true,
           retainContextWhenHidden: true,
@@ -488,7 +592,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       enableScripts: true,
       localResourceRoots: this.getWebviewResourceRoots(projectRoot, result.pdfPath),
     };
-    entry.panel.reveal(vscode.ViewColumn.Beside, true);
+    entry.panel.reveal(vscode.ViewColumn.Active, false);
     this.applyRenderResultToEntry(entry, result);
   }
 
@@ -506,7 +610,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       const panel = vscode.window.createWebviewPanel(
         'palimtex.pdfPanel',
         'PalimTeX PDF View',
-        { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
+        { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
         {
           enableScripts: true,
           retainContextWhenHidden: true,
@@ -522,7 +626,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       });
       panel.webview.html = this.buildHtml(panel.webview);
     } else {
-      entry.panel.reveal(vscode.ViewColumn.Beside, true);
+      entry.panel.reveal(vscode.ViewColumn.Active, false);
     }
     await this.runBuildForEntry(entry, mode);
     return entry;
