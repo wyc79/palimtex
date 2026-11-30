@@ -30,6 +30,7 @@ import {
   makeUpdateFigureOp,
 } from '@palimtex/webview-doc';
 import { EditorBufferRegistry } from './buffer-sync.js';
+import { triggerOsDictation } from './dictation.js';
 import { EventLogTailer } from './event-watcher.js';
 import {
   insertFigureTransaction,
@@ -477,6 +478,27 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             });
             this.broadcastState(projectRoot);
             break;
+          case 'comment.dictate': {
+            const res = await triggerOsDictation();
+            if (!res.ok && res.hint) {
+              if (process.platform === 'darwin') {
+                const pick = await vscode.window.showInformationMessage(
+                  res.hint,
+                  'Open Accessibility Settings',
+                );
+                if (pick === 'Open Accessibility Settings') {
+                  await vscode.env.openExternal(
+                    vscode.Uri.parse(
+                      'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+                    ),
+                  );
+                }
+              } else {
+                void vscode.window.showInformationMessage(res.hint);
+              }
+            }
+            break;
+          }
           case 'revision.accept': {
             if (document.isDirty) {
               await document.save();

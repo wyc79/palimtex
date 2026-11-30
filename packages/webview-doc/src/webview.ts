@@ -772,6 +772,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
   popCommentBtn.type = 'button';
   popCommentBtn.className = 'primary';
   popCommentBtn.textContent = 'Save Comment';
+  const popDictateBtn = document.createElement('button');
+  popDictateBtn.type = 'button';
+  popDictateBtn.textContent = '🎙 Dictate';
+  popDictateBtn.title = 'Start OS Dictation in comment box (macOS: Fn Fn / Windows: Win+H)';
   const popReplaceInput = document.createElement('input');
   popReplaceInput.placeholder = 'Deterministic replacement text...';
   const popReplaceBtn = document.createElement('button');
@@ -782,8 +786,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
   popCloseBtn.textContent = 'Close';
   const popBtnRow = document.createElement('div');
   popBtnRow.style.display = 'flex';
+  popBtnRow.style.flexWrap = 'wrap';
   popBtnRow.style.gap = '6px';
-  popBtnRow.append(popCommentBtn, popReplaceBtn, popCloseBtn);
+  popBtnRow.append(popCommentBtn, popDictateBtn, popReplaceBtn, popCloseBtn);
   popover.append(popPreview, popCommentBox, popReplaceInput, popBtnRow);
 
   shell.append(toolbar, conflictBanner, figureDialog, workspace, popover);
@@ -1364,6 +1369,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
     vscode?.postMessage(action.message);
     popCommentBox.value = '';
     hidePopover();
+  });
+
+  popDictateBtn.addEventListener('click', () => {
+    popCommentBox.focus();
+    const end = popCommentBox.value.length;
+    popCommentBox.setSelectionRange(end, end);
+    setTimeout(() => {
+      vscode?.postMessage({ type: 'comment.dictate' });
+    }, 30);
   });
 
   popReplaceBtn.addEventListener('click', () => {
