@@ -215,7 +215,7 @@ export function hydrateInlineRevisionsIntoDoc(
     if (mapped.to > mapped.from) {
       const delMark = palimtexSchema.marks.pending_delete.create({
         revisionId: rev.revisionId,
-        kind: op.kind,
+        kind: 'delete',
       });
       tr = tr.addMark(mapped.from, mapped.to, delMark);
     }
@@ -226,7 +226,7 @@ export function hydrateInlineRevisionsIntoDoc(
       if (parsed.nodes.length > 0) {
         const insMark = palimtexSchema.marks.pending_insert.create({
           revisionId: rev.revisionId,
-          kind: op.kind,
+          kind: 'insert',
         });
         const markedNodes = parsed.nodes.map((n) => n.mark(insMark.addToSet(n.marks)));
         tr = tr.insert(mapped.to, markedNodes);
@@ -241,7 +241,7 @@ export function hydrateInlineRevisionsIntoDoc(
   return { doc: state.doc, hydratedRevisionIds };
 }
 
-function findAdjacentRevisionId(doc: PMNode, from: number, to: number): string {
+export function findAdjacentRevisionId(doc: PMNode, from: number, to: number): string {
   const $from = doc.resolve(from);
   const before = $from.nodeBefore;
   if (before) {
@@ -276,6 +276,100 @@ function findAdjacentRevisionId(doc: PMNode, from: number, to: number): string {
     if (found) return found;
   }
   return '';
+}
+
+function normalizeContiguousPendingInsertMarks(
+  tr: Transaction,
+  touchFrom: number,
+  touchTo: number,
+  preferredRevId: string,
+): void {
+  const doc = tr.doc;
+  const $from = doc.resolve(Math.max(0, Math.min(touchFrom, doc.content.size)));
+  const parent = $from.parent;
+  if (!isInlineBlockType(parent.type.name)) return;
+
+  const blockStart = $from.start($from.depth);
+  const relFrom = Math.max(0, touchFrom - blockStart);
+  const relTo = Math.min(parent.content.size, Math.max(relFrom, touchTo - blockStart));
+
+  const children: Array<{ from: number; to: number; node: PMNode; insRevId: string | null }> = [];
+  let offset = 0;
+  parent.forEach((child) => {
+    const end = offset + child.nodeSize;
+    const ins = getPendingInsertMark(child);
+    children.push({
+      from: blockStart + offset,
+      to: blockStart + end,
+      node: child,
+      insRevId: ins ? String(ins.attrs.revisionId ?? '') : null,
+    });
+    offset = end;
+  });
+
+  // Find index range of children overlapping [blockStart + relFrom, blockStart + relTo]
+  let firstIdx = -1;
+  let lastIdx = -1;
+  for (let i = 0; i < children.length; i++) {
+    const c = children[i]!;
+    if (c.to > blockStart + relFrom && c.from < blockStart + relTo) {
+      if (firstIdx === -1) firstIdx = i;
+      lastIdx = i;
+    }
+  }
+  if (firstIdx === -1) return;
+
+  while (firstIdx > 0 && children[firstIdx - 1]!.insRevId !== null) {
+    firstIdx -= 1;
+  }
+  while (lastIdx + 1 < children.length && children[lastIdx + 1]!.insRevId !== null) {
+    lastIdx += 1;
+  }
+
+  let unifiedRevId = preferredRevId;
+  if (!unifiedRevId) {
+    for (let i = firstIdx; i <= lastIdx; i++) {
+      if (children[i]!.insRevId) {
+        unifiedRevId = children[i]!.insRevId!;
+        break;
+      }
+    }
+  }
+
+  const targetMark = palimtexSchema.marks.pending_insert.create({
+    revisionId: unifiedRevId,
+    kind: 'insert',
+  });
+  for (let i = firstIdx; i <= lastIdx; i++) {
+    const c = children[i]!;
+    if (c.insRevId === null) continue;
+    const existing = getPendingInsertMark(c.node);
+    if (!existing || !existing.eq(targetMark)) {
+      tr.addMark(c.from, c.to, targetMark);
+    }
+  }
+}
+
+/**
+ * Mark `[from, to]` as a live `pending_insert` range (e.g. after IME/dictation compositionend),
+ * inheriting the adjacent `revisionId` and unifying contiguous `pending_insert` marks so
+ * ProseMirror coalesces them into a single text span.
+ */
+export function applyPendingInsertRange(
+  state: EditorState,
+  from: number,
+  to: number,
+): Transaction | null {
+  if (to <= from) return null;
+  const revId = findAdjacentRevisionId(state.doc, from, to);
+  const insMark = palimtexSchema.marks.pending_insert.create({
+    revisionId: revId,
+    kind: 'insert',
+  });
+  const tr = state.tr.addMark(from, to, insMark).setMeta(trackChangesMetaKey, true);
+  normalizeContiguousPendingInsertMarks(tr, from, to, revId);
+  tr.setSelection(TextSelection.create(tr.doc, to));
+  return tr;
 }
 
 function stripPendingDelete(node: PMNode): PMNode {
@@ -384,10 +478,14 @@ export function rewriteSuggestingTransaction(oldState: EditorState, tr: Transact
     }
 
     const revId = findAdjacentRevisionId(curDoc, from, to);
-    const kind: SourceOpKind =
-      from === to ? 'insert' : step.slice.size === 0 ? 'delete' : 'replace';
-    const delMark = palimtexSchema.marks.pending_delete.create({ revisionId: revId, kind });
-    const insMark = palimtexSchema.marks.pending_insert.create({ revisionId: revId, kind });
+    const delMark = palimtexSchema.marks.pending_delete.create({
+      revisionId: revId,
+      kind: 'delete',
+    });
+    const insMark = palimtexSchema.marks.pending_insert.create({
+      revisionId: revId,
+      kind: 'insert',
+    });
 
     const sliceStartStepIdx = newTr.steps.length;
 
@@ -430,6 +528,7 @@ export function rewriteSuggestingTransaction(oldState: EditorState, tr: Transact
       let insertedSize = 0;
       for (const n of insertedNodes) insertedSize += n.nodeSize;
       newTr.insert(mappedTo, insertedNodes);
+      normalizeContiguousPendingInsertMarks(newTr, mappedTo, mappedTo + insertedSize, revId);
       newTr.setSelection(TextSelection.create(newTr.doc, mappedTo + insertedSize));
     } else {
       const isForwardDelete =
@@ -942,12 +1041,12 @@ export function patchRevisionIdsOnMarks(
 
     let changed = false;
     const nextMarks = node.marks.map((m) => {
-      if (
-        (m.type.name === 'pending_insert' || m.type.name === 'pending_delete') &&
-        m.attrs.revisionId !== resolvedRevId
-      ) {
-        changed = true;
-        return m.type.create({ ...m.attrs, revisionId: resolvedRevId });
+      if (m.type.name === 'pending_insert' || m.type.name === 'pending_delete') {
+        const expectedKind = m.type.name === 'pending_insert' ? 'insert' : 'delete';
+        if (m.attrs.revisionId !== resolvedRevId || m.attrs.kind !== expectedKind) {
+          changed = true;
+          return m.type.create({ revisionId: resolvedRevId, kind: expectedKind });
+        }
       }
       return m;
     });

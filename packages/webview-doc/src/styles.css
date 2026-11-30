@@ -550,7 +550,7 @@ html,
   color: #fca5a5;
   background: rgba(239, 68, 68, 0.24);
   border-radius: 2px;
-  padding: 0 1px;
+  padding: 0;
 }
 
 .palimtex-rev-del .palimtex-chip-math,
@@ -569,7 +569,7 @@ html,
   color: #86efac;
   border-bottom: 2px solid #22c55e;
   border-radius: 2px;
-  padding: 0 1px;
+  padding: 0;
   margin: 0;
   font-weight: 500;
 }
