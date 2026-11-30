@@ -105,3 +105,29 @@ export {
   type DocSnippetEditorOptions,
   type MinimalSnippetDiff,
 } from './snippet-editor.js';
+export {
+  LATEX_COMMAND_CATALOG,
+  filterLatexCommands,
+  type CommandFilterContext,
+  type LatexCommandCategory,
+  type LatexCommandDef,
+  type LatexCommandInteraction,
+  type LatexCommandParamKind,
+} from './command-catalog.js';
+export {
+  CommandCompositionController,
+  commandCompositionPluginKey,
+  createCommandCompositionPlugin,
+  setCommandCompositionPreedit,
+  type CommandAnchorSnapshot,
+  type CommandCompositionPluginOptions,
+  type CommandCompositionStage,
+  type CommandCompositionState,
+  type CommandPluginMetaState,
+  type RevalidateAnchorResult,
+} from './command-composition.js';
+export {
+  createParameterPicker,
+  type ParameterPickerController,
+  type ParameterPickerRequest,
+} from './parameter-picker.js';

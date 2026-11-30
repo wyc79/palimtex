@@ -1,5 +1,16 @@
 import type { AnchorStatus, Comment, Revision, RevisionBatch } from '@palimtex/core';
+import { isHighlightComment } from '@palimtex/core/browser';
 import type { PdfOverlayPin } from './protocol.js';
+
+export interface PdfHighlightCardView {
+  commentId: string;
+  anchorStatus: AnchorStatus;
+  page?: number;
+  relPath?: string;
+  from?: number;
+  to?: number;
+  quotedText?: string;
+}
 
 export interface PdfCommentCardView {
   commentId: string;
@@ -88,7 +99,7 @@ export function buildPdfCommentCards(
   }
 
   return comments
-    .filter((c) => c.status !== 'deleted')
+    .filter((c) => c.status !== 'deleted' && !isHighlightComment(c))
     .map((c) => {
       const ov = overlayByComment.get(c.commentId);
       const page = ov?.page ?? c.anchor.current.pdf?.page ?? c.anchor.historical.pdf?.page;
@@ -111,6 +122,35 @@ export function buildPdfCommentCards(
         replyCount: c.replies.length,
         replies: c.replies,
         linkedRevisionIds: c.linkedRevisionIds,
+      };
+    });
+}
+
+/**
+ * Build lightweight reading-highlight card view models synchronized with overlay pins.
+ */
+export function buildPdfHighlightCards(
+  comments: readonly Comment[],
+  overlays: readonly PdfOverlayPin[],
+): PdfHighlightCardView[] {
+  const overlayById = new Map<string, PdfOverlayPin>();
+  for (const ov of overlays) {
+    if (ov.kind === 'highlight') overlayById.set(ov.id, ov);
+  }
+
+  return comments
+    .filter((c) => c.status !== 'deleted' && isHighlightComment(c))
+    .map((c) => {
+      const ov = overlayById.get(c.commentId);
+      const page = ov?.page ?? c.anchor.current.pdf?.page ?? c.anchor.historical.pdf?.page;
+      return {
+        commentId: c.commentId,
+        anchorStatus: c.anchor.current.status,
+        page,
+        relPath: c.anchor.current.relPath ?? c.anchor.historical.relPath,
+        from: c.anchor.current.from ?? c.anchor.historical.from,
+        to: c.anchor.current.to ?? c.anchor.historical.to,
+        quotedText: c.anchor.historical.pdf?.selectedText ?? c.anchor.historical.quote,
       };
     });
 }

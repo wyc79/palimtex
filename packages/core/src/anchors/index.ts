@@ -18,12 +18,16 @@ export interface AnchorHistoricalPdf {
   rects: PdfRect[];
   pdfBuildHash?: string;
   selectedText?: string;
+  point?: { x: number; y: number };
+  isPoint?: boolean;
 }
 
 export interface AnchorCurrentPdf {
   page: number;
   rects: PdfRect[];
   pdfBuildHash?: string;
+  point?: { x: number; y: number };
+  isPoint?: boolean;
 }
 
 export interface AnchorHistorical {
@@ -180,7 +184,13 @@ export function createPdfAnchor(
       current: {
         status: 'pdf_only',
         confidence: 1.0,
-        pdf: { page: pdf.page, rects: pdf.rects, pdfBuildHash: pdf.pdfBuildHash },
+        pdf: {
+          page: pdf.page,
+          rects: pdf.rects,
+          pdfBuildHash: pdf.pdfBuildHash,
+          ...(pdf.point ? { point: pdf.point } : {}),
+          ...(pdf.isPoint ? { isPoint: true } : {}),
+        },
       },
     };
   }
@@ -198,7 +208,13 @@ export function createPdfAnchor(
     historical: { ...base.historical, pdf },
     current: {
       ...base.current,
-      pdf: { page: pdf.page, rects: pdf.rects, pdfBuildHash: pdf.pdfBuildHash },
+      pdf: {
+        page: pdf.page,
+        rects: pdf.rects,
+        pdfBuildHash: pdf.pdfBuildHash,
+        ...(pdf.point ? { point: pdf.point } : {}),
+        ...(pdf.isPoint ? { isPoint: true } : {}),
+      },
     },
   };
 }

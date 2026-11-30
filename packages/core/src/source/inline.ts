@@ -18,7 +18,19 @@ export interface InlineToken {
 }
 
 const ESCAPE_CHARS = new Set(['%', '&', '_', '$', '#', '{', '}']);
-const CITE_COMMANDS = new Set(['cite', 'citep', 'citet', 'citeauthor']);
+const CITE_COMMANDS = new Set([
+  'cite',
+  'citep',
+  'citet',
+  'citeauthor',
+  'parencite',
+  'textcite',
+  'autocite',
+  'citeyear',
+  'citealp',
+  'citealt',
+  'footcite',
+]);
 const REF_COMMANDS = new Set(['ref', 'eqref', 'cref', 'Cref', 'autoref', 'pageref']);
 const FORMAT_COMMANDS = new Set(['textbf', 'textit', 'emph', 'underline']);
 

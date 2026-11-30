@@ -19,6 +19,7 @@ import {
   findProjectRoot,
   importExternalPdfAnnotations,
   makeOp,
+  promoteHighlightToComment,
   proposeRevisions,
   readCurrentState,
   reanchorComment,
@@ -458,6 +459,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               rects: msg.rects,
               selectedText: msg.selectedText,
               isRegionSelection: msg.isRegionSelection,
+              isPointSelection: msg.isPointSelection,
+              point: msg.point,
               pdfBuildHash: entry.pdfBuildHash,
               isRedlinePdf: entry.mode === 'redline',
             });
@@ -471,6 +474,35 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             this.callbacks.onStateMutated(entry.projectRoot);
             break;
           }
+          case 'pdf.createHighlight': {
+            const anchored = anchorPdfSelectionToSource({
+              projectRoot: entry.projectRoot,
+              compileRoot: entry.compileRoot,
+              shadowDir: entry.shadowDir,
+              pdfPath: entry.pdfPath,
+              synctexPath: entry.synctexPath,
+              page: msg.page,
+              rects: msg.rects,
+              selectedText: msg.selectedText,
+              isRegionSelection: false,
+              pdfBuildHash: entry.pdfBuildHash,
+              isRedlinePdf: entry.mode === 'redline',
+            });
+            createComment(entry.projectRoot, actor, {
+              body: '',
+              annotationKind: 'highlight',
+              anchor: {
+                kind: 'prebuilt',
+                anchor: { ...anchored.anchor, anchorId: 'ANC-PENDING' },
+              },
+            });
+            this.callbacks.onStateMutated(entry.projectRoot);
+            break;
+          }
+          case 'pdf.promoteHighlight':
+            promoteHighlightToComment(entry.projectRoot, actor, msg.commentId, msg.body);
+            this.callbacks.onStateMutated(entry.projectRoot);
+            break;
           case 'pdf.commentReply':
             replyComment(entry.projectRoot, actor, msg.commentId, msg.body);
             this.callbacks.onStateMutated(entry.projectRoot);

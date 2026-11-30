@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { PDFArray, PDFDocument, PDFName, PDFString } from 'pdf-lib';
-import { renderPdf, sha256 } from '@palimtex/core';
+import { createComment, initProject, renderPdf, sha256 } from '@palimtex/core';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
@@ -378,4 +378,55 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
     ).toHaveLength(0);
     expect((import2.json.data as { skippedDuplicates: number }).skippedDuplicates).toBe(1);
   }, 45_000);
+
+  it('excludes PDF reading highlights from default "comments list" and "status" open counts', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-cli-hl-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir, { rootTex: 'main.tex', gitPolicy: 'ignore-all' });
+
+    const human = { kind: 'human' as const, name: 'reader' };
+    createComment(dir, human, {
+      body: '',
+      annotationKind: 'highlight',
+      anchor: {
+        kind: 'pdf_only',
+        pdf: { page: 1, rects: [{ x: 72, y: 100, w: 60, h: 12 }], selectedText: 'Highlighted' },
+      },
+    });
+    createComment(dir, human, {
+      body: 'Point comment beside Figure 1',
+      anchor: {
+        kind: 'pdf_only',
+        pdf: {
+          page: 1,
+          rects: [{ x: 194, y: 194, w: 12, h: 12 }],
+          isPoint: true,
+          point: { x: 200, y: 200 },
+        },
+      },
+    });
+
+    const st = runCli(['--project', dir, 'status']);
+    expect(st.status).toBe(0);
+    expect(
+      (st.json.data as { counts: { commentsOpen: number; highlightsTotal: number } }).counts,
+    ).toMatchObject({
+      commentsOpen: 1,
+      highlightsTotal: 1,
+    });
+
+    const listDefault = runCli(['--project', dir, 'comments', 'list']);
+    expect(listDefault.status).toBe(0);
+    expect((listDefault.json.data as { comments: Array<{ body: string }> }).comments).toHaveLength(
+      1,
+    );
+    expect((listDefault.json.data as { comments: Array<{ body: string }> }).comments[0]!.body).toBe(
+      'Point comment beside Figure 1',
+    );
+
+    const listWithHl = runCli(['--project', dir, 'comments', 'list', '--include-highlights']);
+    expect(listWithHl.status).toBe(0);
+    expect((listWithHl.json.data as { comments: unknown[] }).comments).toHaveLength(2);
+  });
 });

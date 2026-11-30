@@ -196,19 +196,29 @@ export function renderRichLatexSnippet(
   }
 }
 
+export interface InlineAtomNodeViewOptions {
+  getCitationLabel?: (keys: string[], raw: string) => string;
+  onAtomActivate?: (node: PMNode, dom: HTMLElement, getPos: () => number | undefined) => void;
+}
+
 export function createInlineAtomNodeView(
   node: PMNode,
   className: string,
   label?: string,
+  opts?: InlineAtomNodeViewOptions,
+  getPos?: () => number | undefined,
 ): NodeView {
   const dom = document.createElement('span');
-  dom.className = className;
+  const isInteractive =
+    Boolean(opts?.onAtomActivate) &&
+    (node.type.name === 'citation_chip' || node.type.name === 'ref_chip');
+  dom.className = isInteractive ? `${className} palimtex-chip-editable` : className;
   dom.contentEditable = 'false';
   dom.draggable = false;
   dom.addEventListener('dragstart', (e) => e.preventDefault());
 
   const raw = String(node.attrs.raw ?? '');
-  dom.title = raw;
+  dom.title = isInteractive ? `${raw} (click to edit)` : raw;
 
   if (node.type.name === 'inline_math') {
     const { html } = renderKatexPrepared(raw, false);
@@ -218,7 +228,11 @@ export function createInlineAtomNodeView(
     dom.textContent = label;
   } else if (node.type.name === 'citation_chip') {
     const keys = Array.isArray(node.attrs.keys) ? (node.attrs.keys as string[]) : [];
-    dom.textContent = keys.length > 0 ? `[${keys.join(', ')}]` : raw;
+    dom.textContent = opts?.getCitationLabel
+      ? opts.getCitationLabel(keys, raw)
+      : keys.length > 0
+        ? `[${keys.join(', ')}]`
+        : raw;
   } else if (node.type.name === 'ref_chip') {
     const target = String(node.attrs.target ?? '');
     dom.textContent = target ? `↗ ${target}` : raw;
@@ -234,19 +248,36 @@ export function createInlineAtomNodeView(
   } else {
     dom.textContent = raw;
   }
+
+  if (isInteractive && opts?.onAtomActivate) {
+    const onActivate = opts.onAtomActivate;
+    dom.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onActivate(node, dom, getPos ?? (() => undefined));
+    });
+  }
+
   return {
     dom,
     stopEvent: () => true,
   };
 }
 
-export function createInlineAtomNodeViews(): Record<string, (node: PMNode) => NodeView> {
+export function createInlineAtomNodeViews(
+  opts?: InlineAtomNodeViewOptions,
+): Record<string, (node: PMNode, view: unknown, getPos: () => number | undefined) => NodeView> {
   return {
-    inline_math: (n) => createInlineAtomNodeView(n, 'palimtex-chip-math'),
-    citation_chip: (n) => createInlineAtomNodeView(n, 'palimtex-chip-cite'),
-    ref_chip: (n) => createInlineAtomNodeView(n, 'palimtex-chip-ref'),
-    label_chip: (n) => createInlineAtomNodeView(n, 'palimtex-chip-label'),
-    protected_macro: (n) => createInlineAtomNodeView(n, 'palimtex-chip-macro'),
-    escape_char: (n) => createInlineAtomNodeView(n, 'palimtex-chip-escape'),
+    inline_math: (n, _v, gp) =>
+      createInlineAtomNodeView(n, 'palimtex-chip-math', undefined, opts, gp),
+    citation_chip: (n, _v, gp) =>
+      createInlineAtomNodeView(n, 'palimtex-chip-cite', undefined, opts, gp),
+    ref_chip: (n, _v, gp) => createInlineAtomNodeView(n, 'palimtex-chip-ref', undefined, opts, gp),
+    label_chip: (n, _v, gp) =>
+      createInlineAtomNodeView(n, 'palimtex-chip-label', undefined, opts, gp),
+    protected_macro: (n, _v, gp) =>
+      createInlineAtomNodeView(n, 'palimtex-chip-macro', undefined, opts, gp),
+    escape_char: (n, _v, gp) =>
+      createInlineAtomNodeView(n, 'palimtex-chip-escape', undefined, opts, gp),
   };
 }

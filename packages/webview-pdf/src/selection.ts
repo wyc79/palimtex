@@ -213,3 +213,68 @@ export function resizeRegionRectFromHandle(
   const h = Math.abs(pointerPt.y - fixedY);
   return clampRegionRect({ x, y, w, h }, pageWidth, pageHeight, 6);
 }
+
+/**
+ * Convert a viewport pixel point inside a rendered PDF page into clamped top-left PDF points.
+ */
+export function viewportPxPointToPdfPt(
+  pt: { x: number; y: number },
+  scale: number,
+  pageWidthPt: number,
+  pageHeightPt: number,
+): { x: number; y: number } {
+  const safeScale = scale > 0 ? scale : 1;
+  const x = Math.max(0, Math.min(pageWidthPt, pt.x / safeScale));
+  const y = Math.max(0, Math.min(pageHeightPt, pt.y / safeScale));
+  return {
+    x: Number(x.toFixed(2)),
+    y: Number(y.toFixed(2)),
+  };
+}
+
+/**
+ * Convert a top-left PDF point coordinate into viewport pixel coordinates at `scale`.
+ */
+export function pdfPtPointToViewportPx(
+  pt: { x: number; y: number },
+  scale: number,
+): { x: number; y: number } {
+  return {
+    x: pt.x * scale,
+    y: pt.y * scale,
+  };
+}
+
+/**
+ * Build a small square bounding rect in PDF point coordinates centered around a clicked point.
+ */
+export function makePointAnchorRect(
+  pt: { x: number; y: number },
+  pageWidthPt: number,
+  pageHeightPt: number,
+  halfSizePt = 6,
+): PdfRect {
+  const size = halfSizePt * 2;
+  const x = Math.max(0, Math.min(Math.max(0, pageWidthPt - size), pt.x - halfSizePt));
+  const y = Math.max(0, Math.min(Math.max(0, pageHeightPt - size), pt.y - halfSizePt));
+  return {
+    x: Number(x.toFixed(2)),
+    y: Number(y.toFixed(2)),
+    w: Number(Math.min(size, pageWidthPt).toFixed(2)),
+    h: Number(Math.min(size, pageHeightPt).toFixed(2)),
+  };
+}
+
+/**
+ * Return `true` when `pt` falls inside or within `pad` units of any rectangle in `rects`.
+ */
+export function isPointNearRects(
+  pt: { x: number; y: number },
+  rects: readonly PdfRect[],
+  pad = 8,
+): boolean {
+  return rects.some(
+    (r) =>
+      pt.x >= r.x - pad && pt.x <= r.x + r.w + pad && pt.y >= r.y - pad && pt.y <= r.y + r.h + pad,
+  );
+}

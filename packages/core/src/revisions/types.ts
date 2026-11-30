@@ -13,6 +13,8 @@ export type CommentStatus =
   | 'superseded'
   | 'deleted';
 
+export type CommentAnnotationKind = 'comment' | 'highlight';
+
 export interface CommentReply {
   replyId: string;
   actor: EventActor;
@@ -37,6 +39,7 @@ export interface ExternalPdfAnnotationProvenance {
 export interface Comment {
   commentId: string;
   roundId?: string;
+  annotationKind?: CommentAnnotationKind;
   anchor: Anchor;
   body: string;
   author: EventActor;

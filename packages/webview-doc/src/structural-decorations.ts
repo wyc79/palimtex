@@ -1,6 +1,7 @@
 import type { Node as PMNode } from 'prosemirror-model';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import type { Comment, Revision, SourceOpKind } from '@palimtex/core';
+import { isActionableComment } from '@palimtex/core/browser';
 import { resolveSourceRangeToPmRange } from './popover.js';
 import type { ProjectionResult } from './projection.js';
 import type { ViewMode } from './protocol.js';
@@ -146,9 +147,7 @@ export function buildSuggestionDecorations(
   const pending = revisions.filter(
     (r) => r.status === 'pending' || r.status === 'draft' || r.status === 'conflicting',
   );
-  const openComments = comments.filter(
-    (c) => c.status !== 'resolved' && c.status !== 'superseded' && c.status !== 'deleted',
-  );
+  const openComments = comments.filter((c) => isActionableComment(c));
   const hasDraftSelection = Boolean(
     draftSelectionRange && draftSelectionRange.to > draftSelectionRange.from,
   );

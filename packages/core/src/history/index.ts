@@ -10,6 +10,7 @@ import {
   ReviewError,
   detectOverlappingComments,
   detectRevisionConflicts,
+  isHighlightComment,
 } from '../revisions/index.js';
 import { type Block, partition } from '../source/partition.js';
 
@@ -408,7 +409,7 @@ export function buildContextBundle(
       : (comment.anchor.historical.quote ?? '');
 
     const sameSectionHistoricalComments = [...state.comments.values()].filter((other) => {
-      if (other.commentId === comment.commentId) return false;
+      if (other.commentId === comment.commentId || isHighlightComment(other)) return false;
       const sameScope =
         (sectionId !== undefined && other.anchor.historical.sectionId === sectionId) ||
         (relPath !== undefined && other.anchor.historical.relPath === relPath);
@@ -469,7 +470,7 @@ export function buildContextBundle(
       ? partition(liveText).map((b) => ({ kind: b.kind, from: b.from, to: b.to, meta: b.meta }))
       : [];
     const comments = [...state.comments.values()].filter(
-      (c) => c.anchor.historical.relPath === target.relPath,
+      (c) => !isHighlightComment(c) && c.anchor.historical.relPath === target.relPath,
     );
     const rejectedRevisions = [...state.revisions.values()].filter(
       (r) =>
@@ -492,8 +493,8 @@ export function buildContextBundle(
 
   const roundId = target.roundId ?? state.activeRoundId;
   const round = roundId ? (state.rounds.get(roundId) ?? null) : null;
-  const roundComments = [...state.comments.values()].filter((c) =>
-    roundId ? c.roundId === roundId : true,
+  const roundComments = [...state.comments.values()].filter(
+    (c) => !isHighlightComment(c) && (roundId ? c.roundId === roundId : true),
   );
   const touchedFiles = new Set(
     roundComments.map((c) => c.anchor.historical.relPath).filter((p): p is string => Boolean(p)),
@@ -511,6 +512,7 @@ export function buildContextBundle(
       (r.status === 'pending' || r.status === 'draft' || r.status === 'conflicting'),
   );
   const historicalComments = [...state.comments.values()].filter((c) => {
+    if (isHighlightComment(c)) return false;
     if (roundId && c.roundId === roundId) return false;
     const sameFile = c.anchor.historical.relPath && touchedFiles.has(c.anchor.historical.relPath);
     const sameSection =

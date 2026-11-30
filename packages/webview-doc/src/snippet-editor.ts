@@ -1,12 +1,13 @@
 import type { Node as PMNode } from 'prosemirror-model';
-import { EditorState } from 'prosemirror-state';
+import { EditorState, type Plugin, TextSelection } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import { applyOps } from '@palimtex/core/browser';
 import { createNativeEditingPlugins } from './editing.js';
-import { createInlineAtomNodeViews } from './inline-views.js';
+import { type InlineAtomNodeViewOptions, createInlineAtomNodeViews } from './inline-views.js';
 import {
   type ProjectionResult,
   diffProjectedBlocksToSourceOps,
+  inlineTokensToPMNodes,
   projectLatexToDoc,
 } from './projection.js';
 import { palimtexSchema } from './schema.js';
@@ -29,6 +30,9 @@ export interface MinimalSnippetDiff {
 export interface DocSnippetEditorOptions {
   onChange: (nextLatex: string, changed: boolean) => void;
   onSubmit?: () => void;
+  extraPlugins?: Plugin[];
+  getCitationLabel?: InlineAtomNodeViewOptions['getCitationLabel'];
+  onAtomActivate?: InlineAtomNodeViewOptions['onAtomActivate'];
 }
 
 export interface DocSnippetEditor {
@@ -36,6 +40,9 @@ export interface DocSnippetEditor {
   clear(): void;
   toggleMode(): { mode: 'doc' | 'raw'; canUseDoc: boolean };
   getValue(): { latex: string; changed: boolean };
+  getMode(): 'doc' | 'raw';
+  getView(): EditorView | null;
+  replaceSpanWithLatex(pmFrom: number, pmTo: number, latex: string): boolean;
   focus(): void;
   destroy(): void;
 }
@@ -146,9 +153,12 @@ export function createDocSnippetEditor(
       state: EditorState.create({
         schema: palimtexSchema,
         doc: baseProj.doc,
-        plugins: createNativeEditingPlugins(),
+        plugins: [...createNativeEditingPlugins(), ...(opts.extraPlugins ?? [])],
       }),
-      nodeViews: createInlineAtomNodeViews(),
+      nodeViews: createInlineAtomNodeViews({
+        getCitationLabel: opts.getCitationLabel,
+        onAtomActivate: opts.onAtomActivate,
+      }),
       handleKeyDown: (_editorView, event) => {
         if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
           opts.onSubmit?.();
@@ -237,6 +247,42 @@ export function createDocSnippetEditor(
         latex: currentLatex,
         changed: currentLatex !== originalLatex,
       };
+    },
+
+    getMode() {
+      return mode;
+    },
+
+    getView() {
+      return view;
+    },
+
+    replaceSpanWithLatex(pmFrom: number, pmTo: number, latex: string): boolean {
+      if (mode === 'doc' && view) {
+        const inline = inlineTokensToPMNodes(latex, 0, [], []);
+        if (inline.hasComment || inline.nodes.length === 0) {
+          return false;
+        }
+        const safeFrom = Math.max(0, Math.min(pmFrom, view.state.doc.content.size));
+        const safeTo = Math.max(safeFrom, Math.min(pmTo, view.state.doc.content.size));
+        const tr = view.state.tr.replaceWith(safeFrom, safeTo, inline.nodes);
+        tr.setSelection(
+          TextSelection.near(tr.doc.resolve(Math.min(tr.doc.content.size, tr.mapping.map(safeTo)))),
+        );
+        view.dispatch(tr);
+        view.focus();
+        return true;
+      }
+      if (mode === 'raw' && textarea) {
+        const start = textarea.selectionStart ?? pmFrom;
+        const end = textarea.selectionEnd ?? pmTo;
+        textarea.setRangeText(latex, start, end, 'end');
+        currentLatex = textarea.value;
+        opts.onChange(currentLatex, currentLatex !== originalLatex);
+        textarea.focus();
+        return true;
+      }
+      return false;
     },
 
     focus() {
