@@ -657,6 +657,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
   const spacer = document.createElement('div');
   spacer.className = 'palimtex-toolbar-spacer';
 
+  const renderPdfBtn = document.createElement('button');
+  renderPdfBtn.type = 'button';
+  renderPdfBtn.className = 'palimtex-btn-primary';
+  renderPdfBtn.textContent = 'Render PDF';
+  renderPdfBtn.title =
+    'Compile shadow Clean/Proposed PDF via latexmk without modifying source files';
+
   const rawBtn = document.createElement('button');
   rawBtn.type = 'button';
   rawBtn.textContent = 'Open Raw .tex';
@@ -672,6 +679,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     figBtn,
     draftBadge,
     spacer,
+    renderPdfBtn,
     rawBtn,
   );
 
@@ -1407,6 +1415,17 @@ export function mountDocumentWebview(container: HTMLElement): void {
     vscode?.postMessage({ type: 'outline.openFile', relPath: fileSelect.value });
   });
 
+  renderPdfBtn.addEventListener('click', () => {
+    flushSuggestingNow();
+    renderPdfBtn.disabled = true;
+    renderPdfBtn.textContent = 'Rendering PDF...';
+    const hasPending = currentRevisions.some((r) => r.status === 'pending' || r.status === 'draft');
+    vscode?.postMessage({
+      type: 'pdf.render',
+      mode: currentViewMode === 'clean_proposed' || hasPending ? 'proposed' : 'canonical',
+    });
+  });
+
   rawBtn.addEventListener('click', () => {
     if (!currentRelPath) return;
     const sel = view.state.selection;
@@ -1508,6 +1527,13 @@ export function mountDocumentWebview(container: HTMLElement): void {
       } else if (msg.type === 'external.conflict') {
         conflictBannerMsg.textContent = `${msg.message} (${msg.conflictingRevisionIds.join(', ')})`;
         conflictBanner.style.display = 'flex';
+      } else if (msg.type === 'pdf.rendered') {
+        renderPdfBtn.disabled = false;
+        renderPdfBtn.textContent = 'Render PDF';
+        if (!msg.ok) {
+          conflictBannerMsg.textContent = msg.message;
+          conflictBanner.style.display = 'flex';
+        }
       }
     } catch (err) {
       showErrorBanner(err);

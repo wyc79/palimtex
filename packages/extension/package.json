@@ -33,6 +33,10 @@
       {
         "command": "palimtex.openRawSource",
         "title": "PalimTeX: Jump to Raw LaTeX Source"
+      },
+      {
+        "command": "palimtex.renderPdf",
+        "title": "PalimTeX: Render PDF"
       }
     ]
   },

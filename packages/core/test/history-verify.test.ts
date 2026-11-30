@@ -10,11 +10,14 @@ import {
   buildContextBundle,
   completeRound,
   createComment,
+  detectLatexEngine,
+  findRootTexForFile,
   getHistoryItem,
   initProject,
   makeOp,
   proposeRevisions,
   rejectRevision,
+  renderPdf,
   resolveComment,
   searchHistory,
   sha256,
@@ -196,4 +199,47 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
     expect(sha256(fs.readFileSync(resultsAbs, 'utf8'))).toBe(shaBefore);
     expect(fs.existsSync(path.join(dir, 'figures', 'virtual-fig.png'))).toBe(false);
   });
+
+  it('resolves root tex across nested sections and compiles shadow proposed PDF without mutating canonical files', () => {
+    const dir = copyFixture(BASIC_PAPER, 'palimtex-render-');
+    const methodsAbs = path.join(dir, 'sections', 'methods.tex');
+    const resolved = findRootTexForFile(dir, methodsAbs);
+    expect(resolved).toEqual({ compileRoot: dir, rootTex: 'main.tex' });
+
+    expect(detectLatexEngine('\\usepackage{xeCJK}\n\\begin{document}\\end{document}')).toBe(
+      'xelatex',
+    );
+    expect(detectLatexEngine('\\usepackage{amsmath}\n\\begin{document}\\end{document}')).toBe(
+      'pdflatex',
+    );
+
+    const methodsBefore = fs.readFileSync(methodsAbs, 'utf8');
+    const shaBefore = sha256(methodsBefore);
+    const op = makeOp(
+      methodsBefore,
+      'sections/methods.tex',
+      methodsBefore.length,
+      methodsBefore.length,
+      '\nShadow proposed addendum sentence.\n',
+      'insert',
+    );
+    proposeRevisions(
+      dir,
+      { kind: 'human', name: 'alice' },
+      {
+        batchName: 'Shadow PDF batch',
+        origin: 'manual_suggesting',
+        revisions: [{ sourceOps: [op], explanation: 'Add shadow sentence' }],
+      },
+    );
+
+    const renderRes = renderPdf(dir, {
+      currentFileFsPath: methodsAbs,
+      mode: 'proposed',
+    });
+    expect(renderRes.ok).toBe(true);
+    expect(renderRes.pdfPath && fs.existsSync(renderRes.pdfPath)).toBe(true);
+    expect(renderRes.synctexPath && fs.existsSync(renderRes.synctexPath)).toBe(true);
+    expect(sha256(fs.readFileSync(methodsAbs, 'utf8'))).toBe(shaBefore);
+  }, 15_000);
 });

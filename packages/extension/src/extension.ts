@@ -11,11 +11,13 @@ import {
   detectOverlappingComments,
   detectRevisionConflicts,
   findProjectRoot,
+  findRootTexForFile,
   proposeRevisions,
   readCurrentState,
   recoverIncompleteTransaction,
   referenceExistingAsset,
   rejectRevision,
+  renderPdfAsync,
   sha256,
   stageAsset,
   supersedeRevision,
@@ -43,6 +45,72 @@ import {
 
 function toPosix(p: string): string {
   return p.split(path.sep).join('/');
+}
+
+async function renderPdfForUri(
+  projectRoot: string,
+  docUri: vscode.Uri,
+  docText: string,
+  isDirty: boolean,
+  mode: 'canonical' | 'proposed',
+  webview?: vscode.Webview,
+): Promise<void> {
+  const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? projectRoot;
+  const resolvedRoot = findRootTexForFile(wsRoot, docUri.fsPath);
+  const compileRoot = resolvedRoot?.compileRoot ?? projectRoot;
+  const rootTex = resolvedRoot?.rootTex;
+  const relToCompile = toPosix(path.relative(compileRoot, docUri.fsPath));
+  const unsavedOverrides =
+    isDirty && !relToCompile.startsWith('..') ? { [relToCompile]: docText } : undefined;
+
+  const result = await vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: `PalimTeX: Rendering ${mode} PDF${rootTex ? ` (${rootTex})` : ''}...`,
+      cancellable: false,
+    },
+    () =>
+      renderPdfAsync(projectRoot, {
+        compileRoot,
+        ...(rootTex ? { rootTex } : {}),
+        currentFileFsPath: docUri.fsPath,
+        mode,
+        ...(unsavedOverrides ? { unsavedOverrides } : {}),
+      }),
+  );
+
+  const summaryMsg = result.ok
+    ? `Rendered ${result.rootTex} (${result.mode}, ${result.engine}) in ${result.durationMs} ms`
+    : `PDF render failed for ${result.rootTex} (exit ${result.exitCode}): ${result.logTail.slice(-300)}`;
+
+  if (webview) {
+    void webview.postMessage({
+      type: 'pdf.rendered',
+      ok: result.ok,
+      ...(result.pdfPath ? { pdfPath: result.pdfPath } : {}),
+      mode: result.mode,
+      durationMs: result.durationMs,
+      message: summaryMsg,
+    });
+  }
+
+  if (result.ok && result.pdfPath) {
+    const pdfUri = vscode.Uri.file(result.pdfPath);
+    try {
+      await vscode.commands.executeCommand('vscode.open', pdfUri, {
+        viewColumn: vscode.ViewColumn.Beside,
+        preserveFocus: true,
+      });
+    } catch {
+      // Fallback handled by notification button below.
+    }
+    const action = await vscode.window.showInformationMessage(summaryMsg, 'Open in System Preview');
+    if (action === 'Open in System Preview') {
+      await vscode.env.openExternal(pdfUri);
+    }
+  } else {
+    void vscode.window.showErrorMessage(`PalimTeX: ${summaryMsg}`);
+  }
 }
 
 class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider {
@@ -480,6 +548,17 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             }
             break;
           }
+          case 'pdf.render': {
+            await renderPdfForUri(
+              projectRoot,
+              document.uri,
+              document.getText(),
+              document.isDirty,
+              msg.mode ?? 'proposed',
+              webviewPanel.webview,
+            );
+            break;
+          }
           default:
             break;
         }
@@ -556,6 +635,22 @@ export function activate(context: vscode.ExtensionContext): void {
       if (target) {
         await vscode.commands.executeCommand('vscode.openWith', target, 'default');
       }
+    }),
+    vscode.commands.registerCommand('palimtex.renderPdf', async (uri?: vscode.Uri) => {
+      const doc =
+        uri !== undefined
+          ? await vscode.workspace.openTextDocument(uri)
+          : (vscode.window.activeTextEditor?.document ??
+            vscode.workspace.textDocuments.find((d) => d.fileName.endsWith('.tex')));
+      if (!doc) {
+        void vscode.window.showWarningMessage('PalimTeX: Open a .tex file first to render PDF.');
+        return;
+      }
+      const docRoot =
+        findProjectRoot(path.dirname(doc.uri.fsPath)) ??
+        projectRoot ??
+        path.dirname(doc.uri.fsPath);
+      await renderPdfForUri(docRoot, doc.uri, doc.getText(), doc.isDirty, 'proposed');
     }),
   );
 }

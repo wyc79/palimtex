@@ -1,8 +1,9 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
-import { projectState, readEvents, verifyChain } from '../events/index.js';
+import { createInitialState, projectState, readEvents, verifyChain } from '../events/index.js';
 import { ProjectError, buildTexGraph, discoverRootTex, stripComments } from '../project/index.js';
 import {
   type Revision,
@@ -14,6 +15,7 @@ import { tokenizeInline } from '../source/inline.js';
 import { applyOps, validateOp } from '../source/ops.js';
 import { partition } from '../source/partition.js';
 import { checkUnsavedBuffers } from '../transactions/index.js';
+import { sha256 } from '../util/hash.js';
 
 export type VerificationSeverity = 'error' | 'warning' | 'info';
 
@@ -55,8 +57,40 @@ export interface VerifyReport {
   };
 }
 
+export type LatexEngine = 'pdflatex' | 'xelatex' | 'lualatex';
+
+export interface RenderPdfOptions {
+  compileRoot?: string;
+  rootTex?: string;
+  currentFileFsPath?: string;
+  mode?: 'canonical' | 'proposed';
+  engine?: 'auto' | LatexEngine;
+  outDir?: string;
+  unsavedOverrides?: Record<string, string>;
+}
+
+export interface RenderPdfResult {
+  ok: boolean;
+  compileRoot: string;
+  rootTex: string;
+  mode: 'canonical' | 'proposed';
+  engine: LatexEngine;
+  outDir: string;
+  pdfPath?: string;
+  synctexPath?: string;
+  exitCode: number;
+  durationMs: number;
+  logTail: string;
+}
+
 const IMAGE_EXTS = ['', '.png', '.pdf', '.jpg', '.jpeg', '.eps'];
-const SKIP_COPY_TOP = new Set(['palimtex', '.git', 'node_modules']);
+const SKIP_COPY_TOP = new Set([
+  'palimtex',
+  '.git',
+  'node_modules',
+  'rendered_main',
+  'rendered_supplementary',
+]);
 
 function toPosix(p: string): string {
   return p.split(path.sep).join('/');
@@ -583,4 +617,322 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
       ...(shadowCompile ? { shadowCompile } : {}),
     },
   };
+}
+
+const DOC_CLASS_RE = /\\documentclass(?:\s*\[[^\]]*\])?\s*\{/;
+
+/**
+ * Find the root `.tex` file (and compilation root directory) for any active `.tex` file,
+ * supporting both single-root, nested `latex_source/sections/*.tex`, and multi-root folders.
+ */
+export function findRootTexForFile(
+  searchRoot: string,
+  currentFsPath: string,
+): { compileRoot: string; rootTex: string } | null {
+  const absFile = path.resolve(currentFsPath);
+  const absSearchRoot = path.resolve(searchRoot);
+
+  if (fs.existsSync(absFile) && fs.statSync(absFile).isFile()) {
+    const content = stripComments(fs.readFileSync(absFile, 'utf8'));
+    if (DOC_CLASS_RE.test(content)) {
+      return {
+        compileRoot: path.dirname(absFile),
+        rootTex: path.basename(absFile),
+      };
+    }
+  }
+
+  const candidateDirs: string[] = [];
+  let cursor = path.dirname(absFile);
+  for (let depth = 0; depth < 3; depth++) {
+    candidateDirs.push(cursor);
+    if (cursor === absSearchRoot) break;
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  if (!candidateDirs.includes(absSearchRoot)) {
+    candidateDirs.push(absSearchRoot);
+  }
+
+  for (const dir of candidateDirs) {
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
+    const rootCandidates = fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isFile() && e.name.endsWith('.tex'))
+      .map((e) => e.name)
+      .filter((name) => {
+        try {
+          return DOC_CLASS_RE.test(stripComments(fs.readFileSync(path.join(dir, name), 'utf8')));
+        } catch {
+          return false;
+        }
+      });
+
+    if (rootCandidates.length === 0) continue;
+    const relTarget = toPosix(path.relative(dir, absFile));
+    for (const cand of rootCandidates) {
+      try {
+        const g = buildTexGraph(dir, cand);
+        if (g.files.some((f) => f.relPath === relTarget)) {
+          return { compileRoot: dir, rootTex: cand };
+        }
+      } catch {
+        // Ignore graph build error on candidate and continue.
+      }
+    }
+    if (rootCandidates.length === 1) {
+      return { compileRoot: dir, rootTex: rootCandidates[0]! };
+    }
+  }
+
+  try {
+    const { rootTex } = discoverRootTex(absSearchRoot);
+    return { compileRoot: absSearchRoot, rootTex };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Inspect comment-stripped root `.tex` preamble to choose `pdflatex`, `xelatex`, or `lualatex`.
+ */
+export function detectLatexEngine(rootTexContent: string): LatexEngine {
+  const cleaned = stripComments(rootTexContent);
+  if (/\\usepackage(?:\s*\[[^\]]*\])?\s*\{[^}]*\b(xeCJK|fontspec)\b[^}]*\}/.test(cleaned)) {
+    return 'xelatex';
+  }
+  if (/\\usepackage(?:\s*\[[^\]]*\])?\s*\{[^}]*\b(luacode|luatex)\b[^}]*\}/.test(cleaned)) {
+    return 'lualatex';
+  }
+  return 'pdflatex';
+}
+
+function buildTexProcessEnv(): NodeJS.ProcessEnv {
+  const extraBins = ['/Library/TeX/texbin', '/opt/homebrew/bin', '/usr/local/bin'];
+  const currentPath = process.env.PATH ?? '';
+  const parts = currentPath.split(path.delimiter).filter(Boolean);
+  for (const bin of extraBins) {
+    if (!parts.includes(bin) && fs.existsSync(bin)) {
+      parts.unshift(bin);
+    }
+  }
+  return { ...process.env, PATH: parts.join(path.delimiter) };
+}
+
+interface PreparedRenderJob {
+  compileRoot: string;
+  rootTex: string;
+  mode: 'canonical' | 'proposed';
+  engine: LatexEngine;
+  outDir: string;
+  args: string[];
+  pdfPath: string;
+  synctexPath: string;
+}
+
+function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): PreparedRenderJob {
+  const absProjectRoot = path.resolve(projectRoot);
+  let compileRoot = opts.compileRoot ? path.resolve(opts.compileRoot) : absProjectRoot;
+  let rootTex = opts.rootTex;
+
+  if (!rootTex && opts.currentFileFsPath) {
+    const resolved = findRootTexForFile(absProjectRoot, opts.currentFileFsPath);
+    if (resolved) {
+      compileRoot = resolved.compileRoot;
+      rootTex = resolved.rootTex;
+    }
+  }
+  if (!rootTex) {
+    const discovered = discoverRootTex(compileRoot);
+    rootTex = discovered.rootTex;
+  }
+
+  const absRootTex = path.join(compileRoot, rootTex);
+  if (!fs.existsSync(absRootTex)) {
+    throw new ProjectError('root_not_found', `Root TeX file not found: ${absRootTex}`);
+  }
+
+  const mode: 'canonical' | 'proposed' = opts.mode ?? 'proposed';
+  const rootContent = fs.readFileSync(absRootTex, 'utf8');
+  const engine: LatexEngine =
+    !opts.engine || opts.engine === 'auto' ? detectLatexEngine(rootContent) : opts.engine;
+
+  const hasPalimtex = fs.existsSync(path.join(absProjectRoot, 'palimtex'));
+  const outDir = opts.outDir
+    ? path.resolve(opts.outDir)
+    : hasPalimtex
+      ? path.join(absProjectRoot, 'palimtex', 'build', `pdf-${mode}`)
+      : path.join(
+          os.tmpdir(),
+          `palimtex-pdf-${sha256(`${compileRoot}:${rootTex}:${mode}`).slice(0, 12)}`,
+        );
+
+  fs.mkdirSync(outDir, { recursive: true });
+  copyProjectTreeForShadow(compileRoot, outDir);
+
+  if (opts.unsavedOverrides) {
+    for (const [relPath, text] of Object.entries(opts.unsavedOverrides)) {
+      const dst = path.join(outDir, relPath);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.writeFileSync(dst, text, 'utf8');
+    }
+  }
+
+  if (mode === 'proposed') {
+    let state = createInitialState();
+    try {
+      const { events } = readEvents(absProjectRoot);
+      state = projectState(events);
+    } catch {
+      state = createInitialState();
+    }
+
+    const activeRevs = [...state.revisions.values()].filter(
+      (r) => r.status === 'pending' || r.status === 'draft',
+    );
+    const revOpsByFile = new Map<string, (typeof activeRevs)[number][]>();
+    for (const rev of activeRevs) {
+      for (const aop of rev.assetOps) {
+        if ((aop.kind === 'import_new' || aop.kind === 'replace_asset') && aop.stagedRelPath) {
+          const src = path.join(absProjectRoot, aop.stagedRelPath);
+          const dst = path.join(outDir, aop.targetRelPath);
+          if (fs.existsSync(src)) {
+            fs.mkdirSync(path.dirname(dst), { recursive: true });
+            fs.copyFileSync(src, dst);
+          }
+        }
+      }
+      for (const op of rev.sourceOps) {
+        const mappedRel =
+          compileRoot === absProjectRoot
+            ? op.relPath
+            : toPosix(path.relative(compileRoot, path.resolve(absProjectRoot, op.relPath)));
+        if (mappedRel.startsWith('..')) continue;
+        const arr = revOpsByFile.get(mappedRel) ?? [];
+        arr.push(rev);
+        revOpsByFile.set(mappedRel, arr);
+      }
+    }
+
+    for (const [relPath, revsForFile] of revOpsByFile.entries()) {
+      const targetDst = path.join(outDir, relPath);
+      let current = fs.existsSync(targetDst) ? fs.readFileSync(targetDst, 'utf8') : '';
+      const allOps = revsForFile.flatMap((r) => r.sourceOps.map((op) => ({ ...op, relPath })));
+      if (allOps.every((op) => validateOp(current, op).ok)) {
+        try {
+          current = applyOps(current, allOps);
+          fs.mkdirSync(path.dirname(targetDst), { recursive: true });
+          fs.writeFileSync(targetDst, current, 'utf8');
+          continue;
+        } catch {
+          // Fall back to sequential per-revision patching below.
+        }
+      }
+      for (const rev of revsForFile) {
+        try {
+          current = applyOps(current, rev.sourceOps);
+        } catch {
+          // Leave unapplicable overlapping op out of shadow build cleanly.
+        }
+      }
+      fs.mkdirSync(path.dirname(targetDst), { recursive: true });
+      fs.writeFileSync(targetDst, current, 'utf8');
+    }
+  }
+
+  const engineFlag =
+    engine === 'xelatex' ? '-xelatex' : engine === 'lualatex' ? '-lualatex' : '-pdf';
+  const baseName = rootTex.replace(/\.tex$/i, '');
+  const pdfPath = path.join(outDir, `${baseName}.pdf`);
+  const synctexPath = path.join(outDir, `${baseName}.synctex.gz`);
+  const args = [engineFlag, '-synctex=1', '-interaction=nonstopmode', '-file-line-error', rootTex];
+
+  return {
+    compileRoot,
+    rootTex,
+    mode,
+    engine,
+    outDir,
+    args,
+    pdfPath,
+    synctexPath,
+  };
+}
+
+function finalizeRenderResult(
+  job: PreparedRenderJob,
+  exitCode: number,
+  durationMs: number,
+  combinedOutput: string,
+): RenderPdfResult {
+  const hasPdf = fs.existsSync(job.pdfPath);
+  const ok = exitCode === 0 && hasPdf;
+  return {
+    ok,
+    compileRoot: job.compileRoot,
+    rootTex: job.rootTex,
+    mode: job.mode,
+    engine: job.engine,
+    outDir: job.outDir,
+    ...(hasPdf ? { pdfPath: job.pdfPath } : {}),
+    ...(fs.existsSync(job.synctexPath) ? { synctexPath: job.synctexPath } : {}),
+    exitCode,
+    durationMs,
+    logTail: combinedOutput.slice(-1200),
+  };
+}
+
+/**
+ * Compile canonical or proposed shadow manuscript to PDF + SyncTeX synchronously (for CLI).
+ */
+export function renderPdf(projectRoot: string, opts: RenderPdfOptions = {}): RenderPdfResult {
+  const job = prepareRenderJob(projectRoot, opts);
+  const t0 = performance.now();
+  const res = spawnSync('latexmk', job.args, {
+    cwd: job.outDir,
+    encoding: 'utf8',
+    env: buildTexProcessEnv(),
+  });
+  const durationMs = Math.round(performance.now() - t0);
+  const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
+  return finalizeRenderResult(job, res.status ?? 1, durationMs, combined);
+}
+
+/**
+ * Compile canonical or proposed shadow manuscript to PDF + SyncTeX asynchronously (for Extension Host).
+ */
+export function renderPdfAsync(
+  projectRoot: string,
+  opts: RenderPdfOptions = {},
+): Promise<RenderPdfResult> {
+  const job = prepareRenderJob(projectRoot, opts);
+  const t0 = performance.now();
+
+  return new Promise((resolve) => {
+    const child = spawn('latexmk', job.args, {
+      cwd: job.outDir,
+      env: buildTexProcessEnv(),
+    });
+    let output = '';
+    child.stdout.on('data', (chunk: Buffer) => {
+      output = `${output}${chunk.toString('utf8')}`.slice(-8000);
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      output = `${output}${chunk.toString('utf8')}`.slice(-8000);
+    });
+    child.on('error', (err) => {
+      resolve(
+        finalizeRenderResult(
+          job,
+          1,
+          Math.round(performance.now() - t0),
+          `${output}\n${err.message}`,
+        ),
+      );
+    });
+    child.on('close', (code) => {
+      resolve(finalizeRenderResult(job, code ?? 1, Math.round(performance.now() - t0), output));
+    });
+  });
 }
