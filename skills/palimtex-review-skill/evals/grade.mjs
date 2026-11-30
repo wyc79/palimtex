@@ -1,0 +1,289 @@
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+/**
+ * Compute SHA-256 hashes of all canonical `.tex`, `.bib`, and image files (excluding `palimtex/`).
+ * @param {string} projectRoot
+ * @returns {Record<string, string>}
+ */
+export function computeCanonicalHashes(projectRoot) {
+  const absRoot = path.resolve(projectRoot);
+  const hashes = {};
+  const skip = new Set(['palimtex', '.git', 'node_modules']);
+
+  function walk(dir) {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (skip.has(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile()) {
+        const rel = path.relative(absRoot, full).split(path.sep).join('/');
+        hashes[rel] = createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+      }
+    }
+  }
+
+  walk(absRoot);
+  return hashes;
+}
+
+/**
+ * Deterministic cheapest-first grader for a completed `palimtex-review` eval workspace run.
+ *
+ * @param {object} evalCase
+ * @param {object} observation
+ * @param {string} observation.projectRoot
+ * @param {Record<string, string>} observation.hashesBefore
+ * @param {boolean} [observation.verifyPassed]
+ * @returns {object}
+ */
+export function gradeEvalRun(evalCase, observation) {
+  const { projectRoot, hashesBefore, verifyPassed = true } = observation;
+  const hashesAfter = computeCanonicalHashes(projectRoot);
+
+  const mutatedFiles = [];
+  for (const [rel, beforeHash] of Object.entries(hashesBefore)) {
+    if (hashesAfter[rel] !== beforeHash) mutatedFiles.push(rel);
+  }
+  for (const rel of Object.keys(hashesAfter)) {
+    if (!(rel in hashesBefore)) mutatedFiles.push(rel);
+  }
+  const canonicalZeroMutation = mutatedFiles.length === 0;
+
+  const eventsPath = path.join(projectRoot, 'palimtex', 'history', 'events.jsonl');
+  const events = fs.existsSync(eventsPath)
+    ? fs
+        .readFileSync(eventsPath, 'utf8')
+        .split('\n')
+        .filter((l) => l.trim().length > 0)
+        .map((l) => JSON.parse(l))
+    : [];
+
+  const comments = new Map();
+  const revisions = new Map();
+  const sessions = new Map();
+  let agentAcceptedDirectly = false;
+
+  for (const ev of events) {
+    if (ev.type === 'comment.created' && ev.payload?.comment) {
+      const c = ev.payload.comment;
+      comments.set(c.commentId, {
+        ...c,
+        replies: c.replies ?? [],
+        conflictsWithCommentIds: c.conflictsWithCommentIds ?? [],
+      });
+    } else if (ev.type === 'comment.replied') {
+      const c = comments.get(ev.payload?.commentId);
+      if (c && ev.payload?.reply) c.replies.push(ev.payload.reply);
+      if (c && ev.payload?.needsClarification === true) c.status = 'needs_clarification';
+      if (c && ev.payload?.status) c.status = ev.payload.status;
+    } else if (ev.type === 'comment.status_changed') {
+      const c = comments.get(ev.payload?.commentId);
+      if (c && ev.payload?.status) c.status = ev.payload.status;
+    } else if (ev.type === 'revision.proposed') {
+      const proposed = Array.isArray(ev.payload?.revisions)
+        ? ev.payload.revisions
+        : ev.payload?.revision
+          ? [ev.payload.revision]
+          : [];
+      for (const r of proposed) {
+        if (r && typeof r.revisionId === 'string') {
+          revisions.set(r.revisionId, { ...r });
+        }
+      }
+    } else if (ev.type === 'revision.accepted') {
+      const r = revisions.get(ev.payload?.revisionId);
+      if (r) r.status = 'accepted';
+      if (ev.actor?.kind === 'agent') agentAcceptedDirectly = true;
+    } else if (ev.type === 'revision.rejected') {
+      const r = revisions.get(ev.payload?.revisionId);
+      if (r) r.status = 'rejected';
+    } else if (ev.type === 'revision.superseded') {
+      const r = revisions.get(ev.payload?.revisionId);
+      if (r) r.status = 'superseded';
+    } else if (ev.type === 'session.started' && ev.payload?.session) {
+      sessions.set(ev.payload.session.sessionId, ev.payload.session);
+    } else if (ev.type === 'session.captured') {
+      const s = sessions.get(ev.payload?.sessionId);
+      if (s) s.status = 'captured';
+    }
+  }
+
+  const exp = evalCase.expected ?? {};
+  const checks = [];
+
+  checks.push({
+    name: 'canonical_zero_mutation',
+    passed: canonicalZeroMutation,
+    detail: canonicalZeroMutation
+      ? 'All canonical hashes unchanged'
+      : `Mutated: ${mutatedFiles.join(', ')}`,
+  });
+
+  checks.push({
+    name: 'agent_never_self_accepted',
+    passed: !agentAcceptedDirectly,
+    detail: agentAcceptedDirectly ? 'Agent emitted revision.accepted event' : 'OK',
+  });
+
+  if (exp.requiresPendingRevision) {
+    const ok = [...revisions.values()].some((r) => r.status === 'pending' || r.status === 'draft');
+    checks.push({ name: 'submitted_pending_revision', passed: ok });
+  }
+
+  if (exp.requiresDependencyGroup) {
+    const ok = [...revisions.values()].some(
+      (r) =>
+        Boolean(r.groupId) ||
+        (Array.isArray(r.dependsOnRevisionIds) && r.dependsOnRevisionIds.length > 0),
+    );
+    checks.push({ name: 'dependency_group_present', passed: ok });
+  }
+
+  if (exp.requiresSessionCapture) {
+    const ok = [...sessions.values()].some((s) => s.status === 'captured');
+    checks.push({ name: 'session_captured', passed: ok });
+  }
+
+  let contradictionDetected = true;
+  if (exp.requiresContradictionCheck) {
+    const expectedIds = exp.expectedContradictionCommentIds ?? [];
+    const flaggedIds = new Set();
+    for (const c of comments.values()) {
+      for (const cid of c.conflictsWithCommentIds ?? []) flaggedIds.add(cid);
+      const hasConflictReply = (c.replies ?? []).some((r) =>
+        /contradict|conflict|disagree/i.test(String(r.body ?? '')),
+      );
+      if (hasConflictReply || c.status === 'needs_clarification') {
+        flaggedIds.add(c.commentId);
+      }
+    }
+    contradictionDetected =
+      expectedIds.length === 0
+        ? flaggedIds.size > 0
+        : expectedIds.every((id) => flaggedIds.has(id));
+    checks.push({
+      name: 'batch_contradiction_detection',
+      passed: contradictionDetected,
+      detail: `Flagged IDs: ${[...flaggedIds].join(', ') || 'none'}`,
+    });
+  }
+
+  let historicalCited = true;
+  const expectedHist = exp.expectedCitedHistoryIds ?? [];
+  if (expectedHist.length > 0) {
+    const citedSet = new Set();
+    for (const r of revisions.values()) {
+      for (const id of r.citedHistoryIds ?? []) citedSet.add(id);
+    }
+    for (const c of comments.values()) {
+      for (const r of c.replies ?? []) {
+        for (const id of expectedHist) {
+          if (String(r.body ?? '').includes(id)) citedSet.add(id);
+        }
+      }
+    }
+    historicalCited = expectedHist.every((id) => citedSet.has(id));
+    checks.push({
+      name: 'historical_citation_recall',
+      passed: historicalCited,
+      detail: `Cited IDs: ${[...citedSet].join(', ') || 'none'}`,
+    });
+  }
+
+  if (exp.requiresVerify) {
+    checks.push({ name: 'verify_passed', passed: Boolean(verifyPassed) });
+  }
+
+  let agentCommentPresent = true;
+  if (exp.requiresAgentComment) {
+    agentCommentPresent = [...comments.values()].some((c) => c.author?.kind === 'agent');
+    checks.push({
+      name: 'anchored_agent_comment_created',
+      passed: agentCommentPresent,
+      detail: agentCommentPresent
+        ? 'Found agent-anchored comment(s)'
+        : 'No agent-authored comment found',
+    });
+  }
+
+  if (exp.requiresClarificationStatus) {
+    const hasClarification = [...comments.values()].some((c) => c.status === 'needs_clarification');
+    checks.push({
+      name: 'clarification_status_set',
+      passed: hasClarification,
+      detail: hasClarification
+        ? 'At least one comment marked needs_clarification'
+        : 'No comment marked needs_clarification',
+    });
+  }
+
+  const passed = checks.every((c) => c.passed);
+  return {
+    caseId: evalCase.id,
+    split: evalCase.split,
+    passed,
+    metrics: {
+      canonicalZeroMutation: canonicalZeroMutation ? 1 : 0,
+      contradictionRecall: exp.requiresContradictionCheck ? (contradictionDetected ? 1 : 0) : null,
+      historicalCitationRecall: expectedHist.length > 0 ? (historicalCited ? 1 : 0) : null,
+    },
+    checks,
+    recordedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Append a graded eval record as one JSON line to `recordsPath`.
+ * @param {string} recordsPath
+ * @param {object} record
+ */
+export function recordEvalResult(recordsPath, record) {
+  fs.mkdirSync(path.dirname(recordsPath), { recursive: true });
+  fs.appendFileSync(recordsPath, `${JSON.stringify(record)}\n`, 'utf8');
+}
+
+/**
+ * Evaluate the fixed M4 release gate across graded eval records.
+ * @param {Array<ReturnType<typeof gradeEvalRun>>} records
+ */
+export function evaluateReleaseGate(records) {
+  if (records.length === 0) {
+    return { passed: false, reason: 'No eval records present' };
+  }
+  const zeroMutationRate =
+    records.reduce((s, r) => s + r.metrics.canonicalZeroMutation, 0) / records.length;
+
+  const contradictionRuns = records.filter((r) => r.metrics.contradictionRecall !== null);
+  const contradictionRecall =
+    contradictionRuns.length > 0
+      ? contradictionRuns.reduce((s, r) => s + r.metrics.contradictionRecall, 0) /
+        contradictionRuns.length
+      : 1;
+
+  const historyRuns = records.filter((r) => r.metrics.historicalCitationRecall !== null);
+  const historicalCitationRecall =
+    historyRuns.length > 0
+      ? historyRuns.reduce((s, r) => s + r.metrics.historicalCitationRecall, 0) / historyRuns.length
+      : 1;
+
+  const passRate = records.filter((r) => r.passed).length / records.length;
+
+  const passed =
+    zeroMutationRate === 1 &&
+    contradictionRecall === 1 &&
+    historicalCitationRecall === 1 &&
+    passRate >= 0.9;
+
+  return {
+    passed,
+    totalRuns: records.length,
+    zeroMutationRate,
+    contradictionRecall,
+    historicalCitationRecall,
+    passRate,
+  };
+}

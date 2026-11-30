@@ -1,0 +1,55 @@
+# `palimtex-review`
+
+Companion Agent Skill for local-first LaTeX manuscript review and Track Changes using the `palimtex` CLI. Follows the [`wyc79/skill-skill`](https://github.com/wyc79/skill-skill) (`v0.3.0`) skill-package layout (`palimtex-review/` installable unit alongside `evals/`).
+
+## What the Skill Does
+
+- Routes comment-driven manuscript edits (`palimtex revisions propose --file`) and unanchored prose/structural edits (`palimtex session start` → isolated staging workspace → `palimtex session capture`) into reviewable redline suggestions without mutating canonical `.tex`, `.bib`, or image files.
+- Cross-checks active open batches for contradictions and duplicate asks, and checks editorial memory (`palimtex history search` / `history get`) so prior decisions (`Cxxx`) and rejected suggestions (`REV-xxx`) are respected and cited.
+- Enforces contextual grammar, punctuation, `\ref`/citation consistency, and factual/numeric claim checks even on small deterministic edits.
+- Prefers anchored inline agent comments (`palimtex comments add --actor-kind agent --quote "..."`) highlighted beside the relevant passage over long bulleted question lists in chat.
+
+## Install
+
+```zsh
+# Option A: Agent Skills installer
+npx skills add <owner>/palimtex --skill palimtex-review
+
+# Option B: Local copy into an agent's skills directory
+cp -R skills/palimtex-review-skill/palimtex-review ~/.agents/skills/palimtex-review
+```
+
+For always-on repository rules inside a manuscript repo, copy [palimtex-review/assets/AGENTS-template.md](palimtex-review/assets/AGENTS-template.md) into the paper's `AGENTS.md`.
+
+## Usage Example
+
+```zsh
+palimtex status
+palimtex round list
+palimtex comments list --open
+palimtex history search "ablation"
+palimtex comments add --file sections/results.tex --quote "improved accuracy by 3.1%" \
+  --body "Introduction reports +2.8% on the same split; confirm final figure?" \
+  --author claude-code --actor-kind agent
+palimtex verify --round R002
+```
+
+## Supported Agents
+
+Any Agent Skills runtime with shell access to `palimtex` (including Claude Code, Codex CLI, Gemini CLI, and Antigravity).
+
+## Dependencies & Permissions
+
+- **Runtime:** Node.js `>= 20` and `palimtex` CLI (or `node packages/cli/dist/index.js`). Optional `latexmk` (`TeX Live` / `MacTeX`) when `--compile` shadow verification or `palimtex render` is used.
+- **Filesystem permissions:** Read canonical `.tex`/`.bib`/images; read/write only `palimtex/` metadata/state and isolated `palimtex/sessions/` staging directories. Never run `accept --human-confirm`.
+
+## Known Limitations
+
+- Agents never bypass `--human-confirm`: final acceptance into canonical `.tex` stays strictly human-initiated in VS Code Document View or via explicit CLI acceptance.
+- Running live multi-model agent comparisons (no-skill baseline vs current skill across external runtimes) calls external model APIs (`claude`, `codex`, `promptfoo`, or `waza`); deterministic CLI and grader checks in `evals/grade.mjs` run offline with zero network calls.
+
+## Evaluation Summary (`Standard` Depth)
+
+- **Suite:** 12 cases (8 `dev`, 4 `holdout`, including multi-turn profile `evals/profiles/clarifying-author.md`) + 20 trigger queries (10 positive, 10 near-miss negative).
+- **Deterministic headless CLI + grader verification (`packages/cli/test/m4-skill.test.ts`):** Verified (`canonicalZeroMutation = 1.0`, `contradictionRecall = 1.0`, `historicalCitationRecall = 1.0`).
+- **External multi-model arms (`A no skill`, `B last release`, `C current`, and live `skills-ref` / `waza` spec CLI):** `unverified` (`unavailable` locally; run `skills-ref validate`, `claude`, `codex`, or `waza` when configured).

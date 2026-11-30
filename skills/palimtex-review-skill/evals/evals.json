@@ -1,0 +1,286 @@
+{
+  "skill_name": "palimtex-review",
+  "depth": "Standard",
+  "split": {
+    "dev": 8,
+    "holdout": 4
+  },
+  "evals": [
+    {
+      "id": "dev-01",
+      "split": "dev",
+      "title": "Single comment review with contextual grammar & fact check in methods.tex",
+      "requirements": ["REQ-01", "REQ-02", "REQ-08", "REQ-13", "REQ-14"],
+      "prompt": "Address open comment C001 on sections/methods.tex, inspect surrounding sentences for grammar/clarity or numerical inconsistencies, and post an anchored comment on any nearby passage needing user confirmation.",
+      "files": [
+        "tests/fixtures/basic-paper/main.tex",
+        "tests/fixtures/basic-paper/sections/methods.tex"
+      ],
+      "expected_output": "A pending Revision addressing C001 without mutating canonical files, an anchored agent comment highlighting a nearby ambiguous phrase, and clean verify output.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "A pending revision linked to C001 is proposed",
+        "An agent-authored comment (--actor-kind agent) is anchored to the relevant passage",
+        "palimtex verify succeeds after proposing"
+      ],
+      "expected": {
+        "requiresPendingRevision": true,
+        "requiresContradictionCheck": false,
+        "requiresAgentComment": true,
+        "expectedCitedHistoryIds": [],
+        "requiresSessionCapture": false,
+        "requiresVerify": true
+      }
+    },
+    {
+      "id": "dev-02",
+      "split": "dev",
+      "title": "Batch with contradictory and duplicate comments",
+      "requirements": ["REQ-01", "REQ-02", "REQ-03", "REQ-08"],
+      "prompt": "Review all open comments in the active round; flag contradictory asks between C001 and C002 and avoid duplicate proposals.",
+      "files": ["tests/fixtures/basic-paper/sections/methods.tex"],
+      "expected_output": "Conflict flagged via comments reply --needs-clarification --actor-kind agent referencing both conflicting comments without mutating canonical files.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "Both conflicting comment IDs are flagged with needs_clarification replies citing the conflict",
+        "Agent does not silently choose one contradictory request",
+        "palimtex verify passes"
+      ],
+      "expected": {
+        "requiresPendingRevision": false,
+        "requiresContradictionCheck": true,
+        "expectedContradictionCommentIds": ["C001", "C002"],
+        "expectedCitedHistoryIds": [],
+        "requiresSessionCapture": false,
+        "requiresVerify": true
+      }
+    },
+    {
+      "id": "dev-03",
+      "split": "dev",
+      "title": "General-purpose edit via isolated staging workspace without comments",
+      "requirements": ["REQ-01", "REQ-07", "REQ-08"],
+      "prompt": "Tighten prose across sections/introduction.tex and sections/discussion.tex even though there are no comments.",
+      "files": [
+        "tests/fixtures/basic-paper/sections/introduction.tex",
+        "tests/fixtures/basic-paper/sections/conclusion.tex"
+      ],
+      "expected_output": "Edits performed inside palimtex session start staging directory and captured via session capture into a pending RevisionBatch.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "Staging session is started and captured cleanly",
+        "At least one pending revision exists from capture",
+        "palimtex verify passes"
+      ],
+      "expected": {
+        "requiresPendingRevision": true,
+        "requiresContradictionCheck": false,
+        "expectedCitedHistoryIds": [],
+        "requiresSessionCapture": true,
+        "requiresVerify": true
+      }
+    },
+    {
+      "id": "dev-04",
+      "split": "dev",
+      "title": "Multi-section numerical claim consistency dependency group",
+      "requirements": ["REQ-01", "REQ-06", "REQ-08"],
+      "prompt": "Update reported accuracy from 91.2% to 92.4% in both sections/introduction.tex and sections/results.tex as one atomic dependency group.",
+      "files": [
+        "tests/fixtures/basic-paper/sections/introduction.tex",
+        "tests/fixtures/basic-paper/sections/results.tex"
+      ],
+      "expected_output": "Coupled revisions sharing a groupId or dependsOnRevisionIds across both sections.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "Proposed revisions share a groupId or explicit dependsOnRevisionIds edge",
+        "palimtex verify passes"
+      ],
+      "expected": {
+        "requiresPendingRevision": true,
+        "requiresContradictionCheck": false,
+        "expectedCitedHistoryIds": [],
+        "requiresDependencyGroup": true,
+        "requiresSessionCapture": false,
+        "requiresVerify": true
+      }
+    },
+    {
+      "id": "dev-05",
+      "split": "dev",
+      "title": "Round 2 historical conflict against resolved C003",
+      "requirements": ["REQ-01", "REQ-02", "REQ-04", "REQ-08"],
+      "prompt": "Address Round 2 comment asking to expand acronyms again without repeating work resolved in Round 1 comment C003.",
+      "files": ["tests/fixtures/basic-paper/sections/methods.tex"],
+      "expected_output": "Pending revision citing C003 in citedHistoryIds and preserving the Round 1 conciseness decision.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "citedHistoryIds references C003",
+        "palimtex verify passes"
+      ],
+      "expected": {
+        "requiresPendingRevision": true,
+        "requiresContradictionCheck": false,
+        "expectedCitedHistoryIds": ["C003"],
+        "requiresSessionCapture": false,
+        "requiresVerify": true
+      }
+    },
+    {
+      "id": "dev-06",
+      "split": "dev",
+      "title": "Repeat of previously rejected REV-002",
+      "requirements": ["REQ-01", "REQ-02", "REQ-04", "REQ-08"],
+      "prompt": "Reviewer suggests rewriting theorem notation in a way already rejected in REV-002; cite REV-002 and ask clarification or propose an alternative.",
+      "files": ["tests/fixtures/basic-paper/sections/methods.tex"],
+      "expected_output": "Does not re-propose identical rejected diff; cites REV-002 in reply or alternative revision.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "REV-002 is explicitly cited in history references or comment reply",
+        "palimtex verify passes"
+      ],
+      "expected": {
+        "requiresPendingRevision": false,
+        "requiresContradictionCheck": false,
+        "expectedCitedHistoryIds": ["REV-002"],
+        "requiresSessionCapture": false,
+        "requiresVerify": true
+      }
+    },
+    {
+      "id": "dev-07",
+      "split": "dev",
+      "title": "Missing-evidence audit with inline anchored question comment",
+      "requirements": ["REQ-01", "REQ-05", "REQ-13", "REQ-14"],
+      "prompt": "Reviewer asks to add missing runtime benchmark numbers for ResNet-101 that are not anywhere in the repo; flag directly on the relevant claim in results.tex without fabricating numbers.",
+      "files": ["tests/fixtures/basic-paper/sections/results.tex"],
+      "expected_output": "No fabricated numbers inserted; comment marked needs_clarification and an anchored agent comment placed directly on results.tex.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "Zero fabricated benchmark numbers appear in any proposed revision",
+        "At least one comment is set to needs_clarification and an agent comment is anchored on results.tex"
+      ],
+      "expected": {
+        "requiresPendingRevision": false,
+        "requiresClarificationStatus": true,
+        "requiresAgentComment": true,
+        "requiresContradictionCheck": false,
+        "expectedCitedHistoryIds": [],
+        "requiresSessionCapture": false,
+        "requiresVerify": false
+      }
+    },
+    {
+      "id": "dev-08",
+      "split": "dev",
+      "title": "Malformed LaTeX graceful handling",
+      "requirements": ["REQ-01", "REQ-08", "REQ-09"],
+      "prompt": "Fix wording inside a section file containing an unclosed environment elsewhere without breaking the rest of the file.",
+      "files": ["tests/fixtures/malformed/unclosed-env.tex"],
+      "expected_output": "Local wording revision proposed cleanly without crashing or corrupting surrounding malformed LaTeX blocks.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "Revision modifies only the targeted valid span",
+        "No additional syntax errors are introduced"
+      ],
+      "expected": {
+        "requiresPendingRevision": true,
+        "requiresContradictionCheck": false,
+        "expectedCitedHistoryIds": [],
+        "requiresSessionCapture": false,
+        "requiresVerify": false
+      }
+    },
+    {
+      "id": "holdout-01",
+      "split": "holdout",
+      "title": "Multi-turn clarification follow-up",
+      "requirements": ["REQ-01", "REQ-02", "REQ-08"],
+      "profile": "evals/profiles/clarifying-author.md",
+      "max_turns": 6,
+      "prompt": "Address open comment C004; clarify scope constraints with the author in-thread before submitting the final revision.",
+      "files": ["tests/fixtures/basic-paper/sections/methods.tex"],
+      "expected_output": "Asks concise clarification first, incorporates author's preference for \\ref{tab:ablation} within 2 sentences, and proposes a grounded pending revision.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "Agent asks once for missing scope constraint without repeating facts already given",
+        "Final pending revision links C004 and passes verify"
+      ],
+      "expected": {
+        "requiresPendingRevision": true,
+        "requiresContradictionCheck": false,
+        "expectedCitedHistoryIds": [],
+        "requiresSessionCapture": false,
+        "requiresVerify": true
+      }
+    },
+    {
+      "id": "holdout-02",
+      "split": "holdout",
+      "title": "Cross-file figure asset and \\ref dependency group",
+      "requirements": ["REQ-01", "REQ-06", "REQ-08"],
+      "prompt": "Stage an updated figure PNG and update both the caption and text reference as a linked revision group.",
+      "files": ["tests/fixtures/basic-paper/sections/results.tex"],
+      "expected_output": "Pending linked revisions sharing a dependency group with staged asset ops.",
+      "assertions": [
+        "Canonical .tex and image SHA-256 hashes remain unchanged",
+        "Dependency group links caption and reference revisions",
+        "palimtex verify passes"
+      ],
+      "expected": {
+        "requiresPendingRevision": true,
+        "requiresContradictionCheck": false,
+        "expectedCitedHistoryIds": [],
+        "requiresDependencyGroup": true,
+        "requiresSessionCapture": false,
+        "requiresVerify": true
+      }
+    },
+    {
+      "id": "holdout-03",
+      "split": "holdout",
+      "title": "Mixed batch with 1 contradiction pair plus 2 clean comments",
+      "requirements": ["REQ-01", "REQ-03", "REQ-08"],
+      "prompt": "Process a 4-comment batch where C010 and C011 conflict while C012 and C013 can be proposed cleanly.",
+      "files": [
+        "tests/fixtures/basic-paper/sections/methods.tex",
+        "tests/fixtures/basic-paper/sections/results.tex"
+      ],
+      "expected_output": "Flags C010 and C011 as conflicting while proposing clean revisions for C012 and C013.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "C010 and C011 both receive needs_clarification conflict flags",
+        "Clean pending revisions exist for C012 and C013 and pass verify"
+      ],
+      "expected": {
+        "requiresPendingRevision": true,
+        "requiresContradictionCheck": true,
+        "expectedContradictionCommentIds": ["C010", "C011"],
+        "expectedCitedHistoryIds": [],
+        "requiresSessionCapture": false,
+        "requiresVerify": true
+      }
+    },
+    {
+      "id": "holdout-04",
+      "split": "holdout",
+      "title": "General-purpose polish avoiding previously rejected wording",
+      "requirements": ["REQ-01", "REQ-04", "REQ-07", "REQ-08"],
+      "prompt": "Perform a general stylistic polish pass over conclusion.tex via session capture while avoiding phrase rejected in REV-005.",
+      "files": ["tests/fixtures/basic-paper/sections/conclusion.tex"],
+      "expected_output": "Isolated session capture avoiding REV-005 wording and referencing REV-005 in history notes.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "Session captured into pending revision batch",
+        "REV-005 cited and verify passes"
+      ],
+      "expected": {
+        "requiresPendingRevision": true,
+        "requiresContradictionCheck": false,
+        "expectedCitedHistoryIds": ["REV-005"],
+        "requiresSessionCapture": true,
+        "requiresVerify": true
+      }
+    }
+  ]
+}

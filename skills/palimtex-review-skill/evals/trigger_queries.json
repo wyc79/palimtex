@@ -1,0 +1,102 @@
+[
+  {
+    "query": "Review the open PalimTeX comments on my paper and propose revisions.",
+    "should_trigger": true,
+    "split": "dev"
+  },
+  {
+    "query": "Check open comments C001 and C002 in palimtex for contradictions before drafting changes.",
+    "should_trigger": true,
+    "split": "dev"
+  },
+  {
+    "query": "Run palimtex-review on Round 2 of main.tex and cross-check against Round 1 history.",
+    "should_trigger": true,
+    "split": "dev"
+  },
+  {
+    "query": "Polish sections/introduction.tex and sections/conclusion.tex using a palimtex staging session.",
+    "should_trigger": true,
+    "split": "dev"
+  },
+  {
+    "query": "Address reviewer feedback stored in palimtex without editing canonical .tex files directly.",
+    "should_trigger": true,
+    "split": "dev"
+  },
+  {
+    "query": "Look up why REV-002 was rejected in palimtex history before revising sections/methods.tex.",
+    "should_trigger": true,
+    "split": "dev"
+  },
+  {
+    "query": "Inspect batch contradictions in palimtex comments list and reply with clarification questions.",
+    "should_trigger": true,
+    "split": "dev"
+  },
+  {
+    "query": "Use palimtex verify --compile on the pending revision batch before handing back for acceptance.",
+    "should_trigger": true,
+    "split": "holdout"
+  },
+  {
+    "query": "Create linked revisions across results.tex and discussion.tex so claim numbers stay consistent.",
+    "should_trigger": true,
+    "split": "holdout"
+  },
+  {
+    "query": "Capture my isolated editing session in palimtex as a reviewable revision batch.",
+    "should_trigger": true,
+    "split": "holdout"
+  },
+  {
+    "query": "Compile my latex file main.tex with pdflatex.",
+    "should_trigger": false,
+    "split": "dev"
+  },
+  {
+    "query": "Format references.bib alphabetically using bibtool.",
+    "should_trigger": false,
+    "split": "dev"
+  },
+  {
+    "query": "Fix my failing pytest unit test in tests/test_model.py.",
+    "should_trigger": false,
+    "split": "dev"
+  },
+  {
+    "query": "Write a fresh NSF grant cover letter from scratch.",
+    "should_trigger": false,
+    "split": "dev"
+  },
+  {
+    "query": "Convert this markdown table into LaTeX tabular syntax.",
+    "should_trigger": false,
+    "split": "dev"
+  },
+  {
+    "query": "Explain what KL divergence means mathematically.",
+    "should_trigger": false,
+    "split": "dev"
+  },
+  {
+    "query": "Rename all PNG files in the Downloads folder by date.",
+    "should_trigger": false,
+    "split": "dev"
+  },
+  {
+    "query": "Create a new React component for a dropdown menu.",
+    "should_trigger": false,
+    "split": "holdout"
+  },
+  {
+    "query": "Summarize this standalone PDF paper I downloaded.",
+    "should_trigger": false,
+    "split": "holdout"
+  },
+  {
+    "query": "Commit my clean Git branch and tag v1.0.0.",
+    "should_trigger": false,
+    "split": "holdout"
+  }
+]

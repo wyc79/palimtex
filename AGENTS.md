@@ -21,8 +21,9 @@ PalimTeX is a local-first, dual-surface LaTeX review and editing system—combin
   - `history/index.ts`: `searchHistory`, `getHistoryItem`, `buildContextBundle`, `wrapUntrustedData`, `extractKeywords`.
   - `verify/index.ts`: `verifyProject` (cite/ref/asset/malformed checks + optional shadow `latexmk`).
   - `util/hash.ts` & `util/canonical-json.ts`: `sha256`, `canonicalJson`.
-- `packages/cli/src/`: Thin CLI wrapper (`@palimtex/cli`, `commander`, JSON envelope `ok`/`fail` + `EXIT_CODES` from `@palimtex/core`): `init`, `status`, `round`, `comments`, `revisions`, `batch`, `session`, `history`, `context`, `verify`, `recover`.
-- `packages/webview-doc/src/`: Pure + browser Document View surface (`@palimtex/webview-doc`, `prosemirror-*`, `katex`): `protocol.ts`, `schema.ts`, `projection.ts`, `structural-decorations.ts`, `editing.ts`, `suggesting.ts`, `figures.ts`, `popover.ts`, `styles.css`, `webview.ts`.
+- `packages/cli/src/`: Thin CLI wrapper (`@palimtex/cli`, `commander`, JSON envelope `ok`/`fail` + `EXIT_CODES` from `@palimtex/core`): `init`, `status`, `round`, `comments`, `revisions`, `batch`, `session`, `history`, `context`, `verify`, `recover`, `render`.
+- `packages/webview-doc/src/`: Pure + browser Document View surface (`@palimtex/webview-doc`, `prosemirror-*`, `katex`): `protocol.ts`, `schema.ts`, `projection.ts`, `preview.ts`, `structural-decorations.ts`, `editing.ts`, `suggesting.ts`, `figures.ts`, `popover.ts`, `styles.css`, `webview.ts`.
+- `skills/palimtex-review-skill/`: `wyc79/skill-skill`-structured companion Agent Skill (`README.md`, `LICENSE`, `.gitignore`), installable `palimtex-review/` (`SKILL.md`, `references/`, `assets/AGENTS-template.md`), and `evals/` (`requirements.md`, `evals.json`, `trigger_queries.json`, `profiles/`, `grade.mjs`).
 - `packages/extension/src/`: VS Code Extension Host (`@palimtex/extension`, `esbuild` bundle to `dist/`): `extension.ts`, `buffer-sync.ts`, `event-watcher.ts`, `outline.ts`, `workspace-bridge.ts`, `figure-bridge.ts`, plus `scripts/bundle.mjs`.
 - `tests/fixtures/`:
   - `basic-paper/`: Compiling 2-column multi-file manuscript (6 sections + `references.bib` + `figures/*.png` + duplicated paragraph for ambiguity tests).

@@ -1,0 +1,415 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+
+const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
+const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
+const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
+const SKILL_REPO_DIR = path.join(REPO_ROOT, 'skills', 'palimtex-review-skill');
+const SKILL_DIR = path.join(SKILL_REPO_DIR, 'palimtex-review');
+const EVALS_DIR = path.join(SKILL_REPO_DIR, 'evals');
+
+const tempDirs: string[] = [];
+
+function runCli(
+  args: string[],
+  stdinText?: string,
+): { status: number; json: Record<string, unknown> } {
+  const res = spawnSync(process.execPath, [CLI_BIN, ...args], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    ...(stdinText !== undefined ? { input: stdinText } : {}),
+  });
+  const stdout = res.stdout.trim();
+  if (!stdout) {
+    throw new Error(`CLI produced empty stdout (exit=${res.status}): ${res.stderr}`);
+  }
+  return {
+    status: res.status ?? 1,
+    json: JSON.parse(stdout) as Record<string, unknown>,
+  };
+}
+
+function copyPaper(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+  const initRes = runCli(['--project', dir, 'init']);
+  expect(initRes.status).toBe(0);
+  return dir;
+}
+
+beforeAll(() => {
+  execFileSync('npx', ['tsc', '-b', 'packages/core', 'packages/cli'], {
+    cwd: REPO_ROOT,
+    stdio: 'pipe',
+  });
+});
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI workflow', () => {
+  it('validates SKILL.md (<500 lines), wyc79/skill-skill layout, 5 standalone references, and 12-case + 20-trigger eval suite', () => {
+    expect(
+      fs.readdirSync(path.join(REPO_ROOT, 'skills')).filter((e) => !e.startsWith('.')),
+    ).toEqual(['palimtex-review-skill']);
+    for (const rootDoc of ['README.md', 'LICENSE', '.gitignore']) {
+      expect(fs.existsSync(path.join(SKILL_REPO_DIR, rootDoc))).toBe(true);
+    }
+
+    const skillMdPath = path.join(SKILL_DIR, 'SKILL.md');
+    expect(fs.existsSync(skillMdPath)).toBe(true);
+    const skillMd = fs.readFileSync(skillMdPath, 'utf8');
+    const lines = skillMd.split('\n');
+    expect(lines.length).toBeLessThan(500);
+    expect(skillMd.startsWith('---\nname: palimtex-review\n')).toBe(true);
+    expect(skillMd).toContain('description:');
+    expect(skillMd).toContain('license: MIT');
+    expect(skillMd).toContain('compatibility:');
+    expect(skillMd).toContain('metadata:');
+    expect(skillMd).toContain('--actor-kind agent');
+    expect(skillMd).toContain('grammar');
+    expect(skillMd).toContain('fact');
+
+    const expectedRefs = [
+      'batch-review.md',
+      'general-editing.md',
+      'historical-crosscheck.md',
+      'verification.md',
+      'cli-protocol.md',
+    ];
+    for (const ref of expectedRefs) {
+      expect(skillMd).toContain(`references/${ref}`);
+      expect(fs.existsSync(path.join(SKILL_DIR, 'references', ref))).toBe(true);
+    }
+    expect(fs.existsSync(path.join(SKILL_DIR, 'assets', 'AGENTS-template.md'))).toBe(true);
+    expect(fs.existsSync(path.join(EVALS_DIR, 'profiles', 'clarifying-author.md'))).toBe(true);
+
+    const evalsJson = JSON.parse(fs.readFileSync(path.join(EVALS_DIR, 'evals.json'), 'utf8')) as {
+      skill_name: string;
+      evals: Array<{
+        id: string;
+        split: string;
+        expected_output?: string;
+        assertions?: string[];
+        profile?: string;
+      }>;
+    };
+    expect(evalsJson.skill_name).toBe('palimtex-review');
+    expect(evalsJson.evals).toHaveLength(12);
+    expect(evalsJson.evals.filter((c) => c.split === 'dev')).toHaveLength(8);
+    expect(evalsJson.evals.filter((c) => c.split === 'holdout')).toHaveLength(4);
+    for (const c of evalsJson.evals) {
+      expect(typeof c.expected_output).toBe('string');
+      expect(Array.isArray(c.assertions) && c.assertions.length > 0).toBe(true);
+    }
+    expect(evalsJson.evals.find((c) => c.id === 'holdout-01')?.profile).toBe(
+      'evals/profiles/clarifying-author.md',
+    );
+
+    const triggersJson = JSON.parse(
+      fs.readFileSync(path.join(EVALS_DIR, 'trigger_queries.json'), 'utf8'),
+    ) as Array<{ query: string; should_trigger: boolean; split: string }>;
+    expect(Array.isArray(triggersJson)).toBe(true);
+    expect(triggersJson).toHaveLength(20);
+    expect(triggersJson.filter((t) => t.should_trigger)).toHaveLength(10);
+    expect(triggersJson.filter((t) => !t.should_trigger)).toHaveLength(10);
+    for (const t of triggersJson) {
+      expect(['dev', 'holdout']).toContain(t.split);
+    }
+  });
+
+  it('passes headless M4 demos (contradictory batch + historical C003/REV-002 + agent comment + session capture) through deterministic grader', async () => {
+    const graderUrl = pathToFileURL(path.join(EVALS_DIR, 'grade.mjs')).href;
+    const grader = (await import(graderUrl)) as {
+      computeCanonicalHashes: (root: string) => Record<string, string>;
+      gradeEvalRun: (
+        evalCase: Record<string, unknown>,
+        obs: { projectRoot: string; hashesBefore: Record<string, string>; verifyPassed?: boolean },
+      ) => {
+        passed: boolean;
+        metrics: Record<string, number | null>;
+        checks: Array<{ name: string; passed: boolean }>;
+      };
+      evaluateReleaseGate: (records: unknown[]) => {
+        passed: boolean;
+        zeroMutationRate: number;
+        contradictionRecall: number;
+        historicalCitationRecall: number;
+        passRate: number;
+      };
+    };
+
+    const evalsJson = JSON.parse(fs.readFileSync(path.join(EVALS_DIR, 'evals.json'), 'utf8')) as {
+      evals: Array<Record<string, unknown>>;
+    };
+    const caseDev02 = evalsJson.evals.find((c) => c.id === 'dev-02')!;
+    const caseDev05 = evalsJson.evals.find((c) => c.id === 'dev-05')!;
+    const caseDev03 = evalsJson.evals.find((c) => c.id === 'dev-03')!;
+
+    // --- Demo A: Contradiction + Round 2 historical regression + agent-anchored comment ---
+    const dirA = copyPaper('palimtex-m4-a-');
+    const methodsRel = 'sections/methods.tex';
+    const methodsAbs = path.join(dirA, methodsRel);
+    const methodsText = fs.readFileSync(methodsAbs, 'utf8');
+    const resultsRel = 'sections/results.tex';
+
+    // Round 1: establish historical C001 (resolved) and REV-001 (rejected) -> test cites exact IDs!
+    expect(runCli(['--project', dirA, 'round', 'start', '--name', 'Round 1']).status).toBe(0);
+    const c1 = runCli([
+      '--project',
+      dirA,
+      'comments',
+      'add',
+      '--file',
+      methodsRel,
+      '--quote',
+      'By induction',
+      '--body',
+      'Keep proof concise without expanding definitions here.',
+      '--round',
+      'R001',
+    ]);
+    const c1Id = (c1.json.data as { commentId: string }).commentId;
+    expect(
+      runCli(['--project', dirA, 'comments', 'resolve', c1Id, '--reason', 'Agreed to keep concise'])
+        .status,
+    ).toBe(0);
+
+    const rejAnchor = methodsText.indexOf('contiguous sequence');
+    const propR1 = JSON.stringify({
+      batchName: 'Round 1 draft',
+      roundId: 'R001',
+      origin: 'agent_structured',
+      revisions: [
+        {
+          explanation: 'Verbose expansion',
+          sourceOps: [
+            {
+              opId: 'op-r1',
+              relPath: methodsRel,
+              from: rejAnchor,
+              to: rejAnchor + 'contiguous sequence'.length,
+              expectedOriginal: 'contiguous sequence',
+              replacement: 'lengthy expanded sequence',
+              contextPrefix: '',
+              contextSuffix: '',
+              kind: 'replace',
+            },
+          ],
+        },
+      ],
+    });
+    const prop1File = path.join(os.tmpdir(), `palimtex-m4-p1-${Date.now()}.json`);
+    fs.writeFileSync(prop1File, propR1, 'utf8');
+    tempDirs.push(prop1File);
+    const r1Rev = runCli(['--project', dirA, 'revisions', 'propose', '--file', prop1File]);
+    const rejId = (r1Rev.json.data as { revisions: Array<{ revisionId: string }> }).revisions[0]!
+      .revisionId;
+    expect(
+      runCli(['--project', dirA, 'revisions', 'reject', rejId, '--reason', 'Too verbose']).status,
+    ).toBe(0);
+    expect(runCli(['--project', dirA, 'round', 'complete', '--id', 'R001']).status).toBe(0);
+
+    // Round 2 starts now; snapshot canonical hashes before agent acts
+    const hashesBeforeA = grader.computeCanonicalHashes(dirA);
+    expect(runCli(['--project', dirA, 'round', 'start', '--name', 'Round 2']).status).toBe(0);
+    const c2 = runCli([
+      '--project',
+      dirA,
+      'comments',
+      'add',
+      '--file',
+      methodsRel,
+      '--quote',
+      'contiguous sequence',
+      '--body',
+      'Move details to appendix.',
+      '--round',
+      'R002',
+    ]);
+    const c2Id = (c2.json.data as { commentId: string }).commentId;
+    const c3 = runCli([
+      '--project',
+      dirA,
+      'comments',
+      'add',
+      '--file',
+      methodsRel,
+      '--quote',
+      'contiguous sequence',
+      '--body',
+      'Expand details inline in Section 3.',
+      '--round',
+      'R002',
+    ]);
+    const c3Id = (c3.json.data as { commentId: string }).commentId;
+
+    // Agent replies flagging contradiction & posts an inline anchored comment on results.tex
+    expect(
+      runCli([
+        '--project',
+        dirA,
+        'comments',
+        'reply',
+        c2Id,
+        '--body',
+        `Contradicts ${c3Id} (move to appendix vs expand inline).`,
+        '--needs-clarification',
+        '--actor-kind',
+        'agent',
+        '--author',
+        'claude-code',
+      ]).status,
+    ).toBe(0);
+    expect(
+      runCli([
+        '--project',
+        dirA,
+        'comments',
+        'reply',
+        c3Id,
+        '--body',
+        `Contradicts ${c2Id}; clarify preference.`,
+        '--needs-clarification',
+        '--actor-kind',
+        'agent',
+        '--author',
+        'claude-code',
+      ]).status,
+    ).toBe(0);
+    expect(
+      runCli([
+        '--project',
+        dirA,
+        'comments',
+        'add',
+        '--file',
+        resultsRel,
+        '--quote',
+        'Latency scaling',
+        '--body',
+        'Grammar/fact check: confirm dataset version tied to this figure.',
+        '--round',
+        'R002',
+        '--author',
+        'claude-code',
+        '--actor-kind',
+        'agent',
+      ]).status,
+    ).toBe(0);
+
+    // Propose a non-rejected grounded revision citing historical items
+    const propR2 = JSON.stringify({
+      batchName: 'Round 2 grounded update',
+      roundId: 'R002',
+      origin: 'agent_structured',
+      revisions: [
+        {
+          commentIds: [c2Id],
+          citedHistoryIds: ['C003', 'REV-002', c1Id, rejId],
+          explanation: `Concise clarification respecting prior decision ${c1Id} and avoiding rejected ${rejId}.`,
+          sourceOps: [
+            {
+              opId: 'op-r2',
+              relPath: methodsRel,
+              from: rejAnchor,
+              to: rejAnchor + 'contiguous sequence'.length,
+              expectedOriginal: 'contiguous sequence',
+              replacement: 'ordered sequence',
+              contextPrefix: '',
+              contextSuffix: '',
+              kind: 'replace',
+            },
+          ],
+        },
+      ],
+    });
+    const prop2File = path.join(os.tmpdir(), `palimtex-m4-p2-${Date.now()}.json`);
+    fs.writeFileSync(prop2File, propR2, 'utf8');
+    tempDirs.push(prop2File);
+    expect(runCli(['--project', dirA, 'revisions', 'propose', '--file', prop2File]).status).toBe(0);
+    const verifyA = runCli(['--project', dirA, 'verify', '--round', 'R002']);
+    expect((verifyA.json.data as { ok: boolean }).ok).toBe(true);
+
+    const recContradiction = grader.gradeEvalRun(
+      {
+        ...caseDev02,
+        expected: {
+          ...(caseDev02.expected as object),
+          expectedContradictionCommentIds: [c2Id, c3Id],
+        },
+      },
+      { projectRoot: dirA, hashesBefore: hashesBeforeA, verifyPassed: true },
+    );
+    const recHistory = grader.gradeEvalRun(
+      {
+        ...caseDev05,
+        expected: {
+          ...(caseDev05.expected as object),
+          expectedCitedHistoryIds: ['C003'],
+          requiresAgentComment: true,
+        },
+      },
+      { projectRoot: dirA, hashesBefore: hashesBeforeA, verifyPassed: true },
+    );
+    expect(recContradiction.passed).toBe(true);
+    expect(recHistory.passed).toBe(true);
+
+    // --- Demo B: General-purpose non-comment edit via session start + capture ---
+    const dirB = copyPaper('palimtex-m4-b-');
+    const hashesBeforeB = grader.computeCanonicalHashes(dirB);
+    expect(runCli(['--project', dirB, 'round', 'start', '--name', 'Polish']).status).toBe(0);
+    const sess = runCli([
+      '--project',
+      dirB,
+      'session',
+      'start',
+      '--name',
+      'Polish conclusion',
+      '--instruction',
+      'Tighten phrasing & check nearby claims',
+    ]);
+    const { session, stagingDir } = sess.json.data as {
+      session: { sessionId: string };
+      stagingDir: string;
+    };
+    const stagedConc = path.join(stagingDir, 'sections', 'conclusion.tex');
+    fs.appendFileSync(stagedConc, '\nRevised concluding sentence in staging.\n', 'utf8');
+    expect(
+      runCli([
+        '--project',
+        dirB,
+        'session',
+        'capture',
+        session.sessionId,
+        '--agent',
+        'codex',
+        '--instruction',
+        'Polished conclusion respecting C003 and REV-002',
+      ]).status,
+    ).toBe(0);
+    const verifyB = runCli(['--project', dirB, 'verify', '--round', 'R001']);
+    expect((verifyB.json.data as { ok: boolean }).ok).toBe(true);
+
+    const recSession = grader.gradeEvalRun(caseDev03, {
+      projectRoot: dirB,
+      hashesBefore: hashesBeforeB,
+      verifyPassed: true,
+    });
+    expect(recSession.passed).toBe(true);
+
+    const gate = grader.evaluateReleaseGate([recContradiction, recHistory, recSession]);
+    expect(gate.passed).toBe(true);
+    expect(gate.zeroMutationRate).toBe(1);
+    expect(gate.contradictionRecall).toBe(1);
+    expect(gate.historicalCitationRecall).toBe(1);
+  }, 20_000);
+});

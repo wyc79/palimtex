@@ -1,6 +1,6 @@
 import type { Node as PMNode } from 'prosemirror-model';
 import { Decoration, DecorationSet } from 'prosemirror-view';
-import type { Revision, SourceOpKind } from '@palimtex/core';
+import type { Comment, Revision, SourceOpKind } from '@palimtex/core';
 import { resolveSourceRangeToPmRange } from './popover.js';
 import type { ProjectionResult } from './projection.js';
 import type { ViewMode } from './protocol.js';
@@ -59,6 +59,7 @@ export function buildSuggestionDecorations(
   viewMode: ViewMode = 'redline',
   proj?: ProjectionResult,
   relPath?: string,
+  comments: Comment[] = [],
 ): { decorationSet: DecorationSet; structuralBadges: StructuralBadgeSpec[] } {
   const decorations: Decoration[] = [];
   const structuralBadges: StructuralBadgeSpec[] = [];
@@ -66,7 +67,8 @@ export function buildSuggestionDecorations(
   const pending = revisions.filter(
     (r) => r.status === 'pending' || r.status === 'draft' || r.status === 'conflicting',
   );
-  if (pending.length === 0) {
+  const openComments = comments.filter((c) => c.status !== 'resolved' && c.status !== 'superseded');
+  if (pending.length === 0 && openComments.length === 0) {
     return { decorationSet: DecorationSet.empty, structuralBadges };
   }
 
@@ -198,6 +200,31 @@ export function buildSuggestionDecorations(
                 ? 'palimtex-pending-block palimtex-rev-conflict'
                 : 'palimtex-pending-block palimtex-redline-block',
           'data-revision-id': rev.revisionId,
+        }),
+      );
+    }
+  }
+
+  if (proj) {
+    for (const comment of openComments) {
+      const cRel = comment.anchor.current.relPath ?? comment.anchor.historical.relPath;
+      if (relPath && cRel !== relPath) continue;
+      const from = comment.anchor.current.from ?? comment.anchor.historical.from;
+      const to = comment.anchor.current.to ?? comment.anchor.historical.to;
+      if (typeof from !== 'number' || typeof to !== 'number' || to <= from) continue;
+
+      const mapped = resolveSourceRangeToPmRange(proj, from, to);
+      if (!mapped || !mapped.inline || mapped.to <= mapped.from) continue;
+
+      const cls =
+        comment.author.kind === 'agent'
+          ? 'palimtex-comment-highlight palimtex-comment-agent'
+          : 'palimtex-comment-highlight';
+      decorations.push(
+        Decoration.inline(mapped.from, mapped.to, {
+          class: cls,
+          'data-comment-id': comment.commentId,
+          title: `${comment.commentId} (${comment.author.kind}: ${comment.author.name}): ${comment.body}`,
         }),
       );
     }

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   acceptRevisions,
   applyOps,
+  createComment,
   initProject,
   makeOp,
   proposeRevisions,
@@ -228,5 +229,20 @@ describe('Suggesting mode coalescing and in-place revision editing (T2.4 / Exper
       'sections/other.tex',
     ).decorationSet.find();
     expect(otherFileDeco).toHaveLength(0);
+
+    // Inline comment highlight for agent-anchored comment
+    const cmt = createComment(
+      dir,
+      { kind: 'agent', name: 'claude-code' },
+      {
+        body: 'Confirm ablation split for this claim.',
+        anchor: { relPath: methodsRel, from: repStart, to: repEnd },
+      },
+    );
+    const commentDecos = buildSuggestionDecorations(proj.doc, [], 'redline', proj, methodsRel, [
+      cmt,
+    ]).decorationSet.find();
+    expect(commentDecos).toHaveLength(1);
+    expect(commentDecos[0]!.to).toBeGreaterThan(commentDecos[0]!.from);
   });
 });
