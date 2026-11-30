@@ -13,6 +13,7 @@ import {
   transact,
 } from '@palimtex/core';
 import { EditorBufferRegistry } from '../src/buffer-sync.js';
+import { buildOsDictationCommand } from '../src/dictation.js';
 import { EventLogTailer } from '../src/event-watcher.js';
 import { buildManuscriptOutline } from '../src/outline.js';
 import { reconcileExternalTextChange, sourceOpsToLineColEdits } from '../src/workspace-bridge.js';
@@ -191,5 +192,18 @@ describe('extension host pure core helpers (T2.1)', () => {
     const outline = buildManuscriptOutline(dir, 'main_revised.tex');
     expect(outline.map((f) => f.relPath)).toEqual(['main_revised.tex']);
     expect(outline[0]?.headings.map((h) => h.title)).toEqual(['Main Intro']);
+  });
+
+  it('builds platform-specific OS dictation trigger commands cleanly', () => {
+    const mac = buildOsDictationCommand('darwin');
+    expect(mac?.command).toBe('osascript');
+    expect(mac?.args[0]).toBe('-e');
+    expect(mac?.args[1]).toContain('Start Dictation');
+
+    const win = buildOsDictationCommand('win32');
+    expect(win?.command).toBe('powershell.exe');
+    expect(win?.args).toContain('-Command');
+
+    expect(buildOsDictationCommand('linux')).toBeNull();
   });
 });

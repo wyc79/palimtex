@@ -109,6 +109,7 @@ export type WebviewToHostMessage =
       to: number;
       body: string;
     }
+  | { type: 'comment.dictate' }
   | { type: 'revision.accept'; revisionIds: string[]; reason?: string }
   | { type: 'revision.reject'; revisionId: string; reason?: string }
   | { type: 'batch.accept'; batchId: string; reason?: string }
