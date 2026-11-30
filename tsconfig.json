@@ -5,7 +5,8 @@
     "paths": {
       "@palimtex/core": ["./packages/core/src/index.ts"],
       "@palimtex/core/browser": ["./packages/core/src/browser.ts"],
-      "@palimtex/webview-doc": ["./packages/webview-doc/src/index.ts"]
+      "@palimtex/webview-doc": ["./packages/webview-doc/src/index.ts"],
+      "@palimtex/webview-pdf": ["./packages/webview-pdf/src/index.ts"]
     }
   },
   "include": ["packages/*/src/**/*", "packages/*/test/**/*", "vitest.config.ts"]

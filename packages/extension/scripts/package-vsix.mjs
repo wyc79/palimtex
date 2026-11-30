@@ -9,7 +9,14 @@ import { URL, fileURLToPath } from 'node:url';
 const EXTENSION_DIR = fileURLToPath(new URL('..', import.meta.url));
 const REPO_ROOT = path.resolve(EXTENSION_DIR, '../..');
 const DIST_DIR = path.join(EXTENSION_DIR, 'dist');
-const REQUIRED_FILES = ['extension.cjs', 'webview-doc.js', 'webview-doc.css'];
+const REQUIRED_FILES = [
+  'extension.cjs',
+  'webview-doc.js',
+  'webview-doc.css',
+  'webview-pdf.js',
+  'webview-pdf.css',
+  'webview-pdf.worker.mjs',
+];
 
 for (const file of REQUIRED_FILES) {
   if (!fs.existsSync(path.join(DIST_DIR, file))) {

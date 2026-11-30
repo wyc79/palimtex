@@ -1,0 +1,130 @@
+import * as fs from 'node:fs';
+import {
+  type ProjectedState,
+  type ResolvedPdfTarget,
+  resolveSourceOffsetsToPdfBoxes,
+} from '@palimtex/core';
+import type { PdfOverlayPin } from '@palimtex/webview-pdf';
+
+export interface ResolveOverlaysOptions {
+  projectRoot: string;
+  compileRoot?: string;
+  shadowDir?: string;
+  pdfPath?: string;
+  synctexPath?: string;
+  pdfBuildHash?: string;
+  isRedline?: boolean;
+  state: ProjectedState;
+  cache?: Map<string, ResolvedPdfTarget | null>;
+}
+
+/**
+ * Resolve all active comments and pending revisions into page-level `PdfOverlayPin` entries
+ * using SyncTeX forward lookup (with per-build caching) and stored PDF coordinates.
+ */
+export function resolvePdfOverlaysForState(opts: ResolveOverlaysOptions): PdfOverlayPin[] {
+  const pins: PdfOverlayPin[] = [];
+  const hasPdf = Boolean(opts.pdfPath && fs.existsSync(opts.pdfPath));
+  const boxCache = opts.cache ?? new Map<string, ResolvedPdfTarget | null>();
+
+  const lookupSourceBox = (relPath: string, offset: number): ResolvedPdfTarget | null => {
+    if (!hasPdf || opts.isRedline || !opts.pdfPath) return null;
+    const key = `${opts.pdfBuildHash ?? opts.pdfPath}::${relPath}::${offset}`;
+    if (boxCache.has(key)) {
+      return boxCache.get(key) ?? null;
+    }
+    const resolved = resolveSourceOffsetsToPdfBoxes({
+      projectRoot: opts.projectRoot,
+      compileRoot: opts.compileRoot,
+      shadowDir: opts.shadowDir,
+      pdfPath: opts.pdfPath,
+      synctexPath: opts.synctexPath,
+      relPath,
+      offset,
+    });
+    boxCache.set(key, resolved);
+    return resolved;
+  };
+
+  for (const comment of opts.state.comments.values()) {
+    if (comment.status === 'deleted') continue;
+    const relPath = comment.anchor.current.relPath ?? comment.anchor.historical.relPath;
+    const from = comment.anchor.current.from ?? comment.anchor.historical.from;
+    const to = comment.anchor.current.to ?? comment.anchor.historical.to;
+
+    const storedPdf = comment.anchor.current.pdf ?? comment.anchor.historical.pdf;
+    const hashMatches =
+      Boolean(storedPdf) &&
+      (!opts.pdfBuildHash ||
+        !storedPdf?.pdfBuildHash ||
+        storedPdf.pdfBuildHash === opts.pdfBuildHash);
+
+    let page = storedPdf?.page;
+    let rects = hashMatches && storedPdf ? storedPdf.rects : undefined;
+    let oversized = false;
+
+    if ((!rects || rects.length === 0 || !hashMatches) && relPath && from !== undefined) {
+      const box = lookupSourceBox(relPath, from);
+      if (box) {
+        page = box.page;
+        rects = box.rects;
+        oversized = box.oversized;
+      }
+    }
+
+    if ((!rects || rects.length === 0) && storedPdf) {
+      page = storedPdf.page;
+      rects = storedPdf.rects;
+    }
+
+    if (!page || !rects || rects.length === 0) continue;
+
+    pins.push({
+      id: comment.commentId,
+      kind: 'comment',
+      page,
+      rects,
+      status: comment.status,
+      anchorStatus: comment.anchor.current.status,
+      confidence: comment.anchor.current.confidence,
+      candidateCount: comment.anchor.current.candidateCount,
+      label: comment.body,
+      author: comment.externalPdfProvenance?.externalAuthor ?? comment.author.name,
+      ...(relPath ? { relPath } : {}),
+      ...(from !== undefined ? { from } : {}),
+      ...(to !== undefined ? { to } : {}),
+      oversized,
+      ...(comment.externalPdfProvenance
+        ? {
+            externalSource: `${comment.externalPdfProvenance.sourcePdfFileName} (${comment.externalPdfProvenance.subtype})`,
+          }
+        : {}),
+    });
+  }
+
+  for (const rev of opts.state.revisions.values()) {
+    if (rev.status !== 'pending' && rev.status !== 'draft' && rev.status !== 'conflicting') {
+      continue;
+    }
+    const op = rev.sourceOps[0];
+    if (!op) continue;
+    const box = lookupSourceBox(op.relPath, op.from);
+    if (!box) continue;
+
+    pins.push({
+      id: rev.revisionId,
+      kind: 'revision',
+      page: box.page,
+      rects: box.rects,
+      status: rev.status,
+      label: rev.explanation || op.replacement || rev.revisionId,
+      relPath: op.relPath,
+      from: op.from,
+      to: op.to,
+      batchId: rev.batchId,
+      oversized: box.oversized,
+    });
+  }
+
+  return pins;
+}
