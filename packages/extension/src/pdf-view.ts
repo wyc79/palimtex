@@ -86,6 +86,7 @@ import { acceptBatchFromView, confirmBulkReview, startDictation } from './review
 import { cleanUpArchiveNow, syncArchiveSettings } from './archive-settings.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
 import { hasRenderFolder } from './render-folder.js';
+import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
 
 export interface PdfViewHostCallbacks {
   ensureInitialized: (projectRoot: string) => Promise<boolean>;
@@ -628,14 +629,35 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       message: `Compiling ${mode}...`,
     });
 
-    const result = await this.buildManager.runImmediate(entry.projectRoot, {
-      mode,
-      compileRoot: entry.compileRoot,
-      rootTex: entry.rootTex,
-      persistShadowDir: true,
-      allowShellEscape: cfg.allowShellEscape,
-      ...(cfg.customCommand ? { customCommand: cfg.customCommand } : {}),
-    });
+    // The same notification, steps, timings and Cancel as Render PDF.
+    let result: RenderPdfResult;
+    try {
+      result = await withRenderProgress(
+        `PalimTeX: Compiling the ${MODE_LABEL[mode]} PDF...`,
+        ({ signal, onProgress }) =>
+          this.buildManager.runImmediate(entry.projectRoot, {
+            mode,
+            compileRoot: entry.compileRoot,
+            rootTex: entry.rootTex,
+            allowShellEscape: cfg.allowShellEscape,
+            ...(cfg.customCommand ? { customCommand: cfg.customCommand } : {}),
+            signal,
+            onProgress,
+          }),
+      );
+    } catch (error) {
+      // The build stopped before TeX ran (e.g. a file whose copy stalled).
+      entry.nonFatalError = `Build stopped: ${errorMessage(error)}`;
+      palimtexOutputChannel().appendLine(entry.nonFatalError);
+      void entry.panel.webview.postMessage({
+        type: 'pdf.compileStatus',
+        mode,
+        status: 'error',
+        message: entry.nonFatalError,
+      });
+      void entry.panel.webview.postMessage(this.buildStateUpdatePayload(entry));
+      return;
+    }
 
     this.applyRenderResultToEntry(entry, result);
   }
@@ -687,7 +709,14 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         message: 'Redline failed (non-fatal)',
       });
       void entry.panel.webview.postMessage(this.buildStateUpdatePayload(entry));
-    } else if (!result.cancelled) {
+    } else if (result.cancelled) {
+      void entry.panel.webview.postMessage({
+        type: 'pdf.compileStatus',
+        mode: result.mode,
+        status: 'ready',
+        message: 'Build cancelled',
+      });
+    } else {
       entry.nonFatalError = `Compilation failed (exit ${result.exitCode}).`;
       void entry.panel.webview.postMessage({
         type: 'pdf.compileStatus',
@@ -1470,7 +1499,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           mode: 'proposed',
           compileRoot: entry.compileRoot,
           rootTex: entry.rootTex,
-          persistShadowDir: true,
           allowShellEscape: cfg.allowShellEscape,
           ...(cfg.customCommand ? { customCommand: cfg.customCommand } : {}),
         },

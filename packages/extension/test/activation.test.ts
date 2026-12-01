@@ -31,6 +31,13 @@ const vscodeState = vi.hoisted(() => ({
   shownDocuments: [] as Array<{ fsPath: string; column: unknown; cursor?: unknown }>,
   infos: [] as string[],
   errors: [] as string[],
+  /** Each command run with its arguments (file arguments as their path). */
+  executedWith: [] as Array<{ id: string; args: unknown[] }>,
+  /** The editor tab in front, as `window.tabGroups` reports it. */
+  activeTabInput: undefined as unknown,
+  /** Each progress notification: its options, the messages it showed, and its Cancel. */
+  progress: [] as Array<{ options: unknown; messages: string[]; cancel: () => void }>,
+  outputLines: [] as string[],
 }));
 
 // Only rendering is replaced, so a test can see which document a render was asked for.
@@ -122,9 +129,50 @@ vi.mock('vscode', () => {
         revealRange() {},
       };
     },
-    withProgress: async (_options: unknown, task: () => Promise<unknown>) => task(),
-    createOutputChannel: () => ({ appendLine() {}, show() {}, dispose() {} }),
+    // As VS Code does: the task gets a progress reporter and a cancellation token.
+    withProgress: async (
+      options: unknown,
+      task: (
+        progress: { report(value: { message?: string }): void },
+        token: { onCancellationRequested(listener: () => void): { dispose(): void } },
+      ) => Promise<unknown>,
+    ) => {
+      const listeners = new Set<() => void>();
+      const record = {
+        options,
+        messages: [] as string[],
+        cancel: () => listeners.forEach((listener) => listener()),
+      };
+      vscodeState.progress.push(record);
+      return task(
+        { report: ({ message }) => message && record.messages.push(message) },
+        {
+          onCancellationRequested: (listener) => {
+            listeners.add(listener);
+            return { dispose: () => listeners.delete(listener) };
+          },
+        },
+      );
+    },
+    createOutputChannel: () => ({
+      appendLine: (line: string) => vscodeState.outputLines.push(line),
+      show() {},
+      dispose() {},
+    }),
+    tabGroups: {
+      get activeTabGroup() {
+        return {
+          activeTab: vscodeState.activeTabInput ? { input: vscodeState.activeTabInput } : undefined,
+        };
+      },
+    },
   };
+  class TabInputCustom {
+    constructor(
+      readonly uri: unknown,
+      readonly viewType: string,
+    ) {}
+  }
   return {
     workspace,
     window,
@@ -133,11 +181,16 @@ vi.mock('vscode', () => {
         vscodeState.commands.set(id, handler);
         return disposable();
       },
-      executeCommand: async (id: string) => {
+      executeCommand: async (id: string, ...args: unknown[]) => {
         vscodeState.executed.push(id);
+        vscodeState.executedWith.push({
+          id,
+          args: args.map((arg) => (arg as { fsPath?: string })?.fsPath ?? arg),
+        });
         return undefined;
       },
     },
+    TabInputCustom,
     env: { openExternal: async () => true },
     Uri: {
       file: fileUri,
@@ -298,6 +351,10 @@ beforeEach(() => {
   vscodeState.shownDocuments.length = 0;
   vscodeState.infos.length = 0;
   vscodeState.errors.length = 0;
+  vscodeState.executedWith.length = 0;
+  vscodeState.activeTabInput = undefined;
+  vscodeState.progress.length = 0;
+  vscodeState.outputLines.length = 0;
 });
 
 afterEach(() => {
@@ -642,5 +699,99 @@ describe('accepting a batch from Document View, PDF View or the sidebar', () => 
       'PalimTeX: Batch not found: BATCH-404',
     ]);
     expect(vscodeState.errors).toEqual([]);
+  });
+});
+
+describe('Render PDF progress and Cancel (KF-D4 "Rendering canonical PDF (…)… stuck")', () => {
+  function renderProject() {
+    const root = makeWorkspace();
+    initProject(root, { rootTex: 'main.tex' });
+    vscodeState.workspaceRoot = root;
+    activate(makeContext(root));
+    return { root, main: textDocument(path.join(root, 'main.tex')) };
+  }
+
+  it('shows each step with the seconds elapsed, logs step times, and Cancel stops the render', async () => {
+    const { root, main } = renderProject();
+    let signal: AbortSignal | undefined;
+    vi.mocked(renderPdfAsync).mockImplementationOnce(async (_root, opts = {}) => {
+      signal = opts.signal;
+      opts.onProgress?.({ step: 'copying', done: 0, total: 2 });
+      opts.onProgress?.({ step: 'copying', done: 2, total: 2 });
+      opts.onProgress?.({ step: 'compiling', engine: 'pdflatex', pass: 2, workDir: '/w' });
+      await new Promise((resolve) => opts.signal?.addEventListener('abort', resolve));
+      return {
+        ok: false,
+        hasWarnings: true,
+        compileRoot: root,
+        rootTex: 'main.tex',
+        mode: 'proposed',
+        engine: 'pdflatex',
+        outputDir: '',
+        outDir: '',
+        exitCode: 1,
+        durationMs: 0,
+        logTail: 'Build cancelled.',
+        cancelled: true,
+      };
+    });
+
+    const rendering = vscodeState.commands.get('palimtex.renderPdf')!(main.uri);
+    await vi.waitFor(() =>
+      expect(vscodeState.progress[0]?.messages.at(-1)).toMatch(
+        /^Compiling \(pdflatex, pass 2\) · \d+ s$/,
+      ),
+    );
+    expect(vscodeState.progress[0]!.options).toMatchObject({
+      title: 'PalimTeX: Rendering proposed PDF (main.tex)...',
+      cancellable: true,
+    });
+    expect(vscodeState.progress[0]!.messages).toContain('Copying files (2 of 2) · 0 s');
+    vscodeState.progress[0]!.cancel();
+    await rendering;
+
+    expect(signal?.aborted).toBe(true);
+    expect(vscodeState.infos).toEqual(['PalimTeX: Render cancelled; nothing was saved.']);
+    expect(vscodeState.errors).toEqual([]);
+    expect(vscodeState.outputLines).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^ {2}copying 2 files: \d+\.\d s$/),
+        expect.stringMatching(/^ {2}compiling \(pdflatex, 2 passes\): \d+\.\d s$/),
+        '  cancelled',
+      ]),
+    );
+  });
+
+  it('says why a render stopped before TeX ran, naming the file whose copy stalled', async () => {
+    const { main } = renderProject();
+    vi.mocked(renderPdfAsync).mockImplementationOnce(async () => {
+      throw new Error('Copying figures/plot.pdf into the build folder stalled');
+    });
+
+    await vscodeState.commands.get('palimtex.renderPdf')!(main.uri);
+
+    expect(vscodeState.errors).toHaveLength(1);
+    expect(vscodeState.errors[0]).toContain('figures/plot.pdf');
+    expect(vscodeState.outputLines.join('\n')).toContain('figures/plot.pdf');
+  });
+});
+
+describe('Jump to Raw LaTeX Source from the Command Palette', () => {
+  it('opens the file of the Document View in front when no text editor is active', async () => {
+    const root = makeWorkspace();
+    vscodeState.workspaceRoot = root;
+    activate(makeContext(root));
+    const mainPath = path.join(root, 'main.tex');
+    vscodeState.activeTabInput = new vscode.TabInputCustom(
+      vscode.Uri.file(mainPath),
+      'palimtex.documentView',
+    );
+
+    await vscodeState.commands.get('palimtex.openRawSource')!();
+
+    expect(vscodeState.executedWith).toContainEqual({
+      id: 'vscode.openWith',
+      args: [mainPath, 'default'],
+    });
   });
 });

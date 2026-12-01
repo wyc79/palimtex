@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { isProcessAlive } from '@palimtex/core';
 import { runLatexCompile, runLatexCompileSync } from '../src/verify/latex-runner.js';
 
 const tempDirs: string[] = [];
@@ -117,5 +118,98 @@ describe('cross-platform LaTeX compiler runner', () => {
     expect(result.exitCode).toBe(0);
     expect(result.usedFallback).toBe(true);
     expect(fs.existsSync(path.join(fixture.cwd, 'main.pdf'))).toBe(true);
+  });
+
+  it('reports each run latexmk starts, and each fallback pass (D4: progress)', async () => {
+    const fixture = makeCompilerFixture();
+    const latexmk = path.join(fixture.cwd, 'fake-latexmk.mjs');
+    fs.writeFileSync(
+      latexmk,
+      [
+        "process.stdout.write(\"Latexmk: applying rule 'pdflatex'...\\nRun number 1 of rule 'pdflatex'\\n\");",
+        // A line split across two writes still counts once.
+        "process.stdout.write('Run number 1 of rule ');",
+        "setTimeout(() => process.stdout.write(\"'bibtex main'\\nRun number 2 of rule 'pdflatex'\\n\"), 50);",
+      ].join('\n'),
+    );
+    const runs: Array<{ tool: string; pass: number }> = [];
+    await runLatexCompile({
+      cwd: fixture.cwd,
+      targetTex: 'main.tex',
+      baseName: 'main',
+      engine: 'pdflatex',
+      primary: { command: process.execPath, args: [latexmk] },
+      allowEngineFallback: false,
+      onRun: (run) => runs.push(run),
+    });
+    expect(runs).toEqual([
+      { tool: 'pdflatex', pass: 1 },
+      { tool: 'bibtex', pass: 1 },
+      { tool: 'pdflatex', pass: 2 },
+    ]);
+
+    const fallbackRuns: Array<{ tool: string; pass: number }> = [];
+    await runLatexCompile({
+      cwd: fixture.cwd,
+      targetTex: 'main.tex',
+      baseName: 'main',
+      engine: 'pdflatex',
+      primary: { command: process.execPath, args: [fixture.scriptPath, 'primary-fail'] },
+      directEngine: { command: process.execPath, argsPrefix: [fixture.scriptPath, 'engine'] },
+      allowEngineFallback: true,
+      onRun: (run) => fallbackRuns.push(run),
+    });
+    expect(fallbackRuns).toEqual([
+      { tool: 'pdflatex', pass: 1 },
+      { tool: 'pdflatex', pass: 2 },
+    ]);
+  });
+
+  it('cancelling stops latexmk and every program it started, then settles (D4: Cancel)', async () => {
+    const fixture = makeCompilerFixture();
+    const pidFile = path.join(fixture.cwd, 'engine.pid');
+    // Stands in for latexmk running pdflatex: a child that keeps running until killed.
+    const latexmk = path.join(fixture.cwd, 'fake-latexmk.mjs');
+    fs.writeFileSync(
+      latexmk,
+      [
+        "import { spawn } from 'node:child_process';",
+        "import * as fs from 'node:fs';",
+        "const engine = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });",
+        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(engine.pid));`,
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+    );
+    const controller = new AbortController();
+    const running = runLatexCompile({
+      cwd: fixture.cwd,
+      targetTex: 'main.tex',
+      baseName: 'main',
+      engine: 'pdflatex',
+      primary: { command: process.execPath, args: [latexmk] },
+      allowEngineFallback: false,
+      signal: controller.signal,
+    });
+    const deadline = Date.now() + 10000;
+    while (!fs.existsSync(pidFile) || fs.readFileSync(pidFile, 'utf8') === '') {
+      if (Date.now() > deadline) throw new Error('the fake latexmk did not start its engine');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const enginePid = Number(fs.readFileSync(pidFile, 'utf8'));
+    expect(isProcessAlive(enginePid)).toBe(true);
+
+    try {
+      controller.abort();
+      const result = await running;
+      expect(result.cancelled).toBe(true);
+      // The engine got the signal with latexmk; allow the system a moment to reap it.
+      const reaped = Date.now() + 2000;
+      while (isProcessAlive(enginePid) && Date.now() < reaped) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(isProcessAlive(enginePid)).toBe(false);
+    } finally {
+      if (isProcessAlive(enginePid)) process.kill(enginePid, 'SIGKILL');
+    }
   });
 });

@@ -1,8 +1,9 @@
 /**
  * Render PDF and PDF View, with real latexmk: Render PDF on a supplement-only file builds the
- * supplement (not the main text) and shows it; PDF View opens that build; a PDF PalimTeX did not
- * build opens in reader mode without setting the project up. Runs in order: later scenarios here
- * open the PDF the first one builds (filter with "render" to run them together).
+ * supplement (not the main text), shows it and leaves no scratch folder in the project; PDF View
+ * opens that build; a build started in PDF View is recorded and leaves no scratch folder either; a
+ * PDF PalimTeX did not build opens in reader mode without setting the project up. Runs in order:
+ * later scenarios here open the PDF the first one builds (filter with "render" to run them together).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,6 +27,12 @@ const SUPPLEMENT = 'src/supplement.tex';
 
 const buildsOf = (root, rootTex) =>
   listPdfBuilds(root).filter((build) => (build.projectRootTex ?? build.rootTex) === rootTex);
+
+/** Scratch folders of builds still in the project (each build removes its own when done). */
+function scratchFolders(root) {
+  const work = path.join(root, 'palimtex', 'build', 'work');
+  return fs.existsSync(work) ? fs.readdirSync(work) : [];
+}
 
 /** The newest recorded supplement build's PDF in the two-doc-paper copy. */
 function supplementPdf() {
@@ -69,6 +76,48 @@ scenario(
     await waitFor('the PDF panel', () => webviewPanelTab('palimtex.pdfPanel'));
     await waitForPdfPages();
     await waitForWebviewText('PalimTeX PDF View', 'Supplementary Material');
+    const left = scratchFolders(root);
+    check(left.length === 0, `scratch folders left in palimtex/build/work: ${left.join(', ')}`);
+    check(
+      fs.existsSync(path.join(root, ...build.artifacts.synctexRelPath.split('/'))),
+      "the build's SyncTeX was not kept",
+    );
+  },
+  { timeout: 180000 },
+);
+
+scenario(
+  'render: a build started in PDF View (Original) is recorded and leaves no scratch folder',
+  async () => {
+    const root = setUpProject('two-doc-paper');
+    const supplement = vscode.Uri.file(path.join(root, ...SUPPLEMENT.split('/')));
+    const canonicalBuilds = () =>
+      listPdfBuilds(root).filter((build) => build.buildType === 'canonical');
+    const before = canonicalBuilds().length;
+    await vscode.commands.executeCommand('palimtex.openPdfView', supplement);
+    await waitFor('the PDF panel', () => webviewPanelTab('palimtex.pdfPanel'));
+    await waitForPdfPages();
+    const clicked = await waitFor('the Original button', () =>
+      inWebview('PalimTeX PDF View', (doc) => {
+        const button = [...doc.querySelectorAll('button')].find(
+          (candidate) => candidate.textContent === 'Original',
+        );
+        button?.click();
+        return Boolean(button);
+      }),
+    );
+    check(clicked, 'no Original button in PDF View');
+    await waitFor('an Original build recorded', () => canonicalBuilds().length > before, {
+      timeout: 150000,
+    });
+    // The build removes its folder once its PDF and SyncTeX are kept.
+    await waitFor('no scratch folder left', () => scratchFolders(root).length === 0);
+    const [build] = canonicalBuilds();
+    check(
+      fs.existsSync(path.join(root, ...build.artifacts.synctexRelPath.split('/'))),
+      "the build's SyncTeX was not kept",
+    );
+    await waitForPdfPages();
   },
   { timeout: 180000 },
 );

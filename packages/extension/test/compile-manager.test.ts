@@ -186,6 +186,34 @@ describe('LaTeX Workshop bridge, Workspace Trust & ShadowBuildManager (T3.1)', (
     void first;
     manager.dispose();
   });
+
+  it("stops an immediate build when the caller's signal aborts (Cancel on its notification)", async () => {
+    let seen: AbortSignal | undefined;
+    const manager = new ShadowBuildManager(async (_root, opts) => {
+      seen = opts.signal;
+      await new Promise((resolve) => opts.signal?.addEventListener('abort', resolve));
+      return {
+        ok: false,
+        hasWarnings: false,
+        compileRoot: '/tmp/proj',
+        rootTex: 'main.tex',
+        mode: 'canonical',
+        engine: 'pdflatex',
+        outputDir: '',
+        outDir: '',
+        exitCode: 1,
+        durationMs: 0,
+        logTail: '',
+        cancelled: true,
+      };
+    });
+    const caller = new AbortController();
+    const running = manager.runImmediate('/tmp/proj', { mode: 'canonical', signal: caller.signal });
+    caller.abort();
+    expect((await running).cancelled).toBe(true);
+    expect(seen?.aborted).toBe(true);
+    manager.dispose();
+  });
 });
 
 describe('PDF View build selection and viewer leases (Task 5)', () => {

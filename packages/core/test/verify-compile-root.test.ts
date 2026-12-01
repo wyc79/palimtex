@@ -109,10 +109,17 @@ describe('verify resolves paths from the root .tex folder (P7, P8)', () => {
       },
     );
 
-    const result = renderPdf(root, { mode: 'proposed', persistShadowDir: true });
-    expect(
-      result.shadowDir && fs.existsSync(path.join(result.shadowDir, 'figures', 'added.png')),
-    ).toBe(true);
+    // Checked as TeX starts: the build's folder is removed once the PDF is kept.
+    let figureInBuild = false;
+    const result = renderPdf(root, {
+      mode: 'proposed',
+      onProgress: (progress) => {
+        if (progress.step === 'compiling') {
+          figureInBuild = fs.existsSync(path.join(progress.workDir, 'figures', 'added.png'));
+        }
+      },
+    });
+    expect(figureInBuild).toBe(true);
     expect(result.logTail).not.toMatch(/figures\/added' not found/);
     expect(result).toMatchObject({ ok: true, exitCode: 0 });
     // Canonical files are untouched: the figure is only staged.

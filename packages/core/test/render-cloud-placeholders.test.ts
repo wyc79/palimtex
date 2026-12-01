@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { initProject, renderPdf, verifyProject } from '@palimtex/core';
+import { type RenderProgress, initProject, renderPdf, verifyProject } from '@palimtex/core';
 
 /**
  * Cloud-only placeholders (Google Drive / iCloud / Dropbox File Provider on macOS) fail with
@@ -39,6 +39,22 @@ function copyBasicPaper(): string {
   return dir;
 }
 
+/** Whether `relPath` exists in the folder TeX compiles in, checked as TeX starts. */
+function inBuildTree(relPath: string): {
+  onProgress: (progress: RenderProgress) => void;
+  present: () => boolean | undefined;
+} {
+  let present: boolean | undefined;
+  return {
+    onProgress: (progress) => {
+      if (progress.step === 'compiling') {
+        present = fs.existsSync(path.join(progress.workDir, relPath));
+      }
+    },
+    present: () => present,
+  };
+}
+
 afterEach(() => {
   failCode.value = 'ECANCELED';
   while (tempDirs.length > 0) {
@@ -49,16 +65,22 @@ afterEach(() => {
 describe('shadow builds over cloud-only placeholder files', () => {
   it('renders when an unused file cannot be downloaded and reports the skipped file', () => {
     const dir = copyBasicPaper();
-    const skippedRel = `backup_old/${UNAVAILABLE_MARKER}-discussion.tex`;
-    fs.mkdirSync(path.join(dir, 'backup_old'));
-    fs.writeFileSync(path.join(dir, skippedRel), 'old backup\n');
+    // Not a backup folder: builds leave those out without reading them.
+    const skippedRel = `notes/${UNAVAILABLE_MARKER}-discussion.tex`;
+    fs.mkdirSync(path.join(dir, 'notes'));
+    fs.writeFileSync(path.join(dir, skippedRel), 'old notes\n');
+    const tree = inBuildTree(skippedRel);
 
-    const result = renderPdf(dir, { mode: 'canonical', timestamp: false });
+    const result = renderPdf(dir, {
+      mode: 'canonical',
+      timestamp: false,
+      onProgress: tree.onProgress,
+    });
 
     expect(result.ok).toBe(true);
     expect(result.hasWarnings).toBe(true);
     expect(result.warningsSummary).toContain(skippedRel);
-    expect(fs.existsSync(path.join(result.shadowDir!, skippedRel))).toBe(false);
+    expect(tree.present()).toBe(false);
   });
 
   it('names the unavailable file when the build needs it instead of compiling an empty copy', () => {
@@ -76,11 +98,16 @@ describe('shadow builds over cloud-only placeholder files', () => {
         ),
     );
 
-    const result = renderPdf(dir, { mode: 'canonical', timestamp: false });
+    const tree = inBuildTree(neededRel);
+    const result = renderPdf(dir, {
+      mode: 'canonical',
+      timestamp: false,
+      onProgress: tree.onProgress,
+    });
 
     expect(result.ok).toBe(false);
     expect(result.warningsSummary).toContain(neededRel);
-    expect(fs.existsSync(path.join(result.shadowDir!, neededRel))).toBe(false);
+    expect(tree.present()).toBe(false);
   });
 
   it('still fails fast on ordinary copy errors', () => {
@@ -93,9 +120,9 @@ describe('shadow builds over cloud-only placeholder files', () => {
 
   it('reports skipped files from the verify shadow compile', () => {
     const dir = copyBasicPaper();
-    const skippedRel = `backup_old/${UNAVAILABLE_MARKER}-discussion.tex`;
-    fs.mkdirSync(path.join(dir, 'backup_old'));
-    fs.writeFileSync(path.join(dir, skippedRel), 'old backup\n');
+    const skippedRel = `notes/${UNAVAILABLE_MARKER}-discussion.tex`;
+    fs.mkdirSync(path.join(dir, 'notes'));
+    fs.writeFileSync(path.join(dir, skippedRel), 'old notes\n');
 
     const report = verifyProject(dir, { shadowCompile: true });
 
