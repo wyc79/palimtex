@@ -37,6 +37,19 @@ export interface PdfBuildRecord {
   artifactLifecycle: 'retained' | 'removed';
   pinned: boolean;
   warnings?: string[];
+  /**
+   * A stored text version compiled again on request (`palimtex render --version`, PDF View's
+   * Rebuild this version): an ordinary build in its stream, but never the stream's latest PDF
+   * while the stream has another build.
+   */
+  rebuiltFrom?: { snapshotId: string; date?: string };
+}
+
+/** The stream's latest PDF among `builds` (newest first): a rebuild only when nothing else is. */
+export function newestStreamBuild<T extends Pick<PdfBuildRecord, 'rebuiltFrom'>>(
+  newestFirst: readonly T[],
+): T | undefined {
+  return newestFirst.find((build) => !build.rebuiltFrom) ?? newestFirst[0];
 }
 
 export interface PdfBuildReservation {

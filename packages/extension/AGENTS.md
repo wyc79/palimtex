@@ -43,7 +43,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.pdfOpenMode (setting): builtin PDF View (default) or the OS viewer
 - palimtex.autoRefreshProposedPdf (setting): rebuild the Proposed PDF when pending revisions change (default on)
 - palimtex.pdfArchiveRecentBuilds (setting): recent builds kept per root and build type (default 10)
-- palimtex.pdfArchiveDailyCanonicalDays (setting): days keeping one canonical build per day (default 30)
+- palimtex.pdfArchiveDailyCanonicalDays (setting): days keeping one canonical build per day, for builds from before daily text versions (default 30)
 - palimtex.pdfArchiveCleanup (setting): automatic (default) or manual archive cleanup
 - palimtex.allowShellEscape (setting): allow shell-escape flags from LaTeX Workshop recipes (default off)
 

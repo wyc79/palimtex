@@ -89,6 +89,7 @@ import {
 } from './project-initialization.js';
 import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import { reconcileExternalTextChange, sourceOpsToLineColEdits } from './workspace-bridge.js';
+import { DailyTextVersionScheduler } from './text-versions.js';
 
 /** The name used when `palimtex.authorName` is empty: the OS username. */
 function fallbackAuthorName(): string {
@@ -1248,7 +1249,12 @@ export function activate(context: vscode.ExtensionContext): void {
     pdfManager,
   );
 
+  // Daily text versions after saves (core keeps one per document per day, only on changes).
+  const textVersions = new DailyTextVersionScheduler({
+    log: (line) => palimtexOutputChannel().appendLine(line),
+  });
   context.subscriptions.push(
+    textVersions,
     vscode.workspace.onDidChangeTextDocument((e) => {
       if (e.document.uri.scheme !== 'file' || !e.document.isDirty) return;
       const root = resolveProjectRootForUri(e.document.uri);
@@ -1260,6 +1266,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const root = resolveProjectRootForUri(doc.uri);
       if (!hasProjectConfig(root)) return;
       resolveBufferRegistry(root).markClean(doc.uri.fsPath, doc.getText());
+      textVersions.saved(root);
     }),
     vscode.workspace.onDidCloseTextDocument((doc) => {
       if (doc.uri.scheme !== 'file') return;

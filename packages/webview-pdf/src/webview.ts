@@ -44,7 +44,11 @@ import {
 import { type PageBox, captureScrollAnchor, scrollTopForAnchor } from './scroll-anchor.js';
 import { createHostTransport } from './transport.js';
 import { DEFAULT_ZOOM, clampZoom, fitZoom, stepZoom, wheelZoom, zoomScrollTarget } from './zoom.js';
-import { describePdfVersionStatus, groupPdfBuildHistory } from './version-history.js';
+import {
+  describePdfVersionStatus,
+  groupPdfBuildHistory,
+  textVersionRows,
+} from './version-history.js';
 
 interface RenderedPageState {
   pageNumber: number;
@@ -550,6 +554,38 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         }
         historyList.appendChild(item);
       }
+    }
+    // The document's daily text versions: any of them can be compiled again.
+    const versions = textVersionRows(versionState.textVersions ?? [], new Date());
+    if (versions.length > 0) {
+      const heading = document.createElement('div');
+      heading.className = 'ptx-pdf-history-date';
+      heading.textContent = 'Daily text versions';
+      heading.title =
+        "The document's text and figures as they were at the end of each day it was edited.";
+      historyList.appendChild(heading);
+    }
+    for (const version of versions) {
+      const item = document.createElement('div');
+      item.className = 'ptx-pdf-history-row ptx-pdf-text-version';
+      const day = document.createElement('span');
+      day.className = 'ptx-pdf-history-time';
+      day.textContent = version.label;
+      day.title = version.date;
+      const rebuild = document.createElement('button');
+      rebuild.textContent = 'Rebuild this version';
+      rebuild.title = `Compile the text version of ${version.date} as an Original PDF`;
+      rebuild.addEventListener('click', (event) => {
+        event.stopPropagation();
+        setHistoryOpen(false);
+        transport.postMessage({
+          type: 'pdf.rebuildVersion',
+          snapshotId: version.snapshotId,
+          date: version.date,
+        });
+      });
+      item.append(day, rebuild);
+      historyList.appendChild(item);
     }
   }
 

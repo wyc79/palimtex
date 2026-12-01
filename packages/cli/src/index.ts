@@ -17,6 +17,7 @@ import {
   type ProposeRevisionsInput,
   ReviewError,
   SessionError,
+  TextVersionError,
   type SourceOp,
   type SourceOpKind,
   errorMessage,
@@ -91,6 +92,9 @@ import {
   validateProposalInputs,
   verifyChain,
   verifyProject,
+  listTextVersions,
+  recordDailyTextVersions,
+  resolveTextVersion,
 } from '@palimtex/core';
 
 class CliError extends Error {
@@ -275,7 +279,8 @@ function mapError(err: unknown): { code: string; message: string; exitCode: Exit
     err instanceof OpError ||
     err instanceof LockError ||
     err instanceof EventLogError ||
-    err instanceof BuildCopyError
+    err instanceof BuildCopyError ||
+    err instanceof TextVersionError
   ) {
     return { code: err.code, message: err.message, exitCode: err.exitCode };
   }
@@ -294,7 +299,9 @@ export function createProgram(): Command {
   program
     .name('palimtex')
     .description('PalimTeX local-first LaTeX review & track-changes CLI')
-    .version('0.0.0')
+    // `-V` only: `render --version` names a stored text version, and commander reads a
+    // program option anywhere on the command line.
+    .version('0.0.0', '-V')
     .option('--project <dir>', 'Project root directory (defaults to searching from cwd)')
     .option('--pretty', 'Pretty-print JSON output', false);
 
@@ -457,6 +464,8 @@ export function createProgram(): Command {
         } catch {
           // Status still reports what it can (e.g. on a damaged event log).
         }
+        // Today's text version of each document, when it changed (no event is written).
+        const dailyTextVersions = recordDailyTextVersions(root);
         const { events, truncatedTail } = readEvents(root);
         const chain = verifyChain(events);
         const state = projectState(events);
@@ -520,6 +529,7 @@ export function createProgram(): Command {
             conflictingRevisions,
             unsavedBuffers,
           },
+          dailyTextVersions,
         };
       }),
     );
@@ -1284,17 +1294,58 @@ export function createProgram(): Command {
       '--no-archive',
       'Keep only the latest PDF for this render (no archived version or build record)',
     )
+    .option(
+      '--version <dayOrId>',
+      'Rebuild a stored text version (a day YYYY-MM-DD or a snapshot ID, see "versions list") as an Original PDF',
+    )
     .action(
-      (opts: {
-        mode: string;
-        root?: string;
-        engine: string;
-        outDir?: string;
-        timestamp: boolean;
-        archive: boolean;
-      }) =>
+      (
+        opts: {
+          mode: string;
+          root?: string;
+          engine: string;
+          outDir?: string;
+          timestamp: boolean;
+          archive: boolean;
+          version?: string;
+        },
+        command: Command,
+      ) =>
         runAction(() => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
+          // The document's text version for today, when it changed (taken before the build).
+          let document: string | undefined;
+          try {
+            document = opts.root ?? discoverRootTex(root).rootTex;
+          } catch {
+            document = undefined;
+          }
+          const dailyTextVersion = document
+            ? recordDailyTextVersions(root, { rootTex: document })[0]
+            : undefined;
+          let fromVersion: { snapshotId: string; date?: string } | undefined;
+          if (opts.version) {
+            if (!opts.archive) {
+              throw new CliError(
+                'INVALID_OPTIONS',
+                'A rebuilt version is always recorded; leave out --no-archive.',
+              );
+            }
+            if (command.getOptionValueSource('mode') === 'cli' && opts.mode !== 'canonical') {
+              throw new CliError(
+                'INVALID_MODE',
+                'A stored version is rebuilt as the Original (canonical) PDF only.',
+              );
+            }
+            if (!document) {
+              throw new CliError('ROOT_REQUIRED', 'Name the document with --root.');
+            }
+            const resolved = resolveTextVersion(root, document, opts.version);
+            fromVersion = {
+              snapshotId: resolved.snapshotId,
+              ...(resolved.date ? { date: resolved.date } : {}),
+            };
+          }
           if (opts.mode !== 'proposed' && opts.mode !== 'canonical' && opts.mode !== 'redline') {
             throw new ReviewError('INVALID_MODE', `Invalid render mode: ${opts.mode}`);
           }
@@ -1306,15 +1357,34 @@ export function createProgram(): Command {
           ) {
             throw new ReviewError('INVALID_ENGINE', `Invalid engine: ${opts.engine}`);
           }
-          return renderPdf(root, {
-            mode: opts.mode,
+          const result = renderPdf(root, {
+            mode: fromVersion ? 'canonical' : opts.mode,
             ...(opts.root ? { rootTex: opts.root } : {}),
             engine: opts.engine as 'auto' | LatexEngine,
             ...(opts.outDir ? { outputDir: opts.outDir } : {}),
             timestamp: opts.timestamp,
             ...(opts.archive ? {} : { skipArchivePublication: true }),
+            ...(fromVersion ? { fromVersion } : {}),
           });
+          return { ...result, ...(dailyTextVersion ? { dailyTextVersion } : {}) };
         }),
+    );
+
+  // 12b. versions
+  const versionsCmd = program
+    .command('versions')
+    .description('Stored text versions: daily versions and build snapshots');
+  versionsCmd
+    .command('list')
+    .description(
+      "List each document's daily text versions and build snapshots (day, snapshot ID, size, changed figures)",
+    )
+    .option('--root <relPath>', 'Only this root TeX file (project-relative)')
+    .action((opts: { root?: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return listTextVersions(root, opts.root ? { rootTex: opts.root } : {});
+      }),
     );
 
   // 13. pdf
@@ -1551,12 +1621,16 @@ export function createProgram(): Command {
     .command('configure')
     .description('Update PDF archive retention settings')
     .option('--recent <count>', 'Recent successful builds retained per stream')
-    .option('--daily-days <count>', 'UTC days retaining one daily canonical build')
+    .option(
+      '--daily-days <count>',
+      'UTC days retaining one daily canonical build (PDFs built before daily text versions)',
+    )
+    .option('--text-days <count>', 'Days each document keeps its daily text versions')
     .option(
       '--cleanup <mode>',
       'automatic (remove unprotected archived PDFs after each render) or manual',
     )
-    .action((opts: { recent?: string; dailyDays?: string; cleanup?: string }) =>
+    .action((opts: { recent?: string; dailyDays?: string; textDays?: string; cleanup?: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         const parseCount = (value: string | undefined, label: string): number | undefined => {
@@ -1577,6 +1651,7 @@ export function createProgram(): Command {
         return updatePdfArchiveSettings(root, {
           recentBuilds: parseCount(opts.recent, '--recent'),
           dailyCanonicalDays: parseCount(opts.dailyDays, '--daily-days'),
+          dailyTextVersionDays: parseCount(opts.textDays, '--text-days'),
           ...(opts.cleanup ? { cleanup: opts.cleanup } : {}),
         });
       }),

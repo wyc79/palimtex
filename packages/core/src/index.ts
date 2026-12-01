@@ -143,7 +143,9 @@ export {
   computeSourceSnapshotIdentity,
   computeSourceStateHashForInputs,
   getSourceSnapshot,
+  readSnapshotFile,
   readSnapshotSource,
+  restoreSnapshotFiles,
   type BuildInputEntry,
   type BuildInputInventory,
   type CaptureSourceSnapshotOptions,
@@ -154,6 +156,25 @@ export {
   type SourceSnapshotIdentity,
   type SourceSnapshotManifest,
 } from './snapshots/index.js';
+export {
+  listDailyTextVersions,
+  localDateKey,
+  recordDailyTextVersion,
+  recordDailyTextVersions,
+  type DailyTextVersion,
+  type DailyTextVersionOutcome,
+  type DailyTextVersionResult,
+} from './snapshots/daily.js';
+export {
+  TextVersionError,
+  listTextVersions,
+  resolveTextVersion,
+  type BuildSnapshotRow,
+  type DailyTextVersionRow,
+  type DocumentTextVersions,
+  type ResolvedTextVersion,
+  type TextVersionFigureChange,
+} from './snapshots/versions.js';
 export { connectBibliographyFiles } from './latex/connect-bib.js';
 export {
   PdfNotesError,

@@ -1,13 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { withEventLock } from '../events/index.js';
 import { PROJECT_SKIP_DIRS, buildTexGraph, discoverRootTex } from '../project/index.js';
 import { findIncludeGraphics } from '../latex/commands.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { isContained, toPosix } from '../util/paths.js';
+import { findBlob, readBlob, storeBlob } from './blobs.js';
 
-const SNAPSHOT_SCHEMA_VERSION = 1;
+/**
+ * Schema 1: a folder per snapshot holding full copies of its text files (still read). Schema 2:
+ * the folder holds only the manifest; every file, figures included, is a blob stored once.
+ */
+const LEGACY_SNAPSHOT_SCHEMA_VERSION = 1;
+const SNAPSHOT_SCHEMA_VERSION = 2;
+/** Lock held while blobs and manifests are written, and while cleanup removes them. */
+export const SNAPSHOTS_LOCK = 'snapshots.lock';
 const NAVIGABLE_EXTENSIONS = new Set([
   '.tex',
   '.ltx',
@@ -56,7 +65,8 @@ export interface SourceSnapshotFile {
   relPath: string;
   sha256: string;
   bytes: number;
-  storedRelPath: string;
+  /** Schema 1 only: the full copy inside the snapshot folder. Schema 2 reads the blob `sha256`. */
+  storedRelPath?: string;
 }
 
 export interface ExternalSnapshotInput {
@@ -70,7 +80,10 @@ export interface SourceSnapshotManifest {
   snapshotId: string;
   rootTex: string;
   createdAt: string;
+  /** Text inputs (TeX, bib, local styles, generated TeX). */
   files: SourceSnapshotFile[];
+  /** Schema 2: figures and other binary inputs inside the compile root (absent when none). */
+  binaryFiles?: SourceSnapshotFile[];
   externalInputs: ExternalSnapshotInput[];
   contentHash: string;
 }
@@ -102,6 +115,12 @@ export interface CaptureSourceSnapshotOptions {
   recorderPath?: string;
   synctexInputPaths?: string[];
   generatedSources?: GeneratedSourceInput[];
+  /**
+   * Reuse file hashes from earlier calls in this process when a file's size and modification
+   * time are unchanged (files changed in the last two seconds are always read). For repeated
+   * checks of the same project files, such as daily text versions on save.
+   */
+  reuseHashes?: boolean;
 }
 
 export interface SourceSnapshotCapture {
@@ -117,7 +136,40 @@ export interface SourceSnapshotIdentity {
 }
 
 interface BufferedInput extends BuildInputEntry {
-  data: Buffer;
+  /** The file's bytes (read on demand when the hash came from the cache). */
+  load(): Buffer;
+}
+
+/**
+ * Hashes of project files by real path, valid while the file's size, modification and change
+ * times and inode are unchanged (a copy over a file can keep its size and modification time, but
+ * not its change time).
+ */
+const HASH_CACHE = new Map<string, { stamp: string; sha256: string }>();
+const HASH_CACHE_LIMIT = 20_000;
+/** A file changed this recently may change again within the same timestamp: never cached. */
+const RACY_MS = 2000;
+
+function hashInput(
+  realPath: string,
+  reuse: boolean,
+): { sha256: string; bytes: number; load(): Buffer } {
+  const load = () => fs.readFileSync(realPath);
+  if (reuse) {
+    const stat = fs.statSync(realPath);
+    const stamp = `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}`;
+    const cached = HASH_CACHE.get(realPath);
+    if (cached?.stamp === stamp) return { sha256: cached.sha256, bytes: stat.size, load };
+    const data = load();
+    const digest = sha256(data);
+    if (data.length === stat.size && Date.now() - Math.max(stat.mtimeMs, stat.ctimeMs) > RACY_MS) {
+      if (HASH_CACHE.size >= HASH_CACHE_LIMIT) HASH_CACHE.clear();
+      HASH_CACHE.set(realPath, { stamp, sha256: digest });
+    }
+    return { sha256: digest, bytes: data.length, load: () => data };
+  }
+  const data = load();
+  return { sha256: sha256(data), bytes: data.length, load: () => data };
 }
 
 function normalizeRelativePath(value: string): string | null {
@@ -221,6 +273,7 @@ function bufferFilesystemInput(
   compileRoot: string,
   realCompileRoot: string,
   rawPath: string,
+  reuseHashes: boolean,
 ): { input?: BufferedInput; external?: ExternalSnapshotInput } {
   const absolutePath = path.isAbsolute(rawPath)
     ? path.normalize(rawPath)
@@ -240,15 +293,15 @@ function bufferFilesystemInput(
     return { external: { logicalPath, available: false } };
   }
 
-  const data = fs.readFileSync(realPath);
+  const hashed = hashInput(realPath, reuseHashes);
   const extension = path.extname(logicalPath).toLowerCase();
   return {
     input: {
       logicalPath,
-      sha256: sha256(data),
-      bytes: data.length,
+      sha256: hashed.sha256,
+      bytes: hashed.bytes,
       kind: NAVIGABLE_EXTENSIONS.has(extension) ? 'navigable' : 'binary',
-      data,
+      load: hashed.load,
     },
   };
 }
@@ -278,32 +331,53 @@ function bufferGeneratedInput(input: GeneratedSourceInput, realCompileRoot: stri
     sha256: sha256(data),
     bytes: data.length,
     kind: 'generated',
-    data,
+    load: () => data,
   };
 }
 
-function contentPreimage(rootTex: string, files: SourceSnapshotFile[]): unknown {
+const identityOf = ({ relPath, sha256: digest, bytes }: SourceSnapshotFile) => ({
+  relPath,
+  sha256: digest,
+  bytes,
+});
+
+/**
+ * What a snapshot ID hashes: the root and its text files, plus its figures and other binaries
+ * when it has any (schema 1 had text only, so a version without figures keeps that ID).
+ */
+function contentPreimage(
+  rootTex: string,
+  files: SourceSnapshotFile[],
+  binaryFiles: SourceSnapshotFile[] = [],
+): unknown {
   return {
     rootTex,
-    files: files.map(({ relPath, sha256: digest, bytes }) => ({ relPath, sha256: digest, bytes })),
+    files: files.map(identityOf),
+    ...(binaryFiles.length > 0 ? { binaryFiles: binaryFiles.map(identityOf) } : {}),
   };
 }
+
+const byRelPath = (a: SourceSnapshotFile, b: SourceSnapshotFile) =>
+  a.relPath.localeCompare(b.relPath);
 
 function validateManifest(value: unknown, expectedId: string): SourceSnapshotManifest | null {
   if (!value || typeof value !== 'object') return null;
   const manifest = value as SourceSnapshotManifest;
+  const legacy = manifest.schemaVersion === LEGACY_SNAPSHOT_SCHEMA_VERSION;
   if (
-    manifest.schemaVersion !== SNAPSHOT_SCHEMA_VERSION ||
+    (!legacy && manifest.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) ||
     manifest.snapshotId !== expectedId ||
     !Array.isArray(manifest.files) ||
+    (manifest.binaryFiles !== undefined && (legacy || !Array.isArray(manifest.binaryFiles))) ||
     !Array.isArray(manifest.externalInputs) ||
     typeof manifest.rootTex !== 'string' ||
     typeof manifest.contentHash !== 'string'
   ) {
     return null;
   }
-  const files = [...manifest.files].sort((a, b) => a.relPath.localeCompare(b.relPath));
-  const contentHash = sha256(canonicalJson(contentPreimage(manifest.rootTex, files)));
+  const files = [...manifest.files].sort(byRelPath);
+  const binaryFiles = [...(manifest.binaryFiles ?? [])].sort(byRelPath);
+  const contentHash = sha256(canonicalJson(contentPreimage(manifest.rootTex, files, binaryFiles)));
   return contentHash === manifest.contentHash && expectedId === `SRC-${contentHash}`
     ? manifest
     : null;
@@ -320,6 +394,41 @@ export function getSourceSnapshot(root: string, snapshotId: string): SourceSnaps
   }
 }
 
+/** A schema-1 full copy inside its snapshot folder, checked against the manifest's hash. */
+function readLegacyCopy(
+  root: string,
+  snapshotId: string,
+  entry: SourceSnapshotFile,
+): Buffer | null {
+  if (!entry.storedRelPath || normalizeRelativePath(entry.storedRelPath) !== entry.storedRelPath) {
+    return null;
+  }
+  const snapshotDir = path.resolve(root, 'palimtex', 'snapshots', snapshotId);
+  const storedPath = path.resolve(snapshotDir, entry.storedRelPath);
+  if (!isContained(snapshotDir, storedPath) || !fs.existsSync(storedPath)) return null;
+  try {
+    const realSnapshotDir = fs.realpathSync(snapshotDir);
+    const realStoredPath = fs.realpathSync(storedPath);
+    if (!isContained(realSnapshotDir, realStoredPath)) return null;
+    const data = fs.readFileSync(realStoredPath);
+    return data.length === entry.bytes && sha256(data) === entry.sha256 ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+function readStoredFile(
+  root: string,
+  manifest: SourceSnapshotManifest,
+  entry: SourceSnapshotFile,
+): Buffer | null {
+  if (manifest.schemaVersion === LEGACY_SNAPSHOT_SCHEMA_VERSION) {
+    return readLegacyCopy(root, manifest.snapshotId, entry);
+  }
+  const data = readBlob(root, entry.sha256);
+  return data && data.length === entry.bytes ? data : null;
+}
+
 export function readSnapshotSource(
   root: string,
   snapshotId: string,
@@ -329,21 +438,54 @@ export function readSnapshotSource(
   if (!normalized) return null;
   const manifest = getSourceSnapshot(root, snapshotId);
   const entry = manifest?.files.find((file) => file.relPath === normalized);
-  if (!entry || normalizeRelativePath(entry.storedRelPath) !== entry.storedRelPath) return null;
+  if (!manifest || !entry) return null;
+  return readStoredFile(root, manifest, entry)?.toString('utf8') ?? null;
+}
 
-  const snapshotDir = path.resolve(root, 'palimtex', 'snapshots', snapshotId);
-  const storedPath = path.resolve(snapshotDir, entry.storedRelPath);
-  if (!isContained(snapshotDir, storedPath) || !fs.existsSync(storedPath)) return null;
-  try {
-    const realSnapshotDir = fs.realpathSync(snapshotDir);
-    const realStoredPath = fs.realpathSync(storedPath);
-    if (!isContained(realSnapshotDir, realStoredPath)) return null;
-    const data = fs.readFileSync(realStoredPath);
-    if (data.length !== entry.bytes || sha256(data) !== entry.sha256) return null;
-    return data.toString('utf8');
-  } catch {
-    return null;
+/**
+ * The bytes of one file of a stored version, text or figure; null when the version did not store
+ * it (schema-1 snapshots kept no figures) or it can no longer be read intact.
+ */
+export function readSnapshotFile(root: string, snapshotId: string, relPath: string): Buffer | null {
+  const normalized = normalizeRelativePath(relPath);
+  if (!normalized) return null;
+  const manifest = getSourceSnapshot(root, snapshotId);
+  const entry = [...(manifest?.files ?? []), ...(manifest?.binaryFiles ?? [])].find(
+    (file) => file.relPath === normalized,
+  );
+  return manifest && entry ? readStoredFile(root, manifest, entry) : null;
+}
+
+/**
+ * Write a stored version's files (text and figures) into `targetDir`, replacing what is there.
+ * Returns what was written and what could not be read intact (left as it was); generated files
+ * (`_generated/`, a Redline's diff) are not part of a document and are skipped.
+ */
+export function restoreSnapshotFiles(
+  root: string,
+  snapshotId: string,
+  targetDir: string,
+): { restored: string[]; unreadable: string[] } {
+  const manifest = getSourceSnapshot(root, snapshotId);
+  if (!manifest) throw new Error(`Source snapshot is missing or invalid: ${snapshotId}`);
+  const restored: string[] = [];
+  const unreadable: string[] = [];
+  for (const entry of [...manifest.files, ...(manifest.binaryFiles ?? [])].sort(byRelPath)) {
+    const relPath = normalizeRelativePath(entry.relPath);
+    if (!relPath || relPath.startsWith('_generated/')) continue;
+    const target = path.resolve(targetDir, relPath);
+    const data = isContained(path.resolve(targetDir), target)
+      ? readStoredFile(root, manifest, entry)
+      : null;
+    if (!data) {
+      unreadable.push(relPath);
+      continue;
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, data);
+    restored.push(relPath);
   }
+  return { restored, unreadable };
 }
 
 interface PreparedSnapshotInputs {
@@ -396,7 +538,12 @@ function prepareSnapshotInputs(
   const externalByLogicalPath = new Map<string, ExternalSnapshotInput>();
   let snapshotRootTex = rootTex;
   for (const rawInput of rawInputs.filter((input) => !isTransientInput(input))) {
-    const { input, external } = bufferFilesystemInput(compileRoot, realCompileRoot, rawInput);
+    const { input, external } = bufferFilesystemInput(
+      compileRoot,
+      realCompileRoot,
+      rawInput,
+      options.reuseHashes === true,
+    );
     if (input) bufferedByLogicalPath.set(input.logicalPath, input);
     if (external) externalByLogicalPath.set(external.logicalPath, external);
   }
@@ -452,17 +599,19 @@ export function computeBuildInputInventory(
 function identityFromPrepared(prepared: PreparedSnapshotInputs): {
   snapshotId: string;
   files: SourceSnapshotFile[];
+  binaryFiles: SourceSnapshotFile[];
 } {
-  const files: SourceSnapshotFile[] = prepared.bufferedInputs
-    .filter((input) => input.kind !== 'binary')
-    .map((input) => ({
-      relPath: input.logicalPath,
-      sha256: input.sha256,
-      bytes: input.bytes,
-      storedRelPath: `source/${input.logicalPath}`,
-    }));
-  const contentHash = sha256(canonicalJson(contentPreimage(prepared.snapshotRootTex, files)));
-  return { snapshotId: `SRC-${contentHash}`, files };
+  const entry = (input: BufferedInput): SourceSnapshotFile => ({
+    relPath: input.logicalPath,
+    sha256: input.sha256,
+    bytes: input.bytes,
+  });
+  const files = prepared.bufferedInputs.filter((input) => input.kind !== 'binary').map(entry);
+  const binaryFiles = prepared.bufferedInputs.filter((input) => input.kind === 'binary').map(entry);
+  const contentHash = sha256(
+    canonicalJson(contentPreimage(prepared.snapshotRootTex, files, binaryFiles)),
+  );
+  return { snapshotId: `SRC-${contentHash}`, files, binaryFiles };
 }
 
 /** Compute deterministic snapshot and source-state identities without writing snapshot files. */
@@ -513,19 +662,49 @@ export function computeSourceStateHashForInputs(
   );
 }
 
+/** Store every input as a blob unless its content is already stored (each distinct file once). */
+function storeInputBlobs(root: string, inputs: readonly BufferedInput[]): void {
+  for (const input of inputs) {
+    if (findBlob(root, input.sha256)) continue;
+    const stored = storeBlob(root, input.load(), input.kind === 'binary' ? 'binary' : 'text');
+    if (stored.sha256 !== input.sha256) {
+      throw new Error(`Snapshot input changed while it was stored: ${input.logicalPath}`);
+    }
+  }
+}
+
+/**
+ * Store the version of the inputs as a schema-2 snapshot: each distinct file once in the blob
+ * store, plus a small manifest folder named by the content (write-once). An existing snapshot of
+ * the same content is reused (and any blob it lost is stored again).
+ */
 export function captureSourceSnapshot(
+  projectRoot: string,
+  options: CaptureSourceSnapshotOptions = {},
+): SourceSnapshotCapture {
+  return withEventLock(
+    path.resolve(projectRoot),
+    () => captureSourceSnapshotLocked(projectRoot, options),
+    { lockName: SNAPSHOTS_LOCK, timeoutMs: 30_000 },
+  );
+}
+
+/** `captureSourceSnapshot` for a caller that already holds the snapshots lock. */
+export function captureSourceSnapshotLocked(
   projectRoot: string,
   options: CaptureSourceSnapshotOptions = {},
 ): SourceSnapshotCapture {
   const prepared = prepareSnapshotInputs(projectRoot, options);
   const { absProjectRoot, bufferedInputs, externalInputs, snapshotRootTex, inventory } = prepared;
-  const { snapshotId, files } = identityFromPrepared(prepared);
+  const { snapshotId, files, binaryFiles } = identityFromPrepared(prepared);
   const contentHash = snapshotId.slice('SRC-'.length);
-  const navigable = bufferedInputs.filter((input) => input.kind !== 'binary');
   const snapshotsRoot = path.join(absProjectRoot, 'palimtex', 'snapshots');
   const snapshotDir = path.join(snapshotsRoot, snapshotId);
   const existing = getSourceSnapshot(absProjectRoot, snapshotId);
   if (existing) {
+    if (existing.schemaVersion === SNAPSHOT_SCHEMA_VERSION) {
+      storeInputBlobs(absProjectRoot, bufferedInputs);
+    }
     return { manifest: existing, snapshotDir, deduplicated: true, inventory };
   }
   if (fs.existsSync(snapshotDir)) {
@@ -538,9 +717,11 @@ export function captureSourceSnapshot(
     rootTex: snapshotRootTex,
     createdAt: new Date().toISOString(),
     files,
+    ...(binaryFiles.length > 0 ? { binaryFiles } : {}),
     externalInputs,
     contentHash,
   };
+  storeInputBlobs(absProjectRoot, bufferedInputs);
   fs.mkdirSync(snapshotsRoot, { recursive: true });
   const tempDir = path.join(
     snapshotsRoot,
@@ -548,11 +729,6 @@ export function captureSourceSnapshot(
   );
   fs.mkdirSync(tempDir);
   try {
-    for (const [index, input] of navigable.entries()) {
-      const storedPath = path.join(tempDir, files[index]!.storedRelPath);
-      fs.mkdirSync(path.dirname(storedPath), { recursive: true });
-      fs.writeFileSync(storedPath, input.data);
-    }
     fs.writeFileSync(
       path.join(tempDir, 'manifest.json'),
       `${JSON.stringify(manifest, null, 2)}\n`,

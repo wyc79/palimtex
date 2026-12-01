@@ -7,7 +7,7 @@ depends: Node built-ins and `diff`; no other workspace package (`pdf-lib` only i
 ## Owns / does not own
 
 Owns the review state and logic shared by the CLI, extension and webviews; they call it rather than re-implement it.
-PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/` (own catalogue). Commands live in the CLI package, UI in the extension and webview packages, tests in `../test/`.
+PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/`; stored versions (build snapshots, the blob store, daily text versions) in `snapshots/` (each its own catalogue). Commands live in the CLI package, UI in the extension and webview packages, tests in `../test/`.
 
 ## What is where
 
@@ -28,17 +28,16 @@ PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/` (
 - `revisions/index.ts`: rounds, comment lifecycle, proposals, rejection, conflicts, the one check of suggestions against their files (saved, or live editor text); `startRound`, `createComment`, `replyComment`, `resolveComment`, `reanchorComment`, `proposeRevisions`, `rejectRevision`, `supersedeRevisions`, `amendPendingRevision`, `checkRevisionsAgainstDisk`, `fitRevisionOps`, `detectRevisionConflicts`, `getDependencyGroup`, `formatRevisionDiff`, `ReviewError`
 - `transactions/index.ts`: human acceptance with a WAL journal, crash recovery, asset staging; `acceptRevisions`, `acceptBatch` (the one batch accept for CLI and views), `batchPendingRevisions`, `recoverIncompleteTransaction`, `stageAsset`, `referenceExistingAsset`, `checkUnsavedBuffers`, `TransactionError`
 - `sessions/index.ts`: isolated agent staging copies captured as revision batches; `startSession`, `getSessionStatus`, `captureSession`, `discardSession`, `SessionError`
-- `snapshots/index.ts`: stored source snapshots and build-input inventories; `captureSourceSnapshot`, `getSourceSnapshot`, `readSnapshotSource`, `computeBuildInputInventory`, `computeSourceSnapshotIdentity`
 - `history/index.ts`: history search and agent context bundles; `searchHistory`, `getHistoryItem`, `buildContextBundle`, `getHistoricalSourceContext`, `validateAnchoredReplacement` (the one check of a replacement made on an older PDF; PDF View calls it), `validateHistoricalReplacement` (the same for a stored comment), `wrapUntrustedData`, `extractKeywords`
 - `latex/commands.ts`: pure (browser-safe) LaTeX and BibTeX parsing, formatting, search; the one balanced-delimiter scanner `findBalanced`, `findIncludeGraphics`, `parseGraphicsPaths`, `parseBibtexEntries`, `parseCitationCommand`, `formatCitationCommand`, `parseReferenceCommand`, `formatReferenceCommand`, `formatCitationDisplay`, `searchBibEntries`, `searchLabelEntries`, `skipWs`
 - `latex/index.ts`: project-wide bibliography, label and package index; `buildLatexProjectIndex`, `discoverProjectBibliography`, `discoverProjectLabels`, `detectLatexPackages`, `graphicsTargetMatches`
 - `latex/connect-bib.ts`: `connectBibliographyFiles` (proposes the bibliography command edit, records bib files on a root)
-- `verify/index.ts`: deterministic checks (cite, ref, asset, malformed) and canonical, proposed and redline shadow compiles in a scratch folder removed afterwards (one step pipeline: `renderPdf` runs it on the calling thread, `renderPdfAsync` without blocking, with `onProgress` steps and cancel); `verifyProject`, `renderPdf`, `renderPdfAsync`, `RenderProgress`, `detectLatexEngine`, `sanitizeLatexArgs`
+- `verify/index.ts`: deterministic checks (cite, ref, asset, malformed) and canonical, proposed and redline shadow compiles in a scratch folder removed afterwards (one step pipeline: `renderPdf` runs it on the calling thread, `renderPdfAsync` without blocking, with `onProgress` steps and cancel; `fromVersion` compiles a stored text version); `verifyProject`, `renderPdf`, `renderPdfAsync`, `RenderProgress`, `detectLatexEngine`, `sanitizeLatexArgs`
 - `verify/shadow-tree.ts`: what a build copies (no backup-like or render output folders, named in `skippedDirs`) and the copy itself, synchronous or not blocking with a stall timeout and cancel; `listShadowTreeSync`, `listShadowTree`, `copyShadowTreeSync`, `copyShadowTree`, `BuildCopyError`, `DEFAULT_COPY_STALL_MS`
 - `verify/latex-runner.ts`: runs latexmk, falling back to direct engine passes; async runs report each run (`onRun`) and cancel kills the whole process tree; `runLatexCompileSync`, `runLatexCompile`
 - `util/hash.ts`, `util/sha256-pure.ts`, `util/canonical-json.ts`: hashing; `sha256` (Node crypto), `sha256Pure` (no Node built-ins, for browser-safe code), `canonicalJson` (sorted-key JSON for hashing)
 - `util/atomic-file.ts`: the one atomic writer, `writeFileAtomicSync` (temp file, fsync, rename with Windows retry), plus `renameWithWindowsRetrySync`, `sleepSync`
-- `util/paths.ts`: the shared path helpers; `toPosix`, `isContained`, `fromProjectRel`, `resolveInsideRoot` (symlink-safe, caller supplies the error), `readFileInsideRoot` (reads a project file, or says why not), `stagedAssetPath`
+- `util/paths.ts`: the shared path helpers; `toPosix`, `isContained`, `fromProjectRel`, `resolveInsideRoot` (symlink-safe, caller supplies the error), `readFileInsideRoot` (reads a project file, or says why not), `stagedAssetPath`, `rootStorageKey` (a document's folder name in palimtex/build and palimtex/snapshots)
 - `util/format.ts`: browser-safe text for people, also used by the CLI, extension and webviews; `formatBytes`, `plural`, `errorMessage`
 
 ## Depends on / used by

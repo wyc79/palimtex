@@ -1,5 +1,5 @@
 import { plural } from '@palimtex/core/browser';
-import type { PdfHistoryBuild, PdfVersionStatus } from './protocol.js';
+import type { PdfHistoryBuild, PdfTextVersion, PdfVersionStatus } from './protocol.js';
 
 export interface PdfHistoryRow {
   buildId: string;
@@ -52,6 +52,7 @@ function formatUtc(iso: string): string {
 
 function toRow(build: PdfHistoryBuild): PdfHistoryRow {
   const badges = [build.isLatest ? 'Latest' : 'Archived'];
+  if (build.rebuiltFrom) badges.push('Rebuilt');
   if (build.pinned) badges.push('Pinned');
   const relationships = build.protectedBy
     .map((kind) => RELATIONSHIP_PROTECTION[kind])
@@ -68,8 +69,17 @@ function toRow(build: PdfHistoryBuild): PdfHistoryRow {
           annotationLabel: plural(build.annotationCount, 'note'),
         }
       : {}),
-    ...(relationships.length > 0
-      ? { protectionTitle: `Kept by cleanup because of linked ${relationships.join(', ')}` }
+    ...(relationships.length > 0 || build.rebuiltFrom
+      ? {
+          protectionTitle: [
+            build.rebuiltFrom ? `Rebuilt from the text version of ${build.rebuiltFrom}` : '',
+            relationships.length > 0
+              ? `Kept by cleanup because of linked ${relationships.join(', ')}`
+              : '',
+          ]
+            .filter(Boolean)
+            .join('. '),
+        }
       : {}),
     pinned: build.pinned,
     openable: build.availability === 'available',
@@ -101,6 +111,33 @@ export function groupPdfBuildHistory(
   return [...groups.values()];
 }
 
+export interface PdfTextVersionRow {
+  snapshotId: string;
+  date: string;
+  /** Today, Yesterday, or the day. */
+  label: string;
+}
+
+/** The document's daily text versions as History lists them, newest first. */
+export function textVersionRows(
+  versions: readonly PdfTextVersion[],
+  now: string | Date,
+): PdfTextVersionRow[] {
+  const at = new Date(now);
+  const day = (date: Date) =>
+    `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  const today = day(at);
+  const yesterday = day(new Date(at.getFullYear(), at.getMonth(), at.getDate() - 1));
+  return [...versions]
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .map((version) => ({
+      snapshotId: version.snapshotId,
+      date: version.date,
+      label:
+        version.date === today ? 'Today' : version.date === yesterday ? 'Yesterday' : version.date,
+    }));
+}
+
 /**
  * One primary banner for the displayed build, by priority: unavailable artifacts, archived
  * (a newer build exists), outdated (sources or proposals changed), then current (no banner).
@@ -111,6 +148,13 @@ export function describePdfVersionStatus(status: PdfVersionStatus): PdfVersionBa
       tone: 'error',
       message: `The PDF files for this build (${formatUtc(status.publishedAt)}) are ${status.artifactAvailability}; its history and notes are kept.`,
       action: status.isLatestForStream ? 'recompile' : 'openLatest',
+    };
+  }
+  if (!status.isLatestForStream && status.rebuiltFrom) {
+    return {
+      tone: 'info',
+      message: `Viewing the text version of ${status.rebuiltFrom}, rebuilt ${formatUtc(status.publishedAt)}. The latest PDF is unchanged.`,
+      action: 'openLatest',
     };
   }
   if (!status.isLatestForStream) {

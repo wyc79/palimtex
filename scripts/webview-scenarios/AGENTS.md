@@ -19,7 +19,8 @@ Does not own the webview code (packages/webview-doc, packages/webview-pdf, the S
 - `pages/pdf-view-precision.html`: PDF View; #4 v1–v3 (Cmd/Ctrl+click and right-click locate), #5 (mid-line selection), #6 (only the commented words highlighted), P4 v1–v4 (scroll position across reloads)
 - `pages/pdf-view-documents.html`: PDF View on one document's PDF; D2 v1–v4 (comments from another PDF listed apart with page and quote, never drawn, left out of Resolve all / Delete all, still resolvable, gone after a state update)
 - `pages/pdf-reader-mode.html`: PDF View reader mode for an untracked PDF; #11 v1–v2 (the PDF's own notes as comment cards, no mode buttons or locate items)
-- `pages/settings.html`: the extension's Settings page; settings v1–v4 (role dropdown per document, saving roles, cleanup mode and keep rules, own settings with errors and results shown)
+- `pages/pdf-view-history.html`: PDF View History; text versions v1–v3 (daily text versions listed newest first with Rebuild this version, the rebuild request, a rebuilt version's banner)
+- `pages/settings.html`: the extension's Settings page; settings v1–v5 (role dropdown per document, saving roles, cleanup mode and keep rules, own settings with errors and results shown, Daily text versions (days) in place of Daily snapshots)
 
 ## Depends on / used by
 

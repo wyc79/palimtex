@@ -110,6 +110,8 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
     expect(configured.json.data).toEqual({
       recentBuilds: 1,
       dailyCanonicalDays: 0,
+      dailyTextVersionDays: 365,
+      dailyCanonicalBefore: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
       cleanup: 'automatic',
     });
 
@@ -780,5 +782,114 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
     };
     expect(data.counts.revisionsConflicting).toBe(1);
     expect(data.conflicts.unsavedBuffers).toEqual({ blocked: true, dirtyPaths: [rel] });
+  });
+});
+
+describe('text versions (A1)', () => {
+  it("status and render take the day's text version; versions list shows them with builds", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-text-versions-cli-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+
+    const first = runCli(['--project', dir, 'status']);
+    expect(first.status).toBe(0);
+    const [taken] = (first.json.data as { dailyTextVersions: Array<Record<string, string>> })
+      .dailyTextVersions;
+    expect(taken).toMatchObject({ rootTex: 'main.tex', outcome: 'created' });
+    const today = taken!.date!;
+    expect(
+      (runCli(['--project', dir, 'status']).json.data as { dailyTextVersions: unknown[] })
+        .dailyTextVersions,
+    ).toEqual([expect.objectContaining({ outcome: 'unchanged', snapshotId: taken!.snapshotId })]);
+
+    fs.appendFileSync(
+      path.join(dir, 'sections', 'introduction.tex'),
+      '\nA sentence written later.\n',
+    );
+    const rendered = runCli(['--project', dir, 'render', '--mode', 'canonical']);
+    expect(rendered.status).toBe(0);
+    const renderData = rendered.json.data as {
+      buildId: string;
+      dailyTextVersion: Record<string, string>;
+    };
+    expect(renderData.dailyTextVersion).toMatchObject({
+      rootTex: 'main.tex',
+      date: today,
+      outcome: 'replaced',
+    });
+
+    const listed = runCli(['--project', dir, 'versions', 'list', '--root', 'main.tex']);
+    expect(listed.status).toBe(0);
+    const [doc] = (
+      listed.json.data as {
+        documents: Array<{
+          rootTex: string;
+          dailyVersions: Array<Record<string, unknown>>;
+          builds: Array<Record<string, unknown>>;
+        }>;
+      }
+    ).documents;
+    expect(doc!.rootTex).toBe('main.tex');
+    expect(doc!.dailyVersions).toEqual([
+      expect.objectContaining({
+        date: today,
+        snapshotId: renderData.dailyTextVersion.snapshotId,
+        figures: 2,
+        figuresChanged: null,
+        bytes: expect.any(Number),
+      }),
+    ]);
+    expect(doc!.builds).toEqual([
+      expect.objectContaining({ buildId: renderData.buildId, buildType: 'canonical', figures: 2 }),
+    ]);
+
+    // Rebuild the day's version: an ordinary recorded build that does not become the latest.
+    const rebuilt = runCli(['--project', dir, 'render', '--version', today, '--root', 'main.tex']);
+    expect(rebuilt.status).toBe(0);
+    const rebuiltData = rebuilt.json.data as { buildId: string; ok: boolean; version: unknown };
+    expect(rebuiltData).toMatchObject({
+      ok: true,
+      version: { date: today, snapshotId: renderData.dailyTextVersion.snapshotId },
+    });
+    const info = runCli(['--project', dir, 'pdf', 'info', rebuiltData.buildId]);
+    expect(info.json.data).toMatchObject({
+      isLatestForStream: false,
+      build: { rebuiltFrom: { date: today }, buildType: 'canonical' },
+    });
+
+    expect(runCli(['--project', dir, 'render', '--version', '1999-01-01']).json).toMatchObject({
+      ok: false,
+      error: { code: 'VERSION_NOT_FOUND' },
+    });
+    for (const extra of [['--no-archive'], ['--mode', 'redline']]) {
+      const refused = runCli(['--project', dir, 'render', '--version', today, ...extra]);
+      expect(refused.status).toBe(2);
+      expect(refused.json).toMatchObject({ ok: false });
+    }
+  }, 180_000);
+
+  it('configures how many days of daily text versions are kept', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-text-days-cli-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const configured = runCli([
+      '--project',
+      dir,
+      'pdf',
+      'archive',
+      'configure',
+      '--text-days',
+      '30',
+    ]);
+    expect(configured.status).toBe(0);
+    expect(configured.json.data).toMatchObject({
+      dailyTextVersionDays: 30,
+      dailyCanonicalDays: 30,
+    });
+    expect(
+      runCli(['--project', dir, 'pdf', 'archive', 'configure', '--text-days', '-1']).status,
+    ).toBe(2);
   });
 });

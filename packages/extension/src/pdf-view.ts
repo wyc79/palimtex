@@ -65,6 +65,7 @@ import {
   validateAnchoredReplacement,
   sha256,
   renderPdfAsync,
+  listDailyTextVersions,
 } from '@palimtex/core';
 import type {
   PdfHistoryBuild,
@@ -191,7 +192,14 @@ function toHistoryBuild(summary: PdfBuildSummary): PdfHistoryBuild {
     protectedBy: summary.protectionReasons.map((reason) => reason.kind),
     availability: summary.artifactAvailability,
     annotationCount: summary.annotationCount,
+    ...(summary.build.rebuiltFrom ? { rebuiltFrom: rebuiltLabel(summary.build) } : {}),
   };
+}
+
+/** How History names the version a build was rebuilt from: its day, else its snapshot ID. */
+function rebuiltLabel(build: PdfBuildRecord): string | undefined {
+  const from = build.rebuiltFrom;
+  return from ? (from.date ?? from.snapshotId.slice(0, 12)) : undefined;
 }
 
 class PdfReadonlyDocument implements vscode.CustomDocument {
@@ -805,12 +813,14 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     if (!entry.buildId) return undefined;
     try {
       const status = getPdfBuildStatus(entry.projectRoot, entry.buildId);
+      const rebuiltFrom = rebuiltLabel(status.build);
       return {
         buildId: status.build.buildId,
         publishedAt: status.build.publishedAt,
         isLatestForStream: status.isLatestForStream,
         matchesCurrentSource: status.matchesCurrentSource,
         artifactAvailability: status.artifactAvailability,
+        ...(rebuiltFrom ? { rebuiltFrom } : {}),
       };
     } catch {
       return undefined;
@@ -837,6 +847,13 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       return;
     }
     const status = this.readVersionStatus(entry);
+    const rootTex = this.streamRootTex(entry);
+    const textVersions = rootTex
+      ? listDailyTextVersions(entry.projectRoot, rootTex).map(({ date, snapshotId }) => ({
+          date,
+          snapshotId,
+        }))
+      : [];
     void entry.panel.webview.postMessage({
       type: 'pdf.versionState',
       enabled: true,
@@ -845,7 +862,70 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       ...(entry.buildId ? { displayedBuildId: entry.buildId } : {}),
       builds,
       ...(status ? { status } : {}),
+      textVersions,
     });
+  }
+
+  /**
+   * Rebuild this version (History): compile a daily text version as an Original PDF, recorded
+   * like any build, and show it without making it the latest PDF.
+   */
+  private async rebuildTextVersion(
+    entry: ManagedPdfPanel,
+    version: { snapshotId: string; date?: string },
+  ): Promise<void> {
+    if (
+      this.callbacks.ensureRenderFolder &&
+      !(await this.callbacks.ensureRenderFolder(entry.projectRoot))
+    ) {
+      return;
+    }
+    const cfg = resolveCompileConfig(vscode.workspace);
+    if (!cfg.allowed) {
+      void vscode.window.showWarningMessage(cfg.reason ?? 'Workspace is untrusted.');
+      return;
+    }
+    const label = version.date ?? version.snapshotId.slice(0, 12);
+    let result: RenderPdfResult;
+    try {
+      result = await withRenderProgress(
+        `PalimTeX: Rebuilding the text version of ${label}...`,
+        ({ signal, onProgress }) =>
+          this.buildManager.runApart(entry.projectRoot, {
+            mode: 'canonical',
+            compileRoot: entry.compileRoot,
+            rootTex: entry.rootTex,
+            fromVersion: version,
+            allowShellEscape: cfg.allowShellEscape,
+            ...(cfg.customCommand ? { customCommand: cfg.customCommand } : {}),
+            signal,
+            onProgress,
+          }),
+      );
+    } catch (error) {
+      void vscode.window.showErrorMessage(
+        `PalimTeX could not rebuild the text version of ${label}: ${errorMessage(error)}`,
+      );
+      return;
+    }
+    if (result.cancelled) return;
+    if (!result.ok || !result.buildId) {
+      void vscode.window.showErrorMessage(
+        `PalimTeX could not rebuild the text version of ${label}: ${
+          result.warningsSummary ?? `compilation failed (exit ${result.exitCode})`
+        }`,
+      );
+      this.postVersionState(entry);
+      return;
+    }
+    this.openBuild(entry, result.buildId);
+    const used = result.version?.currentFilesUsed ?? [];
+    void vscode.window.showInformationMessage(
+      `PalimTeX rebuilt the text version of ${label}.` +
+        (used.length > 0
+          ? ` Not stored in that version, so the current file was used: ${used.join(', ')}.`
+          : ''),
+    );
   }
 
   /** Show an immutable archived build; its SyncTeX and snapshot drive anchoring and overlays. */
@@ -1035,6 +1115,13 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           case 'pdf.cleanupArchive':
             if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
             await this.cleanupArchivePrompt(entry, actor);
+            break;
+          case 'pdf.rebuildVersion':
+            if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
+            await this.rebuildTextVersion(entry, {
+              snapshotId: msg.snapshotId,
+              ...(msg.date ? { date: msg.date } : {}),
+            });
             break;
           case 'pdf.resolveSelection': {
             entry.resolvedSelections?.clear();

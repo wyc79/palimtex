@@ -252,7 +252,7 @@
           "type": "number",
           "default": 30,
           "minimum": 0,
-          "description": "UTC days retaining one canonical PDF build per root per day."
+          "description": "UTC days retaining one canonical PDF build per root per day, for PDFs built before PalimTeX took daily text versions (newer PDFs are not kept by day; set how long daily text versions are kept on the PalimTeX Settings page)."
         },
         "palimtex.pdfArchiveCleanup": {
           "type": "string",

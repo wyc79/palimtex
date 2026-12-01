@@ -25,12 +25,20 @@ import {
   removeLeftoverBuildFolders,
 } from '../project/scratch.js';
 import {
+  SNAPSHOTS_LOCK,
   computeBuildInputInventory,
   computeSourceSnapshotIdentity,
   computeSourceStateHashForInputs,
   getSourceSnapshot,
   type BuildInputEntry,
 } from '../snapshots/index.js';
+import { blobsDir, listBlobs } from '../snapshots/blobs.js';
+import {
+  dailyVersionsDir,
+  listDailyTextVersions,
+  partitionDailyTextVersions,
+  removeDailyTextVersion,
+} from '../snapshots/daily.js';
 import {
   activeProposalRevisions,
   applyRevisionsToFileText,
@@ -54,10 +62,11 @@ import {
   type PdfBuildType,
   type ListPdfBuildsFilter,
   listPdfBuilds,
+  newestStreamBuild,
   pdfBuildStreamKey,
   selectPdfBuilds,
 } from './builds.js';
-import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
+import { fromProjectRel, isContained, rootStorageKey, toPosix } from '../util/paths.js';
 
 const ARCHIVE_SCHEMA_VERSION = 1;
 
@@ -84,6 +93,8 @@ export interface PublishPdfBuildInput {
   pdfPath: string;
   synctexPath?: string;
   warnings?: string[];
+  /** A stored text version compiled again (see `PdfBuildRecord.rebuiltFrom`). */
+  rebuiltFrom?: { snapshotId: string; date?: string };
 }
 
 export interface PdfBuildPointer {
@@ -172,6 +183,12 @@ export interface PdfArchiveCleanupPlan {
   /** Scratch folders of builds that stopped (or older versions kept); cleanup removes them. */
   leftoverWorkFolders: LeftoverBuildFolder[];
   leftoverWorkBytes: number;
+  /**
+   * Stored snapshots no kept build or kept daily text version uses (e.g. a day's version
+   * replaced later that day), and daily text versions past their window; cleanup removes them.
+   */
+  unusedSnapshots?: number;
+  expiredDailyVersions?: number;
 }
 
 export interface PdfArchiveCleanupOptions {
@@ -185,6 +202,11 @@ export interface PdfArchiveCleanupResult {
   plan: PdfArchiveCleanupPlan;
   removedBuildIds: string[];
   removedSnapshotIds: string[];
+  /** Daily text versions past their window (`retention.dailyTextVersionDays`). */
+  removedDailyVersions: Array<{ rootTex: string; date: string }>;
+  /** Stored files (blobs) no remaining snapshot uses, and their size on disk. */
+  removedBlobs: number;
+  removedBlobBytes: number;
   removedBytes: number;
   /** Leftover scratch folders removed (see `PdfArchiveCleanupPlan.leftoverWorkFolders`). */
   removedWorkFolders: string[];
@@ -251,17 +273,15 @@ function validatePdf(pdfPath: string): Buffer {
   return data;
 }
 
-function rootKey(rootTex: string): string {
-  const stem = path
-    .basename(rootTex, path.extname(rootTex))
-    .replace(/[^a-z0-9_-]+/gi, '-')
-    .replace(/^-+|-+$/g, '')
-    .toLowerCase();
-  return `${stem || 'root'}-${sha256(toPosix(path.normalize(rootTex))).slice(0, 12)}`;
-}
-
 function pointerPath(root: string, rootTex: string, buildType: PdfBuildType): string {
-  return path.join(root, 'palimtex', 'build', 'current', rootKey(rootTex), `${buildType}.json`);
+  return path.join(
+    root,
+    'palimtex',
+    'build',
+    'current',
+    rootStorageKey(rootTex),
+    `${buildType}.json`,
+  );
 }
 
 function pointerForBuild(root: string, build: PdfBuildRecord): PdfBuildPointer {
@@ -320,11 +340,19 @@ export function readPdfBuildPointer(
 export function keepUnrecordedBuildOutput(
   root: string,
   projectRootTex: string,
-  buildType: PdfBuildType,
+  /** `version`: a rebuilt stored version, kept apart from the document's latest output. */
+  buildType: PdfBuildType | 'version',
   input: { pdfName: string; pdfPath?: string; synctexPath?: string },
 ): { pdfPath?: string; synctexPath?: string } {
   const absRoot = path.resolve(root);
-  const dir = path.join(absRoot, 'palimtex', 'build', 'latest', rootKey(projectRootTex), buildType);
+  const dir = path.join(
+    absRoot,
+    'palimtex',
+    'build',
+    'latest',
+    rootStorageKey(projectRootTex),
+    buildType,
+  );
   const stem = path.basename(input.pdfName).replace(/\.pdf$/i, '');
   const targets = {
     pdf: path.join(dir, `${stem}.pdf`),
@@ -568,6 +596,7 @@ export function publishPdfBuild(
         artifactLifecycle: 'retained',
         pinned: false,
         ...(input.warnings?.length ? { warnings: [...input.warnings] } : {}),
+        ...(input.rebuiltFrom ? { rebuiltFrom: { ...input.rebuiltFrom } } : {}),
       };
       writeJournal(absRoot, {
         schemaVersion: ARCHIVE_SCHEMA_VERSION,
@@ -620,7 +649,11 @@ export function publishPdfBuild(
           archiveRelPath: projectRelative(absRoot, archiveDir),
           ...(renderedPdfRelPath ? { renderedPdfRelPath } : {}),
         });
-        writePointer(absRoot, build);
+        // The pointer names the stream's latest PDF, which a rebuilt older version is not.
+        const latestId = projectState(readEvents(absRoot).events).pdfBuildStreams.get(
+          build.streamKey,
+        )?.latestBuildId;
+        if (latestId === build.buildId) writePointer(absRoot, build);
         fs.rmSync(journalPath(absRoot), { force: true });
         return build;
       } catch (error) {
@@ -822,12 +855,14 @@ export function recoverPdfPublications(root: string, actor: EventActor): Publica
       }
 
       for (const stream of state.pdfBuildStreams.values()) {
-        const latestAvailable = [...validBuilds.values()]
-          .filter((build) => build.streamKey === stream.streamKey)
-          .sort(
-            (a, b) =>
-              b.publishedAt.localeCompare(a.publishedAt) || b.buildId.localeCompare(a.buildId),
-          )[0];
+        const latestAvailable = newestStreamBuild(
+          [...validBuilds.values()]
+            .filter((build) => build.streamKey === stream.streamKey)
+            .sort(
+              (a, b) =>
+                b.publishedAt.localeCompare(a.publishedAt) || b.buildId.localeCompare(a.buildId),
+            ),
+        );
         const target = pointerPath(absRoot, stream.rootTex, stream.buildType);
         if (latestAvailable) {
           const pointer = readPdfBuildPointer(absRoot, stream.rootTex, stream.buildType);
@@ -1027,6 +1062,11 @@ export function updatePdfArchiveSettings(
       const next: ArchiveRetentionSettings = {
         recentBuilds: settings.recentBuilds ?? config.retention!.recentBuilds,
         dailyCanonicalDays: settings.dailyCanonicalDays ?? config.retention!.dailyCanonicalDays,
+        dailyTextVersionDays:
+          settings.dailyTextVersionDays ?? config.retention!.dailyTextVersionDays,
+        ...(config.retention!.dailyCanonicalBefore
+          ? { dailyCanonicalBefore: config.retention!.dailyCanonicalBefore }
+          : {}),
         cleanup: settings.cleanup ?? config.retention!.cleanup,
       };
       if (next.cleanup !== 'automatic' && next.cleanup !== 'manual') {
@@ -1037,6 +1077,9 @@ export function updatePdfArchiveSettings(
       }
       if (!Number.isInteger(next.dailyCanonicalDays) || next.dailyCanonicalDays < 0) {
         throw new Error('dailyCanonicalDays must be a non-negative integer');
+      }
+      if (!Number.isInteger(next.dailyTextVersionDays) || next.dailyTextVersionDays < 0) {
+        throw new Error('dailyTextVersionDays must be a non-negative integer');
       }
       writeFileAtomicSync(
         path.join(absRoot, 'palimtex', 'config.json'),
@@ -1154,7 +1197,8 @@ function buildPdfArchiveCleanupPlan(
       .sort(
         (a, b) => b.publishedAt.localeCompare(a.publishedAt) || b.buildId.localeCompare(a.buildId),
       );
-    if (streamBuilds[0]) addReason(reasons, streamBuilds[0].buildId, { kind: 'latest_stream' });
+    const latest = newestStreamBuild(streamBuilds);
+    if (latest) addReason(reasons, latest.buildId, { kind: 'latest_stream' });
     const newestOfState = new Map<string, PdfBuildRecord>();
     let versions = 0;
     for (const build of streamBuilds) {
@@ -1180,13 +1224,19 @@ function buildPdfArchiveCleanupPlan(
   );
   const dailyCutoff =
     currentUtcDay - Math.max(0, config.retention!.dailyCanonicalDays - 1) * 24 * 60 * 60 * 1000;
+  // Daily text versions replaced this rule: it keeps only Original PDFs published before then,
+  // until they age out of its window.
+  const dailyRuleEnded = config.retention!.dailyCanonicalBefore
+    ? Date.parse(config.retention!.dailyCanonicalBefore)
+    : Number.POSITIVE_INFINITY;
   const daily = new Map<string, PdfBuildRecord>();
   if (config.retention!.dailyCanonicalDays > 0) {
     for (const build of builds) {
       if (
         build.buildType !== 'canonical' ||
         build.artifactLifecycle !== 'retained' ||
-        Date.parse(build.publishedAt) < dailyCutoff
+        Date.parse(build.publishedAt) < dailyCutoff ||
+        Date.parse(build.publishedAt) >= dailyRuleEnded
       ) {
         continue;
       }
@@ -1284,15 +1334,28 @@ export function planPdfArchiveCleanup(
   const now = normalizeNow(options.now);
   const config = ensureProjectIdentity(absRoot);
   const { events } = readEvents(absRoot);
-  return buildPdfArchiveCleanupPlan(
+  const state = projectState(events);
+  const plan = buildPdfArchiveCleanupPlan(
     absRoot,
     now,
-    projectState(events),
+    state,
     events,
     config,
     readViewerLeases(absRoot),
     listLeftoverBuildFolders(absRoot),
   );
+  const usage = snapshotsInUse(
+    absRoot,
+    state,
+    new Set(plan.protectedBuilds.map((item) => item.buildId)),
+    config.retention!,
+    now,
+  );
+  return {
+    ...plan,
+    unusedSnapshots: storedSnapshotIds(absRoot).filter((id) => !usage.needed.has(id)).length,
+    expiredDailyVersions: usage.daily.expired.length,
+  };
 }
 
 function assertManagedStorageRoot(root: string, targetRoot: string): string {
@@ -1383,8 +1446,52 @@ function managedRenderedPdf(
   }
 }
 
-function cleanOrphanedSnapshots(root: string, protectedBuildIds: Set<string>): string[] {
-  const state = projectState(readEvents(root).events);
+/** Blobs written this recently stay: another computer's manifest for them may still be syncing. */
+const BLOB_GRACE_MS = 3_600_000;
+
+interface SnapshotCleanup {
+  removedSnapshotIds: string[];
+  removedDailyVersions: Array<{ rootTex: string; date: string }>;
+  removedBlobs: number;
+  removedBlobBytes: number;
+}
+
+/** The blob digests a manifest names (read without its checks, so one that fails them keeps its blobs). */
+function manifestBlobDigests(manifestPath: string): string[] {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+      files?: Array<{ sha256?: unknown }>;
+      binaryFiles?: Array<{ sha256?: unknown }>;
+    };
+    return [...(manifest.files ?? []), ...(manifest.binaryFiles ?? [])]
+      .map((file) => file.sha256)
+      .filter((digest): digest is string => typeof digest === 'string');
+  } catch {
+    return [];
+  }
+}
+
+/** The snapshot folders stored (`palimtex/snapshots/SRC-…`). */
+function storedSnapshotIds(root: string): string[] {
+  const dir = path.join(root, 'palimtex', 'snapshots');
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && /^SRC-[a-f0-9]{64}$/.test(entry.name))
+    .map((entry) => entry.name);
+}
+
+/**
+ * The snapshots in use: those of kept (or protected) builds and of the daily text versions
+ * cleanup keeps, with the daily versions split into kept and expired.
+ */
+function snapshotsInUse(
+  root: string,
+  state: ProjectedState,
+  protectedBuildIds: Set<string>,
+  retention: ArchiveRetentionSettings,
+  now: string,
+): { needed: Set<string>; daily: ReturnType<typeof partitionDailyTextVersions> } {
   const needed = new Set<string>();
   for (const build of state.pdfBuilds.values()) {
     if (build.artifactLifecycle === 'retained' || protectedBuildIds.has(build.buildId)) {
@@ -1397,23 +1504,86 @@ function cleanOrphanedSnapshots(root: string, protectedBuildIds: Set<string>): s
       }
     }
   }
+  const daily = partitionDailyTextVersions(
+    listDailyTextVersions(root),
+    retention.dailyTextVersionDays,
+    new Date(now),
+  );
+  for (const version of daily.kept) needed.add(version.snapshotId);
+  return { needed, daily };
+}
+
+/**
+ * Remove what no kept build and no kept daily text version uses: daily versions past their window
+ * (each document keeps its newest), snapshot manifests, then blobs no remaining manifest names.
+ */
+function cleanOrphanedSnapshots(
+  root: string,
+  protectedBuildIds: Set<string>,
+  now: string,
+  retention: ArchiveRetentionSettings,
+): SnapshotCleanup {
+  const state = projectState(readEvents(root).events);
+  const result: SnapshotCleanup = {
+    removedSnapshotIds: [],
+    removedDailyVersions: [],
+    removedBlobs: 0,
+    removedBlobBytes: 0,
+  };
   const snapshotsDir = path.join(root, 'palimtex', 'snapshots');
-  if (!fs.existsSync(snapshotsDir)) return [];
+  if (!fs.existsSync(snapshotsDir)) return result;
   const realSnapshotsDir = assertManagedStorageRoot(root, snapshotsDir);
-  const removed: string[] = [];
-  for (const entry of fs.readdirSync(snapshotsDir, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !/^SRC-[a-f0-9]{64}$/.test(entry.name) || needed.has(entry.name)) {
-      continue;
+  for (const dir of [dailyVersionsDir(root), blobsDir(root)]) {
+    if (fs.existsSync(dir) && !isContained(realSnapshotsDir, fs.realpathSync(dir))) {
+      throw new Error(`Snapshot path escapes managed storage: ${dir}`);
     }
-    const target = path.join(snapshotsDir, entry.name);
-    const realTarget = fs.realpathSync(target);
-    if (!isContained(realSnapshotsDir, realTarget)) {
-      throw new Error(`Snapshot path escapes managed storage: ${target}`);
-    }
-    fs.rmSync(target, { recursive: true, force: true });
-    removed.push(entry.name);
   }
-  return removed.sort();
+  // Under the snapshots lock, so no snapshot is being written while its blobs are judged.
+  return withEventLock(
+    root,
+    () => {
+      const { needed, daily } = snapshotsInUse(root, state, protectedBuildIds, retention, now);
+      for (const version of daily.expired) {
+        removeDailyTextVersion(root, version);
+        result.removedDailyVersions.push({ rootTex: version.rootTex, date: version.date });
+      }
+
+      const referencedBlobs = new Set<string>();
+      for (const entry of fs.readdirSync(snapshotsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !/^SRC-[a-f0-9]{64}$/.test(entry.name)) continue;
+        const target = path.join(snapshotsDir, entry.name);
+        if (needed.has(entry.name)) {
+          for (const digest of manifestBlobDigests(path.join(target, 'manifest.json'))) {
+            referencedBlobs.add(digest);
+          }
+          continue;
+        }
+        const realTarget = fs.realpathSync(target);
+        if (!isContained(realSnapshotsDir, realTarget)) {
+          throw new Error(`Snapshot path escapes managed storage: ${target}`);
+        }
+        fs.rmSync(target, { recursive: true, force: true });
+        result.removedSnapshotIds.push(entry.name);
+      }
+
+      const nowMs = Date.parse(now);
+      const { blobs, temporary } = listBlobs(root);
+      for (const blob of [...blobs, ...temporary]) {
+        if (referencedBlobs.has(blob.sha256) || nowMs - blob.mtimeMs <= BLOB_GRACE_MS) continue;
+        fs.rmSync(path.join(blobsDir(root), blob.name), { force: true });
+        if (blob.sha256) {
+          result.removedBlobs += 1;
+          result.removedBlobBytes += blob.bytes;
+        }
+      }
+      result.removedSnapshotIds.sort();
+      result.removedDailyVersions.sort(
+        (a, b) => a.rootTex.localeCompare(b.rootTex) || a.date.localeCompare(b.date),
+      );
+      return result;
+    },
+    { lockName: SNAPSHOTS_LOCK, timeoutMs: 30_000 },
+  );
 }
 
 export function cleanupPdfArchive(
@@ -1508,20 +1678,22 @@ export function cleanupPdfArchive(
 
       const state = projectState(readEvents(absRoot).events);
       for (const stream of state.pdfBuildStreams.values()) {
-        const latest = [...state.pdfBuilds.values()]
-          .filter(
-            (build) =>
-              build.streamKey === stream.streamKey && build.artifactLifecycle === 'retained',
-          )
-          .sort(
-            (a, b) =>
-              b.publishedAt.localeCompare(a.publishedAt) || b.buildId.localeCompare(a.buildId),
-          )[0];
+        const latest = newestStreamBuild(
+          [...state.pdfBuilds.values()]
+            .filter(
+              (build) =>
+                build.streamKey === stream.streamKey && build.artifactLifecycle === 'retained',
+            )
+            .sort(
+              (a, b) =>
+                b.publishedAt.localeCompare(a.publishedAt) || b.buildId.localeCompare(a.buildId),
+            ),
+        );
         const target = pointerPath(absRoot, stream.rootTex, stream.buildType);
         if (latest) writePointer(absRoot, latest);
         else fs.rmSync(target, { force: true });
       }
-      let removedSnapshotIds: string[] = [];
+      let snapshotCleanup!: SnapshotCleanup;
       transact(absRoot, actor, (lockedState) => {
         const events = readEvents(absRoot).events;
         const snapshotPlan = buildPdfArchiveCleanupPlan(
@@ -1534,7 +1706,12 @@ export function cleanupPdfArchive(
           [],
         );
         const protectedIds = new Set(snapshotPlan.protectedBuilds.map((item) => item.buildId));
-        removedSnapshotIds = cleanOrphanedSnapshots(absRoot, protectedIds);
+        snapshotCleanup = cleanOrphanedSnapshots(
+          absRoot,
+          protectedIds,
+          now,
+          ensureProjectIdentity(absRoot).retention!,
+        );
         return [];
       });
       // Scratch folders builds left behind; checked again here, so a build started meanwhile
@@ -1543,7 +1720,7 @@ export function cleanupPdfArchive(
       return {
         plan,
         removedBuildIds: removedBuildIds.sort(),
-        removedSnapshotIds,
+        ...snapshotCleanup,
         removedBytes,
         removedWorkFolders: removedWork.map((folder) => folder.path),
         removedWorkBytes: removedWork.reduce((sum, folder) => sum + folder.bytes, 0),

@@ -15,7 +15,9 @@ import {
   proposeRevisions,
   publishPdfBuild,
   readCurrentState,
+  recordDailyTextVersions,
   rejectRevision,
+  type RenderPdfOptions,
 } from '@palimtex/core';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
@@ -234,6 +236,8 @@ describe('PDF View version history host (Task 5)', () => {
     expect(config.retention).toEqual({
       recentBuilds: 1,
       dailyCanonicalDays: 0,
+      dailyTextVersionDays: 365,
+      dailyCanonicalBefore: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
       cleanup: 'automatic',
     });
     expect(
@@ -805,5 +809,83 @@ describe('reader mode for PDFs PalimTeX does not build (#11)', () => {
     // A recorded build goes through the normal project flow (here: setup declined).
     expect(setupAsked).toBe(1);
     expect(vscodeState.panels.length).toBe(panelCount + 1);
+  });
+});
+
+describe('daily text versions in PDF View History (text versions A1)', () => {
+  it('lists the document daily versions and rebuilds one, shown apart from the latest PDF', async () => {
+    const root = makeProject();
+    recordDailyTextVersions(root, { now: new Date(2026, 10, 20, 10, 0, 0) });
+    fs.writeFileSync(
+      path.join(root, 'main.tex'),
+      '\\documentclass{article}\n\\begin{document}\nNewer text.\n\\end{document}\n',
+    );
+    recordDailyTextVersions(root, { now: new Date(2026, 10, 22, 10, 0, 0) });
+    const latest = publish(root, 'canonical', '2026-11-29T09:00:00.000Z');
+    const runs: RenderPdfOptions[] = [];
+    const manager = makeManager(root, async (_projectRoot, opts) => {
+      runs.push(opts);
+      buildCounter += 1;
+      const pdfPath = path.join(root, 'compiled', `rebuild-${buildCounter}.pdf`);
+      fs.writeFileSync(pdfPath, `%PDF-1.4\n% rebuild ${buildCounter}\ntrailer\n<<>>\n%%EOF\n`);
+      const snapshot = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+      const build = publishPdfBuild(
+        root,
+        { kind: 'system', name: 'test' },
+        {
+          rootTex: 'main.tex',
+          buildType: 'canonical',
+          compiledAt: new Date().toISOString(),
+          sourceSnapshotId: snapshot.manifest.snapshotId,
+          sourceStateHash: snapshot.inventory.sourceStateHash,
+          pdfPath,
+          rebuiltFrom: opts.fromVersion!,
+        },
+      );
+      return {
+        ...resultFor(root, build),
+        version: { ...opts.fromVersion!, currentFilesUsed: ['figure.png'] },
+      };
+    });
+    await manager.openRenderedPdf(root, resultFor(root, latest));
+    const panel = vscodeState.panels[0]!;
+    await panel.send({ type: 'pdf.ready' });
+    const versions = panel.last('pdf.versionState').textVersions!;
+    expect(versions.map((version) => version.date)).toEqual(['2026-11-22', '2026-11-20']);
+
+    await panel.send({
+      type: 'pdf.rebuildVersion',
+      snapshotId: versions[1]!.snapshotId,
+      date: versions[1]!.date,
+    });
+    expect(runs).toEqual([
+      expect.objectContaining({
+        mode: 'canonical',
+        rootTex: 'main.tex',
+        fromVersion: { snapshotId: versions[1]!.snapshotId, date: '2026-11-20' },
+      }),
+    ]);
+    const rebuilt = [...readCurrentState(root).pdfBuilds.values()].find((b) => b.rebuiltFrom)!;
+    const state = panel.last('pdf.versionState');
+    expect(state).toMatchObject({
+      displayedBuildId: rebuilt.buildId,
+      followLatest: false,
+      status: { buildId: rebuilt.buildId, isLatestForStream: false, rebuiltFrom: '2026-11-20' },
+    });
+    expect(state.builds.map((build) => [build.buildId, build.isLatest, build.rebuiltFrom])).toEqual(
+      [
+        [rebuilt.buildId, false, '2026-11-20'],
+        [latest.buildId, true, undefined],
+      ],
+    );
+    expect(panel.last('pdf.load').pdfUrl).toContain(rebuilt.artifacts.pdfRelPath);
+    expect(vscodeState.infos.at(-1)).toMatch(
+      /rebuilt the text version of 2026-11-20.*current file was used: figure\.png/i,
+    );
+
+    // The latest PDF is one click away and unchanged.
+    await panel.send({ type: 'pdf.openLatest' });
+    expect(panel.last('pdf.versionState').displayedBuildId).toBe(latest.buildId);
+    expect(vscodeState.errors).toEqual([]);
   });
 });

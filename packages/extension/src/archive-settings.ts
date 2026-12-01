@@ -10,8 +10,11 @@ import {
   updatePdfArchiveSettings,
 } from '@palimtex/core';
 
+/** Archive rules a VS Code setting can override (daily text versions are project-only). */
+export type ArchiveVsCodeRule = 'recentBuilds' | 'dailyCanonicalDays' | 'cleanup';
+
 /** The VS Code settings that override the project's archive rules when set explicitly. */
-export const ARCHIVE_VSCODE_KEYS: Readonly<Record<keyof ArchiveRetentionSettings, string>> = {
+export const ARCHIVE_VSCODE_KEYS: Readonly<Record<ArchiveVsCodeRule, string>> = {
   recentBuilds: 'pdfArchiveRecentBuilds',
   dailyCanonicalDays: 'pdfArchiveDailyCanonicalDays',
   cleanup: 'pdfArchiveCleanup',
@@ -24,7 +27,7 @@ export const ARCHIVE_VSCODE_KEYS: Readonly<Record<keyof ArchiveRetentionSettings
  */
 export function syncArchiveSettings(projectRoot: string): ArchiveRetentionSettings {
   const cfg = vscode.workspace.getConfiguration('palimtex');
-  const explicit = <T>(key: keyof ArchiveRetentionSettings): T | undefined => {
+  const explicit = <T>(key: ArchiveVsCodeRule): T | undefined => {
     const inspected = cfg.inspect<T>(ARCHIVE_VSCODE_KEYS[key]);
     return inspected?.workspaceFolderValue ?? inspected?.workspaceValue ?? inspected?.globalValue;
   };
@@ -66,7 +69,7 @@ const CLEANUP_WORDS: Record<ArchiveCleanupSurface, CleanupWords> = {
       detail:
         `Kept: the latest and ${retention.recentBuilds} most recent versions per root and mode ` +
         '(identical rebuilds count as one), ' +
-        `one Original build per day for ${retention.dailyCanonicalDays} days, pinned builds, ` +
+        `Original builds from before daily text versions (one per day for ${retention.dailyCanonicalDays} days), pinned builds, ` +
         'builds open in a viewer, and builds linked to comments, highlights, or revisions. ' +
         'Removed builds stay in history; their PDFs are deleted from the render folder archive ' +
         '(Proposed builds: palimtex/build/archive). Legacy PDFs and latest copies are never removed.',

@@ -277,6 +277,19 @@ describe('PalimTeX Settings page', () => {
     expect(state().archive.cleanup).toBe('manual');
   });
 
+  it('Daily text versions (days) saves to the project config only', async () => {
+    const dir = project();
+    const { state, send } = await open(dir);
+    expect(state().archive.dailyTextVersionDays).toBe(365);
+    await send({ type: 'settings.archive', key: 'dailyTextVersionDays', value: 90 });
+    expect(ensureProjectIdentity(dir).retention!.dailyTextVersionDays).toBe(90);
+    expect(state().archive.dailyTextVersionDays).toBe(90);
+    expect(ui.config.has('dailyTextVersionDays')).toBe(false);
+    await send({ type: 'settings.archive', key: 'dailyTextVersionDays', value: 2.5 });
+    expect(state().error).toMatch(/whole number/i);
+    expect(ensureProjectIdentity(dir).retention!.dailyTextVersionDays).toBe(90);
+  });
+
   it('Clean up now asks first, then removes the older identical builds', async () => {
     const dir = project();
     publishCopy(dir);
