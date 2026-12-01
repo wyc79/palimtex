@@ -105,7 +105,11 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
       '0',
     ]);
     expect(configured.status).toBe(0);
-    expect(configured.json.data).toEqual({ recentBuilds: 1, dailyCanonicalDays: 0 });
+    expect(configured.json.data).toEqual({
+      recentBuilds: 1,
+      dailyCanonicalDays: 0,
+      cleanup: 'automatic',
+    });
 
     const history = runCli(['--project', dir, 'pdf', 'history']);
     expect(history.status).toBe(0);

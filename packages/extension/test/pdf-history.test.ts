@@ -231,7 +231,11 @@ describe('PDF View version history host (Task 5)', () => {
     const config = JSON.parse(
       fs.readFileSync(path.join(root, 'palimtex', 'config.json'), 'utf8'),
     ) as { retention: unknown };
-    expect(config.retention).toEqual({ recentBuilds: 1, dailyCanonicalDays: 0 });
+    expect(config.retention).toEqual({
+      recentBuilds: 1,
+      dailyCanonicalDays: 0,
+      cleanup: 'automatic',
+    });
     expect(
       panel
         .last('pdf.versionState')

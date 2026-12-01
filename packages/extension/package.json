@@ -242,6 +242,19 @@
           "minimum": 0,
           "description": "UTC days retaining one canonical PDF build per root per day."
         },
+        "palimtex.pdfArchiveCleanup": {
+          "type": "string",
+          "enum": [
+            "automatic",
+            "manual"
+          ],
+          "enumDescriptions": [
+            "After each render, remove archived PDFs the keep rules no longer protect (e.g. older identical copies).",
+            "Remove them only when you run Clean Up Archive."
+          ],
+          "default": "automatic",
+          "description": "When old archived PDFs are removed. Kept either way: the latest build, recent and daily versions, pinned builds, builds open in a viewer, and builds linked to comments or suggestions."
+        },
         "palimtex.allowShellEscape": {
           "type": "boolean",
           "default": false,

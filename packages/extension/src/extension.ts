@@ -56,6 +56,7 @@ import {
   setDocumentPdfHistory,
 } from './root-documents.js';
 import { confirmBulkReview, startDictation } from './review-prompts.js';
+import { syncArchiveSettings } from './archive-settings.js';
 import { EventLogTailer } from './event-watcher.js';
 import {
   insertFigureTransaction,
@@ -173,6 +174,7 @@ async function renderPdfForUri(
     isDirty && !relToCompile.startsWith('..') ? { [relToCompile]: docText } : undefined;
   const actor = { kind: 'human' as const, name: resolveAuthorName() };
   if (!(await ensureRenderFolder(projectRoot, actor))) return;
+  syncArchiveSettings(projectRoot);
 
   const result = await vscode.window.withProgress(
     {

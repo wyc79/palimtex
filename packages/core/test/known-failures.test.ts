@@ -149,6 +149,7 @@ describe('KF-O3 "still no archive folder in the rendered folder"', () => {
   it('v1: two renders leave the latest copy on top and both versions under archive/<date>/', () => {
     const dir = project();
     const first = renderPdf(dir, { mode: 'canonical' });
+    fs.appendFileSync(path.join(dir, MAIN), '% second version\n');
     const second = renderPdf(dir, { mode: 'canonical' });
     expect([first.ok, second.ok]).toEqual([true, true]);
     const rendered = path.join(dir, 'palimtex', 'rendered');
@@ -157,6 +158,21 @@ describe('KF-O3 "still no archive folder in the rendered folder"', () => {
     expect(dates).toHaveLength(1);
     const archived = fs.readdirSync(path.join(rendered, 'archive', dates[0]!));
     expect(archived.filter((name) => /^article_\d{6}(-\d+)?\.pdf$/.test(name))).toHaveLength(2);
+  }, 180000);
+
+  it('v3: rendering the same text again keeps one archived copy, not one per render', () => {
+    const dir = project();
+    const first = renderPdf(dir, { mode: 'canonical' });
+    const again = renderPdf(dir, { mode: 'canonical' });
+    expect(again.archiveCleanup?.removedBuildIds).toEqual([first.buildId]);
+    const rendered = path.join(dir, 'palimtex', 'rendered');
+    const [day] = fs.readdirSync(path.join(rendered, 'archive'));
+    expect(
+      fs
+        .readdirSync(path.join(rendered, 'archive', day!))
+        .filter((name) => /^article_\d{6}(-\d+)?\.pdf$/.test(name)),
+    ).toHaveLength(1);
+    expect(fs.existsSync(path.join(rendered, 'article.pdf'))).toBe(true);
   }, 180000);
 
   it('v2: the supplement gets its own latest copy and archive entry in the same folder', () => {

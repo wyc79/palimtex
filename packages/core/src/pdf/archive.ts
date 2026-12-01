@@ -12,7 +12,11 @@ import {
   transact,
   withEventLock,
 } from '../events/index.js';
-import { type PalimtexConfig, ensureProjectIdentity } from '../project/index.js';
+import {
+  type ArchiveRetentionSettings,
+  type PalimtexConfig,
+  ensureProjectIdentity,
+} from '../project/index.js';
 import { computeProposalFingerprint } from '../revisions/index.js';
 import {
   computeBuildInputInventory,
@@ -999,17 +1003,21 @@ export function setPdfBuildPinned(
 
 export function updatePdfArchiveSettings(
   root: string,
-  settings: { recentBuilds?: number; dailyCanonicalDays?: number },
-): { recentBuilds: number; dailyCanonicalDays: number } {
+  settings: Partial<ArchiveRetentionSettings>,
+): ArchiveRetentionSettings {
   const absRoot = path.resolve(root);
   return withEventLock(
     absRoot,
     () => {
       const config = ensureProjectIdentity(absRoot);
-      const next = {
+      const next: ArchiveRetentionSettings = {
         recentBuilds: settings.recentBuilds ?? config.retention!.recentBuilds,
         dailyCanonicalDays: settings.dailyCanonicalDays ?? config.retention!.dailyCanonicalDays,
+        cleanup: settings.cleanup ?? config.retention!.cleanup,
       };
+      if (next.cleanup !== 'automatic' && next.cleanup !== 'manual') {
+        throw new Error('cleanup must be automatic or manual');
+      }
       if (!Number.isInteger(next.recentBuilds) || next.recentBuilds < 0) {
         throw new Error('recentBuilds must be a non-negative integer');
       }
@@ -1173,6 +1181,9 @@ function buildPdfArchiveCleanupPlan(
   const builds = [...state.pdfBuilds.values()];
   const reasons = new Map(builds.map((build) => [build.buildId, [] as PdfBuildProtectionReason[]]));
 
+  // Builds of exactly the same sources in one stream are one version: the keep rules protect
+  // the newest of them (its representative), and older copies only when protected otherwise.
+  const representative = new Map<string, PdfBuildRecord>();
   for (const stream of state.pdfBuildStreams.values()) {
     const streamBuilds = builds
       .filter(
@@ -1182,8 +1193,20 @@ function buildPdfArchiveCleanupPlan(
         (a, b) => b.publishedAt.localeCompare(a.publishedAt) || b.buildId.localeCompare(a.buildId),
       );
     if (streamBuilds[0]) addReason(reasons, streamBuilds[0].buildId, { kind: 'latest_stream' });
-    for (const build of streamBuilds.slice(0, config.retention!.recentBuilds)) {
-      addReason(reasons, build.buildId, { kind: 'recent_retention' });
+    const newestOfState = new Map<string, PdfBuildRecord>();
+    let versions = 0;
+    for (const build of streamBuilds) {
+      const sourceState = build.sourceStateHash || build.buildId;
+      const newer = newestOfState.get(sourceState);
+      if (newer) {
+        representative.set(build.buildId, newer);
+        continue;
+      }
+      newestOfState.set(sourceState, build);
+      if (versions < config.retention!.recentBuilds) {
+        addReason(reasons, build.buildId, { kind: 'recent_retention' });
+        versions += 1;
+      }
     }
   }
 
@@ -1211,7 +1234,8 @@ function buildPdfArchiveCleanupPlan(
     }
   }
   for (const build of daily.values()) {
-    addReason(reasons, build.buildId, { kind: 'daily_canonical_retention' });
+    const kept = representative.get(build.buildId) ?? build;
+    addReason(reasons, kept.buildId, { kind: 'daily_canonical_retention' });
   }
 
   for (const build of builds) {
