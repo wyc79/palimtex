@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   type EventActor,
+  type ProjectedState,
   createInitialState,
   projectState,
   readEvents,
@@ -23,7 +24,18 @@ import {
   resolveRenderDir,
   writeLatestRenderedCopy,
 } from '../pdf/render-folder.js';
-import { ProjectError, buildTexGraph, discoverRootTex, stripComments } from '../project/index.js';
+import {
+  ProjectError,
+  type TexGraph,
+  buildTexGraph,
+  discoverRootTex,
+  stripComments,
+} from '../project/index.js';
+import {
+  type ProjectRootConfig,
+  getProjectRootConfig,
+  listProjectRoots,
+} from '../project/roots.js';
 import { buildTexProcessEnv } from '../pdf/synctex.js';
 import {
   type Revision,
@@ -55,6 +67,8 @@ export interface VerifyOptions {
   batchId?: string;
   revisionIds?: string[];
   shadowCompile?: boolean;
+  /** Check only this root document (default: every root document of the project). */
+  rootTex?: string;
 }
 
 export interface ShadowCompileResult {
@@ -77,6 +91,14 @@ export interface VerifyReport {
     citationCount: number;
     refCount: number;
     shadowCompile?: ShadowCompileResult;
+    /** Per-document results when the project has several root documents. */
+    documents?: Array<{
+      rootTex: string;
+      role: ProjectRootConfig['role'];
+      errors: number;
+      warnings: number;
+      shadowCompile?: ShadowCompileResult;
+    }>;
   };
 }
 
@@ -415,64 +437,158 @@ function assetExists(
   return false;
 }
 
+/** Uncommented text, so commented-out LaTeX never counts. */
+function uncommentedText(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .map((line) => stripComments(line))
+    .join('\n');
+}
+
+const EXTERNAL_DOCUMENT_RE = /\\externaldocument(?:\[([^\]]*)\])?\{([^}]+)\}/g;
+
 /**
- * Run deterministic checks across the manuscript (and optional pending revisions + shadow `latexmk` build).
- * Never mutates canonical files.
+ * Emit BROKEN_REF for references no label answers. A reference into another root
+ * document resolves only through `\externaldocument` (xr / xr-hyper), as in LaTeX.
  */
-export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyReport {
-  const absRoot = path.resolve(root);
+function resolveReferences(results: RootVerification[], multi: boolean): VerificationFinding[] {
   const findings: VerificationFinding[] = [];
-
-  // 1. Event log & journal integrity
-  const { events, truncatedTail } = readEvents(absRoot);
-  if (truncatedTail) {
-    findings.push({
-      severity: 'warning',
-      code: 'TRUNCATED_EVENT_TAIL',
-      message: 'Event log has a truncated final line without trailing newline.',
-    });
+  for (const result of results) {
+    const external: Array<{ prefix: string; labels: Map<string, string> }> = [];
+    const rootDir = path.posix.dirname(result.rootTex);
+    for (const relPath of result.texFiles) {
+      for (const match of uncommentedText(result.virtualText.get(relPath) ?? '').matchAll(
+        EXTERNAL_DOCUMENT_RE,
+      )) {
+        const target = path.posix
+          .normalize(path.posix.join(rootDir, match[2]!.trim()))
+          .replace(/\.(tex|aux)$/i, '');
+        const other = results.find((o) => o.rootTex.replace(/\.tex$/i, '') === target);
+        if (other) external.push({ prefix: match[1] ?? '', labels: other.labels });
+      }
+    }
+    for (const ref of result.refs) {
+      if (result.labels.has(ref.target)) continue;
+      if (
+        external.some(
+          (e) => ref.target.startsWith(e.prefix) && e.labels.has(ref.target.slice(e.prefix.length)),
+        )
+      ) {
+        continue;
+      }
+      const elsewhere = multi
+        ? results.find((o) => o !== result && o.labels.has(ref.target))
+        : undefined;
+      const details = {
+        ...(multi ? { rootTex: result.rootTex } : {}),
+        ...(elsewhere ? { definedIn: elsewhere.rootTex } : {}),
+      };
+      findings.push({
+        severity: 'error',
+        code: 'BROKEN_REF',
+        relPath: ref.relPath,
+        message: elsewhere
+          ? `\\ref{${ref.target}} in ${ref.relPath} points into ${elsewhere.rootTex}, a separate document: add \\externaldocument{${path.posix.relative(rootDir, elsewhere.rootTex).replace(/\.tex$/i, '')}} (xr package) to ${result.rootTex}, or write the reference out.`
+          : `Broken cross-reference \\ref{${ref.target}} in ${ref.relPath}.`,
+        ...(Object.keys(details).length > 0 ? { details } : {}),
+      });
+    }
   }
-  const chainCheck = verifyChain(events);
-  if (!chainCheck.ok) {
-    findings.push({
-      severity: 'error',
-      code: 'BAD_EVENT_CHAIN',
-      message: `Event log hash chain broken at seq ${chainCheck.badSeq}.`,
-    });
-  }
-  if (fs.existsSync(path.join(absRoot, 'palimtex', 'state', 'tx-journal.json'))) {
-    findings.push({
-      severity: 'error',
-      code: 'UNRECOVERED_TX_JOURNAL',
-      message: 'Incomplete tx-journal.json exists; run recovery before accepting further edits.',
-    });
-  }
+  return findings;
+}
 
-  const state = projectState(events);
+const FLOAT_ENV_RE =
+  /\\begin\{(figure|table|sidewaysfigure|sidewaystable|wrapfigure|wraptable)\*?\}/g;
+const TYPED_SUPPLEMENT_REF_RE =
+  /\b(?:(?:Supplementary|Suppl\.?)\s+(Figure|Fig\.?|Table|Tab\.?)s?\s*~?\s*S?(\d+)|(Figure|Fig\.?|Table|Tab\.?)s?\s*~?\s*S(\d+))\b/g;
 
-  // 2. Discover root + build .tex graph
-  let rootTex: string;
-  try {
-    rootTex = discoverRootTex(absRoot).rootTex;
-  } catch (err) {
-    const msg = err instanceof ProjectError ? err.message : (err as Error).message;
-    findings.push({ severity: 'error', code: 'PROJECT_ERROR', message: msg });
-    return {
-      ok: false,
-      findings,
-      summary: {
-        errors: findings.filter((f) => f.severity === 'error').length,
-        warnings: findings.filter((f) => f.severity === 'warning').length,
-        infos: 0,
-        filesChecked: 0,
-        labelCount: 0,
-        citationCount: 0,
-        refCount: 0,
-      },
-    };
+/**
+ * Typed references to the supplement ("Supplementary Table S3", "Figure S2") are plain text,
+ * so LaTeX never checks them. Flag numbers beyond what the supplement contains.
+ */
+function checkSupplementReferences(
+  results: RootVerification[],
+  roots: ProjectRootConfig[],
+): VerificationFinding[] {
+  const supplement = results.find(
+    (result) => roots.find((root) => root.path === result.rootTex)?.role === 'supplement',
+  );
+  if (!supplement) return [];
+  const available = { figure: 0, table: 0 };
+  for (const relPath of supplement.texFiles) {
+    for (const match of uncommentedText(supplement.virtualText.get(relPath) ?? '').matchAll(
+      FLOAT_ENV_RE,
+    )) {
+      available[/table/i.test(match[1]!) ? 'table' : 'figure'] += 1;
+    }
   }
+  const findings: VerificationFinding[] = [];
+  const seen = new Set<string>();
+  for (const result of results) {
+    if (result === supplement) continue;
+    if (roots.find((root) => root.path === result.rootTex)?.role !== 'main') continue;
+    for (const relPath of result.texFiles) {
+      for (const match of uncommentedText(result.virtualText.get(relPath) ?? '').matchAll(
+        TYPED_SUPPLEMENT_REF_RE,
+      )) {
+        const word = match[1] ?? match[3] ?? '';
+        const kind = /^t/i.test(word) ? 'table' : 'figure';
+        const number = Number(match[2] ?? match[4]);
+        const key = `${relPath}:${kind}:${number}`;
+        if (seen.has(key) || number <= available[kind]) continue;
+        seen.add(key);
+        const label = kind === 'table' ? 'Table' : 'Figure';
+        findings.push({
+          severity: 'warning',
+          code: 'SUPPLEMENT_REF_OUT_OF_RANGE',
+          relPath,
+          message: `${relPath} mentions Supplementary ${label} S${number}, but ${supplement.rootTex} has ${available[kind]} ${kind}${available[kind] === 1 ? '' : 's'}.`,
+          details: {
+            rootTex: result.rootTex,
+            supplement: supplement.rootTex,
+            kind,
+            number,
+            available: available[kind],
+          },
+        });
+      }
+    }
+  }
+  return findings;
+}
 
-  const graph = buildTexGraph(absRoot, rootTex);
+interface RootVerification {
+  rootTex: string;
+  findings: VerificationFinding[];
+  filesChecked: number;
+  labels: Map<string, string>;
+  citationCount: number;
+  refs: Array<{ relPath: string; target: string }>;
+  /** Root .tex files first, then the rest, as checked (pending revisions applied). */
+  texFiles: string[];
+  virtualText: Map<string, string>;
+  shadowCompile?: ShadowCompileResult;
+}
+
+/** All per-document checks for one root `.tex` (references are resolved across documents later). */
+function verifyRootDocument(
+  absRoot: string,
+  rootTex: string,
+  graphs: Map<string, TexGraph>,
+  state: ProjectedState,
+  opts: VerifyOptions,
+): RootVerification {
+  const findings: VerificationFinding[] = [];
+  const graph = graphs.get(rootTex)!;
+  const ownFiles = new Set(graph.files.map((file) => file.relPath));
+  // Files of the other root documents belong to their own checks.
+  const otherRootFiles = new Set<string>();
+  for (const [otherRoot, otherGraph] of graphs) {
+    if (otherRoot === rootTex) continue;
+    for (const file of otherGraph.files) {
+      if (!ownFiles.has(file.relPath)) otherRootFiles.add(file.relPath);
+    }
+  }
   // TeX runs in the root .tex folder: class files, figures and inputs resolve from there.
   const compileRel = path.posix.dirname(toPosix(rootTex));
   for (const missing of graph.missing) {
@@ -513,6 +629,7 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
   const opsByFile = new Map<string, (typeof scopedRevs)[number]['sourceOps']>();
   for (const rev of scopedRevs) {
     for (const op of rev.sourceOps) {
+      if (otherRootFiles.has(op.relPath)) continue;
       const list = opsByFile.get(op.relPath) ?? [];
       list.push(op);
       opsByFile.set(op.relPath, list);
@@ -669,46 +786,6 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
     }
   }
 
-  for (const ref of allRefs) {
-    if (!definedLabels.has(ref.target)) {
-      findings.push({
-        severity: 'error',
-        code: 'BROKEN_REF',
-        relPath: ref.relPath,
-        message: `Broken cross-reference \\ref{${ref.target}} in ${ref.relPath}.`,
-      });
-    }
-  }
-
-  // 6. Active conflicts & unsaved buffers (warnings)
-  for (const conflict of detectOverlappingComments([...state.comments.values()])) {
-    findings.push({
-      severity: 'warning',
-      code: 'OVERLAPPING_COMMENTS',
-      relPath: conflict.relPath,
-      message: conflict.message,
-      details: { commentIds: conflict.commentIds },
-    });
-  }
-  for (const conflict of detectRevisionConflicts([...state.revisions.values()])) {
-    findings.push({
-      severity: 'warning',
-      code: 'CONFLICTING_REVISIONS',
-      relPath: conflict.relPath,
-      message: conflict.message,
-      details: { revisionIds: conflict.revisionIds },
-    });
-  }
-  const bufferCheck = checkUnsavedBuffers(absRoot, [...virtualText.keys()]);
-  if (bufferCheck.blocked) {
-    findings.push({
-      severity: 'warning',
-      code: 'UNSAVED_BUFFERS',
-      message: `Unsaved editor buffers present: ${bufferCheck.dirtyPaths.join(', ')}`,
-      details: { dirtyPaths: bufferCheck.dirtyPaths },
-    });
-  }
-
   // 7. Optional shadow compile
   let shadowCompile: ShadowCompileResult | undefined;
   if (opts.shadowCompile) {
@@ -783,9 +860,143 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
     }
   }
 
+  return {
+    rootTex,
+    findings,
+    filesChecked: texFilesChecked.length,
+    labels: definedLabels,
+    citationCount: allCites.length,
+    refs: allRefs,
+    texFiles: graph.files.map((file) => file.relPath).filter((relPath) => virtualText.has(relPath)),
+    virtualText,
+    ...(shadowCompile ? { shadowCompile } : {}),
+  };
+}
+
+/**
+ * Run deterministic checks across the manuscript (and optional pending revisions + shadow `latexmk` build).
+ * Never mutates canonical files.
+ */
+export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyReport {
+  const absRoot = path.resolve(root);
+  const findings: VerificationFinding[] = [];
+
+  // 1. Event log & journal integrity
+  const { events, truncatedTail } = readEvents(absRoot);
+  if (truncatedTail) {
+    findings.push({
+      severity: 'warning',
+      code: 'TRUNCATED_EVENT_TAIL',
+      message: 'Event log has a truncated final line without trailing newline.',
+    });
+  }
+  const chainCheck = verifyChain(events);
+  if (!chainCheck.ok) {
+    findings.push({
+      severity: 'error',
+      code: 'BAD_EVENT_CHAIN',
+      message: `Event log hash chain broken at seq ${chainCheck.badSeq}.`,
+    });
+  }
+  if (fs.existsSync(path.join(absRoot, 'palimtex', 'state', 'tx-journal.json'))) {
+    findings.push({
+      severity: 'error',
+      code: 'UNRECOVERED_TX_JOURNAL',
+      message: 'Incomplete tx-journal.json exists; run recovery before accepting further edits.',
+    });
+  }
+
+  const state = projectState(events);
+
+  // 2. Root documents (main text, supplements): each is checked on its own
+  let roots: ProjectRootConfig[];
+  try {
+    roots = opts.rootTex
+      ? [
+          getProjectRootConfig(absRoot, opts.rootTex) ?? {
+            path: toPosix(opts.rootTex),
+            role: 'main',
+          },
+        ]
+      : listProjectRoots(absRoot);
+  } catch (err) {
+    const msg = err instanceof ProjectError ? err.message : (err as Error).message;
+    findings.push({ severity: 'error', code: 'PROJECT_ERROR', message: msg });
+    return {
+      ok: false,
+      findings,
+      summary: {
+        errors: findings.filter((f) => f.severity === 'error').length,
+        warnings: findings.filter((f) => f.severity === 'warning').length,
+        infos: 0,
+        filesChecked: 0,
+        labelCount: 0,
+        citationCount: 0,
+        refCount: 0,
+      },
+    };
+  }
+  const multi = roots.length > 1;
+  const graphs = new Map(roots.map((root) => [root.path, buildTexGraph(absRoot, root.path)]));
+  const results = roots.map((root) => verifyRootDocument(absRoot, root.path, graphs, state, opts));
+  const tag = (finding: VerificationFinding, rootTex: string): VerificationFinding =>
+    multi ? { ...finding, details: { ...finding.details, rootTex } } : finding;
+  for (const result of results) {
+    for (const finding of result.findings) findings.push(tag(finding, result.rootTex));
+  }
+  findings.push(...resolveReferences(results, multi));
+  if (multi) findings.push(...checkSupplementReferences(results, roots));
+
+  // 6. Active conflicts & unsaved buffers (warnings)
+  for (const conflict of detectOverlappingComments([...state.comments.values()])) {
+    findings.push({
+      severity: 'warning',
+      code: 'OVERLAPPING_COMMENTS',
+      relPath: conflict.relPath,
+      message: conflict.message,
+      details: { commentIds: conflict.commentIds },
+    });
+  }
+  for (const conflict of detectRevisionConflicts([...state.revisions.values()])) {
+    findings.push({
+      severity: 'warning',
+      code: 'CONFLICTING_REVISIONS',
+      relPath: conflict.relPath,
+      message: conflict.message,
+      details: { revisionIds: conflict.revisionIds },
+    });
+  }
+  const bufferCheck = checkUnsavedBuffers(absRoot, [
+    ...new Set(results.flatMap((result) => [...result.virtualText.keys()])),
+  ]);
+  if (bufferCheck.blocked) {
+    findings.push({
+      severity: 'warning',
+      code: 'UNSAVED_BUFFERS',
+      message: `Unsaved editor buffers present: ${bufferCheck.dirtyPaths.join(', ')}`,
+      details: { dirtyPaths: bufferCheck.dirtyPaths },
+    });
+  }
+
   const errors = findings.filter((f) => f.severity === 'error').length;
   const warnings = findings.filter((f) => f.severity === 'warning').length;
   const infos = findings.filter((f) => f.severity === 'info').length;
+  const compiles = results.flatMap((result) =>
+    result.shadowCompile ? [result.shadowCompile] : [],
+  );
+  const failedCompile = compiles.find((compile) => !compile.ok);
+  const shadowCompile: ShadowCompileResult | undefined =
+    compiles.length === 0
+      ? undefined
+      : compiles.length === 1
+        ? compiles[0]
+        : {
+            ran: true,
+            ok: !failedCompile,
+            exitCode: failedCompile?.exitCode ?? 0,
+            durationMs: compiles.reduce((sum, compile) => sum + compile.durationMs, 0),
+            ...(failedCompile?.stderrTail ? { stderrTail: failedCompile.stderrTail } : {}),
+          };
 
   return {
     ok: errors === 0,
@@ -794,11 +1005,26 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
       errors,
       warnings,
       infos,
-      filesChecked: texFilesChecked.length,
-      labelCount: definedLabels.size,
-      citationCount: allCites.length,
-      refCount: allRefs.length,
+      filesChecked: results.reduce((sum, result) => sum + result.filesChecked, 0),
+      labelCount: results.reduce((sum, result) => sum + result.labels.size, 0),
+      citationCount: results.reduce((sum, result) => sum + result.citationCount, 0),
+      refCount: results.reduce((sum, result) => sum + result.refs.length, 0),
       ...(shadowCompile ? { shadowCompile } : {}),
+      ...(multi
+        ? {
+            documents: results.map((result, index) => ({
+              rootTex: result.rootTex,
+              role: roots[index]!.role,
+              errors: findings.filter(
+                (f) => f.severity === 'error' && f.details?.rootTex === result.rootTex,
+              ).length,
+              warnings: findings.filter(
+                (f) => f.severity === 'warning' && f.details?.rootTex === result.rootTex,
+              ).length,
+              ...(result.shadowCompile ? { shadowCompile: result.shadowCompile } : {}),
+            })),
+          }
+        : {}),
     },
   };
 }
@@ -1173,6 +1399,12 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
     const discovered = discoverRootTex(compileRoot);
     rootTex = discovered.rootTex;
   }
+  // TeX runs in the root .tex folder (class files, figures and inputs resolve from there).
+  const rootDir = path.dirname(rootTex);
+  if (rootDir && rootDir !== '.') {
+    compileRoot = path.join(compileRoot, rootDir);
+    rootTex = path.basename(rootTex);
+  }
 
   const absRootTex = path.join(compileRoot, rootTex);
   if (!fs.existsSync(absRootTex)) {
@@ -1199,7 +1431,18 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
       : path.join(absProjectRoot, 'rendered_pdfs');
   const jobId = randomUUID();
   const actor = opts.actor ?? { kind: 'system', name: 'palimtex-render' };
-  const publishArchive = opts.skipArchivePublication !== true && projectInitialized;
+  // A document set to keep only its latest PDF (e.g. a one-off tailored copy) is not archived.
+  let latestOnly = false;
+  if (projectInitialized) {
+    try {
+      latestOnly =
+        getProjectRootConfig(absProjectRoot, toPosix(path.relative(absProjectRoot, absRootTex)))
+          ?.history === 'latest-only';
+    } catch {
+      latestOnly = false;
+    }
+  }
+  const publishArchive = opts.skipArchivePublication !== true && projectInitialized && !latestOnly;
 
   if (
     mode === 'redline' &&

@@ -142,6 +142,17 @@ export {
   type SourceSnapshotIdentity,
   type SourceSnapshotManifest,
 } from './snapshots/index.js';
+export { connectBibliographyFiles } from './latex/connect-bib.js';
+export {
+  getProjectRootConfig,
+  listProjectRoots,
+  scanRootCandidates,
+  setProjectRoots,
+  updateProjectRoot,
+  type ProjectRootConfig,
+  type ProjectRootRole,
+  type RootCandidate,
+} from './project/roots.js';
 export {
   anchorFromLineRange,
   createPdfAnchor,

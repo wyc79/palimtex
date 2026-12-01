@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { initProject, verifyProject } from '@palimtex/core';
+import { initProject, renderPdf, verifyProject } from '@palimtex/core';
 
 const tempDirs: string[] = [];
 
@@ -66,4 +66,13 @@ describe('verify resolves paths from the root .tex folder (P7, P8)', () => {
     expect(report.summary.shadowCompile).toMatchObject({ ran: true, ok: true });
     expect(report.findings.filter((f) => f.code === 'SHADOW_COMPILE_FAILED')).toEqual([]);
   }, 60000);
+
+  it('renders from the root .tex folder too, with or without an explicit --root', () => {
+    const root = makeSubfolderProject();
+    expect(renderPdf(root, { mode: 'canonical' })).toMatchObject({ ok: true });
+    expect(renderPdf(root, { mode: 'canonical', rootTex: 'latex_source/main.tex' })).toMatchObject({
+      ok: true,
+      rootTex: 'main.tex',
+    });
+  }, 120000);
 });

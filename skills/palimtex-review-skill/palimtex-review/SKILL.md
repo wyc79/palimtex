@@ -27,6 +27,7 @@ Always start cleanly before proposing anything:
 - Check `palimtex status` and rounds via `palimtex round list` (start one with `palimtex round start --name "..."` if none exists).
 - Pull open comments via `palimtex comments list --open` and progressive context via `palimtex context --comment <id>` or `--file <relPath>`.
 - Cross-check historical decisions before drafting: see [historical-crosscheck.md](references/historical-crosscheck.md).
+- If `palimtex roots list` shows more than one document (e.g. main text + supplement), or the user asks to move content between them, follow [multi-document.md](references/multi-document.md).
 
 ### 2. Choose the Right Editing Path
 - **Comment-driven & structured multi-section edits:** Detect batch contradictions/duplicates first ([batch-review.md](references/batch-review.md)), run surrounding grammar/fact checks, link coupled multi-file edits via shared `groupId` / `dependsOnRevisionIds`, post anchored agent comments where decisions/clarifications are needed, and submit via `palimtex revisions propose --file <proposal.json>`.

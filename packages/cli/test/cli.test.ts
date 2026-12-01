@@ -286,6 +286,82 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
     expect((got.json.data as { location: unknown }).location).toEqual(items[0]!.location);
   });
 
+  it('sets up and checks a main document with a separate supplement (C)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-two-docs-'));
+    tempDirs.push(dir);
+    const doc = (body: string) =>
+      `\\documentclass{article}\n\\begin{document}\n${body}\n\\bibliography{refs}\n\\end{document}\n`;
+    fs.mkdirSync(path.join(dir, 'tex'));
+    fs.writeFileSync(path.join(dir, 'tex', 'main.tex'), doc('See Supplementary Figure S4.'));
+    fs.writeFileSync(
+      path.join(dir, 'tex', 'supp.tex'),
+      doc('\\begin{figure}\\caption{One.}\\end{figure}'),
+    );
+    fs.writeFileSync(path.join(dir, 'tex', 'refs.bib'), '@misc{a, title={A}}\n');
+    fs.writeFileSync(path.join(dir, 'tex', 'extra.bib'), '@misc{b, title={B}}\n');
+
+    const init = runCli([
+      '--project',
+      dir,
+      'init',
+      '--root',
+      'tex/main.tex',
+      '--supplement',
+      'tex/supp.tex',
+    ]);
+    expect(init.status).toBe(0);
+    const listed = runCli(['--project', dir, 'roots', 'list']).json.data as {
+      roots: Array<{ path: string; role: string }>;
+    };
+    expect(listed.roots.map((r) => [r.path, r.role])).toEqual([
+      ['tex/main.tex', 'main'],
+      ['tex/supp.tex', 'supplement'],
+    ]);
+    expect(
+      (runCli(['--project', dir, 'status']).json.data as { roots: unknown[] }).roots,
+    ).toHaveLength(2);
+
+    const verify = runCli(['--project', dir, 'verify']).json.data as {
+      findings: Array<{ code: string }>;
+      summary: { documents: Array<{ rootTex: string }> };
+    };
+    expect(verify.summary.documents.map((d) => d.rootTex)).toEqual([
+      'tex/main.tex',
+      'tex/supp.tex',
+    ]);
+    expect(verify.findings.map((f) => f.code)).toContain('SUPPLEMENT_REF_OUT_OF_RANGE');
+    const onlySupp = runCli(['--project', dir, 'verify', '--root', 'tex/supp.tex']).json.data as {
+      findings: Array<{ code: string }>;
+    };
+    expect(onlySupp.findings.map((f) => f.code)).not.toContain('SUPPLEMENT_REF_OUT_OF_RANGE');
+
+    expect(
+      (
+        runCli(['--project', dir, 'roots', 'history', 'tex/supp.tex', 'latest-only']).json.data as {
+          history: string;
+        }
+      ).history,
+    ).toBe('latest-only');
+    const connected = runCli([
+      '--project',
+      dir,
+      'bib',
+      'connect',
+      'tex/extra.bib',
+      '--root',
+      'tex/supp.tex',
+    ]);
+    expect(connected.status).toBe(0);
+    expect(
+      (connected.json.data as { revisions: Array<{ sourceOps: Array<{ replacement: string }> }> })
+        .revisions[0]!.sourceOps[0]!.replacement,
+    ).toBe('\\bibliography{refs,extra}');
+    const after = runCli(['--project', dir, 'roots', 'list']).json.data as {
+      roots: Array<{ path: string; history?: string; bib?: string[] }>;
+    };
+    expect(after.roots[1]).toMatchObject({ history: 'latest-only', bib: ['tex/extra.bib'] });
+  });
+
   it('returns exit code 4 (PROJECT_NOT_FOUND) outside an initialized project', () => {
     const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-empty-'));
     tempDirs.push(emptyDir);

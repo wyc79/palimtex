@@ -19,7 +19,7 @@ Every cause below was checked against the code on `main` at `d30f55b`, and P4 al
 | B | Quick fixes | #3, #2 (native find), P6, P7+P8, P10 | S each | **Done** (`m5/quick-fixes`). |
 | I | PDF comment records an agent can use | P12–P16 | S–M | **Done** (`m5/pdf-comment-records`). |
 | G | Comment parity in PDF View, plus bulk actions | #10, #12, #13, #14, #15 | S each | **Done** (`m5/pdf-view-parity`). |
-| C | Main and supplementary documents (roots) | M1–M4, #9, P5, #7, #8 | L overall | Foundation for setup, connecting `.bib` files, the latest-only mode, and checks across documents. |
+| C | Main and supplementary documents (roots) | M1–M4, #9, P5, #7, #8 | L overall | **Done** (`m5/multi-root`), except M3 (optional). |
 | D | Session capture | P9, P3, P11 (P10 in B) | M | Faster sessions on Drive, and captures you can review card by card. |
 | E | Figures in Document View | P1, P2, #1 | M | Pending figure changes become visible and commentable. |
 | F | Precise PDF ↔ source mapping | #4, #5, #6, P4 (webview side) | M–L | Shares one SyncTeX and text-matching layer. Done best after A has stopped the reloads. |
@@ -89,6 +89,35 @@ Every cause below was checked against the code on `main` at `d30f55b`, and P4 al
   - Fix: add `commentIds` to the capture options and the CLI `session capture --comment <ids…>`, validated as proposals are.
 
 ## C. Main and supplementary documents (roots)
+
+**Done** (`m5/multi-root`):
+
+- **M1:**
+  - `config.roots` (`path`, `role` main/supplement, optional `history` and `bib`), with `rootTex` kept as the main one.
+  - Core API: `listProjectRoots`, `setProjectRoots`, `updateProjectRoot`, `getProjectRootConfig` (`core/src/project/roots.ts`).
+  - `status` returns `roots`.
+- **#9:**
+  - `scanRootCandidates` scans subfolders for `\documentclass` files and suggests main, supplement or ignore. It ignores backups and `standalone` figures. On the affected project it found `main_revised.tex` and `supp_revised.tex` in 95 ms.
+  - Extension setup asks only when more than one document is possible: a main pick, then a multi-pick for supplements. **PalimTeX: Choose Main and Supplementary Documents** changes them later.
+  - CLI: `init --supplement`, `roots list`, `roots set`.
+- **P5:**
+  - `initProject` refuses a missing root before creating anything.
+  - Extension setup no longer falls back to `main.tex`.
+  - Consolidation falls back to the scanned main document.
+- **M2:**
+  - `verify` checks each document on its own and tags findings with `details.rootTex`. `summary.documents` gives per-document counts, and `--root` limits the check to one document.
+  - `\ref` into another document passes only with `\externaldocument`. Otherwise `BROKEN_REF` names the document and the fix.
+  - `SUPPLEMENT_REF_OUT_OF_RANGE` flags typed "Supplementary Table S3" or "Figure S5" beyond the supplement's floats.
+  - Revisions on another document's files are left to that document's check.
+- **M4:** the skill reference `references/multi-document.md` covers documents, verifying and moving content, and is linked from `SKILL.md` and the CLI reference.
+- **#7:**
+  - `connectBibliographyFiles` proposes extending `\bibliography{…}` or adding `\addbibresource{…}`, and records the file in the document's `bib`. `discoverProjectBibliography` treats recorded files as registered.
+  - Available as **PalimTeX: Connect Bibliography Files…** and CLI `bib connect`.
+- **#8:**
+  - `history: "latest-only"` per document skips archiving but still writes the latest copy to the render folder.
+  - Available as **PalimTeX: Set PDF History for This Document**, CLI `roots history`, and a one-off `render --no-archive`.
+- **Also fixed:** `render` now runs TeX in the root `.tex` folder, so `palimtex render` works when the root is in a subfolder, the same problem P8 fixed in `verify`.
+- **Not done:** M3, ordered builds that share `.aux` files for `\externaldocument`. Optional; the per-document compile runs on its own.
 
 The rest of C builds on M1, which needs a roots list in the config. Today the config holds one `rootTex` string (`core/src/project/index.ts:34`).
 

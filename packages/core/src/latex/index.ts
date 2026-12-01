@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { buildTexGraph, discoverRootTex, stripComments } from '../project/index.js';
+import { getProjectRootConfig } from '../project/roots.js';
 import { tokenizeInline } from '../source/inline.js';
 import { partition } from '../source/partition.js';
 import {
@@ -179,6 +180,14 @@ export function discoverProjectBibliography(
     registeredRaw = readTexFilesInGraph(absRoot, explicitRootTex).bibFiles;
   } catch {
     registeredRaw = [];
+  }
+
+  // .bib files connected in the document's settings count as registered too.
+  try {
+    const rootTex = explicitRootTex ?? discoverRootTex(absRoot).rootTex;
+    registeredRaw = [...registeredRaw, ...(getProjectRootConfig(absRoot, rootTex)?.bib ?? [])];
+  } catch {
+    // No settings to add.
   }
 
   const registeredSet = new Set<string>();

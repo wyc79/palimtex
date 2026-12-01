@@ -58,7 +58,7 @@ afterEach(() => {
 });
 
 describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI workflow', () => {
-  it('validates SKILL.md (<500 lines), wyc79/skill-skill layout, 5 standalone references, and 12-case + 20-trigger eval suite', () => {
+  it('validates SKILL.md (<500 lines), wyc79/skill-skill layout, 6 standalone references, and 12-case + 20-trigger eval suite', () => {
     expect(
       fs.readdirSync(path.join(REPO_ROOT, 'skills')).filter((e) => !e.startsWith('.')),
     ).toEqual(['palimtex-review-skill']);
@@ -86,6 +86,7 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
       'historical-crosscheck.md',
       'verification.md',
       'cli-protocol.md',
+      'multi-document.md',
     ];
     for (const ref of expectedRefs) {
       expect(skillMd).toContain(`references/${ref}`);

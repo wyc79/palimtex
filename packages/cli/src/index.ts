@@ -27,8 +27,13 @@ import {
   captureSession,
   checkUnsavedBuffers,
   completeRound,
+  connectBibliographyFiles,
   consolidateNestedPalimtex,
   describeAnchorLocation,
+  listProjectRoots,
+  scanRootCandidates,
+  setProjectRoots,
+  updateProjectRoot,
   discoverRootTex,
   createComment,
   detectOverlappingComments,
@@ -118,8 +123,13 @@ interface ProposalFileJson {
   }>;
 }
 
-/** A PDF path as comments record it: project-relative, or absolute outside the project. */
-function normalizePdfFilter(root: string, value: string): string {
+/** Commander collector for repeatable options. */
+function collectValues(value: string, previous: string[]): string[] {
+  return [...previous, value];
+}
+
+/** A path as PalimTeX records it: project-relative, or absolute outside the project. */
+function normalizeProjectPath(root: string, value: string): string {
   const abs = path.resolve(root, value);
   const rel = path.relative(root, abs);
   return rel.startsWith('..') || path.isAbsolute(rel) ? abs : rel.split(path.sep).join('/');
@@ -304,12 +314,24 @@ export function createProgram(): Command {
   program
     .command('init')
     .description('Initialize PalimTeX in an existing LaTeX project')
-    .option('--root <tex>', 'Explicit root .tex file')
+    .option('--root <tex>', 'Explicit root .tex file (the main document)')
+    .option(
+      '--supplement <tex>',
+      'A separate supplementary document compiled on its own (repeatable)',
+      collectValues,
+      [] as string[],
+    )
     .option('--git-policy <policy>', 'Git policy: track-history or ignore-all', 'track-history')
     .option('--history-mode <mode>', 'History mode: single | per-user', 'single')
     .option('--start-round <name>', 'Optionally start Round 1 immediately with this name')
     .action(
-      (opts: { root?: string; gitPolicy: string; historyMode: string; startRound?: string }) =>
+      (opts: {
+        root?: string;
+        supplement: string[];
+        gitPolicy: string;
+        historyMode: string;
+        startRound?: string;
+      }) =>
         runAction(() => {
           if (opts.gitPolicy !== 'track-history' && opts.gitPolicy !== 'ignore-all') {
             throw new CliError(
@@ -331,6 +353,12 @@ export function createProgram(): Command {
             gitPolicy: opts.gitPolicy,
             historyMode: opts.historyMode as HistoryMode,
           });
+          if (opts.supplement.length > 0) {
+            res.config = setProjectRoots(res.rootDir, [
+              { path: res.config.rootTex, role: 'main' },
+              ...opts.supplement.map((tex) => ({ path: tex, role: 'supplement' as const })),
+            ]);
+          }
           const graph = buildTexGraph(res.rootDir, res.config.rootTex);
 
           let activeRoundId: string | null = null;
@@ -417,6 +445,13 @@ export function createProgram(): Command {
           rootDir: root,
           rootTex,
           rootTexExists: rootTex !== null && fs.existsSync(path.join(root, rootTex)),
+          roots: (() => {
+            try {
+              return listProjectRoots(root);
+            } catch {
+              return [];
+            }
+          })(),
           activeRoundId: state.activeRoundId ?? null,
           chainValid: chain.ok,
           truncatedTail,
@@ -526,7 +561,7 @@ export function createProgram(): Command {
           }
           let located = list.map((c) => ({ ...c, location: describeAnchorLocation(c.anchor) }));
           if (opts.pdf) {
-            const wanted = normalizePdfFilter(root, opts.pdf);
+            const wanted = normalizeProjectPath(root, opts.pdf);
             located = located.filter((c) => c.location.pdf?.relPath === wanted);
           }
           if (opts.page) {
@@ -1039,14 +1074,103 @@ export function createProgram(): Command {
       'Also run shadow latexmk compilation without touching canonical files',
       false,
     )
-    .action((opts: { round?: string; batch?: string; compile: boolean }) =>
+    .option('--root <tex>', 'Check only this root document (default: every root document)')
+    .action((opts: { round?: string; batch?: string; compile: boolean; root?: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         return verifyProject(root, {
           roundId: opts.round,
           batchId: opts.batch,
           shadowCompile: opts.compile,
+          ...(opts.root ? { rootTex: opts.root } : {}),
         });
+      }),
+    );
+
+  // Root documents (main text and separate supplements)
+  const rootsCmd = program
+    .command('roots')
+    .description('Main and supplementary documents compiled on their own');
+  rootsCmd
+    .command('list')
+    .description('List the root documents and every .tex file that could be one')
+    .action(() =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return { roots: listProjectRoots(root), candidates: scanRootCandidates(root) };
+      }),
+    );
+  rootsCmd
+    .command('set')
+    .description('Choose the main document and any separate supplementary documents')
+    .requiredOption('--main <tex>', 'Main document root .tex')
+    .option(
+      '--supplement <tex>',
+      'Supplementary document root .tex (repeatable)',
+      collectValues,
+      [],
+    )
+    .action((opts: { main: string; supplement: string[] }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const current = new Map(listProjectRoots(root).map((entry) => [entry.path, entry]));
+        // Keep each document's own settings (PDF history, connected .bib files).
+        const keep = (tex: string) => {
+          const existing = current.get(tex);
+          return {
+            ...(existing?.history ? { history: existing.history } : {}),
+            ...(existing?.bib ? { bib: existing.bib } : {}),
+          };
+        };
+        const config = setProjectRoots(root, [
+          { ...keep(opts.main), path: opts.main, role: 'main' },
+          ...opts.supplement.map((tex) => ({
+            ...keep(tex),
+            path: tex,
+            role: 'supplement' as const,
+          })),
+        ]);
+        return { roots: config.roots };
+      }),
+    );
+  rootsCmd
+    .command('history <tex> <mode>')
+    .description('archive (keep versions) or latest-only (keep just the latest PDF) for a document')
+    .action((tex: string, mode: string) =>
+      runAction(() => {
+        if (mode !== 'archive' && mode !== 'latest-only') {
+          throw new CliError(
+            'INVALID_HISTORY',
+            `Invalid mode "${mode}"; use archive or latest-only.`,
+          );
+        }
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return updateProjectRoot(root, tex, { history: mode });
+      }),
+    );
+
+  const bibCmd = program.command('bib').description('Bibliography files of root documents');
+  bibCmd
+    .command('connect <bibFiles...>')
+    .description(
+      'Connect .bib files to a document: suggests adding them to its \\bibliography and records them',
+    )
+    .option('--root <tex>', 'Root document (default: the main document)')
+    .option('--author <name>', 'Actor name', 'human')
+    .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
+    .action((bibFiles: string[], opts: { root?: string; author: string; actorKind: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
+          throw new ReviewError('INVALID_ACTOR_KIND', `Invalid actor kind: ${opts.actorKind}`);
+        }
+        const rootTex =
+          opts.root ?? listProjectRoots(root).find((entry) => entry.role === 'main')!.path;
+        return connectBibliographyFiles(
+          root,
+          { kind: opts.actorKind, name: opts.author },
+          { rootTex, bibFiles: bibFiles.map((bib) => normalizeProjectPath(root, bib)) },
+        );
       }),
     );
 
@@ -1085,6 +1209,10 @@ export function createProgram(): Command {
       'Output directory for rendered PDF (defaults to <project>/rendered_pdfs)',
     )
     .option('--no-timestamp', 'Omit _YYYYMMDD-HHmmss timestamp suffix from output filename')
+    .option(
+      '--no-archive',
+      'Keep only the latest PDF for this render (no archived version or build record)',
+    )
     .action(
       (opts: {
         mode: string;
@@ -1092,6 +1220,7 @@ export function createProgram(): Command {
         engine: string;
         outDir?: string;
         timestamp: boolean;
+        archive: boolean;
       }) =>
         runAction(() => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
@@ -1112,6 +1241,7 @@ export function createProgram(): Command {
             engine: opts.engine as 'auto' | LatexEngine,
             ...(opts.outDir ? { outputDir: opts.outDir } : {}),
             timestamp: opts.timestamp,
+            ...(opts.archive ? {} : { skipArchivePublication: true }),
           });
         }),
     );

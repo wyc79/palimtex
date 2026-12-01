@@ -32,6 +32,7 @@ import {
   startRound,
   supersedeRevision,
   supersedeRevisions,
+  scanRootCandidates,
   verifyProject,
 } from '@palimtex/core';
 import {
@@ -45,6 +46,13 @@ import {
 import { EditorBufferRegistry } from './buffer-sync.js';
 import { checkCompileTrust, detectLatexWorkshopRecipe } from './compile-manager.js';
 import { runBulkReview } from './bulk-review.js';
+import {
+  chooseRootDocuments,
+  connectBibliography,
+  pickProjectRoots,
+  rootTexForFile,
+  setDocumentPdfHistory,
+} from './root-documents.js';
 import { confirmBulkReview, startDictation } from './review-prompts.js';
 import { EventLogTailer } from './event-watcher.js';
 import {
@@ -65,6 +73,7 @@ import {
   buildProjectSetupRequiredHtml,
   hasPalimtexConfig,
   initializeExtensionProject,
+  obviousProjectRoots,
 } from './project-initialization.js';
 import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import {
@@ -397,7 +406,11 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     const inputContents = resolveDocumentTableInputs(projectRoot, document.uri.fsPath, text);
     let latexIndex: ReturnType<typeof buildLatexProjectIndex> | undefined;
     try {
-      latexIndex = buildLatexProjectIndex(projectRoot);
+      // Citations and labels come from the open file's own document (main or supplement).
+      latexIndex = buildLatexProjectIndex(
+        projectRoot,
+        rootTexForFile(projectRoot, document.uri.fsPath),
+      );
     } catch {
       latexIndex = undefined;
     }
@@ -700,7 +713,10 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
           case 'latex.requestIndex':
             try {
-              const index = buildLatexProjectIndex(projectRoot);
+              const index = buildLatexProjectIndex(
+                projectRoot,
+                rootTexForFile(projectRoot, document.uri.fsPath),
+              );
               void webviewPanel.webview.postMessage({ type: 'latex.index', index });
             } catch {
               // Ignore index refresh failure on malformed projects
@@ -1031,7 +1047,10 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     preparedBufferRoots.add(key);
   };
-  const initializationGate = new ProjectInitializationGate(resolveConfiguredHistoryMode);
+  const initializationGate = new ProjectInitializationGate(
+    resolveConfiguredHistoryMode,
+    (root, candidates) => pickProjectRoots(root, candidates),
+  );
   const ensureInitialized = async (root: string): Promise<boolean> => {
     try {
       const ready = await initializationGate.ensure(root, async () => {
@@ -1212,7 +1231,16 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       try {
-        const result = initializeExtensionProject(targetRoot, resolveConfiguredHistoryMode());
+        const candidates = scanRootCandidates(targetRoot);
+        const roots =
+          obviousProjectRoots(candidates) ??
+          (candidates.length > 0 ? await pickProjectRoots(targetRoot, candidates) : undefined);
+        if (candidates.length > 0 && !roots) return;
+        const result = initializeExtensionProject(
+          targetRoot,
+          resolveConfiguredHistoryMode(),
+          roots,
+        );
         prepareBuffers(targetRoot);
         provider.refreshAllForRoot(targetRoot);
         sidebarProvider.refresh(targetRoot);
@@ -1222,6 +1250,42 @@ export function activate(context: vscode.ExtensionContext): void {
       } catch (error) {
         void vscode.window.showErrorMessage(
           `PalimTeX initialization failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }),
+    vscode.commands.registerCommand('palimtex.chooseRootDocuments', async () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+      try {
+        await chooseRootDocuments(targetRoot);
+        sidebarProvider.refresh(targetRoot);
+      } catch (error) {
+        void vscode.window.showErrorMessage(
+          `PalimTeX: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }),
+    vscode.commands.registerCommand('palimtex.setPdfHistory', async () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+      await setDocumentPdfHistory(targetRoot, vscode.window.activeTextEditor?.document.uri.fsPath);
+    }),
+    vscode.commands.registerCommand('palimtex.connectBibliography', async () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+      try {
+        const changed = await connectBibliography(
+          targetRoot,
+          { kind: 'human', name: resolveAuthorName() },
+          vscode.window.activeTextEditor?.document.uri.fsPath,
+        );
+        if (changed) {
+          provider.refreshAllForRoot(targetRoot);
+          sidebarProvider.refresh(targetRoot);
+        }
+      } catch (error) {
+        void vscode.window.showErrorMessage(
+          `PalimTeX: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }),
