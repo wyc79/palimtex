@@ -1,7 +1,5 @@
-import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   type EventActor,
@@ -11,7 +9,12 @@ import {
   readEvents,
   verifyChain,
 } from '../events/index.js';
-import { cleanupPdfArchive, planPdfArchiveCleanup, publishPdfBuild } from '../pdf/archive.js';
+import {
+  cleanupPdfArchive,
+  keepUnrecordedBuildOutput,
+  planPdfArchiveCleanup,
+  publishPdfBuild,
+} from '../pdf/archive.js';
 import {
   activeProposalRevisions,
   applyRevisionOps,
@@ -28,7 +31,6 @@ import {
   writeLatestRenderedCopy,
 } from '../pdf/render-folder.js';
 import {
-  PROJECT_SKIP_DIRS,
   ProjectError,
   type TexGraph,
   buildTexGraph,
@@ -43,6 +45,11 @@ import {
   getProjectRootConfig,
   listProjectRoots,
 } from '../project/roots.js';
+import {
+  createBuildJobDir,
+  removeBuildJobDir,
+  removeBuildJobDirAsync,
+} from '../project/scratch.js';
 import { findBalanced, findIncludeGraphics, parseBibtexEntries } from '../latex/commands.js';
 import { buildTexProcessEnv } from '../pdf/synctex.js';
 import {
@@ -59,6 +66,16 @@ import { captureSourceSnapshot } from '../snapshots/index.js';
 import { errorMessage, plural } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { runLatexCompile, runLatexCompileSync } from './latex-runner.js';
+import {
+  DEFAULT_COPY_STALL_MS,
+  type ShadowTreeOptions,
+  buildCancelledError,
+  copyShadowTree,
+  copyShadowTreeSync,
+  isBuildCancelled,
+  listShadowTree,
+  listShadowTreeSync,
+} from './shadow-tree.js';
 import { toPosix } from '../util/paths.js';
 
 export type VerificationSeverity = 'error' | 'warning' | 'info';
@@ -131,9 +148,16 @@ export interface RenderPdfOptions {
   allowShellEscape?: boolean;
   /** Optional custom compiler command (e.g. resolved from LaTeX Workshop recipes). */
   customCommand?: { command: string; args: string[] };
-  /** Optional AbortSignal to cancel an in-flight async build. */
+  /** Optional AbortSignal to cancel an in-flight async build (the copy, latexdiff or latexmk). */
   signal?: AbortSignal;
-  /** @deprecated Build inputs now always use unique retained `palimtex/build/work/<uuid>/` jobs. */
+  /** Called as the build moves through its steps: copying files, compiling, saving the PDF. */
+  onProgress?: (progress: RenderProgress) => void;
+  /**
+   * How long `renderPdfAsync` lets one file copy go without any data moving before it stops the
+   * build with an error naming the file (default 30 s).
+   */
+  copyStallTimeoutMs?: number;
+  /** @deprecated Ignored: every build compiles in its own scratch folder, removed afterwards. */
   persistShadowDir?: boolean;
   /** Optional override for `latexdiff` binary path (primarily for testing non-fatal failures). */
   latexdiffBin?: string;
@@ -142,6 +166,17 @@ export interface RenderPdfOptions {
   /** Disable managed archive publication while retaining compatibility output (default: false). */
   skipArchivePublication?: boolean;
 }
+
+/** A build step, as `RenderPdfOptions.onProgress` reports it. */
+export type RenderProgress =
+  /** Copying the document's folder into the build's scratch folder (once per tree). */
+  | { step: 'copying'; done: number; total: number }
+  /** Redline only: comparing the Original and Proposed text with latexdiff. */
+  | { step: 'comparing' }
+  /** TeX runs in `workDir`; `pass` counts engine runs (unknown for the synchronous render). */
+  | { step: 'compiling'; engine: string; workDir: string; pass?: number; tool?: string }
+  /** Recording the build and copying its PDF to where it is kept. */
+  | { step: 'saving' };
 
 export interface RenderPdfResult {
   ok: boolean;
@@ -173,28 +208,18 @@ export interface RenderPdfResult {
   /** Redline skipped: no pending changes, so it would match the Original. */
   noRedlineChanges?: boolean;
   /** Archived PDFs removed after this render (automatic cleanup mode), when any were. */
-  archiveCleanup?: { removedBuildIds: string[]; removedBytes: number };
+  archiveCleanup?: {
+    removedBuildIds: string[];
+    removedBytes: number;
+    /** Leftover scratch folders of builds that stopped, when any were removed. */
+    removedWorkFolders?: string[];
+    removedWorkBytes?: number;
+  };
+  /** Folders the build left out because they look like backups or hold rendered PDFs. */
+  skippedDirs?: string[];
 }
 
 const IMAGE_EXTS = ['', '.png', '.pdf', '.jpg', '.jpeg', '.eps'];
-const TEX_INTERMEDIATE_SUFFIXES = [
-  '.aux',
-  '.bbl',
-  '.blg',
-  '.log',
-  '.out',
-  '.toc',
-  '.lof',
-  '.lot',
-  '.fls',
-  '.fdb_latexmk',
-  '.synctex.gz',
-  '.nav',
-  '.snm',
-  '.vrb',
-  '.bcf',
-  '.run.xml',
-];
 
 function collectScopedRevisions(
   state: ReturnType<typeof projectState>,
@@ -286,61 +311,6 @@ function scanInlineRecursive(text: string, out: ExtractedTexRefs, depth = 0): vo
   }
 }
 
-function isTexIntermediateFile(fileName: string): boolean {
-  const lower = fileName.toLowerCase();
-  return TEX_INTERMEDIATE_SUFFIXES.some((suffix) => lower.endsWith(suffix));
-}
-
-/**
- * Errno codes for a cloud-only placeholder (Google Drive, iCloud, Dropbox, ... File Provider
- * files on macOS) whose on-demand download was cancelled or is not permitted.
- */
-const CLOUD_PLACEHOLDER_ERROR_CODES = new Set(['ECANCELED', 'EDEADLK']);
-
-/**
- * Copy the compile tree into a shadow build directory. Files whose cloud download fails are
- * skipped rather than aborting the build: most are unrelated to compilation (backups, old
- * outputs), and any the build does need surface as LaTeX missing-file errors. Returns the
- * skipped files as POSIX paths relative to `srcRoot`.
- */
-function copyProjectTreeForShadow(
-  srcRoot: string,
-  dstRoot: string,
-  opts: { skipAbsDir?: string; skipRootPdfName?: string } = {},
-): string[] {
-  const skipAbsDir = opts.skipAbsDir ? path.resolve(opts.skipAbsDir) : undefined;
-  const unavailable: string[] = [];
-  const visit = (relDir: string): void => {
-    const isTop = relDir === '';
-    for (const entry of fs.readdirSync(path.join(srcRoot, relDir), { withFileTypes: true })) {
-      if (isTop && PROJECT_SKIP_DIRS.has(entry.name)) continue;
-      const relPath = path.join(relDir, entry.name);
-      const src = path.join(srcRoot, relPath);
-      const dst = path.join(dstRoot, relPath);
-      if (skipAbsDir && path.resolve(src) === skipAbsDir) continue;
-      if (entry.isDirectory()) {
-        fs.mkdirSync(dst, { recursive: true });
-        visit(relPath);
-      } else if (entry.isFile()) {
-        if (isTexIntermediateFile(entry.name)) continue;
-        if (isTop && opts.skipRootPdfName && entry.name === opts.skipRootPdfName) continue;
-        try {
-          fs.copyFileSync(src, dst);
-        } catch (error) {
-          if (!CLOUD_PLACEHOLDER_ERROR_CODES.has((error as NodeJS.ErrnoException).code ?? '')) {
-            throw error;
-          }
-          // Never leave a truncated copy that TeX would silently read as an empty file.
-          fs.rmSync(dst, { force: true });
-          unavailable.push(toPosix(relPath));
-        }
-      }
-    }
-  };
-  visit('');
-  return unavailable;
-}
-
 /** Whether TeX or BibTeX reported `relPath` as missing (so a skipped download mattered). */
 function buildMissedFile(output: string, relPath: string): boolean {
   const stem = path.posix.basename(relPath).replace(/\.[^.]+$/, '');
@@ -358,25 +328,6 @@ function formatUnavailableFilesWarning(relPaths: readonly string[]): string | un
     `${relPaths.join(', ')}. If the build needs any of them, make the folder available offline ` +
     `(e.g. Google Drive "Available offline") and rebuild.`
   );
-}
-
-function cleanShadowBuildDir(shadowDir: string, rootPdfName: string): void {
-  if (!fs.existsSync(shadowDir)) return;
-  const targetPdf = path.join(shadowDir, rootPdfName);
-  if (fs.existsSync(targetPdf)) {
-    fs.rmSync(targetPdf, { force: true });
-  }
-  const walk = (dir: string) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else if (entry.isFile() && isTexIntermediateFile(entry.name)) {
-        fs.rmSync(full, { force: true });
-      }
-    }
-  };
-  walk(shadowDir);
 }
 
 function assetExists(
@@ -733,14 +684,17 @@ function verifyRootDocument(
   // 7. Optional shadow compile
   let shadowCompile: ShadowCompileResult | undefined;
   if (opts.shadowCompile) {
-    const shadowDir = path.join(absRoot, 'palimtex', 'build', `verify-${randomUUID().slice(0, 8)}`);
-    fs.mkdirSync(shadowDir, { recursive: true });
+    // Compile like rendering does: copy the root .tex folder (outside the project when it is
+    // cloud-synced) and run TeX inside it.
+    const jobDir = createBuildJobDir(absRoot);
+    const shadowDir = path.join(jobDir, 'verify');
     try {
-      // Compile like rendering does: copy the root .tex folder and run TeX inside it.
       const compileRoot = path.join(absRoot, compileRel);
-      const unavailableFiles = copyProjectTreeForShadow(compileRoot, shadowDir).map((relPath) =>
-        compileRel === '.' ? relPath : path.posix.join(compileRel, relPath),
-      );
+      const unavailableFiles = copyShadowTreeSync(
+        compileRoot,
+        shadowDir,
+        listShadowTreeSync(compileRoot, { skipAbsDirs: renderOutputDirs(absRoot) }),
+      ).map((relPath) => (compileRel === '.' ? relPath : path.posix.join(compileRel, relPath)));
       const unavailableWarning = formatUnavailableFilesWarning(unavailableFiles);
       if (unavailableWarning) {
         findings.push({
@@ -787,7 +741,7 @@ function verifyRootDocument(
         });
       }
     } finally {
-      fs.rmSync(shadowDir, { recursive: true, force: true });
+      removeBuildJobDir(jobDir);
     }
   }
 
@@ -989,16 +943,33 @@ export function sanitizeLatexArgs(args: readonly string[], allowShellEscape = fa
   return args.filter((arg) => !SHELL_ESCAPE_ARG_RE.test(arg.trim()));
 }
 
-interface PreparedRenderJob {
+/** What a render settles before touching any file: document, mode, engine and where output goes. */
+interface RenderPlan {
   projectRoot: string;
   compileRoot: string;
   rootTex: string;
   baseName: string;
   mode: RenderPdfMode;
   engine: LatexEngine;
-  shadowDir: string;
   outputDir: string;
   timestamp?: string;
+  actor: EventActor;
+  publishArchive: boolean;
+  /** Write the latest copy into the project's render folder instead of a one-off output copy. */
+  useRenderFolder: boolean;
+  /** Redline requested without pending changes: nothing is compiled or recorded. */
+  noRedlineChanges?: boolean;
+  requireZeroExit: boolean;
+  /** Folders the copy leaves out besides backups: the output folder and the render folder. */
+  skipAbsDirs: string[];
+  /** Proposed and Redline: the suggestions as they were when the render was asked for. */
+  proposal?: { revisions: Revision[]; fingerprint?: string };
+}
+
+interface PreparedRenderJob extends RenderPlan {
+  /** This build's scratch folder; removed once the render is done. */
+  jobDir: string;
+  shadowDir: string;
   command: string;
   args: string[];
   compiledPdfPath: string;
@@ -1009,14 +980,9 @@ interface PreparedRenderJob {
   preflightWarning?: string;
   /** Project-relative files the storage provider could not download for this build. */
   unavailableFiles?: string[];
+  /** Project-relative folders the copy left out (backups, render output). */
+  skippedDirs: string[];
   isRedline?: boolean;
-  actor: EventActor;
-  publishArchive: boolean;
-  /** Write the latest copy into the project's render folder instead of a one-off output copy. */
-  useRenderFolder: boolean;
-  /** Redline requested without pending changes: nothing is compiled or recorded. */
-  noRedlineChanges?: boolean;
-  requireZeroExit: boolean;
   proposalFingerprint?: string;
   redlineParentDirs?: { canonical: string; proposed: string };
 }
@@ -1112,30 +1078,89 @@ function createNativeRedlineProject(
   visit('');
 }
 
-function resolveShadowDir(absProjectRoot: string, mode: RenderPdfMode, jobId: string): string {
-  const hasPalimtex = fs.existsSync(path.join(absProjectRoot, 'palimtex'));
-  if (hasPalimtex) {
-    return path.join(absProjectRoot, 'palimtex', 'build', 'work', jobId, mode);
+/** The project's render folder: builds never copy it (rendered PDFs are not inputs). */
+function renderOutputDirs(absProjectRoot: string): string[] {
+  if (!hasProjectConfig(absProjectRoot)) return [];
+  try {
+    return [resolveRenderDir(absProjectRoot, projectRenderDir(absProjectRoot))];
+  } catch {
+    return [];
   }
-  return path.join(os.tmpdir(), `palimtex-pdf-${jobId}`, mode);
 }
 
-function populateShadowTree(
-  absProjectRoot: string,
-  compileRoot: string,
+/** The suggestions a Proposed text applies, read once when the render is asked for. */
+function freezeProposal(absProjectRoot: string): NonNullable<RenderPlan['proposal']> {
+  let state = createInitialState();
+  try {
+    state = projectState(readEvents(absProjectRoot).events);
+  } catch {
+    state = createInitialState();
+  }
+  const revisions = activeProposalRevisions(state);
+  const fingerprint = computeProposalFingerprint(revisions);
+  return { revisions, ...(fingerprint ? { fingerprint } : {}) };
+}
+
+/**
+ * File work a render does before TeX runs. The build's steps yield these, so the synchronous
+ * render (CLI) and the asynchronous one (VS Code, which must not block) share one pipeline.
+ */
+type RenderIoStep =
+  | {
+      kind: 'copyTree';
+      srcRoot: string;
+      dstRoot: string;
+      options: ShadowTreeOptions;
+      displayName: (relPath: string) => string;
+    }
+  | { kind: 'latexdiff'; command: string; args: string[]; cwd: string };
+
+interface CopyTreeOutcome {
+  unavailable: string[];
+  skippedDirs: string[];
+}
+
+interface LatexdiffOutcome {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  error?: string;
+}
+
+type RenderSteps<T> = Generator<RenderIoStep, T, unknown>;
+
+function* copyTreeStep(
+  srcRoot: string,
+  dstRoot: string,
+  options: ShadowTreeOptions,
+  displayName: (relPath: string) => string,
+): RenderSteps<CopyTreeOutcome> {
+  return (yield { kind: 'copyTree', srcRoot, dstRoot, options, displayName }) as CopyTreeOutcome;
+}
+
+function* latexdiffStep(
+  command: string,
+  args: string[],
+  cwd: string,
+): RenderSteps<LatexdiffOutcome> {
+  return (yield { kind: 'latexdiff', command, args, cwd }) as LatexdiffOutcome;
+}
+
+function* populateShadowTree(
+  plan: RenderPlan,
   shadowDir: string,
-  baseName: string,
-  outputDir: string,
   mode: 'canonical' | 'proposed',
   unsavedOverrides?: Record<string, string>,
-): { proposalFingerprint?: string; unavailableFiles: string[] } {
-  fs.mkdirSync(shadowDir, { recursive: true });
-  cleanShadowBuildDir(shadowDir, `${baseName}.pdf`);
-  // Name skipped files from the project root, as people find them in their folder.
-  const unavailableFiles = copyProjectTreeForShadow(compileRoot, shadowDir, {
-    skipAbsDir: outputDir,
-    skipRootPdfName: `${baseName}.pdf`,
-  }).map((rel) => toPosix(path.relative(absProjectRoot, path.join(compileRoot, rel))));
+): RenderSteps<{ unavailableFiles: string[]; skippedDirs: string[] }> {
+  // Name files from the project root, as people find them in their folder.
+  const fromProject = (rel: string) =>
+    toPosix(path.relative(plan.projectRoot, path.join(plan.compileRoot, rel)));
+  const copied = yield* copyTreeStep(
+    plan.compileRoot,
+    shadowDir,
+    { skipAbsDirs: plan.skipAbsDirs, skipRootPdfName: `${plan.baseName}.pdf` },
+    fromProject,
+  );
 
   if (unsavedOverrides) {
     for (const [relPath, text] of Object.entries(unsavedOverrides)) {
@@ -1145,37 +1170,28 @@ function populateShadowTree(
     }
   }
 
-  if (mode !== 'proposed') {
-    return { unavailableFiles };
+  if (mode === 'proposed' && plan.proposal) {
+    const { revisions } = plan.proposal;
+    copyStagedAssets(plan.projectRoot, plan.compileRoot, shadowDir, revisions);
+    for (const [relPath, revsForFile] of groupRevisionsByCompileFile(
+      plan.projectRoot,
+      plan.compileRoot,
+      revisions,
+    )) {
+      const targetDst = path.join(shadowDir, relPath);
+      const current = fs.existsSync(targetDst) ? fs.readFileSync(targetDst, 'utf8') : '';
+      fs.mkdirSync(path.dirname(targetDst), { recursive: true });
+      fs.writeFileSync(
+        targetDst,
+        applyRevisionsToFileText(plan.projectRoot, plan.compileRoot, relPath, current, revsForFile),
+        'utf8',
+      );
+    }
   }
-
-  let state = createInitialState();
-  try {
-    const { events } = readEvents(absProjectRoot);
-    state = projectState(events);
-  } catch {
-    state = createInitialState();
-  }
-
-  const activeRevs = activeProposalRevisions(state);
-  const frozenProposalFingerprint = computeProposalFingerprint(activeRevs);
-  copyStagedAssets(absProjectRoot, compileRoot, shadowDir, activeRevs);
-
-  for (const [relPath, revsForFile] of groupRevisionsByCompileFile(
-    absProjectRoot,
-    compileRoot,
-    activeRevs,
-  )) {
-    const targetDst = path.join(shadowDir, relPath);
-    const current = fs.existsSync(targetDst) ? fs.readFileSync(targetDst, 'utf8') : '';
-    fs.mkdirSync(path.dirname(targetDst), { recursive: true });
-    fs.writeFileSync(
-      targetDst,
-      applyRevisionsToFileText(absProjectRoot, compileRoot, relPath, current, revsForFile),
-      'utf8',
-    );
-  }
-  return { proposalFingerprint: frozenProposalFingerprint, unavailableFiles };
+  return {
+    unavailableFiles: copied.unavailable.map(fromProject),
+    skippedDirs: copied.skippedDirs.map(fromProject),
+  };
 }
 
 function buildCompilerInvocation(
@@ -1217,7 +1233,7 @@ function buildCompilerInvocation(
   };
 }
 
-function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): PreparedRenderJob {
+function planRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): RenderPlan {
   const absProjectRoot = path.resolve(projectRoot);
   let compileRoot = opts.compileRoot ? path.resolve(opts.compileRoot) : absProjectRoot;
   let rootTex = opts.rootTex;
@@ -1263,7 +1279,6 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
     : useRenderFolder
       ? resolveRenderDir(absProjectRoot, projectRenderDir(absProjectRoot))
       : path.join(absProjectRoot, 'rendered_pdfs');
-  const jobId = randomUUID();
   const actor = opts.actor ?? { kind: 'system', name: 'palimtex-render' };
   // A document set to keep only its latest PDF (e.g. a one-off tailored copy) is not archived.
   let latestOnly = false;
@@ -1278,6 +1293,21 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
   }
   const publishArchive = opts.skipArchivePublication !== true && projectInitialized && !latestOnly;
 
+  const plan: RenderPlan = {
+    projectRoot: absProjectRoot,
+    compileRoot,
+    rootTex,
+    baseName,
+    mode,
+    engine,
+    outputDir,
+    ...(timestamp ? { timestamp } : {}),
+    actor,
+    publishArchive,
+    useRenderFolder,
+    requireZeroExit: Boolean(opts.customCommand),
+    skipAbsDirs: [outputDir, ...renderOutputDirs(absProjectRoot)],
+  };
   if (
     mode === 'redline' &&
     !hasPendingRedlineChanges(absProjectRoot, {
@@ -1287,222 +1317,253 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
     })
   ) {
     return {
-      projectRoot: absProjectRoot,
-      compileRoot,
-      rootTex,
+      ...plan,
       baseName: 'diff',
-      mode,
-      engine,
-      shadowDir: '',
-      outputDir,
-      command: '',
-      args: [],
-      compiledPdfPath: '',
-      compiledSynctexPath: '',
-      finalPdfPath: '',
-      finalSynctexPath: '',
-      isRedline: true,
-      actor,
       publishArchive: false,
-      useRenderFolder,
       requireZeroExit: false,
       noRedlineChanges: true,
     };
   }
+  return mode === 'canonical' ? plan : { ...plan, proposal: freezeProposal(absProjectRoot) };
+}
 
-  if (mode === 'redline') {
-    const canonicalDir = resolveShadowDir(absProjectRoot, 'canonical', jobId);
-    const proposedDir = resolveShadowDir(absProjectRoot, 'proposed', jobId);
-    const redlineDir = resolveShadowDir(absProjectRoot, 'redline', jobId);
-
-    const canonicalTree = populateShadowTree(
-      absProjectRoot,
-      compileRoot,
-      canonicalDir,
-      baseName,
-      outputDir,
-      'canonical',
-    );
-    const proposedTree = populateShadowTree(
-      absProjectRoot,
-      compileRoot,
-      proposedDir,
-      baseName,
-      outputDir,
-      'proposed',
-      opts.unsavedOverrides,
-    );
-    const frozenProposalFingerprint = proposedTree.proposalFingerprint;
-    const unavailableFiles = [
-      ...new Set([...canonicalTree.unavailableFiles, ...proposedTree.unavailableFiles]),
-    ];
-    const unavailableWarning = formatUnavailableFilesWarning(unavailableFiles);
-
-    fs.mkdirSync(redlineDir, { recursive: true });
-    cleanShadowBuildDir(redlineDir, 'diff.pdf');
-    copyProjectTreeForShadow(proposedDir, redlineDir, {
-      skipAbsDir: outputDir,
-      skipRootPdfName: `${baseName}.pdf`,
-    });
-
-    const latexdiffBin = opts.latexdiffBin ?? 'latexdiff';
-    const diffRes = spawnSync(
-      latexdiffBin,
-      ['--flatten', path.join(canonicalDir, rootTex), path.join(proposedDir, rootTex)],
-      {
-        cwd: redlineDir,
-        encoding: 'utf8',
-        env: buildTexProcessEnv(),
-        maxBuffer: 32 * 1024 * 1024,
-      },
-    );
-
-    const diffTexPath = path.join(redlineDir, 'diff.tex');
-    const diffOut = diffRes.stdout ?? '';
-    const diffErr = diffRes.error ? diffRes.error.message : (diffRes.stderr ?? '');
-    const finalStem = timestamp ? `${baseName}_redline_${timestamp}` : `${baseName}_redline`;
-    const finalPdfPath = path.join(outputDir, `${finalStem}.pdf`);
-    const finalSynctexPath = path.join(outputDir, `${finalStem}.synctex.gz`);
-    const invocation = buildCompilerInvocation(engine, 'diff.tex', opts);
-
-    if (diffRes.error || diffRes.status !== 0 || diffOut.trim().length === 0) {
-      if (!opts.latexdiffBin) {
-        createNativeRedlineProject(canonicalDir, proposedDir, redlineDir, rootTex);
-        return {
-          projectRoot: absProjectRoot,
-          compileRoot,
-          rootTex,
-          baseName: 'diff',
-          mode,
-          engine,
-          shadowDir: redlineDir,
-          outputDir,
-          ...(timestamp ? { timestamp } : {}),
-          command: invocation.command,
-          args: invocation.args,
-          compiledPdfPath: path.join(redlineDir, 'diff.pdf'),
-          compiledSynctexPath: path.join(redlineDir, 'diff.synctex.gz'),
-          finalPdfPath,
-          finalSynctexPath,
-          preflightWarning: [
-            `latexdiff unavailable; used the built-in redline fallback: ${diffErr || `exit ${diffRes.status ?? 1}`}`,
-            unavailableWarning,
-          ]
-            .filter(Boolean)
-            .join('\n'),
-          ...(unavailableFiles.length > 0 ? { unavailableFiles } : {}),
-          isRedline: true,
-          actor,
-          publishArchive,
-          useRenderFolder,
-          requireZeroExit: Boolean(opts.customCommand),
-          ...(frozenProposalFingerprint ? { proposalFingerprint: frozenProposalFingerprint } : {}),
-          redlineParentDirs: { canonical: canonicalDir, proposed: proposedDir },
-        };
-      }
-      return {
-        projectRoot: absProjectRoot,
-        compileRoot,
-        rootTex,
-        baseName: 'diff',
-        mode,
-        engine,
-        shadowDir: redlineDir,
-        outputDir,
-        ...(timestamp ? { timestamp } : {}),
-        command: invocation.command,
-        args: invocation.args,
-        compiledPdfPath: path.join(redlineDir, 'diff.pdf'),
-        compiledSynctexPath: path.join(redlineDir, 'diff.synctex.gz'),
-        finalPdfPath,
-        finalSynctexPath,
-        nonFatalError: `latexdiff failed (non-fatal): ${diffErr || `exit ${diffRes.status ?? 1}`}`,
-        ...(unavailableWarning ? { preflightWarning: unavailableWarning } : {}),
-        ...(unavailableFiles.length > 0 ? { unavailableFiles } : {}),
-        isRedline: true,
-        actor,
-        publishArchive,
-        useRenderFolder,
-        requireZeroExit: Boolean(opts.customCommand),
-        ...(frozenProposalFingerprint ? { proposalFingerprint: frozenProposalFingerprint } : {}),
-        redlineParentDirs: { canonical: canonicalDir, proposed: proposedDir },
-      };
-    }
-
-    fs.writeFileSync(diffTexPath, diffOut, 'utf8');
-    return {
-      projectRoot: absProjectRoot,
-      compileRoot,
-      rootTex,
-      baseName: 'diff',
-      mode,
-      engine,
-      shadowDir: redlineDir,
-      outputDir,
-      ...(timestamp ? { timestamp } : {}),
-      command: invocation.command,
-      args: invocation.args,
-      compiledPdfPath: path.join(redlineDir, 'diff.pdf'),
-      compiledSynctexPath: path.join(redlineDir, 'diff.synctex.gz'),
-      finalPdfPath,
-      finalSynctexPath,
-      ...(unavailableWarning ? { preflightWarning: unavailableWarning } : {}),
-      ...(unavailableFiles.length > 0 ? { unavailableFiles } : {}),
-      isRedline: true,
-      actor,
-      publishArchive,
-      useRenderFolder,
-      requireZeroExit: Boolean(opts.customCommand),
-      ...(frozenProposalFingerprint ? { proposalFingerprint: frozenProposalFingerprint } : {}),
-      redlineParentDirs: { canonical: canonicalDir, proposed: proposedDir },
-    };
+/**
+ * Fill a new scratch folder for the build (outside the project when it is cloud-synced): copy
+ * the document's folder, apply unsaved text and suggestions, and for Redline run latexdiff. The
+ * folder is removed again when a step fails or the build is cancelled.
+ */
+function* populateRenderJob(
+  plan: RenderPlan,
+  opts: RenderPdfOptions,
+): RenderSteps<PreparedRenderJob> {
+  const jobDir = createBuildJobDir(plan.projectRoot);
+  try {
+    return plan.mode === 'redline'
+      ? yield* populateRedlineJob(plan, jobDir, opts)
+      : yield* populateSingleJob(plan, jobDir, opts);
+  } catch (error) {
+    removeBuildJobDir(jobDir);
+    throw error;
   }
+}
 
-  const shadowDir = resolveShadowDir(absProjectRoot, mode, jobId);
-  const shadowTree = populateShadowTree(
-    absProjectRoot,
-    compileRoot,
-    shadowDir,
-    baseName,
-    outputDir,
-    mode,
-    opts.unsavedOverrides,
-  );
-  const frozenProposalFingerprint = shadowTree.proposalFingerprint;
-  const unavailableFiles = shadowTree.unavailableFiles;
-  const unavailableWarning = formatUnavailableFilesWarning(unavailableFiles);
-
-  const compiledPdfPath = path.join(shadowDir, `${baseName}.pdf`);
-  const compiledSynctexPath = path.join(shadowDir, `${baseName}.synctex.gz`);
-  const finalStem = timestamp ? `${baseName}_${timestamp}` : baseName;
-  const finalPdfPath = path.join(outputDir, `${finalStem}.pdf`);
-  const finalSynctexPath = path.join(outputDir, `${finalStem}.synctex.gz`);
-  const invocation = buildCompilerInvocation(engine, rootTex, opts);
-
+function* populateSingleJob(
+  plan: RenderPlan,
+  jobDir: string,
+  opts: RenderPdfOptions,
+): RenderSteps<PreparedRenderJob> {
+  const mode = plan.mode === 'canonical' ? 'canonical' : 'proposed';
+  const shadowDir = path.join(jobDir, mode);
+  const tree = yield* populateShadowTree(plan, shadowDir, mode, opts.unsavedOverrides);
+  const unavailableWarning = formatUnavailableFilesWarning(tree.unavailableFiles);
+  const finalStem = plan.timestamp ? `${plan.baseName}_${plan.timestamp}` : plan.baseName;
+  const invocation = buildCompilerInvocation(plan.engine, plan.rootTex, opts);
   return {
-    projectRoot: absProjectRoot,
-    compileRoot,
-    rootTex,
-    baseName,
-    mode,
-    engine,
+    ...plan,
+    jobDir,
     shadowDir,
-    outputDir,
-    ...(timestamp ? { timestamp } : {}),
     command: invocation.command,
     args: invocation.args,
-    compiledPdfPath,
-    compiledSynctexPath,
-    finalPdfPath,
-    finalSynctexPath,
+    compiledPdfPath: path.join(shadowDir, `${plan.baseName}.pdf`),
+    compiledSynctexPath: path.join(shadowDir, `${plan.baseName}.synctex.gz`),
+    finalPdfPath: path.join(plan.outputDir, `${finalStem}.pdf`),
+    finalSynctexPath: path.join(plan.outputDir, `${finalStem}.synctex.gz`),
     ...(unavailableWarning ? { preflightWarning: unavailableWarning } : {}),
-    ...(unavailableFiles.length > 0 ? { unavailableFiles } : {}),
-    actor,
-    publishArchive,
-    useRenderFolder,
-    requireZeroExit: Boolean(opts.customCommand),
-    ...(frozenProposalFingerprint ? { proposalFingerprint: frozenProposalFingerprint } : {}),
+    ...(tree.unavailableFiles.length > 0 ? { unavailableFiles: tree.unavailableFiles } : {}),
+    skippedDirs: tree.skippedDirs,
+    ...(plan.proposal?.fingerprint ? { proposalFingerprint: plan.proposal.fingerprint } : {}),
   };
+}
+
+function* populateRedlineJob(
+  plan: RenderPlan,
+  jobDir: string,
+  opts: RenderPdfOptions,
+): RenderSteps<PreparedRenderJob> {
+  const canonicalDir = path.join(jobDir, 'canonical');
+  const proposedDir = path.join(jobDir, 'proposed');
+  const redlineDir = path.join(jobDir, 'redline');
+
+  const canonicalTree = yield* populateShadowTree(plan, canonicalDir, 'canonical');
+  const proposedTree = yield* populateShadowTree(
+    plan,
+    proposedDir,
+    'proposed',
+    opts.unsavedOverrides,
+  );
+  const unavailableFiles = [
+    ...new Set([...canonicalTree.unavailableFiles, ...proposedTree.unavailableFiles]),
+  ];
+  const unavailableWarning = formatUnavailableFilesWarning(unavailableFiles);
+  yield* copyTreeStep(
+    proposedDir,
+    redlineDir,
+    { skipAbsDirs: plan.skipAbsDirs, skipRootPdfName: `${plan.baseName}.pdf` },
+    (rel) => toPosix(path.relative(plan.projectRoot, path.join(plan.compileRoot, rel))),
+  );
+
+  const diffRes = yield* latexdiffStep(
+    opts.latexdiffBin ?? 'latexdiff',
+    ['--flatten', path.join(canonicalDir, plan.rootTex), path.join(proposedDir, plan.rootTex)],
+    redlineDir,
+  );
+  const diffOut = diffRes.stdout;
+  const diffErr = diffRes.error ?? diffRes.stderr;
+  const finalStem = plan.timestamp
+    ? `${plan.baseName}_redline_${plan.timestamp}`
+    : `${plan.baseName}_redline`;
+  const invocation = buildCompilerInvocation(plan.engine, 'diff.tex', opts);
+  const job: PreparedRenderJob = {
+    ...plan,
+    baseName: 'diff',
+    jobDir,
+    shadowDir: redlineDir,
+    command: invocation.command,
+    args: invocation.args,
+    compiledPdfPath: path.join(redlineDir, 'diff.pdf'),
+    compiledSynctexPath: path.join(redlineDir, 'diff.synctex.gz'),
+    finalPdfPath: path.join(plan.outputDir, `${finalStem}.pdf`),
+    finalSynctexPath: path.join(plan.outputDir, `${finalStem}.synctex.gz`),
+    ...(unavailableFiles.length > 0 ? { unavailableFiles } : {}),
+    skippedDirs: [...new Set([...canonicalTree.skippedDirs, ...proposedTree.skippedDirs])],
+    isRedline: true,
+    ...(plan.proposal?.fingerprint ? { proposalFingerprint: plan.proposal.fingerprint } : {}),
+    redlineParentDirs: { canonical: canonicalDir, proposed: proposedDir },
+  };
+
+  if (diffRes.error === undefined && diffRes.status === 0 && diffOut.trim().length > 0) {
+    fs.writeFileSync(path.join(redlineDir, 'diff.tex'), diffOut, 'utf8');
+    return { ...job, ...(unavailableWarning ? { preflightWarning: unavailableWarning } : {}) };
+  }
+  const reason = diffErr || `exit ${diffRes.status ?? 1}`;
+  if (!opts.latexdiffBin) {
+    createNativeRedlineProject(canonicalDir, proposedDir, redlineDir, plan.rootTex);
+    return {
+      ...job,
+      preflightWarning: [
+        `latexdiff unavailable; used the built-in redline fallback: ${reason}`,
+        unavailableWarning,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    };
+  }
+  return {
+    ...job,
+    nonFatalError: `latexdiff failed (non-fatal): ${reason}`,
+    ...(unavailableWarning ? { preflightWarning: unavailableWarning } : {}),
+  };
+}
+
+type ProgressListener = RenderPdfOptions['onProgress'];
+
+function performStepSync(step: RenderIoStep, onProgress: ProgressListener): unknown {
+  if (step.kind === 'copyTree') {
+    const listing = listShadowTreeSync(step.srcRoot, step.options);
+    onProgress?.({ step: 'copying', done: 0, total: listing.files.length });
+    const unavailable = copyShadowTreeSync(step.srcRoot, step.dstRoot, listing, (done, total) =>
+      onProgress?.({ step: 'copying', done, total }),
+    );
+    return { unavailable, skippedDirs: listing.skippedDirs } satisfies CopyTreeOutcome;
+  }
+  onProgress?.({ step: 'comparing' });
+  const res = spawnSync(step.command, step.args, {
+    cwd: step.cwd,
+    encoding: 'utf8',
+    env: buildTexProcessEnv(),
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  return {
+    status: res.status,
+    stdout: res.stdout ?? '',
+    stderr: res.stderr ?? '',
+    ...(res.error ? { error: res.error.message } : {}),
+  } satisfies LatexdiffOutcome;
+}
+
+/** Carry out a build's file steps in order, on the calling thread. */
+function runRenderStepsSync<T>(steps: RenderSteps<T>, onProgress: ProgressListener): T {
+  let next = steps.next();
+  while (!next.done) {
+    let outcome: unknown;
+    try {
+      outcome = performStepSync(next.value, onProgress);
+    } catch (error) {
+      next = steps.throw(error);
+      continue;
+    }
+    next = steps.next(outcome);
+  }
+  return next.value;
+}
+
+interface AsyncStepContext {
+  signal?: AbortSignal;
+  onProgress: ProgressListener;
+  stallMs: number;
+}
+
+function runLatexdiffAsync(
+  step: Extract<RenderIoStep, { kind: 'latexdiff' }>,
+  signal?: AbortSignal,
+): Promise<LatexdiffOutcome> {
+  if (signal?.aborted) return Promise.reject(buildCancelledError());
+  return new Promise((resolve, reject) => {
+    const child = spawn(step.command, step.args, { cwd: step.cwd, env: buildTexProcessEnv() });
+    let stdout = '';
+    let stderr = '';
+    const onAbort = () => {
+      child.kill('SIGTERM');
+      reject(buildCancelledError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.on('error', (error) => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve({ status: null, stdout, stderr, error: error.message });
+    });
+    child.on('close', (code) => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve({ status: code, stdout, stderr });
+    });
+  });
+}
+
+async function performStepAsync(step: RenderIoStep, ctx: AsyncStepContext): Promise<unknown> {
+  if (step.kind === 'copyTree') {
+    const watch = { stallMs: ctx.stallMs, signal: ctx.signal, displayName: step.displayName };
+    const listing = await listShadowTree(step.srcRoot, { ...step.options, ...watch });
+    ctx.onProgress?.({ step: 'copying', done: 0, total: listing.files.length });
+    const unavailable = await copyShadowTree(step.srcRoot, step.dstRoot, listing, {
+      ...watch,
+      onCopied: (done, total) => ctx.onProgress?.({ step: 'copying', done, total }),
+    });
+    return { unavailable, skippedDirs: listing.skippedDirs } satisfies CopyTreeOutcome;
+  }
+  ctx.onProgress?.({ step: 'comparing' });
+  return runLatexdiffAsync(step, ctx.signal);
+}
+
+/** {@link runRenderStepsSync} without blocking: each step can be cancelled, and a copy that stalls stops the build. */
+async function runRenderStepsAsync<T>(steps: RenderSteps<T>, ctx: AsyncStepContext): Promise<T> {
+  let next = steps.next();
+  while (!next.done) {
+    let outcome: unknown;
+    try {
+      if (ctx.signal?.aborted) throw buildCancelledError();
+      outcome = await performStepAsync(next.value, ctx);
+    } catch (error) {
+      next = steps.throw(error);
+      continue;
+    }
+    next = steps.next(outcome);
+  }
+  return next.value;
 }
 
 function readBlgErrorSummary(shadowDir: string, baseName: string): string | undefined {
@@ -1526,6 +1587,7 @@ function finalizeRenderResult(
   durationMs: number,
   combinedOutput: string,
   extra: { cancelled?: boolean } = {},
+  onProgress?: ProgressListener,
 ): RenderPdfResult {
   const hasFreshPdf =
     !extra.cancelled &&
@@ -1546,9 +1608,18 @@ function finalizeRenderResult(
     neededUnavailable.length > 0
       ? `The PDF is incomplete: the build needed ${neededUnavailable.join(', ')}, which the storage provider could not download. Make the folder available offline (e.g. Google Drive "Available offline") and rebuild.`
       : undefined;
-  const buildNotes = [neededNote, job.preflightWarning, blgSummary].filter(Boolean).join('\n');
+  const missedSkipped = skippedDirsTheBuildNeeded(job, combinedOutput);
+  const skippedNote =
+    missedSkipped.length > 0
+      ? `The build looked for files in ${missedSkipped.join(', ')}, which PalimTeX leaves out of builds because it looks like a backup or render output folder. Move the files the document needs to another folder and rebuild.`
+      : undefined;
+  const buildNotes = [neededNote, skippedNote, job.preflightWarning, blgSummary]
+    .filter(Boolean)
+    .join('\n');
+  const skipped = job.skippedDirs.length > 0 ? { skippedDirs: job.skippedDirs } : {};
 
   if (hasFreshPdf) {
+    onProgress?.({ step: 'saving' });
     const hasSynctex = fs.existsSync(job.compiledSynctexPath);
     if (!job.useRenderFolder) {
       fs.mkdirSync(job.outputDir, { recursive: true });
@@ -1556,7 +1627,7 @@ function finalizeRenderResult(
       if (hasSynctex) fs.copyFileSync(job.compiledSynctexPath, job.finalSynctexPath);
     }
     const pdfBuildHash = sha256(fs.readFileSync(job.compiledPdfPath));
-    const hasWarnings = exitCode !== 0 || Boolean(job.preflightWarning);
+    const hasWarnings = exitCode !== 0 || Boolean(job.preflightWarning) || Boolean(skippedNote);
     let warningsSummary = hasWarnings ? buildNotes || enrichedLog.slice(-600).trim() : undefined;
     let archiveRecord:
       | {
@@ -1651,7 +1722,7 @@ function finalizeRenderResult(
         }
       }
     }
-    let pdfPath = job.finalPdfPath;
+    let pdfPath: string | undefined = job.finalPdfPath;
     let synctexPath = hasSynctex ? job.finalSynctexPath : undefined;
     if (job.useRenderFolder) {
       // Latest copy on top of the render folder (Original/Redline only); the viewer shows the
@@ -1671,9 +1742,29 @@ function finalizeRenderResult(
         const note = `Could not update the latest PDF copy: ${errorMessage(error)}`;
         warningsSummary = warningsSummary ? `${warningsSummary}\n${note}` : note;
       }
-      pdfPath = archiveRecord?.archivedPdfPath ?? latestCopy ?? job.compiledPdfPath;
-      synctexPath =
-        archiveRecord?.archivedSynctexPath ?? (hasSynctex ? job.compiledSynctexPath : undefined);
+      if (archiveRecord) {
+        pdfPath = archiveRecord.archivedPdfPath;
+        synctexPath = archiveRecord.archivedSynctexPath;
+      } else {
+        // No build record keeps this build's files, and its scratch folder is about to go: keep
+        // its PDF (unless the latest copy is it) and SyncTeX next to each other in palimtex/build.
+        try {
+          const kept = keepUnrecordedBuildOutput(job.projectRoot, projectRootTex, job.mode, {
+            pdfName: latestCopy ? path.basename(latestCopy) : `${job.baseName}.pdf`,
+            ...(latestCopy ? {} : { pdfPath: job.compiledPdfPath }),
+            ...(hasSynctex ? { synctexPath: job.compiledSynctexPath } : {}),
+          });
+          pdfPath = latestCopy ?? kept.pdfPath;
+          synctexPath = kept.synctexPath;
+        } catch (error) {
+          archiveFailure = `Could not keep the PDF: ${errorMessage(error)}`;
+          warningsSummary = warningsSummary
+            ? `${warningsSummary}\n${archiveFailure}`
+            : archiveFailure;
+          pdfPath = latestCopy;
+          synctexPath = undefined;
+        }
+      }
     }
     return {
       ...(archiveCleanup ? { archiveCleanup } : {}),
@@ -1687,7 +1778,7 @@ function finalizeRenderResult(
       outDir: job.outputDir,
       shadowDir: job.shadowDir,
       ...(job.timestamp ? { timestamp: job.timestamp } : {}),
-      pdfPath,
+      ...(pdfPath ? { pdfPath } : {}),
       ...(synctexPath ? { synctexPath } : {}),
       pdfBuildHash,
       ...(archiveRecord ?? {}),
@@ -1696,6 +1787,7 @@ function finalizeRenderResult(
       ...(warningsSummary ? { warningsSummary } : {}),
       logTail: `${enrichedLog}${archiveFailure ? `\n${archiveFailure}` : ''}`.slice(-1600),
       ...(job.isRedline ? { isRedline: true } : {}),
+      ...skipped,
     };
   }
 
@@ -1716,19 +1808,33 @@ function finalizeRenderResult(
     logTail: enrichedLog.slice(-1600),
     ...(extra.cancelled ? { cancelled: true } : {}),
     ...(job.isRedline ? { nonFatal: true, isRedline: true } : {}),
+    ...skipped,
   };
+}
+
+/** Skipped folders (project-relative) that TeX reported files missing from. */
+function skippedDirsTheBuildNeeded(job: PreparedRenderJob, output: string): string[] {
+  const missingLines = output
+    .split(/\r?\n/)
+    .filter((line) => /not found|couldn't open|can't find|No file/i.test(line));
+  return job.skippedDirs.filter((dir) => {
+    const fromCompile = toPosix(
+      path.relative(job.compileRoot, path.join(job.projectRoot, ...dir.split('/'))),
+    );
+    return missingLines.some((line) => toPosix(line).includes(`${fromCompile}/`));
+  });
 }
 
 const NO_REDLINE_CHANGES_MESSAGE =
   'No pending changes: the Redline would match the Original, so it was not compiled.';
 
 /** Result for a Redline request without pending changes; drops a stale top-level copy. */
-function noRedlineChangesResult(job: PreparedRenderJob): RenderPdfResult {
+function noRedlineChangesResult(plan: RenderPlan): RenderPdfResult {
   let note = NO_REDLINE_CHANGES_MESSAGE;
-  if (job.useRenderFolder) {
+  if (plan.useRenderFolder) {
     try {
-      pruneStaleRedlineCopies(job.projectRoot, {
-        roots: [{ compileRoot: job.compileRoot, rootTex: job.rootTex }],
+      pruneStaleRedlineCopies(plan.projectRoot, {
+        roots: [{ compileRoot: plan.compileRoot, rootTex: plan.rootTex }],
       });
     } catch (error) {
       note = `${note} Could not tidy the old Redline copy: ${errorMessage(error)}`;
@@ -1737,12 +1843,12 @@ function noRedlineChangesResult(job: PreparedRenderJob): RenderPdfResult {
   return {
     ok: false,
     hasWarnings: false,
-    compileRoot: job.compileRoot,
-    rootTex: job.rootTex,
-    mode: job.mode,
-    engine: job.engine,
-    outputDir: job.outputDir,
-    outDir: job.outputDir,
+    compileRoot: plan.compileRoot,
+    rootTex: plan.rootTex,
+    mode: plan.mode,
+    engine: plan.engine,
+    outputDir: plan.outputDir,
+    outDir: plan.outputDir,
     exitCode: 0,
     durationMs: 0,
     logTail: note,
@@ -1752,78 +1858,149 @@ function noRedlineChangesResult(job: PreparedRenderJob): RenderPdfResult {
   };
 }
 
+/** Result for a build cancelled before TeX ran: nothing was compiled or recorded. */
+function cancelledRenderResult(plan: RenderPlan): RenderPdfResult {
+  return {
+    ok: false,
+    hasWarnings: true,
+    compileRoot: plan.compileRoot,
+    rootTex: plan.rootTex,
+    mode: plan.mode,
+    engine: plan.engine,
+    outputDir: plan.outputDir,
+    outDir: plan.outputDir,
+    exitCode: 1,
+    durationMs: 0,
+    logTail: 'Build cancelled.',
+    cancelled: true,
+    ...(plan.mode === 'redline' ? { nonFatal: true, isRedline: true } : {}),
+  };
+}
+
 /**
  * In automatic cleanup mode, remove archived PDFs the keep rules no longer protect (e.g. older
- * identical copies). Returns what was removed, if anything.
+ * identical copies) and scratch folders builds left behind. Returns what was removed, if anything.
  */
 function cleanUpArchiveAfterRender(
   projectRoot: string,
   actor: EventActor,
 ): RenderPdfResult['archiveCleanup'] {
   if (ensureProjectIdentity(projectRoot).retention!.cleanup !== 'automatic') return undefined;
-  if (planPdfArchiveCleanup(projectRoot).eligibleBuilds.length === 0) return undefined;
+  const plan = planPdfArchiveCleanup(projectRoot);
+  if (plan.eligibleBuilds.length === 0 && plan.leftoverWorkFolders.length === 0) return undefined;
   const result = cleanupPdfArchive(projectRoot, actor);
-  return result.removedBuildIds.length > 0
-    ? { removedBuildIds: result.removedBuildIds, removedBytes: result.removedBytes }
-    : undefined;
+  const removedWork = result.removedWorkFolders.length > 0;
+  if (result.removedBuildIds.length === 0 && !removedWork) return undefined;
+  return {
+    removedBuildIds: result.removedBuildIds,
+    removedBytes: result.removedBytes,
+    ...(removedWork
+      ? { removedWorkFolders: result.removedWorkFolders, removedWorkBytes: result.removedWorkBytes }
+      : {}),
+  };
 }
 
 /**
  * Compile canonical, proposed, or redline shadow manuscript to PDF + SyncTeX synchronously (for CLI).
+ * The build compiles in its own scratch folder, removed afterwards.
  */
 export function renderPdf(projectRoot: string, opts: RenderPdfOptions = {}): RenderPdfResult {
-  const job = prepareRenderJob(projectRoot, opts);
-  if (job.noRedlineChanges) return noRedlineChangesResult(job);
-  if (job.nonFatalError) {
-    return finalizeRenderResult(job, 1, 0, job.nonFatalError);
+  const plan = planRenderJob(projectRoot, opts);
+  if (plan.noRedlineChanges) return noRedlineChangesResult(plan);
+  const job = runRenderStepsSync(populateRenderJob(plan, opts), opts.onProgress);
+  try {
+    if (job.nonFatalError) {
+      return finalizeRenderResult(job, 1, 0, job.nonFatalError);
+    }
+    opts.onProgress?.({ step: 'compiling', engine: job.engine, workDir: job.shadowDir });
+    const t0 = performance.now();
+    const res = runLatexCompileSync({
+      cwd: job.shadowDir,
+      targetTex: job.isRedline ? 'diff.tex' : job.rootTex,
+      baseName: job.baseName,
+      engine: job.engine,
+      primary: { command: job.command, args: job.args },
+      allowEngineFallback: !opts.customCommand,
+      env: buildTexProcessEnv(),
+    });
+    const durationMs = Math.round(performance.now() - t0);
+    return finalizeRenderResult(job, res.exitCode, durationMs, res.output, {}, opts.onProgress);
+  } finally {
+    removeBuildJobDir(job.jobDir);
   }
-  const t0 = performance.now();
-  const res = runLatexCompileSync({
-    cwd: job.shadowDir,
-    targetTex: job.isRedline ? 'diff.tex' : job.rootTex,
-    baseName: job.baseName,
-    engine: job.engine,
-    primary: { command: job.command, args: job.args },
-    allowEngineFallback: !opts.customCommand,
-    env: buildTexProcessEnv(),
-  });
-  const durationMs = Math.round(performance.now() - t0);
-  return finalizeRenderResult(job, res.exitCode, durationMs, res.output);
 }
 
 /**
- * Compile canonical, proposed, or redline shadow manuscript to PDF + SyncTeX asynchronously (for Extension Host).
+ * Compile canonical, proposed, or redline shadow manuscript to PDF + SyncTeX asynchronously (for
+ * Extension Host): copying, latexdiff and TeX never block the caller's thread, report their steps
+ * through `onProgress`, and stop on `signal` (killing latexmk and the programs it started). A
+ * cancelled build records nothing. The scratch folder is removed afterwards.
  */
-export function renderPdfAsync(
+export async function renderPdfAsync(
   projectRoot: string,
   opts: RenderPdfOptions = {},
 ): Promise<RenderPdfResult> {
-  const job = prepareRenderJob(projectRoot, opts);
-  if (job.noRedlineChanges) return Promise.resolve(noRedlineChangesResult(job));
-  if (job.nonFatalError) {
-    return Promise.resolve(finalizeRenderResult(job, 1, 0, job.nonFatalError));
+  const plan = planRenderJob(projectRoot, opts);
+  if (plan.noRedlineChanges) return noRedlineChangesResult(plan);
+  let job: PreparedRenderJob;
+  try {
+    job = await runRenderStepsAsync(populateRenderJob(plan, opts), {
+      ...(opts.signal ? { signal: opts.signal } : {}),
+      onProgress: opts.onProgress,
+      stallMs: opts.copyStallTimeoutMs ?? DEFAULT_COPY_STALL_MS,
+    });
+  } catch (error) {
+    if (isBuildCancelled(error)) return cancelledRenderResult(plan);
+    throw error;
   }
-  if (opts.signal?.aborted) {
-    return Promise.resolve(finalizeRenderResult(job, 1, 0, 'Build cancelled', { cancelled: true }));
-  }
-
-  const t0 = performance.now();
-  return runLatexCompile({
-    cwd: job.shadowDir,
-    targetTex: job.isRedline ? 'diff.tex' : job.rootTex,
-    baseName: job.baseName,
-    engine: job.engine,
-    primary: { command: job.command, args: job.args },
-    allowEngineFallback: !opts.customCommand,
-    signal: opts.signal,
-    env: buildTexProcessEnv(),
-  }).then((result) =>
-    finalizeRenderResult(
+  try {
+    if (job.nonFatalError) {
+      return finalizeRenderResult(job, 1, 0, job.nonFatalError);
+    }
+    if (opts.signal?.aborted) {
+      return finalizeRenderResult(job, 1, 0, 'Build cancelled', { cancelled: true });
+    }
+    let pass: number | undefined;
+    const progress = (tool?: string) =>
+      opts.onProgress?.({
+        step: 'compiling',
+        engine: job.engine,
+        workDir: job.shadowDir,
+        ...(pass !== undefined ? { pass } : {}),
+        ...(tool ? { tool } : {}),
+      });
+    progress();
+    const t0 = performance.now();
+    const result = await runLatexCompile({
+      cwd: job.shadowDir,
+      targetTex: job.isRedline ? 'diff.tex' : job.rootTex,
+      baseName: job.baseName,
+      engine: job.engine,
+      primary: { command: job.command, args: job.args },
+      allowEngineFallback: !opts.customCommand,
+      signal: opts.signal,
+      env: buildTexProcessEnv(),
+      onRun: (run) => {
+        // latexmk's own rules: TeX passes count up; other tools (bibtex, biber) are named.
+        if (/latex$/i.test(run.tool)) {
+          pass = run.pass;
+          progress();
+        } else {
+          progress(run.tool);
+        }
+      },
+    });
+    // A cancel that arrives as TeX finishes still records nothing.
+    const cancelled = result.cancelled === true || opts.signal?.aborted === true;
+    return finalizeRenderResult(
       job,
       result.exitCode,
       Math.round(performance.now() - t0),
       result.output,
-      result.cancelled ? { cancelled: true } : {},
-    ),
-  );
+      cancelled ? { cancelled: true } : {},
+      opts.onProgress,
+    );
+  } finally {
+    await removeBuildJobDirAsync(job.jobDir);
+  }
 }

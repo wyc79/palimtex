@@ -9,12 +9,14 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  type RenderProgress,
   hasPendingRedlineChanges,
   initProject,
   listPdfBuilds,
   makeOp,
   proposeRevisions,
   renderPdf,
+  renderPdfAsync,
   setProjectRoots,
   verifyProject,
 } from '@palimtex/core';
@@ -27,10 +29,21 @@ import {
  */
 const MARKER = 'cloud-only';
 const failCode = vi.hoisted(() => ({ value: 'ECANCELED' }));
+/**
+ * Every file a build starts to copy, and a hook called as an asynchronous copy starts. Asynchronous
+ * copies (VS Code) of a file named `stalled-…` never deliver data, like a write stuck in a
+ * synced folder; `slow-…` files deliver 1 KB every 50 ms.
+ */
+const fsLog = vi.hoisted(() => ({
+  copied: [] as string[],
+  onStream: undefined as ((src: string) => void) | undefined,
+}));
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
+  const { Readable } = await import('node:stream');
   const copyFileSync: typeof actual.copyFileSync = (src, dst, mode) => {
+    fsLog.copied.push(String(src));
     if (String(src).includes('cloud-only')) {
       actual.writeFileSync(dst, '');
       throw Object.assign(new Error(`${failCode.value}: operation canceled, copyfile`), {
@@ -39,7 +52,33 @@ vi.mock('node:fs', async (importOriginal) => {
     }
     actual.copyFileSync(src, dst, mode);
   };
-  return { ...actual, copyFileSync };
+  const createReadStream = ((src: string, options?: unknown) => {
+    const name = String(src);
+    fsLog.copied.push(name);
+    fsLog.onStream?.(name);
+    if (name.includes('stalled-')) return new Readable({ read() {} });
+    if (name.includes('slow-')) {
+      let chunks = 0;
+      return new Readable({
+        read() {
+          setTimeout(() => this.push(chunks++ < 100 ? 'x'.repeat(1024) : null), 50);
+        },
+      });
+    }
+    if (name.includes('cloud-only')) {
+      const failing = new Readable({ read() {} });
+      setImmediate(() =>
+        failing.destroy(
+          Object.assign(new Error(`${failCode.value}: operation canceled, read`), {
+            code: failCode.value,
+          }),
+        ),
+      );
+      return failing;
+    }
+    return actual.createReadStream(src, options as Parameters<typeof actual.createReadStream>[1]);
+  }) as typeof actual.createReadStream;
+  return { ...actual, copyFileSync, createReadStream };
 });
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
@@ -50,6 +89,8 @@ const tempDirs: string[] = [];
 
 afterEach(() => {
   failCode.value = 'ECANCELED';
+  fsLog.copied = [];
+  fsLog.onStream = undefined;
   while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
@@ -79,6 +120,7 @@ function makePlaceholder(dir: string, rel: string): string {
 }
 
 describe('KF-O1 "ECANCELED: operation canceled, copyfile …/backup/…tex -> …/palimtex/build/…"', () => {
+  // Since D3 (2026-12-01) builds leave backup folders out, so their placeholders are never read.
   it.each([
     [
       'v1: an old backup .tex (the original report)',
@@ -91,6 +133,21 @@ describe('KF-O1 "ECANCELED: operation canceled, copyfile …/backup/…tex -> �
       'src/backup_old/2019/notes.tex',
       'ECANCELED',
     ],
+  ])(
+    '%s is never read: the backup folder is left out of the build and named',
+    (_label, rel, code) => {
+      const dir = project();
+      failCode.value = code;
+      const placeholder = makePlaceholder(dir, rel);
+      const result = renderPdf(dir, { mode: 'canonical' });
+      expect(result.ok).toBe(true);
+      expect(result.skippedDirs).toContain('src/backup_old');
+      expect(fsLog.copied.filter((src) => src.includes(placeholder))).toEqual([]);
+    },
+    120000,
+  );
+
+  it.each([
     ['v4: an unused .bib file', 'src/extra.bib', 'ECANCELED'],
     ['v5: an unused image', 'src/figures/unused/old_plot.png', 'EDEADLK'],
   ])(
@@ -111,12 +168,14 @@ describe('KF-O1 "ECANCELED: operation canceled, copyfile …/backup/…tex -> �
     const placeholder = makePlaceholder(dir, 'src/backup_old/discussion_old.tex');
     const result = renderPdf(dir, { mode: 'canonical', rootTex: SUPP });
     expect(result.ok).toBe(true);
-    expect(result.warningsSummary).toContain(placeholder);
+    expect(result.skippedDirs).toContain('src/backup_old');
+    expect(fsLog.copied.filter((src) => src.includes(placeholder))).toEqual([]);
   }, 120000);
 
   it('v7: verify --compile reports the skipped file as a warning, not an error', () => {
     const dir = project();
-    const placeholder = makePlaceholder(dir, 'src/backup_old/discussion_old.tex');
+    // Outside a backup folder, which verify leaves out too (D3).
+    const placeholder = makePlaceholder(dir, 'src/extra.bib');
     const report = verifyProject(dir, { shadowCompile: true, rootTex: MAIN });
     expect(report.summary.shadowCompile?.ok).toBe(true);
     const finding = report.findings.find((f) => f.code === 'CLOUD_FILES_UNAVAILABLE');
@@ -142,6 +201,13 @@ describe('KF-O1 "ECANCELED: operation canceled, copyfile …/backup/…tex -> �
     expect(result.warningsSummary).toContain(
       `The PDF is incomplete: the build needed src/figures/main/${MARKER}-diagram.png`,
     );
+  }, 120000);
+  it('v9: the VS Code render (copying without blocking) skips and reports a placeholder too', async () => {
+    const dir = project();
+    const placeholder = makePlaceholder(dir, 'src/extra.bib');
+    const result = await renderPdfAsync(dir, { mode: 'canonical' });
+    expect(result.ok).toBe(true);
+    expect(result.warningsSummary).toContain(placeholder);
   }, 120000);
 });
 
@@ -234,4 +300,92 @@ describe('KF-O4 "the Redline PDF should only render when there are changes in Do
     suggest(dir, 'src/sections/findings.tex', 'shortened', 'shortened');
     expect(pending(dir, 'article.tex')).toBe(false);
   });
+});
+
+describe('KF-D3 "Rendering canonical PDF (…)… stuck" (a copy into a synced folder never finished)', () => {
+  const workJobs = (dir: string): string[] => {
+    const work = path.join(dir, 'palimtex', 'build', 'work');
+    return fs.existsSync(work) ? fs.readdirSync(work) : [];
+  };
+  const addFile = (dir: string, rel: string, text = 'x\n') => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  };
+
+  it('v1: a copy that stalls stops the render after the timeout, names the file, and leaves nothing', async () => {
+    const dir = project();
+    addFile(dir, 'src/figures/main/stalled-plot.pdf');
+    // The extension host keeps running meanwhile (the old copy blocked it for good).
+    let ticks = 0;
+    const ticker = setInterval(() => (ticks += 1), 20);
+    try {
+      await expect(
+        renderPdfAsync(dir, { mode: 'canonical', copyStallTimeoutMs: 1000 }),
+      ).rejects.toMatchObject({
+        code: 'COPY_STALLED',
+        message: expect.stringContaining('src/figures/main/stalled-plot.pdf'),
+      });
+    } finally {
+      clearInterval(ticker);
+    }
+    expect(ticks).toBeGreaterThan(10);
+    expect(listPdfBuilds(dir)).toEqual([]);
+    expect(workJobs(dir)).toEqual([]);
+  }, 60000);
+
+  it('v2: Cancel while files are copying stops at once and leaves nothing', async () => {
+    const dir = project();
+    addFile(dir, 'src/figures/main/slow-plot.pdf');
+    const controller = new AbortController();
+    fsLog.onStream = (src) => {
+      if (src.includes('slow-')) setTimeout(() => controller.abort(), 100);
+    };
+    const started = Date.now();
+    const result = await renderPdfAsync(dir, { mode: 'canonical', signal: controller.signal });
+    expect(result.cancelled).toBe(true);
+    // The slow file alone takes 5 s to copy.
+    expect(Date.now() - started).toBeLessThan(4000);
+    expect(listPdfBuilds(dir)).toEqual([]);
+    expect(workJobs(dir)).toEqual([]);
+  }, 60000);
+
+  it('v3: only what can matter is copied: backups and render output are left out and named', () => {
+    const dir = project();
+    addFile(dir, 'src/backup_v15/article.tex');
+    addFile(dir, 'src/old/notes.tex');
+    addFile(dir, 'src/rendered_main/article.pdf', '%PDF-1.4\n%%EOF\n');
+    // Kept: a style in a subfolder and a PDF figure.
+    addFile(dir, 'src/styles/extra.sty');
+    addFile(dir, 'src/figures/main/plot.pdf', '%PDF-1.4\n%%EOF\n');
+    let tree: string[] = [];
+    const result = renderPdf(dir, {
+      mode: 'canonical',
+      onProgress: (p: RenderProgress) => {
+        if (p.step === 'compiling') {
+          tree = (fs.readdirSync(p.workDir, { recursive: true }) as string[]).map((rel) =>
+            rel.split(path.sep).join('/'),
+          );
+        }
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(result.skippedDirs?.sort()).toEqual([
+      'src/backup_old',
+      'src/backup_v15',
+      'src/old',
+      'src/rendered_main',
+    ]);
+    expect(tree).toEqual(expect.arrayContaining(['styles/extra.sty', 'figures/main/plot.pdf']));
+    expect(tree.filter((rel) => /^(backup_|old|rendered_)/.test(rel))).toEqual([]);
+  }, 120000);
+
+  it('v4: a file the document needs from a left-out folder is named in the warning', () => {
+    const dir = project();
+    addFile(dir, 'src/archive/extra-table.tex', 'An extra table.\n');
+    const approach = path.join(dir, 'src', 'sections', 'approach.tex');
+    fs.appendFileSync(approach, '\n\\input{archive/extra-table}\n');
+    const result = renderPdf(dir, { mode: 'canonical' });
+    expect(result.hasWarnings).toBe(true);
+    expect(result.warningsSummary).toContain('The build looked for files in src/archive');
+  }, 120000);
 });

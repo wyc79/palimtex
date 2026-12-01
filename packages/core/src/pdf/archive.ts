@@ -20,6 +20,11 @@ import {
 } from '../project/index.js';
 import { computeProposalFingerprint } from '../revisions/index.js';
 import {
+  type LeftoverBuildFolder,
+  listLeftoverBuildFolders,
+  removeLeftoverBuildFolders,
+} from '../project/scratch.js';
+import {
   computeBuildInputInventory,
   computeSourceSnapshotIdentity,
   computeSourceStateHashForInputs,
@@ -164,6 +169,9 @@ export interface PdfArchiveCleanupPlan {
   eligibleBuilds: PdfArchiveCleanupItem[];
   protectedBuilds: PdfArchiveCleanupItem[];
   eligibleBytes: number;
+  /** Scratch folders of builds that stopped (or older versions kept); cleanup removes them. */
+  leftoverWorkFolders: LeftoverBuildFolder[];
+  leftoverWorkBytes: number;
 }
 
 export interface PdfArchiveCleanupOptions {
@@ -178,6 +186,9 @@ export interface PdfArchiveCleanupResult {
   removedBuildIds: string[];
   removedSnapshotIds: string[];
   removedBytes: number;
+  /** Leftover scratch folders removed (see `PdfArchiveCleanupPlan.leftoverWorkFolders`). */
+  removedWorkFolders: string[];
+  removedWorkBytes: number;
   skippedBuilds: PdfArchiveCleanupItem[];
   forcedImpact: PdfArchiveCleanupItem[];
 }
@@ -298,6 +309,44 @@ export function readPdfBuildPointer(
   } catch {
     return null;
   }
+}
+
+/**
+ * Keep the files of a build no record holds (a document that keeps only its latest PDF, a build
+ * with errors, a skipped or failed publication) once its scratch folder is removed: one folder per
+ * document and build type in `palimtex/build/latest/`, replaced by the next such build. The SyncTeX
+ * file is named after the PDF it belongs to (`pdfName`) so SyncTeX finds it. Returns where they are.
+ */
+export function keepUnrecordedBuildOutput(
+  root: string,
+  projectRootTex: string,
+  buildType: PdfBuildType,
+  input: { pdfName: string; pdfPath?: string; synctexPath?: string },
+): { pdfPath?: string; synctexPath?: string } {
+  const absRoot = path.resolve(root);
+  const dir = path.join(absRoot, 'palimtex', 'build', 'latest', rootKey(projectRootTex), buildType);
+  const stem = path.basename(input.pdfName).replace(/\.pdf$/i, '');
+  const targets = {
+    pdf: path.join(dir, `${stem}.pdf`),
+    synctex: path.join(dir, `${stem}.synctex.gz`),
+  };
+  fs.mkdirSync(dir, { recursive: true });
+  const kept: { pdfPath?: string; synctexPath?: string } = {};
+  if (input.pdfPath) {
+    writeFileAtomicSync(targets.pdf, fs.readFileSync(input.pdfPath));
+    kept.pdfPath = targets.pdf;
+  }
+  if (input.synctexPath) {
+    writeFileAtomicSync(targets.synctex, fs.readFileSync(input.synctexPath));
+    kept.synctexPath = targets.synctex;
+  }
+  const keep = new Set(
+    [kept.pdfPath, kept.synctexPath].filter(Boolean).map((file) => path.basename(file!)),
+  );
+  for (const entry of fs.readdirSync(dir)) {
+    if (!keep.has(entry)) fs.rmSync(path.join(dir, entry), { recursive: true, force: true });
+  }
+  return kept;
 }
 
 function writeJournal(root: string, journal: PublicationJournal): void {
@@ -1088,6 +1137,7 @@ function buildPdfArchiveCleanupPlan(
   events: PalimtexEvent[],
   config: PalimtexConfig,
   leases: ViewerLease[],
+  leftoverWorkFolders: LeftoverBuildFolder[],
 ): PdfArchiveCleanupPlan {
   const nowMs = Date.parse(now);
   const builds = [...state.pdfBuilds.values()];
@@ -1221,6 +1271,8 @@ function buildPdfArchiveCleanupPlan(
     eligibleBuilds,
     protectedBuilds: items.filter((item) => item.reasons.length > 0),
     eligibleBytes: eligibleBuilds.reduce((sum, item) => sum + item.bytes, 0),
+    leftoverWorkFolders,
+    leftoverWorkBytes: leftoverWorkFolders.reduce((sum, folder) => sum + folder.bytes, 0),
   };
 }
 
@@ -1239,6 +1291,7 @@ export function planPdfArchiveCleanup(
     events,
     config,
     readViewerLeases(absRoot),
+    listLeftoverBuildFolders(absRoot),
   );
 }
 
@@ -1395,6 +1448,7 @@ export function cleanupPdfArchive(
         bytes: number;
       }> = [];
 
+      const leftovers = listLeftoverBuildFolders(absRoot);
       transact(absRoot, actor, (state) => {
         const events = readEvents(absRoot).events;
         plan = buildPdfArchiveCleanupPlan(
@@ -1404,6 +1458,7 @@ export function cleanupPdfArchive(
           events,
           ensureProjectIdentity(absRoot),
           readViewerLeases(absRoot),
+          leftovers,
         );
         const planById = new Map(plan.builds.map((item) => [item.buildId, item]));
         const drafts: Array<{
@@ -1476,16 +1531,22 @@ export function cleanupPdfArchive(
           events,
           ensureProjectIdentity(absRoot),
           readViewerLeases(absRoot),
+          [],
         );
         const protectedIds = new Set(snapshotPlan.protectedBuilds.map((item) => item.buildId));
         removedSnapshotIds = cleanOrphanedSnapshots(absRoot, protectedIds);
         return [];
       });
+      // Scratch folders builds left behind; checked again here, so a build started meanwhile
+      // keeps its folder.
+      const removedWork = removeLeftoverBuildFolders(absRoot);
       return {
         plan,
         removedBuildIds: removedBuildIds.sort(),
         removedSnapshotIds,
         removedBytes,
+        removedWorkFolders: removedWork.map((folder) => folder.path),
+        removedWorkBytes: removedWork.reduce((sum, folder) => sum + folder.bytes, 0),
         skippedBuilds,
         forcedImpact,
       };
@@ -1564,6 +1625,7 @@ export function listPdfBuildSummaries(
     events,
     config,
     readViewerLeases(absRoot),
+    [],
   );
   const reasonsByBuild = new Map(plan.builds.map((item) => [item.buildId, item.reasons]));
   const annotations = countAnnotationsByBuild(state);
@@ -1579,8 +1641,17 @@ export function listPdfBuildSummaries(
 export function getPdfBuildStatus(root: string, buildId: string): PdfBuildStatus {
   const absRoot = path.resolve(root);
   const build = requireBuild(absRoot, buildId);
-  const state = projectState(readEvents(absRoot).events);
-  const planItem = planPdfArchiveCleanup(absRoot).builds.find((item) => item.buildId === buildId)!;
+  const { events } = readEvents(absRoot);
+  const state = projectState(events);
+  const planItem = buildPdfArchiveCleanupPlan(
+    absRoot,
+    normalizeNow(),
+    state,
+    events,
+    ensureProjectIdentity(absRoot),
+    readViewerLeases(absRoot),
+    [],
+  ).builds.find((item) => item.buildId === buildId)!;
   const annotationCount = countAnnotationsByBuild(state).get(buildId) ?? 0;
   const currentProposalFingerprint = computeProposalFingerprint(state.revisions.values());
   const matchesCurrentProposal =

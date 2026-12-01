@@ -13,9 +13,10 @@ PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/` (
 
 - `index.ts`: Node entry; `SCHEMA_VERSION`, `EXIT_CODES`, `ok` and `fail` envelopes; re-exports every module below
 - `browser.ts`: browser entry (`@palimtex/core/browser`) for webviews; source ops, PDF text utils, LaTeX command parsers, the comment strippers, the status tests, `anchorSpan` and the format helpers below
-- `events/index.ts`: hash-chained event log (single or per-user streams), lock, state projection, IDs; `readEvents`, `verifyChain`, `withEventLock`, `transact`, `projectState`, `createInitialState`, `nextId`, `resolveHistoryMode`, `LockError`, `EventLogError`
+- `events/index.ts`: hash-chained event log (single or per-user streams), lock, state projection, IDs; `readEvents`, `verifyChain`, `withEventLock`, `transact`, `projectState`, `createInitialState`, `nextId`, `resolveHistoryMode`, `isProcessAlive`, `LockError`, `EventLogError`
 - `project/index.ts`: project root and root-file discovery, include graph, config, init; `findProjectRoot`, `discoverRootTex`, `buildTexGraph`, `initProject`, `hasProjectConfig`, `readProjectConfig`, `ensureProjectIdentity`, `consolidateNestedPalimtex`, `ProjectError`, `PROJECT_SKIP_DIRS` (folders every project walk skips)
 - `project/roots.ts`: main and supplement root documents in config, and the one resolver of a file's root document (`findRootTexForFile`: configured roots, then `% !TEX root`, then heuristics); `scanRootCandidates`, `listProjectRoots`, `getProjectRootConfig`, `setProjectRoots`, `updateProjectRoot`, `isBackupLikeDir`, `hasDocumentClass`, `texRootMagicComment`
+- `project/scratch.ts`: where builds compile (`palimtex/build/work/<job>` in a local project, the system temp folder for a cloud-synced one) and the scratch folders builds left behind; `isCloudSyncedPath` (also sessions' staging default), `buildScratchRoot`, `createBuildJobDir`, `removeBuildJobDir`, `listLeftoverBuildFolders`, `removeLeftoverBuildFolders`
 - `project/strip-comments.ts`: browser-safe `%` comment removal; `stripComments` (one line), `stripCommentsFromText` (whole file or block), `blankCommentsInText` (keeps offsets)
 - `source/index.ts`: re-exports the three browser-safe modules below
 - `source/partition.ts`: lossless contiguous block scanner; `partition`, `Block`, `BlockKind`
@@ -32,11 +33,10 @@ PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/` (
 - `latex/commands.ts`: pure (browser-safe) LaTeX and BibTeX parsing, formatting, search; the one balanced-delimiter scanner `findBalanced`, `findIncludeGraphics`, `parseGraphicsPaths`, `parseBibtexEntries`, `parseCitationCommand`, `formatCitationCommand`, `parseReferenceCommand`, `formatReferenceCommand`, `formatCitationDisplay`, `searchBibEntries`, `searchLabelEntries`, `skipWs`
 - `latex/index.ts`: project-wide bibliography, label and package index; `buildLatexProjectIndex`, `discoverProjectBibliography`, `discoverProjectLabels`, `detectLatexPackages`, `graphicsTargetMatches`
 - `latex/connect-bib.ts`: `connectBibliographyFiles` (proposes the bibliography command edit, records bib files on a root)
-- `verify/index.ts`: deterministic checks (cite, ref, asset, malformed) and canonical, proposed and redline shadow compiles; `verifyProject`, `renderPdf`, `renderPdfAsync`, `detectLatexEngine`, `sanitizeLatexArgs`
-- `verify/latex-runner.ts`: runs latexmk, falling back to direct engine passes; `runLatexCompileSync`, `runLatexCompile`
-- `util/hash.ts`: `sha256` (Node crypto)
-- `util/sha256-pure.ts`: `sha256Pure`, SHA-256 without Node built-ins, for browser-safe code
-- `util/canonical-json.ts`: `canonicalJson` (sorted-key JSON for hashing)
+- `verify/index.ts`: deterministic checks (cite, ref, asset, malformed) and canonical, proposed and redline shadow compiles in a scratch folder removed afterwards (one step pipeline: `renderPdf` runs it on the calling thread, `renderPdfAsync` without blocking, with `onProgress` steps and cancel); `verifyProject`, `renderPdf`, `renderPdfAsync`, `RenderProgress`, `detectLatexEngine`, `sanitizeLatexArgs`
+- `verify/shadow-tree.ts`: what a build copies (no backup-like or render output folders, named in `skippedDirs`) and the copy itself, synchronous or not blocking with a stall timeout and cancel; `listShadowTreeSync`, `listShadowTree`, `copyShadowTreeSync`, `copyShadowTree`, `BuildCopyError`, `DEFAULT_COPY_STALL_MS`
+- `verify/latex-runner.ts`: runs latexmk, falling back to direct engine passes; async runs report each run (`onRun`) and cancel kills the whole process tree; `runLatexCompileSync`, `runLatexCompile`
+- `util/hash.ts`, `util/sha256-pure.ts`, `util/canonical-json.ts`: hashing; `sha256` (Node crypto), `sha256Pure` (no Node built-ins, for browser-safe code), `canonicalJson` (sorted-key JSON for hashing)
 - `util/atomic-file.ts`: the one atomic writer, `writeFileAtomicSync` (temp file, fsync, rename with Windows retry), plus `renameWithWindowsRetrySync`, `sleepSync`
 - `util/paths.ts`: the shared path helpers; `toPosix`, `isContained`, `fromProjectRel`, `resolveInsideRoot` (symlink-safe, caller supplies the error), `readFileInsideRoot` (reads a project file, or says why not), `stagedAssetPath`
 - `util/format.ts`: browser-safe text for people, also used by the CLI, extension and webviews; `formatBytes`, `plural`, `errorMessage`

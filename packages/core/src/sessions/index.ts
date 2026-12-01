@@ -7,6 +7,7 @@ import { EXIT_CODES, type ExitCode } from '../index.js';
 import { PROJECT_SKIP_DIRS } from '../project/index.js';
 import { findIncludeGraphics, graphicsTargetMatches } from '../latex/index.js';
 import { isBackupLikeDir, listProjectRoots } from '../project/roots.js';
+import { isCloudSyncedPath } from '../project/scratch.js';
 import {
   type AssetOp,
   type Revision,
@@ -163,12 +164,9 @@ function copyFileCoW(src: string, dst: string, binary: boolean): void {
   fs.copyFileSync(src, dst);
 }
 
-const CLOUD_PATH_RE =
-  /\/Library\/CloudStorage\/|\/(Google ?Drive|GoogleDrive[^/]*|Dropbox[^/]*|OneDrive[^/]*|iCloud Drive|Box|Box Sync)\/|\/Mobile Documents\/com~apple~CloudDocs\//i;
-
 /** Cloud-synced projects stage in the system temp folder so the copy is not uploaded. */
 export function defaultStagingLocation(absRoot: string): 'project' | 'temp' {
-  return CLOUD_PATH_RE.test(`${toPosix(path.resolve(absRoot))}/`) ? 'temp' : 'project';
+  return isCloudSyncedPath(absRoot) ? 'temp' : 'project';
 }
 
 /** The root documents' folders (whole project when a root sits at the top) and root PDFs. */

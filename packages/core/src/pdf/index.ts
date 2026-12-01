@@ -3,6 +3,7 @@ export {
   cleanupPdfArchive,
   getPdfArchiveStats,
   getPdfBuildStatus,
+  keepUnrecordedBuildOutput,
   listPdfBuildSummaries,
   planPdfArchiveCleanup,
   publishPdfBuild,

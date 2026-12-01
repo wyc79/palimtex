@@ -239,6 +239,32 @@ function safeRealpath(p: string): string {
   }
 }
 
+/** Layouts of the folders builds compile in, newest first: each match ends at the folder. */
+const SCRATCH_LAYOUTS: Array<{ re: RegExp; mode: number }> = [
+  // In the project: palimtex/build/work/<job>/<mode>/
+  { re: /^(.*\/palimtex\/build\/work\/[^/]+\/([^/]+))\//, mode: 2 },
+  // In the system temp folder (cloud-synced projects): palimtex-build/<project>/<job>/<mode>/
+  { re: /^(.*\/palimtex-build\/[^/]+\/[^/]+\/([^/]+))\//, mode: 2 },
+  // Older versions: palimtex/build/<mode>/ and palimtex/build/shadow-<mode>/
+  { re: /^(.*\/palimtex\/build\/((?:shadow-)?[^/]+))\//, mode: 2 },
+];
+
+/**
+ * The scratch folder a SyncTeX input was compiled in, recognised by the folder layout, so the
+ * input maps to its source after the folder is removed or the project has moved. `null` for a
+ * Redline source, which never maps onto canonical files; undefined outside any build folder.
+ */
+function scratchCompileDir(inputAbs: string): string | null | undefined {
+  const posix = toPosix(inputAbs);
+  for (const layout of SCRATCH_LAYOUTS) {
+    const match = layout.re.exec(posix);
+    if (!match) continue;
+    if (/^(?:shadow-)?redline$/.test(match[layout.mode]!)) return null;
+    return inputAbs.slice(0, match[1]!.length);
+  }
+  return undefined;
+}
+
 /**
  * Map a `synctex edit` `Input:` path back to a canonical project-relative POSIX path.
  * Explicitly rejects generated redline sources in both legacy shared and unique work directories.
@@ -255,7 +281,6 @@ export function mapSynctexInputToProjectRelPath(
   if (!normalizedInput) return null;
 
   const redlineDir = path.join(absProjectRoot, 'palimtex', 'build', 'redline');
-  const buildRoot = path.join(absProjectRoot, 'palimtex', 'build');
   const candidateAbs = path.isAbsolute(normalizedInput) ? safeRealpath(normalizedInput) : undefined;
 
   if (
@@ -271,18 +296,9 @@ export function mapSynctexInputToProjectRelPath(
   const basesToTry: string[] = [];
   if (shadowDir) basesToTry.push(safeRealpath(shadowDir));
   if (candidateAbs) {
-    const relFromBuild = path.relative(buildRoot, candidateAbs);
-    if (!relFromBuild.startsWith('..') && !path.isAbsolute(relFromBuild)) {
-      const segments = relFromBuild.split(path.sep);
-      const firstSeg = segments[0];
-      if (firstSeg === 'work' && segments.length >= 4) {
-        const mode = segments[2];
-        if (mode === 'redline') return null;
-        basesToTry.push(path.join(buildRoot, segments[0]!, segments[1]!, mode!));
-      } else if (firstSeg && firstSeg !== 'redline' && firstSeg !== 'shadow-redline') {
-        basesToTry.push(path.join(buildRoot, firstSeg));
-      }
-    }
+    const scratch = scratchCompileDir(candidateAbs);
+    if (scratch === null) return null;
+    if (scratch) basesToTry.push(scratch);
   }
   basesToTry.push(absCompileRoot, absProjectRoot);
 

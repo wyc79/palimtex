@@ -60,6 +60,7 @@ export {
   LockError,
   computeEventHash,
   createInitialState,
+  isProcessAlive,
   nextId,
   projectState,
   readEvents,
@@ -329,6 +330,7 @@ export {
   type RenderPdfMode,
   type RenderPdfOptions,
   type RenderPdfResult,
+  type RenderProgress,
   type ShadowCompileResult,
   type VerificationFinding,
   type VerificationSeverity,
@@ -344,6 +346,14 @@ export {
   type LatexCompileResult,
   type LatexEngineName,
 } from './verify/latex-runner.js';
+export { BuildCopyError, DEFAULT_COPY_STALL_MS } from './verify/shadow-tree.js';
+export {
+  buildScratchRoot,
+  isCloudSyncedPath,
+  listLeftoverBuildFolders,
+  removeLeftoverBuildFolders,
+  type LeftoverBuildFolder,
+} from './project/scratch.js';
 export {
   ANCHOR_CONFIDENCE_THRESHOLD,
   MAX_LINE_HEIGHT_PT,
