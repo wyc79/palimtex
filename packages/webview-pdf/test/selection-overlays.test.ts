@@ -4,6 +4,7 @@ import type { PdfTextItem } from '@palimtex/core/browser';
 import {
   buildPdfCommentCards,
   buildPdfHighlightCards,
+  buildPdfOtherPdfCards,
   buildPdfRevisionCards,
   clampRegionRect,
   computePdfTextRangeFromPoints,
@@ -231,6 +232,71 @@ describe('PDF.js selection extraction and dual-surface overlay cards (T3.2/T3.4)
       ['C002', true],
       ['C003', true],
       ['C004', false],
+    ]);
+  });
+
+  it('lists comments from another PDF with their page, quote and PDF file, closed ones to reopen (D2)', () => {
+    const comment = (
+      commentId: string,
+      status: Comment['status'],
+      pdf: Partial<NonNullable<Comment['anchor']['historical']['pdf']>>,
+      annotationKind?: 'highlight',
+    ): Comment => ({
+      commentId,
+      ...(annotationKind ? { annotationKind } : {}),
+      body: annotationKind ? '' : `Remark ${commentId}`,
+      author: { kind: 'human', name: 'alice' },
+      status,
+      replies: [],
+      linkedRevisionIds: [],
+      conflictsWithCommentIds: [],
+      createdAt: '2026-11-30T00:00:00Z',
+      updatedAt: '2026-11-30T00:00:00Z',
+      anchor: {
+        anchorId: `ANC-${commentId}`,
+        kind: 'pdf_only',
+        historical: { pdf: { page: 3, rects: [{ x: 72, y: 100, w: 50, h: 10 }], ...pdf } },
+        current: { status: 'pdf_only', confidence: 0 },
+      },
+    });
+    const cards = buildPdfOtherPdfCards([
+      comment('C001', 'open', { selectedText: 'Error rate by shift.' }),
+      comment('C002', 'resolved', { nearbyText: 'Figure S2', pdfRelPath: 'exports/old.pdf' }),
+      comment('C003', 'open', { selectedText: 'station layouts' }, 'highlight'),
+      comment('C004', 'deleted', {}),
+    ]);
+    expect(cards).toEqual([
+      {
+        commentId: 'C001',
+        body: 'Remark C001',
+        author: 'alice',
+        status: 'open',
+        isHighlight: false,
+        page: 3,
+        quotedText: 'Error rate by shift.',
+        canReopen: false,
+      },
+      {
+        commentId: 'C002',
+        body: 'Remark C002',
+        author: 'alice',
+        status: 'resolved',
+        isHighlight: false,
+        page: 3,
+        quotedText: 'Figure S2',
+        pdfRelPath: 'exports/old.pdf',
+        canReopen: true,
+      },
+      {
+        commentId: 'C003',
+        body: '',
+        author: 'alice',
+        status: 'open',
+        isHighlight: true,
+        page: 3,
+        quotedText: 'station layouts',
+        canReopen: false,
+      },
     ]);
   });
 

@@ -16,13 +16,13 @@ Does not own the VS Code side (panel, builds, SyncTeX lookups, bulk actions: pac
 - `src/protocol.ts`: host/webview message and view-model types; `PdfHostToWebviewMessage`, `PdfWebviewToHostMessage`, `PdfOverlayPin`, `PdfMode`, `PdfHistoryBuild`, `PdfVersionStatus`, `BulkReviewAction`
 - `src/transport.ts`: thin message transport for VS Code webviews and browser tests; `createHostTransport`
 - `src/selection.ts`: PDF-point/viewport geometry and selections (column-aware text, mid-line ranges, region boxes, nearby text, right-click target, quote-narrowed boxes); `extractSelectedPdfRegion`, `computePdfTextRangeFromPoints`, `clampRegionRect`, `findNearbyPdfText`, `pickRightClickSelection`, `narrowRectsToQuote`
-- `src/overlays.ts`: overlay pins by page and card view models with anchor badges (closed comments offer Reopen); `groupOverlaysByPage`, `buildPdfCommentCards`, `buildPdfHighlightCards`, `buildPdfRevisionCards`, `formatAnchorBadge`
+- `src/overlays.ts`: overlay pins by page and card view models with anchor badges (closed comments offer Reopen), and the From another PDF cards (D2); `groupOverlaysByPage`, `buildPdfCommentCards`, `buildPdfHighlightCards`, `buildPdfOtherPdfCards`, `buildPdfRevisionCards`, `formatAnchorBadge`
 - `src/version-history.ts`: build history grouped by date and the one version banner; `groupPdfBuildHistory`, `describePdfVersionStatus`
 - `src/zoom.ts`: zoom limits and step, wheel, fit and scroll-target math; `clampZoom`, `stepZoom`, `wheelZoom`, `fitZoom`, `zoomScrollTarget`
 - `src/scroll-anchor.ts`: reading position as page plus offset, kept across reloads and zoom (P4); `captureScrollAnchor`, `scrollTopForAnchor`
 - `src/styles.css`: PDF View styles on VS Code theme variables
 - `src/css.d.ts`: type declaration for CSS imports
-- `test/selection-overlays.test.ts`: selection extraction and overlay cards (T3.2/T3.4), Reopen on closed comments
+- `test/selection-overlays.test.ts`: selection extraction and overlay cards (T3.2/T3.4), Reopen on closed comments, cards from another PDF (D2)
 - `test/char-selection.test.ts`: selections that start or end mid-line (#5)
 - `test/quote-rects.test.ts`: highlighting only the commented part of a sentence (#6)
 - `test/selection-context.test.ts`: comment targets for figures and right-clicks (P12, P13)
@@ -48,4 +48,4 @@ Browser behaviour: `npm run build && npm run test:webview -- pdf` (needs Chrome)
 - Rects are top-left PDF points; convert to screen pixels only with the selection helpers at the current scale, so boxes survive zoom.
 - Keep logic pure in the small modules so it can be unit-tested; the browser entry only wires DOM and messages.
 - A comment keeps its selected text (a point keeps nearby text), not just coordinates (P13).
-- Known failures #2, #4, #5, #6, #10 to #15, P4 and P12 are replayed in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.
+- Known failures #2, #4, #5, #6, #10 to #15, P4, P12 and D2 are replayed in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.

@@ -6,6 +6,7 @@ import {
   type Anchor,
   type AnchorPdfSelectionOptions,
   type AnchorPdfSelectionResult,
+  type CommentsForPdf,
   type EventActor,
   type HistoricalReplacementRefusal,
   type PalimtexEvent,
@@ -45,17 +46,21 @@ import {
   projectRenderDir,
   type NativePdfNote,
   locatePdfPointInSource,
+  pdfAnchorDocument,
   promoteHighlightToComment,
   proposeRevisions,
   plural,
   pruneStaleRedlineCopies,
   readCurrentState,
   reanchorComment,
+  recordPdfCommentDocuments,
   rejectRevision,
   reopenComment,
   replyComment,
   resolveComment,
+  resolvePdfDocument,
   resolveSourceOffsetsToPdfBoxes,
+  selectCommentsForPdf,
   setPdfBuildPinned,
   validateAnchoredReplacement,
   sha256,
@@ -160,6 +165,9 @@ const REPLACE_REFUSALS: Record<
 const NO_REDLINE_NOTICE =
   'No pending changes are left, so there is no Redline; showing the Original.';
 
+/** Who records the document of older PDF comments when PDF View works it out. */
+const PDF_VIEW_ACTOR: EventActor = { kind: 'system', name: 'palimtex-pdf-view' };
+
 /** Viewer leases last 60 s in core; renew well before expiry while a panel stays open. */
 const VIEWER_LEASE_RENEW_MS = 20_000;
 
@@ -254,14 +262,60 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     }
   }
 
+  /** The document (root `.tex`, project-relative) of the PDF a panel shows, when known. */
+  private entryDocument(entry: ManagedPdfPanel, state?: ProjectedState): string | undefined {
+    const streamRoot = this.streamRootTex(entry);
+    if (streamRoot || !entry.pdfPath) return streamRoot;
+    return resolvePdfDocument(
+      entry.projectRoot,
+      { buildId: entry.buildId, pdfSha256: entry.pdfBuildHash, pdfPath: entry.pdfPath },
+      state,
+    )?.document;
+  }
+
+  /**
+   * Review state with this PDF's comments picked out: its document's comments, and apart the
+   * PDF comments of no known document. On a load, older PDF comments first get their document
+   * recorded (state updates follow from that event, so they only read).
+   */
+  private readEntryState(
+    entry: ManagedPdfPanel,
+    opts: { recordOlderComments: boolean },
+  ): {
+    state: ProjectedState;
+    comments: CommentsForPdf;
+  } {
+    let state = this.readStateSafe(entry.projectRoot);
+    const undecided =
+      opts.recordOlderComments &&
+      [...state.comments.values()].some(
+        (c) =>
+          c.status !== 'deleted' && c.anchor.kind === 'pdf_only' && !pdfAnchorDocument(c.anchor),
+      );
+    if (undecided) {
+      try {
+        if (recordPdfCommentDocuments(entry.projectRoot, PDF_VIEW_ACTOR) > 0) {
+          state = this.readStateSafe(entry.projectRoot);
+        }
+      } catch {
+        // A busy or read-only event log leaves them for the next load.
+      }
+    }
+    const comments = selectCommentsForPdf(entry.projectRoot, state.comments.values(), {
+      document: this.entryDocument(entry, state),
+      pdfSha256: entry.pdfBuildHash,
+    });
+    return { state, comments };
+  }
+
   private buildLoadPayload(entry: ManagedPdfPanel): PdfHostToWebviewMessage {
     if (entry.readerMode) return this.buildReaderPayload(entry, 'pdf.load');
-    const state = this.readStateSafe(entry.projectRoot);
-    const comments = [...state.comments.values()];
+    const { state, comments: forPdf } = this.readEntryState(entry, { recordOlderComments: true });
+    const comments = forPdf.shown;
     const revisions = [...state.revisions.values()];
     const batches = [...state.batches.values()];
     const conflicts = [
-      ...detectOverlappingComments(comments),
+      ...detectOverlappingComments([...state.comments.values()]),
       ...detectRevisionConflicts(revisions),
     ];
 
@@ -275,6 +329,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       pdfBuildHash: entry.pdfBuildHash,
       isRedline,
       state,
+      comments,
       cache: this.overlayCache,
     });
 
@@ -298,6 +353,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         : 'Not yet compiled',
       overlays,
       comments,
+      otherPdfComments: forPdf.fromOtherPdf,
       revisions,
       batches,
       conflicts,
@@ -306,12 +362,14 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
 
   private buildStateUpdatePayload(entry: ManagedPdfPanel): PdfHostToWebviewMessage {
     if (entry.readerMode) return this.buildReaderPayload(entry, 'pdf.stateUpdate');
-    const state = this.readStateSafe(entry.projectRoot);
-    const comments = [...state.comments.values()];
+    const { state, comments: forPdf } = this.readEntryState(entry, {
+      recordOlderComments: false,
+    });
+    const comments = forPdf.shown;
     const revisions = [...state.revisions.values()];
     const batches = [...state.batches.values()];
     const conflicts = [
-      ...detectOverlappingComments(comments),
+      ...detectOverlappingComments([...state.comments.values()]),
       ...detectRevisionConflicts(revisions),
     ];
 
@@ -324,6 +382,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       pdfBuildHash: entry.pdfBuildHash,
       isRedline: entry.mode === 'redline',
       state,
+      comments,
       cache: this.overlayCache,
     });
 
@@ -331,6 +390,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       type: 'pdf.stateUpdate',
       overlays,
       comments,
+      otherPdfComments: forPdf.fromOtherPdf,
       revisions,
       batches,
       conflicts,
@@ -902,6 +962,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       sourceSnapshotId: entry.sourceSnapshotId,
       buildPublishedAt: entry.buildPublishedAt,
       isRedlinePdf: entry.mode === 'redline',
+      document: this.entryDocument(entry),
     });
   }
 

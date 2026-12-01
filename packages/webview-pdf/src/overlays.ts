@@ -165,6 +165,44 @@ export function buildPdfHighlightCards(
     });
 }
 
+export interface PdfOtherPdfCardView {
+  commentId: string;
+  body: string;
+  author: string;
+  status: string;
+  isHighlight: boolean;
+  page?: number;
+  quotedText?: string;
+  pdfRelPath?: string;
+  canReopen: boolean;
+}
+
+/**
+ * Cards for PDF comments not known to be on this document's PDF (older records): listed with
+ * their page and quote so they are not lost, never drawn on this PDF.
+ */
+export function buildPdfOtherPdfCards(comments: readonly Comment[]): PdfOtherPdfCardView[] {
+  return comments
+    .filter((c) => c.status !== 'deleted')
+    .map((c) => {
+      const pdf = c.anchor.current.pdf ?? c.anchor.historical.pdf;
+      const hp = c.anchor.historical.pdf;
+      const quotedText = hp?.selectedText ?? hp?.nearbyText;
+      const pdfRelPath = c.anchor.current.pdf?.pdfRelPath ?? hp?.pdfRelPath;
+      return {
+        commentId: c.commentId,
+        body: c.body,
+        author: c.externalPdfProvenance?.externalAuthor ?? c.author.name,
+        status: c.status,
+        isHighlight: isHighlightComment(c),
+        ...(pdf?.page ? { page: pdf.page } : {}),
+        ...(quotedText ? { quotedText } : {}),
+        ...(pdfRelPath ? { pdfRelPath } : {}),
+        canReopen: isClosedComment(c),
+      };
+    });
+}
+
 /**
  * Build dual-surface pending revision card view models synchronized with overlay pins.
  */

@@ -14,6 +14,7 @@ import { computeMinimalSnippetDiff, createDocSnippetEditor } from '@palimtex/web
 import {
   buildPdfCommentCards,
   buildPdfHighlightCards,
+  buildPdfOtherPdfCards,
   buildPdfRevisionCards,
   formatAnchorBadge,
   groupOverlaysByPage,
@@ -136,6 +137,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   let currentPdfBuildHash: string | undefined;
   let currentOverlays: PdfOverlayPin[] = [];
   let currentComments: Comment[] = [];
+  /** PDF comments not known to be on this document's PDF (listed apart, never drawn). */
+  let currentOtherPdfComments: Comment[] = [];
   let currentRevisions: Revision[] = [];
   let currentBatches: RevisionBatch[] = [];
   let currentConflicts: BatchConflict[] = [];
@@ -1612,6 +1615,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       }
     }
 
+    renderOtherPdfCards();
+
     const highlightCards = buildPdfHighlightCards(currentComments, currentOverlays);
     if (highlightCards.length > 0) {
       const hlHeader = document.createElement('h3');
@@ -1695,6 +1700,75 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         card.append(head, body, actions, promoteForm);
         rail.appendChild(card);
       }
+    }
+  }
+
+  /**
+   * Comments made on a PDF not known to be this document's (older records): listed with their
+   * page and quote so they can be resolved or deleted, but not drawn or located here.
+   */
+  function renderOtherPdfCards(): void {
+    const cards = buildPdfOtherPdfCards(currentOtherPdfComments);
+    if (cards.length === 0) return;
+    rail.appendChild(railHeader(`From another PDF (${cards.length})`, []));
+    const note = document.createElement('div');
+    note.className = 'ptx-pdf-empty';
+    note.textContent = 'Made on a PDF that is not known to be this one; not shown on its pages.';
+    rail.appendChild(note);
+    for (const other of cards) {
+      const card = document.createElement('div');
+      card.className = `ptx-pdf-card${activeFocusId === other.commentId ? ' active' : ''}`;
+      card.dataset.cardId = other.commentId;
+
+      const head = document.createElement('div');
+      head.className = 'ptx-pdf-card-head';
+      const title = document.createElement('strong');
+      title.textContent = `${other.commentId} · ${other.author} (${other.status})`;
+      const badge = document.createElement('span');
+      badge.className = 'ptx-pdf-badge pdf_only';
+      badge.textContent = other.isHighlight ? 'Highlight · other PDF' : 'Other PDF';
+      head.append(title, badge);
+
+      const meta = document.createElement('div');
+      meta.className = 'ptx-pdf-card-meta';
+      meta.textContent = [
+        other.page ? `p.${other.page}` : undefined,
+        other.pdfRelPath,
+        other.quotedText ? `"${other.quotedText}"` : undefined,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
+      const body = document.createElement('div');
+      body.className = 'ptx-pdf-card-body';
+      body.textContent = other.isHighlight ? 'PDF highlight' : other.body;
+
+      const actions = document.createElement('div');
+      actions.className = 'ptx-pdf-card-actions';
+      if (!other.isHighlight) {
+        const toggle = document.createElement('button');
+        toggle.textContent = other.canReopen ? 'Reopen' : 'Resolve';
+        toggle.addEventListener('click', () => {
+          transport.postMessage(
+            other.canReopen
+              ? { type: 'pdf.commentReopen', commentId: other.commentId }
+              : { type: 'pdf.commentResolve', commentId: other.commentId },
+          );
+        });
+        actions.appendChild(toggle);
+      }
+      const delBtn = document.createElement('button');
+      delBtn.className = 'ptx-trash-btn';
+      delBtn.title = 'Delete comment';
+      delBtn.setAttribute('aria-label', 'Delete comment');
+      delBtn.appendChild(createTrashSvg());
+      delBtn.addEventListener('click', () => {
+        transport.postMessage({ type: 'pdf.commentDelete', commentId: other.commentId });
+      });
+      actions.appendChild(delBtn);
+
+      card.append(head, meta, body, actions);
+      rail.appendChild(card);
     }
   }
 
@@ -2167,6 +2241,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     currentMode = msg.mode;
     currentOverlays = msg.overlays;
     currentComments = msg.comments;
+    currentOtherPdfComments = msg.otherPdfComments ?? [];
     currentRevisions = msg.revisions;
     currentBatches = msg.batches;
     currentConflicts = msg.conflicts;
@@ -2222,6 +2297,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     } else if (msg.type === 'pdf.stateUpdate') {
       currentOverlays = msg.overlays;
       currentComments = msg.comments;
+      currentOtherPdfComments = msg.otherPdfComments ?? [];
       currentRevisions = msg.revisions;
       currentBatches = msg.batches;
       currentConflicts = msg.conflicts;
