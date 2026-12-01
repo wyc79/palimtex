@@ -4,8 +4,11 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  addNativePdfNote,
   checkUnsavedBuffers,
+  createComment,
   initProject,
+  listNativePdfNotes,
   makeOp,
   proposeRevisions,
   readCurrentState,
@@ -38,6 +41,15 @@ const vscodeState = vi.hoisted(() => ({
   /** Each progress notification: its options, the messages it showed, and its Cancel. */
   progress: [] as Array<{ options: unknown; messages: string[]; cancel: () => void }>,
   outputLines: [] as string[],
+  /** OS dictation requests (the dictation module is replaced so none really starts). */
+  dictations: 0,
+}));
+
+vi.mock('../src/dictation.js', () => ({
+  triggerOsDictation: async () => {
+    vscodeState.dictations += 1;
+    return { ok: true };
+  },
 }));
 
 // Only rendering is replaced, so a test can see which document a render was asked for.
@@ -271,7 +283,13 @@ function interactivePanel() {
       return true;
     },
   };
-  const panel = { webview, active: false, onDidDispose: () => ({ dispose() {} }), reveal() {} };
+  const panel = {
+    webview,
+    active: false,
+    onDidDispose: () => ({ dispose() {} }),
+    onDidChangeViewState: () => ({ dispose() {} }),
+    reveal() {},
+  };
   return { panel, posted, send: async (msg: unknown) => handler?.(msg) };
 }
 
@@ -326,13 +344,17 @@ async function openViews(root: string, document: ReturnType<typeof textDocument>
     pdf.panel as never,
   );
   const sidebar = interactivePanel();
+  /** Each `show(preserveFocus)` call on the sidebar view. */
+  const sidebarShows: unknown[] = [];
   (
     vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
   ).resolveWebviewView({
     webview: sidebar.panel.webview,
+    visible: true,
+    show: (preserveFocus?: boolean) => sidebarShows.push(preserveFocus),
     onDidDispose: () => ({ dispose() {} }),
   } as never);
-  return { doc, pdf, sidebar };
+  return { doc, pdf, sidebar, sidebarShows };
 }
 
 beforeEach(() => {
@@ -355,6 +377,7 @@ beforeEach(() => {
   vscodeState.activeTabInput = undefined;
   vscodeState.progress.length = 0;
   vscodeState.outputLines.length = 0;
+  vscodeState.dictations = 0;
 });
 
 afterEach(() => {
@@ -700,6 +723,206 @@ describe('accepting a batch from Document View, PDF View or the sidebar', () => 
       'PalimTeX: Batch not found: BATCH-404',
     ]);
     expect(vscodeState.errors).toEqual([]);
+  });
+});
+
+describe('the review sidebar is the single list; PDF pins point to it (owner, 2026-12-01)', () => {
+  function sidebarProject(): { root: string; main: ReturnType<typeof textDocument> } {
+    const root = makeWorkspace();
+    fs.writeFileSync(
+      path.join(root, 'main.tex'),
+      '\\documentclass{article}\n\\begin{document}\nSome invented text to review.\n\\end{document}\n',
+    );
+    initProject(root, { rootTex: 'main.tex' });
+    vscodeState.workspaceRoot = root;
+    return { root, main: textDocument(path.join(root, 'main.tex')) };
+  }
+  const human = { kind: 'human' as const, name: 'tester' };
+  const span = (root: string, words: string) => {
+    const at = fs.readFileSync(path.join(root, 'main.tex'), 'utf8').indexOf(words);
+    return { relPath: 'main.tex', from: at, to: at + words.length };
+  };
+
+  it('a pin click shows the sidebar without taking focus and reveals its card there', async () => {
+    const { root, main } = sidebarProject();
+    const views = await openViews(root, main);
+    views.sidebar.posted.length = 0;
+    await views.pdf.send({ type: 'pdf.revealCard', id: 'C001', kind: 'comment', edit: true });
+    expect(views.sidebarShows).toEqual([true]);
+    expect(views.sidebar.posted.map((msg) => msg.type)).toEqual([
+      'sidebar.snapshot',
+      'sidebar.reveal',
+    ]);
+    expect(views.sidebar.posted.at(-1)).toEqual({
+      type: 'sidebar.reveal',
+      kind: 'comment',
+      id: 'C001',
+      edit: true,
+    });
+  });
+
+  it('opens the sidebar when it was never shown, and reveals the card once it is ready', async () => {
+    const { root } = sidebarProject();
+    activate(makeContext(root));
+    fs.writeFileSync(path.join(root, 'main.pdf'), '%PDF-1.4\n%%EOF\n');
+    fs.writeFileSync(path.join(root, 'main.synctex.gz'), 'synctex');
+    const pdf = interactivePanel();
+    const pdfManager = vscodeState.customEditors.get('palimtex.pdfView') as PalimtexPdfViewManager;
+    await pdfManager.resolveCustomEditor(
+      pdfManager.openCustomDocument(vscode.Uri.file(path.join(root, 'main.pdf'))),
+      pdf.panel as never,
+    );
+    await pdf.send({ type: 'pdf.revealCard', id: 'REV-001', kind: 'revision' });
+    expect(vscodeState.executed).toContain('workbench.view.extension.palimtex');
+
+    const sidebar = interactivePanel();
+    (
+      vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
+    ).resolveWebviewView({
+      webview: sidebar.panel.webview,
+      visible: true,
+      show: () => {},
+      onDidDispose: () => ({ dispose() {} }),
+    } as never);
+    await sidebar.send({ type: 'sidebar.ready' });
+    expect(sidebar.posted.map((msg) => msg.type)).toEqual(['sidebar.snapshot', 'sidebar.reveal']);
+    expect(sidebar.posted.at(-1)).toEqual({
+      type: 'sidebar.reveal',
+      kind: 'revision',
+      id: 'REV-001',
+    });
+  });
+
+  it("runs the cards' edit, reply, highlight, bulk and dictation actions through core", async () => {
+    const { root, main } = sidebarProject();
+    const views = await openViews(root, main);
+    const one = createComment(root, human, { body: 'First remark.', anchor: span(root, 'Some') });
+    const two = createComment(root, human, { body: 'Second remark.', anchor: span(root, 'text') });
+    const mark = createComment(root, human, {
+      body: '',
+      annotationKind: 'highlight',
+      anchor: span(root, 'review'),
+    });
+
+    await views.sidebar.send({ type: 'comment.edit', commentId: one.commentId, body: 'Edited.' });
+    await views.sidebar.send({ type: 'comment.reply', commentId: one.commentId, body: 'Agreed.' });
+    await views.sidebar.send({
+      type: 'comment.promote',
+      commentId: mark.commentId,
+      body: 'Define review here.',
+    });
+    await views.sidebar.send({
+      type: 'bulk',
+      action: 'resolveComments',
+      ids: [one.commentId, two.commentId],
+    });
+    await views.sidebar.send({ type: 'dictate' });
+
+    const comments = readCurrentState(root).comments;
+    expect(comments.get(one.commentId)).toMatchObject({
+      body: 'Edited.',
+      status: 'resolved',
+      replies: [expect.objectContaining({ body: 'Agreed.' })],
+    });
+    expect(comments.get(two.commentId)!.status).toBe('resolved');
+    expect(comments.get(mark.commentId)).toMatchObject({
+      body: 'Define review here.',
+      annotationKind: 'comment',
+    });
+    expect(vscodeState.dictations).toBe(1);
+    expect(views.sidebar.posted.filter((msg) => msg.type === 'sidebar.error')).toEqual([]);
+    // Each change is shown at once (the sidebar gets a new snapshot).
+    expect(
+      views.sidebar.posted.filter((msg) => msg.type === 'sidebar.snapshot').length,
+    ).toBeGreaterThanOrEqual(4);
+  });
+
+  it('starts dictation from a reply or edit box without asking to set up the project', async () => {
+    const root = makeWorkspace();
+    let gateCalls = 0;
+    const provider = new PalimtexSidebarProvider(makeContext(root), {
+      resolveProjectRoot: () => root,
+      ensureInitialized: async () => {
+        gateCalls += 1;
+        return false;
+      },
+      resolveAuthor: () => ({ kind: 'human', name: 'tester' }),
+      onStateMutated() {},
+      openPdfView: async () => undefined,
+      importPdfAnnotations: async () => undefined,
+      revealInDocumentView: async () => undefined,
+      revealInPdfView: async () => undefined,
+      jumpToSourceOffset: async () => undefined,
+      locateComment: async () => undefined,
+    });
+    const sidebar = interactivePanel();
+    provider.resolveWebviewView({
+      webview: sidebar.panel.webview,
+      onDidDispose: () => ({ dispose() {} }),
+    } as never);
+    await sidebar.send({ type: 'dictate' });
+    expect(vscodeState.dictations).toBe(1);
+    expect(gateCalls).toBe(0);
+    expect(sidebar.posted).toEqual([]);
+  });
+
+  it("lists the active reader-mode PDF's notes and saves the group's actions into that PDF", async () => {
+    const { root, main } = sidebarProject();
+    const views = await openViews(root, main);
+    const { PDFDocument } = await import('pdf-lib');
+    const doc = await PDFDocument.create();
+    doc.addPage([612, 792]);
+    const paper = path.join(root, 'reading', 'paper.pdf');
+    fs.mkdirSync(path.dirname(paper));
+    fs.writeFileSync(paper, await doc.save());
+    await addNativePdfNote(paper, {
+      page: 1,
+      rects: [{ x: 300, y: 300, w: 12, h: 12 }],
+      kind: 'note',
+      contents: 'Where does this number come from?',
+      author: 'Colleague',
+    });
+    const reader = interactivePanel();
+    reader.panel.active = true;
+    const pdfManager = vscodeState.customEditors.get('palimtex.pdfView') as PalimtexPdfViewManager;
+    await pdfManager.resolveCustomEditor(
+      pdfManager.openCustomDocument(vscode.Uri.file(paper)),
+      reader.panel as never,
+    );
+    await reader.send({ type: 'pdf.ready' });
+    const snapshot = views.sidebar.posted
+      .filter((msg) => msg.type === 'sidebar.snapshot')
+      .at(-1) as unknown as {
+      snapshot: {
+        pdfNotes?: { fileName: string; notes: Array<{ commentId: string; body: string }> };
+      };
+    };
+    expect(snapshot.snapshot.pdfNotes?.fileName).toBe('paper.pdf');
+    const [note] = snapshot.snapshot.pdfNotes!.notes;
+    expect(note!.body).toBe('Where does this number come from?');
+
+    await views.sidebar.send({
+      type: 'comment.reply',
+      commentId: note!.commentId,
+      body: 'From table 2.',
+      pdfNote: true,
+    });
+    await views.sidebar.send({
+      type: 'comment.resolve',
+      commentId: note!.commentId,
+      pdfNote: true,
+    });
+    const { notes } = await listNativePdfNotes(paper);
+    expect(notes[0]).toMatchObject({ resolved: true, replies: [{ contents: 'From table 2.' }] });
+    // Nothing went into the project's review log.
+    expect(readCurrentState(root).comments.size).toBe(0);
+    await views.sidebar.send({ type: 'comment.locate', commentId: note!.commentId, pdfNote: true });
+    expect(reader.posted.at(-1)).toMatchObject({
+      type: 'pdf.scrollTo',
+      page: 1,
+      commentId: note!.commentId,
+    });
+    expect(views.sidebar.posted.filter((msg) => msg.type === 'sidebar.error')).toEqual([]);
   });
 });
 

@@ -1,6 +1,7 @@
 import type { Comment, NativePdfNote } from '@palimtex/core';
-import type { PdfOverlayPin } from '@palimtex/webview-pdf';
+import type { PdfOverlayPin, PdfWebviewToHostMessage } from '@palimtex/webview-pdf';
 import { todoPinFields } from './pdf-overlays.js';
+import type { SidebarPdfNoteMessage } from './sidebar/protocol.js';
 
 /**
  * Reader mode (#11): a PDF PalimTeX does not build keeps its comments in the PDF itself.
@@ -85,4 +86,35 @@ export function notesToOverlays(notes: readonly NativePdfNote[]): PdfOverlayPin[
           }
         : {}),
     }));
+}
+
+/**
+ * A sidebar action on a reader-mode PDF's note, as the PDF View message that saves it into the
+ * PDF (the same path the view's own comment box takes).
+ */
+export function readerMessageFor(
+  msg: Exclude<SidebarPdfNoteMessage, { type: 'comment.locate' }>,
+): PdfWebviewToHostMessage {
+  switch (msg.type) {
+    case 'comment.reply':
+      return { type: 'pdf.commentReply', commentId: msg.commentId, body: msg.body };
+    case 'comment.edit':
+      return { type: 'pdf.commentEdit', commentId: msg.commentId, body: msg.body };
+    case 'comment.promote':
+      return { type: 'pdf.promoteHighlight', commentId: msg.commentId, body: msg.body };
+    case 'comment.resolve':
+      return { type: 'pdf.commentResolve', commentId: msg.commentId };
+    case 'comment.reopen':
+      return { type: 'pdf.commentReopen', commentId: msg.commentId };
+    case 'comment.delete':
+      return { type: 'pdf.commentDelete', commentId: msg.commentId };
+    case 'comment.makeTodo':
+      return {
+        type: 'pdf.makeTodo',
+        commentId: msg.commentId,
+        ...(msg.todoType ? { todoType: msg.todoType } : {}),
+      };
+    case 'bulk':
+      return { type: 'pdf.bulk', action: msg.action, ids: msg.ids };
+  }
 }

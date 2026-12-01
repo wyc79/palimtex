@@ -1,0 +1,582 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-sidebar.css" />
+    <style>
+      body {
+        width: 420px;
+        height: 700px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="webview-sidebar.js"></script>
+    <script type="module">
+      // The review sidebar as the single list (known failure D5, owner 2026-12-01: "why are
+      // they showing in 2 places? i think the extension side bar (left) is good enough"): what
+      // the PDF View's right-hand lists offered now lives here (#13 edit and reply, #15 bulk
+      // buttons, D2 per-document lists, #11 reader-mode notes), and a PDF pin reveals its card.
+      // The state mirrors the two-doc-paper shape with invented content.
+      const MAIN = 'src/article.tex';
+      const SUPP = 'src/supplement.tex';
+      const item = (id, over = {}) => ({
+        commentId: id,
+        surface: 'doc',
+        status: 'open',
+        anchorStatus: 'valid',
+        confidence: 1,
+        body: `${id} body`,
+        author: 'author',
+        replies: [],
+        linkedRevisionIds: [],
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+        canReopen: false,
+        canSupersede: true,
+        origin: 'Main · src/sections/findings.tex · line 2',
+        fromOtherPdf: false,
+        isTodo: false,
+        documents: [MAIN],
+        ...over,
+      });
+      const openComments = [
+        item('C001', {
+          body: 'Tighten this sentence.',
+          relPath: 'src/sections/findings.tex',
+          from: 20,
+          to: 40,
+        }),
+        item('C002', {
+          surface: 'pdf_only',
+          anchorStatus: 'pdf_only',
+          page: 3,
+          origin: 'Supplement · supplement_revised.pdf · p.3',
+          body: 'Legend is cut off.',
+          documents: [SUPP],
+        }),
+        item('C003', {
+          surface: 'pdf_only',
+          anchorStatus: 'pdf_only',
+          page: 14,
+          quote: 'Error rate by shift.',
+          origin: 'Unknown PDF · p.14',
+          fromOtherPdf: true,
+          body: 'From an old printout.',
+          documents: [],
+        }),
+        item('C004', {
+          isTodo: true,
+          done: false,
+          todoType: 'verify',
+          todoLabel: 'Verify',
+          body: 'Check the station numbers.',
+        }),
+      ];
+      const historicalComments = [
+        item('C005', { status: 'resolved', canReopen: true, body: 'An old remark.' }),
+        item('C006', {
+          status: 'resolved',
+          canReopen: true,
+          isTodo: true,
+          done: true,
+          todoType: 'write',
+          todoLabel: 'Write more',
+          body: 'Add the second layout.',
+        }),
+      ];
+      const highlights = [
+        item('C007', {
+          isHighlight: true,
+          body: '',
+          quote: 'station layouts',
+          relPath: 'src/sections/introduction.tex',
+          from: 5,
+          to: 20,
+        }),
+      ];
+      const revision = (id, over = {}) => ({
+        revisionId: id,
+        batchId: 'BATCH-001',
+        status: 'pending',
+        explanation: `${id} explanation`,
+        commentIds: [],
+        citedHistoryIds: [],
+        verificationFindings: [],
+        relPath: 'src/sections/findings.tex',
+        from: 60,
+        to: 70,
+        diffPreview: '- shortened\n+ cut',
+        updatedAt: '2026-12-01T00:00:00Z',
+        ...over,
+      });
+      const pendingBatches = [
+        {
+          batchId: 'BATCH-001',
+          name: 'Wording',
+          origin: 'manual_suggesting',
+          provenance: { author: 'author', createdAt: '2026-12-01T00:00:00Z' },
+          status: 'open',
+          revisions: [revision('REV-001'), revision('REV-002', { relPath: SUPP })],
+        },
+      ];
+      const base = {
+        projectRoot: '/invented/two-doc-paper',
+        initialized: true,
+        activeRound: null,
+        rounds: [],
+        openComments,
+        highlights,
+        pendingBatches,
+        conflicts: [],
+        unsavedDirtyPaths: [],
+        verifyReport: null,
+        historicalComments,
+        historicalRevisions: [],
+        searchQuery: '',
+        searchHits: [],
+        todoCounts: { open: 1, done: 1 },
+        todoTypes: [
+          { id: 'verify', label: 'Verify' },
+          { id: 'evidence', label: 'Add evidence' },
+          { id: 'write', label: 'Write more' },
+        ],
+        documents: [
+          { path: MAIN, label: 'Main' },
+          { path: SUPP, label: 'Supplement' },
+        ],
+      };
+      const send = async (msg) => {
+        window.postMessage(msg, '*');
+        await wait(40);
+      };
+      const snapshot = (over = {}) =>
+        send({ type: 'sidebar.snapshot', snapshot: { ...base, ...over } });
+      await snapshot();
+      const body = document.querySelector('.ptx-sb-body');
+      const tabs = document.querySelector('.ptx-sb-tabs');
+      const cardOf = (id) => body.querySelector(`.ptx-sb-card[data-comment-id="${id}"]`);
+      const revisionCard = (id) => body.querySelector(`.ptx-sb-card[data-revision-id="${id}"]`);
+      const noteCard = (id) => body.querySelector(`.ptx-sb-card[data-note-id="${id}"]`);
+      const filter = (key) => body.querySelector(`.ptx-sb-filters button[data-filter="${key}"]`);
+      const activeFilter = () =>
+        body.querySelector('.ptx-sb-filters button.active')?.dataset.filter;
+      const docFilter = () => body.querySelector('select.ptx-sb-doc-filter');
+      const listed = () =>
+        [...body.querySelectorAll('.ptx-sb-card[data-comment-id]')].map((c) => c.dataset.commentId);
+      const showFilter = async (key) => {
+        filter(key).click();
+        await wait(20);
+      };
+      const chooseDocument = async (path) => {
+        docFilter().value = path;
+        docFilter().dispatchEvent(new Event('change'));
+        await wait(20);
+      };
+      const tab = (label) =>
+        [...tabs.querySelectorAll('button')].find((b) => b.textContent.startsWith(label));
+      const inView = (el) => {
+        const r = el.getBoundingClientRect();
+        const b = body.getBoundingClientRect();
+        return r.top >= b.top - 1 && r.bottom <= b.bottom + 1;
+      };
+      const reveal = (over) => send({ type: 'sidebar.reveal', kind: 'comment', ...over });
+      const editorIn = (card) => card?.querySelector('.ptx-sb-inline-editor textarea');
+      const resetView = async () => {
+        tab('Open').click();
+        await wait(20);
+        await showFilter('all');
+        if (docFilter()) await chooseDocument('');
+      };
+
+      scenario(
+        'D5 v3: a PDF pin reveals its card in the sidebar, scrolled into view and flashing',
+        async () => {
+          body.scrollTop = 0;
+          await reveal({ id: 'C002' });
+          const card = cardOf('C002');
+          check(card?.classList.contains('active'), 'card not marked active');
+          check(card.classList.contains('ptx-sb-flash'), 'card not flashing');
+          check(inView(card), 'card not scrolled into view');
+          await wait(2200);
+          check(
+            !card.isConnected || !cardOf('C002').classList.contains('ptx-sb-flash'),
+            'flash never ends',
+          );
+          check(cardOf('C002').classList.contains('active'), 'active mark lost after the flash');
+        },
+      );
+
+      scenario(
+        'D5 v4: a card the filters hide is shown by switching to a filter that lists it',
+        async () => {
+          await resetView();
+          await showFilter('todos');
+          await reveal({ id: 'C002' });
+          check(
+            activeFilter() === 'all' && cardOf('C002')?.classList.contains('active'),
+            `filter ${activeFilter()}`,
+          );
+          await chooseDocument(SUPP);
+          await reveal({ id: 'C001' });
+          check(
+            docFilter().value === '' && cardOf('C001')?.classList.contains('active'),
+            `document ${docFilter().value}`,
+          );
+          await reveal({ id: 'C006' });
+          check(
+            activeFilter() === 'todos' && cardOf('C006')?.classList.contains('active'),
+            'done to-do not shown',
+          );
+          await reveal({ id: 'C005' });
+          check(
+            tab('History').classList.contains('active'),
+            'resolved comment: History tab not shown',
+          );
+          check(cardOf('C005')?.classList.contains('active'), 'resolved comment card not active');
+          await reveal({ id: 'C007', kind: 'highlight' });
+          check(
+            activeFilter() === 'highlights' && cardOf('C007')?.classList.contains('active'),
+            'highlight not shown',
+          );
+          await reveal({ id: 'REV-002', kind: 'revision' });
+          check(
+            revisionCard('REV-002')?.classList.contains('active'),
+            'suggestion card not active',
+          );
+          check(inView(revisionCard('REV-002')), 'suggestion card not scrolled into view');
+        },
+      );
+
+      scenario(
+        "#13 v6: a double-clicked box on the PDF opens its comment's editor here; Escape closes it",
+        async () => {
+          await resetView();
+          await reveal({ id: 'C001', edit: true });
+          const editor = editorIn(cardOf('C001'));
+          check(editor?.value === 'Tighten this sentence.', `editor: ${editor?.value}`);
+          check(document.activeElement === editor, 'editor not focused');
+          editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          await wait(20);
+          check(!editorIn(cardOf('C001')), 'Escape did not close the editor');
+        },
+      );
+
+      scenario('#13 v1: Edit on a card opens an editor with its text', async () => {
+        await resetView();
+        clearPosted();
+        button(cardOf('C001'), 'Edit').click();
+        await wait(20);
+        check(
+          editorIn(cardOf('C001'))?.value === 'Tighten this sentence.',
+          'no editor with the text',
+        );
+        check(posted('comment.locate').length === 0, 'the Edit button also located the card');
+      });
+
+      scenario('#13 v2: unsent edits survive a state update from the extension', async () => {
+        const editor = editorIn(cardOf('C001'));
+        editor.value = 'Tighten this sentence and the next.';
+        editor.dispatchEvent(new Event('input'));
+        editor.focus();
+        await snapshot();
+        check(
+          editorIn(cardOf('C001'))?.value === 'Tighten this sentence and the next.',
+          'draft lost',
+        );
+        check(document.activeElement === editorIn(cardOf('C001')), 'focus lost on update');
+      });
+
+      scenario('#10 v2 + #13 v3: Dictate in the edit box, then Save sends the edit', async () => {
+        clearPosted();
+        button(cardOf('C001'), '🎙 Dictate').click();
+        button(cardOf('C001'), 'Save').click();
+        check(posted('dictate').length === 1, 'no dictation from the edit box');
+        const edit = posted('comment.edit')[0];
+        check(
+          edit?.commentId === 'C001' && edit.body === 'Tighten this sentence and the next.',
+          `edit: ${JSON.stringify(edit)}`,
+        );
+      });
+
+      scenario('#13 v5: Reply then Send posts the reply', async () => {
+        await snapshot();
+        clearPosted();
+        button(cardOf('C002'), 'Reply').click();
+        await wait(20);
+        const reply = editorIn(cardOf('C002'));
+        check(reply && document.activeElement === reply, 'reply box not focused');
+        reply.value = 'Will widen the legend';
+        reply.dispatchEvent(new Event('input'));
+        button(cardOf('C002'), 'Send').click();
+        const sent = posted('comment.reply')[0];
+        check(
+          sent?.commentId === 'C002' && sent.body === 'Will widen the legend',
+          JSON.stringify(sent),
+        );
+      });
+
+      scenario('#15: the four bulk buttons send exactly the listed items', async () => {
+        await snapshot();
+        await resetView();
+        clearPosted();
+        for (const label of ['Accept all', 'Reject all', 'Resolve all', 'Delete all'])
+          button(body, label).click();
+        const sent = posted('bulk').map((m) => `${m.action}:${m.ids.join(',')}`);
+        check(
+          JSON.stringify(sent) ===
+            JSON.stringify([
+              'acceptSuggestions:REV-001,REV-002',
+              'rejectSuggestions:REV-001,REV-002',
+              'resolveComments:C001,C002,C003,C004',
+              'deleteComments:C001,C002,C003,C004',
+            ]),
+          JSON.stringify(sent),
+        );
+      });
+
+      scenario(
+        "D2 v2: with a document chosen, the list and Resolve all / Delete all cover only that document's comments",
+        async () => {
+          await resetView();
+          check(
+            [...docFilter().options].map((o) => o.textContent).join('|') ===
+              'All documents|Main|Supplement',
+            'document choices',
+          );
+          await chooseDocument(SUPP);
+          check(JSON.stringify(listed()) === '["C002"]', JSON.stringify(listed()));
+          clearPosted();
+          button(body, 'Resolve all').click();
+          button(body, 'Delete all').click();
+          const sent = posted('bulk').map((m) => m.ids.join(','));
+          check(sent.join('|') === 'C002|C002', `sent ${sent.join('|')}`);
+          await chooseDocument(MAIN);
+          check(JSON.stringify(listed()) === '["C001","C004"]', JSON.stringify(listed()));
+        },
+      );
+
+      scenario(
+        'D2 v3: a comment from another PDF is listed with its page and quote, and can be resolved, deleted and reopened',
+        async () => {
+          await resetView();
+          await showFilter('other_pdf');
+          const card = cardOf('C003');
+          check(
+            card?.textContent.includes('p.14') && card.textContent.includes('Error rate by shift.'),
+            'page or quote missing',
+          );
+          clearPosted();
+          button(card, 'Resolve').click();
+          button(card, 'Delete comment').click();
+          check(posted('comment.resolve')[0]?.commentId === 'C003', 'resolve not sent');
+          check(posted('comment.delete')[0]?.commentId === 'C003', 'delete not sent');
+          await snapshot({
+            openComments: openComments.filter((c) => c.commentId !== 'C003'),
+            historicalComments: [
+              { ...openComments[2], status: 'resolved', canReopen: true },
+              ...historicalComments,
+            ],
+          });
+          tab('History').click();
+          await wait(20);
+          clearPosted();
+          button(cardOf('C003'), 'Reopen').click();
+          button(cardOf('C003'), 'Delete comment').click();
+          check(posted('comment.reopen')[0]?.commentId === 'C003', 'reopen not sent');
+          check(
+            posted('comment.delete')[0]?.commentId === 'C003',
+            'a closed card cannot be deleted',
+          );
+        },
+      );
+
+      scenario(
+        'D2 v5: once its document is known, a snapshot update moves it out of From another PDF',
+        async () => {
+          await snapshot();
+          await resetView();
+          await showFilter('other_pdf');
+          check(JSON.stringify(listed()) === '["C003"]', JSON.stringify(listed()));
+          await snapshot({
+            openComments: openComments.map((c) =>
+              c.commentId === 'C003' ? { ...c, fromOtherPdf: false, documents: [SUPP] } : c,
+            ),
+          });
+          check(JSON.stringify(listed()) === '[]', JSON.stringify(listed()));
+          check(
+            filter('other_pdf').textContent === 'From another PDF (0)',
+            filter('other_pdf').textContent,
+          );
+          await showFilter('all');
+          await chooseDocument(SUPP);
+          check(JSON.stringify(listed()) === '["C002","C003"]', JSON.stringify(listed()));
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'D5 v5: reading highlights are listed apart, with Add Comment and Delete',
+        async () => {
+          await resetView();
+          check(
+            filter('highlights')?.textContent === 'Highlights (1)',
+            filter('highlights')?.textContent,
+          );
+          check(!cardOf('C007'), 'a highlight listed among comments');
+          await showFilter('highlights');
+          const card = cardOf('C007');
+          check(card?.textContent.includes('station layouts'), 'quote missing');
+          clearPosted();
+          button(card, 'Add Comment').click();
+          await wait(20);
+          const editor = editorIn(cardOf('C007'));
+          editor.value = 'Define station layout here.';
+          editor.dispatchEvent(new Event('input'));
+          button(cardOf('C007'), 'Convert').click();
+          check(
+            JSON.stringify(posted('comment.promote')[0]) ===
+              JSON.stringify({
+                type: 'comment.promote',
+                commentId: 'C007',
+                body: 'Define station layout here.',
+              }),
+            JSON.stringify(posted('comment.promote')),
+          );
+          button(cardOf('C007'), 'Delete highlight').click();
+          check(posted('comment.delete').at(-1)?.commentId === 'C007', 'delete not sent');
+          button(body, 'Delete all').click();
+          check(
+            JSON.stringify(posted('bulk').at(-1)) ===
+              JSON.stringify({ type: 'bulk', action: 'deleteComments', ids: ['C007'] }),
+            JSON.stringify(posted('bulk')),
+          );
+          check(!button(body, 'Resolve all'), 'highlights offer Resolve all');
+        },
+      );
+
+      scenario('D5 v6: a suggestion card also jumps to its source', async () => {
+        await resetView();
+        clearPosted();
+        button(revisionCard('REV-001'), 'Source').click();
+        check(
+          JSON.stringify(posted('jump.source')[0]) ===
+            JSON.stringify({
+              type: 'jump.source',
+              relPath: 'src/sections/findings.tex',
+              offset: 60,
+            }),
+          JSON.stringify(posted('jump.source')),
+        );
+      });
+
+      const notes = [
+        item('pdf-note-1', {
+          surface: 'pdf_only',
+          anchorStatus: 'pdf_only',
+          page: 1,
+          origin: 'paper.pdf · p.1',
+          author: 'Colleague',
+          body: 'Where does this number come from?',
+          documents: [],
+        }),
+        item('pdf-note-2', {
+          surface: 'pdf_only',
+          anchorStatus: 'pdf_only',
+          page: 2,
+          origin: 'paper.pdf · p.2',
+          status: 'resolved',
+          canReopen: true,
+          body: 'Typo fixed.',
+          documents: [],
+        }),
+      ];
+
+      scenario(
+        "#11 v3: the active reader-mode PDF's own notes show as a group with their own actions",
+        async () => {
+          await snapshot({ pdfNotes: { fileName: 'paper.pdf', notes } });
+          await resetView();
+          const group = body.querySelector('.ptx-sb-pdf-notes');
+          check(group?.textContent.includes('Notes in paper.pdf (2)'), group?.textContent);
+          const open = noteCard('pdf-note-1');
+          check(
+            open?.textContent.includes('Where does this number come from?'),
+            'note card missing',
+          );
+          check(
+            !button(open, 'Doc') && !button(open, 'Source') && !button(open, 'PDF'),
+            'source buttons on a note',
+          );
+          check(!cardOf('pdf-note-1'), 'a note listed among the project comments');
+          clearPosted();
+          button(open, 'Resolve').click();
+          button(noteCard('pdf-note-2'), 'Reopen').click();
+          button(open, 'Delete comment').click();
+          button(open, 'Make To-do').click();
+          noteCard('pdf-note-1').querySelector('.ptx-sb-origin').click();
+          const sent = window.__posted.map((m) => `${m.type}:${m.commentId}:${m.pdfNote}`);
+          check(
+            JSON.stringify(sent) ===
+              JSON.stringify([
+                'comment.resolve:pdf-note-1:true',
+                'comment.reopen:pdf-note-2:true',
+                'comment.delete:pdf-note-1:true',
+                'comment.makeTodo:pdf-note-1:true',
+                'comment.locate:pdf-note-1:true',
+              ]),
+            JSON.stringify(sent),
+          );
+          clearPosted();
+          button(open, 'Reply').click();
+          await wait(20);
+          editorIn(noteCard('pdf-note-1')).value = 'From table 2.';
+          button(noteCard('pdf-note-1'), 'Send').click();
+          check(
+            JSON.stringify(posted('comment.reply')[0]) ===
+              JSON.stringify({
+                type: 'comment.reply',
+                commentId: 'pdf-note-1',
+                body: 'From table 2.',
+                pdfNote: true,
+              }),
+            JSON.stringify(posted('comment.reply')),
+          );
+          clearPosted();
+          button(group, 'Resolve all').click();
+          check(
+            JSON.stringify(posted('bulk')[0]) ===
+              JSON.stringify({
+                type: 'bulk',
+                action: 'resolveComments',
+                ids: ['pdf-note-1', 'pdf-note-2'],
+                pdfNote: true,
+              }),
+            JSON.stringify(posted('bulk')),
+          );
+        },
+      );
+
+      scenario('#11 v4: a reader-mode pin reveals its note in the group', async () => {
+        await showFilter('todos');
+        await reveal({ id: 'pdf-note-2', pdfNote: true, edit: true });
+        const card = noteCard('pdf-note-2');
+        check(
+          card?.classList.contains('active') && card.classList.contains('ptx-sb-flash'),
+          'note not revealed',
+        );
+        check(editorIn(card)?.value === 'Typo fixed.', 'note editor not opened');
+        check(!cardOf('pdf-note-2'), 'the project list shows the note');
+      });
+
+      scenario('#11 v5: without an active reader-mode PDF there is no notes group', async () => {
+        await snapshot();
+        check(!body.querySelector('.ptx-sb-pdf-notes'), 'notes group still shown');
+      });
+
+      await finish();
+    </script>
+  </body>
+</html>

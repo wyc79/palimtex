@@ -30,12 +30,14 @@ import {
   isHighlightComment,
   readCurrentState,
   searchHistory,
+  selectCommentsForPdf,
   verifyProject,
 } from '@palimtex/core';
 import type {
   SidebarBatchItem,
   SidebarCommentItem,
   SidebarCommentSurface,
+  SidebarPdfNotes,
   SidebarRevisionItem,
   SidebarSnapshot,
 } from './protocol.js';
@@ -126,15 +128,18 @@ function originLabeller(projectRoot: string, roots: readonly ProjectRootConfig[]
   };
 }
 
-function toSidebarComment(
-  c: Comment,
-  originOf: (c: Comment, surface: SidebarCommentSurface) => string,
-  documents: ReadonlySet<string>,
-): SidebarCommentItem {
+/** How a card is placed: where it is from, which documents list it, whether it is "from another PDF". */
+interface CardPlacement {
+  originOf: (c: Comment, surface: SidebarCommentSurface) => string;
+  documentsOf: (c: Comment) => string[];
+  isFromOtherPdf: (c: Comment) => boolean;
+}
+
+function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentItem {
   const { relPath, from, to } = anchorSpan(c.anchor);
+  const nearbyText = c.anchor.historical.pdf?.nearbyText;
   const page = c.anchor.current.pdf?.page ?? c.anchor.historical.pdf?.page;
   const surface = classifyCommentSurface(c);
-  const location = describeAnchorLocation(c.anchor);
   const suggestedTodoType = suggestedTodoTypeOf(c);
   return {
     commentId: c.commentId,
@@ -152,7 +157,9 @@ function toSidebarComment(
     ...(page !== undefined ? { page } : {}),
     ...(c.anchor.historical.quote || c.anchor.historical.pdf?.selectedText
       ? { quote: c.anchor.historical.pdf?.selectedText ?? c.anchor.historical.quote }
-      : {}),
+      : nearbyText
+        ? { nearbyText }
+        : {}),
     ...(c.externalPdfProvenance
       ? {
           externalSource: `${c.externalPdfProvenance.sourcePdfFileName} (${c.externalPdfProvenance.subtype})`,
@@ -165,10 +172,10 @@ function toSidebarComment(
     updatedAt: c.updatedAt,
     canReopen: isClosedComment(c),
     canSupersede: c.status !== 'deleted' && c.status !== 'superseded',
-    origin: originOf(c, surface),
-    // As the PDF View lists them apart: a PDF comment whose PDF is no known document's.
-    fromOtherPdf:
-      Boolean(location.pdf) && !location.source && !documents.has(location.pdf?.document ?? ''),
+    origin: placement.originOf(c, surface),
+    fromOtherPdf: placement.isFromOtherPdf(c),
+    documents: placement.documentsOf(c),
+    ...(isHighlightComment(c) ? { isHighlight: true } : {}),
     isTodo: isTodoComment(c),
     ...(isTodoComment(c)
       ? {
@@ -254,11 +261,50 @@ export function commentLocateTarget(
 }
 
 /**
+ * Which documents list each comment: those whose PDF View would show it (core's
+ * `selectCommentsForPdf`, the one rule for a document's comments; a shared file's in both).
+ */
+function documentsByComment(
+  projectRoot: string,
+  roots: readonly ProjectRootConfig[],
+  comments: readonly Comment[],
+): (c: Comment) => string[] {
+  const listed = new Map<string, string[]>();
+  for (const root of roots) {
+    for (const c of selectCommentsForPdf(projectRoot, comments, { document: root.path }).shown) {
+      listed.set(c.commentId, [...(listed.get(c.commentId) ?? []), root.path]);
+    }
+  }
+  return (c) => listed.get(c.commentId) ?? [];
+}
+
+/** A reader-mode PDF's own notes as cards: where each is in that PDF, in no document. */
+function toPdfNotes(pdfNotes: { fileName: string; comments: readonly Comment[] }): SidebarPdfNotes {
+  const placement: CardPlacement = {
+    originOf: (c) => {
+      const page = c.anchor.current.pdf?.page ?? c.anchor.historical.pdf?.page;
+      return page ? `${pdfNotes.fileName} · p.${page}` : pdfNotes.fileName;
+    },
+    documentsOf: () => [],
+    isFromOtherPdf: () => false,
+  };
+  return {
+    fileName: pdfNotes.fileName,
+    notes: pdfNotes.comments.map((c) => toSidebarComment(c, placement)),
+  };
+}
+
+/**
  * Build a complete pure snapshot for the Unified Review Sidebar from `@palimtex/core` state.
+ * `pdfNotes`: the notes of the reader-mode PDF on screen, listed as their own group.
  */
 export function buildSidebarSnapshot(
   projectRoot: string,
-  opts: { searchQuery?: string; includeVerify?: boolean } = {},
+  opts: {
+    searchQuery?: string;
+    includeVerify?: boolean;
+    pdfNotes?: { fileName: string; comments: readonly Comment[] };
+  } = {},
 ): SidebarSnapshot {
   let state: ProjectedState;
   try {
@@ -271,15 +317,30 @@ export function buildSidebarSnapshot(
   const activeRound =
     (state.activeRoundId ? state.rounds.get(state.activeRoundId) : undefined) ?? null;
 
-  const allComments = [...state.comments.values()].filter(
-    (c) => c.status !== 'deleted' && !isHighlightComment(c),
-  );
+  const liveComments = [...state.comments.values()].filter((c) => c.status !== 'deleted');
+  const allComments = liveComments.filter((c) => !isHighlightComment(c));
   const roots = readRoots(projectRoot);
-  const originOf = originLabeller(projectRoot, roots);
-  const documents = new Set(roots.map((root) => root.path));
-  const toItem = (c: Comment) => toSidebarComment(c, originOf, documents);
+  const labelOf = documentLabels(roots);
+  const knownDocuments = new Set(roots.map((root) => root.path));
+  const placement: CardPlacement = {
+    originOf: originLabeller(projectRoot, roots),
+    documentsOf: documentsByComment(projectRoot, roots, liveComments),
+    // A PDF comment whose PDF is no known document's (the From another PDF filter).
+    isFromOtherPdf: (comment) => {
+      const location = describeAnchorLocation(comment.anchor);
+      return (
+        Boolean(location.pdf) &&
+        !location.source &&
+        !knownDocuments.has(location.pdf?.document ?? '')
+      );
+    },
+  };
+  const toItem = (c: Comment) => toSidebarComment(c, placement);
   const openComments = allComments.filter((c) => !isClosedComment(c)).map(toItem);
   const historicalComments = allComments.filter(isClosedComment).map(toItem).reverse();
+  const highlights = liveComments
+    .filter((c) => isHighlightComment(c) && !isClosedComment(c))
+    .map(toItem);
 
   const pendingBatches: SidebarBatchItem[] = [];
   for (const batch of state.batches.values()) {
@@ -339,6 +400,7 @@ export function buildSidebarSnapshot(
     activeRound,
     rounds,
     openComments,
+    highlights,
     pendingBatches,
     conflicts,
     unsavedDirtyPaths: unsaved.dirtyPaths,
@@ -352,5 +414,7 @@ export function buildSidebarSnapshot(
       done: allComments.filter(isDoneTodo).length,
     },
     todoTypes: TODO_TYPES.map((id) => ({ id, label: TODO_TYPE_LABELS[id] })),
+    documents: roots.map((root) => ({ path: root.path, label: labelOf(root.path) ?? root.path })),
+    ...(opts.pdfNotes ? { pdfNotes: toPdfNotes(opts.pdfNotes) } : {}),
   };
 }

@@ -35,6 +35,7 @@
         origin: 'Main · src/sections/findings.tex · line 2',
         fromOtherPdf: false,
         isTodo: false,
+        documents: ['src/article.tex'],
         ...over,
       });
       const openComments = [
@@ -88,6 +89,7 @@
         activeRound: null,
         rounds: [],
         openComments,
+        highlights: [],
         pendingBatches: [],
         conflicts: [],
         unsavedDirtyPaths: [],
@@ -101,6 +103,10 @@
           { id: 'verify', label: 'Verify' },
           { id: 'evidence', label: 'Add evidence' },
           { id: 'write', label: 'Write more' },
+        ],
+        documents: [
+          { path: 'src/article.tex', label: 'Main' },
+          { path: 'src/supplement.tex', label: 'Supplement' },
         ],
       };
       window.postMessage({ type: 'sidebar.snapshot', snapshot }, '*');

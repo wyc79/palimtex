@@ -1,11 +1,4 @@
-import type {
-  AnchorStatus,
-  BatchConflict,
-  Comment,
-  PdfRect,
-  Revision,
-  RevisionBatch,
-} from '@palimtex/core';
+import type { AnchorStatus, PdfRect } from '@palimtex/core';
 
 export type PdfMode = 'canonical' | 'proposed' | 'redline';
 export type PdfSelectionTool = 'text' | 'region';
@@ -86,23 +79,15 @@ export type PdfHostToWebviewMessage =
       isRedline: boolean;
       nonFatalError?: string;
       compileStatus?: string;
+      /**
+       * The pins of this PDF's comments (its document's) and pending suggestions. PDF View lists
+       * nothing beside the pages: the review sidebar is the one list.
+       */
       overlays: PdfOverlayPin[];
-      comments: Comment[];
-      /** PDF comments not known to be on this document's PDF: listed apart, never drawn. */
-      otherPdfComments?: Comment[];
-      revisions: Revision[];
-      batches: RevisionBatch[];
-      conflicts: BatchConflict[];
     }
   | {
       type: 'pdf.stateUpdate';
       overlays: PdfOverlayPin[];
-      comments: Comment[];
-      /** PDF comments not known to be on this document's PDF: listed apart, never drawn. */
-      otherPdfComments?: Comment[];
-      revisions: Revision[];
-      batches: RevisionBatch[];
-      conflicts: BatchConflict[];
       mode?: PdfMode;
       availableModes?: PdfMode[];
       redlineDisabledReason?: string;
@@ -206,6 +191,16 @@ export type PdfWebviewToHostMessage =
       rects: PdfRect[];
       selectedText?: string;
     }
+  /**
+   * Clicking a pin: show its card in the review sidebar (opening the sidebar if needed);
+   * double-clicking a comment's pin also opens its editor there.
+   */
+  | { type: 'pdf.revealCard'; id: string; kind: PdfOverlayPin['kind']; edit?: boolean }
+  /*
+   * Comment and suggestion actions. The page's own lists are gone (the sidebar runs these for
+   * project comments through core); the host still takes them, and reader mode runs the
+   * sidebar's actions on a PDF's own notes through them.
+   */
   | { type: 'pdf.promoteHighlight'; commentId: string; body: string }
   | { type: 'pdf.commentReply'; commentId: string; body: string }
   | { type: 'pdf.commentEdit'; commentId: string; body: string }

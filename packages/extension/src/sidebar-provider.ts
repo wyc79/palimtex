@@ -2,14 +2,17 @@ import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
+  type Comment,
   type EventActor,
   acceptRevisions,
   anchorSpan,
   completeRound,
   createComment,
   deleteComment,
+  editComment,
   errorMessage,
   makeTodo,
+  promoteHighlightToComment,
   readCurrentState,
   rejectRevision,
   reopenComment,
@@ -18,11 +21,14 @@ import {
   startRound,
   verifyProject,
 } from '@palimtex/core';
-import { acceptBatchFromView } from './review-prompts.js';
+import { runBulkReview } from './bulk-review.js';
+import { acceptBatchFromView, confirmBulkReview, startDictation } from './review-prompts.js';
 import { buildSidebarSnapshot } from './sidebar/model.js';
 import type {
+  SidebarCardRef,
   SidebarFilter,
   SidebarHostToWebviewMessage,
+  SidebarPdfNoteMessage,
   SidebarWebviewToHostMessage,
 } from './sidebar/protocol.js';
 
@@ -51,7 +57,14 @@ export interface SidebarHostCallbacks {
   jumpToSourceOffset: (projectRoot: string, relPath: string, offset: number) => Promise<void>;
   /** Show a comment where it was made (clicking its card). */
   locateComment: (projectRoot: string, commentId: string) => Promise<void>;
+  /** The notes of the reader-mode PDF in front (listed as their own group), if any. */
+  readPdfNotes?: () => { fileName: string; comments: readonly Comment[] } | undefined;
+  /** An action on one of those notes: saved into that PDF, not the review log. */
+  pdfNoteAction?: (msg: SidebarPdfNoteMessage) => Promise<void>;
 }
+
+const isPdfNoteMessage = (msg: SidebarWebviewToHostMessage): msg is SidebarPdfNoteMessage =>
+  'pdfNote' in msg && msg.pdfNote === true;
 
 /**
  * VS Code WebviewViewProvider powering the Unified Review Sidebar (`palimtex.reviewSidebar`).
@@ -91,6 +104,24 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
 
   /** A filter asked for before the view was showing, applied once it is ready. */
   private pendingFilter: SidebarFilter | undefined;
+  /** A card a PDF pin asked for before the view was showing, revealed once it is ready. */
+  private pendingReveal: { projectRoot: string; card: SidebarCardRef } | undefined;
+
+  /**
+   * Clicking a pin in PDF View: show the sidebar (without taking the focus from the PDF) with
+   * that PDF's project, and its card revealed. A sidebar never shown yet is opened first.
+   */
+  async revealCard(projectRoot: string, card: SidebarCardRef): Promise<void> {
+    if (!this.view) {
+      this.pendingReveal = { projectRoot, card };
+      await vscode.commands.executeCommand('workbench.view.extension.palimtex');
+      return;
+    }
+    this.view.show(true);
+    this.refresh(projectRoot);
+    const msg: SidebarHostToWebviewMessage = { type: 'sidebar.reveal', ...card };
+    void this.view.webview.postMessage(msg);
+  }
 
   /** Switch the list to one filter (PalimTeX: Show To-dos). */
   showFilter(filter: SidebarFilter): void {
@@ -106,9 +137,11 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     if (!this.view) return;
     const root = projectRoot ?? this.callbacks.resolveProjectRoot();
     if (!root) return;
+    const pdfNotes = this.callbacks.readPdfNotes?.();
     const snapshot = buildSidebarSnapshot(root, {
       searchQuery: this.currentSearchQuery,
       includeVerify: true,
+      ...(pdfNotes ? { pdfNotes } : {}),
     });
     const msg: SidebarHostToWebviewMessage = { type: 'sidebar.snapshot', snapshot };
     void this.view.webview.postMessage(msg);
@@ -123,6 +156,22 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
 
     const msgDisp = webviewView.webview.onDidReceiveMessage(
       async (msg: SidebarWebviewToHostMessage) => {
+        // Dictation and a reader-mode PDF's notes (they live in that PDF) need no project setup.
+        if (msg.type === 'dictate') {
+          await startDictation();
+          return;
+        }
+        if (isPdfNoteMessage(msg)) {
+          try {
+            await this.callbacks.pdfNoteAction?.(msg);
+          } catch (err) {
+            void webviewView.webview.postMessage({
+              type: 'sidebar.error',
+              message: errorMessage(err),
+            });
+          }
+          return;
+        }
         const root = this.callbacks.resolveProjectRoot();
         if (!root) {
           void webviewView.webview.postMessage({
@@ -148,16 +197,27 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
         try {
           switch (msg.type) {
             case 'sidebar.ready':
-            case 'sidebar.refresh':
+            case 'sidebar.refresh': {
               if (msg.type === 'sidebar.refresh' && msg.searchQuery !== undefined) {
                 this.currentSearchQuery = msg.searchQuery;
               }
-              this.refresh(root);
+              // Opened by a pin: that PDF's project, with its card revealed.
+              const opened = msg.type === 'sidebar.ready' ? this.pendingReveal : undefined;
+              if (opened) this.pendingReveal = undefined;
+              this.refresh(opened?.projectRoot ?? root);
               if (msg.type === 'sidebar.ready' && this.pendingFilter) {
                 this.showFilter(this.pendingFilter);
                 this.pendingFilter = undefined;
               }
+              if (opened) {
+                const reveal: SidebarHostToWebviewMessage = {
+                  type: 'sidebar.reveal',
+                  ...opened.card,
+                };
+                void webviewView.webview.postMessage(reveal);
+              }
               break;
+            }
             case 'round.start': {
               const name =
                 msg.name ??
@@ -191,6 +251,20 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             case 'comment.reply':
               replyComment(root, actor, msg.commentId, msg.body);
               this.callbacks.onStateMutated(root);
+              break;
+            case 'comment.edit':
+              editComment(root, actor, msg.commentId, msg.body);
+              this.callbacks.onStateMutated(root);
+              break;
+            case 'comment.promote':
+              promoteHighlightToComment(root, actor, msg.commentId, msg.body);
+              this.callbacks.onStateMutated(root);
+              break;
+            case 'bulk':
+              await runBulkReview(root, actor, msg, confirmBulkReview);
+              this.callbacks.onStateMutated(root, {
+                resyncDocs: msg.action === 'acceptSuggestions',
+              });
               break;
             case 'comment.resolve':
               resolveComment(root, actor, msg.commentId);

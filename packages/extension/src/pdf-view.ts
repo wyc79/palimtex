@@ -6,6 +6,7 @@ import {
   type Anchor,
   type AnchorPdfSelectionOptions,
   type AnchorPdfSelectionResult,
+  type Comment,
   type CommentsForPdf,
   type EventActor,
   type HistoricalReplacementRefusal,
@@ -22,8 +23,6 @@ import {
   createComment,
   createInitialState,
   deleteComment,
-  detectOverlappingComments,
-  detectRevisionConflicts,
   editComment,
   errorMessage,
   eventsChangeProposedPdf,
@@ -87,6 +86,7 @@ import { resolvePdfOverlaysForState } from './pdf-overlays.js';
 import { notesToComments, notesToOverlays } from './pdf-reader-mode.js';
 import { acceptBatchFromView, confirmBulkReview, startDictation } from './review-prompts.js';
 import { cleanUpArchiveNow, syncArchiveSettings } from './archive-settings.js';
+import type { SidebarCardRef } from './sidebar/protocol.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
 import { hasRenderFolder } from './render-folder.js';
 import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
@@ -109,6 +109,10 @@ export interface PdfViewHostCallbacks {
   jumpToSourceOffset: (projectRoot: string, relPath: string, offset: number) => Promise<void>;
   /** Right-click PalimTeX Settings…: the Settings page for this project. */
   openSettings?: (projectRoot: string) => Promise<void>;
+  /** Clicking a pin: its card in the review sidebar (the one list). */
+  revealInSidebar?: (projectRoot: string, card: SidebarCardRef) => Promise<void>;
+  /** The notes of the reader-mode PDF the sidebar lists changed, or another PDF is in front. */
+  onReaderNotesChanged?: () => void;
 }
 
 /** Where to scroll a PDF View once it shows its PDF (a comment located from the sidebar). */
@@ -225,6 +229,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   private readonly customPanels = new Set<ManagedPdfPanel>();
   /** PDFs being opened to show a comment, by absolute path. */
   private readonly pendingReveals = new Map<string, PendingPdfReveal>();
+  /** The reader-mode PDF View last in front: the sidebar lists its notes while it is active. */
+  private lastReader: ManagedPdfPanel | undefined;
   private readonly overlayCache = new Map<string, ResolvedPdfTarget | null>();
   readonly buildManager = new ShadowBuildManager((projectRoot, opts) => {
     syncArchiveSettings(projectRoot);
@@ -325,14 +331,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   private buildLoadPayload(entry: ManagedPdfPanel): PdfHostToWebviewMessage {
     if (entry.readerMode) return this.buildReaderPayload(entry, 'pdf.load');
     const { state, comments: forPdf } = this.readEntryState(entry, { recordOlderComments: true });
-    const comments = forPdf.shown;
-    const revisions = [...state.revisions.values()];
-    const batches = [...state.batches.values()];
-    const conflicts = [
-      ...detectOverlappingComments([...state.comments.values()]),
-      ...detectRevisionConflicts(revisions),
-    ];
-
     const isRedline = entry.mode === 'redline';
     const overlays = resolvePdfOverlaysForState({
       projectRoot: entry.projectRoot,
@@ -343,7 +341,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       pdfBuildHash: entry.pdfBuildHash,
       isRedline,
       state,
-      comments,
+      comments: forPdf.shown,
       cache: this.overlayCache,
     });
 
@@ -366,11 +364,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         ? `${MODE_LABEL[entry.mode]} · ${this.isArchivedPdf(entry) ? entry.buildId : path.basename(entry.pdfPath)}`
         : 'Not yet compiled',
       overlays,
-      comments,
-      otherPdfComments: forPdf.fromOtherPdf,
-      revisions,
-      batches,
-      conflicts,
     };
   }
 
@@ -379,14 +372,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const { state, comments: forPdf } = this.readEntryState(entry, {
       recordOlderComments: false,
     });
-    const comments = forPdf.shown;
-    const revisions = [...state.revisions.values()];
-    const batches = [...state.batches.values()];
-    const conflicts = [
-      ...detectOverlappingComments([...state.comments.values()]),
-      ...detectRevisionConflicts(revisions),
-    ];
-
     const overlays = resolvePdfOverlaysForState({
       projectRoot: entry.projectRoot,
       compileRoot: entry.compileRoot,
@@ -396,18 +381,13 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       pdfBuildHash: entry.pdfBuildHash,
       isRedline: entry.mode === 'redline',
       state,
-      comments,
+      comments: forPdf.shown,
       cache: this.overlayCache,
     });
 
     return {
       type: 'pdf.stateUpdate',
       overlays,
-      comments,
-      otherPdfComments: forPdf.fromOtherPdf,
-      revisions,
-      batches,
-      conflicts,
       mode: entry.mode,
       ...this.modeAvailability(entry),
       ...(entry.pdfBuildHash ? { pdfBuildHash: entry.pdfBuildHash } : {}),
@@ -415,7 +395,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     };
   }
 
-  /** Reader mode payloads: the PDF's own notes as comments; no suggestions or modes. */
+  /** Reader mode payloads: the PDF's own notes as pins (listed in the sidebar); no modes. */
   private buildReaderPayload(
     entry: ManagedPdfPanel,
     type: 'pdf.load' | 'pdf.stateUpdate',
@@ -423,10 +403,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const notes = entry.readerNotes ?? [];
     const common = {
       overlays: notesToOverlays(notes),
-      comments: notesToComments(notes),
-      revisions: [],
-      batches: [],
-      conflicts: [],
       mode: 'canonical' as const,
       availableModes: ['canonical'] as PdfMode[],
       readerMode: true,
@@ -456,6 +432,43 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const listed = await listNativePdfNotes(entry.pdfPath);
     entry.readerNotes = listed.notes;
     entry.pdfBuildHash = listed.sha256;
+    if (entry === this.lastReader) this.callbacks.onReaderNotesChanged?.();
+  }
+
+  /**
+   * The notes the review sidebar lists while a reader-mode PDF is the active PDF View (its
+   * `Notes in <file>` group); undefined when none is in front.
+   */
+  activeReaderNotes(): { fileName: string; comments: Comment[] } | undefined {
+    const entry = this.lastReader;
+    if (!entry?.panel.active || !entry.pdfPath) return undefined;
+    return {
+      fileName: path.basename(entry.pdfPath),
+      comments: notesToComments(entry.readerNotes ?? []),
+    };
+  }
+
+  /** A sidebar action on the notes group, saved into the PDF as the view's own would be. */
+  async runReaderNoteAction(msg: PdfWebviewToHostMessage): Promise<void> {
+    if (this.lastReader) await this.runReaderTurn(this.lastReader, msg);
+  }
+
+  /** Clicking a note's card in the sidebar: show it on its page. */
+  revealReaderNote(noteId: string): void {
+    const entry = this.lastReader;
+    const note = entry?.readerNotes?.find((candidate) => candidate.id === noteId);
+    if (!entry || !note) return;
+    entry.panel.reveal(entry.panel.viewColumn ?? vscode.ViewColumn.Active, true);
+    this.postReveal(entry, { page: note.page, rects: note.rects, commentId: note.id });
+  }
+
+  /** Reader-mode messages run one at a time (each save starts from the previous one). */
+  private runReaderTurn(entry: ManagedPdfPanel, msg: PdfWebviewToHostMessage): Promise<boolean> {
+    const turn = (entry.readerQueue ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => this.handleReaderMessage(entry, msg));
+    entry.readerQueue = turn;
+    return turn;
   }
 
   /**
@@ -1004,13 +1017,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   private attachMessageHandler(entry: ManagedPdfPanel): vscode.Disposable {
     return entry.panel.webview.onDidReceiveMessage(async (msg: PdfWebviewToHostMessage) => {
       const actor = this.callbacks.resolveAuthor();
-      if (entry.readerMode) {
-        const turn = (entry.readerQueue ?? Promise.resolve())
-          .catch(() => undefined)
-          .then(() => this.handleReaderMessage(entry, msg));
-        entry.readerQueue = turn;
-        if (await turn) return;
-      }
+      if (entry.readerMode && (await this.runReaderTurn(entry, msg))) return;
       try {
         switch (msg.type) {
           case 'pdf.ready':
@@ -1216,6 +1223,14 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             break;
           case 'pdf.openSettings':
             await this.callbacks.openSettings?.(entry.projectRoot);
+            break;
+          case 'pdf.revealCard':
+            await this.callbacks.revealInSidebar?.(entry.projectRoot, {
+              kind: msg.kind,
+              id: msg.id,
+              ...(msg.edit ? { edit: true } : {}),
+              ...(entry.readerMode ? { pdfNote: true } : {}),
+            });
             break;
           case 'pdf.createHighlight': {
             const anchored = this.anchorSelection(entry, {
@@ -1680,11 +1695,27 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     };
     this.customPanels.add(entry);
     const msgDisp = this.attachMessageHandler(entry);
+    // The sidebar lists a reader-mode PDF's own notes while that PDF is in front.
+    const viewDisp = readerMode ? this.trackReader(entry) : undefined;
     webviewPanel.onDidDispose(() => {
       msgDisp.dispose();
+      viewDisp?.dispose();
       this.customPanels.delete(entry);
+      if (this.lastReader === entry) {
+        this.lastReader = undefined;
+        this.callbacks.onReaderNotesChanged?.();
+      }
     });
     webviewPanel.webview.html = this.buildHtml(webviewPanel.webview);
+  }
+
+  /** A reader-mode panel opened is in front; it stays the sidebar's until another one is. */
+  private trackReader(entry: ManagedPdfPanel): vscode.Disposable {
+    this.lastReader = entry;
+    return entry.panel.onDidChangeViewState(() => {
+      if (entry.panel.active) this.lastReader = entry;
+      this.callbacks.onReaderNotesChanged?.();
+    });
   }
 
   dispose(): void {

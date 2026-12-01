@@ -19,7 +19,7 @@ import {
 } from '@palimtex/core';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
-import { listNativePdfNotes, sha256 } from '@palimtex/core';
+import { addNativePdfNote, listNativePdfNotes, sha256 } from '@palimtex/core';
 import { EventLogTailer } from '../src/event-watcher.js';
 import { resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
 
@@ -29,7 +29,7 @@ vi.mock(
   async () => (await import('./support/vscode-pdf-host.js')).dictationModule,
 );
 
-import { PalimtexPdfViewManager } from '../src/pdf-view.js';
+import { PalimtexPdfViewManager, type PdfViewHostCallbacks } from '../src/pdf-view.js';
 
 const tempDirs: string[] = [];
 const managers: PalimtexPdfViewManager[] = [];
@@ -614,7 +614,11 @@ describe('reader mode for PDFs PalimTeX does not build (#11)', () => {
     return recorded;
   }
 
-  function readerManager(root: string, onSetup: () => void): PalimtexPdfViewManager {
+  function readerManager(
+    root: string,
+    onSetup: () => void,
+    more: Partial<PdfViewHostCallbacks> = {},
+  ): PalimtexPdfViewManager {
     const manager = new PalimtexPdfViewManager(
       {
         extensionUri: vscode.Uri.file(path.join(root, 'ext')),
@@ -629,11 +633,112 @@ describe('reader mode for PDFs PalimTeX does not build (#11)', () => {
         onStateMutated: () => {},
         revealInDocumentView: async () => {},
         jumpToSourceOffset: async () => {},
+        ...more,
       },
     );
     managers.push(manager);
     return manager;
   }
+
+  it("the sidebar lists the active reader-mode PDF's notes, and its actions are saved into the PDF", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-reader-sidebar-'));
+    tempDirs.push(dir);
+    const pdf = await paperPdf(dir);
+    await addNativePdfNote(pdf, {
+      page: 1,
+      rects: [{ x: 300, y: 300, w: 12, h: 12 }],
+      kind: 'note',
+      contents: 'Where does this number come from?',
+      author: 'Colleague',
+    });
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    let changed = 0;
+    const manager = readerManager(dir, () => {}, { onReaderNotesChanged: () => (changed += 1) });
+    const panel = await openFromExplorer(manager, pdf);
+    expect(changed).toBeGreaterThan(0);
+    const listed = manager.activeReaderNotes();
+    expect(listed?.fileName).toBe('paper.pdf');
+    expect(listed?.comments.map((c) => [c.body, c.author.name, c.status])).toEqual([
+      ['Where does this number come from?', 'Colleague', 'open'],
+    ]);
+    const noteId = listed!.comments[0]!.commentId;
+
+    // Reply and resolve from the sidebar: saved into the PDF, the view's pins updated.
+    changed = 0;
+    await manager.runReaderNoteAction({
+      type: 'pdf.commentReply',
+      commentId: noteId,
+      body: 'Table 2.',
+    });
+    await manager.runReaderNoteAction({ type: 'pdf.commentResolve', commentId: noteId });
+    const { notes } = await listNativePdfNotes(pdf);
+    expect(notes[0]).toMatchObject({ resolved: true, replies: [{ contents: 'Table 2.' }] });
+    expect(panel.last('pdf.stateUpdate').overlays[0]).toMatchObject({
+      id: noteId,
+      status: 'resolved',
+    });
+    expect(changed).toBe(2);
+    expect(manager.activeReaderNotes()?.comments[0]?.status).toBe('resolved');
+
+    // Clicking its card shows the note on the page.
+    manager.revealReaderNote(noteId);
+    expect(panel.last('pdf.scrollTo')).toMatchObject({ page: 1, commentId: noteId });
+
+    // Another editor in front: the sidebar no longer lists these notes.
+    panel.setActive(false);
+    expect(manager.activeReaderNotes()).toBeUndefined();
+    expect(changed).toBe(3);
+    panel.setActive(true);
+    expect(manager.activeReaderNotes()?.fileName).toBe('paper.pdf');
+    panel.dispose();
+    expect(manager.activeReaderNotes()).toBeUndefined();
+  });
+
+  it('a pin click asks the sidebar to reveal its card, as a PDF note in reader mode', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-reader-pin-'));
+    tempDirs.push(dir);
+    const pdf = await paperPdf(dir);
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const revealed: unknown[] = [];
+    const roots: string[] = [];
+    const manager = readerManager(dir, () => {}, {
+      revealInSidebar: async (projectRoot, card) => {
+        roots.push(projectRoot);
+        revealed.push(card);
+      },
+    });
+    const panel = await openFromExplorer(manager, pdf);
+    await panel.send({ type: 'pdf.revealCard', id: 'n1', kind: 'comment', edit: true });
+    expect(revealed).toEqual([{ kind: 'comment', id: 'n1', edit: true, pdfNote: true }]);
+
+    const root = makeProject();
+    const build = publish(root, 'canonical', '2026-11-29T09:00:00.000Z');
+    const project = new PalimtexPdfViewManager(
+      {
+        extensionUri: vscode.Uri.file(path.join(root, 'ext')),
+      } as unknown as vscode.ExtensionContext,
+      {
+        ensureInitialized: async () => true,
+        resolveAuthor: () => ({ kind: 'human', name: 'tester' }),
+        resolveOutputDir: (projectRoot) => path.join(projectRoot, 'palimtex', 'rendered'),
+        onStateMutated: () => {},
+        revealInDocumentView: async () => {},
+        jumpToSourceOffset: async () => {},
+        revealInSidebar: async (projectRoot, card) => {
+          roots.push(projectRoot);
+          revealed.push(card);
+        },
+      },
+    );
+    managers.push(project);
+    await project.openRenderedPdf(root, resultFor(root, build));
+    await vscodeState.panels
+      .at(-1)!
+      .send({ type: 'pdf.revealCard', id: 'REV-001', kind: 'revision' });
+    expect(revealed.at(-1)).toEqual({ kind: 'revision', id: 'REV-001' });
+    // The sidebar shows the project of the PDF the pin is on.
+    expect(roots).toEqual([dir, root]);
+  });
 
   it('comments on a PDF outside any project are saved into the PDF, with no setup prompt', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-reader-'));
@@ -646,7 +751,7 @@ describe('reader mode for PDFs PalimTeX does not build (#11)', () => {
       pdf,
     );
     expect(setupAsked).toBe(0);
-    expect(panel.last('pdf.load')).toMatchObject({ readerMode: true, comments: [] });
+    expect(panel.last('pdf.load')).toMatchObject({ readerMode: true, overlays: [] });
 
     await panel.send({
       type: 'pdf.createComment',
@@ -660,7 +765,7 @@ describe('reader mode for PDFs PalimTeX does not build (#11)', () => {
     expect(notes.map((n) => [n.kind, n.contents, n.author, n.quote])).toEqual([
       ['highlight', 'Is this supported?', 'reader', 'a key claim'],
     ]);
-    expect(panel.last('pdf.stateUpdate').comments.map((c) => c.body)).toEqual([
+    expect(panel.last('pdf.stateUpdate').overlays.map((o) => o.label)).toEqual([
       'Is this supported?',
     ]);
 
@@ -744,7 +849,7 @@ describe('reader mode for PDFs PalimTeX does not build (#11)', () => {
       readerManager(dir, () => {}),
       pdf,
     );
-    const ids = panel.last('pdf.load').comments.map((c) => c.commentId);
+    const ids = panel.last('pdf.load').overlays.map((o) => o.id);
     vscodeState.warningAnswers.push('Delete');
     await panel.send({ type: 'pdf.bulk', action: 'deleteComments', ids: [ids[1]!, ids[2]!] });
     expect((await listNativePdfNotes(pdf)).notes.map((n) => n.contents)).toEqual([

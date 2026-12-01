@@ -17,7 +17,8 @@
     <script type="module" src="webview-pdf.js"></script>
     <script type="module">
       // PDF View scenarios for known failure D2 (docs/known-failures.md): the main text's PDF
-      // lists comments whose PDF is not known apart, and never draws them.
+      // draws only its own comments; the lists (with From another PDF) are the review sidebar's
+      // (sidebar-single-list.html D2 v2-v4).
       await wait(200);
       const buf = new Uint8Array(await (await fetch('scenario.pdf')).arrayBuffer());
       let bin = '';
@@ -75,11 +76,6 @@
           title: 'article.pdf',
           isRedline: false,
           overlays: pins,
-          comments: [mine],
-          otherPdfComments: [lost],
-          revisions: [],
-          batches: [],
-          conflicts: [],
         },
         '*',
       );
@@ -90,91 +86,52 @@
       )
         await wait(100);
 
-      const rail = document.querySelector('.ptx-pdf-rail');
-      const heading = (prefix) =>
-        [...rail.querySelectorAll('h3')].find((h) => h.textContent.startsWith(prefix));
-      const card = (id) => rail.querySelector(`.ptx-pdf-card[data-card-id="${id}"]`);
       const pinOf = (id) => document.querySelector(`.ptx-pdf-viewport [data-pin-id="${id}"]`);
 
       scenario(
-        'D2 v1: a comment from another PDF is listed under its own heading with its page and quote, and is not drawn',
+        'D2 v1: a comment from another PDF is not drawn, and the view lists nothing beside its pages',
         async () => {
-          check(heading('From another PDF')?.textContent === 'From another PDF (1)', 'no group');
-          const lostCard = card('C002');
-          check(lostCard, 'card missing');
-          check(lostCard.textContent.includes('Label the axes'), 'body missing');
-          check(lostCard.textContent.includes('p.2'), 'page missing');
-          check(lostCard.textContent.includes('Error rate by shift.'), 'quote missing');
-          check(!button(lostCard, 'Locate'), 'offers Locate on a PDF it is not on');
           check(!pinOf('C002'), 'drawn on this PDF');
           check(pinOf('C001'), "this PDF's own comment is not drawn");
-          // The group follows this document's comments.
+          // The comments, including those from another PDF, are listed in the review sidebar.
+          check(!document.querySelector('.ptx-pdf-rail, .ptx-pdf-card'), 'a list beside the pages');
           check(
-            heading('Comments').compareDocumentPosition(heading('From another PDF')) &
-              Node.DOCUMENT_POSITION_FOLLOWING,
-            'group comes before the comments',
+            !document.body.innerText.includes('Label the axes'),
+            'the other PDF comment is shown',
           );
         },
       );
 
       scenario(
-        "D2 v2: the Comments count and its Resolve all / Delete all cover only this PDF's comments",
+        'D2 v4: a state update that places a comment on this PDF draws it without a reload',
         async () => {
-          check(heading('Comments')?.textContent === 'Comments (1)', 'count includes it');
-          clearPosted();
-          const head = heading('Comments').parentElement;
-          button(head, 'Resolve all').click();
-          button(head, 'Delete all').click();
-          const sent = posted('pdf.bulk').map((m) => m.ids.join(','));
-          check(sent.join('|') === 'C001|C001', `sent ${sent.join('|')}`);
-        },
-      );
-
-      scenario('D2 v3: its own card can still be resolved, reopened and deleted', async () => {
-        clearPosted();
-        button(card('C002'), 'Resolve').click();
-        button(card('C002'), 'Delete comment').click();
-        check(posted('pdf.commentResolve')[0]?.commentId === 'C002', 'resolve not sent');
-        check(posted('pdf.commentDelete')[0]?.commentId === 'C002', 'delete not sent');
-        window.postMessage(
-          {
-            type: 'pdf.stateUpdate',
-            overlays: pins,
-            comments: [mine],
-            otherPdfComments: [{ ...lost, status: 'resolved' }],
-            revisions: [],
-            batches: [],
-            conflicts: [],
-          },
-          '*',
-        );
-        await wait(50);
-        clearPosted();
-        button(card('C002'), 'Reopen').click();
-        check(posted('pdf.commentReopen')[0]?.commentId === 'C002', 'reopen not sent');
-      });
-
-      scenario(
-        'D2 v4: once its document is known it leaves the group with a state update, without a reload',
-        async () => {
-          check(card('C002'), 'card missing before the update');
           const pages = document.querySelectorAll('.ptx-pdf-page-wrap').length;
+          const canvas = document.querySelector('.ptx-pdf-page-wrap canvas');
           window.postMessage(
             {
               type: 'pdf.stateUpdate',
-              overlays: pins,
-              comments: [mine],
-              otherPdfComments: [],
-              revisions: [],
-              batches: [],
-              conflicts: [],
+              overlays: [
+                ...pins,
+                {
+                  id: 'C002',
+                  kind: 'comment',
+                  page: 2,
+                  rects: [elsewhere],
+                  status: 'open',
+                  anchorStatus: 'pdf_only',
+                  label: lost.body,
+                },
+              ],
             },
             '*',
           );
           await wait(50);
-          check(!heading('From another PDF'), 'group still shown');
-          check(!card('C002'), 'card still shown');
-          check(document.querySelectorAll('.ptx-pdf-page-wrap').length === pages, 'reloaded');
+          check(pinOf('C002'), 'not drawn after the update');
+          check(
+            document.querySelectorAll('.ptx-pdf-page-wrap').length === pages,
+            'page count changed',
+          );
+          check(document.querySelector('.ptx-pdf-page-wrap canvas') === canvas, 'reloaded');
         },
       );
 
