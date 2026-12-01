@@ -61,7 +61,7 @@ import {
   rootTexForFile,
   setDocumentPdfHistory,
 } from './root-documents.js';
-import { confirmBulkReview, startDictation } from './review-prompts.js';
+import { acceptBatchFromView, confirmBulkReview, startDictation } from './review-prompts.js';
 import { syncArchiveSettings } from './archive-settings.js';
 import { openSettingsPanel } from './settings/panel.js';
 import { EventLogTailer } from './event-watcher.js';
@@ -775,21 +775,11 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             }
             break;
           case 'batch.accept': {
-            const state = readCurrentState(projectRoot);
-            const batch = state.batches.get(msg.batchId);
-            if (batch) {
-              const pending = batch.revisionIds.filter(
-                (rid) => state.revisions.get(rid)?.status === 'pending',
-              );
-              if (pending.length > 0) {
-                if (document.isDirty) await document.save();
-                applyingAcceptedRevision = true;
-                try {
-                  acceptRevisions(projectRoot, actor, pending, { reason: msg.reason });
-                } finally {
-                  applyingAcceptedRevision = false;
-                }
-              }
+            applyingAcceptedRevision = true;
+            try {
+              await acceptBatchFromView(projectRoot, actor, msg.batchId, msg.reason);
+            } finally {
+              applyingAcceptedRevision = false;
             }
             syncDocument();
             this.broadcastState(projectRoot);

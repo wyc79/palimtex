@@ -22,7 +22,7 @@ CLI and extension tests live in those packages; fixture projects live in `../../
 
 **Review workflow and compile**
 - `revisions.test.ts`: anchor rebasing, comment and revision lifecycles, no canonical mutation, op checks, overlaps, dependency groups, comment edit, reanchor and delete, supersede, checks against saved or unsaved text, status tests
-- `transactions.test.ts`: asset staging, WAL crash rollback and recovery, existing-asset protection, unsaved-buffer and human-only guards, overlapping accepts refused, multi-file dependency commits
+- `transactions.test.ts`: asset staging, WAL crash rollback and recovery, existing-asset protection, unsaved-buffer and human-only guards, overlapping accepts refused, multi-file dependency commits, accepting a batch
 - `sessions.test.ts`: staging sessions capture text, bib and binary changes without touching canonical files; render output folders left out; incremental capture, discard, comment links, two-document staging, staging-location safety
 - `history-verify.test.ts`: historical snapshot context and replacement checks, cross-round history, `verifyProject` findings (incl. `@type(key,` entries, a stale pending suggestion) and shadow latexmk, engine detection, proposed render without canonical changes
 - `latex-index.test.ts`: BibTeX parsing, bib discovery and duplicate keys, biblatex, cite and ref parse and format, `\includegraphics` and `\graphicspath` parsing, labels after comment lines; pending revision amendment; PDF reading highlights and point anchors

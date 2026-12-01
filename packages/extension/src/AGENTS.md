@@ -25,7 +25,7 @@ Review state, revisions, renders and file writes belong to packages/core; the Do
 - `pdf-view.ts`: PDF View custom editor and Render PDF panel: PDF.js webview, overlays, comments, revisions, version history (`PalimtexPdfViewManager`, `PdfViewHostCallbacks`)
 - `project-initialization.ts`: consent gate before creating the palimtex store, root choice, setup-required page (`ProjectInitializationGate`, `initializeExtensionProject`, `obviousProjectRoots`, `buildProjectSetupRequiredHtml`; core's `hasProjectConfig` says whether a project is set up)
 - `render-folder.ts`: project render folder setup, Set Render Output Folder moves, interrupted-move prompt (`resolveProjectRenderFolder`, `hasRenderFolder`, `ensureRenderFolder`, `chooseRenderFolder`, `offerPendingRenderMove`)
-- `review-prompts.ts`: prompts shared by both views (`startDictation`, `confirmBulkReview`)
+- `review-prompts.ts`: prompts and review actions shared by the views (`startDictation`, `confirmBulkReview`, `acceptBatchFromView`: saves the batch's unsaved files, accepts through core, says when nothing is pending)
 - `root-documents.ts`: main and supplement picker in one quick pick; PDF history and bibliography commands (`pickProjectRoots`, `chooseRootDocuments`, `setDocumentPdfHistory`, `connectBibliography`, `rootTexForFile`, `initialDocumentChoices`, `rootsFromChoices`)
 - `sidebar-provider.ts`: webview view provider for the Unified Review Sidebar; runs its actions through core (`PalimtexSidebarProvider`, `SidebarHostCallbacks`)
 - `workspace-bridge.ts`: maps source ops to VS Code line/column edits (core's `offsetToLineCol`); checks suggestions against the editor text after an edit through core's `checkRevisionsAgainstDisk` (`sourceOpsToLineColEdits`, `reconcileExternalTextChange`)

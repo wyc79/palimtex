@@ -20,6 +20,7 @@ import {
   type SourceOpKind,
   errorMessage,
   TransactionError,
+  acceptBatch,
   acceptRevisions,
   cleanupPdfArchive,
   anchorFromLineRange,
@@ -948,18 +949,7 @@ export function createProgram(): Command {
           );
         }
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        const state = readCurrentState(root);
-        const batch = state.batches.get(id);
-        if (!batch) {
-          throw new ReviewError('BATCH_NOT_FOUND', `Batch not found: ${id}`);
-        }
-        const pendingIds = batch.revisionIds.filter(
-          (rid) => state.revisions.get(rid)?.status === 'pending',
-        );
-        if (pendingIds.length === 0) {
-          throw new ReviewError('NO_PENDING_REVISIONS', `Batch ${id} has no pending revisions.`);
-        }
-        return acceptRevisions(root, { kind: 'human', name: opts.author }, pendingIds, {
+        return acceptBatch(root, { kind: 'human', name: opts.author }, id, {
           reason: opts.reason,
         });
       }),

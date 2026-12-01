@@ -79,7 +79,7 @@ import {
 import { runBulkReview } from './bulk-review.js';
 import { resolvePdfOverlaysForState } from './pdf-overlays.js';
 import { notesToComments, notesToOverlays } from './pdf-reader-mode.js';
-import { confirmBulkReview, startDictation } from './review-prompts.js';
+import { acceptBatchFromView, confirmBulkReview, startDictation } from './review-prompts.js';
 import { cleanUpArchiveNow, syncArchiveSettings } from './archive-settings.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
 import { hasRenderFolder } from './render-folder.js';
@@ -1193,20 +1193,10 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             rejectRevision(entry.projectRoot, actor, msg.revisionId, msg.reason);
             this.callbacks.onStateMutated(entry.projectRoot);
             break;
-          case 'pdf.batchAccept': {
-            const state = this.readStateSafe(entry.projectRoot);
-            const batch = state.batches.get(msg.batchId);
-            if (batch) {
-              const pending = batch.revisionIds.filter(
-                (rid) => state.revisions.get(rid)?.status === 'pending',
-              );
-              if (pending.length > 0) {
-                acceptRevisions(entry.projectRoot, actor, pending, { reason: msg.reason });
-              }
-            }
+          case 'pdf.batchAccept':
+            await acceptBatchFromView(entry.projectRoot, actor, msg.batchId, msg.reason);
             this.callbacks.onStateMutated(entry.projectRoot, { resyncDocs: true });
             break;
-          }
           case 'pdf.revealInDoc':
             await this.callbacks.revealInDocumentView(
               entry.projectRoot,

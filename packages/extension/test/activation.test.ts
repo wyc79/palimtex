@@ -3,7 +3,15 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkUnsavedBuffers, initProject, renderPdfAsync, setProjectRoots } from '@palimtex/core';
+import {
+  checkUnsavedBuffers,
+  initProject,
+  makeOp,
+  proposeRevisions,
+  readCurrentState,
+  renderPdfAsync,
+  setProjectRoots,
+} from '@palimtex/core';
 
 const vscodeState = vi.hoisted(() => ({
   workspaceRoot: '',
@@ -22,6 +30,7 @@ const vscodeState = vi.hoisted(() => ({
   /** Each `showTextDocument` call: the file, the editor column and the cursor set on it. */
   shownDocuments: [] as Array<{ fsPath: string; column: unknown; cursor?: unknown }>,
   infos: [] as string[],
+  errors: [] as string[],
 }));
 
 // Only rendering is replaced, so a test can see which document a render was asked for.
@@ -94,7 +103,10 @@ vi.mock('vscode', () => {
       return vscodeState.prompts.shift();
     },
     showWarningMessage: async () => undefined,
-    showErrorMessage: async () => undefined,
+    showErrorMessage: async (message: string) => {
+      vscodeState.errors.push(message);
+      return undefined;
+    },
     showInputBox: async () => undefined,
     showOpenDialog: async () => undefined,
     showTextDocument: async (document: { uri: { fsPath: string } }, column: unknown) => {
@@ -232,6 +244,13 @@ function textDocument(fsPath: string) {
   return doc;
 }
 
+/** Type into an open document without saving it. */
+function editUnsaved(doc: ReturnType<typeof textDocument>, text: string): void {
+  doc.text = text;
+  doc.isDirty = true;
+  vscodeState.changeHandler?.({ document: doc });
+}
+
 /**
  * Activate on an initialized project and open its three views as VS Code would: Document View
  * on `document`, PDF View on a compiled main.pdf (with SyncTeX data) and the review sidebar.
@@ -278,6 +297,7 @@ beforeEach(() => {
   vscodeState.viewProviders.clear();
   vscodeState.shownDocuments.length = 0;
   vscodeState.infos.length = 0;
+  vscodeState.errors.length = 0;
 });
 
 afterEach(() => {
@@ -538,5 +558,89 @@ describe('jumping to the LaTeX source from each view', () => {
       { fsPath: mainPath, column: vscode.ViewColumn.Active, cursor },
       { fsPath: mainPath, column: vscode.ViewColumn.Active, cursor },
     ]);
+  });
+});
+
+describe('accepting a batch from Document View, PDF View or the sidebar', () => {
+  const MAIN = 'main.tex';
+  const INTRO = 'sections/intro.tex';
+
+  function makeBatchProject(): string {
+    const root = makeWorkspace();
+    fs.writeFileSync(
+      path.join(root, MAIN),
+      '\\documentclass{article}\n\\begin{document}\n\\input{sections/intro}\nBody W0 text.\n\\end{document}\n',
+    );
+    fs.mkdirSync(path.join(root, 'sections'));
+    fs.writeFileSync(path.join(root, INTRO), 'Opening W0 text.\n');
+    initProject(root, { rootTex: MAIN });
+    vscodeState.workspaceRoot = root;
+    return root;
+  }
+
+  /** One batch changing both files: marker W{n-1} becomes W{n}. */
+  function proposeBatch(root: string, n: number): string {
+    const ops = [MAIN, INTRO].map((rel) => {
+      const text = fs.readFileSync(path.join(root, rel), 'utf8');
+      const at = text.indexOf(`W${n - 1}`);
+      return makeOp(text, rel, at, at + 2, `W${n}`, 'replace');
+    });
+    return proposeRevisions(
+      root,
+      { kind: 'agent', name: 'agent' },
+      {
+        batchName: `Round ${n}`,
+        revisions: ops.map((op) => ({ sourceOps: [op], explanation: `Marker ${n}` })),
+      },
+    ).batch.batchId;
+  }
+
+  it("saves the batch's unsaved files first, so each view accepts the whole batch", async () => {
+    const root = makeBatchProject();
+    const main = textDocument(path.join(root, MAIN));
+    const intro = textDocument(path.join(root, INTRO));
+    const views = await openViews(root, main);
+    const accepts = [
+      (batchId: string) => views.doc.send({ type: 'batch.accept', batchId }),
+      (batchId: string) => views.pdf.send({ type: 'pdf.batchAccept', batchId }),
+      (batchId: string) => views.sidebar.send({ type: 'batch.accept', batchId }),
+    ];
+    for (const [index, accept] of accepts.entries()) {
+      const n = index + 1;
+      const batchId = proposeBatch(root, n);
+      // The open intro file has an unsaved note; Document View shows main.tex, not this file.
+      editUnsaved(intro, `${fs.readFileSync(path.join(root, INTRO), 'utf8')}% unsaved note ${n}\n`);
+      await accept(batchId);
+      const state = readCurrentState(root);
+      expect(
+        state.batches.get(batchId)!.revisionIds.map((id) => state.revisions.get(id)!.status),
+      ).toEqual(['accepted', 'accepted']);
+      expect(fs.readFileSync(path.join(root, INTRO), 'utf8')).toBe(
+        `Opening W${n} text.\n${Array.from({ length: n }, (_, i) => `% unsaved note ${i + 1}\n`).join('')}`,
+      );
+      expect(fs.readFileSync(path.join(root, MAIN), 'utf8')).toContain(`Body W${n} text.`);
+      expect(intro.saves).toBe(n);
+    }
+    expect(main.saves).toBe(0);
+    expect(vscodeState.errors).toEqual([]);
+    expect(views.sidebar.posted.filter((msg) => msg.type === 'sidebar.error')).toEqual([]);
+  });
+
+  it('says there is nothing to accept when the batch has nothing pending', async () => {
+    const root = makeBatchProject();
+    const views = await openViews(root, textDocument(path.join(root, MAIN)));
+    const batchId = proposeBatch(root, 1);
+    await views.sidebar.send({ type: 'batch.accept', batchId });
+    expect(vscodeState.infos).toEqual([]);
+
+    await views.doc.send({ type: 'batch.accept', batchId });
+    await views.pdf.send({ type: 'pdf.batchAccept', batchId });
+    await views.sidebar.send({ type: 'batch.accept', batchId });
+    await views.pdf.send({ type: 'pdf.batchAccept', batchId: 'BATCH-404' });
+    expect(vscodeState.infos).toEqual([
+      ...Array(3).fill(`PalimTeX: Batch ${batchId} has no pending revisions.`),
+      'PalimTeX: Batch not found: BATCH-404',
+    ]);
+    expect(vscodeState.errors).toEqual([]);
   });
 });

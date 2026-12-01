@@ -622,6 +622,38 @@ export function acceptRevisions(
   };
 }
 
+/** The suggestions of a batch that are still pending, in the batch's order. */
+export function batchPendingRevisions(state: ProjectedState, batchId: string): Revision[] {
+  const batch = state.batches.get(batchId);
+  if (!batch) throw new ReviewError('BATCH_NOT_FOUND', `Batch not found: ${batchId}`);
+  return batch.revisionIds
+    .map((revisionId) => state.revisions.get(revisionId))
+    .filter((revision): revision is Revision => revision?.status === 'pending');
+}
+
+/**
+ * Accept every pending suggestion of a batch through `acceptRevisions` (which takes along what
+ * they depend on). Refuses an unknown batch (`BATCH_NOT_FOUND`) and one with nothing pending
+ * (`NO_PENDING_REVISIONS`), so the CLI and the views say the same thing.
+ */
+export function acceptBatch(
+  root: string,
+  actor: EventActor,
+  batchId: string,
+  opts: AcceptRevisionsOptions = {},
+): AcceptRevisionsResult {
+  const pending = batchPendingRevisions(readCurrentState(root), batchId);
+  if (pending.length === 0) {
+    throw new ReviewError('NO_PENDING_REVISIONS', `Batch ${batchId} has no pending revisions.`);
+  }
+  return acceptRevisions(
+    root,
+    actor,
+    pending.map((revision) => revision.revisionId),
+    opts,
+  );
+}
+
 /**
  * Detect and roll back (or finalize cleanup for) an incomplete `tx-journal.json` on startup.
  */

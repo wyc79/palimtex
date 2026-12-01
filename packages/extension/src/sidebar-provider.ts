@@ -17,6 +17,7 @@ import {
   startRound,
   verifyProject,
 } from '@palimtex/core';
+import { acceptBatchFromView } from './review-prompts.js';
 import { buildSidebarSnapshot } from './sidebar/model.js';
 import type {
   SidebarHostToWebviewMessage,
@@ -219,20 +220,10 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
               rejectRevision(root, actor, msg.revisionId, msg.reason);
               this.callbacks.onStateMutated(root);
               break;
-            case 'batch.accept': {
-              const state = readCurrentState(root);
-              const batch = state.batches.get(msg.batchId);
-              if (batch) {
-                const pending = batch.revisionIds.filter(
-                  (rid) => state.revisions.get(rid)?.status === 'pending',
-                );
-                if (pending.length > 0) {
-                  acceptRevisions(root, actor, pending, { reason: msg.reason });
-                }
-              }
+            case 'batch.accept':
+              await acceptBatchFromView(root, actor, msg.batchId, msg.reason);
               this.callbacks.onStateMutated(root, { resyncDocs: true });
               break;
-            }
             case 'reveal.doc':
               await this.callbacks.revealInDocumentView(
                 root,

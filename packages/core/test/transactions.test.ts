@@ -7,6 +7,7 @@ import {
   ReviewError,
   SimulatedCrashError,
   TransactionError,
+  acceptBatch,
   acceptRevisions,
   checkUnsavedBuffers,
   createComment,
@@ -274,5 +275,58 @@ describe('asset staging, WAL transactions, and crash recovery (T1.6)', () => {
     expect(res.acceptedRevisionIds).toEqual(['REV-001', 'REV-002']);
     expect(fs.readFileSync(path.join(dir, bibRel), 'utf8')).toContain('palimtex2026');
     expect(fs.readFileSync(path.join(dir, introRel), 'utf8')).toContain('palimtex2026');
+  });
+
+  it('accepts what a batch still has pending, and refuses an unknown batch or one with nothing pending', () => {
+    const dir = copyBasicPaper();
+    const human = { kind: 'human' as const, name: 'alice' };
+    const agent = { kind: 'agent' as const, name: 'claude' };
+    const introRel = 'sections/introduction.tex';
+    const bibRel = 'references.bib';
+    const intro = fs.readFileSync(path.join(dir, introRel), 'utf8');
+    const bib = fs.readFileSync(path.join(dir, bibRel), 'utf8');
+    const { batch, revisions } = proposeRevisions(dir, agent, {
+      batchName: 'Three edits',
+      revisions: [
+        {
+          sourceOps: [makeOp(intro, introRel, 0, 0, '% first invented note\n', 'insert')],
+          explanation: 'Note one',
+        },
+        {
+          sourceOps: [makeOp(bib, bibRel, bib.length, bib.length, '\n% invented\n', 'insert')],
+          explanation: 'Note two',
+        },
+        {
+          sourceOps: [
+            makeOp(intro, introRel, intro.length, intro.length, '\n% last note\n', 'insert'),
+          ],
+          explanation: 'Note three',
+        },
+      ],
+    });
+    rejectRevision(dir, human, revisions[2]!.revisionId, 'Not this one');
+
+    const result = acceptBatch(dir, human, batch.batchId, { reason: 'Looks right' });
+    expect(result.acceptedRevisionIds).toEqual([
+      revisions[0]!.revisionId,
+      revisions[1]!.revisionId,
+    ]);
+    expect(fs.readFileSync(path.join(dir, introRel), 'utf8')).toMatch(/^% first invented note/);
+    expect(fs.readFileSync(path.join(dir, introRel), 'utf8')).not.toContain('% last note');
+
+    const refusal = (batchId: string) => {
+      try {
+        acceptBatch(dir, human, batchId);
+      } catch (error) {
+        return error instanceof ReviewError ? [error.code, error.message, error.exitCode] : error;
+      }
+      return 'accepted';
+    };
+    expect(refusal(batch.batchId)).toEqual([
+      'NO_PENDING_REVISIONS',
+      `Batch ${batch.batchId} has no pending revisions.`,
+      2,
+    ]);
+    expect(refusal('BATCH-404')).toEqual(['BATCH_NOT_FOUND', 'Batch not found: BATCH-404', 2]);
   });
 });

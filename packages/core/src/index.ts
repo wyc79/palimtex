@@ -264,7 +264,9 @@ export {
 export {
   SimulatedCrashError,
   TransactionError,
+  acceptBatch,
   acceptRevisions,
+  batchPendingRevisions,
   checkUnsavedBuffers,
   recoverIncompleteTransaction,
   referenceExistingAsset,
