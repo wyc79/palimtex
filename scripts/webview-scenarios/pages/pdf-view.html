@@ -1,0 +1,441 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-pdf.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1200px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-pdf.js"></script>
+    <script type="module">
+      // PDF View scenarios for known failures P12, #2, #10, #12, #13, #14, #15 (docs/known-failures.md).
+      await wait(200);
+      const buf = new Uint8Array(await (await fetch('scenario.pdf')).arrayBuffer());
+      let bin = '';
+      for (const b of buf) bin += String.fromCharCode(b);
+      const box = { x: 200, y: 200, w: 200, h: 100 };
+      const anchor = {
+        anchorId: 'ANC-1',
+        kind: 'pdf_only',
+        historical: { pdf: { page: 1, rects: [box] } },
+        current: { status: 'pdf_only', confidence: 0, pdf: { page: 1, rects: [box] } },
+      };
+      const comment = {
+        commentId: 'C001',
+        anchor,
+        body: 'Axis labels are too small',
+        author: { kind: 'human', name: 'reviewer' },
+        status: 'open',
+        replies: [],
+        linkedRevisionIds: [],
+        conflictsWithCommentIds: [],
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      };
+      const revision = {
+        revisionId: 'REV-001',
+        batchId: 'BATCH-001',
+        commentIds: [],
+        dependsOnRevisionIds: [],
+        sourceOps: [],
+        assetOps: [],
+        status: 'pending',
+        explanation: 'Shorten the caption',
+        citedHistoryIds: [],
+        verificationFindings: [],
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      };
+      const batch = {
+        batchId: 'BATCH-001',
+        name: 'Captions',
+        origin: 'manual_suggesting',
+        provenance: { author: 'reviewer', createdAt: '2026-01-01T00:00:00Z' },
+        status: 'open',
+        revisionIds: ['REV-001'],
+      };
+      const overlays = [
+        {
+          id: 'C001',
+          kind: 'comment',
+          page: 1,
+          rects: [box],
+          status: 'open',
+          anchorStatus: 'pdf_only',
+          label: 'Axis labels are too small',
+        },
+        {
+          id: 'REV-001',
+          kind: 'revision',
+          page: 1,
+          rects: [{ x: 150, y: 380, w: 220, h: 14 }],
+          status: 'pending',
+          label: 'Shorten the caption',
+        },
+      ];
+      const state = {
+        overlays,
+        comments: [comment],
+        revisions: [revision],
+        batches: [batch],
+        conflicts: [],
+      };
+      window.postMessage(
+        {
+          type: 'pdf.load',
+          pdfBase64: btoa(bin),
+          workerUrl: new URL('webview-pdf.worker.mjs', location.href).href,
+          mode: 'canonical',
+          availableModes: ['canonical'],
+          title: 'scenario',
+          isRedline: false,
+          ...state,
+        },
+        '*',
+      );
+      for (
+        let i = 0;
+        i < 100 && document.querySelectorAll('.ptx-pdf-page-wrap .textLayer span').length < 2;
+        i++
+      )
+        await wait(100);
+
+      const rail = document.querySelector('.ptx-pdf-rail');
+      const popover = document.querySelector('.ptx-pdf-popover');
+      const menu = document.querySelector('.ptx-pdf-context-menu');
+      const viewport = document.querySelector('.ptx-pdf-viewport');
+      const wrapOf = (page) => document.querySelectorAll('.ptx-pdf-page-wrap')[page - 1];
+      const at = (page, x, y) => {
+        const r = wrapOf(page).getBoundingClientRect();
+        const s = r.width / 612;
+        return { clientX: r.left + x * s, clientY: r.top + y * s };
+      };
+      const fire = (page, type, p, button = 0) =>
+        wrapOf(page).dispatchEvent(
+          new MouseEvent(type, { bubbles: true, cancelable: true, button, ...p }),
+        );
+      const drag = async (page, from, to) => {
+        wrapOf(page).scrollIntoView({ block: 'center' });
+        await wait(50);
+        fire(page, 'mousedown', at(page, ...from));
+        fire(page, 'mouseup', at(page, ...to));
+        await wait(40);
+      };
+      const rightClick = async (page, x, y) => {
+        wrapOf(page).scrollIntoView({ block: 'center' });
+        await wait(50);
+        fire(page, 'contextmenu', at(page, x, y), 2);
+        await wait(40);
+      };
+      const submitComment = async (body) => {
+        popover.querySelector('textarea').value = body;
+        button(popover, 'Comment').click();
+        await wait(30);
+        return posted('pdf.createComment').at(-1);
+      };
+      const closePopover = () => button(popover, 'Cancel').click();
+      const zoomLabel = () =>
+        [...document.querySelectorAll('.ptx-pdf-group button')].find((b) =>
+          /%$/.test(b.textContent),
+        ).textContent;
+      const card = (id) => rail.querySelector(`.ptx-pdf-card[data-card-id="${id}"]`);
+
+      scenario(
+        'P12 v1: a plain drag across a figure opens a box comment with the caption as nearby text',
+        async () => {
+          clearPosted();
+          await drag(1, [200, 200], [400, 330]);
+          check(getComputedStyle(popover).display === 'flex', 'no popover after the drag');
+          const sent = await submitComment('Regenerate this figure');
+          check(
+            sent?.isRegionSelection === true && !sent.isPointSelection,
+            `not a box: ${JSON.stringify(sent)}`,
+          );
+          check(
+            sent.rects[0].w > 150 && sent.rects[0].h > 100,
+            `box too small: ${JSON.stringify(sent.rects)}`,
+          );
+          check(
+            /Figure 1\. Assembly time per station/.test(sent.nearbyText ?? ''),
+            `nearby text: ${sent.nearbyText}`,
+          );
+        },
+      );
+
+      scenario(
+        'P12 v2: a drag that also covers the caption keeps the caption as the comment text',
+        async () => {
+          clearPosted();
+          await drag(1, [160, 180], [440, 400]);
+          const sent = await submitComment('Caption and figure disagree');
+          check(sent?.isRegionSelection === true, 'not a box');
+          check(/Figure 1\./.test(sent.selectedText ?? ''), `selected text: ${sent.selectedText}`);
+        },
+      );
+
+      scenario('P12 v3: a tiny click-drag opens nothing', async () => {
+        await drag(1, [300, 250], [302, 252]);
+        check(getComputedStyle(popover).display !== 'flex', 'a popover opened for a tiny drag');
+      });
+
+      scenario(
+        'P12 v4: after closing the popover, a right-click inside the box reuses it',
+        async () => {
+          clearPosted();
+          await drag(1, [200, 200], [400, 330]);
+          closePopover();
+          await rightClick(1, 300, 260);
+          button(menu, 'Add Comment Here').click();
+          await wait(30);
+          const sent = await submitComment('Same figure');
+          check(
+            sent?.isRegionSelection === true && !sent.isPointSelection,
+            `made a point: ${JSON.stringify(sent)}`,
+          );
+        },
+      );
+
+      scenario("P12 v5: the same spot on another page is a point, not page 1's box", async () => {
+        clearPosted();
+        await rightClick(2, 300, 260);
+        button(menu, 'Add Comment Here').click();
+        await wait(30);
+        const sent = await submitComment('Other page');
+        check(
+          sent?.page === 2 && sent.isPointSelection === true,
+          `wrong target: ${JSON.stringify(sent)}`,
+        );
+      });
+
+      scenario(
+        'P12 v6: a right-click away from any selection is a point that keeps nearby text',
+        async () => {
+          clearPosted();
+          await rightClick(1, 120, 668);
+          button(menu, 'Add Comment Here').click();
+          await wait(30);
+          const sent = await submitComment('Point');
+          check(sent?.isPointSelection === true, 'not a point');
+          check(
+            /far below the figure/.test(sent.nearbyText ?? ''),
+            `nearby text: ${sent.nearbyText}`,
+          );
+        },
+      );
+
+      scenario('#2: Find… in the right-click menu asks VS Code to open find', async () => {
+        clearPosted();
+        await rightClick(1, 120, 668);
+        button(menu, 'Find…').click();
+        check(posted('pdf.find').length === 1, 'no pdf.find');
+      });
+
+      scenario('#10 v1: Dictate in the comment popover', async () => {
+        clearPosted();
+        await rightClick(1, 120, 668);
+        button(menu, 'Add Comment Here').click();
+        await wait(30);
+        button(popover, '🎙 Dictate').click();
+        check(posted('pdf.dictate').length === 1, 'no pdf.dictate');
+        check(
+          document.activeElement === popover.querySelector('textarea'),
+          'comment box not focused for dictation',
+        );
+        closePopover();
+      });
+
+      scenario('#13 v1: double-clicking a comment card opens an editor with its text', async () => {
+        card('C001').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        await wait(40);
+        const editor = card('C001').querySelector('.ptx-pdf-inline-editor textarea');
+        check(editor?.value === 'Axis labels are too small', `editor: ${editor?.value}`);
+      });
+
+      scenario('#13 v2: unsent edits survive a state update from the extension', async () => {
+        const editor = card('C001').querySelector('.ptx-pdf-inline-editor textarea');
+        editor.value = 'Axis labels are too small on both axes';
+        editor.dispatchEvent(new Event('input'));
+        window.postMessage({ type: 'pdf.stateUpdate', ...state }, '*');
+        await wait(60);
+        check(
+          card('C001').querySelector('.ptx-pdf-inline-editor textarea')?.value ===
+            'Axis labels are too small on both axes',
+          'draft lost',
+        );
+      });
+
+      scenario('#10 v2 + #13 v3: Dictate in the edit box, then Save sends the edit', async () => {
+        clearPosted();
+        button(card('C001'), '🎙 Dictate').click();
+        button(card('C001'), 'Save').click();
+        check(posted('pdf.dictate').length === 1, 'no dictation from the edit box');
+        const edit = posted('pdf.commentEdit')[0];
+        check(
+          edit?.body === 'Axis labels are too small on both axes',
+          `edit: ${JSON.stringify(edit)}`,
+        );
+      });
+
+      scenario("#13 v4: double-clicking the comment's box on the page also edits it", async () => {
+        document
+          .querySelector('[data-pin-id="C001"]')
+          .dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        await wait(40);
+        check(Boolean(card('C001').querySelector('.ptx-pdf-inline-editor')), 'no editor');
+        card('C001')
+          .querySelector('.ptx-pdf-inline-editor textarea')
+          .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await wait(30);
+        check(
+          !card('C001').querySelector('.ptx-pdf-inline-editor'),
+          'Escape did not close the editor',
+        );
+      });
+
+      scenario('#13 v5: Reply then Send posts the reply', async () => {
+        clearPosted();
+        button(card('C001'), 'Reply').click();
+        await wait(30);
+        const reply = card('C001').querySelector('.ptx-pdf-inline-editor textarea');
+        reply.value = 'Will enlarge them';
+        reply.dispatchEvent(new Event('input'));
+        button(card('C001'), 'Send').click();
+        check(posted('pdf.commentReply')[0]?.body === 'Will enlarge them', 'no reply');
+      });
+
+      scenario('#14 v1: clicking a comment card shows its box on the page', async () => {
+        card('C001').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await wait(40);
+        check(card('C001').classList.contains('active'), 'card not active');
+        check(Boolean(document.querySelector('[data-pin-id="C001"].pulse')), 'box not pulsing');
+      });
+
+      scenario('#14 v2: clicking a box on the page reveals and flashes its card', async () => {
+        document
+          .querySelector('[data-pin-id="REV-001"]')
+          .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await wait(40);
+        const rev = card('REV-001');
+        check(
+          rev?.classList.contains('active') && rev.classList.contains('ptx-pdf-card-flash'),
+          'revision card not revealed',
+        );
+      });
+
+      scenario('#15: the four bulk buttons send exactly the listed items', async () => {
+        clearPosted();
+        for (const label of ['Accept all', 'Reject all', 'Resolve all', 'Delete all'])
+          button(rail, label).click();
+        const sent = posted('pdf.bulk').map((m) => `${m.action}:${m.ids.join(',')}`);
+        check(
+          JSON.stringify(sent) ===
+            JSON.stringify([
+              'acceptSuggestions:REV-001',
+              'rejectSuggestions:REV-001',
+              'resolveComments:C001',
+              'deleteComments:C001',
+            ]),
+          JSON.stringify(sent),
+        );
+      });
+
+      scenario('#12 v1: + and − zoom while the PDF has focus, 0 resets', async () => {
+        const start = zoomLabel();
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', bubbles: true }));
+        await wait(400);
+        const plus = zoomLabel();
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: '-', bubbles: true }));
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: '-', bubbles: true }));
+        await wait(400);
+        const minus = zoomLabel();
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', bubbles: true }));
+        await wait(400);
+        check(
+          start === '125%' && plus === '140%' && minus === '110%' && zoomLabel() === '125%',
+          `${start} ${plus} ${minus} ${zoomLabel()}`,
+        );
+      });
+
+      scenario('#12 v2: typing + in a comment box does not zoom', async () => {
+        card('C001').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        await wait(40);
+        const editor = card('C001').querySelector('.ptx-pdf-inline-editor textarea');
+        editor.focus();
+        editor.dispatchEvent(new KeyboardEvent('keydown', { key: '+', bubbles: true }));
+        await wait(300);
+        check(zoomLabel() === '125%', `zoomed to ${zoomLabel()}`);
+        editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+
+      scenario('#12 v3: Ctrl/Cmd + scroll and trackpad pinch zoom', async () => {
+        const r = wrapOf(1).getBoundingClientRect();
+        viewport.dispatchEvent(
+          new WheelEvent('wheel', {
+            deltaY: -150,
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+            clientX: r.left + 100,
+            clientY: r.top + 100,
+          }),
+        );
+        await wait(500);
+        check(parseInt(zoomLabel(), 10) > 125, `pinch did not zoom: ${zoomLabel()}`);
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', bubbles: true }));
+        await wait(400);
+      });
+
+      scenario(
+        '#12 v4: right-click Zoom In / Zoom Out and the Fit Width / Fit Page buttons',
+        async () => {
+          await rightClick(1, 100, 100);
+          button(menu, 'Zoom In').click();
+          await wait(400);
+          const zin = zoomLabel();
+          await rightClick(1, 100, 100);
+          button(menu, 'Zoom Out').click();
+          await wait(400);
+          const zout = zoomLabel();
+          button(document, 'Fit width').click();
+          await wait(400);
+          const fitW = parseInt(zoomLabel(), 10);
+          button(document, 'Fit page').click();
+          await wait(400);
+          const fitP = parseInt(zoomLabel(), 10);
+          check(
+            zin === '140%' && zout === '125%' && fitW > fitP,
+            `${zin} ${zout} fit width ${fitW} fit page ${fitP}`,
+          );
+        },
+      );
+
+      scenario(
+        'P12 v7: after zooming, a drag across the figure is still a box over the figure',
+        async () => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', bubbles: true }));
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', bubbles: true }));
+          await wait(600);
+          clearPosted();
+          await drag(1, [200, 200], [400, 330]);
+          const sent = await submitComment('At higher zoom');
+          check(sent?.isRegionSelection === true, 'not a box');
+          const [r] = sent.rects;
+          check(
+            Math.abs(r.x - 200) < 3 && Math.abs(r.y - 200) < 3 && Math.abs(r.w - 200) < 4,
+            `box moved with zoom: ${JSON.stringify(r)}`,
+          );
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

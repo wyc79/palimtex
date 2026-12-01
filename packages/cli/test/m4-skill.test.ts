@@ -1,10 +1,9 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
@@ -12,7 +11,6 @@ const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper',
 const SKILL_REPO_DIR = path.join(REPO_ROOT, 'skills', 'palimtex-review-skill');
 const SKILL_DIR = path.join(SKILL_REPO_DIR, 'palimtex-review');
 const EVALS_DIR = path.join(SKILL_REPO_DIR, 'evals');
-const TSC_BIN = createRequire(import.meta.url).resolve('typescript/bin/tsc');
 
 const tempDirs: string[] = [];
 
@@ -43,13 +41,6 @@ function copyPaper(prefix: string): string {
   expect(initRes.status).toBe(0);
   return dir;
 }
-
-beforeAll(() => {
-  execFileSync(process.execPath, [TSC_BIN, '-b', 'packages/core', 'packages/cli'], {
-    cwd: REPO_ROOT,
-    stdio: 'pipe',
-  });
-});
 
 afterEach(() => {
   while (tempDirs.length > 0) {

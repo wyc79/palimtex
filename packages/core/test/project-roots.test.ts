@@ -32,22 +32,22 @@ function makeTwoDocProject(): string {
   tempDirs.push(root);
   write(
     root,
-    'latex_source/main_revised.tex',
-    doc('Main text.\n\\input{sections/results}\nSee Supplementary Figure S2 and Table S3.'),
+    'src/article.tex',
+    doc('Main text.\n\\input{sections/findings}\nSee Supplementary Figure S2 and Table S3.'),
   );
-  write(root, 'latex_source/sections/results.tex', 'Results here.\\label{sec:results}\n');
+  write(root, 'src/sections/findings.tex', 'Findings here.\\label{sec:findings}\n');
   write(
     root,
-    'latex_source/supp_revised.tex',
+    'src/supplement.tex',
     doc(
       [
-        '\\begin{figure}\\caption{Deferral curves.}\\label{fig:s1}\\end{figure}',
-        '\\begin{figure}\\caption{Calibration.}\\label{fig:s2}\\end{figure}',
-        '\\begin{table}\\caption{Hyperparameters.}\\label{tab:s1}\\end{table}',
+        '\\begin{figure}\\caption{Time per station.}\\label{fig:s1}\\end{figure}',
+        '\\begin{figure}\\caption{Error rate.}\\label{fig:s2}\\end{figure}',
+        '\\begin{table}\\caption{Settings.}\\label{tab:s1}\\end{table}',
       ].join('\n'),
     ),
   );
-  write(root, 'latex_source/backup_v20/main_old.tex', doc('Old copy.'));
+  write(root, 'src/backup_old/article_old.tex', doc('Old copy.'));
   write(root, 'notes/standalone.tex', doc('A note.'));
   return root;
 }
@@ -57,38 +57,36 @@ describe('main and supplementary documents (M1, #9, P5)', () => {
     const root = makeTwoDocProject();
     const candidates = scanRootCandidates(root);
     expect(candidates.map((c) => [c.path, c.suggestedRole])).toEqual([
-      ['latex_source/backup_v20/main_old.tex', 'ignore'],
-      ['latex_source/main_revised.tex', 'main'],
-      ['latex_source/supp_revised.tex', 'supplement'],
       ['notes/standalone.tex', 'ignore'],
+      ['src/article.tex', 'main'],
+      ['src/backup_old/article_old.tex', 'ignore'],
+      ['src/supplement.tex', 'supplement'],
     ]);
   });
 
   it('records the chosen roots, keeps rootTex as the main one, and lists them back', () => {
     const root = makeTwoDocProject();
-    initProject(root, { rootTex: 'latex_source/main_revised.tex' });
-    expect(listProjectRoots(root)).toEqual([
-      { path: 'latex_source/main_revised.tex', role: 'main' },
-    ]);
+    initProject(root, { rootTex: 'src/article.tex' });
+    expect(listProjectRoots(root)).toEqual([{ path: 'src/article.tex', role: 'main' }]);
     setProjectRoots(root, [
-      { path: 'latex_source/main_revised.tex', role: 'main' },
-      { path: 'latex_source/supp_revised.tex', role: 'supplement' },
+      { path: 'src/article.tex', role: 'main' },
+      { path: 'src/supplement.tex', role: 'supplement' },
     ]);
     expect(listProjectRoots(root).map((r) => [r.path, r.role])).toEqual([
-      ['latex_source/main_revised.tex', 'main'],
-      ['latex_source/supp_revised.tex', 'supplement'],
+      ['src/article.tex', 'main'],
+      ['src/supplement.tex', 'supplement'],
     ]);
-    expect(discoverRootTex(root).rootTex).toBe('latex_source/main_revised.tex');
+    expect(discoverRootTex(root).rootTex).toBe('src/article.tex');
   });
 
   it('refuses roots that do not exist or a list without exactly one main document', () => {
     const root = makeTwoDocProject();
-    initProject(root, { rootTex: 'latex_source/main_revised.tex' });
+    initProject(root, { rootTex: 'src/article.tex' });
     expect(() => setProjectRoots(root, [{ path: 'missing.tex', role: 'main' }])).toThrow(
       /missing\.tex/,
     );
     expect(() =>
-      setProjectRoots(root, [{ path: 'latex_source/supp_revised.tex', role: 'supplement' }]),
+      setProjectRoots(root, [{ path: 'src/supplement.tex', role: 'supplement' }]),
     ).toThrow(/exactly one main/);
   });
 
@@ -102,24 +100,24 @@ describe('main and supplementary documents (M1, #9, P5)', () => {
 describe('verify across main and supplementary documents (M2)', () => {
   function setUp(): string {
     const root = makeTwoDocProject();
-    initProject(root, { rootTex: 'latex_source/main_revised.tex' });
+    initProject(root, { rootTex: 'src/article.tex' });
     setProjectRoots(root, [
-      { path: 'latex_source/main_revised.tex', role: 'main' },
-      { path: 'latex_source/supp_revised.tex', role: 'supplement' },
+      { path: 'src/article.tex', role: 'main' },
+      { path: 'src/supplement.tex', role: 'supplement' },
     ]);
     return root;
   }
 
   it('checks every document and tags findings with the document they came from', () => {
     const root = setUp();
-    write(root, 'latex_source/supp_revised.tex', doc('Broken \\ref{fig:nowhere}.'));
+    write(root, 'src/supplement.tex', doc('Broken \\ref{fig:nowhere}.'));
     const report = verifyProject(root);
     const broken = report.findings.filter((f) => f.code === 'BROKEN_REF');
     expect(broken).toHaveLength(1);
-    expect(broken[0]!.details).toMatchObject({ rootTex: 'latex_source/supp_revised.tex' });
+    expect(broken[0]!.details).toMatchObject({ rootTex: 'src/supplement.tex' });
     expect(report.summary.documents?.map((d) => d.rootTex)).toEqual([
-      'latex_source/main_revised.tex',
-      'latex_source/supp_revised.tex',
+      'src/article.tex',
+      'src/supplement.tex',
     ]);
   });
 
@@ -130,7 +128,7 @@ describe('verify across main and supplementary documents (M2)', () => {
     expect(out).toHaveLength(1);
     expect(out[0]).toMatchObject({
       severity: 'warning',
-      relPath: 'latex_source/main_revised.tex',
+      relPath: 'src/article.tex',
       details: { kind: 'table', number: 3, available: 1 },
     });
     expect(out[0]!.message).toContain('Table S3');
@@ -138,21 +136,17 @@ describe('verify across main and supplementary documents (M2)', () => {
 
   it('accepts \\ref into the supplement only with \\externaldocument', () => {
     const root = setUp();
-    write(
-      root,
-      'latex_source/main_revised.tex',
-      doc('See Figure~\\ref{fig:s2}.\n\\input{sections/results}'),
-    );
+    write(root, 'src/article.tex', doc('See Figure~\\ref{fig:s2}.\n\\input{sections/findings}'));
     const without = verifyProject(root).findings.filter((f) => f.code === 'BROKEN_REF');
     expect(without).toHaveLength(1);
     expect(without[0]!.message).toContain('\\externaldocument');
 
     write(
       root,
-      'latex_source/main_revised.tex',
+      'src/article.tex',
       doc(
-        'See Figure~\\ref{fig:s2}.\n\\input{sections/results}',
-        '\\externaldocument{supp_revised}\n',
+        'See Figure~\\ref{fig:s2}.\n\\input{sections/findings}',
+        '\\externaldocument{supplement}\n',
       ),
     );
     expect(verifyProject(root).findings.filter((f) => f.code === 'BROKEN_REF')).toEqual([]);

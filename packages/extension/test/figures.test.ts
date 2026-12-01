@@ -179,7 +179,7 @@ describe('figure insertion and asset transactions (T2.5)', () => {
   it('resolves \\input-ed tabular files relative to compile root while ignoring non-table inputs', () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-tbl-input-'));
     tempDirs.push(ws);
-    const latexDir = path.join(ws, 'latex_source');
+    const latexDir = path.join(ws, 'src');
     fs.mkdirSync(path.join(latexDir, 'tables'), { recursive: true });
     fs.mkdirSync(path.join(latexDir, 'sections'), { recursive: true });
 
@@ -205,8 +205,8 @@ describe('figure insertion and asset transactions (T2.5)', () => {
       '\\begin{document}',
       '\\input{sections/intro}',
       '\\begin{table}[H]',
-      '\\caption{Calibration.}',
-      '\\label{tab:calibration}',
+      '\\caption{Error rate.}',
+      '\\label{tab:timing}',
       '\\input{tables/cal}',
       '\\end{table}',
       '\\end{document}',
@@ -217,7 +217,7 @@ describe('figure insertion and asset transactions (T2.5)', () => {
     const resolved = resolveDocumentTableInputs(ws, mainAbs, mainText);
     expect(resolved).toEqual({
       'tables/cal': {
-        relPath: 'latex_source/tables/cal.tex',
+        relPath: 'src/tables/cal.tex',
         text: calText,
       },
     });

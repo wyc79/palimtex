@@ -78,12 +78,8 @@ describe('extension project initialization', () => {
 
   it('asks which documents are main and supplementary when the folder has several (#9)', async () => {
     const { project } = makeProjectContainer();
-    fs.mkdirSync(path.join(project, 'latex_source', 'backup'), { recursive: true });
-    for (const rel of [
-      'latex_source/main_revised.tex',
-      'latex_source/supp_revised.tex',
-      'latex_source/backup/main_old.tex',
-    ]) {
+    fs.mkdirSync(path.join(project, 'src', 'backup_old'), { recursive: true });
+    for (const rel of ['src/article.tex', 'src/supplement.tex', 'src/backup_old/article_old.tex']) {
       fs.writeFileSync(path.join(project, rel), '\\documentclass{article}\n', 'utf8');
     }
     const seen: string[][] = [];
@@ -92,8 +88,8 @@ describe('extension project initialization', () => {
       async (_root, candidates) => {
         seen.push(candidates.map((c) => `${c.path}:${c.suggestedRole}`));
         return [
-          { path: 'latex_source/main_revised.tex', role: 'main' },
-          { path: 'latex_source/supp_revised.tex', role: 'supplement' },
+          { path: 'src/article.tex', role: 'main' },
+          { path: 'src/supplement.tex', role: 'supplement' },
         ];
       },
     );
@@ -101,15 +97,15 @@ describe('extension project initialization', () => {
     expect(await gate.ensure(project, async () => 'initialize')).toBe(true);
     expect(seen).toEqual([
       [
-        'latex_source/backup/main_old.tex:ignore',
-        'latex_source/main_revised.tex:main',
-        'latex_source/supp_revised.tex:supplement',
+        'src/article.tex:main',
+        'src/backup_old/article_old.tex:ignore',
+        'src/supplement.tex:supplement',
       ],
     ]);
     const config = JSON.parse(
       fs.readFileSync(path.join(project, 'palimtex', 'config.json'), 'utf8'),
     ) as { rootTex: string; roots: Array<{ path: string; role: string }> };
-    expect(config.rootTex).toBe('latex_source/main_revised.tex');
+    expect(config.rootTex).toBe('src/article.tex');
     expect(config.roots.map((r) => r.role)).toEqual(['main', 'supplement']);
   });
 

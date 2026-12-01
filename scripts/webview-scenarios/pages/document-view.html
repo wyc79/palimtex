@@ -1,0 +1,189 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      // Document View scenarios for known failures #3, #14, #15 (docs/known-failures.md).
+      await wait(300);
+      const text = [
+        'See Section~\\ref{sec:approach} and Table~2 for details.',
+        '',
+        '~Starts with a tie, uses an escaped \\~{} accent, and \\emph{Figure~3} inside emphasis.',
+        '',
+        ...Array.from({ length: 30 }, (_, i) => `Filler paragraph ${i} about assembly stations.\n`),
+        'The late target sentence sits at the very end.',
+        '',
+      ].join('\n');
+      const range = (find) => {
+        const from = text.indexOf(find);
+        return { from, to: from + find.length };
+      };
+      const mkComment = (id, find, body) => {
+        const { from, to } = range(find);
+        return {
+          commentId: id,
+          body,
+          author: { kind: 'human', name: 'reviewer' },
+          status: 'open',
+          replies: [],
+          linkedRevisionIds: [],
+          conflictsWithCommentIds: [],
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+          anchor: {
+            anchorId: `A-${id}`,
+            kind: 'source_range',
+            historical: { relPath: 'main.tex', from, to, quote: find },
+            current: { relPath: 'main.tex', from, to, status: 'valid', confidence: 1, quote: find },
+          },
+        };
+      };
+      const comments = [
+        ...Array.from({ length: 10 }, (_, i) =>
+          mkComment(
+            `C${String(i + 1).padStart(3, '0')}`,
+            'Filler paragraph 0',
+            `Early comment ${i}`,
+          ),
+        ),
+        mkComment('C099', 'late target sentence', 'Late comment'),
+      ];
+      const op = (() => {
+        const { from, to } = range('details');
+        return {
+          opId: 'op1',
+          relPath: 'main.tex',
+          kind: 'replace',
+          from,
+          to,
+          expected: 'details',
+          replacement: 'more',
+          baseSha256: 'x',
+          contextBefore: '',
+          contextAfter: '',
+        };
+      })();
+      const revision = {
+        revisionId: 'REV-001',
+        batchId: 'BATCH-001',
+        commentIds: [],
+        dependsOnRevisionIds: [],
+        sourceOps: [op],
+        assetOps: [],
+        status: 'pending',
+        explanation: 'Shorter wording',
+        citedHistoryIds: [],
+        verificationFindings: [],
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      };
+      const batch = {
+        batchId: 'BATCH-001',
+        name: 'Wording',
+        origin: 'manual_suggesting',
+        provenance: { author: 'reviewer', createdAt: '2026-01-01T00:00:00Z' },
+        status: 'open',
+        revisionIds: ['REV-001'],
+      };
+      window.postMessage(
+        {
+          type: 'document.load',
+          relPath: 'main.tex',
+          text,
+          baseSha256: 'x',
+          mode: 'suggesting',
+          viewMode: 'redline',
+          outline: [],
+          comments,
+          revisions: [revision],
+          batches: [batch],
+          conflicts: [],
+        },
+        '*',
+      );
+      await wait(600);
+      const editor = document.querySelector('.ProseMirror');
+      const rail = document.querySelector('.palimtex-cards-rail');
+
+      scenario('#3 v1: "Section~\\ref" and "Table~2" show a space, not a tilde', async () => {
+        const first = editor.querySelector('p')?.textContent ?? '';
+        check(!first.includes('~'), `tilde shown: ${first}`);
+        check(
+          /Section /.test(first) && /Table 2/.test(first),
+          `no non-breaking space: ${JSON.stringify(first)}`,
+        );
+      });
+
+      scenario(
+        '#3 v2: a tie at the start of a paragraph and inside \\emph also shows as a space',
+        async () => {
+          const second =
+            [...editor.querySelectorAll('p')].find((p) =>
+              p.textContent.includes('Starts with a tie'),
+            )?.textContent ?? '';
+          check(second.startsWith(' Starts'), `start: ${JSON.stringify(second.slice(0, 12))}`);
+          check(/Figure 3/.test(second), `emph: ${JSON.stringify(second)}`);
+        },
+      );
+
+      scenario('#3 v3: viewing the document produces no edits (the source keeps ~)', async () => {
+        check(
+          posted('edit.applyOps').length === 0 && posted('suggest.sync').length === 0,
+          `edits sent: ${JSON.stringify(window.__posted.map((m) => m.type))}`,
+        );
+      });
+
+      scenario(
+        '#14: clicking a highlight far down reveals and flashes its comment card',
+        async () => {
+          rail.scrollTop = 0;
+          const hl = editor.querySelector('.palimtex-comment-highlight[data-comment-id="C099"]');
+          check(Boolean(hl), 'highlight not rendered');
+          hl.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          await wait(700);
+          const active = rail.querySelector('.palimtex-card-active');
+          check(active?.textContent.includes('Late comment'), 'wrong card active');
+          check(active.classList.contains('palimtex-card-flash'), 'card not flashing');
+          const cr = active.getBoundingClientRect();
+          const rr = rail.getBoundingClientRect();
+          check(cr.top >= rr.top - 1 && cr.bottom <= rr.bottom + 1, 'card not scrolled into view');
+        },
+      );
+
+      scenario(
+        '#15: Accept all / Reject all / Resolve all / Delete all send the listed items',
+        async () => {
+          clearPosted();
+          for (const label of ['Accept all', 'Reject all', 'Resolve all', 'Delete all'])
+            button(rail, label).click();
+          const sent = posted('review.bulk').map((m) => `${m.action}:${m.ids.length}`);
+          check(
+            JSON.stringify(sent) ===
+              JSON.stringify([
+                'acceptSuggestions:1',
+                'rejectSuggestions:1',
+                'resolveComments:11',
+                'deleteComments:11',
+              ]),
+            JSON.stringify(sent),
+          );
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

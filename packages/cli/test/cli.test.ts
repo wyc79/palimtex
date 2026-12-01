@@ -1,10 +1,9 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { PDFArray, PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import {
   anchorPdfSelectionToSource,
@@ -19,7 +18,6 @@ import {
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
-const TSC_BIN = createRequire(import.meta.url).resolve('typescript/bin/tsc');
 const PNG_BYTES = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
   'base64',
@@ -59,13 +57,6 @@ function snapshotCanonicalHashes(root: string): Map<string, string> {
   walk(root, '');
   return hashes;
 }
-
-beforeAll(() => {
-  execFileSync(process.execPath, [TSC_BIN, '-b', 'packages/core', 'packages/cli'], {
-    cwd: REPO_ROOT,
-    stdio: 'pipe',
-  });
-});
 
 afterEach(() => {
   while (tempDirs.length > 0) {
@@ -202,16 +193,16 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
   it('reports the root .tex from config.json, also for projects set up outside the CLI (P6)', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-status-root-'));
     tempDirs.push(dir);
-    fs.mkdirSync(path.join(dir, 'latex_source'));
+    fs.mkdirSync(path.join(dir, 'src'));
     fs.writeFileSync(
-      path.join(dir, 'latex_source', 'main.tex'),
+      path.join(dir, 'src', 'main.tex'),
       '\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n',
     );
     // The extension sets projects up without a project.initialized event.
-    initProject(dir, { rootTex: 'latex_source/main.tex' });
+    initProject(dir, { rootTex: 'src/main.tex' });
     const st = runCli(['--project', dir, 'status']);
     expect(st.status).toBe(0);
-    expect(st.json.data).toMatchObject({ rootTex: 'latex_source/main.tex', rootTexExists: true });
+    expect(st.json.data).toMatchObject({ rootTex: 'src/main.tex', rootTexExists: true });
 
     const configPath = path.join(dir, 'palimtex', 'config.json');
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>;
@@ -230,7 +221,7 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
       '\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n',
     );
     initProject(dir, { rootTex: 'main.tex' });
-    const pdfPath = path.join(dir, 'rendered_supplementary', 'supp.pdf');
+    const pdfPath = path.join(dir, 'exports', 'appendix.pdf');
     fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
     fs.writeFileSync(pdfPath, '%PDF-1.4\n% external\ntrailer\n<<>>\n%%EOF\n');
     const { anchor } = anchorPdfSelectionToSource({
@@ -240,14 +231,14 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
       rects: [{ x: 182.4, y: 245.2, w: 12, h: 12 }],
       isPointSelection: true,
       point: { x: 188.4, y: 251.2 },
-      nearbyText: 'Figure S5 legend',
+      nearbyText: 'Figure 2 axis labels',
       pdfBuildHash: sha256(fs.readFileSync(pdfPath)),
     });
     const comment = createComment(
       dir,
       { kind: 'human', name: 'reader' },
       {
-        body: 'Legend overlaps the plot.',
+        body: 'Axis labels are too small.',
         anchor: { kind: 'prebuilt', anchor: { ...anchor, anchorId: 'ANC-PENDING' } },
       },
     );
@@ -258,7 +249,7 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
       'comments',
       'list',
       '--pdf',
-      'rendered_supplementary/supp.pdf',
+      'exports/appendix.pdf',
       '--page',
       '5',
     ]);
@@ -268,10 +259,10 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
     expect(items[0]!.location).toMatchObject({
       reliability: 'pdf_only',
       pdf: {
-        relPath: 'rendered_supplementary/supp.pdf',
+        relPath: 'exports/appendix.pdf',
         page: 5,
         kind: 'point',
-        nearbyText: 'Figure S5 legend',
+        nearbyText: 'Figure 2 axis labels',
         buildAssociation: 'untracked',
       },
     });

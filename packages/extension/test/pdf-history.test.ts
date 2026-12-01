@@ -17,141 +17,15 @@ import {
   readCurrentState,
   rejectRevision,
 } from '@palimtex/core';
-import type { PdfHostToWebviewMessage, PdfWebviewToHostMessage } from '@palimtex/webview-pdf';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
 import { EventLogTailer } from '../src/event-watcher.js';
+import { resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
 
-interface RecordingPanel {
-  posted: PdfHostToWebviewMessage[];
-  /** How many times the host replaced `webview.options` (each replacement can reset the webview). */
-  optionAssignments: () => number;
-  options: () => Record<string, unknown>;
-  send(msg: PdfWebviewToHostMessage): Promise<void>;
-  last<T extends PdfHostToWebviewMessage['type']>(
-    type: T,
-  ): Extract<PdfHostToWebviewMessage, { type: T }>;
-  dispose(): void;
-}
-
-const vscodeState = vi.hoisted(() => ({
-  panels: [] as RecordingPanel[],
-  settings: {} as Record<string, number>,
-  warningAnswers: [] as Array<string | undefined>,
-  warnings: [] as string[],
-  infos: [] as string[],
-  errors: [] as string[],
-  executed: [] as Array<{ command: string; fsPath?: string }>,
-  dictations: 0,
-}));
-
-vi.mock('../src/dictation.js', () => ({
-  triggerOsDictation: async () => {
-    vscodeState.dictations += 1;
-    return { ok: true };
-  },
-}));
-
-vi.mock('vscode', () => {
-  const fileUri = (fsPath: string) => ({
-    fsPath,
-    path: fsPath.replaceAll('\\', '/'),
-    scheme: 'file',
-    toString: () => `file:///${fsPath.replaceAll('\\', '/')}`,
-  });
-  const createWebviewPanel = (
-    _viewType: string,
-    _title: string,
-    _show: unknown,
-    initialOptions: unknown = {},
-  ) => {
-    let handler: ((msg: unknown) => Promise<void>) | undefined;
-    let onDispose: (() => void) | undefined;
-    const posted: PdfHostToWebviewMessage[] = [];
-    let options: unknown = initialOptions;
-    let optionAssignments = 0;
-    const panel = {
-      title: '',
-      webview: {
-        get options() {
-          return options;
-        },
-        set options(next: unknown) {
-          optionAssignments += 1;
-          options = next;
-        },
-        html: '',
-        cspSource: 'test-source',
-        asWebviewUri: (uri: { fsPath: string }) => fileUri(uri.fsPath),
-        onDidReceiveMessage: (fn: (msg: unknown) => Promise<void>) => {
-          handler = fn;
-          return { dispose() {} };
-        },
-        postMessage: async (msg: PdfHostToWebviewMessage) => {
-          posted.push(msg);
-          return true;
-        },
-      },
-      onDidDispose: (fn: () => void) => {
-        onDispose = fn;
-        return { dispose() {} };
-      },
-      reveal() {},
-    };
-    vscodeState.panels.push({
-      posted,
-      optionAssignments: () => optionAssignments,
-      options: () => options as Record<string, unknown>,
-      send: async (msg) => {
-        await handler?.(msg);
-      },
-      last: (type) => {
-        const found = [...posted].reverse().find((msg) => msg.type === type);
-        if (!found) throw new Error(`No ${type} message posted`);
-        return found as never;
-      },
-      dispose: () => onDispose?.(),
-    });
-    return panel;
-  };
-  return {
-    workspace: {
-      workspaceFolders: undefined,
-      isTrusted: true,
-      getConfiguration: () => ({
-        get: <T>(_key: string, fallback?: T) => fallback,
-        inspect: (key: string) =>
-          key in vscodeState.settings ? { globalValue: vscodeState.settings[key] } : undefined,
-      }),
-    },
-    window: {
-      createWebviewPanel,
-      showWarningMessage: async (message: string) => {
-        vscodeState.warnings.push(message);
-        return vscodeState.warningAnswers.shift();
-      },
-      showInformationMessage: async (message: string) => {
-        vscodeState.infos.push(message);
-        return undefined;
-      },
-      showErrorMessage: async (message: string) => {
-        vscodeState.errors.push(message);
-        return undefined;
-      },
-    },
-    commands: {
-      executeCommand: async (command: string, uri?: { fsPath: string }) => {
-        vscodeState.executed.push({ command, fsPath: uri?.fsPath });
-      },
-    },
-    env: { openExternal: async () => true },
-    Uri: {
-      file: fileUri,
-      joinPath: (base: { fsPath: string }, ...segments: string[]) =>
-        fileUri([base.fsPath, ...segments].join('/')),
-    },
-    ViewColumn: { Active: 1 },
-  };
-});
+vi.mock('vscode', async () => (await import('./support/vscode-pdf-host.js')).vscodeModule);
+vi.mock(
+  '../src/dictation.js',
+  async () => (await import('./support/vscode-pdf-host.js')).dictationModule,
+);
 
 import { PalimtexPdfViewManager } from '../src/pdf-view.js';
 
@@ -244,15 +118,7 @@ function reasons(root: string, buildId: string): string[] {
     .reasons.map((reason) => reason.kind);
 }
 
-beforeEach(() => {
-  vscodeState.panels.length = 0;
-  vscodeState.settings = {};
-  vscodeState.warningAnswers.length = 0;
-  vscodeState.warnings.length = 0;
-  vscodeState.infos.length = 0;
-  vscodeState.errors.length = 0;
-  vscodeState.executed.length = 0;
-});
+beforeEach(resetVscodeState);
 
 afterEach(() => {
   for (const panel of vscodeState.panels) panel.dispose();
@@ -585,13 +451,13 @@ describe('PDF comment records (P13, P14)', () => {
       isRegionSelection: false,
       isPointSelection: true,
       point: { x: 188.4, y: 251.2 },
-      nearbyText: 'Figure 1 legend',
-      body: 'The legend overlaps the plot.',
+      nearbyText: 'Figure 1 axis labels',
+      body: 'The axis labels are too small.',
     });
     const [comment] = [...readCurrentState(root).comments.values()];
     expect(comment!.anchor.historical.pdf).toMatchObject({
       pdfRelPath: p1.artifacts.pdfRelPath,
-      nearbyText: 'Figure 1 legend',
+      nearbyText: 'Figure 1 axis labels',
       buildId: p1.buildId,
       buildAssociation: 'exact',
       isPoint: true,

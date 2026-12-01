@@ -372,6 +372,16 @@ function copyProjectTreeForShadow(
   return unavailable;
 }
 
+/** Whether TeX or BibTeX reported `relPath` as missing (so a skipped download mattered). */
+function buildMissedFile(output: string, relPath: string): boolean {
+  const stem = path.posix.basename(relPath).replace(/\.[^.]+$/, '');
+  return output
+    .split(/\r?\n/)
+    .some(
+      (line) => line.includes(stem) && /not found|couldn't open|can't find|No file/i.test(line),
+    );
+}
+
 function formatUnavailableFilesWarning(relPaths: readonly string[]): string | undefined {
   if (relPaths.length === 0) return undefined;
   return (
@@ -1165,6 +1175,8 @@ interface PreparedRenderJob {
   finalSynctexPath: string;
   nonFatalError?: string;
   preflightWarning?: string;
+  /** Project-relative files the storage provider could not download for this build. */
+  unavailableFiles?: string[];
   isRedline?: boolean;
   actor: EventActor;
   publishArchive: boolean;
@@ -1287,10 +1299,11 @@ function populateShadowTree(
 ): { proposalFingerprint?: string; unavailableFiles: string[] } {
   fs.mkdirSync(shadowDir, { recursive: true });
   cleanShadowBuildDir(shadowDir, `${baseName}.pdf`);
+  // Name skipped files from the project root, as people find them in their folder.
   const unavailableFiles = copyProjectTreeForShadow(compileRoot, shadowDir, {
     skipAbsDir: outputDir,
     skipRootPdfName: `${baseName}.pdf`,
-  });
+  }).map((rel) => toPosix(path.relative(absProjectRoot, path.join(compileRoot, rel))));
 
   if (unsavedOverrides) {
     for (const [relPath, text] of Object.entries(unsavedOverrides)) {
@@ -1499,9 +1512,10 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
       opts.unsavedOverrides,
     );
     const frozenProposalFingerprint = proposedTree.proposalFingerprint;
-    const unavailableWarning = formatUnavailableFilesWarning([
+    const unavailableFiles = [
       ...new Set([...canonicalTree.unavailableFiles, ...proposedTree.unavailableFiles]),
-    ]);
+    ];
+    const unavailableWarning = formatUnavailableFilesWarning(unavailableFiles);
 
     fs.mkdirSync(redlineDir, { recursive: true });
     cleanShadowBuildDir(redlineDir, 'diff.pdf');
@@ -1555,6 +1569,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
           ]
             .filter(Boolean)
             .join('\n'),
+          ...(unavailableFiles.length > 0 ? { unavailableFiles } : {}),
           isRedline: true,
           actor,
           publishArchive,
@@ -1582,6 +1597,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
         finalSynctexPath,
         nonFatalError: `latexdiff failed (non-fatal): ${diffErr || `exit ${diffRes.status ?? 1}`}`,
         ...(unavailableWarning ? { preflightWarning: unavailableWarning } : {}),
+        ...(unavailableFiles.length > 0 ? { unavailableFiles } : {}),
         isRedline: true,
         actor,
         publishArchive,
@@ -1610,6 +1626,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
       finalPdfPath,
       finalSynctexPath,
       ...(unavailableWarning ? { preflightWarning: unavailableWarning } : {}),
+      ...(unavailableFiles.length > 0 ? { unavailableFiles } : {}),
       isRedline: true,
       actor,
       publishArchive,
@@ -1631,7 +1648,8 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
     opts.unsavedOverrides,
   );
   const frozenProposalFingerprint = shadowTree.proposalFingerprint;
-  const unavailableWarning = formatUnavailableFilesWarning(shadowTree.unavailableFiles);
+  const unavailableFiles = shadowTree.unavailableFiles;
+  const unavailableWarning = formatUnavailableFilesWarning(unavailableFiles);
 
   const compiledPdfPath = path.join(shadowDir, `${baseName}.pdf`);
   const compiledSynctexPath = path.join(shadowDir, `${baseName}.synctex.gz`);
@@ -1657,6 +1675,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
     finalPdfPath,
     finalSynctexPath,
     ...(unavailableWarning ? { preflightWarning: unavailableWarning } : {}),
+    ...(unavailableFiles.length > 0 ? { unavailableFiles } : {}),
     actor,
     publishArchive,
     useRenderFolder,
@@ -1699,7 +1718,14 @@ function finalizeRenderResult(
   const enrichedLog = blgSummary
     ? `${compileLog}\n--- BibTeX (.blg) ---\n${blgSummary}`
     : compileLog;
-  const buildNotes = [job.preflightWarning, blgSummary].filter(Boolean).join('\n');
+  const neededUnavailable = (job.unavailableFiles ?? []).filter((rel) =>
+    buildMissedFile(combinedOutput, rel),
+  );
+  const neededNote =
+    neededUnavailable.length > 0
+      ? `The PDF is incomplete: the build needed ${neededUnavailable.join(', ')}, which the storage provider could not download. Make the folder available offline (e.g. Google Drive "Available offline") and rebuild.`
+      : undefined;
+  const buildNotes = [neededNote, job.preflightWarning, blgSummary].filter(Boolean).join('\n');
 
   if (hasFreshPdf) {
     const hasSynctex = fs.existsSync(job.compiledSynctexPath);

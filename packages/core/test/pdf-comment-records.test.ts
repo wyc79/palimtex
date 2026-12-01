@@ -45,7 +45,7 @@ function writePdf(file: string, label: string): string {
 describe('PDF comment records an agent can use (P12–P16)', () => {
   it('records the PDF file and marks PDFs that PalimTeX did not build as untracked', () => {
     const root = makeProject();
-    const pdfPath = path.join(root, 'rendered_supplementary', 'supp_v5.pdf');
+    const pdfPath = path.join(root, 'exports', 'appendix_draft.pdf');
     const hash = writePdf(pdfPath, 'external');
     const { anchor } = anchorPdfSelectionToSource({
       projectRoot: root,
@@ -54,19 +54,19 @@ describe('PDF comment records an agent can use (P12–P16)', () => {
       rects: [{ x: 182.4, y: 245.2, w: 12, h: 12 }],
       isPointSelection: true,
       point: { x: 188.4, y: 251.2 },
-      nearbyText: 'Figure S5. Deferral curves',
+      nearbyText: 'Figure 2. Time per station',
       pdfBuildHash: hash,
     });
     expect(anchor.historical.pdf).toMatchObject({
-      pdfRelPath: 'rendered_supplementary/supp_v5.pdf',
+      pdfRelPath: 'exports/appendix_draft.pdf',
       buildAssociation: 'untracked',
-      nearbyText: 'Figure S5. Deferral curves',
+      nearbyText: 'Figure 2. Time per station',
       mappingConfidence: 0,
     });
     expect(anchor.current).toMatchObject({
       status: 'pdf_only',
       confidence: 0,
-      pdf: { pdfRelPath: 'rendered_supplementary/supp_v5.pdf' },
+      pdf: { pdfRelPath: 'exports/appendix_draft.pdf' },
     });
   });
 
@@ -126,7 +126,7 @@ describe('PDF comment records an agent can use (P12–P16)', () => {
 
   it('summarizes where a comment points, for PDF-only and source-anchored comments', () => {
     const root = makeProject();
-    const pdfPath = path.join(root, 'rendered_supplementary', 'supp_v5.pdf');
+    const pdfPath = path.join(root, 'exports', 'appendix_draft.pdf');
     const hash = writePdf(pdfPath, 'external');
     const { anchor } = anchorPdfSelectionToSource({
       projectRoot: root,
@@ -135,17 +135,17 @@ describe('PDF comment records an agent can use (P12–P16)', () => {
       rects: [{ x: 182.4, y: 245.2, w: 12, h: 12 }],
       isPointSelection: true,
       point: { x: 188.4, y: 251.2 },
-      nearbyText: 'Figure S5. Deferral curves',
+      nearbyText: 'Figure 2. Time per station',
       pdfBuildHash: hash,
     });
     expect(describeAnchorLocation({ ...anchor, anchorId: 'ANC-1' })).toEqual({
       reliability: 'pdf_only',
       confidence: 0,
       pdf: {
-        relPath: 'rendered_supplementary/supp_v5.pdf',
+        relPath: 'exports/appendix_draft.pdf',
         page: 5,
         kind: 'point',
-        nearbyText: 'Figure S5. Deferral curves',
+        nearbyText: 'Figure 2. Time per station',
         buildAssociation: 'untracked',
         rects: [{ x: 182.4, y: 245.2, w: 12, h: 12 }],
       },

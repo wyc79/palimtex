@@ -1,0 +1,30 @@
+\documentclass{localclass}
+\renewcommand{\thefigure}{S\arabic{figure}}
+\renewcommand{\thetable}{S\arabic{table}}
+
+\begin{document}
+\section*{Supplementary Material}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.4\linewidth]{figures/supp/curve_a}
+  \caption{Assembly time per station for each layout.}\label{fig:s-time}
+\end{figure}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.4\linewidth]{figures/supp/curve_b}
+  \caption{Error rate by shift.}\label{fig:s-errors}
+\end{figure}
+
+\begin{table}[h]
+  \centering
+  \caption{Timing settings.}\label{tab:s-settings}
+  \begin{tabular}{ll} Sample interval & 1 s \\ Shifts & 10 \end{tabular}
+\end{table}
+
+See \cite{alpha2019} for the line model.
+
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}

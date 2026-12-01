@@ -80,7 +80,7 @@ describe('math, figure, and table preview helpers', () => {
     const booktabs = [
       '\\begin{table}[t]',
       '\\centering',
-      '\\caption{Calibration comparison across \\textbf{ResNet-50} variants.}',
+      '\\caption{Timing comparison across \\textbf{Model-A} variants.}',
       '\\label{tab:cal}',
       '\\begin{tabularx}{\\linewidth}{lccc}',
       '\\toprule',
@@ -95,7 +95,7 @@ describe('math, figure, and table preview helpers', () => {
 
     const parsed = parseLatexTable(booktabs);
     expect(parsed).not.toBeNull();
-    expect(parsed!.caption).toBe('Calibration comparison across \\textbf{ResNet-50} variants.');
+    expect(parsed!.caption).toBe('Timing comparison across \\textbf{Model-A} variants.');
     expect(parsed!.labels).toEqual(['tab:cal']);
     expect(parsed!.colAligns).toEqual(['left', 'center', 'center', 'center']);
     expect(parsed!.headerRows).toHaveLength(1);

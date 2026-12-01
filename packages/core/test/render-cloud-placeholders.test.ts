@@ -49,8 +49,8 @@ afterEach(() => {
 describe('shadow builds over cloud-only placeholder files', () => {
   it('renders when an unused file cannot be downloaded and reports the skipped file', () => {
     const dir = copyBasicPaper();
-    const skippedRel = `backup_v20/${UNAVAILABLE_MARKER}-discussion.tex`;
-    fs.mkdirSync(path.join(dir, 'backup_v20'));
+    const skippedRel = `backup_old/${UNAVAILABLE_MARKER}-discussion.tex`;
+    fs.mkdirSync(path.join(dir, 'backup_old'));
     fs.writeFileSync(path.join(dir, skippedRel), 'old backup\n');
 
     const result = renderPdf(dir, { mode: 'canonical', timestamp: false });
@@ -93,8 +93,8 @@ describe('shadow builds over cloud-only placeholder files', () => {
 
   it('reports skipped files from the verify shadow compile', () => {
     const dir = copyBasicPaper();
-    const skippedRel = `backup_v20/${UNAVAILABLE_MARKER}-discussion.tex`;
-    fs.mkdirSync(path.join(dir, 'backup_v20'));
+    const skippedRel = `backup_old/${UNAVAILABLE_MARKER}-discussion.tex`;
+    fs.mkdirSync(path.join(dir, 'backup_old'));
     fs.writeFileSync(path.join(dir, skippedRel), 'old backup\n');
 
     const report = verifyProject(dir, { shadowCompile: true });

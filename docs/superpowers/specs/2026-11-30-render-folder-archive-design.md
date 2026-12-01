@@ -5,7 +5,7 @@ Date: 2026-11-30. Builds on the version-aware history design
 
 ## Intent
 
-Rendered PDFs currently pile up as `main_revised_<timestamp>.pdf` at the top of a render folder
+Rendered PDFs currently pile up as `main_<timestamp>.pdf` at the top of a render folder
 configured per VS Code workspace, while PalimTeX's version archive is hidden in
 `palimtex/build/archive/<UTC date>/<build-id>/manuscript.pdf`. Users look for history in the
 render folder and find none.
@@ -37,12 +37,12 @@ file, even if the move stops abruptly.
 <project>/
 ├── palimtex/
 │   ├── rendered/                                   # renderDir (default)
-│   │   ├── main_revised.pdf                        # latest Original (any compile with a PDF)
-│   │   ├── main_revised_redline.pdf                # latest Redline
+│   │   ├── main.pdf                        # latest Original (any compile with a PDF)
+│   │   ├── main_redline.pdf                # latest Redline
 │   │   └── archive/
 │   │       └── 2026-11-30/                         # local date of publication
-│   │           ├── main_revised_183646.pdf         # recorded Original build (immutable)
-│   │           └── main_revised_redline_183702.pdf # recorded Redline build (immutable)
+│   │           ├── main_183646.pdf         # recorded Original build (immutable)
+│   │           └── main_redline_183702.pdf # recorded Redline build (immutable)
 │   ├── build/
 │   │   ├── archive/<UTC date>/<build-id>/          # manifest.json, manuscript.synctex.gz,
 │   │   │                                           # and manuscript.pdf for Proposed builds only

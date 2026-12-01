@@ -1,0 +1,158 @@
+/**
+ * A recording fake of the VS Code API surface the PDF View host uses: webview panels record
+ * every posted message and can receive webview messages; prompts answer from queues.
+ * Tests register it with:
+ *   vi.mock('vscode', async () => (await import('./support/vscode-pdf-host.js')).vscodeModule);
+ * and mock ../src/dictation.js with dictationModule so no OS dictation runs.
+ */
+import type { PdfHostToWebviewMessage, PdfWebviewToHostMessage } from '@palimtex/webview-pdf';
+
+export interface RecordingPanel {
+  posted: PdfHostToWebviewMessage[];
+  /** How many times the host replaced `webview.options` (each replacement can reset the webview). */
+  optionAssignments: () => number;
+  options: () => Record<string, unknown>;
+  send(msg: PdfWebviewToHostMessage): Promise<void>;
+  last<T extends PdfHostToWebviewMessage['type']>(
+    type: T,
+  ): Extract<PdfHostToWebviewMessage, { type: T }>;
+  dispose(): void;
+  /** The fake panel object, for APIs that take a WebviewPanel (custom editors). */
+  panel: unknown;
+}
+
+export const vscodeState = {
+  panels: [] as RecordingPanel[],
+  settings: {} as Record<string, number>,
+  warningAnswers: [] as Array<string | undefined>,
+  warnings: [] as string[],
+  infos: [] as string[],
+  errors: [] as string[],
+  executed: [] as Array<{ command: string; fsPath?: string }>,
+  dictations: 0,
+  workspaceFolders: undefined as Array<{ uri: { fsPath: string } }> | undefined,
+};
+
+export function resetVscodeState(): void {
+  vscodeState.panels.length = 0;
+  vscodeState.settings = {};
+  vscodeState.warningAnswers.length = 0;
+  vscodeState.warnings.length = 0;
+  vscodeState.infos.length = 0;
+  vscodeState.errors.length = 0;
+  vscodeState.executed.length = 0;
+  vscodeState.dictations = 0;
+  vscodeState.workspaceFolders = undefined;
+}
+
+export const dictationModule = {
+  triggerOsDictation: async () => {
+    vscodeState.dictations += 1;
+    return { ok: true };
+  },
+};
+
+export const vscodeModule = (() => {
+  const fileUri = (fsPath: string) => ({
+    fsPath,
+    path: fsPath.replaceAll('\\', '/'),
+    scheme: 'file',
+    toString: () => `file:///${fsPath.replaceAll('\\', '/')}`,
+  });
+  const createWebviewPanel = (
+    _viewType: string,
+    _title: string,
+    _show: unknown,
+    initialOptions: unknown = {},
+  ) => {
+    let handler: ((msg: unknown) => Promise<void>) | undefined;
+    let onDispose: (() => void) | undefined;
+    const posted: PdfHostToWebviewMessage[] = [];
+    let options: unknown = initialOptions;
+    let optionAssignments = 0;
+    const panel = {
+      title: '',
+      webview: {
+        get options() {
+          return options;
+        },
+        set options(next: unknown) {
+          optionAssignments += 1;
+          options = next;
+        },
+        html: '',
+        cspSource: 'test-source',
+        asWebviewUri: (uri: { fsPath: string }) => fileUri(uri.fsPath),
+        onDidReceiveMessage: (fn: (msg: unknown) => Promise<void>) => {
+          handler = fn;
+          return { dispose() {} };
+        },
+        postMessage: async (msg: PdfHostToWebviewMessage) => {
+          posted.push(msg);
+          return true;
+        },
+      },
+      onDidDispose: (fn: () => void) => {
+        onDispose = fn;
+        return { dispose() {} };
+      },
+      reveal() {},
+    };
+    vscodeState.panels.push({
+      posted,
+      optionAssignments: () => optionAssignments,
+      options: () => options as Record<string, unknown>,
+      send: async (msg) => {
+        await handler?.(msg);
+      },
+      last: (type) => {
+        const found = [...posted].reverse().find((msg) => msg.type === type);
+        if (!found) throw new Error(`No ${type} message posted`);
+        return found as never;
+      },
+      dispose: () => onDispose?.(),
+      panel,
+    });
+    return panel;
+  };
+  return {
+    workspace: {
+      get workspaceFolders() {
+        return vscodeState.workspaceFolders;
+      },
+      isTrusted: true,
+      getConfiguration: () => ({
+        get: <T>(_key: string, fallback?: T) => fallback,
+        inspect: (key: string) =>
+          key in vscodeState.settings ? { globalValue: vscodeState.settings[key] } : undefined,
+      }),
+    },
+    window: {
+      createWebviewPanel,
+      showWarningMessage: async (message: string) => {
+        vscodeState.warnings.push(message);
+        return vscodeState.warningAnswers.shift();
+      },
+      showInformationMessage: async (message: string) => {
+        vscodeState.infos.push(message);
+        return undefined;
+      },
+      showErrorMessage: async (message: string) => {
+        vscodeState.errors.push(message);
+        return undefined;
+      },
+    },
+    commands: {
+      executeCommand: async (command: string, uri?: { fsPath: string }) => {
+        vscodeState.executed.push({ command, fsPath: uri?.fsPath });
+      },
+    },
+    env: { openExternal: async () => true },
+    Uri: {
+      file: fileUri,
+      joinPath: (base: { fsPath: string }, ...segments: string[]) =>
+        fileUri([base.fsPath, ...segments].join('/')),
+    },
+    ViewColumn: { Active: 1 },
+  };
+})();

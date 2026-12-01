@@ -30,12 +30,14 @@ PalimTeX is a local-first, dual-surface LaTeX review and editing system—combin
   - `basic-paper/`: Compiling 2-column multi-file manuscript (6 sections + `references.bib` + `figures/*.png` + duplicated paragraph for ambiguity tests).
   - `cjk-paper/`: CJK + emoji (`xeCJK`) fixture.
   - `malformed/`: Unbalanced braces, unclosed environment, stray delimiters.
+  - `two-doc-paper/`: Main text + separate supplement in `src/` with a local class, figure subfolders, a backup folder, and an unconnected `.bib` (invented content; used by the known-failure scenarios).
 - `docs/`: Research (`competitive-analysis.md`, `technical-feasibility.md`, `naming.md`), architecture (`system-design.md`), and execution plan (`mvp-plan.md`).
 
 ## Toolchain & checks
 
 - **Runtime & modules:** Node.js `>=20`, npm workspaces, ESM with `NodeNext` (`"type": "module"`). All relative imports inside TypeScript source must use `.js` extensions (e.g. `import { sha256 } from '../util/hash.js'`).
 - **Standard checks:** Run `npm run check` (`tsc -p tsconfig.json` + `eslint .` + `prettier --check .` + `vitest run`) and `npm run build` (`tsc -b packages/core packages/cli packages/webview-doc packages/extension && npm run bundle:extension`). Use `npm run format` to auto-format.
+- **Known failures:** Every user-reported failure is replayed with variants in [docs/known-failures.md](docs/known-failures.md) (CLI, core and extension scenarios run in `npm run check`; webview scenarios run with `npm run build && npm run test:webview`, which needs Chrome). Add an entry and scenarios for every new report, with invented content only: never real manuscript text, file names, paths, or personal details.
 - **Fixture compilation:** Verify `tests/fixtures/basic-paper` only in a temporary copy (e.g. `/tmp/bp` with `latexmk -pdf -synctex=1 -interaction=nonstopmode main.tex`). Never leave TeX build artifacts in the repo.
 - **Environment notes:** On this macOS setup, `/usr/bin/git` hits an `xcode-select` error inside the sandbox; use `/Library/Developer/CommandLineTools/usr/bin/git` (git writes to `.git/` require running outside the sandbox). `npm install` also requires network access.
 
