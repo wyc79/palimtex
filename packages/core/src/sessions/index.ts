@@ -197,16 +197,27 @@ function sessionScope(absRoot: string): NonNullable<SessionRecord['scope']> {
   };
 }
 
+/** The only temp folder a session of this project may stage in. */
+function tempStagingDir(absRoot: string, sessionId: string): string {
+  return path.join(os.tmpdir(), 'palimtex-sessions', sha256(absRoot).slice(0, 16), sessionId);
+}
+
 function sessionPaths(
   absRoot: string,
   sessionId: string,
   session?: Pick<SessionRecord, 'stagingAbsDir'>,
 ): { stagingDir: string; baselinePath: string } {
   if (session?.stagingAbsDir) {
-    return {
-      stagingDir: session.stagingAbsDir,
-      baselinePath: `${session.stagingAbsDir}.baseline.json`,
-    };
+    // The path comes from the event log: accept only this project's own temp folder, so a
+    // copied project (or an edited log) can never read or delete another folder.
+    const expected = tempStagingDir(absRoot, sessionId);
+    if (path.resolve(session.stagingAbsDir) !== expected) {
+      throw new SessionError(
+        'SESSION_STAGING_UNTRUSTED',
+        `Session ${sessionId} stages in ${session.stagingAbsDir}, which is not this project's staging folder (is this a copy of another project?). Nothing was changed.`,
+      );
+    }
+    return { stagingDir: expected, baselinePath: `${expected}.baseline.json` };
   }
   return {
     stagingDir: sessionDirPath(absRoot, sessionId),
@@ -308,10 +319,7 @@ export function startSession(
 
   transact(root, actor, (state) => {
     const sessionId = nextId(state, 'session');
-    const tempDir =
-      location === 'temp'
-        ? path.join(os.tmpdir(), 'palimtex-sessions', sha256(absRoot).slice(0, 16), sessionId)
-        : undefined;
+    const tempDir = location === 'temp' ? tempStagingDir(absRoot, sessionId) : undefined;
     const paths = sessionPaths(
       absRoot,
       sessionId,
@@ -391,6 +399,19 @@ export function getSessionStatus(root: string, sessionId: string): SessionStatus
 
   const { stagingDir, baselinePath: basePath } = sessionPaths(absRoot, sessionId, session);
   if (!fs.existsSync(basePath)) {
+    // A final capture removes the editable copy: nothing is left to compare.
+    if (session.status !== 'active') {
+      return {
+        sessionId,
+        status: session.status,
+        modifiedText: [],
+        addedText: [],
+        deletedText: [],
+        modifiedBinary: [],
+        addedBinary: [],
+        deletedBinary: [],
+      };
+    }
     throw new SessionError('SESSION_BASELINE_MISSING', `Baseline missing for session ${sessionId}`);
   }
   const baseline = JSON.parse(fs.readFileSync(basePath, 'utf8')) as SessionBaseline;
@@ -777,13 +798,14 @@ export function captureSession(
  */
 export function discardSession(root: string, actor: EventActor, sessionId: string): SessionRecord {
   const absRoot = path.resolve(root);
-  let record: SessionRecord | undefined;
+  // Check where the copy lives before recording anything (an untrusted location refuses).
+  const known = readCurrentState(absRoot).sessions.get(sessionId);
+  if (!known) throw new SessionError('SESSION_NOT_FOUND', `Session not found: ${sessionId}`);
+  const { stagingDir, baselinePath } = sessionPaths(absRoot, sessionId, known);
   transact(absRoot, actor, (state) => {
-    const existing = state.sessions.get(sessionId);
-    if (!existing) {
+    if (!state.sessions.get(sessionId)) {
       throw new SessionError('SESSION_NOT_FOUND', `Session not found: ${sessionId}`);
     }
-    record = existing;
     return [
       {
         type: 'session.discarded',
@@ -792,7 +814,6 @@ export function discardSession(root: string, actor: EventActor, sessionId: strin
     ];
   });
 
-  const { stagingDir, baselinePath } = sessionPaths(absRoot, sessionId, record);
   fs.rmSync(stagingDir, { recursive: true, force: true });
   fs.rmSync(baselinePath, { force: true });
 

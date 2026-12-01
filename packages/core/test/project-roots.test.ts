@@ -234,6 +234,20 @@ describe('connecting .bib files to a document (#7)', () => {
     );
   });
 
+  it('keeps Windows line endings when adding an \\addbibresource line', async () => {
+    const { root, core } = await setUp('\\addbibresource{refs.bib}');
+    const file = path.join(root, 'tex', 'main.tex');
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/\n/g, '\r\n'));
+    const proposed = core.connectBibliographyFiles(
+      root,
+      { kind: 'human', name: 'me' },
+      { rootTex: 'tex/main.tex', bibFiles: ['tex/extra/more.bib'] },
+    );
+    expect(proposed.revisions[0]!.sourceOps[0]!.replacement).toBe(
+      '\\addbibresource{refs.bib}\r\n\\addbibresource{extra/more.bib}',
+    );
+  });
+
   it('explains when the document has no bibliography command to extend', async () => {
     const { root, core } = await setUp('');
     expect(() =>

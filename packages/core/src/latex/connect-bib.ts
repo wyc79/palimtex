@@ -91,7 +91,9 @@ export function connectBibliographyFiles(
   const replacement =
     target.kind === 'bibliography'
       ? `\\bibliography{${[...target.args, ...names.map((n) => n.replace(/\.bib$/i, ''))].join(',')}}`
-      : [original, ...names.map((name) => `\\addbibresource{${name}}`)].join('\n');
+      : [original, ...names.map((name) => `\\addbibresource{${name}}`)].join(
+          target.text.includes('\r\n') ? '\r\n' : '\n',
+        );
   const proposed = proposeRevisions(absRoot, actor, {
     batchName: `Connect bibliography: ${names.join(', ')}`,
     origin: actor.kind === 'agent' ? 'agent_structured' : 'manual_suggesting',
