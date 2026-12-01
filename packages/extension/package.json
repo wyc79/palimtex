@@ -60,6 +60,10 @@
     },
     "commands": [
       {
+        "command": "palimtex.findInView",
+        "title": "PalimTeX: Find in View"
+      },
+      {
         "command": "palimtex.initializeProject",
         "title": "PalimTeX: Initialize Current Project"
       },
@@ -162,6 +166,13 @@
       }
     ],
     "menus": {
+      "webview/context": [
+        {
+          "command": "palimtex.findInView",
+          "when": "webviewId == 'palimtex.documentView'",
+          "group": "palimtex@1"
+        }
+      ],
       "explorer/context": [
         {
           "command": "palimtex.chooseRenderOutputDir",

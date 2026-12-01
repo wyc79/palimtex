@@ -227,7 +227,9 @@ export const palimtexSchema = new Schema({
         raw: { default: '' },
       },
       toDOM(node) {
-        return ['span', { class: 'palimtex-chip-escape' }, String(node.attrs.raw ?? '')];
+        const raw = String(node.attrs.raw ?? '');
+        if (raw === '~') return ['span', { class: 'palimtex-tie', title: '~' }, '\u00a0'];
+        return ['span', { class: 'palimtex-chip-escape' }, raw];
       },
     },
   },

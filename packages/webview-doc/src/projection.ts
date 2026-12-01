@@ -115,10 +115,23 @@ export function inlineTokensToPMNodes(
       continue;
     }
     if (tok.kind === 'text') {
-      const normalized = normalizePlainTextWithMap(tok.raw, origBase + tok.from, offsetMap);
-      if (normalized.length > 0) {
-        nodes.push(palimtexSchema.text(normalized, activeMarks));
+      // A LaTeX tie (~) becomes an atom that renders as a non-breaking space and
+      // serializes back to `~`, so the source stays lossless.
+      const pushText = (segment: string, segFrom: number) => {
+        const normalized = normalizePlainTextWithMap(segment, origBase + segFrom, offsetMap);
+        if (normalized.length > 0) {
+          nodes.push(palimtexSchema.text(normalized, activeMarks));
+        }
+      };
+      let start = 0;
+      for (let i = 0; i < tok.raw.length; i++) {
+        if (tok.raw[i] !== '~') continue;
+        if (i > start) pushText(tok.raw.slice(start, i), tok.from + start);
+        appendVerbatimWithMap('~', origBase + tok.from + i, offsetMap);
+        nodes.push(palimtexSchema.nodes.escape_char.create({ raw: '~' }, undefined, activeMarks));
+        start = i + 1;
       }
+      if (start < tok.raw.length) pushText(tok.raw.slice(start), tok.from + start);
       continue;
     }
     if (tok.kind === 'format') {

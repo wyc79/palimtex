@@ -17,7 +17,9 @@ When the user asks for broader polishing, restructuring, or open-ended editing w
    ```zsh
    palimtex session capture <sessionId> \
      --agent <agentName> \
-     --instruction "Polish prose; respected C003 / REV-002"
+     --instruction "Polish prose; respected C003 / REV-002" \
+     --comment C003
    ```
+   Pass `--comment <ids>` (comma-separated) when the edits answer existing comments, so each captured revision links to them; a reply alone does not create the link.
    This converts staged edits into exact validated `SourceOp`s inside a pending `RevisionBatch`, cleans up or preserves your snapshot, and leaves canonical files SHA-256 identical until human acceptance.
 5. **Abandon safely if unneeded:** Run `palimtex session discard <sessionId>` if no valid edits remain.

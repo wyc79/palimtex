@@ -383,9 +383,13 @@ function assetExists(
   target: string,
   graphicsPaths: string[],
   virtualAssets: Set<string>,
+  compileRel = '.',
 ): boolean {
   const normalizedTarget = toPosix(path.posix.normalize(target.replace(/\\/g, '/')));
+  // TeX resolves \includegraphics from the folder it compiles in (the root .tex folder),
+  // then from each \graphicspath entry.
   const candidates = [
+    path.posix.join(compileRel, normalizedTarget),
     normalizedTarget,
     ...graphicsPaths.map((gp) => path.posix.join(gp, normalizedTarget)),
   ];
@@ -469,6 +473,8 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
   }
 
   const graph = buildTexGraph(absRoot, rootTex);
+  // TeX runs in the root .tex folder: class files, figures and inputs resolve from there.
+  const compileRel = path.posix.dirname(toPosix(rootTex));
   for (const missing of graph.missing) {
     findings.push({
       severity: 'error',
@@ -639,7 +645,7 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
       allRefs.push({ relPath, target });
     }
     for (const gfx of extracted.graphics) {
-      if (!assetExists(absRoot, gfx, graph.graphicsPaths, virtualAssets)) {
+      if (!assetExists(absRoot, gfx, graph.graphicsPaths, virtualAssets, compileRel)) {
         findings.push({
           severity: 'error',
           code: 'MISSING_ASSET',
@@ -709,7 +715,15 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
     const shadowDir = path.join(absRoot, 'palimtex', 'build', `verify-${randomUUID().slice(0, 8)}`);
     fs.mkdirSync(shadowDir, { recursive: true });
     try {
-      const unavailableFiles = copyProjectTreeForShadow(absRoot, shadowDir);
+      // Compile like rendering does: copy the root .tex folder and run TeX inside it.
+      const toCompileRel = (relPath: string): string | undefined => {
+        const mapped = compileRel === '.' ? relPath : path.posix.relative(compileRel, relPath);
+        return mapped.startsWith('..') || path.posix.isAbsolute(mapped) ? undefined : mapped;
+      };
+      const unavailableFiles = copyProjectTreeForShadow(
+        path.join(absRoot, compileRel),
+        shadowDir,
+      ).map((relPath) => (compileRel === '.' ? relPath : path.posix.join(compileRel, relPath)));
       const unavailableWarning = formatUnavailableFilesWarning(unavailableFiles);
       if (unavailableWarning) {
         findings.push({
@@ -720,28 +734,33 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
         });
       }
       for (const [relPath, text] of virtualText.entries()) {
-        const dst = path.join(shadowDir, relPath);
+        const target = toCompileRel(relPath);
+        if (!target) continue;
+        const dst = path.join(shadowDir, target);
         fs.mkdirSync(path.dirname(dst), { recursive: true });
         fs.writeFileSync(dst, text, 'utf8');
       }
       for (const item of stagedAssetsToCopy) {
         const src = path.join(absRoot, item.stagedRelPath);
-        const dst = path.join(shadowDir, item.targetRelPath);
+        const target = toCompileRel(item.targetRelPath);
+        if (!target) continue;
+        const dst = path.join(shadowDir, target);
         if (fs.existsSync(src)) {
           fs.mkdirSync(path.dirname(dst), { recursive: true });
           fs.copyFileSync(src, dst);
         }
       }
       const t0 = performance.now();
-      const engine = detectLatexEngine(fs.readFileSync(path.join(shadowDir, rootTex), 'utf8'));
+      const targetTex = path.posix.basename(toPosix(rootTex));
+      const engine = detectLatexEngine(fs.readFileSync(path.join(shadowDir, targetTex), 'utf8'));
       const res = runLatexCompileSync({
         cwd: shadowDir,
-        targetTex: rootTex,
-        baseName: rootTex.replace(/\.tex$/i, ''),
+        targetTex,
+        baseName: targetTex.replace(/\.tex$/i, ''),
         engine,
         primary: {
           command: 'latexmk',
-          args: ['-pdf', '-synctex=1', '-interaction=nonstopmode', rootTex],
+          args: ['-pdf', '-synctex=1', '-interaction=nonstopmode', targetTex],
         },
         allowEngineFallback: true,
         env: buildTexProcessEnv(),

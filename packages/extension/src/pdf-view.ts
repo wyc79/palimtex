@@ -1134,6 +1134,9 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           case 'pdf.importAnnotations':
             await this.importAnnotationsPrompt(entry.projectRoot, entry.pdfPath);
             break;
+          case 'pdf.find':
+            await vscode.commands.executeCommand('editor.action.webvieweditor.showFind');
+            break;
           case 'pdf.openExternal':
             if (entry.pdfPath && fs.existsSync(entry.pdfPath)) {
               await vscode.env.openExternal(vscode.Uri.file(entry.pdfPath));
@@ -1158,6 +1161,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
         {
           enableScripts: true,
+          enableFindWidget: true,
           retainContextWhenHidden: true,
           localResourceRoots: this.getWebviewResourceRoots(projectRoot, result.pdfPath),
         },
@@ -1206,6 +1210,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
         {
           enableScripts: true,
+          enableFindWidget: true,
           retainContextWhenHidden: true,
           localResourceRoots: this.getWebviewResourceRoots(projectRoot),
         },

@@ -1169,9 +1169,11 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.window.registerCustomEditorProvider('palimtex.documentView', provider, {
       supportsMultipleEditorsPerDocument: false,
+      webviewOptions: { enableFindWidget: true },
     }),
     vscode.window.registerCustomEditorProvider('palimtex.pdfView', pdfManager, {
       supportsMultipleEditorsPerDocument: false,
+      webviewOptions: { enableFindWidget: true },
     }),
     vscode.window.registerWebviewViewProvider('palimtex.reviewSidebar', sidebarProvider),
     provider,
@@ -1227,6 +1229,9 @@ export function activate(context: vscode.ExtensionContext): void {
         );
       }
     }),
+    vscode.commands.registerCommand('palimtex.findInView', () =>
+      vscode.commands.executeCommand('editor.action.webvieweditor.showFind'),
+    ),
     vscode.commands.registerCommand('palimtex.openDocumentView', async (uri?: vscode.Uri) => {
       const target = uri ?? vscode.window.activeTextEditor?.document.uri;
       if (target) {

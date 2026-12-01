@@ -198,6 +198,7 @@ export type PdfWebviewToHostMessage =
   | { type: 'pdf.jumpToSource'; relPath: string; offset?: number }
   | { type: 'pdf.importAnnotations' }
   | { type: 'pdf.openExternal' }
+  | { type: 'pdf.find' }
   | { type: 'pdf.openBuild'; buildId: string }
   | { type: 'pdf.openLatest' }
   | { type: 'pdf.pinBuild'; buildId: string; pinned: boolean }

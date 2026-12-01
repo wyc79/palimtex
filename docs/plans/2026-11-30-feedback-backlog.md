@@ -15,7 +15,7 @@ Every cause below was checked against the code on `main` at `d30f55b`, and P4 al
 | # | Workstream | Items | Size | Why this position |
 |---|---|---|---|---|
 | A | Stop the Proposed rebuild loop | P4 (host side) | S–M | **Done** (`m5/proposed-refresh-loop`). It had filled the archive with 40 identical Proposed builds in about 5 minutes (56 MB on Drive). |
-| B | Quick fixes | #3, #2 (native find), P6, P7+P8, P10 | S each | Small and independent. They remove the most visible friction. |
+| B | Quick fixes | #3, #2 (native find), P6, P7+P8, P10 | S each | **Done** (`m5/quick-fixes`). |
 | I | PDF comment records an agent can use | P12–P16 | S–M | An agent working through PDF comments had to recover targets and PDFs by hand. Do it together with G. |
 | G | Comment parity in PDF View | #10, #12, #13, #14 | S each | Document View already has most of these. PDF View lacks dictation, edit, zoom shortcuts and two-way navigation. |
 | C | Main and supplementary documents (roots) | M1–M4, #9, P5, #7, #8 | L overall | Foundation for setup, connecting `.bib` files, the latest-only mode, and checks across documents. |
@@ -52,6 +52,17 @@ Every cause below was checked against the code on `main` at `d30f55b`, and P4 al
 - **Archive cleanup:** on the affected project, the existing cleanup would remove 30 of the duplicate Proposed builds (42.9 MB of 62.9 MB archived). The 10 most recent stay under `retention.recentBuilds: 10`.
 
 ## B. Quick fixes
+
+**Done** (`m5/quick-fixes`):
+
+- **#3:** a tie `~` projects as an `escape_char` atom. It renders as a plain non-breaking space (`palimtex-tie`) and serializes back to `~`.
+- **#2:**
+  - `enableFindWidget` is on for both custom editors and both PDF panels.
+  - **PalimTeX: Find in View** is in the Document View right-click menu (`webview/context`).
+  - The PDF menu has **Find…**, which posts `pdf.find`.
+- **P6:** `status` reads `rootTex` from `config.json` and adds `rootTexExists`.
+- **P7/P8:** `verify` resolves `\includegraphics` from the root `.tex` folder first. `--compile` copies that folder and runs latexmk inside it.
+- **P10:** `captureSession` accepts `commentIds`, validated like proposals, and CLI `session capture` accepts `--comment <ids>`. The skill references document it.
 
 - **#3. `~` shows up literally ("Section~3")** (S).
   - Cause: `normalizePlainTextWithMap` (`webview-doc/src/projection.ts:73-94`) passes `~` through unchanged. Raw and table previews already convert it (`inline-views.ts:25-37`).

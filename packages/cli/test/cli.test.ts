@@ -198,6 +198,29 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
     ).toBe(30);
   });
 
+  it('reports the root .tex from config.json, also for projects set up outside the CLI (P6)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-status-root-'));
+    tempDirs.push(dir);
+    fs.mkdirSync(path.join(dir, 'latex_source'));
+    fs.writeFileSync(
+      path.join(dir, 'latex_source', 'main.tex'),
+      '\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n',
+    );
+    // The extension sets projects up without a project.initialized event.
+    initProject(dir, { rootTex: 'latex_source/main.tex' });
+    const st = runCli(['--project', dir, 'status']);
+    expect(st.status).toBe(0);
+    expect(st.json.data).toMatchObject({ rootTex: 'latex_source/main.tex', rootTexExists: true });
+
+    const configPath = path.join(dir, 'palimtex', 'config.json');
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+    fs.writeFileSync(configPath, JSON.stringify({ ...config, rootTex: 'missing.tex' }));
+    expect(runCli(['--project', dir, 'status']).json.data).toMatchObject({
+      rootTex: 'missing.tex',
+      rootTexExists: false,
+    });
+  });
+
   it('returns exit code 4 (PROJECT_NOT_FOUND) outside an initialized project', () => {
     const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-empty-'));
     tempDirs.push(emptyDir);
@@ -406,9 +429,14 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
       session.sessionId,
       '--batch-name',
       'GP Ablation Batch',
+      '--comment',
+      'C001',
     ]);
     expect(sesCap.status).toBe(0);
     const capBatchId = (sesCap.json.data as { batch: { batchId: string } }).batch.batchId;
+    const capRevisions = (sesCap.json.data as { revisions: Array<{ commentIds: string[] }> })
+      .revisions;
+    expect(capRevisions.every((revision) => revision.commentIds.includes('C001'))).toBe(true);
 
     // Canonical still untouched after capture!
     expect(snapshotCanonicalHashes(dir)).toEqual(hashesBeforeSessionAccept);

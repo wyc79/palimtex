@@ -10,6 +10,8 @@ const vscodeState = vi.hoisted(() => ({
   prompts: [] as Array<string | undefined>,
   commands: new Map<string, (...args: unknown[]) => unknown>(),
   customEditors: new Map<string, unknown>(),
+  customEditorOptions: new Map<string, unknown>(),
+  executed: [] as string[],
   changeHandler: undefined as ((event: unknown) => void) | undefined,
   textDocuments: [] as unknown[],
 }));
@@ -46,8 +48,9 @@ vi.mock('vscode', () => {
   };
   const window = {
     activeTextEditor: undefined,
-    registerCustomEditorProvider: (viewType: string, provider: unknown) => {
+    registerCustomEditorProvider: (viewType: string, provider: unknown, options?: unknown) => {
       vscodeState.customEditors.set(viewType, provider);
+      vscodeState.customEditorOptions.set(viewType, options);
       return disposable();
     },
     registerWebviewViewProvider: () => disposable(),
@@ -67,7 +70,10 @@ vi.mock('vscode', () => {
         vscodeState.commands.set(id, handler);
         return disposable();
       },
-      executeCommand: async () => undefined,
+      executeCommand: async (id: string) => {
+        vscodeState.executed.push(id);
+        return undefined;
+      },
     },
     env: { openExternal: async () => true },
     Uri: {
@@ -125,6 +131,8 @@ beforeEach(() => {
   vscodeState.prompts.length = 0;
   vscodeState.commands.clear();
   vscodeState.customEditors.clear();
+  vscodeState.customEditorOptions.clear();
+  vscodeState.executed.length = 0;
   vscodeState.changeHandler = undefined;
   vscodeState.textDocuments.length = 0;
 });
@@ -292,5 +300,27 @@ describe('extension initialization boundary', () => {
     await vscodeState.commands.get('palimtex.consolidateStores')?.();
 
     expect(fs.existsSync(path.join(root, 'palimtex'))).toBe(false);
+  });
+
+  it('turns on find (Cmd/Ctrl+F) in Document View and PDF View, with a right-click Find…', async () => {
+    const root = makeWorkspace();
+    vscodeState.workspaceRoot = root;
+    activate(makeContext(root));
+    for (const viewType of ['palimtex.documentView', 'palimtex.pdfView']) {
+      expect(vscodeState.customEditorOptions.get(viewType)).toMatchObject({
+        webviewOptions: { enableFindWidget: true },
+      });
+    }
+    await vscodeState.commands.get('palimtex.findInView')!();
+    expect(vscodeState.executed).toContain('editor.action.webvieweditor.showFind');
+    const manifest = JSON.parse(
+      fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+    ) as { contributes: { menus: Record<string, Array<{ command: string; when?: string }>> } };
+    expect(manifest.contributes.menus['webview/context']).toContainEqual(
+      expect.objectContaining({
+        command: 'palimtex.findInView',
+        when: "webviewId == 'palimtex.documentView'",
+      }),
+    );
   });
 });

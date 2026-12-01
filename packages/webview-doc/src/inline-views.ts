@@ -240,7 +240,8 @@ export function createInlineAtomNodeView(
     const target = String(node.attrs.target ?? '');
     dom.textContent = target ? `# ${target}` : raw;
   } else if (node.type.name === 'escape_char') {
-    dom.textContent = raw.startsWith('\\') && raw.length === 2 ? raw[1]! : raw;
+    dom.textContent =
+      raw === '~' ? '\u00a0' : raw.startsWith('\\') && raw.length === 2 ? raw[1]! : raw;
   } else if (node.type.name === 'protected_macro') {
     if (!renderProtectedMacro(dom, String(node.attrs.command ?? ''), raw)) {
       dom.textContent = raw;
@@ -278,6 +279,12 @@ export function createInlineAtomNodeViews(
     protected_macro: (n, _v, gp) =>
       createInlineAtomNodeView(n, 'palimtex-chip-macro', undefined, opts, gp),
     escape_char: (n, _v, gp) =>
-      createInlineAtomNodeView(n, 'palimtex-chip-escape', undefined, opts, gp),
+      createInlineAtomNodeView(
+        n,
+        n.attrs.raw === '~' ? 'palimtex-tie' : 'palimtex-chip-escape',
+        undefined,
+        opts,
+        gp,
+      ),
   };
 }

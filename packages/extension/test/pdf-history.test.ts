@@ -25,6 +25,7 @@ interface RecordingPanel {
   posted: PdfHostToWebviewMessage[];
   /** How many times the host replaced `webview.options` (each replacement can reset the webview). */
   optionAssignments: () => number;
+  options: () => Record<string, unknown>;
   send(msg: PdfWebviewToHostMessage): Promise<void>;
   last<T extends PdfHostToWebviewMessage['type']>(
     type: T,
@@ -91,6 +92,7 @@ vi.mock('vscode', () => {
     vscodeState.panels.push({
       posted,
       optionAssignments: () => optionAssignments,
+      options: () => options as Record<string, unknown>,
       send: async (msg) => {
         await handler?.(msg);
       },
@@ -540,5 +542,21 @@ describe('Proposed PDF auto-refresh (P4)', () => {
     expect(panel.last('pdf.load').pdfUrl).toContain(p2.artifacts.pdfRelPath);
     expect(panel.optionAssignments()).toBe(0);
     expect(vscodeState.errors).toEqual([]);
+  });
+
+  it('enables find in the PDF panel and opens it from the right-click menu', async () => {
+    const root = makeProject();
+    const p1 = publish(root, 'proposed', '2026-11-29T09:00:00.000Z');
+    const manager = makeManager(root, async () => {
+      throw new Error('no compile expected');
+    });
+    await manager.openRenderedPdf(root, resultFor(root, p1));
+    const panel = vscodeState.panels[0]!;
+    expect(panel.options()).toMatchObject({ enableFindWidget: true });
+    await panel.send({ type: 'pdf.find' });
+    expect(vscodeState.executed).toContainEqual({
+      command: 'editor.action.webvieweditor.showFind',
+      fsPath: undefined,
+    });
   });
 });
