@@ -5,7 +5,9 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
 ## Key Commands for Agents
 
 - **Project & Round Inspection:**
-  - `palimtex status`
+  - `palimtex status` (includes `roots`)
+  - `palimtex roots list` / `palimtex roots set --main <tex> [--supplement <tex>]...` / `palimtex roots history <tex> archive|latest-only` (see [multi-document.md](multi-document.md))
+  - `palimtex bib connect <file.bib>... [--root <tex>] --author <agent> --actor-kind agent` (proposes the `\bibliography` change)
   - `palimtex round list`
   - `palimtex round start --name "Round N"`
 - **Comments (Read + Agent-Anchored Commenting):**
@@ -55,5 +57,5 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
   - `palimtex session capture <sessionId> --agent <name> --instruction "..." [--comment <ids>]`
   - `palimtex session discard <sessionId>`
 - **Verification & Shadow Render:**
-  - `palimtex verify --batch <batchId> [--compile]`
-  - `palimtex render --mode proposed`
+  - `palimtex verify --batch <batchId> [--compile] [--root <tex>]` (default: every root document; findings carry `details.rootTex`)
+  - `palimtex render --mode proposed [--root <tex>] [--no-archive]` (`--no-archive` keeps only the latest PDF for this render)

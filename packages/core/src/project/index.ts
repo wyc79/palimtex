@@ -5,10 +5,13 @@ import { type EventDraft, type HistoryMode, readEvents, transact } from '../even
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import { sha256 } from '../util/hash.js';
 import { stripComments } from './strip-comments.js';
+// Called only at run time, so this import cycle with roots.ts is safe.
+import { scanRootCandidates } from './roots.js';
 
 export { stripComments };
 
-export type ProjectErrorCode = 'ambiguous_root' | 'root_not_found' | 'invalid_config';
+export type ProjectErrorCode =
+  'ambiguous_root' | 'root_not_found' | 'invalid_config' | 'invalid_roots' | 'project_not_found';
 
 export class ProjectError extends Error {
   readonly code: ProjectErrorCode;
@@ -44,6 +47,16 @@ export interface PalimtexConfig {
    * the one-time render folder setup runs for projects created before this setting existed.
    */
   renderDir?: string;
+  /**
+   * Root documents compiled on their own (e.g. main text and supplement). `rootTex` stays the
+   * main one. Absent for single-document projects.
+   */
+  roots?: Array<{
+    path: string;
+    role: 'main' | 'supplement';
+    history?: 'archive' | 'latest-only';
+    bib?: string[];
+  }>;
 }
 
 /** Default render folder for new projects. */
@@ -552,6 +565,21 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
   const absDir = path.resolve(dir);
   const palimtexDir = path.join(absDir, 'palimtex');
   const historyMode: HistoryMode = opts.historyMode ?? 'single';
+  const configPath = path.join(palimtexDir, 'config.json');
+  // Never set a project up on a root file that does not exist (nothing is created first).
+  let newRootTex: string | undefined;
+  if (!fs.existsSync(configPath)) {
+    newRootTex = opts.rootTex ? toPosix(opts.rootTex) : discoverRootTex(absDir).rootTex;
+    const absRootTex = path.join(absDir, newRootTex);
+    if (!fs.existsSync(absRootTex) || !fs.statSync(absRootTex).isFile()) {
+      throw new ProjectError(
+        'root_not_found',
+        `Root .tex file not found: ${newRootTex}`,
+        [newRootTex],
+        EXIT_CODES.VALIDATION,
+      );
+    }
+  }
   const dirs = [
     palimtexDir,
     path.join(palimtexDir, 'history'),
@@ -570,7 +598,6 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
     fs.writeFileSync(gitignorePath, gitPolicy === 'ignore-all' ? '*\n' : DEFAULT_GITIGNORE, 'utf8');
   }
 
-  const configPath = path.join(palimtexDir, 'config.json');
   if (fs.existsSync(configPath)) {
     const existing = JSON.parse(fs.readFileSync(configPath, 'utf8')) as PalimtexConfig;
     if (opts.historyMode && existing.historyMode !== opts.historyMode) {
@@ -584,7 +611,7 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
     };
   }
 
-  const rootTex = opts.rootTex ? toPosix(opts.rootTex) : discoverRootTex(absDir).rootTex;
+  const rootTex = newRootTex!;
   const config: PalimtexConfig = {
     schemaVersion: SCHEMA_VERSION,
     rootTex,
@@ -742,7 +769,9 @@ export function consolidateNestedPalimtex(rootDir: string): ConsolidateResult {
       try {
         rootTexFallback = String(prefixRelPath(prefix, discoverRootTex(firstNested).rootTex));
       } catch {
-        rootTexFallback = 'main.tex';
+        // Fall back to the scanned main-like document instead of guessing main.tex.
+        rootTexFallback =
+          scanRootCandidates(absRoot).find((c) => c.suggestedRole === 'main')?.path ?? 'main.tex';
       }
     }
   }

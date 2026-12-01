@@ -69,13 +69,70 @@ describe('extension project initialization', () => {
     expect(fs.existsSync(path.join(project, 'palimtex'))).toBe(false);
   });
 
-  it('falls back to main.tex when root discovery cannot find a manuscript', () => {
+  it('refuses to set up a folder without a manuscript and leaves nothing behind (P5)', () => {
     const { project } = makeProjectContainer();
 
-    const result = initializeExtensionProject(project, 'single');
+    expect(() => initializeExtensionProject(project, 'single')).toThrow(/No root \.tex/);
+    expect(fs.existsSync(path.join(project, 'palimtex'))).toBe(false);
+  });
 
-    expect(result.config.rootTex).toBe('main.tex');
-    expect(result.config.historyMode).toBe('single');
+  it('asks which documents are main and supplementary when the folder has several (#9)', async () => {
+    const { project } = makeProjectContainer();
+    fs.mkdirSync(path.join(project, 'latex_source', 'backup'), { recursive: true });
+    for (const rel of [
+      'latex_source/main_revised.tex',
+      'latex_source/supp_revised.tex',
+      'latex_source/backup/main_old.tex',
+    ]) {
+      fs.writeFileSync(path.join(project, rel), '\\documentclass{article}\n', 'utf8');
+    }
+    const seen: string[][] = [];
+    const gate = new ProjectInitializationGate(
+      () => 'per-user',
+      async (_root, candidates) => {
+        seen.push(candidates.map((c) => `${c.path}:${c.suggestedRole}`));
+        return [
+          { path: 'latex_source/main_revised.tex', role: 'main' },
+          { path: 'latex_source/supp_revised.tex', role: 'supplement' },
+        ];
+      },
+    );
+
+    expect(await gate.ensure(project, async () => 'initialize')).toBe(true);
+    expect(seen).toEqual([
+      [
+        'latex_source/backup/main_old.tex:ignore',
+        'latex_source/main_revised.tex:main',
+        'latex_source/supp_revised.tex:supplement',
+      ],
+    ]);
+    const config = JSON.parse(
+      fs.readFileSync(path.join(project, 'palimtex', 'config.json'), 'utf8'),
+    ) as { rootTex: string; roots: Array<{ path: string; role: string }> };
+    expect(config.rootTex).toBe('latex_source/main_revised.tex');
+    expect(config.roots.map((r) => r.role)).toEqual(['main', 'supplement']);
+  });
+
+  it('does not ask when one document is the obvious main text, and cancelling the choice sets nothing up', async () => {
+    const { project } = makeProjectContainer();
+    fs.writeFileSync(path.join(project, 'paper.tex'), '\\documentclass{article}\n', 'utf8');
+    let asked = 0;
+    const gate = new ProjectInitializationGate(
+      () => 'per-user',
+      async () => {
+        asked += 1;
+        return undefined;
+      },
+    );
+    expect(await gate.ensure(project, async () => 'initialize')).toBe(true);
+    expect(asked).toBe(0);
+
+    const other = makeProjectContainer().project;
+    fs.writeFileSync(path.join(other, 'main.tex'), '\\documentclass{article}\n', 'utf8');
+    fs.writeFileSync(path.join(other, 'supplement.tex'), '\\documentclass{article}\n', 'utf8');
+    expect(await gate.ensure(other, async () => 'initialize')).toBe(false);
+    expect(asked).toBe(1);
+    expect(fs.existsSync(path.join(other, 'palimtex'))).toBe(false);
   });
 
   it('shares one consent prompt across concurrent entry points for the same root', async () => {

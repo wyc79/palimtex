@@ -3,9 +3,29 @@ import * as path from 'node:path';
 import {
   type HistoryMode,
   type InitProjectResult,
-  discoverRootTex,
+  type ProjectRootConfig,
+  type RootCandidate,
   initProject,
+  scanRootCandidates,
+  setProjectRoots,
 } from '@palimtex/core';
+
+/** Ask which documents are the main text and separate supplements (undefined = cancel). */
+export type ChooseProjectRoots = (
+  projectRoot: string,
+  candidates: RootCandidate[],
+) => Promise<ProjectRootConfig[] | undefined>;
+
+/** One document that is plainly the main text needs no question. */
+export function obviousProjectRoots(
+  candidates: readonly RootCandidate[],
+): ProjectRootConfig[] | undefined {
+  const usable = candidates.filter((candidate) => candidate.suggestedRole !== 'ignore');
+  if (usable.length === 1 && usable[0]!.suggestedRole === 'main') {
+    return [{ path: usable[0]!.path, role: 'main' }];
+  }
+  return undefined;
+}
 
 export type ProjectInitializationChoice = 'initialize' | 'not-now' | undefined;
 
@@ -48,19 +68,20 @@ export function hasPalimtexConfig(projectRoot: string): boolean {
 export function initializeExtensionProject(
   projectRoot: string,
   historyMode: HistoryMode,
+  roots?: readonly ProjectRootConfig[],
 ): InitProjectResult {
   const root = path.resolve(projectRoot);
   const storePath = path.join(root, 'palimtex');
   const storeExisted = fs.existsSync(storePath);
-  let rootTex = 'main.tex';
-  try {
-    rootTex = discoverRootTex(root).rootTex;
-  } catch {
-    // An explicit initialization may precede creation of the manuscript root.
-  }
+  const main = roots?.find((entry) => entry.role === 'main');
 
   try {
-    return initProject(root, { rootTex, historyMode });
+    // Without a choice, discovery finds the root or fails: never guess a missing main.tex.
+    const result = initProject(root, { ...(main ? { rootTex: main.path } : {}), historyMode });
+    if (roots && roots.length > 1) {
+      return { ...result, config: setProjectRoots(root, roots) };
+    }
+    return result;
   } catch (error) {
     if (!storeExisted) {
       fs.rmSync(storePath, { recursive: true, force: true });
@@ -72,7 +93,10 @@ export function initializeExtensionProject(
 export class ProjectInitializationGate {
   private readonly inFlight = new Map<string, Promise<boolean>>();
 
-  constructor(private readonly resolveHistoryMode: () => HistoryMode) {}
+  constructor(
+    private readonly resolveHistoryMode: () => HistoryMode,
+    private readonly chooseRoots?: ChooseProjectRoots,
+  ) {}
 
   ensure(
     projectRoot: string,
@@ -99,7 +123,13 @@ export class ProjectInitializationGate {
     const choice = await requestConsent();
     if (choice !== 'initialize') return false;
     if (!hasPalimtexConfig(projectRoot)) {
-      initializeExtensionProject(projectRoot, this.resolveHistoryMode());
+      const candidates = scanRootCandidates(projectRoot);
+      let roots = obviousProjectRoots(candidates);
+      if (!roots && candidates.length > 0 && this.chooseRoots) {
+        roots = await this.chooseRoots(projectRoot, candidates);
+        if (!roots) return false;
+      }
+      initializeExtensionProject(projectRoot, this.resolveHistoryMode(), roots);
     }
     return true;
   }
