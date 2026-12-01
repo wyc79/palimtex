@@ -40,6 +40,7 @@ import {
   viewportPxRectToPdfPt,
 } from './selection.js';
 import { createHostTransport } from './transport.js';
+import { DEFAULT_ZOOM, clampZoom, fitZoom, stepZoom, wheelZoom, zoomScrollTarget } from './zoom.js';
 import { describePdfVersionStatus, groupPdfBuildHistory } from './version-history.js';
 
 interface RenderedPageState {
@@ -129,7 +130,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   let currentPdfDoc: PDFDocumentProxy | null = null;
   let currentMode: PdfMode = 'proposed';
   let currentTool: PdfSelectionTool = 'text';
-  let currentScale = 1.25;
+  let currentScale = DEFAULT_ZOOM;
   let currentPdfBuildHash: string | undefined;
   let currentOverlays: PdfOverlayPin[] = [];
   let currentComments: Comment[] = [];
@@ -137,6 +138,12 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   let currentBatches: RevisionBatch[] = [];
   let currentConflicts: BatchConflict[] = [];
   let activeFocusId: string | null = null;
+  /** Comment being edited inline (double-click) or replied to in the cards rail. */
+  let editingCommentId: string | null = null;
+  let replyingCommentId: string | null = null;
+  /** Unsent edit/reply text, kept across rail re-renders (state updates rebuild it). */
+  const commentDrafts = new Map<string, string>();
+  let focusDraftKey: string | null = null;
   let versionState: Extract<PdfHostToWebviewMessage, { type: 'pdf.versionState' }> | null = null;
   const renderedPages = new Map<number, RenderedPageState>();
 
@@ -187,11 +194,20 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   zoomGroup.className = 'ptx-pdf-group';
   const zoomOutBtn = document.createElement('button');
   zoomOutBtn.textContent = '−';
+  zoomOutBtn.title = 'Zoom out (−, or Ctrl/Cmd + scroll)';
   const zoomResetBtn = document.createElement('button');
   zoomResetBtn.textContent = '125%';
+  zoomResetBtn.title = 'Reset zoom (0)';
   const zoomInBtn = document.createElement('button');
   zoomInBtn.textContent = '+';
-  zoomGroup.append(zoomOutBtn, zoomResetBtn, zoomInBtn);
+  zoomInBtn.title = 'Zoom in (+, or Ctrl/Cmd + scroll / pinch)';
+  const zoomFitWidthBtn = document.createElement('button');
+  zoomFitWidthBtn.textContent = '↔';
+  zoomFitWidthBtn.title = 'Fit width';
+  const zoomFitPageBtn = document.createElement('button');
+  zoomFitPageBtn.textContent = '⤢';
+  zoomFitPageBtn.title = 'Fit page';
+  zoomGroup.append(zoomOutBtn, zoomResetBtn, zoomInBtn, zoomFitWidthBtn, zoomFitPageBtn);
 
   const pageInfo = document.createElement('span');
   pageInfo.className = 'ptx-pdf-status';
@@ -313,7 +329,15 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   const popSubmit = document.createElement('button');
   popSubmit.className = 'primary';
   popSubmit.textContent = 'Comment';
-  popCommentActions.append(popHighlightBtn, popCancel, popSubmit);
+  const popDictateBtn = document.createElement('button');
+  popDictateBtn.type = 'button';
+  popDictateBtn.textContent = '🎙 Dictate';
+  popDictateBtn.title = 'Start OS dictation in the comment box (macOS: Fn Fn / Windows: Win+H)';
+  popDictateBtn.addEventListener('click', () => {
+    popTextarea.focus();
+    transport.postMessage({ type: 'pdf.dictate' });
+  });
+  popCommentActions.append(popHighlightBtn, popDictateBtn, popCancel, popSubmit);
 
   const popReplaceSection = document.createElement('div');
   popReplaceSection.className = 'ptx-pdf-popover-section';
@@ -369,6 +393,21 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   addContextMenuItem('Find…', () => {
     hideContextMenu();
     transport.postMessage({ type: 'pdf.find' });
+  });
+  const zoomFromMenu = (scale: (current: number) => number) => {
+    const at = pendingContextTarget;
+    hideContextMenu();
+    zoomTo(scale(currentScale), at ? { clientX: at.clientX, clientY: at.clientY } : undefined);
+  };
+  addContextMenuItem('Zoom In', () => zoomFromMenu((s) => stepZoom(s, 1)));
+  addContextMenuItem('Zoom Out', () => zoomFromMenu((s) => stepZoom(s, -1)));
+  addContextMenuItem('Fit Width', () => {
+    hideContextMenu();
+    zoomToFit('width');
+  });
+  addContextMenuItem('Fit Page', () => {
+    hideContextMenu();
+    zoomToFit('page');
   });
 
   let pendingContextTarget: {
@@ -840,11 +879,18 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           tag.className = 'ptx-pdf-pin-tag';
           tag.textContent = pin.id;
           dot.appendChild(tag);
+          dot.dataset.pinId = pin.id;
           dot.addEventListener('click', (ev) => {
             ev.stopPropagation();
             activeFocusId = pin.id;
             renderPageOverlays();
             renderCardsRail();
+            revealActiveCard();
+          });
+          dot.addEventListener('dblclick', (ev) => {
+            if (pin.kind !== 'comment') return;
+            ev.stopPropagation();
+            startEditingComment(pin.id);
           });
           pState.overlayEl.appendChild(dot);
           continue;
@@ -868,6 +914,12 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
             tag.textContent = pin.id;
             box.appendChild(tag);
           }
+          box.dataset.pinId = pin.id;
+          box.addEventListener('dblclick', (ev) => {
+            if (pin.kind !== 'comment') return;
+            ev.stopPropagation();
+            startEditingComment(pin.id);
+          });
           box.addEventListener('click', (ev) => {
             ev.stopPropagation();
             activeFocusId = pin.id;
@@ -885,6 +937,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
             }
             renderPageOverlays();
             renderCardsRail();
+            revealActiveCard();
           });
           pState.overlayEl.appendChild(box);
         });
@@ -1055,13 +1108,143 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   });
 
   function scrollToPagePin(page: number, id?: string): void {
-    if (id) activeFocusId = id;
+    if (id) focusCard(id);
+    else renderPageOverlays();
     const pState = renderedPages.get(page);
-    if (pState) {
-      pState.wrapEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (!pState) return;
+    const pinEl = id
+      ? pState.overlayEl.querySelector<HTMLElement>(`[data-pin-id="${CSS.escape(id)}"]`)
+      : null;
+    (pinEl ?? pState.wrapEl).scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (pinEl) {
+      pinEl.classList.add('pulse');
+      setTimeout(() => pinEl.classList.remove('pulse'), 1500);
+    }
+  }
+
+  /** Mark a card active in place (no rail rebuild, so a double-click still lands). */
+  function focusCard(id: string): void {
+    activeFocusId = id;
+    for (const el of rail.querySelectorAll<HTMLElement>('.ptx-pdf-card[data-card-id]')) {
+      el.classList.toggle('active', el.dataset.cardId === id);
     }
     renderPageOverlays();
+  }
+
+  /** Bring the active card into view and flash it (after clicking its highlight). */
+  function revealActiveCard(): void {
+    const el = rail.querySelector<HTMLElement>('.ptx-pdf-card.active');
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    el.classList.add('ptx-pdf-card-flash');
+    setTimeout(() => el.classList.remove('ptx-pdf-card-flash'), 1200);
+  }
+
+  /** Card click: show the item on the page; buttons and text boxes keep their own behaviour. */
+  function wireCardNavigation(card: HTMLElement, id: string, page?: number): void {
+    card.dataset.cardId = id;
+    card.addEventListener('click', (ev) => {
+      if ((ev.target as HTMLElement).closest('button, textarea, input, a')) return;
+      if (page) scrollToPagePin(page, id);
+      else focusCard(id);
+    });
+  }
+
+  function startEditingComment(id: string): void {
+    editingCommentId = id;
+    replyingCommentId = null;
+    focusDraftKey = `edit:${id}`;
+    activeFocusId = id;
+    renderPageOverlays();
     renderCardsRail();
+    revealActiveCard();
+  }
+
+  /** Inline editor for editing or replying to a comment in the cards rail. */
+  function buildInlineEditor(opts: {
+    draftKey: string;
+    initial: string;
+    submitLabel: string;
+    placeholder: string;
+    onSubmit: (text: string) => void;
+    onCancel: () => void;
+  }): HTMLElement {
+    const box = document.createElement('div');
+    box.className = 'ptx-pdf-inline-editor';
+    const textarea = document.createElement('textarea');
+    textarea.placeholder = opts.placeholder;
+    textarea.value = commentDrafts.get(opts.draftKey) ?? opts.initial;
+    textarea.addEventListener('input', () => commentDrafts.set(opts.draftKey, textarea.value));
+    const submit = () => {
+      const text = textarea.value.trim();
+      if (!text) return;
+      commentDrafts.delete(opts.draftKey);
+      opts.onSubmit(text);
+    };
+    const cancel = () => {
+      commentDrafts.delete(opts.draftKey);
+      opts.onCancel();
+    };
+    textarea.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+        ev.preventDefault();
+        submit();
+      } else if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        cancel();
+      }
+    });
+    const actions = document.createElement('div');
+    actions.className = 'ptx-pdf-card-actions';
+    const submitBtn = document.createElement('button');
+    submitBtn.className = 'primary';
+    submitBtn.textContent = opts.submitLabel;
+    submitBtn.addEventListener('click', submit);
+    const dictateBtn = document.createElement('button');
+    dictateBtn.textContent = '🎙 Dictate';
+    dictateBtn.title = 'Start OS dictation';
+    dictateBtn.addEventListener('click', () => {
+      textarea.focus();
+      transport.postMessage({ type: 'pdf.dictate' });
+    });
+    const cancelBtn = document.createElement('button');
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.addEventListener('click', cancel);
+    actions.append(submitBtn, dictateBtn, cancelBtn);
+    box.append(textarea, actions);
+    if (focusDraftKey === opts.draftKey) {
+      focusDraftKey = null;
+      requestAnimationFrame(() => {
+        textarea.focus();
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      });
+    }
+    return box;
+  }
+
+  /** Section header with optional one-click actions over everything listed below it. */
+  function railHeader(
+    label: string,
+    actions: Array<{ label: string; title: string; run: () => void }>,
+  ): HTMLElement {
+    const head = document.createElement('div');
+    head.className = 'ptx-pdf-rail-head';
+    const title = document.createElement('h3');
+    title.textContent = label;
+    head.appendChild(title);
+    if (actions.length > 0) {
+      const group = document.createElement('div');
+      group.className = 'ptx-pdf-rail-head-actions';
+      for (const action of actions) {
+        const btn = document.createElement('button');
+        btn.textContent = action.label;
+        btn.title = action.title;
+        btn.addEventListener('click', action.run);
+        group.appendChild(btn);
+      }
+      head.appendChild(group);
+    }
+    return head;
   }
 
   function renderCardsRail(): void {
@@ -1075,10 +1258,37 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       rail.appendChild(warn);
     }
 
-    const revHeader = document.createElement('h3');
     const revCards = buildPdfRevisionCards(currentRevisions, currentBatches, currentOverlays);
-    revHeader.textContent = `Pending Revisions (${revCards.length})`;
-    rail.appendChild(revHeader);
+    const revisionIds = revCards.map((rev) => rev.revisionId);
+    rail.appendChild(
+      railHeader(
+        `Pending Revisions (${revCards.length})`,
+        revCards.length === 0
+          ? []
+          : [
+              {
+                label: 'Accept all',
+                title: 'Accept every pending suggestion listed here (asks first)',
+                run: () =>
+                  transport.postMessage({
+                    type: 'pdf.bulk',
+                    action: 'acceptSuggestions',
+                    ids: revisionIds,
+                  }),
+              },
+              {
+                label: 'Reject all',
+                title: 'Reject every pending suggestion listed here (asks first)',
+                run: () =>
+                  transport.postMessage({
+                    type: 'pdf.bulk',
+                    action: 'rejectSuggestions',
+                    ids: revisionIds,
+                  }),
+              },
+            ],
+      ),
+    );
 
     if (revCards.length === 0) {
       const empty = document.createElement('div');
@@ -1154,15 +1364,43 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           actions.append(docBtn, srcBtn);
         }
 
+        wireCardNavigation(card, rev.revisionId, rev.page);
         card.append(head, meta, body, actions);
         rail.appendChild(card);
       }
     }
 
-    const cmtHeader = document.createElement('h3');
     const cmtCards = buildPdfCommentCards(currentComments, currentOverlays);
-    cmtHeader.textContent = `Comments (${cmtCards.length})`;
-    rail.appendChild(cmtHeader);
+    const commentIds = cmtCards.map((cmt) => cmt.commentId);
+    rail.appendChild(
+      railHeader(
+        `Comments (${cmtCards.length})`,
+        cmtCards.length === 0
+          ? []
+          : [
+              {
+                label: 'Resolve all',
+                title: 'Resolve every open comment listed here',
+                run: () =>
+                  transport.postMessage({
+                    type: 'pdf.bulk',
+                    action: 'resolveComments',
+                    ids: commentIds,
+                  }),
+              },
+              {
+                label: 'Delete all',
+                title: 'Delete every comment listed here (asks first)',
+                run: () =>
+                  transport.postMessage({
+                    type: 'pdf.bulk',
+                    action: 'deleteComments',
+                    ids: commentIds,
+                  }),
+              },
+            ],
+      ),
+    );
 
     if (cmtCards.length === 0) {
       const empty = document.createElement('div');
@@ -1264,7 +1502,66 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         });
         actions.appendChild(delBtn);
 
+        const replyBtn = document.createElement('button');
+        replyBtn.textContent = 'Reply';
+        replyBtn.addEventListener('click', () => {
+          replyingCommentId = cmt.commentId;
+          editingCommentId = null;
+          focusDraftKey = `reply:${cmt.commentId}`;
+          renderCardsRail();
+        });
+        actions.insertBefore(replyBtn, actions.firstChild);
+        if (editingCommentId === cmt.commentId) {
+          body.replaceChildren(
+            buildInlineEditor({
+              draftKey: `edit:${cmt.commentId}`,
+              initial: cmt.body,
+              submitLabel: 'Save',
+              placeholder: 'Edit comment…',
+              onSubmit: (text) => {
+                editingCommentId = null;
+                transport.postMessage({
+                  type: 'pdf.commentEdit',
+                  commentId: cmt.commentId,
+                  body: text,
+                });
+              },
+              onCancel: () => {
+                editingCommentId = null;
+                renderCardsRail();
+              },
+            }),
+          );
+        }
+        card.title = 'Click to show it on the page · Double-click to edit';
+        wireCardNavigation(card, cmt.commentId, cmt.page);
+        card.addEventListener('dblclick', (ev) => {
+          if ((ev.target as HTMLElement).closest('button, textarea, input, a')) return;
+          startEditingComment(cmt.commentId);
+        });
         card.append(head, meta, body, actions);
+        if (replyingCommentId === cmt.commentId) {
+          card.appendChild(
+            buildInlineEditor({
+              draftKey: `reply:${cmt.commentId}`,
+              initial: '',
+              submitLabel: 'Send',
+              placeholder: 'Reply…',
+              onSubmit: (text) => {
+                replyingCommentId = null;
+                transport.postMessage({
+                  type: 'pdf.commentReply',
+                  commentId: cmt.commentId,
+                  body: text,
+                });
+              },
+              onCancel: () => {
+                replyingCommentId = null;
+                renderCardsRail();
+              },
+            }),
+          );
+        }
         rail.appendChild(card);
       }
     }
@@ -1348,13 +1645,17 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           });
         });
 
+        wireCardNavigation(card, hl.commentId, hl.page);
         card.append(head, body, actions, promoteForm);
         rail.appendChild(card);
       }
     }
   }
 
-  async function renderPdfPages(preserveScroll = false): Promise<void> {
+  async function renderPdfPages(
+    preserveScroll = false,
+    scrollTarget?: { left: number; top: number },
+  ): Promise<void> {
     if (!currentPdfDoc) return;
     const prevTop = preserveScroll ? viewport.scrollTop : 0;
     const prevLeft = preserveScroll ? viewport.scrollLeft : 0;
@@ -1671,26 +1972,81 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       renderPageOverlays(pageNo);
     }
 
-    if (preserveScroll) {
+    if (scrollTarget) {
+      viewport.scrollTop = scrollTarget.top;
+      viewport.scrollLeft = scrollTarget.left;
+    } else if (preserveScroll) {
       viewport.scrollTop = prevTop;
       viewport.scrollLeft = prevLeft;
     }
   }
 
-  zoomOutBtn.addEventListener('click', () => {
-    currentScale = Math.max(0.5, Number((currentScale - 0.15).toFixed(2)));
+  /** Zoom keeping the content under `anchor` (the cursor, else the viewport centre) in place. */
+  function zoomTo(nextScale: number, anchor?: { clientX: number; clientY: number }): void {
+    const scale = clampZoom(nextScale);
+    if (!currentPdfDoc || scale === currentScale) return;
+    const box = viewport.getBoundingClientRect();
+    const target = zoomScrollTarget({
+      scrollLeft: viewport.scrollLeft,
+      scrollTop: viewport.scrollTop,
+      anchorX: anchor ? anchor.clientX - box.left : viewport.clientWidth / 2,
+      anchorY: anchor ? anchor.clientY - box.top : viewport.clientHeight / 2,
+      oldScale: currentScale,
+      newScale: scale,
+    });
+    currentScale = scale;
     syncToolbarState();
-    void renderPdfPages(true);
-  });
-  zoomResetBtn.addEventListener('click', () => {
-    currentScale = 1.25;
-    syncToolbarState();
-    void renderPdfPages(true);
-  });
-  zoomInBtn.addEventListener('click', () => {
-    currentScale = Math.min(2.75, Number((currentScale + 0.15).toFixed(2)));
-    syncToolbarState();
-    void renderPdfPages(true);
+    void renderPdfPages(false, target);
+  }
+
+  function zoomToFit(mode: 'width' | 'page'): void {
+    const first = renderedPages.get(1);
+    if (!first) return;
+    zoomTo(
+      fitZoom(
+        mode,
+        { width: viewport.clientWidth, height: viewport.clientHeight },
+        { width: first.pageWidthPt, height: first.pageHeightPt },
+      ),
+    );
+  }
+
+  zoomOutBtn.addEventListener('click', () => zoomTo(stepZoom(currentScale, -1)));
+  zoomResetBtn.addEventListener('click', () => zoomTo(DEFAULT_ZOOM));
+  zoomInBtn.addEventListener('click', () => zoomTo(stepZoom(currentScale, 1)));
+  zoomFitWidthBtn.addEventListener('click', () => zoomToFit('width'));
+  zoomFitPageBtn.addEventListener('click', () => zoomToFit('page'));
+
+  // Ctrl/Cmd + scroll, and trackpad pinch (delivered as Ctrl + wheel), zoom at the cursor.
+  let wheelScale: number | null = null;
+  let wheelTimer: ReturnType<typeof setTimeout> | undefined;
+  viewport.addEventListener(
+    'wheel',
+    (ev) => {
+      if (!ev.ctrlKey && !ev.metaKey) return;
+      ev.preventDefault();
+      wheelScale = wheelZoom(wheelScale ?? currentScale, ev.deltaY);
+      const anchor = { clientX: ev.clientX, clientY: ev.clientY };
+      clearTimeout(wheelTimer);
+      wheelTimer = setTimeout(() => {
+        const next = wheelScale;
+        wheelScale = null;
+        if (next !== null) zoomTo(next, anchor);
+      }, 120);
+    },
+    { passive: false },
+  );
+
+  // + / − / 0 zoom while the PDF has focus (Cmd/Ctrl+= is left to VS Code's window zoom).
+  window.addEventListener('keydown', (ev) => {
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    const target = ev.target instanceof Element ? ev.target : null;
+    if (target?.closest('textarea, input, [contenteditable="true"]')) return;
+    if (ev.key === '+' || ev.key === '=') zoomTo(stepZoom(currentScale, 1));
+    else if (ev.key === '-' || ev.key === '_') zoomTo(stepZoom(currentScale, -1));
+    else if (ev.key === '0') zoomTo(DEFAULT_ZOOM);
+    else return;
+    ev.preventDefault();
   });
 
   function applyModeAvailability(available: PdfMode[], redlineDisabledReason?: string): void {

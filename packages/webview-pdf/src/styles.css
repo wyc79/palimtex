@@ -590,6 +590,51 @@ body,
   border-color: var(--palimtex-accent);
 }
 
+.ptx-pdf-card[data-card-id] {
+  cursor: pointer;
+}
+
+.ptx-pdf-card-flash {
+  box-shadow: 0 0 0 2px var(--palimtex-accent);
+  transition: box-shadow 0.3s ease;
+}
+
+.ptx-pdf-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ptx-pdf-rail-head-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.ptx-pdf-rail-head-actions button {
+  font-size: 11px;
+  padding: 2px 6px;
+}
+
+.ptx-pdf-inline-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: auto;
+}
+
+.ptx-pdf-inline-editor textarea {
+  min-height: 56px;
+  resize: vertical;
+  font: inherit;
+  color: inherit;
+  background: var(--vscode-input-background, transparent);
+  border: 1px solid var(--palimtex-border);
+  border-radius: 4px;
+  padding: 4px 6px;
+}
+
 .ptx-pdf-card-head {
   display: flex;
   align-items: center;

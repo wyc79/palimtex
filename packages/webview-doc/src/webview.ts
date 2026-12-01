@@ -2079,22 +2079,83 @@ export function mountDocumentWebview(container: HTMLElement): void {
     });
   };
 
+  /** Rail section title with optional one-click actions over everything listed below it. */
+  const railHeader = (
+    label: string,
+    actions: Array<{ label: string; title: string; run: () => void }>,
+  ): HTMLElement => {
+    const head = document.createElement('div');
+    head.className = 'palimtex-rail-head';
+    const title = document.createElement('div');
+    title.className = 'palimtex-rail-title';
+    title.textContent = label;
+    head.appendChild(title);
+    if (actions.length > 0) {
+      const group = document.createElement('div');
+      group.className = 'palimtex-rail-head-actions';
+      for (const action of actions) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = action.label;
+        btn.title = action.title;
+        btn.addEventListener('click', action.run);
+        group.appendChild(btn);
+      }
+      head.appendChild(group);
+    }
+    return head;
+  };
+
+  /** Bring the active comment card into view and flash it (after clicking its highlight). */
+  const revealActiveCommentCard = () => {
+    const el = cardsRail.querySelector<HTMLElement>('.palimtex-card-active');
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    el.classList.add('palimtex-card-flash');
+    setTimeout(() => el.classList.remove('palimtex-card-flash'), 1200);
+  };
+
   const refreshCardsRail = () => {
     if (activeSnippetEditor) {
       activeSnippetEditor.destroy();
       activeSnippetEditor = null;
     }
     cardsRail.innerHTML = '';
-    const revHeader = document.createElement('div');
-    revHeader.className = 'palimtex-rail-title';
-    revHeader.textContent = `Revisions (${currentViewMode === 'redline' ? 'Redline' : 'Clean Proposed'})`;
-    cardsRail.appendChild(revHeader);
-
     const cards = buildRevisionCards(
       currentRevisions,
       currentBatches,
       currentConflicts,
       currentRelPath || undefined,
+    );
+    const revisionIds = cards.flatMap((card) => card.revisionIds);
+    cardsRail.appendChild(
+      railHeader(
+        `Revisions (${currentViewMode === 'redline' ? 'Redline' : 'Clean Proposed'})`,
+        revisionIds.length === 0
+          ? []
+          : [
+              {
+                label: 'Accept all',
+                title: 'Accept every suggestion listed for this file (asks first)',
+                run: () =>
+                  vscode?.postMessage({
+                    type: 'review.bulk',
+                    action: 'acceptSuggestions',
+                    ids: revisionIds,
+                  }),
+              },
+              {
+                label: 'Reject all',
+                title: 'Reject every suggestion listed for this file (asks first)',
+                run: () =>
+                  vscode?.postMessage({
+                    type: 'review.bulk',
+                    action: 'rejectSuggestions',
+                    ids: revisionIds,
+                  }),
+              },
+            ],
+      ),
     );
 
     if (cards.length === 0) {
@@ -2496,10 +2557,36 @@ export function mountDocumentWebview(container: HTMLElement): void {
         isActionableComment(c)
       );
     });
-    const cmtHeader = document.createElement('div');
-    cmtHeader.className = 'palimtex-rail-title';
-    cmtHeader.textContent = `Open Comments (${fileComments.length})`;
-    cardsRail.appendChild(cmtHeader);
+    const commentIds = fileComments.map((c) => c.commentId);
+    cardsRail.appendChild(
+      railHeader(
+        `Open Comments (${fileComments.length})`,
+        commentIds.length === 0
+          ? []
+          : [
+              {
+                label: 'Resolve all',
+                title: 'Resolve every open comment listed for this file',
+                run: () =>
+                  vscode?.postMessage({
+                    type: 'review.bulk',
+                    action: 'resolveComments',
+                    ids: commentIds,
+                  }),
+              },
+              {
+                label: 'Delete all',
+                title: 'Delete every comment listed for this file (asks first)',
+                run: () =>
+                  vscode?.postMessage({
+                    type: 'review.bulk',
+                    action: 'deleteComments',
+                    ids: commentIds,
+                  }),
+              },
+            ],
+      ),
+    );
 
     for (const cmt of fileComments) {
       const el = document.createElement('div');
@@ -3018,6 +3105,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
       refreshCardsRail();
     }
+    if (clickedId) revealActiveCommentCard();
   });
 
   window.addEventListener('pointermove', (e: PointerEvent) => {

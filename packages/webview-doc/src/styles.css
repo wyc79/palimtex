@@ -790,6 +790,29 @@ html,
   box-shadow: 0 0 0 1px rgba(234, 179, 8, 0.45);
 }
 
+.palimtex-card-flash {
+  box-shadow: 0 0 0 3px rgba(234, 179, 8, 0.6);
+  transition: box-shadow 0.3s ease;
+}
+
+.palimtex-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.palimtex-rail-head-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.palimtex-rail-head-actions button {
+  font-size: 11px;
+  padding: 2px 6px;
+}
+
 .palimtex-card-head {
   display: flex;
   align-items: center;

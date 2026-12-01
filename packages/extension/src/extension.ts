@@ -44,7 +44,8 @@ import {
 } from '@palimtex/webview-doc';
 import { EditorBufferRegistry } from './buffer-sync.js';
 import { checkCompileTrust, detectLatexWorkshopRecipe } from './compile-manager.js';
-import { triggerOsDictation } from './dictation.js';
+import { runBulkReview } from './bulk-review.js';
+import { confirmBulkReview, startDictation } from './review-prompts.js';
 import { EventLogTailer } from './event-watcher.js';
 import {
   insertFigureTransaction,
@@ -655,25 +656,20 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             });
             this.broadcastState(projectRoot);
             break;
-          case 'comment.dictate': {
-            const res = await triggerOsDictation();
-            if (!res.ok && res.hint) {
-              if (process.platform === 'darwin') {
-                const pick = await vscode.window.showInformationMessage(
-                  res.hint,
-                  'Open Accessibility Settings',
-                );
-                if (pick === 'Open Accessibility Settings') {
-                  await vscode.env.openExternal(
-                    vscode.Uri.parse(
-                      'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
-                    ),
-                  );
-                }
-              } else {
-                void vscode.window.showInformationMessage(res.hint);
-              }
+          case 'comment.dictate':
+            await startDictation();
+            break;
+          case 'review.bulk': {
+            const accepting = msg.action === 'acceptSuggestions';
+            if (accepting && document.isDirty) await document.save();
+            applyingAcceptedRevision = accepting;
+            try {
+              await runBulkReview(projectRoot, actor, msg, confirmBulkReview);
+            } finally {
+              applyingAcceptedRevision = false;
             }
+            if (accepting) syncDocument();
+            this.broadcastState(projectRoot);
             break;
           }
           case 'revision.accept': {

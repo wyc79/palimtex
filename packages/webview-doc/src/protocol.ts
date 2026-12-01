@@ -158,6 +158,11 @@ export type WebviewToHostMessage =
   | { type: 'comment.delete'; commentId: string }
   | { type: 'comment.reanchor'; commentId: string; relPath: string; from: number; to: number }
   | { type: 'comment.dictate' }
+  | {
+      type: 'review.bulk';
+      action: 'resolveComments' | 'deleteComments' | 'acceptSuggestions' | 'rejectSuggestions';
+      ids: string[];
+    }
   | { type: 'revision.accept'; revisionIds: string[]; reason?: string }
   | { type: 'revision.reject'; revisionId: string; reason?: string }
   | {

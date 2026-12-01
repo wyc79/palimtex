@@ -60,7 +60,9 @@ import {
   coreViewerLeaseClient,
   detectLatexWorkshopRecipe,
 } from './compile-manager.js';
+import { runBulkReview } from './bulk-review.js';
 import { resolvePdfOverlaysForState } from './pdf-overlays.js';
+import { confirmBulkReview, startDictation } from './review-prompts.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
 
 export interface PdfViewHostCallbacks {
@@ -1134,6 +1136,15 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             break;
           case 'pdf.importAnnotations':
             await this.importAnnotationsPrompt(entry.projectRoot, entry.pdfPath);
+            break;
+          case 'pdf.dictate':
+            await startDictation();
+            break;
+          case 'pdf.bulk':
+            await runBulkReview(entry.projectRoot, actor, msg, confirmBulkReview);
+            this.callbacks.onStateMutated(entry.projectRoot, {
+              resyncDocs: msg.action === 'acceptSuggestions',
+            });
             break;
           case 'pdf.find':
             await vscode.commands.executeCommand('editor.action.webvieweditor.showFind');

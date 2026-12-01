@@ -57,6 +57,10 @@ export interface PdfVersionStatus {
   artifactAvailability: PdfArtifactState;
 }
 
+/** One-click review actions over the comments or suggestions a view lists. */
+export type BulkReviewAction =
+  'resolveComments' | 'deleteComments' | 'acceptSuggestions' | 'rejectSuggestions';
+
 export type PdfHostToWebviewMessage =
   | {
       type: 'pdf.load';
@@ -200,6 +204,8 @@ export type PdfWebviewToHostMessage =
   | { type: 'pdf.importAnnotations' }
   | { type: 'pdf.openExternal' }
   | { type: 'pdf.find' }
+  | { type: 'pdf.dictate' }
+  | { type: 'pdf.bulk'; action: BulkReviewAction; ids: string[] }
   | { type: 'pdf.openBuild'; buildId: string }
   | { type: 'pdf.openLatest' }
   | { type: 'pdf.pinBuild'; buildId: string; pinned: boolean }
