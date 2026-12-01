@@ -24,6 +24,7 @@ const CATALOGUES = [
   'packages/webview-doc',
   'packages/webview-pdf',
   'scripts/webview-scenarios',
+  'scripts/vscode-scenarios',
   'tests/fixtures',
 ];
 
@@ -42,6 +43,7 @@ const COVERED = [
   'packages/webview-pdf/src',
   'packages/webview-pdf/test',
   'scripts/webview-scenarios',
+  'scripts/vscode-scenarios',
 ];
 
 const MAX_LINES = 60;
