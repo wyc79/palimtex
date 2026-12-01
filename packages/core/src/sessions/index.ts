@@ -4,8 +4,8 @@ import * as path from 'node:path';
 import { diffLines } from 'diff';
 import { type EventActor, type EventDraft, nextId, transact } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
-import { discoverRootTex } from '../project/index.js';
-import { graphicsTargetMatches } from '../latex/index.js';
+import { PROJECT_SKIP_DIRS } from '../project/index.js';
+import { findIncludeGraphics, graphicsTargetMatches } from '../latex/index.js';
 import { isBackupLikeDir, listProjectRoots } from '../project/roots.js';
 import {
   type AssetOp,
@@ -88,8 +88,6 @@ export interface CaptureSessionResult {
   incremental: boolean;
 }
 
-const SKIP_TOP_LEVEL = new Set(['palimtex', '.git', 'node_modules', '.DS_Store']);
-const SKIP_DIR_NAMES = new Set(['.git', 'node_modules']);
 const SKIP_FILE_NAMES = new Set(['.DS_Store']);
 const TEX_BUILD_EXTS = new Set([
   '.aux',
@@ -125,20 +123,18 @@ const BINARY_EXTS = new Set([
   '.gz',
 ]);
 
-function getRootPdfName(root: string): string | null {
+/** Every root document's PDF (project-relative): main and supplements alike. */
+function rootPdfPaths(absRoot: string): string[] {
   try {
-    const { rootTex } = discoverRootTex(root);
-    const stem = path.posix.basename(rootTex, path.posix.extname(rootTex));
-    return `${stem}.pdf`;
+    return listProjectRoots(absRoot).map((root) => root.path.replace(/\.tex$/i, '.pdf'));
   } catch {
-    return null;
+    return [];
   }
 }
 
-function isIgnoredArtifact(relPosix: string, rootPdfName: string | null): boolean {
+function isIgnoredArtifact(relPosix: string): boolean {
   const base = path.posix.basename(relPosix);
   if (SKIP_FILE_NAMES.has(base)) return true;
-  if (relPosix === rootPdfName) return true;
   if (base.endsWith('.synctex.gz') || base.endsWith('.run.xml')) return true;
   const ext = path.posix.extname(base).toLowerCase();
   return TEX_BUILD_EXTS.has(ext);
@@ -177,20 +173,15 @@ export function defaultStagingLocation(absRoot: string): 'project' | 'temp' {
 
 /** The root documents' folders (whole project when a root sits at the top) and root PDFs. */
 function sessionScope(absRoot: string): NonNullable<SessionRecord['scope']> {
-  let roots: string[] = [];
-  try {
-    roots = listProjectRoots(absRoot).map((root) => root.path);
-  } catch {
-    roots = [];
-  }
-  const dirs = [...new Set(roots.map((root) => path.posix.dirname(root)))];
+  const rootPdfs = rootPdfPaths(absRoot);
+  const dirs = [...new Set(rootPdfs.map((pdf) => path.posix.dirname(pdf)))];
   const topDirs =
     dirs.length === 0 || dirs.includes('.')
       ? ['.']
       : dirs.filter((dir) => !dirs.some((other) => other !== dir && dir.startsWith(`${other}/`)));
   return {
     dirs: topDirs.sort(),
-    rootPdfs: roots.map((root) => root.replace(/\.tex$/i, '.pdf')).sort(),
+    rootPdfs: rootPdfs.sort(),
   };
 }
 
@@ -230,14 +221,18 @@ function sessionDirPath(root: string, sessionId: string): string {
   return path.join(root, 'palimtex', 'staging', 'sessions', sessionId);
 }
 
+/**
+ * The files a session copies and compares: inside the scope's folders, without PalimTeX's,
+ * version-control, dependency and render-output folders, build artifacts or the documents'
+ * own PDFs (`rootPdfs`: the scope's, else the project's current ones for older sessions).
+ */
 function collectFiles(
   baseDir: string,
-  rootPdfName: string | null,
-  isRootTree: boolean,
+  rootPdfPathsNow: readonly string[],
   scope?: SessionRecord['scope'],
 ): string[] {
   const results: string[] = [];
-  const rootPdfs = new Set(scope?.rootPdfs ?? []);
+  const rootPdfs = new Set(scope?.rootPdfs ?? rootPdfPathsNow);
 
   function walk(absDir: string, relPrefix: string): void {
     if (!fs.existsSync(absDir)) return;
@@ -246,16 +241,13 @@ function collectFiles(
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-      if (relPrefix === '' && (isRootTree || scope) && SKIP_TOP_LEVEL.has(entry.name)) {
-        continue;
-      }
       if (entry.isDirectory()) {
-        if (SKIP_DIR_NAMES.has(entry.name)) continue;
+        if (PROJECT_SKIP_DIRS.has(entry.name)) continue;
         // Scoped sessions leave backups and archived copies out of the editable copy.
         if (scope && isBackupLikeDir(rel)) continue;
         walk(path.join(absDir, entry.name), rel);
       } else if (entry.isFile()) {
-        if (isIgnoredArtifact(rel, rootPdfName) || rootPdfs.has(rel)) continue;
+        if (isIgnoredArtifact(rel) || rootPdfs.has(rel)) continue;
         results.push(rel);
       }
     }
@@ -269,10 +261,10 @@ function collectFiles(
 
 function buildBaselineFromDir(
   baseDir: string,
-  rootPdfName: string | null,
+  rootPdfPathsNow: readonly string[],
   scope?: SessionRecord['scope'],
 ): SessionBaseline {
-  const relFiles = collectFiles(baseDir, rootPdfName, false, scope);
+  const relFiles = collectFiles(baseDir, rootPdfPathsNow, scope);
   const manifest: Record<string, SessionFileEntry> = {};
   const textSnapshots: Record<string, string> = {};
 
@@ -304,10 +296,9 @@ export function startSession(
   opts: StartSessionOptions = {},
 ): StartSessionResult {
   const absRoot = path.resolve(root);
-  const rootPdfName = getRootPdfName(absRoot);
   // Copy only what the documents use (P9): their folders, without backups.
   const scope = sessionScope(absRoot);
-  const filesToCopy = collectFiles(absRoot, rootPdfName, true, scope);
+  const filesToCopy = collectFiles(absRoot, scope.rootPdfs, scope);
   const location = opts.staging ?? defaultStagingLocation(absRoot);
 
   let createdSession!: SessionRecord;
@@ -412,8 +403,7 @@ export function getSessionStatus(root: string, sessionId: string): SessionStatus
     throw new SessionError('SESSION_BASELINE_MISSING', `Baseline missing for session ${sessionId}`);
   }
   const baseline = JSON.parse(fs.readFileSync(basePath, 'utf8')) as SessionBaseline;
-  const rootPdfName = getRootPdfName(absRoot);
-  const currentRelFiles = collectFiles(stagingDir, rootPdfName, false, session.scope);
+  const currentRelFiles = collectFiles(stagingDir, rootPdfPaths(absRoot), session.scope);
   const currentSet = new Set(currentRelFiles);
 
   const modifiedText: string[] = [];
@@ -498,8 +488,6 @@ function buildDiffSourceOps(oldText: string, newText: string, relPath: string): 
   return ops;
 }
 
-const INCLUDE_GRAPHICS_RE = /\\includegraphics\*?(?:\[[^\]]*\])?\{([^}]+)\}/g;
-
 /**
  * Whether these ops include the asset: an `\includegraphics` target that names it with or
  * without folders and extension (`figures/x`, `x` via `\graphicspath`, `x.png`), or the
@@ -508,8 +496,8 @@ const INCLUDE_GRAPHICS_RE = /\\includegraphics\*?(?:\[[^\]]*\])?\{([^}]+)\}/g;
 function revisionMentionsAsset(ops: SourceOp[], assetRelPath: string): boolean {
   const fileName = path.posix.basename(assetRelPath);
   return ops.some((op) => {
-    for (const match of op.replacement.matchAll(INCLUDE_GRAPHICS_RE)) {
-      if (graphicsTargetMatches(match[1]!, assetRelPath)) return true;
+    for (const include of findIncludeGraphics(op.replacement)) {
+      if (graphicsTargetMatches(include.path, assetRelPath)) return true;
     }
     return op.replacement.includes(assetRelPath) || op.replacement.includes(fileName);
   });
@@ -777,8 +765,11 @@ export function captureSession(
   });
 
   if (opts.incremental === true) {
-    const rootPdfName = getRootPdfName(absRoot);
-    const nextBaseline = buildBaselineFromDir(stagingDir, rootPdfName, sessionRecord.scope);
+    const nextBaseline = buildBaselineFromDir(
+      stagingDir,
+      rootPdfPaths(absRoot),
+      sessionRecord.scope,
+    );
     fs.writeFileSync(basePath, JSON.stringify(nextBaseline), 'utf8');
   } else {
     // A final capture is done with the editable copy; staged figures were already copied.

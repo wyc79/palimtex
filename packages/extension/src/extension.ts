@@ -167,8 +167,7 @@ async function renderPdfForUri(
     trust.allowShellEscape,
   );
 
-  const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? projectRoot;
-  const resolvedRoot = findRootTexForFile(wsRoot, docUri.fsPath);
+  const resolvedRoot = findRootTexForFile(projectRoot, docUri.fsPath);
   const compileRoot = resolvedRoot?.compileRoot ?? projectRoot;
   const rootTex = resolvedRoot?.rootTex;
   const relToCompile = toPosix(path.relative(compileRoot, docUri.fsPath));

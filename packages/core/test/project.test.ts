@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   ProjectError,
+  blankCommentsInText,
   buildTexGraph,
   consolidateNestedPalimtex,
   createComment,
@@ -16,6 +17,7 @@ import {
   readCurrentState,
   sha256,
   stripComments,
+  stripCommentsFromText,
 } from '@palimtex/core';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
@@ -81,6 +83,17 @@ describe('project discovery and .tex graph', () => {
     expect(stripComments('\\\\\\% kept')).toBe('\\\\\\% kept');
     expect(stripComments('no comment')).toBe('no comment');
     expect(stripComments('100\\%')).toBe('100\\%');
+  });
+
+  it('strips every line of a whole file, not just the text before its first comment', () => {
+    const text = '% header line\n\\usepackage{fontspec} % font\r\n100\\% done\n';
+    expect(stripCommentsFromText(text)).toBe('\n\\usepackage{fontspec} \r\n100\\% done\n');
+    // Blanking keeps every offset, so positions found in the result point into the source.
+    const blanked = blankCommentsInText(text);
+    expect(blanked).toBe(
+      `${' '.repeat(13)}\n\\usepackage{fontspec} ${' '.repeat(6)}\r\n100\\% done\n`,
+    );
+    expect(blanked.indexOf('fontspec')).toBe(text.indexOf('fontspec'));
   });
 
   it('discovers basic-paper root and builds full 6-section graph', () => {

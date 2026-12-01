@@ -1,7 +1,8 @@
 import type { Node as PMNode } from 'prosemirror-model';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import type { Comment, Revision, SourceOpKind } from '@palimtex/core';
-import { isActionableComment } from '@palimtex/core/browser';
+import { findIncludeGraphics, isActionableComment } from '@palimtex/core/browser';
+import { extractBalancedCommandArg } from './preview.js';
 import { resolveSourceRangeToPmRange } from './popover.js';
 import type { ProjectionResult } from './projection.js';
 import type { ViewMode } from './protocol.js';
@@ -87,32 +88,20 @@ function createEquationSuggestionCard(
 }
 
 const FIGURE_ENV_RE = /\\begin\{(figure|wrapfigure|sidewaysfigure)\*?\}/;
-const INCLUDE_RE = /\\includegraphics\*?(?:\[[^\]]*\])?\{([^}]+)\}/;
 
 /** Whether suggested text adds a figure environment (shown as a card, never inline). */
 export function isFigureLatex(text: string): boolean {
   return FIGURE_ENV_RE.test(text);
 }
 
-/** The text inside the first \caption{…}, with nested braces. */
+/** The text inside the first \caption{…}, with nested braces, without its \label. */
 function captionOf(text: string): string {
-  const start = text.indexOf('\\caption');
-  if (start < 0) return '';
-  const open = text.indexOf('{', start);
-  if (open < 0) return '';
-  let depth = 0;
-  for (let i = open; i < text.length; i++) {
-    if (text[i] === '{') depth += 1;
-    else if (text[i] === '}') {
-      depth -= 1;
-      if (depth === 0)
-        return text
-          .slice(open + 1, i)
-          .replace(/\\label\{[^}]*\}/g, '')
-          .trim();
-    }
-  }
-  return '';
+  return (extractBalancedCommandArg(text, 'caption') ?? '').replace(/\\label\{[^}]*\}/g, '').trim();
+}
+
+/** The first image a proposed figure includes. */
+function figureImageOf(text: string): string | undefined {
+  return findIncludeGraphics(text)[0]?.path;
 }
 
 /** A proposed figure as a card between blocks: its image (when renderable) and caption. */
@@ -132,7 +121,7 @@ function createFigureSuggestionCard(
   head.className = 'palimtex-figure-suggestion-head';
   head.textContent = `Proposed figure · ${revisionId}`;
   card.appendChild(head);
-  const target = text.match(INCLUDE_RE)?.[1]?.trim();
+  const target = figureImageOf(text);
   const uri = target ? resolveFigureImage?.(target) : undefined;
   if (uri) {
     const img = document.createElement('img');
@@ -325,7 +314,7 @@ export function buildSuggestionDecorations(
             );
           }
         }
-        const figureTarget = op.replacement.match(INCLUDE_RE)?.[1]?.trim();
+        const figureTarget = figureImageOf(op.replacement);
         const figureUri = figureTarget ? resolveFigureImage?.(figureTarget) : undefined;
         decorations.push(
           Decoration.widget(

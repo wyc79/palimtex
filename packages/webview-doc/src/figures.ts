@@ -1,5 +1,5 @@
 import type { SourceOp } from '@palimtex/core';
-import { makeOp } from '@palimtex/core/browser';
+import { findIncludeGraphics, makeOp } from '@palimtex/core/browser';
 import { extractBalancedCommandArg } from './preview.js';
 
 export interface FigureSpec {
@@ -99,10 +99,10 @@ export function makeUpdateFigureOp(
   const isStarred = spec.starred ?? envMatch?.[1] === 'figure*';
   const origPlacement = (envMatch?.[2]?.trim() ?? 't') || 't';
 
-  const gfxMatch = original.match(/\\includegraphics(?:\s*\[([^\]]*)\])?\s*\{([^}]+)\}/);
+  const image = findIncludeGraphics(original)[0];
   const origWidth =
-    (gfxMatch?.[1]?.match(/width\s*=\s*([^,\]]+)/)?.[1]?.trim() ?? '\\linewidth') || '\\linewidth';
-  const origImage = gfxMatch?.[2]?.trim() ?? '';
+    (image?.options?.match(/width\s*=\s*([^,\]]+)/)?.[1]?.trim() ?? '\\linewidth') || '\\linewidth';
+  const origImage = image?.path ?? '';
   const origCaption = (extractBalancedCommandArg(original, 'caption') ?? '').trim();
   const origLabel = (extractBalancedCommandArg(original, 'label') ?? '').trim();
 

@@ -21,7 +21,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 - `src/track-changes.ts`: inline Track Changes with pending insert/delete marks, hydrating revisions into the doc and syncing edits back; `rewriteSuggestingTransaction`, `hydrateInlineRevisionsIntoDoc`, `extractTrackedRuns`, `planSuggestingSync`
 - `src/structural-decorations.ts`: decorations for suggestions and comments (redline, structural badges, figure/equation suggestions, highlights); `buildSuggestionDecorations`, `isDisplayEquationLatex`, `isFigureLatex`
 - `src/popover.ts`: selection to source-range mapping both ways, comment/replace popover actions, revision card models; `resolveSelectionToSourceRange`, `resolveSourceRangeToPmRange`, `buildCommentAction`, `buildDeterministicReplaceAction`, `buildRevisionCards`
-- `src/preview.ts`: pure LaTeX preview helpers (balanced args, KaTeX cleanup, includegraphics paths, tables, caption ranges, macro expansion); `extractBalancedCommandArg`, `prepareKatexLatex`, `parseLatexTable`, `expandPreviewMacros`
+- `src/preview.ts`: pure LaTeX preview helpers (balanced args, KaTeX cleanup, tables, caption ranges, macro expansion; `\includegraphics`, comments and brace scanning come from core); `extractBalancedCommandArg`, `prepareKatexLatex`, `parseLatexTable`, `expandPreviewMacros`
 - `src/inline-views.ts`: KaTeX and chip node views for inline atoms, rich snippet rendering; `createInlineAtomNodeViews`, `renderKatexPrepared`, `renderRichLatexSnippet`
 - `src/figures.ts`: figure environment LaTeX and validated insert/update ops; `buildFigureLatex`, `makeInsertFigureOp`, `makeUpdateFigureOp`, `normalizeFigureIncludePath`
 - `src/snippet-editor.ts`: single-region rich editor with raw LaTeX fallback (used by the PDF View replace box); `createDocSnippetEditor`, `canEditSnippetAsRichDoc`, `computeSnippetLatexFromDoc`, `computeMinimalSnippetDiff`
@@ -30,7 +30,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 - `src/parameter-picker.ts`: shared citation/reference parameter picker popup; `createParameterPicker`
 - `src/styles.css`: Document View styles on VS Code theme variables
 - `src/css.d.ts`: type declaration for CSS imports
-- `test/projection.test.ts`: schema and lossless projection, fast-check zero-edit zero-op property, LaTeX tie (#3); reads basic-paper and malformed fixtures
+- `test/projection.test.ts`: schema and lossless projection, figure cards only for one live unstarred image, fast-check zero-edit zero-op property, LaTeX tie (#3); reads basic-paper and malformed fixtures
 - `test/editing.test.ts`: Native Editing (atomic macros, byte-exact undo, CJK/emoji IME, input rules, underline, Enter); reads basic-paper and cjk-paper
 - `test/suggesting.test.ts`: Suggesting coalescing, in-place revision editing, Track Changes; uses a temp copy of basic-paper
 - `test/popover.test.ts`: selection popover mapping and revision cards; reads basic-paper

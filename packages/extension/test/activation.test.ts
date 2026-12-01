@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkUnsavedBuffers, initProject } from '@palimtex/core';
+import { checkUnsavedBuffers, initProject, renderPdfAsync, setProjectRoots } from '@palimtex/core';
 
 const vscodeState = vi.hoisted(() => ({
   workspaceRoot: '',
@@ -14,6 +14,24 @@ const vscodeState = vi.hoisted(() => ({
   executed: [] as string[],
   changeHandler: undefined as ((event: unknown) => void) | undefined,
   textDocuments: [] as unknown[],
+  /** Documents `openTextDocument` can open, by file path (none unless a test adds them). */
+  openableDocuments: new Map<string, unknown>(),
+}));
+
+// Only rendering is replaced, so a test can see which document a render was asked for.
+vi.mock('@palimtex/core', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@palimtex/core')>()),
+  renderPdfAsync: vi.fn(async (_root: string, opts: { rootTex?: string; mode?: string }) => ({
+    ok: false,
+    rootTex: opts.rootTex ?? '',
+    mode: opts.mode ?? 'proposed',
+    engine: 'pdflatex',
+    exitCode: 1,
+    durationMs: 0,
+    outputDir: '',
+    hasWarnings: false,
+    logTail: '',
+  })),
 }));
 
 vi.mock('vscode', () => {
@@ -32,6 +50,7 @@ vi.mock('vscode', () => {
       vscodeState.workspaceRoot ? { uri: fileUri(vscodeState.workspaceRoot) } : undefined,
     getConfiguration: () => ({
       get: <T>(_key: string, fallback?: T) => fallback,
+      inspect: () => undefined,
       update: async () => undefined,
     }),
     get textDocuments() {
@@ -44,7 +63,8 @@ vi.mock('vscode', () => {
     },
     onDidSaveTextDocument: () => disposable(),
     onDidCloseTextDocument: () => disposable(),
-    openTextDocument: async () => undefined,
+    openTextDocument: async (uri?: { fsPath: string }) =>
+      uri ? vscodeState.openableDocuments.get(uri.fsPath) : undefined,
   };
   const window = {
     activeTextEditor: undefined,
@@ -60,6 +80,7 @@ vi.mock('vscode', () => {
     showInputBox: async () => undefined,
     showOpenDialog: async () => undefined,
     showTextDocument: async () => undefined,
+    withProgress: async (_options: unknown, task: () => Promise<unknown>) => task(),
     createOutputChannel: () => ({ appendLine() {}, show() {}, dispose() {} }),
   };
   return {
@@ -135,6 +156,7 @@ beforeEach(() => {
   vscodeState.executed.length = 0;
   vscodeState.changeHandler = undefined;
   vscodeState.textDocuments.length = 0;
+  vscodeState.openableDocuments.clear();
 });
 
 afterEach(() => {
@@ -248,6 +270,47 @@ describe('extension initialization boundary', () => {
     await vscodeState.commands.get('palimtex.runVerification')?.();
 
     expect(fs.existsSync(journalPath)).toBe(true);
+  });
+
+  it("renders the document a file belongs to, found from the file's project, not the workspace folder", async () => {
+    const root = makeWorkspace();
+    const project = path.join(root, 'paper');
+    const doc = (body: string) =>
+      `\\documentclass{article}\n\\begin{document}\n${body}\n\\end{document}\n`;
+    fs.mkdirSync(path.join(project, 'sections'), { recursive: true });
+    fs.mkdirSync(path.join(project, 'supp'));
+    fs.writeFileSync(path.join(project, 'main.tex'), doc('\\input{sections/intro}'));
+    fs.writeFileSync(path.join(project, 'sections', 'intro.tex'), 'Intro.\n');
+    fs.writeFileSync(path.join(project, 'sections', 'extra.tex'), 'Extra.\n');
+    fs.writeFileSync(
+      path.join(project, 'supp', 'supplement.tex'),
+      doc('\\input{../sections/extra}'),
+    );
+    initProject(project, { rootTex: 'main.tex' });
+    setProjectRoots(project, [
+      { path: 'main.tex', role: 'main' },
+      { path: 'supp/supplement.tex', role: 'supplement' },
+    ]);
+    const extraPath = path.join(project, 'sections', 'extra.tex');
+    const uri = vscode.Uri.file(extraPath);
+    vscodeState.openableDocuments.set(extraPath, {
+      uri,
+      fileName: extraPath,
+      isDirty: false,
+      getText: () => fs.readFileSync(extraPath, 'utf8'),
+    });
+    vscodeState.workspaceRoot = root;
+    activate(makeContext(root));
+
+    await vscodeState.commands.get('palimtex.renderPdf')!(uri);
+
+    expect(vi.mocked(renderPdfAsync)).toHaveBeenCalledWith(
+      project,
+      expect.objectContaining({
+        compileRoot: path.join(project, 'supp'),
+        rootTex: 'supplement.tex',
+      }),
+    );
   });
 
   it('tracks nested-project dirty buffers in the nested initialized store', () => {

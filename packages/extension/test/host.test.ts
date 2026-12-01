@@ -10,6 +10,7 @@ import {
   makeOp,
   proposeRevisions,
   readCurrentState,
+  setProjectRoots,
   transact,
 } from '@palimtex/core';
 import { EditorBufferRegistry } from '../src/buffer-sync.js';
@@ -271,6 +272,32 @@ describe('extension host pure core helpers (T2.1)', () => {
     // Sibling standalone root gets its own graph rather than silently inheriting article.tex
     expect(buildManuscriptOutline(ws, 'src/supplement.tex').map((f) => f.relPath)).toEqual([
       'src/supplement.tex',
+    ]);
+  });
+
+  it('outlines a file only the configured supplement includes as part of the supplement', () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-supp-outline-'));
+    tempDirs.push(ws);
+    const doc = (body: string) =>
+      `\\documentclass{article}\n\\begin{document}\n${body}\n\\end{document}\n`;
+    fs.mkdirSync(path.join(ws, 'sections'));
+    fs.mkdirSync(path.join(ws, 'supp'));
+    fs.writeFileSync(path.join(ws, 'main.tex'), doc('\\input{sections/intro}'));
+    fs.writeFileSync(path.join(ws, 'sections', 'intro.tex'), '\\section{Intro}\n');
+    fs.writeFileSync(path.join(ws, 'sections', 'extra.tex'), '\\section{Extra methods}\n');
+    fs.writeFileSync(path.join(ws, 'supp', 'supplement.tex'), doc('\\input{../sections/extra}'));
+    initProject(ws, { rootTex: 'main.tex' });
+    setProjectRoots(ws, [
+      { path: 'main.tex', role: 'main' },
+      { path: 'supp/supplement.tex', role: 'supplement' },
+    ]);
+    expect(buildManuscriptOutline(ws, 'sections/extra.tex').map((f) => f.relPath)).toEqual([
+      'supp/supplement.tex',
+      'sections/extra.tex',
+    ]);
+    expect(buildManuscriptOutline(ws, 'sections/intro.tex').map((f) => f.relPath)).toEqual([
+      'main.tex',
+      'sections/intro.tex',
     ]);
   });
 

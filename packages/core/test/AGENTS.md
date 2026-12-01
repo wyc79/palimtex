@@ -14,18 +14,18 @@ CLI and extension tests live in those packages; fixture projects live in `../../
 **Core state and source**
 - `smoke.test.ts`: schema version, exit codes, envelopes, `sha256Pure` matching `sha256`
 - `events.test.ts`: event log hash chain, schema-1 replay, PDF build streams, truncated tail, stale and live locks, concurrent writers, replay timing, per-user streams
-- `project.test.ts`: config migration, comment stripping, root discovery and ambiguity, include graph (missing inputs, cycles), init, nested palimtex folders
-- `project-roots.test.ts`: main and supplement roots (discovery, recording, verify across documents), latest-only documents, connecting bib files, several main documents
+- `project.test.ts`: config migration, comment stripping (one line, whole files, offset-keeping), root discovery and ambiguity, include graph (missing inputs, cycles), init, nested palimtex folders
+- `project-roots.test.ts`: main and supplement roots (discovery, recording, verify across documents), latest-only documents, connecting bib files, several main documents, a file's root document (`findRootTexForFile`), PDF quote fallback across the supplement
 - `source.test.ts`: lossless partitioner and inline tokenizer on all fixtures, malformed input, CRLF, fast-check lossless and op properties, op validation and rebase, partition timing
-- `snapshots.test.ts`: source snapshot dedupe and identity, recorder inputs, generated TeX, hash checks, traversal and junction escapes
+- `snapshots.test.ts`: source snapshot dedupe and identity, commented-out images left out, recorder inputs, generated TeX, hash checks, traversal and junction escapes
 - `atomic-file.test.ts`: atomic writes retry Windows rename contention but not other errors
 
 **Review workflow and compile**
 - `revisions.test.ts`: anchor rebasing, comment and revision lifecycles, no canonical mutation, op checks, overlaps, dependency groups, comment edit, reanchor and delete, supersede
 - `transactions.test.ts`: asset staging, WAL crash rollback and recovery, existing-asset protection, unsaved-buffer and human-only guards, multi-file dependency commits
-- `sessions.test.ts`: staging sessions capture text, bib and binary changes without touching canonical files; incremental capture, discard, comment links, two-document staging, staging-location safety
-- `history-verify.test.ts`: historical snapshot context and replacement checks, cross-round history, `verifyProject` findings and shadow latexmk, proposed render without canonical changes
-- `latex-index.test.ts`: BibTeX parsing, bib discovery and duplicate keys, biblatex, cite and ref parse and format; pending revision amendment; PDF reading highlights and point anchors
+- `sessions.test.ts`: staging sessions capture text, bib and binary changes without touching canonical files; render output folders left out; incremental capture, discard, comment links, two-document staging, staging-location safety
+- `history-verify.test.ts`: historical snapshot context and replacement checks, cross-round history, `verifyProject` findings (incl. `@type(key,` entries) and shadow latexmk, engine detection, proposed render without canonical changes
+- `latex-index.test.ts`: BibTeX parsing, bib discovery and duplicate keys, biblatex, cite and ref parse and format, `\includegraphics` and `\graphicspath` parsing, labels after comment lines; pending revision amendment; PDF reading highlights and point anchors
 - `latex-runner.test.ts`: latexmk fallback to direct engine passes, explicit compiler kept, same policy async
 - `verify-compile-root.test.ts`: verify and render resolve graphics and class files from the root file's folder
 - `render-cloud-placeholders.test.ts`: shadow builds over cloud-only placeholder files (simulated failing copies)

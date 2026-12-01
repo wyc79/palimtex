@@ -4,13 +4,28 @@ import { randomUUID } from 'node:crypto';
 import { type EventDraft, type HistoryMode, readEvents, transact } from '../events/index.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import { sha256 } from '../util/hash.js';
-import { stripComments } from './strip-comments.js';
+import { blankCommentsInText, stripComments, stripCommentsFromText } from './strip-comments.js';
 // Called only at run time, so this import cycle with roots.ts is safe.
-import { scanRootCandidates } from './roots.js';
+import { hasDocumentClass, scanRootCandidates, texRootMagicComment } from './roots.js';
+import { parseGraphicsPaths } from '../latex/commands.js';
 import { toPosix } from '../util/paths.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 
-export { stripComments };
+export { blankCommentsInText, stripComments, stripCommentsFromText };
+
+/**
+ * Folders a walk over a project never enters: PalimTeX's own store, version control,
+ * dependencies, and the render output folders older versions wrote next to the sources.
+ * Whether a walk skips them at the top only or at every depth is the walker's choice.
+ */
+export const PROJECT_SKIP_DIRS: ReadonlySet<string> = new Set([
+  'palimtex',
+  '.git',
+  'node_modules',
+  'rendered_pdfs',
+  'rendered_main',
+  'rendered_supplementary',
+]);
 
 export type ProjectErrorCode =
   'ambiguous_root' | 'root_not_found' | 'invalid_config' | 'invalid_roots' | 'project_not_found';
@@ -213,16 +228,8 @@ export function discoverRootTex(dir: string): RootDiscoveryResult {
 
   const magicTargets = new Set<string>();
   for (const name of topTexFiles) {
-    const content = fs.readFileSync(path.join(absDir, name), 'utf8');
-    const lines = content.split(/\r?\n/, 5);
-    for (const line of lines) {
-      const m = line.match(/^\s*%\s*!TEX\s+root\s*=\s*(.+?)\s*$/i);
-      if (m?.[1]) {
-        const resolvedAbs = path.resolve(absDir, m[1]);
-        const rel = toPosix(path.relative(absDir, resolvedAbs));
-        magicTargets.add(rel);
-      }
-    }
+    const target = texRootMagicComment(fs.readFileSync(path.join(absDir, name), 'utf8'));
+    if (target) magicTargets.add(toPosix(path.relative(absDir, path.resolve(absDir, target))));
   }
 
   if (magicTargets.size === 1) {
@@ -238,17 +245,9 @@ export function discoverRootTex(dir: string): RootDiscoveryResult {
     );
   }
 
-  const docClassCandidates: string[] = [];
-  for (const name of topTexFiles) {
-    const content = fs.readFileSync(path.join(absDir, name), 'utf8');
-    const lines = content.split(/\r?\n/);
-    const hasDocClass = lines.some((l) =>
-      /\\documentclass(?:\s*\[[^\]]*\])?\s*\{/.test(stripComments(l)),
-    );
-    if (hasDocClass) {
-      docClassCandidates.push(name);
-    }
-  }
+  const docClassCandidates = topTexFiles.filter((name) =>
+    hasDocumentClass(fs.readFileSync(path.join(absDir, name), 'utf8')),
+  );
 
   if (docClassCandidates.length === 1) {
     return { rootTex: docClassCandidates[0]!, via: 'documentclass' };
@@ -387,10 +386,7 @@ export function buildTexGraph(dir: string, rootTex: string): TexGraph {
 
     const raw = fs.readFileSync(absFile, 'utf8');
     const fileSha = sha256(raw);
-    const uncommented = raw
-      .split(/\r?\n/)
-      .map((l) => stripComments(l))
-      .join('\n');
+    const uncommented = stripCommentsFromText(raw);
 
     const children: string[] = [];
 
@@ -437,20 +433,10 @@ export function buildTexGraph(dir: string, rootTex: string): TexGraph {
       }
     }
 
-    const graphicsRegex = /\\graphicspath\s*\{((?:\s*\{[^}]*\}\s*)+)\}/g;
-    while ((match = graphicsRegex.exec(uncommented)) !== null) {
-      const inner = match[1];
-      if (inner) {
-        const dirRegex = /\{([^}]+)\}/g;
-        let dirMatch: RegExpExecArray | null;
-        while ((dirMatch = dirRegex.exec(inner)) !== null) {
-          if (dirMatch[1]) {
-            const rawDirNorm = path.posix.normalize(dirMatch[1].trim().replace(/\\/g, '/'));
-            const resolvedDir = resolveGraphPath(absDir, rootDirRel, relPath, rawDirNorm, true);
-            graphicsSet.add(normalizeDirPath(resolvedDir));
-          }
-        }
-      }
+    for (const dir of parseGraphicsPaths(uncommented)) {
+      const rawDirNorm = path.posix.normalize(dir.replace(/\\/g, '/'));
+      const resolvedDir = resolveGraphPath(absDir, rootDirRel, relPath, rawDirNorm, true);
+      graphicsSet.add(normalizeDirPath(resolvedDir));
     }
 
     files.push({
@@ -653,15 +639,6 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
   };
 }
 
-const SKIP_NESTED_SCAN = new Set([
-  'palimtex',
-  '.git',
-  'node_modules',
-  'rendered_pdfs',
-  'rendered_main',
-  'rendered_supplementary',
-]);
-
 /**
  * Find any subdirectory under `rootDir` containing its own stray `palimtex/` store.
  */
@@ -681,7 +658,7 @@ export function findNestedPalimtexDirs(rootDir: string): string[] {
     }
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      if (SKIP_NESTED_SCAN.has(entry.name)) continue;
+      if (PROJECT_SKIP_DIRS.has(entry.name)) continue;
       const full = path.join(dir, entry.name);
       if (isPalimtexRootDir(full)) {
         found.push(full);

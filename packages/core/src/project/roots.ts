@@ -3,12 +3,14 @@ import * as path from 'node:path';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import {
   type PalimtexConfig,
+  PROJECT_SKIP_DIRS,
   ProjectError,
+  buildTexGraph,
   discoverRootTex,
   readProjectConfig,
-  stripComments,
 } from './index.js';
-import { toPosix } from '../util/paths.js';
+import { stripCommentsFromText } from './strip-comments.js';
+import { isContained, toPosix } from '../util/paths.js';
 
 /** A top-level LaTeX document the project compiles on its own (e.g. main text, supplement). */
 export type ProjectRootRole = 'main' | 'supplement';
@@ -31,20 +33,33 @@ export interface RootCandidate {
   suggestedHistory?: 'latest-only';
 }
 
-const SKIP_DIRS = new Set([
-  'palimtex',
-  '.git',
-  'node_modules',
-  'rendered_pdfs',
-  'rendered_main',
-  'rendered_supplementary',
-]);
 const DOC_CLASS_RE = /\\documentclass(?:\s*\[[^\]]*\])?\s*\{([^}]*)\}/;
+const TEX_ROOT_MAGIC_RE = /^\s*%\s*!TEX\s+root\s*=\s*(.+?)\s*$/i;
 const IGNORE_DIR_RE =
   /(^|\/)(backups?|backup_[^/]*|old|archive|archived|deprecated|tmp|trash)(\/|$)/i;
 const SUPPLEMENT_RE = /supp|supplement|appendix|(^|[_-])si([_.-]|$)/i;
 const MAIN_RE = /main|manuscript|paper|article/i;
 const ONE_OFF_RE = /tailor|one[-_ ]?off|targeted/i;
+
+/** The class of the document a `.tex` text starts (its uncommented `\documentclass`), if any. */
+function documentClassOf(text: string): string | undefined {
+  const match = stripCommentsFromText(text).match(DOC_CLASS_RE);
+  return match ? (match[1] ?? '').trim() : undefined;
+}
+
+/** Whether a `.tex` text starts its own document (an uncommented `\documentclass`). */
+export function hasDocumentClass(text: string): boolean {
+  return documentClassOf(text) !== undefined;
+}
+
+/** The target of a `% !TEX root = …` comment in the first five lines, as written. */
+export function texRootMagicComment(text: string): string | undefined {
+  for (const line of text.split(/\r?\n/, 5)) {
+    const target = line.match(TEX_ROOT_MAGIC_RE)?.[1]?.trim();
+    if (target) return target;
+  }
+  return undefined;
+}
 
 /** Whether a project-relative folder looks like backups or archived copies. */
 export function isBackupLikeDir(relDir: string): boolean {
@@ -75,7 +90,7 @@ export function scanRootCandidates(projectRoot: string): RootCandidate[] {
       if (entry.name.startsWith('.')) continue;
       const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name)) visit(rel, depth + 1);
+        if (!PROJECT_SKIP_DIRS.has(entry.name)) visit(rel, depth + 1);
       } else if (entry.isFile() && entry.name.endsWith('.tex')) {
         let text: string;
         try {
@@ -83,12 +98,8 @@ export function scanRootCandidates(projectRoot: string): RootCandidate[] {
         } catch {
           continue; // cloud placeholders and unreadable files are not candidates
         }
-        const uncommented = text
-          .split(/\r?\n/)
-          .map((line) => stripComments(line))
-          .join('\n');
-        const match = uncommented.match(DOC_CLASS_RE);
-        if (match) found.push({ path: rel, docClass: (match[1] ?? '').trim() });
+        const docClass = documentClassOf(text);
+        if (docClass !== undefined) found.push({ path: rel, docClass });
       }
     }
   };
@@ -156,6 +167,124 @@ export function listProjectRoots(projectRoot: string): ProjectRootConfig[] {
     }));
   }
   return [{ path: discoverRootTex(projectRoot).rootTex, role: 'main' }];
+}
+
+/** The root document a file belongs to. */
+export interface FileRootDocument {
+  /** Absolute folder of the root file, where TeX compiles it. */
+  compileRoot: string;
+  /** The root file's name inside `compileRoot`. */
+  rootTex: string;
+  /** The root file relative to the project root (POSIX). */
+  relPath: string;
+}
+
+function isFile(absPath: string): boolean {
+  try {
+    return fs.statSync(absPath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function readTexOrUndefined(absFile: string): string | undefined {
+  try {
+    return isFile(absFile) ? fs.readFileSync(absFile, 'utf8') : undefined;
+  } catch {
+    return undefined; // cloud placeholders and unreadable files
+  }
+}
+
+function graphIncludes(dir: string, rootTex: string, relTarget: string): boolean {
+  try {
+    return buildTexGraph(dir, rootTex).files.some((file) => file.relPath === relTarget);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The root document of any `.tex` file: the one resolver for "which document is this file
+ * part of". In order:
+ * 1. a configured root (main or supplement, or the single discovered root) whose inputs
+ *    include the file;
+ * 2. the file's `% !TEX root = …` comment;
+ * 3. the file itself when it has a `\documentclass`;
+ * 4. a document in the file's folder or up to five folders above (stopping at the project
+ *    root) whose inputs include it, else the only document in the nearest folder that has any;
+ * 5. the project's discovered root.
+ */
+export function findRootTexForFile(
+  projectRoot: string,
+  fileFsPath: string,
+): FileRootDocument | null {
+  const absRoot = path.resolve(projectRoot);
+  const absFile = path.resolve(fileFsPath);
+  const found = (absRootTex: string): FileRootDocument => ({
+    compileRoot: path.dirname(absRootTex),
+    rootTex: path.basename(absRootTex),
+    relPath: toPosix(path.relative(absRoot, absRootTex)),
+  });
+
+  if (isContained(absRoot, absFile)) {
+    const relFile = toPosix(path.relative(absRoot, absFile));
+    let roots: ProjectRootConfig[] = [];
+    try {
+      roots = listProjectRoots(absRoot);
+    } catch {
+      roots = [];
+    }
+    const owner = roots.find((root) => graphIncludes(absRoot, root.path, relFile));
+    if (owner) return found(path.join(absRoot, owner.path));
+  }
+
+  const text = readTexOrUndefined(absFile);
+  if (text !== undefined) {
+    const magic = texRootMagicComment(text);
+    if (magic) {
+      const target = path.resolve(path.dirname(absFile), magic);
+      if (isFile(target)) return found(target);
+    }
+    if (hasDocumentClass(text)) return found(absFile);
+  }
+
+  const candidateDirs: string[] = [];
+  let cursor = path.dirname(absFile);
+  for (let depth = 0; depth < 5; depth++) {
+    candidateDirs.push(cursor);
+    if (cursor === absRoot) break;
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  if (!candidateDirs.includes(absRoot)) candidateDirs.push(absRoot);
+
+  for (const dir of candidateDirs) {
+    let names: string[];
+    try {
+      names = fs
+        .readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name.endsWith('.tex'))
+        .map((entry) => entry.name);
+    } catch {
+      continue;
+    }
+    const documents = names.filter((name) => {
+      const content = readTexOrUndefined(path.join(dir, name));
+      return content !== undefined && hasDocumentClass(content);
+    });
+    if (documents.length === 0) continue;
+    const relTarget = toPosix(path.relative(dir, absFile));
+    const owner = documents.find((name) => graphIncludes(dir, name, relTarget));
+    if (owner) return found(path.join(dir, owner));
+    if (documents.length === 1) return found(path.join(dir, documents[0]!));
+  }
+
+  try {
+    return found(path.join(absRoot, discoverRootTex(absRoot).rootTex));
+  } catch {
+    return null;
+  }
 }
 
 /** The configured entry for one root document, if any. */

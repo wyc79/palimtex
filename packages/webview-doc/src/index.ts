@@ -87,7 +87,6 @@ export {
   extractAllBalancedCommandArgs,
   extractBalancedCommandArg,
   extractBalancedCommandArgSpan,
-  extractIncludeGraphicsPaths,
   parseLatexTable,
   prepareKatexLatex,
   resolveCaptionCommentRange,

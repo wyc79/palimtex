@@ -1,3 +1,5 @@
+import { blankCommentsInText } from '../project/strip-comments.js';
+
 export interface BibEntry {
   key: string;
   entryType: string;
@@ -68,7 +70,17 @@ const CITE_COMMAND_NAMES = new Set([
 const TEXTUAL_CITE_COMMANDS = new Set(['citet', 'textcite', 'citeauthor']);
 const REF_COMMAND_NAMES = new Set(['ref', 'eqref', 'cref', 'Cref', 'autoref', 'pageref']);
 
-function findBalanced(text: string, openIdx: number, openCh: string, closeCh: string): number {
+/**
+ * The index of the delimiter that closes the one at `openIdx` (`{`/`}`, `[`/`]`, `(`/`)`),
+ * skipping backslash-escaped characters; -1 when `openIdx` is not `openCh` or never closes.
+ * The one balanced-delimiter scanner for LaTeX and BibTeX text.
+ */
+export function findBalanced(
+  text: string,
+  openIdx: number,
+  openCh: string,
+  closeCh: string,
+): number {
   if (text[openIdx] !== openCh) return -1;
   let depth = 0;
   let i = openIdx;
@@ -86,6 +98,61 @@ function findBalanced(text: string, openIdx: number, openCh: string, closeCh: st
     i += 1;
   }
   return -1;
+}
+
+export interface IncludeGraphics {
+  /** Offsets of the whole command in the text. */
+  from: number;
+  to: number;
+  /** `\includegraphics*` (the clipping variant). */
+  starred: boolean;
+  /** The optional argument without brackets (e.g. `width=0.5\linewidth`). */
+  options?: string;
+  /** The image target, trimmed. */
+  path: string;
+  /** Offsets of the trimmed target. */
+  pathFrom: number;
+  pathTo: number;
+}
+
+const INCLUDE_GRAPHICS_RE = /\\includegraphics(\*?)\s*(?:\[([^\]]*)\])?\s*\{([^}]*)\}/g;
+const GRAPHICS_PATH_RE = /\\graphicspath\s*\{((?:\s*\{[^}]*\}\s*)+)\}/g;
+
+/**
+ * Every uncommented `\includegraphics[*][options]{path}` in `text`, with offsets into `text`.
+ * The one `\includegraphics` parser: commented-out commands never count.
+ */
+export function findIncludeGraphics(text: string): IncludeGraphics[] {
+  const found: IncludeGraphics[] = [];
+  for (const match of blankCommentsInText(text).matchAll(INCLUDE_GRAPHICS_RE)) {
+    const rawPath = match[3]!;
+    const pathText = rawPath.trim();
+    if (!pathText) continue;
+    const to = match.index + match[0].length;
+    const pathFrom = to - 1 - rawPath.length + (rawPath.length - rawPath.trimStart().length);
+    found.push({
+      from: match.index,
+      to,
+      starred: match[1] === '*',
+      ...(match[2] !== undefined ? { options: match[2] } : {}),
+      path: pathText,
+      pathFrom,
+      pathTo: pathFrom + pathText.length,
+    });
+  }
+  return found;
+}
+
+/** The folders of every uncommented `\graphicspath{{a/}{b/}}` in `text`, trimmed, as written. */
+export function parseGraphicsPaths(text: string): string[] {
+  const dirs: string[] = [];
+  for (const match of blankCommentsInText(text).matchAll(GRAPHICS_PATH_RE)) {
+    for (const dir of match[1]!.matchAll(/\{([^}]*)\}/g)) {
+      const trimmed = dir[1]!.trim();
+      if (trimmed) dirs.push(trimmed);
+    }
+  }
+  return dirs;
 }
 
 /** The index of the first non-whitespace character at or after `pos`. */
@@ -240,20 +307,25 @@ export function parseBibtexEntries(
     const closeCh = openCh === '{' ? '}' : ')';
     const openIdx = atIdx + typeMatch[0].length - 1;
     const closeIdx = findBalanced(bibText, openIdx, openCh, closeCh);
-    if (closeIdx === -1) break;
+    if (closeIdx === -1) {
+      // An unbalanced entry: skip it and keep reading at the next `@`.
+      i = atIdx + 1;
+      continue;
+    }
 
     i = closeIdx + 1;
     if (entryType === 'comment' || entryType === 'preamble' || entryType === 'string') {
       continue;
     }
 
+    // `@misc{key}` (no fields) is an entry too.
     const inner = bibText.slice(openIdx + 1, closeIdx);
     const commaIdx = inner.indexOf(',');
-    if (commaIdx === -1) continue;
-    const key = inner.slice(0, commaIdx).trim();
+    const key = (commaIdx === -1 ? inner : inner.slice(0, commaIdx)).trim();
     if (!key) continue;
 
-    const fields = parseBibFields(inner.slice(commaIdx + 1));
+    const fields: Record<string, string> =
+      commaIdx === -1 ? {} : parseBibFields(inner.slice(commaIdx + 1));
     const author = fields.author ?? fields.editor ?? '';
     const venue =
       fields.booktitle ?? fields.journal ?? fields.organization ?? fields.publisher ?? '';

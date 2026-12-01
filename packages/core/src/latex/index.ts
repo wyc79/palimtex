@@ -1,6 +1,12 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { buildTexGraph, discoverRootTex, stripComments } from '../project/index.js';
+import {
+  PROJECT_SKIP_DIRS,
+  blankCommentsInText,
+  buildTexGraph,
+  discoverRootTex,
+  stripCommentsFromText,
+} from '../project/index.js';
 import { getProjectRootConfig } from '../project/roots.js';
 import { tokenizeInline } from '../source/inline.js';
 import { partition } from '../source/partition.js';
@@ -9,20 +15,12 @@ import {
   type LabelEntry,
   type LatexPackageInfo,
   type LatexProjectIndex,
+  findBalanced,
   parseBibtexEntries,
 } from './commands.js';
 import { toPosix } from '../util/paths.js';
 
 export * from './commands.js';
-
-const IGNORE_DIRS = new Set([
-  'palimtex',
-  '.git',
-  'node_modules',
-  'rendered_pdfs',
-  'rendered_main',
-  'rendered_supplementary',
-]);
 
 const AUTHOR_YEAR_STYLES = new Set([
   'apalike',
@@ -57,7 +55,7 @@ function walkBibFiles(projectRoot: string): string[] {
       return;
     }
     for (const entry of entries) {
-      if (IGNORE_DIRS.has(entry.name)) continue;
+      if (PROJECT_SKIP_DIRS.has(entry.name)) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(full);
@@ -109,10 +107,7 @@ export function detectLatexPackages(
   }
 
   for (const f of texFiles) {
-    const uncommented = f.text
-      .split(/\r?\n/)
-      .map((line) => stripComments(line))
-      .join('\n');
+    const uncommented = stripCommentsFromText(f.text);
 
     const pkgRe = /\\usepackage(?:\s*\[([^\]]*)\])?\s*\{([^}]+)\}/g;
     let m: RegExpExecArray | null;
@@ -275,19 +270,14 @@ function classifyLabelKind(key: string, blockKind: string, envName?: string): La
 function extractBalancedCmdArg(raw: string, command: string): string | null {
   const m = new RegExp(`\\\\${command}\\*?\\s*\\{`).exec(raw);
   if (!m) return null;
-  let i = m.index + m[0].length;
-  const start = i;
-  let depth = 1;
-  while (i < raw.length && depth > 0) {
-    if (raw[i] === '\\') {
-      i += 2;
-      continue;
-    }
-    if (raw[i] === '{') depth += 1;
-    else if (raw[i] === '}') depth -= 1;
-    if (depth > 0) i += 1;
-  }
-  return depth === 0 ? raw.slice(start, i).replace(/\s+/g, ' ').trim() : null;
+  const open = m.index + m[0].length - 1;
+  const close = findBalanced(raw, open, '{', '}');
+  return close === -1
+    ? null
+    : raw
+        .slice(open + 1, close)
+        .replace(/\s+/g, ' ')
+        .trim();
 }
 
 /**
@@ -341,7 +331,8 @@ export function discoverProjectLabels(projectRoot: string, explicitRootTex?: str
       // Also scan nested \label{...} inside floats/equations if not surfaced at top inline level
       const nestedRe = /\\label\s*\{([^}]+)\}/g;
       let nm: RegExpExecArray | null;
-      while ((nm = nestedRe.exec(stripComments(block.raw))) !== null) {
+      const uncommentedBlock = blankCommentsInText(block.raw);
+      while ((nm = nestedRe.exec(uncommentedBlock)) !== null) {
         const key = nm[1]!.trim();
         if (!key || foundInBlock.has(key)) continue;
         foundInBlock.add(key);

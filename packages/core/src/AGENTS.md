@@ -12,11 +12,11 @@ PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/` (
 ## What is where
 
 - `index.ts`: Node entry; `SCHEMA_VERSION`, `EXIT_CODES`, `ok` and `fail` envelopes; re-exports every module below
-- `browser.ts`: browser entry (`@palimtex/core/browser`) for webviews; source ops, PDF text utils, LaTeX command parsers, `stripComments`, `isHighlightComment`, `isActionableComment`
+- `browser.ts`: browser entry (`@palimtex/core/browser`) for webviews; source ops, PDF text utils, LaTeX command parsers, the comment strippers, `isHighlightComment`, `isActionableComment`
 - `events/index.ts`: hash-chained event log (single or per-user streams), lock, state projection, IDs; `readEvents`, `verifyChain`, `withEventLock`, `transact`, `projectState`, `createInitialState`, `nextId`, `resolveHistoryMode`, `LockError`, `EventLogError`
-- `project/index.ts`: project root and root-file discovery, include graph, config, init; `findProjectRoot`, `discoverRootTex`, `buildTexGraph`, `initProject`, `readProjectConfig`, `ensureProjectIdentity`, `consolidateNestedPalimtex`, `ProjectError`
-- `project/roots.ts`: main and supplement root documents in config; `scanRootCandidates`, `listProjectRoots`, `getProjectRootConfig`, `setProjectRoots`, `updateProjectRoot`, `isBackupLikeDir`
-- `project/strip-comments.ts`: `stripComments` (drop a line's unescaped `%` comment)
+- `project/index.ts`: project root and root-file discovery, include graph, config, init; `findProjectRoot`, `discoverRootTex`, `buildTexGraph`, `initProject`, `readProjectConfig`, `ensureProjectIdentity`, `consolidateNestedPalimtex`, `ProjectError`, `PROJECT_SKIP_DIRS` (folders every project walk skips)
+- `project/roots.ts`: main and supplement root documents in config, and the one resolver of a file's root document (`findRootTexForFile`: configured roots, then `% !TEX root`, then heuristics); `scanRootCandidates`, `listProjectRoots`, `getProjectRootConfig`, `setProjectRoots`, `updateProjectRoot`, `isBackupLikeDir`, `hasDocumentClass`, `texRootMagicComment`
+- `project/strip-comments.ts`: browser-safe `%` comment removal; `stripComments` (one line), `stripCommentsFromText` (whole file or block), `blankCommentsInText` (keeps offsets)
 - `source/index.ts`: re-exports the three browser-safe modules below
 - `source/partition.ts`: lossless contiguous block scanner; `partition`, `Block`, `BlockKind`
 - `source/inline.ts`: lossless inline tokenizer (math, cite, ref, label, format, macro, escape, comment); `tokenizeInline`
@@ -28,10 +28,10 @@ PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/` (
 - `sessions/index.ts`: isolated agent staging copies captured as revision batches; `startSession`, `getSessionStatus`, `captureSession`, `discardSession`, `SessionError`
 - `snapshots/index.ts`: stored source snapshots and build-input inventories; `captureSourceSnapshot`, `getSourceSnapshot`, `readSnapshotSource`, `computeBuildInputInventory`, `computeSourceSnapshotIdentity`
 - `history/index.ts`: history search and agent context bundles; `searchHistory`, `getHistoryItem`, `buildContextBundle`, `getHistoricalSourceContext`, `validateHistoricalReplacement`, `wrapUntrustedData`, `extractKeywords`
-- `latex/commands.ts`: pure BibTeX, cite and ref parsing, formatting, search; `parseBibtexEntries`, `parseCitationCommand`, `formatCitationCommand`, `parseReferenceCommand`, `formatReferenceCommand`, `formatCitationDisplay`, `searchBibEntries`, `searchLabelEntries`, `skipWs`
+- `latex/commands.ts`: pure (browser-safe) LaTeX and BibTeX parsing, formatting, search; the one balanced-delimiter scanner `findBalanced`, `findIncludeGraphics`, `parseGraphicsPaths`, `parseBibtexEntries`, `parseCitationCommand`, `formatCitationCommand`, `parseReferenceCommand`, `formatReferenceCommand`, `formatCitationDisplay`, `searchBibEntries`, `searchLabelEntries`, `skipWs`
 - `latex/index.ts`: project-wide bibliography, label and package index; `buildLatexProjectIndex`, `discoverProjectBibliography`, `discoverProjectLabels`, `detectLatexPackages`, `graphicsTargetMatches`
 - `latex/connect-bib.ts`: `connectBibliographyFiles` (proposes the bibliography command edit, records bib files on a root)
-- `verify/index.ts`: deterministic checks (cite, ref, asset, malformed) and canonical, proposed and redline shadow compiles; `verifyProject`, `renderPdf`, `renderPdfAsync`, `findRootTexForFile`, `detectLatexEngine`, `sanitizeLatexArgs`
+- `verify/index.ts`: deterministic checks (cite, ref, asset, malformed) and canonical, proposed and redline shadow compiles; `verifyProject`, `renderPdf`, `renderPdfAsync`, `detectLatexEngine`, `sanitizeLatexArgs`
 - `verify/latex-runner.ts`: runs latexmk, falling back to direct engine passes; `runLatexCompileSync`, `runLatexCompile`
 - `util/hash.ts`: `sha256` (Node crypto)
 - `util/sha256-pure.ts`: `sha256Pure`, SHA-256 without Node built-ins, for browser-safe code

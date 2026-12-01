@@ -1,11 +1,11 @@
 import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { findIncludeGraphics } from '@palimtex/core/browser';
 import {
   expandPreviewMacros,
   extractBalancedCommandArg,
   extractBalancedCommandArgSpan,
-  extractIncludeGraphicsPaths,
   parseLatexTable,
   prepareKatexLatex,
   projectLatexToDoc,
@@ -51,7 +51,7 @@ describe('math, figure, and table preview helpers', () => {
       '\\end{figure*}',
     ].join('\n');
 
-    expect(extractIncludeGraphicsPaths(tex)).toEqual([
+    expect(findIncludeGraphics(tex).map((include) => include.path)).toEqual([
       'figures/panel_a.png',
       'figures/panel_b.png',
     ]);

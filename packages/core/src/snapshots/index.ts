@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { buildTexGraph, discoverRootTex } from '../project/index.js';
+import { PROJECT_SKIP_DIRS, buildTexGraph, discoverRootTex } from '../project/index.js';
+import { findIncludeGraphics } from '../latex/commands.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { isContained, toPosix } from '../util/paths.js';
@@ -29,14 +30,6 @@ const LOCAL_SUPPORT_EXTENSIONS = new Set([
   '.bbx',
   '.cbx',
   '.lbx',
-]);
-const SKIP_FALLBACK_DIRS = new Set([
-  '.git',
-  'node_modules',
-  'palimtex',
-  'rendered_pdfs',
-  'rendered_main',
-  'rendered_supplementary',
 ]);
 const GRAPHIC_EXTENSIONS = ['', '.pdf', '.png', '.jpg', '.jpeg', '.eps', '.svg'];
 const TRANSIENT_INPUT_SUFFIXES = [
@@ -166,7 +159,7 @@ function walkLocalSupportFiles(root: string, relativeDir = ''): string[] {
   const absoluteDir = path.join(root, relativeDir);
   const files: string[] = [];
   for (const entry of fs.readdirSync(absoluteDir, { withFileTypes: true })) {
-    if (relativeDir === '' && entry.isDirectory() && SKIP_FALLBACK_DIRS.has(entry.name)) continue;
+    if (relativeDir === '' && entry.isDirectory() && PROJECT_SKIP_DIRS.has(entry.name)) continue;
     const relativePath = path.join(relativeDir, entry.name);
     if (entry.isDirectory()) {
       files.push(...walkLocalSupportFiles(root, relativePath));
@@ -186,14 +179,11 @@ function discoverGraphicInputs(
   graphicsPaths: string[],
 ): string[] {
   const found = new Set<string>();
-  const command = /\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}/g;
   for (const texPath of texPaths) {
     const absoluteTex = path.join(compileRoot, texPath);
     if (!fs.existsSync(absoluteTex)) continue;
     const source = fs.readFileSync(absoluteTex, 'utf8');
-    for (const match of source.matchAll(command)) {
-      const target = match[1]?.trim();
-      if (!target) continue;
+    for (const { path: target } of findIncludeGraphics(source)) {
       const bases = [path.dirname(absoluteTex), compileRoot];
       for (const graphicsPath of graphicsPaths) {
         bases.push(path.resolve(compileRoot, graphicsPath));

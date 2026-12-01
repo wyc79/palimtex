@@ -12,6 +12,7 @@ import {
   proposeRevisions,
   readCurrentState,
   rejectRevision,
+  setProjectRoots,
   sha256,
   stageAsset,
 } from '@palimtex/core';
@@ -178,6 +179,46 @@ describe('figure insertion and asset transactions (T2.5)', () => {
     const pdfFallbackText = '\\includegraphics{figures/results.pdf}\n';
     const pdfMap = resolveDocumentImageFiles(dir, resultsAbs, pdfFallbackText);
     expect(pdfMap['figures/results.pdf']).toBe(path.join(dir, 'figures', 'results.png'));
+  });
+
+  it('reads every folder of a \\graphicspath with several entries', () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-gpath-'));
+    tempDirs.push(ws);
+    fs.mkdirSync(path.join(ws, 'notes', 'diagrams'), { recursive: true });
+    fs.writeFileSync(path.join(ws, 'notes', 'diagrams', 'flow.png'), PNG_BYTES);
+    const draftAbs = path.join(ws, 'notes', 'draft.tex');
+    const text = '\\graphicspath{{charts/}{diagrams/}}\n\\includegraphics{flow}\n';
+    fs.writeFileSync(draftAbs, text);
+    expect(resolveDocumentImageFiles(ws, draftAbs, text)).toEqual({
+      flow: path.join(ws, 'notes', 'diagrams', 'flow.png'),
+    });
+  });
+
+  it("uses the supplement's own \\graphicspath for a file the supplement includes", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-supp-gpath-'));
+    tempDirs.push(ws);
+    const doc = (preamble: string, body: string) =>
+      `\\documentclass{article}\n${preamble}\n\\begin{document}\n${body}\n\\end{document}\n`;
+    fs.mkdirSync(path.join(ws, 'figures'));
+    fs.mkdirSync(path.join(ws, 'supp', 'plots'), { recursive: true });
+    fs.writeFileSync(path.join(ws, 'main.tex'), doc('\\graphicspath{{figures/}}', 'Main.'));
+    fs.writeFileSync(
+      path.join(ws, 'supp', 'supplement.tex'),
+      doc('\\graphicspath{{plots/}}', '\\input{body}'),
+    );
+    const bodyAbs = path.join(ws, 'supp', 'body.tex');
+    const bodyText = '\\includegraphics{tide}\n';
+    fs.writeFileSync(bodyAbs, bodyText);
+    fs.writeFileSync(path.join(ws, 'supp', 'plots', 'tide.png'), PNG_BYTES);
+    initProject(ws, { rootTex: 'main.tex' });
+    setProjectRoots(ws, [
+      { path: 'main.tex', role: 'main' },
+      { path: 'supp/supplement.tex', role: 'supplement' },
+    ]);
+    expect(resolveDocumentImageFiles(ws, bodyAbs, bodyText)).toEqual({
+      tide: path.join(ws, 'supp', 'plots', 'tide.png'),
+    });
+    expect(listProjectImages(ws)).toContain('supp/plots/tide.png');
   });
 
   it('resolves \\input-ed tabular files relative to compile root while ignoring non-table inputs', () => {

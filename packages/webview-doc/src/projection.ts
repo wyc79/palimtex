@@ -4,6 +4,7 @@ import {
   type InlineToken,
   type SourceOp,
   type SourceOpKind,
+  findIncludeGraphics,
   makeOp,
   partition,
   tokenizeInline,
@@ -309,18 +310,16 @@ function projectFigure(block: Block, blockId: string): PMNode | null {
     return null;
   }
   const { content } = trimTrailingEol(block.raw);
-  const graphicsMatches = [
-    ...content.matchAll(/\\includegraphics(?:\s*\[([^\]]*)\])?\s*\{([^}]+)\}/g),
-  ];
-  if (graphicsMatches.length !== 1) return null;
+  // One image the card can rewrite: a starred (clipping) image stays raw LaTeX.
+  const graphics = findIncludeGraphics(content);
+  if (graphics.length !== 1 || graphics[0]!.starred) return null;
 
-  const gfx = graphicsMatches[0]!;
+  const gfx = graphics[0]!;
   const placementMatch = content.match(/\\begin\{figure\*?\}\s*\[([^\]]*)\]/);
   const placement = placementMatch?.[1]?.trim() ?? 't';
-  const opts = gfx[1] ?? '';
-  const widthMatch = opts.match(/width\s*=\s*([^,\]]+)/);
+  const widthMatch = (gfx.options ?? '').match(/width\s*=\s*([^,\]]+)/);
   const width = widthMatch?.[1]?.trim() ?? '\\linewidth';
-  const imageRelPath = gfx[2]!.trim();
+  const imageRelPath = gfx.path;
 
   const caption = extractBalancedCommandArg(content, 'caption') ?? '';
   const label = extractBalancedCommandArg(content, 'label') ?? '';
@@ -445,13 +444,13 @@ export function serializeBlockNode(node: PMNode): string {
       const raw = String(node.attrs.rawLatex ?? '');
       if (raw.length > 0) {
         // Check whether editable fields match rawLatex; if unchanged, return verbatim rawLatex.
-        const imgMatch = raw.match(/\\includegraphics(?:\s*\[([^\]]*)\])?\s*\{([^}]+)\}/);
+        const image = findIncludeGraphics(raw)[0];
         const capVal = extractBalancedCommandArg(raw, 'caption') ?? '';
         const lblVal = extractBalancedCommandArg(raw, 'label') ?? '';
         const plcMatch = raw.match(/\\begin\{figure\*?\}\s*\[([^\]]*)\]/);
-        const curWidthMatch = imgMatch?.[1]?.match(/width\s*=\s*([^,\]]+)/);
+        const curWidthMatch = image?.options?.match(/width\s*=\s*([^,\]]+)/);
         const same =
-          (imgMatch?.[2]?.trim() ?? '') === String(node.attrs.imageRelPath ?? '') &&
+          (image?.path ?? '') === String(node.attrs.imageRelPath ?? '') &&
           capVal === String(node.attrs.caption ?? '') &&
           lblVal === String(node.attrs.label ?? '') &&
           (plcMatch?.[1]?.trim() ?? 't') === String(node.attrs.placement ?? 't') &&
