@@ -177,6 +177,7 @@ export {
   captureDocumentVersion,
   checkpointDocuments,
   checkpointFromBuild,
+  checkpointNameProblem,
   createCheckpoint,
   deleteCheckpoint,
   describeAutomaticCheckpoint,

@@ -17,7 +17,7 @@
     <script type="module" src="webview-pdf.js"></script>
     <script type="module">
       // PDF View History with daily text versions (text versions A1): each day's version of the
-      // document is listed with "Rebuild this version". Invented project content only.
+      // document is listed with "Rebuild this version"; and checkpoints (A2). Invented content only.
       await wait(200);
       const buf = new Uint8Array(await (await fetch('scenario.pdf')).arrayBuffer());
       let bin = '';
@@ -139,6 +139,127 @@
           );
           button(banner, 'Open Latest PDF').click();
           check(posted('pdf.openLatest').length === 1, 'no openLatest');
+        },
+      );
+
+      // Checkpoints (text versions A2): named versions with their text, figures and Original PDF.
+      const checkpointState = (mode = 'canonical') => ({
+        type: 'pdf.versionState',
+        enabled: true,
+        mode,
+        followLatest: true,
+        displayedBuildId: 'BLD-0003',
+        builds: [
+          build('BLD-0003', '2026-11-30T09:00:00.000Z', { isLatest: true, buildType: mode }),
+          build('BLD-0002', '2026-11-29T09:00:00.000Z', {
+            buildType: mode,
+            protectedBy: ['checkpoint', 'recent_retention'],
+          }),
+        ],
+        textVersions: [],
+        checkpoints: [
+          {
+            checkpointId: 'CKP-002',
+            name: 'Automatic: as left on 2026-11-20 (back after 10 days)',
+            kind: 'automatic',
+            createdAt: new Date().toISOString(),
+            snapshotId: `SRC-${'d'.repeat(64)}`,
+            pdf: 'pending',
+          },
+          {
+            checkpointId: 'CKP-001',
+            name: 'Sent to co-authors',
+            note: 'Round one',
+            kind: 'manual',
+            createdAt: '2026-11-29T09:30:00.000Z',
+            snapshotId: `SRC-${'e'.repeat(64)}`,
+            buildId: 'BLD-0002',
+            pdf: 'ready',
+          },
+        ],
+      });
+      const checkpointRows = () => [...panel().querySelectorAll('.ptx-pdf-checkpoint')];
+      // Build rows, newest first (BLD-0003, then BLD-0002).
+      const buildRow = (buildId) =>
+        [...panel().querySelectorAll('.ptx-pdf-history-row')].filter(
+          (row) =>
+            !row.classList.contains('ptx-pdf-checkpoint') &&
+            !row.classList.contains('ptx-pdf-text-version'),
+        )[buildId === 'BLD-0003' ? 0 : 1];
+
+      scenario(
+        'checkpoints v1: History lists the document’s checkpoints, newest first, with Automatic and what their PDF is',
+        async () => {
+          window.postMessage(checkpointState(), '*');
+          await wait(50);
+          if (panel().style.display !== 'flex') historyButton().click();
+          const heading = [...panel().querySelectorAll('.ptx-pdf-history-date')].find(
+            (el) => el.textContent === 'Checkpoints',
+          );
+          check(heading, 'no Checkpoints heading');
+          const rows = checkpointRows();
+          const names = rows.map(
+            (row) => row.querySelector('.ptx-pdf-checkpoint-name')?.textContent,
+          );
+          check(
+            names.join('|') ===
+              'Automatic: as left on 2026-11-20 (back after 10 days)|Sent to co-authors',
+            names.join('|'),
+          );
+          check(rows[0].textContent.includes('Automatic'), 'no Automatic badge');
+          check(rows[0].textContent.includes('Building its PDF…'), rows[0].textContent);
+          check(rows[1].title === 'Sent to co-authors\nRound one', `title: ${rows[1].title}`);
+          check(
+            rows.every((row) => button(row, 'Rebuild this version')),
+            'a checkpoint without Rebuild this version',
+          );
+          // The build kept as a checkpoint's PDF is marked in the build list.
+          check(buildRow('BLD-0002')?.textContent.includes('Checkpoint'), 'no Checkpoint badge');
+        },
+      );
+
+      scenario(
+        'checkpoints v2: a checkpoint with a PDF opens it; Rebuild this version asks for that checkpoint’s text',
+        async () => {
+          clearPosted();
+          checkpointRows()[1].click();
+          check(posted('pdf.openBuild')[0]?.buildId === 'BLD-0002', 'did not open its PDF');
+          check(panel().style.display === 'none', 'History stayed open');
+          historyButton().click();
+          clearPosted();
+          checkpointRows()[0].click();
+          check(posted('pdf.openBuild').length === 0, 'opened a checkpoint without a PDF');
+          button(checkpointRows()[0], 'Rebuild this version').click();
+          const [msg] = posted('pdf.rebuildVersion');
+          check(
+            msg?.snapshotId === `SRC-${'d'.repeat(64)}` && msg.checkpointId === 'CKP-002',
+            JSON.stringify(msg),
+          );
+        },
+      );
+
+      scenario(
+        'checkpoints v3: Save as checkpoint on an Original build asks the host; not on a checkpoint’s PDF, nor in Proposed',
+        async () => {
+          clearPosted();
+          window.postMessage(checkpointState(), '*');
+          await wait(50);
+          historyButton().click();
+          check(!button(buildRow('BLD-0002'), 'Save as checkpoint'), 'offered on a checkpoint PDF');
+          button(buildRow('BLD-0003'), 'Save as checkpoint').click();
+          check(
+            posted('pdf.saveBuildAsCheckpoint')[0]?.buildId === 'BLD-0003',
+            JSON.stringify(posted('pdf.saveBuildAsCheckpoint')),
+          );
+          check(posted('pdf.openBuild').length === 0, 'the click also opened the build');
+          window.postMessage(checkpointState('proposed'), '*');
+          await wait(50);
+          check(
+            ![...panel().querySelectorAll('button')].some(
+              (b) => b.textContent === 'Save as checkpoint',
+            ),
+            'offered on a Proposed build',
+          );
         },
       );
 

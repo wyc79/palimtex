@@ -1,5 +1,10 @@
 import { plural } from '@palimtex/core/browser';
-import type { PdfHistoryBuild, PdfTextVersion, PdfVersionStatus } from './protocol.js';
+import type {
+  PdfCheckpoint,
+  PdfHistoryBuild,
+  PdfTextVersion,
+  PdfVersionStatus,
+} from './protocol.js';
 
 export interface PdfHistoryRow {
   buildId: string;
@@ -8,6 +13,8 @@ export interface PdfHistoryRow {
   annotationLabel?: string;
   protectionTitle?: string;
   pinned: boolean;
+  /** The PDF of a checkpoint (kept until the checkpoint is deleted). */
+  checkpoint: boolean;
   /** False when the archived PDF is missing, corrupt, or removed by cleanup. */
   openable: boolean;
 }
@@ -54,6 +61,8 @@ function toRow(build: PdfHistoryBuild): PdfHistoryRow {
   const badges = [build.isLatest ? 'Latest' : 'Archived'];
   if (build.rebuiltFrom) badges.push('Rebuilt');
   if (build.pinned) badges.push('Pinned');
+  const checkpoint = build.protectedBy.includes('checkpoint');
+  if (checkpoint) badges.push('Checkpoint');
   const relationships = build.protectedBy
     .map((kind) => RELATIONSHIP_PROTECTION[kind])
     .filter((label): label is string => Boolean(label));
@@ -82,6 +91,7 @@ function toRow(build: PdfHistoryBuild): PdfHistoryRow {
         }
       : {}),
     pinned: build.pinned,
+    checkpoint,
     openable: build.availability === 'available',
   };
 }
@@ -124,10 +134,8 @@ export function textVersionRows(
   now: string | Date,
 ): PdfTextVersionRow[] {
   const at = new Date(now);
-  const day = (date: Date) =>
-    `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-  const today = day(at);
-  const yesterday = day(new Date(at.getFullYear(), at.getMonth(), at.getDate() - 1));
+  const today = localDay(at);
+  const yesterday = localDay(new Date(at.getFullYear(), at.getMonth(), at.getDate() - 1));
   return [...versions]
     .sort((a, b) => b.date.localeCompare(a.date))
     .map((version) => ({
@@ -136,6 +144,62 @@ export function textVersionRows(
       label:
         version.date === today ? 'Today' : version.date === yesterday ? 'Yesterday' : version.date,
     }));
+}
+
+export interface PdfCheckpointRow {
+  checkpointId: string;
+  name: string;
+  /** Today, Yesterday, or the local day it was made. */
+  dayLabel: string;
+  badges: string[];
+  /** Why there is no PDF to open yet ('' when there is one). */
+  pdfLabel: string;
+  /** Its Original PDF can be opened. */
+  openable: boolean;
+  buildId?: string;
+  snapshotId: string;
+  /** Its name and note. */
+  title: string;
+}
+
+const PDF_LABELS: Record<PdfCheckpoint['pdf'], string> = {
+  ready: '',
+  pending: 'Building its PDF…',
+  failed: 'Its PDF could not be built',
+  missing: 'Its PDF is missing',
+};
+
+function localDay(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+/** The document's checkpoints as History lists them, newest first. */
+export function checkpointRows(
+  checkpoints: readonly PdfCheckpoint[],
+  now: string | Date,
+): PdfCheckpointRow[] {
+  const at = new Date(now);
+  const today = localDay(at);
+  const yesterday = localDay(new Date(at.getFullYear(), at.getMonth(), at.getDate() - 1));
+  return [...checkpoints]
+    .sort(
+      (a, b) =>
+        b.createdAt.localeCompare(a.createdAt) || b.checkpointId.localeCompare(a.checkpointId),
+    )
+    .map((checkpoint) => {
+      const day = localDay(new Date(checkpoint.createdAt));
+      return {
+        checkpointId: checkpoint.checkpointId,
+        name: checkpoint.name,
+        dayLabel: day === today ? 'Today' : day === yesterday ? 'Yesterday' : day,
+        badges: checkpoint.kind === 'automatic' ? ['Automatic'] : [],
+        pdfLabel: PDF_LABELS[checkpoint.pdf],
+        openable: checkpoint.pdf === 'ready' && Boolean(checkpoint.buildId),
+        ...(checkpoint.buildId ? { buildId: checkpoint.buildId } : {}),
+        snapshotId: checkpoint.snapshotId,
+        title: [checkpoint.name, checkpoint.note].filter(Boolean).join('\n'),
+      };
+    });
 }
 
 /**

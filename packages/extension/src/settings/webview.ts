@@ -1,6 +1,7 @@
 import './styles.css';
 import { formatBytes, plural } from '@palimtex/core/browser';
 import type {
+  CheckpointSettingKey,
   DocumentRoleChoice,
   PdfHistoryChoice,
   SettingsHostToWebviewMessage,
@@ -166,15 +167,19 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     );
   };
 
+  const number = (
+    key: 'recentBuilds' | 'dailyTextVersionDays',
+    value: number,
+  ): HTMLInputElement => {
+    const input = el('input', { type: 'number', min: '0', step: '1', value: String(value) });
+    input.addEventListener('change', () =>
+      send({ type: 'settings.archive', key, value: Number(input.value) }),
+    );
+    return input;
+  };
+
   const archiveGroup = (state: SettingsState): HTMLElement => {
     const { archive } = state;
-    const number = (key: 'recentBuilds' | 'dailyTextVersionDays', value: number) => {
-      const input = el('input', { type: 'number', min: '0', step: '1', value: String(value) });
-      input.addEventListener('change', () =>
-        send({ type: 'settings.archive', key, value: Number(input.value) }),
-      );
-      return input;
-    };
     const cleanUp = el('button', { type: 'button', textContent: 'Clean Up Now' });
     cleanUp.disabled = archive.removableBuilds === 0;
     cleanUp.addEventListener('click', () => send({ type: 'settings.cleanUpNow' }));
@@ -188,12 +193,6 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         'Per document. Identical rebuilds count once.',
       ),
       field(
-        'Daily text versions (days)',
-        number('dailyTextVersionDays', archive.dailyTextVersionDays),
-        "Keeps each document's text and figures as they were at the end of each day you edited " +
-          'it, for this many days. Rebuild any of them from PDF View’s History.',
-      ),
-      field(
         'Cleanup',
         select(
           [
@@ -204,7 +203,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
           'Cleanup',
           (value) => send({ type: 'settings.archive', key: 'cleanup', value }),
         ),
-        'Never removed: the latest PDF, pinned PDFs, PDFs open in a viewer, and PDFs linked to comments or suggestions.',
+        'Never removed: the latest PDF, pinned PDFs, PDFs open in a viewer, PDFs of checkpoints, and PDFs linked to comments or suggestions.',
       ),
       el(
         'div',
@@ -219,6 +218,141 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         }),
         cleanUp,
       ),
+    );
+  };
+
+  const PDF_NOTES: Record<string, string> = {
+    pending: ' (PDF being built)',
+    failed: ' (PDF could not be built)',
+    missing: ' (PDF missing)',
+  };
+
+  const checkpointRow = (checkpoint: SettingsState['checkpoints']['list'][number]) => {
+    const name = el('input', { type: 'text', value: checkpoint.name });
+    name.setAttribute('aria-label', `Name of ${checkpoint.checkpointId}`);
+    name.addEventListener('change', () => {
+      const next = name.value.trim();
+      if (!next || next === checkpoint.name) {
+        name.value = checkpoint.name;
+        return;
+      }
+      send({
+        type: 'settings.renameCheckpoint',
+        checkpointId: checkpoint.checkpointId,
+        name: next,
+      });
+    });
+    const nameCell = el('td', { className: 'ptx-checkpoint-name' }, name);
+    if (checkpoint.kind === 'automatic') {
+      nameCell.append(
+        el('span', {
+          className: 'ptx-badge',
+          textContent: 'Automatic',
+          title:
+            'Removed when there are more automatic checkpoints than you keep, unless you Keep it',
+        }),
+      );
+    }
+    if (checkpoint.note)
+      nameCell.append(el('div', { className: 'ptx-hint', textContent: checkpoint.note }));
+    const saved = new Date(checkpoint.createdAt);
+    const documents = el(
+      'td',
+      { className: 'ptx-path' },
+      ...checkpoint.documents.map((doc) =>
+        el('div', {}, el('code', { textContent: doc.rootTex }), PDF_NOTES[doc.pdf] ?? ''),
+      ),
+    );
+    const actions = el('td', { className: 'ptx-checkpoint-actions' });
+    if (checkpoint.kind === 'automatic') {
+      const keep = el('button', {
+        type: 'button',
+        textContent: 'Keep',
+        title: 'Keep it as your own: never removed automatically',
+      });
+      keep.addEventListener('click', () =>
+        send({ type: 'settings.keepCheckpoint', checkpointId: checkpoint.checkpointId }),
+      );
+      actions.append(keep);
+    }
+    const remove = el('button', { type: 'button', textContent: 'Delete' });
+    remove.addEventListener('click', () =>
+      send({ type: 'settings.deleteCheckpoint', checkpointId: checkpoint.checkpointId }),
+    );
+    actions.append(remove);
+    return el(
+      'tr',
+      {},
+      nameCell,
+      el('td', { textContent: saved.toLocaleString(), title: checkpoint.createdAt }),
+      documents,
+      actions,
+    );
+  };
+
+  const textVersionsGroup = (state: SettingsState): HTMLElement => {
+    const { checkpoints } = state;
+    const setting = (key: CheckpointSettingKey, value: number, min: number) => {
+      const input = el('input', {
+        type: 'number',
+        min: String(min),
+        step: '1',
+        value: String(value),
+      });
+      input.addEventListener('change', () =>
+        send({ type: 'settings.checkpointSetting', key, value: Number(input.value) }),
+      );
+      return input;
+    };
+    const list =
+      checkpoints.list.length > 0
+        ? el(
+            'table',
+            { className: 'ptx-checkpoints' },
+            el(
+              'thead',
+              {},
+              el(
+                'tr',
+                {},
+                ...['Checkpoint', 'Saved', 'Documents', ''].map((h) =>
+                  el('th', { textContent: h }),
+                ),
+              ),
+            ),
+            el('tbody', {}, ...checkpoints.list.map(checkpointRow)),
+          )
+        : el('p', {
+            className: 'ptx-hint',
+            textContent:
+              'No checkpoints yet. Add one with PalimTeX: Add Checkpoint… or with Save as checkpoint in PDF View’s History.',
+          });
+    return el(
+      'div',
+      {},
+      el('h3', { textContent: 'Text Versions' }),
+      field(
+        'Daily text versions (days)',
+        number('dailyTextVersionDays', state.archive.dailyTextVersionDays),
+        "Keeps each document's text and figures as they were at the end of each day you edited " +
+          'it, for this many days. Rebuild any of them from PDF View’s History.',
+      ),
+      field(
+        'Automatic checkpoint after (days away)',
+        setting('automaticAfterDays', checkpoints.automaticAfterDays, 0),
+        'When you come back after this many days without a new text version, the text as you left it is kept as a checkpoint, with its PDF. 0: never.',
+      ),
+      field(
+        'Automatic checkpoints to keep',
+        setting('automaticKept', checkpoints.automaticKept, 1),
+        'The oldest automatic checkpoint goes when there are more. One you rename or Keep is yours and stays.',
+      ),
+      el('p', {
+        className: 'ptx-hint',
+        textContent:
+          "Checkpoints keep every document's text, figures and Original PDF until you delete them.",
+      }),
+      list,
     );
   };
 
@@ -332,6 +466,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         documentsGroup(state),
         outputGroup(state),
         archiveGroup(state),
+        textVersionsGroup(state),
         fixedGroup(state),
       ),
       userSection(state),

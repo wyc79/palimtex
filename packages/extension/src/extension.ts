@@ -67,7 +67,7 @@ import {
 } from './root-documents.js';
 import { acceptBatchFromView, confirmBulkReview, startDictation } from './review-prompts.js';
 import { syncArchiveSettings } from './archive-settings.js';
-import { openSettingsPanel } from './settings/panel.js';
+import { openSettingsPanel, refreshSettingsPanel } from './settings/panel.js';
 import { EventLogTailer } from './event-watcher.js';
 import {
   insertFigureTransaction,
@@ -95,6 +95,7 @@ import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import { commentLocateTarget } from './sidebar/model.js';
 import { reconcileExternalTextChange, sourceOpsToLineColEdits } from './workspace-bridge.js';
 import { DailyTextVersionScheduler } from './text-versions.js';
+import { CheckpointService } from './checkpoints.js';
 
 /** The name used when `palimtex.authorName` is empty: the OS username. */
 function fallbackAuthorName(): string {
@@ -1146,6 +1147,15 @@ export function activate(context: vscode.ExtensionContext): void {
     resolveConfiguredHistoryMode,
     (root, candidates) => pickProjectRoots(root, candidates),
   );
+  // Checkpoints: the automatic return checkpoint on the first use of a set-up project this
+  // session, checkpoint PDFs built in the background, Add Checkpoint… and Save as checkpoint.
+  const checkpoints: CheckpointService = new CheckpointService({
+    runApart: (root, options) => pdfManager.buildManager.runApart(root, options),
+    onChanged: (root) => {
+      pdfManager.refreshHistory(root);
+      refreshSettingsPanel(root);
+    },
+  });
   const ensureInitialized = async (root: string): Promise<boolean> => {
     try {
       const ready = await initializationGate.ensure(root, async () => {
@@ -1161,7 +1171,10 @@ export function activate(context: vscode.ExtensionContext): void {
         if (action === 'Initialize Project') return 'initialize';
         return action === 'Not Now' ? 'not-now' : undefined;
       });
-      if (ready) prepareBuffers(root);
+      if (ready) {
+        prepareBuffers(root);
+        checkpoints.touch(root);
+      }
       return ready;
     } catch (error) {
       void vscode.window.showErrorMessage(
@@ -1193,6 +1206,9 @@ export function activate(context: vscode.ExtensionContext): void {
     // The review sidebar is the one list: a pin shows its card there.
     revealInSidebar: (root, card) => sidebarProvider.revealCard(root, card),
     onReaderNotesChanged: () => sidebarProvider.refresh(),
+    saveBuildAsCheckpoint: (root, buildId) =>
+      checkpoints.saveBuild(root, { kind: 'human', name: resolveAuthorName() }, buildId),
+    onCheckpointsChanged: (root) => refreshSettingsPanel(root),
   });
   provider.setPdfManager(pdfManager);
 
@@ -1343,6 +1359,8 @@ export function activate(context: vscode.ExtensionContext): void {
       const root = resolveProjectRootForUri(doc.uri);
       if (!hasProjectConfig(root)) return;
       resolveBufferRegistry(root).markClean(doc.uri.fsPath, doc.getText());
+      // The text as left is saved first, before this save's daily version.
+      checkpoints.touch(root);
       versionScheduler.saved(root);
     }),
     vscode.workspace.onDidCloseTextDocument((doc) => {
@@ -1389,6 +1407,11 @@ export function activate(context: vscode.ExtensionContext): void {
           `PalimTeX initialization failed: ${errorMessage(error)}`,
         );
       }
+    }),
+    vscode.commands.registerCommand('palimtex.addCheckpoint', async () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+      await checkpoints.addFromPalette(targetRoot, { kind: 'human', name: resolveAuthorName() });
     }),
     vscode.commands.registerCommand('palimtex.openSettings', async () => {
       await openSettingsForRoot(resolveActiveProjectRoot());
@@ -1610,6 +1633,13 @@ export function activate(context: vscode.ExtensionContext): void {
       provider.sendEditorCommandToActive('redo');
     }),
   );
+
+  // Activation is the first PalimTeX use this session of the workspace's set-up projects (Q7:
+  // a folder without palimtex/config.json is never touched).
+  for (const folder of vscode.workspace.workspaceFolders ?? []) {
+    const root = findProjectRoot(folder.uri.fsPath, folder.uri.fsPath);
+    if (root) checkpoints.touch(root);
+  }
 }
 
 /** Taken after saves; pending versions are taken before the extension stops. */

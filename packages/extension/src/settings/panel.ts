@@ -6,13 +6,18 @@ import {
   type EventActor,
   ensureProjectIdentity,
   errorMessage,
+  deleteCheckpoint,
   getPdfArchiveStats,
+  keepCheckpoint,
+  listCheckpoints,
   listProjectRoots,
   planPdfArchiveCleanup,
   projectRenderDir,
   resolveHistoryMode,
   scanRootCandidates,
   setProjectRoots,
+  renameCheckpoint,
+  updateCheckpointSettings,
   updatePdfArchiveSettings,
   updateProjectRoot,
 } from '@palimtex/core';
@@ -50,6 +55,13 @@ const PERSONAL_CHOICES: Partial<Record<PersonalSettingKey, readonly string[]>> =
 };
 
 const openPanels = new Map<string, vscode.WebviewPanel>();
+/** Shows an open Settings page's state again (e.g. a checkpoint's PDF was built meanwhile). */
+const refreshers = new Map<string, () => void>();
+
+/** Show the Settings page of `projectRoot` again, if it is open. */
+export function refreshSettingsPanel(projectRoot: string): void {
+  refreshers.get(projectRoot)?.();
+}
 
 function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState {
   const roots = listProjectRoots(projectRoot);
@@ -80,6 +92,18 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       keptBytes: stats.bytes,
       removableBuilds: plan.eligibleBuilds.length,
       removableBytes: plan.eligibleBytes,
+    },
+    checkpoints: {
+      list: listCheckpoints(projectRoot).map((checkpoint) => ({
+        checkpointId: checkpoint.checkpointId,
+        name: checkpoint.name,
+        ...(checkpoint.note ? { note: checkpoint.note } : {}),
+        kind: checkpoint.kind,
+        createdAt: checkpoint.createdAt,
+        documents: checkpoint.documents.map((doc) => ({ rootTex: doc.rootTex, pdf: doc.pdf })),
+      })),
+      automaticAfterDays: config.checkpoints!.automaticAfterDays,
+      automaticKept: config.checkpoints!.automaticKept,
     },
     fixed: { historyMode: resolveHistoryMode(projectRoot), gitPolicy: config.gitPolicy },
     personal: {
@@ -135,8 +159,9 @@ async function followExplicitArchiveSetting(key: ArchiveSettingKey, value: unkno
 }
 
 /**
- * PalimTeX: Settings. One page for the project's settings (its documents, render folder and PDF
- * archive, saved in palimtex/config.json) and your own VS Code settings. Changes save at once.
+ * PalimTeX: Settings. One page for the project's settings (its documents, render folder, PDF
+ * archive and text versions with its checkpoints, saved in palimtex/config.json and the event log)
+ * and your own VS Code settings. Changes save at once.
  */
 export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps): void {
   const existing = openPanels.get(projectRoot);
@@ -229,6 +254,34 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
         await followExplicitArchiveSetting(msg.key, value);
         return;
       }
+      case 'settings.checkpointSetting':
+        updateCheckpointSettings(projectRoot, { [msg.key]: Number(msg.value) });
+        return;
+      case 'settings.renameCheckpoint':
+        renameCheckpoint(projectRoot, deps.resolveAuthor(), msg.checkpointId, msg.name);
+        return;
+      case 'settings.keepCheckpoint':
+        keepCheckpoint(projectRoot, deps.resolveAuthor(), msg.checkpointId);
+        return;
+      case 'settings.deleteCheckpoint': {
+        const checkpoint = listCheckpoints(projectRoot).find(
+          (item) => item.checkpointId === msg.checkpointId,
+        );
+        if (!checkpoint) return;
+        const answer = await vscode.window.showWarningMessage(
+          `Delete the checkpoint “${checkpoint.name}”?`,
+          {
+            modal: true,
+            detail:
+              'Its text versions and PDFs are removed at the next cleanup unless something else keeps them.',
+          },
+          'Delete',
+        );
+        if (answer !== 'Delete') return;
+        deleteCheckpoint(projectRoot, deps.resolveAuthor(), checkpoint.checkpointId);
+        notice = `Deleted the checkpoint “${checkpoint.name}”.`;
+        return;
+      }
       case 'settings.cleanUpNow':
         notice = (await cleanUpArchiveNow(projectRoot, deps.resolveAuthor(), 'settings'))?.notice;
         return;
@@ -273,8 +326,10 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
   const configSub = vscode.workspace.onDidChangeConfiguration((event) => {
     if (event.affectsConfiguration('palimtex')) post();
   });
+  refreshers.set(projectRoot, post);
   panel.onDidDispose(() => {
     openPanels.delete(projectRoot);
+    refreshers.delete(projectRoot);
     configSub.dispose();
   });
 }

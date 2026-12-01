@@ -172,6 +172,17 @@ function checkName(state: ProjectedState, raw: string, except?: string): string 
   return name;
 }
 
+/** Why `name` cannot name a new checkpoint (as `addCheckpoint` would refuse it), or undefined. */
+export function checkpointNameProblem(root: string, name: string): string | undefined {
+  try {
+    checkName(projectState(readEvents(path.resolve(root)).events), name);
+    return undefined;
+  } catch (error) {
+    if (error instanceof CheckpointError) return error.message;
+    throw error;
+  }
+}
+
 function pdfPathOf(root: string, build: PdfBuildRecord | undefined): string | undefined {
   if (!build?.artifacts.pdfRelPath || build.artifactLifecycle !== 'retained') return undefined;
   const absolute = fromProjectRel(root, build.artifacts.pdfRelPath);
@@ -657,7 +668,7 @@ export interface CheckpointPdfOutcome {
  */
 export async function buildCheckpointPdfs(
   root: string,
-  render: (options: RenderPdfOptions) => RenderPdfResult | Promise<RenderPdfResult>,
+  render: (options: RenderPdfOptions) => RenderPdfResult | PromiseLike<RenderPdfResult>,
   options: { checkpointId?: string; actor?: EventActor } = {},
 ): Promise<CheckpointPdfOutcome[]> {
   const absRoot = path.resolve(root);

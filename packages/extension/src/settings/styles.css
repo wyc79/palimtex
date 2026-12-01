@@ -69,22 +69,38 @@ code {
   border: 1px solid var(--vscode-inputValidation-infoBorder, #2563eb);
 }
 
-.ptx-documents {
+.ptx-documents,
+.ptx-checkpoints {
   border-collapse: collapse;
   width: 100%;
 }
 
-.ptx-documents th {
+.ptx-documents th,
+.ptx-checkpoints th {
   text-align: left;
   font-weight: 600;
   padding: 4px 8px;
   border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
 }
 
-.ptx-documents td {
+.ptx-documents td,
+.ptx-checkpoints td {
   padding: 6px 8px;
   vertical-align: top;
   border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.18));
+}
+
+.ptx-checkpoint-name input {
+  width: 100%;
+  min-width: 14em;
+}
+
+.ptx-checkpoint-actions {
+  white-space: nowrap;
+}
+
+.ptx-checkpoint-actions button + button {
+  margin-left: 6px;
 }
 
 .ptx-untracked .ptx-path code {

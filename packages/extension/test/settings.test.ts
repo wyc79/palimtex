@@ -8,14 +8,19 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  addCheckpoint,
   captureSourceSnapshot,
   createComment,
   ensureProjectIdentity,
   initProject,
+  listCheckpoints,
   listProjectRoots,
   planPdfArchiveCleanup,
   publishPdfBuild,
+  readEvents,
+  recordDailyTextVersions,
   setProjectRoots,
+  takeAutomaticCheckpoint,
 } from '@palimtex/core';
 import type { SettingsState, SettingsWebviewToHostMessage } from '../src/settings/protocol.js';
 
@@ -349,5 +354,84 @@ describe('PalimTeX Settings page', () => {
     );
     await send({ type: 'settings.openVsCodeSettings' });
     expect(ui.executed).toEqual(['workbench.action.openSettings']);
+  });
+});
+
+describe('Text Versions on the Settings page (text versions A2, decision 5)', () => {
+  const PERSON = { kind: 'human' as const, name: 'reviewer' };
+  const away = (days: number) => {
+    const at = new Date();
+    at.setDate(at.getDate() - days);
+    return at;
+  };
+
+  it('lists the checkpoints and saves the two automatic settings to the project', async () => {
+    const dir = project();
+    recordDailyTextVersions(dir, { now: away(10) });
+    fs.appendFileSync(path.join(dir, SUPP), '\n% revised since\n');
+    addCheckpoint(dir, PERSON, { name: 'Submitted', note: 'Version sent to the journal' });
+    takeAutomaticCheckpoint(dir);
+    const { state, send } = await open(dir);
+    expect(state().checkpoints).toMatchObject({ automaticAfterDays: 7, automaticKept: 3 });
+    expect(
+      state().checkpoints.list.map((cp) => [cp.checkpointId, cp.kind, cp.documents.length]),
+    ).toEqual([
+      ['CKP-002', 'automatic', 2],
+      ['CKP-001', 'manual', 2],
+    ]);
+    expect(state().checkpoints.list[1]).toMatchObject({
+      name: 'Submitted',
+      note: 'Version sent to the journal',
+      documents: [
+        { rootTex: MAIN, pdf: 'pending' },
+        { rootTex: SUPP, pdf: 'pending' },
+      ],
+    });
+
+    await send({ type: 'settings.checkpointSetting', key: 'automaticAfterDays', value: 14 });
+    await send({ type: 'settings.checkpointSetting', key: 'automaticKept', value: 5 });
+    expect(ensureProjectIdentity(dir).checkpoints).toEqual({
+      automaticAfterDays: 14,
+      automaticKept: 5,
+    });
+    await send({ type: 'settings.checkpointSetting', key: 'automaticKept', value: 0 });
+    expect(state().error).toBe('automaticKept must be a whole number, 1 or more');
+    expect(state().checkpoints.automaticKept).toBe(5);
+    expect(ui.config.has('automaticKept')).toBe(false);
+  });
+
+  it('renames, keeps and deletes checkpoints as the person, deleting only after asking', async () => {
+    const dir = project();
+    recordDailyTextVersions(dir, { now: away(10) });
+    fs.appendFileSync(path.join(dir, SUPP), '\n% revised since\n');
+    addCheckpoint(dir, PERSON, { name: 'Submitted' });
+    takeAutomaticCheckpoint(dir);
+    const { state, send } = await open(dir);
+
+    await send({ type: 'settings.keepCheckpoint', checkpointId: 'CKP-002' });
+    expect(state().checkpoints.list[0]).toMatchObject({ checkpointId: 'CKP-002', kind: 'manual' });
+    await send({
+      type: 'settings.renameCheckpoint',
+      checkpointId: 'CKP-002',
+      name: 'Back from the conference',
+    });
+    expect(state().checkpoints.list[0]!.name).toBe('Back from the conference');
+    await send({ type: 'settings.renameCheckpoint', checkpointId: 'CKP-002', name: 'Submitted' });
+    expect(state().error).toBe('The checkpoint CKP-001 is already named "Submitted".');
+
+    ui.warningAnswers.push(undefined);
+    await send({ type: 'settings.deleteCheckpoint', checkpointId: 'CKP-001' });
+    expect(listCheckpoints(dir)).toHaveLength(2);
+    expect(ui.warnings.at(-1)).toBe('Delete the checkpoint “Submitted”?');
+    ui.warningAnswers.push('Delete');
+    await send({ type: 'settings.deleteCheckpoint', checkpointId: 'CKP-001' });
+    expect(state().checkpoints.list.map((cp) => cp.checkpointId)).toEqual(['CKP-002']);
+    expect(state().notice).toBe('Deleted the checkpoint “Submitted”.');
+    const actors = readEvents(dir)
+      .events.filter((e) =>
+        ['checkpoint.kept', 'checkpoint.renamed', 'checkpoint.deleted'].includes(e.type),
+      )
+      .map((e) => e.actor);
+    expect(actors).toEqual([PERSON, PERSON, PERSON]);
   });
 });

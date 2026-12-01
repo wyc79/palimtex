@@ -7,7 +7,9 @@ import {
   type PdfBuildRecord,
   type PdfBuildType,
   type RenderPdfResult,
+  addCheckpoint,
   captureSourceSnapshot,
+  checkpointFromBuild,
   createComment,
   initProject,
   makeOp,
@@ -99,7 +101,11 @@ function resultFor(root: string, build: PdfBuildRecord): RenderPdfResult {
   };
 }
 
-function makeManager(root: string, runner: ShadowBuildRunner): PalimtexPdfViewManager {
+function makeManager(
+  root: string,
+  runner: ShadowBuildRunner,
+  extra: Partial<PdfViewHostCallbacks> = {},
+): PalimtexPdfViewManager {
   const manager = new PalimtexPdfViewManager(
     { extensionUri: vscode.Uri.file(path.join(root, 'ext')) } as unknown as vscode.ExtensionContext,
     {
@@ -109,6 +115,7 @@ function makeManager(root: string, runner: ShadowBuildRunner): PalimtexPdfViewMa
       onStateMutated: () => {},
       revealInDocumentView: async () => {},
       jumpToSourceOffset: async () => {},
+      ...extra,
     },
   );
   (manager.buildManager as unknown as { runner: ShadowBuildRunner }).runner = runner;
@@ -992,5 +999,118 @@ describe('daily text versions in PDF View History (text versions A1)', () => {
     await panel.send({ type: 'pdf.openLatest' });
     expect(panel.last('pdf.versionState').displayedBuildId).toBe(latest.buildId);
     expect(vscodeState.errors).toEqual([]);
+  });
+});
+
+describe('checkpoints in PDF View History (text versions A2)', () => {
+  /** Stands in for the build queue: a rebuild of the stored version asked for. */
+  const rebuildRunner =
+    (root: string, runs: RenderPdfOptions[]): ShadowBuildRunner =>
+    async (_projectRoot, opts) => {
+      runs.push(opts);
+      buildCounter += 1;
+      const pdfPath = path.join(root, 'compiled', `rebuild-${buildCounter}.pdf`);
+      fs.writeFileSync(pdfPath, `%PDF-1.4\n% rebuild ${buildCounter}\ntrailer\n<<>>\n%%EOF\n`);
+      const build = publishPdfBuild(
+        root,
+        { kind: 'system', name: 'test' },
+        {
+          rootTex: 'main.tex',
+          buildType: 'canonical',
+          compiledAt: new Date().toISOString(),
+          sourceSnapshotId: opts.fromVersion!.snapshotId,
+          sourceStateHash: `rebuilt-${buildCounter}`,
+          pdfPath,
+          rebuiltFrom: opts.fromVersion!,
+        },
+      );
+      return { ...resultFor(root, build), version: { ...opts.fromVersion!, currentFilesUsed: [] } };
+    };
+
+  it("lists the document's checkpoints; opens one's PDF and rebuilds one still without a PDF", async () => {
+    const root = makeProject();
+    const latest = publish(root, 'canonical', '2026-11-29T09:00:00.000Z');
+    // Same text as the latest build: that build is its PDF.
+    const sent = addCheckpoint(root, { kind: 'human', name: 'tester' }, { name: 'Sent out' });
+    fs.writeFileSync(
+      path.join(root, 'main.tex'),
+      '\\documentclass{article}\n\\begin{document}\nEdited text.\n\\end{document}\n',
+    );
+    const edited = addCheckpoint(root, { kind: 'human', name: 'tester' }, { name: 'Edited' });
+    const runs: RenderPdfOptions[] = [];
+    const changed: string[] = [];
+    const manager = makeManager(root, rebuildRunner(root, runs), {
+      onCheckpointsChanged: (projectRoot) => changed.push(projectRoot),
+    });
+    await manager.openRenderedPdf(root, resultFor(root, latest));
+    const panel = vscodeState.panels[0]!;
+    await panel.send({ type: 'pdf.ready' });
+    const state = panel.last('pdf.versionState');
+    expect(
+      state.checkpoints!.map((cp) => [cp.checkpointId, cp.name, cp.kind, cp.pdf, cp.buildId]),
+    ).toEqual([
+      ['CKP-002', 'Edited', 'manual', 'pending', undefined],
+      ['CKP-001', 'Sent out', 'manual', 'ready', latest.buildId],
+    ]);
+    expect(state.checkpoints![1]!.snapshotId).toBe(sent.documents[0]!.snapshotId);
+    expect(state.builds.find((b) => b.buildId === latest.buildId)!.protectedBy).toContain(
+      'checkpoint',
+    );
+
+    await panel.send({
+      type: 'pdf.rebuildVersion',
+      snapshotId: edited.documents[0]!.snapshotId,
+      checkpointId: 'CKP-002',
+    });
+    expect(runs).toEqual([
+      expect.objectContaining({
+        mode: 'canonical',
+        fromVersion: { snapshotId: edited.documents[0]!.snapshotId },
+      }),
+    ]);
+    expect(vscodeState.progress.at(-1)!.title).toBe(
+      'PalimTeX: Rebuilding the text version of checkpoint “Edited”...',
+    );
+    expect(vscodeState.infos.at(-1)).toBe(
+      'PalimTeX rebuilt the text version of checkpoint “Edited”.',
+    );
+    // The rebuild is that checkpoint's PDF now, and the banner names it.
+    const after = panel.last('pdf.versionState');
+    expect(after.checkpoints![0]).toMatchObject({ checkpointId: 'CKP-002', pdf: 'ready' });
+    expect(after.status).toMatchObject({ rebuiltFrom: 'checkpoint “Edited”' });
+    expect(changed).toEqual([root]);
+
+    await panel.send({ type: 'pdf.openBuild', buildId: latest.buildId });
+    expect(panel.last('pdf.load').pdfUrl).toContain(latest.artifacts.pdfRelPath);
+    expect(vscodeState.errors).toEqual([]);
+  });
+
+  it('Save as checkpoint on a build asks the host, then lists the new checkpoint', async () => {
+    const root = makeProject();
+    const latest = publish(root, 'canonical', '2026-11-29T09:00:00.000Z');
+    const asked: Array<[string, string]> = [];
+    const manager = makeManager(root, rebuildRunner(root, []), {
+      saveBuildAsCheckpoint: async (projectRoot, buildId) => {
+        asked.push([projectRoot, buildId]);
+        checkpointFromBuild(
+          projectRoot,
+          { kind: 'human', name: 'tester' },
+          {
+            buildId,
+            name: 'Kept build',
+          },
+        );
+      },
+    });
+    await manager.openRenderedPdf(root, resultFor(root, latest));
+    const panel = vscodeState.panels[0]!;
+    await panel.send({ type: 'pdf.ready' });
+    await panel.send({ type: 'pdf.saveBuildAsCheckpoint', buildId: latest.buildId });
+    expect(asked).toEqual([[root, latest.buildId]]);
+    const state = panel.last('pdf.versionState');
+    expect(state.checkpoints!.map((cp) => [cp.name, cp.buildId])).toEqual([
+      ['Kept build', latest.buildId],
+    ]);
+    expect(state.builds[0]).toMatchObject({ buildId: latest.buildId, pinned: true });
   });
 });

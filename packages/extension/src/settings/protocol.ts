@@ -16,6 +16,19 @@ export interface SettingsDocumentRow {
   note?: string;
 }
 
+/** One checkpoint on the Settings page's Text Versions section. */
+export interface SettingsCheckpointRow {
+  checkpointId: string;
+  name: string;
+  note?: string;
+  /** `automatic` ones are removed past the number to keep; Keep makes one `manual`. */
+  kind: 'manual' | 'automatic';
+  /** ISO 8601. */
+  createdAt: string;
+  /** Each document it holds, and whether its Original PDF is kept yet. */
+  documents: Array<{ rootTex: string; pdf: 'ready' | 'pending' | 'failed' | 'missing' }>;
+}
+
 export interface SettingsState {
   projectName: string;
   documents: SettingsDocumentRow[];
@@ -32,6 +45,14 @@ export interface SettingsState {
     keptBytes: number;
     removableBuilds: number;
     removableBytes: number;
+  };
+  /** Checkpoints and the automatic return checkpoint (`checkpoints` in the project config). */
+  checkpoints: {
+    list: SettingsCheckpointRow[];
+    /** Days away before the text as left is saved; 0: never. */
+    automaticAfterDays: number;
+    /** Automatic checkpoints kept. */
+    automaticKept: number;
   };
   /** Chosen when the project was set up. */
   fixed: { historyMode: 'per-user' | 'single'; gitPolicy: string };
@@ -55,6 +76,7 @@ export type SettingsHostToWebviewMessage = { type: 'settings.state'; state: Sett
 
 export type ArchiveSettingKey =
   'recentBuilds' | 'dailyCanonicalDays' | 'dailyTextVersionDays' | 'cleanup';
+export type CheckpointSettingKey = 'automaticAfterDays' | 'automaticKept';
 export type PersonalSettingKey =
   'authorName' | 'pdfOpenMode' | 'autoRefreshProposedPdf' | 'allowShellEscape' | 'historyMode';
 
@@ -64,6 +86,10 @@ export type SettingsWebviewToHostMessage =
   | { type: 'settings.documentHistory'; path: string; history: PdfHistoryChoice }
   | { type: 'settings.connectBib'; path: string }
   | { type: 'settings.archive'; key: ArchiveSettingKey; value: number | string }
+  | { type: 'settings.checkpointSetting'; key: CheckpointSettingKey; value: number }
+  | { type: 'settings.renameCheckpoint'; checkpointId: string; name: string }
+  | { type: 'settings.keepCheckpoint'; checkpointId: string }
+  | { type: 'settings.deleteCheckpoint'; checkpointId: string }
   | { type: 'settings.cleanUpNow' }
   | { type: 'settings.changeRenderFolder' }
   | { type: 'settings.personal'; key: PersonalSettingKey; value: string | boolean }

@@ -36,6 +36,7 @@ import { createHostTransport } from './transport.js';
 import { DEFAULT_ZOOM, clampZoom, fitZoom, stepZoom, wheelZoom, zoomScrollTarget } from './zoom.js';
 import {
   describePdfVersionStatus,
+  checkpointRows,
   groupPdfBuildHistory,
   textVersionRows,
 } from './version-history.js';
@@ -583,6 +584,17 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         // Pinning a removed or missing build protects nothing; still allow unpinning it.
         pinBtn.style.visibility = row.openable || row.pinned ? 'visible' : 'hidden';
         item.append(time, badges, notes, pinBtn);
+        // An Original PDF can be kept, with its text, as a named checkpoint.
+        if (versionState.mode === 'canonical' && row.openable && !row.checkpoint) {
+          const save = document.createElement('button');
+          save.textContent = 'Save as checkpoint';
+          save.title = 'Keep this PDF with its text and figures under a name (pins it)';
+          save.addEventListener('click', (event) => {
+            event.stopPropagation();
+            transport.postMessage({ type: 'pdf.saveBuildAsCheckpoint', buildId: row.buildId });
+          });
+          item.append(save);
+        }
         if (row.openable) {
           item.addEventListener('click', () => {
             setHistoryOpen(false);
@@ -591,6 +603,60 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         }
         historyList.appendChild(item);
       }
+    }
+    // The document's checkpoints: open the PDF kept with each, or compile its text again.
+    const checkpoints = checkpointRows(versionState.checkpoints ?? [], new Date());
+    if (checkpoints.length > 0) {
+      const heading = document.createElement('div');
+      heading.className = 'ptx-pdf-history-date';
+      heading.textContent = 'Checkpoints';
+      heading.title =
+        'Named versions kept with their text, figures and Original PDF until deleted.';
+      historyList.appendChild(heading);
+    }
+    for (const checkpoint of checkpoints) {
+      const item = document.createElement('div');
+      item.className = 'ptx-pdf-history-row ptx-pdf-checkpoint';
+      item.classList.toggle('current', checkpoint.buildId === versionState.displayedBuildId);
+      item.title = checkpoint.title;
+      const name = document.createElement('span');
+      name.className = 'ptx-pdf-history-time ptx-pdf-checkpoint-name';
+      name.textContent = checkpoint.name;
+      const day = document.createElement('span');
+      day.className = 'ptx-pdf-history-notes';
+      day.textContent = checkpoint.pdfLabel
+        ? `${checkpoint.dayLabel} · ${checkpoint.pdfLabel}`
+        : checkpoint.dayLabel;
+      const badges = document.createElement('span');
+      badges.className = 'ptx-pdf-history-badges';
+      for (const label of checkpoint.badges) {
+        const badge = document.createElement('span');
+        badge.className = `ptx-pdf-history-badge badge-${label.toLowerCase()}`;
+        badge.textContent = label;
+        badges.appendChild(badge);
+      }
+      const rebuild = document.createElement('button');
+      rebuild.textContent = 'Rebuild this version';
+      rebuild.title = `Compile the text of “${checkpoint.name}” as an Original PDF`;
+      rebuild.addEventListener('click', (event) => {
+        event.stopPropagation();
+        setHistoryOpen(false);
+        transport.postMessage({
+          type: 'pdf.rebuildVersion',
+          snapshotId: checkpoint.snapshotId,
+          checkpointId: checkpoint.checkpointId,
+        });
+      });
+      item.append(name, badges, day, rebuild);
+      if (checkpoint.openable && checkpoint.buildId) {
+        const buildId = checkpoint.buildId;
+        item.classList.add('openable');
+        item.addEventListener('click', () => {
+          setHistoryOpen(false);
+          transport.postMessage({ type: 'pdf.openBuild', buildId });
+        });
+      }
+      historyList.appendChild(item);
     }
     // The document's daily text versions: any of them can be compiled again.
     const versions = textVersionRows(versionState.textVersions ?? [], new Date());

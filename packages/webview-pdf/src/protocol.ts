@@ -69,6 +69,21 @@ export interface PdfTextVersion {
   snapshotId: string;
 }
 
+/** One checkpoint holding a version of the displayed document (text, figures, Original PDF). */
+export interface PdfCheckpoint {
+  checkpointId: string;
+  name: string;
+  note?: string;
+  kind: 'manual' | 'automatic';
+  /** ISO 8601. */
+  createdAt: string;
+  /** This document's version in it. */
+  snapshotId: string;
+  /** Its Original PDF (`ready`), else being built, could not be built, or gone. */
+  buildId?: string;
+  pdf: 'ready' | 'pending' | 'failed' | 'missing';
+}
+
 /** One-click review actions over the comments or suggestions a view lists. */
 export type BulkReviewAction =
   'resolveComments' | 'deleteComments' | 'acceptSuggestions' | 'rejectSuggestions';
@@ -151,6 +166,8 @@ export type PdfHostToWebviewMessage =
       status?: PdfVersionStatus;
       /** The document's daily text versions (Rebuild this version). */
       textVersions?: PdfTextVersion[];
+      /** The document's checkpoints, newest first. */
+      checkpoints?: PdfCheckpoint[];
     };
 
 export type PdfWebviewToHostMessage =
@@ -254,4 +271,6 @@ export type PdfWebviewToHostMessage =
   | { type: 'pdf.openArchiveFolder'; buildId?: string }
   | { type: 'pdf.cleanupArchive' }
   /** Rebuild this version: compile a daily text version as a recorded Original PDF. */
-  | { type: 'pdf.rebuildVersion'; snapshotId: string; date?: string };
+  | { type: 'pdf.rebuildVersion'; snapshotId: string; date?: string; checkpointId?: string }
+  /** Save as checkpoint: keep an Original build's text and PDF under a name. */
+  | { type: 'pdf.saveBuildAsCheckpoint'; buildId: string };

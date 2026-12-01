@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as vscode from 'vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -8,10 +9,14 @@ import {
   checkUnsavedBuffers,
   createComment,
   initProject,
+  listCheckpoints,
+  listDailyTextVersions,
   listNativePdfNotes,
   makeOp,
   proposeRevisions,
   readCurrentState,
+  readEvents,
+  recordDailyTextVersions,
   renderPdfAsync,
   setProjectRoots,
 } from '@palimtex/core';
@@ -43,6 +48,8 @@ const vscodeState = vi.hoisted(() => ({
   outputLines: [] as string[],
   /** OS dictation requests (the dictation module is replaced so none really starts). */
   dictations: 0,
+  /** Answers to input boxes, in order (none queued: Escape). */
+  inputAnswers: [] as Array<string | undefined>,
 }));
 
 vi.mock('../src/dictation.js', () => ({
@@ -126,7 +133,7 @@ vi.mock('vscode', () => {
       vscodeState.errors.push(message);
       return undefined;
     },
-    showInputBox: async () => undefined,
+    showInputBox: async () => vscodeState.inputAnswers.shift(),
     showOpenDialog: async () => undefined,
     showTextDocument: async (document: { uri: { fsPath: string } }, column: unknown) => {
       const shown: (typeof vscodeState.shownDocuments)[number] = {
@@ -234,6 +241,9 @@ import { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
 
 const tempDirs: string[] = [];
 const contexts: vscode.ExtensionContext[] = [];
+const TWO_DOC_PAPER = fileURLToPath(
+  new URL('../../../tests/fixtures/two-doc-paper', import.meta.url),
+);
 
 function makeWorkspace(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-activation-'));
@@ -378,6 +388,7 @@ beforeEach(() => {
   vscodeState.progress.length = 0;
   vscodeState.outputLines.length = 0;
   vscodeState.dictations = 0;
+  vscodeState.inputAnswers.length = 0;
 });
 
 afterEach(() => {
@@ -1017,5 +1028,76 @@ describe('Jump to Raw LaTeX Source from the Command Palette', () => {
       id: 'vscode.openWith',
       args: [mainPath, 'default'],
     });
+  });
+});
+
+describe('checkpoints from activation and the palette (text versions A2)', () => {
+  /** A set-up two-document project as the workspace folder. */
+  function checkpointWorkspace(): string {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-activation-checkpoints-'));
+    tempDirs.push(root);
+    fs.cpSync(TWO_DOC_PAPER, root, { recursive: true });
+    initProject(root, { rootTex: 'src/article.tex' });
+    setProjectRoots(root, [
+      { path: 'src/article.tex', role: 'main' },
+      { path: 'src/supplement.tex', role: 'supplement' },
+    ]);
+    vscodeState.workspaceRoot = root;
+    return root;
+  }
+
+  it('activation takes the automatic checkpoint of a set-up workspace project and says so', async () => {
+    const root = checkpointWorkspace();
+    const away = new Date();
+    away.setDate(away.getDate() - 9);
+    recordDailyTextVersions(root, { now: away });
+    const [left] = listDailyTextVersions(root);
+    const context = makeContext(root);
+    contexts.push(context);
+    activate(context);
+    // Taken during activation itself, before anything else can change the project.
+    expect(listCheckpoints(root)).toEqual([
+      expect.objectContaining({
+        kind: 'automatic',
+        name: `Automatic: as left on ${left!.date} (back after 9 days)`,
+      }),
+    ]);
+    await vi.waitFor(() =>
+      expect(vscodeState.infos).toContain(
+        `PalimTeX saved your text as you left it on ${left!.date} as the checkpoint “Automatic: as left on ${left!.date} (back after 9 days)”.`,
+      ),
+    );
+    // Its PDFs are tried in the background (rendering is replaced here and fails).
+    await vi.waitFor(() =>
+      expect(listCheckpoints(root)[0]!.documents.map((doc) => doc.pdf)).toEqual([
+        'failed',
+        'failed',
+      ]),
+    );
+  });
+
+  it('PalimTeX: Add Checkpoint… saves every document under the name given, as the person', async () => {
+    const root = checkpointWorkspace();
+    const context = makeContext(root);
+    contexts.push(context);
+    activate(context);
+    vscodeState.inputAnswers.push('Before submission', 'Final check done');
+    await vscodeState.commands.get('palimtex.addCheckpoint')!();
+    expect(listCheckpoints(root)).toEqual([
+      expect.objectContaining({
+        name: 'Before submission',
+        note: 'Final check done',
+        documents: [
+          expect.objectContaining({ rootTex: 'src/article.tex' }),
+          expect.objectContaining({ rootTex: 'src/supplement.tex' }),
+        ],
+      }),
+    ]);
+    expect(
+      readEvents(root).events.find((event) => event.type === 'checkpoint.created')!.actor.kind,
+    ).toBe('human');
+    await vi.waitFor(() =>
+      expect(listCheckpoints(root)[0]!.documents.every((doc) => doc.pdf === 'failed')).toBe(true),
+    );
   });
 });

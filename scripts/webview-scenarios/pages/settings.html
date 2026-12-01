@@ -53,6 +53,33 @@
           removableBuilds: 0,
           removableBytes: 0,
         },
+        checkpoints: {
+          automaticAfterDays: 7,
+          automaticKept: 3,
+          list: [
+            {
+              checkpointId: 'CKP-003',
+              name: 'Automatic: as left on 2026-11-20 (back after 10 days)',
+              kind: 'automatic',
+              createdAt: '2026-11-30T08:00:00.000Z',
+              documents: [
+                { rootTex: 'src/article.tex', pdf: 'pending' },
+                { rootTex: 'src/supplement.tex', pdf: 'ready' },
+              ],
+            },
+            {
+              checkpointId: 'CKP-001',
+              name: 'Sent to co-authors',
+              note: 'Round one',
+              kind: 'manual',
+              createdAt: '2026-11-12T16:30:00.000Z',
+              documents: [
+                { rootTex: 'src/article.tex', pdf: 'ready' },
+                { rootTex: 'src/supplement.tex', pdf: 'failed' },
+              ],
+            },
+          ],
+        },
         fixed: { historyMode: 'per-user', gitPolicy: 'track-history' },
         personal: {
           authorName: '',
@@ -152,7 +179,10 @@
         async () => {
           clearPosted();
           show(baseState());
-          const name = app.querySelector('input[type="text"]');
+          const user = [...app.querySelectorAll('h2')].find(
+            (h) => h.textContent === 'User Settings',
+          )?.parentElement;
+          const name = user.querySelector('input[type="text"]');
           check(name.placeholder === 'reviewer', name.placeholder);
           change(name, '  Reviewer A  ');
           const refresh = [...app.querySelectorAll('input[type="checkbox"]')][0];
@@ -180,19 +210,19 @@
       );
 
       scenario(
-        'settings v5: Daily text versions (days) replaces Daily snapshots (days) next to the PDF archive rules, and saves',
+        'settings v5: Daily text versions (days) replaces Daily snapshots (days), in the Text Versions section (A2), and saves',
         async () => {
           clearPosted();
           show(baseState());
-          const archive = [...app.querySelectorAll('h3')].find(
-            (h) => h.textContent === 'PDF Archive',
+          const group = [...app.querySelectorAll('h3')].find(
+            (h) => h.textContent === 'Text Versions',
           )?.parentElement;
-          check(archive, 'no PDF Archive group');
+          check(group, 'no Text Versions group');
           check(!app.textContent.includes('Daily snapshots'), 'the old field is still shown');
-          const field = [...archive.querySelectorAll('.ptx-field')].find((el) =>
+          const field = [...group.querySelectorAll('.ptx-field')].find((el) =>
             el.textContent.startsWith('Daily text versions (days)'),
           );
-          check(field, 'no Daily text versions (days) field in the PDF Archive group');
+          check(field, 'no Daily text versions (days) field in the Text Versions group');
           const input = field.querySelector('input[type="number"]');
           check(input?.value === '365', `value: ${input?.value}`);
           change(input, '90');
@@ -200,6 +230,79 @@
             .map((m) => `${m.key}=${m.value}`)
             .join(',');
           check(sent === 'dailyTextVersionDays=90', sent);
+        },
+      );
+
+      const textVersions = () =>
+        [...app.querySelectorAll('h3')].find((h) => h.textContent === 'Text Versions')
+          ?.parentElement;
+      const checkpointRows = () => [...app.querySelectorAll('.ptx-checkpoints tbody tr')];
+
+      scenario(
+        'settings v6: Text Versions lists each checkpoint with its documents and whether their PDFs are kept',
+        async () => {
+          clearPosted();
+          show(baseState());
+          check(textVersions(), 'no Text Versions group');
+          const rows = checkpointRows();
+          check(rows.length === 2, `rows: ${rows.length}`);
+          const names = rows.map((row) => row.querySelector('input[type="text"]')?.value);
+          check(
+            names.join('|') ===
+              'Automatic: as left on 2026-11-20 (back after 10 days)|Sent to co-authors',
+            names.join('|'),
+          );
+          check(rows[0].textContent.includes('Automatic'), 'no Automatic badge');
+          check(!rows[1].textContent.includes('Automatic'), 'a manual one marked Automatic');
+          check(rows[1].textContent.includes('Round one'), 'note not shown');
+          check(
+            rows[0].textContent.includes('src/article.tex (PDF being built)') &&
+              rows[0].textContent.includes('src/supplement.tex'),
+            rows[0].textContent,
+          );
+          check(rows[1].textContent.includes('PDF could not be built'), rows[1].textContent);
+          check(button(rows[0], 'Keep'), 'automatic checkpoint without Keep');
+          check(!button(rows[1], 'Keep'), 'manual checkpoint with Keep');
+          show({ ...baseState(), checkpoints: { ...baseState().checkpoints, list: [] } });
+          check(textVersions().textContent.includes('No checkpoints yet'), 'empty list hint');
+        },
+      );
+
+      scenario(
+        'settings v7: renaming saves on change, Keep and Delete ask the host, and the automatic settings save',
+        async () => {
+          clearPosted();
+          show(baseState());
+          const [automatic, manual] = checkpointRows();
+          change(automatic.querySelector('input[type="text"]'), '  Back from the conference  ');
+          button(automatic, 'Keep').click();
+          button(manual, 'Delete').click();
+          // An unchanged or empty name is not sent.
+          change(manual.querySelector('input[type="text"]'), 'Sent to co-authors');
+          change(manual.querySelector('input[type="text"]'), '   ');
+          const renamed = posted('settings.renameCheckpoint');
+          check(
+            renamed.length === 1 &&
+              renamed[0].checkpointId === 'CKP-003' &&
+              renamed[0].name === 'Back from the conference',
+            JSON.stringify(renamed),
+          );
+          check(posted('settings.keepCheckpoint')[0]?.checkpointId === 'CKP-003', 'keep');
+          check(posted('settings.deleteCheckpoint')[0]?.checkpointId === 'CKP-001', 'delete');
+          const field = (label) =>
+            [...textVersions().querySelectorAll('.ptx-field')]
+              .find((el) => el.textContent.startsWith(label))
+              ?.querySelector('input[type="number"]');
+          const after = field('Automatic checkpoint after (days away)');
+          const kept = field('Automatic checkpoints to keep');
+          check(after?.value === '7' && kept?.value === '3', `${after?.value} ${kept?.value}`);
+          check(kept.min === '1', `min: ${kept.min}`);
+          change(after, '0');
+          change(kept, '5');
+          const sent = posted('settings.checkpointSetting')
+            .map((m) => `${m.key}=${m.value}`)
+            .join(',');
+          check(sent === 'automaticAfterDays=0,automaticKept=5', sent);
         },
       );
 

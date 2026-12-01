@@ -1,6 +1,7 @@
 /**
  * A recording fake of the VS Code API surface the PDF View host uses: webview panels record
- * every posted message and can receive webview messages; prompts answer from queues.
+ * every posted message and can receive webview messages; prompts and input boxes answer from
+ * queues.
  * Tests register it with:
  *   vi.mock('vscode', async () => (await import('./support/vscode-pdf-host.js')).vscodeModule);
  * and mock ../src/dictation.js with dictationModule so no OS dictation runs.
@@ -43,6 +44,10 @@ export const vscodeState = {
   warningDetails: [] as string[],
   infos: [] as string[],
   errors: [] as string[],
+  /** Answers to input boxes, in order (undefined: Escape). */
+  inputAnswers: [] as Array<string | undefined>,
+  /** Each input box shown: its options, and what its validation said about the answer. */
+  inputBoxes: [] as Array<{ title?: string; prompt?: string; value?: string; problem?: string }>,
   executed: [] as Array<{ command: string; fsPath?: string }>,
   dictations: 0,
   workspaceFolders: undefined as Array<{ uri: { fsPath: string } }> | undefined,
@@ -58,6 +63,8 @@ export function resetVscodeState(): void {
   vscodeState.warningDetails.length = 0;
   vscodeState.infos.length = 0;
   vscodeState.errors.length = 0;
+  vscodeState.inputAnswers.length = 0;
+  vscodeState.inputBoxes.length = 0;
   vscodeState.executed.length = 0;
   vscodeState.dictations = 0;
   vscodeState.workspaceFolders = undefined;
@@ -211,6 +218,23 @@ export const vscodeModule = (() => {
       showErrorMessage: async (message: string) => {
         vscodeState.errors.push(message);
         return undefined;
+      },
+      // An answer its validation refuses leaves the box open: the person then presses Escape.
+      showInputBox: async (options: {
+        title?: string;
+        prompt?: string;
+        value?: string;
+        validateInput?: (value: string) => string | undefined | Promise<string | undefined>;
+      }) => {
+        const answer = vscodeState.inputAnswers.shift();
+        const problem = answer !== undefined ? await options.validateInput?.(answer) : undefined;
+        vscodeState.inputBoxes.push({
+          title: options.title,
+          prompt: options.prompt,
+          value: options.value,
+          ...(problem ? { problem } : {}),
+        });
+        return problem ? undefined : answer;
       },
     },
     commands: {
