@@ -14,6 +14,7 @@ import {
 import { PROJECT_SKIP_DIRS, buildTexGraph } from '../project/index.js';
 import { listProjectRoots } from '../project/roots.js';
 import { listPdfBuilds } from './builds.js';
+import { resolvePdfDocument } from './documents.js';
 import { readSnapshotSource } from '../snapshots/index.js';
 import { offsetToLineCol } from '../source/ops.js';
 import { partition } from '../source/partition.js';
@@ -427,6 +428,8 @@ export interface AnchorPdfSelectionOptions {
   nearbyText?: string;
   /** The PDF the comment is on, when it differs from `pdfPath` (the SyncTeX target). */
   commentPdfPath?: string;
+  /** The document (root `.tex`, project-relative) the viewer shows, when it knows. */
+  document?: string;
 }
 
 export interface AnchorPdfSelectionResult {
@@ -575,6 +578,13 @@ export function anchorPdfSelectionToSource(
   const rects = opts.rects.length > 0 ? opts.rects : [{ x: 72, y: 72, w: 20, h: 12 }];
   const normalizedQuote = opts.selectedText ? normalizePdfSelectionText(opts.selectedText) : '';
   const nearbyText = opts.nearbyText ? normalizePdfSelectionText(opts.nearbyText) : '';
+  const pdfRelPath = commentPdfRelPath(absRoot, opts);
+  const document = resolvePdfDocument(absRoot, {
+    buildId: opts.buildId,
+    pdfSha256: opts.pdfBuildHash,
+    viewDocument: opts.document,
+    pdfPath: pdfRelPath,
+  })?.document;
   const anchorPoint =
     opts.point ??
     (opts.isPointSelection
@@ -592,7 +602,8 @@ export function anchorPdfSelectionToSource(
     ...(opts.buildPublishedAt ? { buildPublishedAt: opts.buildPublishedAt } : {}),
     createdAt: opts.createdAt ?? new Date().toISOString(),
     ...(opts.buildAssociation ? { buildAssociation: opts.buildAssociation } : {}),
-    ...(commentPdfRelPath(absRoot, opts) ? { pdfRelPath: commentPdfRelPath(absRoot, opts) } : {}),
+    ...(pdfRelPath ? { pdfRelPath } : {}),
+    ...(document ? { document } : {}),
     ...(normalizedQuote ? { selectedText: normalizedQuote } : {}),
     ...(nearbyText ? { nearbyText } : {}),
     ...(opts.isPointSelection ? { isPoint: true } : {}),

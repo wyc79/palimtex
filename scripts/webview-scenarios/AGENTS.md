@@ -17,6 +17,7 @@ Does not own the webview code (packages/webview-doc, packages/webview-pdf, the S
 - `pages/document-view-figures.html`: Document View figure cards; #1 v1–v3 (commenting on a figure), P1 v1–v2 (pending image replacement side by side), P2 v1 (pending figure insertion shown as a card)
 - `pages/pdf-view.html`: PDF View; P12 v1–v7 (box comments over figures, right-click targets, after zoom), #2 (Find…), #10 v1–v2 (Dictate), #12 v1–v4 (zoom), #13 v1–v5 (edit and reply to comments), #14 v1–v2 (card and box locate each other), #15 (bulk buttons)
 - `pages/pdf-view-precision.html`: PDF View; #4 v1–v3 (Cmd/Ctrl+click and right-click locate), #5 (mid-line selection), #6 (only the commented words highlighted), P4 v1–v4 (scroll position across reloads)
+- `pages/pdf-view-documents.html`: PDF View on one document's PDF; D2 v1–v4 (comments from another PDF listed apart with page and quote, never drawn, left out of Resolve all / Delete all, still resolvable, gone after a state update)
 - `pages/pdf-reader-mode.html`: PDF View reader mode for an untracked PDF; #11 v1–v2 (the PDF's own notes as comment cards, no mode buttons or locate items)
 - `pages/settings.html`: the extension's Settings page; settings v1–v4 (role dropdown per document, saving roles, cleanup mode and keep rules, own settings with errors and results shown)
 

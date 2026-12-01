@@ -34,6 +34,8 @@ export interface AnchorHistoricalPdf {
   buildAssociation?: 'exact' | 'hash_unique' | 'untracked' | 'legacy_unknown';
   /** The PDF the comment was made on: project-relative, or absolute outside the project. */
   pdfRelPath?: string;
+  /** The document the PDF is of: its root `.tex`, project-relative (main text or supplement). */
+  document?: string;
   selectedText?: string;
   /** Text near a point or inside an empty region (e.g. a figure's legend or caption). */
   nearbyText?: string;
@@ -48,6 +50,8 @@ export interface AnchorCurrentPdf {
   rects: PdfRect[];
   pdfBuildHash?: string;
   pdfRelPath?: string;
+  /** The document the PDF is of (recorded, or inferred later for older comments). */
+  document?: string;
   point?: { x: number; y: number };
   isPoint?: boolean;
 }
@@ -206,8 +210,29 @@ function currentPdfOf(pdf: AnchorHistoricalPdf): AnchorCurrentPdf {
     rects: pdf.rects,
     pdfBuildHash: pdf.pdfBuildHash,
     ...(pdf.pdfRelPath ? { pdfRelPath: pdf.pdfRelPath } : {}),
+    ...(pdf.document ? { document: pdf.document } : {}),
     ...(pdf.point ? { point: pdf.point } : {}),
     ...(pdf.isPoint ? { isPoint: true } : {}),
+  };
+}
+
+/**
+ * Record which document's PDF a PDF anchor is on (and the PDF file, when it was not known)
+ * in `anchor.current`; `anchor.historical` stays as it was made.
+ */
+export function withPdfDocument(
+  anchor: Anchor,
+  found: { document: string; pdfRelPath?: string },
+): Anchor {
+  const pdf = anchor.current.pdf ?? (anchor.historical.pdf && currentPdfOf(anchor.historical.pdf));
+  if (!pdf) return anchor;
+  const pdfRelPath = pdf.pdfRelPath ?? anchor.historical.pdf?.pdfRelPath ?? found.pdfRelPath;
+  return {
+    ...anchor,
+    current: {
+      ...anchor.current,
+      pdf: { ...pdf, ...(pdfRelPath ? { pdfRelPath } : {}), document: found.document },
+    },
   };
 }
 
@@ -353,6 +378,8 @@ export interface AnchorLocation {
   source?: { relPath: string; from?: number; to?: number; quote?: string };
   pdf?: {
     relPath?: string;
+    /** The root `.tex` of the document whose PDF it is. */
+    document?: string;
     page: number;
     kind: 'text' | 'region' | 'point';
     quote?: string;
@@ -386,8 +413,10 @@ export function describeAnchorLocation(anchor: Anchor): AnchorLocation {
   if (pdf) {
     const kind = pdf.isPoint ? 'point' : hp?.isRegion || !hp?.selectedText ? 'region' : 'text';
     const pdfRelPath = current.pdf?.pdfRelPath ?? hp?.pdfRelPath;
+    const document = current.pdf?.document ?? hp?.document;
     location.pdf = {
       ...(pdfRelPath ? { relPath: pdfRelPath } : {}),
+      ...(document ? { document } : {}),
       page: pdf.page,
       kind,
       ...(hp?.selectedText ? { quote: hp.selectedText } : {}),

@@ -21,6 +21,7 @@ import {
   proposeRevisions,
   publishPdfBuild,
   readCurrentState,
+  readEvents,
   rejectRevision,
   resolveComment,
   setPdfBuildPinned,
@@ -76,9 +77,13 @@ function project(): string {
 
 let builds = 0;
 /** Record a build of `buildType` as the render pipeline would (a stand-in PDF). */
-function publish(dir: string, buildType: 'canonical' | 'proposed'): PdfBuildRecord {
+function publish(
+  dir: string,
+  buildType: 'canonical' | 'proposed',
+  document: string = MAIN,
+): PdfBuildRecord {
   builds += 1;
-  const snapshot = captureSourceSnapshot(dir, { rootTex: MAIN });
+  const snapshot = captureSourceSnapshot(dir, { rootTex: document });
   const pdfPath = path.join(dir, 'compiled', `build-${builds}.pdf`);
   fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
   fs.writeFileSync(pdfPath, `%PDF-1.4\n% build ${builds}\ntrailer\n<<>>\n%%EOF\n`);
@@ -86,7 +91,7 @@ function publish(dir: string, buildType: 'canonical' | 'proposed'): PdfBuildReco
     dir,
     { kind: 'system', name: 'test' },
     {
-      rootTex: 'article.tex',
+      rootTex: path.posix.basename(document),
       buildType,
       compiledAt: new Date().toISOString(),
       publishedAt: new Date().toISOString(),
@@ -104,8 +109,8 @@ function resultFor(dir: string, build: PdfBuildRecord): RenderPdfResult {
   return {
     ok: true,
     hasWarnings: false,
-    compileRoot: path.join(dir, 'src'),
-    rootTex: 'article.tex',
+    compileRoot: path.join(dir, build.compileRootRelPath ?? '.'),
+    rootTex: build.rootTex,
     mode: build.buildType,
     engine: 'pdflatex',
     outputDir: path.join(dir, 'palimtex', 'rendered'),
@@ -259,21 +264,22 @@ describe('KF-P4 "the manuscript.pdf preview keeps reloading and its scroll posit
   });
 });
 
+/** Open a PDF from the Explorer (the PDF View custom editor). */
+async function openFromExplorer(dir: string, rel: string) {
+  const m = manager(dir, async () => {
+    throw new Error('no compile expected');
+  });
+  vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+  const panel = (
+    vscode.window as unknown as {
+      createWebviewPanel: (...args: unknown[]) => vscode.WebviewPanel;
+    }
+  ).createWebviewPanel('palimtex.pdfView', rel, {}, {});
+  await m.resolveCustomEditor(m.openCustomDocument(vscode.Uri.file(path.join(dir, rel))), panel);
+  return vscodeState.panels.at(-1)!;
+}
+
 describe('KF-P12–P14 "C-013 was saved as a 12×12 point / no selected text / no file name"', () => {
-  /** Open a PDF from the Explorer, the way the comments in the report were made. */
-  async function openFromExplorer(dir: string, rel: string) {
-    const m = manager(dir, async () => {
-      throw new Error('no compile expected');
-    });
-    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
-    const panel = (
-      vscode.window as unknown as {
-        createWebviewPanel: (...args: unknown[]) => vscode.WebviewPanel;
-      }
-    ).createWebviewPanel('palimtex.pdfView', rel, {}, {});
-    await m.resolveCustomEditor(m.openCustomDocument(vscode.Uri.file(path.join(dir, rel))), panel);
-    return vscodeState.panels.at(-1)!;
-  }
   const lastComment = (dir: string) => [...readCurrentState(dir).comments.values()].at(-1)!;
 
   // Since #11, a PDF PalimTeX did not build keeps its comments in the PDF file itself.
@@ -589,5 +595,209 @@ describe('KF-D1 "Reject all skips conflicting suggestions and those on non-.tex 
     const state = readCurrentState(dir);
     expect(state.revisions.get(ok!)!.status).toBe('accepted');
     expect(state.revisions.get(stale!)!.status).toBe('conflicting');
+  });
+});
+
+describe('KF-D2 "the main PDF View shows and draws comments made on the supplement\'s PDF"', () => {
+  const BOX = { x: 90, y: 120, w: 200, h: 14 };
+  /** A PDF-only comment as older versions saved it: page, box, hash and quote, no PDF file or document. */
+  function legacyComment(dir: string, commentId: string, pdfBuildHash: string): void {
+    const pdf = { page: 2, rects: [BOX], pdfBuildHash };
+    transact(dir, HUMAN, () => [
+      {
+        type: 'comment.created',
+        payload: {
+          comment: {
+            commentId,
+            anchor: {
+              anchorId: `ANC-${commentId}`,
+              kind: 'pdf_only',
+              historical: {
+                pdf: {
+                  ...pdf,
+                  buildAssociation: 'legacy_unknown',
+                  mappingConfidence: 0,
+                  selectedText: 'Error rate by shift.',
+                },
+              },
+              current: { status: 'pdf_only', confidence: 0, pdf },
+            },
+            body: `Older comment ${commentId}`,
+            author: HUMAN,
+            status: 'open',
+            replies: [],
+            linkedRevisionIds: [],
+            conflictsWithCommentIds: [],
+            createdAt: '2026-11-01T09:00:00.000Z',
+            updatedAt: '2026-11-01T09:00:00.000Z',
+          },
+        },
+      },
+    ]);
+  }
+  /** A PDF somewhere in the project, outside any build record. */
+  function loosePdf(dir: string, rel: string, label: string): string {
+    const file = path.join(dir, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `%PDF-1.4\n% ${label}\ntrailer\n<<>>\n%%EOF\n`);
+    return sha256(fs.readFileSync(file));
+  }
+  /** What a PDF View panel lists and draws once its webview is ready. */
+  async function shown(panel: (typeof vscodeState.panels)[number]) {
+    await panel.send({ type: 'pdf.ready' });
+    const load = panel.last('pdf.load');
+    return {
+      listed: load.comments.map((c) => c.commentId).sort(),
+      drawn: load.overlays.filter((o) => o.kind !== 'revision').map((o) => o.id),
+      fromOtherPdf: (load.otherPdfComments ?? []).map((c) => c.commentId),
+      load,
+    };
+  }
+  /** The PDF View on a build, opened the way Render PDF opens it (each in its own panel). */
+  async function openBuild(dir: string, build: PdfBuildRecord) {
+    const m = manager(dir, async () => {
+      throw new Error('no compile expected');
+    });
+    await m.openRenderedPdf(dir, resultFor(dir, build));
+    return vscodeState.panels.at(-1)!;
+  }
+  const inferred = (dir: string) =>
+    readEvents(dir).events.filter((e) => e.type === 'comment.pdf_document_inferred');
+
+  it('v1: an older comment made on an old supplement PDF with no build record shows only in the supplement', async () => {
+    const dir = project();
+    const old = loosePdf(dir, 'rendered_supplementary/draft_v1.pdf', 'old supplement');
+    legacyComment(dir, 'C001', old);
+    const mainView = await shown(await openBuild(dir, publish(dir, 'canonical')));
+    expect(mainView.listed).toEqual([]);
+    expect(mainView.drawn).toEqual([]);
+    expect(mainView.fromOtherPdf).toEqual([]);
+
+    const suppView = await shown(await openBuild(dir, publish(dir, 'canonical', SUPP)));
+    expect(suppView.listed).toEqual(['C001']);
+    // Drawn where it was made: the supplement's rebuilds keep the stored position.
+    expect(suppView.load.overlays.find((o) => o.id === 'C001')).toMatchObject({
+      page: 2,
+      rects: [BOX],
+    });
+    // Recorded once, as its own event.
+    expect(inferred(dir).map((e) => e.payload)).toEqual([
+      {
+        commentId: 'C001',
+        document: SUPP,
+        pdfRelPath: 'rendered_supplementary/draft_v1.pdf',
+        source: 'folder',
+      },
+    ]);
+  });
+
+  it('v2: an older comment whose PDF is nowhere is listed apart, with its page and quote, and not drawn', async () => {
+    const dir = project();
+    legacyComment(dir, 'C001', 'a'.repeat(64));
+    for (const build of [publish(dir, 'canonical'), publish(dir, 'canonical', SUPP)]) {
+      const view = await shown(await openBuild(dir, build));
+      expect(view.listed).toEqual([]);
+      expect(view.drawn).toEqual([]);
+      expect(view.fromOtherPdf).toEqual(['C001']);
+      expect(view.load.otherPdfComments![0]!.anchor.historical.pdf).toMatchObject({
+        page: 2,
+        selectedText: 'Error rate by shift.',
+      });
+    }
+    expect(inferred(dir)).toEqual([]);
+  });
+
+  it("v3: a comment made on the supplement's PDF records that PDF and document, and the main PDF leaves it out", async () => {
+    const dir = project();
+    const suppBuild = publish(dir, 'canonical', SUPP);
+    const suppPanel = await openBuild(dir, suppBuild);
+    await suppPanel.send({
+      type: 'pdf.createComment',
+      page: 1,
+      rects: [BOX],
+      isRegionSelection: true,
+      body: 'Regenerate this curve.',
+    });
+    const [made] = [...readCurrentState(dir).comments.values()];
+    expect(made!.anchor.historical.pdf).toMatchObject({
+      pdfRelPath: suppBuild.artifacts.pdfRelPath,
+      document: SUPP,
+    });
+    expect((await shown(suppPanel)).drawn).toEqual([made!.commentId]);
+    const mainView = await shown(await openBuild(dir, publish(dir, 'canonical')));
+    expect(mainView.listed).toEqual([]);
+    expect(mainView.drawn).toEqual([]);
+  });
+
+  it("v4: the main text's own PDF comment stays on its rebuilt PDF, at its stored position", async () => {
+    const dir = project();
+    const first = await openBuild(dir, publish(dir, 'canonical'));
+    await first.send({
+      type: 'pdf.createComment',
+      page: 1,
+      rects: [BOX],
+      isRegionSelection: true,
+      body: 'Widen this table.',
+    });
+    const [made] = [...readCurrentState(dir).comments.values()];
+    const rebuilt = await shown(await openBuild(dir, publish(dir, 'canonical')));
+    expect(rebuilt.listed).toEqual([made!.commentId]);
+    expect(rebuilt.load.overlays.find((o) => o.id === made!.commentId)).toMatchObject({
+      page: 1,
+      rects: [BOX],
+    });
+  });
+
+  it('v5: comments on source files show in each document that includes the file', async () => {
+    const dir = project();
+    fs.writeFileSync(path.join(dir, 'src/sections/notation.tex'), 'Let $t$ be a time.\n');
+    for (const doc of [MAIN, SUPP]) {
+      const file = path.join(dir, doc);
+      fs.writeFileSync(
+        file,
+        fs
+          .readFileSync(file, 'utf8')
+          .replace('\\begin{document}', '\\begin{document}\n\\input{sections/notation}'),
+      );
+    }
+    const inMain = comment(dir, 'src/sections/findings.tex', 'shortened');
+    const inSupp = comment(dir, SUPP, 'Error rate by shift.');
+    const shared = comment(dir, 'src/sections/notation.tex', 'a time');
+    const mainView = await shown(await openBuild(dir, publish(dir, 'canonical')));
+    expect(mainView.listed).toEqual([inMain, shared].sort());
+    const suppView = await shown(await openBuild(dir, publish(dir, 'canonical', SUPP)));
+    expect(suppView.listed).toEqual([inSupp, shared].sort());
+  });
+
+  it("v6: PDFs in PalimTeX's internal build folder are never read to place an older comment", async () => {
+    const dir = project();
+    const internal = loosePdf(dir, 'palimtex/build/archive/loose/supplement.pdf', 'internal');
+    legacyComment(dir, 'C001', internal);
+    const mainView = await shown(await openBuild(dir, publish(dir, 'canonical')));
+    expect(mainView.drawn).toEqual([]);
+    expect(mainView.fromOtherPdf).toEqual(['C001']);
+    expect(inferred(dir)).toEqual([]);
+  });
+
+  it('v7: a comment on the supplement PDF opened from the Explorer is matched by its file name', async () => {
+    const dir = project();
+    loosePdf(dir, 'src/supplement.pdf', 'LaTeX Workshop build of the supplement');
+    fs.writeFileSync(path.join(dir, 'src/supplement.synctex.gz'), '');
+    const explorer = await openFromExplorer(dir, 'src/supplement.pdf');
+    await explorer.send({
+      type: 'pdf.createComment',
+      page: 1,
+      rects: [BOX],
+      isRegionSelection: true,
+      body: 'Label the axes.',
+    });
+    const [made] = [...readCurrentState(dir).comments.values()];
+    expect(made!.anchor.historical.pdf).toMatchObject({
+      pdfRelPath: 'src/supplement.pdf',
+      document: SUPP,
+    });
+    expect((await shown(explorer)).listed).toEqual([made!.commentId]);
+    const mainView = await shown(await openBuild(dir, publish(dir, 'canonical')));
+    expect(mainView.listed).toEqual([]);
   });
 });

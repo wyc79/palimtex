@@ -37,7 +37,7 @@ CLI and extension tests live in those packages; fixture projects live in `../../
 - `pdf-synctex.test.ts`: PDF text normalization, lineno filtering, SyncTeX parsing and line-height guard, shell-escape stripping, real SyncTeX on basic-paper
 - `pdf-locate.test.ts`: PDF click-to-locate via SyncTeX; nothing for a PDF without SyncTeX
 - `pdf-annotations.test.ts`: PDF date parsing; external annotation import with SyncTeX anchoring, provenance and dedupe
-- `pdf-comment-records.test.ts`: PDF comment records (untracked PDFs, outside paths, build copies by hash), `describeAnchorLocation`, `anchorSpan`, legacy confidence
+- `pdf-comment-records.test.ts`: PDF comment records (untracked PDFs, outside paths, build copies by hash), `describeAnchorLocation`, `anchorSpan`, legacy confidence; which document a PDF comment is of (build, viewer, file or folder name, older comments by hash, never palimtex/build) and which comments a document's PDF lists (D2)
 - `native-notes.test.ts`: notes saved inside PDFs: add, list, reply, edit, resolve, delete, bulk delete, changed or signed refusal, one backup, concurrent saves
 
 **Repo checks**

@@ -40,6 +40,20 @@ export {
   type PdfBuildType,
 } from './builds.js';
 export {
+  buildDocument,
+  findPdfByHash,
+  matchPdfToRootDocument,
+  pdfAnchorDocument,
+  recordPdfCommentDocuments,
+  resolvePdfDocument,
+  selectCommentsForPdf,
+  type CommentsForPdf,
+  type PdfDocumentMatch,
+  type PdfDocumentQuery,
+  type PdfDocumentSource,
+  type PdfViewDocument,
+} from './documents.js';
+export {
   importExternalPdfAnnotations,
   parseExternalPdfAnnotations,
   parsePdfDate,

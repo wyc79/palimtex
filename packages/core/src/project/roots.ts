@@ -66,6 +66,13 @@ export function isBackupLikeDir(relDir: string): boolean {
   return IGNORE_DIR_RE.test(relDir);
 }
 
+/** The role a file or folder name suggests (`supp_v2` a supplement, `manuscript` the main text). */
+export function rootRoleFromName(name: string): ProjectRootRole | undefined {
+  if (SUPPLEMENT_RE.test(name)) return 'supplement';
+  if (MAIN_RE.test(name)) return 'main';
+  return undefined;
+}
+
 function configPathOf(projectRoot: string): string {
   return path.join(path.resolve(projectRoot), 'palimtex', 'config.json');
 }
@@ -121,10 +128,11 @@ export function scanRootCandidates(projectRoot: string): RootCandidate[] {
       return { path: rel, suggestedRole: 'ignore', reason: 'backup or archive folder' };
     }
     if (rel === configuredMain) return { path: rel, suggestedRole: 'main', reason: 'configured' };
-    if (SUPPLEMENT_RE.test(base)) {
+    const role = rootRoleFromName(base);
+    if (role === 'supplement') {
       return { path: rel, suggestedRole: 'supplement', reason: 'supplement-like name' };
     }
-    if (MAIN_RE.test(base)) return { path: rel, suggestedRole: 'main', reason: 'main-like name' };
+    if (role === 'main') return { path: rel, suggestedRole: 'main', reason: 'main-like name' };
     return { path: rel, suggestedRole: 'ignore', reason: 'other document' };
   });
 

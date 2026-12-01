@@ -1,6 +1,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type Anchor, anchorSpan, normalizeLegacyAnchor } from '../anchors/index.js';
+import {
+  type Anchor,
+  anchorSpan,
+  normalizeLegacyAnchor,
+  withPdfDocument,
+} from '../anchors/index.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import type { PdfBuildRecord, PdfBuildReservation, PdfBuildStream } from '../pdf/builds.js';
 import type {
@@ -27,6 +32,7 @@ export type EventType =
   | 'comment.reopened'
   | 'comment.edited'
   | 'comment.reanchored'
+  | 'comment.pdf_document_inferred'
   | 'comment.deleted'
   | 'batch.created'
   | 'revision.proposed'
@@ -755,6 +761,18 @@ const REDUCERS: Record<string, Reducer> = {
       current: rawAnchor.current,
     });
     comment.updatedAt = event.at;
+    state.anchors.set(comment.anchor.anchorId, comment.anchor);
+  },
+  // Which document's PDF an older PDF comment is on, found later (its history stays as made).
+  'comment.pdf_document_inferred': (state, event) => {
+    const { commentId, document, pdfRelPath } = event.payload;
+    if (typeof commentId !== 'string' || typeof document !== 'string') return;
+    const comment = state.comments.get(commentId);
+    if (!comment) return;
+    comment.anchor = withPdfDocument(comment.anchor, {
+      document,
+      ...(typeof pdfRelPath === 'string' ? { pdfRelPath } : {}),
+    });
     state.anchors.set(comment.anchor.anchorId, comment.anchor);
   },
   'comment.deleted': (state, event) => {
