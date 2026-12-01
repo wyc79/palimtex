@@ -7,7 +7,7 @@ import type {
   SourceOp,
   SourceOpKind,
 } from '@palimtex/core';
-import { makeOp } from '@palimtex/core/browser';
+import { isActiveRevision, makeOp } from '@palimtex/core/browser';
 import type { Mark, Node as PMNode } from 'prosemirror-model';
 import {
   type ProjectionResult,
@@ -586,8 +586,6 @@ export function buildDeterministicReplaceAction(
   };
 }
 
-const ACTIVE_REVISION_STATUSES = new Set(['draft', 'pending', 'conflicting']);
-
 function toposortComponent(component: Revision[]): Revision[] {
   const byId = new Map(component.map((r) => [r.revisionId, r]));
   const visited = new Set<string>();
@@ -632,7 +630,7 @@ export function buildRevisionCards(
   conflicts: BatchConflict[],
   relPath?: string,
 ): RevisionCardModel[] {
-  const active = revisions.filter((r) => ACTIVE_REVISION_STATUSES.has(r.status));
+  const active = revisions.filter(isActiveRevision);
   if (active.length === 0) return [];
 
   const activeById = new Map(active.map((r) => [r.revisionId, r]));

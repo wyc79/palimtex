@@ -11,7 +11,10 @@ import {
   ReviewError,
   detectOverlappingComments,
   detectRevisionConflicts,
+  isActiveRevision,
+  isClosedComment,
   isHighlightComment,
+  isProposedRevision,
 } from '../revisions/index.js';
 import { type Block, partition } from '../source/partition.js';
 import { type SourceOp, makeOp, replacementRangesOverlap, validateOp } from '../source/ops.js';
@@ -579,7 +582,7 @@ export function validateHistoricalReplacement(
   }
   const state = projectState(readEvents(root).events);
   const overlapsPending = [...state.revisions.values()]
-    .filter((revision) => revision.status === 'pending' || revision.status === 'draft')
+    .filter(isProposedRevision)
     .flatMap((revision) => revision.sourceOps)
     .some(
       (pending) =>
@@ -630,8 +633,7 @@ export function buildContextBundle(
         (relPath !== undefined && other.anchor.historical.relPath === relPath);
       if (!sameScope) return false;
       return (
-        other.status === 'resolved' ||
-        other.status === 'superseded' ||
+        isClosedComment(other) ||
         other.status === 'reopened' ||
         (other.roundId !== undefined && other.roundId !== comment.roundId)
       );
@@ -722,9 +724,7 @@ export function buildContextBundle(
     (b) => (!roundId || b.roundId === roundId) && b.status !== 'settled',
   );
   const pendingRevisions = [...state.revisions.values()].filter(
-    (r) =>
-      (!roundId || r.roundId === roundId) &&
-      (r.status === 'pending' || r.status === 'draft' || r.status === 'conflicting'),
+    (r) => (!roundId || r.roundId === roundId) && isActiveRevision(r),
   );
   const historicalComments = [...state.comments.values()].filter((c) => {
     if (isHighlightComment(c)) return false;

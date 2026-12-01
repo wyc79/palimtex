@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type ProjectedState, projectState, readEvents } from '../events/index.js';
 import { buildTexGraph } from '../project/index.js';
+import { isProposedRevision } from '../revisions/status.js';
 import type { Revision } from '../revisions/types.js';
 import { type SourceOp, applyOps, validateOp } from '../source/ops.js';
 import { isContained, toPosix } from '../util/paths.js';
@@ -18,9 +19,7 @@ export function eventsChangeProposedPdf(events: readonly { type: string }[]): bo
 
 /** Suggestions that make up the Proposed manuscript (pending or draft). */
 export function activeProposalRevisions(state: ProjectedState): Revision[] {
-  return [...state.revisions.values()].filter(
-    (revision) => revision.status === 'pending' || revision.status === 'draft',
-  );
+  return [...state.revisions.values()].filter(isProposedRevision);
 }
 
 /** Project-relative path → compile-root-relative path, or undefined when outside it. */

@@ -1,5 +1,5 @@
 import type { AnchorStatus, Comment, Revision, RevisionBatch } from '@palimtex/core';
-import { isHighlightComment } from '@palimtex/core/browser';
+import { isActiveRevision, isClosedComment, isHighlightComment } from '@palimtex/core/browser';
 import type { PdfOverlayPin } from './protocol.js';
 
 export interface PdfHighlightCardView {
@@ -29,6 +29,8 @@ export interface PdfCommentCardView {
   replyCount: number;
   replies: Comment['replies'];
   linkedRevisionIds: string[];
+  /** Closed (resolved or superseded): the card offers Reopen instead of Resolve, as the sidebar does. */
+  canReopen: boolean;
 }
 
 export interface PdfRevisionCardView {
@@ -122,6 +124,7 @@ export function buildPdfCommentCards(
         replyCount: c.replies.length,
         replies: c.replies,
         linkedRevisionIds: c.linkedRevisionIds,
+        canReopen: isClosedComment(c),
       };
     });
 }
@@ -169,33 +172,31 @@ export function buildPdfRevisionCards(
     if (ov.kind === 'revision') overlayByRev.set(ov.id, ov);
   }
 
-  return revisions
-    .filter((r) => r.status === 'pending' || r.status === 'draft' || r.status === 'conflicting')
-    .map((r) => {
-      const batch = batchMap.get(r.batchId);
-      const ov = overlayByRev.get(r.revisionId);
-      const firstOp = r.sourceOps[0];
-      const previewParts = r.sourceOps.map((op) => {
-        const oldStr = op.expectedOriginal ? `-${op.expectedOriginal.slice(0, 48)}` : '';
-        const newStr = op.replacement ? `+${op.replacement.slice(0, 48)}` : '';
-        return [oldStr, newStr].filter(Boolean).join(' / ');
-      });
-      return {
-        revisionId: r.revisionId,
-        batchId: r.batchId,
-        batchName: batch?.name ?? r.batchId,
-        origin: batch?.origin ?? 'manual_suggesting',
-        status: r.status,
-        explanation: r.explanation,
-        relPath: ov?.relPath ?? firstOp?.relPath,
-        from: ov?.from ?? firstOp?.from,
-        to: ov?.to ?? firstOp?.to,
-        page: ov?.page,
-        commentIds: r.commentIds,
-        citedHistoryIds: r.citedHistoryIds,
-        previewText:
-          previewParts.filter(Boolean).join(' | ') ||
-          (r.assetOps.length > 0 ? `${r.assetOps.length} asset op(s)` : ''),
-      };
+  return revisions.filter(isActiveRevision).map((r) => {
+    const batch = batchMap.get(r.batchId);
+    const ov = overlayByRev.get(r.revisionId);
+    const firstOp = r.sourceOps[0];
+    const previewParts = r.sourceOps.map((op) => {
+      const oldStr = op.expectedOriginal ? `-${op.expectedOriginal.slice(0, 48)}` : '';
+      const newStr = op.replacement ? `+${op.replacement.slice(0, 48)}` : '';
+      return [oldStr, newStr].filter(Boolean).join(' / ');
     });
+    return {
+      revisionId: r.revisionId,
+      batchId: r.batchId,
+      batchName: batch?.name ?? r.batchId,
+      origin: batch?.origin ?? 'manual_suggesting',
+      status: r.status,
+      explanation: r.explanation,
+      relPath: ov?.relPath ?? firstOp?.relPath,
+      from: ov?.from ?? firstOp?.from,
+      to: ov?.to ?? firstOp?.to,
+      page: ov?.page,
+      commentIds: r.commentIds,
+      citedHistoryIds: r.citedHistoryIds,
+      previewText:
+        previewParts.filter(Boolean).join(' | ') ||
+        (r.assetOps.length > 0 ? `${r.assetOps.length} asset op(s)` : ''),
+    };
+  });
 }

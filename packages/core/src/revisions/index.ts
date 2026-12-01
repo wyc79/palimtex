@@ -20,7 +20,7 @@ import {
   type RoundRecord,
 } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
-import { isActionableComment, isHighlightComment } from '../browser.js';
+import { isActionableComment, isActiveRevision, isProposedRevision } from './status.js';
 import { applyOps, rangesOverlap, rebaseOp, validateOp, type SourceOp } from '../source/ops.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
@@ -41,7 +41,16 @@ import { resolveInsideRoot as resolveInside, stagedAssetPath, toPosix } from '..
 const resolveInsideRoot = (root: string, relPath: string) =>
   resolveInside(root, relPath, (message) => new ReviewError('PATH_OUTSIDE_ROOT', message));
 
-export { isActionableComment, isHighlightComment };
+export {
+  ACTIVE_REVISION_STATUSES,
+  CLOSED_COMMENT_STATUSES,
+  PROPOSED_REVISION_STATUSES,
+  isActionableComment,
+  isActiveRevision,
+  isClosedComment,
+  isHighlightComment,
+  isProposedRevision,
+} from './status.js';
 
 export type {
   AssetOp,
@@ -604,7 +613,7 @@ export interface ProposeRevisionsInput {
 
 export function computeProposalFingerprint(revisions: Iterable<Revision>): string | undefined {
   const fingerprintInput = [...revisions]
-    .filter((revision) => revision.status === 'pending' || revision.status === 'draft')
+    .filter(isProposedRevision)
     .sort((a, b) => a.revisionId.localeCompare(b.revisionId))
     .map((revision) => ({
       revisionId: revision.revisionId,
@@ -656,8 +665,6 @@ function validateSourceOpsAgainstDisk(root: string, sourceOps: SourceOp[]): void
     }
   }
 }
-
-const ACTIVE_REVISION = new Set(['pending', 'draft', 'conflicting']);
 
 /** An op that creates its file (made against empty text). */
 function createsFile(op: SourceOp): boolean {
@@ -791,15 +798,11 @@ function planDiskCheck(
   const drafts: EventDraft[] = [];
   const result: RevisionDiskCheck = { rebasedRevisionIds: [], conflicted: [] };
   for (const rev of state.revisions.values()) {
-    if (rev.status !== 'pending' && rev.status !== 'draft') continue;
+    if (!isProposedRevision(rev)) continue;
     if (wanted && !rev.sourceOps.some((op) => wanted.has(toPosix(op.relPath)))) continue;
     // Ops of a revision that builds on another active one are written against the text after
     // it, not the file on disk; they are checked once what they depend on is accepted.
-    if (
-      rev.dependsOnRevisionIds.some((id) =>
-        ACTIVE_REVISION.has(state.revisions.get(id)?.status ?? ''),
-      )
-    ) {
+    if (rev.dependsOnRevisionIds.some((id) => isActiveRevision(state.revisions.get(id)))) {
       continue;
     }
     const fit = fitRevisionOps(rev.sourceOps, textOf);
@@ -979,7 +982,7 @@ export function rejectRevision(
     if (!rev) {
       throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${revisionId}`);
     }
-    if (rev.status !== 'pending' && rev.status !== 'draft' && rev.status !== 'conflicting') {
+    if (!isActiveRevision(rev)) {
       throw new ReviewError(
         'INVALID_REVISION_STATE',
         `Cannot reject revision ${revisionId} in status ${rev.status}`,
@@ -989,11 +992,7 @@ export function rejectRevision(
     const stillReferencedElsewhere = new Set<string>();
     for (const other of state.revisions.values()) {
       if (other.revisionId === revisionId) continue;
-      if (
-        other.status === 'pending' ||
-        other.status === 'draft' ||
-        other.status === 'conflicting'
-      ) {
+      if (isActiveRevision(other)) {
         for (const aop of other.assetOps) {
           if (aop.stagedRelPath) stillReferencedElsewhere.add(aop.stagedRelPath);
         }
@@ -1055,11 +1054,7 @@ export function supersedeRevisions(
       if (!oldRev) {
         throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${oldId}`);
       }
-      if (
-        oldRev.status !== 'pending' &&
-        oldRev.status !== 'draft' &&
-        oldRev.status !== 'conflicting'
-      ) {
+      if (!isActiveRevision(oldRev)) {
         throw new ReviewError(
           'INVALID_REVISION_STATE',
           `Cannot supersede revision ${oldId} in status ${oldRev.status}`,
@@ -1129,11 +1124,7 @@ export function amendPendingRevision(
     if (!oldRev) {
       throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${revisionId}`);
     }
-    if (
-      oldRev.status !== 'pending' &&
-      oldRev.status !== 'draft' &&
-      oldRev.status !== 'conflicting'
-    ) {
+    if (!isActiveRevision(oldRev)) {
       throw new ReviewError(
         'INVALID_REVISION_STATE',
         `Cannot amend revision ${revisionId} in status ${oldRev.status}; historical revisions are immutable`,
@@ -1192,9 +1183,7 @@ export function amendPendingRevision(
 }
 
 export function detectRevisionConflicts(revisions: Revision[]): BatchConflict[] {
-  const active = revisions.filter(
-    (r) => r.status === 'draft' || r.status === 'pending' || r.status === 'conflicting',
-  );
+  const active = revisions.filter(isActiveRevision);
   const conflicts: BatchConflict[] = [];
 
   for (let i = 0; i < active.length; i++) {
@@ -1311,10 +1300,7 @@ export function getDependencyGroup(state: ProjectedState, revisionId: string): R
           `Dependency revision not found: ${depId} (referenced by ${id})`,
         );
       }
-      if (
-        (dep.status === 'pending' || dep.status === 'draft' || dep.status === 'conflicting') &&
-        !groupMembers.has(depId)
-      ) {
+      if (isActiveRevision(dep) && !groupMembers.has(depId)) {
         groupMembers.add(depId);
         queue.push(depId);
       }

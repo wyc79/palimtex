@@ -1523,7 +1523,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           });
           actions.append(docBtn, srcBtn);
         }
-        if (cmt.status !== 'resolved') {
+        if (!cmt.canReopen) {
           const resBtn = document.createElement('button');
           resBtn.textContent = 'Resolve';
           resBtn.addEventListener('click', () => {

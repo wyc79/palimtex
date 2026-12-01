@@ -14,6 +14,7 @@ import {
   findIncludeGraphics,
   findRootTexForFile,
   graphicsTargetMatches,
+  isProposedRevision,
   listProjectRoots,
   parseGraphicsPaths,
   proposeRevisions,
@@ -358,7 +359,7 @@ export function resolvePendingFigureImages(
   existing: Record<string, string>,
 ): Record<string, string> {
   const absRoot = path.resolve(projectRoot);
-  const pending = revisions.filter((rev) => rev.status === 'pending' || rev.status === 'draft');
+  const pending = revisions.filter(isProposedRevision);
   const assets = pending
     .flatMap((rev) => rev.assetOps)
     .filter(

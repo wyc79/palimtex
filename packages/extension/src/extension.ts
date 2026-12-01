@@ -22,6 +22,8 @@ import {
   findNestedPalimtexDirs,
   findProjectRoot,
   findRootTexForFile,
+  isActiveRevision,
+  isProposedRevision,
   proposeRevisions,
   readCurrentState,
   checkRevisionsAgainstDisk,
@@ -357,7 +359,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
   ): { imageUris: Record<string, string>; pendingImageUris: Record<string, string> } {
     const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
     const insertedText = revisions
-      .filter((rev) => rev.status === 'pending' || rev.status === 'draft')
+      .filter(isProposedRevision)
       .flatMap((rev) => rev.sourceOps.filter((op) => op.relPath === relPath))
       .map((op) => op.replacement)
       .join('\n');
@@ -648,7 +650,6 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             this.broadcastState(projectRoot);
             break;
           case 'suggest.sync': {
-            const ACTIVE_STATUSES = new Set(['pending', 'draft', 'conflicting']);
             for (const item of msg.ops) {
               if (item.action === 'propose') {
                 proposeRevisions(projectRoot, actor, {
@@ -658,10 +659,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                 });
               } else if (item.action === 'supersede') {
                 const state = readCurrentState(projectRoot);
-                const activeOldIds = item.oldRevisionIds.filter((id) => {
-                  const r = state.revisions.get(id);
-                  return r && ACTIVE_STATUSES.has(r.status);
-                });
+                const activeOldIds = item.oldRevisionIds.filter((id) =>
+                  isActiveRevision(state.revisions.get(id)),
+                );
                 if (activeOldIds.length > 0) {
                   supersedeRevisions(
                     projectRoot,
@@ -683,8 +683,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                 }
               } else if (item.action === 'reject') {
                 const state = readCurrentState(projectRoot);
-                const targetRev = state.revisions.get(item.revisionId);
-                if (targetRev && ACTIVE_STATUSES.has(targetRev.status)) {
+                if (isActiveRevision(state.revisions.get(item.revisionId))) {
                   rejectRevision(projectRoot, actor, item.revisionId, item.reason);
                 }
               }

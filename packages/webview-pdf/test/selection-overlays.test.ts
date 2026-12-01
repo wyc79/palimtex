@@ -199,6 +199,41 @@ describe('PDF.js selection extraction and dual-surface overlay cards (T3.2/T3.4)
     expect(rCards[0]!.batchName).toBe('Tighten intro');
   });
 
+  it('offers Reopen on every closed comment card, superseded as well as resolved, like the sidebar', () => {
+    const comment = (commentId: string, status: Comment['status']): Comment => ({
+      commentId,
+      body: 'An invented remark',
+      author: { kind: 'human', name: 'alice' },
+      status,
+      replies: [],
+      linkedRevisionIds: [],
+      conflictsWithCommentIds: [],
+      createdAt: '2026-11-30T00:00:00Z',
+      updatedAt: '2026-11-30T00:00:00Z',
+      anchor: {
+        anchorId: `ANC-${commentId}`,
+        kind: 'pdf_only',
+        historical: { pdf: { page: 1, rects: [{ x: 72, y: 100, w: 50, h: 10 }] } },
+        current: { status: 'pdf_only', confidence: 1 },
+      },
+    });
+    const cards = buildPdfCommentCards(
+      [
+        comment('C001', 'open'),
+        comment('C002', 'resolved'),
+        comment('C003', 'superseded'),
+        comment('C004', 'reopened'),
+      ],
+      [],
+    );
+    expect(cards.map((card) => [card.commentId, card.canReopen])).toEqual([
+      ['C001', false],
+      ['C002', true],
+      ['C003', true],
+      ['C004', false],
+    ]);
+  });
+
   it('separates reading highlights from actionable comment cards and preserves point coordinates across zoom', () => {
     const comments: Comment[] = [
       {

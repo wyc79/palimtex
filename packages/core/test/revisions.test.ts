@@ -4,6 +4,8 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  type CommentStatus,
+  type RevisionStatus,
   ReviewError,
   anchorFromLineRange,
   buildTexGraph,
@@ -18,6 +20,9 @@ import {
   editComment,
   getDependencyGroup,
   initProject,
+  isActiveRevision,
+  isClosedComment,
+  isProposedRevision,
   makeOp,
   proposeRevisions,
   readCurrentState,
@@ -35,6 +40,7 @@ import {
   transact,
   verifyChain,
 } from '@palimtex/core';
+import * as browser from '@palimtex/core/browser';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 
@@ -484,5 +490,53 @@ describe('one check of suggestions against their files, saved or live (merged du
     expect(result).toEqual({ rebasedRevisionIds: [revision.revisionId], conflicted: [] });
     const op = readCurrentState(dir).revisions.get(revision.revisionId)!.sourceOps[0]!;
     expect((note + text).slice(op.from, op.to)).toBe(find);
+  });
+});
+
+describe('one definition of which statuses are active, proposed and closed (merged duplicate)', () => {
+  it('classifies every suggestion and comment status, also through the browser entry', () => {
+    const revisionStatuses: RevisionStatus[] = [
+      'draft',
+      'pending',
+      'conflicting',
+      'accepted',
+      'rejected',
+      'superseded',
+    ];
+    const of = (status: string) => ({ status });
+    expect(revisionStatuses.filter((s) => isActiveRevision(of(s)))).toEqual([
+      'draft',
+      'pending',
+      'conflicting',
+    ]);
+    expect(revisionStatuses.filter((s) => isProposedRevision(of(s)))).toEqual(['draft', 'pending']);
+    expect(isActiveRevision(undefined)).toBe(false);
+
+    const commentStatuses: CommentStatus[] = [
+      'open',
+      'needs_clarification',
+      'proposed',
+      'addressed',
+      'verified',
+      'resolved',
+      'reopened',
+      'superseded',
+      'deleted',
+    ];
+    expect(commentStatuses.filter((s) => isClosedComment(of(s)))).toEqual([
+      'resolved',
+      'superseded',
+    ]);
+    expect(commentStatuses.filter((s) => browser.isActionableComment(of(s)))).toEqual([
+      'open',
+      'needs_clarification',
+      'proposed',
+      'addressed',
+      'verified',
+      'reopened',
+    ]);
+    expect(browser.isActiveRevision).toBe(isActiveRevision);
+    expect(browser.isProposedRevision).toBe(isProposedRevision);
+    expect(browser.isClosedComment).toBe(isClosedComment);
   });
 });

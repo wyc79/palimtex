@@ -11,6 +11,7 @@ import type {
   RevisionBatch,
   SessionRecord,
 } from '../revisions/types.js';
+import { isActiveRevision, isClosedComment } from '../revisions/status.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import { sleepSync } from '../util/atomic-file.js';
@@ -473,10 +474,10 @@ function recomputeBatchStatus(state: ProjectedState, batchId: string): void {
   for (const revId of batch.revisionIds) {
     const rev = state.revisions.get(revId);
     if (!rev) continue;
-    if (rev.status === 'accepted' || rev.status === 'rejected' || rev.status === 'superseded') {
-      settledCount += 1;
-    } else {
+    if (isActiveRevision(rev)) {
       activeCount += 1;
+    } else {
+      settledCount += 1;
     }
   }
 
@@ -490,16 +491,14 @@ function recomputeBatchStatus(state: ProjectedState, batchId: string): void {
 }
 
 function syncCommentStatusFromRevisions(state: ProjectedState, comment: Comment, at: string): void {
-  if (comment.status === 'resolved' || comment.status === 'superseded') {
+  if (isClosedComment(comment)) {
     return;
   }
   const linked = comment.linkedRevisionIds
     .map((id) => state.revisions.get(id))
     .filter((r): r is Revision => r !== undefined);
 
-  const hasActive = linked.some(
-    (r) => r.status === 'pending' || r.status === 'draft' || r.status === 'conflicting',
-  );
+  const hasActive = linked.some(isActiveRevision);
   const hasAccepted = linked.some((r) => r.status === 'accepted');
 
   if (hasActive) {

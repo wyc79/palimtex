@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import {
   type ProjectedState,
   type ResolvedPdfTarget,
+  isActiveRevision,
   isHighlightComment,
   resolveSourceOffsetsToPdfBoxes,
 } from '@palimtex/core';
@@ -132,9 +133,7 @@ export function resolvePdfOverlaysForState(opts: ResolveOverlaysOptions): PdfOve
   }
 
   for (const rev of opts.state.revisions.values()) {
-    if (rev.status !== 'pending' && rev.status !== 'draft' && rev.status !== 'conflicting') {
-      continue;
-    }
+    if (!isActiveRevision(rev)) continue;
     const op = rev.sourceOps[0];
     if (!op) continue;
     const box = lookupSourceSpan(op.relPath, op.from, op.to);

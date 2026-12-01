@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  type Revision,
   type SourceOp,
   acceptRevisions,
   applyOps,
@@ -298,6 +299,41 @@ describe('Suggesting mode coalescing and in-place revision editing (T2.4 / Exper
     ).decorationSet.find();
     expect(draftDecos).toHaveLength(1);
     expect(draftDecos[0]!.to).toBeGreaterThan(draftDecos[0]!.from);
+  });
+
+  it('leaves a conflicting suggestion out of the clean Proposed view, as the Proposed PDF does', () => {
+    const rel = 'sections/methods.tex';
+    const source = fs.readFileSync(path.join(BASIC_PAPER, rel), 'utf8');
+    const proj = projectLatexToDoc(source);
+    const from = source.indexOf('contiguous');
+    const now = '2026-11-30T00:00:00Z';
+    const revision = (status: Revision['status']): Revision => ({
+      revisionId: 'REV-C1',
+      batchId: 'BATCH-1',
+      commentIds: [],
+      dependsOnRevisionIds: [],
+      sourceOps: [makeOp(source, rel, from, from + 'contiguous'.length, 'ordered', 'replace')],
+      assetOps: [],
+      status,
+      explanation: 'Reword',
+      citedHistoryIds: [],
+      verificationFindings: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    const drawn = (status: Revision['status'], viewMode: 'redline' | 'clean_proposed') =>
+      buildSuggestionDecorations(
+        proj.doc,
+        [revision(status)],
+        viewMode,
+        proj,
+        rel,
+      ).decorationSet.find();
+
+    expect(drawn('pending', 'clean_proposed')).toHaveLength(2);
+    expect(drawn('draft', 'clean_proposed')).toHaveLength(2);
+    expect(drawn('conflicting', 'redline')).toHaveLength(2);
+    expect(drawn('conflicting', 'clean_proposed')).toHaveLength(0);
   });
 
   it('invokes custom KaTeX/rich renderer for inline math ($10*a$) and display equation suggestion blocks', () => {

@@ -10,6 +10,8 @@ import {
   captureSourceSnapshot,
   createComment,
   initProject,
+  makeOp,
+  proposeRevisions,
   publishPdfBuild,
   renderPdf,
   sha256,
@@ -726,5 +728,46 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
     const listWithHl = runCli(['--project', dir, 'comments', 'list', '--include-highlights']);
     expect(listWithHl.status).toBe(0);
     expect((listWithHl.json.data as { comments: unknown[] }).comments).toHaveLength(2);
+  });
+
+  it('"status" names an unsaved editor buffer under any open suggestion, conflicting included', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-cli-unsaved-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir, { rootTex: 'main.tex', gitPolicy: 'ignore-all' });
+    const rel = 'sections/methods.tex';
+    const abs = path.join(dir, rel);
+    const text = fs.readFileSync(abs, 'utf8');
+    const find = 'byte-exact concatenation';
+    const from = text.indexOf(find);
+    proposeRevisions(
+      dir,
+      { kind: 'human', name: 'alice' },
+      {
+        batchName: 'Reword',
+        origin: 'manual_suggesting',
+        revisions: [
+          {
+            sourceOps: [makeOp(text, rel, from, from + find.length, 'exact joining', 'replace')],
+            explanation: 'Reword',
+          },
+        ],
+      },
+    );
+    // Its text changes on disk (so it becomes conflicting) while the file is open with edits.
+    fs.writeFileSync(abs, text.replace(find, 'lossless concatenation'));
+    fs.writeFileSync(
+      path.join(dir, 'palimtex', 'state', 'editor-buffers.json'),
+      JSON.stringify({ buffers: { [rel]: { isDirty: true } } }),
+    );
+
+    const st = runCli(['--project', dir, 'status']);
+    expect(st.status).toBe(0);
+    const data = st.json.data as {
+      counts: { revisionsConflicting: number };
+      conflicts: { unsavedBuffers: { blocked: boolean; dirtyPaths: string[] } };
+    };
+    expect(data.counts.revisionsConflicting).toBe(1);
+    expect(data.conflicts.unsavedBuffers).toEqual({ blocked: true, dirtyPaths: [rel] });
   });
 });

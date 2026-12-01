@@ -12,7 +12,7 @@ PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/` (
 ## What is where
 
 - `index.ts`: Node entry; `SCHEMA_VERSION`, `EXIT_CODES`, `ok` and `fail` envelopes; re-exports every module below
-- `browser.ts`: browser entry (`@palimtex/core/browser`) for webviews; source ops, PDF text utils, LaTeX command parsers, the comment strippers, `isHighlightComment`, `isActionableComment`
+- `browser.ts`: browser entry (`@palimtex/core/browser`) for webviews; source ops, PDF text utils, LaTeX command parsers, the comment strippers, the status tests below
 - `events/index.ts`: hash-chained event log (single or per-user streams), lock, state projection, IDs; `readEvents`, `verifyChain`, `withEventLock`, `transact`, `projectState`, `createInitialState`, `nextId`, `resolveHistoryMode`, `LockError`, `EventLogError`
 - `project/index.ts`: project root and root-file discovery, include graph, config, init; `findProjectRoot`, `discoverRootTex`, `buildTexGraph`, `initProject`, `readProjectConfig`, `ensureProjectIdentity`, `consolidateNestedPalimtex`, `ProjectError`, `PROJECT_SKIP_DIRS` (folders every project walk skips)
 - `project/roots.ts`: main and supplement root documents in config, and the one resolver of a file's root document (`findRootTexForFile`: configured roots, then `% !TEX root`, then heuristics); `scanRootCandidates`, `listProjectRoots`, `getProjectRootConfig`, `setProjectRoots`, `updateProjectRoot`, `isBackupLikeDir`, `hasDocumentClass`, `texRootMagicComment`
@@ -23,6 +23,7 @@ PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/` (
 - `source/ops.ts`: hash-checked text edits (`SourceOp`); `makeOp`, `validateOp`, `applyOps`, `invertOp`, `transformOp`, `rebaseOp`, `findAllOccurrences`, `locateTextAnchor`, `rangesOverlap`, `OpError`
 - `anchors/index.ts`: source and PDF anchors and their rebasing; `createSourceAnchor`, `anchorFromLineRange`, `createPdfAnchor`, `createPdfOnlyAnchor`, `rebaseAnchor`, `describeAnchorLocation`, `findEnclosingSectionId`
 - `revisions/types.ts`: record types `Comment`, `Revision`, `RevisionBatch`, `SessionRecord`, `AssetOp`, `BatchConflict`
+- `revisions/status.ts`: browser-safe, the one definition of active (pending, draft, conflicting) and proposed (pending, draft) suggestions and closed comments; `isActiveRevision`, `isProposedRevision`, `isClosedComment`, `isHighlightComment`, `isActionableComment`, the status sets
 - `revisions/index.ts`: rounds, comment lifecycle, proposals, rejection, conflicts, the one check of suggestions against their files (saved, or live editor text); `startRound`, `createComment`, `replyComment`, `resolveComment`, `reanchorComment`, `proposeRevisions`, `rejectRevision`, `supersedeRevisions`, `amendPendingRevision`, `checkRevisionsAgainstDisk`, `fitRevisionOps`, `detectRevisionConflicts`, `getDependencyGroup`, `formatRevisionDiff`, `ReviewError`
 - `transactions/index.ts`: human acceptance with a WAL journal, crash recovery, asset staging; `acceptRevisions`, `recoverIncompleteTransaction`, `stageAsset`, `referenceExistingAsset`, `checkUnsavedBuffers`, `TransactionError`
 - `sessions/index.ts`: isolated agent staging copies captured as revision batches; `startSession`, `getSessionStatus`, `captureSession`, `discardSession`, `SessionError`

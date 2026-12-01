@@ -15,6 +15,8 @@ import {
   checkRevisionsAgainstDisk,
   fitRevisionOps,
   getDependencyGroup,
+  isActiveRevision,
+  isProposedRevision,
   readCurrentState,
 } from '../revisions/index.js';
 import { type AppliedRevisionOps, applyRevisionOps } from '../pdf/proposed-changes.js';
@@ -282,17 +284,19 @@ function carryOtherRevisions(
       .filter((r) => r.sourceOps.some((op) => toPosix(op.relPath) === rel))
       .map((r) => r.revisionId)
       .join(', ');
-  const isActive = (id: string) => {
-    const status = state.revisions.get(id)?.status;
-    return status === 'pending' || status === 'draft' || status === 'conflicting';
-  };
   const drafts: EventDraft[] = [];
   for (const rev of state.revisions.values()) {
     if (acceptedIds.has(rev.revisionId)) continue;
-    if (rev.status !== 'pending' && rev.status !== 'draft') continue;
+    if (!isProposedRevision(rev)) continue;
     if (!rev.sourceOps.some((op) => stepsByFile.has(toPosix(op.relPath)))) continue;
     // Written against the text after another active revision; checked once that is accepted.
-    if (rev.dependsOnRevisionIds.some((id) => !acceptedIds.has(id) && isActive(id))) continue;
+    if (
+      rev.dependsOnRevisionIds.some(
+        (id) => !acceptedIds.has(id) && isActiveRevision(state.revisions.get(id)),
+      )
+    ) {
+      continue;
+    }
     let reason: string | undefined;
     const carried: SourceOp[] = [];
     for (const op of rev.sourceOps) {
@@ -333,7 +337,7 @@ function cleanupCommittedStagedAssets(
   const state = readCurrentState(root);
   const stillNeededStaged = new Set<string>();
   for (const rev of state.revisions.values()) {
-    if (rev.status === 'pending' || rev.status === 'draft' || rev.status === 'conflicting') {
+    if (isActiveRevision(rev)) {
       for (const aop of rev.assetOps) {
         if (aop.stagedRelPath) {
           stillNeededStaged.add(toPosix(aop.stagedRelPath));

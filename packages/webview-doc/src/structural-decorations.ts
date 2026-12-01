@@ -1,7 +1,12 @@
 import type { Node as PMNode } from 'prosemirror-model';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import type { Comment, Revision, SourceOpKind } from '@palimtex/core';
-import { findIncludeGraphics, isActionableComment } from '@palimtex/core/browser';
+import {
+  findIncludeGraphics,
+  isActionableComment,
+  isActiveRevision,
+  isProposedRevision,
+} from '@palimtex/core/browser';
 import { extractBalancedCommandArg } from './preview.js';
 import { resolveSourceRangeToPmRange } from './popover.js';
 import type { ProjectionResult } from './projection.js';
@@ -179,7 +184,8 @@ function createInsertionWidget(
 /**
  * Pure helper creating Word/Docs-style inline Track Changes decorations (`palimtex-rev-del`,
  * `palimtex-rev-ins`, `palimtex-rev-hidden`, `palimtex-rev-clean-ins`), proposed equation cards,
- * and structural badges for active (`draft`, `pending`, `conflicting`) revisions.
+ * and structural badges for active (`draft`, `pending`, `conflicting`) revisions; the clean
+ * Proposed view leaves out conflicting ones, as the Proposed PDF does.
  */
 export interface PreviewCommentRange {
   commentId: string;
@@ -204,8 +210,9 @@ export function buildSuggestionDecorations(
   const decorations: Decoration[] = [];
   const structuralBadges: StructuralBadgeSpec[] = [];
 
+  // The clean Proposed view shows what the Proposed PDF compiles; Redline also marks conflicts.
   const pending = revisions.filter(
-    (r) => r.status === 'pending' || r.status === 'draft' || r.status === 'conflicting',
+    viewMode === 'clean_proposed' ? isProposedRevision : isActiveRevision,
   );
   const openComments = comments.filter((c) => isActionableComment(c));
   const hasDraftSelection = Boolean(

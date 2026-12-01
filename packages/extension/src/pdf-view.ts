@@ -40,6 +40,7 @@ import {
   resolveRenderDir,
   projectRenderDir,
   type NativePdfNote,
+  isProposedRevision,
   locatePdfPointInSource,
   makeOp,
   planPdfArchiveCleanup,
@@ -1131,7 +1132,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               );
             }
             const overlapsPending = [...readCurrentState(entry.projectRoot).revisions.values()]
-              .filter((revision) => revision.status === 'pending' || revision.status === 'draft')
+              .filter(isProposedRevision)
               .flatMap((revision) => revision.sourceOps)
               .some(
                 (op) =>

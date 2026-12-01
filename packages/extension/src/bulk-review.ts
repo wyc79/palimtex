@@ -5,6 +5,7 @@ import {
   checkRevisionsAgainstDisk,
   deleteComment,
   isActionableComment,
+  isActiveRevision,
   readCurrentState,
   rejectRevision,
   resolveComment,
@@ -28,8 +29,6 @@ export type BulkReviewConfirm = (
 ) => Promise<boolean>;
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
-const ACTIVE = new Set(['pending', 'draft', 'conflicting']);
 
 /** "src/refs.bib (2), src/supplement.tex (1)" for the files these revisions change. */
 function filesOf(revisions: readonly Revision[]): string {
@@ -109,12 +108,12 @@ export async function runBulkReview(
 
   // Reject all clears whole batches: conflicting suggestions too, and the batch's changes to
   // files the view does not show (a .bib file, another document), named in the confirmation.
-  const listed = ids.filter((id) => ACTIVE.has(state.revisions.get(id)?.status ?? ''));
+  const listed = ids.filter((id) => isActiveRevision(state.revisions.get(id)));
   if (listed.length === 0) return 0;
   const batchIds = new Set(listed.map((id) => state.revisions.get(id)!.batchId));
   const listedSet = new Set(listed);
   const extra = [...state.revisions.values()].filter(
-    (rev) => batchIds.has(rev.batchId) && ACTIVE.has(rev.status) && !listedSet.has(rev.revisionId),
+    (rev) => batchIds.has(rev.batchId) && isActiveRevision(rev) && !listedSet.has(rev.revisionId),
   );
   const targets = [...listed, ...extra.map((rev) => rev.revisionId)];
   const ok = await confirm(
@@ -128,7 +127,7 @@ export async function runBulkReview(
   if (!ok) return 0;
   for (const id of targets) {
     // Rejecting one revision can settle others that depend on it.
-    if (ACTIVE.has(readCurrentState(projectRoot).revisions.get(id)?.status ?? '')) {
+    if (isActiveRevision(readCurrentState(projectRoot).revisions.get(id))) {
       rejectRevision(projectRoot, actor, id);
     }
   }

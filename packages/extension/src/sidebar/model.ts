@@ -8,6 +8,8 @@ import {
   detectOverlappingComments,
   detectRevisionConflicts,
   formatRevisionDiff,
+  isActiveRevision,
+  isClosedComment,
   isHighlightComment,
   readCurrentState,
   searchHistory,
@@ -60,7 +62,7 @@ function toSidebarComment(c: Comment): SidebarCommentItem {
     ...(c.supersededByCommentId ? { supersededByCommentId: c.supersededByCommentId } : {}),
     createdAt: c.createdAt,
     updatedAt: c.updatedAt,
-    canReopen: c.status === 'resolved' || c.status === 'superseded',
+    canReopen: isClosedComment(c),
     canSupersede: c.status !== 'deleted' && c.status !== 'superseded',
   };
 }
@@ -118,20 +120,14 @@ export function buildSidebarSnapshot(
   const allComments = [...state.comments.values()].filter(
     (c) => c.status !== 'deleted' && !isHighlightComment(c),
   );
-  const openComments = allComments
-    .filter((c) => c.status !== 'resolved' && c.status !== 'superseded')
-    .map(toSidebarComment);
-  const historicalComments = allComments
-    .filter((c) => c.status === 'resolved' || c.status === 'superseded')
-    .map(toSidebarComment)
-    .reverse();
+  const openComments = allComments.filter((c) => !isClosedComment(c)).map(toSidebarComment);
+  const historicalComments = allComments.filter(isClosedComment).map(toSidebarComment).reverse();
 
-  const activeRevStatuses = new Set(['pending', 'draft', 'conflicting']);
   const pendingBatches: SidebarBatchItem[] = [];
   for (const batch of state.batches.values()) {
     const activeRevs = batch.revisionIds
       .map((id) => state.revisions.get(id))
-      .filter((r): r is Revision => Boolean(r && activeRevStatuses.has(r.status)))
+      .filter((r): r is Revision => isActiveRevision(r))
       .map((r) => toSidebarRevision(projectRoot, r));
     if (activeRevs.length > 0) {
       pendingBatches.push({
@@ -158,11 +154,7 @@ export function buildSidebarSnapshot(
   ];
 
   const touchedFiles = [
-    ...new Set(
-      allRevs
-        .filter((r) => activeRevStatuses.has(r.status))
-        .flatMap((r) => r.sourceOps.map((o) => o.relPath)),
-    ),
+    ...new Set(allRevs.filter(isActiveRevision).flatMap((r) => r.sourceOps.map((o) => o.relPath))),
   ];
   const unsaved = checkUnsavedBuffers(projectRoot, touchedFiles);
 

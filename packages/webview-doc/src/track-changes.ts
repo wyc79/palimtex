@@ -2,7 +2,12 @@ import type { Mark, Node as PMNode } from 'prosemirror-model';
 import { EditorState, TextSelection, type Transaction } from 'prosemirror-state';
 import { ReplaceStep } from 'prosemirror-transform';
 import type { Revision, SourceOp, SourceOpKind } from '@palimtex/core';
-import { makeOp, rangesOverlap } from '@palimtex/core/browser';
+import {
+  isActiveRevision,
+  isProposedRevision,
+  makeOp,
+  rangesOverlap,
+} from '@palimtex/core/browser';
 import { resolveSourceRangeToPmRange } from './popover.js';
 import {
   type ProjectedBlockEntry,
@@ -110,7 +115,7 @@ export function isHydratableInlineRevision(
   canonicalProj: ProjectionResult,
   occupiedRanges: ReadonlyArray<{ from: number; to: number }> = [],
 ): boolean {
-  if (rev.status !== 'pending' && rev.status !== 'draft') return false;
+  if (!isProposedRevision(rev)) return false;
   if (rev.sourceOps.length === 0) return false;
 
   const inlineEntries = collectCanonicalInlineEntries(canonicalProj);
@@ -864,9 +869,7 @@ export function planSuggestingSync(
 ): SuggestingSyncPlan {
   const extractedRuns = extractTrackedRuns(source, relPath, canonicalProj, liveDoc);
   const candidateRevs = currentRevisions.filter((r) => {
-    if (r.status !== 'pending' && r.status !== 'draft' && r.status !== 'conflicting') {
-      return false;
-    }
+    if (!isActiveRevision(r)) return false;
     if (hydratedRevisionIds.has(r.revisionId) || sessionTrackedRevisionIds?.has(r.revisionId)) {
       return true;
     }
@@ -946,10 +949,7 @@ export function planSuggestingSync(
   for (const revId of revertableIds) {
     if (matchedRevIds.has(revId)) continue;
     const rev = currentRevisions.find((r) => r.revisionId === revId);
-    if (
-      rev &&
-      (rev.status === 'pending' || rev.status === 'draft' || rev.status === 'conflicting')
-    ) {
+    if (rev && isActiveRevision(rev)) {
       syncOps.push({
         action: 'reject',
         revisionId: revId,
@@ -1009,9 +1009,7 @@ export function patchRevisionIdsOnMarks(
   revisions: Revision[],
 ): Transaction | null {
   const activeRevs = revisions.filter(
-    (r) =>
-      (r.status === 'pending' || r.status === 'draft' || r.status === 'conflicting') &&
-      r.sourceOps.some((op) => op.relPath === relPath),
+    (r) => isActiveRevision(r) && r.sourceOps.some((op) => op.relPath === relPath),
   );
   if (activeRevs.length === 0) return null;
 

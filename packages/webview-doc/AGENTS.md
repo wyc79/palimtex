@@ -19,7 +19,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 - `src/editing.ts`: Native Editing: atomic-safe Backspace/Delete/Enter, bold/italic/underline, input rules, IME guard, Reviewing read-only guard; `NativeEditingController`, `createNativeEditingPlugins`, `createPalimtexInputRules`, `safeBackspace`
 - `src/suggesting.ts`: Suggesting mode, coalescing typing into pending revisions (core rechecks them after direct edits); `SuggestingController`
 - `src/track-changes.ts`: inline Track Changes with pending insert/delete marks, hydrating revisions into the doc and syncing edits back; `rewriteSuggestingTransaction`, `hydrateInlineRevisionsIntoDoc`, `extractTrackedRuns`, `planSuggestingSync`
-- `src/structural-decorations.ts`: decorations for suggestions and comments (redline, structural badges, figure/equation suggestions, highlights); `buildSuggestionDecorations`, `isDisplayEquationLatex`, `isFigureLatex`
+- `src/structural-decorations.ts`: decorations for suggestions and comments (redline, structural badges, figure/equation suggestions, highlights; the clean view shows only what the Proposed PDF compiles); `buildSuggestionDecorations`, `isDisplayEquationLatex`, `isFigureLatex`
 - `src/popover.ts`: selection to source-range mapping both ways, comment/replace popover actions, revision card models; `resolveSelectionToSourceRange`, `resolveSourceRangeToPmRange`, `buildCommentAction`, `buildDeterministicReplaceAction`, `buildRevisionCards`
 - `src/preview.ts`: pure LaTeX preview helpers (balanced args, KaTeX cleanup, tables, caption ranges, macro expansion; `\includegraphics`, comments and brace scanning come from core); `extractBalancedCommandArg`, `prepareKatexLatex`, `parseLatexTable`, `expandPreviewMacros`
 - `src/inline-views.ts`: KaTeX and chip node views for inline atoms, rich snippet rendering; `createInlineAtomNodeViews`, `renderKatexPrepared`, `renderRichLatexSnippet`
@@ -32,7 +32,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 - `src/css.d.ts`: type declaration for CSS imports
 - `test/projection.test.ts`: schema and lossless projection, figure cards only for one live unstarred image, fast-check zero-edit zero-op property, LaTeX tie (#3); reads basic-paper and malformed fixtures
 - `test/editing.test.ts`: Native Editing (atomic macros, byte-exact undo, CJK/emoji IME, input rules, underline, Enter); reads basic-paper and cjk-paper
-- `test/suggesting.test.ts`: Suggesting coalescing, in-place revision editing, Track Changes; uses a temp copy of basic-paper
+- `test/suggesting.test.ts`: Suggesting coalescing, in-place revision editing, Track Changes, clean view without conflicting suggestions; uses a temp copy of basic-paper
 - `test/popover.test.ts`: selection popover mapping and revision cards; reads basic-paper
 - `test/preview.test.ts`: math, figure and table preview helpers; reads basic-paper
 - `test/figures-docview.test.ts`: pending figure insertions as cards (P2) and comments on a figure (#1)
