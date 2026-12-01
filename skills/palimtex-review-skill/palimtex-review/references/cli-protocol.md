@@ -6,7 +6,8 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
 
 - **Project & Round Inspection:**
   - `palimtex status` (includes `roots`)
-  - `palimtex roots list` / `palimtex roots set --main <tex> [--supplement <tex>]...` / `palimtex roots history <tex> archive|latest-only` (see [multi-document.md](multi-document.md))
+  - `palimtex roots list` / `palimtex roots set --main <tex> [--main <tex>]... [--supplement <tex>]...` / `palimtex roots history <tex> archive|latest-only` (see [multi-document.md](multi-document.md))
+  - `palimtex init --root <tex> [--root <tex>]... [--supplement <tex>]... [--latest-only <tex>]...` (several `--root` for independent documents; without `--root`, a single document in a subfolder is found, and several are listed with suggestions)
   - `palimtex bib connect <file.bib>... [--root <tex>] --author <agent> --actor-kind agent` (proposes the `\bibliography` change)
   - `palimtex round list`
   - `palimtex round start --name "Round N"`

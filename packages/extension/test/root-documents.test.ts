@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   initProject,
@@ -73,19 +74,24 @@ function makeProject(): string {
 }
 
 describe('choosing main and supplementary documents (#9)', () => {
-  it('asks for the main text first, then the supplements, with suggestions preselected', async () => {
+  it('asks which documents to track, then which are supplements, with suggestions preselected', async () => {
     const root = makeProject();
-    ui.answers.push('tex/main.tex', ['tex/supp.tex']);
+    ui.answers.push(['tex/main.tex', 'tex/supp.tex'], ['tex/supp.tex']);
     const roots = await pickProjectRoots(root, scanRootCandidates(root));
     expect(roots).toEqual([
       { path: 'tex/main.tex', role: 'main' },
       { path: 'tex/supp.tex', role: 'supplement' },
     ]);
-    expect(ui.picks[0]!.labels[0]).toBe('tex/main.tex');
+    expect(ui.picks[0]).toMatchObject({
+      labels: ['tex/backup/old.tex', 'tex/main.tex', 'tex/supp.tex'],
+      picked: ['tex/main.tex', 'tex/supp.tex'],
+    });
     expect(ui.picks[1]).toMatchObject({
-      labels: ['tex/backup/old.tex', 'tex/supp.tex'],
+      labels: ['tex/main.tex', 'tex/supp.tex'],
       picked: ['tex/supp.tex'],
     });
+    // Nothing suggests a one-off copy, so there is no third question.
+    expect(ui.picks).toHaveLength(2);
   });
 
   it('changes the documents of an existing project and keeps their settings', async () => {
@@ -95,9 +101,10 @@ describe('choosing main and supplementary documents (#9)', () => {
       { path: 'tex/main.tex', role: 'main' },
       { path: 'tex/supp.tex', role: 'supplement', history: 'latest-only' },
     ]);
-    ui.answers.push('tex/main.tex', ['tex/supp.tex']);
+    ui.answers.push(['tex/main.tex', 'tex/supp.tex'], ['tex/supp.tex'], ['tex/supp.tex']);
     await chooseRootDocuments(root);
     expect(ui.picks[1]!.picked).toEqual(['tex/supp.tex']);
+    expect(ui.picks[2]!.picked).toEqual(['tex/supp.tex']);
     expect(listProjectRoots(root)[1]).toEqual({
       path: 'tex/supp.tex',
       role: 'supplement',
@@ -107,6 +114,35 @@ describe('choosing main and supplementary documents (#9)', () => {
     ui.answers.push(undefined);
     await chooseRootDocuments(root);
     expect(listProjectRoots(root)).toHaveLength(2);
+  });
+
+  it('sets up two canonical resumes and a tailored copy that keeps only its latest PDF', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-resume-picker-'));
+    tempDirs.push(root);
+    fs.cpSync(fileURLToPath(new URL('../../../tests/fixtures/resume-set', import.meta.url)), root, {
+      recursive: true,
+    });
+    const docs = [
+      'fictional_project_management_canonical.tex',
+      'fictional_resume_tailored.tex',
+      'fictional_resume.tex',
+    ];
+    ui.answers.push(docs, [], ['fictional_resume_tailored.tex']);
+    const roots = await pickProjectRoots(root, scanRootCandidates(root));
+    expect(ui.picks[0]!.picked).toEqual(docs);
+    expect(ui.picks[2]!.picked).toEqual(['fictional_resume_tailored.tex']);
+    expect(roots).toEqual([
+      { path: 'fictional_project_management_canonical.tex', role: 'main' },
+      { path: 'fictional_resume_tailored.tex', role: 'main', history: 'latest-only' },
+      { path: 'fictional_resume.tex', role: 'main' },
+    ]);
+  });
+
+  it('keeps one main document even if every chosen document is marked a supplement', async () => {
+    const root = makeProject();
+    ui.answers.push(['tex/main.tex', 'tex/supp.tex'], ['tex/main.tex', 'tex/supp.tex']);
+    const roots = await pickProjectRoots(root, scanRootCandidates(root));
+    expect(roots?.map((r) => r.role)).toEqual(['main', 'supplement']);
   });
 });
 

@@ -1,0 +1,69 @@
+% Entirely fictional sample, tailored to fictional_mars_job.txt.
+% All applicant claims are drawn from fictional_resume.tex; no new experience is added.
+% Compile with: pdflatex fictional_resume_tailored.tex
+\documentclass[10pt,letterpaper]{article}
+\usepackage[margin=0.55in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{titlesec}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{2pt}
+\setlist[itemize]{leftmargin=12pt,itemsep=2pt,topsep=2pt,parsep=0pt}
+\titleformat{\section}{\large\bfseries}{}{0pt}{}[\titlerule]
+\titlespacing*{\section}{0pt}{7pt}{4pt}
+\newcommand{\entry}[4]{\textbf{#1} $|$ #2\hfill #3\\{\small\textit{#4}}\par}
+\begin{document}
+\begin{center}
+{\LARGE\bfseries Pip Thistledrift}\\[3pt]
+\href{mailto:pip.thistledrift@example.invalid}{pip.thistledrift@example.invalid}
+\enspace $|$ \enspace Whistle Basin, Small Moon\\
+\href{https://thistledrift.example.invalid}{thistledrift.example.invalid}
+\enspace $|$ \enspace Field portfolio: \texttt{PT-000-FICTION}\\
+\textbf{Target: Martian Floating-Brick Assembly Specialist}\\
+{\small Red Dune Bureau of Improbable Buildings $|$ Requisition RDB-FICTION-000}
+\end{center}
+
+\section*{Profile}
+Habitat assembly technician with three construction seasons assembling modular shelters and earlier public works experience. Delivered 18 shelters and improved inspected-joint first-pass acceptance to 96\%. Practical background in regolith composites, pressure seals, dust protection, and traceable inspection records; prepared to complete the Bureau's floating-brick tether training.
+
+\section*{Relevant Experience}
+\entry{Crater \& Crumb Cooperative}{Habitat Assembly Technician}{2146--2149}{Modular shelters $|$ Regolith composites $|$ Pressure-seal quality}
+\begin{itemize}
+\item Assembled 18 modular bakery shelters across three low-gravity settlements; standardized panel sequencing to reduce median installation time from 10 shifts to 7.
+\item Maintained composite batch and curing records across 120 inspected joints, improving first-pass acceptance from 82\% to 96\%; experience directly relevant to the Bureau's 95\% acceptance target.
+\item Standardized gasket staging with numbered trays and two-person closure checks, reducing misplaced seals by 60\% during the final six deployment cycles.
+\end{itemize}
+\entry{Municipal Office of Gentle Landings}{Public Works Apprentice}{2143--2146}{Foundation inspection $|$ Material staging $|$ Issue escalation}
+\begin{itemize}
+\item Surveyed 42 landing-pad foundations with optical levels and load plates; recorded settlement trends and escalated four sites for engineering review.
+\item Reconciled manifests for 70 oversized-brick deliveries, reducing unaccounted material from 9\% to 2\% while coordinating with balloon-freight crews.
+\end{itemize}
+
+\section*{Selected Construction Projects}
+\entry{Dustproof Doorstep}{Field Lead}{2148}{Six-person pilot $|$ Dust protection and crew instructions}
+\begin{itemize}
+\item Compared three removable joint-shield profiles in a dust chamber and deployed the selected design at 12 shelter entrances, reducing seal-cleaning time by 35\%.
+\item Produced illustrated installation cards and inspection checklists; trained six crew members and logged replacements in the maintenance ledger.
+\end{itemize}
+\entry{Roaming Teapot Rest Stop}{Assembly Coordinator}{2147}{Eight-person crew $|$ Modular rest shelter}
+\begin{itemize}
+\item Sequenced frame, panel, and hatch installation using tagged work zones to separate lift operations from seal inspection.
+\item Completed 24 supervised leak checks; delivered a defect register linking repaired joints to inspection results, supporting documented shelter handover.
+\end{itemize}
+
+\section*{Education \& Credentials}
+\textbf{Voidbridge Polytechnic} $|$ Diploma in Extraterrestrial Masonry\hfill 2140--2143\\
+\textbf{Morrowglass Trade Academy} $|$ Certificate in Pressure-Safe Assembly\hfill 2138--2139\\
+\textbf{Fictional credentials:} Vacuum-Yard Permit VY-000; Low-Gravity Lift Observer Badge LG-000
+
+\section*{Skills}
+\textbf{Assembly:} Regolith composite preparation, modular panels, gasket installation, optical leveling\\
+\textbf{Inspection:} Curing records, supervised leak checks, defect registers, material traceability\\
+\textbf{Field operations:} Dust-shield trials, lift-zone coordination, illustrated work cards, crew training
+
+\vfill
+{\scriptsize FICTIONAL SAMPLE --- Applicant, employer, credentials, and results are invented. No direct floating-brick experience is claimed.}
+\end{document}

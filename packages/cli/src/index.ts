@@ -324,10 +324,21 @@ export function createProgram(): Command {
   program
     .command('init')
     .description('Initialize PalimTeX in an existing LaTeX project')
-    .option('--root <tex>', 'Explicit root .tex file (the main document)')
+    .option(
+      '--root <tex>',
+      'Main document root .tex (repeatable for independent documents, e.g. two resumes; the first is the primary)',
+      collectValues,
+      [] as string[],
+    )
     .option(
       '--supplement <tex>',
       'A separate supplementary document compiled on its own (repeatable)',
+      collectValues,
+      [] as string[],
+    )
+    .option(
+      '--latest-only <tex>',
+      'A document that keeps only its latest PDF, e.g. a one-off tailored copy (repeatable)',
       collectValues,
       [] as string[],
     )
@@ -336,8 +347,9 @@ export function createProgram(): Command {
     .option('--start-round <name>', 'Optionally start Round 1 immediately with this name')
     .action(
       (opts: {
-        root?: string;
+        root: string[];
         supplement: string[];
+        latestOnly: string[];
         gitPolicy: string;
         historyMode: string;
         startRound?: string;
@@ -359,14 +371,30 @@ export function createProgram(): Command {
             (program.opts().project as string | undefined) ?? process.cwd(),
           );
           const res = initProject(targetDir, {
-            rootTex: opts.root,
+            ...(opts.root[0] ? { rootTex: opts.root[0] } : {}),
             gitPolicy: opts.gitPolicy,
             historyMode: opts.historyMode as HistoryMode,
           });
-          if (opts.supplement.length > 0) {
+          if (opts.root.length > 1 || opts.supplement.length > 0 || opts.latestOnly.length > 0) {
+            const latestOnly = new Set(opts.latestOnly);
+            const mains = opts.root.length > 0 ? opts.root : [res.config.rootTex];
+            const unknown = opts.latestOnly.filter(
+              (tex) => !mains.includes(tex) && !opts.supplement.includes(tex),
+            );
+            if (unknown.length > 0) {
+              throw new CliError(
+                'INVALID_LATEST_ONLY',
+                `--latest-only names a document that is not a --root or --supplement: ${unknown.join(', ')}`,
+              );
+            }
+            const entry = (tex: string, role: 'main' | 'supplement') => ({
+              path: tex,
+              role,
+              ...(latestOnly.has(tex) ? { history: 'latest-only' as const } : {}),
+            });
             res.config = setProjectRoots(res.rootDir, [
-              { path: res.config.rootTex, role: 'main' },
-              ...opts.supplement.map((tex) => ({ path: tex, role: 'supplement' as const })),
+              ...mains.map((tex) => entry(tex, 'main')),
+              ...opts.supplement.map((tex) => entry(tex, 'supplement')),
             ]);
           }
           const graph = buildTexGraph(res.rootDir, res.config.rootTex);
@@ -1136,14 +1164,19 @@ export function createProgram(): Command {
   rootsCmd
     .command('set')
     .description('Choose the main document and any separate supplementary documents')
-    .requiredOption('--main <tex>', 'Main document root .tex')
+    .option(
+      '--main <tex>',
+      'Main document root .tex (repeatable for independent documents)',
+      collectValues,
+      [] as string[],
+    )
     .option(
       '--supplement <tex>',
       'Supplementary document root .tex (repeatable)',
       collectValues,
       [],
     )
-    .action((opts: { main: string; supplement: string[] }) =>
+    .action((opts: { main: string[]; supplement: string[] }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         const current = new Map(listProjectRoots(root).map((entry) => [entry.path, entry]));
@@ -1155,8 +1188,11 @@ export function createProgram(): Command {
             ...(existing?.bib ? { bib: existing.bib } : {}),
           };
         };
+        if (opts.main.length === 0) {
+          throw new CliError('MISSING_MAIN', 'Pass at least one --main <tex>.');
+        }
         const config = setProjectRoots(root, [
-          { ...keep(opts.main), path: opts.main, role: 'main' },
+          ...opts.main.map((tex) => ({ ...keep(tex), path: tex, role: 'main' as const })),
           ...opts.supplement.map((tex) => ({
             ...keep(tex),
             path: tex,

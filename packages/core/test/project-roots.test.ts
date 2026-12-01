@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   ProjectError,
@@ -79,7 +80,7 @@ describe('main and supplementary documents (M1, #9, P5)', () => {
     expect(discoverRootTex(root).rootTex).toBe('src/article.tex');
   });
 
-  it('refuses roots that do not exist or a list without exactly one main document', () => {
+  it('refuses roots that do not exist or a list without a main document', () => {
     const root = makeTwoDocProject();
     initProject(root, { rootTex: 'src/article.tex' });
     expect(() => setProjectRoots(root, [{ path: 'missing.tex', role: 'main' }])).toThrow(
@@ -87,7 +88,7 @@ describe('main and supplementary documents (M1, #9, P5)', () => {
     );
     expect(() =>
       setProjectRoots(root, [{ path: 'src/supplement.tex', role: 'supplement' }]),
-    ).toThrow(/exactly one main/);
+    ).toThrow(/at least one main/);
   });
 
   it('does not set a project up on a root file that does not exist (P5)', () => {
@@ -245,5 +246,49 @@ describe('connecting .bib files to a document (#7)', () => {
         },
       ),
     ).toThrow(/no \\bibliography or \\addbibresource/i);
+  });
+});
+
+describe('independent documents in one folder: two canonical resumes and a tailored copy', () => {
+  const RESUMES = fileURLToPath(new URL('../../../tests/fixtures/resume-set', import.meta.url));
+  const A = 'fictional_resume.tex';
+  const B = 'fictional_project_management_canonical.tex';
+  const T = 'fictional_resume_tailored.tex';
+
+  function resumeFolder(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-resumes-'));
+    tempDirs.push(dir);
+    fs.cpSync(RESUMES, dir, { recursive: true });
+    return dir;
+  }
+
+  it('suggests every resume as its own document and the tailored one as latest-only', () => {
+    const dir = resumeFolder();
+    expect(
+      scanRootCandidates(dir).map((c) => [c.path, c.suggestedRole, c.suggestedHistory]),
+    ).toEqual([
+      [B, 'main', undefined],
+      [T, 'main', 'latest-only'],
+      [A, 'main', undefined],
+    ]);
+  });
+
+  it('records several main documents; rootTex follows the first', () => {
+    const dir = resumeFolder();
+    initProject(dir, { rootTex: A });
+    setProjectRoots(dir, [
+      { path: A, role: 'main' },
+      { path: B, role: 'main' },
+      { path: T, role: 'main', history: 'latest-only' },
+    ]);
+    expect(listProjectRoots(dir)).toEqual([
+      { path: A, role: 'main' },
+      { path: B, role: 'main' },
+      { path: T, role: 'main', history: 'latest-only' },
+    ]);
+    expect(discoverRootTex(dir).rootTex).toBe(A);
+    const report = verifyProject(dir);
+    expect(report.summary.documents?.map((d) => d.rootTex)).toEqual([A, B, T]);
+    expect(report.findings.filter((f) => f.severity === 'error')).toEqual([]);
   });
 });
