@@ -41,5 +41,5 @@ When the user asks to move a passage, figure or table to the supplement, or back
 
 ## PDF comments and outputs
 
-- A PDF comment's `location.pdf.relPath` names the PDF it was made on. Use it to tell which document the comment is about.
+- A PDF comment's `location.pdf.relPath` names the PDF it was made on, and `location.pdf.document` the document (root `.tex`) that PDF is of. Use `document` to tell which document the comment is about.
 - `palimtex roots history <tex> latest-only` makes a document keep only its latest PDF, for example a one-off copy tailored for one recipient. Do not change this unless the user asks.

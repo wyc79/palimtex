@@ -84,6 +84,8 @@ export type PdfHostToWebviewMessage =
       compileStatus?: string;
       overlays: PdfOverlayPin[];
       comments: Comment[];
+      /** PDF comments not known to be on this document's PDF: listed apart, never drawn. */
+      otherPdfComments?: Comment[];
       revisions: Revision[];
       batches: RevisionBatch[];
       conflicts: BatchConflict[];
@@ -92,6 +94,8 @@ export type PdfHostToWebviewMessage =
       type: 'pdf.stateUpdate';
       overlays: PdfOverlayPin[];
       comments: Comment[];
+      /** PDF comments not known to be on this document's PDF: listed apart, never drawn. */
+      otherPdfComments?: Comment[];
       revisions: Revision[];
       batches: RevisionBatch[];
       conflicts: BatchConflict[];

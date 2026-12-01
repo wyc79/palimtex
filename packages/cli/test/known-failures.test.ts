@@ -12,8 +12,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   type Anchor,
   anchorPdfSelectionToSource,
+  captureSourceSnapshot,
   createComment,
   initProject,
+  publishPdfBuild,
+  recordPdfCommentDocuments,
   sha256,
   transact,
 } from '@palimtex/core';
@@ -1225,5 +1228,113 @@ describe('KF-D1 "a stale insertion can paste text mid-sentence … suggestions w
     expect(listed(dir).get(id!)).toMatchObject({ status: 'pending' });
     data(accept(dir, id!));
     expect(read(dir, SUPP)).toContain('\\caption{Timing parameters.}\\label{tab:s-settings}');
+  });
+});
+
+describe('KF-D2 "the main PDF View shows and draws comments made on the supplement\'s PDF"', () => {
+  const REVIEWER = { kind: 'human' as const, name: 'reviewer' };
+  type Located = { commentId: string; location: { pdf?: Record<string, unknown> } };
+  /** A stand-in PDF of the supplement recorded as a PalimTeX build. */
+  function supplementBuild(dir: string) {
+    const snapshot = captureSourceSnapshot(dir, { rootTex: SUPP });
+    const compiled = path.join(dir, 'compiled', 'supplement.pdf');
+    fs.mkdirSync(path.dirname(compiled), { recursive: true });
+    fs.writeFileSync(compiled, '%PDF-1.4\n% supplement build\ntrailer\n<<>>\n%%EOF\n');
+    const at = new Date().toISOString();
+    return publishPdfBuild(dir, REVIEWER, {
+      rootTex: 'supplement.tex',
+      buildType: 'canonical',
+      compiledAt: at,
+      publishedAt: at,
+      sourceSnapshotId: snapshot.manifest.snapshotId,
+      sourceStateHash: snapshot.inventory.sourceStateHash,
+      compileRootRelPath: 'src',
+      sourceInventoryRootTex: snapshot.inventory.rootTex,
+      sourceInputs: snapshot.inventory.inputs,
+      pdfPath: compiled,
+    });
+  }
+  function boxComment(dir: string, pdfPath: string, extra: { buildId?: string } = {}) {
+    const { anchor } = anchorPdfSelectionToSource({
+      projectRoot: dir,
+      pdfPath,
+      page: 1,
+      rects: [{ x: 90, y: 120, w: 200, h: 14 }],
+      isRegionSelection: true,
+      pdfBuildHash: sha256(fs.readFileSync(pdfPath)),
+      ...extra,
+    });
+    return createComment(dir, REVIEWER, {
+      body: 'Regenerate this curve.',
+      anchor: { kind: 'prebuilt', anchor: { ...anchor, anchorId: 'ANC-PENDING' } },
+    }).commentId;
+  }
+
+  it("v1: a comment on the supplement's build lists that PDF and the supplement as its document", () => {
+    const dir = project({ init: true });
+    const build = supplementBuild(dir);
+    const id = boxComment(dir, path.join(dir, ...build.artifacts.pdfRelPath!.split('/')), {
+      buildId: build.buildId,
+    });
+    const listed = data<{ comments: Located[] }>(cli(dir, 'comments', 'list')).comments;
+    expect(listed.find((c) => c.commentId === id)!.location.pdf).toMatchObject({
+      relPath: build.artifacts.pdfRelPath,
+      document: SUPP,
+    });
+  });
+
+  it('v2: a comment on an exported PDF named after the supplement gets the supplement by that name', () => {
+    const dir = project({ init: true });
+    const exported = path.join(dir, 'exports', 'supplement_for_review.pdf');
+    fs.mkdirSync(path.dirname(exported), { recursive: true });
+    fs.writeFileSync(exported, '%PDF-1.4\n% exported\ntrailer\n<<>>\n%%EOF\n');
+    const id = boxComment(dir, exported);
+    const got = data<Located>(cli(dir, 'comments', 'get', id));
+    expect(got.location.pdf).toMatchObject({
+      relPath: 'exports/supplement_for_review.pdf',
+      document: SUPP,
+    });
+  });
+
+  it('v3: an older comment lists the document and PDF found for it once PDF View recorded them', () => {
+    const dir = project({ init: true });
+    const old = path.join(dir, 'rendered_supplementary', 'draft_v1.pdf');
+    fs.mkdirSync(path.dirname(old), { recursive: true });
+    fs.writeFileSync(old, '%PDF-1.4\n% old supplement\ntrailer\n<<>>\n%%EOF\n');
+    const rects = [{ x: 90, y: 120, w: 200, h: 14 }];
+    const pdf = { page: 2, rects, pdfBuildHash: sha256(fs.readFileSync(old)) };
+    transact(dir, REVIEWER, () => [
+      {
+        type: 'comment.created',
+        payload: {
+          comment: {
+            commentId: 'C001',
+            anchor: {
+              anchorId: 'ANC-0001',
+              kind: 'pdf_only',
+              historical: { pdf: { ...pdf, buildAssociation: 'legacy_unknown' } },
+              current: { status: 'pdf_only', confidence: 0, pdf },
+            },
+            body: 'Older comment',
+            author: REVIEWER,
+            status: 'open',
+            replies: [],
+            linkedRevisionIds: [],
+            conflictsWithCommentIds: [],
+            createdAt: '2026-11-01T09:00:00.000Z',
+            updatedAt: '2026-11-01T09:00:00.000Z',
+          },
+        },
+      },
+    ]);
+    expect(data<Located>(cli(dir, 'comments', 'get', 'C001')).location.pdf).not.toHaveProperty(
+      'document',
+    );
+    recordPdfCommentDocuments(dir, { kind: 'system', name: 'palimtex-pdf-view' });
+    expect(data<Located>(cli(dir, 'comments', 'get', 'C001')).location.pdf).toMatchObject({
+      relPath: 'rendered_supplementary/draft_v1.pdf',
+      document: SUPP,
+      page: 2,
+    });
   });
 });

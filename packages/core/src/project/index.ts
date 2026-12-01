@@ -14,18 +14,23 @@ import { writeFileAtomicSync } from '../util/atomic-file.js';
 
 export { blankCommentsInText, stripComments, stripCommentsFromText };
 
+/** The render output folders older versions wrote next to the sources. */
+export const LEGACY_RENDER_DIRS: readonly string[] = [
+  'rendered_pdfs',
+  'rendered_main',
+  'rendered_supplementary',
+];
+
 /**
  * Folders a walk over a project never enters: PalimTeX's own store, version control,
- * dependencies, and the render output folders older versions wrote next to the sources.
+ * dependencies, and the legacy render output folders.
  * Whether a walk skips them at the top only or at every depth is the walker's choice.
  */
 export const PROJECT_SKIP_DIRS: ReadonlySet<string> = new Set([
   'palimtex',
   '.git',
   'node_modules',
-  'rendered_pdfs',
-  'rendered_main',
-  'rendered_supplementary',
+  ...LEGACY_RENDER_DIRS,
 ]);
 
 export type ProjectErrorCode =

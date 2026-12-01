@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import {
+  type Comment,
   type ProjectedState,
   type ResolvedPdfTarget,
   anchorSpan,
@@ -18,6 +19,8 @@ export interface ResolveOverlaysOptions {
   pdfBuildHash?: string;
   isRedline?: boolean;
   state: ProjectedState;
+  /** The comments to place (this PDF's document's); every comment in `state` when absent. */
+  comments?: Iterable<Comment>;
   cache?: Map<string, ResolvedPdfTarget | null>;
 }
 
@@ -67,7 +70,7 @@ export function resolvePdfOverlaysForState(opts: ResolveOverlaysOptions): PdfOve
     };
   };
 
-  for (const comment of opts.state.comments.values()) {
+  for (const comment of opts.comments ?? opts.state.comments.values()) {
     if (comment.status === 'deleted') continue;
     const { relPath, from, to, quote } = anchorSpan(comment.anchor);
 
