@@ -28,6 +28,7 @@ import {
   hasPendingRedlineChanges,
   importExternalPdfAnnotations,
   listPdfBuildSummaries,
+  locatePdfPointInSource,
   makeOp,
   planPdfArchiveCleanup,
   promoteHighlightToComment,
@@ -1127,6 +1128,47 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               msg.revisionId,
             );
             break;
+          case 'pdf.locateSource': {
+            if (entry.mode === 'redline') {
+              void vscode.window.showInformationMessage(
+                'PalimTeX: locate works on the Original and Proposed PDFs; the Redline PDF is compiled from a merged copy of the sources.',
+              );
+              break;
+            }
+            const located = entry.pdfPath
+              ? locatePdfPointInSource({
+                  projectRoot: entry.projectRoot,
+                  compileRoot: entry.compileRoot,
+                  shadowDir: entry.shadowDir,
+                  pdfPath: entry.pdfPath,
+                  synctexPath: entry.synctexPath,
+                  page: msg.page,
+                  x: msg.point.x,
+                  y: msg.point.y,
+                })
+              : null;
+            if (!located) {
+              void vscode.window.showInformationMessage(
+                'PalimTeX: no source position for this spot (the PDF has no SyncTeX data, or the spot is not typeset text).',
+              );
+              break;
+            }
+            if (msg.target === 'source') {
+              await this.callbacks.jumpToSourceOffset(
+                entry.projectRoot,
+                located.relPath,
+                located.offset,
+              );
+            } else {
+              await this.callbacks.revealInDocumentView(
+                entry.projectRoot,
+                located.relPath,
+                located.offset,
+                located.offset,
+              );
+            }
+            break;
+          }
           case 'pdf.jumpToSource':
             await this.callbacks.jumpToSourceOffset(
               entry.projectRoot,

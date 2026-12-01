@@ -66,6 +66,8 @@ export {
 } from './text-utils.js';
 export {
   anchorPdfSelectionToSource,
+  locatePdfPointInSource,
+  type PdfSourceLocation,
   applyMaxLineHeightGuard,
   buildTexProcessEnv,
   mapSynctexInputToProjectRelPath,

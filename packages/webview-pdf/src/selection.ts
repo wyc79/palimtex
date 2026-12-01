@@ -1,9 +1,11 @@
 import type { PdfRect } from '@palimtex/core';
 import {
   type PdfTextItem,
+  expandLigatures,
   filterLinenoMarginItems,
   normalizePdfSelectionText,
   orderColumnAwareItems,
+  stripLatexWithOffsetMap,
 } from '@palimtex/core/browser';
 
 export interface SelectionExtractionResult {
@@ -98,6 +100,27 @@ export function mergeLineRects(rects: readonly PdfRect[]): PdfRect[] {
 }
 
 /**
+ * The browser's own selection text is exact to the character; whole text items run from the
+ * start of the line (#5). Prefer the browser text when it is part of the items' text (with
+ * or without leading line numbers), else keep the items' text.
+ */
+function exactSelectionText(itemsText: string, browserText?: string): string {
+  if (!browserText || !itemsText) return itemsText;
+  const candidates = [
+    browserText,
+    browserText
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^\s*\d{1,4}\s+/, ''))
+      .join('\n'),
+  ];
+  for (const candidate of candidates) {
+    const text = normalizePdfSelectionText(candidate);
+    if (text && itemsText.includes(text)) return text;
+  }
+  return itemsText;
+}
+
+/**
  * Extract normalized, column-ordered, `lineno`-filtered selection text & bounding rects
  * from positioned PDF page text items intersecting `selectionRects`.
  */
@@ -133,7 +156,7 @@ export function extractSelectedPdfRegion(
       : '';
 
   return {
-    text: normalized,
+    text: exactSelectionText(normalized, fallbackText),
     rects: mergeLineRects(selectionRects),
     filteredLinenoCount: filteredCount,
   };
@@ -173,21 +196,50 @@ export function computePdfTextRangeFromPoints(
     return { text: '', rects: [], filteredLinenoCount: filteredCount };
   }
   const ordered = orderColumnAwareItems(nonEmpty, pageWidth);
-  const iA = findNearestItemIndex(ordered, startPt);
-  const iB = findNearestItemIndex(ordered, endPt);
-  const lo = Math.min(iA, iB);
-  const hi = Math.max(iA, iB);
-  const slice = ordered.slice(lo, hi + 1);
-  const rawJoined = slice
-    .map((it) => it.str)
-    .join(' ')
-    .replace(/\s+([,.;:!?])/g, '$1');
-  const itemRects: PdfRect[] = slice.map((it) => ({
-    x: Number(it.x.toFixed(2)),
-    y: Number(it.y.toFixed(2)),
-    w: Number(Math.max(2, it.w).toFixed(2)),
-    h: Number(Math.max(2, it.h).toFixed(2)),
-  }));
+  // Character positions inside the nearest items (#5): handles move by character, and a
+  // position inside a word extends to the whole word.
+  const charAt = (it: PdfTextItem, x: number) =>
+    Math.max(
+      0,
+      Math.min(it.str.length, Math.round(((x - it.x) / Math.max(1, it.w)) * it.str.length)),
+    );
+  let a = { item: findNearestItemIndex(ordered, startPt), char: 0 };
+  let b = { item: findNearestItemIndex(ordered, endPt), char: 0 };
+  a.char = charAt(ordered[a.item]!, startPt.x);
+  b.char = charAt(ordered[b.item]!, endPt.x);
+  if (a.item > b.item || (a.item === b.item && a.char > b.char)) [a, b] = [b, a];
+  const startStr = ordered[a.item]!.str;
+  while (a.char > 0 && /\S/.test(startStr[a.char - 1]!) && /\S/.test(startStr[a.char] ?? ' ')) {
+    a.char -= 1;
+  }
+  const endStr = ordered[b.item]!.str;
+  while (
+    b.char < endStr.length &&
+    /\S/.test(endStr[b.char]!) &&
+    /\S/.test(endStr[b.char - 1] ?? ' ')
+  ) {
+    b.char += 1;
+  }
+
+  const pieces: string[] = [];
+  const itemRects: PdfRect[] = [];
+  for (let i = a.item; i <= b.item; i++) {
+    const it = ordered[i]!;
+    const len = Math.max(1, it.str.length);
+    const from = i === a.item ? a.char : 0;
+    const to = i === b.item ? b.char : it.str.length;
+    if (to <= from) continue;
+    pieces.push(it.str.slice(from, to));
+    const x0 = it.x + (it.w * from) / len;
+    const x1 = it.x + (it.w * to) / len;
+    itemRects.push({
+      x: Number(x0.toFixed(2)),
+      y: Number(it.y.toFixed(2)),
+      w: Number(Math.max(2, x1 - x0).toFixed(2)),
+      h: Number(Math.max(2, it.h).toFixed(2)),
+    });
+  }
+  const rawJoined = pieces.join(' ').replace(/\s+([,.;:!?])/g, '$1');
   return {
     text: normalizePdfSelectionText(rawJoined),
     rects: mergeLineRects(itemRects),
@@ -338,4 +390,79 @@ export function pickRightClickSelection<T extends { page: number; rects: readonl
   const last = input.last;
   if (!last || last.page !== input.page) return null;
   return isPointNearRects(input.point, last.rects, pad) ? last : null;
+}
+
+/**
+ * Clip whole-line boxes (what SyncTeX gives for a source line) to the words of `quote` on
+ * those lines, so a comment on part of a sentence does not light up the whole paragraph
+ * (#6). `quote` may be LaTeX source. Returns null when the words are not found, and the
+ * caller keeps the line boxes.
+ */
+export function narrowRectsToQuote(
+  pageItems: readonly PdfTextItem[],
+  pageWidth: number,
+  lineRects: readonly PdfRect[],
+  quote: string,
+): PdfRect[] | null {
+  const wanted = stripLatexWithOffsetMap(quote)
+    .plain.replace(/~/g, ' ')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (wanted.length < 3) return null;
+  const onLines = pageItems.filter(
+    (it) =>
+      it.str.trim().length > 0 &&
+      lineRects.some((r) =>
+        rectsIntersect(r, { x: it.x, y: it.y, w: Math.max(1, it.w), h: Math.max(1, it.h) }, 2),
+      ),
+  );
+  const { items } = filterLinenoMarginItems(onLines, pageWidth);
+  const ordered = orderColumnAwareItems(items, pageWidth);
+
+  // Lower-cased page text with single spaces, mapped back to (item, character).
+  let text = '';
+  const map: Array<{ item: number; char: number }> = [];
+  ordered.forEach((it, itemIndex) => {
+    if (text.length > 0 && !text.endsWith(' ')) {
+      text += ' ';
+      map.push({ item: itemIndex, char: -1 });
+    }
+    for (let c = 0; c < it.str.length; c++) {
+      const ch = it.str[c]!;
+      if (/\s/.test(ch)) {
+        if (text.endsWith(' ')) continue;
+        text += ' ';
+        map.push({ item: itemIndex, char: c });
+        continue;
+      }
+      for (const out of expandLigatures(ch).toLowerCase()) {
+        text += out;
+        map.push({ item: itemIndex, char: c });
+      }
+    }
+  });
+
+  const at = text.indexOf(wanted);
+  if (at < 0) return null;
+  const spans = new Map<number, [number, number]>();
+  for (let i = at; i < at + wanted.length; i++) {
+    const hit = map[i]!;
+    if (hit.char < 0) continue;
+    const span = spans.get(hit.item);
+    spans.set(hit.item, span ? [span[0], hit.char] : [hit.char, hit.char]);
+  }
+  const rects = [...spans].map(([itemIndex, [first, last]]) => {
+    const it = ordered[itemIndex]!;
+    const len = Math.max(1, it.str.length);
+    const x0 = it.x + (it.w * first) / len;
+    const x1 = it.x + (it.w * (last + 1)) / len;
+    return {
+      x: Number(x0.toFixed(2)),
+      y: Number(it.y.toFixed(2)),
+      w: Number((x1 - x0).toFixed(2)),
+      h: Number(it.h.toFixed(2)),
+    };
+  });
+  return rects.length > 0 ? mergeLineRects(rects) : null;
 }

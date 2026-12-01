@@ -308,6 +308,8 @@ export {
   acquireViewerLease,
   alignNormalizedQuoteToSourceWindow,
   anchorPdfSelectionToSource,
+  locatePdfPointInSource,
+  type PdfSourceLocation,
   applyMaxLineHeightGuard,
   buildTexProcessEnv,
   cleanupPdfArchive,

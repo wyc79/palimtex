@@ -1,0 +1,242 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-pdf.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 900px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-pdf.js"></script>
+    <script type="module">
+      // PDF View scenarios for known failures #4, #5, #6, P4 (docs/known-failures.md).
+      await wait(200);
+      const buf = new Uint8Array(await (await fetch('scenario.pdf')).arrayBuffer());
+      let bin = '';
+      for (const b of buf) bin += String.fromCharCode(b);
+      const pdfBase64 = btoa(bin);
+      const lineRect = { x: 72, y: 62, w: 330, h: 14 }; // the first body line on page 1 (y from the top)
+      const quotePin = {
+        id: 'C010',
+        kind: 'comment',
+        page: 1,
+        rects: [lineRect],
+        status: 'open',
+        anchorStatus: 'valid',
+        label: 'Part of a sentence',
+        approximate: true,
+        quote: 'shortened the slowest',
+      };
+      const state = {
+        overlays: [quotePin],
+        comments: [],
+        revisions: [],
+        batches: [],
+        conflicts: [],
+      };
+      const load = (hash) =>
+        window.postMessage(
+          {
+            type: 'pdf.load',
+            pdfBase64,
+            pdfBuildHash: hash,
+            workerUrl: new URL('webview-pdf.worker.mjs', location.href).href,
+            mode: 'canonical',
+            availableModes: ['canonical'],
+            title: 'scenario',
+            isRedline: false,
+            ...state,
+          },
+          '*',
+        );
+      const wraps = () => document.querySelectorAll('.ptx-pdf-page-wrap');
+      const waitRendered = async () => {
+        for (
+          let i = 0;
+          i < 100 && document.querySelectorAll('.ptx-pdf-page-wrap .textLayer span').length < 2;
+          i++
+        )
+          await wait(100);
+        await wait(100);
+      };
+      load('build-1');
+      await waitRendered();
+      const viewport = document.querySelector('.ptx-pdf-viewport');
+      const menu = document.querySelector('.ptx-pdf-context-menu');
+      const popover = document.querySelector('.ptx-pdf-popover');
+      const at = (page, x, y) => {
+        const r = wraps()[page - 1].getBoundingClientRect();
+        const s = r.width / 612;
+        return { clientX: r.left + x * s, clientY: r.top + y * s };
+      };
+
+      scenario('#4 v1: Cmd/Ctrl+click on the text opens that spot in Document View', async () => {
+        clearPosted();
+        wraps()[0].scrollIntoView({ block: 'start' });
+        await wait(50);
+        wraps()[0].dispatchEvent(
+          new MouseEvent('click', { bubbles: true, metaKey: true, ...at(1, 120, 66) }),
+        );
+        const sent = posted('pdf.locateSource')[0];
+        check(sent?.target === 'doc' && sent.page === 1, JSON.stringify(sent));
+        check(
+          Math.abs(sent.point.x - 120) < 2 && Math.abs(sent.point.y - 66) < 2,
+          `point: ${JSON.stringify(sent.point)}`,
+        );
+      });
+
+      scenario('#4 v2: a plain click does not jump anywhere', async () => {
+        clearPosted();
+        wraps()[0].dispatchEvent(new MouseEvent('click', { bubbles: true, ...at(1, 120, 66) }));
+        check(posted('pdf.locateSource').length === 0, 'a plain click located');
+      });
+
+      scenario('#4 v3: right-click Show in Source and Show in Document View', async () => {
+        clearPosted();
+        wraps()[1].scrollIntoView({ block: 'start' });
+        await wait(50);
+        wraps()[1].dispatchEvent(
+          new MouseEvent('contextmenu', {
+            bubbles: true,
+            cancelable: true,
+            button: 2,
+            ...at(2, 200, 66),
+          }),
+        );
+        await wait(30);
+        button(menu, 'Show in Source').click();
+        wraps()[1].dispatchEvent(
+          new MouseEvent('contextmenu', {
+            bubbles: true,
+            cancelable: true,
+            button: 2,
+            ...at(2, 200, 66),
+          }),
+        );
+        await wait(30);
+        button(menu, 'Show in Document View').click();
+        const sent = posted('pdf.locateSource').map((m) => `${m.target}@${m.page}`);
+        check(JSON.stringify(sent) === JSON.stringify(['source@2', 'doc@2']), JSON.stringify(sent));
+      });
+
+      scenario(
+        '#6: a comment on part of a sentence is drawn over those words, not the whole line',
+        async () => {
+          const box = document.querySelector('[data-pin-id="C010"]');
+          check(Boolean(box), 'no box drawn');
+          const r = box.getBoundingClientRect();
+          const page = wraps()[0].getBoundingClientRect();
+          const s = page.width / 612;
+          const lineLeft = page.left + lineRect.x * s;
+          const lineRight = lineLeft + lineRect.w * s;
+          check(r.left > lineLeft + 40 * s, `starts at the line start (${r.left} vs ${lineLeft})`);
+          check(r.right < lineRight - 40 * s, `runs to the line end (${r.right} vs ${lineRight})`);
+        },
+      );
+
+      scenario(
+        '#5: selecting from the middle of a line keeps just the selected words',
+        async () => {
+          clearPosted();
+          wraps()[0].scrollIntoView({ block: 'start' });
+          await wait(50);
+          const span = [...wraps()[0].querySelectorAll('.textLayer span')].find((el) =>
+            el.textContent.includes('shortened the slowest'),
+          );
+          check(Boolean(span), 'line span not found');
+          const node = span.firstChild;
+          const start = node.textContent.indexOf('shortened');
+          const range = document.createRange();
+          range.setStart(node, start);
+          range.setEnd(node, start + 'shortened the slowest'.length);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+          const rect = range.getBoundingClientRect();
+          wraps()[0].dispatchEvent(
+            new MouseEvent('mousedown', {
+              bubbles: true,
+              button: 0,
+              clientX: rect.left,
+              clientY: rect.top + 2,
+            }),
+          );
+          wraps()[0].dispatchEvent(
+            new MouseEvent('mouseup', {
+              bubbles: true,
+              button: 0,
+              clientX: rect.right,
+              clientY: rect.top + 2,
+            }),
+          );
+          await wait(50);
+          popover.querySelector('textarea').value = 'Say by how much';
+          button(popover, 'Comment').click();
+          const sent = posted('pdf.createComment').at(-1);
+          check(
+            sent?.selectedText === 'shortened the slowest',
+            `selected text: ${sent?.selectedText}`,
+          );
+        },
+      );
+
+      scenario(
+        'P4 v1: a reload of a new build keeps the reader on the same page and spot',
+        async () => {
+          wraps()[1].scrollIntoView({ block: 'start' });
+          viewport.scrollTop += 200;
+          await wait(50);
+          const before = viewport.scrollTop;
+          let emptied = false;
+          const watcher = setInterval(() => {
+            if (wraps().length === 0) emptied = true;
+          }, 5);
+          load('build-2');
+          await wait(1500);
+          clearInterval(watcher);
+          check(!emptied, 'the pages disappeared while the new build rendered');
+          check(
+            Math.abs(viewport.scrollTop - before) < 4,
+            `scroll moved from ${before} to ${viewport.scrollTop}`,
+          );
+        },
+      );
+
+      scenario('P4 v2: the same build sent again does not redraw the pages', async () => {
+        const first = wraps()[0];
+        load('build-2');
+        await wait(500);
+        check(wraps()[0] === first, 'the pages were redrawn');
+      });
+
+      scenario('P4 v3: two quick reloads end on the newest without errors', async () => {
+        load('build-3');
+        load('build-4');
+        await wait(2000);
+        check(wraps().length === 2, `${wraps().length} pages`);
+      });
+
+      scenario('P4 v4: a jump requested while a reload renders lands after it', async () => {
+        viewport.scrollTop = 0;
+        load('build-5');
+        window.postMessage({ type: 'pdf.scrollTo', page: 2, rects: [] }, '*');
+        await wait(1500);
+        const page2 = wraps()[1].getBoundingClientRect();
+        const view = viewport.getBoundingClientRect();
+        check(
+          page2.top < view.bottom && page2.bottom > view.top,
+          'page 2 not in view after the reload',
+        );
+      });
+
+      await finish();
+    </script>
+  </body>
+</html>

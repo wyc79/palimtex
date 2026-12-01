@@ -47,6 +47,24 @@ export function resolvePdfOverlaysForState(opts: ResolveOverlaysOptions): PdfOve
     return resolved;
   };
 
+  /** Line boxes from the start line through the end line (same page), for multi-line spans. */
+  const lookupSourceSpan = (
+    relPath: string,
+    from: number,
+    to: number | undefined,
+  ): ResolvedPdfTarget | null => {
+    const start = lookupSourceBox(relPath, from);
+    if (!start || to === undefined || to <= from) return start;
+    const end = lookupSourceBox(relPath, Math.max(from, to - 1));
+    if (!end || end.page !== start.page) return start;
+    const seen = new Set(start.rects.map((r) => `${r.x}:${r.y}`));
+    return {
+      ...start,
+      rects: [...start.rects, ...end.rects.filter((r) => !seen.has(`${r.x}:${r.y}`))],
+      oversized: start.oversized || end.oversized,
+    };
+  };
+
   for (const comment of opts.state.comments.values()) {
     if (comment.status === 'deleted') continue;
     const relPath = comment.anchor.current.relPath ?? comment.anchor.historical.relPath;
@@ -63,15 +81,18 @@ export function resolvePdfOverlaysForState(opts: ResolveOverlaysOptions): PdfOve
     let page = storedPdf?.page;
     let rects = hashMatches && storedPdf ? storedPdf.rects : undefined;
     let oversized = false;
+    let approximate = false;
 
     if ((!rects || rects.length === 0 || !hashMatches) && relPath && from !== undefined) {
-      const box = lookupSourceBox(relPath, from);
+      const box = lookupSourceSpan(relPath, from, to);
       if (box) {
         page = box.page;
         rects = box.rects;
         oversized = box.oversized;
+        approximate = true;
       }
     }
+    const quote = comment.anchor.current.quote ?? comment.anchor.historical.quote;
 
     if ((!rects || rects.length === 0) && storedPdf) {
       page = storedPdf.page;
@@ -98,6 +119,8 @@ export function resolvePdfOverlaysForState(opts: ResolveOverlaysOptions): PdfOve
       ...(from !== undefined ? { from } : {}),
       ...(to !== undefined ? { to } : {}),
       oversized,
+      ...(approximate ? { approximate: true } : {}),
+      ...(approximate && quote ? { quote } : {}),
       ...(isPoint ? { isPoint: true } : {}),
       ...(point ? { point } : {}),
       ...(comment.externalPdfProvenance
@@ -114,7 +137,7 @@ export function resolvePdfOverlaysForState(opts: ResolveOverlaysOptions): PdfOve
     }
     const op = rev.sourceOps[0];
     if (!op) continue;
-    const box = lookupSourceBox(op.relPath, op.from);
+    const box = lookupSourceSpan(op.relPath, op.from, op.to);
     if (!box) continue;
 
     pins.push({
@@ -129,6 +152,8 @@ export function resolvePdfOverlaysForState(opts: ResolveOverlaysOptions): PdfOve
       to: op.to,
       batchId: rev.batchId,
       oversized: box.oversized,
+      approximate: true,
+      ...(op.expectedOriginal.trim() ? { quote: op.expectedOriginal } : {}),
     });
   }
 

@@ -536,3 +536,50 @@ describe('PDF View review shortcuts (#10, #15)', () => {
     expect(vscodeState.errors).toEqual([]);
   });
 });
+
+describe('PDF click-to-locate (#4)', () => {
+  it('opens Document View or the source at the clicked spot, and explains when it cannot', async () => {
+    const root = makeProject();
+    const p1 = publish(root, 'canonical', '2026-11-29T09:00:00.000Z');
+    const revealed: unknown[] = [];
+    const jumped: unknown[] = [];
+    const manager = new PalimtexPdfViewManager(
+      {
+        extensionUri: vscode.Uri.file(path.join(root, 'ext')),
+      } as unknown as vscode.ExtensionContext,
+      {
+        ensureInitialized: async () => true,
+        resolveAuthor: () => ({ kind: 'human', name: 'tester' }),
+        resolveOutputDir: (projectRoot) => path.join(projectRoot, 'palimtex', 'rendered'),
+        onStateMutated: () => {},
+        revealInDocumentView: async (...args: unknown[]) => {
+          revealed.push(args);
+        },
+        jumpToSourceOffset: async (...args: unknown[]) => {
+          jumped.push(args);
+        },
+      },
+    );
+    managers.push(manager);
+    await manager.openRenderedPdf(root, resultFor(root, p1));
+    const panel = vscodeState.panels[0]!;
+    // The stand-in PDF has no SyncTeX data: nothing opens and the person is told why.
+    await panel.send({
+      type: 'pdf.locateSource',
+      page: 1,
+      point: { x: 100, y: 100 },
+      target: 'doc',
+    });
+    expect(revealed).toEqual([]);
+    expect(vscodeState.infos.at(-1)).toMatch(/no source position/i);
+
+    await panel.send({ type: 'pdf.switchMode', mode: 'redline' });
+    await panel.send({
+      type: 'pdf.locateSource',
+      page: 1,
+      point: { x: 100, y: 100 },
+      target: 'source',
+    });
+    expect(jumped).toEqual([]);
+  });
+});
