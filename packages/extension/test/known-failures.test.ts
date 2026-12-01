@@ -21,6 +21,7 @@ import {
   proposeRevisions,
   publishPdfBuild,
   readCurrentState,
+  listDailyTextVersions,
   readEvents,
   rejectRevision,
   resolveComment,
@@ -34,6 +35,37 @@ import { EventLogTailer } from '../src/event-watcher.js';
 import { resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
 
 vi.mock('vscode', async () => (await import('./support/vscode-pdf-host.js')).vscodeModule);
+/**
+ * Files in a synced folder that are not on this computer (KF-D4 v7–v8): a stream from a
+ * `stalled-…` file never delivers data, and a synchronous read of one only returns after 3 s
+ * (standing in for a read stuck until the cloud delivers); a `cloud-only-…` file fails with
+ * ECANCELED, as macOS File Provider placeholders do. Everything else is the real file system.
+ */
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const { Readable } = await import('node:stream');
+  const canceled = () =>
+    Object.assign(new Error('ECANCELED: operation canceled, read'), { code: 'ECANCELED' });
+  const readFileSync = ((file: fs.PathOrFileDescriptor, options?: unknown) => {
+    const name = String(file);
+    if (name.includes('cloud-only-')) throw canceled();
+    if (name.includes('stalled-'))
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
+    return actual.readFileSync(file, options as Parameters<typeof actual.readFileSync>[1]);
+  }) as typeof actual.readFileSync;
+  const createReadStream = ((file: string, options?: unknown) => {
+    const name = String(file);
+    if (name.includes('stalled-')) return new Readable({ read() {} });
+    if (name.includes('cloud-only-')) {
+      const failing = new Readable({ read() {} });
+      setImmediate(() => failing.destroy(canceled()));
+      return failing;
+    }
+    return actual.createReadStream(file, options as Parameters<typeof actual.createReadStream>[1]);
+  }) as typeof actual.createReadStream;
+  const patched = { readFileSync, createReadStream };
+  return { ...actual, ...patched, default: { ...actual, ...patched } };
+});
 vi.mock(
   '../src/dictation.js',
   async () => (await import('./support/vscode-pdf-host.js')).dictationModule,
@@ -41,6 +73,7 @@ vi.mock(
 
 import { PalimtexPdfViewManager } from '../src/pdf-view.js';
 import { ProjectInitializationGate } from '../src/project-initialization.js';
+import { DailyTextVersionScheduler } from '../src/text-versions.js';
 import { buildSidebarSnapshot } from '../src/sidebar/model.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
@@ -886,6 +919,73 @@ describe('KF-D4 "Rendering canonical PDF (…)… stuck" in PDF View', () => {
       message: expect.stringContaining('src/figures/main/plot.pdf'),
     });
     expect(vscodeState.outputLines.join('\n')).toContain('src/figures/main/plot.pdf');
+  });
+});
+
+describe('KF-D4 "… stuck" when taking daily text versions on save (cloud-only table files)', () => {
+  /** The main text inputs a table file that is not on this computer. */
+  const withTableInput = (dir: string, file: string) => {
+    fs.mkdirSync(path.join(dir, 'src', 'tables'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'tables', file), 'Station & Time \\\\\n');
+    const article = path.join(dir, MAIN);
+    fs.writeFileSync(
+      article,
+      fs
+        .readFileSync(article, 'utf8')
+        .replace(
+          '\\input{sections/findings}',
+          `\\input{sections/findings}\n\\input{tables/${file}}`,
+        ),
+    );
+  };
+  const manifests = (dir: string) =>
+    fs
+      .readdirSync(path.join(dir, 'palimtex', 'snapshots'))
+      .filter((name) => name.startsWith('SRC-'));
+
+  it('v7: a table input that never downloads: the check gives up after the timeout, the host keeps running, nothing is written', async () => {
+    const dir = project();
+    withTableInput(dir, 'stalled-results.tex');
+    const lines: string[] = [];
+    const scheduler = new DailyTextVersionScheduler({
+      delayMs: 10,
+      stallMs: 500,
+      log: (line) => lines.push(line),
+    });
+    let ticks = 0;
+    const ticker = setInterval(() => (ticks += 1), 20);
+    const started = Date.now();
+    try {
+      scheduler.saved(dir);
+      await scheduler.flush();
+    } finally {
+      clearInterval(ticker);
+    }
+    expect(Date.now() - started).toBeLessThan(2500);
+    expect(ticks).toBeGreaterThan(10);
+    // No version of the main text, not even part of one; the supplement's is taken.
+    expect(listDailyTextVersions(dir, MAIN)).toEqual([]);
+    expect(listDailyTextVersions(dir, SUPP)).toHaveLength(1);
+    expect(manifests(dir)).toEqual([listDailyTextVersions(dir, SUPP)[0]!.snapshotId]);
+    expect(lines.filter((line) => line.includes('src/tables/stalled-results.tex'))).toHaveLength(1);
+    expect(lines.join('\n')).toMatch(/src\/article\.tex/);
+  }, 20000);
+
+  it('v8: a cloud-only table input (ECANCELED): no version of that document this time, and the file is named', async () => {
+    const dir = project();
+    withTableInput(dir, 'cloud-only-settings.tex');
+    const lines: string[] = [];
+    const scheduler = new DailyTextVersionScheduler({
+      delayMs: 10,
+      log: (line) => lines.push(line),
+    });
+    scheduler.saved(dir);
+    await scheduler.flush();
+    expect(listDailyTextVersions(dir, MAIN)).toEqual([]);
+    expect(listDailyTextVersions(dir, SUPP)).toHaveLength(1);
+    expect(
+      lines.filter((line) => line.includes('src/tables/cloud-only-settings.tex')),
+    ).toHaveLength(1);
   });
 });
 

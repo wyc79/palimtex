@@ -2,12 +2,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type PalimtexEvent,
   captureSession,
   checkUnsavedBuffers,
   initProject,
+  listDailyTextVersions,
   makeOp,
   proposeRevisions,
   readCurrentState,
@@ -19,6 +20,7 @@ import { EditorBufferRegistry } from '../src/buffer-sync.js';
 import { buildOsDictationCommand } from '../src/dictation.js';
 import { EventLogTailer } from '../src/event-watcher.js';
 import { buildManuscriptOutline } from '../src/outline.js';
+import { DailyTextVersionScheduler } from '../src/text-versions.js';
 import { reconcileExternalTextChange, sourceOpsToLineColEdits } from '../src/workspace-bridge.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
@@ -33,6 +35,7 @@ function copyBasicPaper(): string {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   while (tempDirs.length > 0) {
     fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -527,5 +530,54 @@ describe('extension host pure core helpers (T2.1)', () => {
     );
     // One menu system: no slash menu was added to Document View's keybindings or commands.
     expect(commands.some((c) => /slash/i.test(c.command))).toBe(false);
+  });
+});
+
+describe('daily text versions after saves (text versions A1)', () => {
+  it('takes versions after a save, at most once a minute per project, and on stop', async () => {
+    vi.useFakeTimers({ now: new Date(2026, 10, 20, 9, 0, 0), toFake: ['setTimeout', 'Date'] });
+    const dir = copyBasicPaper();
+    const lines: string[] = [];
+    const scheduler = new DailyTextVersionScheduler({ log: (line) => lines.push(line) });
+    const versions = () => listDailyTextVersions(dir).map((v) => `${v.date}:${v.snapshotId}`);
+
+    scheduler.saved(dir);
+    scheduler.saved(dir);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(versions()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    await scheduler.flush();
+    expect(versions()).toHaveLength(1);
+    expect(lines).toEqual([
+      expect.stringMatching(/^Saved the 2026-11-20 text version of main\.tex/),
+    ]);
+
+    // A save without a change adds nothing (and says nothing).
+    const first = versions();
+    scheduler.saved(dir);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await scheduler.flush();
+    expect(versions()).toEqual(first);
+    expect(lines).toHaveLength(1);
+
+    // Saves with a change: the run waits until a minute after the last one.
+    const intro = path.join(dir, 'sections', 'introduction.tex');
+    fs.appendFileSync(intro, '\nOne more sentence.\n');
+    scheduler.saved(dir);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(versions()).toEqual(first);
+    await vi.advanceTimersByTimeAsync(50_000);
+    await scheduler.flush();
+    expect(versions()).toHaveLength(1);
+    expect(versions()).not.toEqual(first);
+    expect(lines).toHaveLength(2);
+
+    // Stopping the extension takes what is pending at once.
+    fs.appendFileSync(intro, '\nWritten just before closing.\n');
+    const beforeStop = versions();
+    scheduler.saved(dir);
+    await scheduler.flush();
+    expect(versions()).not.toEqual(beforeStop);
+    expect(lines).toHaveLength(3);
   });
 });

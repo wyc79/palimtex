@@ -12,13 +12,13 @@ CLI and extension tests live in those packages; fixture projects live in `../../
 ## What is where
 
 **Core state and source**
-- `smoke.test.ts`: schema version, exit codes, envelopes, `sha256Pure` matching `sha256`; sizes, counts and error text for people
+- `smoke.test.ts`: schema version, exit codes, envelopes, `sha256Pure` matching `sha256`; sizes, counts and error text for people. `atomic-file.test.ts`: atomic writes retry Windows rename contention but not other errors
 - `events.test.ts`: event log hash chain, schema-1 replay, PDF build streams, truncated tail, stale and live locks, concurrent writers, replay timing, per-user streams
 - `project.test.ts`: config migration, comment stripping (one line, whole files, offset-keeping), root discovery and ambiguity, include graph (missing inputs, cycles), init, nested palimtex folders
 - `project-roots.test.ts`: main and supplement roots (discovery, recording, verify across documents), latest-only documents, connecting bib files, several main documents, a file's root document (`findRootTexForFile`), PDF quote fallback across the supplement
 - `source.test.ts`: lossless partitioner and inline tokenizer on all fixtures, malformed input, CRLF, fast-check lossless and op properties, offset to line and character, op validation and rebase, partition timing
-- `snapshots.test.ts`: source snapshot dedupe and identity, commented-out images left out, recorder inputs, generated TeX, hash checks, traversal and junction escapes
-- `atomic-file.test.ts`: atomic writes retry Windows rename contention but not other errors
+- `snapshots.test.ts`: source snapshot dedupe and identity (figures included), commented-out images left out, recorder inputs, generated TeX, hash checks of schema-1 copies and blobs, traversal and junction escapes; blob store properties (byte-identical round trip, one blob per content, write-once), figures stored once, restoring a version
+- `text-versions.test.ts`: daily text versions (one per document per day, only on changes, no events, file hashes reused), cleanup of expired versions and unused blobs (also after a render), rebuilding a stored version (its own figures, current files named, latest PDF untouched), finding and listing versions
 
 **Review workflow and compile**
 - `revisions.test.ts`: anchor rebasing, comment and revision lifecycles, no canonical mutation, op checks, overlaps, dependency groups, comment edit, reanchor and delete, supersede, checks against saved or unsaved text, status tests
@@ -33,7 +33,7 @@ CLI and extension tests live in those packages; fixture projects live in `../../
 - `render-scratch.test.ts`: where builds compile (project or system temp folder), scratch folders removed after success, failure and cancel, steps reported, kept PDF and SyncTeX of unrecorded builds, SyncTeX of removed folders still mapping, cleanup of leftover scratch folders
 
 **PDF**
-- `pdf-archive.test.ts`: archive retention and protection, freshness, identical builds as one version, cleanup mode and safety, publication and its recovery
+- `pdf-archive.test.ts`: archive retention and protection (the daily-PDF rule only for PDFs from before daily text versions; a rebuilt version never the latest), freshness, identical builds as one version, cleanup mode and safety, publication and its recovery
 - `render-folder.test.ts`: render folder config and layout, publication recovery, journaled folder moves, setup and Organize, cleanup
 - `redline-changes.test.ts`: Redline only with pending changes, stale copies, `eventsChangeProposedPdf`, `applyRevisionOps` (at once, in order, skip, stop)
 - `pdf-synctex.test.ts`: PDF text normalization, lineno filtering, SyncTeX parsing and line-height guard, shell-escape stripping, real SyncTeX on basic-paper

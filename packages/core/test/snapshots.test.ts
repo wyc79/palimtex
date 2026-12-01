@@ -1,13 +1,21 @@
+import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  canonicalJson,
   captureSourceSnapshot,
+  computeSourceSnapshotIdentity,
   getSourceSnapshot,
   initProject,
+  readSnapshotFile,
   readSnapshotSource,
+  restoreSnapshotFiles,
+  sha256,
 } from '@palimtex/core';
+import { blobsDir, findBlob, readBlob, storeBlob } from '../src/snapshots/blobs.js';
 
 const tempDirs: string[] = [];
 
@@ -66,9 +74,12 @@ describe('deterministic historical source snapshots', () => {
       'sections/intro.tex',
       'styles/local.sty',
     ]);
-    expect(first.manifest.files.every((file) => file.storedRelPath.startsWith('source/'))).toBe(
-      true,
-    );
+    // Each file is stored once in the content-addressed blob store (not a copy per snapshot).
+    expect(first.manifest.schemaVersion).toBe(2);
+    expect(first.manifest.files.every((file) => file.storedRelPath === undefined)).toBe(true);
+    expect(
+      first.manifest.files.every((file) => readBlob(root, file.sha256)?.length === file.bytes),
+    ).toBe(true);
     expect(first.inventory.inputs.map((input) => input.logicalPath)).toContain('figures/plot.png');
     expect(first.inventory.inputs.map((input) => input.logicalPath)).not.toContain('unused.tex');
 
@@ -159,13 +170,34 @@ describe('deterministic historical source snapshots', () => {
     const introEntry = capture.manifest.files.find(
       (file) => file.relPath === 'sections/intro.tex',
     )!;
-    fs.writeFileSync(path.join(capture.snapshotDir, introEntry.storedRelPath), 'tampered\n');
+    fs.writeFileSync(findBlob(root, introEntry.sha256)!, 'tampered\n');
     expect(readSnapshotSource(root, id, 'sections/intro.tex')).toBeNull();
 
     const manifestPath = path.join(capture.snapshotDir, 'manifest.json');
     const tamperedManifest = { ...capture.manifest, rootTex: 'other.tex' };
     fs.writeFileSync(manifestPath, `${JSON.stringify(tamperedManifest, null, 2)}\n`);
     expect(getSourceSnapshot(root, id)).toBeNull();
+  });
+
+  it('verifies a full-copy snapshot folder (schema 1) the same way', () => {
+    const root = makeProject();
+    const legacy = writeLegacySnapshot(root, 'main.tex', {
+      'main.tex': '\\documentclass{article}\n\\input{sections/intro}\n',
+      'sections/intro.tex': '\\section{Intro}\nOriginal.\n',
+    });
+    expect(getSourceSnapshot(root, legacy.snapshotId)).toMatchObject({ schemaVersion: 1 });
+    expect(readSnapshotSource(root, legacy.snapshotId, 'sections/intro.tex')).toContain(
+      'Original.',
+    );
+    expect(readSnapshotSource(root, legacy.snapshotId, '../main.tex')).toBeNull();
+
+    fs.writeFileSync(path.join(legacy.dir, 'source', 'sections', 'intro.tex'), 'tampered\n');
+    expect(readSnapshotSource(root, legacy.snapshotId, 'sections/intro.tex')).toBeNull();
+
+    const manifestPath = path.join(legacy.dir, 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { rootTex: string };
+    fs.writeFileSync(manifestPath, `${JSON.stringify({ ...manifest, rootTex: 'other.tex' })}\n`);
+    expect(getSourceSnapshot(root, legacy.snapshotId)).toBeNull();
   });
 
   it('rejects traversal roots and stored-source junctions that escape the managed snapshot', () => {
@@ -178,8 +210,11 @@ describe('deterministic historical source snapshots', () => {
       }),
     ).toThrow(/contained/i);
 
-    const capture = captureSourceSnapshot(root, { rootTex: 'main.tex' });
-    const storedSections = path.join(capture.snapshotDir, 'source', 'sections');
+    const legacy = writeLegacySnapshot(root, 'main.tex', {
+      'main.tex': '\\documentclass{article}\n\\input{sections/intro}\n',
+      'sections/intro.tex': fs.readFileSync(path.join(root, 'sections', 'intro.tex'), 'utf8'),
+    });
+    const storedSections = path.join(legacy.dir, 'source', 'sections');
     const escapedSections = path.join(outside, 'sections');
     fs.mkdirSync(escapedSections);
     fs.writeFileSync(
@@ -188,9 +223,194 @@ describe('deterministic historical source snapshots', () => {
     );
     fs.rmSync(storedSections, { recursive: true });
     fs.symlinkSync(escapedSections, storedSections, 'junction');
+    expect(readSnapshotSource(root, legacy.snapshotId, 'sections/intro.tex')).toBeNull();
+
+    // The blob store is checked the same way: a blobs folder linked outside is not read.
+    const capture = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+    expect(readSnapshotSource(root, capture.manifest.snapshotId, 'sections/intro.tex')).toContain(
+      'Original.',
+    );
+    const escapedBlobs = path.join(outside, 'blobs');
+    fs.cpSync(blobsDir(root), escapedBlobs, { recursive: true });
+    fs.rmSync(blobsDir(root), { recursive: true });
+    fs.symlinkSync(escapedBlobs, blobsDir(root), 'junction');
     expect(readSnapshotSource(root, capture.manifest.snapshotId, 'sections/intro.tex')).toBeNull();
   });
 });
+
+describe('content-addressed blob store (text versions A1)', () => {
+  it('round-trips any content byte for byte, text or binary', () => {
+    const root = makeProject();
+    fc.assert(
+      fc.property(
+        fc.uint8Array({ maxLength: 4096 }),
+        fc.constantFrom('text' as const, 'binary' as const),
+        (bytes, kind) => {
+          const data = Buffer.from(bytes);
+          const stored = storeBlob(root, data, kind);
+          expect(stored.sha256).toBe(sha256(data));
+          expect(readBlob(root, stored.sha256)!.equals(data)).toBe(true);
+        },
+      ),
+      { numRuns: 200 },
+    );
+  });
+
+  it('gives the same content the same blob, stored once and never rewritten', () => {
+    const root = makeProject();
+    fc.assert(
+      fc.property(fc.string({ unit: 'binary', maxLength: 2048 }), (text) => {
+        const data = Buffer.from(text, 'utf8');
+        const first = storeBlob(root, data, 'text');
+        const file = findBlob(root, first.sha256)!;
+        const before = fs.statSync(file);
+        const again = storeBlob(root, Buffer.from(text, 'utf8'), 'binary');
+        expect(again.sha256).toBe(first.sha256);
+        expect(again.written).toBe(false);
+        expect(findBlob(root, again.sha256)).toBe(file);
+        expect(fs.statSync(file).mtimeMs).toBe(before.mtimeMs);
+        expect(fs.readdirSync(blobsDir(root)).filter((name) => name.includes('.tmp-'))).toEqual([]);
+      }),
+      { numRuns: 200 },
+    );
+  });
+
+  it('gzips text, keeps incompressible binaries raw and compresses binaries that shrink well', () => {
+    const root = makeProject();
+    const text = storeBlob(root, Buffer.from('\\section{Intro}\nSome text.\n'.repeat(50)), 'text');
+    expect(text.compressed).toBe(true);
+    expect(findBlob(root, text.sha256)).toMatch(/\.gz$/);
+    const random = storeBlob(root, randomBytes(8192), 'binary');
+    expect(random.compressed).toBe(false);
+    expect(path.basename(findBlob(root, random.sha256)!)).toBe(random.sha256);
+    const eps = storeBlob(
+      root,
+      Buffer.from('%!PS-Adobe-3.0 EPSF\n0 0 moveto\n'.repeat(400)),
+      'binary',
+    );
+    expect(eps.compressed).toBe(true);
+    expect(eps.storedBytes).toBeLessThan(eps.bytes / 2);
+  });
+
+  it('stores figures too, each distinct file once across versions, and gives them back', () => {
+    const root = makeProject();
+    const first = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+    expect(first.manifest.binaryFiles?.map((file) => file.relPath)).toEqual(['figures/plot.png']);
+    expect(readSnapshotFile(root, first.manifest.snapshotId, 'figures/plot.png')).toEqual(
+      Buffer.from([137, 80, 78, 71]),
+    );
+    const blobCount = () => fs.readdirSync(blobsDir(root)).length;
+    const afterFirst = blobCount();
+    expect(afterFirst).toBe(5);
+
+    // Three more versions changing one section: one new blob each, the rest shared.
+    for (const word of ['Two', 'Three', 'Four']) {
+      fs.writeFileSync(path.join(root, 'sections', 'intro.tex'), `\\section{Intro}\n${word}.\n`);
+      captureSourceSnapshot(root, { rootTex: 'main.tex' });
+    }
+    expect(blobCount()).toBe(afterFirst + 3);
+
+    // A changed figure is a new version with its own figure; the old version keeps the old one.
+    fs.writeFileSync(path.join(root, 'figures', 'plot.png'), Buffer.from([137, 80, 78, 71, 1]));
+    const changedFigure = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+    expect(changedFigure.manifest.snapshotId).not.toBe(first.manifest.snapshotId);
+    expect(readSnapshotFile(root, first.manifest.snapshotId, 'figures/plot.png')).toEqual(
+      Buffer.from([137, 80, 78, 71]),
+    );
+    expect(readSnapshotFile(root, changedFigure.manifest.snapshotId, 'figures/plot.png')).toEqual(
+      Buffer.from([137, 80, 78, 71, 1]),
+    );
+  });
+
+  it('identifies a version by its text and figures; without figures the identity is unchanged', () => {
+    const root = makeProject();
+    const before = computeSourceSnapshotIdentity(root, { rootTex: 'main.tex' }).snapshotId;
+    fs.writeFileSync(path.join(root, 'figures', 'plot.png'), Buffer.from([1, 2, 3]));
+    const after = computeSourceSnapshotIdentity(root, { rootTex: 'main.tex' }).snapshotId;
+    expect(after).not.toBe(before);
+
+    // A project without figures keeps the identity schema-1 snapshots had (text only).
+    const plain = makeTempDir('palimtex-snapshot-plain-');
+    fs.writeFileSync(path.join(plain, 'main.tex'), '\\documentclass{article}\nPlain.\n');
+    initProject(plain);
+    const capture = captureSourceSnapshot(plain, { rootTex: 'main.tex' });
+    const files = capture.manifest.files.map(({ relPath, sha256: digest, bytes }) => ({
+      relPath,
+      sha256: digest,
+      bytes,
+    }));
+    expect(capture.manifest.snapshotId).toBe(
+      `SRC-${sha256(canonicalJson({ rootTex: 'main.tex', files }))}`,
+    );
+    expect(capture.manifest.binaryFiles).toBeUndefined();
+  });
+
+  it('restores a version into a folder, and names the files it could not read', () => {
+    const root = makeProject();
+    const capture = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+    const target = makeTempDir('palimtex-snapshot-restore-');
+    const intro = capture.manifest.files.find((file) => file.relPath === 'sections/intro.tex')!;
+    fs.rmSync(findBlob(root, intro.sha256)!);
+    const restored = restoreSnapshotFiles(root, capture.manifest.snapshotId, target);
+    expect(restored.restored).toEqual([
+      'figures/plot.png',
+      'main.tex',
+      'references.bib',
+      'styles/local.sty',
+    ]);
+    expect(restored.unreadable).toEqual(['sections/intro.tex']);
+    expect(fs.readFileSync(path.join(target, 'figures', 'plot.png'))).toEqual(
+      Buffer.from([137, 80, 78, 71]),
+    );
+    expect(fs.existsSync(path.join(target, 'sections', 'intro.tex'))).toBe(false);
+  });
+});
+
+/** A snapshot folder as PalimTeX wrote them before the blob store (schema 1, full copies). */
+function writeLegacySnapshot(
+  root: string,
+  rootTex: string,
+  contents: Record<string, string>,
+): { snapshotId: string; dir: string } {
+  const files = Object.keys(contents)
+    .sort((a, b) => a.localeCompare(b))
+    .map((relPath) => {
+      const data = Buffer.from(contents[relPath]!, 'utf8');
+      return {
+        relPath,
+        sha256: sha256(data),
+        bytes: data.length,
+        storedRelPath: `source/${relPath}`,
+      };
+    });
+  const contentHash = sha256(
+    canonicalJson({
+      rootTex,
+      files: files.map(({ relPath, sha256: digest, bytes }) => ({
+        relPath,
+        sha256: digest,
+        bytes,
+      })),
+    }),
+  );
+  const snapshotId = `SRC-${contentHash}`;
+  const dir = path.join(root, 'palimtex', 'snapshots', snapshotId);
+  for (const file of files) {
+    fs.mkdirSync(path.dirname(path.join(dir, file.storedRelPath)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file.storedRelPath), contents[file.relPath]!);
+  }
+  const manifest = {
+    schemaVersion: 1,
+    snapshotId,
+    rootTex,
+    createdAt: '2026-11-01T00:00:00.000Z',
+    files,
+    externalInputs: [],
+    contentHash,
+  };
+  fs.writeFileSync(path.join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  return { snapshotId, dir };
+}
 
 function toRelative(from: string, target: string): string {
   return path.relative(from, target);

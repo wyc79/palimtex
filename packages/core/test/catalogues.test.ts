@@ -16,6 +16,7 @@ const REPO = fileURLToPath(new URL('../../../', import.meta.url));
 const CATALOGUES = [
   'packages/core/src',
   'packages/core/src/pdf',
+  'packages/core/src/snapshots',
   'packages/core/test',
   'packages/cli',
   'packages/extension',

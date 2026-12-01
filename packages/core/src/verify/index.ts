@@ -62,7 +62,13 @@ import {
 import { tokenizeInline } from '../source/inline.js';
 import { partition } from '../source/partition.js';
 import { checkUnsavedBuffers } from '../transactions/index.js';
-import { captureSourceSnapshot } from '../snapshots/index.js';
+import {
+  captureSourceSnapshot,
+  computeBuildInputInventory,
+  getSourceSnapshot,
+  restoreSnapshotFiles,
+} from '../snapshots/index.js';
+import { TextVersionError } from '../snapshots/versions.js';
 import { errorMessage, plural } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { runLatexCompile, runLatexCompileSync } from './latex-runner.js';
@@ -165,6 +171,13 @@ export interface RenderPdfOptions {
   actor?: EventActor;
   /** Disable managed archive publication while retaining compatibility output (default: false). */
   skipArchivePublication?: boolean;
+  /**
+   * Compile a stored text version (a daily version, or a build's snapshot) instead of the files
+   * on disk: Original mode only. It is recorded as an ordinary build with `rebuiltFrom` (also for
+   * a document that keeps only its latest PDF) and never replaces the latest PDF or its copy.
+   * Files the version did not store are taken from the project and named in the result.
+   */
+  fromVersion?: { snapshotId: string; date?: string };
 }
 
 /** A build step, as `RenderPdfOptions.onProgress` reports it. */
@@ -217,6 +230,8 @@ export interface RenderPdfResult {
   };
   /** Folders the build left out because they look like backups or hold rendered PDFs. */
   skippedDirs?: string[];
+  /** A rebuilt stored version, and the files it did not store (the project's current ones). */
+  version?: { snapshotId: string; date?: string; currentFilesUsed: string[] };
 }
 
 const IMAGE_EXTS = ['', '.png', '.pdf', '.jpg', '.jpeg', '.eps'];
@@ -964,6 +979,8 @@ interface RenderPlan {
   skipAbsDirs: string[];
   /** Proposed and Redline: the suggestions as they were when the render was asked for. */
   proposal?: { revisions: Revision[]; fingerprint?: string };
+  /** A stored text version to compile instead of the files on disk (`fromVersion`). */
+  version?: { snapshotId: string; date?: string };
 }
 
 interface PreparedRenderJob extends RenderPlan {
@@ -985,6 +1002,8 @@ interface PreparedRenderJob extends RenderPlan {
   isRedline?: boolean;
   proposalFingerprint?: string;
   redlineParentDirs?: { canonical: string; proposed: string };
+  /** A stored version's files written over the copy, and those it could not read. */
+  versionFiles?: { restored: string[]; unreadable: string[] };
 }
 
 const NATIVE_REDLINE_PREAMBLE = [
@@ -1151,7 +1170,11 @@ function* populateShadowTree(
   shadowDir: string,
   mode: 'canonical' | 'proposed',
   unsavedOverrides?: Record<string, string>,
-): RenderSteps<{ unavailableFiles: string[]; skippedDirs: string[] }> {
+): RenderSteps<{
+  unavailableFiles: string[];
+  skippedDirs: string[];
+  versionFiles?: { restored: string[]; unreadable: string[] };
+}> {
   // Name files from the project root, as people find them in their folder.
   const fromProject = (rel: string) =>
     toPosix(path.relative(plan.projectRoot, path.join(plan.compileRoot, rel)));
@@ -1162,7 +1185,12 @@ function* populateShadowTree(
     fromProject,
   );
 
-  if (unsavedOverrides) {
+  // A stored version replaces the copied files it holds; what it lacks stays the current file.
+  const versionFiles =
+    mode === 'canonical' && plan.version
+      ? restoreSnapshotFiles(plan.projectRoot, plan.version.snapshotId, shadowDir)
+      : undefined;
+  if (unsavedOverrides && !versionFiles) {
     for (const [relPath, text] of Object.entries(unsavedOverrides)) {
       const dst = path.join(shadowDir, relPath);
       fs.mkdirSync(path.dirname(dst), { recursive: true });
@@ -1191,6 +1219,7 @@ function* populateShadowTree(
   return {
     unavailableFiles: copied.unavailable.map(fromProject),
     skippedDirs: copied.skippedDirs.map(fromProject),
+    ...(versionFiles ? { versionFiles } : {}),
   };
 }
 
@@ -1231,6 +1260,54 @@ function buildCompilerInvocation(
       allowShell,
     ),
   };
+}
+
+/** A stored version can be rebuilt only as the Original PDF of the document it is a version of. */
+function checkStoredVersion(
+  projectRoot: string,
+  snapshotId: string,
+  mode: RenderPdfMode,
+  rootTex: string,
+  absRootTex: string,
+): void {
+  const document = toPosix(path.relative(projectRoot, absRootTex));
+  if (mode !== 'canonical') {
+    throw new TextVersionError(
+      'VERSION_MODE',
+      'A stored version is rebuilt as the Original (canonical) PDF only.',
+    );
+  }
+  const manifest = getSourceSnapshot(projectRoot, snapshotId);
+  if (!manifest) {
+    throw new TextVersionError('VERSION_NOT_FOUND', `Stored version not found: ${snapshotId}`);
+  }
+  if (manifest.rootTex !== rootTex) {
+    throw new TextVersionError(
+      'VERSION_OTHER_DOCUMENT',
+      `${snapshotId} is not a version of ${document} (it is of ${manifest.rootTex}).`,
+    );
+  }
+}
+
+/**
+ * The project's current files a rebuilt version used because the version did not store them
+ * (older snapshots kept no figures): inputs of the build that exist in the project and were not
+ * written from the version. Files the build generated itself are not in the project.
+ */
+function currentFilesUsedByVersion(job: PreparedRenderJob): string[] {
+  const restored = new Set(job.versionFiles?.restored ?? []);
+  const inventory = computeBuildInputInventory(job.projectRoot, {
+    compileRoot: job.shadowDir,
+    rootTex: job.rootTex,
+    recorderPath: path.join(job.shadowDir, `${job.baseName}.fls`),
+  });
+  return inventory.inputs
+    .map((input) => input.logicalPath)
+    .filter(
+      (relPath) =>
+        !restored.has(relPath) && fs.existsSync(path.join(job.compileRoot, ...relPath.split('/'))),
+    )
+    .sort();
 }
 
 function planRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): RenderPlan {
@@ -1291,7 +1368,14 @@ function planRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Render
       latestOnly = false;
     }
   }
-  const publishArchive = opts.skipArchivePublication !== true && projectInitialized && !latestOnly;
+  // A rebuilt version is always recorded: it is how the person gets at it.
+  const publishArchive =
+    opts.skipArchivePublication !== true &&
+    projectInitialized &&
+    (!latestOnly || Boolean(opts.fromVersion));
+  if (opts.fromVersion) {
+    checkStoredVersion(absProjectRoot, opts.fromVersion.snapshotId, mode, rootTex, absRootTex);
+  }
 
   const plan: RenderPlan = {
     projectRoot: absProjectRoot,
@@ -1307,6 +1391,14 @@ function planRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Render
     useRenderFolder,
     requireZeroExit: Boolean(opts.customCommand),
     skipAbsDirs: [outputDir, ...renderOutputDirs(absProjectRoot)],
+    ...(opts.fromVersion
+      ? {
+          version: {
+            snapshotId: opts.fromVersion.snapshotId,
+            ...(opts.fromVersion.date ? { date: opts.fromVersion.date } : {}),
+          },
+        }
+      : {}),
   };
   if (
     mode === 'redline' &&
@@ -1372,6 +1464,7 @@ function* populateSingleJob(
     ...(tree.unavailableFiles.length > 0 ? { unavailableFiles: tree.unavailableFiles } : {}),
     skippedDirs: tree.skippedDirs,
     ...(plan.proposal?.fingerprint ? { proposalFingerprint: plan.proposal.fingerprint } : {}),
+    ...(tree.versionFiles ? { versionFiles: tree.versionFiles } : {}),
   };
 }
 
@@ -1613,7 +1706,12 @@ function finalizeRenderResult(
     missedSkipped.length > 0
       ? `The build looked for files in ${missedSkipped.join(', ')}, which PalimTeX leaves out of builds because it looks like a backup or render output folder. Move the files the document needs to another folder and rebuild.`
       : undefined;
-  const buildNotes = [neededNote, skippedNote, job.preflightWarning, blgSummary]
+  const versionCurrentFiles = job.version && hasFreshPdf ? currentFilesUsedByVersion(job) : [];
+  const versionNote =
+    versionCurrentFiles.length > 0
+      ? `Not stored in this version, so the current file was used: ${versionCurrentFiles.join(', ')}.`
+      : undefined;
+  const buildNotes = [versionNote, neededNote, skippedNote, job.preflightWarning, blgSummary]
     .filter(Boolean)
     .join('\n');
   const skipped = job.skippedDirs.length > 0 ? { skippedDirs: job.skippedDirs } : {};
@@ -1627,7 +1725,11 @@ function finalizeRenderResult(
       if (hasSynctex) fs.copyFileSync(job.compiledSynctexPath, job.finalSynctexPath);
     }
     const pdfBuildHash = sha256(fs.readFileSync(job.compiledPdfPath));
-    const hasWarnings = exitCode !== 0 || Boolean(job.preflightWarning) || Boolean(skippedNote);
+    const hasWarnings =
+      exitCode !== 0 ||
+      Boolean(job.preflightWarning) ||
+      Boolean(skippedNote) ||
+      Boolean(versionNote);
     let warningsSummary = hasWarnings ? buildNotes || enrichedLog.slice(-600).trim() : undefined;
     let archiveRecord:
       | {
@@ -1691,6 +1793,7 @@ function finalizeRenderResult(
           pdfPath: job.compiledPdfPath,
           ...(hasSynctex ? { synctexPath: job.compiledSynctexPath } : {}),
           ...(warningsSummary ? { warnings: [warningsSummary] } : {}),
+          ...(job.version ? { rebuiltFrom: job.version } : {}),
         });
         archiveRecord = {
           buildId: published.buildId,
@@ -1732,12 +1835,10 @@ function finalizeRenderResult(
       );
       let latestCopy: string | undefined;
       try {
-        latestCopy = writeLatestRenderedCopy(
-          job.projectRoot,
-          projectRootTex,
-          job.mode,
-          job.compiledPdfPath,
-        );
+        // A rebuilt older version never replaces the latest copy.
+        latestCopy = job.version
+          ? undefined
+          : writeLatestRenderedCopy(job.projectRoot, projectRootTex, job.mode, job.compiledPdfPath);
       } catch (error) {
         const note = `Could not update the latest PDF copy: ${errorMessage(error)}`;
         warningsSummary = warningsSummary ? `${warningsSummary}\n${note}` : note;
@@ -1749,11 +1850,16 @@ function finalizeRenderResult(
         // No build record keeps this build's files, and its scratch folder is about to go: keep
         // its PDF (unless the latest copy is it) and SyncTeX next to each other in palimtex/build.
         try {
-          const kept = keepUnrecordedBuildOutput(job.projectRoot, projectRootTex, job.mode, {
-            pdfName: latestCopy ? path.basename(latestCopy) : `${job.baseName}.pdf`,
-            ...(latestCopy ? {} : { pdfPath: job.compiledPdfPath }),
-            ...(hasSynctex ? { synctexPath: job.compiledSynctexPath } : {}),
-          });
+          const kept = keepUnrecordedBuildOutput(
+            job.projectRoot,
+            projectRootTex,
+            job.version ? 'version' : job.mode,
+            {
+              pdfName: latestCopy ? path.basename(latestCopy) : `${job.baseName}.pdf`,
+              ...(latestCopy ? {} : { pdfPath: job.compiledPdfPath }),
+              ...(hasSynctex ? { synctexPath: job.compiledSynctexPath } : {}),
+            },
+          );
           pdfPath = latestCopy ?? kept.pdfPath;
           synctexPath = kept.synctexPath;
         } catch (error) {
@@ -1787,6 +1893,9 @@ function finalizeRenderResult(
       ...(warningsSummary ? { warningsSummary } : {}),
       logTail: `${enrichedLog}${archiveFailure ? `\n${archiveFailure}` : ''}`.slice(-1600),
       ...(job.isRedline ? { isRedline: true } : {}),
+      ...(job.version
+        ? { version: { ...job.version, currentFilesUsed: versionCurrentFiles } }
+        : {}),
       ...skipped,
     };
   }
@@ -1887,7 +1996,14 @@ function cleanUpArchiveAfterRender(
 ): RenderPdfResult['archiveCleanup'] {
   if (ensureProjectIdentity(projectRoot).retention!.cleanup !== 'automatic') return undefined;
   const plan = planPdfArchiveCleanup(projectRoot);
-  if (plan.eligibleBuilds.length === 0 && plan.leftoverWorkFolders.length === 0) return undefined;
+  if (
+    plan.eligibleBuilds.length === 0 &&
+    plan.leftoverWorkFolders.length === 0 &&
+    !plan.unusedSnapshots &&
+    !plan.expiredDailyVersions
+  ) {
+    return undefined;
+  }
   const result = cleanupPdfArchive(projectRoot, actor);
   const removedWork = result.removedWorkFolders.length > 0;
   if (result.removedBuildIds.length === 0 && !removedWork) return undefined;

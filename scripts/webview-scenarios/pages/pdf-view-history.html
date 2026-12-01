@@ -1,0 +1,148 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-pdf.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1200px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-pdf.js"></script>
+    <script type="module">
+      // PDF View History with daily text versions (text versions A1): each day's version of the
+      // document is listed with "Rebuild this version". Invented project content only.
+      await wait(200);
+      const buf = new Uint8Array(await (await fetch('scenario.pdf')).arrayBuffer());
+      let bin = '';
+      for (const b of buf) bin += String.fromCharCode(b);
+      window.postMessage(
+        {
+          type: 'pdf.load',
+          pdfBase64: btoa(bin),
+          workerUrl: new URL('webview-pdf.worker.mjs', location.href).href,
+          mode: 'canonical',
+          availableModes: ['canonical'],
+          title: 'article.pdf',
+          isRedline: false,
+          overlays: [],
+          comments: [],
+          revisions: [],
+          batches: [],
+          conflicts: [],
+        },
+        '*',
+      );
+      await wait(300);
+      const day = (offset) => {
+        const at = new Date();
+        at.setDate(at.getDate() - offset);
+        return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`;
+      };
+      const build = (buildId, publishedAt, extra = {}) => ({
+        buildId,
+        buildType: 'canonical',
+        publishedAt,
+        isLatest: false,
+        pinned: false,
+        protectedBy: [],
+        availability: 'available',
+        annotationCount: 0,
+        ...extra,
+      });
+      const versionState = (displayed, status) => ({
+        type: 'pdf.versionState',
+        enabled: true,
+        mode: 'canonical',
+        followLatest: displayed === 'BLD-0003',
+        displayedBuildId: displayed,
+        builds: [
+          build('BLD-0004', '2026-11-30T15:00:00.000Z', { rebuiltFrom: '2026-11-20' }),
+          build('BLD-0003', '2026-11-30T09:00:00.000Z', { isLatest: true }),
+        ],
+        ...(status ? { status } : {}),
+        textVersions: [
+          { date: day(0), snapshotId: `SRC-${'c'.repeat(64)}` },
+          { date: day(1), snapshotId: `SRC-${'b'.repeat(64)}` },
+          { date: '2026-11-20', snapshotId: `SRC-${'a'.repeat(64)}` },
+        ],
+      });
+      const panel = () => document.querySelector('.ptx-pdf-history');
+      const historyButton = () => button(document, 'History');
+
+      scenario(
+        'text versions v1: History lists the daily text versions, newest first, each with Rebuild this version',
+        async () => {
+          window.postMessage(versionState('BLD-0003'), '*');
+          await wait(50);
+          historyButton().click();
+          check(panel().style.display === 'flex', 'History did not open');
+          const heading = [...panel().querySelectorAll('.ptx-pdf-history-date')].find(
+            (el) => el.textContent === 'Daily text versions',
+          );
+          check(heading, 'no Daily text versions heading');
+          const rows = [...panel().querySelectorAll('.ptx-pdf-text-version')];
+          const labels = rows.map((row) => row.querySelector('.ptx-pdf-history-time')?.textContent);
+          check(labels.join('|') === 'Today|Yesterday|2026-11-20', labels.join('|'));
+          check(
+            rows.every((row) => button(row, 'Rebuild this version')),
+            'a version without Rebuild this version',
+          );
+          const rebuilt = [...panel().querySelectorAll('.ptx-pdf-history-row')].find(
+            (row) => row.title === 'Rebuilt from the text version of 2026-11-20',
+          );
+          check(rebuilt?.textContent.includes('Rebuilt'), 'rebuilt build not marked');
+        },
+      );
+
+      scenario(
+        'text versions v2: Rebuild this version asks the host to rebuild that day and closes History',
+        async () => {
+          clearPosted();
+          const rows = [...panel().querySelectorAll('.ptx-pdf-text-version')];
+          button(rows[2], 'Rebuild this version').click();
+          const [msg] = posted('pdf.rebuildVersion');
+          check(
+            msg?.snapshotId === `SRC-${'a'.repeat(64)}` && msg.date === '2026-11-20',
+            JSON.stringify(msg),
+          );
+          check(panel().style.display === 'none', 'History stayed open');
+        },
+      );
+
+      scenario(
+        'text versions v3: a rebuilt version on screen says which day it is and offers the latest PDF',
+        async () => {
+          clearPosted();
+          window.postMessage(
+            versionState('BLD-0004', {
+              buildId: 'BLD-0004',
+              publishedAt: '2026-11-30T15:00:00.000Z',
+              isLatestForStream: false,
+              matchesCurrentSource: false,
+              artifactAvailability: 'available',
+              rebuiltFrom: '2026-11-20',
+            }),
+            '*',
+          );
+          await wait(50);
+          const banner = document.querySelector('.ptx-pdf-version-banner');
+          check(
+            banner?.textContent.includes('Viewing the text version of 2026-11-20'),
+            banner?.textContent,
+          );
+          button(banner, 'Open Latest PDF').click();
+          check(posted('pdf.openLatest').length === 1, 'no openLatest');
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

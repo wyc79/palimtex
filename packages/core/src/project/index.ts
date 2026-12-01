@@ -87,7 +87,18 @@ export const DEFAULT_RENDER_DIR = 'palimtex/rendered';
 
 export interface ArchiveRetentionSettings {
   recentBuilds: number;
+  /**
+   * Days an Original (canonical) PDF published before `dailyCanonicalBefore` stays kept as its
+   * day's PDF. Newer PDFs are not kept by day: daily text versions replaced that rule.
+   */
   dailyCanonicalDays: number;
+  /** Days each document keeps its daily text versions (its text and figures); 0 takes none. */
+  dailyTextVersionDays: number;
+  /**
+   * When this project started taking daily text versions instead of keeping one Original PDF per
+   * day (set once when the config is first read by a version that has them).
+   */
+  dailyCanonicalBefore?: string;
   /**
    * `automatic`: after each successful render, archived PDFs the keep rules no longer protect
    * are removed. `manual`: only when Clean Up Archive (or `pdf archive cleanup`) runs.
@@ -113,6 +124,7 @@ export interface ReviewContextSettings {
 const DEFAULT_RETENTION: ArchiveRetentionSettings = {
   recentBuilds: 10,
   dailyCanonicalDays: 30,
+  dailyTextVersionDays: 365,
   cleanup: 'automatic',
 };
 
@@ -352,8 +364,14 @@ function resolveGraphPath(
 
 /**
  * Build the `.tex` `\input`/`\include`/`\subfile`/`\import` dependency graph starting at `rootTex`.
+ * `readText` reads each file (default: synchronously from disk); daily text versions pass one
+ * that serves files read beforehand without blocking.
  */
-export function buildTexGraph(dir: string, rootTex: string): TexGraph {
+export function buildTexGraph(
+  dir: string,
+  rootTex: string,
+  readText: (absFile: string) => string = (absFile) => fs.readFileSync(absFile, 'utf8'),
+): TexGraph {
   const absDir = path.resolve(dir);
   const normalizedRoot = path.posix.normalize(rootTex.replace(/\\/g, '/'));
   const rootDirRel = path.posix.dirname(normalizedRoot);
@@ -387,7 +405,7 @@ export function buildTexGraph(dir: string, rootTex: string): TexGraph {
     inStack.add(relPath);
     stack.push(relPath);
 
-    const raw = fs.readFileSync(absFile, 'utf8');
+    const raw = readText(absFile);
     const fileSha = sha256(raw);
     const uncommented = stripCommentsFromText(raw);
 
@@ -536,7 +554,12 @@ export function ensureProjectIdentity(root: string): PalimtexConfig {
     ...existing,
     schemaVersion: SCHEMA_VERSION,
     projectId: existing.projectId ?? randomUUID(),
-    retention: { ...DEFAULT_RETENTION, ...existing.retention },
+    retention: {
+      ...DEFAULT_RETENTION,
+      ...existing.retention,
+      // PDFs published before now keep the old one-per-day rule until they age out.
+      dailyCanonicalBefore: existing.retention?.dailyCanonicalBefore ?? new Date().toISOString(),
+    },
     search: { ...DEFAULT_SEARCH, ...existing.search },
     context: { ...DEFAULT_CONTEXT, ...existing.context },
   };

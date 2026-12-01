@@ -24,6 +24,7 @@ import {
   publishPdfBuild,
   projectState,
   readPdfBuildPointer,
+  readCurrentState,
   readEvents,
   readSnapshotSource,
   releaseViewerLease,
@@ -277,7 +278,7 @@ describe('PDF archive retention, protection, and availability', () => {
     });
   });
 
-  it('tracks recorder-specific binary inputs per build even when snapshots deduplicate', () => {
+  it('tracks recorder-specific binary inputs per build, each snapshot keeping its own figures', () => {
     const root = makeProject();
     const firstImage = path.join(root, 'first.png');
     const secondImage = path.join(root, 'second.png');
@@ -298,7 +299,14 @@ describe('PDF archive retention, protection, and availability', () => {
       rootTex: 'main.tex',
       recorderPath: secondRecorder,
     });
-    expect(firstSnapshot.manifest.snapshotId).toBe(secondSnapshot.manifest.snapshotId);
+    // A snapshot stores its figures, so different figures make different snapshots; the text
+    // they share is the same entry (one stored blob).
+    expect(firstSnapshot.manifest.snapshotId).not.toBe(secondSnapshot.manifest.snapshotId);
+    expect(firstSnapshot.manifest.files).toEqual(secondSnapshot.manifest.files);
+    expect(firstSnapshot.manifest.binaryFiles?.map((file) => file.relPath)).toEqual(['first.png']);
+    expect(secondSnapshot.manifest.binaryFiles?.map((file) => file.relPath)).toEqual([
+      'second.png',
+    ]);
     expect(firstSnapshot.inventory.sourceStateHash).not.toBe(
       secondSnapshot.inventory.sourceStateHash,
     );
@@ -456,6 +464,116 @@ describe('PDF archive retention, protection, and availability', () => {
         buildId: early.buildId,
         reasons: expect.arrayContaining([expect.objectContaining({ kind: 'pinned' })]),
       }),
+    );
+  });
+
+  it('keeps no new Original PDF by day; ones built before daily text versions age out as before', () => {
+    const root = makeProject();
+    updatePdfArchiveSettings(root, { recentBuilds: 0, dailyCanonicalDays: 10 });
+    const marker = Date.parse(ensureProjectIdentity(root).retention!.dailyCanonicalBefore!);
+    const iso = (offsetHours: number) => new Date(marker + offsetHours * 3_600_000).toISOString();
+    let edits = 0;
+    const edit = () => fs.appendFileSync(path.join(root, 'main.tex'), `% edit ${(edits += 1)}\n`);
+    // Built before this project took daily text versions: still the day's PDF.
+    const grandfathered = publish(root, 'canonical', 'before-1', 'main.tex', iso(-30));
+    edit();
+    // Built after, one per day: none is kept for its day.
+    const dayOne = publish(root, 'canonical', 'after-1', 'main.tex', iso(24));
+    edit();
+    const dayTwo = publish(root, 'canonical', 'after-2', 'main.tex', iso(48));
+    edit();
+    const newest = publish(root, 'canonical', 'after-3', 'main.tex', iso(72));
+
+    const reasons = (now: string) =>
+      new Map(
+        planPdfArchiveCleanup(root, { now }).builds.map((item) => [
+          item.buildId,
+          item.reasons.map((reason) => reason.kind),
+        ]),
+      );
+    const soon = reasons(iso(73));
+    expect(soon.get(grandfathered.buildId)).toEqual(['daily_canonical_retention']);
+    expect(soon.get(dayOne.buildId)).toEqual([]);
+    expect(soon.get(dayTwo.buildId)).toEqual([]);
+    expect(soon.get(newest.buildId)).toEqual(['latest_stream', 'current_pointer']);
+    // The old rule's window still applies to the PDFs it keeps: they age out after it.
+    expect(reasons(iso(24 * 10)).get(grandfathered.buildId)).toEqual([]);
+  });
+
+  it('records a rebuilt version in its stream without making it the latest PDF', () => {
+    const root = makeProject();
+    updatePdfArchiveSettings(root, { recentBuilds: 5, dailyCanonicalDays: 0 });
+    const rebuildOf = (name: string, publishedAt: string) => {
+      const snapshot = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+      return publishPdfBuild(root, ACTOR, {
+        rootTex: 'main.tex',
+        buildType: 'canonical',
+        compiledAt: publishedAt,
+        publishedAt,
+        sourceSnapshotId: snapshot.manifest.snapshotId,
+        sourceStateHash: snapshot.inventory.sourceStateHash,
+        rebuiltFrom: { snapshotId: snapshot.manifest.snapshotId, date: '2026-11-20' },
+        ...writeArtifacts(root, name),
+      });
+    };
+    // A project whose first canonical build is a rebuild: it is that stream's latest for now.
+    const first = rebuildOf('rebuild-first', '2026-11-28T10:00:00.000Z');
+    expect(readCurrentState(root).pdfBuildStreams.get(first.streamKey)?.latestBuildId).toBe(
+      first.buildId,
+    );
+    fs.appendFileSync(path.join(root, 'main.tex'), '% newer text\n');
+    const latest = publish(root, 'canonical', 'latest', 'main.tex', '2026-11-29T10:00:00.000Z');
+    const rebuilt = rebuildOf('rebuild-later', '2026-11-30T10:00:00.000Z');
+    expect(rebuilt.rebuiltFrom).toEqual({
+      snapshotId: rebuilt.sourceSnapshotId,
+      date: '2026-11-20',
+    });
+
+    const isLatest = (buildId: string) =>
+      readCurrentState(root).pdfBuildStreams.get(latest.streamKey)?.latestBuildId === buildId;
+    expect(isLatest(latest.buildId)).toBe(true);
+    expect(readPdfBuildPointer(root, 'main.tex', 'canonical')?.buildId).toBe(latest.buildId);
+    const plan = planPdfArchiveCleanup(root, { now: '2026-11-30T12:00:00.000Z' });
+    const kinds = (buildId: string) =>
+      plan.builds.find((item) => item.buildId === buildId)!.reasons.map((reason) => reason.kind);
+    expect(kinds(latest.buildId)).toContain('latest_stream');
+    expect(kinds(rebuilt.buildId)).toEqual(['recent_retention']);
+
+    // Recovery and cleanup rewrite the pointer to the latest PDF, never to a rebuild.
+    fs.rmSync(path.join(root, 'palimtex', 'build', 'current'), { recursive: true });
+    recoverPdfPublications(root, ACTOR);
+    expect(readPdfBuildPointer(root, 'main.tex', 'canonical')?.buildId).toBe(latest.buildId);
+    cleanupPdfArchive(root, ACTOR, { now: '2026-11-30T12:00:00.000Z' });
+    expect(readPdfBuildPointer(root, 'main.tex', 'canonical')?.buildId).toBe(latest.buildId);
+    expect(
+      listPdfBuildSummaries(root, { rootTex: 'main.tex', buildType: 'canonical' }).map((row) => [
+        row.build.buildId,
+        row.isLatestForStream,
+      ]),
+    ).toEqual([
+      [rebuilt.buildId, false],
+      [latest.buildId, true],
+      [first.buildId, false],
+    ]);
+  });
+
+  it('adds daily text versions to the archive settings without changing existing ones', () => {
+    const root = makeProject();
+    expect(ensureProjectIdentity(root).retention).toMatchObject({
+      recentBuilds: 10,
+      dailyCanonicalDays: 30,
+      dailyTextVersionDays: 365,
+      dailyCanonicalBefore: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+    });
+    const marker = ensureProjectIdentity(root).retention!.dailyCanonicalBefore;
+    expect(updatePdfArchiveSettings(root, { dailyTextVersionDays: 90 })).toMatchObject({
+      dailyTextVersionDays: 90,
+      dailyCanonicalDays: 30,
+      dailyCanonicalBefore: marker,
+    });
+    expect(ensureProjectIdentity(root).retention!.dailyCanonicalBefore).toBe(marker);
+    expect(() => updatePdfArchiveSettings(root, { dailyTextVersionDays: 1.5 })).toThrow(
+      /dailyTextVersionDays must be a non-negative integer/,
     );
   });
 

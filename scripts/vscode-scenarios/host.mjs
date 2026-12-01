@@ -7,6 +7,7 @@ import './scenarios/activation.mjs';
 import './scenarios/document-view.mjs';
 import './scenarios/render.mjs';
 import './scenarios/review.mjs';
+import './scenarios/text-versions.mjs';
 import './scenarios/todos.mjs';
 import './scenarios/sidebar.mjs';
 import './scenarios/setup.mjs';

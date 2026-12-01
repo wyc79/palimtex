@@ -23,7 +23,8 @@ Does not own the webview code (packages/webview-doc, packages/webview-pdf, the S
 - `pages/pdf-reader-mode.html`: PDF View reader mode for an untracked PDF; #11 v1–v2 (the PDF's own notes as pins that ask the sidebar for their cards, no mode buttons or locate items)
 - `pages/sidebar.html`: the review sidebar; sidebar v1–v6 (where each card is from, click to locate, From another PDF, the To-dos filter and checkboxes, Make To-do, Show To-dos)
 - `pages/sidebar-single-list.html`: the sidebar as the single list; D5 v3–v6 (a pin's card revealed, filters switched to show it, highlights, a suggestion's Source), #13 v1–v3, v5–v6 and #10 v2 (edit, reply, Dictate), #15 (bulk buttons), D2 v2–v3, v5 (document filter, From another PDF), #11 v3–v5 (a reader-mode PDF's notes group)
-- `pages/settings.html`: the extension's Settings page; settings v1–v4 (role dropdown per document, saving roles, cleanup mode and keep rules, own settings with errors and results shown)
+- `pages/pdf-view-history.html`: PDF View History; text versions v1–v3 (daily text versions listed newest first with Rebuild this version, the rebuild request, a rebuilt version's banner)
+- `pages/settings.html`: the extension's Settings page; settings v1–v5 (role dropdown per document, saving roles, cleanup mode and keep rules, own settings with errors and results shown, Daily text versions (days) in place of Daily snapshots)
 
 ## Depends on / used by
 

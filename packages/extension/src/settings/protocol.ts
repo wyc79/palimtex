@@ -23,7 +23,10 @@ export interface SettingsState {
   renderDir: string;
   archive: {
     recentBuilds: number;
+    /** One Original PDF per day, for PDFs built before daily text versions (CLI only now). */
     dailyCanonicalDays: number;
+    /** Days each document keeps its daily text versions. */
+    dailyTextVersionDays: number;
     cleanup: 'automatic' | 'manual';
     keptBuilds: number;
     keptBytes: number;
@@ -50,7 +53,8 @@ export interface SettingsState {
 
 export type SettingsHostToWebviewMessage = { type: 'settings.state'; state: SettingsState };
 
-export type ArchiveSettingKey = 'recentBuilds' | 'dailyCanonicalDays' | 'cleanup';
+export type ArchiveSettingKey =
+  'recentBuilds' | 'dailyCanonicalDays' | 'dailyTextVersionDays' | 'cleanup';
 export type PersonalSettingKey =
   'authorName' | 'pdfOpenMode' | 'autoRefreshProposedPdf' | 'allowShellEscape' | 'historyMode';
 

@@ -47,6 +47,8 @@ export interface PdfHistoryBuild {
   protectedBy: string[];
   availability: PdfArtifactState;
   annotationCount: number;
+  /** A rebuilt stored text version: its day (or the start of its snapshot ID). */
+  rebuiltFrom?: string;
 }
 
 /** Status of the build currently on screen. */
@@ -56,6 +58,15 @@ export interface PdfVersionStatus {
   isLatestForStream: boolean;
   matchesCurrentSource: boolean;
   artifactAvailability: PdfArtifactState;
+  /** A rebuilt stored text version: its day (or the start of its snapshot ID). */
+  rebuiltFrom?: string;
+}
+
+/** One daily text version of the displayed document, newest first, that History can rebuild. */
+export interface PdfTextVersion {
+  /** Local calendar day, `YYYY-MM-DD`. */
+  date: string;
+  snapshotId: string;
 }
 
 /** One-click review actions over the comments or suggestions a view lists. */
@@ -138,6 +149,8 @@ export type PdfHostToWebviewMessage =
       displayedBuildId?: string;
       builds: PdfHistoryBuild[];
       status?: PdfVersionStatus;
+      /** The document's daily text versions (Rebuild this version). */
+      textVersions?: PdfTextVersion[];
     };
 
 export type PdfWebviewToHostMessage =
@@ -239,4 +252,6 @@ export type PdfWebviewToHostMessage =
   | { type: 'pdf.openLatest' }
   | { type: 'pdf.pinBuild'; buildId: string; pinned: boolean }
   | { type: 'pdf.openArchiveFolder'; buildId?: string }
-  | { type: 'pdf.cleanupArchive' };
+  | { type: 'pdf.cleanupArchive' }
+  /** Rebuild this version: compile a daily text version as a recorded Original PDF. */
+  | { type: 'pdf.rebuildVersion'; snapshotId: string; date?: string };

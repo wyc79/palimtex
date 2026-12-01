@@ -46,6 +46,7 @@
         archive: {
           recentBuilds: 10,
           dailyCanonicalDays: 30,
+          dailyTextVersionDays: 365,
           cleanup: 'automatic',
           keptBuilds: 3,
           keptBytes: 4_300_000,
@@ -175,6 +176,30 @@
           button(app, 'Open in VS Code Settings').click();
           check(posted('settings.changeRenderFolder').length === 1, 'render folder');
           check(posted('settings.openVsCodeSettings').length === 1, 'vs code settings');
+        },
+      );
+
+      scenario(
+        'settings v5: Daily text versions (days) replaces Daily snapshots (days) next to the PDF archive rules, and saves',
+        async () => {
+          clearPosted();
+          show(baseState());
+          const archive = [...app.querySelectorAll('h3')].find(
+            (h) => h.textContent === 'PDF Archive',
+          )?.parentElement;
+          check(archive, 'no PDF Archive group');
+          check(!app.textContent.includes('Daily snapshots'), 'the old field is still shown');
+          const field = [...archive.querySelectorAll('.ptx-field')].find((el) =>
+            el.textContent.startsWith('Daily text versions (days)'),
+          );
+          check(field, 'no Daily text versions (days) field in the PDF Archive group');
+          const input = field.querySelector('input[type="number"]');
+          check(input?.value === '365', `value: ${input?.value}`);
+          change(input, '90');
+          const sent = posted('settings.archive')
+            .map((m) => `${m.key}=${m.value}`)
+            .join(',');
+          check(sent === 'dailyTextVersionDays=90', sent);
         },
       );
 

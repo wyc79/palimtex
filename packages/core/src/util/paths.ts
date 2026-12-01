@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { sha256 } from './hash.js';
 
 /** A platform path with forward slashes, the form project-relative paths are stored in. */
 export function toPosix(value: string): string {
@@ -13,6 +14,19 @@ export function isContained(root: string, candidate: string): boolean {
     relative === '' ||
     (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))
   );
+}
+
+/**
+ * A folder name for one root document's stored files (`<stem>-<hash>`): readable, and distinct
+ * for documents with the same name in different folders.
+ */
+export function rootStorageKey(rootTex: string): string {
+  const stem = path
+    .basename(rootTex, path.extname(rootTex))
+    .replace(/[^a-z0-9_-]+/gi, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase();
+  return `${stem || 'root'}-${sha256(toPosix(path.normalize(rootTex))).slice(0, 12)}`;
 }
 
 /** The absolute path of a project-relative POSIX path. */

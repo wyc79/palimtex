@@ -94,6 +94,7 @@ import {
 import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import { commentLocateTarget } from './sidebar/model.js';
 import { reconcileExternalTextChange, sourceOpsToLineColEdits } from './workspace-bridge.js';
+import { DailyTextVersionScheduler } from './text-versions.js';
 
 /** The name used when `palimtex.authorName` is empty: the OS username. */
 function fallbackAuthorName(): string {
@@ -1324,7 +1325,13 @@ export function activate(context: vscode.ExtensionContext): void {
     pdfManager,
   );
 
+  // Daily text versions after saves (core keeps one per document per day, only on changes).
+  const versionScheduler = new DailyTextVersionScheduler({
+    log: (line) => palimtexOutputChannel().appendLine(line),
+  });
+  textVersions = versionScheduler;
   context.subscriptions.push(
+    versionScheduler,
     vscode.workspace.onDidChangeTextDocument((e) => {
       if (e.document.uri.scheme !== 'file' || !e.document.isDirty) return;
       const root = resolveProjectRootForUri(e.document.uri);
@@ -1336,6 +1343,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const root = resolveProjectRootForUri(doc.uri);
       if (!hasProjectConfig(root)) return;
       resolveBufferRegistry(root).markClean(doc.uri.fsPath, doc.getText());
+      versionScheduler.saved(root);
     }),
     vscode.workspace.onDidCloseTextDocument((doc) => {
       if (doc.uri.scheme !== 'file') return;
@@ -1604,6 +1612,10 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 }
 
-export function deactivate(): void {
-  // Subscriptions disposed automatically by VS Code.
+/** Taken after saves; pending versions are taken before the extension stops. */
+let textVersions: DailyTextVersionScheduler | undefined;
+
+export function deactivate(): Promise<void> | undefined {
+  // Subscriptions are disposed by VS Code; pending text versions finish first.
+  return textVersions?.flush();
 }

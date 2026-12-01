@@ -168,7 +168,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
 
   const archiveGroup = (state: SettingsState): HTMLElement => {
     const { archive } = state;
-    const number = (key: 'recentBuilds' | 'dailyCanonicalDays', value: number) => {
+    const number = (key: 'recentBuilds' | 'dailyTextVersionDays', value: number) => {
       const input = el('input', { type: 'number', min: '0', step: '1', value: String(value) });
       input.addEventListener('change', () =>
         send({ type: 'settings.archive', key, value: Number(input.value) }),
@@ -188,9 +188,10 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         'Per document. Identical rebuilds count once.',
       ),
       field(
-        'Daily snapshots (days)',
-        number('dailyCanonicalDays', archive.dailyCanonicalDays),
-        'Keeps one Original PDF per day for this many days.',
+        'Daily text versions (days)',
+        number('dailyTextVersionDays', archive.dailyTextVersionDays),
+        "Keeps each document's text and figures as they were at the end of each day you edited " +
+          'it, for this many days. Rebuild any of them from PDF View’s History.',
       ),
       field(
         'Cleanup',

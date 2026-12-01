@@ -4,6 +4,7 @@ import {
   type PdfVersionStatus,
   describePdfVersionStatus,
   groupPdfBuildHistory,
+  textVersionRows,
 } from '@palimtex/webview-pdf';
 
 function build(overrides: Partial<PdfHistoryBuild> & { buildId: string }): PdfHistoryBuild {
@@ -114,5 +115,42 @@ describe('PDF version history model (Task 5)', () => {
     expect(outdated).toMatchObject({ tone: 'warn', action: 'recompile' });
 
     expect(describePdfVersionStatus(status())).toEqual({ tone: 'none', message: '' });
+  });
+});
+
+describe('daily text versions in History (text versions A1)', () => {
+  it('lists daily versions newest first, by local day, with Today and Yesterday', () => {
+    const rows = textVersionRows(
+      [
+        { date: '2026-11-28', snapshotId: 'SRC-a' },
+        { date: '2026-11-30', snapshotId: 'SRC-c' },
+        { date: '2026-11-29', snapshotId: 'SRC-b' },
+      ],
+      new Date(2026, 10, 30, 23, 30),
+    );
+    expect(rows.map((row) => [row.snapshotId, row.label])).toEqual([
+      ['SRC-c', 'Today'],
+      ['SRC-b', 'Yesterday'],
+      ['SRC-a', '2026-11-28'],
+    ]);
+  });
+
+  it('marks a rebuilt version in the list and in the banner, which offers the latest PDF', () => {
+    const [group] = groupPdfBuildHistory(
+      [build({ buildId: 'BLD-0006', rebuiltFrom: '2026-11-20' })],
+      '2026-11-30T13:00:00.000Z',
+    );
+    expect(group!.rows[0]).toMatchObject({
+      badges: ['Archived', 'Rebuilt'],
+      protectionTitle: 'Rebuilt from the text version of 2026-11-20',
+    });
+    expect(
+      describePdfVersionStatus(status({ isLatestForStream: false, rebuiltFrom: '2026-11-20' })),
+    ).toEqual({
+      tone: 'info',
+      message:
+        'Viewing the text version of 2026-11-20, rebuilt 2026-11-29 08:05 UTC. The latest PDF is unchanged.',
+      action: 'openLatest',
+    });
   });
 });

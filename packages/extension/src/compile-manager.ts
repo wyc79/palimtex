@@ -279,6 +279,14 @@ export class ShadowBuildManager {
     }
   }
 
+  /**
+   * Run one build outside the per-mode queue: it cancels no build and is not remembered as the
+   * mode's latest result (a rebuilt stored version is not the latest PDF).
+   */
+  runApart(projectRoot: string, opts: RenderPdfOptions): Promise<RenderPdfResult> {
+    return this.runner(projectRoot, opts);
+  }
+
   scheduleBuild(
     projectRoot: string,
     opts: RenderPdfOptions,

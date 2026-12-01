@@ -18,6 +18,7 @@ import {
 } from '@palimtex/core';
 import {
   ARCHIVE_VSCODE_KEYS,
+  type ArchiveVsCodeRule,
   cleanUpArchiveNow,
   syncArchiveSettings,
 } from '../archive-settings.js';
@@ -73,6 +74,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
     archive: {
       recentBuilds: retention.recentBuilds,
       dailyCanonicalDays: retention.dailyCanonicalDays,
+      dailyTextVersionDays: retention.dailyTextVersionDays,
       cleanup: retention.cleanup,
       keptBuilds: stats.retainedBuilds,
       keptBytes: stats.bytes,
@@ -117,8 +119,9 @@ function buildHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
 
 /** Keep an explicitly set VS Code archive setting in step, or it would override the project. */
 async function followExplicitArchiveSetting(key: ArchiveSettingKey, value: unknown): Promise<void> {
+  if (!(key in ARCHIVE_VSCODE_KEYS)) return;
   const cfg = vscode.workspace.getConfiguration('palimtex');
-  const vsKey = ARCHIVE_VSCODE_KEYS[key];
+  const vsKey = ARCHIVE_VSCODE_KEYS[key as ArchiveVsCodeRule];
   const inspected = cfg.inspect(vsKey);
   if (inspected?.workspaceFolderValue !== undefined) {
     await cfg.update(vsKey, value, vscode.ConfigurationTarget.WorkspaceFolder);
