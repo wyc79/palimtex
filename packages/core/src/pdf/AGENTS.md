@@ -1,0 +1,41 @@
+---
+name: core/src/pdf
+description: The PDF side of the core (build records and archive retention, the render folder, Proposed and Redline inputs, SyncTeX mapping, PDF text normalization, imported PDF annotations and notes saved inside PDFs); look here for anything about compiled or annotated PDFs.
+depends: Node built-ins, `pdf-lib`, and sibling core modules (events, project, snapshots, revisions, anchors, source, util)
+---
+
+## Owns / does not own
+
+Owns what happens around a compiled PDF: recording and archiving builds, the rendered copies users see, mapping PDF points and selections to source, and PDF annotations.
+Compiling (latexmk, engines, shadow worktrees) lives in `../verify/`; anchors in `../anchors/`; comments and revisions in `../revisions/`. The PDF View UI lives in the webview-pdf package.
+
+## What is where
+
+- `index.ts`: re-exports this folder for the core entry (native notes are re-exported there directly)
+- `builds.ts`: build record types and stream keys; `PdfBuildRecord`, `PdfBuildType`, `pdfBuildStreamKey`, `listPdfBuilds`, `selectPdfBuilds`
+- `archive.ts`: publishing builds, retention and cleanup, pins, viewer leases, status and restore; `publishPdfBuild`, `recoverPdfPublications`, `readPdfBuildPointer`, `planPdfArchiveCleanup`, `cleanupPdfArchive`, `setPdfBuildPinned`, `updatePdfArchiveSettings`, `acquireViewerLease`, `renewViewerLease`, `releaseViewerLease`, `listPdfBuildSummaries`, `getPdfBuildStatus`, `getPdfArchiveStats`, `restorePdfBuildArtifacts`
+- `render-folder.ts`: the user-facing render folder (latest copy plus dated archive), journaled folder moves, setup and Organize; `resolveRenderDir`, `projectRenderDir`, `writeLatestRenderedCopy`, `allocateRenderedArchivePath`, `isRenderedBuildType`, `moveRenderFolder`, `recoverRenderFolderMove`, `cancelRenderFolderMove`, `previewRenderFolderMove`, `planRenderFolderOrganize`, `organizeRenderFolder`, `pruneStaleRedlineCopies`
+- `proposed-changes.ts`: which pending suggestions make up the Proposed text and whether a Redline is needed; `activeProposalRevisions`, `applyRevisionsToFileText`, `groupRevisionsByCompileFile`, `hasPendingRedlineChanges`, `eventsChangeProposedPdf`
+- `synctex.ts`: SyncTeX runs and parsing, PDF point to source, PDF selection to anchor, source to PDF boxes; `runSynctexEdit`, `runSynctexView`, `parseSynctexEditOutput`, `parseSynctexViewOutput`, `applyMaxLineHeightGuard`, `mapSynctexInputToProjectRelPath`, `locatePdfPointInSource`, `anchorPdfSelectionToSource`, `resolveSourceOffsetsToPdfBoxes`, `buildTexProcessEnv`
+- `text-utils.ts`: browser-safe PDF text normalization and quote-to-source alignment; `normalizePdfSelectionText`, `expandLigatures`, `rejoinHyphenatedWords`, `detectColumnBands`, `filterLinenoMarginItems`, `orderColumnAwareItems`, `stripLatexWithOffsetMap`, `alignNormalizedQuoteToSourceWindow`, `findBlockAtLine`, `MAX_LINE_HEIGHT_PT`
+- `annotations.ts`: imports annotations from externally annotated PDFs as comments with provenance and dedupe; `parseExternalPdfAnnotations`, `importExternalPdfAnnotations`, `parsePdfDate`, plus PDF object helpers used by native notes
+- `native-notes.ts`: standard notes stored inside PDFs PalimTeX does not build; `listNativePdfNotes`, `addNativePdfNote`, `replyNativePdfNote`, `editNativePdfNote`, `resolveNativePdfNote`, `resolveNativePdfNotes`, `deleteNativePdfNote`, `deleteNativePdfNotes`, `nativeNotesBackupPath`, `PdfNotesError`
+
+## Depends on / used by
+
+Imports `pdf-lib` (annotations, native notes) and core modules in `../events/`, `../project/`, `../snapshots/`, `../revisions/`, `../anchors/`, `../source/` and `../util/`. Never imports `../verify/`.
+Used by `../verify/` (publishes builds after compiling), by events and history (build record types), by the CLI and extension through `@palimtex/core`, and by the webviews through `@palimtex/core/browser` (text utils only).
+
+## Build and test
+
+Built with the core (`npm run build`). Tests: `pdf-archive`, `pdf-synctex`, `pdf-locate`, `pdf-annotations`, `pdf-comment-records`, `native-notes`, `render-folder`, `redline-changes` in the core test folder; run one with `npx vitest run packages/core/test/<file>`, all with `npm run check`.
+
+## Rules when changing here
+
+- No VS Code, DOM or LLM dependencies; relative imports end in .js; `pdf-lib` is the only PDF library.
+- Publishing, archive cleanup, leases, restores and render-folder moves run under the build-publish lock (palimtex/state/build-publish.lock via `withEventLock`); build IDs come from `nextId` inside `transact`.
+- Only Original (canonical) and Redline PDFs are copied into the render folder; Proposed builds stay internal (`isRenderedBuildType`).
+- The render folder must be inside the project and outside PalimTeX's own state, history, snapshot, build and staging folders.
+- The PDF text utils are re-exported by the browser entry: keep them free of `node:` imports.
+- Uncertain PDF-to-source mappings stay `ambiguous` or `pdf_only`; never invent a source span. SyncTeX boxes taller than `MAX_LINE_HEIGHT_PT` are guarded.
+- Native notes refuse to write when the PDF changed since it was read (`PDF_CHANGED`) or is signed (`PDF_SIGNED`), and keep one backup per PDF.

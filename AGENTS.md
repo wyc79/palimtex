@@ -6,32 +6,27 @@ Guidance for AI agents (and people) working in this repo.
 
 PalimTeX is a local-first, dual-surface LaTeX review and editing system—combining a VS Code extension (Document View + PDF View + Unified Review Sidebar), a headless local CLI (`palimtex`), and a companion agent skill (`palimtex-review`) over one shared TypeScript review core (`@palimtex/core`). All work follows the phased roadmap in [docs/plans/mvp-plan.md](docs/plans/mvp-plan.md), the architecture in [docs/architecture/system-design.md](docs/architecture/system-design.md), and the research baselines under [docs/research/](docs/research/). Check [docs/status.md](docs/status.md) for live milestone and task progress.
 
-## Layout & existing utilities to reuse
+## Layout: folder catalogues
 
-- `packages/core/src/`: Pure TypeScript core (`@palimtex/core`, zero VS Code/DOM/LLM dependencies), re-exported from `packages/core/src/index.ts`:
-  - `project/index.ts`: `findProjectRoot`, `discoverRootTex`, `stripComments`, `buildTexGraph`, `initProject`, `ProjectError`.
-  - `events/index.ts`: `readEvents`, `verifyChain`, `withEventLock`, `transact`, `projectState`, `createInitialState`, `nextId`, `LockError`, `EventLogError`.
-  - `source/partition.ts`: `partition` (lossless contiguous block scanner).
-  - `source/inline.ts`: `tokenizeInline` (lossless inline math/cite/ref/label/format/macro/escape/comment tokenizer).
-  - `source/ops.ts`: `makeOp`, `validateOp`, `applyOps`, `invertOp`, `locateTextAnchor`, `rangesOverlap`, `rebaseOp`, `OpError`.
-  - `anchors/index.ts`: `createSourceAnchor`, `anchorFromLineRange`, `createPdfAnchor`, `createPdfOnlyAnchor`, `rebaseAnchor`, `findEnclosingSectionId`.
-  - `revisions/index.ts` & `revisions/types.ts`: `startRound`, `completeRound`, `createComment`, `replyComment`, `resolveComment`, `reopenComment`, `promoteHighlightToComment`, `isHighlightComment`, `isActionableComment`, `proposeRevisions`, `validateProposalInputs`, `rejectRevision`, `supersedeRevision`, `amendPendingRevision`, `formatRevisionDiff`, `detectRevisionConflicts`, `detectOverlappingComments`, `getDependencyGroup`, `ReviewError`.
-  - `latex/index.ts` & `latex/commands.ts`: `buildLatexProjectIndex`, `detectLatexPackages`, `discoverProjectBibliography`, `discoverProjectLabels`, `parseBibtexEntries`, `parseCitationCommand`, `formatCitationCommand`, `parseReferenceCommand`, `formatReferenceCommand`, `formatCitationDisplay`, `searchBibEntries`, `searchLabelEntries`.
-  - `transactions/index.ts`: `stageAsset`, `referenceExistingAsset`, `checkUnsavedBuffers`, `acceptRevisions`, `recoverIncompleteTransaction`, `TransactionError`, `SimulatedCrashError`.
-  - `sessions/index.ts`: `startSession`, `getSessionStatus`, `captureSession`, `discardSession`, `SessionError`.
-  - `history/index.ts`: `searchHistory`, `getHistoryItem`, `buildContextBundle`, `wrapUntrustedData`, `extractKeywords`.
-  - `verify/index.ts`: `verifyProject` (cite/ref/asset/malformed checks + optional shadow `latexmk`).
-  - `util/hash.ts` & `util/canonical-json.ts`: `sha256`, `canonicalJson`.
-- `packages/cli/src/`: Thin CLI wrapper (`@palimtex/cli`, `commander`, JSON envelope `ok`/`fail` + `EXIT_CODES` from `@palimtex/core`): `init`, `status`, `round`, `comments`, `revisions`, `batch`, `session`, `history`, `context`, `verify`, `recover`, `render`.
-- `packages/webview-doc/src/`: Pure + browser Document View surface (`@palimtex/webview-doc`, `prosemirror-*`, `katex`): `protocol.ts`, `schema.ts`, `projection.ts`, `preview.ts`, `inline-views.ts`, `snippet-editor.ts`, `command-catalog.ts`, `command-composition.ts`, `parameter-picker.ts`, `structural-decorations.ts`, `editing.ts`, `suggesting.ts`, `figures.ts`, `popover.ts`, `styles.css`, `webview.ts`.
-- `skills/palimtex-review-skill/`: `wyc79/skill-skill`-structured companion Agent Skill (`README.md`, `LICENSE`, `.gitignore`), installable `palimtex-review/` (`SKILL.md`, `references/`, `assets/AGENTS-template.md`), and `evals/` (`requirements.md`, `evals.json`, `trigger_queries.json`, `profiles/`, `grade.mjs`).
-- `packages/extension/src/`: VS Code Extension Host (`@palimtex/extension`, `esbuild` bundle to `dist/`): `extension.ts`, `buffer-sync.ts`, `event-watcher.ts`, `outline.ts`, `workspace-bridge.ts`, `figure-bridge.ts`, plus `scripts/bundle.mjs`.
-- `tests/fixtures/`:
-  - `basic-paper/`: Compiling 2-column multi-file manuscript (6 sections + `references.bib` + `figures/*.png` + duplicated paragraph for ambiguity tests).
-  - `cjk-paper/`: CJK + emoji (`xeCJK`) fixture.
-  - `malformed/`: Unbalanced braces, unclosed environment, stray delimiters.
-  - `two-doc-paper/`: Main text + separate supplement in `src/` with a local class, figure subfolders, a backup folder, and an unconnected `.bib` (invented content; used by the known-failure scenarios).
-- `docs/`: Research (`competitive-analysis.md`, `technical-feasibility.md`, `naming.md`), architecture (`system-design.md`), and execution plan (`mvp-plan.md`).
+Each code folder has a catalogue: an `AGENTS.md` of at most 60 lines saying what the folder owns (and which neighbour owns nearby jobs), where each file and its main functions are, what it may depend on, how to test it, and the rules for changing it. **Before adding anything (a helper, store, parser, fixture, test suite, command or setting), read the catalogues of the folders the task touches and extend what is there.**
+
+| Folder | Catalogue |
+|---|---|
+| `packages/core/src/` | [core/src](packages/core/src/AGENTS.md): pure TypeScript review core (`@palimtex/core`): events, source ops, anchors, revisions, transactions, sessions, history, LaTeX index, verify and render, project and roots |
+| `packages/core/src/pdf/` | [core/src/pdf](packages/core/src/pdf/AGENTS.md): PDF builds and archive, render folder, Redline/Proposed changes, SyncTeX, PDF annotations, native PDF notes |
+| `packages/core/test/` | [core/test](packages/core/test/AGENTS.md): core tests, core known-failure scenarios, and this catalogue check |
+| `packages/cli/` | [cli](packages/cli/AGENTS.md): the `palimtex` CLI (thin JSON wrapper over core) and its tests |
+| `packages/extension/` | [extension](packages/extension/AGENTS.md): bundling, media, and every contributed command and setting |
+| `packages/extension/src/` | [extension/src](packages/extension/src/AGENTS.md): VS Code host: Document View, PDF View, sidebar, settings page, setup, render folder |
+| `packages/extension/test/` | [extension/test](packages/extension/test/AGENTS.md): host tests with a faked `vscode` module, extension known-failure scenarios |
+| `packages/webview-doc/` | [webview-doc](packages/webview-doc/AGENTS.md): Document View webview (ProseMirror projection, suggesting, figures) and its tests |
+| `packages/webview-pdf/` | [webview-pdf](packages/webview-pdf/AGENTS.md): PDF View webview (PDF.js, overlays, selection, reader mode) and its tests |
+| `scripts/webview-scenarios/` | [webview-scenarios](scripts/webview-scenarios/AGENTS.md): headless Chrome scenarios for the bundled webviews |
+| `tests/fixtures/` | [fixtures](tests/fixtures/AGENTS.md): invented LaTeX projects used by the tests, and which suites use each |
+
+Not catalogued: `docs/` (plans, research, status and the known-failures list; records, read directly) and `skills/palimtex-review-skill/` (structured by its own `README.md`).
+
+**Upkeep:** a commit that adds, removes, renames or changes the job of a file updates its folder's catalogue in the same commit, whether or not the task's file list names the catalogue. `packages/core/test/catalogues.test.ts` (part of `npm run check`) fails when a file is missing from its catalogue, a catalogue names a path that does not exist, a fixture folder is not listed, or a catalogue grows past 60 lines (split it into a subfolder catalogue and add that to the index).
 
 ## Toolchain & checks
 
@@ -50,7 +45,7 @@ PalimTeX is a local-first, dual-surface LaTeX review and editing system—combin
 
 ## How to work
 
-- **Reuse before writing new.** Before adding a helper, store, parser, validator, or script, search existing modules (especially `@palimtex/core`) and extend them. Write something new only when the existing code cannot cover the job, and explain why in your report. Keep one pipeline per job and one interface for similar mechanisms (for example, manual Suggesting edits, structured agent proposals, and isolated staging-workspace captures all produce `Revision` objects through `@palimtex/core`). If a task's file list excludes the file holding what should be reused, stop and ask for it to be added.
+- **Reuse before writing new.** Before adding a helper, store, parser, validator, fixture or script, read the catalogues of the folders involved and search existing modules (especially `@palimtex/core`), then extend them. Write something new only when the existing code cannot cover the job, and explain why in your report. Keep one pipeline per job and one interface for similar mechanisms (for example, manual Suggesting edits, structured agent proposals, and isolated staging-workspace captures all produce `Revision` objects through `@palimtex/core`). If a task's file list excludes the file holding what should be reused, stop and ask for it to be added.
 - **Modular design & one-way dependencies.** Each responsibility has one owner module behind a small interface. Dependencies point one way: VS Code extension / Webviews / CLI / Skill → `@palimtex/core`. Keep `@palimtex/core` free of VS Code, DOM, and LLM dependencies so it builds and tests headlessly.
 - **Core invariants:**
   - Never mutate canonical `.tex`, `.bib`, or project image files outside explicit human acceptance (or direct Editing mode).

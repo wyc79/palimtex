@@ -1,0 +1,58 @@
+---
+name: extension/src
+description: The VS Code Extension Host and its small webviews (review sidebar, Settings page); look here for commands, Document View and PDF View hosting, renders, project setup and sidebar or settings UI.
+depends: @palimtex/core, @palimtex/webview-doc and @palimtex/webview-pdf (protocol types and helpers), vscode
+---
+
+## Owns / does not own
+
+Owns activation, command handlers, the Document View and PDF View custom editors, the sidebar and Settings page.
+Review state, revisions, renders and file writes belong to packages/core; the Document View and PDF View browser code belongs to packages/webview-doc and packages/webview-pdf.
+
+## What is where
+
+- `extension.ts`: activation entry; registers Document View, PDF View, sidebar, commands and buffer/event watchers (`activate`, `deactivate`)
+- `archive-settings.ts`: copies archive settings set in VS Code into the project config before renders and cleanup (`syncArchiveSettings`)
+- `buffer-sync.ts`: records unsaved editor buffers so CLI and agent writes refuse stale files (`EditorBufferRegistry`)
+- `bulk-review.ts`: resolve or delete all listed comments, accept or reject all listed suggestions (`runBulkReview`, `BulkReviewAction`)
+- `compile-manager.ts`: LaTeX Workshop recipe detection, Workspace Trust check, debounced shadow builds, PDF build selection and viewer leases (`detectLatexWorkshopRecipe`, `checkCompileTrust`, `ShadowBuildManager`, `PdfBuildSelection`, `coreViewerLeaseClient`)
+- `dictation.ts`: per-platform OS dictation command and trigger (`buildOsDictationCommand`, `triggerOsDictation`)
+- `event-watcher.ts`: tails the shared and per-user event logs for events appended by CLI, agents or collaborators (`EventLogTailer`)
+- `figure-bridge.ts`: figure inserts through core revisions and asset staging; image, table-input and pending-image lookup for Document View (`insertFigureTransaction`, `listProjectImages`, `resolveDocumentImageFiles`, `resolveDocumentTableInputs`, `resolvePendingFigureImages`)
+- `outline.ts`: ordered outline of included files and section headings for Document View navigation (`buildManuscriptOutline`)
+- `pdf-overlays.ts`: places comments and pending revisions on PDF pages via SyncTeX (`resolvePdfOverlaysForState`)
+- `pdf-reader-mode.ts`: shows notes stored inside a PDF PalimTeX did not build as comments and pins (`notesToComments`, `notesToOverlays`)
+- `pdf-view.ts`: PDF View custom editor and Render PDF panel: PDF.js webview, overlays, comments, revisions, version history (`PalimtexPdfViewManager`, `PdfViewHostCallbacks`)
+- `project-initialization.ts`: consent gate before creating the palimtex store, root choice, setup-required page (`ProjectInitializationGate`, `initializeExtensionProject`, `obviousProjectRoots`, `hasPalimtexConfig`, `buildProjectSetupRequiredHtml`)
+- `render-folder.ts`: project render folder setup, Set Render Output Folder moves, interrupted-move prompt (`resolveProjectRenderFolder`, `ensureRenderFolder`, `chooseRenderFolder`, `offerPendingRenderMove`)
+- `review-prompts.ts`: prompts shared by both views (`startDictation`, `confirmBulkReview`)
+- `root-documents.ts`: main and supplement picker in one quick pick; PDF history and bibliography commands (`pickProjectRoots`, `chooseRootDocuments`, `setDocumentPdfHistory`, `connectBibliography`, `rootTexForFile`, `initialDocumentChoices`, `rootsFromChoices`)
+- `sidebar-provider.ts`: webview view provider for the Unified Review Sidebar; runs its actions through core (`PalimtexSidebarProvider`, `SidebarHostCallbacks`)
+- `workspace-bridge.ts`: maps source ops to VS Code line/column edits; flags pending revisions hit by external edits (`offsetToLineCol`, `sourceOpsToLineColEdits`, `reconcileExternalTextChange`)
+- `settings/panel.ts`: Settings page host: project settings to the project config, personal settings to VS Code (`openSettingsPanel`, `SettingsPanelDeps`)
+- `settings/protocol.ts`: Settings page state and message types (`SettingsState`, `SettingsHostToWebviewMessage`, `SettingsWebviewToHostMessage`)
+- `settings/styles.css`: Settings page styles
+- `settings/webview.ts`: browser code that renders the Settings page (`mountSettingsWebview`)
+- `sidebar/css.d.ts`: module declaration so webview code can import CSS files
+- `sidebar/model.ts`: builds the sidebar snapshot from core state (`buildSidebarSnapshot`)
+- `sidebar/protocol.ts`: sidebar snapshot item and message types (`SidebarSnapshot`, `SidebarHostToWebviewMessage`, `SidebarWebviewToHostMessage`)
+- `sidebar/styles.css`: sidebar styles
+- `sidebar/webview.ts`: browser code for the sidebar tabs: open items, verify, history (`mountSidebarWebview`)
+
+## Depends on / used by
+
+Host files import @palimtex/core and the vscode API; the two webview.ts files import only their protocol types and CSS.
+The bundle script builds the host to dist/extension.cjs and each webview to its own browser bundle; the tests in ../test import these modules.
+
+## Build and test
+
+`npm run build` (tsc -b, then bundle); `npm run check` for lint, types and all tests; one file: npx vitest run packages/extension/test/<file>.
+
+## Rules when changing here
+
+- Dependencies point one way: this host imports @palimtex/core; core never imports vscode or DOM code.
+- Comments, suggestions and figure inserts go through core (`createComment`, `proposeRevisions`, `stageAsset`, `acceptRevisions`); no parallel pipeline and no direct canonical writes outside acceptance or Editing mode.
+- Webviews and host talk only through the message types in the protocol files here and in webview-doc and webview-pdf.
+- Do not create project state on activation or ordinary edits; ask through `ProjectInitializationGate` first (activation tests).
+- Run `checkCompileTrust` before compiling; shell escape stays off unless the allowShellEscape setting is on.
+- Relative imports use .js extensions; a new command also goes in the package manifest.

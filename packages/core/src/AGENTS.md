@@ -1,0 +1,57 @@
+---
+name: core/src
+description: The pure TypeScript review core (`@palimtex/core`) that owns the event log, project discovery, source partitioning and edits, anchors, comments and revisions, acceptance, staging sessions, history, the LaTeX index, verify and render; look here before adding any review logic.
+depends: Node built-ins and `diff`; no other workspace package (`pdf-lib` only in the pdf subfolder)
+---
+
+## Owns / does not own
+
+Owns the review state and logic shared by the CLI, extension and webviews; they call it rather than re-implement it.
+PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/` (own catalogue). Commands live in the CLI package, UI in the extension and webview packages, tests in `../test/`.
+
+## What is where
+
+- `index.ts`: Node entry; `SCHEMA_VERSION`, `EXIT_CODES`, `ok` and `fail` envelopes; re-exports every module below
+- `browser.ts`: browser entry (`@palimtex/core/browser`) for webviews; source ops, PDF text utils, LaTeX command parsers, `stripComments`, `isHighlightComment`, `isActionableComment`
+- `events/index.ts`: hash-chained event log (single or per-user streams), lock, state projection, IDs; `readEvents`, `verifyChain`, `withEventLock`, `transact`, `projectState`, `createInitialState`, `nextId`, `resolveHistoryMode`, `LockError`, `EventLogError`
+- `project/index.ts`: project root and root-file discovery, include graph, config, init; `findProjectRoot`, `discoverRootTex`, `buildTexGraph`, `initProject`, `ensureProjectIdentity`, `consolidateNestedPalimtex`, `ProjectError`
+- `project/roots.ts`: main and supplement root documents in config; `scanRootCandidates`, `listProjectRoots`, `getProjectRootConfig`, `setProjectRoots`, `updateProjectRoot`, `isBackupLikeDir`
+- `project/strip-comments.ts`: `stripComments` (drop a line's unescaped `%` comment)
+- `source/index.ts`: re-exports the three browser-safe modules below
+- `source/partition.ts`: lossless contiguous block scanner; `partition`, `Block`, `BlockKind`
+- `source/inline.ts`: lossless inline tokenizer (math, cite, ref, label, format, macro, escape, comment); `tokenizeInline`
+- `source/ops.ts`: hash-checked text edits (`SourceOp`); `makeOp`, `validateOp`, `applyOps`, `invertOp`, `transformOp`, `rebaseOp`, `locateTextAnchor`, `rangesOverlap`, `OpError`
+- `anchors/index.ts`: source and PDF anchors and their rebasing; `createSourceAnchor`, `anchorFromLineRange`, `createPdfAnchor`, `createPdfOnlyAnchor`, `rebaseAnchor`, `describeAnchorLocation`, `findEnclosingSectionId`
+- `revisions/types.ts`: record types `Comment`, `Revision`, `RevisionBatch`, `SessionRecord`, `AssetOp`, `BatchConflict`
+- `revisions/index.ts`: rounds, comment lifecycle, proposals, rejection, conflicts; `startRound`, `createComment`, `replyComment`, `resolveComment`, `reanchorComment`, `proposeRevisions`, `rejectRevision`, `supersedeRevisions`, `amendPendingRevision`, `detectRevisionConflicts`, `getDependencyGroup`, `formatRevisionDiff`, `ReviewError`
+- `transactions/index.ts`: human acceptance with a WAL journal, crash recovery, asset staging; `acceptRevisions`, `recoverIncompleteTransaction`, `stageAsset`, `referenceExistingAsset`, `checkUnsavedBuffers`, `TransactionError`
+- `sessions/index.ts`: isolated agent staging copies captured as revision batches; `startSession`, `getSessionStatus`, `captureSession`, `discardSession`, `SessionError`
+- `snapshots/index.ts`: stored source snapshots and build-input inventories; `captureSourceSnapshot`, `getSourceSnapshot`, `readSnapshotSource`, `computeBuildInputInventory`, `computeSourceSnapshotIdentity`
+- `history/index.ts`: history search and agent context bundles; `searchHistory`, `getHistoryItem`, `buildContextBundle`, `getHistoricalSourceContext`, `validateHistoricalReplacement`, `wrapUntrustedData`, `extractKeywords`
+- `latex/commands.ts`: pure BibTeX, cite and ref parsing, formatting, search; `parseBibtexEntries`, `parseCitationCommand`, `formatCitationCommand`, `parseReferenceCommand`, `formatReferenceCommand`, `formatCitationDisplay`, `searchBibEntries`, `searchLabelEntries`
+- `latex/index.ts`: project-wide bibliography, label and package index; `buildLatexProjectIndex`, `discoverProjectBibliography`, `discoverProjectLabels`, `detectLatexPackages`, `graphicsTargetMatches`
+- `latex/connect-bib.ts`: `connectBibliographyFiles` (proposes the bibliography command edit, records bib files on a root)
+- `verify/index.ts`: deterministic checks (cite, ref, asset, malformed) and canonical, proposed and redline shadow compiles; `verifyProject`, `renderPdf`, `renderPdfAsync`, `findRootTexForFile`, `detectLatexEngine`, `sanitizeLatexArgs`
+- `verify/latex-runner.ts`: runs latexmk, falling back to direct engine passes; `runLatexCompileSync`, `runLatexCompile`
+- `util/hash.ts`: `sha256` (Node crypto)
+- `util/sha256-pure.ts`: `sha256Pure`, SHA-256 without Node built-ins, for browser-safe code
+- `util/canonical-json.ts`: `canonicalJson` (sorted-key JSON for hashing)
+- `util/atomic-file.ts`: `writeFileAtomicSync`, `renameWithWindowsRetrySync` (temp file plus rename, retrying Windows contention)
+
+## Depends on / used by
+
+Imports Node built-ins and `diff` (revisions, sessions). Used by `@palimtex/cli` and `@palimtex/extension` through the Node entry, and by `@palimtex/webview-doc` and `@palimtex/webview-pdf` through the browser entry (plus types).
+
+## Build and test
+
+Build with `npm run build` (core compiles to dist). Tests are in `../test/`; vitest aliases `@palimtex/core` to this source. One file: `npx vitest run packages/core/test/<file>`; everything: `npm run check`.
+
+## Rules when changing here
+
+- No VS Code, DOM or LLM dependencies: core builds and tests headlessly. Relative imports end in .js (NodeNext ESM).
+- Partitioning stays lossless: `blocks.map(b => b.raw).join('') === source` and `tokens.map(t => t.raw).join('') === text` (fast-check properties in the tests).
+- Allocate every ID (R001, C001, REV-001, BATCH-001, ANC-0001, SES-001, builds) with `nextId` inside `transact`, which holds palimtex/state/events.lock.
+- Canonical .tex, .bib and image files change only through `acceptRevisions` with a human actor (or direct Editing mode); proposals, sessions, verify and render work on copies.
+- `rebaseAnchor` updates `anchor.current` only; never mutate `anchor.historical`.
+- Anything the browser entry re-exports must not import `node:` modules (hash with `sha256Pure`).
+- Errors are classes with `code` and `exitCode` from `EXIT_CODES`; the CLI turns them into its JSON envelope.

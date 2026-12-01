@@ -1,0 +1,51 @@
+---
+name: webview-pdf
+description: The PDF View webview (@palimtex/webview-pdf), with PDF.js rendering, text and region selection, comment/highlight/revision overlays, version history, zoom and reader mode; look here for anything shown or clicked inside PDF View.
+depends: @palimtex/core (type imports only), @palimtex/core/browser, @palimtex/webview-doc (snippet editor), pdfjs-dist
+---
+
+## Owns / does not own
+
+Owns everything that runs inside the PDF View webview: page rendering, selection geometry, overlay boxes and cards, the version banner and history list, zoom and scroll position.
+Does not own the VS Code side (panel, builds, SyncTeX lookups, bulk actions: packages/extension/src), PDF builds, archive and native PDF notes (packages/core/src/pdf) or the rich replace editor (packages/webview-doc).
+
+## What is where
+
+- `src/webview.ts`: browser entry bundled as the PDF View; renders pages with PDF.js and a text layer, mode toolbar, selection popover, comment/highlight/revision cards and boxes, version history, zoom, reader mode; `mountPdfWebview`
+- `src/index.ts`: package entry re-exporting every module below except the browser entry
+- `src/protocol.ts`: host/webview message and view-model types; `PdfHostToWebviewMessage`, `PdfWebviewToHostMessage`, `PdfOverlayPin`, `PdfMode`, `PdfHistoryBuild`, `PdfVersionStatus`, `BulkReviewAction`
+- `src/transport.ts`: thin message transport for VS Code webviews and browser tests; `createHostTransport`
+- `src/selection.ts`: PDF-point/viewport geometry and selections (column-aware text, mid-line ranges, region boxes, nearby text, right-click target, quote-narrowed boxes); `extractSelectedPdfRegion`, `computePdfTextRangeFromPoints`, `clampRegionRect`, `findNearbyPdfText`, `pickRightClickSelection`, `narrowRectsToQuote`
+- `src/overlays.ts`: overlay pins by page and card view models with anchor badges; `groupOverlaysByPage`, `buildPdfCommentCards`, `buildPdfHighlightCards`, `buildPdfRevisionCards`, `formatAnchorBadge`
+- `src/version-history.ts`: build history grouped by date and the one version banner; `groupPdfBuildHistory`, `describePdfVersionStatus`
+- `src/zoom.ts`: zoom limits and step, wheel, fit and scroll-target math; `clampZoom`, `stepZoom`, `wheelZoom`, `fitZoom`, `zoomScrollTarget`
+- `src/scroll-anchor.ts`: reading position as page plus offset, kept across reloads and zoom (P4); `captureScrollAnchor`, `scrollTopForAnchor`
+- `src/styles.css`: PDF View styles on VS Code theme variables
+- `src/css.d.ts`: type declaration for CSS imports
+- `test/selection-overlays.test.ts`: selection extraction and overlay cards (T3.2/T3.4)
+- `test/char-selection.test.ts`: selections that start or end mid-line (#5)
+- `test/quote-rects.test.ts`: highlighting only the commented part of a sentence (#6)
+- `test/selection-context.test.ts`: comment targets for figures and right-clicks (P12, P13)
+- `test/scroll-anchor.test.ts`: reading position across reloads and zoom (P4)
+- `test/zoom.test.ts`: PDF View zoom (#12)
+- `test/version-history.test.ts`: version history grouping and banners
+
+## Depends on / used by
+
+Imports core types from @palimtex/core, `PdfTextItem` and runtime helpers from @palimtex/core/browser, the snippet editor from @palimtex/webview-doc, and pdfjs-dist.
+Used by packages/extension (bundles the browser entry, its CSS and the PDF.js worker; the host imports the protocol types and `PdfOverlayPin`) and the PDF pages in scripts/webview-scenarios.
+
+## Build and test
+
+`npm run build` compiles this package and bundles the browser entry into the extension's dist folder (webview-pdf.js, .css and the worker). Unit tests run in Node with `npm run check` (vitest, on hand-built text items, no PDF.js).
+Browser behaviour: `npm run build && npm run test:webview -- pdf` (needs Chrome).
+
+## Rules when changing here
+
+- Source runs in a browser: no Node APIs (fs, path, process) under src; tests may use them.
+- Talk to the host only through the message types in the protocol module, sent with `createHostTransport`.
+- Runtime imports from core only through `@palimtex/core/browser`; `@palimtex/core` is for `import type` only.
+- Rects are top-left PDF points; convert to screen pixels only with the selection helpers at the current scale, so boxes survive zoom.
+- Keep logic pure in the small modules so it can be unit-tested; the browser entry only wires DOM and messages.
+- A comment keeps its selected text (a point keeps nearby text), not just coordinates (P13).
+- Known failures #2, #4, #5, #6, #10 to #15, P4 and P12 are replayed in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.

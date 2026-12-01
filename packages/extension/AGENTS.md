@@ -1,0 +1,58 @@
+---
+name: extension
+description: The PalimTeX VS Code extension package: its manifest, bundling and VSIX scripts, icon, and contributed commands and settings; look here to bundle, package, or add a command or setting.
+depends: @palimtex/core, @palimtex/webview-doc, @palimtex/webview-pdf (bundled in by esbuild); vscode at runtime
+---
+
+## Owns / does not own
+Owns the manifest, the build and packaging scripts, the media, and the contributions below (commands, then settings). Review logic lives in packages/core.
+Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Document and PDF webviews are packages/webview-doc and packages/webview-pdf.
+
+## What is where
+- `package.json`: manifest: activation events, custom editors, sidebar view, commands, keybindings, menus, settings
+- `tsconfig.json`: composite build of src into dist; references core, webview-doc, webview-pdf
+- `scripts/bundle.mjs`: esbuild bundles of the host (CJS, vscode external) and the doc, pdf, sidebar and settings webviews; copies the PDF.js worker
+- `scripts/package-vsix.mjs`: stages the built bundles from its REQUIRED_FILES list plus the icon and runs vsce to make palimtex.vsix
+- `media/palimtex-icon.svg`: activity-bar icon for the PalimTeX Review container
+
+## Contributions
+- palimtex.findInView: Find in View (Document View right-click menu)
+- palimtex.openSettings: open the Settings page (gear on the sidebar title)
+- palimtex.chooseRootDocuments: choose main and supplementary documents
+- palimtex.setPdfHistory: keep PDF versions or only the latest for this document
+- palimtex.connectBibliography: connect bibliography files to a document
+- palimtex.initializeProject: initialize the current project
+- palimtex.openDocumentView: open a .tex file in Document View
+- palimtex.openRawSource: jump to the raw LaTeX source
+- palimtex.renderPdf: render the PDF
+- palimtex.openPdfView: open PDF View
+- palimtex.importPdfAnnotations: import annotations from an external PDF
+- palimtex.runVerification: run deterministic verification
+- palimtex.startRound: start a review round
+- palimtex.completeRound: complete the active review round
+- palimtex.chooseRenderOutputDir: set the render output folder (Explorer folder menu)
+- palimtex.consolidateStores: consolidate nested palimtex folders
+- palimtex.doc.toggleBold: bold in Document View (Cmd/Ctrl+B)
+- palimtex.doc.toggleItalic: italic in Document View (Cmd/Ctrl+I)
+- palimtex.doc.toggleUnderline: underline in Document View (Cmd/Ctrl+U)
+- palimtex.doc.undo: undo in Document View (Cmd/Ctrl+Z)
+- palimtex.doc.redo: redo in Document View (Cmd+Shift+Z, Ctrl+Y, Ctrl+Shift+Z)
+- palimtex.authorName (setting): name on comments, revisions and history files; empty means the OS username
+- palimtex.historyMode (setting): per-user streams (default) or one shared events file
+- palimtex.renderOutputDir (setting): deprecated; only pre-fills the one-time render folder setup
+- palimtex.pdfOpenMode (setting): builtin PDF View (default) or the OS viewer
+- palimtex.autoRefreshProposedPdf (setting): rebuild the Proposed PDF when pending revisions change (default on)
+- palimtex.pdfArchiveRecentBuilds (setting): recent builds kept per root and build type (default 10)
+- palimtex.pdfArchiveDailyCanonicalDays (setting): days keeping one canonical build per day (default 30)
+- palimtex.pdfArchiveCleanup (setting): automatic (default) or manual archive cleanup
+- palimtex.allowShellEscape (setting): allow shell-escape flags from LaTeX Workshop recipes (default off)
+
+## Depends on / used by
+Bundles pull core, webview-doc and webview-pdf in from their src via an exact-match alias; VS Code loads the bundled host from dist. The root scripts bundle:extension and package:vsix run the two scripts.
+
+## Build and test
+`npm run build` (tsc -b, then bundle:extension into dist); `npm run check` runs every test; `npm run package:vsix` makes the VSIX.
+
+## Rules when changing here
+- A new command needs both a commands entry here and a registerCommand call in the host; host.test.ts checks the ids and settings defaults.
+- Do not add a workspaceContains activation event; the host test forbids it. A new webview bundle also needs its files in REQUIRED_FILES.
