@@ -14,6 +14,7 @@ import {
 import type { PdfBuildRecord } from '../pdf/builds.js';
 import {
   type CheckpointSettings,
+  checkpointSettings,
   ensureProjectIdentity,
   hasProjectConfig,
   readProjectConfig,
@@ -108,7 +109,11 @@ const CHECKPOINT_ID = /^CKP-(?:[a-z0-9]+-)?\d+$/i;
 const MAX_NAME_LENGTH = 200;
 
 const normalize = (rootTex: string) => toPosix(path.normalize(rootTex)).replace(/^\.\//, '');
-const buildDocument = (build: PdfBuildRecord) => normalize(build.projectRootTex ?? build.rootTex);
+/** A build's document, project-relative (older records name it relative to its folder only). */
+const buildDocument = (build: PdfBuildRecord) =>
+  normalize(
+    build.projectRootTex ?? path.posix.join(build.compileRootRelPath ?? '.', build.rootTex),
+  );
 const isLive = (checkpoint: CheckpointRecord) => !checkpoint.deletedAt;
 
 function liveCheckpoints(state: ProjectedState): CheckpointRecord[] {
@@ -738,8 +743,8 @@ export interface AutomaticCheckpointResult {
  * text version (daily versions) is at least `checkpoints.automaticAfterDays` days old, each
  * document's newest version (the text as the author left it) is saved as an automatic checkpoint,
  * once per absence, unless a checkpoint already holds those versions. Automatic checkpoints past
- * `checkpoints.automaticKept` are removed, oldest first. Reads only PalimTeX's own storage; never
- * runs (or writes anything) in a folder that is not set up.
+ * `checkpoints.automaticKept` are removed, oldest first. Reads only PalimTeX's own storage and
+ * writes nothing unless it takes one; never runs in a folder that is not set up.
  */
 export function takeAutomaticCheckpoint(
   root: string,
@@ -747,10 +752,11 @@ export function takeAutomaticCheckpoint(
 ): AutomaticCheckpointResult | null {
   const absRoot = path.resolve(root);
   if (!hasProjectConfig(absRoot)) return null;
-  const settings = ensureProjectIdentity(absRoot).checkpoints!;
+  // Read only: nothing is written unless a checkpoint is taken.
+  const config = readProjectConfig(absRoot)!;
+  const settings = checkpointSettings(config);
   if (settings.automaticAfterDays <= 0) return null;
   const now = options.now ?? new Date();
-  const config = readProjectConfig(absRoot)!;
   const documents = new Set(
     (config.roots?.length ? config.roots.map((item) => item.path) : [config.rootTex]).map(
       normalize,

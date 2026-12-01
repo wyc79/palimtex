@@ -142,6 +142,11 @@ const DEFAULT_CHECKPOINTS: CheckpointSettings = {
   automaticKept: 3,
 };
 
+/** A project's checkpoint settings, defaults filled in, without writing the config. */
+export function checkpointSettings(config: PalimtexConfig | undefined): CheckpointSettings {
+  return { ...DEFAULT_CHECKPOINTS, ...config?.checkpoints };
+}
+
 const DEFAULT_SEARCH: HistorySearchSettings = {
   enabled: true,
   maxResults: 50,

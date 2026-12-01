@@ -1076,6 +1076,42 @@ describe('checkpoints from activation and the palette (text versions A2)', () =>
     );
   });
 
+  it('opening the review sidebar on a project activation did not reach takes its checkpoint', async () => {
+    // The workspace folder is not a project; the set-up project is a folder inside it.
+    const workspace = makeWorkspace();
+    const root = path.join(workspace, 'paper');
+    fs.cpSync(TWO_DOC_PAPER, root, { recursive: true });
+    initProject(root, { rootTex: 'src/article.tex' });
+    const away = new Date();
+    away.setDate(away.getDate() - 8);
+    recordDailyTextVersions(root, { now: away });
+    vscodeState.workspaceRoot = workspace;
+    const context = makeContext(workspace);
+    contexts.push(context);
+    activate(context);
+    expect(listCheckpoints(root)).toEqual([]);
+
+    vscodeState.activeTabInput = new vscode.TabInputCustom(
+      vscode.Uri.file(path.join(root, 'src', 'article.tex')),
+      'palimtex.documentView',
+    );
+    const sidebar = interactivePanel();
+    (
+      vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
+    ).resolveWebviewView({
+      webview: sidebar.panel.webview,
+      visible: true,
+      show: () => {},
+      onDidDispose: () => ({ dispose() {} }),
+    } as never);
+    await sidebar.send({ type: 'sidebar.ready' });
+    expect(listCheckpoints(root)).toEqual([expect.objectContaining({ kind: 'automatic' })]);
+    await vi.waitFor(() => expect(vscodeState.infos).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(listCheckpoints(root)[0]!.documents.every((doc) => doc.pdf === 'failed')).toBe(true),
+    );
+  });
+
   it('PalimTeX: Add Checkpoint… saves every document under the name given, as the person', async () => {
     const root = checkpointWorkspace();
     const context = makeContext(root);

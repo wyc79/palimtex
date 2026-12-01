@@ -61,6 +61,8 @@ export interface SidebarHostCallbacks {
   readPdfNotes?: () => { fileName: string; comments: readonly Comment[] } | undefined;
   /** An action on one of those notes: saved into that PDF, not the review log. */
   pdfNoteAction?: (msg: SidebarPdfNoteMessage) => Promise<void>;
+  /** The sidebar shows a project (its first use this session may take a checkpoint). */
+  onProjectShown?: (projectRoot: string) => void;
 }
 
 const isPdfNoteMessage = (msg: SidebarWebviewToHostMessage): msg is SidebarPdfNoteMessage =>
@@ -204,6 +206,9 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
               // Opened by a pin: that PDF's project, with its card revealed.
               const opened = msg.type === 'sidebar.ready' ? this.pendingReveal : undefined;
               if (opened) this.pendingReveal = undefined;
+              if (msg.type === 'sidebar.ready') {
+                this.callbacks.onProjectShown?.(opened?.projectRoot ?? root);
+              }
               this.refresh(opened?.projectRoot ?? root);
               if (msg.type === 'sidebar.ready' && this.pendingFilter) {
                 this.showFilter(this.pendingFilter);

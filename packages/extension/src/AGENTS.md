@@ -11,7 +11,7 @@ Review state, revisions, renders and file writes belong to packages/core; the Do
 
 ## What is where
 
-- `extension.ts`: activation entry; registers Document View (to-dos from its comment box and cards), PDF View, sidebar, commands (Add To-do, Settings…, Show To-dos, Add Checkpoint…, card locate) and buffer/event watchers; the first use of a set-up project (activation, a view, a save) touches its checkpoints (`activate`, `deactivate`)
+- `extension.ts`: activation entry; registers Document View (to-dos from its comment box and cards), PDF View, sidebar, commands (Add To-do, Settings…, Show To-dos, Add Checkpoint…, card locate) and buffer/event watchers; the first use of a set-up project (activation, a view or the sidebar showing it, a save) touches its checkpoints (`activate`, `deactivate`)
 - `archive-settings.ts`: copies archive settings set in VS Code into the project config before renders and cleanup; the one Clean Up Now prompt and notice for PDF View and the Settings page (`syncArchiveSettings`, `cleanUpArchiveNow`, `ARCHIVE_VSCODE_KEYS`)
 - `buffer-sync.ts`: records unsaved editor buffers so CLI and agent writes refuse stale files (`EditorBufferRegistry`)
 - `bulk-review.ts`: resolve or delete all listed comments, accept or reject all listed suggestions (`runBulkReview`, `BulkReviewAction`)

@@ -1251,6 +1251,7 @@ export function activate(context: vscode.ExtensionContext): void {
     jumpToSourceOffset: (root, relPath, offset) =>
       jumpToSourceOffset(root, relPath, offset, vscode.ViewColumn.Active),
     readPdfNotes: () => pdfManager.activeReaderNotes(),
+    onProjectShown: (root) => checkpoints.touch(root),
     pdfNoteAction: async (msg) => {
       if (msg.type === 'comment.locate') {
         pdfManager.revealReaderNote(msg.commentId);

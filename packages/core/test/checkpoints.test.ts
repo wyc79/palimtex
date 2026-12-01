@@ -425,6 +425,28 @@ describe('the automatic return checkpoint (decision 4)', () => {
     expect(readEvents(other).events.some((e) => e.type.startsWith('checkpoint.'))).toBe(false);
   });
 
+  it('writes nothing at all when there is no absence (activation stays read-only, Q7)', () => {
+    const dir = twoDocProject();
+    recordDailyTextVersions(dir, { now: onDay(10) });
+    // A project set up before checkpoints existed: its config has no `checkpoints` section.
+    const configPath = path.join(dir, 'palimtex', 'config.json');
+    const older = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+    delete older.checkpoints;
+    fs.writeFileSync(configPath, `${JSON.stringify(older, null, 2)}\n`);
+    const listing = () =>
+      fs
+        .readdirSync(path.join(dir, 'palimtex'), { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => {
+          const file = path.join(entry.parentPath, entry.name);
+          return `${path.relative(dir, file)}:${fs.statSync(file).mtimeMs}:${fs.statSync(file).size}`;
+        })
+        .sort();
+    const before = listing();
+    expect(takeAutomaticCheckpoint(dir, { now: onDay(12) })).toBeNull();
+    expect(listing()).toEqual(before);
+  });
+
   it('says whether the text changed since it was left (edited outside PalimTeX)', () => {
     const dir = twoDocProject();
     recordDailyTextVersions(dir, { now: onDay(1) });
