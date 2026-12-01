@@ -20,6 +20,8 @@ export interface RootCandidate {
   path: string;
   suggestedRole: ProjectRootRole | 'ignore';
   reason: string;
+  /** Suggested for one-off copies (e.g. a resume tailored to one posting). */
+  suggestedHistory?: 'latest-only';
 }
 
 const SKIP_DIRS = new Set([
@@ -35,6 +37,7 @@ const IGNORE_DIR_RE =
   /(^|\/)(backups?|backup_[^/]*|old|archive|archived|deprecated|tmp|trash)(\/|$)/i;
 const SUPPLEMENT_RE = /supp|supplement|appendix|(^|[_-])si([_.-]|$)/i;
 const MAIN_RE = /main|manuscript|paper|article/i;
+const ONE_OFF_RE = /tailor|one[-_ ]?off|targeted/i;
 
 /** Whether a project-relative folder looks like backups or archived copies. */
 export function isBackupLikeDir(relDir: string): boolean {
@@ -123,12 +126,20 @@ export function scanRootCandidates(projectRoot: string): RootCandidate[] {
     mains.find((c) => c.path === configuredMain) ??
     [...mains].sort((a, b) => a.path.split('/').length - b.path.split('/').length)[0] ??
     candidates.find((c) => c.suggestedRole === 'ignore' && c.reason === 'other document');
+  const keepDir = keep ? path.posix.dirname(keep.path) : undefined;
   for (const c of candidates) {
     if (c === keep) {
       c.suggestedRole = 'main';
     } else if (c.suggestedRole === 'main') {
       c.suggestedRole = 'ignore';
       c.reason = 'another main-like document was chosen';
+    } else if (c.reason === 'other document' && path.posix.dirname(c.path) === keepDir) {
+      // Another standalone document next to it (e.g. a second resume): its own document.
+      c.suggestedRole = 'main';
+      c.reason = 'separate document in the same folder';
+    }
+    if (c.suggestedRole !== 'ignore' && ONE_OFF_RE.test(path.posix.basename(c.path, '.tex'))) {
+      c.suggestedHistory = 'latest-only';
     }
   }
   return candidates;
@@ -160,8 +171,9 @@ export function getProjectRootConfig(
 }
 
 /**
- * Record the project's root documents. Exactly one is the main document; `rootTex`
- * follows it so single-root code keeps working.
+ * Record the project's root documents: one or more main documents (independent, e.g. two
+ * resumes) and any supplements. `rootTex` follows the first main document so single-root
+ * code keeps working.
  */
 export function setProjectRoots(
   projectRoot: string,
@@ -185,10 +197,10 @@ export function setProjectRoots(
   }
   const list = [...unique.values()];
   const mains = list.filter((root) => root.role === 'main');
-  if (mains.length !== 1) {
+  if (mains.length === 0) {
     throw new ProjectError(
       'invalid_roots',
-      `Choose exactly one main document (got ${mains.length}).`,
+      'Choose at least one main document (supplements belong to a main document).',
       list.map((root) => root.path),
     );
   }

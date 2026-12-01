@@ -4,9 +4,12 @@ Some manuscripts are several documents that compile separately, such as a main t
 
 ## Know the documents
 
-- Run `palimtex roots list`. It returns `roots` (one `main` and any number of `supplement` entries, with optional `history` and `bib` settings) and `candidates` (every `.tex` file that starts a document, with a suggested role).
+- Run `palimtex roots list`. It returns `roots` and `candidates`.
+  - `roots`: one or more `main` documents and any number of `supplement` entries, each with optional `history` and `bib` settings. Several `main` entries are independent documents, such as two canonical resumes.
+  - `candidates`: every `.tex` file that starts a document, with a suggested role, and `suggestedHistory: latest-only` for one-off copies.
 - `palimtex status` also returns `roots`.
-- If the user names a document that is not listed, ask before changing the set. The change itself is `palimtex roots set --main <tex> --supplement <tex>`.
+- If the user names a document that is not listed, ask before changing the set. The change itself is `palimtex roots set --main <tex> [--main <tex>] --supplement <tex>`.
+- A document with `history: latest-only` (e.g. a resume tailored to one posting) keeps only its latest PDF. Regenerating it for another posting overwrites that one copy. Edit the tailored file itself; never copy tailored wording back into a canonical document unless asked.
 
 ## Verify every document
 

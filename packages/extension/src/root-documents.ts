@@ -19,8 +19,10 @@ function toPosix(value: string): string {
 }
 
 /**
- * Ask which document is the main text and which are separate supplements. Files left
- * unpicked are ignored. Existing per-document settings are kept.
+ * Ask which documents to track, which of them are supplements to another document, and
+ * (when one-off copies are suggested or already set) which keep only their latest PDF.
+ * Everything not a supplement is its own main document (e.g. two canonical resumes).
+ * Existing per-document settings are kept.
  */
 export async function pickProjectRoots(
   projectRoot: string,
@@ -28,68 +30,86 @@ export async function pickProjectRoots(
   current: readonly ProjectRootConfig[] = [],
 ): Promise<ProjectRootConfig[] | undefined> {
   if (candidates.length === 0) return undefined;
-  const currentMain = current.find((root) => root.role === 'main')?.path;
-  const suggestedMain =
-    currentMain ?? candidates.find((candidate) => candidate.suggestedRole === 'main')?.path;
-  const ordered = [...candidates].sort(
-    (a, b) => Number(b.path === suggestedMain) - Number(a.path === suggestedMain),
-  );
-  const mainPick = await vscode.window.showQuickPick(
-    ordered.map((candidate) => ({
+  const currentByPath = new Map(current.map((root) => [root.path, root]));
+  const tracked = await vscode.window.showQuickPick(
+    candidates.map((candidate) => ({
       label: candidate.path,
-      description: candidate.path === suggestedMain ? 'suggested' : candidate.reason,
-    })),
-    {
-      title: `PalimTeX: Which document is the main text? (${path.basename(projectRoot)})`,
-      placeHolder: 'The main manuscript; the next step picks separate supplementary documents',
-      ignoreFocusOut: true,
-    },
-  );
-  if (!mainPick) return undefined;
-
-  const settings = (rel: string) => {
-    const existing = current.find((root) => root.path === rel);
-    return {
-      ...(existing?.history ? { history: existing.history } : {}),
-      ...(existing?.bib ? { bib: existing.bib } : {}),
-    };
-  };
-  const main: ProjectRootConfig = {
-    path: mainPick.label,
-    role: 'main',
-    ...settings(mainPick.label),
-  };
-  const rest = candidates.filter((candidate) => candidate.path !== mainPick.label);
-  if (rest.length === 0) return [main];
-
-  const currentSupplements = new Set(
-    current.filter((root) => root.role === 'supplement').map((root) => root.path),
-  );
-  const supplementPicks = await vscode.window.showQuickPick(
-    rest.map((candidate) => ({
-      label: candidate.path,
-      description: candidate.reason,
+      description:
+        candidate.suggestedRole === 'ignore' ? candidate.reason : candidate.suggestedRole,
       picked:
         current.length > 0
-          ? currentSupplements.has(candidate.path)
-          : candidate.suggestedRole === 'supplement',
+          ? currentByPath.has(candidate.path)
+          : candidate.suggestedRole !== 'ignore',
     })),
     {
-      title: 'PalimTeX: Which are separate supplementary documents?',
-      placeHolder:
-        'Pick none if there is no supplement. Unpicked files (backups, notes) are ignored.',
+      title: `PalimTeX: Which documents should PalimTeX track? (${path.basename(projectRoot)})`,
+      placeHolder: 'Each compiles on its own. Leave out backups and notes.',
       canPickMany: true,
       ignoreFocusOut: true,
     },
   );
-  if (!supplementPicks) return undefined;
+  if (!tracked || tracked.length === 0) return undefined;
+  const paths = tracked.map((pick) => pick.label);
+  const byPath = new Map(candidates.map((candidate) => [candidate.path, candidate]));
+
+  let supplements = new Set<string>();
+  if (paths.length > 1) {
+    const picks = await vscode.window.showQuickPick(
+      paths.map((rel) => ({
+        label: rel,
+        picked: currentByPath.has(rel)
+          ? currentByPath.get(rel)!.role === 'supplement'
+          : byPath.get(rel)?.suggestedRole === 'supplement',
+      })),
+      {
+        title: 'PalimTeX: Which of these are supplements to another document?',
+        placeHolder: 'Pick none if every document stands on its own (e.g. separate resumes).',
+        canPickMany: true,
+        ignoreFocusOut: true,
+      },
+    );
+    if (!picks) return undefined;
+    supplements = new Set(picks.map((pick) => pick.label));
+    // Supplements belong to a main document: keep at least one.
+    if (supplements.size === paths.length) supplements.delete(paths[0]!);
+  }
+
+  const latestOnly = new Set(
+    paths.filter((rel) =>
+      currentByPath.has(rel)
+        ? currentByPath.get(rel)!.history === 'latest-only'
+        : byPath.get(rel)?.suggestedHistory === 'latest-only',
+    ),
+  );
+  if (latestOnly.size > 0) {
+    const picks = await vscode.window.showQuickPick(
+      paths.map((rel) => ({ label: rel, picked: latestOnly.has(rel) })),
+      {
+        title: 'PalimTeX: Which keep only their latest PDF?',
+        placeHolder:
+          'One-off copies (e.g. a resume tailored to one posting) keep no archived versions.',
+        canPickMany: true,
+        ignoreFocusOut: true,
+      },
+    );
+    if (!picks) return undefined;
+    latestOnly.clear();
+    for (const pick of picks) latestOnly.add(pick.label);
+  }
+
+  const toRoot = (rel: string): ProjectRootConfig => {
+    const bib = currentByPath.get(rel)?.bib;
+    return {
+      path: rel,
+      role: supplements.has(rel) ? 'supplement' : 'main',
+      ...(latestOnly.has(rel) ? { history: 'latest-only' as const } : {}),
+      ...(bib ? { bib } : {}),
+    };
+  };
+  // Main documents first (the first one is the project's primary document), then supplements.
   return [
-    main,
-    ...supplementPicks.map((pick) => ({
-      path: pick.label,
-      role: 'supplement' as const,
-      ...settings(pick.label),
-    })),
+    ...paths.filter((rel) => !supplements.has(rel)).map(toRoot),
+    ...paths.filter((rel) => supplements.has(rel)).map(toRoot),
   ];
 }
 
@@ -132,15 +152,13 @@ export async function chooseRootDocuments(projectRoot: string): Promise<void> {
   const roots = await pickProjectRoots(projectRoot, scanRootCandidates(projectRoot), current);
   if (!roots) return;
   setProjectRoots(projectRoot, roots);
+  const names = (role: ProjectRootConfig['role']) =>
+    roots
+      .filter((root) => root.role === role)
+      .map((root) => root.path)
+      .join(', ');
   void vscode.window.showInformationMessage(
-    `PalimTeX: main document ${roots[0]!.path}${
-      roots.length > 1
-        ? `; supplementary: ${roots
-            .slice(1)
-            .map((root) => root.path)
-            .join(', ')}`
-        : ''
-    }.`,
+    `PalimTeX: tracking ${names('main')}${names('supplement') ? `; supplementary: ${names('supplement')}` : ''}.`,
   );
 }
 

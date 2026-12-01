@@ -573,7 +573,14 @@ function discoverInitialRootTex(absDir: string): string {
     if (usable.length > 1) {
       throw new ProjectError(
         'ambiguous_root',
-        `Several documents found: ${usable.map((c) => `${c.path} (${c.suggestedRole})`).join(', ')}. Choose with --root <main.tex> [--supplement <supp.tex>].`,
+        `Several documents found: ${usable
+          .map(
+            (c) =>
+              `${c.path} (${c.suggestedRole}${c.suggestedHistory ? ', latest-only suggested' : ''})`,
+          )
+          .join(
+            ', ',
+          )}. Choose with --root <main.tex> [--root <another.tex>] [--supplement <supp.tex>] [--latest-only <tex>].`,
         usable.map((c) => c.path),
       );
     }

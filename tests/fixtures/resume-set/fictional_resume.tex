@@ -1,0 +1,73 @@
+% Entirely fictional sample. All identities, institutions, dates, and results are invented.
+% Compile with: pdflatex fictional_resume.tex
+\documentclass[10pt,letterpaper]{article}
+\usepackage[margin=0.55in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{titlesec}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{2pt}
+\setlist[itemize]{leftmargin=12pt,itemsep=2pt,topsep=2pt,parsep=0pt}
+\titleformat{\section}{\large\bfseries}{}{0pt}{}[\titlerule]
+\titlespacing*{\section}{0pt}{7pt}{4pt}
+\newcommand{\entry}[4]{\textbf{#1} $|$ #2\hfill #3\\{\small\textit{#4}}\par}
+\begin{document}
+\fontsize{9}{10.5}\selectfont
+\begin{center}
+{\LARGE\bfseries Pip Thistledrift}\\[3pt]
+\href{mailto:pip.thistledrift@example.invalid}{pip.thistledrift@example.invalid}
+\enspace $|$ \enspace Whistle Basin, Small Moon\\
+\href{https://thistledrift.example.invalid}{thistledrift.example.invalid}
+\enspace $|$ \enspace Field portfolio: \texttt{PT-000-FICTION}\\
+\textbf{Construction Operations \& Unusual Infrastructure}
+\end{center}
+
+\section*{Education}
+\entry{Voidbridge Polytechnic}{Diploma in Extraterrestrial Masonry}{2140--2143}{Capstone: reusable foundations for buildings that occasionally wander away.}
+\entry{Morrowglass Trade Academy}{Certificate in Pressure-Safe Assembly}{2138--2139}{Training: sealed joints, load measurement, and supervised vacuum-yard practice.}
+
+\section*{Experience}
+\entry{Crater \& Crumb Cooperative}{Habitat Assembly Technician}{2146--2149}{Regolith composites, panel alignment, pressure-seal inspection}
+\begin{itemize}
+\item Assembled 18 modular bakery shelters across three low-gravity settlements; standardized panel sequencing and reduced median installation time from 10 shifts to 7.
+\item Prepared regolith composite batches and maintained curing records; increased first-pass acceptance from 82\% to 96\% across 120 inspected joints.
+\item Introduced numbered gasket trays and a two-person closure check, reducing misplaced seals by 60\% during the final six deployment cycles.
+\end{itemize}
+\entry{Municipal Office of Gentle Landings}{Public Works Apprentice}{2143--2146}{Foundation surveys, inspection records, freight coordination}
+\begin{itemize}
+\item Surveyed 42 landing-pad foundations using optical levels and load plates; documented settlement trends and escalated four sites for engineering review.
+\item Coordinated 70 deliveries of oversized bricks with balloon-freight crews; reconciled manifests and reduced unaccounted material from 9\% to 2\%.
+\end{itemize}
+
+\section*{Selected Projects}
+\entry{Dustproof Doorstep}{Field Lead}{2148}{Six-person pilot $|$ Shelter entrance and joint protection}
+\begin{itemize}
+\item Built removable joint shields for 12 shelter entrances; compared three profiles in a dust chamber and selected a design that reduced seal-cleaning time by 35\%.
+\item Wrote illustrated installation cards and inspection checklists; trained six crew members and recorded each replacement in the maintenance ledger.
+\end{itemize}
+\entry{Roaming Teapot Rest Stop}{Assembly Coordinator}{2147}{Eight-person crew $|$ Modular shelter deployment}
+\begin{itemize}
+\item Sequenced frame, panel, and hatch installation for a mobile rest shelter; used tagged work zones to keep lift operations separate from seal inspection.
+\item Completed 24 supervised leak checks and handed over a defect register linking each repaired joint to its inspection result.
+\end{itemize}
+\entry{Upside-Down Rain Library}{Volunteer Fabricator}{2145}{Community prototype $|$ Moisture collection and storage}
+\begin{itemize}
+\item Fabricated 16 collection trays for a ceiling-mounted drizzle archive; added overflow channels and removable filters to simplify cleaning between exhibitions.
+\end{itemize}
+
+\section*{Technical Notes}
+Lead contributor $|$ \textit{A Practical Guide to Crumbs in Pressure Seals} $|$ Cooperative Workshop Notes, 2148\\
+Coauthor $|$ \textit{Why the West Staircase Floated Away} $|$ Small Moon Maintenance Bulletin, 2146
+
+\section*{Skills}
+\textbf{Construction:} Regolith composites, modular panels, gasket installation, joint shielding, optical leveling\\
+\textbf{Quality:} Curing records, leak-check documentation, defect registers, material traceability\\
+\textbf{Operations:} Lift-zone coordination, freight manifests, illustrated work instructions, crew training\\
+\textbf{Fictional credentials:} Vacuum-Yard Permit VY-000; Low-Gravity Lift Observer Badge LG-000
+
+\vfill
+{\scriptsize FICTIONAL SAMPLE --- No real person, employer, institution, credential, or achievement is represented.}
+\end{document}

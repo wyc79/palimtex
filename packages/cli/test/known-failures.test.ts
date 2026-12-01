@@ -872,3 +872,169 @@ describe('KF-#11 "comment on any pdf and save comment natively to pdf … and th
     expect(fs.existsSync(path.join(proj, 'reading', '.palimtex-pdf-backups'))).toBe(false);
   });
 });
+
+describe('KF-#8 resumes "two canonical resumes, each with full version control; a tailored copy generated per position keeps one copy"', () => {
+  const RESUMES = fileURLToPath(new URL('../../../tests/fixtures/resume-set', import.meta.url));
+  const A = 'fictional_resume.tex';
+  const B = 'fictional_project_management_canonical.tex';
+  const T = 'fictional_resume_tailored.tex';
+  type Build = { build: { buildId: string; rootTex: string; buildType: string } };
+
+  function resumes(init = true): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-resumes-'));
+    tempDirs.push(dir);
+    fs.cpSync(RESUMES, dir, { recursive: true });
+    fs.rmSync(path.join(dir, 'README.md'));
+    if (init) data(cli(dir, 'init', '--root', A, '--root', B, '--root', T, '--latest-only', T));
+    return dir;
+  }
+  const history = (dir: string, root?: string) =>
+    data<{ builds: Build[] }>(cli(dir, 'pdf', 'history', ...(root ? ['--root', root] : []))).builds;
+  const render = (dir: string, root: string, mode = 'canonical') =>
+    data<{ ok: boolean; buildId?: string; noRedlineChanges?: boolean; pdfPath?: string }>(
+      cli(dir, 'render', '--mode', mode, '--root', root),
+    );
+
+  it('v1: setup without --root lists all three resumes and suggests latest-only for the tailored one', () => {
+    const dir = resumes(false);
+    const res = cli(dir, 'init');
+    expect(res.status).not.toBe(0);
+    expect(res.json.error?.message).toContain(`${A} (main)`);
+    expect(res.json.error?.message).toContain(`${B} (main)`);
+    expect(res.json.error?.message).toContain(`${T} (main, latest-only suggested)`);
+    expect(fs.existsSync(path.join(dir, 'palimtex'))).toBe(false);
+  });
+
+  it('v2: three independent documents, the tailored one latest-only', () => {
+    const dir = resumes();
+    expect(data<{ roots: unknown[] }>(cli(dir, 'roots', 'list')).roots).toEqual([
+      { path: A, role: 'main' },
+      { path: B, role: 'main' },
+      { path: T, role: 'main', history: 'latest-only' },
+    ]);
+    const report = data<{
+      findings: Finding[];
+      summary: { documents: Array<{ rootTex: string; errors: number }> };
+    }>(cli(dir, 'verify'));
+    expect(report.summary.documents.map((d) => [d.rootTex, d.errors])).toEqual([
+      [A, 0],
+      [B, 0],
+      [T, 0],
+    ]);
+    expect(codes(report.findings)).not.toContain('SUPPLEMENT_REF_OUT_OF_RANGE');
+  });
+
+  it('v3: each canonical resume keeps its own versions and latest copy', () => {
+    const dir = resumes();
+    render(dir, A);
+    render(dir, A);
+    render(dir, B);
+    expect(history(dir, A).map((b) => b.build.rootTex)).toEqual([A, A]);
+    expect(history(dir, B).map((b) => b.build.rootTex)).toEqual([B]);
+    const rendered = path.join(dir, 'palimtex', 'rendered');
+    expect(fs.existsSync(path.join(rendered, 'fictional_resume.pdf'))).toBe(true);
+    expect(fs.existsSync(path.join(rendered, 'fictional_project_management_canonical.pdf'))).toBe(
+      true,
+    );
+    const archived = fs
+      .readdirSync(path.join(rendered, 'archive'))
+      .flatMap((day) => fs.readdirSync(path.join(rendered, 'archive', day)));
+    expect(
+      archived.filter(
+        (f) => f.startsWith('fictional_resume_') && !f.startsWith('fictional_resume_tailored'),
+      ),
+    ).toHaveLength(2);
+    expect(
+      archived.filter((f) => f.startsWith('fictional_project_management_canonical_')),
+    ).toHaveLength(1);
+  }, 180000);
+
+  it('v4: the tailored copy, regenerated for a new posting, keeps exactly one PDF and no versions', () => {
+    const dir = resumes();
+    const first = render(dir, T);
+    const latest = path.join(dir, 'palimtex', 'rendered', 'fictional_resume_tailored.pdf');
+    const firstBytes = fs.readFileSync(latest);
+    edit(dir, T, (t) =>
+      t.replace(
+        'Target: Martian Floating-Brick Assembly Specialist',
+        'Target: Lunar Dome Seal Inspector',
+      ),
+    );
+    const second = render(dir, T);
+    expect([first.ok, second.ok, first.buildId, second.buildId]).toEqual([
+      true,
+      true,
+      undefined,
+      undefined,
+    ]);
+    expect(fs.readFileSync(latest).equals(firstBytes)).toBe(false);
+    expect(history(dir, T)).toEqual([]);
+    const rendered = path.join(dir, 'palimtex', 'rendered');
+    const tailoredFiles = fs
+      .readdirSync(rendered, { recursive: true })
+      .map(String)
+      .filter((f) => f.includes('fictional_resume_tailored') && f.endsWith('.pdf'));
+    expect(tailoredFiles).toEqual(['fictional_resume_tailored.pdf']);
+  }, 180000);
+
+  it('v5: a suggestion on one resume gives only that resume a Redline', () => {
+    const dir = resumes();
+    const proposal = path.join(dir, 'proposal.json');
+    fs.writeFileSync(
+      proposal,
+      JSON.stringify({
+        revisions: [
+          {
+            explanation: 'Tighter wording',
+            sourceOps: [
+              {
+                relPath: B,
+                expectedOriginal: 'Operations professional',
+                replacement: 'Delivery-focused operations professional',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    data(cli(dir, 'revisions', 'propose', '--file', proposal));
+    expect(render(dir, A, 'redline')).toMatchObject({ noRedlineChanges: true });
+    expect(render(dir, B, 'redline').noRedlineChanges).toBeFalsy();
+  }, 180000);
+
+  it('v6: archive retention counts each resume separately', () => {
+    const dir = resumes();
+    render(dir, A);
+    render(dir, A);
+    render(dir, B);
+    data(cli(dir, 'pdf', 'archive', 'configure', '--recent', '1', '--daily-days', '0'));
+    const plan = data<{ eligibleBuilds: Array<{ buildId: string }> }>(
+      cli(dir, 'pdf', 'archive', 'cleanup', '--dry-run'),
+    );
+    const [olderA] = history(dir, A).slice(-1);
+    expect(plan.eligibleBuilds.map((b) => b.buildId)).toEqual([olderA!.build.buildId]);
+  }, 180000);
+
+  it('v7: comments stay with the resume they were made on', () => {
+    const dir = resumes();
+    data(
+      cli(
+        dir,
+        'comments',
+        'add',
+        '--file',
+        B,
+        '--quote',
+        'Small Moon Lantern Week',
+        '--body',
+        'Lead with this project.',
+      ),
+    );
+    expect(
+      data<{ comments: unknown[] }>(cli(dir, 'comments', 'list', '--file', B)).comments,
+    ).toHaveLength(1);
+    expect(
+      data<{ comments: unknown[] }>(cli(dir, 'comments', 'list', '--file', A)).comments,
+    ).toHaveLength(0);
+  });
+});
