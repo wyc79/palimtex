@@ -52,6 +52,7 @@
           status: 'open',
           anchorStatus: 'pdf_only',
           label: note.body,
+          author: 'Colleague',
           isPoint: true,
           point: { x: 306, y: 306 },
         },
@@ -69,10 +70,6 @@
           isRedline: false,
           compileStatus: 'Comments are saved in this PDF',
           overlays,
-          comments: [note],
-          revisions: [],
-          batches: [],
-          conflicts: [],
         },
         '*',
       );
@@ -89,14 +86,23 @@
       const visible = (el) =>
         Boolean(el) && getComputedStyle(el).display !== 'none' && el.offsetParent !== null;
 
-      scenario("#11 v1: the PDF's own notes show as comment cards", async () => {
-        const card = document.querySelector('.ptx-pdf-card[data-card-id="ptx-1"]');
-        check(card?.textContent.includes('Where does this number come from?'), 'note card missing');
-        check(
-          !button(card, 'Doc View') && !button(card, 'Source'),
-          'source buttons on a reader-mode card',
-        );
-      });
+      scenario(
+        "#11 v1: the PDF's own notes show as pins; clicking one shows its card in the sidebar",
+        async () => {
+          const pin = document.querySelector('[data-pin-id="ptx-1"]');
+          check(pin, 'note pin missing');
+          check(/^Colleague: Where does this number come from\?$/m.test(pin.title), pin.title);
+          check(!document.querySelector('.ptx-pdf-rail, .ptx-pdf-card'), 'a list beside the pages');
+          clearPosted();
+          pin.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+          await wait(30);
+          check(
+            JSON.stringify(posted('pdf.revealCard')) ===
+              JSON.stringify([{ type: 'pdf.revealCard', id: 'ptx-1', kind: 'comment' }]),
+            JSON.stringify(posted('pdf.revealCard')),
+          );
+        },
+      );
 
       scenario(
         '#11 v2: no Original/Proposed/Redline buttons and no locate items in reader mode',

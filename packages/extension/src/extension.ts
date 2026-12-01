@@ -78,6 +78,7 @@ import {
 } from './figure-bridge.js';
 import { buildManuscriptOutline } from './outline.js';
 import { PalimtexPdfViewManager } from './pdf-view.js';
+import { readerMessageFor } from './pdf-reader-mode.js';
 import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
 import {
   chooseRenderFolder,
@@ -1174,7 +1175,7 @@ export function activate(context: vscode.ExtensionContext): void {
     resolveBufferRegistry,
     ensureInitialized,
   );
-  const pdfManager = new PalimtexPdfViewManager(context, {
+  const pdfManager: PalimtexPdfViewManager = new PalimtexPdfViewManager(context, {
     ensureInitialized,
     resolveAuthor: () => ({ kind: 'human', name: resolveAuthorName() }),
     resolveOutputDir: (root) => resolveProjectRenderFolder(root),
@@ -1188,6 +1189,9 @@ export function activate(context: vscode.ExtensionContext): void {
     jumpToSourceOffset: (root, relPath, offset) =>
       jumpToSourceOffset(root, relPath, offset, vscode.ViewColumn.Active),
     openSettings: (root) => openSettingsForRoot(root),
+    // The review sidebar is the one list: a pin shows its card there.
+    revealInSidebar: (root, card) => sidebarProvider.revealCard(root, card),
+    onReaderNotesChanged: () => sidebarProvider.refresh(),
   });
   provider.setPdfManager(pdfManager);
 
@@ -1196,10 +1200,15 @@ export function activate(context: vscode.ExtensionContext): void {
     if (activeUri && activeUri.scheme === 'file') {
       return resolveProjectRootForUri(activeUri);
     }
+    // Document View and PDF View are custom editors: their tab names the file.
+    const tabUri = (
+      vscode.window.tabGroups?.activeTabGroup.activeTab?.input as { uri?: vscode.Uri } | undefined
+    )?.uri;
+    if (tabUri?.scheme === 'file') return resolveProjectRootForUri(tabUri);
     return projectRoot ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null;
   };
 
-  const sidebarProvider = new PalimtexSidebarProvider(context, {
+  const sidebarProvider: PalimtexSidebarProvider = new PalimtexSidebarProvider(context, {
     resolveProjectRoot: resolveActiveProjectRoot,
     ensureInitialized,
     resolveAuthor: () => ({ kind: 'human', name: resolveAuthorName() }),
@@ -1224,6 +1233,14 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     jumpToSourceOffset: (root, relPath, offset) =>
       jumpToSourceOffset(root, relPath, offset, vscode.ViewColumn.Active),
+    readPdfNotes: () => pdfManager.activeReaderNotes(),
+    pdfNoteAction: async (msg) => {
+      if (msg.type === 'comment.locate') {
+        pdfManager.revealReaderNote(msg.commentId);
+        return;
+      }
+      await pdfManager.runReaderNoteAction(readerMessageFor(msg));
+    },
     locateComment: async (root, commentId) => {
       const comment = readCurrentState(root).comments.get(commentId);
       const target = comment ? commentLocateTarget(root, comment) : undefined;
@@ -1299,7 +1316,10 @@ export function activate(context: vscode.ExtensionContext): void {
       supportsMultipleEditorsPerDocument: false,
       webviewOptions: { enableFindWidget: true },
     }),
-    vscode.window.registerWebviewViewProvider('palimtex.reviewSidebar', sidebarProvider),
+    // Kept while hidden, so a pin can reveal a card at once and unsent replies survive.
+    vscode.window.registerWebviewViewProvider('palimtex.reviewSidebar', sidebarProvider, {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
     provider,
     pdfManager,
   );

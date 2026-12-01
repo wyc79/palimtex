@@ -1,27 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import type { Comment, Revision, RevisionBatch } from '@palimtex/core';
 import type { PdfTextItem } from '@palimtex/core/browser';
 import {
-  buildPdfCommentCards,
-  buildPdfHighlightCards,
-  buildPdfOtherPdfCards,
-  buildPdfRevisionCards,
+  type PdfOverlayPin,
   clampRegionRect,
   computePdfTextRangeFromPoints,
   extractSelectedPdfRegion,
-  formatAnchorBadge,
   groupOverlaysByPage,
   isPointNearRects,
   makePointAnchorRect,
   mergeLineRects,
   pdfPtPointToViewportPx,
+  pinPreview,
   pdfPtRectToViewportPx,
   resizeRegionRectFromHandle,
   viewportPxPointToPdfPt,
   viewportPxRectToPdfPt,
 } from '@palimtex/webview-pdf';
 
-describe('PDF.js selection extraction and dual-surface overlay cards (T3.2/T3.4)', () => {
+describe('PDF.js selection extraction and overlay pins (T3.2/T3.4)', () => {
   it('filters lineno margin items, orders two columns, expands ligatures, and rejoins hyphens', () => {
     const pageWidth = 612;
     const items: PdfTextItem[] = [
@@ -96,71 +92,7 @@ describe('PDF.js selection extraction and dual-surface overlay cards (T3.2/T3.4)
     expect(resizedEnd).toEqual({ x: 100, y: 100, w: 130, h: 110 });
   });
 
-  it('groups overlay pins by page and builds synchronized comment/revision cards', () => {
-    const comments: Comment[] = [
-      {
-        commentId: 'C001',
-        body: 'Clarify claim',
-        author: { kind: 'human', name: 'alice' },
-        status: 'open',
-        replies: [],
-        linkedRevisionIds: ['REV-001'],
-        conflictsWithCommentIds: [],
-        createdAt: '2026-11-30T00:00:00Z',
-        updatedAt: '2026-11-30T00:00:00Z',
-        anchor: {
-          anchorId: 'ANC-0001',
-          kind: 'pdf_only',
-          historical: { pdf: { page: 2, rects: [{ x: 72, y: 120, w: 100, h: 14 }] } },
-          current: {
-            status: 'ambiguous',
-            confidence: 0,
-            candidateCount: 2,
-            pdf: { page: 2, rects: [{ x: 72, y: 120, w: 100, h: 14 }] },
-          },
-        },
-      },
-    ];
-    const batches: RevisionBatch[] = [
-      {
-        batchId: 'BATCH-001',
-        name: 'Tighten intro',
-        origin: 'agent_structured',
-        provenance: { author: 'claude', createdAt: '2026-11-30T00:00:00Z' },
-        status: 'open',
-        revisionIds: ['REV-001'],
-      },
-    ];
-    const revisions: Revision[] = [
-      {
-        revisionId: 'REV-001',
-        batchId: 'BATCH-001',
-        commentIds: ['C001'],
-        dependsOnRevisionIds: [],
-        sourceOps: [
-          {
-            opId: 'OP-1',
-            relPath: 'sections/introduction.tex',
-            baseSha256: 'abc',
-            from: 10,
-            to: 15,
-            expectedOriginal: 'claim',
-            replacement: 'finding',
-            contextPrefix: '',
-            contextSuffix: '',
-            kind: 'replace',
-          },
-        ],
-        assetOps: [],
-        status: 'pending',
-        explanation: 'Replace claim with finding',
-        citedHistoryIds: [],
-        verificationFindings: [],
-        createdAt: '2026-11-30T00:00:00Z',
-        updatedAt: '2026-11-30T00:00:00Z',
-      },
-    ];
-
+  it('groups overlay pins by page', () => {
     const overlays = [
       {
         id: 'C001',
@@ -188,190 +120,40 @@ describe('PDF.js selection extraction and dual-surface overlay cards (T3.2/T3.4)
     const grouped = groupOverlaysByPage(overlays);
     expect(grouped.get(1)).toHaveLength(1);
     expect(grouped.get(2)).toHaveLength(1);
-
-    const cCards = buildPdfCommentCards(comments, overlays);
-    expect(cCards).toHaveLength(1);
-    expect(cCards[0]!.anchorStatus).toBe('ambiguous');
-    expect(formatAnchorBadge('ambiguous', 0, 2)).toBe('Ambiguous (2+ matches)');
-
-    const rCards = buildPdfRevisionCards(revisions, batches, overlays);
-    expect(rCards).toHaveLength(1);
-    expect(rCards[0]!.page).toBe(1);
-    expect(rCards[0]!.batchName).toBe('Tighten intro');
   });
 
-  it('offers Reopen on every closed comment card, superseded as well as resolved, like the sidebar', () => {
-    const comment = (commentId: string, status: Comment['status']): Comment => ({
-      commentId,
-      body: 'An invented remark',
-      author: { kind: 'human', name: 'alice' },
-      status,
-      replies: [],
-      linkedRevisionIds: [],
-      conflictsWithCommentIds: [],
-      createdAt: '2026-11-30T00:00:00Z',
-      updatedAt: '2026-11-30T00:00:00Z',
-      anchor: {
-        anchorId: `ANC-${commentId}`,
-        kind: 'pdf_only',
-        historical: { pdf: { page: 1, rects: [{ x: 72, y: 100, w: 50, h: 10 }] } },
-        current: { status: 'pdf_only', confidence: 1 },
-      },
+  it("previews a pin on hover: its author and first line, a suggestion's explanation, a highlight", () => {
+    const pin = (over: Partial<PdfOverlayPin>): PdfOverlayPin => ({
+      id: 'C001',
+      kind: 'comment',
+      page: 1,
+      rects: [{ x: 72, y: 120, w: 100, h: 14 }],
+      status: 'open',
+      label: 'Axis labels are too small\nBoth panels use 6 pt.',
+      author: 'alice',
+      ...over,
     });
-    const cards = buildPdfCommentCards(
-      [
-        comment('C001', 'open'),
-        comment('C002', 'resolved'),
-        comment('C003', 'superseded'),
-        comment('C004', 'reopened'),
-      ],
-      [],
+    expect(pinPreview(pin({}))).toBe(
+      'alice: Axis labels are too small\nC001 · click to show it in the review sidebar, double-click to edit',
     );
-    expect(cards.map((card) => [card.commentId, card.canReopen])).toEqual([
-      ['C001', false],
-      ['C002', true],
-      ['C003', true],
-      ['C004', false],
-    ]);
+    expect(pinPreview(pin({ todo: { label: 'Verify', done: true } })).split('\n')[1]).toBe(
+      'C001 · To-do: Verify (done) · click to show it in the review sidebar, double-click to edit',
+    );
+    expect(pinPreview(pin({ label: '\n  Only the second line  ', author: undefined }))).toMatch(
+      /^Only the second line\n/,
+    );
+    expect(pinPreview(pin({ label: 'x'.repeat(300) })).split('\n')[0]).toBe(
+      `alice: ${'x'.repeat(119)}…`,
+    );
+    expect(pinPreview(pin({ id: 'REV-001', kind: 'revision', label: 'Shorten the caption' }))).toBe(
+      'Suggestion: Shorten the caption\nREV-001 · click to show it in the review sidebar',
+    );
+    expect(pinPreview(pin({ id: 'C002', kind: 'highlight', label: '' })).split('\n')[0]).toBe(
+      'Reading highlight',
+    );
   });
 
-  it('lists comments from another PDF with their page, quote and PDF file, closed ones to reopen (D2)', () => {
-    const comment = (
-      commentId: string,
-      status: Comment['status'],
-      pdf: Partial<NonNullable<Comment['anchor']['historical']['pdf']>>,
-      annotationKind?: 'highlight',
-    ): Comment => ({
-      commentId,
-      ...(annotationKind ? { annotationKind } : {}),
-      body: annotationKind ? '' : `Remark ${commentId}`,
-      author: { kind: 'human', name: 'alice' },
-      status,
-      replies: [],
-      linkedRevisionIds: [],
-      conflictsWithCommentIds: [],
-      createdAt: '2026-11-30T00:00:00Z',
-      updatedAt: '2026-11-30T00:00:00Z',
-      anchor: {
-        anchorId: `ANC-${commentId}`,
-        kind: 'pdf_only',
-        historical: { pdf: { page: 3, rects: [{ x: 72, y: 100, w: 50, h: 10 }], ...pdf } },
-        current: { status: 'pdf_only', confidence: 0 },
-      },
-    });
-    const cards = buildPdfOtherPdfCards([
-      comment('C001', 'open', { selectedText: 'Error rate by shift.' }),
-      comment('C002', 'resolved', { nearbyText: 'Figure S2', pdfRelPath: 'exports/old.pdf' }),
-      comment('C003', 'open', { selectedText: 'station layouts' }, 'highlight'),
-      comment('C004', 'deleted', {}),
-    ]);
-    expect(cards).toEqual([
-      {
-        commentId: 'C001',
-        body: 'Remark C001',
-        author: 'alice',
-        status: 'open',
-        isHighlight: false,
-        page: 3,
-        quotedText: 'Error rate by shift.',
-        canReopen: false,
-      },
-      {
-        commentId: 'C002',
-        body: 'Remark C002',
-        author: 'alice',
-        status: 'resolved',
-        isHighlight: false,
-        page: 3,
-        quotedText: 'Figure S2',
-        pdfRelPath: 'exports/old.pdf',
-        canReopen: true,
-      },
-      {
-        commentId: 'C003',
-        body: '',
-        author: 'alice',
-        status: 'open',
-        isHighlight: true,
-        page: 3,
-        quotedText: 'station layouts',
-        canReopen: false,
-      },
-    ]);
-  });
-
-  it('separates reading highlights from actionable comment cards and preserves point coordinates across zoom', () => {
-    const comments: Comment[] = [
-      {
-        commentId: 'C001',
-        annotationKind: 'comment',
-        body: 'Actionable note',
-        author: { kind: 'human', name: 'alice' },
-        status: 'open',
-        replies: [],
-        linkedRevisionIds: [],
-        conflictsWithCommentIds: [],
-        createdAt: '2026-11-30T00:00:00Z',
-        updatedAt: '2026-11-30T00:00:00Z',
-        anchor: {
-          anchorId: 'ANC-0001',
-          kind: 'pdf_only',
-          historical: {
-            pdf: {
-              page: 1,
-              rects: [{ x: 100, y: 200, w: 12, h: 12 }],
-              isPoint: true,
-              point: { x: 106, y: 206 },
-            },
-          },
-          current: {
-            status: 'pdf_only',
-            confidence: 1,
-            pdf: {
-              page: 1,
-              rects: [{ x: 100, y: 200, w: 12, h: 12 }],
-              isPoint: true,
-              point: { x: 106, y: 206 },
-            },
-          },
-        },
-      },
-      {
-        commentId: 'C002',
-        annotationKind: 'highlight',
-        body: '',
-        author: { kind: 'human', name: 'alice' },
-        status: 'open',
-        replies: [],
-        linkedRevisionIds: [],
-        conflictsWithCommentIds: [],
-        createdAt: '2026-11-30T00:00:00Z',
-        updatedAt: '2026-11-30T00:00:00Z',
-        anchor: {
-          anchorId: 'ANC-0002',
-          kind: 'pdf_only',
-          historical: {
-            pdf: {
-              page: 2,
-              rects: [{ x: 72, y: 140, w: 90, h: 11 }],
-              selectedText: 'Important span',
-            },
-          },
-          current: {
-            status: 'pdf_only',
-            confidence: 1,
-            pdf: { page: 2, rects: [{ x: 72, y: 140, w: 90, h: 11 }] },
-          },
-        },
-      },
-    ];
-
-    const cCards = buildPdfCommentCards(comments, []);
-    const hCards = buildPdfHighlightCards(comments, []);
-    expect(cCards.map((c) => c.commentId)).toEqual(['C001']);
-    expect(hCards.map((h) => h.commentId)).toEqual(['C002']);
-    expect(hCards[0]?.quotedText).toBe('Important span');
-
+  it('preserves point coordinates across zoom and tells near from distant right-clicks', () => {
     // Zoom scale 2.0 round-trip
     const pxPt = { x: 300, y: 450 };
     const pt = viewportPxPointToPdfPt(pxPt, 2.0, 612, 792);

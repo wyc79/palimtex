@@ -41,6 +41,7 @@ vi.mock(
 
 import { PalimtexPdfViewManager } from '../src/pdf-view.js';
 import { ProjectInitializationGate } from '../src/project-initialization.js';
+import { buildSidebarSnapshot } from '../src/sidebar/model.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
 const MAIN = 'src/article.tex';
@@ -642,14 +643,22 @@ describe('KF-D2 "the main PDF View shows and draws comments made on the suppleme
     fs.writeFileSync(file, `%PDF-1.4\n% ${label}\ntrailer\n<<>>\n%%EOF\n`);
     return sha256(fs.readFileSync(file));
   }
-  /** What a PDF View panel lists and draws once its webview is ready. */
-  async function shown(panel: (typeof vscodeState.panels)[number]) {
+  /**
+   * What a PDF View panel draws once its webview is ready, and what the review sidebar lists
+   * for its document (the sidebar's document filter): the PDF View itself lists nothing.
+   */
+  async function shown(dir: string, document: string, panel: (typeof vscodeState.panels)[number]) {
     await panel.send({ type: 'pdf.ready' });
     const load = panel.last('pdf.load');
+    const sidebar = buildSidebarSnapshot(dir, { includeVerify: false }).openComments;
     return {
-      listed: load.comments.map((c) => c.commentId).sort(),
+      listed: sidebar
+        .filter((c) => c.documents.includes(document))
+        .map((c) => c.commentId)
+        .sort(),
       drawn: load.overlays.filter((o) => o.kind !== 'revision').map((o) => o.id),
-      fromOtherPdf: (load.otherPdfComments ?? []).map((c) => c.commentId),
+      fromOtherPdf: sidebar.filter((c) => c.fromOtherPdf).map((c) => c.commentId),
+      sidebar,
       load,
     };
   }
@@ -668,12 +677,12 @@ describe('KF-D2 "the main PDF View shows and draws comments made on the suppleme
     const dir = project();
     const old = loosePdf(dir, 'rendered_supplementary/draft_v1.pdf', 'old supplement');
     legacyComment(dir, 'C001', old);
-    const mainView = await shown(await openBuild(dir, publish(dir, 'canonical')));
+    const mainView = await shown(dir, MAIN, await openBuild(dir, publish(dir, 'canonical')));
     expect(mainView.listed).toEqual([]);
     expect(mainView.drawn).toEqual([]);
     expect(mainView.fromOtherPdf).toEqual([]);
 
-    const suppView = await shown(await openBuild(dir, publish(dir, 'canonical', SUPP)));
+    const suppView = await shown(dir, SUPP, await openBuild(dir, publish(dir, 'canonical', SUPP)));
     expect(suppView.listed).toEqual(['C001']);
     // Drawn where it was made: the supplement's rebuilds keep the stored position.
     expect(suppView.load.overlays.find((o) => o.id === 'C001')).toMatchObject({
@@ -694,14 +703,17 @@ describe('KF-D2 "the main PDF View shows and draws comments made on the suppleme
   it('v2: an older comment whose PDF is nowhere is listed apart, with its page and quote, and not drawn', async () => {
     const dir = project();
     legacyComment(dir, 'C001', 'a'.repeat(64));
-    for (const build of [publish(dir, 'canonical'), publish(dir, 'canonical', SUPP)]) {
-      const view = await shown(await openBuild(dir, build));
+    for (const [document, build] of [
+      [MAIN, publish(dir, 'canonical')],
+      [SUPP, publish(dir, 'canonical', SUPP)],
+    ] as const) {
+      const view = await shown(dir, document, await openBuild(dir, build));
       expect(view.listed).toEqual([]);
       expect(view.drawn).toEqual([]);
       expect(view.fromOtherPdf).toEqual(['C001']);
-      expect(view.load.otherPdfComments![0]!.anchor.historical.pdf).toMatchObject({
+      expect(view.sidebar.find((c) => c.commentId === 'C001')).toMatchObject({
         page: 2,
-        selectedText: 'Error rate by shift.',
+        quote: 'Error rate by shift.',
       });
     }
     expect(inferred(dir)).toEqual([]);
@@ -723,8 +735,8 @@ describe('KF-D2 "the main PDF View shows and draws comments made on the suppleme
       pdfRelPath: suppBuild.artifacts.pdfRelPath,
       document: SUPP,
     });
-    expect((await shown(suppPanel)).drawn).toEqual([made!.commentId]);
-    const mainView = await shown(await openBuild(dir, publish(dir, 'canonical')));
+    expect((await shown(dir, SUPP, suppPanel)).drawn).toEqual([made!.commentId]);
+    const mainView = await shown(dir, MAIN, await openBuild(dir, publish(dir, 'canonical')));
     expect(mainView.listed).toEqual([]);
     expect(mainView.drawn).toEqual([]);
   });
@@ -740,7 +752,7 @@ describe('KF-D2 "the main PDF View shows and draws comments made on the suppleme
       body: 'Widen this table.',
     });
     const [made] = [...readCurrentState(dir).comments.values()];
-    const rebuilt = await shown(await openBuild(dir, publish(dir, 'canonical')));
+    const rebuilt = await shown(dir, MAIN, await openBuild(dir, publish(dir, 'canonical')));
     expect(rebuilt.listed).toEqual([made!.commentId]);
     expect(rebuilt.load.overlays.find((o) => o.id === made!.commentId)).toMatchObject({
       page: 1,
@@ -763,9 +775,9 @@ describe('KF-D2 "the main PDF View shows and draws comments made on the suppleme
     const inMain = comment(dir, 'src/sections/findings.tex', 'shortened');
     const inSupp = comment(dir, SUPP, 'Error rate by shift.');
     const shared = comment(dir, 'src/sections/notation.tex', 'a time');
-    const mainView = await shown(await openBuild(dir, publish(dir, 'canonical')));
+    const mainView = await shown(dir, MAIN, await openBuild(dir, publish(dir, 'canonical')));
     expect(mainView.listed).toEqual([inMain, shared].sort());
-    const suppView = await shown(await openBuild(dir, publish(dir, 'canonical', SUPP)));
+    const suppView = await shown(dir, SUPP, await openBuild(dir, publish(dir, 'canonical', SUPP)));
     expect(suppView.listed).toEqual([inSupp, shared].sort());
   });
 
@@ -773,7 +785,7 @@ describe('KF-D2 "the main PDF View shows and draws comments made on the suppleme
     const dir = project();
     const internal = loosePdf(dir, 'palimtex/build/archive/loose/supplement.pdf', 'internal');
     legacyComment(dir, 'C001', internal);
-    const mainView = await shown(await openBuild(dir, publish(dir, 'canonical')));
+    const mainView = await shown(dir, MAIN, await openBuild(dir, publish(dir, 'canonical')));
     expect(mainView.drawn).toEqual([]);
     expect(mainView.fromOtherPdf).toEqual(['C001']);
     expect(inferred(dir)).toEqual([]);
@@ -796,8 +808,8 @@ describe('KF-D2 "the main PDF View shows and draws comments made on the suppleme
       pdfRelPath: 'src/supplement.pdf',
       document: SUPP,
     });
-    expect((await shown(explorer)).listed).toEqual([made!.commentId]);
-    const mainView = await shown(await openBuild(dir, publish(dir, 'canonical')));
+    expect((await shown(dir, SUPP, explorer)).listed).toEqual([made!.commentId]);
+    const mainView = await shown(dir, MAIN, await openBuild(dir, publish(dir, 'canonical')));
     expect(mainView.listed).toEqual([]);
   });
 });

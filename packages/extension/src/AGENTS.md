@@ -21,24 +21,24 @@ Review state, revisions, renders and file writes belong to packages/core; the Do
 - `figure-bridge.ts`: figure inserts through core revisions and asset staging; image, table-input and pending-image lookup for Document View (`insertFigureTransaction`, `listProjectImages`, `resolveDocumentImageFiles`, `resolveDocumentTableInputs`, `resolvePendingFigureImages`)
 - `outline.ts`: ordered outline of included files and section headings for Document View navigation (`buildManuscriptOutline`)
 - `pdf-overlays.ts`: places the given comments (the PDF's document's) and pending revisions on PDF pages via SyncTeX; to-do pin markers (`resolvePdfOverlaysForState`, `todoPinFields`)
-- `pdf-reader-mode.ts`: shows notes stored inside a PDF PalimTeX did not build as comments, to-dos and pins (`notesToComments`, `notesToOverlays`)
-- `pdf-view.ts`: PDF View custom editor and Render PDF panel: PDF.js webview, overlays, the comments of the document shown (core's `selectCommentsForPdf`; older ones first get theirs recorded), to-dos (also saved in reader-mode PDFs), showing a comment at its page, revisions, version history, builds behind the render progress notification (`PalimtexPdfViewManager`, `PdfViewHostCallbacks`)
+- `pdf-reader-mode.ts`: shows notes stored inside a PDF PalimTeX did not build as comments, to-dos and pins; the sidebar's actions on them as PDF View messages (`notesToComments`, `notesToOverlays`, `readerMessageFor`)
+- `pdf-view.ts`: PDF View custom editor and Render PDF panel: PDF.js webview, pins of the document shown (core's `selectCommentsForPdf`; older ones first get theirs recorded), a pin click revealing its sidebar card, to-dos (also saved in reader-mode PDFs), the reader-mode PDF in front whose notes the sidebar lists, showing a comment at its page, version history, builds behind the render progress notification (`PalimtexPdfViewManager`, `PdfViewHostCallbacks`)
 - `project-initialization.ts`: consent gate before creating the palimtex store, root choice, setup-required page (`ProjectInitializationGate`, `initializeExtensionProject`, `obviousProjectRoots`, `buildProjectSetupRequiredHtml`; core's `hasProjectConfig` says whether a project is set up)
 - `render-progress.ts`: the one progress notification for Render PDF and PDF View builds (current step, seconds elapsed, Cancel) and step times in the PalimTeX output channel (`withRenderProgress`, `describeRenderStep`, `RenderStepLog`, `palimtexOutputChannel`)
 - `render-folder.ts`: project render folder setup, Set Render Output Folder moves, interrupted-move prompt (`resolveProjectRenderFolder`, `hasRenderFolder`, `ensureRenderFolder`, `chooseRenderFolder`, `offerPendingRenderMove`)
 - `review-prompts.ts`: prompts and review actions shared by the views (`startDictation`, `confirmBulkReview`, `acceptBatchFromView`: saves the batch's unsaved files, accepts through core, says when nothing is pending)
 - `root-documents.ts`: main and supplement picker in one quick pick; PDF history and bibliography commands (`pickProjectRoots`, `chooseRootDocuments`, `setDocumentPdfHistory`, `connectBibliography`, `rootTexForFile`, `initialDocumentChoices`, `rootsFromChoices`)
-- `sidebar-provider.ts`: webview view provider for the Unified Review Sidebar, the one list of comments, to-dos and suggestions; runs its actions through core (Make To-do, locate) (`PalimtexSidebarProvider`, `SidebarHostCallbacks`)
+- `sidebar-provider.ts`: webview view provider for the Unified Review Sidebar, the one list of comments, to-dos and suggestions; runs its actions through core (reply, edit, bulk, Make To-do, locate), a reader-mode PDF's notes through PDF View, and reveals a PDF pin's card (`PalimtexSidebarProvider`, `SidebarHostCallbacks`)
 - `workspace-bridge.ts`: maps source ops to VS Code line/column edits (core's `offsetToLineCol`); checks suggestions against the editor text after an edit through core's `checkRevisionsAgainstDisk` (`sourceOpsToLineColEdits`, `reconcileExternalTextChange`)
 - `settings/panel.ts`: Settings page host: project settings to the project config, personal settings to VS Code (`openSettingsPanel`, `SettingsPanelDeps`)
 - `settings/protocol.ts`: Settings page state and message types (`SettingsState`, `SettingsHostToWebviewMessage`, `SettingsWebviewToHostMessage`)
 - `settings/styles.css`: Settings page styles
 - `settings/webview.ts`: browser code that renders the Settings page (`mountSettingsWebview`)
 - `sidebar/css.d.ts`: module declaration so webview code can import CSS files
-- `sidebar/model.ts`: builds the sidebar snapshot from core state: where each card is from (core's `describeAnchorLocation`), From another PDF, to-do counts; where clicking a card goes (`buildSidebarSnapshot`, `commentLocateTarget`)
-- `sidebar/protocol.ts`: sidebar snapshot item and message types (`SidebarSnapshot`, `SidebarHostToWebviewMessage`, `SidebarWebviewToHostMessage`)
+- `sidebar/model.ts`: builds the sidebar snapshot from core state: where each card is from (core's `describeAnchorLocation`), which documents list it (core's `selectCommentsForPdf`), From another PDF, highlights, to-do counts, a reader-mode PDF's notes; where clicking a card goes (`buildSidebarSnapshot`, `commentLocateTarget`)
+- `sidebar/protocol.ts`: sidebar snapshot item and message types (`SidebarSnapshot`, `SidebarCardRef`, `SidebarHostToWebviewMessage`, `SidebarWebviewToHostMessage`, `SidebarPdfNoteMessage`)
 - `sidebar/styles.css`: sidebar styles
-- `sidebar/webview.ts`: browser code for the sidebar tabs: open items (filters incl. To-dos and From another PDF, to-do checkboxes, Make To-do, click to locate), verify, history (`mountSidebarWebview`)
+- `sidebar/webview.ts`: browser code for the sidebar tabs: open items (filters incl. To-dos, From another PDF, Highlights and a document, to-do checkboxes, reply and edit boxes, Resolve/Delete/Accept/Reject all, Make To-do, click to locate, a pin's card revealed, the reader-mode PDF's notes group), verify, history (`mountSidebarWebview`)
 
 ## Depends on / used by
 

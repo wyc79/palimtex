@@ -231,6 +231,25 @@ export async function inWebview(title, fn, arg = null) {
   return undefined;
 }
 
+/**
+ * Run `fn(document, arg)` in VS Code's own window (the workbench page) over the DevTools
+ * protocol, e.g. to see whether the side bar is shown; undefined when it cannot be read.
+ */
+export async function inWorkbench(fn, arg = null) {
+  const targets = await (await fetch(`http://127.0.0.1:${devtoolsPort}/json/list`)).json();
+  const expression = `(() => (${fn.toString()})(document, ${JSON.stringify(arg)}))()`;
+  for (const target of targets) {
+    if (target.type !== 'page' || !target.url.includes('workbench')) continue;
+    try {
+      const value = await evaluateInTarget(target.webSocketDebuggerUrl, expression);
+      if (value !== null && value !== undefined) return value;
+    } catch {
+      continue; // The window is reloading.
+    }
+  }
+  return undefined;
+}
+
 /** Wait until webview `title` shows `text` in its page. */
 export function waitForWebviewText(title, text, options) {
   return waitFor(
