@@ -753,19 +753,40 @@ export interface RevisionDiskCheck {
   conflicted: Array<{ revisionId: string; reason: string }>;
 }
 
+export interface RevisionDiskCheckOptions {
+  /** Check only suggestions on these project-relative files. */
+  relPaths?: readonly string[];
+  actor?: EventActor;
+  /**
+   * Live text of files open with unsaved changes, by project-relative path, judged in place of
+   * the file on disk. A suggestion that no longer fits it is marked conflicting; one whose text
+   * only moved keeps its ops, which stay relative to the saved file that renders and acceptance
+   * read, until the file is checked after saving. A text equal to the saved file is the file.
+   */
+  unsavedTexts?: Readonly<Record<string, string>>;
+}
+
 function planDiskCheck(
   absRoot: string,
   state: ProjectedState,
-  opts: { relPaths?: readonly string[] },
+  opts: RevisionDiskCheckOptions,
 ): { drafts: EventDraft[]; result: RevisionDiskCheck } {
   const wanted = opts.relPaths ? new Set(opts.relPaths.map(toPosix)) : undefined;
-  const texts = new Map<string, string | undefined>();
-  const textOf = (relPath: string) => {
-    if (!texts.has(relPath)) {
+  const unsaved = new Map(
+    Object.entries(opts.unsavedTexts ?? {}).map(([relPath, text]) => [toPosix(relPath), text]),
+  );
+  const saved = new Map<string, string | undefined>();
+  const savedText = (relPath: string) => {
+    if (!saved.has(relPath)) {
       const abs = resolveInsideRoot(absRoot, relPath);
-      texts.set(relPath, fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined);
+      saved.set(relPath, fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined);
     }
-    return texts.get(relPath);
+    return saved.get(relPath);
+  };
+  const textOf = (relPath: string) => unsaved.get(toPosix(relPath)) ?? savedText(relPath);
+  const isUnsaved = (relPath: string) => {
+    const live = unsaved.get(toPosix(relPath));
+    return live !== undefined && live !== savedText(relPath);
   };
   const drafts: EventDraft[] = [];
   const result: RevisionDiskCheck = { rebasedRevisionIds: [], conflicted: [] };
@@ -788,7 +809,7 @@ function planDiskCheck(
         payload: { revisionId: rev.revisionId, reason: fit.reason },
       });
       result.conflicted.push({ revisionId: rev.revisionId, reason: fit.reason });
-    } else if (fit.moved) {
+    } else if (fit.moved && !rev.sourceOps.some((op) => isUnsaved(op.relPath))) {
       drafts.push({
         type: 'revision.rebased',
         payload: { revisionId: rev.revisionId, sourceOps: fit.ops },
@@ -802,14 +823,15 @@ function planDiskCheck(
 const SYSTEM_ACTOR: EventActor = { kind: 'system', name: 'palimtex' };
 
 /**
- * Check active suggestions against their files on disk, so none is applied to the wrong place
- * or left looking `pending` after its text changed: one whose text only moved follows it
- * (`revision.rebased`); one that no longer fits is marked `conflicting` with the reason.
- * Writes nothing when every suggestion still fits. `relPaths` limits the check to those files.
+ * Check active suggestions against their files as they are now, so none is applied to the wrong
+ * place or left looking `pending` after its text changed: one whose text only moved follows it
+ * (`revision.rebased`); one that no longer fits is marked `conflicting` with the reason. Used on
+ * opening, before accepting and on live editor edits (with `unsavedTexts`). Writes nothing when
+ * every suggestion still fits. `relPaths` limits the check to those files.
  */
 export function checkRevisionsAgainstDisk(
   root: string,
-  opts: { relPaths?: readonly string[]; actor?: EventActor } = {},
+  opts: RevisionDiskCheckOptions = {},
 ): RevisionDiskCheck {
   const absRoot = path.resolve(root);
   if (planDiskCheck(absRoot, readCurrentState(absRoot), opts).drafts.length === 0) {

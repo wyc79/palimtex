@@ -5,12 +5,14 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type PalimtexEvent,
+  captureSession,
   checkUnsavedBuffers,
   initProject,
   makeOp,
   proposeRevisions,
   readCurrentState,
   setProjectRoots,
+  startSession,
   transact,
 } from '@palimtex/core';
 import { EditorBufferRegistry } from '../src/buffer-sync.js';
@@ -188,18 +190,87 @@ describe('extension host pure core helpers (T2.1)', () => {
       'Background' +
       origText.slice(anchor1From + 'Introduction'.length);
 
-    const res = reconcileExternalTextChange(dir, introRel, origText, nextText, [
-      {
-        rangeOffset: anchor1From,
-        rangeLength: 'Introduction'.length,
-        text: 'Background',
-      },
-    ]);
+    const res = reconcileExternalTextChange(dir, introRel, nextText);
 
     expect(res.conflictingRevisionIds).toEqual(['REV-001']);
     const state = readCurrentState(dir);
     expect(state.revisions.get('REV-001')?.status).toBe('conflicting');
     expect(state.revisions.get('REV-002')?.status).toBe('pending');
+  });
+
+  describe('live edits are judged like the same edit found on opening (finding 6)', () => {
+    const human = { kind: 'human' as const, name: 'alice' };
+    const rel = 'sections/methods.tex';
+    const find = 'byte-exact concatenation';
+
+    function suggestReword(dir: string) {
+      const text = fs.readFileSync(path.join(dir, rel), 'utf8');
+      const from = text.indexOf(find);
+      const { revisions } = proposeRevisions(dir, human, {
+        batchName: 'Reword',
+        origin: 'manual_suggesting',
+        revisions: [
+          {
+            sourceOps: [makeOp(text, rel, from, from + find.length, 'lossless joining', 'replace')],
+            explanation: 'Reword',
+          },
+        ],
+      });
+      // A note typed above the paragraph, longer than everything before the suggestion.
+      const note = `% ${'an invented note '.repeat(Math.ceil(from / 17) + 2)}\n`;
+      return { text, from, note, revisionId: revisions[0]!.revisionId };
+    }
+
+    it('keeps a suggestion whose text only moved pending through several unsaved edits', () => {
+      const dir = copyBasicPaper();
+      const { text, from, note, revisionId } = suggestReword(dir);
+      const first = note + text;
+      reconcileExternalTextChange(dir, rel, first);
+      // Then a letter changed inside the note, where the suggestion's text used to be.
+      const at = from + 2;
+      const second = `${first.slice(0, at)}N${first.slice(at + 1)}`;
+      const res = reconcileExternalTextChange(dir, rel, second);
+
+      expect(res.conflictingRevisionIds).toEqual([]);
+      expect(readCurrentState(dir).revisions.get(revisionId)?.status).toBe('pending');
+    });
+
+    it('moves a suggestion with its text when the edited text is the saved file', () => {
+      const dir = copyBasicPaper();
+      const { text, note, revisionId } = suggestReword(dir);
+      const next = note + text;
+      fs.writeFileSync(path.join(dir, rel), next);
+      const res = reconcileExternalTextChange(dir, rel, next);
+
+      expect(res.conflictingRevisionIds).toEqual([]);
+      const revision = readCurrentState(dir).revisions.get(revisionId)!;
+      expect(revision.status).toBe('pending');
+      expect(next.slice(revision.sourceOps[0]!.from, revision.sourceOps[0]!.to)).toBe(find);
+    });
+
+    it('leaves a suggestion built on another pending one alone on an edit elsewhere', () => {
+      const dir = copyBasicPaper();
+      const agent = { kind: 'agent' as const, name: 'helper' };
+      const closing = 'sections/conclusion.tex';
+      const { session, stagingDir } = startSession(dir, agent, { name: 'two passes' });
+      const staged = path.join(stagingDir, closing);
+      fs.appendFileSync(staged, '\nA first invented closing sentence.\n');
+      const first = captureSession(dir, agent, session.sessionId, { incremental: true })
+        .revisions[0]!;
+      fs.appendFileSync(staged, 'A second invented closing sentence.\n');
+      const second = captureSession(dir, agent, session.sessionId, { incremental: true })
+        .revisions[0]!;
+      expect(second.dependsOnRevisionIds).toEqual([first.revisionId]);
+
+      const text = fs.readFileSync(path.join(dir, closing), 'utf8');
+      const note = '% An invented note at the top.\n';
+      const res = reconcileExternalTextChange(dir, closing, note + text);
+
+      expect(res.conflictingRevisionIds).toEqual([]);
+      const state = readCurrentState(dir);
+      expect(state.revisions.get(first.revisionId)?.status).toBe('pending');
+      expect(state.revisions.get(second.revisionId)?.status).toBe('pending');
+    });
   });
 
   it('falls back to fallbackRootRelPath when building outline in an uninitialized multi-root folder', () => {

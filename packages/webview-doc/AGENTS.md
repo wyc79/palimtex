@@ -17,7 +17,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 - `src/schema.ts`: ProseMirror schema (paragraph, heading, lists, figure/caption/raw LaTeX blocks, math and cite/ref/label chips, comment and pending insert/delete marks); `palimtexSchema`
 - `src/projection.ts`: lossless projection of a .tex source through core `partition`/`tokenizeInline` into a doc, and minimal source ops back; `projectLatexToDoc`, `serializeBlockNode`, `inlineTokensToPMNodes`, `diffProjectedBlocksToSourceOps`, `serIdxToOrigOffset`, `headingPrefixLen`
 - `src/editing.ts`: Native Editing: atomic-safe Backspace/Delete/Enter, bold/italic/underline, input rules, IME guard, Reviewing read-only guard; `NativeEditingController`, `createNativeEditingPlugins`, `createPalimtexInputRules`, `safeBackspace`
-- `src/suggesting.ts`: Suggesting mode, coalescing typing into pending revisions and rebasing them over direct edits; `SuggestingController`, `reconcileEditingOverPending`
+- `src/suggesting.ts`: Suggesting mode, coalescing typing into pending revisions (core rechecks them after direct edits); `SuggestingController`
 - `src/track-changes.ts`: inline Track Changes with pending insert/delete marks, hydrating revisions into the doc and syncing edits back; `rewriteSuggestingTransaction`, `hydrateInlineRevisionsIntoDoc`, `extractTrackedRuns`, `planSuggestingSync`
 - `src/structural-decorations.ts`: decorations for suggestions and comments (redline, structural badges, figure/equation suggestions, highlights); `buildSuggestionDecorations`, `isDisplayEquationLatex`, `isFigureLatex`
 - `src/popover.ts`: selection to source-range mapping both ways, comment/replace popover actions, revision card models; `resolveSelectionToSourceRange`, `resolveSourceRangeToPmRange`, `buildCommentAction`, `buildDeterministicReplaceAction`, `buildRevisionCards`
@@ -42,7 +42,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 ## Depends on / used by
 
 Imports core types from @palimtex/core and runtime code from @palimtex/core/browser, plus prosemirror-* and katex. Never imports vscode or the extension.
-Used by packages/extension (bundles the browser entry; the host imports the protocol types, figure op helpers and `reconcileEditingOverPending`), packages/webview-pdf (snippet editor) and the Document View pages in scripts/webview-scenarios.
+Used by packages/extension (bundles the browser entry; the host imports the protocol types and figure op helpers), packages/webview-pdf (snippet editor) and the Document View pages in scripts/webview-scenarios.
 
 ## Build and test
 

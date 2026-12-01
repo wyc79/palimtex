@@ -28,7 +28,7 @@ Review state, revisions, renders and file writes belong to packages/core; the Do
 - `review-prompts.ts`: prompts shared by both views (`startDictation`, `confirmBulkReview`)
 - `root-documents.ts`: main and supplement picker in one quick pick; PDF history and bibliography commands (`pickProjectRoots`, `chooseRootDocuments`, `setDocumentPdfHistory`, `connectBibliography`, `rootTexForFile`, `initialDocumentChoices`, `rootsFromChoices`)
 - `sidebar-provider.ts`: webview view provider for the Unified Review Sidebar; runs its actions through core (`PalimtexSidebarProvider`, `SidebarHostCallbacks`)
-- `workspace-bridge.ts`: maps source ops to VS Code line/column edits; flags pending revisions hit by external edits (`offsetToLineCol`, `sourceOpsToLineColEdits`, `reconcileExternalTextChange`)
+- `workspace-bridge.ts`: maps source ops to VS Code line/column edits; checks suggestions against the editor text after an edit through core's `checkRevisionsAgainstDisk` (`offsetToLineCol`, `sourceOpsToLineColEdits`, `reconcileExternalTextChange`)
 - `settings/panel.ts`: Settings page host: project settings to the project config, personal settings to VS Code (`openSettingsPanel`, `SettingsPanelDeps`)
 - `settings/protocol.ts`: Settings page state and message types (`SettingsState`, `SettingsHostToWebviewMessage`, `SettingsWebviewToHostMessage`)
 - `settings/styles.css`: Settings page styles

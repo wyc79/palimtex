@@ -587,13 +587,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           const { conflictingRevisionIds } = reconcileExternalTextChange(
             projectRoot,
             relPath,
-            lastKnownText,
             nextText,
-            e.contentChanges.map((ch) => ({
-              rangeOffset: ch.rangeOffset,
-              rangeLength: ch.rangeLength,
-              text: ch.text,
-            })),
           );
           if (conflictingRevisionIds.length > 0) {
             void webviewPanel.webview.postMessage({

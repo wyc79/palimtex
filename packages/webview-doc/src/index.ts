@@ -57,9 +57,7 @@ export {
 } from './editing.js';
 export {
   SuggestingController,
-  reconcileEditingOverPending,
   type CommittedDraftProposal,
-  type EditingOverPendingResult,
   type SuggestingSessionOptions,
 } from './suggesting.js';
 export {

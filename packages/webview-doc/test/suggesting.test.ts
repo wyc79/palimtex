@@ -4,9 +4,12 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  type SourceOp,
   acceptRevisions,
   applyOps,
+  checkRevisionsAgainstDisk,
   createComment,
+  fitRevisionOps,
   initProject,
   makeOp,
   proposeRevisions,
@@ -31,7 +34,6 @@ import {
   patchRevisionIdsOnMarks,
   planSuggestingSync,
   projectLatexToDoc,
-  reconcileEditingOverPending,
   resolveSelectionToSourceRange,
   resolveSourceRangeToPmRange,
   rewriteSuggestingTransaction,
@@ -167,17 +169,21 @@ describe('Suggesting mode coalescing and in-place revision editing (T2.4 / Exper
     expect(readCurrentState(dir).revisions.get('REV-001')?.status).toBe('pending');
 
     // Non-overlapping direct edit earlier in file -> pending revision rebases cleanly
+    // (judged by the core check the editor's live edits go through)
     const earlyOp = makeOp(methodsSource, methodsRel, 0, 0, '% header note\n', 'insert');
     const shiftedSource = applyOps(methodsSource, [earlyOp]);
-    const recClean = reconcileEditingOverPending(shiftedSource, [earlyOp], revisions);
-    expect(recClean.conflictingRevisionIds).toEqual([]);
-    expect(recClean.rebasedRevisions).toHaveLength(1);
-    expect(
-      shiftedSource.slice(
-        recClean.rebasedRevisions[0]!.ops[0]!.from,
-        recClean.rebasedRevisions[0]!.ops[0]!.to,
-      ),
-    ).toBe(target);
+    const liveText = (text: string) => ({
+      relPaths: [methodsRel],
+      unsavedTexts: { [methodsRel]: text },
+    });
+    const recClean = checkRevisionsAgainstDisk(dir, liveText(shiftedSource));
+    expect(recClean.conflicted).toEqual([]);
+    const rebased = fitRevisionOps(revisions[0]!.sourceOps, (rel) =>
+      rel === methodsRel ? shiftedSource : undefined,
+    );
+    expect(rebased).toMatchObject({ moved: true });
+    const [rebasedOp] = (rebased as { ops: SourceOp[] }).ops;
+    expect(shiftedSource.slice(rebasedOp!.from, rebasedOp!.to)).toBe(target);
 
     // Overlapping direct edit -> flagged in conflictingRevisionIds
     const overlapOp = makeOp(
@@ -188,12 +194,11 @@ describe('Suggesting mode coalescing and in-place revision editing (T2.4 / Exper
       'precise',
       'replace',
     );
-    const recConflict = reconcileEditingOverPending(
-      applyOps(methodsSource, [overlapOp]),
-      [overlapOp],
-      revisions,
+    const recConflict = checkRevisionsAgainstDisk(
+      dir,
+      liveText(applyOps(methodsSource, [overlapOp])),
     );
-    expect(recConflict.conflictingRevisionIds).toEqual(['REV-001']);
+    expect(recConflict.conflicted.map((item) => item.revisionId)).toEqual(['REV-001']);
 
     // Redline vs Clean Proposed viewMode toggle
     const proj = projectLatexToDoc(methodsSource);

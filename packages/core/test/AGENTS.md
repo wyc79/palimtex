@@ -21,7 +21,7 @@ CLI and extension tests live in those packages; fixture projects live in `../../
 - `atomic-file.test.ts`: atomic writes retry Windows rename contention but not other errors
 
 **Review workflow and compile**
-- `revisions.test.ts`: anchor rebasing, comment and revision lifecycles, no canonical mutation, op checks, overlaps, dependency groups, comment edit, reanchor and delete, supersede
+- `revisions.test.ts`: anchor rebasing, comment and revision lifecycles, no canonical mutation, op checks, overlaps, dependency groups, comment edit, reanchor and delete, supersede, checks against saved or unsaved text
 - `transactions.test.ts`: asset staging, WAL crash rollback and recovery, existing-asset protection, unsaved-buffer and human-only guards, overlapping accepts refused, multi-file dependency commits
 - `sessions.test.ts`: staging sessions capture text, bib and binary changes without touching canonical files; render output folders left out; incremental capture, discard, comment links, two-document staging, staging-location safety
 - `history-verify.test.ts`: historical snapshot context and replacement checks, cross-round history, `verifyProject` findings (incl. `@type(key,` entries, a stale pending suggestion) and shadow latexmk, engine detection, proposed render without canonical changes
