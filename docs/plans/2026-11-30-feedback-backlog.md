@@ -1,10 +1,11 @@
 # Feedback Backlog (2026-11-30)
 
-This backlog covers user feedback from real use on a Google Drive manuscript with a main and a supplementary document. It has three sources:
+This backlog covers user feedback from real use on a Google Drive manuscript with a main and a supplementary document. It has four sources:
 
 - the agreed multi-root steps (**M1–M4**);
 - nine requests (**#1–#9**);
-- eleven reported problems (**P1–P11**).
+- eleven reported problems (**P1–P11**);
+- five later requests (**#10–#14**).
 
 Every cause below was checked against the code on `main` at `d30f55b`, and P4 also against the project's event log. Sizes: **S** is under half a day, **M** is one to two days, **L** is several days.
 
@@ -14,10 +15,12 @@ Every cause below was checked against the code on `main` at `d30f55b`, and P4 al
 |---|---|---|---|---|
 | A | Stop the Proposed rebuild loop | P4 (host side) | S–M | Actively harmful. It filled the archive with 40 identical Proposed builds in about 5 minutes (56 MB on Drive). |
 | B | Quick fixes | #3, #2 (native find), P6, P7+P8, P10 | S each | Small and independent. They remove the most visible friction. |
+| G | Comment parity in PDF View | #10, #12, #13, #14 | S each | Document View already has most of these. PDF View lacks dictation, edit, zoom shortcuts and two-way navigation. |
 | C | Main and supplementary documents (roots) | M1–M4, #9, P5, #7, #8 | L overall | Foundation for setup, connecting `.bib` files, the latest-only mode, and checks across documents. |
 | D | Session capture | P9, P3, P11 (P10 in B) | M | Faster sessions on Drive, and captures you can review card by card. |
 | E | Figures in Document View | P1, P2, #1 | M | Pending figure changes become visible and commentable. |
 | F | Precise PDF ↔ source mapping | #4, #5, #6, P4 (webview side) | M–L | Shares one SyncTeX and text-matching layer. Done best after A has stopped the reloads. |
+| H | Comment on any PDF, saved in the PDF | #11 | L | New mode for reading papers. It needs design decisions first (see H). |
 
 ## A. Stop the Proposed rebuild loop
 
@@ -153,3 +156,51 @@ The rest of C builds on M1, which needs a roots list in the config. Today the co
     - Capture scroll as page plus fraction before any await.
     - Swap pages in place.
     - Queue `scrollTo` until rendering finishes.
+
+## G. Comment parity in PDF View
+
+- **#10. Dictate in PDF comments** (S).
+  - Document View has a **🎙 Dictate** button in the comment popover and the edit box (`webview-doc/src/webview.ts:1085-1096`, `:1573-1580`). It posts `comment.dictate`, and the extension calls `triggerOsDictation` (`extension/src/dictation.ts`, `extension.ts:658`). PDF View has none.
+  - Fix: add a `pdf.dictate` message handled with the same `triggerOsDictation`. Show the button in the PDF comment popover and the edit box from #13.
+- **#12. Zoom in PDF View, including from the right-click menu** (S–M).
+  - The toolbar has − / % / + buttons: 15% steps between 50% and 275%, reset to 125% (`webview-pdf/src/webview.ts:178-186`, `:1599-1613`).
+  - Missing:
+    - Cmd/Ctrl + `+` / `−` / `0`;
+    - Ctrl+wheel and trackpad pinch;
+    - Fit Width and Fit Page;
+    - right-click Zoom In, Zoom Out and Fit Width items.
+  - Fix: add these.
+  - Shared problem: each zoom re-renders every page and clears the viewport, so the position jumps. Keep the point under the cursor fixed by applying the scroll capture from P4's webview-side fix.
+- **#13. Double-click a comment in PDF View to edit it** (S).
+  - The extension already handles `pdf.commentEdit` (`extension/src/pdf-view.ts:1046-1049`), but the PDF webview never sends it. Its comment cards have no Edit button, no double-click handler and no reply box (`webview-pdf/src/webview.ts:1130-1218`).
+  - Document View already supports double-click to edit (`webview-doc/src/webview.ts:2625`).
+  - Fix: double-clicking a comment card, or its highlight on the page, opens an inline edit box (Save, Dictate, Cancel) that posts `pdf.commentEdit`. Add a reply box that posts the existing `pdf.commentReply`.
+- **#14. Comment ↔ highlight navigation in both views** (S).
+  - Document View: clicking a comment card already scrolls to and flashes its highlight (`webview-doc/src/webview.ts:2605-2623`). Clicking a highlight marks the card active (`:3012-3021`) but does not scroll the comments rail to it.
+  - PDF View: clicking a highlight marks the card active (`webview-pdf/src/webview.ts:829-846`) but does not scroll the rail. Clicking a card does nothing; only its **Locate** button scrolls to the page (`:1170-1174`).
+  - Fix:
+    - In both views, clicking a card scrolls to and flashes its highlight.
+    - Clicking a highlight scrolls its card into view and flashes it.
+    - The **Doc View** and **Source** buttons stay for jumping across views.
+
+## H. Comment on any PDF, saved in the PDF itself
+
+- **#11. Annotate PDFs that PalimTeX doesn't track** (L), for example papers you're reading or PDFs rendered elsewhere. Comments are saved as standard PDF annotations that Acrobat, Foxit and Preview can show, and the agent can still read them.
+- **Today:**
+  - PalimTeX opens every `*.pdf` as an optional editor (`extension/package.json:33-40`). It refuses to open one outside an initialized project and shows a setup page instead (`pdf-view.ts:1320-1333`).
+  - A PDF without SyncTeX opens as `standaloneExternal` (`:1351`). Its comments still go to the project's event log as PDF-only anchors, not into the file.
+  - Native annotations can be imported but not written. `parseExternalPdfAnnotations` reads them with `pdf-lib` (`core/src/pdf/annotations.ts:307`).
+  - The comment popover always shows **Suggest deterministic replacement** (`webview-pdf/src/webview.ts:287-338`), even with no source behind the PDF.
+- **Fix:**
+  1. Add a reader mode for PDFs that are not a PalimTeX build, whether outside a project or inside one with no SyncTeX and no build record. No project setup is required.
+  2. Show the native annotations already in the PDF as comment cards, with author, date and replies (`/IRT`).
+  3. Write new, edited, resolved and deleted comments back as standard Highlight and Text (sticky note) annotations through a `@palimtex/core` writer next to the importer. Fill in `/Contents`, `/T`, `/M`, `/NM` and `/QuadPoints`, and write the file atomically.
+  4. Hide the replacement section and all source actions in reader mode.
+  5. Add a headless CLI `palimtex pdf notes <file.pdf> [--add/--reply/--resolve]` that needs no project, and a skill section, so the agent can read and answer these comments.
+- **Decisions needed before building:**
+  - **Saving.** pdf-lib rewrites the whole file instead of appending an incremental update. Options:
+    - rewrite with a backup (simple, but breaks digital signatures);
+    - write an incremental update by hand (keeps the original bytes, more work).
+    - Signed PDFs must be refused either way.
+  - **When to save.** Saving immediately can conflict with Acrobat or Drive holding the file. A safer flow is to detect hash changes since the PDF was loaded and warn before overwriting.
+  - **PDFs inside a project.** Whether a PDF inside a project that isn't a build (a reference paper in the repo) also uses reader mode, or offers both reader mode and project comments.
