@@ -21,8 +21,19 @@ export interface RecordingPanel {
   panel: unknown;
 }
 
+/** One `withProgress` notification: what it showed, and its Cancel button. */
+export interface RecordedProgress {
+  title: string;
+  cancellable: boolean;
+  messages: string[];
+  cancel(): void;
+}
+
 export const vscodeState = {
   panels: [] as RecordingPanel[],
+  progress: [] as RecordedProgress[],
+  /** Lines written to output channels. */
+  outputLines: [] as string[],
   settings: {} as Record<string, number>,
   warningAnswers: [] as Array<string | undefined>,
   warnings: [] as string[],
@@ -37,6 +48,8 @@ export const vscodeState = {
 
 export function resetVscodeState(): void {
   vscodeState.panels.length = 0;
+  vscodeState.progress.length = 0;
+  vscodeState.outputLines.length = 0;
   vscodeState.settings = {};
   vscodeState.warningAnswers.length = 0;
   vscodeState.warnings.length = 0;
@@ -137,6 +150,42 @@ export const vscodeModule = (() => {
     },
     window: {
       createWebviewPanel,
+      withProgress: async <T>(
+        options: { title?: string; cancellable?: boolean },
+        task: (
+          progress: { report(value: { message?: string }): void },
+          token: { onCancellationRequested(listener: () => void): { dispose(): void } },
+        ) => Promise<T>,
+      ): Promise<T> => {
+        const listeners = new Set<() => void>();
+        const record: RecordedProgress = {
+          title: options.title ?? '',
+          cancellable: options.cancellable === true,
+          messages: [],
+          cancel: () => {
+            for (const listener of listeners) listener();
+          },
+        };
+        vscodeState.progress.push(record);
+        return task(
+          {
+            report: (value) => {
+              if (value.message) record.messages.push(value.message);
+            },
+          },
+          {
+            onCancellationRequested: (listener) => {
+              listeners.add(listener);
+              return { dispose: () => listeners.delete(listener) };
+            },
+          },
+        );
+      },
+      createOutputChannel: () => ({
+        appendLine: (line: string) => vscodeState.outputLines.push(line),
+        show() {},
+        dispose() {},
+      }),
       showWarningMessage: async (message: string, options?: unknown) => {
         vscodeState.warnings.push(message);
         vscodeState.warningDetails.push((options as { detail?: string } | undefined)?.detail ?? '');
@@ -163,5 +212,6 @@ export const vscodeModule = (() => {
         fileUri([base.fsPath, ...segments].join('/')),
     },
     ViewColumn: { Active: 1 },
+    ProgressLocation: { Notification: 15 },
   };
 })();

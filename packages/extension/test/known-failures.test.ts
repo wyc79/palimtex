@@ -591,3 +591,118 @@ describe('KF-D1 "Reject all skips conflicting suggestions and those on non-.tex 
     expect(state.revisions.get(stale!)!.status).toBe('conflicting');
   });
 });
+
+describe('KF-D3 "Rendering canonical PDF (…)… stuck" in PDF View', () => {
+  /** A build that reports its steps, then runs until it is cancelled. */
+  const runsUntilCancelled =
+    (seen: { signal?: AbortSignal }): ShadowBuildRunner =>
+    async (_root, opts) => {
+      seen.signal = opts.signal;
+      opts.onProgress?.({ step: 'copying', done: 0, total: 3 });
+      opts.onProgress?.({ step: 'copying', done: 3, total: 3 });
+      opts.onProgress?.({ step: 'compiling', engine: 'pdflatex', pass: 1, workDir: '/w' });
+      await new Promise<void>((resolve) => {
+        if (opts.signal?.aborted) resolve();
+        opts.signal?.addEventListener('abort', () => resolve(), { once: true });
+      });
+      return {
+        ok: false,
+        hasWarnings: true,
+        compileRoot: path.join(_root, 'src'),
+        rootTex: 'article.tex',
+        mode: opts.mode ?? 'proposed',
+        engine: 'pdflatex',
+        outputDir: '',
+        outDir: '',
+        exitCode: 1,
+        durationMs: 0,
+        logTail: 'Build cancelled.',
+        cancelled: true,
+      };
+    };
+
+  it('v5: a PDF View build shows its steps with the seconds elapsed, and Cancel stops it', async () => {
+    const dir = project();
+    const seen: { signal?: AbortSignal } = {};
+    const m = manager(dir, runsUntilCancelled(seen));
+
+    const opening = m.openOrCompileProjectPdf(dir, 'canonical');
+    await vi.waitFor(() =>
+      expect(vscodeState.progress[0]?.messages.at(-1)).toMatch(
+        /^Compiling \(pdflatex, pass 1\) · \d+ s$/,
+      ),
+    );
+    const progress = vscodeState.progress[0]!;
+    expect(progress).toMatchObject({ cancellable: true });
+    expect(progress.title).toContain('Original');
+    expect(progress.messages).toContain('Copying files (3 of 3) · 0 s');
+
+    progress.cancel();
+    await opening;
+    expect(seen.signal?.aborted).toBe(true);
+    const panel = vscodeState.panels[0]!;
+    expect(panel.last('pdf.compileStatus')).toMatchObject({ message: 'Build cancelled' });
+    expect(vscodeState.outputLines).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^ {2}copying 3 files: \d+\.\d s$/),
+        expect.stringMatching(/^ {2}compiling \(pdflatex, 1 pass\): \d+\.\d s$/),
+        '  cancelled',
+      ]),
+    );
+    expect(vscodeState.errors).toEqual([]);
+  });
+
+  it('v6: a build that stops before TeX runs (a copy that stalled) says why in PDF View', async () => {
+    const dir = project();
+    const m = manager(dir, async () => {
+      throw new Error('Copying src/figures/main/plot.pdf into the build folder stalled');
+    });
+    await m.openOrCompileProjectPdf(dir, 'canonical');
+    const panel = vscodeState.panels[0]!;
+    expect(panel.last('pdf.compileStatus')).toMatchObject({
+      status: 'error',
+      message: expect.stringContaining('src/figures/main/plot.pdf'),
+    });
+    expect(vscodeState.outputLines.join('\n')).toContain('src/figures/main/plot.pdf');
+  });
+});
+
+describe('KF-D2 "palimtex/build/ held 606 MB in 48 work folders" in PDF View', () => {
+  it('v10: Clean Up Old PDFs offers the leftover build folders, removes them and says how much', async () => {
+    const dir = project();
+    const leftover = path.join(
+      dir,
+      'palimtex',
+      'build',
+      'work',
+      'a1111111-1111-4111-8111-111111111111',
+    );
+    fs.mkdirSync(path.join(leftover, 'canonical'), { recursive: true });
+    fs.writeFileSync(path.join(leftover, 'canonical', 'article.tex'), 'x'.repeat(2048));
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    for (const entry of [
+      path.join(leftover, 'canonical', 'article.tex'),
+      path.join(leftover, 'canonical'),
+      leftover,
+    ]) {
+      fs.utimesSync(entry, twoHoursAgo, twoHoursAgo);
+    }
+    const build = publish(dir, 'canonical');
+    const m = manager(dir, async () => {
+      throw new Error('no compile expected');
+    });
+    await m.openRenderedPdf(dir, resultFor(dir, build));
+    const panel = vscodeState.panels[0]!;
+    await panel.send({ type: 'pdf.ready' });
+
+    vscodeState.warningAnswers.push('Remove');
+    await panel.send({ type: 'pdf.cleanupArchive' });
+
+    expect(vscodeState.warnings).toEqual(['Remove 1 leftover build folder (2 KB)?']);
+    expect(vscodeState.warningDetails[0]).toMatch(
+      /builds which stopped left in palimtex\/build\/work/,
+    );
+    expect(vscodeState.infos).toEqual(['PalimTeX removed 1 leftover build folder (2 KB).']);
+    expect(fs.existsSync(leftover)).toBe(false);
+  });
+});
