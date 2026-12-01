@@ -2197,7 +2197,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
               },
               {
                 label: 'Reject all',
-                title: 'Reject every suggestion listed for this file (asks first)',
+                title:
+                  'Reject every suggestion listed here, with the rest of their batches (other files too); asks first',
                 run: () =>
                   vscode?.postMessage({
                     type: 'review.bulk',

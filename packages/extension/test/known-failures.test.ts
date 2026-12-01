@@ -26,6 +26,7 @@ import {
   setPdfBuildPinned,
   setProjectRoots,
   sha256,
+  transact,
 } from '@palimtex/core';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
 import { EventLogTailer } from '../src/event-watcher.js';
@@ -500,5 +501,93 @@ describe('KF-P5/#9 "when initializing: ask which .tex files are main and which a
     );
     await expect(gate.ensure(dir, async () => 'initialize')).rejects.toThrow(/No root \.tex/);
     expect(fs.existsSync(path.join(dir, 'palimtex'))).toBe(false);
+  });
+});
+
+describe('KF-D1 "Reject all skips conflicting suggestions and those on non-.tex files, so it can\'t clear a whole stale batch"', () => {
+  async function open(dir: string) {
+    const m = manager(dir, async () => resultFor(dir, publish(dir, 'proposed')));
+    await m.openRenderedPdf(dir, resultFor(dir, publish(dir, 'canonical')));
+    return vscodeState.panels[0]!;
+  }
+  /** One batch with a suggestion per [file, find, replacement]. */
+  function batch(dir: string, name: string, items: Array<[string, string, string]>) {
+    const proposed = proposeRevisions(dir, HUMAN, {
+      batchName: name,
+      origin: 'agent_structured',
+      revisions: items.map(([rel, find, replacement]) => {
+        const text = fs.readFileSync(path.join(dir, rel), 'utf8');
+        const at = text.indexOf(find);
+        return {
+          sourceOps: [makeOp(text, rel, at, at + find.length, replacement, 'replace')],
+          explanation: find,
+        };
+      }),
+    });
+    return { batchId: proposed.batch.batchId, ids: proposed.revisions.map((r) => r.revisionId) };
+  }
+  /** Flag a suggestion as conflicting, as the extension does when its text is edited. */
+  function markConflicting(dir: string, revisionId: string) {
+    transact(dir, { kind: 'system', name: 'test' }, () => [
+      { type: 'revision.conflicted', payload: { revisionId, reason: 'edited on disk' } },
+    ]);
+  }
+  const FINDINGS = 'src/sections/findings.tex';
+
+  it('v1: Reject all clears the whole stale batch, including its conflicting suggestion and its .bib change', async () => {
+    const dir = project();
+    const panel = await open(dir);
+    const {
+      batchId,
+      ids: [tex, stale, bib],
+    } = batch(dir, 'Stale batch', [
+      [FINDINGS, 'shortened', 'cut'],
+      [SUPP, 'Error rate by shift.', 'Errors by shift.'],
+      ['src/refs.bib', 'Balancing Assembly Lines', 'Balancing Assembly Lines Revisited'],
+    ]);
+    markConflicting(dir, stale!);
+    vscodeState.warningAnswers.push('Reject');
+    // The view lists only the .tex suggestions; the rest of the batch comes along.
+    await panel.send({ type: 'pdf.bulk', action: 'rejectSuggestions', ids: [tex!, stale!] });
+    const state = readCurrentState(dir);
+    expect([tex, stale, bib].map((id) => state.revisions.get(id!)!.status)).toEqual([
+      'rejected',
+      'rejected',
+      'rejected',
+    ]);
+    expect(state.batches.get(batchId)!.status).toBe('settled');
+    expect(vscodeState.warnings).toEqual(['Reject 3 suggestions?']);
+    expect(vscodeState.warningDetails[0]).toContain('src/refs.bib');
+  });
+
+  it('v2: Reject all leaves batches the view does not list alone', async () => {
+    const dir = project();
+    const panel = await open(dir);
+    const listed = batch(dir, 'Listed', [[FINDINGS, 'shortened', 'cut']]);
+    const other = batch(dir, 'Other', [[SUPP, 'Timing settings.', 'Timing parameters.']]);
+    vscodeState.warningAnswers.push('Reject');
+    await panel.send({ type: 'pdf.bulk', action: 'rejectSuggestions', ids: listed.ids });
+    const state = readCurrentState(dir);
+    expect(state.revisions.get(listed.ids[0]!)!.status).toBe('rejected');
+    expect(state.revisions.get(other.ids[0]!)!.status).toBe('pending');
+  });
+
+  it('v3: Accept all accepts what is still pending and says it skipped the conflicting one', async () => {
+    const dir = project();
+    const panel = await open(dir);
+    const {
+      ids: [ok, stale],
+    } = batch(dir, 'Mixed', [
+      [FINDINGS, 'shortened', 'cut'],
+      [SUPP, 'Error rate by shift.', 'Errors by shift.'],
+    ]);
+    markConflicting(dir, stale!);
+    vscodeState.warningAnswers.push('Accept');
+    await panel.send({ type: 'pdf.bulk', action: 'acceptSuggestions', ids: [ok!, stale!] });
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    expect(vscodeState.warningDetails[0]).toMatch(/1 conflicting suggestion/);
+    const state = readCurrentState(dir);
+    expect(state.revisions.get(ok!)!.status).toBe('accepted');
+    expect(state.revisions.get(stale!)!.status).toBe('conflicting');
   });
 });

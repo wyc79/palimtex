@@ -2,6 +2,13 @@ import { sha256Pure } from '../util/sha256-pure.js';
 
 const OP_EXIT_VALIDATION = 2 as const;
 
+// Checking many ops against one file hashes the same text again and again; keep the last one.
+let lastHashed: { text: string; hash: string } | undefined;
+function textHash(text: string): string {
+  if (lastHashed?.text !== text) lastHashed = { text, hash: sha256Pure(text) };
+  return lastHashed.hash;
+}
+
 export type SourceOpKind =
   | 'insert'
   | 'delete'
@@ -24,7 +31,15 @@ export interface SourceOp {
   kind: SourceOpKind;
 }
 
-export type OpErrorCode = 'out_of_range' | 'expected_mismatch' | 'overlap';
+export type OpErrorCode = 'out_of_range' | 'expected_mismatch' | 'context_mismatch' | 'overlap';
+
+/**
+ * How much of the stored context must still sit right next to an op for it to apply in place.
+ * An insertion has no text of its own, so this is the only way to know it is still in the right
+ * spot; for a replacement it stops a short word that a shift happened to move under the old
+ * offset from being taken for the word the suggestion meant.
+ */
+const NEAR_CONTEXT = 16;
 
 export class OpError extends Error {
   readonly code: OpErrorCode;
@@ -38,7 +53,8 @@ export class OpError extends Error {
 }
 
 export type ValidateOpResult =
-  { ok: true; stale: boolean } | { ok: false; code: 'out_of_range' | 'expected_mismatch' };
+  | { ok: true; stale: boolean }
+  | { ok: false; code: 'out_of_range' | 'expected_mismatch' | 'context_mismatch' };
 
 export type RebaseStatus = 'valid' | 'rebased' | 'ambiguous' | 'conflict';
 
@@ -74,13 +90,70 @@ export function makeOp(
 }
 
 export function validateOp(text: string, op: SourceOp): ValidateOpResult {
-  if (op.from < 0 || op.to < op.from || op.to > text.length) {
-    return { ok: false, code: 'out_of_range' };
+  const problem = placementProblem(text, op);
+  if (problem) return { ok: false, code: problem };
+  return { ok: true, stale: textHash(text) !== op.baseSha256 };
+}
+
+function placementProblem(
+  text: string,
+  op: SourceOp,
+): 'out_of_range' | 'expected_mismatch' | 'context_mismatch' | undefined {
+  if (op.from < 0 || op.to < op.from || op.to > text.length) return 'out_of_range';
+  if (text.slice(op.from, op.to) !== op.expectedOriginal) return 'expected_mismatch';
+  if (!nearContextMatches(text, op.from, op.to, op.contextPrefix, op.contextSuffix)) {
+    return 'context_mismatch';
   }
-  if (text.slice(op.from, op.to) !== op.expectedOriginal) {
-    return { ok: false, code: 'expected_mismatch' };
+  return undefined;
+}
+
+function nearContextMatches(
+  text: string,
+  from: number,
+  to: number,
+  contextPrefix: string,
+  contextSuffix: string,
+): boolean {
+  const prefix = contextPrefix.slice(-NEAR_CONTEXT);
+  const suffix = contextSuffix.slice(0, NEAR_CONTEXT);
+  return (
+    text.slice(Math.max(0, from - prefix.length), from) === prefix &&
+    text.slice(to, to + suffix.length) === suffix
+  );
+}
+
+/** The op moved to [from, to) of `text`, with its context and base hash taken from there. */
+function relocate(text: string, op: SourceOp, from: number, to: number): SourceOp {
+  return {
+    ...op,
+    from,
+    to,
+    baseSha256: textHash(text),
+    contextPrefix: text.slice(Math.max(0, from - 40), from),
+    contextSuffix: text.slice(to, Math.min(text.length, to + 40)),
+  };
+}
+
+/**
+ * Carry `op` past changes already applied to the same file (`applied`, positions in the text
+ * `op` was made against) into `textAfter`. Returns `undefined` when an applied change touched
+ * the op's own text or insertion point: the op no longer has a clear place.
+ */
+export function transformOp(
+  op: SourceOp,
+  applied: readonly SourceOp[],
+  textAfter: string,
+): SourceOp | undefined {
+  let delta = 0;
+  for (const change of applied) {
+    if (change.relPath !== op.relPath) continue;
+    if (replacementRangesOverlap(change.from, change.to, op.from, op.to)) return undefined;
+    if (change.to <= op.from) delta += change.replacement.length - (change.to - change.from);
   }
-  return { ok: true, stale: sha256Pure(text) !== op.baseSha256 };
+  const from = op.from + delta;
+  const to = op.to + delta;
+  if (textAfter.slice(from, to) !== op.expectedOriginal) return undefined;
+  return relocate(textAfter, op, from, to);
 }
 
 export function applyOps(text: string, ops: SourceOp[]): string {
@@ -218,32 +291,48 @@ export function locateTextAnchor(
   return { status: 'not_found', confidence: 0, candidateCount: 0 };
 }
 
+/**
+ * Find where `op` belongs in `liveText`: in place when its text and the text right around it
+ * are unchanged; otherwise where its text with its context (full, then nearby) occurs exactly
+ * once, or, for a replacement of 8+ characters, where that text alone occurs once. An insertion
+ * whose surroundings are gone is a conflict: it has nothing else to go by.
+ */
 export function rebaseOp(liveText: string, op: SourceOp): RebaseResult {
-  const located = locateTextAnchor(
-    liveText,
-    op.from,
-    op.to,
-    op.expectedOriginal,
-    op.contextPrefix,
-    op.contextSuffix,
-  );
-  if (located.status === 'valid') {
+  if (!placementProblem(liveText, op)) {
     return { status: 'valid', op, confidence: 1.0 };
   }
-  if (located.status === 'rebased' && located.from !== undefined && located.to !== undefined) {
-    return {
-      status: 'rebased',
-      op: {
-        ...op,
-        from: located.from,
-        to: located.to,
-        baseSha256: sha256Pure(liveText),
-      },
-      confidence: located.confidence,
-    };
+  const near: [string, string] = [
+    op.contextPrefix.slice(-NEAR_CONTEXT),
+    op.contextSuffix.slice(0, NEAR_CONTEXT),
+  ];
+  const attempts: Array<[string, string, number]> = [[op.contextPrefix, op.contextSuffix, 0.95]];
+  if (near[0] !== op.contextPrefix || near[1] !== op.contextSuffix) {
+    attempts.push([near[0], near[1], 0.9]);
   }
-  if (located.status === 'ambiguous') {
-    return { status: 'ambiguous', confidence: 0 };
+  for (const [prefix, suffix, confidence] of attempts) {
+    if (prefix.length + suffix.length === 0) continue;
+    const hits = findAllOccurrences(liveText, prefix + op.expectedOriginal + suffix);
+    if (hits.length > 1) return { status: 'ambiguous', confidence: 0 };
+    if (hits.length === 1) {
+      const from = hits[0]! + prefix.length;
+      return {
+        status: 'rebased',
+        op: relocate(liveText, op, from, from + op.expectedOriginal.length),
+        confidence,
+      };
+    }
+  }
+  if (op.expectedOriginal.length >= 8) {
+    const hits = findAllOccurrences(liveText, op.expectedOriginal);
+    if (hits.length > 1) return { status: 'ambiguous', confidence: 0 };
+    if (hits.length === 1) {
+      const from = hits[0]!;
+      return {
+        status: 'rebased',
+        op: relocate(liveText, op, from, from + op.expectedOriginal.length),
+        confidence: 0.7,
+      };
+    }
   }
   return { status: 'conflict', confidence: 0 };
 }

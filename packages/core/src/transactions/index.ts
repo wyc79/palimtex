@@ -1,16 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type EventActor, transact } from '../events/index.js';
+import {
+  type EventActor,
+  type EventDraft,
+  type ProjectedState,
+  transact,
+} from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import {
   type AssetOp,
   type Revision,
   ReviewError,
+  checkRevisionsAgainstDisk,
+  fitRevisionOps,
   getDependencyGroup,
   readCurrentState,
 } from '../revisions/index.js';
-import { type SourceOp, applyOps, validateOp } from '../source/ops.js';
+import { type SourceOp, applyOps, transformOp, validateOp } from '../source/ops.js';
 import { sha256 } from '../util/hash.js';
 
 export class TransactionError extends Error {
@@ -237,10 +244,20 @@ export function checkUnsavedBuffers(root: string, relPaths: string[]): UnsavedBu
   };
 }
 
+/** Ops applied to one file together, and the file's text after them. */
+interface PatchStep {
+  ops: SourceOp[];
+  textAfter: string;
+}
+
 function computePatchedSources(
   root: string,
   revisions: Revision[],
-): { patchedByFile: Map<string, string>; existedBeforeByFile: Map<string, boolean> } {
+): {
+  patchedByFile: Map<string, string>;
+  existedBeforeByFile: Map<string, boolean>;
+  stepsByFile: Map<string, PatchStep[]>;
+} {
   const diskByFile = new Map<string, string>();
   const existedBeforeByFile = new Map<string, boolean>();
   const allOpsByFile = new Map<string, SourceOp[]>();
@@ -261,6 +278,7 @@ function computePatchedSources(
   }
 
   const patchedByFile = new Map<string, string>();
+  const stepsByFile = new Map<string, PatchStep[]>();
 
   for (const [rel, allOps] of allOpsByFile.entries()) {
     const baseText = diskByFile.get(rel)!;
@@ -268,7 +286,9 @@ function computePatchedSources(
     const allValidOnBase = allOps.every((op) => validateOp(baseText, op).ok);
     if (allValidOnBase) {
       try {
-        patchedByFile.set(rel, applyOps(baseText, allOps));
+        const patched = applyOps(baseText, allOps);
+        patchedByFile.set(rel, patched);
+        stepsByFile.set(rel, [{ ops: allOps, textAfter: patched }]);
         continue;
       } catch {
         // Fall through to sequential revision-order application.
@@ -277,11 +297,13 @@ function computePatchedSources(
 
     // Sequential topological order (supports dependent revisions targeting the same file).
     let current = baseText;
+    const steps: PatchStep[] = [];
     for (const rev of revisions) {
       const revOps = rev.sourceOps.filter((op) => toPosix(op.relPath) === rel);
       if (revOps.length === 0) continue;
       try {
         current = applyOps(current, revOps);
+        steps.push({ ops: revOps, textAfter: current });
       } catch (err) {
         throw new TransactionError(
           'OP_VALIDATION_FAILED',
@@ -290,9 +312,77 @@ function computePatchedSources(
       }
     }
     patchedByFile.set(rel, current);
+    stepsByFile.set(rel, steps);
   }
 
-  return { patchedByFile, existedBeforeByFile };
+  return { patchedByFile, existedBeforeByFile, stepsByFile };
+}
+
+/**
+ * After an accept, carry every other active revision on the changed files to its place in the
+ * new text, so suggestions can be accepted one at a time. One whose text (or insertion point)
+ * the accepted change touched, or whose passage the accept already added, becomes conflicting.
+ */
+function carryOtherRevisions(
+  root: string,
+  state: ProjectedState,
+  accepted: Revision[],
+  stepsByFile: Map<string, PatchStep[]>,
+  patchedByFile: Map<string, string>,
+): EventDraft[] {
+  const acceptedIds = new Set(accepted.map((r) => r.revisionId));
+  const textOf = (relPath: string): string | undefined => {
+    const rel = toPosix(relPath);
+    if (patchedByFile.has(rel)) return patchedByFile.get(rel);
+    const abs = resolveInsideRoot(root, rel);
+    return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined;
+  };
+  const acceptedOn = (rel: string) =>
+    accepted
+      .filter((r) => r.sourceOps.some((op) => toPosix(op.relPath) === rel))
+      .map((r) => r.revisionId)
+      .join(', ');
+  const isActive = (id: string) => {
+    const status = state.revisions.get(id)?.status;
+    return status === 'pending' || status === 'draft' || status === 'conflicting';
+  };
+  const drafts: EventDraft[] = [];
+  for (const rev of state.revisions.values()) {
+    if (acceptedIds.has(rev.revisionId)) continue;
+    if (rev.status !== 'pending' && rev.status !== 'draft') continue;
+    if (!rev.sourceOps.some((op) => stepsByFile.has(toPosix(op.relPath)))) continue;
+    // Written against the text after another active revision; checked once that is accepted.
+    if (rev.dependsOnRevisionIds.some((id) => !acceptedIds.has(id) && isActive(id))) continue;
+    let reason: string | undefined;
+    const carried: SourceOp[] = [];
+    for (const op of rev.sourceOps) {
+      const rel = toPosix(op.relPath);
+      let current: SourceOp | undefined = op;
+      for (const step of stepsByFile.get(rel) ?? []) {
+        current = current && transformOp(current, step.ops, step.textAfter);
+      }
+      if (!current) {
+        reason = `A suggestion accepted just now (${acceptedOn(rel)}) changed the same text in ${rel}.`;
+        break;
+      }
+      carried.push(current);
+    }
+    if (!reason) {
+      const fit = fitRevisionOps(carried, textOf);
+      if ('reason' in fit) {
+        reason = fit.reason;
+      } else {
+        drafts.push({
+          type: 'revision.rebased',
+          payload: { revisionId: rev.revisionId, sourceOps: fit.ops },
+        });
+      }
+    }
+    if (reason) {
+      drafts.push({ type: 'revision.conflicted', payload: { revisionId: rev.revisionId, reason } });
+    }
+  }
+  return drafts;
 }
 
 function cleanupCommittedStagedAssets(
@@ -354,19 +444,30 @@ export function acceptRevisions(
     );
   }
 
-  const state = readCurrentState(root);
-  const expandedMap = new Map<string, Revision>();
-  for (const id of revisionIds) {
-    const group = getDependencyGroup(state, id);
-    for (const rev of group) {
-      if (!expandedMap.has(rev.revisionId)) {
-        expandedMap.set(rev.revisionId, rev);
+  const expand = (): Revision[] => {
+    const state = readCurrentState(root);
+    const expandedMap = new Map<string, Revision>();
+    for (const id of revisionIds) {
+      for (const rev of getDependencyGroup(state, id)) {
+        if (!expandedMap.has(rev.revisionId)) expandedMap.set(rev.revisionId, rev);
       }
     }
-  }
-
-  const expandedRevisions = [...expandedMap.values()];
+    return [...expandedMap.values()];
+  };
+  // Check the suggestions against the files as they are now: one whose text moved follows it;
+  // one whose text, or the text around an insertion, changed is marked conflicting instead of
+  // being applied to the wrong place.
+  checkRevisionsAgainstDisk(root, {
+    relPaths: [...new Set(expand().flatMap((r) => r.sourceOps.map((op) => toPosix(op.relPath))))],
+  });
+  const expandedRevisions = expand();
   for (const rev of expandedRevisions) {
+    if (rev.status === 'conflicting') {
+      throw new TransactionError(
+        'REVISION_CONFLICTING',
+        `${rev.revisionId} is conflicting: ${rev.conflictReason ?? 'its text was changed after it was suggested.'} Nothing was changed; reject it, or suggest the change again.`,
+      );
+    }
     if (rev.status !== 'pending') {
       throw new TransactionError(
         'INVALID_REVISION_STATE',
@@ -389,7 +490,10 @@ export function acceptRevisions(
     );
   }
 
-  const { patchedByFile, existedBeforeByFile } = computePatchedSources(root, expandedRevisions);
+  const { patchedByFile, existedBeforeByFile, stepsByFile } = computePatchedSources(
+    root,
+    expandedRevisions,
+  );
 
   const assetOpsToCopy: Array<{
     kind: 'import_new' | 'replace_asset';
@@ -532,7 +636,7 @@ export function acceptRevisions(
   // Step 4: commit revision.accepted events
   transact(root, actor, (liveState) => {
     const at = new Date().toISOString();
-    return expandedIds.map((revId) => {
+    const accepted = expandedIds.map((revId) => {
       const liveRev = liveState.revisions.get(revId);
       if (!liveRev || liveRev.status !== 'pending') {
         throw new TransactionError(
@@ -550,6 +654,14 @@ export function acceptRevisions(
         },
       };
     });
+    const carried = carryOtherRevisions(
+      root,
+      liveState,
+      expandedRevisions,
+      stepsByFile,
+      patchedByFile,
+    ).map((draft) => ({ ...draft, at }));
+    return [...accepted, ...carried];
   });
 
   journal.state = 'committed';

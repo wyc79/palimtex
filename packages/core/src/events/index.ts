@@ -32,6 +32,7 @@ export type EventType =
   | 'revision.rejected'
   | 'revision.superseded'
   | 'revision.conflicted'
+  | 'revision.rebased'
   | 'session.started'
   | 'session.captured'
   | 'session.discarded'
@@ -885,6 +886,17 @@ const REDUCERS: Record<string, Reducer> = {
     const rev = state.revisions.get(revisionId);
     if (!rev) return;
     rev.status = 'conflicting';
+    rev.conflictReason =
+      typeof event.payload.reason === 'string' ? event.payload.reason : undefined;
+    rev.updatedAt = event.at;
+  },
+  // The file changed around an active revision; its ops now point where its text is.
+  'revision.rebased': (state, event) => {
+    const { revisionId, sourceOps } = event.payload;
+    if (typeof revisionId !== 'string' || !Array.isArray(sourceOps)) return;
+    const rev = state.revisions.get(revisionId);
+    if (!rev) return;
+    rev.sourceOps = sourceOps as Revision['sourceOps'];
     rev.updatedAt = event.at;
   },
   'session.started': (state, event) => {

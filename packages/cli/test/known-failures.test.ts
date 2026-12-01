@@ -1038,3 +1038,190 @@ describe('KF-#8 resumes "two canonical resumes, each with full version control; 
     ).toHaveLength(0);
   });
 });
+
+describe('KF-D1 "a stale insertion can paste text mid-sentence … suggestions whose text was already changed on disk stayed pending"', () => {
+  const FIGURE =
+    '\\begin{figure}[h]\n  \\centering\n  \\includegraphics[width=0.4\\linewidth]{figures/supp/curve_c}\n  \\caption{Queue length per hour.}\\label{fig:s-queue}\n\\end{figure}\n\n';
+  const FINDINGS = 'src/sections/findings.tex';
+  type Rev = { revisionId: string; status: string; conflictReason?: string };
+
+  /** Propose ops the way an agent does: a JSON file with offsets into the current text. */
+  function propose(
+    dir: string,
+    ops: Array<{ relPath: string; replacement: string; find?: string; after?: string }>,
+  ): string[] {
+    const sourceOps = ops.map((op) => {
+      const text = fs.readFileSync(path.join(dir, op.relPath), 'utf8');
+      if (op.after !== undefined) {
+        const at = text.indexOf(op.after) + op.after.length;
+        return {
+          relPath: op.relPath,
+          from: at,
+          to: at,
+          expectedOriginal: '',
+          replacement: op.replacement,
+          kind: 'insert',
+        };
+      }
+      const at = text.indexOf(op.find!);
+      return {
+        relPath: op.relPath,
+        from: at,
+        to: at + op.find!.length,
+        expectedOriginal: op.find!,
+        replacement: op.replacement,
+      };
+    });
+    const file = path.join(dir, 'proposal.json');
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        revisions: sourceOps.map((op) => ({ sourceOps: [op], explanation: 'x' })),
+      }),
+    );
+    return data<{ revisions: Rev[] }>(
+      cli(dir, 'revisions', 'propose', '--file', file),
+    ).revisions.map((r) => r.revisionId);
+  }
+  const accept = (dir: string, ...ids: string[]) =>
+    cli(dir, 'revisions', 'accept', ...ids, '--human-confirm');
+  const listed = (dir: string) =>
+    new Map(
+      data<{ revisions: Rev[] }>(cli(dir, 'revisions', 'list')).revisions.map((r) => [
+        r.revisionId,
+        r,
+      ]),
+    );
+  const read = (dir: string, rel: string) => fs.readFileSync(path.join(dir, rel), 'utf8');
+  const AFTER_FIRST_FIGURE = '\\label{fig:s-time}\n\\end{figure}\n\n';
+
+  it('v1: a figure insertion after text above it changed lands after the figure it follows, not mid-sentence', () => {
+    const dir = project({ init: true });
+    const [id] = propose(dir, [{ relPath: SUPP, after: AFTER_FIRST_FIGURE, replacement: FIGURE }]);
+    edit(dir, SUPP, (t) =>
+      t.replace(
+        'Assembly time per station for each layout.',
+        'Mean assembly time per station, for each of the two layouts.',
+      ),
+    );
+    data(accept(dir, id!));
+    const text = read(dir, SUPP);
+    expect(text).toContain(`${AFTER_FIRST_FIGURE}${FIGURE}\\begin{figure}[h]`);
+    expect(text).toContain('Mean assembly time per station, for each of the two layouts.}');
+    expect(text.split('fig:s-queue')).toHaveLength(2);
+  });
+
+  it('v2: a figure already added by hand at that spot is not added a second time', () => {
+    const dir = project({ init: true });
+    const [id] = propose(dir, [{ relPath: SUPP, after: AFTER_FIRST_FIGURE, replacement: FIGURE }]);
+    edit(dir, SUPP, (t) => t.replace(AFTER_FIRST_FIGURE, `${AFTER_FIRST_FIGURE}${FIGURE}`));
+    const before = read(dir, SUPP);
+    const res = accept(dir, id!);
+    expect(res.status).not.toBe(0);
+    expect(res.json.error?.message).toContain(id!);
+    expect(read(dir, SUPP)).toBe(before);
+    expect(listed(dir).get(id!)).toMatchObject({ status: 'conflicting' });
+    expect(listed(dir).get(id!)!.conflictReason).toMatch(/already/i);
+  });
+
+  it('v3: a sentence inserted after a sentence that has since been reworded is not pasted', () => {
+    const dir = project({ init: true });
+    const [id] = propose(dir, [
+      {
+        relPath: FINDINGS,
+        after: 'the slowest station (Supplementary Figure S1).',
+        replacement: ' The gain held over all shifts.',
+      },
+    ]);
+    edit(dir, FINDINGS, (t) =>
+      t.replace(
+        'The second layout shortened the slowest station (Supplementary Figure S1).',
+        'With the second layout, the slowest station got faster (Figure S1).',
+      ),
+    );
+    const before = read(dir, FINDINGS);
+    const res = accept(dir, id!);
+    expect(res.status).not.toBe(0);
+    expect(read(dir, FINDINGS)).toBe(before);
+    expect(listed(dir).get(id!)).toMatchObject({ status: 'conflicting' });
+    expect(listed(dir).get(id!)!.conflictReason).toMatch(/changed/i);
+  });
+
+  it('v4: suggestions whose text was changed on disk are listed as conflicting, with a reason, before anyone accepts', () => {
+    const dir = project({ init: true });
+    const [a, b, untouched] = propose(dir, [
+      { relPath: FINDINGS, find: 'shortened', replacement: 'cut' },
+      { relPath: SUPP, find: 'Error rate by shift.', replacement: 'Errors by shift.' },
+      { relPath: SUPP, find: 'Timing settings.', replacement: 'Timing parameters.' },
+    ]);
+    edit(dir, FINDINGS, (t) => t.replace('shortened', 'reduced'));
+    edit(dir, SUPP, (t) => t.replace('Error rate by shift.', 'Error rate for each shift.'));
+    const list = listed(dir);
+    expect([list.get(a!)?.status, list.get(b!)?.status, list.get(untouched!)?.status]).toEqual([
+      'conflicting',
+      'conflicting',
+      'pending',
+    ]);
+    expect(list.get(a!)!.conflictReason).toBeTruthy();
+    const status = data<{ counts: { revisionsPending: number; revisionsConflicting: number } }>(
+      cli(dir, 'status'),
+    );
+    expect(status.counts).toMatchObject({ revisionsPending: 1, revisionsConflicting: 2 });
+    const res = accept(dir, a!);
+    expect(res.status).not.toBe(0);
+    expect(res.json.error?.message).toMatch(/conflicting/i);
+  });
+
+  it('v5: suggestions in one file accepted one at a time all land, even after an earlier one changed the length', () => {
+    const dir = project({ init: true });
+    const [first, second, third] = propose(dir, [
+      { relPath: FINDINGS, find: 'second layout', replacement: 'second, rebalanced layout' },
+      { relPath: FINDINGS, find: 'Error rates by shift', replacement: 'Error rates per shift' },
+      { relPath: FINDINGS, after: '\\cite{beta2020}.', replacement: ' Both effects held.' },
+    ]);
+    for (const id of [first, second, third]) data(accept(dir, id!));
+    expect(read(dir, FINDINGS)).toBe(
+      '\\section{Findings}\\label{sec:findings}\nThe second, rebalanced layout shortened the slowest station (Supplementary Figure S1).\nError rates per shift are reported in Supplementary Figure S2 \\cite{beta2020}. Both effects held.\n',
+    );
+  });
+
+  it('v6: two suggestions in the same sentence, accepted one at a time from the end, both land', () => {
+    const dir = project({ init: true });
+    const [early, late] = propose(dir, [
+      { relPath: FINDINGS, find: 'second', replacement: '2nd' },
+      { relPath: FINDINGS, find: 'slowest', replacement: 'slowest single' },
+    ]);
+    data(accept(dir, late!));
+    data(accept(dir, early!));
+    expect(read(dir, FINDINGS)).toContain('The 2nd layout shortened the slowest single station');
+  });
+
+  it('v7: a suggestion on the same words as one just accepted becomes conflicting instead of staying pending', () => {
+    const dir = project({ init: true });
+    const [winner, loser] = propose(dir, [
+      { relPath: FINDINGS, find: 'shortened the slowest', replacement: 'sped up the slowest' },
+      { relPath: FINDINGS, find: 'slowest station', replacement: 'bottleneck station' },
+    ]);
+    data(accept(dir, winner!));
+    const after = listed(dir).get(loser!);
+    expect(after).toMatchObject({ status: 'conflicting' });
+    expect(after!.conflictReason).toMatch(/accepted/i);
+    expect(read(dir, FINDINGS)).toContain('sped up the slowest station');
+  });
+
+  it('v8: an edit elsewhere in the file leaves suggestions pending, and they still accept', () => {
+    const dir = project({ init: true });
+    const [id] = propose(dir, [
+      { relPath: SUPP, find: 'Timing settings.', replacement: 'Timing parameters.' },
+    ]);
+    edit(dir, SUPP, (t) =>
+      t.replace(
+        '\\section*{Supplementary Material}',
+        '\\section*{Supplementary Material and Methods}',
+      ),
+    );
+    expect(listed(dir).get(id!)).toMatchObject({ status: 'pending' });
+    data(accept(dir, id!));
+    expect(read(dir, SUPP)).toContain('\\caption{Timing parameters.}\\label{tab:s-settings}');
+  });
+});

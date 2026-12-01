@@ -11,6 +11,7 @@ import {
   partition,
   rebaseOp,
   tokenizeInline,
+  transformOp,
   validateOp,
 } from '@palimtex/core';
 
@@ -320,5 +321,70 @@ describe('LaTeX block partitioner, inline tokenizer, and SourceOp', () => {
       `[perf] partition ~250KB median=${median.toFixed(2)}ms (runs=${times.map((t) => t.toFixed(2)).join(', ')})`,
     );
     expect(median).toBeLessThan(50);
+  });
+});
+
+describe('suggestions checked against the text around them (KF-D1)', () => {
+  const text = 'Alpha beta gamma. Delta epsilon zeta. Eta theta iota.\n';
+  const at = text.indexOf(' Delta');
+  const insertion = makeOp(text, 'a.tex', at, at, ' New sentence.', 'insert');
+
+  it('an insertion is valid only where the text around it is unchanged', () => {
+    expect(validateOp(text, insertion)).toEqual({ ok: true, stale: false });
+    expect(validateOp(`Prefix words. ${text}`, insertion)).toEqual({
+      ok: false,
+      code: 'context_mismatch',
+    });
+  });
+
+  it('an insertion follows its surrounding text when that text moved', () => {
+    const moved = `Prefix words. ${text}`;
+    const r = rebaseOp(moved, insertion);
+    expect(r.status).toBe('rebased');
+    expect(applyOps(moved, [r.op!])).toBe(
+      'Prefix words. Alpha beta gamma. New sentence. Delta epsilon zeta. Eta theta iota.\n',
+    );
+    expect(validateOp(moved, r.op!).ok).toBe(true);
+  });
+
+  it('an insertion whose neighbouring words changed is a conflict, never pasted at the old offset', () => {
+    const reworded = text.replace('beta gamma.', 'beta, then gamma.');
+    expect(rebaseOp(reworded, insertion).status).toBe('conflict');
+    expect(() => applyOps(reworded, [insertion])).toThrow(OpError);
+  });
+
+  it('a short word found at its old offset after a shift is not taken for the word it targeted', () => {
+    const base = 'ab is cd is ef.';
+    const op = makeOp(base, 'a.tex', 9, 11, 'was', 'replace');
+    const shifted = `XXXXX ${base}`;
+    expect(shifted.slice(9, 11)).toBe('is');
+    expect(validateOp(shifted, op)).toEqual({ ok: false, code: 'context_mismatch' });
+    const r = rebaseOp(shifted, op);
+    expect(r.status).toBe('rebased');
+    expect(applyOps(shifted, [r.op!])).toBe('XXXXX ab is cd was ef.');
+  });
+
+  it('transformOp moves a suggestion past an accepted change and keeps it valid', () => {
+    const accepted = makeOp(text, 'a.tex', 0, 5, 'Alphabet', 'replace');
+    const zeta = text.indexOf('zeta');
+    const later = makeOp(text, 'a.tex', zeta, zeta + 4, 'eta', 'replace');
+    const after = applyOps(text, [accepted]);
+    const moved = transformOp(later, [accepted], after)!;
+    expect(after.slice(moved.from, moved.to)).toBe('zeta');
+    expect(validateOp(after, moved)).toEqual({ ok: true, stale: false });
+  });
+
+  it('transformOp keeps a suggestion a few words away valid, and refuses one on the same words', () => {
+    const b = text.indexOf('beta');
+    const accepted = makeOp(text, 'a.tex', b, b + 4, 'BETA', 'replace');
+    const nearby = makeOp(text, 'a.tex', at, at, ' Next.', 'insert');
+    const same = makeOp(text, 'a.tex', b, b + 10, 'b g', 'replace');
+    const after = applyOps(text, [accepted]);
+    expect(validateOp(after, nearby).ok).toBe(false);
+    const moved = transformOp(nearby, [accepted], after)!;
+    expect(applyOps(after, [moved])).toBe(
+      'Alpha BETA gamma. Next. Delta epsilon zeta. Eta theta iota.\n',
+    );
+    expect(transformOp(same, [accepted], after)).toBeUndefined();
   });
 });

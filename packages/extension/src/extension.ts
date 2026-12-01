@@ -24,6 +24,7 @@ import {
   findRootTexForFile,
   proposeRevisions,
   readCurrentState,
+  checkRevisionsAgainstDisk,
   reanchorComment,
   referenceExistingAsset,
   rejectRevision,
@@ -518,6 +519,18 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     }
     const bufferRegistry = this.resolveBufferRegistry(projectRoot);
     this.ensureTailer(projectRoot);
+    if (!document.isDirty) {
+      // The file may have changed while nothing was watching (another editor, git, an agent):
+      // show suggestions whose text changed as conflicting rather than pending.
+      try {
+        checkRevisionsAgainstDisk(projectRoot, {
+          relPaths: [relPath],
+          actor: { kind: 'system', name: 'vscode-extension' },
+        });
+      } catch {
+        // Opening the view never depends on this check.
+      }
+    }
 
     webviewPanel.webview.options = {
       enableScripts: true,
