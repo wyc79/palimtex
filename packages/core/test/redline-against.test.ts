@@ -15,6 +15,7 @@ import {
   type RenderPdfResult,
   TextVersionError,
   getPdfBuildStatus,
+  getSourceSnapshot,
   initProject,
   listDailyTextVersions,
   makeOp,
@@ -118,7 +119,7 @@ function listing(dir: string): string[] {
 }
 
 describe('Redline against a stored text version (decisions 1 to 3)', () => {
-  it("marks every change since the day's version, as <base>_redline_vs_<day>.pdf", () => {
+  it("marks every change since the day's version, as <base>_redline_vs_<day>.pdf", async () => {
     const dir = twoDocProject();
     recordDailyTextVersions(dir, { rootTex: SUPP, now: onDay(20) });
     const [version] = listDailyTextVersions(dir, SUPP);
@@ -134,7 +135,7 @@ describe('Redline against a stored text version (decisions 1 to 3)', () => {
       snapshotId: version!.snapshotId,
       date: '2026-11-20',
     });
-    const result = renderPdf(dir, { mode: 'redline', rootTex: SUPP, against });
+    const result = await renderPdfAsync(dir, { mode: 'redline', rootTex: SUPP, against });
     const { build, diff } = recorded(dir, result);
     expect(result).toMatchObject({ isRedline: true, against });
     expect(build).toMatchObject({ buildType: 'redline', projectRootTex: SUPP, against });
@@ -174,9 +175,9 @@ describe('Redline against a stored text version (decisions 1 to 3)', () => {
 });
 
 describe('Redline against a past build (decisions 1 to 3)', () => {
-  it("compares with the build's snapshot; an ordinary Redline stays the latest and unchanged", () => {
+  it("compares with the build's snapshot; an ordinary Redline stays the latest and unchanged", async () => {
     const dir = twoDocProject();
-    const original = renderPdf(dir, { mode: 'canonical', rootTex: MAIN });
+    const original = await renderPdfAsync(dir, { mode: 'canonical', rootTex: MAIN });
     expect(original.ok, original.logTail).toBe(true);
     reviseBothDocuments(dir);
 
@@ -203,7 +204,7 @@ describe('Redline against a past build (decisions 1 to 3)', () => {
         },
       ],
     });
-    const ordinary = renderPdf(dir, { mode: 'redline', rootTex: MAIN });
+    const ordinary = await renderPdfAsync(dir, { mode: 'redline', rootTex: MAIN });
     const ordinaryRecord = recorded(dir, ordinary);
     expect(ordinaryRecord.build.against).toBeUndefined();
     expect(ordinaryRecord.diff).toMatch(/\\DIFadd\{busiest/);
@@ -220,6 +221,7 @@ describe('Redline against a past build (decisions 1 to 3)', () => {
       buildId: original.buildId,
       snapshotId: original.sourceSnapshotId,
     });
+    // The CLI's synchronous render.
     const result = renderPdf(dir, { mode: 'redline', rootTex: MAIN, against });
     const { build, diff } = recorded(dir, result);
     expect(build.against).toEqual(against);
@@ -249,15 +251,15 @@ describe('Redline against a past build (decisions 1 to 3)', () => {
     expect(topLevelPdfs(dir)).toHaveLength(3);
   }, 240_000);
 
-  it('refuses a Redline build, a build of another document and an unknown build', () => {
+  it('refuses a Redline build, a build of another document and an unknown build', async () => {
     const dir = twoDocProject();
-    const supplement = renderPdf(dir, { mode: 'canonical', rootTex: SUPP });
+    const supplement = await renderPdfAsync(dir, { mode: 'canonical', rootTex: SUPP });
     expect(supplement.ok, supplement.logTail).toBe(true);
     expect(() => resolveRedlineAgainst(dir, MAIN, supplement.buildId!)).toThrow(
       /not a build of src\/article\.tex/,
     );
     expect(() => resolveRedlineAgainst(dir, MAIN, 'BLD-999999')).toThrow(TextVersionError);
-    const redline = renderPdf(dir, {
+    const redline = await renderPdfAsync(dir, {
       mode: 'redline',
       rootTex: SUPP,
       against: resolveRedlineAgainst(dir, SUPP, supplement.buildId!),
@@ -283,6 +285,7 @@ describe('Redline against an old submission folder or .tex file (decisions 1 to 
       rootTex: MAIN,
       against: mainAgainst,
     });
+    // And the CLI's synchronous render.
     const supp = renderPdf(dir, {
       mode: 'redline',
       rootTex: SUPP,
@@ -295,13 +298,17 @@ describe('Redline against an old submission folder or .tex file (decisions 1 to 
     expect(suppRecord.diff).toMatch(/\\DIFadd(FL)?\{and line/);
     expect(suppRecord.diff).not.toMatch(/spread/);
     expect(suppRecord.build.against).toEqual({ kind: 'path', label: 'submitted-v1', path: sent });
+    // Only the copy's TeX, bib and style files are read: none of its figures is stored.
+    expect(
+      getSourceSnapshot(dir, suppRecord.build.canonicalParentSnapshotId!)?.binaryFiles ?? [],
+    ).toEqual([]);
     expect(topLevelPdfs(dir)).toEqual([
       'article_redline_vs_submitted-v1.pdf',
       'supplement_redline_vs_submitted-v1.pdf',
     ]);
   }, 240_000);
 
-  it('maps by relative path in a copy of the whole project, recorded relative when inside it', () => {
+  it('maps by relative path in a copy of the whole project, recorded relative when inside it', async () => {
     const dir = twoDocProject();
     // An older copy of the whole project kept inside it (its documents under src/).
     const kept = path.join(dir, 'as-sent');
@@ -314,14 +321,14 @@ describe('Redline against an old submission folder or .tex file (decisions 1 to 
     expect(against).toEqual({ kind: 'path', label: 'as-sent', path: kept });
     const { build, diff } = recorded(
       dir,
-      renderPdf(dir, { mode: 'redline', rootTex: SUPP, against }),
+      await renderPdfAsync(dir, { mode: 'redline', rootTex: SUPP, against }),
     );
     expect(diff).toMatch(/\\DIFadd(FL)?\{and line/);
     expect(build.against).toEqual({ kind: 'path', label: 'as-sent', path: 'as-sent' });
     // The main text maps to as-sent/src/article.tex (its relative path), not the decoy.
     const mainDiff = recorded(
       dir,
-      renderPdf(dir, {
+      await renderPdfAsync(dir, {
         mode: 'redline',
         rootTex: MAIN,
         against: resolveRedlineAgainst(dir, MAIN, kept),
@@ -331,7 +338,7 @@ describe('Redline against an old submission folder or .tex file (decisions 1 to 
     expect(mainDiff).not.toMatch(/decoy/);
   }, 240_000);
 
-  it('compares with a .tex file of another name, labelled by the file (or its folder)', () => {
+  it('compares with a .tex file of another name, labelled by the file (or its folder)', async () => {
     const dir = twoDocProject();
     const sent = path.join(tempDir('palimtex-sent-'), 'journal-copy');
     fs.cpSync(path.join(dir, 'src'), sent, { recursive: true });
@@ -346,7 +353,10 @@ describe('Redline against an old submission folder or .tex file (decisions 1 to 
     expect(resolveRedlineAgainst(dir, SUPP, path.join(sent, 'supplement.tex')).label).toBe(
       'journal-copy',
     );
-    const { diff } = recorded(dir, renderPdf(dir, { mode: 'redline', rootTex: MAIN, against }));
+    const { diff } = recorded(
+      dir,
+      await renderPdfAsync(dir, { mode: 'redline', rootTex: MAIN, against }),
+    );
     expect(diff).toMatch(/\\DIFdel\{balance/);
     expect(diff).toMatch(/\\DIFadd\{spread/);
     expect(diff).not.toMatch(/Supplementary Material/);
@@ -395,6 +405,7 @@ describe('Redline against a git commit or tag (decisions 1 to 3)', () => {
       rootTex: MAIN,
       against: mainAgainst,
     });
+    // And the CLI's synchronous render.
     const supp = renderPdf(dir, {
       mode: 'redline',
       rootTex: SUPP,
@@ -457,6 +468,7 @@ describe('reference lists in a Redline against an earlier version (decision 5)',
       path.join(dir, 'src', 'refs.bib'),
       '\n@article{delta2022,\n  title = {Station Layouts Revisited},\n  author = {Delta, Dee},\n  journal = {Widget Review},\n  year = {2022}\n}\n',
     );
+    // (The CLI's synchronous render.)
     const result = renderPdf(dir, {
       mode: 'redline',
       rootTex: MAIN,
@@ -471,13 +483,38 @@ describe('reference lists in a Redline against an earlier version (decision 5)',
     expect(result.warningsSummary ?? '').not.toMatch(/reference list/i);
   }, 240_000);
 
-  it('says so, and flattens neither side, when one side cannot make its list', () => {
+  it('leaves a biblatex list unmarked, and says so', async () => {
+    const dir = tempDir('palimtex-biblatex-');
+    fs.writeFileSync(
+      path.join(dir, 'refs.bib'),
+      '@article{alpha2019,\n  title = {Balancing Assembly Lines},\n  author = {Alpha, Ann},\n  journal = {Journal of Widgets},\n  year = {2019}\n}\n\n@article{beta2020,\n  title = {Shift Effects on Assembly Errors},\n  author = {Beta, Bo},\n  journal = {Widget Letters},\n  year = {2020}\n}\n',
+    );
+    const paper = (cites: string) =>
+      `\\documentclass{article}\n\\usepackage{biblatex}\n\\addbibresource{refs.bib}\n\\begin{document}\nStations are balanced \\cite{${cites}}.\n\\printbibliography\n\\end{document}\n`;
+    fs.writeFileSync(path.join(dir, 'paper.tex'), paper('alpha2019'));
+    initProject(dir, { rootTex: 'paper.tex' });
+    recordDailyTextVersions(dir, { rootTex: 'paper.tex', now: onDay(20) });
+    fs.writeFileSync(path.join(dir, 'paper.tex'), paper('alpha2019,beta2020'));
+    const result = await renderPdfAsync(dir, {
+      mode: 'redline',
+      rootTex: 'paper.tex',
+      against: resolveRedlineAgainst(dir, 'paper.tex', '2026-11-20'),
+    });
+    const { diff } = recorded(dir, result);
+    // The citation's change is marked; the list itself is biblatex's, unmarked.
+    expect(diff).toMatch(/\\DIFadd\{\\mbox\{%DIFAUXCMD\s*\\cite\{alpha2019,beta2020\}/);
+    expect(diff).toContain('\\printbibliography');
+    expect(diff).not.toContain('\\bibitem');
+    expect(result.warningsSummary).toMatch(/biblatex.*unmarked/is);
+  }, 240_000);
+
+  it('says so, and flattens neither side, when one side cannot make its list', async () => {
     const dir = twoDocProject();
     const sent = path.join(tempDir('palimtex-sent-'), 'no-bib');
     fs.cpSync(path.join(dir, 'src'), sent, { recursive: true });
     fs.rmSync(path.join(sent, 'refs.bib'));
     reviseBothDocuments(dir);
-    const result = renderPdf(dir, {
+    const result = await renderPdfAsync(dir, {
       mode: 'redline',
       rootTex: MAIN,
       against: resolveRedlineAgainst(dir, MAIN, sent),

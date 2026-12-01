@@ -239,6 +239,7 @@ vi.mock('vscode', () => {
 });
 
 import { activate } from '../src/extension.js';
+import { redlineAgainstChoices } from '../src/redline-against.js';
 import { PalimtexPdfViewManager } from '../src/pdf-view.js';
 import { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
 
@@ -1091,5 +1092,40 @@ describe('PalimTeX: Redline Against Earlier Version… (B)', () => {
       rootTex: 'supplement.tex',
       against: { kind: 'path', label: 'as-sent', path: sent },
     });
+  });
+
+  it('lists the stored versions, then Original and Proposed builds (no Redline), then a folder or file', () => {
+    const row = { bytes: 1, files: 1, figures: 0, figuresChanged: null };
+    const build = (
+      buildId: string,
+      buildType: 'canonical' | 'proposed' | 'redline',
+      at: string,
+    ) => ({
+      ...row,
+      buildId,
+      buildType,
+      publishedAt: at,
+      snapshotId: `SRC-${buildId}`,
+      available: true,
+    });
+    const choices = redlineAgainstChoices({
+      rootTex: 'main.tex',
+      dailyVersions: [
+        { ...row, date: '2026-11-22', savedAt: '', snapshotId: 'SRC-b', available: true },
+        { ...row, date: '2026-11-20', savedAt: '', snapshotId: 'SRC-a', available: false },
+      ],
+      builds: [
+        build('BLD-000003', 'redline', '2026-11-30T10:00:00.000Z'),
+        build('BLD-000002', 'proposed', '2026-11-29T09:30:00.000Z'),
+        build('BLD-000001', 'canonical', '2026-11-28T08:15:00.000Z'),
+        { ...build('BLD-000000', 'canonical', '2026-11-27T08:15:00.000Z'), available: false },
+      ],
+    });
+    expect(choices.map((choice) => [choice.label, choice.description, choice.against])).toEqual([
+      ['2026-11-22', 'Daily text version', '2026-11-22'],
+      ['BLD-000002', 'Proposed PDF built 2026-11-29 09:30 UTC', 'BLD-000002'],
+      ['BLD-000001', 'Original PDF built 2026-11-28 08:15 UTC', 'BLD-000001'],
+      ['Choose folder or file…', 'An earlier copy: its folder or its .tex file', undefined],
+    ]);
   });
 });
