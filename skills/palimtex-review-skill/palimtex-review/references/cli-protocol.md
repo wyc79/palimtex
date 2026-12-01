@@ -24,6 +24,10 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
   - Other actions: `--add --page <n> --rect x,y,w,h [--kind highlight|note] [--quote "..."] --body "..."`, `--edit <id> --body`, `--resolve <id>`, `--reopen <id>`, `--delete <id>`.
   - Pass `--expect-sha <sha256>` from your last listing so a file changed by another app is never overwritten (`PDF_CHANGED`). Signed PDFs are refused (`PDF_SIGNED`).
   - Each save keeps one backup of the previous file.
+- **PDF archive:**
+  - `palimtex pdf archive status` shows the keep rules and what cleanup would remove.
+  - `palimtex pdf archive configure [--recent <n>] [--daily-days <n>] [--cleanup automatic|manual]` changes them. `automatic` (the default) removes unprotected archived PDFs after each render.
+  - Builds of identical sources count as one version, and only the newest copy is kept.
 - **History & Progressive Context:**
   - `palimtex history search "<query>"` (includes rejected revisions by default; pass `--no-rejected` to exclude them)
   - `palimtex history get <id>`

@@ -65,6 +65,11 @@ export const DEFAULT_RENDER_DIR = 'palimtex/rendered';
 export interface ArchiveRetentionSettings {
   recentBuilds: number;
   dailyCanonicalDays: number;
+  /**
+   * `automatic`: after each successful render, archived PDFs the keep rules no longer protect
+   * are removed. `manual`: only when Clean Up Archive (or `pdf archive cleanup`) runs.
+   */
+  cleanup: 'automatic' | 'manual';
 }
 
 export interface HistorySearchSettings {
@@ -85,6 +90,7 @@ export interface ReviewContextSettings {
 const DEFAULT_RETENTION: ArchiveRetentionSettings = {
   recentBuilds: 10,
   dailyCanonicalDays: 30,
+  cleanup: 'automatic',
 };
 
 const DEFAULT_SEARCH: HistorySearchSettings = {

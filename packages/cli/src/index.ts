@@ -1561,7 +1561,11 @@ export function createProgram(): Command {
     .description('Update PDF archive retention settings')
     .option('--recent <count>', 'Recent successful builds retained per stream')
     .option('--daily-days <count>', 'UTC days retaining one daily canonical build')
-    .action((opts: { recent?: string; dailyDays?: string }) =>
+    .option(
+      '--cleanup <mode>',
+      'automatic (remove unprotected archived PDFs after each render) or manual',
+    )
+    .action((opts: { recent?: string; dailyDays?: string; cleanup?: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         const parseCount = (value: string | undefined, label: string): number | undefined => {
@@ -1572,9 +1576,17 @@ export function createProgram(): Command {
           }
           return parsed;
         };
+        if (
+          opts.cleanup !== undefined &&
+          opts.cleanup !== 'automatic' &&
+          opts.cleanup !== 'manual'
+        ) {
+          throw new CliError('INVALID_RETENTION', '--cleanup must be automatic or manual');
+        }
         return updatePdfArchiveSettings(root, {
           recentBuilds: parseCount(opts.recent, '--recent'),
           dailyCanonicalDays: parseCount(opts.dailyDays, '--daily-days'),
+          ...(opts.cleanup ? { cleanup: opts.cleanup } : {}),
         });
       }),
     );

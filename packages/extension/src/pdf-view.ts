@@ -21,7 +21,6 @@ import {
   detectOverlappingComments,
   detectRevisionConflicts,
   editComment,
-  ensureProjectIdentity,
   eventsChangeProposedPdf,
   findProjectRoot,
   getPdfBuildStatus,
@@ -58,7 +57,7 @@ import {
   resolveSourceOffsetsToPdfBoxes,
   setPdfBuildPinned,
   sha256,
-  updatePdfArchiveSettings,
+  renderPdfAsync,
 } from '@palimtex/core';
 import type {
   PdfHistoryBuild,
@@ -78,6 +77,7 @@ import { runBulkReview } from './bulk-review.js';
 import { resolvePdfOverlaysForState } from './pdf-overlays.js';
 import { notesToComments, notesToOverlays } from './pdf-reader-mode.js';
 import { confirmBulkReview, startDictation } from './review-prompts.js';
+import { syncArchiveSettings } from './archive-settings.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
 
 export interface PdfViewHostCallbacks {
@@ -189,7 +189,10 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   private readonly projectPanels = new Map<string, ManagedPdfPanel>();
   private readonly customPanels = new Set<ManagedPdfPanel>();
   private readonly overlayCache = new Map<string, ResolvedPdfTarget | null>();
-  readonly buildManager = new ShadowBuildManager();
+  readonly buildManager = new ShadowBuildManager((projectRoot, opts) => {
+    syncArchiveSettings(projectRoot);
+    return renderPdfAsync(projectRoot, opts);
+  });
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -872,29 +875,9 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   }
 
   /** Explicitly set VS Code retention settings override the project config; others keep it. */
-  private applyArchiveSettings(projectRoot: string): {
-    recentBuilds: number;
-    dailyCanonicalDays: number;
-  } {
-    const cfg = vscode.workspace.getConfiguration('palimtex');
-    const explicit = (key: string): number | undefined => {
-      const inspected = cfg.inspect<number>(key);
-      return inspected?.workspaceFolderValue ?? inspected?.workspaceValue ?? inspected?.globalValue;
-    };
-    const recentBuilds = explicit('pdfArchiveRecentBuilds');
-    const dailyCanonicalDays = explicit('pdfArchiveDailyCanonicalDays');
-    if (recentBuilds !== undefined || dailyCanonicalDays !== undefined) {
-      return updatePdfArchiveSettings(projectRoot, {
-        ...(recentBuilds !== undefined ? { recentBuilds } : {}),
-        ...(dailyCanonicalDays !== undefined ? { dailyCanonicalDays } : {}),
-      });
-    }
-    return ensureProjectIdentity(projectRoot).retention!;
-  }
-
   private async cleanupArchivePrompt(entry: ManagedPdfPanel, actor: EventActor): Promise<void> {
     const root = entry.projectRoot;
-    const retention = this.applyArchiveSettings(root);
+    const retention = syncArchiveSettings(root);
     const plan = planPdfArchiveCleanup(root);
     if (plan.eligibleBuilds.length === 0) {
       void vscode.window.showInformationMessage(
@@ -907,7 +890,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       {
         modal: true,
         detail:
-          `Kept: the latest and ${retention.recentBuilds} most recent builds per root and mode, ` +
+          `Kept: the latest and ${retention.recentBuilds} most recent versions per root and mode ` +
+          '(identical rebuilds count as one), ' +
           `one Original build per day for ${retention.dailyCanonicalDays} days, pinned builds, ` +
           'builds open in a viewer, and builds linked to comments, highlights, or revisions. ' +
           'Removed builds stay in history; their PDFs are deleted from the render folder archive ' +

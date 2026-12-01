@@ -29,7 +29,7 @@ The browser scenarios need Chrome, or `CHROME_PATH` set to one. Without it they 
 |---|---|---|---|
 | O1 | "ECANCELED: operation canceled, copyfile '…/backup…/…tex' -> '…/palimtex/build/…'" | Old backup `.tex` (original). The same with `EDEADLK`. A placeholder nested deeper. An unused `.bib`. An unused image. Rendering the other document. `verify --compile` reports a warning. A placeholder the document needs is named as making the PDF incomplete. | core KF-O1 v1–v8; `render-cloud-placeholders.test.ts` |
 | O2 | "the 'organize rendered pdf' option never shows up" | Choosing the current render folder again organizes it, or says it is already organized. | `packages/extension/test/render-folder.test.ts` |
-| O3 | "still no archive folder in the rendered folder" | Two renders: latest copy on top and both versions under `archive/<date>/`. The supplement gets its own latest copy and archive entry. | core KF-O3 v1–v2 |
+| O3 | "still no archive folder in the rendered folder" | Two renders of different text: latest copy on top and both versions under `archive/<date>/`. The supplement gets its own latest copy and archive entry. Rendering the same text again keeps one archived copy (2026-12-01: identical builds count as one version). | core KF-O3 v1–v3 |
 | O4 | "redline pdf should only render iff there are redline changes in docview" | No suggestions. A suggestion in the main text's section file only. A suggestion in the supplement only. A no-op suggestion. | core KF-O4 v1–v4 |
 
 ## Fixed: 2026-11-30 reports

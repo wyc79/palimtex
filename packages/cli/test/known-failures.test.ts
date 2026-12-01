@@ -927,6 +927,7 @@ describe('KF-#8 resumes "two canonical resumes, each with full version control; 
   it('v3: each canonical resume keeps its own versions and latest copy', () => {
     const dir = resumes();
     render(dir, A);
+    edit(dir, A, (t) => t.replace('\\end{document}', '% second version\n\\end{document}'));
     render(dir, A);
     render(dir, B);
     expect(history(dir, A).map((b) => b.build.rootTex)).toEqual([A, A]);
@@ -1005,6 +1006,7 @@ describe('KF-#8 resumes "two canonical resumes, each with full version control; 
   it('v6: archive retention counts each resume separately', () => {
     const dir = resumes();
     render(dir, A);
+    edit(dir, A, (t) => t.replace('\\end{document}', '% second version\n\\end{document}'));
     render(dir, A);
     render(dir, B);
     data(cli(dir, 'pdf', 'archive', 'configure', '--recent', '1', '--daily-days', '0'));

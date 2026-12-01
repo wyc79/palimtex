@@ -11,7 +11,7 @@ import {
   readEvents,
   verifyChain,
 } from '../events/index.js';
-import { publishPdfBuild } from '../pdf/archive.js';
+import { cleanupPdfArchive, planPdfArchiveCleanup, publishPdfBuild } from '../pdf/archive.js';
 import {
   activeProposalRevisions,
   applyRevisionsToFileText,
@@ -29,6 +29,7 @@ import {
   type TexGraph,
   buildTexGraph,
   discoverRootTex,
+  ensureProjectIdentity,
   stripComments,
 } from '../project/index.js';
 import {
@@ -163,6 +164,8 @@ export interface RenderPdfResult {
   isRedline?: boolean;
   /** Redline skipped: no pending changes, so it would match the Original. */
   noRedlineChanges?: boolean;
+  /** Archived PDFs removed after this render (automatic cleanup mode), when any were. */
+  archiveCleanup?: { removedBuildIds: string[]; removedBytes: number };
 }
 
 const IMAGE_EXTS = ['', '.png', '.pdf', '.jpg', '.jpeg', '.eps'];
@@ -1747,6 +1750,7 @@ function finalizeRenderResult(
         }
       | undefined;
     let archiveFailure: string | undefined;
+    let archiveCleanup: RenderPdfResult['archiveCleanup'];
     if (job.publishArchive && exitCode === 0) {
       try {
         const targetTex = job.isRedline ? 'diff.tex' : job.rootTex;
@@ -1820,6 +1824,14 @@ function finalizeRenderResult(
         archiveFailure = `Managed PDF publication failed: ${error instanceof Error ? error.message : String(error)}`;
         warningsSummary = archiveFailure;
       }
+      if (archiveRecord) {
+        try {
+          archiveCleanup = cleanUpArchiveAfterRender(job.projectRoot, job.actor);
+        } catch (error) {
+          const note = `Archive cleanup skipped: ${error instanceof Error ? error.message : String(error)}`;
+          warningsSummary = warningsSummary ? `${warningsSummary}\n${note}` : note;
+        }
+      }
     }
     let pdfPath = job.finalPdfPath;
     let synctexPath = hasSynctex ? job.finalSynctexPath : undefined;
@@ -1846,6 +1858,7 @@ function finalizeRenderResult(
         archiveRecord?.archivedSynctexPath ?? (hasSynctex ? job.compiledSynctexPath : undefined);
     }
     return {
+      ...(archiveCleanup ? { archiveCleanup } : {}),
       ok: archiveFailure === undefined,
       hasWarnings: hasWarnings || archiveFailure !== undefined,
       compileRoot: job.compileRoot,
@@ -1919,6 +1932,22 @@ function noRedlineChangesResult(job: PreparedRenderJob): RenderPdfResult {
     isRedline: true,
     noRedlineChanges: true,
   };
+}
+
+/**
+ * In automatic cleanup mode, remove archived PDFs the keep rules no longer protect (e.g. older
+ * identical copies). Returns what was removed, if anything.
+ */
+function cleanUpArchiveAfterRender(
+  projectRoot: string,
+  actor: EventActor,
+): RenderPdfResult['archiveCleanup'] {
+  if (ensureProjectIdentity(projectRoot).retention!.cleanup !== 'automatic') return undefined;
+  if (planPdfArchiveCleanup(projectRoot).eligibleBuilds.length === 0) return undefined;
+  const result = cleanupPdfArchive(projectRoot, actor);
+  return result.removedBuildIds.length > 0
+    ? { removedBuildIds: result.removedBuildIds, removedBytes: result.removedBytes }
+    : undefined;
 }
 
 /**

@@ -19,6 +19,7 @@ import {
   nextId,
   pdfBuildStreamKey,
   planPdfArchiveCleanup,
+  renderPdf,
   proposeRevisions,
   publishPdfBuild,
   projectState,
@@ -419,6 +420,9 @@ describe('PDF archive retention, protection, and availability', () => {
   it('keeps one daily canonical build and reports forced protected-build impact', () => {
     const root = makeProject();
     updatePdfArchiveSettings(root, { recentBuilds: 0, dailyCanonicalDays: 3 });
+    // Each build has its own text (identical builds would count as one version).
+    let edits = 0;
+    const edit = () => fs.appendFileSync(path.join(root, 'main.tex'), `% edit ${(edits += 1)}\n`);
     const tooOld = publish(
       root,
       'canonical',
@@ -426,8 +430,11 @@ describe('PDF archive retention, protection, and availability', () => {
       'main.tex',
       '2026-11-27T21:00:00.000Z',
     );
+    edit();
     const early = publish(root, 'canonical', 'daily-early', 'main.tex', '2026-11-29T01:00:00.000Z');
+    edit();
     const daily = publish(root, 'canonical', 'daily-late', 'main.tex', '2026-11-29T12:00:00.000Z');
+    edit();
     publish(root, 'canonical', 'daily-latest', 'main.tex', '2026-11-30T12:00:00.000Z');
     const plan = planPdfArchiveCleanup(root, { now: '2026-11-30T20:00:00.000Z' });
     expect(plan.eligibleBuilds.map((item) => item.buildId)).toEqual([
@@ -827,6 +834,85 @@ describe('PDF archive retention, protection, and availability', () => {
     expect(getPdfBuildStatus(root, pinned.buildId).artifactAvailability).toBe('corrupt');
     expect(getPdfBuildStatus(root, older.buildId).annotationCount).toBe(1);
   });
+});
+
+describe('identical builds count as one version (2026-12-01 request)', () => {
+  const at = (day: number, hour = 12) =>
+    `2026-11-${String(day).padStart(2, '0')}T${String(hour).padStart(2, '0')}:00:00.000Z`;
+  const eligible = (root: string, now = '2026-11-30T23:00:00.000Z') =>
+    planPdfArchiveCleanup(root, { now }).eligibleBuilds.map((item) => item.buildId);
+  const write = (root: string, text: string) =>
+    fs.writeFileSync(
+      path.join(root, 'main.tex'),
+      `\\documentclass{article}\n\\begin{document}\n${text}\n\\end{document}\n`,
+    );
+
+  it('older builds of the same text are not kept as recent versions; the newest copy is', () => {
+    const root = makeProject();
+    updatePdfArchiveSettings(root, { recentBuilds: 10, dailyCanonicalDays: 0 });
+    const copies = [1, 2, 3].map((n) => publish(root, 'proposed', `copy-${n}`, 'main.tex', at(n)));
+    expect(eligible(root)).toEqual([copies[0]!.buildId, copies[1]!.buildId]);
+  });
+
+  it('counts distinct versions toward the recent limit, skipping copies', () => {
+    const root = makeProject();
+    updatePdfArchiveSettings(root, { recentBuilds: 3, dailyCanonicalDays: 0 });
+    write(root, 'Text one.');
+    const a = publish(root, 'canonical', 'a', 'main.tex', at(1));
+    write(root, 'Text two.');
+    const b = publish(root, 'canonical', 'b', 'main.tex', at(2));
+    publish(root, 'canonical', 'c', 'main.tex', at(3));
+    write(root, 'Text three.');
+    publish(root, 'canonical', 'd', 'main.tex', at(4));
+    // Versions, newest first: three (d), two (c; b is its copy), one (a).
+    expect(eligible(root)).toEqual([b.buildId]);
+    expect(eligible(root)).not.toContain(a.buildId);
+  });
+
+  it("keeps one Original per day as the day's text, stored once when days are identical", () => {
+    const root = makeProject();
+    updatePdfArchiveSettings(root, { recentBuilds: 1, dailyCanonicalDays: 30 });
+    write(root, 'Same text.');
+    const monday = publish(root, 'canonical', 'monday', 'main.tex', at(24));
+    const tuesday = publish(root, 'canonical', 'tuesday', 'main.tex', at(25));
+    write(root, 'Changed text.');
+    publish(root, 'canonical', 'wednesday', 'main.tex', at(26));
+    expect(eligible(root)).toEqual([monday.buildId]);
+    expect(eligible(root)).not.toContain(tuesday.buildId);
+  });
+});
+
+describe('archive cleanup mode (2026-12-01 request)', () => {
+  it('is automatic by default and can be switched to manual', () => {
+    const root = makeProject();
+    expect(ensureProjectIdentity(root).retention!.cleanup).toBe('automatic');
+    expect(updatePdfArchiveSettings(root, { cleanup: 'manual' })).toMatchObject({
+      cleanup: 'manual',
+      recentBuilds: 10,
+    });
+    expect(ensureProjectIdentity(root).retention!.cleanup).toBe('manual');
+    expect(() => updatePdfArchiveSettings(root, { cleanup: 'sometimes' as 'manual' })).toThrow(
+      /automatic or manual/,
+    );
+  });
+
+  it('in automatic mode a render removes the older identical builds; in manual mode it keeps them', () => {
+    const root = makeProject();
+    const first = renderPdf(root, { mode: 'canonical' });
+    const second = renderPdf(root, { mode: 'canonical' });
+    expect([first.ok, second.ok]).toEqual([true, true]);
+    expect(second.archiveCleanup?.removedBuildIds).toEqual([first.buildId]);
+    expect(listPdfBuilds(root).find((b) => b.buildId === first.buildId)!.artifactLifecycle).toBe(
+      'removed',
+    );
+
+    updatePdfArchiveSettings(root, { cleanup: 'manual' });
+    const third = renderPdf(root, { mode: 'canonical' });
+    expect(third.archiveCleanup).toBeUndefined();
+    expect(planPdfArchiveCleanup(root).eligibleBuilds.map((item) => item.buildId)).toEqual([
+      second.buildId,
+    ]);
+  }, 120000);
 });
 
 describe('event-native PDF archive publication', () => {
