@@ -340,13 +340,28 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   popover.append(popHeader, popQuote, popTextarea, popCommentActions, popReplaceSection);
 
-  // Minimal PDF context menu (only "Add Comment Here")
+  // PDF context menu (the native webview menu is replaced on pages)
   const contextMenu = document.createElement('div');
   contextMenu.className = 'ptx-pdf-context-menu';
+  function addContextMenuItem(label: string, onClick: () => void): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = label;
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      onClick();
+    });
+    contextMenu.appendChild(btn);
+    return btn;
+  }
   const ctxAddCommentBtn = document.createElement('button');
   ctxAddCommentBtn.type = 'button';
   ctxAddCommentBtn.textContent = 'Add Comment Here';
   contextMenu.appendChild(ctxAddCommentBtn);
+  addContextMenuItem('Find…', () => {
+    hideContextMenu();
+    transport.postMessage({ type: 'pdf.find' });
+  });
 
   let pendingContextTarget: {
     clientX: number;
@@ -367,7 +382,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     pendingContextTarget = { clientX, clientY, sel };
     contextMenu.style.display = 'flex';
     const left = Math.min(window.innerWidth - 170, Math.max(8, clientX));
-    const top = Math.min(window.innerHeight - 44, Math.max(8, clientY));
+    const top = Math.min(window.innerHeight - contextMenu.offsetHeight - 8, Math.max(8, clientY));
     contextMenu.style.left = `${left}px`;
     contextMenu.style.top = `${top}px`;
   }

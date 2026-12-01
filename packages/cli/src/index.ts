@@ -28,6 +28,7 @@ import {
   checkUnsavedBuffers,
   completeRound,
   consolidateNestedPalimtex,
+  discoverRootTex,
   createComment,
   detectOverlappingComments,
   detectRevisionConflicts,
@@ -395,10 +396,19 @@ export function createProgram(): Command {
           ),
         ];
         const unsavedBuffers = checkUnsavedBuffers(root, touchedFiles);
+        // config.json is the source of truth; the init event is only history (and the
+        // extension sets projects up without one).
+        let rootTex: string | null = state.rootTex ?? null;
+        try {
+          rootTex = discoverRootTex(root).rootTex;
+        } catch {
+          // Keep the recorded root when discovery cannot decide.
+        }
 
         return {
           rootDir: root,
-          rootTex: state.rootTex ?? null,
+          rootTex,
+          rootTexExists: rootTex !== null && fs.existsSync(path.join(root, rootTex)),
           activeRoundId: state.activeRoundId ?? null,
           chainValid: chain.ok,
           truncatedTail,
@@ -894,6 +904,7 @@ export function createProgram(): Command {
     .option('--batch-name <name>', 'Custom RevisionBatch name')
     .option('--instruction <text>', 'Instruction note recorded on captured batch')
     .option('--round <id>', 'Target round ID')
+    .option('--comment <ids>', 'Comma-separated comment IDs this capture answers')
     .option('--agent <name>', 'Agent name', 'agent')
     .action(
       (
@@ -903,16 +914,22 @@ export function createProgram(): Command {
           batchName?: string;
           instruction?: string;
           round?: string;
+          comment?: string;
           agent: string;
         },
       ) =>
         runAction(() => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
+          const commentIds = (opts.comment ?? '')
+            .split(',')
+            .map((value) => value.trim())
+            .filter(Boolean);
           return captureSession(root, { kind: 'agent', name: opts.agent }, id, {
             incremental: opts.incremental,
             batchName: opts.batchName,
             instruction: opts.instruction,
             roundId: opts.round,
+            ...(commentIds.length > 0 ? { commentIds } : {}),
           });
         }),
     );

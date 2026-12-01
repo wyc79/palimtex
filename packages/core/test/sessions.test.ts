@@ -7,6 +7,7 @@ import {
   SessionError,
   acceptRevisions,
   captureSession,
+  createComment,
   discardSession,
   getSessionStatus,
   initProject,
@@ -177,5 +178,29 @@ describe('isolated agent editing staging sessions (T1.7)', () => {
     expect(fs.existsSync(stagingDir)).toBe(false);
     expect(readCurrentState(dir).batches.size).toBe(2);
     expect(() => getSessionStatus(dir, session.sessionId)).toThrowError(SessionError);
+  });
+
+  it('links captured revisions to the comments they answer (P10)', () => {
+    const dir = copyBasicPaper();
+    const human = { kind: 'human' as const, name: 'alice' };
+    const agent = { kind: 'agent' as const, name: 'codex' };
+    const comment = createComment(dir, human, {
+      body: 'Tighten the conclusion.',
+      anchor: { relPath: 'sections/conclusion.tex', from: 0, to: 10 },
+    });
+
+    const { session, stagingDir } = startSession(dir, agent, { name: 'answer-comment' });
+    fs.appendFileSync(path.join(stagingDir, 'sections', 'conclusion.tex'), '\nShorter.\n');
+    expect(() =>
+      captureSession(dir, agent, session.sessionId, { commentIds: ['C-missing'] }),
+    ).toThrow(/Referenced comment not found: C-missing/);
+
+    const captured = captureSession(dir, agent, session.sessionId, {
+      commentIds: [comment.commentId],
+    });
+    expect(captured.revisions[0]!.commentIds).toEqual([comment.commentId]);
+    expect(readCurrentState(dir).comments.get(comment.commentId)!.linkedRevisionIds).toEqual([
+      captured.revisions[0]!.revisionId,
+    ]);
   });
 });

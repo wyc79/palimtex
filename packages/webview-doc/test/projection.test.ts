@@ -306,3 +306,43 @@ describe('ProseMirror schema and lossless LaTeX projection (T2.2)', () => {
     );
   });
 });
+
+describe('LaTeX tie (~) in Document View (#3)', () => {
+  const source = 'See Section~\\ref{sec:a} and Table~2.\n';
+
+  it('shows each ~ as a non-breaking space instead of a literal tilde', () => {
+    const proj = projectLatexToDoc(source);
+    const texts: string[] = [];
+    const ties: string[] = [];
+    proj.doc.descendants((node) => {
+      if (node.isText) texts.push(node.text ?? '');
+      if (node.type.name === 'escape_char' && node.attrs.raw === '~') ties.push('~');
+      return true;
+    });
+    expect(texts.join('')).not.toContain('~');
+    expect(ties).toHaveLength(2);
+    // The rendered tie is a plain non-breaking space, not a chip showing "~".
+    let tieSpec: unknown;
+    proj.doc.descendants((node) => {
+      if (node.type.name === 'escape_char' && node.attrs.raw === '~') {
+        tieSpec ??= node.type.spec.toDOM?.(node);
+      }
+      return true;
+    });
+    expect(tieSpec).toEqual(['span', { class: 'palimtex-tie', title: '~' }, '\u00a0']);
+  });
+
+  it('keeps ~ in the source: no ops for an unedited view, and edits elsewhere preserve it', () => {
+    const proj = projectLatexToDoc(source);
+    expect(diffProjectedBlocksToSourceOps(source, 'main.tex', proj, proj.doc)).toEqual([]);
+    let state = EditorState.create({ schema: palimtexSchema, doc: proj.doc });
+    let at = -1;
+    state.doc.descendants((node, pos) => {
+      if (at < 0 && node.isText && node.text?.startsWith('See')) at = pos;
+      return at < 0;
+    });
+    state = state.apply(state.tr.insertText('Please ', at));
+    const ops = diffProjectedBlocksToSourceOps(source, 'main.tex', proj, state.doc);
+    expect(applyOps(source, ops)).toBe('Please See Section~\\ref{sec:a} and Table~2.\n');
+  });
+});

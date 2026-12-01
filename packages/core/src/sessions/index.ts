@@ -8,6 +8,7 @@ import {
   type AssetOp,
   type Revision,
   type RevisionBatch,
+  ReviewError,
   type SessionRecord,
   readCurrentState,
 } from '../revisions/index.js';
@@ -65,6 +66,8 @@ export interface CaptureSessionOptions {
   batchName?: string;
   instruction?: string;
   roundId?: string;
+  /** Comments this capture answers; every captured revision links to them. */
+  commentIds?: string[];
 }
 
 export interface CaptureSessionResult {
@@ -504,6 +507,13 @@ export function captureSession(
       );
     }
 
+    const commentIds = [...new Set(opts.commentIds ?? [])];
+    for (const commentId of commentIds) {
+      if (!state.comments.has(commentId)) {
+        throw new ReviewError('COMMENT_NOT_FOUND', `Referenced comment not found: ${commentId}`);
+      }
+    }
+
     // Link incremental captures on the same file to the latest prior pending revision from this session.
     const priorPendingByFile = new Map<string, string>();
     for (const prevBatchId of session.capturedBatchIds) {
@@ -531,7 +541,7 @@ export function captureSession(
         revisionId,
         batchId,
         roundId,
-        commentIds: [],
+        commentIds: [...commentIds],
         dependsOnRevisionIds: priorDep ? [priorDep] : [],
         sourceOps: ops,
         assetOps: attachedAssets,
@@ -552,7 +562,7 @@ export function captureSession(
         revisionId,
         batchId,
         roundId,
-        commentIds: [],
+        commentIds: [...commentIds],
         dependsOnRevisionIds: [],
         sourceOps: [],
         assetOps: unattachedAssets,

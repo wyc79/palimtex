@@ -51,7 +51,7 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
 - **Isolated Staging Sessions (General Editing):**
   - `palimtex session start --name "..." --instruction "..."`
   - `palimtex session status <sessionId>`
-  - `palimtex session capture <sessionId> --agent <name> --instruction "..."`
+  - `palimtex session capture <sessionId> --agent <name> --instruction "..." [--comment <ids>]`
   - `palimtex session discard <sessionId>`
 - **Verification & Shadow Render:**
   - `palimtex verify --batch <batchId> [--compile]`
