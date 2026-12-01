@@ -1,6 +1,8 @@
 import {
   type EventActor,
+  type Revision,
   acceptRevisions,
+  checkRevisionsAgainstDisk,
   deleteComment,
   isActionableComment,
   readCurrentState,
@@ -26,6 +28,21 @@ export type BulkReviewConfirm = (
 ) => Promise<boolean>;
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+const ACTIVE = new Set(['pending', 'draft', 'conflicting']);
+
+/** "src/refs.bib (2), src/supplement.tex (1)" for the files these revisions change. */
+function filesOf(revisions: readonly Revision[]): string {
+  const counts = new Map<string, number>();
+  for (const rev of revisions) {
+    const files = new Set([
+      ...rev.sourceOps.map((op) => op.relPath),
+      ...rev.assetOps.map((op) => op.targetRelPath),
+    ]);
+    for (const file of files) counts.set(file, (counts.get(file) ?? 0) + 1);
+  }
+  return [...counts].map(([file, n]) => `${file} (${n})`).join(', ');
+}
 
 /**
  * Run a bulk review action and return how many items it changed. Resolving needs no
@@ -63,24 +80,57 @@ export async function runBulkReview(
     return targets.length;
   }
 
-  const targets = ids.filter((id) => state.revisions.get(id)?.status === 'pending');
-  if (targets.length === 0) return 0;
   if (request.action === 'acceptSuggestions') {
+    // Check against the files first, so a suggestion whose text changed is skipped (and shown
+    // as conflicting) instead of failing the whole accept.
+    checkRevisionsAgainstDisk(projectRoot, {
+      relPaths: [
+        ...new Set(
+          ids.flatMap((id) => state.revisions.get(id)?.sourceOps.map((op) => op.relPath) ?? []),
+        ),
+      ],
+    });
+    const fresh = readCurrentState(projectRoot);
+    const targets = ids.filter((id) => fresh.revisions.get(id)?.status === 'pending');
+    if (targets.length === 0) return 0;
+    const skipped = ids.filter((id) => fresh.revisions.get(id)?.status === 'conflicting').length;
     const ok = await confirm(
       `Accept ${plural(targets.length, 'suggestion')}?`,
-      'This writes the changes into your .tex files (suggestions they depend on are accepted too).',
+      'This writes the changes into your .tex files (suggestions they depend on are accepted too).' +
+        (skipped > 0
+          ? ` ${plural(skipped, 'conflicting suggestion')} ${skipped === 1 ? 'is' : 'are'} skipped: reject ${skipped === 1 ? 'it' : 'them'} or suggest the change again.`
+          : ''),
       'Accept',
     );
     if (!ok) return 0;
     acceptRevisions(projectRoot, actor, targets);
-  } else {
-    const ok = await confirm(
-      `Reject ${plural(targets.length, 'suggestion')}?`,
-      'Rejected suggestions stay in history but leave the manuscript unchanged.',
-      'Reject',
-    );
-    if (!ok) return 0;
-    for (const id of targets) rejectRevision(projectRoot, actor, id);
+    return targets.length;
+  }
+
+  // Reject all clears whole batches: conflicting suggestions too, and the batch's changes to
+  // files the view does not show (a .bib file, another document), named in the confirmation.
+  const listed = ids.filter((id) => ACTIVE.has(state.revisions.get(id)?.status ?? ''));
+  if (listed.length === 0) return 0;
+  const batchIds = new Set(listed.map((id) => state.revisions.get(id)!.batchId));
+  const listedSet = new Set(listed);
+  const extra = [...state.revisions.values()].filter(
+    (rev) => batchIds.has(rev.batchId) && ACTIVE.has(rev.status) && !listedSet.has(rev.revisionId),
+  );
+  const targets = [...listed, ...extra.map((rev) => rev.revisionId)];
+  const ok = await confirm(
+    `Reject ${plural(targets.length, 'suggestion')}?`,
+    'Rejected suggestions stay in history but leave the manuscript unchanged.' +
+      (extra.length > 0
+        ? ` This includes ${plural(extra.length, 'more suggestion')} from the same batch${batchIds.size === 1 ? '' : 'es'}: ${filesOf(extra)}.`
+        : ''),
+    'Reject',
+  );
+  if (!ok) return 0;
+  for (const id of targets) {
+    // Rejecting one revision can settle others that depend on it.
+    if (ACTIVE.has(readCurrentState(projectRoot).revisions.get(id)?.status ?? '')) {
+      rejectRevision(projectRoot, actor, id);
+    }
   }
   return targets.length;
 }

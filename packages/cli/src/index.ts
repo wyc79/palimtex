@@ -25,6 +25,7 @@ import {
   buildContextBundle,
   buildTexGraph,
   captureSession,
+  checkRevisionsAgainstDisk,
   checkUnsavedBuffers,
   completeRound,
   PdfNotesError,
@@ -445,6 +446,11 @@ export function createProgram(): Command {
     .action(() =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
+        try {
+          checkRevisionsAgainstDisk(root);
+        } catch {
+          // Status still reports what it can (e.g. on a damaged event log).
+        }
         const { events, truncatedTail } = readEvents(root);
         const chain = verifyChain(events);
         const state = projectState(events);
@@ -502,6 +508,7 @@ export function createProgram(): Command {
             highlightsTotal,
             batchesOpen: batches.filter((b) => b.status !== 'settled').length,
             revisionsPending: revisions.filter((r) => r.status === 'pending').length,
+            revisionsConflicting: revisions.filter((r) => r.status === 'conflicting').length,
             sessionsActive: sessions.filter((s) => s.status === 'active').length,
           },
           conflicts: {
@@ -767,18 +774,22 @@ export function createProgram(): Command {
   const revCmd = program.command('revisions').description('Inspect, propose, and decide revisions');
   revCmd
     .command('list')
-    .description('List revisions')
+    .description(
+      'List revisions awaiting a decision (pending and conflicting), after checking them against the files',
+    )
     .option('--pending', 'Show only pending revisions')
     .option('--all', 'Show all revisions')
     .option('--batch <id>', 'Filter by batch ID')
     .action((opts: { pending?: boolean; all?: boolean; batch?: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
+        checkRevisionsAgainstDisk(root);
         const state = readCurrentState(root);
         let list = [...state.revisions.values()];
-        const onlyPending = opts.all ? false : (opts.pending ?? true);
-        if (onlyPending) {
+        if (opts.pending) {
           list = list.filter((r) => r.status === 'pending');
+        } else if (!opts.all) {
+          list = list.filter((r) => ['pending', 'draft', 'conflicting'].includes(r.status));
         }
         if (opts.batch) {
           list = list.filter((r) => r.batchId === opts.batch);

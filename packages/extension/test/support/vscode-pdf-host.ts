@@ -26,6 +26,8 @@ export const vscodeState = {
   settings: {} as Record<string, number>,
   warningAnswers: [] as Array<string | undefined>,
   warnings: [] as string[],
+  /** The `detail` text of each warning, in order ('' when there was none). */
+  warningDetails: [] as string[],
   infos: [] as string[],
   errors: [] as string[],
   executed: [] as Array<{ command: string; fsPath?: string }>,
@@ -38,6 +40,7 @@ export function resetVscodeState(): void {
   vscodeState.settings = {};
   vscodeState.warningAnswers.length = 0;
   vscodeState.warnings.length = 0;
+  vscodeState.warningDetails.length = 0;
   vscodeState.infos.length = 0;
   vscodeState.errors.length = 0;
   vscodeState.executed.length = 0;
@@ -134,8 +137,9 @@ export const vscodeModule = (() => {
     },
     window: {
       createWebviewPanel,
-      showWarningMessage: async (message: string) => {
+      showWarningMessage: async (message: string, options?: unknown) => {
         vscodeState.warnings.push(message);
+        vscodeState.warningDetails.push((options as { detail?: string } | undefined)?.detail ?? '');
         return vscodeState.warningAnswers.shift();
       },
       showInformationMessage: async (message: string) => {

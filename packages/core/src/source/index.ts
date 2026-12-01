@@ -14,6 +14,7 @@ export {
   rangesOverlap,
   replacementRangesOverlap,
   rebaseOp,
+  transformOp,
   validateOp,
   type LocatedTextAnchor,
   type OpErrorCode,

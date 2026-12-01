@@ -70,6 +70,12 @@ The browser scenarios need Chrome, or `CHROME_PATH` set to one. Without it they 
 | P9 | "session start copies the whole project into palimtex/staging/ (about 5 minutes on Google Drive) and leaves the copy there after capture" | Only the documents' folder is copied, without unrelated folders or backups. `--staging temp` keeps the copy out of the project and capture removes it. Cloud-synced paths default to temp. An incremental capture keeps the copy and the final one removes it. | CLI KF-P9 v1–v3; `sessions.test.ts` |
 | P11 | "Every captured revision gets the same batch-level explanation, so no card says what that card changes" | Each card describes its own file's change and the instruction stays on the batch. A notes file sets a file's explanation and comment link. A note for an unchanged file is refused and nothing is captured. | CLI KF-P11 v1–v3; `sessions.test.ts` |
 
+## Fixed: 2026-12-01 reports
+
+| ID | Report | Variants | Tests |
+|---|---|---|---|
+| D1 | "PalimTeX accepts an inserted passage without checking the text around its position, so a stale insertion can paste text mid-sentence … suggestions whose text was already changed on disk stayed 'pending' instead of being flagged as conflicting, and Document View's 'Reject all' skips conflicting suggestions and those on non-.tex files, so it can't clear a whole stale batch" | A figure insertion after the text above it changed lands after the figure it follows (original). A figure already added by hand is not added again. A sentence inserted after a reworded sentence is not pasted. Replacements whose text changed on disk are listed as conflicting with a reason before anyone accepts, and `status` counts them. Suggestions in one file accepted one at a time all land. Two in one sentence accepted from the end both land. One on the words just accepted becomes conflicting. An edit elsewhere leaves suggestions pending. Reject all clears the whole batch, conflicting and `.bib` included, and names the other files. Reject all leaves unlisted batches alone. Accept all skips a conflicting suggestion and says so. | CLI KF-D1 v1–v8 (7 of 8 failed before the fix; v6 guards against false conflicts); extension KF-D1 v1–v3 (2 of 3 failed before; v2 guards the scope); `source.test.ts` "suggestions checked against the text around them" |
+
 ## Pending: reported, fix not landed yet
 
 Each needs scenarios with variants when its fix lands. Workstream letters refer to `docs/plans/2026-11-30-feedback-backlog.md`.

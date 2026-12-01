@@ -24,6 +24,7 @@ export {
   partition,
   rangesOverlap,
   rebaseOp,
+  transformOp,
   tokenizeInline,
   validateOp,
   type Block,

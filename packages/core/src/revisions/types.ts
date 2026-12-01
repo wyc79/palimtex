@@ -91,6 +91,8 @@ export interface Revision {
   createdAt: string;
   updatedAt: string;
   decision?: RevisionDecision;
+  /** Why the revision is `conflicting` (e.g. its text was changed on disk). */
+  conflictReason?: string;
 }
 
 export type BatchOrigin =

@@ -21,7 +21,7 @@ import {
 } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import { isActionableComment, isHighlightComment } from '../browser.js';
-import { applyOps, rangesOverlap, validateOp, type SourceOp } from '../source/ops.js';
+import { applyOps, rangesOverlap, rebaseOp, validateOp, type SourceOp } from '../source/ops.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import type {
@@ -679,6 +679,177 @@ function validateSourceOpsAgainstDisk(root: string, sourceOps: SourceOp[]): void
       throw new ReviewError('INVALID_SOURCE_OP', (err as Error).message);
     }
   }
+}
+
+const ACTIVE_REVISION = new Set(['pending', 'draft', 'conflicting']);
+
+/** An op that creates its file (made against empty text). */
+function createsFile(op: SourceOp): boolean {
+  return (
+    op.from === 0 &&
+    op.to === 0 &&
+    op.expectedOriginal === '' &&
+    op.contextPrefix === '' &&
+    op.contextSuffix === ''
+  );
+}
+
+/**
+ * Why an insertion should not be applied to `text` because its passage is already there (the
+ * same figure or paragraph added by hand or by another suggestion), unless the same revision
+ * removes it elsewhere, as a move does.
+ */
+function insertedPassageAlreadyPresent(
+  text: string,
+  op: SourceOp,
+  siblings: readonly SourceOp[],
+): string | undefined {
+  const passage = op.replacement.trim();
+  if (op.expectedOriginal !== '' || passage.length < 40 || !text.includes(passage))
+    return undefined;
+  const moved = siblings.some(
+    (other) => other.relPath === op.relPath && other.expectedOriginal.includes(passage),
+  );
+  return moved ? undefined : `The passage it inserts is already in ${op.relPath}.`;
+}
+
+/**
+ * Fit a revision's ops to the current text of their files: unchanged, moved to where their text
+ * now is, or a reason they no longer fit (what they change, or the text around an insertion,
+ * was edited; the passage is already there; the file is gone).
+ */
+export function fitRevisionOps(
+  ops: readonly SourceOp[],
+  textOf: (relPath: string) => string | undefined,
+): { ops: SourceOp[]; moved: boolean } | { reason: string } {
+  const fitted: SourceOp[] = [];
+  let moved = false;
+  for (const op of ops) {
+    const text = textOf(op.relPath);
+    if (text === undefined) {
+      if (createsFile(op)) {
+        fitted.push(op);
+        continue;
+      }
+      return { reason: `${op.relPath} no longer exists.` };
+    }
+    if (createsFile(op) && text.length > 0) {
+      return { reason: `${op.relPath}, which it creates, already exists.` };
+    }
+    const duplicate = insertedPassageAlreadyPresent(text, op, ops);
+    if (duplicate) return { reason: duplicate };
+    const rebased = rebaseOp(text, op);
+    if (rebased.status === 'valid' || rebased.status === 'rebased') {
+      fitted.push(rebased.op!);
+      moved ||= rebased.status === 'rebased';
+      continue;
+    }
+    if (op.expectedOriginal === '') {
+      return {
+        reason: `The text around its insertion point in ${op.relPath} changed after it was suggested.`,
+      };
+    }
+    return {
+      reason:
+        rebased.status === 'ambiguous'
+          ? `The text it changes now appears more than once in ${op.relPath}.`
+          : `The text it changes in ${op.relPath} was changed after it was suggested.`,
+    };
+  }
+  const files = [...new Set(fitted.map((op) => op.relPath))];
+  for (const relPath of files) {
+    try {
+      applyOps(
+        textOf(relPath) ?? '',
+        fitted.filter((op) => op.relPath === relPath),
+      );
+    } catch {
+      return { reason: `Its changes to ${relPath} no longer fit together.` };
+    }
+  }
+  return { ops: fitted, moved };
+}
+
+export interface RevisionDiskCheck {
+  /** Revisions whose text had moved; their positions now follow it. */
+  rebasedRevisionIds: string[];
+  /** Revisions that no longer fit their files, now `conflicting`, and why. */
+  conflicted: Array<{ revisionId: string; reason: string }>;
+}
+
+function planDiskCheck(
+  absRoot: string,
+  state: ProjectedState,
+  opts: { relPaths?: readonly string[] },
+): { drafts: EventDraft[]; result: RevisionDiskCheck } {
+  const wanted = opts.relPaths ? new Set(opts.relPaths.map(toPosixPath)) : undefined;
+  const texts = new Map<string, string | undefined>();
+  const textOf = (relPath: string) => {
+    if (!texts.has(relPath)) {
+      const abs = resolveInsideRoot(absRoot, relPath);
+      texts.set(relPath, fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined);
+    }
+    return texts.get(relPath);
+  };
+  const drafts: EventDraft[] = [];
+  const result: RevisionDiskCheck = { rebasedRevisionIds: [], conflicted: [] };
+  for (const rev of state.revisions.values()) {
+    if (rev.status !== 'pending' && rev.status !== 'draft') continue;
+    if (wanted && !rev.sourceOps.some((op) => wanted.has(toPosixPath(op.relPath)))) continue;
+    // Ops of a revision that builds on another active one are written against the text after
+    // it, not the file on disk; they are checked once what they depend on is accepted.
+    if (
+      rev.dependsOnRevisionIds.some((id) =>
+        ACTIVE_REVISION.has(state.revisions.get(id)?.status ?? ''),
+      )
+    ) {
+      continue;
+    }
+    const fit = fitRevisionOps(rev.sourceOps, textOf);
+    if ('reason' in fit) {
+      drafts.push({
+        type: 'revision.conflicted',
+        payload: { revisionId: rev.revisionId, reason: fit.reason },
+      });
+      result.conflicted.push({ revisionId: rev.revisionId, reason: fit.reason });
+    } else if (fit.moved) {
+      drafts.push({
+        type: 'revision.rebased',
+        payload: { revisionId: rev.revisionId, sourceOps: fit.ops },
+      });
+      result.rebasedRevisionIds.push(rev.revisionId);
+    }
+  }
+  return { drafts, result };
+}
+
+const SYSTEM_ACTOR: EventActor = { kind: 'system', name: 'palimtex' };
+
+/**
+ * Check active suggestions against their files on disk, so none is applied to the wrong place
+ * or left looking `pending` after its text changed: one whose text only moved follows it
+ * (`revision.rebased`); one that no longer fits is marked `conflicting` with the reason.
+ * Writes nothing when every suggestion still fits. `relPaths` limits the check to those files.
+ */
+export function checkRevisionsAgainstDisk(
+  root: string,
+  opts: { relPaths?: readonly string[]; actor?: EventActor } = {},
+): RevisionDiskCheck {
+  const absRoot = path.resolve(root);
+  if (planDiskCheck(absRoot, readCurrentState(absRoot), opts).drafts.length === 0) {
+    return { rebasedRevisionIds: [], conflicted: [] };
+  }
+  let result: RevisionDiskCheck = { rebasedRevisionIds: [], conflicted: [] };
+  transact(absRoot, opts.actor ?? SYSTEM_ACTOR, (state) => {
+    const plan = planDiskCheck(absRoot, state, opts);
+    result = plan.result;
+    return plan.drafts;
+  });
+  return result;
+}
+
+function toPosixPath(relPath: string): string {
+  return relPath.replace(/\\/g, '/');
 }
 
 function buildProposedDrafts(

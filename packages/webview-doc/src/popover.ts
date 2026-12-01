@@ -733,8 +733,12 @@ export function buildRevisionCards(
         conflictReasons.push(c.message);
       }
     }
-    if (ordered.some((r) => r.status === 'conflicting') && conflictReasons.length === 0) {
-      conflictReasons.push('Conflicts with direct/external edits in source file.');
+    for (const r of ordered) {
+      if (r.status === 'conflicting') {
+        conflictReasons.push(
+          r.conflictReason ?? 'Conflicts with direct/external edits in source file.',
+        );
+      }
     }
 
     const batchPendingRevisionIds = activeByBatch.get(primary.batchId) ?? revisionIds;

@@ -5,7 +5,7 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
 ## Key Commands for Agents
 
 - **Project & Round Inspection:**
-  - `palimtex status` (includes `roots`)
+  - `palimtex status` (includes `roots`; `counts.revisionsConflicting` counts suggestions that no longer fit their files)
   - `palimtex roots list` / `palimtex roots set --main <tex> [--main <tex>]... [--supplement <tex>]...` / `palimtex roots history <tex> archive|latest-only` (see [multi-document.md](multi-document.md))
   - `palimtex init --root <tex> [--root <tex>]... [--supplement <tex>]... [--latest-only <tex>]...` (several `--root` for independent documents; without `--root`, a single document in a subfolder is found, and several are listed with suggestions)
   - `palimtex bib connect <file.bib>... [--root <tex>] --author <agent> --actor-kind agent` (proposes the `\bibliography` change)
@@ -59,6 +59,10 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
     ]
   }
   ```
+- **Pending and conflicting suggestions:**
+  - `palimtex revisions list` checks every suggestion against the files first, then lists the ones awaiting a decision: `pending` and `conflicting` (`--pending` for pending only, `--all` for every status).
+  - A suggestion whose text was edited, whose insertion point's surrounding text changed, or whose inserted passage is already in the file becomes `conflicting` with a `conflictReason`. A suggestion whose text only moved follows it.
+  - Accepting a conflicting suggestion is refused (`REVISION_CONFLICTING`) and nothing changes. To keep the change, propose it again against the current text.
 - **Isolated Staging Sessions (General Editing):**
   - `palimtex session start --name "..." --instruction "..." [--staging project|temp]` (copies only the root documents' folders; cloud-synced projects stage in the system temp folder by default; `data.stagingDir` is where to edit, and files you create outside the copied folders are not captured)
   - `palimtex session status <sessionId>` (after a final capture it reports `captured` with no file changes)
