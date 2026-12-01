@@ -343,6 +343,68 @@ export function mapSynctexInputToProjectRelPath(
   return null;
 }
 
+/**
+ * The project file a SyncTeX hit points into. Inputs inside `palimtex/build/…` came from a
+ * shadow build next to the PDF, unless the caller names the shadow folder.
+ */
+function projectPathForSynctexHit(
+  absRoot: string,
+  compileRoot: string | undefined,
+  shadowDir: string | undefined,
+  pdfPath: string,
+  hit: SynctexEditMatch,
+): string | null {
+  const inferredShadowDir =
+    shadowDir ??
+    (hit.inputPath.includes(`${path.sep}palimtex${path.sep}build${path.sep}`)
+      ? path.dirname(pdfPath)
+      : undefined);
+  return mapSynctexInputToProjectRelPath(absRoot, compileRoot, inferredShadowDir, hit.inputPath);
+}
+
+export interface PdfSourceLocation {
+  /** Project-relative source file. */
+  relPath: string;
+  /** 1-based line SyncTeX reports. */
+  line: number;
+  /** Offset of that line's start in the file. */
+  offset: number;
+}
+
+/**
+ * Where a point in a compiled PDF comes from in the sources (click-to-locate, #4). Returns
+ * null for PDFs without SyncTeX or points SyncTeX cannot map into the project.
+ */
+export function locatePdfPointInSource(opts: {
+  projectRoot: string;
+  compileRoot?: string;
+  shadowDir?: string;
+  pdfPath: string;
+  synctexPath?: string;
+  page: number;
+  x: number;
+  y: number;
+}): PdfSourceLocation | null {
+  const absRoot = path.resolve(opts.projectRoot);
+  const hit = runSynctexEdit(opts.pdfPath, opts.page, opts.x, opts.y, opts.synctexPath);
+  if (!hit) return null;
+  const relPath = projectPathForSynctexHit(
+    absRoot,
+    opts.compileRoot,
+    opts.shadowDir,
+    opts.pdfPath,
+    hit,
+  );
+  if (!relPath) return null;
+  const abs = path.join(absRoot, relPath);
+  if (!fs.existsSync(abs)) return null;
+  const lines = fs.readFileSync(abs, 'utf8').split('\n');
+  const line = Math.min(Math.max(1, hit.line), lines.length);
+  let offset = 0;
+  for (let i = 0; i < line - 1; i++) offset += lines[i]!.length + 1;
+  return { relPath, line, offset };
+}
+
 export interface AnchorPdfSelectionOptions {
   projectRoot: string;
   compileRoot?: string;
@@ -566,16 +628,12 @@ export function anchorPdfSelectionToSource(
         opts.synctexPath,
       );
       if (m) {
-        const inferredShadowDir =
-          opts.shadowDir ??
-          (m.inputPath.includes(`${path.sep}palimtex${path.sep}build${path.sep}`)
-            ? path.dirname(opts.pdfPath)
-            : undefined);
-        const rp = mapSynctexInputToProjectRelPath(
+        const rp = projectPathForSynctexHit(
           absRoot,
           effectiveCompileRoot,
-          inferredShadowDir,
-          m.inputPath,
+          opts.shadowDir,
+          opts.pdfPath,
+          m,
         );
         if (rp) {
           const sourceText = readSelectionSource(absRoot, rp, opts);
@@ -614,16 +672,12 @@ export function anchorPdfSelectionToSource(
     const cy = anchorRect.y + anchorRect.h / 2;
     synMatch = runSynctexEdit(opts.pdfPath, pdfMeta.page, cx, cy, opts.synctexPath);
     if (synMatch) {
-      const inferredShadowDir =
-        opts.shadowDir ??
-        (synMatch.inputPath.includes(`${path.sep}palimtex${path.sep}build${path.sep}`)
-          ? path.dirname(opts.pdfPath)
-          : undefined);
-      relPath = mapSynctexInputToProjectRelPath(
+      relPath = projectPathForSynctexHit(
         absRoot,
         effectiveCompileRoot,
-        inferredShadowDir,
-        synMatch.inputPath,
+        opts.shadowDir,
+        opts.pdfPath,
+        synMatch,
       );
     }
   }
@@ -635,16 +689,12 @@ export function anchorPdfSelectionToSource(
       if (!opts.pdfPath || !fs.existsSync(opts.pdfPath)) return null;
       const m = runSynctexEdit(opts.pdfPath, pdfMeta.page, xPt, yPt, opts.synctexPath);
       if (!m) return null;
-      const inferredShadowDir =
-        opts.shadowDir ??
-        (m.inputPath.includes(`${path.sep}palimtex${path.sep}build${path.sep}`)
-          ? path.dirname(opts.pdfPath)
-          : undefined);
-      const rp = mapSynctexInputToProjectRelPath(
+      const rp = projectPathForSynctexHit(
         absRoot,
         effectiveCompileRoot,
-        inferredShadowDir,
-        m.inputPath,
+        opts.shadowDir,
+        opts.pdfPath,
+        m,
       );
       if (!rp) return null;
       const sourceText = readSelectionSource(absRoot, rp, opts);

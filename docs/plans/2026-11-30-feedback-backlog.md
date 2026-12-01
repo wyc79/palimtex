@@ -22,7 +22,7 @@ Every cause below was checked against the code on `main` at `d30f55b`, and P4 al
 | C | Main and supplementary documents (roots) | M1–M4, #9, P5, #7, #8 | L overall | **Done** (`m5/multi-root`), except M3 (optional). |
 | D | Session capture | P9, P3, P11 (P10 in B) | M | **Done** (`m5/session-capture`). |
 | E | Figures in Document View | P1, P2, #1 | M | **Done** (`m5/docview-figures`). |
-| F | Precise PDF ↔ source mapping | #4, #5, #6, P4 (webview side) | M–L | Shares one SyncTeX and text-matching layer. Done best after A has stopped the reloads. |
+| F | Precise PDF ↔ source mapping | #4, #5, #6, P4 (webview side) | M–L | **Done** (`m5/pdf-precision`). |
 | H | Comment on any PDF, saved in the PDF | #11 | L | New mode for reading papers. It needs design decisions first (see H). |
 
 ## A. Stop the Proposed rebuild loop
@@ -203,6 +203,24 @@ The rest of C builds on M1, which needs a roots list in the config. Today the co
   - Fix: open the comment popover from a click or `contextmenu` on the image, covering the figure's source range. Add a node decoration for comments at block level.
 
 ## F. Precise PDF ↔ source mapping
+
+**Done** (`m5/pdf-precision`):
+
+- **#4:**
+  - `locatePdfPointInSource` (core) maps a PDF point to a file, line and offset through SyncTeX. The three copies of the SyncTeX-hit-to-project-file mapping are now one helper.
+  - PDF View sends `pdf.locateSource` on Cmd/Ctrl+click and from right-click **Show in Document View** / **Show in Source**.
+  - The host opens Document View or the editor, and explains when there is no SyncTeX position or when the PDF is the Redline.
+- **#5:**
+  - Selection text prefers the browser's exact selection when it is part of the items' text.
+  - Handles move by character, extending to whole words.
+  - The PDF.js `endOfContent` helper keeps drags between lines from jumping.
+- **#6:**
+  - Overlays from SyncTeX line boxes are marked `approximate` and carry the source quote, and lookups cover the start and end lines.
+  - PDF View clips them to the quoted words (`narrowRectsToQuote`).
+- **P4 (webview):**
+  - Pages render off-screen and swap in, and the position is kept as page plus fraction (`scroll-anchor.ts`).
+  - Loads and renders are serialized by generation. The same build is not redrawn. A `pdf.scrollTo` during rendering is applied afterwards.
+- **#2 (custom search bar):** not done. Native find from B covers Cmd/Ctrl+F.
 
 - **#4. PDF click-to-locate** (M).
   - Document View → PDF already works through **Show in PDF**. PDF → source works only from existing pins and cards (`webview-pdf/src/webview.ts:829-843`).

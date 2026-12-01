@@ -30,6 +30,10 @@ export interface PdfOverlayPin {
   externalSource?: string;
   isPoint?: boolean;
   point?: { x: number; y: number };
+  /** The rects are whole source lines from SyncTeX, not an exact PDF selection. */
+  approximate?: boolean;
+  /** The source text the pin covers, used to clip approximate line boxes to these words (#6). */
+  quote?: string;
 }
 
 export type PdfArtifactState = 'available' | 'missing' | 'corrupt' | 'removed';
@@ -204,6 +208,13 @@ export type PdfWebviewToHostMessage =
   | { type: 'pdf.importAnnotations' }
   | { type: 'pdf.openExternal' }
   | { type: 'pdf.find' }
+  /** Click-to-locate (#4): open the source of this point in Document View or the editor. */
+  | {
+      type: 'pdf.locateSource';
+      page: number;
+      point: { x: number; y: number };
+      target: 'doc' | 'source';
+    }
   | { type: 'pdf.dictate' }
   | { type: 'pdf.bulk'; action: BulkReviewAction; ids: string[] }
   | { type: 'pdf.openBuild'; buildId: string }

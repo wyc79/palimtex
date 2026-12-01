@@ -848,3 +848,17 @@ body,
   font-size: 11px;
   color: var(--palimtex-muted);
 }
+
+/* PDF.js selection helper (#5): see the endOfContent note in webview.ts. */
+.ptx-pdf-page-wrap .textLayer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: -1;
+  cursor: default;
+  user-select: none;
+}
+
+.ptx-pdf-page-wrap .textLayer.selecting .endOfContent {
+  top: 0;
+}

@@ -32,6 +32,7 @@ import {
   findNearbyPdfText,
   isPointNearRects,
   makePointAnchorRect,
+  narrowRectsToQuote,
   pdfPtPointToViewportPx,
   pickRightClickSelection,
   pdfPtRectToViewportPx,
@@ -39,6 +40,7 @@ import {
   viewportPxPointToPdfPt,
   viewportPxRectToPdfPt,
 } from './selection.js';
+import { type PageBox, captureScrollAnchor, scrollTopForAnchor } from './scroll-anchor.js';
 import { createHostTransport } from './transport.js';
 import { DEFAULT_ZOOM, clampZoom, fitZoom, stepZoom, wheelZoom, zoomScrollTarget } from './zoom.js';
 import { describePdfVersionStatus, groupPdfBuildHistory } from './version-history.js';
@@ -150,6 +152,11 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   let pendingSelection: PendingSelectionState | null = null;
   let draggingHandle: DraggingHandleState | null = null;
   let isPointerSelecting = false;
+  window.addEventListener('mouseup', () => {
+    for (const layer of document.querySelectorAll('.textLayer.selecting')) {
+      layer.classList.remove('selecting');
+    }
+  });
   /** Where a plain (non-Shift) drag started, so a drag over a figure can become a box. */
   let plainDragStart: { x: number; y: number } | null = null;
   /** The last text selection or box, reused by a right-click inside it (P12). */
@@ -390,6 +397,22 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   ctxAddCommentBtn.type = 'button';
   ctxAddCommentBtn.textContent = 'Add Comment Here';
   contextMenu.appendChild(ctxAddCommentBtn);
+  /** Where the last right-click landed, for Show in Document View / Source (#4). */
+  let contextPoint: { page: number; x: number; y: number } | null = null;
+  const locateFromMenu = (target: 'doc' | 'source') => {
+    const at = contextPoint;
+    hideContextMenu();
+    if (at) {
+      transport.postMessage({
+        type: 'pdf.locateSource',
+        page: at.page,
+        point: { x: at.x, y: at.y },
+        target,
+      });
+    }
+  };
+  addContextMenuItem('Show in Document View', () => locateFromMenu('doc'));
+  addContextMenuItem('Show in Source', () => locateFromMenu('source'));
   addContextMenuItem('Find…', () => {
     hideContextMenu();
     transport.postMessage({ type: 'pdf.find' });
@@ -864,7 +887,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         const rects = isBeingDragged
           ? draggingHandle!.previewRects
           : pin.rects.length > 0
-            ? pin.rects
+            ? preciseRects(pin, pState)
             : [{ x: 36, y: 36, w: 28, h: 14 }];
         const pxRects = rects.map((r) => pdfPtRectToViewportPx(r, pState.scale));
 
@@ -1106,6 +1129,24 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       });
     }
   });
+
+  /** Clipped rects per pin, keyed by its line boxes and quote (cleared when a PDF loads). */
+  const preciseRectCache = new Map<string, PdfRect[]>();
+  /**
+   * Line boxes from SyncTeX clipped to the pin's quoted words (#6), so a comment on part of a
+   * sentence does not cover the whole paragraph. Exact PDF selections are drawn as stored.
+   */
+  function preciseRects(pin: PdfOverlayPin, pState: RenderedPageState): PdfRect[] {
+    if (!pin.approximate || !pin.quote) return pin.rects;
+    const key = `${pin.page}|${pin.quote}|${JSON.stringify(pin.rects)}`;
+    let rects = preciseRectCache.get(key);
+    if (!rects) {
+      rects =
+        narrowRectsToQuote(pState.textItems, pState.pageWidthPt, pin.rects, pin.quote) ?? pin.rects;
+      preciseRectCache.set(key, rects);
+    }
+    return rects;
+  }
 
   function scrollToPagePin(page: number, id?: string): void {
     if (id) focusCard(id);
@@ -1652,22 +1693,42 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     }
   }
 
+  /** Rendered pages' positions inside the viewport. */
+  function pageGeometry(): PageBox[] {
+    return [...viewport.querySelectorAll<HTMLElement>('.ptx-pdf-page-wrap')].map((el) => ({
+      top: el.offsetTop - viewport.offsetTop,
+      height: el.offsetHeight,
+    }));
+  }
+
+  let renderGeneration = 0;
+  let rendering = false;
+  let pendingScrollTo: { page: number; id?: string } | null = null;
+
+  /**
+   * Render every page off-screen and swap them in at the end, so the old pages stay visible
+   * meanwhile and the reader keeps their place (P4). A newer render abandons this one.
+   */
   async function renderPdfPages(
     preserveScroll = false,
     scrollTarget?: { left: number; top: number },
   ): Promise<void> {
     if (!currentPdfDoc) return;
-    const prevTop = preserveScroll ? viewport.scrollTop : 0;
-    const prevLeft = preserveScroll ? viewport.scrollLeft : 0;
-
-    viewport.innerHTML = '';
-    renderedPages.clear();
-    pageInfo.textContent = `${currentPdfDoc.numPages} page(s)`;
+    const doc = currentPdfDoc;
+    const gen = ++renderGeneration;
+    const superseded = () => gen !== renderGeneration || doc !== currentPdfDoc;
+    const anchor = preserveScroll
+      ? captureScrollAnchor(pageGeometry(), viewport.scrollTop, viewport.scrollLeft)
+      : null;
+    rendering = true;
+    const wraps: HTMLElement[] = [];
+    const nextPages = new Map<number, RenderedPageState>();
 
     const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2));
 
-    for (let pageNo = 1; pageNo <= currentPdfDoc.numPages; pageNo++) {
-      const page = await currentPdfDoc.getPage(pageNo);
+    for (let pageNo = 1; pageNo <= doc.numPages; pageNo++) {
+      const page = await doc.getPage(pageNo);
+      if (superseded()) return;
       const baseVp = page.getViewport({ scale: 1 });
       const vp = page.getViewport({ scale: currentScale });
 
@@ -1692,7 +1753,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       overlayLayer.className = 'ptx-pdf-overlay-layer';
 
       wrap.append(canvas, textLayerDiv, overlayLayer);
-      viewport.appendChild(wrap);
+      wraps.push(wrap);
 
       const ctx = canvas.getContext('2d');
       if (ctx) {
@@ -1702,8 +1763,10 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
         }).promise;
       }
+      if (superseded()) return;
 
       const textContent = await page.getTextContent();
+      if (superseded()) return;
       const textItems: PdfTextItem[] = [];
       for (const raw of textContent.items) {
         const item = raw as { str?: string; transform?: number[]; width?: number; height?: number };
@@ -1728,6 +1791,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         viewport: vp,
       });
       await textLayer.render();
+      if (superseded()) return;
+      // As in PDF.js's viewer: while selecting, an element filling the layer behind the text
+      // keeps a drag that starts or passes between lines from jumping the selection (#5).
+      const endOfContent = document.createElement('div');
+      endOfContent.className = 'endOfContent';
+      textLayerDiv.appendChild(endOfContent);
+      textLayerDiv.addEventListener('mousedown', () => textLayerDiv.classList.add('selecting'));
 
       const pageState: RenderedPageState = {
         pageNumber: pageNo,
@@ -1738,7 +1808,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         overlayEl: overlayLayer,
         textItems,
       };
-      renderedPages.set(pageNo, pageState);
+      nextPages.set(pageNo, pageState);
 
       // Region box drag & text selection handlers (popover shown ONLY after pointer release)
       let dragStart: { x: number; y: number } | null = null;
@@ -1888,6 +1958,21 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         }
       });
 
+      // Cmd/Ctrl+click anywhere in the text opens that spot in Document View (#4).
+      wrap.addEventListener('click', (ev) => {
+        if (!(ev.metaKey || ev.ctrlKey)) return;
+        const target = ev.target as HTMLElement | null;
+        if (target?.closest('.ptx-pdf-pin-box, .ptx-pdf-point-pin, .ptx-pdf-handle')) return;
+        const wrapRect = wrap.getBoundingClientRect();
+        const point = viewportPxPointToPdfPt(
+          { x: ev.clientX - wrapRect.left, y: ev.clientY - wrapRect.top },
+          pageState.scale,
+          pageState.pageWidthPt,
+          pageState.pageHeightPt,
+        );
+        transport.postMessage({ type: 'pdf.locateSource', page: pageNo, point, target: 'doc' });
+      });
+
       wrap.addEventListener('contextmenu', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -1898,6 +1983,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           pageState.pageWidthPt,
           pageState.pageHeightPt,
         );
+        contextPoint = { page: pageNo, ...clickPt };
 
         const sel = window.getSelection();
         if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
@@ -1968,17 +2054,26 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           ...(nearbyText ? { nearbyText } : {}),
         });
       });
-
-      renderPageOverlays(pageNo);
     }
 
+    // Swap in the new pages and put the reader back where they were.
+    viewport.replaceChildren(...wraps);
+    renderedPages.clear();
+    for (const [pageNo, pageState] of nextPages) renderedPages.set(pageNo, pageState);
+    pageInfo.textContent = `${doc.numPages} page(s)`;
+    renderPageOverlays();
     if (scrollTarget) {
       viewport.scrollTop = scrollTarget.top;
       viewport.scrollLeft = scrollTarget.left;
-    } else if (preserveScroll) {
-      viewport.scrollTop = prevTop;
-      viewport.scrollLeft = prevLeft;
+    } else if (anchor) {
+      viewport.scrollTop = scrollTopForAnchor(pageGeometry(), anchor);
+      viewport.scrollLeft = anchor.left;
     }
+    rendering = false;
+    // A jump requested while rendering lands now instead of being overwritten.
+    const queued = pendingScrollTo;
+    pendingScrollTo = null;
+    if (queued) scrollToPagePin(queued.page, queued.id);
   }
 
   /** Zoom keeping the content under `anchor` (the cursor, else the viewport centre) in place. */
@@ -2056,11 +2151,14 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     }
   }
 
+  let loadGeneration = 0;
+
   async function loadPdfMessage(
     msg: Extract<PdfHostToWebviewMessage, { type: 'pdf.load' }>,
   ): Promise<void> {
+    const gen = ++loadGeneration;
+    const previousHash = currentPdfBuildHash;
     currentMode = msg.mode;
-    currentPdfBuildHash = msg.pdfBuildHash;
     currentOverlays = msg.overlays;
     currentComments = msg.comments;
     currentRevisions = msg.revisions;
@@ -2093,15 +2191,23 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       return;
     }
 
-    const prevHash = currentPdfDoc ? currentPdfBuildHash : undefined;
-    const preserve = Boolean(prevHash && prevHash === msg.pdfBuildHash);
-    if (currentPdfDoc) {
-      await currentPdfDoc.destroy();
-      currentPdfDoc = null;
+    // The same PDF again: refresh overlays only, without redrawing or moving the page.
+    if (currentPdfDoc && msg.pdfBuildHash && msg.pdfBuildHash === previousHash) {
+      renderPageOverlays();
+      return;
     }
-    const task = getDocument({ data: pdfBytes });
-    currentPdfDoc = await task.promise;
-    await renderPdfPages(preserve);
+    const nextDoc = await getDocument({ data: pdfBytes }).promise;
+    if (gen !== loadGeneration) {
+      await nextDoc.destroy();
+      return;
+    }
+    const previousDoc = currentPdfDoc;
+    currentPdfDoc = nextDoc;
+    currentPdfBuildHash = msg.pdfBuildHash;
+    preciseRectCache.clear();
+    // Keep the reader's place whenever something was already on screen (P4).
+    await renderPdfPages(Boolean(previousDoc));
+    if (previousDoc) await previousDoc.destroy();
   }
 
   transport.onMessage((msg) => {
@@ -2127,7 +2233,11 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       versionState = msg;
       renderVersionState();
     } else if (msg.type === 'pdf.scrollTo') {
-      scrollToPagePin(msg.page, msg.commentId ?? msg.revisionId);
+      if (rendering) {
+        pendingScrollTo = { page: msg.page, id: msg.commentId ?? msg.revisionId };
+      } else {
+        scrollToPagePin(msg.page, msg.commentId ?? msg.revisionId);
+      }
     } else if (msg.type === 'pdf.compileStatus') {
       if (msg.mode === currentMode) {
         statusSpan.textContent =

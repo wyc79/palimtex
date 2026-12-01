@@ -19,7 +19,7 @@ Rules for this suite:
 | CLI scenarios | `npm run check` (`packages/cli/test/known-failures.test.ts`) | The built `palimtex` binary on copies of the fixture |
 | Core scenarios | `npm run check` (`packages/core/test/known-failures.test.ts`) | Rendering, verify and redline on the fixture, with online-only placeholder copies simulated |
 | Extension scenarios | `npm run check` (`packages/extension/test/known-failures.test.ts`) | The PDF View host with the real event tailer, setup, and bulk actions (VS Code API faked in `test/support/vscode-pdf-host.ts`) |
-| Browser scenarios | `npm run build && npm run test:webview` | The bundled PDF View and Document View in headless Chrome (`scripts/webview-scenarios/`), driven by mouse, keyboard and wheel events against a generated PDF (36 scenarios) |
+| Browser scenarios | `npm run build && npm run test:webview` | The bundled PDF View and Document View in headless Chrome (`scripts/webview-scenarios/`), driven by mouse, keyboard and wheel events against a generated PDF (45 scenarios) |
 
 The browser scenarios need Chrome, or `CHROME_PATH` set to one. Without it they are skipped.
 
@@ -57,6 +57,10 @@ The browser scenarios need Chrome, or `CHROME_PATH` set to one. Without it they 
 | P14 | "A comment stores the PDF's hash but not its file name" | A PDF PalimTeX did not build (`untracked`). The render folder's latest copy opened from the Explorer, matched by hash to its build. | extension KF-P12–P14 v1, v3 |
 | P15 | "palimtex comments list shows no page or position for PDF comments" | Not reproduced. List by `--pdf` and `--page`. An absolute `--pdf` path. Other pages excluded. | CLI KF-P13–P16 v1–v2 |
 | P16 | "mappingConfidence: 0 / buildAssociation: legacy_unknown in one place and confidence: 1 in another" | New records use one value. An older record is normalized when read. | CLI KF-P13–P16 v4 |
+| #4 | "doc view have click to locate, pdf does not" | Cmd/Ctrl+click opens the spot in Document View, and a plain click does nothing. Right-click **Show in Source** and **Show in Document View**. A real SyncTeX round trip maps two different source files to their lines. A PDF without SyncTeX, or the Redline PDF, explains why nothing opens. | browser `pdf-view-precision.html` #4 v1–v3; `pdf-locate.test.ts`; `pdf-history.test.ts` |
+| #5 | "in pdf when i select and dont start from beginning of the row, it auto starts from the beginning of row, and moving handle does not support moving to non beginning places" | A real browser selection from mid-line keeps only those words. A selection that wraps lines is exact at both ends. Handles move by character within a line and across lines. Line numbers in the browser text fall back to whole items. | browser `pdf-view-precision.html` #5; `char-selection.test.ts` |
+| #6 | "if i marked a sub-sentence in docview, the whole paragraph will be marked in pdf view" | A part of a line is drawn over just those words. Words wrapping onto the next line are covered. LaTeX source (`\emph`, `~`) matches typeset text. Unmatched words keep the line boxes. The comment's end line is looked up too. | browser `pdf-view-precision.html` #6; `quote-rects.test.ts`; `pdf-overlays.test.ts` |
+| P4 (webview) | "its scroll position jumps around" (after a real reload) | A new build keeps the page and spot, and the pages never disappear while rendering. The same build again does not redraw. Two quick reloads end on the newest. A jump requested during a reload lands after it. Position survives zoom and fewer pages. | browser `pdf-view-precision.html` P4 v1–v4; `scroll-anchor.test.ts` |
 | #1 | "docview comment on image: right click" | The figure card's **Comment** button comments on the whole figure. Right-clicking the image opens the same box instead of the browser menu. A commented figure is outlined. | browser `document-view-figures.html` #1 v1–v3; `figures-docview.test.ts` |
 | P1 | "Document View keeps showing the current image while an image replacement is pending, so you can't see a figure change before accepting it" | A pending replacement shows current and proposed images side by side, arriving with a state update and no reload. After the suggestion is settled, one image remains. The extension maps staged files to include targets. | browser `document-view-figures.html` P1 v1–v2; `figures.test.ts` |
 | P2 | "A pending figure insertion shows up in Document View as large section-heading text instead of a figure card" | Insertion after a heading (original), in the middle of a paragraph, and in Clean Proposed view, all shown as a card between blocks with its image and caption. Replacing a whole figure also shows a card. | browser `document-view-figures.html` P2 v1; `figures-docview.test.ts` |
@@ -70,8 +74,4 @@ Each needs scenarios with variants when its fix lands. Workstream letters refer 
 
 | ID | Report | Workstream |
 |---|---|---|
-| #4 | "doc view have click to locate, pdf does not" | F |
-| #5 | "in pdf when i select and dont start from beginning of the row, it auto starts from the beginning of row" | F |
-| #6 | "if i marked a sub-sentence in docview, the whole paragraph will be marked in pdf view" | F |
-| P4 (webview) | Scroll position after a real reload | F |
 | #11 | "comment on any pdf and save comment natively to pdf … if palim project is not tracking this pdf" | H |

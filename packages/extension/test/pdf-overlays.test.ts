@@ -101,6 +101,17 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
     expect(overlays.some((o) => o.id === 'REV-001' && o.kind === 'revision' && o.page === 1)).toBe(
       true,
     );
+    // Line boxes from SyncTeX are approximate and carry the quoted words, so PDF View can
+    // clip them to part of a sentence (#6); stored PDF selections stay exact.
+    expect(overlays.find((o) => o.id === 'C001')).toMatchObject({
+      approximate: true,
+      quote: introText.slice(idx, idx + 18),
+    });
+    expect(overlays.find((o) => o.id === 'REV-001')).toMatchObject({
+      approximate: true,
+      quote: 'explicit human approval',
+    });
+    expect(overlays.find((o) => o.id === 'C002')?.approximate).toBeUndefined();
 
     // Redline mode keeps PDF-only coordinates while never running canonical SyncTeX lookups
     const redlineOverlays = resolvePdfOverlaysForState({
