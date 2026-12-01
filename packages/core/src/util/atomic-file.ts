@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 
 interface RenameRetryOptions {
   platform?: NodeJS.Platform;
@@ -31,5 +33,25 @@ export function renameWithWindowsRetrySync(
       sleep(delayMs);
       delayMs *= 2;
     }
+  }
+}
+
+/** Write `data` to a sibling temp file, fsync it, then rename it over `targetPath`. */
+export function writeFileAtomicSync(targetPath: string, data: string | Uint8Array): void {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
+  const fd = fs.openSync(tempPath, 'wx');
+  try {
+    if (typeof data === 'string') fs.writeSync(fd, data, undefined, 'utf8');
+    else fs.writeSync(fd, data);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    renameWithWindowsRetrySync(tempPath, targetPath);
+  } catch (error) {
+    fs.rmSync(tempPath, { force: true });
+    throw error;
   }
 }

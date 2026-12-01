@@ -549,7 +549,8 @@ describe('PDF archive retention, protection, and availability', () => {
     expect(() => cleanupPdfArchive(root, ACTOR, { now: '2026-11-30T00:00:00.000Z' })).toThrow(
       /unmanaged archive path/i,
     );
-    expect(fs.existsSync(path.join(externalArchive, 'manuscript.pdf'))).toBe(true);
+    expect(fs.existsSync(path.join(externalArchive, 'manifest.json'))).toBe(true);
+    expect(fs.existsSync(absoluteFromRel(root, candidate.artifacts.pdfRelPath!))).toBe(true);
   });
 
   it('prevalidates every cleanup target before recording or deleting any candidate', () => {
@@ -586,7 +587,8 @@ describe('PDF archive retention, protection, and availability', () => {
     expect(getPdfBuildStatus(root, first.buildId).build.artifactLifecycle).toBe('retained');
     expect(getPdfBuildStatus(root, invalid.buildId).build.artifactLifecycle).toBe('retained');
     expect(fs.existsSync(absoluteFromRel(root, first.artifacts.pdfRelPath!))).toBe(true);
-    expect(fs.existsSync(path.join(externalArchive, 'manuscript.pdf'))).toBe(true);
+    expect(fs.existsSync(path.join(externalArchive, 'manifest.json'))).toBe(true);
+    expect(fs.existsSync(absoluteFromRel(root, invalid.artifacts.pdfRelPath!))).toBe(true);
   });
 
   it('refuses cleanup when archive or snapshot managed roots are junctions outside the project', () => {
@@ -626,9 +628,12 @@ describe('PDF archive retention, protection, and availability', () => {
           externalArchiveRoot,
           '2026-11-28',
           archiveCase.candidate.buildId,
-          'manuscript.pdf',
+          'manifest.json',
         ),
       ),
+    ).toBe(true);
+    expect(
+      fs.existsSync(absoluteFromRel(archiveCase.root, archiveCase.candidate.artifacts.pdfRelPath!)),
     ).toBe(true);
 
     const snapshotCase = prepare('snapshot-root');
@@ -708,6 +713,8 @@ describe('PDF archive retention, protection, and availability', () => {
     const latestArchive = path.dirname(absoluteFromRel(root, latest.artifacts.manifestRelPath));
     const backup = path.join(makeTempDir('palimtex-archive-restore-'), latest.buildId);
     fs.cpSync(latestArchive, backup, { recursive: true });
+    const latestPdf = absoluteFromRel(root, latest.artifacts.pdfRelPath!);
+    const latestPdfBytes = fs.readFileSync(latestPdf);
 
     cleanupPdfArchive(root, ACTOR, {
       now: '2026-11-30T00:00:00.000Z',
@@ -715,6 +722,8 @@ describe('PDF archive retention, protection, and availability', () => {
     });
     expect(readPdfBuildPointer(root, 'main.tex', 'canonical')?.buildId).toBe(older.buildId);
     fs.cpSync(backup, latestArchive, { recursive: true });
+    fs.mkdirSync(path.dirname(latestPdf), { recursive: true });
+    fs.writeFileSync(latestPdf, latestPdfBytes);
     restorePdfBuildArtifacts(root, ACTOR, latest.buildId);
     expect(readPdfBuildPointer(root, 'main.tex', 'canonical')?.buildId).toBe(latest.buildId);
   });
@@ -773,6 +782,7 @@ describe('PDF archive retention, protection, and availability', () => {
     );
 
     fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
+    fs.mkdirSync(path.dirname(synctexPath), { recursive: true });
     fs.writeFileSync(pdfPath, pdfBytes);
     fs.writeFileSync(synctexPath, synctexBytes);
     fs.writeFileSync(manifestPath, manifestBytes);
@@ -840,11 +850,15 @@ describe('event-native PDF archive publication', () => {
         `palimtex/build/archive/2026-11-30/${build.buildId}/manifest.json`,
       );
       const archiveDir = path.dirname(absoluteFromRel(root, build.artifacts.manifestRelPath));
-      expect(fs.readdirSync(archiveDir).sort()).toEqual([
-        'manifest.json',
-        'manuscript.pdf',
-        'manuscript.synctex.gz',
-      ]);
+      // Original/Redline PDFs are recorded in the render folder; Proposed PDFs stay internal.
+      expect(fs.readdirSync(archiveDir).sort()).toEqual(
+        build.buildType === 'proposed'
+          ? ['manifest.json', 'manuscript.pdf', 'manuscript.synctex.gz']
+          : ['manifest.json', 'manuscript.synctex.gz'],
+      );
+      if (build.buildType !== 'proposed') {
+        expect(build.artifacts.pdfRelPath).toMatch(/^palimtex\/rendered\/archive\//);
+      }
       const manifest = JSON.parse(
         fs.readFileSync(absoluteFromRel(root, build.artifacts.manifestRelPath), 'utf8'),
       ) as PdfArchiveManifest;

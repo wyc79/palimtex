@@ -55,6 +55,11 @@ import {
 import { buildManuscriptOutline } from './outline.js';
 import { PalimtexPdfViewManager } from './pdf-view.js';
 import {
+  chooseRenderFolder,
+  ensureRenderFolder,
+  resolveProjectRenderFolder,
+} from './render-folder.js';
+import {
   ProjectInitializationGate,
   buildProjectSetupRequiredHtml,
   hasPalimtexConfig,
@@ -108,59 +113,6 @@ function getOutputChannel(): vscode.OutputChannel {
   return sharedOutputChannel;
 }
 
-function resolveConfiguredRenderOutputDir(projectRoot: string): string {
-  const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? projectRoot;
-  const configured = vscode.workspace
-    .getConfiguration('palimtex')
-    .get<string>('renderOutputDir', '')
-    .trim();
-  if (!configured) {
-    return path.join(wsRoot, 'rendered_pdfs');
-  }
-  return path.isAbsolute(configured) ? configured : path.resolve(wsRoot, configured);
-}
-
-async function chooseRenderOutputDir(
-  projectRoot: string,
-  folderUri?: vscode.Uri,
-): Promise<string | undefined> {
-  const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-  const currentDefault = resolveConfiguredRenderOutputDir(projectRoot);
-  let chosenPath = folderUri?.fsPath;
-
-  if (!chosenPath) {
-    const picked = await vscode.window.showOpenDialog({
-      canSelectFiles: false,
-      canSelectFolders: true,
-      canSelectMany: false,
-      defaultUri: vscode.Uri.file(fs.existsSync(currentDefault) ? currentDefault : projectRoot),
-      openLabel: 'Set as Render Output Folder',
-    });
-    chosenPath = picked?.[0]?.fsPath;
-  }
-  if (!chosenPath) {
-    return undefined;
-  }
-
-  let storedValue = chosenPath;
-  if (wsRoot) {
-    const rel = path.relative(wsRoot, chosenPath);
-    if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
-      storedValue = rel || '.';
-    }
-  }
-
-  const target =
-    vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0
-      ? vscode.ConfigurationTarget.Workspace
-      : vscode.ConfigurationTarget.Global;
-  await vscode.workspace
-    .getConfiguration('palimtex')
-    .update('renderOutputDir', storedValue, target);
-  void vscode.window.showInformationMessage(`PalimTeX render output folder set to: ${chosenPath}`);
-  return chosenPath;
-}
-
 async function renderPdfForUri(
   projectRoot: string,
   docUri: vscode.Uri,
@@ -206,7 +158,8 @@ async function renderPdfForUri(
   const relToCompile = toPosix(path.relative(compileRoot, docUri.fsPath));
   const unsavedOverrides =
     isDirty && !relToCompile.startsWith('..') ? { [relToCompile]: docText } : undefined;
-  const outputDir = resolveConfiguredRenderOutputDir(projectRoot);
+  const actor = { kind: 'human' as const, name: resolveAuthorName() };
+  if (!(await ensureRenderFolder(projectRoot, actor))) return;
 
   const result = await vscode.window.withProgress(
     {
@@ -220,8 +173,6 @@ async function renderPdfForUri(
         ...(rootTex ? { rootTex } : {}),
         currentFileFsPath: docUri.fsPath,
         mode,
-        outputDir,
-        timestamp: true,
         persistShadowDir: true,
         allowShellEscape: trust.allowShellEscape,
         ...(detectedRecipe.source === 'latex-workshop'
@@ -283,7 +234,7 @@ async function renderPdfForUri(
     } else if (action === 'Show Log') {
       outChannel.show(true);
     } else if (action === 'Change Output Folder') {
-      const updated = await chooseRenderOutputDir(projectRoot);
+      const updated = await chooseRenderFolder(projectRoot, actor);
       if (updated) onOutputDirChanged?.(updated);
     }
   } else {
@@ -464,7 +415,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       conflicts,
       imageUris,
       ...(Object.keys(inputContents).length > 0 ? { inputContents } : {}),
-      renderOutputDir: resolveConfiguredRenderOutputDir(projectRoot),
+      renderOutputDir: resolveProjectRenderFolder(projectRoot),
       ...(latexIndex ? { latexIndex } : {}),
     };
   }
@@ -941,7 +892,10 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
           }
           case 'pdf.chooseOutputDir': {
-            const newDir = await chooseRenderOutputDir(projectRoot);
+            const newDir = await chooseRenderFolder(projectRoot, {
+              kind: 'human',
+              name: resolveAuthorName(),
+            });
             if (newDir) {
               this.notifyOutputDirChanged(newDir);
             }
@@ -1089,7 +1043,7 @@ export function activate(context: vscode.ExtensionContext): void {
           `PalimTeX is not initialized for ${path.basename(root)}. Initialize this project?`,
           {
             modal: true,
-            detail: `This creates ${path.join(root, 'palimtex')} for local review state. No LaTeX or PDF files will be changed.`,
+            detail: `This creates ${path.join(root, 'palimtex')} for local review state; rendered PDFs go to palimtex/rendered (change it later with Set Render Output Folder). No LaTeX or PDF files will be changed.`,
           },
           'Initialize Project',
           'Not Now',
@@ -1115,7 +1069,9 @@ export function activate(context: vscode.ExtensionContext): void {
   const pdfManager = new PalimtexPdfViewManager(context, {
     ensureInitialized,
     resolveAuthor: () => ({ kind: 'human', name: resolveAuthorName() }),
-    resolveOutputDir: (root) => resolveConfiguredRenderOutputDir(root),
+    resolveOutputDir: (root) => resolveProjectRenderFolder(root),
+    ensureRenderFolder: (root) =>
+      ensureRenderFolder(root, { kind: 'human', name: resolveAuthorName() }),
     onStateMutated: (root, opts) => {
       provider.refreshAllForRoot(root, opts);
     },
@@ -1388,7 +1344,15 @@ export function activate(context: vscode.ExtensionContext): void {
       async (folderUri?: vscode.Uri) => {
         const fallbackRoot =
           projectRoot ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
-        const chosen = await chooseRenderOutputDir(fallbackRoot, folderUri);
+        const targetRoot = folderUri
+          ? (findProjectRoot(folderUri.fsPath) ?? fallbackRoot)
+          : fallbackRoot;
+        if (!(await ensureInitialized(targetRoot))) return;
+        const chosen = await chooseRenderFolder(
+          targetRoot,
+          { kind: 'human', name: resolveAuthorName() },
+          folderUri,
+        );
         if (chosen) {
           provider.notifyOutputDirChanged(chosen);
         }

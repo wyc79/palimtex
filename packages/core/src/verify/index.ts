@@ -11,6 +11,18 @@ import {
   verifyChain,
 } from '../events/index.js';
 import { publishPdfBuild } from '../pdf/archive.js';
+import {
+  activeProposalRevisions,
+  applyRevisionsToFileText,
+  groupRevisionsByCompileFile,
+  hasPendingRedlineChanges,
+} from '../pdf/proposed-changes.js';
+import {
+  projectRenderDir,
+  pruneStaleRedlineCopies,
+  resolveRenderDir,
+  writeLatestRenderedCopy,
+} from '../pdf/render-folder.js';
 import { ProjectError, buildTexGraph, discoverRootTex, stripComments } from '../project/index.js';
 import { buildTexProcessEnv } from '../pdf/synctex.js';
 import {
@@ -127,6 +139,8 @@ export interface RenderPdfResult {
   cancelled?: boolean;
   nonFatal?: boolean;
   isRedline?: boolean;
+  /** Redline skipped: no pending changes, so it would match the Original. */
+  noRedlineChanges?: boolean;
 }
 
 const IMAGE_EXTS = ['', '.png', '.pdf', '.jpg', '.jpeg', '.eps'];
@@ -909,6 +923,10 @@ interface PreparedRenderJob {
   isRedline?: boolean;
   actor: EventActor;
   publishArchive: boolean;
+  /** Write the latest copy into the project's render folder instead of a one-off output copy. */
+  useRenderFolder: boolean;
+  /** Redline requested without pending changes: nothing is compiled or recorded. */
+  noRedlineChanges?: boolean;
   requireZeroExit: boolean;
   proposalFingerprint?: string;
   redlineParentDirs?: { canonical: string; proposed: string };
@@ -1049,11 +1067,8 @@ function populateShadowTree(
     state = createInitialState();
   }
 
-  const activeRevs = [...state.revisions.values()].filter(
-    (r) => r.status === 'pending' || r.status === 'draft',
-  );
+  const activeRevs = activeProposalRevisions(state);
   const frozenProposalFingerprint = computeProposalFingerprint(activeRevs);
-  const revOpsByFile = new Map<string, (typeof activeRevs)[number][]>();
   for (const rev of activeRevs) {
     for (const aop of rev.assetOps) {
       if ((aop.kind === 'import_new' || aop.kind === 'replace_asset') && aop.stagedRelPath) {
@@ -1065,51 +1080,21 @@ function populateShadowTree(
         }
       }
     }
-    for (const op of rev.sourceOps) {
-      const mappedRel =
-        compileRoot === absProjectRoot
-          ? op.relPath
-          : toPosix(path.relative(compileRoot, path.resolve(absProjectRoot, op.relPath)));
-      if (mappedRel.startsWith('..')) continue;
-      const arr = revOpsByFile.get(mappedRel) ?? [];
-      arr.push(rev);
-      revOpsByFile.set(mappedRel, arr);
-    }
   }
 
-  for (const [relPath, revsForFile] of revOpsByFile.entries()) {
+  for (const [relPath, revsForFile] of groupRevisionsByCompileFile(
+    absProjectRoot,
+    compileRoot,
+    activeRevs,
+  )) {
     const targetDst = path.join(shadowDir, relPath);
-    let current = fs.existsSync(targetDst) ? fs.readFileSync(targetDst, 'utf8') : '';
-    const opsForFile = (revision: Revision) =>
-      revision.sourceOps
-        .filter((op) => {
-          const mappedRel =
-            compileRoot === absProjectRoot
-              ? op.relPath
-              : toPosix(path.relative(compileRoot, path.resolve(absProjectRoot, op.relPath)));
-          return mappedRel === relPath;
-        })
-        .map((op) => ({ ...op, relPath }));
-    const allOps = revsForFile.flatMap(opsForFile);
-    if (allOps.every((op) => validateOp(current, op).ok)) {
-      try {
-        current = applyOps(current, allOps);
-        fs.mkdirSync(path.dirname(targetDst), { recursive: true });
-        fs.writeFileSync(targetDst, current, 'utf8');
-        continue;
-      } catch {
-        // Fall back to sequential per-revision patching below.
-      }
-    }
-    for (const rev of revsForFile) {
-      try {
-        current = applyOps(current, opsForFile(rev));
-      } catch {
-        // Leave unapplicable overlapping op out of shadow build cleanly.
-      }
-    }
+    const current = fs.existsSync(targetDst) ? fs.readFileSync(targetDst, 'utf8') : '';
     fs.mkdirSync(path.dirname(targetDst), { recursive: true });
-    fs.writeFileSync(targetDst, current, 'utf8');
+    fs.writeFileSync(
+      targetDst,
+      applyRevisionsToFileText(absProjectRoot, compileRoot, relPath, current, revsForFile),
+      'utf8',
+    );
   }
   return { proposalFingerprint: frozenProposalFingerprint, unavailableFiles };
 }
@@ -1184,14 +1169,50 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
   const useTimestamp = opts.timestamp ?? true;
   const timestamp = useTimestamp ? formatLocalTimestamp() : undefined;
   const requestedOut = opts.outputDir ?? opts.outDir;
+  const projectInitialized = fs.existsSync(path.join(absProjectRoot, 'palimtex', 'config.json'));
+  // Initialized projects render into their render folder (latest copies + archive/); an explicit
+  // output folder keeps the one-off copy behavior, and uninitialized projects keep rendered_pdfs.
+  const useRenderFolder = !requestedOut && projectInitialized;
   const outputDir = requestedOut
     ? path.resolve(requestedOut)
-    : path.join(absProjectRoot, 'rendered_pdfs');
+    : useRenderFolder
+      ? resolveRenderDir(absProjectRoot, projectRenderDir(absProjectRoot))
+      : path.join(absProjectRoot, 'rendered_pdfs');
   const jobId = randomUUID();
   const actor = opts.actor ?? { kind: 'system', name: 'palimtex-render' };
-  const publishArchive =
-    opts.skipArchivePublication !== true &&
-    fs.existsSync(path.join(absProjectRoot, 'palimtex', 'config.json'));
+  const publishArchive = opts.skipArchivePublication !== true && projectInitialized;
+
+  if (
+    mode === 'redline' &&
+    !hasPendingRedlineChanges(absProjectRoot, {
+      compileRoot,
+      rootTex,
+      ...(opts.unsavedOverrides ? { unsavedOverrides: opts.unsavedOverrides } : {}),
+    })
+  ) {
+    return {
+      projectRoot: absProjectRoot,
+      compileRoot,
+      rootTex,
+      baseName: 'diff',
+      mode,
+      engine,
+      shadowDir: '',
+      outputDir,
+      command: '',
+      args: [],
+      compiledPdfPath: '',
+      compiledSynctexPath: '',
+      finalPdfPath: '',
+      finalSynctexPath: '',
+      isRedline: true,
+      actor,
+      publishArchive: false,
+      useRenderFolder,
+      requireZeroExit: false,
+      noRedlineChanges: true,
+    };
+  }
 
   if (mode === 'redline') {
     const canonicalDir = resolveShadowDir(absProjectRoot, 'canonical', jobId);
@@ -1275,6 +1296,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
           isRedline: true,
           actor,
           publishArchive,
+          useRenderFolder,
           requireZeroExit: Boolean(opts.customCommand),
           ...(frozenProposalFingerprint ? { proposalFingerprint: frozenProposalFingerprint } : {}),
           redlineParentDirs: { canonical: canonicalDir, proposed: proposedDir },
@@ -1301,6 +1323,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
         isRedline: true,
         actor,
         publishArchive,
+        useRenderFolder,
         requireZeroExit: Boolean(opts.customCommand),
         ...(frozenProposalFingerprint ? { proposalFingerprint: frozenProposalFingerprint } : {}),
         redlineParentDirs: { canonical: canonicalDir, proposed: proposedDir },
@@ -1328,6 +1351,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
       isRedline: true,
       actor,
       publishArchive,
+      useRenderFolder,
       requireZeroExit: Boolean(opts.customCommand),
       ...(frozenProposalFingerprint ? { proposalFingerprint: frozenProposalFingerprint } : {}),
       redlineParentDirs: { canonical: canonicalDir, proposed: proposedDir },
@@ -1373,6 +1397,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
     ...(unavailableWarning ? { preflightWarning: unavailableWarning } : {}),
     actor,
     publishArchive,
+    useRenderFolder,
     requireZeroExit: Boolean(opts.customCommand),
     ...(frozenProposalFingerprint ? { proposalFingerprint: frozenProposalFingerprint } : {}),
   };
@@ -1415,14 +1440,13 @@ function finalizeRenderResult(
   const buildNotes = [job.preflightWarning, blgSummary].filter(Boolean).join('\n');
 
   if (hasFreshPdf) {
-    fs.mkdirSync(job.outputDir, { recursive: true });
-    fs.copyFileSync(job.compiledPdfPath, job.finalPdfPath);
-    let hasSynctex = false;
-    if (fs.existsSync(job.compiledSynctexPath)) {
-      fs.copyFileSync(job.compiledSynctexPath, job.finalSynctexPath);
-      hasSynctex = true;
+    const hasSynctex = fs.existsSync(job.compiledSynctexPath);
+    if (!job.useRenderFolder) {
+      fs.mkdirSync(job.outputDir, { recursive: true });
+      fs.copyFileSync(job.compiledPdfPath, job.finalPdfPath);
+      if (hasSynctex) fs.copyFileSync(job.compiledSynctexPath, job.finalSynctexPath);
     }
-    const pdfBuildHash = sha256(fs.readFileSync(job.finalPdfPath));
+    const pdfBuildHash = sha256(fs.readFileSync(job.compiledPdfPath));
     const hasWarnings = exitCode !== 0 || Boolean(job.preflightWarning);
     let warningsSummary = hasWarnings ? buildNotes || enrichedLog.slice(-600).trim() : undefined;
     let archiveRecord:
@@ -1509,6 +1533,30 @@ function finalizeRenderResult(
         warningsSummary = archiveFailure;
       }
     }
+    let pdfPath = job.finalPdfPath;
+    let synctexPath = hasSynctex ? job.finalSynctexPath : undefined;
+    if (job.useRenderFolder) {
+      // Latest copy on top of the render folder (Original/Redline only); the viewer shows the
+      // immutable archived PDF when the build was recorded, else this compile's own output.
+      const projectRootTex = toPosix(
+        path.relative(job.projectRoot, path.resolve(job.compileRoot, job.rootTex)),
+      );
+      let latestCopy: string | undefined;
+      try {
+        latestCopy = writeLatestRenderedCopy(
+          job.projectRoot,
+          projectRootTex,
+          job.mode,
+          job.compiledPdfPath,
+        );
+      } catch (error) {
+        const note = `Could not update the latest PDF copy: ${error instanceof Error ? error.message : String(error)}`;
+        warningsSummary = warningsSummary ? `${warningsSummary}\n${note}` : note;
+      }
+      pdfPath = archiveRecord?.archivedPdfPath ?? latestCopy ?? job.compiledPdfPath;
+      synctexPath =
+        archiveRecord?.archivedSynctexPath ?? (hasSynctex ? job.compiledSynctexPath : undefined);
+    }
     return {
       ok: archiveFailure === undefined,
       hasWarnings: hasWarnings || archiveFailure !== undefined,
@@ -1520,8 +1568,8 @@ function finalizeRenderResult(
       outDir: job.outputDir,
       shadowDir: job.shadowDir,
       ...(job.timestamp ? { timestamp: job.timestamp } : {}),
-      pdfPath: job.finalPdfPath,
-      ...(hasSynctex ? { synctexPath: job.finalSynctexPath } : {}),
+      pdfPath,
+      ...(synctexPath ? { synctexPath } : {}),
       pdfBuildHash,
       ...(archiveRecord ?? {}),
       exitCode: archiveFailure ? 1 : exitCode,
@@ -1552,11 +1600,45 @@ function finalizeRenderResult(
   };
 }
 
+const NO_REDLINE_CHANGES_MESSAGE =
+  'No pending changes: the Redline would match the Original, so it was not compiled.';
+
+/** Result for a Redline request without pending changes; drops a stale top-level copy. */
+function noRedlineChangesResult(job: PreparedRenderJob): RenderPdfResult {
+  let note = NO_REDLINE_CHANGES_MESSAGE;
+  if (job.useRenderFolder) {
+    try {
+      pruneStaleRedlineCopies(job.projectRoot, {
+        roots: [{ compileRoot: job.compileRoot, rootTex: job.rootTex }],
+      });
+    } catch (error) {
+      note = `${note} Could not tidy the old Redline copy: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+  return {
+    ok: false,
+    hasWarnings: false,
+    compileRoot: job.compileRoot,
+    rootTex: job.rootTex,
+    mode: job.mode,
+    engine: job.engine,
+    outputDir: job.outputDir,
+    outDir: job.outputDir,
+    exitCode: 0,
+    durationMs: 0,
+    logTail: note,
+    nonFatal: true,
+    isRedline: true,
+    noRedlineChanges: true,
+  };
+}
+
 /**
  * Compile canonical, proposed, or redline shadow manuscript to PDF + SyncTeX synchronously (for CLI).
  */
 export function renderPdf(projectRoot: string, opts: RenderPdfOptions = {}): RenderPdfResult {
   const job = prepareRenderJob(projectRoot, opts);
+  if (job.noRedlineChanges) return noRedlineChangesResult(job);
   if (job.nonFatalError) {
     return finalizeRenderResult(job, 1, 0, job.nonFatalError);
   }
@@ -1582,6 +1664,7 @@ export function renderPdfAsync(
   opts: RenderPdfOptions = {},
 ): Promise<RenderPdfResult> {
   const job = prepareRenderJob(projectRoot, opts);
+  if (job.noRedlineChanges) return Promise.resolve(noRedlineChangesResult(job));
   if (job.nonFatalError) {
     return Promise.resolve(finalizeRenderResult(job, 1, 0, job.nonFatalError));
   }

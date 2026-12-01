@@ -544,8 +544,10 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
     });
     expect(renderRes.ok).toBe(true);
     expect(renderRes.hasWarnings).toBe(false);
-    expect(renderRes.outputDir).toBe(path.join(dir, 'rendered_pdfs'));
-    expect(renderRes.pdfPath).toMatch(/main_\d{8}-\d{6}\.pdf$/);
+    expect(renderRes.outputDir).toBe(path.join(dir, 'palimtex', 'rendered'));
+    // Proposed PDFs stay internal: no top-level copy; the viewer gets the archived build.
+    expect(renderRes.pdfPath).toBe(renderRes.archivedPdfPath);
+    expect(renderRes.pdfPath).toMatch(/palimtex[\\/]build[\\/]archive[\\/].+manuscript\.pdf$/);
     expect(renderRes.pdfPath && fs.existsSync(renderRes.pdfPath)).toBe(true);
     expect(renderRes.synctexPath && fs.existsSync(renderRes.synctexPath)).toBe(true);
     expect(renderRes.buildId).toMatch(/^BLD-/);
@@ -554,6 +556,20 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
     expect(getPdfBuildStatus(dir, renderRes.buildId!).matchesCurrentSource).toBe(true);
     expect(renderRes.shadowDir).toMatch(/palimtex[\\/]build[\\/]work[\\/][0-9a-f-]+[\\/]proposed$/);
     expect(sha256(fs.readFileSync(methodsAbs, 'utf8'))).toBe(shaBefore);
+
+    // Original renders: latest copy on top, recorded PDF under archive/<local date>/, no timestamps.
+    const canonicalRes = renderPdf(dir, { currentFileFsPath: methodsAbs, mode: 'canonical' });
+    expect(canonicalRes.ok).toBe(true);
+    expect(canonicalRes.pdfPath).toBe(canonicalRes.archivedPdfPath);
+    expect(canonicalRes.archivedPdfPath).toMatch(
+      /palimtex[\\/]rendered[\\/]archive[\\/]\d{4}-\d{2}-\d{2}[\\/]main_\d{6}\.pdf$/,
+    );
+    const renderFolder = path.join(dir, 'palimtex', 'rendered');
+    expect(fs.readdirSync(renderFolder).sort()).toEqual(['archive', 'main.pdf']);
+    expect(sha256(fs.readFileSync(path.join(renderFolder, 'main.pdf')))).toBe(
+      canonicalRes.pdfBuildHash,
+    );
+    expect(canonicalRes.synctexPath).toBe(canonicalRes.archivedSynctexPath);
 
     // Non-fatal unresolved citation + custom outputDir inside project
     const customOut = path.join(dir, 'custom_renders');

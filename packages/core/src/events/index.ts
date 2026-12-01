@@ -41,7 +41,8 @@ export type EventType =
   | 'pdf.build_pin_changed'
   | 'pdf.build_artifacts_removed'
   | 'pdf.build_artifacts_restored'
-  | 'pdf.build_protection_released';
+  | 'pdf.build_protection_released'
+  | 'pdf.artifacts_relocated';
 
 export interface EventActor {
   kind: 'human' | 'agent' | 'system';
@@ -608,6 +609,15 @@ const REDUCERS: Record<string, Reducer> = {
     if (typeof buildId !== 'string') return;
     const build = state.pdfBuilds.get(buildId);
     if (build) build.artifactLifecycle = 'retained';
+  },
+  'pdf.artifacts_relocated': (state, event) => {
+    const builds = event.payload.builds;
+    if (!Array.isArray(builds)) return;
+    for (const entry of builds as Array<{ buildId?: unknown; pdfRelPath?: unknown }>) {
+      if (typeof entry?.buildId !== 'string' || typeof entry.pdfRelPath !== 'string') continue;
+      const build = state.pdfBuilds.get(entry.buildId);
+      if (build) build.artifacts = { ...build.artifacts, pdfRelPath: entry.pdfRelPath };
+    }
   },
   'pdf.build_protection_released': (state, event) => {
     const buildId = event.payload.buildId;

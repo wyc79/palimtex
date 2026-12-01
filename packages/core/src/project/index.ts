@@ -39,7 +39,15 @@ export interface PalimtexConfig {
   retention?: ArchiveRetentionSettings;
   search?: HistorySearchSettings;
   context?: ReviewContextSettings;
+  /**
+   * Project-relative folder holding rendered PDFs (latest copies plus `archive/`). Absent until
+   * the one-time render folder setup runs for projects created before this setting existed.
+   */
+  renderDir?: string;
 }
+
+/** Default render folder for new projects. */
+export const DEFAULT_RENDER_DIR = 'palimtex/rendered';
 
 export interface ArchiveRetentionSettings {
   recentBuilds: number;
@@ -583,6 +591,7 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
     gitPolicy,
     compileMode: 'latexmk',
     ...(opts.historyMode ? { historyMode: opts.historyMode } : {}),
+    renderDir: DEFAULT_RENDER_DIR,
   };
   fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
 

@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   type Anchor,
@@ -14,6 +15,7 @@ import { buildTexGraph, discoverRootTex } from '../project/index.js';
 import { listPdfBuilds } from './builds.js';
 import { readSnapshotSource } from '../snapshots/index.js';
 import { partition } from '../source/partition.js';
+import { sha256 } from '../util/hash.js';
 import {
   MAX_LINE_HEIGHT_PT,
   alignNormalizedQuoteToSourceWindow,
@@ -129,6 +131,36 @@ export function applyMaxLineHeightGuard(
   ];
 }
 
+/**
+ * `synctex` finds `<pdf stem>.synctex[.gz]` by name. Recorded PDFs live in the render folder while
+ * their SyncTeX stays in `palimtex/build`, possibly under another name (`manuscript.synctex.gz`),
+ * so expose it under the PDF's stem in a cached temp directory, refreshed when the source changes.
+ */
+function synctexAliasDir(absSyn: string, pdfStem: string): string | undefined {
+  try {
+    const stat = fs.statSync(absSyn);
+    const dir = path.join(
+      os.tmpdir(),
+      'palimtex-synctex',
+      sha256(`${absSyn}\0${pdfStem}`).slice(0, 16),
+    );
+    const alias = path.join(
+      dir,
+      `${pdfStem}${absSyn.endsWith('.gz') ? '.synctex.gz' : '.synctex'}`,
+    );
+    const current = fs.existsSync(alias) ? fs.statSync(alias) : undefined;
+    if (!current || current.size !== stat.size || current.mtimeMs < stat.mtimeMs) {
+      fs.mkdirSync(dir, { recursive: true });
+      const temp = `${alias}.tmp-${process.pid}`;
+      fs.copyFileSync(absSyn, temp);
+      fs.renameSync(temp, alias);
+    }
+    return dir;
+  } catch {
+    return undefined;
+  }
+}
+
 function resolveSynctexCommandArgs(
   pdfPath: string,
   synctexPath?: string,
@@ -141,8 +173,13 @@ function resolveSynctexCommandArgs(
     const pdfStem = path.basename(absPdf, path.extname(absPdf));
     const synBase = path.basename(absSyn);
     const expectedSynNames = [`${pdfStem}.synctex.gz`, `${pdfStem}.synctex`];
-    if (synDir !== pdfDir && expectedSynNames.includes(synBase) && fs.existsSync(synDir)) {
-      return { targetPdf: absPdf, extraDirArgs: ['-d', synDir] };
+    if (expectedSynNames.includes(synBase)) {
+      if (synDir !== pdfDir && fs.existsSync(synDir)) {
+        return { targetPdf: absPdf, extraDirArgs: ['-d', synDir] };
+      }
+    } else if (fs.existsSync(absSyn)) {
+      const aliasDir = synctexAliasDir(absSyn, pdfStem);
+      if (aliasDir) return { targetPdf: absPdf, extraDirArgs: ['-d', aliasDir] };
     }
   }
   return { targetPdf: absPdf, extraDirArgs: [] };

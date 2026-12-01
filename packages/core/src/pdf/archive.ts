@@ -22,6 +22,14 @@ import {
   type BuildInputEntry,
 } from '../snapshots/index.js';
 import { applyOps, validateOp } from '../source/ops.js';
+import {
+  allocateRenderedArchivePath,
+  finishCommittedRenderMoveLocked,
+  isRenderedBuildType,
+  normalizeRenderDir,
+  projectRenderDir,
+  renderStemForRoot,
+} from './render-folder.js';
 import { sha256 } from '../util/hash.js';
 import { renameWithWindowsRetrySync } from '../util/atomic-file.js';
 import {
@@ -177,6 +185,8 @@ interface PublicationJournal {
   buildId: string;
   phase: 'reserved' | 'archive_published' | 'event_published';
   archiveRelPath?: string;
+  /** Final render-folder PDF path for Original/Redline builds. */
+  renderedPdfRelPath?: string;
 }
 
 function toPosix(value: string): string {
@@ -367,7 +377,16 @@ function appendAborted(root: string, actor: EventActor, buildId: string, reason:
   });
 }
 
-function validateArchive(root: string, archiveDir: string): PdfArchiveManifest | null {
+/**
+ * Validate a build's metadata directory and its artifacts. The PDF is located by `pdfRelPath`
+ * (the projected record's current path; defaults to the manifest's) and may live in the render
+ * folder; it is validated by hash and project containment. SyncTeX stays beside the manifest.
+ */
+function validateArchive(
+  root: string,
+  archiveDir: string,
+  pdfRelPath?: string,
+): PdfArchiveManifest | null {
   const resolvedRoot = path.resolve(archiveRoot(root));
   const resolvedArchive = path.resolve(archiveDir);
   if (!isContained(resolvedRoot, resolvedArchive)) return null;
@@ -384,12 +403,11 @@ function validateArchive(root: string, archiveDir: string): PdfArchiveManifest |
     ) {
       return null;
     }
-    const pdfPath = build.artifacts.pdfRelPath
-      ? fromProjectRel(root, build.artifacts.pdfRelPath)
-      : undefined;
+    const effectivePdfRelPath = pdfRelPath ?? build.artifacts.pdfRelPath;
+    const pdfPath = effectivePdfRelPath ? fromProjectRel(root, effectivePdfRelPath) : undefined;
     if (
       !pdfPath ||
-      path.dirname(path.resolve(pdfPath)) !== resolvedArchive ||
+      !isContained(path.resolve(root), path.resolve(pdfPath)) ||
       !fs.existsSync(pdfPath) ||
       sha256(fs.readFileSync(pdfPath)) !== build.pdfSha256
     ) {
@@ -449,6 +467,7 @@ export function publishPdfBuild(
   return withEventLock(
     absRoot,
     () => {
+      finishCommittedRenderMoveLocked(absRoot, actor);
       const reservation = reserveBuild(
         absRoot,
         actor,
@@ -464,7 +483,22 @@ export function publishPdfBuild(
         `.${reservation.buildId}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`,
       );
       const manifestPath = path.join(archiveDir, 'manifest.json');
-      const archivedPdfPath = path.join(archiveDir, 'manuscript.pdf');
+      // Original and Redline PDFs are recorded in the render folder; Proposed stays internal.
+      const renderedPdfRelPath = isRenderedBuildType(reservation.buildType)
+        ? allocateRenderedArchivePath(
+            absRoot,
+            normalizeRenderDir(absRoot, projectRenderDir(absRoot)),
+            renderStemForRoot(projectState(readEvents(absRoot).events), projectRootTex),
+            reservation.buildType,
+            publishedAt,
+          )
+        : undefined;
+      const archivedPdfPath = renderedPdfRelPath
+        ? fromProjectRel(absRoot, renderedPdfRelPath)
+        : path.join(archiveDir, 'manuscript.pdf');
+      const renderedTempPath = renderedPdfRelPath
+        ? path.join(path.dirname(archivedPdfPath), `.ptx-tmp-${reservation.buildId}.pdf`)
+        : undefined;
       const archivedSynctexPath = synctexData
         ? path.join(archiveDir, 'manuscript.synctex.gz')
         : undefined;
@@ -517,6 +551,7 @@ export function publishPdfBuild(
         buildId: build.buildId,
         phase: 'reserved',
         archiveRelPath: projectRelative(absRoot, archiveDir),
+        ...(renderedPdfRelPath ? { renderedPdfRelPath } : {}),
       });
 
       let archivePublished = false;
@@ -526,7 +561,14 @@ export function publishPdfBuild(
         }
         fs.mkdirSync(path.dirname(tempDir), { recursive: true });
         fs.mkdirSync(tempDir);
-        fs.writeFileSync(path.join(tempDir, 'manuscript.pdf'), pdfData);
+        if (renderedTempPath) {
+          // Hidden temp first; the final name appears only after the metadata is in place, so an
+          // abrupt stop never leaves an unrecorded PDF that would look like a legacy file.
+          fs.mkdirSync(path.dirname(renderedTempPath), { recursive: true });
+          fs.writeFileSync(renderedTempPath, pdfData);
+        } else {
+          fs.writeFileSync(path.join(tempDir, 'manuscript.pdf'), pdfData);
+        }
         if (synctexData) fs.writeFileSync(path.join(tempDir, 'manuscript.synctex.gz'), synctexData);
         const manifest: PdfArchiveManifest = { schemaVersion: ARCHIVE_SCHEMA_VERSION, build };
         fs.writeFileSync(
@@ -535,12 +577,14 @@ export function publishPdfBuild(
           'utf8',
         );
         fs.renameSync(tempDir, archiveDir);
+        if (renderedTempPath) renameWithWindowsRetrySync(renderedTempPath, archivedPdfPath);
         archivePublished = true;
         writeJournal(absRoot, {
           schemaVersion: ARCHIVE_SCHEMA_VERSION,
           buildId: build.buildId,
           phase: 'archive_published',
           archiveRelPath: projectRelative(absRoot, archiveDir),
+          ...(renderedPdfRelPath ? { renderedPdfRelPath } : {}),
         });
         if (!validateArchive(absRoot, archiveDir)) {
           throw new Error(`Published archive failed validation: ${build.buildId}`);
@@ -551,6 +595,7 @@ export function publishPdfBuild(
           buildId: build.buildId,
           phase: 'event_published',
           archiveRelPath: projectRelative(absRoot, archiveDir),
+          ...(renderedPdfRelPath ? { renderedPdfRelPath } : {}),
         });
         writePointer(absRoot, build);
         fs.rmSync(journalPath(absRoot), { force: true });
@@ -558,6 +603,7 @@ export function publishPdfBuild(
       } catch (error) {
         if (!archivePublished) {
           if (fs.existsSync(tempDir)) fs.rmSync(tempDir, { recursive: true, force: true });
+          if (renderedTempPath) fs.rmSync(renderedTempPath, { force: true });
           appendAborted(
             absRoot,
             actor,
@@ -605,6 +651,31 @@ function scanArchives(root: string, result: PublicationRecoveryResult): ScannedA
   return archives;
 }
 
+/** Remove hidden `.ptx-tmp-<build>.pdf` files left by interrupted publications. */
+function removeRenderedTempPdfs(root: string, result: PublicationRecoveryResult): void {
+  let renderArchive: string;
+  try {
+    renderArchive = fromProjectRel(
+      root,
+      `${normalizeRenderDir(root, projectRenderDir(root))}/archive`,
+    );
+  } catch {
+    return;
+  }
+  if (!fs.existsSync(renderArchive)) return;
+  for (const dateEntry of fs.readdirSync(renderArchive, { withFileTypes: true })) {
+    if (!dateEntry.isDirectory()) continue;
+    const dateDir = path.join(renderArchive, dateEntry.name);
+    for (const entry of fs.readdirSync(dateDir, { withFileTypes: true })) {
+      if (entry.isFile() && /^\.ptx-tmp-BLD-(?:[a-z0-9]+-)?\d+\.pdf$/i.test(entry.name)) {
+        const target = path.join(dateDir, entry.name);
+        fs.rmSync(target, { force: true });
+        result.removedTemporaryPaths.push(projectRelative(root, target));
+      }
+    }
+  }
+}
+
 function quarantineArchive(root: string, archive: ScannedArchive): string {
   const quarantineDir = path.join(archiveRoot(root), 'quarantine');
   fs.mkdirSync(quarantineDir, { recursive: true });
@@ -612,7 +683,30 @@ function quarantineArchive(root: string, archive: ScannedArchive): string {
     quarantineDir,
     `${path.basename(path.dirname(archive.archiveDir))}-${archive.buildId}-${randomUUID().slice(0, 8)}`,
   );
+  let outsidePdf: string | undefined;
+  try {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(archive.archiveDir, 'manifest.json'), 'utf8'),
+    ) as PdfArchiveManifest;
+    const pdfRelPath = manifest.build?.artifacts?.pdfRelPath;
+    const referenced = [...projectState(readEvents(root).events).pdfBuilds.values()].some(
+      (build) => build.artifacts.pdfRelPath === pdfRelPath,
+    );
+    if (pdfRelPath && !referenced) {
+      const candidate = fromProjectRel(root, pdfRelPath);
+      if (
+        path.dirname(path.resolve(candidate)) !== path.resolve(archive.archiveDir) &&
+        isContained(path.resolve(root), path.resolve(candidate)) &&
+        fs.existsSync(candidate)
+      ) {
+        outsidePdf = candidate;
+      }
+    }
+  } catch {
+    // An unreadable manifest is quarantined as-is.
+  }
   fs.renameSync(archive.archiveDir, target);
+  if (outsidePdf) renameWithWindowsRetrySync(outsidePdf, path.join(target, 'manuscript.pdf'));
   return projectRelative(root, target);
 }
 
@@ -642,6 +736,7 @@ export function recoverPdfPublications(root: string, actor: EventActor): Publica
   return withEventLock(
     absRoot,
     () => {
+      finishCommittedRenderMoveLocked(absRoot, actor);
       const result: PublicationRecoveryResult = {
         recoveredBuildIds: [],
         abortedBuildIds: [],
@@ -650,6 +745,7 @@ export function recoverPdfPublications(root: string, actor: EventActor): Publica
         removedTemporaryPaths: [],
       };
       const scanned = scanArchives(absRoot, result);
+      removeRenderedTempPdfs(absRoot, result);
       const remainingArchives = new Set(scanned);
       let state = projectState(readEvents(absRoot).events);
 
@@ -687,7 +783,7 @@ export function recoverPdfPublications(root: string, actor: EventActor): Publica
       for (const build of state.pdfBuilds.values()) {
         const manifestPath = fromProjectRel(absRoot, build.artifacts.manifestRelPath);
         const archiveDir = path.dirname(manifestPath);
-        const manifest = validateArchive(absRoot, archiveDir);
+        const manifest = validateArchive(absRoot, archiveDir, build.artifacts.pdfRelPath);
         const scannedArchive = scanned.find(
           (candidate) =>
             candidate.buildId === build.buildId &&
@@ -781,7 +877,7 @@ function artifactAvailability(root: string, build: PdfBuildRecord): PdfArtifactA
   if (presence !== 'available') return presence;
   if (!managedArchiveDir(root, build)) return 'corrupt';
   const archiveDir = path.dirname(fromProjectRel(root, build.artifacts.manifestRelPath));
-  const manifest = validateArchive(root, archiveDir);
+  const manifest = validateArchive(root, archiveDir, build.artifacts.pdfRelPath);
   return manifest?.build.buildId === build.buildId ? 'available' : 'corrupt';
 }
 
@@ -1251,6 +1347,53 @@ function managedArchiveDir(root: string, build: PdfBuildRecord): string | null {
   return archiveDir;
 }
 
+function recoverRenderFolderMoveForCleanup(root: string, actor: EventActor): void {
+  withEventLock(root, () => finishCommittedRenderMoveLocked(root, actor), {
+    lockName: 'build-publish.lock',
+    timeoutMs: 10_000,
+  });
+}
+
+/**
+ * The PDF to delete alongside a build's metadata when it lives outside the metadata directory:
+ * undefined when the PDF sits in the metadata directory (deleted with it), null when its path is
+ * not inside `<renderDir>/archive/<date>/` within the project (refused).
+ */
+function managedRenderedPdf(
+  root: string,
+  build: PdfBuildRecord,
+  archiveDir: string,
+): string | undefined | null {
+  if (!build.artifacts.pdfRelPath) return undefined;
+  const pdfPath = fromProjectRel(root, build.artifacts.pdfRelPath);
+  if (path.dirname(path.resolve(pdfPath)) === path.resolve(archiveDir)) return undefined;
+  try {
+    const renderArchive = fromProjectRel(
+      root,
+      `${normalizeRenderDir(root, projectRenderDir(root))}/archive`,
+    );
+    const relative = path.relative(renderArchive, path.resolve(pdfPath));
+    if (
+      !isContained(renderArchive, path.resolve(pdfPath)) ||
+      relative.split(path.sep).length !== 2
+    ) {
+      return null;
+    }
+    if (!fs.existsSync(pdfPath)) return pdfPath;
+    const realRoot = fs.realpathSync(root);
+    const realArchive = fs.realpathSync(renderArchive);
+    if (
+      !isContained(realRoot, realArchive) ||
+      !isContained(realArchive, fs.realpathSync(pdfPath))
+    ) {
+      return null;
+    }
+    return pdfPath;
+  } catch {
+    return null;
+  }
+}
+
 function cleanOrphanedSnapshots(root: string, protectedBuildIds: Set<string>): string[] {
   const state = projectState(readEvents(root).events);
   const needed = new Set<string>();
@@ -1290,6 +1433,7 @@ export function cleanupPdfArchive(
   options: PdfArchiveCleanupOptions = {},
 ): PdfArchiveCleanupResult {
   const absRoot = path.resolve(root);
+  recoverRenderFolderMoveForCleanup(absRoot, actor);
   if (fs.existsSync(archiveRoot(absRoot))) assertManagedStorageRoot(absRoot, archiveRoot(absRoot));
   const snapshotsRoot = path.join(absRoot, 'palimtex', 'snapshots');
   if (fs.existsSync(snapshotsRoot)) assertManagedStorageRoot(absRoot, snapshotsRoot);
@@ -1308,7 +1452,12 @@ export function cleanupPdfArchive(
       const forcedImpact: PdfArchiveCleanupItem[] = [];
       let removedBytes = 0;
       let plan!: PdfArchiveCleanupPlan;
-      const removals: Array<{ buildId: string; archiveDir: string; bytes: number }> = [];
+      const removals: Array<{
+        buildId: string;
+        archiveDir: string;
+        renderedPdf?: string;
+        bytes: number;
+      }> = [];
 
       transact(absRoot, actor, (state) => {
         const events = readEvents(absRoot).events;
@@ -1340,8 +1489,12 @@ export function cleanupPdfArchive(
           if (!archiveDir) {
             throw new Error(`Refusing to remove unmanaged archive path for ${buildId}`);
           }
+          const renderedPdf = managedRenderedPdf(absRoot, build, archiveDir);
+          if (renderedPdf === null) {
+            throw new Error(`Refusing to remove unmanaged PDF path for ${buildId}`);
+          }
           const bytes = artifactBytes(absRoot, build);
-          removals.push({ buildId, archiveDir, bytes });
+          removals.push({ buildId, archiveDir, ...(renderedPdf ? { renderedPdf } : {}), bytes });
           drafts.push({
             type: 'pdf.build_artifacts_removed',
             payload: { buildId, bytes: item.bytes, forced: !item.eligible },
@@ -1352,6 +1505,11 @@ export function cleanupPdfArchive(
       });
 
       for (const removal of removals) {
+        if (removal.renderedPdf) {
+          fs.rmSync(removal.renderedPdf, { force: true });
+          const dateDir = path.dirname(removal.renderedPdf);
+          if (fs.existsSync(dateDir) && fs.readdirSync(dateDir).length === 0) fs.rmdirSync(dateDir);
+        }
         fs.rmSync(removal.archiveDir, { recursive: true, force: true });
         removedBytes += removal.bytes;
         removedBuildIds.push(removal.buildId);

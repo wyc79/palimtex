@@ -65,6 +65,8 @@ export type PdfHostToWebviewMessage =
       workerUrl: string;
       mode: PdfMode;
       availableModes: PdfMode[];
+      /** Tooltip for a disabled Redline button (no pending changes). */
+      redlineDisabledReason?: string;
       pdfBuildHash?: string;
       title: string;
       isRedline: boolean;
@@ -84,6 +86,8 @@ export type PdfHostToWebviewMessage =
       batches: RevisionBatch[];
       conflicts: BatchConflict[];
       mode?: PdfMode;
+      availableModes?: PdfMode[];
+      redlineDisabledReason?: string;
       pdfBuildHash?: string;
       compileStatus?: string;
       nonFatalError?: string;
