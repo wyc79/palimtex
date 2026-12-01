@@ -58,6 +58,8 @@ export type HostToWebviewMessage =
       batches: RevisionBatch[];
       conflicts: BatchConflict[];
       imageUris?: Record<string, string>;
+      /** Proposed images that pending suggestions add or replace, by include target. */
+      pendingImageUris?: Record<string, string>;
       inputContents?: Record<string, { relPath: string; text: string }>;
       renderOutputDir?: string;
       latexIndex?: LatexProjectIndex;
@@ -69,6 +71,8 @@ export type HostToWebviewMessage =
       batches: RevisionBatch[];
       conflicts: BatchConflict[];
       imageUris?: Record<string, string>;
+      /** Proposed images that pending suggestions add or replace, by include target. */
+      pendingImageUris?: Record<string, string>;
       inputContents?: Record<string, { relPath: string; text: string }>;
       renderOutputDir?: string;
       latexIndex?: LatexProjectIndex;

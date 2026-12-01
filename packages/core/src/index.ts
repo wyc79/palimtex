@@ -411,6 +411,7 @@ export {
   discoverProjectLabels,
   formatCitationCommand,
   formatCitationDisplay,
+  graphicsTargetMatches,
   formatReferenceCommand,
   parseBibtexEntries,
   parseCitationCommand,

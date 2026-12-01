@@ -388,3 +388,18 @@ export function buildLatexProjectIndex(
     packages,
   };
 }
+
+/**
+ * Whether an `\includegraphics` target names a project file: with or without folders and
+ * extension (`figures/x`, `x` through `\graphicspath`, `./figures/x.png`).
+ */
+export function graphicsTargetMatches(target: string, assetRelPath: string): boolean {
+  const normalized = path.posix
+    .normalize(target.trim().replace(/\\/g, '/'))
+    .replace(/^\.\//, '')
+    .replace(/\.[^./]+$/, '');
+  const assetNoExt = assetRelPath.replace(/\.[^./]+$/, '');
+  return (
+    normalized.length > 0 && (assetNoExt === normalized || assetNoExt.endsWith(`/${normalized}`))
+  );
+}

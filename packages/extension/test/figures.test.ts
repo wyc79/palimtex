@@ -7,10 +7,13 @@ import {
   acceptRevisions,
   applyOps,
   initProject,
+  makeOp,
   partition,
+  proposeRevisions,
   readCurrentState,
   rejectRevision,
   sha256,
+  stageAsset,
 } from '@palimtex/core';
 import { extractBalancedCommandArg, makeUpdateFigureOp } from '@palimtex/webview-doc';
 import {
@@ -18,6 +21,7 @@ import {
   listProjectImages,
   resolveDocumentImageFiles,
   resolveDocumentTableInputs,
+  resolvePendingFigureImages,
 } from '../src/figure-bridge.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
@@ -221,5 +225,72 @@ describe('figure insertion and asset transactions (T2.5)', () => {
         text: calText,
       },
     });
+  });
+});
+
+describe('pending figure images in Document View (P1, P2)', () => {
+  function makePaper(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-pending-img-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    return dir;
+  }
+
+  it('maps a figure whose image a pending suggestion replaces to the proposed file', () => {
+    const dir = makePaper();
+    const staged = path.join(dir, 'new-results.png');
+    fs.writeFileSync(staged, PNG_BYTES);
+    const assetOp = stageAsset(dir, staged, 'figures/results.png', 'replace_asset');
+    const { revisions } = proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'agent' },
+      {
+        batchName: 'Figure',
+        revisions: [{ assetOps: [assetOp], explanation: 'Regenerated plot' }],
+      },
+    );
+    const resultsAbs = path.join(dir, 'sections', 'results.tex');
+    const text = fs.readFileSync(resultsAbs, 'utf8');
+    const existing = resolveDocumentImageFiles(dir, resultsAbs, text);
+    const raw = Object.keys(existing).find((target) => target.includes('results'))!;
+    expect(raw).toBeDefined();
+    const pending = resolvePendingFigureImages(dir, 'sections/results.tex', revisions, existing);
+    expect(pending[raw]).toBe(path.join(dir, assetOp.stagedRelPath!));
+  });
+
+  it('maps a figure that a pending suggestion inserts, with its new image', () => {
+    const dir = makePaper();
+    const staged = path.join(dir, 'panel.png');
+    fs.writeFileSync(staged, PNG_BYTES);
+    const assetOp = stageAsset(dir, staged, 'figures/new_panel.png', 'import_new');
+    const resultsAbs = path.join(dir, 'sections', 'results.tex');
+    const text = fs.readFileSync(resultsAbs, 'utf8');
+    const { revisions } = proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'agent' },
+      {
+        batchName: 'Figure',
+        revisions: [
+          {
+            sourceOps: [
+              makeOp(
+                text,
+                'sections/results.tex',
+                text.length,
+                text.length,
+                '\\begin{figure}\\includegraphics{new_panel}\\caption{New.}\\end{figure}\n',
+                'insert',
+              ),
+            ],
+            assetOps: [assetOp],
+            explanation: 'Add a panel',
+          },
+        ],
+      },
+    );
+    const pending = resolvePendingFigureImages(dir, 'sections/results.tex', revisions, {});
+    expect(pending).toEqual({ new_panel: path.join(dir, assetOp.stagedRelPath!) });
+    expect(resolvePendingFigureImages(dir, 'sections/methods.tex', revisions, {})).toEqual({});
   });
 });

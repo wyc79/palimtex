@@ -12,6 +12,7 @@ import {
   buildTexGraph,
   discoverRootTex,
   findRootTexForFile,
+  graphicsTargetMatches,
   proposeRevisions,
   referenceExistingAsset,
   stageAsset,
@@ -340,4 +341,41 @@ export function resolveDocumentTableInputs(
   }
 
   return out;
+}
+
+/**
+ * Proposed image files for figures in one file: a pending suggestion that replaces a figure's
+ * image, or inserts a figure with a new image, maps the `\includegraphics` target to the
+ * staged file so Document View can show it before acceptance (P1, P2).
+ */
+export function resolvePendingFigureImages(
+  projectRoot: string,
+  relPath: string,
+  revisions: readonly Revision[],
+  existing: Record<string, string>,
+): Record<string, string> {
+  const absRoot = path.resolve(projectRoot);
+  const pending = revisions.filter((rev) => rev.status === 'pending' || rev.status === 'draft');
+  const assets = pending
+    .flatMap((rev) => rev.assetOps)
+    .filter(
+      (aop) => aop.stagedRelPath && (aop.kind === 'import_new' || aop.kind === 'replace_asset'),
+    );
+  if (assets.length === 0) return {};
+  const insertedText = pending
+    .flatMap((rev) => rev.sourceOps.filter((op) => op.relPath === relPath))
+    .map((op) => op.replacement)
+    .join('\n');
+  const targets = new Set([...Object.keys(existing), ...extractIncludeGraphicsPaths(insertedText)]);
+  const proposed: Record<string, string> = {};
+  for (const raw of targets) {
+    const current = existing[raw];
+    const asset = assets.find(
+      (aop) =>
+        (current !== undefined && path.resolve(absRoot, aop.targetRelPath) === current) ||
+        graphicsTargetMatches(raw, aop.targetRelPath),
+    );
+    if (asset) proposed[raw] = path.resolve(absRoot, asset.stagedRelPath!);
+  }
+  return proposed;
 }

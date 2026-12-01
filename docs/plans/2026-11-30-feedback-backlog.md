@@ -21,7 +21,7 @@ Every cause below was checked against the code on `main` at `d30f55b`, and P4 al
 | G | Comment parity in PDF View, plus bulk actions | #10, #12, #13, #14, #15 | S each | **Done** (`m5/pdf-view-parity`). |
 | C | Main and supplementary documents (roots) | M1–M4, #9, P5, #7, #8 | L overall | **Done** (`m5/multi-root`), except M3 (optional). |
 | D | Session capture | P9, P3, P11 (P10 in B) | M | **Done** (`m5/session-capture`). |
-| E | Figures in Document View | P1, P2, #1 | M | Pending figure changes become visible and commentable. |
+| E | Figures in Document View | P1, P2, #1 | M | **Done** (`m5/docview-figures`). |
 | F | Precise PDF ↔ source mapping | #4, #5, #6, P4 (webview side) | M–L | Shares one SyncTeX and text-matching layer. Done best after A has stopped the reloads. |
 | H | Comment on any PDF, saved in the PDF | #11 | L | New mode for reading papers. It needs design decisions first (see H). |
 
@@ -181,6 +181,16 @@ The rest of C builds on M1, which needs a roots list in the config. Today the co
   - Fix: accept a capture notes file (`--notes notes.json`) that maps each file or hunk to an explanation and `commentIds` (shared with P10). Keep the instruction only on the batch. Optionally split revisions by hunk.
 
 ## E. Figures in Document View
+
+**Done** (`m5/docview-figures`):
+
+- **P1:**
+  - The extension maps pending `replace_asset` and `import_new` staged files to `\includegraphics` targets (`resolvePendingFigureImages`, using the shared `graphicsTargetMatches`) and sends `pendingImageUris` with every load and state update.
+  - Figure cards show **Proposed (pending)** next to the current image, refreshed in place.
+- **P2:** an op whose text adds a figure environment renders as a figure card after the block that holds the insertion point. It shows the image and caption, in both views, and never appears inline inside a heading.
+- **#1:**
+  - Figure cards have **Comment**, and right-clicking the image does the same: both open the comment popover over the figure's source range.
+  - Comments covering a whole block add a node decoration that outlines the card.
 
 - **P1. A pending image replacement isn't shown** (M).
   - Cause: images resolve only from files on disk (`extension.ts:385-395` → `figure-bridge.ts:204`), and `stagedAssetId` is always `null` (`webview-doc/src/projection.ts:318`). A pending `replace` on a figure block gets only a block class (`structural-decorations.ts:296-330`), and a `replace_asset` revision with no text ops gets no decoration at all.

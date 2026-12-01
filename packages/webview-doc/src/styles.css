@@ -1267,3 +1267,68 @@ html,
   resize: vertical;
   outline: none;
 }
+
+/* A pending replacement shows current and proposed images side by side (P1). */
+.palimtex-figure-compare {
+  flex: 1;
+  border-left: 3px solid #22c55e;
+  padding-left: 8px;
+}
+
+.palimtex-figure-compare img {
+  max-width: 100%;
+  max-height: 320px;
+}
+
+.palimtex-figure-compare-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #16a34a;
+  margin-bottom: 4px;
+}
+
+/* A suggested figure is a card between blocks, never inline text (P2). */
+.palimtex-figure-suggestion {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px dashed #22c55e;
+  border-radius: 6px;
+  background: rgba(34, 197, 94, 0.08);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.palimtex-figure-suggestion.palimtex-rev-conflict {
+  border-color: #f97316;
+  background: rgba(249, 115, 22, 0.08);
+}
+
+.palimtex-figure-suggestion-head {
+  font-size: 11px;
+  font-weight: 600;
+  color: #16a34a;
+  margin-bottom: 6px;
+}
+
+.palimtex-figure-suggestion img {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  margin-bottom: 6px;
+}
+
+.palimtex-figure-suggestion-caption {
+  font-style: italic;
+}
+
+/* A comment on a whole figure, table or equation outlines the block (#1). */
+.palimtex-block-commented {
+  outline: 2px solid rgba(234, 179, 8, 0.75);
+  outline-offset: 2px;
+  background: transparent;
+}
+
+.palimtex-block-commented.palimtex-comment-active {
+  outline-color: #eab308;
+  box-shadow: 0 0 0 4px rgba(234, 179, 8, 0.25);
+}

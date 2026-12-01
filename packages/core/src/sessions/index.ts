@@ -5,6 +5,7 @@ import { diffLines } from 'diff';
 import { type EventActor, type EventDraft, nextId, transact } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import { discoverRootTex } from '../project/index.js';
+import { graphicsTargetMatches } from '../latex/index.js';
 import { isBackupLikeDir, listProjectRoots } from '../project/roots.js';
 import {
   type AssetOp,
@@ -488,14 +489,9 @@ const INCLUDE_GRAPHICS_RE = /\\includegraphics\*?(?:\[[^\]]*\])?\{([^}]+)\}/g;
  */
 function revisionMentionsAsset(ops: SourceOp[], assetRelPath: string): boolean {
   const fileName = path.posix.basename(assetRelPath);
-  const assetNoExt = assetRelPath.replace(/\.[^./]+$/, '');
   return ops.some((op) => {
     for (const match of op.replacement.matchAll(INCLUDE_GRAPHICS_RE)) {
-      const target = path.posix
-        .normalize(match[1]!.trim().replace(/\\/g, '/'))
-        .replace(/^\.\//, '');
-      const targetNoExt = target.replace(/\.[^./]+$/, '');
-      if (assetNoExt === targetNoExt || assetNoExt.endsWith(`/${targetNoExt}`)) return true;
+      if (graphicsTargetMatches(match[1]!, assetRelPath)) return true;
     }
     return op.replacement.includes(assetRelPath) || op.replacement.includes(fileName);
   });

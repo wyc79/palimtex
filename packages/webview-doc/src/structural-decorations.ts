@@ -86,6 +86,76 @@ function createEquationSuggestionCard(
   return card;
 }
 
+const FIGURE_ENV_RE = /\\begin\{(figure|wrapfigure|sidewaysfigure)\*?\}/;
+const INCLUDE_RE = /\\includegraphics\*?(?:\[[^\]]*\])?\{([^}]+)\}/;
+
+/** Whether suggested text adds a figure environment (shown as a card, never inline). */
+export function isFigureLatex(text: string): boolean {
+  return FIGURE_ENV_RE.test(text);
+}
+
+/** The text inside the first \caption{…}, with nested braces. */
+function captionOf(text: string): string {
+  const start = text.indexOf('\\caption');
+  if (start < 0) return '';
+  const open = text.indexOf('{', start);
+  if (open < 0) return '';
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === '{') depth += 1;
+    else if (text[i] === '}') {
+      depth -= 1;
+      if (depth === 0)
+        return text
+          .slice(open + 1, i)
+          .replace(/\\label\{[^}]*\}/g, '')
+          .trim();
+    }
+  }
+  return '';
+}
+
+/** A proposed figure as a card between blocks: its image (when renderable) and caption. */
+function createFigureSuggestionCard(
+  revisionId: string,
+  text: string,
+  isConflict: boolean,
+  explanation: string,
+  resolveFigureImage?: (rawTarget: string) => string | undefined,
+): HTMLElement {
+  const card = document.createElement('div');
+  card.className = `palimtex-figure-suggestion${isConflict ? ' palimtex-rev-conflict' : ''}`;
+  card.dataset.revisionId = revisionId;
+  card.contentEditable = 'false';
+  card.title = explanation ? `${revisionId}: ${explanation}` : revisionId;
+  const head = document.createElement('div');
+  head.className = 'palimtex-figure-suggestion-head';
+  head.textContent = `Proposed figure · ${revisionId}`;
+  card.appendChild(head);
+  const target = text.match(INCLUDE_RE)?.[1]?.trim();
+  const uri = target ? resolveFigureImage?.(target) : undefined;
+  if (uri) {
+    const img = document.createElement('img');
+    img.src = uri;
+    img.alt = target ?? '';
+    img.draggable = false;
+    card.appendChild(img);
+  } else if (target) {
+    const missing = document.createElement('div');
+    missing.className = 'palimtex-figure-placeholder';
+    missing.textContent = `Image: ${target}`;
+    card.appendChild(missing);
+  }
+  const caption = captionOf(text);
+  if (caption) {
+    const cap = document.createElement('div');
+    cap.className = 'palimtex-figure-suggestion-caption';
+    cap.textContent = caption;
+    card.appendChild(cap);
+  }
+  return card;
+}
+
 function createInsertionWidget(
   revisionId: string,
   text: string,
@@ -140,6 +210,7 @@ export function buildSuggestionDecorations(
   draftSelectionRange?: { from: number; to: number } | null,
   renderSuggestionContent?: SuggestionContentRenderer,
   hydratedRevisionIds?: ReadonlySet<string>,
+  resolveFigureImage?: (rawTarget: string) => string | undefined,
 ): { decorationSet: DecorationSet; structuralBadges: StructuralBadgeSpec[] } {
   const decorations: Decoration[] = [];
   const structuralBadges: StructuralBadgeSpec[] = [];
@@ -230,6 +301,53 @@ export function buildSuggestionDecorations(
       }
 
       const mapped = proj ? resolveSourceRangeToPmRange(proj, op.from, op.to, doc) : null;
+
+      // A suggested figure is a card after the block holding the insertion point, never
+      // inline text inside a heading or paragraph (P2).
+      if (isFigureLatex(op.replacement)) {
+        if (op.to > op.from) {
+          if (mapped && mapped.inline && mapped.to > mapped.from) {
+            decorations.push(
+              Decoration.inline(mapped.from, mapped.to, {
+                class: viewMode === 'clean_proposed' ? 'palimtex-rev-hidden' : 'palimtex-rev-del',
+                'data-revision-id': rev.revisionId,
+              }),
+            );
+          } else {
+            decorations.push(
+              Decoration.node(targetBlock.pos, targetBlock.end, {
+                class:
+                  viewMode === 'clean_proposed'
+                    ? 'palimtex-rev-hidden'
+                    : 'palimtex-pending-del-block',
+                'data-revision-id': rev.revisionId,
+              }),
+            );
+          }
+        }
+        const figureTarget = op.replacement.match(INCLUDE_RE)?.[1]?.trim();
+        const figureUri = figureTarget ? resolveFigureImage?.(figureTarget) : undefined;
+        decorations.push(
+          Decoration.widget(
+            targetBlock.end,
+            () =>
+              createFigureSuggestionCard(
+                rev.revisionId,
+                op.replacement,
+                isConflict,
+                rev.explanation,
+                resolveFigureImage,
+              ),
+            // The image is part of the key so the card redraws when its preview arrives.
+            {
+              side: 1,
+              key: `figure-ins-${rev.revisionId}-${op.opId}${figureUri ? `-${figureUri}` : ''}`,
+            },
+          ),
+        );
+        continue;
+      }
+
       if (mapped && mapped.inline) {
         if (viewMode === 'clean_proposed') {
           if (mapped.to > mapped.from) {
@@ -349,10 +467,30 @@ export function buildSuggestionDecorations(
       if (typeof from !== 'number' || typeof to !== 'number' || to <= from) continue;
 
       const mapped = resolveSourceRangeToPmRange(proj, from, to, doc);
-      if (!mapped || !mapped.inline || mapped.to <= mapped.from) continue;
-
       const isAgent = comment.author.kind === 'agent';
       const isActive = comment.commentId === activeCommentId;
+      if (!mapped || !mapped.inline || mapped.to <= mapped.from) {
+        // A comment on a whole block (a figure, table or equation) outlines that block (#1).
+        for (const block of blockRanges) {
+          if (block.sourceFrom < from - 1 || block.sourceTo > to + 2) continue;
+          decorations.push(
+            Decoration.node(block.pos, block.end, {
+              class: [
+                'palimtex-comment-highlight',
+                'palimtex-block-commented',
+                isAgent ? 'palimtex-comment-agent' : '',
+                isActive ? 'palimtex-comment-active' : '',
+              ]
+                .filter(Boolean)
+                .join(' '),
+              'data-comment-id': comment.commentId,
+              title: `${comment.commentId} (${comment.author.kind}: ${comment.author.name}): ${comment.body}`,
+            }),
+          );
+        }
+        continue;
+      }
+
       const cls = [
         'palimtex-comment-highlight',
         isAgent ? 'palimtex-comment-agent' : '',

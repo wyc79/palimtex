@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import {
   type HistoryMode,
   type ProjectedState,
+  type Revision,
   type SourceOp,
   acceptRevisions,
   amendPendingRevision,
@@ -59,6 +60,7 @@ import {
   insertFigureTransaction,
   listProjectImages,
   resolveDocumentImageFiles,
+  resolvePendingFigureImages,
   resolveDocumentTableInputs,
 } from './figure-bridge.js';
 import { buildManuscriptOutline } from './outline.js';
@@ -318,16 +320,60 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     ];
     for (const entry of this.webviews) {
       if (entry.projectRoot === projectRoot) {
+        // Pending suggestions can add or replace figure images: send both maps again.
+        const { imageUris, pendingImageUris } = this.figureImageUris(
+          entry.panel.webview,
+          projectRoot,
+          entry.document,
+          revisions,
+        );
         const msg: HostToWebviewMessage = {
           type: 'state.update',
           comments,
           revisions,
           batches,
           conflicts,
+          imageUris,
+          pendingImageUris,
         };
         void entry.panel.webview.postMessage(msg);
       }
     }
+  }
+
+  /**
+   * Webview URIs for the figures of one open file: current images (including figures that
+   * pending suggestions insert) and the proposed images pending suggestions add or replace.
+   */
+  private figureImageUris(
+    webview: vscode.Webview,
+    projectRoot: string,
+    document: vscode.TextDocument,
+    revisions: readonly Revision[],
+  ): { imageUris: Record<string, string>; pendingImageUris: Record<string, string> } {
+    const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
+    const insertedText = revisions
+      .filter((rev) => rev.status === 'pending' || rev.status === 'draft')
+      .flatMap((rev) => rev.sourceOps.filter((op) => op.relPath === relPath))
+      .map((op) => op.replacement)
+      .join('\n');
+    const wsRoots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+    const resolved = resolveDocumentImageFiles(
+      projectRoot,
+      document.uri.fsPath,
+      `${document.getText()}\n${insertedText}`,
+      wsRoots,
+    );
+    const toUri = (abs: string) => webview.asWebviewUri(vscode.Uri.file(abs)).toString();
+    const imageUris = Object.fromEntries(
+      Object.entries(resolved).map(([raw, abs]) => [raw, toUri(abs)]),
+    );
+    const pendingImageUris = Object.fromEntries(
+      Object.entries(resolvePendingFigureImages(projectRoot, relPath, revisions, resolved)).map(
+        ([raw, abs]) => [raw, toUri(abs)],
+      ),
+    );
+    return { imageUris, pendingImageUris };
   }
 
   private broadcastState(projectRoot: string, opts?: { resyncDocs?: boolean }): void {
@@ -392,17 +438,12 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       outline.unshift({ relPath, headings: [] });
     }
 
-    const wsRoots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
-    const resolvedImages = resolveDocumentImageFiles(
+    const { imageUris, pendingImageUris } = this.figureImageUris(
+      webview,
       projectRoot,
-      document.uri.fsPath,
-      text,
-      wsRoots,
+      document,
+      revisions,
     );
-    const imageUris: Record<string, string> = {};
-    for (const [rawTarget, absPath] of Object.entries(resolvedImages)) {
-      imageUris[rawTarget] = webview.asWebviewUri(vscode.Uri.file(absPath)).toString();
-    }
     const inputContents = resolveDocumentTableInputs(projectRoot, document.uri.fsPath, text);
     let latexIndex: ReturnType<typeof buildLatexProjectIndex> | undefined;
     try {
@@ -428,6 +469,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       batches,
       conflicts,
       imageUris,
+      pendingImageUris,
       ...(Object.keys(inputContents).length > 0 ? { inputContents } : {}),
       renderOutputDir: resolveProjectRenderFolder(projectRoot),
       ...(latexIndex ? { latexIndex } : {}),

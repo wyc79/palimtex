@@ -1,0 +1,248 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      // Document View figure scenarios for known failures #1, P1, P2 (docs/known-failures.md).
+      const PNG =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
+      const PROPOSED =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      await wait(300);
+      const text = [
+        '\\section{Findings}\\label{sec:findings}',
+        'The second layout shortened the slowest station.',
+        '',
+        '\\begin{figure}[t]',
+        '\\includegraphics[width=0.5\\linewidth]{figures/main/diagram}',
+        '\\caption{Timing setup.}\\label{fig:diagram}',
+        '\\end{figure}',
+        '',
+        'A closing paragraph.',
+        '',
+      ].join('\n');
+      const figFrom = text.indexOf('\\begin{figure}');
+      const figTo = text.indexOf('\\end{figure}') + '\\end{figure}'.length;
+      const headingEnd = text.indexOf('\\label{sec:findings}') + '\\label{sec:findings}'.length;
+      const inserted =
+        '\n\\begin{figure}[h]\n\\includegraphics{figures/supp/new_plot}\n\\caption{A new plot of station times.}\n\\end{figure}\n';
+      const insertion = {
+        revisionId: 'REV-010',
+        batchId: 'BATCH-010',
+        commentIds: [],
+        dependsOnRevisionIds: [],
+        assetOps: [],
+        status: 'pending',
+        explanation: 'Add a plot',
+        citedHistoryIds: [],
+        verificationFindings: [],
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+        sourceOps: [
+          {
+            opId: 'op-ins',
+            relPath: 'main.tex',
+            kind: 'insert',
+            from: headingEnd,
+            to: headingEnd,
+            expectedOriginal: '',
+            replacement: inserted,
+            baseSha256: 'x',
+            contextPrefix: '',
+            contextSuffix: '',
+          },
+        ],
+      };
+      const batch = {
+        batchId: 'BATCH-010',
+        name: 'Figures',
+        origin: 'agent_staging_workspace',
+        provenance: { author: 'agent', createdAt: '2026-01-01T00:00:00Z' },
+        status: 'open',
+        revisionIds: ['REV-010'],
+      };
+      const base = {
+        type: 'document.load',
+        relPath: 'main.tex',
+        text,
+        baseSha256: 'x',
+        mode: 'suggesting',
+        viewMode: 'redline',
+        outline: [],
+        comments: [],
+        revisions: [insertion],
+        batches: [batch],
+        conflicts: [],
+        imageUris: { 'figures/main/diagram': PNG },
+        pendingImageUris: { 'figures/supp/new_plot': PROPOSED },
+      };
+      window.postMessage(base, '*');
+      await wait(600);
+      const editor = document.querySelector('.ProseMirror');
+      const card = () => editor.querySelector('.palimtex-figure-card');
+      const popover = document.querySelector('.palimtex-popover');
+
+      scenario("#1 v1: the figure card's Comment button comments on the whole figure", async () => {
+        clearPosted();
+        button(card(), 'Comment').click();
+        await wait(50);
+        check(getComputedStyle(popover).display !== 'none', 'no comment popover');
+        check(
+          /Figure: figures\/main\/diagram/.test(popover.textContent),
+          `label: ${popover.textContent.slice(0, 80)}`,
+        );
+        popover.querySelector('textarea').value = 'Labels are too small.';
+        button(popover, 'Save Comment').click();
+        const sent = window.__posted.find((m) => m.type === 'comment.create');
+        check(
+          sent && sent.from === figFrom && sent.to >= figTo - 1,
+          `comment range: ${JSON.stringify(sent)}`,
+        );
+      });
+
+      scenario('#1 v2: right-clicking the image opens the same comment box', async () => {
+        const img = card().querySelector('.palimtex-figure-preview img');
+        const opened = img.dispatchEvent(
+          new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }),
+        );
+        await wait(50);
+        check(opened === false, 'the browser menu was not replaced');
+        check(getComputedStyle(popover).display !== 'none', 'no comment popover after right-click');
+        button(popover, 'Close')?.click();
+      });
+
+      scenario('#1 v3: a figure with a comment is outlined', async () => {
+        const comment = {
+          commentId: 'C001',
+          body: 'Labels are too small.',
+          author: { kind: 'human', name: 'reviewer' },
+          status: 'open',
+          replies: [],
+          linkedRevisionIds: [],
+          conflictsWithCommentIds: [],
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+          anchor: {
+            anchorId: 'A1',
+            kind: 'source_range',
+            historical: { relPath: 'main.tex', from: figFrom, to: figTo },
+            current: {
+              relPath: 'main.tex',
+              from: figFrom,
+              to: figTo,
+              status: 'valid',
+              confidence: 1,
+            },
+          },
+        };
+        window.postMessage(
+          {
+            type: 'state.update',
+            comments: [comment],
+            revisions: [insertion],
+            batches: [batch],
+            conflicts: [],
+          },
+          '*',
+        );
+        await wait(150);
+        check(
+          card().classList.contains('palimtex-block-commented'),
+          `card classes: ${card().className}`,
+        );
+      });
+
+      scenario(
+        'P2 v1: a pending figure insertion after a heading is a figure card, not heading text',
+        async () => {
+          const suggestion = editor.parentElement.querySelector('.palimtex-figure-suggestion');
+          check(Boolean(suggestion), 'no figure suggestion card');
+          check(!suggestion.closest('h1,h2,h3,h4,p'), 'the card is inside a heading or paragraph');
+          check(/A new plot of station times\./.test(suggestion.textContent), 'caption missing');
+          check(suggestion.querySelector('img')?.src === PROPOSED, 'proposed image not shown');
+          const heading = editor.querySelector('h1,h2,h3');
+          check(
+            !heading.textContent.includes('begin{figure') &&
+              !heading.textContent.includes('new plot'),
+            `heading text: ${heading.textContent}`,
+          );
+        },
+      );
+
+      scenario(
+        'P1 v1: a pending replacement shows current and proposed images side by side',
+        async () => {
+          check(
+            card().querySelector('.palimtex-figure-compare').style.display === 'none',
+            'proposed shown before any replacement',
+          );
+          window.postMessage(
+            {
+              type: 'state.update',
+              comments: [],
+              revisions: [insertion],
+              batches: [batch],
+              conflicts: [],
+              imageUris: base.imageUris,
+              pendingImageUris: { ...base.pendingImageUris, 'figures/main/diagram': PROPOSED },
+            },
+            '*',
+          );
+          await wait(150);
+          const compare = card().querySelector('.palimtex-figure-compare');
+          check(compare.style.display !== 'none', 'proposed image not shown after the update');
+          check(
+            compare.querySelector('img')?.src === PROPOSED && /Proposed/.test(compare.textContent),
+            'wrong proposed image',
+          );
+          check(
+            card().querySelector('.palimtex-figure-preview > img').src === PNG,
+            'current image replaced instead of kept',
+          );
+        },
+      );
+
+      scenario(
+        'P1 v2: when the replacement is accepted or rejected, only one image remains',
+        async () => {
+          window.postMessage(
+            {
+              type: 'state.update',
+              comments: [],
+              revisions: [],
+              batches: [],
+              conflicts: [],
+              imageUris: base.imageUris,
+              pendingImageUris: {},
+            },
+            '*',
+          );
+          await wait(150);
+          check(
+            card().querySelector('.palimtex-figure-compare').style.display === 'none',
+            'proposed image still shown',
+          );
+          check(
+            !editor.parentElement.querySelector('.palimtex-figure-suggestion'),
+            'suggestion card still shown',
+          );
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>
