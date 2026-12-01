@@ -8,6 +8,7 @@ import {
   type PdfBuildType,
   type RenderPdfResult,
   captureSourceSnapshot,
+  createComment,
   initProject,
   makeOp,
   planPdfArchiveCleanup,
@@ -18,9 +19,12 @@ import {
 } from '@palimtex/core';
 import type { PdfHostToWebviewMessage, PdfWebviewToHostMessage } from '@palimtex/webview-pdf';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
+import { EventLogTailer } from '../src/event-watcher.js';
 
 interface RecordingPanel {
   posted: PdfHostToWebviewMessage[];
+  /** How many times the host replaced `webview.options` (each replacement can reset the webview). */
+  optionAssignments: () => number;
   send(msg: PdfWebviewToHostMessage): Promise<void>;
   last<T extends PdfHostToWebviewMessage['type']>(
     type: T,
@@ -45,14 +49,27 @@ vi.mock('vscode', () => {
     scheme: 'file',
     toString: () => `file:///${fsPath.replaceAll('\\', '/')}`,
   });
-  const createWebviewPanel = () => {
+  const createWebviewPanel = (
+    _viewType: string,
+    _title: string,
+    _show: unknown,
+    initialOptions: unknown = {},
+  ) => {
     let handler: ((msg: unknown) => Promise<void>) | undefined;
     let onDispose: (() => void) | undefined;
     const posted: PdfHostToWebviewMessage[] = [];
+    let options: unknown = initialOptions;
+    let optionAssignments = 0;
     const panel = {
       title: '',
       webview: {
-        options: {},
+        get options() {
+          return options;
+        },
+        set options(next: unknown) {
+          optionAssignments += 1;
+          options = next;
+        },
         html: '',
         cspSource: 'test-source',
         asWebviewUri: (uri: { fsPath: string }) => fileUri(uri.fsPath),
@@ -73,6 +90,7 @@ vi.mock('vscode', () => {
     };
     vscodeState.panels.push({
       posted,
+      optionAssignments: () => optionAssignments,
       send: async (msg) => {
         await handler?.(msg);
       },
@@ -438,6 +456,89 @@ describe('PDF View version history host (Task 5)', () => {
       expect(panel.last('pdf.stateUpdate').nonFatalError).toMatch(/no pending changes/i),
     );
     expect(panel.last('pdf.stateUpdate').availableModes).toEqual(['canonical', 'proposed']);
+    expect(vscodeState.errors).toEqual([]);
+  });
+});
+
+describe('Proposed PDF auto-refresh (P4)', () => {
+  const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it('rebuilds once per suggestion change and never in response to its own builds or comments', async () => {
+    const root = makeProject();
+    const p1 = publish(root, 'proposed', '2026-11-29T09:00:00.000Z');
+    let builds = 0;
+    const manager = makeManager(root, async (_projectRoot, opts) => {
+      builds += 1;
+      return resultFor(root, publish(root, opts.mode ?? 'proposed', new Date().toISOString()));
+    });
+    await manager.openRenderedPdf(root, resultFor(root, p1));
+    // Wired like the extension host: every newly tailed batch of events reaches the manager.
+    const tailer = new EventLogTailer(root, (events) =>
+      manager.scheduleProposedAutoRefresh(root, events),
+    );
+    tailer.start();
+    try {
+      const text = fs.readFileSync(path.join(root, 'main.tex'), 'utf8');
+      const at = text.indexOf('Text.');
+      proposeRevisions(
+        root,
+        { kind: 'human', name: 'tester' },
+        {
+          batchName: 'Wording',
+          origin: 'manual_suggesting',
+          revisions: [
+            {
+              sourceOps: [makeOp(text, 'main.tex', at, at + 5, 'Words.', 'replace')],
+              explanation: 'x',
+            },
+          ],
+        },
+      );
+      tailer.poll();
+      await vi.waitFor(() => expect(builds).toBe(1), { timeout: 4000 });
+
+      // The build's own pdf.build_reserved/pdf.build_published events must not start another.
+      tailer.poll();
+      await settle(1500);
+      expect(builds).toBe(1);
+
+      createComment(
+        root,
+        { kind: 'human', name: 'tester' },
+        { body: 'Is this clearer?', anchor: { relPath: 'main.tex', from: at, to: at + 5 } },
+      );
+      tailer.poll();
+      await settle(1500);
+      expect(builds).toBe(1);
+    } finally {
+      tailer.dispose();
+    }
+    expect(vscodeState.errors).toEqual([]);
+  }, 15000);
+
+  it('does not reload the panel when the displayed build is shown again', async () => {
+    const root = makeProject();
+    const p1 = publish(root, 'proposed', '2026-11-29T09:00:00.000Z');
+    const manager = makeManager(root, async () => {
+      throw new Error('no compile expected');
+    });
+    await manager.openRenderedPdf(root, resultFor(root, p1));
+    const panel = vscodeState.panels[0]!;
+    await panel.send({ type: 'pdf.ready' });
+    const loads = () => panel.posted.filter((msg) => msg.type === 'pdf.load').length;
+    const loadsBefore = loads();
+
+    // "Show in PDF" for the build already on screen: no reload, no webview reset.
+    await manager.openRenderedPdf(root, resultFor(root, p1));
+    expect(loads()).toBe(loadsBefore);
+    expect(panel.optionAssignments()).toBe(0);
+
+    // A new build still loads, inside the same resource roots.
+    const p2 = publish(root, 'proposed', '2026-11-30T09:00:00.000Z');
+    await manager.openRenderedPdf(root, resultFor(root, p2));
+    expect(loads()).toBe(loadsBefore + 1);
+    expect(panel.last('pdf.load').pdfUrl).toContain(p2.artifacts.pdfRelPath);
+    expect(panel.optionAssignments()).toBe(0);
     expect(vscodeState.errors).toEqual([]);
   });
 });

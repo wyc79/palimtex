@@ -286,10 +286,10 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
         return;
       }
     }
-    const tailer = new EventLogTailer(projectRoot, (_newEvents, state) => {
+    const tailer = new EventLogTailer(projectRoot, (newEvents, state) => {
       this.broadcastProjectedState(projectRoot, state);
       this.pdfManager?.broadcastState(projectRoot);
-      this.pdfManager?.scheduleProposedAutoRefresh(projectRoot);
+      this.pdfManager?.scheduleProposedAutoRefresh(projectRoot, newEvents);
       for (const listener of this.stateListeners) {
         listener(projectRoot);
       }

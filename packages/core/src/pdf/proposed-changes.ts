@@ -9,6 +9,16 @@ function toPosix(value: string): string {
   return value.split(path.sep).join('/');
 }
 
+/**
+ * Whether newly appended events may change the Proposed PDF. Only suggestion lifecycle
+ * events alter its text; PDF build, comment, round and session events never do, so
+ * refreshing on them would rebuild an identical PDF (and a build's own events would
+ * trigger the next build).
+ */
+export function eventsChangeProposedPdf(events: readonly { type: string }[]): boolean {
+  return events.some((event) => event.type.startsWith('revision.'));
+}
+
 /** Suggestions that make up the Proposed manuscript (pending or draft). */
 export function activeProposalRevisions(state: ProjectedState): Revision[] {
   return [...state.revisions.values()].filter(

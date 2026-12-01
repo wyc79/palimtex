@@ -338,6 +338,7 @@ export {
   planRenderFolderOrganize,
   previewRenderFolderMove,
   pruneStaleRedlineCopies,
+  eventsChangeProposedPdf,
   hasPendingRedlineChanges,
   projectRenderDir,
   recoverRenderFolderMove,
