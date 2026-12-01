@@ -88,7 +88,8 @@ function findBalanced(text: string, openIdx: number, openCh: string, closeCh: st
   return -1;
 }
 
-function skipWs(text: string, pos: number): number {
+/** The index of the first non-whitespace character at or after `pos`. */
+export function skipWs(text: string, pos: number): number {
   let i = pos;
   while (i < text.length && /\s/.test(text[i]!)) {
     i += 1;

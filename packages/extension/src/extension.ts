@@ -36,6 +36,7 @@ import {
   supersedeRevisions,
   scanRootCandidates,
   verifyProject,
+  toPosix,
 } from '@palimtex/core';
 import {
   type EditorCommandName,
@@ -86,10 +87,6 @@ import {
   reconcileExternalTextChange,
   sourceOpsToLineColEdits,
 } from './workspace-bridge.js';
-
-function toPosix(p: string): string {
-  return p.split(path.sep).join('/');
-}
 
 /** The name used when `palimtex.authorName` is empty: the OS username. */
 function fallbackAuthorName(): string {

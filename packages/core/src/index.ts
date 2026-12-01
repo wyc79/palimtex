@@ -53,6 +53,8 @@ export function fail(
 
 export { sha256 } from './util/hash.js';
 export { canonicalJson } from './util/canonical-json.js';
+export { formatBytes } from './util/format.js';
+export { fromProjectRel, isContained, toPosix } from './util/paths.js';
 export {
   EventLogError,
   LockError,
@@ -87,6 +89,7 @@ export {
   findNestedPalimtexDirs,
   findProjectRoot,
   initProject,
+  readProjectConfig,
   stripComments,
   type ArchiveRetentionSettings,
   type ConsolidateResult,

@@ -52,6 +52,7 @@ import { checkUnsavedBuffers } from '../transactions/index.js';
 import { captureSourceSnapshot } from '../snapshots/index.js';
 import { sha256 } from '../util/hash.js';
 import { runLatexCompile, runLatexCompileSync } from './latex-runner.js';
+import { toPosix } from '../util/paths.js';
 
 export type VerificationSeverity = 'error' | 'warning' | 'info';
 
@@ -195,10 +196,6 @@ const TEX_INTERMEDIATE_SUFFIXES = [
   '.bcf',
   '.run.xml',
 ];
-
-function toPosix(p: string): string {
-  return p.split(path.sep).join('/');
-}
 
 function collectScopedRevisions(
   state: ReturnType<typeof projectState>,

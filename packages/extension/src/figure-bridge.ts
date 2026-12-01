@@ -17,6 +17,7 @@ import {
   referenceExistingAsset,
   stageAsset,
   stripComments,
+  toPosix,
 } from '@palimtex/core';
 import {
   type EditorMode,
@@ -28,10 +29,6 @@ import {
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.pdf', '.eps', '.svg']);
 const RASTER_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif'];
 const SKIP_DIRS = new Set(['palimtex', '.git', 'node_modules']);
-
-function toPosix(p: string): string {
-  return p.split(path.sep).join('/');
-}
 
 function getGraphicsPaths(projectRoot: string): string[] {
   try {

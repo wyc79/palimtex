@@ -8,7 +8,9 @@ import {
   type ProjectedBlockEntry,
   type ProjectionResult,
   diffProjectedBlocksToSourceOps,
+  headingPrefixLen,
   inlineTokensToPMNodes,
+  serIdxToOrigOffset,
 } from './projection.js';
 import type { SuggestSyncAction } from './protocol.js';
 import { palimtexSchema } from './schema.js';
@@ -55,31 +57,12 @@ function openTagForFormatMark(mark: Mark): string {
   return `\\${cmd}{`;
 }
 
-function headingPrefixLen(node: PMNode): number {
-  const cmd = String(node.attrs.latexCmd || 'section');
-  const star = node.attrs.starred ? '*' : '';
-  return `\\${cmd}${star}{`.length;
-}
-
 function commonMarkPrefixLength(a: readonly Mark[], b: readonly Mark[]): number {
   let common = 0;
   while (common < a.length && common < b.length && a[common]!.eq(b[common]!)) {
     common += 1;
   }
   return common;
-}
-
-function serIdxToOrigOffset(entry: ProjectedBlockEntry, serIdx: number): number {
-  if (entry.offsetMap.length === 0) {
-    return serIdx <= 0 ? entry.contentFrom : entry.contentTo;
-  }
-  if (serIdx <= 0) {
-    return entry.offsetMap[0] ?? entry.contentFrom;
-  }
-  if (serIdx >= entry.offsetMap.length) {
-    return entry.contentTo;
-  }
-  return entry.offsetMap[serIdx]!;
 }
 
 function inlineRangeForEntry(

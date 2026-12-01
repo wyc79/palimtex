@@ -886,3 +886,24 @@ export function diffProjectedBlocksToSourceOps(
 
   return ops;
 }
+
+/** The source offset of serialized index `serIdx` in a projected block. */
+export function serIdxToOrigOffset(entry: ProjectedBlockEntry, serIdx: number): number {
+  if (entry.offsetMap.length === 0) {
+    return serIdx <= 0 ? entry.contentFrom : entry.contentTo;
+  }
+  if (serIdx <= 0) {
+    return entry.offsetMap[0] ?? entry.contentFrom;
+  }
+  if (serIdx >= entry.offsetMap.length) {
+    return entry.contentTo;
+  }
+  return entry.offsetMap[serIdx]!;
+}
+
+/** Length of a heading's source prefix (`\\section{`, `\\subsection*{`, ...). */
+export function headingPrefixLen(node: PMNode): number {
+  const cmd = String(node.attrs.latexCmd || 'section');
+  const star = node.attrs.starred ? '*' : '';
+  return `\\${cmd}${star}{`.length;
+}

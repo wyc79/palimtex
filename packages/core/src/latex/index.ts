@@ -11,6 +11,7 @@ import {
   type LatexProjectIndex,
   parseBibtexEntries,
 } from './commands.js';
+import { toPosix } from '../util/paths.js';
 
 export * from './commands.js';
 
@@ -44,10 +45,6 @@ const NUMERIC_BIBLATEX_STYLES = new Set([
   'science',
   'vancouver',
 ]);
-
-function toPosix(p: string): string {
-  return p.split(path.sep).join('/');
-}
 
 function walkBibFiles(projectRoot: string): string[] {
   const absRoot = path.resolve(projectRoot);

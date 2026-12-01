@@ -13,6 +13,7 @@ import type {
 } from '../revisions/types.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
+import { sleepSync } from '../util/atomic-file.js';
 
 export type EventType =
   | 'project.initialized'
@@ -135,13 +136,6 @@ export interface ProjectedState {
   pdfBuildReservations: Map<string, PdfBuildReservation>;
   pdfBuildStreams: Map<string, PdfBuildStream>;
   counters: ProjectedCounters;
-}
-
-const SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
-
-function sleepSync(ms: number): void {
-  if (ms <= 0) return;
-  Atomics.wait(SLEEP_ARRAY, 0, 0, ms);
 }
 
 function isProcessAlive(pid: number): boolean {

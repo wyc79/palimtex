@@ -1,4 +1,5 @@
 import { type Block, partition } from '../source/partition.js';
+import { findAllOccurrences } from '../source/ops.js';
 
 export const MAX_LINE_HEIGHT_PT = 36;
 export const ANCHOR_CONFIDENCE_THRESHOLD = 0.85;
@@ -433,19 +434,6 @@ export function findBlockAtLine(sourceText: string, lineOneBased: number): Block
     }
   }
   return blocks.find((b) => b.from >= offset && b.kind !== 'blank') ?? null;
-}
-
-function findAllOccurrences(haystack: string, needle: string): number[] {
-  if (!needle) return [];
-  const hits: number[] = [];
-  let pos = 0;
-  while (pos <= haystack.length - needle.length) {
-    const idx = haystack.indexOf(needle, pos);
-    if (idx === -1) break;
-    hits.push(idx);
-    pos = idx + Math.max(1, needle.length);
-  }
-  return hits;
 }
 
 function tokenizeWords(text: string): string[] {

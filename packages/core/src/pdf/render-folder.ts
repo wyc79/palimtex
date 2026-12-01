@@ -9,11 +9,12 @@ import {
   transact,
   withEventLock,
 } from '../events/index.js';
-import { DEFAULT_RENDER_DIR, type PalimtexConfig } from '../project/index.js';
+import { DEFAULT_RENDER_DIR, type PalimtexConfig, readProjectConfig } from '../project/index.js';
 import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
 import { sha256 } from '../util/hash.js';
 import type { PdfBuildRecord, PdfBuildType } from './builds.js';
 import { hasPendingRedlineChanges } from './proposed-changes.js';
+import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
 
 /** PalimTeX-owned folders a render folder may never live in. */
 const RESERVED_DIRS = [
@@ -109,24 +110,8 @@ interface RenderMoveJournal {
   pruneRoots: string[];
 }
 
-function toPosix(value: string): string {
-  return value.split(path.sep).join('/');
-}
-
-function fromProjectRel(root: string, relPath: string): string {
-  return path.join(root, ...relPath.split('/'));
-}
-
 function isInside(parent: string, child: string): boolean {
   return child === parent || child.startsWith(`${parent}/`);
-}
-
-function isContained(parentAbs: string, childAbs: string): boolean {
-  const relative = path.relative(parentAbs, childAbs);
-  return (
-    relative === '' ||
-    (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))
-  );
 }
 
 function hashFile(absPath: string): string {
@@ -134,9 +119,9 @@ function hashFile(absPath: string): string {
 }
 
 function readConfig(root: string): PalimtexConfig {
-  return JSON.parse(
-    fs.readFileSync(path.join(root, 'palimtex', 'config.json'), 'utf8'),
-  ) as PalimtexConfig;
+  const config = readProjectConfig(root);
+  if (!config) throw new Error(`No PalimTeX config in ${root}`);
+  return config;
 }
 
 function writeRenderDir(root: string, renderDir: string): void {

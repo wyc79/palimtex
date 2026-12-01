@@ -19,6 +19,22 @@ import {
 } from '../revisions/index.js';
 import { type SourceOp, applyOps, transformOp, validateOp } from '../source/ops.js';
 import { sha256 } from '../util/hash.js';
+import { resolveInsideRoot as resolveInside, stagedAssetPath, toPosix } from '../util/paths.js';
+import { writeFileAtomicSync } from '../util/atomic-file.js';
+
+const resolveInsideRoot = (root: string, relPath: string) =>
+  resolveInside(root, relPath, (message) => new TransactionError('PATH_OUTSIDE_ROOT', message));
+
+function resolveInsideStagingAssets(root: string, stagedRelPath: string): string {
+  const abs = stagedAssetPath(root, stagedRelPath);
+  if (!abs) {
+    throw new TransactionError(
+      'INVALID_STAGED_PATH',
+      `Staged asset path must reside in palimtex/staging/assets/: ${stagedRelPath}`,
+    );
+  }
+  return abs;
+}
 
 export class TransactionError extends Error {
   readonly code: string;
@@ -88,66 +104,12 @@ export interface RecoveryResult {
   txId?: string;
 }
 
-function toPosix(p: string): string {
-  return p.split(path.sep).join('/');
-}
-
-function resolveInsideRoot(root: string, relPath: string): string {
-  const absRoot = path.resolve(root);
-  const absTarget = path.resolve(absRoot, relPath);
-  const rel = path.relative(absRoot, absTarget);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new TransactionError('PATH_OUTSIDE_ROOT', `Path escapes project root: ${relPath}`);
-  }
-  const realRoot = fs.realpathSync(absRoot);
-  let existing = absTarget;
-  while (!fs.existsSync(existing) && existing !== path.dirname(existing)) {
-    existing = path.dirname(existing);
-  }
-  const realExisting = fs.realpathSync(existing);
-  const realRel = path.relative(realRoot, realExisting);
-  if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
-    throw new TransactionError('PATH_OUTSIDE_ROOT', `Path escapes project root: ${relPath}`);
-  }
-  return absTarget;
-}
-
-function resolveInsideStagingAssets(root: string, stagedRelPath: string): string {
-  const stagingRoot = path.resolve(root, 'palimtex', 'staging', 'assets');
-  const absTarget = path.resolve(root, stagedRelPath);
-  const rel = path.relative(stagingRoot, absTarget);
-  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new TransactionError(
-      'INVALID_STAGED_PATH',
-      `Staged asset path must reside in palimtex/staging/assets/: ${stagedRelPath}`,
-    );
-  }
-  return absTarget;
-}
-
 function journalPath(root: string): string {
   return path.join(root, 'palimtex', 'state', 'tx-journal.json');
 }
 
-function writeAtomicSync(targetAbs: string, data: string | Buffer): void {
-  fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
-  const tmpPath = `${targetAbs}.tmp-${process.pid}-${randomUUID().slice(0, 6)}`;
-  const fd = fs.openSync(tmpPath, 'w');
-  try {
-    if (typeof data === 'string') {
-      fs.writeSync(fd, data, undefined, 'utf8');
-    } else {
-      fs.writeSync(fd, data, 0, data.length);
-    }
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-  fs.renameSync(tmpPath, targetAbs);
-}
-
 function writeJournal(root: string, journal: TxJournal): void {
-  writeAtomicSync(journalPath(root), `${JSON.stringify(journal, null, 2)}\n`);
+  writeFileAtomicSync(journalPath(root), `${JSON.stringify(journal, null, 2)}\n`);
 }
 
 /**
@@ -178,7 +140,7 @@ export function stageAsset(
     path.posix.join('palimtex', 'staging', 'assets', `${assetOpId}-${baseName}`),
   );
   const stagedAbs = resolveInsideStagingAssets(root, stagedRelPath);
-  writeAtomicSync(stagedAbs, data);
+  writeFileAtomicSync(stagedAbs, data);
 
   return {
     assetOpId,
@@ -613,7 +575,7 @@ export function acceptRevisions(
   // Step 2: copy staged assets to canonical targets
   for (const item of assetOpsToCopy) {
     const bytes = fs.readFileSync(item.stagedAbs);
-    writeAtomicSync(item.targetAbs, bytes);
+    writeFileAtomicSync(item.targetAbs, bytes);
   }
   journal.state = 'assets_copied';
   writeJournal(root, journal);
@@ -624,7 +586,7 @@ export function acceptRevisions(
   // Step 3: apply patched .tex / .bib files
   const modifiedFiles: string[] = [];
   for (const [relPath, nextText] of patchedByFile.entries()) {
-    writeAtomicSync(resolveInsideRoot(root, relPath), nextText);
+    writeFileAtomicSync(resolveInsideRoot(root, relPath), nextText);
     modifiedFiles.push(relPath);
   }
   journal.state = 'sources_applied';
@@ -704,7 +666,7 @@ export function recoverIncompleteTransaction(root: string): RecoveryResult {
     if (src.existedBefore && src.backupRelPath) {
       const backupAbs = resolveInsideRoot(root, src.backupRelPath);
       if (fs.existsSync(backupAbs)) {
-        writeAtomicSync(targetAbs, fs.readFileSync(backupAbs));
+        writeFileAtomicSync(targetAbs, fs.readFileSync(backupAbs));
       }
     } else if (!src.existedBefore && fs.existsSync(targetAbs)) {
       fs.rmSync(targetAbs, { force: true });
@@ -717,7 +679,7 @@ export function recoverIncompleteTransaction(root: string): RecoveryResult {
     if (asset.existedBefore && asset.backupRelPath) {
       const backupAbs = resolveInsideRoot(root, asset.backupRelPath);
       if (fs.existsSync(backupAbs)) {
-        writeAtomicSync(targetAbs, fs.readFileSync(backupAbs));
+        writeFileAtomicSync(targetAbs, fs.readFileSync(backupAbs));
       }
     } else if (!asset.existedBefore && fs.existsSync(targetAbs)) {
       fs.rmSync(targetAbs, { force: true });

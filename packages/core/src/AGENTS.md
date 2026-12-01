@@ -14,13 +14,13 @@ PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/` (
 - `index.ts`: Node entry; `SCHEMA_VERSION`, `EXIT_CODES`, `ok` and `fail` envelopes; re-exports every module below
 - `browser.ts`: browser entry (`@palimtex/core/browser`) for webviews; source ops, PDF text utils, LaTeX command parsers, `stripComments`, `isHighlightComment`, `isActionableComment`
 - `events/index.ts`: hash-chained event log (single or per-user streams), lock, state projection, IDs; `readEvents`, `verifyChain`, `withEventLock`, `transact`, `projectState`, `createInitialState`, `nextId`, `resolveHistoryMode`, `LockError`, `EventLogError`
-- `project/index.ts`: project root and root-file discovery, include graph, config, init; `findProjectRoot`, `discoverRootTex`, `buildTexGraph`, `initProject`, `ensureProjectIdentity`, `consolidateNestedPalimtex`, `ProjectError`
+- `project/index.ts`: project root and root-file discovery, include graph, config, init; `findProjectRoot`, `discoverRootTex`, `buildTexGraph`, `initProject`, `readProjectConfig`, `ensureProjectIdentity`, `consolidateNestedPalimtex`, `ProjectError`
 - `project/roots.ts`: main and supplement root documents in config; `scanRootCandidates`, `listProjectRoots`, `getProjectRootConfig`, `setProjectRoots`, `updateProjectRoot`, `isBackupLikeDir`
 - `project/strip-comments.ts`: `stripComments` (drop a line's unescaped `%` comment)
 - `source/index.ts`: re-exports the three browser-safe modules below
 - `source/partition.ts`: lossless contiguous block scanner; `partition`, `Block`, `BlockKind`
 - `source/inline.ts`: lossless inline tokenizer (math, cite, ref, label, format, macro, escape, comment); `tokenizeInline`
-- `source/ops.ts`: hash-checked text edits (`SourceOp`); `makeOp`, `validateOp`, `applyOps`, `invertOp`, `transformOp`, `rebaseOp`, `locateTextAnchor`, `rangesOverlap`, `OpError`
+- `source/ops.ts`: hash-checked text edits (`SourceOp`); `makeOp`, `validateOp`, `applyOps`, `invertOp`, `transformOp`, `rebaseOp`, `findAllOccurrences`, `locateTextAnchor`, `rangesOverlap`, `OpError`
 - `anchors/index.ts`: source and PDF anchors and their rebasing; `createSourceAnchor`, `anchorFromLineRange`, `createPdfAnchor`, `createPdfOnlyAnchor`, `rebaseAnchor`, `describeAnchorLocation`, `findEnclosingSectionId`
 - `revisions/types.ts`: record types `Comment`, `Revision`, `RevisionBatch`, `SessionRecord`, `AssetOp`, `BatchConflict`
 - `revisions/index.ts`: rounds, comment lifecycle, proposals, rejection, conflicts; `startRound`, `createComment`, `replyComment`, `resolveComment`, `reanchorComment`, `proposeRevisions`, `rejectRevision`, `supersedeRevisions`, `amendPendingRevision`, `detectRevisionConflicts`, `getDependencyGroup`, `formatRevisionDiff`, `ReviewError`
@@ -28,7 +28,7 @@ PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/` (
 - `sessions/index.ts`: isolated agent staging copies captured as revision batches; `startSession`, `getSessionStatus`, `captureSession`, `discardSession`, `SessionError`
 - `snapshots/index.ts`: stored source snapshots and build-input inventories; `captureSourceSnapshot`, `getSourceSnapshot`, `readSnapshotSource`, `computeBuildInputInventory`, `computeSourceSnapshotIdentity`
 - `history/index.ts`: history search and agent context bundles; `searchHistory`, `getHistoryItem`, `buildContextBundle`, `getHistoricalSourceContext`, `validateHistoricalReplacement`, `wrapUntrustedData`, `extractKeywords`
-- `latex/commands.ts`: pure BibTeX, cite and ref parsing, formatting, search; `parseBibtexEntries`, `parseCitationCommand`, `formatCitationCommand`, `parseReferenceCommand`, `formatReferenceCommand`, `formatCitationDisplay`, `searchBibEntries`, `searchLabelEntries`
+- `latex/commands.ts`: pure BibTeX, cite and ref parsing, formatting, search; `parseBibtexEntries`, `parseCitationCommand`, `formatCitationCommand`, `parseReferenceCommand`, `formatReferenceCommand`, `formatCitationDisplay`, `searchBibEntries`, `searchLabelEntries`, `skipWs`
 - `latex/index.ts`: project-wide bibliography, label and package index; `buildLatexProjectIndex`, `discoverProjectBibliography`, `discoverProjectLabels`, `detectLatexPackages`, `graphicsTargetMatches`
 - `latex/connect-bib.ts`: `connectBibliographyFiles` (proposes the bibliography command edit, records bib files on a root)
 - `verify/index.ts`: deterministic checks (cite, ref, asset, malformed) and canonical, proposed and redline shadow compiles; `verifyProject`, `renderPdf`, `renderPdfAsync`, `findRootTexForFile`, `detectLatexEngine`, `sanitizeLatexArgs`
@@ -36,7 +36,9 @@ PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/` (
 - `util/hash.ts`: `sha256` (Node crypto)
 - `util/sha256-pure.ts`: `sha256Pure`, SHA-256 without Node built-ins, for browser-safe code
 - `util/canonical-json.ts`: `canonicalJson` (sorted-key JSON for hashing)
-- `util/atomic-file.ts`: `writeFileAtomicSync`, `renameWithWindowsRetrySync` (temp file plus rename, retrying Windows contention)
+- `util/atomic-file.ts`: the one atomic writer, `writeFileAtomicSync` (temp file, fsync, rename with Windows retry), plus `renameWithWindowsRetrySync`, `sleepSync`
+- `util/paths.ts`: the shared path helpers; `toPosix`, `isContained`, `fromProjectRel`, `resolveInsideRoot` (symlink-safe, caller supplies the error), `stagedAssetPath`
+- `util/format.ts`: `formatBytes` (browser-safe, also used by the extension and its webviews)
 
 ## Depends on / used by
 

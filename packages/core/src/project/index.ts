@@ -7,6 +7,8 @@ import { sha256 } from '../util/hash.js';
 import { stripComments } from './strip-comments.js';
 // Called only at run time, so this import cycle with roots.ts is safe.
 import { scanRootCandidates } from './roots.js';
+import { toPosix } from '../util/paths.js';
+import { writeFileAtomicSync } from '../util/atomic-file.js';
 
 export { stripComments };
 
@@ -128,10 +130,6 @@ export interface TexGraph {
 }
 
 const DEFAULT_GITIGNORE = 'staging/\nstate/\nbuild/\nsnapshots/\n';
-
-function toPosix(p: string): string {
-  return p.split(path.sep).join('/');
-}
 
 function isPalimtexRootDir(dir: string): boolean {
   return (
@@ -507,24 +505,14 @@ export interface InitProjectResult {
 }
 
 function writeConfigAtomic(configPath: string, config: PalimtexConfig): void {
-  const tmpPath = `${configPath}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
-  const fd = fs.openSync(tmpPath, 'wx');
-  try {
-    fs.writeSync(fd, `${JSON.stringify(config, null, 2)}\n`, undefined, 'utf8');
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-  try {
-    fs.renameSync(tmpPath, configPath);
-  } catch (error) {
-    try {
-      fs.rmSync(tmpPath, { force: true });
-    } catch {
-      // Preserve the original atomic rename failure.
-    }
-    throw error;
-  }
+  writeFileAtomicSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+}
+
+/** The project's palimtex/config.json, or undefined when the project has none. */
+export function readProjectConfig(root: string): PalimtexConfig | undefined {
+  const file = path.join(path.resolve(root), 'palimtex', 'config.json');
+  if (!fs.existsSync(file)) return undefined;
+  return JSON.parse(fs.readFileSync(file, 'utf8')) as PalimtexConfig;
 }
 
 /**

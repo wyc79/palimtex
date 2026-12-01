@@ -400,3 +400,27 @@ describe('anchors, comments, revisions, and dependency groups (T1.5)', () => {
     expect(verifyChain(readEvents(dir).events).ok).toBe(true);
   });
 });
+
+describe('one path check for proposals and acceptance (merged duplicate)', () => {
+  it('refuses a new file inside a symlinked folder that leads outside the project', () => {
+    const dir = copyBasicPaper();
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-outside-'));
+    tempDirs.push(outside);
+    fs.symlinkSync(outside, path.join(dir, 'linked'), 'dir');
+    expect(() =>
+      proposeRevisions(
+        dir,
+        { kind: 'agent', name: 'agent' },
+        {
+          revisions: [
+            {
+              sourceOps: [makeOp('', 'linked/new.tex', 0, 0, 'Escaped.\n', 'insert')],
+              explanation: 'x',
+            },
+          ],
+        },
+      ),
+    ).toThrow(/escapes project root/);
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+});

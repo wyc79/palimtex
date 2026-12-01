@@ -1,0 +1,53 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+/** A platform path with forward slashes, the form project-relative paths are stored in. */
+export function toPosix(value: string): string {
+  return value.split(path.sep).join('/');
+}
+
+/** Whether `candidate` is `root` itself or a path inside it. */
+export function isContained(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  return (
+    relative === '' ||
+    (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))
+  );
+}
+
+/** The absolute path of a project-relative POSIX path. */
+export function fromProjectRel(root: string, relPath: string): string {
+  return path.join(root, ...relPath.split('/'));
+}
+
+/**
+ * The absolute path of `relPath` inside `root`. Refuses a path that leaves the root, including
+ * through a symlinked folder: the nearest existing ancestor is resolved, so a file that does not
+ * exist yet is covered too. `onEscape` builds the error thrown.
+ */
+export function resolveInsideRoot(
+  root: string,
+  relPath: string,
+  onEscape: (message: string) => Error,
+): string {
+  const absRoot = path.resolve(root);
+  const absTarget = path.resolve(absRoot, relPath);
+  const message = `Path escapes project root: ${relPath}`;
+  const rel = path.relative(absRoot, absTarget);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) throw onEscape(message);
+  let existing = absTarget;
+  while (!fs.existsSync(existing) && existing !== path.dirname(existing)) {
+    existing = path.dirname(existing);
+  }
+  const realRel = path.relative(fs.realpathSync(absRoot), fs.realpathSync(existing));
+  if (realRel.startsWith('..') || path.isAbsolute(realRel)) throw onEscape(message);
+  return absTarget;
+}
+
+/** The absolute path of a staged asset, or null when it is not inside palimtex/staging/assets/. */
+export function stagedAssetPath(root: string, stagedRelPath: string): string | null {
+  const stagingRoot = path.resolve(root, 'palimtex', 'staging', 'assets');
+  const absTarget = path.resolve(root, stagedRelPath);
+  const rel = path.relative(stagingRoot, absTarget);
+  return rel === '' || rel.startsWith('..') || path.isAbsolute(rel) ? null : absTarget;
+}

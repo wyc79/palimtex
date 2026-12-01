@@ -15,7 +15,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 - `src/index.ts`: package entry re-exporting the pure modules below for the extension host, the PDF webview and tests (not the browser entry)
 - `src/protocol.ts`: host/webview message and mode types; `HostToWebviewMessage`, `WebviewToHostMessage`, `EditorMode`, `ViewMode`, `SuggestSyncAction`, `OutlineFile`
 - `src/schema.ts`: ProseMirror schema (paragraph, heading, lists, figure/caption/raw LaTeX blocks, math and cite/ref/label chips, comment and pending insert/delete marks); `palimtexSchema`
-- `src/projection.ts`: lossless projection of a .tex source through core `partition`/`tokenizeInline` into a doc, and minimal source ops back; `projectLatexToDoc`, `serializeBlockNode`, `inlineTokensToPMNodes`, `diffProjectedBlocksToSourceOps`
+- `src/projection.ts`: lossless projection of a .tex source through core `partition`/`tokenizeInline` into a doc, and minimal source ops back; `projectLatexToDoc`, `serializeBlockNode`, `inlineTokensToPMNodes`, `diffProjectedBlocksToSourceOps`, `serIdxToOrigOffset`, `headingPrefixLen`
 - `src/editing.ts`: Native Editing: atomic-safe Backspace/Delete/Enter, bold/italic/underline, input rules, IME guard, Reviewing read-only guard; `NativeEditingController`, `createNativeEditingPlugins`, `createPalimtexInputRules`, `safeBackspace`
 - `src/suggesting.ts`: Suggesting mode, coalescing typing into pending revisions and rebasing them over direct edits; `SuggestingController`, `reconcileEditingOverPending`
 - `src/track-changes.ts`: inline Track Changes with pending insert/delete marks, hydrating revisions into the doc and syncing edits back; `rewriteSuggestingTransaction`, `hydrateInlineRevisionsIntoDoc`, `extractTrackedRuns`, `planSuggestingSync`

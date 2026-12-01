@@ -4,10 +4,7 @@ import { type ProjectedState, projectState, readEvents } from '../events/index.j
 import { buildTexGraph } from '../project/index.js';
 import type { Revision } from '../revisions/types.js';
 import { type SourceOp, applyOps, validateOp } from '../source/ops.js';
-
-function toPosix(value: string): string {
-  return value.split(path.sep).join('/');
-}
+import { toPosix } from '../util/paths.js';
 
 /**
  * Whether newly appended events may change the Proposed PDF. Only suggestion lifecycle

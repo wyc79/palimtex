@@ -199,7 +199,8 @@ export function invertOp(textBefore: string, op: SourceOp): SourceOp {
   );
 }
 
-function findAllOccurrences(haystack: string, needle: string): number[] {
+/** Every start index of `needle` in `haystack`, overlapping matches included. */
+export function findAllOccurrences(haystack: string, needle: string): number[] {
   if (needle.length === 0) return [];
   const indices: number[] = [];
   let pos = 0;

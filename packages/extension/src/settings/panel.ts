@@ -15,6 +15,7 @@ import {
   setProjectRoots,
   updatePdfArchiveSettings,
   updateProjectRoot,
+  formatBytes,
 } from '@palimtex/core';
 import { syncArchiveSettings } from '../archive-settings.js';
 import { chooseRenderFolder } from '../render-folder.js';
@@ -54,11 +55,6 @@ const PERSONAL_CHOICES: Partial<Record<PersonalSettingKey, readonly string[]>> =
 const openPanels = new Map<string, vscode.WebviewPanel>();
 
 const pdfs = (n: number) => `${n} PDF${n === 1 ? '' : 's'}`;
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState {
   const roots = listProjectRoots(projectRoot);

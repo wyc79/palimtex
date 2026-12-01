@@ -8,8 +8,11 @@ interface RenameRetryOptions {
   sleep?: (ms: number) => void;
 }
 
-function sleepSync(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(4));
+
+/** Block the thread for `ms` milliseconds (lock and rename retries). */
+export function sleepSync(ms: number): void {
+  if (ms > 0) Atomics.wait(SLEEP_CELL, 0, 0, ms);
 }
 
 export function renameWithWindowsRetrySync(

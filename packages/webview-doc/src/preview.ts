@@ -1,3 +1,4 @@
+import { skipWs } from '@palimtex/core/browser';
 export interface PreparedKatex {
   latex: string;
   labels: string[];
@@ -30,14 +31,6 @@ export interface ParsedLatexTable {
   colAligns: TableAlign[];
   headerRows: ParsedTableCell[][];
   bodyRows: ParsedTableCell[][];
-}
-
-function skipWs(text: string, pos: number): number {
-  let i = pos;
-  while (i < text.length && /\s/.test(text[i]!)) {
-    i += 1;
-  }
-  return i;
 }
 
 function findBalancedEnd(text: string, openIdx: number, openCh: string, closeCh: string): number {

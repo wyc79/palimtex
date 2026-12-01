@@ -1,4 +1,5 @@
 import './styles.css';
+import { formatBytes } from '@palimtex/core/browser';
 import type {
   DocumentRoleChoice,
   PdfHistoryChoice,
@@ -21,11 +22,6 @@ const HISTORY_OPTIONS: Array<[PdfHistoryChoice, string]> = [
   ['archive', 'Keep versions'],
   ['latest-only', 'Latest only'],
 ];
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,

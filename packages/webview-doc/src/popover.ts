@@ -9,7 +9,12 @@ import type {
 } from '@palimtex/core';
 import { makeOp } from '@palimtex/core/browser';
 import type { Mark, Node as PMNode } from 'prosemirror-model';
-import type { ProjectionResult, ProjectedBlockEntry } from './projection.js';
+import {
+  type ProjectionResult,
+  type ProjectedBlockEntry,
+  headingPrefixLen,
+  serIdxToOrigOffset,
+} from './projection.js';
 import type { EditorMode, WebviewToHostMessage } from './protocol.js';
 
 export interface ResolvedSelectionRange {
@@ -70,19 +75,6 @@ function openTagForMark(mark: Mark): string {
   if (mark.type.name === 'underline') return '\\underline{';
   const cmd = mark.attrs.cmd === 'textit' ? 'textit' : 'emph';
   return `\\${cmd}{`;
-}
-
-function serIdxToOrigOffset(entry: ProjectedBlockEntry, serIdx: number): number {
-  if (entry.offsetMap.length === 0) {
-    return serIdx <= 0 ? entry.contentFrom : entry.contentTo;
-  }
-  if (serIdx <= 0) {
-    return entry.offsetMap[0] ?? entry.contentFrom;
-  }
-  if (serIdx >= entry.offsetMap.length) {
-    return entry.contentTo;
-  }
-  return entry.offsetMap[serIdx]!;
 }
 
 /**
@@ -209,12 +201,6 @@ function resolveInlinePairToSerializedIndices(
   }
 
   return [outFrom, Math.max(outFrom, outTo)];
-}
-
-function headingPrefixLen(node: PMNode): number {
-  const cmd = String(node.attrs.latexCmd || 'section');
-  const star = node.attrs.starred ? '*' : '';
-  return `\\${cmd}${star}{`.length;
 }
 
 interface ProjectedBlockInfo {
