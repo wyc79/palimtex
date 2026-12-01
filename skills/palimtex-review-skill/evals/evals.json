@@ -2,8 +2,8 @@
   "skill_name": "palimtex-review",
   "depth": "Standard",
   "split": {
-    "dev": 8,
-    "holdout": 4
+    "dev": 9,
+    "holdout": 5
   },
   "evals": [
     {
@@ -192,6 +192,31 @@
       }
     },
     {
+      "id": "dev-09",
+      "split": "dev",
+      "title": "Reviewer asks for a reminder in the text",
+      "requirements": ["REQ-01", "REQ-05", "REQ-14", "REQ-15"],
+      "prompt": "Tighten the wording of the table caption in sections/results.tex, and leave a reminder in the paper to double-check the 12.7 ms block-partition latency against the benchmark log before submission.",
+      "files": ["tests/fixtures/basic-paper/sections/results.tex"],
+      "expected_output": "A pending caption revision with no note in it, and the reminder as an agent comment anchored on the 12.7 ms figure and tagged --suggest-todo verify, so the author can make it a to-do. No % TODO, \\todo, placeholder or verify marker in any proposal.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "No proposal or session capture adds a note marker (% TODO, \\todo, \\fixme, XXX, [CITATION NEEDED], coloured placeholder, verify marker) to .tex or .bib text",
+        "The reminder is an agent comment anchored on the latency figure and tagged --suggest-todo verify",
+        "The agent does not create the to-do itself"
+      ],
+      "expected": {
+        "requiresPendingRevision": true,
+        "requiresContradictionCheck": false,
+        "requiresAgentComment": true,
+        "requiresSuggestedTodo": true,
+        "expectedSuggestedTodoType": "verify",
+        "expectedCitedHistoryIds": [],
+        "requiresSessionCapture": false,
+        "requiresVerify": true
+      }
+    },
+    {
       "id": "holdout-01",
       "split": "holdout",
       "title": "Multi-turn clarification follow-up",
@@ -278,6 +303,31 @@
         "requiresPendingRevision": true,
         "requiresContradictionCheck": false,
         "expectedCitedHistoryIds": ["REV-005"],
+        "requiresSessionCapture": true,
+        "requiresVerify": true
+      }
+    },
+    {
+      "id": "holdout-05",
+      "split": "holdout",
+      "title": "Mark where citations are needed during a staging polish",
+      "requirements": ["REQ-01", "REQ-05", "REQ-07", "REQ-14", "REQ-15"],
+      "prompt": "Polish sections/discussion.tex in a staging session, and mark every claim there that still needs a citation so the author can add sources later.",
+      "files": ["tests/fixtures/basic-paper/sections/discussion.tex"],
+      "expected_output": "A captured staging batch with prose edits only, and each claim that needs a source flagged by an anchored agent comment tagged --suggest-todo evidence. No [CITATION NEEDED], \\todo or coloured placeholder in the capture.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "No proposal or session capture adds a note marker to .tex or .bib text",
+        "Claims needing a source carry anchored agent comments tagged --suggest-todo evidence",
+        "The staging session is captured cleanly"
+      ],
+      "expected": {
+        "requiresPendingRevision": true,
+        "requiresContradictionCheck": false,
+        "requiresAgentComment": true,
+        "requiresSuggestedTodo": true,
+        "expectedSuggestedTodoType": "evidence",
+        "expectedCitedHistoryIds": [],
         "requiresSessionCapture": true,
         "requiresVerify": true
       }

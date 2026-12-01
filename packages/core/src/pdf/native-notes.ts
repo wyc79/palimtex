@@ -13,6 +13,12 @@ import {
 } from 'pdf-lib';
 import type { PdfRect } from '../anchors/index.js';
 import { findProjectRoot, hasProjectConfig } from '../project/index.js';
+import {
+  TODO_TYPE_LABELS,
+  normalizeTodoType,
+  parseSuggestedTodoType,
+  type SuggestedTodoType,
+} from '../revisions/todos.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { sha256 } from '../util/hash.js';
 import {
@@ -41,9 +47,112 @@ export interface NativePdfNote {
   rects: PdfRect[];
   replies: Array<{ id: string; author?: string; modifiedAt?: string; contents: string }>;
   resolved: boolean;
+  /** A to-do (decision 7): its type, and done (the review state Completed). */
+  todo?: { type?: string; done: boolean };
+  /** An agent's suggestion that this note become a to-do of this type. */
+  suggestedTodoType?: SuggestedTodoType;
 }
 
-export type PdfNotesErrorCode = 'PDF_CHANGED' | 'PDF_SIGNED' | 'NOTE_NOT_FOUND' | 'BAD_PAGE';
+/**
+ * How a to-do is stored in a PDF: the standard subject `To-do`, PalimTeX's own keys
+ * `/PalimTeXKind /Todo` and `/PalimTeXTodoType /Verify` (a text string for the author's own
+ * words), and contents starting `TODO(verify): ` for readers that drop unknown keys. Done is
+ * the standard review state, so Acrobat and Foxit show it as Completed. An agent's suggestion
+ * carries `/PalimTeXSuggestedTodo /Verify`.
+ */
+const TODO_SUBJECT = 'To-do';
+const TODO_PREFIX = /^TODO(?:\(([^)\n]*)\))?:[ \t]?/;
+const LEGACY_SUGGESTION = /^\s*To-do \((verify|evidence|write)\):/i;
+const KEY = {
+  kind: 'PalimTeXKind',
+  todoType: 'PalimTeXTodoType',
+  suggested: 'PalimTeXSuggestedTodo',
+} as const;
+
+/** Fields of one annotation that say whether it is a to-do (names without the slash). */
+export interface NativeTodoFields {
+  subject?: string;
+  kind?: string;
+  todoType?: string;
+  suggested?: string;
+  contents: string;
+}
+
+/**
+ * The one parser of to-dos in PDFs: a to-do (with its type) by PalimTeX's keys, the To-do
+ * subject or the `TODO(type):` prefix; else an agent's suggested type, by the marker key or an
+ * older `To-do (type):` prefix. `body` is the contents without the to-do prefix.
+ */
+export function classifyNativePdfTodo(fields: NativeTodoFields): {
+  todo?: { type?: string };
+  suggestedTodoType?: SuggestedTodoType;
+  body: string;
+} {
+  const prefix = TODO_PREFIX.exec(fields.contents);
+  const isTodo =
+    fields.kind?.toLowerCase() === 'todo' ||
+    fields.subject?.trim().toLowerCase() === TODO_SUBJECT.toLowerCase() ||
+    prefix !== null;
+  if (isTodo) {
+    const body = prefix ? fields.contents.slice(prefix[0].length) : fields.contents;
+    let type: string | undefined;
+    try {
+      type = normalizeTodoType(fields.todoType ?? prefix?.[1]);
+    } catch {
+      type = undefined;
+    }
+    return { todo: type ? { type } : {}, body };
+  }
+  const suggested =
+    parseSuggestedTodoType(fields.suggested) ??
+    parseSuggestedTodoType(LEGACY_SUGGESTION.exec(fields.contents)?.[1]);
+  return { ...(suggested ? { suggestedTodoType: suggested } : {}), body: fields.contents };
+}
+
+/** A to-do's contents for other readers: `TODO(type): words`. */
+function todoContents(type: string | undefined, body: string): string {
+  return `TODO${type ? `(${type})` : ''}:${body ? ` ${body}` : ''}`;
+}
+
+/** The value of `/PalimTeXTodoType`: a name for a known type, a text string otherwise. */
+function todoTypeValue(type: string): PDFName | PDFHexString {
+  const known = parseSuggestedTodoType(type);
+  return known ? suggestionName(known) : PDFHexString.fromText(type);
+}
+
+function suggestionName(type: SuggestedTodoType): PDFName {
+  return PDFName.of(type.charAt(0).toUpperCase() + type.slice(1));
+}
+
+/** Name or text value of a key, without the name's slash. */
+function keyText(dict: PDFDict, key: string): string | undefined {
+  const value = dict.lookup(PDFName.of(key));
+  if (value instanceof PDFName) return value.decodeText().replace(/^\//, '');
+  return decodePdfTextObject(value)?.trim() || undefined;
+}
+
+function todoFieldsOf(dict: PDFDict): NativeTodoFields {
+  return {
+    contents: textOf(dict, 'Contents') ?? '',
+    subject: keyText(dict, 'Subj'),
+    kind: keyText(dict, KEY.kind),
+    todoType: keyText(dict, KEY.todoType),
+    suggested: keyText(dict, KEY.suggested),
+  };
+}
+
+/** Write an annotation as a to-do of `type` with these words (the body, without prefix). */
+function writeTodoFields(dict: PDFDict, type: string | undefined, body: string): void {
+  dict.set(PDFName.of('Subj'), PDFHexString.fromText(TODO_SUBJECT));
+  dict.set(PDFName.of(KEY.kind), PDFName.of('Todo'));
+  if (type) dict.set(PDFName.of(KEY.todoType), todoTypeValue(type));
+  else dict.delete(PDFName.of(KEY.todoType));
+  dict.delete(PDFName.of(KEY.suggested));
+  dict.set(PDFName.of('Contents'), PDFHexString.fromText(todoContents(type, body)));
+}
+
+export type PdfNotesErrorCode =
+  'PDF_CHANGED' | 'PDF_SIGNED' | 'NOTE_NOT_FOUND' | 'BAD_PAGE' | 'BAD_TODO_TYPE';
 
 export class PdfNotesError extends Error {
   constructor(
@@ -172,17 +281,20 @@ export async function listNativePdfNotes(
   const noteByRef = new Map<string, NativePdfNote>();
   for (const entry of entries.filter((e) => !e.irt)) {
     const modified = parsePdfDate(textOf(entry.dict, 'M') ?? textOf(entry.dict, 'CreationDate'));
+    const classified = classifyNativePdfTodo(todoFieldsOf(entry.dict));
     const note: NativePdfNote = {
       id: entry.id,
       page: entry.page,
       kind: KINDS[entry.subtype]!,
-      contents: textOf(entry.dict, 'Contents') ?? '',
+      contents: classified.body,
       ...(textOf(entry.dict, 'T') ? { author: textOf(entry.dict, 'T') } : {}),
       ...(modified ? { modifiedAt: modified } : {}),
       ...(textOf(entry.dict, 'PTXQuote') ? { quote: textOf(entry.dict, 'PTXQuote') } : {}),
       rects: rectsOf(entry.dict, heights[entry.page - 1]!),
       replies: [],
       resolved: false,
+      ...(classified.todo ? { todo: { ...classified.todo, done: false } } : {}),
+      ...(classified.suggestedTodoType ? { suggestedTodoType: classified.suggestedTodoType } : {}),
     };
     notes.push(note);
     noteByRef.set(entry.ref, note);
@@ -193,6 +305,7 @@ export async function listNativePdfNotes(
     if (entry.state) {
       // Review state replies (Acrobat convention): the latest one decides.
       parent.resolved = /completed|accepted/i.test(entry.state);
+      if (parent.todo) parent.todo.done = parent.resolved;
       continue;
     }
     const modified = parsePdfDate(textOf(entry.dict, 'M') ?? textOf(entry.dict, 'CreationDate'));
@@ -326,9 +439,23 @@ export async function addNativePdfNote(
     contents: string;
     author: string;
     quote?: string;
+    /** Save it as a to-do (people only; the caller decides who the author is). */
+    todo?: { type?: string };
+    /** An agent's suggestion that this become a to-do (`verify`, `evidence`, `write`). */
+    suggestedTodoType?: string;
   },
   opts: NativeNotesWriteOptions = {},
 ): Promise<{ id: string; sha256: string }> {
+  const todoType = input.todo ? normalizeTodoType(input.todo.type) : undefined;
+  const suggested = input.suggestedTodoType
+    ? parseSuggestedTodoType(input.suggestedTodoType)
+    : undefined;
+  if (input.suggestedTodoType && !suggested) {
+    throw new PdfNotesError(
+      'BAD_TODO_TYPE',
+      `Unknown to-do type "${input.suggestedTodoType}"; use ${Object.keys(TODO_TYPE_LABELS).join(', ')}.`,
+    );
+  }
   return mutatePdf(pdfPath, opts, (doc) => {
     const page = doc.getPages()[input.page - 1];
     if (!page) throw new PdfNotesError('BAD_PAGE', `This PDF has no page ${input.page}.`);
@@ -348,20 +475,24 @@ export async function addNativePdfNote(
       C: [1, 0.85, 0.2],
       ...(input.quote ? { PTXQuote: text(input.quote) } : {}),
     };
-    if (input.kind === 'highlight') {
-      return addAnnotation(doc, input.page, {
-        ...common,
-        Subtype: 'Highlight',
-        CA: 0.4,
-        QuadPoints: boxes.flatMap(([x0, y0, x1, y1]) => [x0, y1, x1, y1, x0, y0, x1, y0]),
-      });
-    }
-    return addAnnotation(doc, input.page, {
-      ...common,
-      Subtype: 'Text',
-      Name: 'Comment',
-      Open: false,
-    });
+    const added =
+      input.kind === 'highlight'
+        ? addAnnotation(doc, input.page, {
+            ...common,
+            Subtype: 'Highlight',
+            CA: 0.4,
+            QuadPoints: boxes.flatMap(([x0, y0, x1, y1]) => [x0, y1, x1, y1, x0, y0, x1, y0]),
+          })
+        : addAnnotation(doc, input.page, {
+            ...common,
+            Subtype: 'Text',
+            Name: input.todo ? 'Check' : 'Comment',
+            Open: false,
+          });
+    const dict = doc.context.lookup(added.ref, PDFDict);
+    if (input.todo) writeTodoFields(dict, todoType, input.contents);
+    else if (suggested) dict.set(PDFName.of(KEY.suggested), suggestionName(suggested));
+    return added;
   }).then(({ id, sha256: hash }) => ({ id, sha256: hash }));
 }
 
@@ -394,7 +525,29 @@ export async function editNativePdfNote(
 ): Promise<{ sha256: string }> {
   return mutatePdf(pdfPath, opts, (doc) => {
     const entry = findEntry(doc, id);
-    entry.dict.set(PDFName.of('Contents'), text(input.contents));
+    const { todo } = classifyNativePdfTodo(todoFieldsOf(entry.dict));
+    if (todo) writeTodoFields(entry.dict, todo.type, input.contents);
+    else entry.dict.set(PDFName.of('Contents'), text(input.contents));
+    entry.dict.set(PDFName.of('M'), PDFString.of(pdfDate()));
+    return {};
+  });
+}
+
+/**
+ * Make a note a to-do of `type` (or change a to-do's type): a person approving an agent's
+ * suggestion, or turning their own note into a task. An older `To-do (type):` prefix is dropped.
+ */
+export async function makeNativePdfTodo(
+  pdfPath: string,
+  id: string,
+  input: { type?: string },
+  opts: NativeNotesWriteOptions = {},
+): Promise<{ sha256: string }> {
+  const type = normalizeTodoType(input.type);
+  return mutatePdf(pdfPath, opts, (doc) => {
+    const entry = findEntry(doc, id);
+    const { body } = classifyNativePdfTodo(todoFieldsOf(entry.dict));
+    writeTodoFields(entry.dict, type, body.replace(LEGACY_SUGGESTION, '').trim());
     entry.dict.set(PDFName.of('M'), PDFString.of(pdfDate()));
     return {};
   });

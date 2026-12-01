@@ -129,7 +129,12 @@ export type HostToWebviewMessage =
       to?: number;
       commentId?: string;
       revisionId?: string;
-    };
+    }
+  /**
+   * Add To-do (right-click menu or command palette): open the comment box on the selection, or
+   * at the spot last right-clicked, with the To-do switch on and this type (`custom` for own words).
+   */
+  | { type: 'todo.compose'; todoType?: string };
 
 export type WebviewToHostMessage =
   | { type: 'ready' }
@@ -157,7 +162,13 @@ export type WebviewToHostMessage =
       from: number;
       to: number;
       body: string;
+      /** Saved as a to-do (the comment box's To-do switch). */
+      todo?: { type?: string };
     }
+  | { type: 'comment.makeTodo'; commentId: string; todoType?: string }
+  /** A to-do's checkbox: done (resolved) or open again. */
+  | { type: 'comment.resolve'; commentId: string }
+  | { type: 'comment.reopen'; commentId: string }
   | { type: 'comment.edit'; commentId: string; body: string }
   | { type: 'comment.delete'; commentId: string }
   | { type: 'comment.reanchor'; commentId: string; relPath: string; from: number; to: number }

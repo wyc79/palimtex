@@ -13,7 +13,8 @@ export type CommentStatus =
   | 'superseded'
   | 'deleted';
 
-export type CommentAnnotationKind = 'comment' | 'highlight';
+/** A review comment, a reading highlight, or a to-do (a comment the author has to act on). */
+export type CommentAnnotationKind = 'comment' | 'highlight' | 'todo';
 
 export interface CommentReply {
   replyId: string;
@@ -40,6 +41,10 @@ export interface Comment {
   commentId: string;
   roundId?: string;
   annotationKind?: CommentAnnotationKind;
+  /** A to-do's type: `verify`, `evidence`, `write`, or the author's own words. */
+  todoType?: string;
+  /** An agent's suggestion that this comment become a to-do of this type (`--suggest-todo`). */
+  suggestedTodoType?: 'verify' | 'evidence' | 'write';
   anchor: Anchor;
   body: string;
   author: EventActor;

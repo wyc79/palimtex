@@ -7,6 +7,8 @@ import {
   isActionableComment,
   isActiveRevision,
   isProposedRevision,
+  isTodoComment,
+  todoTypeLabel,
 } from '@palimtex/core/browser';
 import { extractBalancedCommandArg } from './preview.js';
 import { resolveSourceRangeToPmRange } from './popover.js';
@@ -180,6 +182,23 @@ function createInsertionWidget(
     span.textContent = text;
   }
   return span;
+}
+
+/** The margin marker of a to-do: a box beside the line where its words start. */
+function todoMarker(pos: number, commentId: string, title: string): Decoration {
+  return Decoration.widget(
+    pos,
+    () => {
+      const marker = document.createElement('span');
+      marker.className = 'palimtex-todo-marker';
+      marker.dataset.commentId = commentId;
+      marker.contentEditable = 'false';
+      marker.title = title;
+      marker.textContent = '☐';
+      return marker;
+    },
+    { side: -1, key: `todo-${commentId}`, ignoreSelection: true },
+  );
 }
 
 /**
@@ -462,6 +481,10 @@ export function buildSuggestionDecorations(
       const mapped = resolveSourceRangeToPmRange(proj, from, to, doc);
       const isAgent = comment.author.kind === 'agent';
       const isActive = comment.commentId === activeCommentId;
+      const isTodo = isTodoComment(comment);
+      const title = isTodo
+        ? `${comment.commentId} To-do (${todoTypeLabel(comment.todoType)}): ${comment.body}`
+        : `${comment.commentId} (${comment.author.kind}: ${comment.author.name}): ${comment.body}`;
       if (!mapped || !mapped.inline || mapped.to <= mapped.from) {
         // A comment on a whole block (a figure, table or equation) outlines that block (#1).
         for (const block of blockRanges) {
@@ -472,14 +495,16 @@ export function buildSuggestionDecorations(
                 'palimtex-comment-highlight',
                 'palimtex-block-commented',
                 isAgent ? 'palimtex-comment-agent' : '',
+                isTodo ? 'palimtex-todo-highlight' : '',
                 isActive ? 'palimtex-comment-active' : '',
               ]
                 .filter(Boolean)
                 .join(' '),
               'data-comment-id': comment.commentId,
-              title: `${comment.commentId} (${comment.author.kind}: ${comment.author.name}): ${comment.body}`,
+              title,
             }),
           );
+          if (isTodo) decorations.push(todoMarker(block.pos + 1, comment.commentId, title));
         }
         continue;
       }
@@ -487,6 +512,7 @@ export function buildSuggestionDecorations(
       const cls = [
         'palimtex-comment-highlight',
         isAgent ? 'palimtex-comment-agent' : '',
+        isTodo ? 'palimtex-todo-highlight' : '',
         isActive ? 'palimtex-comment-active' : '',
       ]
         .filter(Boolean)
@@ -496,9 +522,10 @@ export function buildSuggestionDecorations(
         Decoration.inline(mapped.from, mapped.to, {
           class: cls,
           'data-comment-id': comment.commentId,
-          title: `${comment.commentId} (${comment.author.kind}: ${comment.author.name}): ${comment.body}`,
+          title,
         }),
       );
+      if (isTodo) decorations.push(todoMarker(mapped.from, comment.commentId, title));
 
       if (isActive) {
         const handleBase = `palimtex-comment-handle${isAgent ? ' palimtex-comment-handle-agent' : ''}`;

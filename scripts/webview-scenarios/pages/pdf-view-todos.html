@@ -1,0 +1,273 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-pdf.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1200px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-pdf.js"></script>
+    <script type="module">
+      // PDF View to-dos (owner decisions 2026-12-01): right-click Add To-do ▸ and PalimTeX
+      // Settings…, the comment box's To-do switch, to-do pins, Make To-do on a tagged pin, and
+      // the same in reader mode. Invented content only.
+      await wait(200);
+      const buf = new Uint8Array(await (await fetch('scenario.pdf')).arrayBuffer());
+      let bin = '';
+      for (const b of buf) bin += String.fromCharCode(b);
+      const pin = (id, rect, over = {}) => ({
+        id,
+        kind: 'comment',
+        page: 1,
+        rects: [rect],
+        status: 'open',
+        anchorStatus: 'pdf_only',
+        label: `${id} words`,
+        ...over,
+      });
+      const overlays = [
+        pin('C001', { x: 80, y: 520, w: 120, h: 30 }, { todo: { label: 'Verify', done: false } }),
+        pin(
+          'C002',
+          { x: 260, y: 520, w: 120, h: 30 },
+          { todo: { label: 'Write more', done: true } },
+        ),
+        pin('C003', { x: 420, y: 520, w: 120, h: 30 }, { suggestedTodoType: 'evidence' }),
+        pin('C004', { x: 80, y: 600, w: 120, h: 30 }),
+      ];
+      const load = (readerMode) =>
+        window.postMessage(
+          {
+            type: 'pdf.load',
+            pdfBase64: btoa(bin),
+            workerUrl: new URL('webview-pdf.worker.mjs', location.href).href,
+            mode: 'canonical',
+            availableModes: ['canonical'],
+            title: 'scenario',
+            isRedline: false,
+            ...(readerMode ? { readerMode: true, pdfBuildHash: 'r1' } : {}),
+            overlays,
+          },
+          '*',
+        );
+      const waitForText = async () => {
+        for (
+          let i = 0;
+          i < 100 && document.querySelectorAll('.ptx-pdf-page-wrap .textLayer span').length < 2;
+          i++
+        )
+          await wait(100);
+      };
+      load(false);
+      await waitForText();
+
+      const popover = document.querySelector('.ptx-pdf-popover');
+      const menu = document.querySelector('.ptx-pdf-context-menu');
+      const wrapOf = (page) => document.querySelectorAll('.ptx-pdf-page-wrap')[page - 1];
+      const at = (page, x, y) => {
+        const r = wrapOf(page).getBoundingClientRect();
+        const s = r.width / 612;
+        return { clientX: r.left + x * s, clientY: r.top + y * s };
+      };
+      // Laid out on screen (the menu and comment box are position: fixed, so no offsetParent).
+      const shown = (el) => Boolean(el) && el.getClientRects().length > 0;
+      const rightClick = async (page, x, y, target) => {
+        wrapOf(page).scrollIntoView({ block: 'center' });
+        await wait(50);
+        (target ?? wrapOf(page)).dispatchEvent(
+          new MouseEvent('contextmenu', {
+            bubbles: true,
+            cancelable: true,
+            button: 2,
+            ...at(page, x, y),
+          }),
+        );
+        await wait(40);
+      };
+      const pinBox = (id) => document.querySelector(`.ptx-pdf-pin-box[data-pin-id="${id}"]`);
+      const toggle = () => popover.querySelector('.palimtex-todo-switch');
+      const typeSelect = () => popover.querySelector('.palimtex-todo-picker-type');
+      const customInput = () => popover.querySelector('.palimtex-todo-picker-custom');
+      const addTodo = async (label) => {
+        button(menu, 'Add To-do ▸').click();
+        check(shown(button(menu, label)), `no ${label} under Add To-do ▸`);
+        button(menu, label).click();
+        await wait(30);
+      };
+
+      scenario(
+        'todos v1: right-click offers Add To-do ▸ Verify / Add evidence / Write more / Custom… and PalimTeX Settings…',
+        async () => {
+          await rightClick(1, 300, 120);
+          check(shown(menu), 'no menu');
+          check(shown(button(menu, 'Add To-do ▸')), 'no Add To-do ▸');
+          check(!shown(button(menu, 'Verify')), 'submenu open before it is chosen');
+          button(menu, 'Add To-do ▸').click();
+          for (const label of ['Verify', 'Add evidence', 'Write more', 'Custom…'])
+            check(shown(button(menu, label)), `no ${label}`);
+          check(shown(button(menu, 'PalimTeX Settings…')), 'no PalimTeX Settings…');
+          check(!shown(button(menu, 'Make To-do')), 'Make To-do away from any pin');
+          clearPosted();
+          button(menu, 'PalimTeX Settings…').click();
+          check(posted('pdf.openSettings').length === 1, 'Settings not asked for');
+          check(!shown(menu), 'menu still open');
+        },
+      );
+
+      scenario(
+        'todos v2: Add To-do ▸ Add evidence opens the comment box with the switch on, and sends a to-do',
+        async () => {
+          clearPosted();
+          await rightClick(1, 300, 120);
+          await addTodo('Add evidence');
+          check(shown(popover), 'no comment box');
+          check(toggle().checked && typeSelect().value === 'evidence', 'switch or type not set');
+          popover.querySelector('textarea').value = 'Cite the line study here';
+          button(popover, 'Add To-do').click();
+          const sent = posted('pdf.createComment').at(-1);
+          check(
+            sent?.todo?.type === 'evidence' &&
+              sent.body === 'Cite the line study here' &&
+              sent.page === 1,
+            JSON.stringify(sent),
+          );
+          check(!shown(popover), 'comment box still open');
+        },
+      );
+
+      scenario(
+        'todos v3: Custom… asks for the words; the switch can also be set by hand',
+        async () => {
+          clearPosted();
+          await rightClick(1, 300, 120);
+          await addTodo('Custom…');
+          check(shown(customInput()), 'no field for own words');
+          button(popover, 'Add To-do').click();
+          check(posted('pdf.createComment').length === 0, 'saved without the custom words');
+          customInput().value = 'ask the editor';
+          button(popover, 'Add To-do').click();
+          check(
+            posted('pdf.createComment').at(-1)?.todo?.type === 'ask the editor',
+            JSON.stringify(posted('pdf.createComment')),
+          );
+          // Add Comment Here, then the switch by hand: a typed to-do needs no words.
+          await rightClick(1, 300, 120);
+          button(menu, 'Add Comment Here').click();
+          await wait(30);
+          check(!toggle().checked && button(popover, 'Comment'), 'box did not start as a comment');
+          toggle().click();
+          typeSelect().value = 'write';
+          typeSelect().dispatchEvent(new Event('change'));
+          button(popover, 'Add To-do').click();
+          const sent = posted('pdf.createComment').at(-1);
+          check(sent?.todo?.type === 'write' && sent.body === '', JSON.stringify(sent));
+        },
+      );
+
+      scenario('todos v4: to-do pins have their own marker, ticked when done', async () => {
+        const open = pinBox('C001');
+        const done = pinBox('C002');
+        check(open?.classList.contains('todo') && !open.classList.contains('done'), 'open pin');
+        check(done?.classList.contains('todo') && done.classList.contains('done'), 'done pin');
+        check(open.textContent === '☐ C001 · Verify', open.textContent);
+        check(done.textContent === '☑ C002 · Write more', done.textContent);
+        check(!pinBox('C004').classList.contains('todo'), 'a plain comment pin is a to-do');
+        check(
+          getComputedStyle(open).borderTopColor !== getComputedStyle(pinBox('C004')).borderTopColor,
+          'to-do pin looks like a comment pin',
+        );
+      });
+
+      scenario(
+        'todos v5: right-clicking a tagged pin offers Make To-do with its type, highlighted',
+        async () => {
+          clearPosted();
+          await rightClick(1, 480, 535, pinBox('C003'));
+          const make = [...menu.querySelectorAll('button')].find((b) =>
+            b.textContent.startsWith('Make To-do'),
+          );
+          check(shown(make), 'no Make To-do on the pin');
+          check(make.textContent === 'Make To-do (Add evidence)', make.textContent);
+          check(make.classList.contains('suggested'), 'not highlighted');
+          make.click();
+          check(
+            JSON.stringify(posted('pdf.makeTodo').at(-1)) ===
+              JSON.stringify({ type: 'pdf.makeTodo', commentId: 'C003', todoType: 'evidence' }),
+            JSON.stringify(posted('pdf.makeTodo')),
+          );
+          await rightClick(1, 140, 615, pinBox('C004'));
+          check(button(menu, 'Make To-do'), 'plain comment pin has no Make To-do');
+          button(menu, 'Make To-do').click();
+          check(posted('pdf.makeTodo').at(-1)?.todoType === undefined, 'plain one got a type');
+          await rightClick(1, 140, 535, pinBox('C001'));
+          check(
+            ![...menu.querySelectorAll('button')].some(
+              (b) => b.textContent.startsWith('Make To-do') && shown(b),
+            ),
+            'a to-do pin offers Make To-do',
+          );
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        },
+      );
+
+      scenario(
+        'todos v6: Add To-do from VS Code’s menu or the palette opens the box on the last selection',
+        async () => {
+          clearPosted();
+          wrapOf(1).scrollIntoView({ block: 'center' });
+          await wait(50);
+          for (const [type, p] of [
+            ['mousedown', at(1, 200, 200)],
+            ['mouseup', at(1, 400, 330)],
+          ])
+            wrapOf(1).dispatchEvent(
+              new MouseEvent(type, { bubbles: true, cancelable: true, ...p }),
+            );
+          await wait(40);
+          button(popover, 'Cancel').click();
+          window.postMessage({ type: 'pdf.composeTodo', todoType: 'verify' }, '*');
+          await wait(60);
+          check(shown(popover) && toggle().checked, 'box not opened with the switch on');
+          check(typeSelect().value === 'verify', typeSelect().value);
+          button(popover, 'Add To-do').click();
+          const sent = posted('pdf.createComment').at(-1);
+          check(
+            sent?.isRegionSelection === true && sent.todo?.type === 'verify',
+            JSON.stringify(sent),
+          );
+        },
+      );
+
+      scenario(
+        'todos v7: reader mode (a PDF PalimTeX did not build) has the same switch and menu',
+        async () => {
+          load(true);
+          await wait(400);
+          await waitForText();
+          clearPosted();
+          await rightClick(1, 300, 120);
+          check(shown(button(menu, 'Add To-do ▸')), 'no Add To-do ▸ in reader mode');
+          check(shown(button(menu, 'PalimTeX Settings…')), 'no Settings in reader mode');
+          await addTodo('Verify');
+          check(toggle().checked, 'switch off');
+          popover.querySelector('textarea').value = 'Is the year right?';
+          button(popover, 'Add To-do').click();
+          check(
+            posted('pdf.createComment').at(-1)?.todo?.type === 'verify',
+            JSON.stringify(posted('pdf.createComment')),
+          );
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

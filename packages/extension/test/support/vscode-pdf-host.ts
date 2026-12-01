@@ -17,6 +17,8 @@ export interface RecordingPanel {
     type: T,
   ): Extract<PdfHostToWebviewMessage, { type: T }>;
   dispose(): void;
+  /** Make the panel the active editor or not, firing its view-state event as VS Code does. */
+  setActive(active: boolean): void;
   /** The fake panel object, for APIs that take a WebviewPanel (custom editors). */
   panel: unknown;
 }
@@ -88,6 +90,7 @@ export const vscodeModule = (() => {
   ) => {
     let handler: ((msg: unknown) => Promise<void>) | undefined;
     let onDispose: (() => void) | undefined;
+    const viewStateListeners: Array<(event: { webviewPanel: unknown }) => void> = [];
     const posted: PdfHostToWebviewMessage[] = [];
     let options: unknown = initialOptions;
     let optionAssignments = 0;
@@ -117,6 +120,12 @@ export const vscodeModule = (() => {
         onDispose = fn;
         return { dispose() {} };
       },
+      // A panel being opened is the active editor until another one is.
+      active: true,
+      onDidChangeViewState: (fn: (event: { webviewPanel: unknown }) => void) => {
+        viewStateListeners.push(fn);
+        return { dispose() {} };
+      },
       reveal() {},
     };
     vscodeState.panels.push({
@@ -132,6 +141,10 @@ export const vscodeModule = (() => {
         return found as never;
       },
       dispose: () => onDispose?.(),
+      setActive: (active) => {
+        panel.active = active;
+        for (const listener of viewStateListeners) listener({ webviewPanel: panel });
+      },
       panel,
     });
     return panel;

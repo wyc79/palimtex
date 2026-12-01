@@ -1,28 +1,28 @@
 ---
 name: webview-pdf
-description: The PDF View webview (@palimtex/webview-pdf), with PDF.js rendering, text and region selection, comment/highlight/revision overlays, version history, zoom and reader mode; look here for anything shown or clicked inside PDF View.
+description: The PDF View webview (@palimtex/webview-pdf), with PDF.js rendering, text and region selection, comment/highlight/revision pins (their cards are in the review sidebar), version history, zoom and reader mode; look here for anything shown or clicked inside PDF View.
 depends: @palimtex/core (type imports only), @palimtex/core/browser, @palimtex/webview-doc (snippet editor), pdfjs-dist
 ---
 
 ## Owns / does not own
 
-Owns everything that runs inside the PDF View webview: page rendering, selection geometry, overlay boxes and cards, the version banner and history list, zoom and scroll position.
-Does not own the VS Code side (panel, builds, SyncTeX lookups, bulk actions: packages/extension/src), PDF builds, archive and native PDF notes (packages/core/src/pdf) or the rich replace editor (packages/webview-doc).
+Owns everything that runs inside the PDF View webview: page rendering, selection geometry, overlay pins, the comment box, the version banner and history list, zoom and scroll position.
+Does not own the lists of comments, to-dos and suggestions (the review sidebar, packages/extension/src/sidebar: a pin click asks the host to reveal its card there), the VS Code side (panel, builds, SyncTeX lookups: packages/extension/src), PDF builds, archive and native PDF notes (packages/core/src/pdf) or the rich replace editor (packages/webview-doc).
 
 ## What is where
 
-- `src/webview.ts`: browser entry bundled as the PDF View; renders pages with PDF.js and a text layer, mode toolbar, selection popover, comment/highlight/revision cards and boxes, version history (with the document's daily text versions and Rebuild this version), zoom, reader mode; `mountPdfWebview`
+- `src/webview.ts`: browser entry bundled as the PDF View; renders pages with PDF.js and a text layer (full width: no lists beside them), mode toolbar, selection popover (with the To-do switch), page right-click menu (Add To-do ▸, Make To-do on a pin, PalimTeX Settings…), comment/highlight/revision pins (hover preview; click reveals the card in the sidebar, double-click edits it there), to-do pins, version history (with the document's daily text versions and Rebuild this version), zoom, reader mode; `mountPdfWebview`
 - `src/index.ts`: package entry re-exporting every module below except the browser entry
-- `src/protocol.ts`: host/webview message and view-model types; `PdfHostToWebviewMessage`, `PdfWebviewToHostMessage`, `PdfOverlayPin`, `PdfMode`, `PdfHistoryBuild`, `PdfVersionStatus`, `BulkReviewAction`
+- `src/protocol.ts`: host/webview message and view-model types (pins only, a pin's to-do marker and suggested type, `pdf.revealCard`); `PdfHostToWebviewMessage`, `PdfWebviewToHostMessage`, `PdfOverlayPin`, `PdfMode`, `PdfHistoryBuild`, `PdfVersionStatus`, `BulkReviewAction`
 - `src/transport.ts`: thin message transport for VS Code webviews and browser tests; `createHostTransport`
 - `src/selection.ts`: PDF-point/viewport geometry and selections (column-aware text, mid-line ranges, region boxes, nearby text, right-click target, quote-narrowed boxes); `extractSelectedPdfRegion`, `computePdfTextRangeFromPoints`, `clampRegionRect`, `findNearbyPdfText`, `pickRightClickSelection`, `narrowRectsToQuote`
-- `src/overlays.ts`: overlay pins by page and card view models with anchor badges (closed comments offer Reopen), and the From another PDF cards (D2); `groupOverlaysByPage`, `buildPdfCommentCards`, `buildPdfHighlightCards`, `buildPdfOtherPdfCards`, `buildPdfRevisionCards`, `formatAnchorBadge`
+- `src/overlays.ts`: overlay pins by page and a pin's hover preview (author and first line); `groupOverlaysByPage`, `pinPreview`
 - `src/version-history.ts`: build history grouped by date (rebuilt versions marked), daily text versions by local day, and the one version banner; `groupPdfBuildHistory`, `textVersionRows`, `describePdfVersionStatus`
 - `src/zoom.ts`: zoom limits and step, wheel, fit and scroll-target math; `clampZoom`, `stepZoom`, `wheelZoom`, `fitZoom`, `zoomScrollTarget`
 - `src/scroll-anchor.ts`: reading position as page plus offset, kept across reloads and zoom (P4); `captureScrollAnchor`, `scrollTopForAnchor`
 - `src/styles.css`: PDF View styles on VS Code theme variables
 - `src/css.d.ts`: type declaration for CSS imports
-- `test/selection-overlays.test.ts`: selection extraction and overlay cards (T3.2/T3.4), Reopen on closed comments, cards from another PDF (D2)
+- `test/selection-overlays.test.ts`: selection extraction, pins by page and their hover preview (T3.2/T3.4, D5)
 - `test/char-selection.test.ts`: selections that start or end mid-line (#5)
 - `test/quote-rects.test.ts`: highlighting only the commented part of a sentence (#6)
 - `test/selection-context.test.ts`: comment targets for figures and right-clicks (P12, P13)
@@ -48,4 +48,5 @@ Browser behaviour: `npm run build && npm run test:webview -- pdf` (needs Chrome)
 - Rects are top-left PDF points; convert to screen pixels only with the selection helpers at the current scale, so boxes survive zoom.
 - Keep logic pure in the small modules so it can be unit-tested; the browser entry only wires DOM and messages.
 - A comment keeps its selected text (a point keeps nearby text), not just coordinates (P13).
-- Known failures #2, #4, #5, #6, #10 to #15, P4, P12 and D2 are replayed in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.
+- Known failures #2, #4, #5, #6, #10 to #14, P4, P12, D2 and D5 are replayed in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.
+- No lists beside the pages (D5): comments, to-dos and suggestions are listed in the review sidebar; a pin points to its card there.

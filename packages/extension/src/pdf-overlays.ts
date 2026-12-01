@@ -5,10 +5,28 @@ import {
   type ResolvedPdfTarget,
   anchorSpan,
   isActiveRevision,
+  isDoneTodo,
   isHighlightComment,
+  isTodoComment,
   resolveSourceOffsetsToPdfBoxes,
+  suggestedTodoTypeOf,
+  todoTypeLabel,
 } from '@palimtex/core';
 import type { PdfOverlayPin } from '@palimtex/webview-pdf';
+
+/** A pin's to-do marker (type label, done) or an agent's suggested to-do type. */
+export function todoPinFields(
+  comment: Pick<
+    Comment,
+    'annotationKind' | 'todoType' | 'suggestedTodoType' | 'status' | 'body' | 'author'
+  >,
+): Pick<PdfOverlayPin, 'todo' | 'suggestedTodoType'> {
+  if (isTodoComment(comment)) {
+    return { todo: { label: todoTypeLabel(comment.todoType), done: isDoneTodo(comment) } };
+  }
+  const suggested = suggestedTodoTypeOf(comment);
+  return suggested ? { suggestedTodoType: suggested } : {};
+}
 
 export interface ResolveOverlaysOptions {
   projectRoot: string;
@@ -130,6 +148,7 @@ export function resolvePdfOverlaysForState(opts: ResolveOverlaysOptions): PdfOve
             externalSource: `${comment.externalPdfProvenance.sourcePdfFileName} (${comment.externalPdfProvenance.subtype})`,
           }
         : {}),
+      ...todoPinFields(comment),
     });
   }
 

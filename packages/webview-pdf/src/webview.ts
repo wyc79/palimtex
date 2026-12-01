@@ -1,24 +1,14 @@
 import 'katex/dist/katex.min.css';
 import './styles.css';
 import { GlobalWorkerOptions, type PDFDocumentProxy, TextLayer, getDocument } from 'pdfjs-dist';
-import type {
-  AnchorStatus,
-  BatchConflict,
-  Comment,
-  PdfRect,
-  Revision,
-  RevisionBatch,
-} from '@palimtex/core';
-import type { PdfTextItem } from '@palimtex/core/browser';
-import { computeMinimalSnippetDiff, createDocSnippetEditor } from '@palimtex/webview-doc';
+import type { AnchorStatus, PdfRect } from '@palimtex/core';
+import { todoTypeLabel, type PdfTextItem } from '@palimtex/core/browser';
 import {
-  buildPdfCommentCards,
-  buildPdfHighlightCards,
-  buildPdfOtherPdfCards,
-  buildPdfRevisionCards,
-  formatAnchorBadge,
-  groupOverlaysByPage,
-} from './overlays.js';
+  computeMinimalSnippetDiff,
+  createDocSnippetEditor,
+  createTodoToggle,
+} from '@palimtex/webview-doc';
+import { groupOverlaysByPage, pinPreview } from './overlays.js';
 import type {
   PdfHostToWebviewMessage,
   PdfMode,
@@ -105,31 +95,11 @@ function decodeBase64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
-function createTrashSvg(): SVGSVGElement {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('width', '13');
-  svg.setAttribute('height', '13');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '2');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
-  for (const d of [
-    'M3 6h18',
-    'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6',
-    'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2',
-    'M10 11v6',
-    'M14 11v6',
-  ]) {
-    const p = document.createElementNS(ns, 'path');
-    p.setAttribute('d', d);
-    svg.appendChild(p);
-  }
-  return svg;
-}
+/** A to-do's pin has its own marker: a box, ticked when done. */
+const todoPinClass = (pin: PdfOverlayPin) =>
+  pin.todo ? ` todo${pin.todo.done ? ' done' : ''}` : '';
+const pinTagText = (pin: PdfOverlayPin) =>
+  pin.todo ? `${pin.todo.done ? '☑' : '☐'} ${pin.id} · ${pin.todo.label}` : pin.id;
 
 export function mountPdfWebview(mountEl: HTMLElement): void {
   const transport = createHostTransport<PdfHostToWebviewMessage, PdfWebviewToHostMessage>();
@@ -140,19 +110,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   let currentScale = DEFAULT_ZOOM;
   let currentPdfBuildHash: string | undefined;
   let currentOverlays: PdfOverlayPin[] = [];
-  let currentComments: Comment[] = [];
-  /** PDF comments not known to be on this document's PDF (listed apart, never drawn). */
-  let currentOtherPdfComments: Comment[] = [];
-  let currentRevisions: Revision[] = [];
-  let currentBatches: RevisionBatch[] = [];
-  let currentConflicts: BatchConflict[] = [];
+  /** The pin last clicked or located: drawn pulsing, with drag handles on a comment. */
   let activeFocusId: string | null = null;
-  /** Comment being edited inline (double-click) or replied to in the cards rail. */
-  let editingCommentId: string | null = null;
-  let replyingCommentId: string | null = null;
-  /** Unsent edit/reply text, kept across rail re-renders (state updates rebuild it). */
-  const commentDrafts = new Map<string, string>();
-  let focusDraftKey: string | null = null;
   let versionState: Extract<PdfHostToWebviewMessage, { type: 'pdf.versionState' }> | null = null;
   const renderedPages = new Map<number, RenderedPageState>();
 
@@ -314,13 +273,11 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   const workspace = document.createElement('div');
   workspace.className = 'ptx-pdf-workspace';
 
+  // The pages only: comments, to-dos and suggestions are listed in the review sidebar.
   const viewport = document.createElement('div');
   viewport.className = 'ptx-pdf-viewport';
 
-  const rail = document.createElement('aside');
-  rail.className = 'ptx-pdf-rail';
-
-  workspace.append(viewport, rail);
+  workspace.append(viewport);
 
   // Floating comment + deterministic replacement popover
   const popover = document.createElement('div');
@@ -384,7 +341,19 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     popReplaceActions,
   );
 
-  popover.append(popHeader, popQuote, popTextarea, popCommentActions, popReplaceSection);
+  // One comment box for comments and to-dos: the To-do switch saves it as a to-do.
+  const popTodo = createTodoToggle();
+  popTodo.onChange((on) => {
+    popSubmit.textContent = on ? 'Add To-do' : 'Comment';
+  });
+  popover.append(
+    popHeader,
+    popQuote,
+    popTextarea,
+    popTodo.element,
+    popCommentActions,
+    popReplaceSection,
+  );
 
   // PDF context menu (the native webview menu is replaced on pages)
   const contextMenu = document.createElement('div');
@@ -445,6 +414,64 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     zoomToFit('page');
   });
 
+  // Add To-do ▸ Verify / Add evidence / Write more / Custom…: the comment box, switch on.
+  const ctxTodoTrigger = document.createElement('button');
+  ctxTodoTrigger.type = 'button';
+  ctxTodoTrigger.className = 'ptx-pdf-ctx-sub-trigger';
+  ctxTodoTrigger.textContent = 'Add To-do ▸';
+  const ctxTodoSubmenu = document.createElement('div');
+  ctxTodoSubmenu.className = 'ptx-pdf-context-submenu';
+  const setTodoSubmenu = (open: boolean) => {
+    ctxTodoSubmenu.style.display = open ? 'flex' : 'none';
+  };
+  ctxTodoTrigger.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    setTodoSubmenu(ctxTodoSubmenu.style.display !== 'flex');
+  });
+  ctxTodoTrigger.addEventListener('mouseenter', () => setTodoSubmenu(true));
+  for (const [todoType, label] of [
+    ['verify', 'Verify'],
+    ['evidence', 'Add evidence'],
+    ['write', 'Write more'],
+    ['custom', 'Custom…'],
+  ] as const) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.textContent = label;
+    item.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const target = pendingContextTarget;
+      hideContextMenu();
+      if (!target) return;
+      showPopover(target.clientX, target.clientY, target.sel);
+      popTodo.set(true, todoType);
+    });
+    ctxTodoSubmenu.appendChild(item);
+  }
+  contextMenu.insertBefore(ctxTodoSubmenu, ctxAddCommentBtn.nextSibling);
+  contextMenu.insertBefore(ctxTodoTrigger, ctxTodoSubmenu);
+  /** Make To-do, when the right-click lands on a comment's pin (pre-filled when suggested). */
+  const ctxMakeTodoBtn = document.createElement('button');
+  ctxMakeTodoBtn.type = 'button';
+  ctxMakeTodoBtn.textContent = 'Make To-do';
+  contextMenu.insertBefore(ctxMakeTodoBtn, ctxTodoTrigger);
+  let contextPin: PdfOverlayPin | null = null;
+  ctxMakeTodoBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const pin = contextPin;
+    hideContextMenu();
+    if (!pin) return;
+    transport.postMessage({
+      type: 'pdf.makeTodo',
+      commentId: pin.id,
+      ...(pin.suggestedTodoType ? { todoType: pin.suggestedTodoType } : {}),
+    });
+  });
+  addContextMenuItem('PalimTeX Settings…', () => {
+    hideContextMenu();
+    transport.postMessage({ type: 'pdf.openSettings' });
+  });
+
   let pendingContextTarget: {
     clientX: number;
     clientY: number;
@@ -454,6 +481,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   function hideContextMenu(): void {
     contextMenu.style.display = 'none';
     pendingContextTarget = null;
+    contextPin = null;
+    setTodoSubmenu(false);
   }
 
   function openContextMenu(
@@ -462,6 +491,14 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     sel: Omit<PendingSelectionState, 'requestId' | 'resolved'>,
   ): void {
     pendingContextTarget = { clientX, clientY, sel };
+    const pin = contextPin;
+    const suggested = pin?.suggestedTodoType;
+    ctxMakeTodoBtn.style.display = pin ? '' : 'none';
+    ctxMakeTodoBtn.classList.toggle('suggested', Boolean(suggested));
+    ctxMakeTodoBtn.textContent = suggested
+      ? `Make To-do (${todoTypeLabel(suggested)})`
+      : 'Make To-do';
+    setTodoSubmenu(false);
     contextMenu.style.display = 'flex';
     const left = Math.min(window.innerWidth - 170, Math.max(8, clientX));
     const top = Math.min(window.innerHeight - contextMenu.offsetHeight - 8, Math.max(8, clientY));
@@ -784,6 +821,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   function hidePopover(): void {
     popover.style.display = 'none';
     popTextarea.value = '';
+    popTodo.set(false);
     replaceEditor.clear();
     popReplaceEditorHost.style.display = 'none';
     popModeToggle.style.display = 'none';
@@ -866,7 +904,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   popSubmit.addEventListener('click', () => {
     if (!pendingSelection) return;
     const body = popTextarea.value.trim();
-    if (!body) return;
+    const todo = popTodo.value();
+    if (popTodo.missingWords() || (!body && !todo?.type)) return;
     transport.postMessage({
       type: 'pdf.createComment',
       page: pendingSelection.page,
@@ -877,6 +916,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       ...(pendingSelection.point ? { point: pendingSelection.point } : {}),
       ...(pendingSelection.nearbyText ? { nearbyText: pendingSelection.nearbyText } : {}),
       body,
+      ...(todo ? { todo } : {}),
     });
     hidePopover();
   });
@@ -938,34 +978,27 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         if (pin.isPoint && pin.point) {
           const ptPx = pdfPtPointToViewportPx(pin.point, pState.scale);
           const dot = document.createElement('div');
-          dot.className = `ptx-pdf-point-pin${activeFocusId === pin.id ? ' pulse' : ''}`;
+          dot.className = `ptx-pdf-point-pin${activeFocusId === pin.id ? ' pulse' : ''}${todoPinClass(pin)}`;
           dot.style.left = `${ptPx.x}px`;
           dot.style.top = `${ptPx.y}px`;
-          dot.title = `${pin.id}: ${pin.label}`;
+          dot.title = pinPreview(pin);
           const tag = document.createElement('span');
           tag.className = 'ptx-pdf-pin-tag';
-          tag.textContent = pin.id;
+          tag.textContent = pinTagText(pin);
           dot.appendChild(tag);
           dot.dataset.pinId = pin.id;
           dot.addEventListener('click', (ev) => {
             ev.stopPropagation();
-            activeFocusId = pin.id;
-            renderPageOverlays();
-            renderCardsRail();
-            revealActiveCard();
+            focusPin(pin, ev);
           });
-          dot.addEventListener('dblclick', (ev) => {
-            if (pin.kind !== 'comment') return;
-            ev.stopPropagation();
-            startEditingComment(pin.id);
-          });
+          dot.addEventListener('dblclick', (ev) => editPinInSidebar(pin, ev));
           pState.overlayEl.appendChild(dot);
           continue;
         }
 
         pxRects.forEach((px, idx) => {
           const box = document.createElement('div');
-          box.className = `ptx-pdf-pin-box ${pin.kind} ${pin.anchorStatus ?? ''}`;
+          box.className = `ptx-pdf-pin-box ${pin.kind} ${pin.anchorStatus ?? ''}${todoPinClass(pin)}`;
           if (activeFocusId === pin.id) {
             box.classList.add('pulse');
           }
@@ -973,24 +1006,19 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           box.style.top = `${px.y}px`;
           box.style.width = `${Math.max(8, px.w)}px`;
           box.style.height = `${Math.max(8, px.h)}px`;
-          box.title =
-            pin.kind === 'highlight' ? `${pin.id}: Reading highlight` : `${pin.id}: ${pin.label}`;
+          box.title = pinPreview(pin);
           if (idx === 0 && pin.kind !== 'highlight') {
             const tag = document.createElement('span');
             tag.className = 'ptx-pdf-pin-tag';
-            tag.textContent = pin.id;
+            tag.textContent = pinTagText(pin);
             box.appendChild(tag);
           }
           box.dataset.pinId = pin.id;
-          box.addEventListener('dblclick', (ev) => {
-            if (pin.kind !== 'comment') return;
-            ev.stopPropagation();
-            startEditingComment(pin.id);
-          });
+          box.addEventListener('dblclick', (ev) => editPinInSidebar(pin, ev));
           box.addEventListener('click', (ev) => {
             ev.stopPropagation();
-            activeFocusId = pin.id;
             if ((ev.metaKey || ev.ctrlKey) && pin.relPath) {
+              activeFocusId = pin.id;
               transport.postMessage({
                 type: 'pdf.revealInDoc',
                 relPath: pin.relPath,
@@ -1002,9 +1030,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
               });
               return;
             }
-            renderPageOverlays();
-            renderCardsRail();
-            revealActiveCard();
+            focusPin(pin, ev);
           });
           pState.overlayEl.appendChild(box);
         });
@@ -1192,9 +1218,10 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     return rects;
   }
 
+  /** Show a pin on its page and pulse it (a card clicked in the sidebar, or Show in PDF). */
   function scrollToPagePin(page: number, id?: string): void {
-    if (id) focusCard(id);
-    else renderPageOverlays();
+    if (id) activeFocusId = id;
+    renderPageOverlays();
     const pState = renderedPages.get(page);
     if (!pState) return;
     const pinEl = id
@@ -1207,605 +1234,22 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     }
   }
 
-  /** Mark a card active in place (no rail rebuild, so a double-click still lands). */
-  function focusCard(id: string): void {
-    activeFocusId = id;
-    for (const el of rail.querySelectorAll<HTMLElement>('.ptx-pdf-card[data-card-id]')) {
-      el.classList.toggle('active', el.dataset.cardId === id);
-    }
-    renderPageOverlays();
-  }
-
-  /** Bring the active card into view and flash it (after clicking its highlight). */
-  function revealActiveCard(): void {
-    const el = rail.querySelector<HTMLElement>('.ptx-pdf-card.active');
-    if (!el) return;
-    el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    el.classList.add('ptx-pdf-card-flash');
-    setTimeout(() => el.classList.remove('ptx-pdf-card-flash'), 1200);
-  }
-
-  /** Card click: show the item on the page; buttons and text boxes keep their own behaviour. */
-  function wireCardNavigation(card: HTMLElement, id: string, page?: number): void {
-    card.dataset.cardId = id;
-    card.addEventListener('click', (ev) => {
-      if ((ev.target as HTMLElement).closest('button, textarea, input, a')) return;
-      if (page) scrollToPagePin(page, id);
-      else focusCard(id);
-    });
-  }
-
-  function startEditingComment(id: string): void {
-    editingCommentId = id;
-    replyingCommentId = null;
-    focusDraftKey = `edit:${id}`;
-    activeFocusId = id;
-    renderPageOverlays();
-    renderCardsRail();
-    revealActiveCard();
-  }
-
-  /** Inline editor for editing or replying to a comment in the cards rail. */
-  function buildInlineEditor(opts: {
-    draftKey: string;
-    initial: string;
-    submitLabel: string;
-    placeholder: string;
-    onSubmit: (text: string) => void;
-    onCancel: () => void;
-  }): HTMLElement {
-    const box = document.createElement('div');
-    box.className = 'ptx-pdf-inline-editor';
-    const textarea = document.createElement('textarea');
-    textarea.placeholder = opts.placeholder;
-    textarea.value = commentDrafts.get(opts.draftKey) ?? opts.initial;
-    textarea.addEventListener('input', () => commentDrafts.set(opts.draftKey, textarea.value));
-    const submit = () => {
-      const text = textarea.value.trim();
-      if (!text) return;
-      commentDrafts.delete(opts.draftKey);
-      opts.onSubmit(text);
-    };
-    const cancel = () => {
-      commentDrafts.delete(opts.draftKey);
-      opts.onCancel();
-    };
-    textarea.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
-        ev.preventDefault();
-        submit();
-      } else if (ev.key === 'Escape') {
-        ev.stopPropagation();
-        cancel();
-      }
-    });
-    const actions = document.createElement('div');
-    actions.className = 'ptx-pdf-card-actions';
-    const submitBtn = document.createElement('button');
-    submitBtn.className = 'primary';
-    submitBtn.textContent = opts.submitLabel;
-    submitBtn.addEventListener('click', submit);
-    const dictateBtn = document.createElement('button');
-    dictateBtn.textContent = '🎙 Dictate';
-    dictateBtn.title = 'Start OS dictation';
-    dictateBtn.addEventListener('click', () => {
-      textarea.focus();
-      transport.postMessage({ type: 'pdf.dictate' });
-    });
-    const cancelBtn = document.createElement('button');
-    cancelBtn.textContent = 'Cancel';
-    cancelBtn.addEventListener('click', cancel);
-    actions.append(submitBtn, dictateBtn, cancelBtn);
-    box.append(textarea, actions);
-    if (focusDraftKey === opts.draftKey) {
-      focusDraftKey = null;
-      requestAnimationFrame(() => {
-        textarea.focus();
-        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
-      });
-    }
-    return box;
-  }
-
-  /** Section header with optional one-click actions over everything listed below it. */
-  function railHeader(
-    label: string,
-    actions: Array<{ label: string; title: string; run: () => void }>,
-  ): HTMLElement {
-    const head = document.createElement('div');
-    head.className = 'ptx-pdf-rail-head';
-    const title = document.createElement('h3');
-    title.textContent = label;
-    head.appendChild(title);
-    if (actions.length > 0) {
-      const group = document.createElement('div');
-      group.className = 'ptx-pdf-rail-head-actions';
-      for (const action of actions) {
-        const btn = document.createElement('button');
-        btn.textContent = action.label;
-        btn.title = action.title;
-        btn.addEventListener('click', action.run);
-        group.appendChild(btn);
-      }
-      head.appendChild(group);
-    }
-    return head;
-  }
-
-  function renderCardsRail(): void {
-    rail.innerHTML = '';
-
-    if (currentConflicts.length > 0) {
-      const warn = document.createElement('div');
-      warn.className = 'ptx-pdf-card';
-      warn.style.borderColor = 'var(--palimtex-warn-border)';
-      warn.textContent = `${currentConflicts.length} active conflict(s) detected — check Document View / Sidebar.`;
-      rail.appendChild(warn);
-    }
-
-    const revCards = buildPdfRevisionCards(currentRevisions, currentBatches, currentOverlays);
-    const revisionIds = revCards.map((rev) => rev.revisionId);
-    rail.appendChild(
-      railHeader(
-        `Pending Revisions (${revCards.length})`,
-        revCards.length === 0
-          ? []
-          : [
-              {
-                label: 'Accept all',
-                title: 'Accept every pending suggestion listed here (asks first)',
-                run: () =>
-                  transport.postMessage({
-                    type: 'pdf.bulk',
-                    action: 'acceptSuggestions',
-                    ids: revisionIds,
-                  }),
-              },
-              {
-                label: 'Reject all',
-                title: 'Reject every pending suggestion listed here (asks first)',
-                run: () =>
-                  transport.postMessage({
-                    type: 'pdf.bulk',
-                    action: 'rejectSuggestions',
-                    ids: revisionIds,
-                  }),
-              },
-            ],
-      ),
-    );
-
-    if (revCards.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'ptx-pdf-empty';
-      empty.textContent = 'No pending revisions.';
-      rail.appendChild(empty);
-    } else {
-      for (const rev of revCards) {
-        const card = document.createElement('div');
-        card.className = `ptx-pdf-card${activeFocusId === rev.revisionId ? ' active' : ''}`;
-
-        const head = document.createElement('div');
-        head.className = 'ptx-pdf-card-head';
-        const title = document.createElement('strong');
-        title.textContent = `${rev.revisionId} · ${rev.batchId}`;
-        const badge = document.createElement('span');
-        badge.className = 'ptx-pdf-badge';
-        badge.textContent = rev.status;
-        head.append(title, badge);
-
-        const meta = document.createElement('div');
-        meta.className = 'ptx-pdf-card-meta';
-        meta.textContent = [rev.batchName, rev.relPath, rev.page ? `p.${rev.page}` : undefined]
-          .filter(Boolean)
-          .join(' · ');
-
-        const body = document.createElement('div');
-        body.className = 'ptx-pdf-card-body';
-        body.textContent = rev.explanation || rev.previewText || 'Pending edit';
-
-        const actions = document.createElement('div');
-        actions.className = 'ptx-pdf-card-actions';
-        const accBtn = document.createElement('button');
-        accBtn.className = 'primary';
-        accBtn.textContent = 'Accept';
-        accBtn.addEventListener('click', () => {
-          transport.postMessage({ type: 'pdf.revisionAccept', revisionIds: [rev.revisionId] });
-        });
-        const rejBtn = document.createElement('button');
-        rejBtn.textContent = 'Reject';
-        rejBtn.addEventListener('click', () => {
-          transport.postMessage({ type: 'pdf.revisionReject', revisionId: rev.revisionId });
-        });
-        actions.append(accBtn, rejBtn);
-
-        if (rev.page) {
-          const locateBtn = document.createElement('button');
-          locateBtn.textContent = 'Locate';
-          locateBtn.addEventListener('click', () => scrollToPagePin(rev.page!, rev.revisionId));
-          actions.appendChild(locateBtn);
-        }
-        if (rev.relPath) {
-          const docBtn = document.createElement('button');
-          docBtn.textContent = 'Doc View';
-          docBtn.addEventListener('click', () => {
-            transport.postMessage({
-              type: 'pdf.revealInDoc',
-              relPath: rev.relPath!,
-              from: rev.from,
-              to: rev.to,
-              revisionId: rev.revisionId,
-            });
-          });
-          const srcBtn = document.createElement('button');
-          srcBtn.textContent = 'Source';
-          srcBtn.addEventListener('click', () => {
-            transport.postMessage({
-              type: 'pdf.jumpToSource',
-              relPath: rev.relPath!,
-              offset: rev.from,
-            });
-          });
-          actions.append(docBtn, srcBtn);
-        }
-
-        wireCardNavigation(card, rev.revisionId, rev.page);
-        card.append(head, meta, body, actions);
-        rail.appendChild(card);
-      }
-    }
-
-    const cmtCards = buildPdfCommentCards(currentComments, currentOverlays);
-    const commentIds = cmtCards.map((cmt) => cmt.commentId);
-    rail.appendChild(
-      railHeader(
-        `Comments (${cmtCards.length})`,
-        cmtCards.length === 0
-          ? []
-          : [
-              {
-                label: 'Resolve all',
-                title: 'Resolve every open comment listed here',
-                run: () =>
-                  transport.postMessage({
-                    type: 'pdf.bulk',
-                    action: 'resolveComments',
-                    ids: commentIds,
-                  }),
-              },
-              {
-                label: 'Delete all',
-                title: 'Delete every comment listed here (asks first)',
-                run: () =>
-                  transport.postMessage({
-                    type: 'pdf.bulk',
-                    action: 'deleteComments',
-                    ids: commentIds,
-                  }),
-              },
-            ],
-      ),
-    );
-
-    if (cmtCards.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'ptx-pdf-empty';
-      empty.textContent = 'Select text or Shift+drag a region box on the PDF to comment.';
-      rail.appendChild(empty);
-    } else {
-      for (const cmt of cmtCards) {
-        const card = document.createElement('div');
-        card.className = `ptx-pdf-card${activeFocusId === cmt.commentId ? ' active' : ''}`;
-
-        const head = document.createElement('div');
-        head.className = 'ptx-pdf-card-head';
-        const title = document.createElement('strong');
-        title.textContent = `${cmt.commentId} · ${cmt.author} (${cmt.status})`;
-        const badge = document.createElement('span');
-        badge.className = `ptx-pdf-badge ${cmt.anchorStatus}`;
-        badge.textContent = formatAnchorBadge(cmt.anchorStatus, cmt.confidence, cmt.candidateCount);
-        if (cmt.anchorStatus === 'valid' || cmt.anchorStatus === 'rebased') {
-          const pct = Math.round((cmt.confidence ?? 1) * 100);
-          badge.title = `SyncTeX + normalized text alignment confidence (${pct}%). Values between 85%–99% happen when inline macros (e.g. \\method{}), \\cite{}/\\ref{}, or line-wrap hyphens differ slightly between PDF text and raw LaTeX.`;
-        } else if (cmt.anchorStatus === 'ambiguous') {
-          badge.title = 'Multiple matching passages exist; refine selection or review manually.';
-        } else if (cmt.anchorStatus === 'pdf_only') {
-          badge.title = 'Anchored to PDF page coordinates only (no unique LaTeX source match).';
-        }
-        head.append(title, badge);
-
-        const body = document.createElement('div');
-        body.className = 'ptx-pdf-card-body';
-        body.textContent = cmt.body;
-
-        const meta = document.createElement('div');
-        meta.className = 'ptx-pdf-card-meta';
-        meta.textContent = [
-          cmt.page ? `p.${cmt.page}` : undefined,
-          cmt.relPath,
-          cmt.externalSource,
-          cmt.replyCount > 0
-            ? `${cmt.replyCount} repl${cmt.replyCount === 1 ? 'y' : 'ies'}`
-            : undefined,
-        ]
-          .filter(Boolean)
-          .join(' · ');
-
-        const actions = document.createElement('div');
-        actions.className = 'ptx-pdf-card-actions';
-        if (cmt.page) {
-          const locBtn = document.createElement('button');
-          locBtn.textContent = 'Locate';
-          locBtn.addEventListener('click', () => scrollToPagePin(cmt.page!, cmt.commentId));
-          actions.appendChild(locBtn);
-        }
-        if (cmt.relPath) {
-          const docBtn = document.createElement('button');
-          docBtn.textContent = 'Doc View';
-          docBtn.addEventListener('click', () => {
-            transport.postMessage({
-              type: 'pdf.revealInDoc',
-              relPath: cmt.relPath!,
-              from: cmt.from,
-              to: cmt.to,
-              commentId: cmt.commentId,
-            });
-          });
-          const srcBtn = document.createElement('button');
-          srcBtn.textContent = 'Source';
-          srcBtn.addEventListener('click', () => {
-            transport.postMessage({
-              type: 'pdf.jumpToSource',
-              relPath: cmt.relPath!,
-              offset: cmt.from,
-            });
-          });
-          actions.append(docBtn, srcBtn);
-        }
-        if (!cmt.canReopen) {
-          const resBtn = document.createElement('button');
-          resBtn.textContent = 'Resolve';
-          resBtn.addEventListener('click', () => {
-            transport.postMessage({ type: 'pdf.commentResolve', commentId: cmt.commentId });
-          });
-          actions.appendChild(resBtn);
-        } else {
-          const reoBtn = document.createElement('button');
-          reoBtn.textContent = 'Reopen';
-          reoBtn.addEventListener('click', () => {
-            transport.postMessage({ type: 'pdf.commentReopen', commentId: cmt.commentId });
-          });
-          actions.appendChild(reoBtn);
-        }
-        const delBtn = document.createElement('button');
-        delBtn.className = 'ptx-trash-btn';
-        delBtn.title = 'Delete comment';
-        delBtn.setAttribute('aria-label', 'Delete comment');
-        delBtn.appendChild(createTrashSvg());
-        delBtn.addEventListener('click', () => {
-          transport.postMessage({ type: 'pdf.commentDelete', commentId: cmt.commentId });
-        });
-        actions.appendChild(delBtn);
-
-        const replyBtn = document.createElement('button');
-        replyBtn.textContent = 'Reply';
-        replyBtn.addEventListener('click', () => {
-          replyingCommentId = cmt.commentId;
-          editingCommentId = null;
-          focusDraftKey = `reply:${cmt.commentId}`;
-          renderCardsRail();
-        });
-        actions.insertBefore(replyBtn, actions.firstChild);
-        if (editingCommentId === cmt.commentId) {
-          body.replaceChildren(
-            buildInlineEditor({
-              draftKey: `edit:${cmt.commentId}`,
-              initial: cmt.body,
-              submitLabel: 'Save',
-              placeholder: 'Edit comment…',
-              onSubmit: (text) => {
-                editingCommentId = null;
-                transport.postMessage({
-                  type: 'pdf.commentEdit',
-                  commentId: cmt.commentId,
-                  body: text,
-                });
-              },
-              onCancel: () => {
-                editingCommentId = null;
-                renderCardsRail();
-              },
-            }),
-          );
-        }
-        card.title = 'Click to show it on the page · Double-click to edit';
-        wireCardNavigation(card, cmt.commentId, cmt.page);
-        card.addEventListener('dblclick', (ev) => {
-          if ((ev.target as HTMLElement).closest('button, textarea, input, a')) return;
-          startEditingComment(cmt.commentId);
-        });
-        card.append(head, meta, body, actions);
-        if (replyingCommentId === cmt.commentId) {
-          card.appendChild(
-            buildInlineEditor({
-              draftKey: `reply:${cmt.commentId}`,
-              initial: '',
-              submitLabel: 'Send',
-              placeholder: 'Reply…',
-              onSubmit: (text) => {
-                replyingCommentId = null;
-                transport.postMessage({
-                  type: 'pdf.commentReply',
-                  commentId: cmt.commentId,
-                  body: text,
-                });
-              },
-              onCancel: () => {
-                replyingCommentId = null;
-                renderCardsRail();
-              },
-            }),
-          );
-        }
-        rail.appendChild(card);
-      }
-    }
-
-    renderOtherPdfCards();
-
-    const highlightCards = buildPdfHighlightCards(currentComments, currentOverlays);
-    if (highlightCards.length > 0) {
-      const hlHeader = document.createElement('h3');
-      hlHeader.textContent = `Highlights (${highlightCards.length})`;
-      rail.appendChild(hlHeader);
-
-      for (const hl of highlightCards) {
-        const card = document.createElement('div');
-        card.className = `ptx-pdf-card${activeFocusId === hl.commentId ? ' active' : ''}`;
-
-        const head = document.createElement('div');
-        head.className = 'ptx-pdf-card-head';
-        const title = document.createElement('strong');
-        title.textContent = hl.page ? `${hl.commentId} · p.${hl.page}` : hl.commentId;
-        const badge = document.createElement('span');
-        badge.className = 'ptx-pdf-badge';
-        badge.textContent = 'Highlight';
-        head.append(title, badge);
-
-        const body = document.createElement('div');
-        body.className = 'ptx-pdf-card-body';
-        body.textContent = hl.quotedText ? `"${hl.quotedText}"` : 'PDF highlight';
-
-        const actions = document.createElement('div');
-        actions.className = 'ptx-pdf-card-actions';
-        if (hl.page) {
-          const locBtn = document.createElement('button');
-          locBtn.textContent = 'Locate';
-          locBtn.addEventListener('click', () => scrollToPagePin(hl.page!, hl.commentId));
-          actions.appendChild(locBtn);
-        }
-
-        const promoteBtn = document.createElement('button');
-        promoteBtn.textContent = 'Add Comment';
-        const delBtn = document.createElement('button');
-        delBtn.className = 'ptx-trash-btn';
-        delBtn.title = 'Remove highlight';
-        delBtn.setAttribute('aria-label', 'Remove highlight');
-        delBtn.appendChild(createTrashSvg());
-        delBtn.addEventListener('click', () => {
-          transport.postMessage({ type: 'pdf.commentDelete', commentId: hl.commentId });
-        });
-        actions.append(promoteBtn, delBtn);
-
-        const promoteForm = document.createElement('div');
-        promoteForm.style.display = 'none';
-        promoteForm.style.flexDirection = 'column';
-        promoteForm.style.gap = '4px';
-        const promoteInput = document.createElement('textarea');
-        promoteInput.rows = 2;
-        promoteInput.placeholder = 'Convert highlight into a comment...';
-        const promoteRow = document.createElement('div');
-        promoteRow.className = 'ptx-pdf-popover-actions';
-        const cancelPromote = document.createElement('button');
-        cancelPromote.textContent = 'Cancel';
-        const savePromote = document.createElement('button');
-        savePromote.className = 'primary';
-        savePromote.textContent = 'Convert';
-        promoteRow.append(cancelPromote, savePromote);
-        promoteForm.append(promoteInput, promoteRow);
-
-        promoteBtn.addEventListener('click', () => {
-          promoteForm.style.display = 'flex';
-          promoteInput.focus();
-        });
-        cancelPromote.addEventListener('click', () => {
-          promoteForm.style.display = 'none';
-          promoteInput.value = '';
-        });
-        savePromote.addEventListener('click', () => {
-          const text = promoteInput.value.trim();
-          if (!text) return;
-          transport.postMessage({
-            type: 'pdf.promoteHighlight',
-            commentId: hl.commentId,
-            body: text,
-          });
-        });
-
-        wireCardNavigation(card, hl.commentId, hl.page);
-        card.append(head, body, actions, promoteForm);
-        rail.appendChild(card);
-      }
-    }
-  }
-
   /**
-   * Comments made on a PDF not known to be this document's (older records): listed with their
-   * page and quote so they can be resolved or deleted, but not drawn or located here.
+   * Clicking a pin marks it (with drag handles on a comment) and shows its card in the review
+   * sidebar. The second click of a double-click sends nothing: the double-click does.
    */
-  function renderOtherPdfCards(): void {
-    const cards = buildPdfOtherPdfCards(currentOtherPdfComments);
-    if (cards.length === 0) return;
-    rail.appendChild(railHeader(`From another PDF (${cards.length})`, []));
-    const note = document.createElement('div');
-    note.className = 'ptx-pdf-empty';
-    note.textContent = 'Made on a PDF that is not known to be this one; not shown on its pages.';
-    rail.appendChild(note);
-    for (const other of cards) {
-      const card = document.createElement('div');
-      card.className = `ptx-pdf-card${activeFocusId === other.commentId ? ' active' : ''}`;
-      card.dataset.cardId = other.commentId;
+  function focusPin(pin: PdfOverlayPin, ev: MouseEvent): void {
+    activeFocusId = pin.id;
+    renderPageOverlays();
+    if (ev.detail > 1) return;
+    transport.postMessage({ type: 'pdf.revealCard', id: pin.id, kind: pin.kind });
+  }
 
-      const head = document.createElement('div');
-      head.className = 'ptx-pdf-card-head';
-      const title = document.createElement('strong');
-      title.textContent = `${other.commentId} · ${other.author} (${other.status})`;
-      const badge = document.createElement('span');
-      badge.className = 'ptx-pdf-badge pdf_only';
-      badge.textContent = other.isHighlight ? 'Highlight · other PDF' : 'Other PDF';
-      head.append(title, badge);
-
-      const meta = document.createElement('div');
-      meta.className = 'ptx-pdf-card-meta';
-      meta.textContent = [
-        other.page ? `p.${other.page}` : undefined,
-        other.pdfRelPath,
-        other.quotedText ? `"${other.quotedText}"` : undefined,
-      ]
-        .filter(Boolean)
-        .join(' · ');
-
-      const body = document.createElement('div');
-      body.className = 'ptx-pdf-card-body';
-      body.textContent = other.isHighlight ? 'PDF highlight' : other.body;
-
-      const actions = document.createElement('div');
-      actions.className = 'ptx-pdf-card-actions';
-      if (!other.isHighlight) {
-        const toggle = document.createElement('button');
-        toggle.textContent = other.canReopen ? 'Reopen' : 'Resolve';
-        toggle.addEventListener('click', () => {
-          transport.postMessage(
-            other.canReopen
-              ? { type: 'pdf.commentReopen', commentId: other.commentId }
-              : { type: 'pdf.commentResolve', commentId: other.commentId },
-          );
-        });
-        actions.appendChild(toggle);
-      }
-      const delBtn = document.createElement('button');
-      delBtn.className = 'ptx-trash-btn';
-      delBtn.title = 'Delete comment';
-      delBtn.setAttribute('aria-label', 'Delete comment');
-      delBtn.appendChild(createTrashSvg());
-      delBtn.addEventListener('click', () => {
-        transport.postMessage({ type: 'pdf.commentDelete', commentId: other.commentId });
-      });
-      actions.appendChild(delBtn);
-
-      card.append(head, meta, body, actions);
-      rail.appendChild(card);
-    }
+  /** Double-clicking a comment's pin opens its editor on its card in the review sidebar. */
+  function editPinInSidebar(pin: PdfOverlayPin, ev: MouseEvent): void {
+    if (pin.kind !== 'comment') return;
+    ev.stopPropagation();
+    transport.postMessage({ type: 'pdf.revealCard', id: pin.id, kind: pin.kind, edit: true });
   }
 
   /** Rendered pages' positions inside the viewport. */
@@ -2091,6 +1535,11 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       wrap.addEventListener('contextmenu', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        // On a comment's pin (not yet a to-do), the menu offers Make To-do.
+        const pinId = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-pin-id]')
+          ?.dataset.pinId;
+        contextPin =
+          currentOverlays.find((p) => p.id === pinId && p.kind === 'comment' && !p.todo) ?? null;
         const wrapRect = wrap.getBoundingClientRect();
         const clickPt = viewportPxPointToPdfPt(
           { x: ev.clientX - wrapRect.left, y: ev.clientY - wrapRect.top },
@@ -2276,11 +1725,6 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     shell.classList.toggle('ptx-reader-mode', Boolean(msg.readerMode));
     currentMode = msg.mode;
     currentOverlays = msg.overlays;
-    currentComments = msg.comments;
-    currentOtherPdfComments = msg.otherPdfComments ?? [];
-    currentRevisions = msg.revisions;
-    currentBatches = msg.batches;
-    currentConflicts = msg.conflicts;
     statusSpan.textContent = msg.compileStatus ?? '';
 
     if (msg.nonFatalError) {
@@ -2292,7 +1736,6 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
     applyModeAvailability(msg.availableModes, msg.redlineDisabledReason);
     syncToolbarState();
-    renderCardsRail();
 
     GlobalWorkerOptions.workerSrc = msg.workerUrl;
     let pdfBytes: Uint8Array | undefined;
@@ -2332,11 +1775,6 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       void loadPdfMessage(msg);
     } else if (msg.type === 'pdf.stateUpdate') {
       currentOverlays = msg.overlays;
-      currentComments = msg.comments;
-      currentOtherPdfComments = msg.otherPdfComments ?? [];
-      currentRevisions = msg.revisions;
-      currentBatches = msg.batches;
-      currentConflicts = msg.conflicts;
       if (msg.mode) currentMode = msg.mode;
       if (msg.availableModes) applyModeAvailability(msg.availableModes, msg.redlineDisabledReason);
       if (msg.compileStatus !== undefined) statusSpan.textContent = msg.compileStatus;
@@ -2346,12 +1784,18 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       }
       syncToolbarState();
       renderPageOverlays();
-      renderCardsRail();
     } else if (msg.type === 'pdf.versionState') {
       versionState = msg;
       renderVersionState();
+    } else if (msg.type === 'pdf.composeTodo') {
+      // From VS Code's menu or the palette: the comment box on the last selection.
+      if (!lastSelection) return;
+      const area = viewport.getBoundingClientRect();
+      showPopover(area.left + 24, area.top + 24, lastSelection);
+      popTodo.set(true, msg.todoType);
     } else if (msg.type === 'pdf.scrollTo') {
-      if (rendering) {
+      // Before the first PDF is on screen (a view just opened to show a comment), wait for it.
+      if (rendering || !currentPdfDoc) {
         pendingScrollTo = { page: msg.page, id: msg.commentId ?? msg.revisionId };
       } else {
         scrollToPagePin(msg.page, msg.commentId ?? msg.revisionId);

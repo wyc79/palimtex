@@ -1,7 +1,10 @@
 import './styles.css';
 import type {
+  BulkReviewAction,
+  SidebarCardRef,
   SidebarCommentItem,
   SidebarCommentSurface,
+  SidebarFilter,
   SidebarHostToWebviewMessage,
   SidebarSnapshot,
   SidebarWebviewToHostMessage,
@@ -13,7 +16,6 @@ interface VsCodeApiLike {
 declare function acquireVsCodeApi(): VsCodeApiLike;
 
 type SidebarTab = 'open' | 'verify' | 'history';
-type SurfaceFilter = 'all' | SidebarCommentSurface;
 
 const SURFACE_LABELS: Record<SidebarCommentSurface, string> = {
   doc: 'Doc',
@@ -22,13 +24,47 @@ const SURFACE_LABELS: Record<SidebarCommentSurface, string> = {
   external_pdf: 'External PDF',
 };
 
+/** A card listed among history (closed): offers Reopen rather than Resolve. */
+const isClosedItem = (c: SidebarCommentItem) => c.canReopen || c.status === 'deleted';
+
+const TRASH_SVG = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.2h11"/><path d="M6 4.2V2.7c0-.4.3-.7.7-.7h2.6c.4 0 .7.3.7.7v1.5"/><path d="M3.8 4.2l.7 8.4c0 .5.4.9.9.9h5.2c.5 0 .9-.4.9-.9l.7-8.4"/><path d="M6.5 6.8v4.3"/><path d="M9.5 6.8v4.3"/></svg>`;
+
+/** Where a card is: a project comment or highlight, a suggestion, or a reader-mode PDF's note. */
+type CardKey = `comment:${string}` | `revision:${string}` | `note:${string}`;
+const cardSelector = (key: CardKey): string => {
+  const [kind, ...rest] = key.split(':');
+  const id = CSS.escape(rest.join(':'));
+  const attr = kind === 'note' ? 'note' : kind === 'revision' ? 'revision' : 'comment';
+  return `.ptx-sb-card[data-${attr}-id="${id}"]`;
+};
+
+/** An open reply, edit or highlight-to-comment box on a card. */
+interface OpenEditor {
+  mode: 'reply' | 'edit' | 'promote';
+  card: CardKey;
+  commentId: string;
+  pdfNote: boolean;
+}
+const editorKey = (e: Pick<OpenEditor, 'mode' | 'card'>) => `${e.mode}:${e.card}`;
+
 export function mountSidebarWebview(mountEl: HTMLElement): void {
   const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : undefined;
   let snapshot: SidebarSnapshot | null = null;
   let activeTab: SidebarTab = 'open';
-  let surfaceFilter: SurfaceFilter = 'all';
+  let surfaceFilter: SidebarFilter = 'all';
+  /** One document's comments only ('' lists every document's). */
+  let documentFilter = '';
   let searchQuery = '';
   let searchDebounce: ReturnType<typeof setTimeout> | null = null;
+  /** The card last revealed (a PDF pin) or clicked: outlined until another is. */
+  let activeCard: CardKey | null = null;
+  let openEditor: OpenEditor | null = null;
+  /** Unsent reply and edit text, kept across re-renders (every state update rebuilds the list). */
+  const drafts = new Map<string, string>();
+  /** The editor to focus once it is on screen (just opened). */
+  let focusEditorKey: string | null = null;
+  /** A reveal that arrived before the first snapshot. */
+  let pendingReveal: SidebarCardRef | null = null;
 
   const root = document.createElement('div');
   root.className = 'ptx-sb';
@@ -85,30 +121,224 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   mountEl.innerHTML = '';
   mountEl.appendChild(root);
 
-  function renderCommentCard(c: SidebarCommentItem, isHistory: boolean): HTMLElement {
+  const post = (msg: SidebarWebviewToHostMessage) => vscode?.postMessage(msg);
+  /** Messages from a reader-mode note's card go to its PDF (`pdfNote`). */
+  const noteScope = (pdfNote: boolean) => (pdfNote ? { pdfNote: true as const } : {});
+
+  /**
+   * Make To-do: a type picker (none, the three types, or the person's own words) and the
+   * button. On an agent's tagged comment the button is highlighted and the type pre-filled.
+   */
+  function renderMakeTodo(c: SidebarCommentItem, pdfNote: boolean): HTMLElement {
+    const row = document.createElement('div');
+    row.className = `ptx-sb-make-todo${c.suggestedTodoType ? ' suggested' : ''}`;
+    const select = document.createElement('select');
+    select.className = 'ptx-sb-todo-type';
+    select.title = 'To-do type';
+    const options: Array<[string, string]> = [
+      ['', 'No type'],
+      ...(snapshot?.todoTypes ?? []).map((t): [string, string] => [t.id, t.label]),
+      ['custom', 'Custom…'],
+    ];
+    for (const [value, label] of options) {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = label;
+      select.appendChild(option);
+    }
+    select.value = c.suggestedTodoType ?? '';
+    const custom = document.createElement('input');
+    custom.className = 'ptx-sb-todo-custom';
+    custom.placeholder = 'Your own type';
+    custom.style.display = 'none';
+    select.addEventListener('change', () => {
+      custom.style.display = select.value === 'custom' ? '' : 'none';
+      if (select.value === 'custom') custom.focus();
+    });
+    const make = document.createElement('button');
+    make.textContent = 'Make To-do';
+    if (c.suggestedTodoType) {
+      make.className = 'primary';
+      const label = snapshot?.todoTypes.find((t) => t.id === c.suggestedTodoType)?.label;
+      make.title = `${c.author} suggests a to-do: ${label ?? c.suggestedTodoType}`;
+    } else {
+      make.title = 'Turn this comment into a to-do';
+    }
+    make.addEventListener('click', () => {
+      const todoType = select.value === 'custom' ? custom.value.trim() : select.value;
+      if (select.value === 'custom' && !todoType) {
+        custom.focus();
+        return;
+      }
+      post({
+        type: 'comment.makeTodo',
+        commentId: c.commentId,
+        ...(todoType ? { todoType } : {}),
+        ...noteScope(pdfNote),
+      });
+    });
+    row.append(select, custom, make);
+    return row;
+  }
+
+  function closeEditor(): void {
+    if (openEditor) drafts.delete(editorKey(openEditor));
+    openEditor = null;
+    render();
+  }
+
+  function startEditor(editor: OpenEditor): void {
+    openEditor = editor;
+    focusEditorKey = editorKey(editor);
+    render();
+  }
+
+  /** The reply, edit or Add Comment box: Dictate, Cmd/Ctrl+Enter sends, Escape cancels. */
+  function renderEditor(editor: OpenEditor, initial: string): HTMLElement {
+    const key = editorKey(editor);
+    const labels = {
+      reply: { submit: 'Send', placeholder: 'Reply…' },
+      edit: { submit: 'Save', placeholder: 'Edit comment…' },
+      promote: { submit: 'Convert', placeholder: 'Turn this highlight into a comment…' },
+    }[editor.mode];
+    const box = document.createElement('div');
+    box.className = 'ptx-sb-inline-editor';
+    box.dataset.editorKey = key;
+    const textarea = document.createElement('textarea');
+    textarea.placeholder = labels.placeholder;
+    textarea.value = drafts.get(key) ?? initial;
+    textarea.addEventListener('input', () => drafts.set(key, textarea.value));
+    const submit = () => {
+      const text = textarea.value.trim();
+      if (!text) return;
+      const type =
+        editor.mode === 'reply'
+          ? 'comment.reply'
+          : editor.mode === 'edit'
+            ? 'comment.edit'
+            : 'comment.promote';
+      post({ type, commentId: editor.commentId, body: text, ...noteScope(editor.pdfNote) });
+      closeEditor();
+    };
+    textarea.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+        ev.preventDefault();
+        submit();
+      } else if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        closeEditor();
+      }
+    });
+    const actions = document.createElement('div');
+    actions.className = 'ptx-sb-actions';
+    const submitBtn = document.createElement('button');
+    submitBtn.className = 'primary';
+    submitBtn.textContent = labels.submit;
+    submitBtn.addEventListener('click', submit);
+    const dictateBtn = document.createElement('button');
+    dictateBtn.textContent = '🎙 Dictate';
+    dictateBtn.title = 'Start OS dictation';
+    dictateBtn.addEventListener('click', () => {
+      textarea.focus();
+      post({ type: 'dictate' });
+    });
+    const cancelBtn = document.createElement('button');
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.addEventListener('click', closeEditor);
+    actions.append(submitBtn, dictateBtn, cancelBtn);
+    box.append(textarea, actions);
+    return box;
+  }
+
+  function trashButton(title: string, onClick: () => void): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.className = 'ptx-sb-trash-btn';
+    btn.innerHTML = TRASH_SVG;
+    btn.setAttribute('aria-label', title);
+    btn.title = title;
+    btn.addEventListener('click', onClick);
+    return btn;
+  }
+
+  /**
+   * A comment, to-do or highlight card. `pdfNote`: a note stored in the reader-mode PDF on
+   * screen, whose actions go to that PDF and which has no source to show.
+   */
+  function renderCommentCard(
+    c: SidebarCommentItem,
+    isHistory: boolean,
+    pdfNote = false,
+  ): HTMLElement {
+    const key: CardKey = pdfNote ? `note:${c.commentId}` : `comment:${c.commentId}`;
+    const scope = noteScope(pdfNote);
     const card = document.createElement('div');
-    card.className = 'ptx-sb-card';
+    card.className = `ptx-sb-card${c.isTodo ? ' ptx-sb-todo' : ''}${c.done ? ' done' : ''}${activeCard === key ? ' active' : ''}`;
+    if (pdfNote) card.dataset.noteId = c.commentId;
+    else card.dataset.commentId = c.commentId;
+    card.title = 'Click to show it where it was made';
+    // Clicking the card (not its controls) shows the comment where it was made.
+    card.addEventListener('click', (ev) => {
+      if ((ev.target as HTMLElement).closest('button, input, select, textarea, label')) return;
+      markActive(key);
+      post({ type: 'comment.locate', commentId: c.commentId, ...scope });
+    });
 
     const head = document.createElement('div');
     head.className = 'ptx-sb-card-head';
     const title = document.createElement('strong');
     title.textContent = `${c.commentId} · ${c.author}`;
+    if (c.isTodo) {
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.className = 'ptx-sb-todo-check';
+      check.checked = Boolean(c.done);
+      check.title = c.done ? 'Done: uncheck to reopen' : 'Mark done';
+      check.setAttribute('aria-label', check.title);
+      check.addEventListener('change', () => {
+        post({
+          type: check.checked ? 'comment.resolve' : 'comment.reopen',
+          commentId: c.commentId,
+          ...scope,
+        });
+      });
+      const titleWrap = document.createElement('span');
+      titleWrap.className = 'ptx-sb-todo-title';
+      titleWrap.append(check, title);
+      head.appendChild(titleWrap);
+    } else {
+      head.appendChild(title);
+    }
     const pill = document.createElement('span');
     pill.className = `ptx-sb-pill${c.anchorStatus === 'ambiguous' || c.anchorStatus === 'orphaned' ? ' warn' : ''}`;
-    pill.textContent = `${SURFACE_LABELS[c.surface]} · ${c.status}${c.anchorStatus === 'ambiguous' ? ' · Ambiguous' : ''}`;
-    head.append(title, pill);
+    pill.textContent = c.isHighlight
+      ? 'Highlight'
+      : c.isTodo
+        ? `To-do · ${c.todoLabel ?? 'To-do'}${c.done ? ' · done' : ''}`
+        : `${SURFACE_LABELS[c.surface]} · ${c.status}${c.anchorStatus === 'ambiguous' ? ' · Ambiguous' : ''}`;
+    head.appendChild(pill);
     card.appendChild(head);
 
-    if (c.quote) {
+    const origin = document.createElement('div');
+    origin.className = 'ptx-sb-origin';
+    origin.textContent = c.origin;
+    card.appendChild(origin);
+
+    if (c.quote || c.nearbyText) {
+      const text = (c.quote ?? c.nearbyText)!;
       const q = document.createElement('div');
       q.className = 'ptx-sb-quote';
-      q.textContent = `"${c.quote.slice(0, 110)}${c.quote.length > 110 ? '...' : ''}"`;
+      q.textContent = `${c.quote ? '' : 'near '}"${text.slice(0, 110)}${text.length > 110 ? '...' : ''}"`;
       card.appendChild(q);
     }
 
-    const bodyEl = document.createElement('div');
-    bodyEl.textContent = c.body;
-    card.appendChild(bodyEl);
+    const editing = openEditor?.card === key ? openEditor : null;
+    if (editing?.mode === 'edit') {
+      card.appendChild(renderEditor(editing, c.body));
+    } else if (c.body) {
+      const bodyEl = document.createElement('div');
+      bodyEl.textContent = c.body;
+      card.appendChild(bodyEl);
+    }
 
     const meta = document.createElement('div');
     meta.className = 'ptx-sb-meta';
@@ -127,77 +357,221 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
 
     const actions = document.createElement('div');
     actions.className = 'ptx-sb-actions';
+    const addButton = (label: string, onClick: () => void) => {
+      const btn = document.createElement('button');
+      btn.textContent = label;
+      btn.addEventListener('click', onClick);
+      actions.appendChild(btn);
+      return btn;
+    };
 
-    if (c.relPath) {
-      const docBtn = document.createElement('button');
-      docBtn.textContent = 'Doc';
-      docBtn.addEventListener('click', () => {
-        vscode?.postMessage({
+    if (!pdfNote && c.relPath) {
+      addButton('Doc', () =>
+        post({
           type: 'reveal.doc',
           relPath: c.relPath!,
           from: c.from,
           to: c.to,
           commentId: c.commentId,
-        });
-      });
-      const srcBtn = document.createElement('button');
-      srcBtn.textContent = 'Source';
-      srcBtn.addEventListener('click', () => {
-        vscode?.postMessage({ type: 'jump.source', relPath: c.relPath!, offset: c.from });
-      });
-      actions.append(docBtn, srcBtn);
+        }),
+      );
+      addButton('Source', () => post({ type: 'jump.source', relPath: c.relPath!, offset: c.from }));
     }
-    if (c.page || c.relPath) {
-      const pdfLoc = document.createElement('button');
-      pdfLoc.textContent = 'PDF';
-      pdfLoc.addEventListener('click', () => {
-        vscode?.postMessage({
+    if (!pdfNote && (c.page || c.relPath)) {
+      addButton('PDF', () =>
+        post({
           type: 'reveal.pdf',
           relPath: c.relPath,
           offset: c.from,
           page: c.page,
           commentId: c.commentId,
-        });
-      });
-      actions.appendChild(pdfLoc);
+        }),
+      );
+    }
+    const editorFor = (mode: OpenEditor['mode']) =>
+      startEditor({ mode, card: key, commentId: c.commentId, pdfNote });
+    if (c.isHighlight) {
+      addButton('Add Comment', () => editorFor('promote'));
+    } else {
+      addButton('Reply', () => editorFor('reply'));
+      addButton('Edit', () => editorFor('edit'));
     }
 
     if (!isHistory) {
-      const resBtn = document.createElement('button');
-      resBtn.textContent = 'Resolve';
-      resBtn.addEventListener('click', () => {
-        vscode?.postMessage({ type: 'comment.resolve', commentId: c.commentId });
-      });
-      const delBtn = document.createElement('button');
-      delBtn.className = 'ptx-sb-trash-btn';
-      delBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.2h11"/><path d="M6 4.2V2.7c0-.4.3-.7.7-.7h2.6c.4 0 .7.3.7.7v1.5"/><path d="M3.8 4.2l.7 8.4c0 .5.4.9.9.9h5.2c.5 0 .9-.4.9-.9l.7-8.4"/><path d="M6.5 6.8v4.3"/><path d="M9.5 6.8v4.3"/></svg>`;
-      delBtn.setAttribute('aria-label', 'Delete comment');
-      delBtn.title = 'Delete comment';
-      delBtn.addEventListener('click', () => {
-        vscode?.postMessage({ type: 'comment.delete', commentId: c.commentId });
-      });
-      actions.append(resBtn, delBtn);
-    } else {
+      // A to-do is marked done with its checkbox; a highlight has nothing to resolve.
+      if (!c.isTodo && !c.isHighlight) {
+        addButton('Resolve', () =>
+          post({ type: 'comment.resolve', commentId: c.commentId, ...scope }),
+        );
+      }
+    } else if (!c.isTodo) {
       if (c.canReopen) {
-        const reoBtn = document.createElement('button');
-        reoBtn.textContent = 'Reopen';
-        reoBtn.addEventListener('click', () => {
-          vscode?.postMessage({ type: 'comment.reopen', commentId: c.commentId });
-        });
-        actions.appendChild(reoBtn);
+        addButton('Reopen', () =>
+          post({ type: 'comment.reopen', commentId: c.commentId, ...scope }),
+        );
       }
-      if (c.canSupersede) {
-        const supBtn = document.createElement('button');
-        supBtn.textContent = 'Supersede';
-        supBtn.addEventListener('click', () => {
-          vscode?.postMessage({ type: 'comment.supersede', commentId: c.commentId });
-        });
-        actions.appendChild(supBtn);
+      if (c.canSupersede && !pdfNote) {
+        addButton('Supersede', () => post({ type: 'comment.supersede', commentId: c.commentId }));
       }
+    }
+    if (c.status !== 'deleted') {
+      actions.appendChild(
+        trashButton(c.isHighlight ? 'Delete highlight' : 'Delete comment', () =>
+          post({ type: 'comment.delete', commentId: c.commentId, ...scope }),
+        ),
+      );
     }
 
     card.appendChild(actions);
+    if (editing && editing.mode !== 'edit') card.appendChild(renderEditor(editing, ''));
+    if (!isHistory && !c.isTodo && !c.isHighlight) card.appendChild(renderMakeTodo(c, pdfNote));
     return card;
+  }
+
+  /** Mark a card active in place (no re-render, so a click on it still lands). */
+  function markActive(key: CardKey): void {
+    activeCard = key;
+    for (const el of body.querySelectorAll<HTMLElement>('.ptx-sb-card.active')) {
+      el.classList.remove('active');
+    }
+    body.querySelector(cardSelector(key))?.classList.add('active');
+  }
+
+  /** A section title with one-click actions over everything listed under it. */
+  function sectionHead(
+    label: string,
+    actions: Array<{ label: string; title: string; run: () => void }>,
+  ): HTMLElement {
+    const head = document.createElement('div');
+    head.className = 'ptx-sb-section-head';
+    const title = document.createElement('div');
+    title.className = 'ptx-sb-section-title';
+    title.textContent = label;
+    head.appendChild(title);
+    for (const action of actions) {
+      const btn = document.createElement('button');
+      btn.textContent = action.label;
+      btn.title = action.title;
+      btn.addEventListener('click', action.run);
+      head.appendChild(btn);
+    }
+    return head;
+  }
+
+  const bulk =
+    (action: BulkReviewAction, ids: string[], pdfNote = false) =>
+    () =>
+      post({ type: 'bulk', action, ids, ...noteScope(pdfNote) });
+
+  /** Resolve all and Delete all over the comments a list shows (highlights: Delete all only). */
+  function commentBulkActions(listed: SidebarCommentItem[], pdfNote = false, highlights = false) {
+    if (listed.length === 0) return [];
+    const ids = listed.map((c) => c.commentId);
+    return [
+      ...(highlights
+        ? []
+        : [
+            {
+              label: 'Resolve all',
+              title: 'Resolve every open comment listed here',
+              run: bulk('resolveComments', ids, pdfNote),
+            },
+          ]),
+      {
+        label: 'Delete all',
+        title: `Delete every ${highlights ? 'highlight' : 'comment'} listed here (asks first)`,
+        run: bulk('deleteComments', ids, pdfNote),
+      },
+    ];
+  }
+
+  /** The notes stored in the reader-mode PDF on screen: their own group, their own actions. */
+  function renderPdfNotes(s: SidebarSnapshot): HTMLElement | null {
+    if (!s.pdfNotes) return null;
+    const group = document.createElement('div');
+    group.className = 'ptx-sb-pdf-notes';
+    const { fileName, notes } = s.pdfNotes;
+    group.appendChild(
+      sectionHead(`Notes in ${fileName} (${notes.length})`, commentBulkActions(notes, true)),
+    );
+    const note = document.createElement('div');
+    note.className = 'ptx-sb-meta';
+    note.textContent =
+      'Saved in the PDF file itself (PalimTeX did not build it), not in the review log.';
+    group.appendChild(note);
+    for (const n of notes) group.appendChild(renderCommentCard(n, isClosedItem(n), true));
+    return group;
+  }
+
+  const inDocument = (c: SidebarCommentItem) =>
+    !documentFilter || c.documents.includes(documentFilter);
+
+  /** The comments one filter lists: to-dos open and done, From another PDF, or highlights. */
+  function filteredComments(s: SidebarSnapshot, filter = surfaceFilter): SidebarCommentItem[] {
+    const listed =
+      filter === 'all'
+        ? s.openComments
+        : filter === 'todos'
+          ? [
+              ...s.openComments.filter((c) => c.isTodo),
+              ...s.historicalComments.filter((c) => c.isTodo),
+            ]
+          : filter === 'other_pdf'
+            ? s.openComments.filter((c) => c.fromOtherPdf)
+            : filter === 'highlights'
+              ? s.highlights
+              : s.openComments.filter((c) => c.surface === filter);
+    return listed.filter(inDocument);
+  }
+
+  /**
+   * A PDF pin was clicked: show its card, switching tab, filter or document filter when they
+   * hide it, scroll to it and flash it (and open its editor on a double-click).
+   */
+  function reveal(ref: SidebarCardRef): void {
+    if (!snapshot) {
+      pendingReveal = ref;
+      return;
+    }
+    const s = snapshot;
+    let key: CardKey;
+    if (ref.pdfNote) {
+      if (!s.pdfNotes?.notes.some((n) => n.commentId === ref.id)) return;
+      activeTab = 'open';
+      key = `note:${ref.id}`;
+    } else if (ref.kind === 'revision') {
+      activeTab = 'open';
+      key = `revision:${ref.id}`;
+    } else {
+      const find = (list: SidebarCommentItem[]) => list.find((c) => c.commentId === ref.id);
+      const highlight = find(s.highlights);
+      const open = find(s.openComments);
+      const closed = find(s.historicalComments);
+      const item = highlight ?? open ?? closed;
+      if (!item) return;
+      if (!inDocument(item)) documentFilter = '';
+      if (highlight) {
+        activeTab = 'open';
+        surfaceFilter = 'highlights';
+      } else if (open || closed?.isTodo) {
+        activeTab = 'open';
+        if (!filteredComments(s).includes(item)) surfaceFilter = open ? 'all' : 'todos';
+      } else {
+        activeTab = 'history';
+      }
+      key = `comment:${ref.id}`;
+    }
+    activeCard = key;
+    if (ref.edit && ref.kind !== 'revision') {
+      openEditor = { mode: 'edit', card: key, commentId: ref.id, pdfNote: Boolean(ref.pdfNote) };
+      focusEditorKey = editorKey(openEditor);
+    }
+    render();
+    const el = body.querySelector<HTMLElement>(cardSelector(key));
+    if (!el) return;
+    el.scrollIntoView({ block: 'center' });
+    el.classList.add('ptx-sb-flash');
+    setTimeout(() => body.querySelector(cardSelector(key))?.classList.remove('ptx-sb-flash'), 1600);
   }
 
   function render(): void {
@@ -205,7 +579,37 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       body.innerHTML = '<div class="ptx-sb-empty">Loading PalimTeX review state...</div>';
       return;
     }
+    // A reply or edit being typed keeps its focus and cursor through the rebuild.
+    const typing = document.activeElement?.closest<HTMLElement>('.ptx-sb-inline-editor');
+    const typingKey = typing?.dataset.editorKey;
+    const typingArea = typing?.querySelector('textarea');
+    const typingAt = typingArea
+      ? [typingArea.selectionStart, typingArea.selectionEnd, body.scrollTop]
+      : undefined;
+    if (surfaceFilter === 'highlights' && snapshot.highlights.length === 0) surfaceFilter = 'all';
+    if (documentFilter && !snapshot.documents.some((d) => d.path === documentFilter)) {
+      documentFilter = '';
+    }
+    renderBody(snapshot);
+    const focusKey = focusEditorKey ?? typingKey;
+    focusEditorKey = null;
+    const area = focusKey
+      ? body.querySelector<HTMLTextAreaElement>(
+          `.ptx-sb-inline-editor[data-editor-key="${CSS.escape(focusKey)}"] textarea`,
+        )
+      : null;
+    if (area) {
+      area.focus();
+      if (typingAt && focusKey === typingKey) {
+        area.setSelectionRange(typingAt[0]!, typingAt[1]!);
+        body.scrollTop = typingAt[2]!;
+      } else {
+        area.setSelectionRange(area.value.length, area.value.length);
+      }
+    }
+  }
 
+  function renderBody(snapshot: SidebarSnapshot): void {
     roundLabel.textContent = snapshot.activeRound
       ? `${snapshot.activeRound.roundId}${snapshot.activeRound.name ? ` · ${snapshot.activeRound.name}` : ''}`
       : 'No Active Round';
@@ -248,17 +652,27 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     body.innerHTML = '';
 
     if (activeTab === 'open') {
+      const notesGroup = renderPdfNotes(snapshot);
+      if (notesGroup) body.appendChild(notesGroup);
+
       const filters = document.createElement('div');
       filters.className = 'ptx-sb-filters';
+      const otherPdfCount = snapshot.openComments.filter((c) => c.fromOtherPdf).length;
       for (const [key, label] of [
         ['all', 'All'],
+        ['todos', `To-dos (${snapshot.todoCounts.open} open · ${snapshot.todoCounts.done} done)`],
         ['doc', 'Doc'],
         ['pdf', 'PDF'],
         ['pdf_only', 'PDF-only'],
         ['external_pdf', 'External'],
-      ] as Array<[SurfaceFilter, string]>) {
+        ['other_pdf', `From another PDF (${otherPdfCount})`],
+        ...(snapshot.highlights.length > 0
+          ? [['highlights', `Highlights (${snapshot.highlights.length})`]]
+          : []),
+      ] as Array<[SidebarFilter, string]>) {
         const b = document.createElement('button');
         b.textContent = label;
+        b.dataset.filter = key;
         if (surfaceFilter === key) b.className = 'active';
         b.addEventListener('click', () => {
           surfaceFilter = key;
@@ -268,30 +682,91 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       }
       body.appendChild(filters);
 
-      const cTitle = document.createElement('div');
-      cTitle.className = 'ptx-sb-section-title';
-      const filteredComments =
-        surfaceFilter === 'all'
-          ? snapshot.openComments
-          : snapshot.openComments.filter((c) => c.surface === surfaceFilter);
-      cTitle.textContent = `Open Comments (${filteredComments.length})`;
-      body.appendChild(cTitle);
+      // One document's comments only, as its PDF View used to list them.
+      if (snapshot.documents.length > 1) {
+        const row = document.createElement('label');
+        row.className = 'ptx-sb-doc-row';
+        row.textContent = 'Document ';
+        const select = document.createElement('select');
+        select.className = 'ptx-sb-doc-filter';
+        for (const [value, label] of [
+          ['', 'All documents'],
+          ...snapshot.documents.map((d) => [d.path, d.label]),
+        ]) {
+          const option = document.createElement('option');
+          option.value = value!;
+          option.textContent = label!;
+          select.appendChild(option);
+        }
+        select.value = documentFilter;
+        select.addEventListener('change', () => {
+          documentFilter = select.value;
+          render();
+        });
+        row.appendChild(select);
+        body.appendChild(row);
+      }
 
-      if (filteredComments.length === 0) {
+      const listed = filteredComments(snapshot);
+      const isHighlights = surfaceFilter === 'highlights';
+      body.appendChild(
+        sectionHead(
+          surfaceFilter === 'todos'
+            ? `To-dos (${listed.length})`
+            : surfaceFilter === 'other_pdf'
+              ? `From another PDF (${listed.length})`
+              : isHighlights
+                ? `Highlights (${listed.length})`
+                : `Open Comments (${listed.length})`,
+          commentBulkActions(listed, false, isHighlights),
+        ),
+      );
+      if (surfaceFilter === 'other_pdf' && listed.length > 0) {
+        const note = document.createElement('div');
+        note.className = 'ptx-sb-meta';
+        note.textContent =
+          'PDF comments not known to be on any document’s PDF (older records); they are not drawn on a PDF.';
+        body.appendChild(note);
+      }
+
+      if (listed.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'ptx-sb-empty';
-        empty.textContent = 'No open comments in this filter.';
+        empty.textContent =
+          surfaceFilter === 'todos'
+            ? 'No to-dos yet.'
+            : isHighlights
+              ? 'No highlights in this filter.'
+              : 'No open comments in this filter.';
         body.appendChild(empty);
       } else {
-        for (const c of filteredComments) {
-          body.appendChild(renderCommentCard(c, false));
+        for (const c of listed) {
+          body.appendChild(renderCommentCard(c, isClosedItem(c)));
         }
       }
 
-      const bTitle = document.createElement('div');
-      bTitle.className = 'ptx-sb-section-title';
-      bTitle.textContent = `Pending Revision Batches (${snapshot.pendingBatches.length})`;
-      body.appendChild(bTitle);
+      const revisionIds = snapshot.pendingBatches.flatMap((b) =>
+        b.revisions.map((r) => r.revisionId),
+      );
+      body.appendChild(
+        sectionHead(
+          `Pending Revision Batches (${snapshot.pendingBatches.length})`,
+          revisionIds.length === 0
+            ? []
+            : [
+                {
+                  label: 'Accept all',
+                  title: 'Accept every pending suggestion listed here (asks first)',
+                  run: bulk('acceptSuggestions', revisionIds),
+                },
+                {
+                  label: 'Reject all',
+                  title: 'Reject every pending suggestion listed here (asks first)',
+                  run: bulk('rejectSuggestions', revisionIds),
+                },
+              ],
+        ),
+      );
 
       if (snapshot.pendingBatches.length === 0) {
         const empty = document.createElement('div');
@@ -310,7 +785,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           acceptBatchBtn.className = 'primary';
           acceptBatchBtn.textContent = 'Accept Batch';
           acceptBatchBtn.addEventListener('click', () => {
-            vscode?.postMessage({ type: 'batch.accept', batchId: batch.batchId });
+            post({ type: 'batch.accept', batchId: batch.batchId });
           });
           bHead.append(bTitleEl, acceptBatchBtn);
 
@@ -320,8 +795,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           bCard.append(bHead, bMeta);
 
           for (const rev of batch.revisions) {
+            const revKey: CardKey = `revision:${rev.revisionId}`;
             const rBox = document.createElement('div');
-            rBox.className = 'ptx-sb-card';
+            rBox.className = `ptx-sb-card${activeCard === revKey ? ' active' : ''}`;
+            rBox.dataset.revisionId = rev.revisionId;
             const rHead = document.createElement('div');
             rHead.className = 'ptx-sb-card-head';
             const rId = document.createElement('strong');
@@ -363,19 +840,19 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
             acc.className = 'primary';
             acc.textContent = 'Accept';
             acc.addEventListener('click', () => {
-              vscode?.postMessage({ type: 'revision.accept', revisionIds: [rev.revisionId] });
+              post({ type: 'revision.accept', revisionIds: [rev.revisionId] });
             });
             const rej = document.createElement('button');
             rej.textContent = 'Reject';
             rej.addEventListener('click', () => {
-              vscode?.postMessage({ type: 'revision.reject', revisionId: rev.revisionId });
+              post({ type: 'revision.reject', revisionId: rev.revisionId });
             });
             rActs.append(acc, rej);
             if (rev.relPath) {
               const docB = document.createElement('button');
               docB.textContent = 'Doc';
               docB.addEventListener('click', () => {
-                vscode?.postMessage({
+                post({
                   type: 'reveal.doc',
                   relPath: rev.relPath!,
                   from: rev.from,
@@ -383,17 +860,22 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
                   revisionId: rev.revisionId,
                 });
               });
+              const srcB = document.createElement('button');
+              srcB.textContent = 'Source';
+              srcB.addEventListener('click', () => {
+                post({ type: 'jump.source', relPath: rev.relPath!, offset: rev.from });
+              });
               const pdfB = document.createElement('button');
               pdfB.textContent = 'PDF';
               pdfB.addEventListener('click', () => {
-                vscode?.postMessage({
+                post({
                   type: 'reveal.pdf',
                   relPath: rev.relPath,
                   offset: rev.from,
                   revisionId: rev.revisionId,
                 });
               });
-              rActs.append(docB, pdfB);
+              rActs.append(docB, srcB, pdfB);
             }
             rBox.appendChild(rActs);
             bCard.appendChild(rBox);
@@ -541,9 +1023,20 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (msg.type === 'sidebar.snapshot') {
       snapshot = msg.snapshot;
       render();
+      if (pendingReveal) {
+        const ref = pendingReveal;
+        pendingReveal = null;
+        reveal(ref);
+      }
+    } else if (msg.type === 'sidebar.reveal') {
+      reveal(msg);
     } else if (msg.type === 'sidebar.error') {
       alertStrip.textContent = msg.message;
       alertStrip.style.display = 'block';
+    } else if (msg.type === 'sidebar.filter') {
+      activeTab = 'open';
+      surfaceFilter = msg.filter;
+      render();
     }
   });
 

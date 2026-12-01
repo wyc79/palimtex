@@ -1,10 +1,26 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import {
   type Comment,
+  type PdfRect,
+  type ProjectRootConfig,
   type ProjectedState,
   type Revision,
   type VerifyReport,
+  TODO_TYPES,
+  TODO_TYPE_LABELS,
   anchorSpan,
   checkUnsavedBuffers,
+  describeAnchorLocation,
+  findRootTexForFile,
+  fromProjectRel,
+  isDoneTodo,
+  isOpenTodo,
+  isTodoComment,
+  listProjectRoots,
+  offsetToLineCol,
+  suggestedTodoTypeOf,
+  todoTypeLabel,
   createInitialState,
   detectOverlappingComments,
   detectRevisionConflicts,
@@ -14,12 +30,14 @@ import {
   isHighlightComment,
   readCurrentState,
   searchHistory,
+  selectCommentsForPdf,
   verifyProject,
 } from '@palimtex/core';
 import type {
   SidebarBatchItem,
   SidebarCommentItem,
   SidebarCommentSurface,
+  SidebarPdfNotes,
   SidebarRevisionItem,
   SidebarSnapshot,
 } from './protocol.js';
@@ -31,13 +49,102 @@ function classifyCommentSurface(comment: Comment): SidebarCommentSurface {
   return 'doc';
 }
 
-function toSidebarComment(c: Comment): SidebarCommentItem {
+function readRoots(projectRoot: string): ProjectRootConfig[] {
+  try {
+    return listProjectRoots(projectRoot);
+  } catch {
+    return []; // A project without readable roots names documents by file.
+  }
+}
+
+/** What the sidebar calls each document: Main or Supplement when only one has that role. */
+function documentLabels(
+  roots: readonly ProjectRootConfig[],
+): (document: string | undefined) => string | undefined {
+  const roleCount = (role: string) => roots.filter((root) => root.role === role).length;
+  return (document) => {
+    if (!document) return undefined;
+    const root = roots.find((candidate) => candidate.path === document);
+    if (
+      root &&
+      (root.role === 'main' || root.role === 'supplement') &&
+      roleCount(root.role) === 1
+    ) {
+      return root.role === 'main' ? 'Main' : 'Supplement';
+    }
+    return path.posix.basename(document).replace(/\.tex$/i, '');
+  };
+}
+
+/**
+ * Where a card is from, from core's location of its anchor: `Supplement · file.pdf · p.3` for a
+ * PDF comment (`Unknown PDF · p.14` when neither is known), `Main · file.tex · line 12` for a
+ * source comment.
+ */
+function originLabeller(projectRoot: string, roots: readonly ProjectRootConfig[]) {
+  const labelOf = documentLabels(roots);
+  const texts = new Map<string, string | undefined>();
+  /** Each file's root document, looked up once per snapshot. */
+  const documents = new Map<string, string | undefined>();
+  const textOf = (relPath: string) => {
+    if (!texts.has(relPath)) {
+      try {
+        texts.set(relPath, fs.readFileSync(fromProjectRel(projectRoot, relPath), 'utf8'));
+      } catch {
+        texts.set(relPath, undefined);
+      }
+    }
+    return texts.get(relPath);
+  };
+  return (c: Comment, surface: SidebarCommentSurface): string => {
+    const location = describeAnchorLocation(c.anchor);
+    if (surface !== 'doc' && location.pdf) {
+      const pdf = location.pdf;
+      const parts = [
+        labelOf(pdf.document),
+        pdf.relPath ? path.posix.basename(pdf.relPath.replace(/\\/g, '/')) : undefined,
+      ].filter(Boolean);
+      return [...(parts.length > 0 ? parts : ['Unknown PDF']), `p.${pdf.page}`].join(' · ');
+    }
+    const source = location.source;
+    if (!source) return 'Unknown location';
+    if (!documents.has(source.relPath)) {
+      let document: string | undefined;
+      try {
+        document = findRootTexForFile(
+          projectRoot,
+          fromProjectRel(projectRoot, source.relPath),
+        )?.relPath;
+      } catch {
+        document = undefined;
+      }
+      documents.set(source.relPath, document);
+    }
+    const document = documents.get(source.relPath);
+    const text = source.from !== undefined ? textOf(source.relPath) : undefined;
+    const line =
+      text !== undefined ? `line ${offsetToLineCol(text, source.from!).line + 1}` : undefined;
+    return [labelOf(document), source.relPath, line].filter(Boolean).join(' · ');
+  };
+}
+
+/** How a card is placed: where it is from, which documents list it, whether it is "from another PDF". */
+interface CardPlacement {
+  originOf: (c: Comment, surface: SidebarCommentSurface) => string;
+  documentsOf: (c: Comment) => string[];
+  isFromOtherPdf: (c: Comment) => boolean;
+}
+
+function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentItem {
   const { relPath, from, to } = anchorSpan(c.anchor);
+  const nearbyText = c.anchor.historical.pdf?.nearbyText;
   const page = c.anchor.current.pdf?.page ?? c.anchor.historical.pdf?.page;
+  const surface = classifyCommentSurface(c);
+  const suggestedTodoType = suggestedTodoTypeOf(c);
   return {
     commentId: c.commentId,
     roundId: c.roundId,
-    surface: classifyCommentSurface(c),
+    surface,
     status: c.status,
     anchorStatus: c.anchor.current.status,
     confidence: c.anchor.current.confidence,
@@ -50,7 +157,9 @@ function toSidebarComment(c: Comment): SidebarCommentItem {
     ...(page !== undefined ? { page } : {}),
     ...(c.anchor.historical.quote || c.anchor.historical.pdf?.selectedText
       ? { quote: c.anchor.historical.pdf?.selectedText ?? c.anchor.historical.quote }
-      : {}),
+      : nearbyText
+        ? { nearbyText }
+        : {}),
     ...(c.externalPdfProvenance
       ? {
           externalSource: `${c.externalPdfProvenance.sourcePdfFileName} (${c.externalPdfProvenance.subtype})`,
@@ -63,6 +172,19 @@ function toSidebarComment(c: Comment): SidebarCommentItem {
     updatedAt: c.updatedAt,
     canReopen: isClosedComment(c),
     canSupersede: c.status !== 'deleted' && c.status !== 'superseded',
+    origin: placement.originOf(c, surface),
+    fromOtherPdf: placement.isFromOtherPdf(c),
+    documents: placement.documentsOf(c),
+    ...(isHighlightComment(c) ? { isHighlight: true } : {}),
+    isTodo: isTodoComment(c),
+    ...(isTodoComment(c)
+      ? {
+          done: isDoneTodo(c),
+          ...(c.todoType ? { todoType: c.todoType } : {}),
+          todoLabel: todoTypeLabel(c.todoType),
+        }
+      : {}),
+    ...(suggestedTodoType ? { suggestedTodoType } : {}),
   };
 }
 
@@ -98,12 +220,91 @@ function toSidebarRevision(projectRoot: string, rev: Revision): SidebarRevisionI
   };
 }
 
+/** Where clicking a card goes: Document View at a source span, or PDF View at a page. */
+export type CommentLocateTarget =
+  | { view: 'doc'; relPath: string; from?: number; to?: number }
+  | {
+      view: 'pdf';
+      /** The PDF the comment was made on, absolute (it may since have been removed). */
+      pdfPath?: string;
+      page: number;
+      rects: PdfRect[];
+      /** Its source span, to find it on the project's PDF when its own PDF is gone. */
+      relPath?: string;
+      from?: number;
+    };
+
+/**
+ * Where a comment is shown: a comment made on a PDF opens that PDF at its page and box; a
+ * comment made in the source opens Document View at its words.
+ */
+export function commentLocateTarget(
+  projectRoot: string,
+  comment: Comment,
+): CommentLocateTarget | undefined {
+  const location = describeAnchorLocation(comment.anchor);
+  const source = location.source;
+  if (classifyCommentSurface(comment) !== 'doc' && location.pdf) {
+    const pdf = location.pdf;
+    return {
+      view: 'pdf',
+      ...(pdf.relPath ? { pdfPath: path.resolve(projectRoot, pdf.relPath) } : {}),
+      page: pdf.page,
+      rects: pdf.rects,
+      ...(source ? { relPath: source.relPath, from: source.from } : {}),
+    };
+  }
+  if (source) {
+    return { view: 'doc', relPath: source.relPath, from: source.from, to: source.to };
+  }
+  return undefined;
+}
+
+/**
+ * Which documents list each comment: those whose PDF View would show it (core's
+ * `selectCommentsForPdf`, the one rule for a document's comments; a shared file's in both).
+ */
+function documentsByComment(
+  projectRoot: string,
+  roots: readonly ProjectRootConfig[],
+  comments: readonly Comment[],
+): (c: Comment) => string[] {
+  const listed = new Map<string, string[]>();
+  for (const root of roots) {
+    for (const c of selectCommentsForPdf(projectRoot, comments, { document: root.path }).shown) {
+      listed.set(c.commentId, [...(listed.get(c.commentId) ?? []), root.path]);
+    }
+  }
+  return (c) => listed.get(c.commentId) ?? [];
+}
+
+/** A reader-mode PDF's own notes as cards: where each is in that PDF, in no document. */
+function toPdfNotes(pdfNotes: { fileName: string; comments: readonly Comment[] }): SidebarPdfNotes {
+  const placement: CardPlacement = {
+    originOf: (c) => {
+      const page = c.anchor.current.pdf?.page ?? c.anchor.historical.pdf?.page;
+      return page ? `${pdfNotes.fileName} · p.${page}` : pdfNotes.fileName;
+    },
+    documentsOf: () => [],
+    isFromOtherPdf: () => false,
+  };
+  return {
+    fileName: pdfNotes.fileName,
+    notes: pdfNotes.comments.map((c) => toSidebarComment(c, placement)),
+  };
+}
+
 /**
  * Build a complete pure snapshot for the Unified Review Sidebar from `@palimtex/core` state.
+ * `pdfNotes`: the notes of the reader-mode PDF on screen, listed as their own group.
  */
 export function buildSidebarSnapshot(
   projectRoot: string,
-  opts: { searchQuery?: string; includeVerify?: boolean } = {},
+  opts: {
+    searchQuery?: string;
+    includeVerify?: boolean;
+    pdfNotes?: { fileName: string; comments: readonly Comment[] };
+  } = {},
 ): SidebarSnapshot {
   let state: ProjectedState;
   try {
@@ -116,11 +317,30 @@ export function buildSidebarSnapshot(
   const activeRound =
     (state.activeRoundId ? state.rounds.get(state.activeRoundId) : undefined) ?? null;
 
-  const allComments = [...state.comments.values()].filter(
-    (c) => c.status !== 'deleted' && !isHighlightComment(c),
-  );
-  const openComments = allComments.filter((c) => !isClosedComment(c)).map(toSidebarComment);
-  const historicalComments = allComments.filter(isClosedComment).map(toSidebarComment).reverse();
+  const liveComments = [...state.comments.values()].filter((c) => c.status !== 'deleted');
+  const allComments = liveComments.filter((c) => !isHighlightComment(c));
+  const roots = readRoots(projectRoot);
+  const labelOf = documentLabels(roots);
+  const knownDocuments = new Set(roots.map((root) => root.path));
+  const placement: CardPlacement = {
+    originOf: originLabeller(projectRoot, roots),
+    documentsOf: documentsByComment(projectRoot, roots, liveComments),
+    // A PDF comment whose PDF is no known document's (the From another PDF filter).
+    isFromOtherPdf: (comment) => {
+      const location = describeAnchorLocation(comment.anchor);
+      return (
+        Boolean(location.pdf) &&
+        !location.source &&
+        !knownDocuments.has(location.pdf?.document ?? '')
+      );
+    },
+  };
+  const toItem = (c: Comment) => toSidebarComment(c, placement);
+  const openComments = allComments.filter((c) => !isClosedComment(c)).map(toItem);
+  const historicalComments = allComments.filter(isClosedComment).map(toItem).reverse();
+  const highlights = liveComments
+    .filter((c) => isHighlightComment(c) && !isClosedComment(c))
+    .map(toItem);
 
   const pendingBatches: SidebarBatchItem[] = [];
   for (const batch of state.batches.values()) {
@@ -180,6 +400,7 @@ export function buildSidebarSnapshot(
     activeRound,
     rounds,
     openComments,
+    highlights,
     pendingBatches,
     conflicts,
     unsavedDirtyPaths: unsaved.dirtyPaths,
@@ -188,5 +409,12 @@ export function buildSidebarSnapshot(
     historicalRevisions,
     searchQuery,
     searchHits,
+    todoCounts: {
+      open: allComments.filter(isOpenTodo).length,
+      done: allComments.filter(isDoneTodo).length,
+    },
+    todoTypes: TODO_TYPES.map((id) => ({ id, label: TODO_TYPE_LABELS[id] })),
+    documents: roots.map((root) => ({ path: root.path, label: labelOf(root.path) ?? root.path })),
+    ...(opts.pdfNotes ? { pdfNotes: toPdfNotes(opts.pdfNotes) } : {}),
   };
 }

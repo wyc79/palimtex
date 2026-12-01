@@ -5,7 +5,7 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
 ## Key Commands for Agents
 
 - **Project & Round Inspection:**
-  - `palimtex status` (includes `roots`; `counts.revisionsConflicting` counts suggestions that no longer fit their files)
+  - `palimtex status` (includes `roots`; `counts.revisionsConflicting` counts suggestions that no longer fit their files; `counts.todosOpen` and `counts.todosDone` count to-dos)
   - `palimtex roots list` / `palimtex roots set --main <tex> [--main <tex>]... [--supplement <tex>]...` / `palimtex roots history <tex> archive|latest-only` (see [multi-document.md](multi-document.md))
   - `palimtex init --root <tex> [--root <tex>]... [--supplement <tex>]... [--latest-only <tex>]...` (several `--root` for independent documents; without `--root`, a single document in a subfolder is found, and several are listed with suggestions)
   - `palimtex bib connect <file.bib>... [--root <tex>] --author <agent> --actor-kind agent` (proposes the `\bibliography` change)
@@ -15,13 +15,20 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
   - `palimtex comments list --open` (filter PDF comments with `--pdf <path> [--page <n>]`)
   - `palimtex comments get <commentId>`
   - Every listed or fetched comment carries a computed `location`: `reliability` (`exact`, `mapped`, `rebased`, `ambiguous`, `pdf_only`, `orphaned`, `deleted`), `confidence` (of the source mapping), `source` (`relPath`, `from`, `to`, `quote`) when mapped, and `pdf` (`relPath` of the commented PDF, `document` = the root `.tex` of the document whose PDF it is, such as the main text or the supplement, `page`, `kind` = `text`/`region`/`point`, `quote`, `nearbyText` such as a figure's legend, `buildId`, `buildAssociation` = `exact`/`hash_unique`/`untracked`/`legacy_unknown`, `rects`). Use `location.pdf.relPath` to open the right PDF and `location.pdf.document` to know which document the comment is about; `untracked` means a PDF PalimTeX did not build. Older PDF comments get `document` (and `relPath` when the PDF is found) once PDF View works them out; one without `document` was made on a PDF no longer known to be either document's.
-  - `palimtex comments add --file <relPath> --quote "<unique quote>" --body "..." --author <agent> --actor-kind agent`
+  - `palimtex comments add --file <relPath> --quote "<unique quote>" --body "..." --author <agent> --actor-kind agent [--suggest-todo verify|evidence|write]`
   - `palimtex comments reply <commentId> --body "..." [--needs-clarification] --actor-kind agent --author <agent>`
+- **To-dos (read-only for agents):**
+  - A to-do is a comment (`annotationKind: "todo"`, `todoType`: `verify`, `evidence`, `write` or the author's own words) that the author acts on. Done is `resolved`; it can be reopened.
+  - Only people create to-dos, mark them done or reopen them (in Document View, PDF View or the sidebar). Agents get `AGENT_CANNOT_CREATE_TODO`, `AGENT_CANNOT_MAKE_TODO`, `AGENT_CANNOT_RESOLVE` or `AGENT_CANNOT_REOPEN_TODO`.
+  - To suggest one, tag your comment with `--suggest-todo <type>`: it is stored as `suggestedTodoType`, and the author's Make To-do is the approval. Older agent comments starting `To-do (verify):` (or `evidence`, `write`) are listed with the same `suggestedTodoType`.
+  - `palimtex todos list [--open|--done] [--pdf <file.pdf>]` lists to-dos with `done`, `typeLabel` and `location`, plus `counts` (`open`, `done`). `--pdf` keeps the to-dos of that PDF's document and adds `pdfTodos`, the to-dos saved inside the PDF (works without a project).
+- **No notes in manuscript text:** `revisions propose` and `session capture` refuse edits that add `% TODO`, `\todo`/`\fixme`, `TODO`/`FIXME`, `XXX`, `[CITATION NEEDED]`, coloured placeholders or verify markers to `.tex` or `.bib` text (`AGENT_NOTE_IN_SOURCE`: "Put notes on an anchored comment: palimtex comments add … --suggest-todo <type>"). Nothing is recorded; move the note to a comment and propose again.
 - **Comments saved inside a PDF (reader mode, works without a project):**
   - PDFs PalimTeX did not build (papers being read, PDFs rendered elsewhere) keep their comments in the PDF itself as standard highlights and sticky notes.
-  - `palimtex pdf notes <file.pdf>` lists `notes`. Each has `id`, `page`, `kind`, `contents`, `author`, `quote`, `rects` (top-left PDF points), `replies` and `resolved`. The listing also returns the file's `sha256`.
+  - `palimtex pdf notes <file.pdf>` lists `notes`. Each has `id`, `page`, `kind`, `contents`, `author`, `quote`, `rects` (top-left PDF points), `replies` and `resolved`, plus `todo` (`type`, `done`) for a to-do and `suggestedTodoType` for a tagged note. The listing also returns the file's `sha256` and `todoCounts` (`open`, `done`).
+  - To-dos in a PDF are standard annotations other readers show: Subject `To-do`, keys `/PalimTeXKind /Todo` and `/PalimTeXTodoType /Verify` (`/Evidence`, `/Write`, or a text string for the author's own words), and contents starting `TODO(verify): ` for readers that drop those keys (`contents` in the listing is without the prefix). Done is the standard review state `Completed`. A tagged note carries `/PalimTeXSuggestedTodo /Verify`.
   - Answer with `palimtex pdf notes <file.pdf> --reply <id> --body "..." --author <agent>`.
-  - Other actions: `--add --page <n> --rect x,y,w,h [--kind highlight|note] [--quote "..."] --body "..."`, `--edit <id> --body`, `--resolve <id>`, `--reopen <id>`, `--delete <id>`.
+  - Other actions: `--add --page <n> --rect x,y,w,h [--kind highlight|note] [--quote "..."] [--suggest-todo verify|evidence|write] --body "..."`, `--edit <id> --body`, `--resolve <id>`, `--reopen <id>`, `--delete <id>`. Do not resolve or reopen to-dos: that is the reader's call.
   - Pass `--expect-sha <sha256>` from your last listing so a file changed by another app is never overwritten (`PDF_CHANGED`). Signed PDFs are refused (`PDF_SIGNED`).
   - Each save keeps one backup of the previous file.
 - **PDF archive:**

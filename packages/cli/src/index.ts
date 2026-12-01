@@ -65,8 +65,18 @@ import {
   isActionableComment,
   isActiveRevision,
   isClosedComment,
+  isDoneTodo,
   isHighlightComment,
+  isOpenTodo,
+  isTodoComment,
   listPdfBuilds,
+  resolvePdfDocument,
+  selectCommentsForPdf,
+  sha256,
+  suggestedTodoTypeOf,
+  todoTypeLabel,
+  type Comment,
+  type NativePdfNote,
   makeOp,
   nextId,
   ok,
@@ -150,6 +160,16 @@ function normalizeProjectPath(root: string, value: string): string {
   const abs = path.resolve(root, value);
   const rel = path.relative(root, abs);
   return rel.startsWith('..') || path.isAbsolute(rel) ? abs : rel.split(path.sep).join('/');
+}
+
+/** A comment as listed: with its location and, when an agent suggested one, its to-do type. */
+function withLocation(c: Comment) {
+  const suggestedTodoType = suggestedTodoTypeOf(c);
+  return {
+    ...c,
+    ...(suggestedTodoType ? { suggestedTodoType } : {}),
+    location: describeAnchorLocation(c.anchor),
+  };
 }
 
 function resolveProjectRoot(projectOpt?: string): string {
@@ -521,6 +541,8 @@ export function createProgram(): Command {
             revisionsPending: revisions.filter((r) => r.status === 'pending').length,
             revisionsConflicting: revisions.filter((r) => r.status === 'conflicting').length,
             sessionsActive: sessions.filter((s) => s.status === 'active').length,
+            todosOpen: comments.filter(isOpenTodo).length,
+            todosDone: comments.filter(isDoneTodo).length,
           },
           conflicts: {
             overlappingComments,
@@ -614,7 +636,7 @@ export function createProgram(): Command {
           if (opts.file) {
             list = list.filter((c) => c.anchor.historical.relPath === opts.file);
           }
-          let located = list.map((c) => ({ ...c, location: describeAnchorLocation(c.anchor) }));
+          let located = list.map(withLocation);
           if (opts.pdf) {
             const wanted = normalizeProjectPath(root, opts.pdf);
             located = located.filter((c) => c.location.pdf?.relPath === wanted);
@@ -638,7 +660,7 @@ export function createProgram(): Command {
         if (!comment) {
           throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${id}`);
         }
-        return { ...comment, location: describeAnchorLocation(comment.anchor) };
+        return withLocation(comment);
       }),
     );
 
@@ -655,6 +677,10 @@ export function createProgram(): Command {
     .option('--supersedes <ids>', 'Comma-separated comment IDs superseded by this comment')
     .option('--author <name>', 'Author name', 'human')
     .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
+    .option(
+      '--suggest-todo <type>',
+      'Suggest the author make this a to-do: verify | evidence | write (they decide)',
+    )
     .action(
       (opts: {
         file: string;
@@ -667,6 +693,7 @@ export function createProgram(): Command {
         supersedes?: string;
         author: string;
         actorKind: string;
+        suggestTodo?: string;
       }) =>
         runAction(() => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
@@ -685,6 +712,7 @@ export function createProgram(): Command {
                 .map((s) => s.trim())
                 .filter(Boolean)
             : undefined;
+          const suggestedTodoType = opts.suggestTodo;
 
           if (opts.line) {
             const parts = opts.line.split(':');
@@ -699,6 +727,7 @@ export function createProgram(): Command {
               roundId: opts.round,
               anchor: { kind: 'prebuilt', anchor: prebuilt },
               supersedesCommentIds,
+              suggestedTodoType,
             });
           }
 
@@ -709,6 +738,7 @@ export function createProgram(): Command {
               roundId: opts.round,
               anchor: { relPath: opts.file, from: idx, to: idx + opts.quote.length },
               supersedesCommentIds,
+              suggestedTodoType,
             });
           }
 
@@ -723,6 +753,7 @@ export function createProgram(): Command {
               roundId: opts.round,
               anchor: { relPath: opts.file, from, to },
               supersedesCommentIds,
+              suggestedTodoType,
             });
           }
 
@@ -758,7 +789,7 @@ export function createProgram(): Command {
 
   commentsCmd
     .command('resolve <id>')
-    .description('Mark a comment resolved (human only)')
+    .description('Mark a comment resolved, or a to-do done (human only)')
     .option('--reason <text>', 'Optional resolution reason')
     .option('--author <name>', 'Human actor name', 'human')
     .action((id: string, opts: { reason?: string; author: string }) =>
@@ -770,13 +801,80 @@ export function createProgram(): Command {
 
   commentsCmd
     .command('reopen <id>')
-    .description('Reopen a resolved comment')
+    .description('Reopen a resolved comment, or a done to-do (human only)')
     .option('--reason <text>', 'Optional reopen reason')
     .option('--author <name>', 'Human actor name', 'human')
     .action((id: string, opts: { reason?: string; author: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         return reopenComment(root, { kind: 'human', name: opts.author }, id, opts.reason);
+      }),
+    );
+
+  // 4b. todos (read-only: people create to-dos and mark them done in the views)
+  const todosCmd = program.command('todos').description('To-dos: comments people act on');
+  todosCmd
+    .command('list')
+    .description(
+      'List to-dos (open and done), with their type and location; read-only. With --pdf, the to-dos that PDF shows, and any saved inside it',
+    )
+    .option('--open', 'Only open to-dos')
+    .option('--done', 'Only done to-dos')
+    .option('--pdf <file>', "Only the to-dos of this PDF's document, plus to-dos saved in the PDF")
+    .action((opts: { open?: boolean; done?: boolean; pdf?: string }) =>
+      runAsyncAction(async () => {
+        const projectOpt = program.opts().project as string | undefined;
+        const root = findProjectRoot(path.resolve(projectOpt ?? process.cwd()));
+        if (!root && !opts.pdf) resolveProjectRoot(projectOpt);
+        const wanted = (done: boolean) => (opts.open ? !done : opts.done ? done : true);
+
+        let todos: Comment[] = [];
+        let pdfSha256: string | undefined;
+        const pdfPath = opts.pdf ? path.resolve(root ?? process.cwd(), opts.pdf) : undefined;
+        if (pdfPath && !fs.existsSync(pdfPath)) {
+          throw new CliError('PDF_NOT_FOUND', `PDF not found: ${opts.pdf}`);
+        }
+        if (pdfPath) pdfSha256 = sha256(fs.readFileSync(pdfPath));
+        if (root) {
+          todos = [...readCurrentState(root).comments.values()].filter(
+            (c) => isTodoComment(c) && c.status !== 'deleted',
+          );
+          if (pdfPath) {
+            const match = resolvePdfDocument(root, { pdfPath, pdfSha256, searchFolders: true });
+            const selected = selectCommentsForPdf(root, todos, {
+              document: match?.document,
+              pdfSha256,
+            });
+            todos = [...selected.shown, ...selected.fromOtherPdf];
+          }
+        }
+        const listed = todos
+          .map((c) => ({
+            ...withLocation(c),
+            done: isDoneTodo(c),
+            typeLabel: todoTypeLabel(c.todoType),
+          }))
+          .filter((t) => wanted(t.done));
+        // To-dos saved inside the PDF (reader mode); a PDF that cannot be read has none.
+        let pdfTodos: NativePdfNote[] = [];
+        let pdfTodosError: string | undefined;
+        if (pdfPath) {
+          try {
+            pdfTodos = (await listNativePdfNotes(pdfPath)).notes.filter(
+              (note) => note.todo && wanted(note.todo.done),
+            );
+          } catch (error) {
+            pdfTodosError = errorMessage(error);
+          }
+        }
+        const done = [...listed.map((t) => t.done), ...pdfTodos.map((n) => n.todo!.done)];
+        return {
+          ...(pdfPath ? { pdf: pdfPath } : {}),
+          todos: listed,
+          ...(pdfPath ? { pdfTodos } : {}),
+          ...(pdfTodosError ? { pdfTodosError } : {}),
+          counts: { open: done.filter((d) => !d).length, done: done.filter(Boolean).length },
+        };
       }),
     );
 
@@ -1408,6 +1506,10 @@ export function createProgram(): Command {
     .option('--kind <kind>', 'highlight | note (for --add)', 'note')
     .option('--quote <text>', 'Quoted text to store with --add')
     .option('--body <text>', 'Comment text')
+    .option(
+      '--suggest-todo <type>',
+      'With --add: suggest the reader make it a to-do (verify | evidence | write)',
+    )
     .option('--author <name>', 'Author name', 'agent')
     .option('--expect-sha <hash>', 'Refuse to write unless the PDF still has this SHA-256')
     .option('--backup-root <dir>', 'Root folder for the backup when the PDF is not in a project')
@@ -1426,6 +1528,7 @@ export function createProgram(): Command {
           kind: string;
           quote?: string;
           body?: string;
+          suggestTodo?: string;
           author: string;
           expectSha?: string;
           backupRoot?: string;
@@ -1472,6 +1575,7 @@ export function createProgram(): Command {
                 contents: needBody(),
                 author: opts.author,
                 ...(opts.quote ? { quote: opts.quote } : {}),
+                ...(opts.suggestTodo ? { suggestedTodoType: opts.suggestTodo } : {}),
               },
               write,
             );
@@ -1495,7 +1599,16 @@ export function createProgram(): Command {
             changed = await deleteNativePdfNote(pdfPath, opts.delete, write);
           }
           const listed = await listNativePdfNotes(pdfPath);
-          return { pdf: pdfPath, ...(changed ? { changed } : {}), ...listed };
+          const todos = listed.notes.flatMap((note) => (note.todo ? [note.todo] : []));
+          return {
+            pdf: pdfPath,
+            ...(changed ? { changed } : {}),
+            ...listed,
+            todoCounts: {
+              open: todos.filter((todo) => !todo.done).length,
+              done: todos.filter((todo) => todo.done).length,
+            },
+          };
         }),
     );
   pdfCmd

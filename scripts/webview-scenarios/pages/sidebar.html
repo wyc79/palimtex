@@ -1,0 +1,237 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-sidebar.css" />
+    <style>
+      body {
+        width: 420px;
+        height: 1400px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="webview-sidebar.js"></script>
+    <script type="module">
+      // The review sidebar as the one list of comments and to-dos (owner, 2026-12-01): where
+      // each card is from, clicking a card locates it, From another PDF, to-dos with a checkbox,
+      // Make To-do. The state mirrors the two-doc-paper shape with invented content.
+      const item = (id, over = {}) => ({
+        commentId: id,
+        surface: 'doc',
+        status: 'open',
+        anchorStatus: 'valid',
+        confidence: 1,
+        body: `${id} body`,
+        author: 'author',
+        replies: [],
+        linkedRevisionIds: [],
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+        canReopen: false,
+        canSupersede: true,
+        origin: 'Main · src/sections/findings.tex · line 2',
+        fromOtherPdf: false,
+        isTodo: false,
+        documents: ['src/article.tex'],
+        ...over,
+      });
+      const openComments = [
+        item('C001', {
+          isTodo: true,
+          done: false,
+          todoType: 'verify',
+          todoLabel: 'Verify',
+          relPath: 'src/sections/findings.tex',
+          from: 20,
+          to: 40,
+        }),
+        item('C002', {
+          author: 'helper-agent',
+          suggestedTodoType: 'evidence',
+          body: 'Which table shows this?',
+          relPath: 'src/sections/findings.tex',
+          from: 60,
+          to: 80,
+        }),
+        item('C003', {
+          surface: 'pdf_only',
+          anchorStatus: 'pdf_only',
+          page: 3,
+          origin: 'Supplement · supplement_revised.pdf · p.3',
+          body: 'Legend is cut off.',
+        }),
+        item('C004', {
+          surface: 'pdf_only',
+          anchorStatus: 'pdf_only',
+          page: 14,
+          origin: 'Unknown PDF · p.14',
+          fromOtherPdf: true,
+          body: 'From an old printout.',
+        }),
+      ];
+      const historicalComments = [
+        item('C005', {
+          status: 'resolved',
+          canReopen: true,
+          isTodo: true,
+          done: true,
+          todoType: 'ask a co-author',
+          todoLabel: 'ask a co-author',
+        }),
+        item('C006', { status: 'resolved', canReopen: true, body: 'An old remark.' }),
+      ];
+      const snapshot = {
+        projectRoot: '/invented/two-doc-paper',
+        initialized: true,
+        activeRound: null,
+        rounds: [],
+        openComments,
+        highlights: [],
+        pendingBatches: [],
+        conflicts: [],
+        unsavedDirtyPaths: [],
+        verifyReport: null,
+        historicalComments,
+        historicalRevisions: [],
+        searchQuery: '',
+        searchHits: [],
+        todoCounts: { open: 1, done: 1 },
+        todoTypes: [
+          { id: 'verify', label: 'Verify' },
+          { id: 'evidence', label: 'Add evidence' },
+          { id: 'write', label: 'Write more' },
+        ],
+        documents: [
+          { path: 'src/article.tex', label: 'Main' },
+          { path: 'src/supplement.tex', label: 'Supplement' },
+        ],
+      };
+      window.postMessage({ type: 'sidebar.snapshot', snapshot }, '*');
+      await wait(100);
+      const body = document.querySelector('.ptx-sb-body');
+      const cardOf = (id) => body.querySelector(`.ptx-sb-card[data-comment-id="${id}"]`);
+      const filter = (key) => body.querySelector(`.ptx-sb-filters button[data-filter="${key}"]`);
+      const listed = () =>
+        [...body.querySelectorAll('.ptx-sb-card[data-comment-id]')].map((c) => c.dataset.commentId);
+      const showFilter = async (key) => {
+        filter(key).click();
+        await wait(20);
+      };
+
+      scenario(
+        'sidebar v1: each card says where it is from (document, file, line or page)',
+        async () => {
+          const origin = (id) => cardOf(id)?.querySelector('.ptx-sb-origin')?.textContent;
+          check(origin('C001') === 'Main · src/sections/findings.tex · line 2', origin('C001'));
+          check(origin('C003') === 'Supplement · supplement_revised.pdf · p.3', origin('C003'));
+          check(origin('C004') === 'Unknown PDF · p.14', origin('C004'));
+        },
+      );
+
+      scenario(
+        'sidebar v2: clicking a card locates it; its buttons and controls do not',
+        async () => {
+          clearPosted();
+          cardOf('C003').querySelector('.ptx-sb-origin').click();
+          check(posted('comment.locate').at(-1)?.commentId === 'C003', 'origin click');
+          clearPosted();
+          [...cardOf('C002').querySelectorAll('div')]
+            .find((d) => d.textContent === 'Which table shows this?')
+            .click();
+          check(posted('comment.locate').at(-1)?.commentId === 'C002', 'body click');
+          clearPosted();
+          button(cardOf('C002'), 'Doc').click();
+          cardOf('C002')
+            .querySelector('select')
+            .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          check(posted('comment.locate').length === 0, 'a control also located the card');
+          check(posted('reveal.doc').length === 1, 'the Doc button no longer works');
+        },
+      );
+
+      scenario(
+        'sidebar v3: From another PDF lists only PDF comments of no known document, with a note',
+        async () => {
+          check(
+            filter('other_pdf').textContent === 'From another PDF (1)',
+            filter('other_pdf').textContent,
+          );
+          await showFilter('other_pdf');
+          check(JSON.stringify(listed()) === '["C004"]', JSON.stringify(listed()));
+          check(/not known to be on any document/.test(body.textContent), 'no explanation');
+          await showFilter('all');
+        },
+      );
+
+      scenario(
+        'sidebar v4: the To-dos filter counts open and done, lists both with checkboxes',
+        async () => {
+          check(
+            filter('todos').textContent === 'To-dos (1 open · 1 done)',
+            filter('todos').textContent,
+          );
+          await showFilter('todos');
+          check(JSON.stringify(listed()) === '["C001","C005"]', JSON.stringify(listed()));
+          const open = cardOf('C001').querySelector('.ptx-sb-todo-check');
+          const done = cardOf('C005').querySelector('.ptx-sb-todo-check');
+          check(open && !open.checked && done?.checked, 'checkbox states');
+          check(/To-do · Verify/.test(cardOf('C001').textContent), cardOf('C001').textContent);
+          clearPosted();
+          open.click();
+          check(posted('comment.resolve').at(-1)?.commentId === 'C001', 'done not sent');
+          done.click();
+          check(posted('comment.reopen').at(-1)?.commentId === 'C005', 'reopen not sent');
+          check(posted('comment.locate').length === 0, 'the checkbox located the card');
+          check(!button(cardOf('C001'), 'Resolve'), 'a to-do has a Resolve button');
+          await showFilter('all');
+        },
+      );
+
+      scenario(
+        'sidebar v5: Make To-do is highlighted and pre-filled on a tagged comment; Custom… sends own words',
+        async () => {
+          clearPosted();
+          const tagged = cardOf('C002');
+          const make = button(tagged, 'Make To-do');
+          check(make?.classList.contains('primary'), 'not highlighted');
+          check(tagged.querySelector('.ptx-sb-todo-type').value === 'evidence', 'not pre-filled');
+          make.click();
+          check(
+            JSON.stringify(posted('comment.makeTodo').at(-1)) ===
+              JSON.stringify({ type: 'comment.makeTodo', commentId: 'C002', todoType: 'evidence' }),
+            JSON.stringify(posted('comment.makeTodo')),
+          );
+          const plain = cardOf('C003');
+          check(!button(plain, 'Make To-do').classList.contains('primary'), 'plain highlighted');
+          const select = plain.querySelector('.ptx-sb-todo-type');
+          select.value = 'custom';
+          select.dispatchEvent(new Event('change'));
+          button(plain, 'Make To-do').click();
+          check(posted('comment.makeTodo').length === 1, 'sent without the custom words');
+          plain.querySelector('.ptx-sb-todo-custom').value = 'ask the printer';
+          button(plain, 'Make To-do').click();
+          check(
+            posted('comment.makeTodo').at(-1)?.todoType === 'ask the printer',
+            JSON.stringify(posted('comment.makeTodo')),
+          );
+          check(!button(cardOf('C001'), 'Make To-do'), 'a to-do offers Make To-do');
+        },
+      );
+
+      scenario(
+        'sidebar v6: PalimTeX: Show To-dos switches the list to the To-dos filter',
+        async () => {
+          window.postMessage({ type: 'sidebar.filter', filter: 'todos' }, '*');
+          await wait(30);
+          check(filter('todos').classList.contains('active'), 'filter not active');
+          check(JSON.stringify(listed()) === '["C001","C005"]', JSON.stringify(listed()));
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

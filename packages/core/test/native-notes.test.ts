@@ -1,16 +1,18 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFString, StandardFonts } from 'pdf-lib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   PdfNotesError,
   addNativePdfNote,
+  classifyNativePdfTodo,
   deleteNativePdfNote,
   deleteNativePdfNotes,
   editNativePdfNote,
   initProject,
   listNativePdfNotes,
+  makeNativePdfTodo,
   nativeNotesBackupPath,
   replyNativePdfNote,
   resolveNativePdfNote,
@@ -281,5 +283,155 @@ describe('native PDF notes: review fixes', () => {
       .map(([, obj]) => obj.toString())
       .join('\n');
     expect(contents).not.toContain('SECRET-REMARK');
+  });
+});
+
+/** The annotation dictionaries on page 1, as other readers see them. */
+async function rawAnnotations(pdf: string): Promise<PDFDict[]> {
+  const doc = await PDFDocument.load(fs.readFileSync(pdf));
+  const annots = doc.getPage(0).node.Annots();
+  return [...Array(annots?.size() ?? 0).keys()]
+    .map((i) => doc.context.lookup(annots!.get(i)))
+    .filter((d): d is PDFDict => d instanceof PDFDict);
+}
+const nameOf = (dict: PDFDict, key: string) =>
+  (dict.get(PDFName.of(key)) as PDFName | undefined)?.toString();
+const textOf = (dict: PDFDict, key: string) =>
+  (dict.lookup(PDFName.of(key)) as PDFHexString | PDFString | undefined)?.decodeText();
+
+describe('to-dos saved in the PDF itself (decision 7)', () => {
+  it('a to-do is a standard annotation with a To-do subject, PalimTeX keys and a TODO(type) prefix', async () => {
+    const dir = tempDir();
+    const pdf = await makePdf(dir);
+    await addNativePdfNote(pdf, {
+      page: 1,
+      rects: [{ x: 72, y: 82, w: 300, h: 12 }],
+      kind: 'highlight',
+      contents: 'Check the year against the original source.',
+      author: 'reader',
+      quote: 'a key claim here',
+      todo: { type: 'verify' },
+    });
+    const [dict] = await rawAnnotations(pdf);
+    expect(textOf(dict!, 'Subj')).toBe('To-do');
+    expect(nameOf(dict!, 'PalimTeXKind')).toBe('/Todo');
+    expect(nameOf(dict!, 'PalimTeXTodoType')).toBe('/Verify');
+    expect(textOf(dict!, 'Contents')).toBe(
+      'TODO(verify): Check the year against the original source.',
+    );
+
+    const [note] = (await listNativePdfNotes(pdf)).notes;
+    expect(note).toMatchObject({
+      contents: 'Check the year against the original source.',
+      todo: { type: 'verify', done: false },
+      resolved: false,
+    });
+  });
+
+  it('done is the standard review state (Completed), and reopening clears it', async () => {
+    const dir = tempDir();
+    const pdf = await makePdf(dir);
+    const { id } = await addNativePdfNote(pdf, {
+      page: 1,
+      rects: [{ x: 400, y: 300, w: 12, h: 12 }],
+      kind: 'note',
+      contents: '',
+      author: 'reader',
+      todo: { type: 'ask a co-author' },
+    });
+    const [dict] = await rawAnnotations(pdf);
+    expect(textOf(dict!, 'PalimTeXTodoType')).toBe('ask a co-author');
+    expect(textOf(dict!, 'Contents')).toBe('TODO(ask a co-author):');
+
+    await resolveNativePdfNote(pdf, id, { author: 'reader' });
+    expect(fs.readFileSync(pdf, 'latin1')).toMatch(/\/State\s*\(Completed\)/);
+    expect((await listNativePdfNotes(pdf)).notes[0]!.todo).toEqual({
+      type: 'ask a co-author',
+      done: true,
+    });
+    await resolveNativePdfNote(pdf, id, { author: 'reader', resolved: false });
+    expect((await listNativePdfNotes(pdf)).notes[0]!.todo!.done).toBe(false);
+  });
+
+  it('one parser classifies to-dos, also from readers that dropped the custom keys', () => {
+    expect(classifyNativePdfTodo({ contents: 'TODO(evidence): add a source' })).toEqual({
+      todo: { type: 'evidence' },
+      body: 'add a source',
+    });
+    expect(classifyNativePdfTodo({ subject: 'To-do', contents: 'plain words' })).toEqual({
+      todo: {},
+      body: 'plain words',
+    });
+    expect(
+      classifyNativePdfTodo({ kind: 'Todo', todoType: 'Write', contents: 'TODO(write): more' }),
+    ).toEqual({ todo: { type: 'write' }, body: 'more' });
+    expect(classifyNativePdfTodo({ contents: 'TODO: a bare one' })).toEqual({
+      todo: {},
+      body: 'a bare one',
+    });
+    // Agent suggestions: the marker key, or the older contents prefix.
+    expect(classifyNativePdfTodo({ suggested: 'Verify', contents: 'Is 2019 right?' })).toEqual({
+      suggestedTodoType: 'verify',
+      body: 'Is 2019 right?',
+    });
+    expect(classifyNativePdfTodo({ contents: 'To-do (write): expand this.' })).toEqual({
+      suggestedTodoType: 'write',
+      body: 'To-do (write): expand this.',
+    });
+    expect(classifyNativePdfTodo({ contents: 'An ordinary remark about TODO lists.' })).toEqual({
+      body: 'An ordinary remark about TODO lists.',
+    });
+  });
+
+  it('an agent tag carries the marker field; Make To-do rewrites the note as a To-do annotation', async () => {
+    const dir = tempDir();
+    const pdf = await makePdf(dir);
+    const { id } = await addNativePdfNote(pdf, {
+      page: 1,
+      rects: [{ x: 72, y: 82, w: 300, h: 12 }],
+      kind: 'highlight',
+      contents: 'This needs more detail.',
+      author: 'agent',
+      suggestedTodoType: 'write',
+    });
+    const [tagged] = await rawAnnotations(pdf);
+    expect(nameOf(tagged!, 'PalimTeXSuggestedTodo')).toBe('/Write');
+    expect((await listNativePdfNotes(pdf)).notes[0]).toMatchObject({
+      contents: 'This needs more detail.',
+      suggestedTodoType: 'write',
+    });
+    expect((await listNativePdfNotes(pdf)).notes[0]!.todo).toBeUndefined();
+
+    await makeNativePdfTodo(pdf, id, { type: 'write' });
+    const [made] = await rawAnnotations(pdf);
+    expect(textOf(made!, 'Subj')).toBe('To-do');
+    expect(nameOf(made!, 'PalimTeXKind')).toBe('/Todo');
+    expect(nameOf(made!, 'PalimTeXTodoType')).toBe('/Write');
+    expect(made!.get(PDFName.of('PalimTeXSuggestedTodo'))).toBeUndefined();
+    expect(textOf(made!, 'Contents')).toBe('TODO(write): This needs more detail.');
+    const [listed] = (await listNativePdfNotes(pdf)).notes;
+    expect(listed).toMatchObject({ contents: 'This needs more detail.', todo: { type: 'write' } });
+    expect(listed!.suggestedTodoType).toBeUndefined();
+
+    // Editing a to-do keeps its prefix for other readers.
+    await editNativePdfNote(pdf, id, { contents: 'Add two sentences on the setup.' });
+    const [edited] = await rawAnnotations(pdf);
+    expect(textOf(edited!, 'Contents')).toBe('TODO(write): Add two sentences on the setup.');
+  });
+
+  it('Make To-do drops an older agent prefix and keeps the words', async () => {
+    const dir = tempDir();
+    const pdf = await makePdf(dir);
+    const { id } = await addNativePdfNote(pdf, {
+      page: 1,
+      rects: [{ x: 400, y: 300, w: 12, h: 12 }],
+      kind: 'note',
+      contents: 'To-do (verify): is the year 2019?',
+      author: 'agent',
+    });
+    expect((await listNativePdfNotes(pdf)).notes[0]!.suggestedTodoType).toBe('verify');
+    await makeNativePdfTodo(pdf, id, { type: 'verify' });
+    const [dict] = await rawAnnotations(pdf);
+    expect(textOf(dict!, 'Contents')).toBe('TODO(verify): is the year 2019?');
   });
 });

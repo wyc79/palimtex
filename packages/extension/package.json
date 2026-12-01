@@ -69,6 +69,34 @@
         "icon": "$(gear)"
       },
       {
+        "command": "palimtex.openSettingsHere",
+        "title": "PalimTeX Settings…"
+      },
+      {
+        "command": "palimtex.addTodoVerify",
+        "title": "Verify",
+        "category": "PalimTeX: Add To-do"
+      },
+      {
+        "command": "palimtex.addTodoEvidence",
+        "title": "Add evidence",
+        "category": "PalimTeX: Add To-do"
+      },
+      {
+        "command": "palimtex.addTodoWrite",
+        "title": "Write more",
+        "category": "PalimTeX: Add To-do"
+      },
+      {
+        "command": "palimtex.addTodoCustom",
+        "title": "Custom…",
+        "category": "PalimTeX: Add To-do"
+      },
+      {
+        "command": "palimtex.showTodos",
+        "title": "PalimTeX: Show To-dos"
+      },
+      {
         "command": "palimtex.chooseRootDocuments",
         "title": "PalimTeX: Choose Main and Supplementary Documents"
       },
@@ -182,6 +210,12 @@
         "when": "activeCustomEditorId == 'palimtex.documentView' && !terminalFocus && !sideBarFocus && !panelFocus && !inQuickOpen"
       }
     ],
+    "submenus": [
+      {
+        "id": "palimtex.addTodo",
+        "label": "Add To-do"
+      }
+    ],
     "menus": {
       "view/title": [
         {
@@ -195,6 +229,36 @@
           "command": "palimtex.findInView",
           "when": "webviewId == 'palimtex.documentView'",
           "group": "palimtex@1"
+        },
+        {
+          "submenu": "palimtex.addTodo",
+          "when": "webviewId == 'palimtex.documentView'",
+          "group": "palimtex@2"
+        },
+        {
+          "command": "palimtex.openSettingsHere",
+          "when": "webviewId == 'palimtex.documentView'",
+          "group": "palimtex@9"
+        },
+        {
+          "submenu": "palimtex.addTodo",
+          "when": "webviewId == 'palimtex.pdfView'",
+          "group": "palimtex@2"
+        },
+        {
+          "command": "palimtex.openSettingsHere",
+          "when": "webviewId == 'palimtex.pdfView'",
+          "group": "palimtex@9"
+        },
+        {
+          "submenu": "palimtex.addTodo",
+          "when": "webviewId == 'palimtex.pdfPanel'",
+          "group": "palimtex@2"
+        },
+        {
+          "command": "palimtex.openSettingsHere",
+          "when": "webviewId == 'palimtex.pdfPanel'",
+          "group": "palimtex@9"
         }
       ],
       "explorer/context": [
@@ -202,6 +266,30 @@
           "command": "palimtex.chooseRenderOutputDir",
           "when": "explorerResourceIsFolder",
           "group": "palimtex@1"
+        }
+      ],
+      "palimtex.addTodo": [
+        {
+          "command": "palimtex.addTodoVerify",
+          "group": "todo@1"
+        },
+        {
+          "command": "palimtex.addTodoEvidence",
+          "group": "todo@2"
+        },
+        {
+          "command": "palimtex.addTodoWrite",
+          "group": "todo@3"
+        },
+        {
+          "command": "palimtex.addTodoCustom",
+          "group": "todo@4"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "palimtex.openSettingsHere",
+          "when": "false"
         }
       ]
     },
