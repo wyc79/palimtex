@@ -1,0 +1,39 @@
+---
+name: vscode-scenarios
+description: Scenarios that run the built extension inside a real VS Code (Extension Host, custom editors, webviews, real latexmk) on temporary fixture copies; look here before adding a test that needs real VS Code behaviour rather than the faked vscode module.
+depends: the built extension and core (npm run build), @vscode/test-electron (pinned VS Code download), Node built-ins; at run time VS Code's vscode module and its DevTools endpoint
+---
+
+## Owns / does not own
+
+Owns the launcher, the in-host scenario kit and the scenario files.
+Does not own the extension (packages/extension), host unit tests with a faked vscode module (packages/extension/test), browser-only webview scenarios (scripts/webview-scenarios) or the fixtures (tests/fixtures).
+
+## What is where
+
+- `run.mjs`: runner for `npm run test:vscode`; downloads the pinned VS Code into .vscode-test at the repo root (git-ignored) or uses `VSCODE_EXECUTABLE`; copies fixtures into a temp multi-root workspace (fresh-paper, basic-paper, two-doc-paper); launches VS Code with a throwaway profile and user settings, other extensions disabled, PalimTeX as the development extension and a localhost DevTools port; prints each result as it arrives; closes VS Code once the host reports done; optional name filter
+- `host.mjs`: the module VS Code loads in its Extension Host (extensionTestsPath); imports the scenario files in run order, then runs them
+- `scenario-kit.mjs`: in-host helpers: `scenario`, `check`, `waitFor`, `finish` (runs each with a timeout, then `resetWindow`), `setUpProject` (core init and roots), tab finders, `openTextEditor`, `editText`, `runDismissing` (commands that end with a message), `inWebview` and `waitForWebviewText` (read or click inside a webview over DevTools)
+- `scenarios/activation.mjs`: no activation before a view or command is used; opening the review sidebar, editing and a no-op command in a project never set up create no palimtex folder; every manifest command is registered
+- `scenarios/document-view.mjs`: Open in Document View opens the custom editor showing the file; a live WorkspaceEdit over a pending suggestion marks it conflicting in the event log, one elsewhere leaves both pending
+- `scenarios/render.mjs`: Render PDF on the supplement builds only the supplement (real latexmk) and shows it; PDF View opens that build; a PDF PalimTeX did not build opens in reader mode without setup
+- `scenarios/review.mjs`: Accept Batch clicked in the real sidebar saves the batch's unsaved file first and accepts every suggestion; Complete Active Review Round completes the round as the configured reviewer
+- `scenarios/setup.mjs`: PalimTeX: Settings opens the Settings page for the active file's project with its documents; Initialize Current Project sets up a single-document project
+
+## Depends on / used by
+
+Scenarios import `@palimtex/core` from its built dist to set projects up, propose suggestions and read state and events, and the vscode module VS Code provides. The extension under test is the bundled one in packages/extension/dist.
+Used by `npm run test:vscode`. Not part of `npm run check` (needs a display, a VS Code download and latexmk).
+
+## Build and test
+
+Run `npm run build` first; the runner names any missing build output. Then `npm run test:vscode`, or `npm run test:vscode -- render` for scenarios whose name contains "render". Set `VSCODE_EXECUTABLE` to an installed VS Code to skip the download. Needs Node 22 or later (required by @vscode/test-electron) and latexmk on PATH.
+A VS Code window opens while it runs; it uses its own profile, so a VS Code you have open is not touched. A failed run keeps its temp folder (projects, results and VS Code output) and prints where.
+
+## Rules when changing here
+
+- Wait for an outcome with `waitFor` (a tab, a file, an event, webview text), never a fixed sleep; a scenario that fails and then passes on re-run is a failure to fix.
+- Each scenario checks an outcome (state, events, files, tabs, webview content), not just that a command returned. Name it "<area>: <what happens>" so the filter can pick an area.
+- No test-only branches or hooks in the extension. Commands that always show a modal, quick pick, input box or file dialog are not driven: say so in the report instead.
+- Work only in the temp fixture copies, set projects up through `setUpProject`, use invented content only; leave nothing unsaved at the end of a scenario (`resetWindow` reverts and closes everything after each one).
+- A new scenario file is imported in host.mjs; scenarios in one file may build on earlier ones (render does), and fresh-paper stays unset-up until the last setup scenario.

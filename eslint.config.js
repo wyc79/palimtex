@@ -4,12 +4,12 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: ['**/dist/**', 'tests/fixtures/**', 'node_modules/**'],
+    ignores: ['**/dist/**', 'tests/fixtures/**', 'node_modules/**', '.vscode-test/**'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    // Plain-JS Node scripts (browser scenario runner).
+    // Plain-JS Node scripts (browser and VS Code scenario runners, VS Code scenarios).
     files: ['scripts/**/*.mjs'],
     languageOptions: { globals: { ...globals.node, WebSocket: 'readonly' } },
   },

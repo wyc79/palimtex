@@ -9,6 +9,7 @@ When the user asks for broader polishing, restructuring, or open-ended editing w
    Read `data.stagingDir` and `data.session.sessionId` from the JSON response.
 2. **Edit only inside `data.stagingDir`:**
    - Apply your prose edits directly to `.tex` files inside `data.stagingDir` (keeping malformed environments untouched).
+   - Staging edits are manuscript text only: no `% TODO`, `\todo{}`, placeholders or notes to the author (invariant 6). Everything you would note goes on an anchored comment.
    - Check `git`-free progress at any time with `palimtex session status <sessionId>`.
 3. **Run surrounding grammar & fact-check + inline agent comments:**
    - While reviewing `data.stagingDir`, verify adjacent citations, `\ref` targets, and numerical claims.
