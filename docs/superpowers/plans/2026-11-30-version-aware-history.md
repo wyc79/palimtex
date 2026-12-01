@@ -395,34 +395,40 @@ git commit -m "feat: preserve historical PDF anchor provenance"
 - Consumes: Task 2 build lists, Task 3 status/leases, Task 4 build-aware messages.
 - Produces: pure `groupPdfBuildHistory(builds, now)`, `describePdfVersionStatus(status)`, protocol messages `pdf.openBuild`, `pdf.openLatest`, `pdf.pinBuild`, `pdf.openArchiveFolder`, and stable host `selectedBuildId`/`followLatest` behavior.
 
-- [ ] **Step 1: Write failing pure UI-model tests**
+**Implementation notes (2026-11-30):**
+- Core gained `listPdfBuildSummaries` (one event read + one retention plan, existence-only availability) because `getPdfBuildStatus` recomputes the plan and source hashes per build; full status is computed only for the displayed build.
+- Host selection state lives in `PdfBuildSelection` (`compile-manager.ts`); new host integration coverage is in `packages/extension/test/pdf-history.test.ts`.
+- Explicit Refresh/Render/Open PDF View/Show in PDF return to the latest build; only background builds respect a historical selection.
+- Added beyond the plan: **Clean Up Old PDFs…** (dry-run plan, modal confirmation, `cleanupPdfArchive`), and explicitly set `palimtex.pdfArchive*` VS Code settings are applied to the project config at cleanup time.
+
+- [x] **Step 1: Write failing pure UI-model tests**
 
 Assert UTC date grouping, latest/archived labels, annotation counts, pin/protection/missing labels, and banner priority: missing/removed, archived, outdated, current.
 
-- [ ] **Step 2: Write failing host-state tests**
+- [x] **Step 2: Write failing host-state tests**
 
 Assert opening historical sets `followLatest=false`, later publication does not switch it, Open Latest restores following, mode streams remain separate, and a disposed/renewed viewer lease protects only while active.
 
-- [ ] **Step 3: Run webview/extension tests and confirm failures**
+- [x] **Step 3: Run webview/extension tests and confirm failures**
 
 Run: `npx vitest run packages/webview-pdf/test/version-history.test.ts packages/extension/test/compile-manager.test.ts`  
 Expected: FAIL because the model and messages do not exist.
 
-- [ ] **Step 4: Implement protocol and pure history/status model**
+- [x] **Step 4: Implement protocol and pure history/status model**
 
 Add typed build summaries and one primary banner/action. Preserve existing mode-switch protocol.
 
-- [ ] **Step 5: Implement toolbar history panel and host selection**
+- [x] **Step 5: Implement toolbar history panel and host selection**
 
 Add grouped history, Open Latest, Open Archive Folder, pin display/action, annotation counts, artifact
 state, and non-blocking status banner. Never auto-switch an intentional historical selection.
 
-- [ ] **Step 6: Verify Task 5**
+- [x] **Step 6: Verify Task 5**
 
 Run: `npx vitest run packages/webview-pdf/test packages/extension/test`  
 Expected: PASS.
 
-- [ ] **Step 7: Commit Task 5**
+- [x] **Step 7: Commit Task 5**
 
 ```powershell
 git add packages/webview-pdf packages/extension/src packages/extension/test

@@ -32,6 +32,31 @@ export interface PdfOverlayPin {
   point?: { x: number; y: number };
 }
 
+export type PdfArtifactState = 'available' | 'missing' | 'corrupt' | 'removed';
+
+/** One archived build of the displayed root/mode stream, newest first. */
+export interface PdfHistoryBuild {
+  buildId: string;
+  buildType: PdfMode;
+  /** ISO 8601 UTC publication time. */
+  publishedAt: string;
+  isLatest: boolean;
+  pinned: boolean;
+  /** Core protection reason kinds (e.g. `pinned`, `annotation`, `recent_retention`). */
+  protectedBy: string[];
+  availability: PdfArtifactState;
+  annotationCount: number;
+}
+
+/** Status of the build currently on screen. */
+export interface PdfVersionStatus {
+  buildId: string;
+  publishedAt: string;
+  isLatestForStream: boolean;
+  matchesCurrentSource: boolean;
+  artifactAvailability: PdfArtifactState;
+}
+
 export type PdfHostToWebviewMessage =
   | {
       type: 'pdf.load';
@@ -89,6 +114,16 @@ export type PdfHostToWebviewMessage =
       buildId?: string;
       sourceSnapshotId?: string;
       selectionToken?: string;
+    }
+  | {
+      type: 'pdf.versionState';
+      /** False for standalone external PDFs and projects without a PDF archive. */
+      enabled: boolean;
+      mode: PdfMode;
+      followLatest: boolean;
+      displayedBuildId?: string;
+      builds: PdfHistoryBuild[];
+      status?: PdfVersionStatus;
     };
 
 export type PdfWebviewToHostMessage =
@@ -158,4 +193,9 @@ export type PdfWebviewToHostMessage =
     }
   | { type: 'pdf.jumpToSource'; relPath: string; offset?: number }
   | { type: 'pdf.importAnnotations' }
-  | { type: 'pdf.openExternal' };
+  | { type: 'pdf.openExternal' }
+  | { type: 'pdf.openBuild'; buildId: string }
+  | { type: 'pdf.openLatest' }
+  | { type: 'pdf.pinBuild'; buildId: string; pinned: boolean }
+  | { type: 'pdf.openArchiveFolder'; buildId?: string }
+  | { type: 'pdf.cleanupArchive' };

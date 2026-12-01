@@ -3,7 +3,10 @@ import {
   type RenderPdfMode,
   type RenderPdfOptions,
   type RenderPdfResult,
+  acquireViewerLease,
+  releaseViewerLease,
   renderPdfAsync,
+  renewViewerLease,
   sanitizeLatexArgs,
 } from '@palimtex/core';
 
@@ -276,5 +279,101 @@ export class ShadowBuildManager {
       ctrl.abort();
     }
     this.controllers.clear();
+  }
+}
+
+/** Viewer-lease operations a PDF panel needs; leases keep displayed builds out of cleanup. */
+export interface ViewerLeaseClient {
+  acquire(buildId: string): string;
+  renew(leaseId: string): void;
+  release(leaseId: string): void;
+}
+
+export function coreViewerLeaseClient(projectRoot: string): ViewerLeaseClient {
+  return {
+    acquire: (buildId) => acquireViewerLease(projectRoot, buildId).leaseId,
+    renew: (leaseId) => {
+      renewViewerLease(projectRoot, leaseId);
+    },
+    release: (leaseId) => {
+      releaseViewerLease(projectRoot, leaseId);
+    },
+  };
+}
+
+/**
+ * Per-panel build selection. Each mode stream follows its latest build until the user opens a
+ * historical one; later publications then leave the view alone until Open Latest. The build on
+ * screen holds one viewer lease. Lease failures never interrupt viewing: an unleased build is only
+ * unprotected from an explicit cleanup.
+ */
+export class PdfBuildSelection {
+  private readonly historical = new Map<RenderPdfMode, string>();
+  private lease: { buildId: string; leaseId?: string } | undefined;
+  private disposed = false;
+
+  constructor(private readonly leases: ViewerLeaseClient) {}
+
+  followsLatest(mode: RenderPdfMode): boolean {
+    return !this.historical.has(mode);
+  }
+
+  historicalBuildId(mode: RenderPdfMode): string | undefined {
+    return this.historical.get(mode);
+  }
+
+  openHistorical(mode: RenderPdfMode, buildId: string): void {
+    this.historical.set(mode, buildId);
+  }
+
+  openLatest(mode: RenderPdfMode): void {
+    this.historical.delete(mode);
+  }
+
+  /** Whether a newly published build for `mode` should replace what the panel shows. */
+  shouldDisplayPublished(mode: RenderPdfMode): boolean {
+    return this.followsLatest(mode);
+  }
+
+  setDisplayedBuild(buildId: string | undefined): void {
+    if (this.disposed || this.lease?.buildId === buildId) return;
+    this.releaseLease();
+    if (!buildId) return;
+    this.lease = { buildId };
+    try {
+      this.lease.leaseId = this.leases.acquire(buildId);
+    } catch {
+      // Viewing continues without cleanup protection.
+    }
+  }
+
+  renewLease(): void {
+    if (this.disposed || !this.lease) return;
+    const { buildId, leaseId } = this.lease;
+    try {
+      if (leaseId) {
+        this.leases.renew(leaseId);
+      } else {
+        this.lease.leaseId = this.leases.acquire(buildId);
+      }
+    } catch {
+      this.lease.leaseId = undefined;
+    }
+  }
+
+  dispose(): void {
+    this.releaseLease();
+    this.disposed = true;
+  }
+
+  private releaseLease(): void {
+    const leaseId = this.lease?.leaseId;
+    this.lease = undefined;
+    if (!leaseId) return;
+    try {
+      this.leases.release(leaseId);
+    } catch {
+      // An expired or already-removed lease no longer protects anything.
+    }
   }
 }

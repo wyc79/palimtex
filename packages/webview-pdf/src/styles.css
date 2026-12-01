@@ -30,6 +30,7 @@ body,
 }
 
 .ptx-pdf-shell {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100vh;
@@ -636,4 +637,169 @@ body,
   font-size: 12px;
   color: var(--palimtex-muted);
   padding: 6px 0;
+}
+
+/* Version status banner (one primary state for the displayed build) */
+.ptx-pdf-version-banner {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--palimtex-border);
+  background: var(--palimtex-surface);
+}
+
+.ptx-pdf-version-banner.tone-warn {
+  background: var(--palimtex-warn-bg);
+  border-bottom-color: var(--palimtex-warn-border);
+}
+
+.ptx-pdf-version-banner.tone-error {
+  background: var(--vscode-inputValidation-errorBackground, rgba(220, 38, 38, 0.18));
+  border-bottom-color: var(--vscode-inputValidation-errorBorder, #dc2626);
+}
+
+.ptx-pdf-version-banner.tone-info {
+  background: var(--vscode-inputValidation-infoBackground, rgba(14, 99, 156, 0.18));
+  border-bottom-color: var(--vscode-inputValidation-infoBorder, #0e639c);
+}
+
+.ptx-pdf-version-banner button,
+.ptx-pdf-history button {
+  font: inherit;
+  color: var(--palimtex-input-fg);
+  background: var(--palimtex-input-bg);
+  border: 1px solid var(--palimtex-border);
+  border-radius: 4px;
+  padding: 3px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ptx-pdf-version-banner button {
+  background: var(--palimtex-accent);
+  color: var(--palimtex-accent-fg);
+  border-color: transparent;
+}
+
+.ptx-pdf-history button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Version history dropdown */
+.ptx-pdf-history {
+  display: none;
+  flex-direction: column;
+  position: absolute;
+  right: 12px;
+  z-index: 40;
+  width: min(440px, calc(100vw - 24px));
+  max-height: min(70vh, 560px);
+  background: var(--vscode-editorWidget-background, #252526);
+  border: 1px solid var(--palimtex-border);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.ptx-pdf-history-header,
+.ptx-pdf-history-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+}
+
+.ptx-pdf-history-header {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--palimtex-border);
+}
+
+.ptx-pdf-history-footer {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--palimtex-border);
+}
+
+.ptx-pdf-history-list {
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.ptx-pdf-history-empty {
+  padding: 12px 10px;
+  color: var(--palimtex-muted);
+}
+
+.ptx-pdf-history-date {
+  padding: 8px 10px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--palimtex-muted);
+}
+
+.ptx-pdf-history-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+
+.ptx-pdf-history-row:hover {
+  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
+}
+
+.ptx-pdf-history-row.current {
+  background: var(--vscode-list-activeSelectionBackground, rgba(14, 99, 156, 0.35));
+  color: var(--vscode-list-activeSelectionForeground, inherit);
+}
+
+.ptx-pdf-history-row.unavailable {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.ptx-pdf-history-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.ptx-pdf-history-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ptx-pdf-history-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--palimtex-border);
+  color: var(--palimtex-muted);
+}
+
+.ptx-pdf-history-badge.badge-latest {
+  background: var(--palimtex-accent);
+  color: var(--palimtex-accent-fg);
+  border-color: transparent;
+}
+
+.ptx-pdf-history-badge.badge-pinned,
+.ptx-pdf-history-badge.badge-protected {
+  color: var(--palimtex-fg);
+}
+
+.ptx-pdf-history-badge.badge-missing,
+.ptx-pdf-history-badge.badge-corrupt,
+.ptx-pdf-history-badge.badge-removed {
+  border-color: var(--vscode-inputValidation-errorBorder, #dc2626);
+}
+
+.ptx-pdf-history-notes {
+  font-size: 11px;
+  color: var(--palimtex-muted);
 }

@@ -38,6 +38,7 @@ import {
   viewportPxRectToPdfPt,
 } from './selection.js';
 import { createHostTransport } from './transport.js';
+import { describePdfVersionStatus, groupPdfBuildHistory } from './version-history.js';
 
 interface RenderedPageState {
   pageNumber: number;
@@ -132,6 +133,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   let currentBatches: RevisionBatch[] = [];
   let currentConflicts: BatchConflict[] = [];
   let activeFocusId: string | null = null;
+  let versionState: Extract<PdfHostToWebviewMessage, { type: 'pdf.versionState' }> | null = null;
   const renderedPages = new Map<number, RenderedPageState>();
 
   let pendingSelection: PendingSelectionState | null = null;
@@ -211,8 +213,14 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     transport.postMessage({ type: 'pdf.openExternal' });
   });
 
+  const historyBtn = document.createElement('button');
+  historyBtn.textContent = 'History';
+  historyBtn.title = 'Archived PDF builds for this mode';
+  historyBtn.style.display = 'none';
+
   toolbar.append(
     modeGroup,
+    historyBtn,
     toolGroup,
     zoomGroup,
     pageInfo,
@@ -232,6 +240,38 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     banner.style.display = 'none';
   });
   banner.append(bannerText, bannerClose);
+
+  // Version status: one primary banner for the displayed build (archived / outdated / missing).
+  const versionBanner = document.createElement('div');
+  versionBanner.className = 'ptx-pdf-version-banner';
+  const versionBannerText = document.createElement('span');
+  const versionBannerAction = document.createElement('button');
+  versionBanner.append(versionBannerText, versionBannerAction);
+
+  // Version history dropdown, grouped by UTC date.
+  const historyPanel = document.createElement('div');
+  historyPanel.className = 'ptx-pdf-history';
+  const historyHeader = document.createElement('div');
+  historyHeader.className = 'ptx-pdf-history-header';
+  const historyTitle = document.createElement('strong');
+  const historyClose = document.createElement('button');
+  historyClose.textContent = '×';
+  historyClose.title = 'Close';
+  historyHeader.append(historyTitle, historyClose);
+  const historyList = document.createElement('div');
+  historyList.className = 'ptx-pdf-history-list';
+  const historyFooter = document.createElement('div');
+  historyFooter.className = 'ptx-pdf-history-footer';
+  const historyLatestBtn = document.createElement('button');
+  historyLatestBtn.textContent = 'Open Latest';
+  const historyFolderBtn = document.createElement('button');
+  historyFolderBtn.textContent = 'Open Archive Folder';
+  const historyCleanupBtn = document.createElement('button');
+  historyCleanupBtn.textContent = 'Clean Up Old PDFs…';
+  historyCleanupBtn.title =
+    'Remove old archived PDFs; keeps latest, recent, pinned, and annotated builds';
+  historyFooter.append(historyLatestBtn, historyFolderBtn, historyCleanupBtn);
+  historyPanel.append(historyHeader, historyList, historyFooter);
 
   const workspace = document.createElement('div');
   workspace.className = 'ptx-pdf-workspace';
@@ -348,7 +388,121 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   });
   viewport.addEventListener('scroll', hideContextMenu);
 
-  shell.append(toolbar, banner, workspace, popover, contextMenu);
+  shell.append(toolbar, versionBanner, banner, workspace, popover, contextMenu, historyPanel);
+
+  function setHistoryOpen(open: boolean): void {
+    historyPanel.style.display = open ? 'flex' : 'none';
+    historyBtn.classList.toggle('active', open);
+    if (open) historyPanel.style.top = `${toolbar.offsetHeight + 4}px`;
+  }
+
+  function renderHistoryList(): void {
+    historyList.replaceChildren();
+    if (!versionState) return;
+    historyTitle.textContent = `${modeButtons.get(versionState.mode)?.textContent ?? 'PDF'} history`;
+    const groups = groupPdfBuildHistory(versionState.builds, new Date());
+    if (groups.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'ptx-pdf-history-empty';
+      empty.textContent =
+        'No archived builds for this mode yet. Successful compiles are archived here.';
+      historyList.appendChild(empty);
+    }
+    for (const group of groups) {
+      const heading = document.createElement('div');
+      heading.className = 'ptx-pdf-history-date';
+      heading.textContent = group.label;
+      historyList.appendChild(heading);
+      for (const row of group.rows) {
+        const item = document.createElement('div');
+        item.className = 'ptx-pdf-history-row';
+        item.classList.toggle('current', row.buildId === versionState.displayedBuildId);
+        item.classList.toggle('unavailable', !row.openable);
+        if (row.protectionTitle) item.title = row.protectionTitle;
+        const time = document.createElement('span');
+        time.className = 'ptx-pdf-history-time';
+        time.textContent = row.timeLabel;
+        const badges = document.createElement('span');
+        badges.className = 'ptx-pdf-history-badges';
+        for (const label of row.badges) {
+          const badge = document.createElement('span');
+          badge.className = `ptx-pdf-history-badge badge-${label.toLowerCase()}`;
+          badge.textContent = label;
+          badges.appendChild(badge);
+        }
+        const notes = document.createElement('span');
+        notes.className = 'ptx-pdf-history-notes';
+        notes.textContent = row.annotationLabel ?? '';
+        const pinBtn = document.createElement('button');
+        pinBtn.textContent = row.pinned ? 'Unpin' : 'Pin';
+        pinBtn.title = row.pinned
+          ? 'Allow cleanup to remove this build'
+          : 'Keep this build when cleaning up';
+        pinBtn.addEventListener('click', (event) => {
+          event.stopPropagation();
+          transport.postMessage({
+            type: 'pdf.pinBuild',
+            buildId: row.buildId,
+            pinned: !row.pinned,
+          });
+        });
+        // Pinning a removed or missing build protects nothing; still allow unpinning it.
+        pinBtn.style.visibility = row.openable || row.pinned ? 'visible' : 'hidden';
+        item.append(time, badges, notes, pinBtn);
+        if (row.openable) {
+          item.addEventListener('click', () => {
+            setHistoryOpen(false);
+            transport.postMessage({ type: 'pdf.openBuild', buildId: row.buildId });
+          });
+        }
+        historyList.appendChild(item);
+      }
+    }
+  }
+
+  function renderVersionState(): void {
+    const enabled = versionState?.enabled === true;
+    historyBtn.style.display = enabled ? '' : 'none';
+    if (!enabled || !versionState) {
+      setHistoryOpen(false);
+      versionBanner.style.display = 'none';
+      return;
+    }
+    const status =
+      versionState.status && versionState.status.buildId === versionState.displayedBuildId
+        ? describePdfVersionStatus(versionState.status)
+        : { tone: 'none' as const, message: '' };
+    versionBanner.className = `ptx-pdf-version-banner tone-${status.tone}`;
+    versionBanner.style.display = status.tone === 'none' ? 'none' : 'flex';
+    versionBannerText.textContent = status.message;
+    versionBannerAction.style.display = status.action ? '' : 'none';
+    versionBannerAction.textContent =
+      status.action === 'openLatest' ? 'Open Latest PDF' : 'Recompile PDF';
+    versionBannerAction.onclick = () => {
+      transport.postMessage(
+        status.action === 'openLatest' ? { type: 'pdf.openLatest' } : { type: 'pdf.refresh' },
+      );
+    };
+    const latest = versionState.builds.find((build) => build.isLatest);
+    historyLatestBtn.disabled =
+      versionState.followLatest && (!latest || latest.buildId === versionState.displayedBuildId);
+    renderHistoryList();
+  }
+
+  historyBtn.addEventListener('click', () => {
+    setHistoryOpen(historyPanel.style.display !== 'flex');
+  });
+  historyClose.addEventListener('click', () => setHistoryOpen(false));
+  historyLatestBtn.addEventListener('click', () => {
+    setHistoryOpen(false);
+    transport.postMessage({ type: 'pdf.openLatest' });
+  });
+  historyFolderBtn.addEventListener('click', () => {
+    transport.postMessage({ type: 'pdf.openArchiveFolder' });
+  });
+  historyCleanupBtn.addEventListener('click', () => {
+    transport.postMessage({ type: 'pdf.cleanupArchive' });
+  });
   mountEl.innerHTML = '';
   mountEl.appendChild(shell);
 
@@ -583,7 +737,9 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   window.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') {
-      if (pendingContextTarget) {
+      if (historyPanel.style.display === 'flex') {
+        setHistoryOpen(false);
+      } else if (pendingContextTarget) {
         hideContextMenu();
       } else if (pendingSelection) {
         hidePopover();
@@ -1524,6 +1680,9 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       syncToolbarState();
       renderPageOverlays();
       renderCardsRail();
+    } else if (msg.type === 'pdf.versionState') {
+      versionState = msg;
+      renderVersionState();
     } else if (msg.type === 'pdf.scrollTo') {
       scrollToPagePin(msg.page, msg.commentId ?? msg.revisionId);
     } else if (msg.type === 'pdf.compileStatus') {
