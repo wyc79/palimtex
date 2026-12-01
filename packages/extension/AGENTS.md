@@ -28,6 +28,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.openDocumentView: open a .tex file in Document View
 - palimtex.openRawSource: jump to the raw LaTeX source
 - palimtex.renderPdf: render the PDF
+- palimtex.redlineAgainst: Redline Against Earlier Version… (a document's current text against a stored version, past build, folder or .tex file; takes a file of the document and the earlier version as arguments)
 - palimtex.openPdfView: open PDF View
 - palimtex.importPdfAnnotations: import annotations from an external PDF
 - palimtex.runVerification: run deterministic verification

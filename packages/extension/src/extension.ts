@@ -95,6 +95,7 @@ import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import { commentLocateTarget } from './sidebar/model.js';
 import { reconcileExternalTextChange, sourceOpsToLineColEdits } from './workspace-bridge.js';
 import { DailyTextVersionScheduler } from './text-versions.js';
+import { chooseRedlineAgainst } from './redline-against.js';
 
 /** The name used when `palimtex.authorName` is empty: the OS username. */
 function fallbackAuthorName(): string {
@@ -1509,6 +1510,40 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!(await ensureInitialized(targetRoot))) return;
       await pdfManager.openOrCompileProjectPdf(targetRoot, 'proposed');
     }),
+    // A document's current text against an earlier version: the document of `uri` (else of the
+    // active file) and `against` (else chosen from a list).
+    vscode.commands.registerCommand(
+      'palimtex.redlineAgainst',
+      async (uri?: vscode.Uri, against?: unknown) => {
+        const fileUri =
+          uri?.scheme === 'file'
+            ? uri
+            : (vscode.window.activeTextEditor?.document.uri ??
+              (vscode.window.tabGroups?.activeTabGroup.activeTab?.input as { uri?: vscode.Uri })
+                ?.uri);
+        const targetRoot =
+          fileUri?.scheme === 'file'
+            ? resolveProjectRootForUri(fileUri)
+            : resolveActiveProjectRoot();
+        if (!targetRoot) {
+          void vscode.window.showWarningMessage('PalimTeX: Open a LaTeX workspace first.');
+          return;
+        }
+        if (!(await ensureInitialized(targetRoot))) return;
+        let chosen: Awaited<ReturnType<typeof chooseRedlineAgainst>>;
+        try {
+          chosen = await chooseRedlineAgainst(
+            targetRoot,
+            fileUri?.scheme === 'file' ? fileUri.fsPath : undefined,
+            typeof against === 'string' ? against : undefined,
+          );
+        } catch (error) {
+          void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
+          return;
+        }
+        if (chosen) await pdfManager.redlineAgainst(targetRoot, chosen, chosen.against);
+      },
+    ),
     vscode.commands.registerCommand('palimtex.importPdfAnnotations', async (uri?: vscode.Uri) => {
       const targetRoot = uri
         ? resolveProjectRootForUri(uri)

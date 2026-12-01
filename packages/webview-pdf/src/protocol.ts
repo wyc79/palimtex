@@ -49,6 +49,8 @@ export interface PdfHistoryBuild {
   annotationCount: number;
   /** A rebuilt stored text version: its day (or the start of its snapshot ID). */
   rebuiltFrom?: string;
+  /** A Redline against an earlier version: the label of what it compared with. */
+  against?: string;
 }
 
 /** Status of the build currently on screen. */
@@ -60,6 +62,8 @@ export interface PdfVersionStatus {
   artifactAvailability: PdfArtifactState;
   /** A rebuilt stored text version: its day (or the start of its snapshot ID). */
   rebuiltFrom?: string;
+  /** A Redline against an earlier version: the label of what it compared with. */
+  against?: string;
 }
 
 /** One daily text version of the displayed document, newest first, that History can rebuild. */
@@ -254,4 +258,9 @@ export type PdfWebviewToHostMessage =
   | { type: 'pdf.openArchiveFolder'; buildId?: string }
   | { type: 'pdf.cleanupArchive' }
   /** Rebuild this version: compile a daily text version as a recorded Original PDF. */
-  | { type: 'pdf.rebuildVersion'; snapshotId: string; date?: string };
+  | { type: 'pdf.rebuildVersion'; snapshotId: string; date?: string }
+  /**
+   * Redline against this version: the current Original text compared with a day's text version
+   * or a build (`against` is the day or the build ID, as `palimtex render --against` takes).
+   */
+  | { type: 'pdf.redlineAgainst'; against: string };

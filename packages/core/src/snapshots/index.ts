@@ -30,6 +30,10 @@ const NAVIGABLE_EXTENSIONS = new Set([
   '.cbx',
   '.lbx',
 ]);
+/** A text input of a document (TeX, bib, local styles): what a snapshot stores as text. */
+export function isTextInputFile(fileName: string): boolean {
+  return NAVIGABLE_EXTENSIONS.has(path.extname(fileName).toLowerCase());
+}
 const LOCAL_SUPPORT_EXTENSIONS = new Set([
   '.sty',
   '.cls',

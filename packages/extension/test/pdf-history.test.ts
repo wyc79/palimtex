@@ -994,3 +994,82 @@ describe('daily text versions in PDF View History (text versions A1)', () => {
     expect(vscodeState.errors).toEqual([]);
   });
 });
+
+describe('Redline against this version in PDF View History (B)', () => {
+  it('builds the Redline against a day or a build apart from the latest Redline, and shows it named', async () => {
+    const root = makeProject();
+    recordDailyTextVersions(root, { now: new Date(2026, 10, 20, 10, 0, 0) });
+    fs.writeFileSync(
+      path.join(root, 'main.tex'),
+      '\\documentclass{article}\n\\begin{document}\nNewer text.\n\\end{document}\n',
+    );
+    const latest = publish(root, 'canonical', '2026-11-29T09:00:00.000Z');
+    const runs: RenderPdfOptions[] = [];
+    const manager = makeManager(root, async (_projectRoot, opts) => {
+      runs.push(opts);
+      buildCounter += 1;
+      const pdfPath = path.join(root, 'compiled', `against-${buildCounter}.pdf`);
+      fs.writeFileSync(pdfPath, `%PDF-1.4\n% against ${buildCounter}\ntrailer\n<<>>\n%%EOF\n`);
+      const snapshot = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+      const build = publishPdfBuild(
+        root,
+        { kind: 'system', name: 'test' },
+        {
+          rootTex: 'main.tex',
+          buildType: 'redline',
+          compiledAt: new Date().toISOString(),
+          sourceSnapshotId: snapshot.manifest.snapshotId,
+          sourceStateHash: snapshot.inventory.sourceStateHash,
+          pdfPath,
+          against: opts.against!,
+        },
+      );
+      return { ...resultFor(root, build), isRedline: true, against: opts.against! };
+    });
+    await manager.openRenderedPdf(root, resultFor(root, latest));
+    const panel = vscodeState.panels[0]!;
+    await panel.send({ type: 'pdf.ready' });
+    const [version] = panel.last('pdf.versionState').textVersions!;
+
+    await panel.send({ type: 'pdf.redlineAgainst', against: '2026-11-20' });
+    expect(runs).toEqual([
+      expect.objectContaining({
+        mode: 'redline',
+        rootTex: 'main.tex',
+        against: {
+          kind: 'version',
+          label: '2026-11-20',
+          snapshotId: version!.snapshotId,
+          date: '2026-11-20',
+        },
+      }),
+    ]);
+    const against = [...readCurrentState(root).pdfBuilds.values()].find((b) => b.against)!;
+    const state = panel.last('pdf.versionState');
+    expect(state).toMatchObject({
+      mode: 'redline',
+      displayedBuildId: against.buildId,
+      followLatest: false,
+      status: { buildId: against.buildId, against: '2026-11-20' },
+    });
+    expect(state.builds.map((build) => [build.buildId, build.against])).toEqual([
+      [against.buildId, '2026-11-20'],
+    ]);
+    expect(panel.last('pdf.load').pdfUrl).toContain(against.artifacts.pdfRelPath);
+    expect(vscodeState.infos.at(-1)).toMatch(/every change since 2026-11-20/i);
+    // Not the Redline's latest result: a Redline mode switch builds the ordinary Redline.
+    expect(manager.buildManager.getLatestResult(root, 'redline')).toBeUndefined();
+
+    // A build row: its ID; one that cannot be compared with says why and builds nothing.
+    await panel.send({ type: 'pdf.redlineAgainst', against: latest.buildId });
+    expect(runs[1]?.against).toEqual({
+      kind: 'build',
+      label: latest.buildId,
+      buildId: latest.buildId,
+      snapshotId: latest.sourceSnapshotId,
+    });
+    await panel.send({ type: 'pdf.redlineAgainst', against: against.buildId });
+    expect(runs).toHaveLength(2);
+    expect(vscodeState.errors).toEqual([expect.stringMatching(/is a Redline/)]);
+  });
+});

@@ -40,6 +40,7 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
   - `palimtex versions list [--root <tex>]` lists each document's daily versions and build snapshots with day, snapshot ID, size and the figures that changed.
   - `palimtex render --from-version <YYYY-MM-DD | SRC-id> [--root <tex>]` compiles a stored version as an Original PDF. It is recorded with `rebuiltFrom` and never replaces the latest PDF; files the version did not store are taken from the project and listed in `version.currentFilesUsed`.
   - `palimtex pdf archive configure --text-days <n>` sets how many days daily versions are kept (default 365).
+  - `palimtex render --mode redline --against <YYYY-MM-DD | SRC-id | BLD-… | folder | file.tex | git:<ref>> [--root <tex>]` marks every change in the current Original text since that earlier version, one document per run (run it again with `--root` for the supplement). A folder is matched by the document's relative path, then its file name; `git:<ref>` is only read, in a git repository. The render folder gets `<base>_redline_vs_<label>.pdf` (`data.renderedCopyPath`) and the build records `against`. BibTeX reference lists are compared too (added and removed references marked); when they cannot be (biblatex, or a side without its `.bib`), `warningsSummary` says so.
 - **History & Progressive Context:**
   - `palimtex history search "<query>"` (includes rejected revisions by default; pass `--no-rejected` to exclude them)
   - `palimtex history get <id>`

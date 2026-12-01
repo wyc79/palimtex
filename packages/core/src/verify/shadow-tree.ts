@@ -74,6 +74,8 @@ export interface ShadowTreeOptions {
   skipAbsDirs?: readonly string[];
   /** The root document's own PDF at the top of the tree. */
   skipRootPdfName?: string;
+  /** Copy only the files this accepts, by name (e.g. an earlier copy's TeX files). */
+  keepFile?: (fileName: string) => boolean;
 }
 
 /** What a build copies from a compile folder (paths relative to it, native separators). */
@@ -121,6 +123,7 @@ function addEntry(
   if (relDir === '' && opts.skipRootPdfName && entry.name === opts.skipRootPdfName) {
     return undefined;
   }
+  if (opts.keepFile && !opts.keepFile(entry.name)) return undefined;
   listing.files.push(relPath);
   return undefined;
 }

@@ -10,6 +10,8 @@ export interface PdfHistoryRow {
   pinned: boolean;
   /** False when the archived PDF is missing, corrupt, or removed by cleanup. */
   openable: boolean;
+  /** What Redline against this version sends: an Original or Proposed build's ID. */
+  redlineAgainst?: string;
 }
 
 export interface PdfHistoryGroup {
@@ -53,6 +55,7 @@ function formatUtc(iso: string): string {
 function toRow(build: PdfHistoryBuild): PdfHistoryRow {
   const badges = [build.isLatest ? 'Latest' : 'Archived'];
   if (build.rebuiltFrom) badges.push('Rebuilt');
+  if (build.against) badges.push(`vs ${build.against}`);
   if (build.pinned) badges.push('Pinned');
   const relationships = build.protectedBy
     .map((kind) => RELATIONSHIP_PROTECTION[kind])
@@ -69,10 +72,11 @@ function toRow(build: PdfHistoryBuild): PdfHistoryRow {
           annotationLabel: plural(build.annotationCount, 'note'),
         }
       : {}),
-    ...(relationships.length > 0 || build.rebuiltFrom
+    ...(relationships.length > 0 || build.rebuiltFrom || build.against
       ? {
           protectionTitle: [
             build.rebuiltFrom ? `Rebuilt from the text version of ${build.rebuiltFrom}` : '',
+            build.against ? `Redline of the text against ${build.against}` : '',
             relationships.length > 0
               ? `Kept by cleanup because of linked ${relationships.join(', ')}`
               : '',
@@ -83,6 +87,10 @@ function toRow(build: PdfHistoryBuild): PdfHistoryRow {
       : {}),
     pinned: build.pinned,
     openable: build.availability === 'available',
+    // A Redline's text is itself a comparison: only Original and Proposed builds are compared with.
+    ...(build.buildType !== 'redline' && build.availability === 'available'
+      ? { redlineAgainst: build.buildId }
+      : {}),
   };
 }
 
@@ -148,6 +156,15 @@ export function describePdfVersionStatus(status: PdfVersionStatus): PdfVersionBa
       tone: 'error',
       message: `The PDF files for this build (${formatUtc(status.publishedAt)}) are ${status.artifactAvailability}; its history and notes are kept.`,
       action: status.isLatestForStream ? 'recompile' : 'openLatest',
+    };
+  }
+  if (status.against) {
+    return {
+      tone: 'info',
+      message:
+        `Redline of the text against ${status.against}, built ${formatUtc(status.publishedAt)}.` +
+        (status.matchesCurrentSource ? '' : ' The text has changed since.'),
+      ...(status.isLatestForStream ? {} : { action: 'openLatest' as const }),
     };
   }
   if (!status.isLatestForStream && status.rebuiltFrom) {

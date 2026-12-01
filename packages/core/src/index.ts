@@ -390,6 +390,11 @@ export {
 } from './verify/latex-runner.js';
 export { BuildCopyError, DEFAULT_COPY_STALL_MS } from './verify/shadow-tree.js';
 export {
+  redlineAgainstLabel,
+  resolveRedlineAgainst,
+  type RedlineAgainst,
+} from './verify/redline-against.js';
+export {
   buildScratchRoot,
   isCloudSyncedPath,
   listLeftoverBuildFolders,

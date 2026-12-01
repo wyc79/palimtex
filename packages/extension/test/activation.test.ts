@@ -11,7 +11,9 @@ import {
   listNativePdfNotes,
   makeOp,
   proposeRevisions,
+  listDailyTextVersions,
   readCurrentState,
+  recordDailyTextVersions,
   renderPdfAsync,
   setProjectRoots,
 } from '@palimtex/core';
@@ -43,6 +45,9 @@ const vscodeState = vi.hoisted(() => ({
   outputLines: [] as string[],
   /** OS dictation requests (the dictation module is replaced so none really starts). */
   dictations: 0,
+  /** Each quick pick's items, and the labels to choose in order (none left: dismissed). */
+  quickPicks: [] as Array<Array<{ label: string; description?: string }>>,
+  quickPickChoices: [] as string[],
 }));
 
 vi.mock('../src/dictation.js', () => ({
@@ -127,6 +132,11 @@ vi.mock('vscode', () => {
       return undefined;
     },
     showInputBox: async () => undefined,
+    showQuickPick: async (items: Array<{ label: string; description?: string }>) => {
+      vscodeState.quickPicks.push(items);
+      const choice = vscodeState.quickPickChoices.shift();
+      return items.find((item) => item.label === choice);
+    },
     showOpenDialog: async () => undefined,
     showTextDocument: async (document: { uri: { fsPath: string } }, column: unknown) => {
       const shown: (typeof vscodeState.shownDocuments)[number] = {
@@ -378,6 +388,8 @@ beforeEach(() => {
   vscodeState.progress.length = 0;
   vscodeState.outputLines.length = 0;
   vscodeState.dictations = 0;
+  vscodeState.quickPicks.length = 0;
+  vscodeState.quickPickChoices.length = 0;
 });
 
 afterEach(() => {
@@ -1016,6 +1028,68 @@ describe('Jump to Raw LaTeX Source from the Command Palette', () => {
     expect(vscodeState.executedWith).toContainEqual({
       id: 'vscode.openWith',
       args: [mainPath, 'default'],
+    });
+  });
+});
+
+describe('PalimTeX: Redline Against Earlier Version… (B)', () => {
+  it("compares a document's current text with a version picked from the list, or with the copy passed to it", async () => {
+    const root = makeWorkspace();
+    const doc = (body: string) =>
+      `\\documentclass{article}\n\\begin{document}\n${body}\n\\end{document}\n`;
+    fs.writeFileSync(path.join(root, 'main.tex'), doc('Main text.'));
+    fs.mkdirSync(path.join(root, 'supp'));
+    fs.writeFileSync(path.join(root, 'supp', 'supplement.tex'), doc('Supplement.'));
+    initProject(root, { rootTex: 'main.tex' });
+    setProjectRoots(root, [
+      { path: 'main.tex', role: 'main' },
+      { path: 'supp/supplement.tex', role: 'supplement' },
+    ]);
+    recordDailyTextVersions(root, { now: new Date(2026, 10, 20, 10, 0, 0) });
+    const sent = path.join(root, 'as-sent');
+    fs.mkdirSync(sent);
+    fs.writeFileSync(path.join(sent, 'supplement.tex'), doc('Supplement as sent.'));
+    vscodeState.workspaceRoot = root;
+    activate(makeContext(root));
+    const redlineAgainst = vscodeState.commands.get('palimtex.redlineAgainst')!;
+    const renders = () =>
+      vi
+        .mocked(renderPdfAsync)
+        .mock.calls.filter(([, opts]) => opts?.mode === 'redline')
+        .map(([, opts]) => opts);
+
+    // From the palette with no file open: which document, then which earlier version.
+    vscodeState.quickPickChoices.push('supp/supplement.tex', '2026-11-20');
+    await redlineAgainst();
+    expect(vscodeState.quickPicks[1]!.map((item) => [item.label, item.description])).toEqual([
+      ['2026-11-20', 'Daily text version'],
+      ['Choose folder or file…', 'An earlier copy: its folder or its .tex file'],
+    ]);
+    const [supplementVersion] = listDailyTextVersions(root, 'supp/supplement.tex');
+    expect(renders()).toEqual([
+      expect.objectContaining({
+        compileRoot: path.join(root, 'supp'),
+        rootTex: 'supplement.tex',
+        against: {
+          kind: 'version',
+          label: '2026-11-20',
+          snapshotId: supplementVersion!.snapshotId,
+          date: '2026-11-20',
+        },
+      }),
+    ]);
+
+    // Dismissed: nothing is built.
+    await redlineAgainst();
+    expect(renders()).toHaveLength(1);
+
+    // With a file of the document and the earlier copy passed (no list shown).
+    const shown = vscodeState.quickPicks.length;
+    await redlineAgainst(vscode.Uri.file(path.join(root, 'supp', 'supplement.tex')), sent);
+    expect(vscodeState.quickPicks).toHaveLength(shown);
+    expect(renders()[1]).toMatchObject({
+      rootTex: 'supplement.tex',
+      against: { kind: 'path', label: 'as-sent', path: sent },
     });
   });
 });

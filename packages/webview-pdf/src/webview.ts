@@ -524,6 +524,19 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   shell.append(toolbar, versionBanner, banner, workspace, popover, contextMenu, historyPanel);
 
+  /** Redline against this version: the current Original text compared with this one. */
+  function redlineAgainstButton(against: string, title: string): HTMLButtonElement {
+    const vs = document.createElement('button');
+    vs.textContent = 'Redline against this version';
+    vs.title = title;
+    vs.addEventListener('click', (event) => {
+      event.stopPropagation();
+      setHistoryOpen(false);
+      transport.postMessage({ type: 'pdf.redlineAgainst', against });
+    });
+    return vs;
+  }
+
   function setHistoryOpen(open: boolean): void {
     historyPanel.style.display = open ? 'flex' : 'none';
     historyBtn.classList.toggle('active', open);
@@ -560,7 +573,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         badges.className = 'ptx-pdf-history-badges';
         for (const label of row.badges) {
           const badge = document.createElement('span');
-          badge.className = `ptx-pdf-history-badge badge-${label.toLowerCase()}`;
+          badge.className = `ptx-pdf-history-badge badge-${label.toLowerCase().split(' ')[0]}`;
           badge.textContent = label;
           badges.appendChild(badge);
         }
@@ -582,7 +595,16 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         });
         // Pinning a removed or missing build protects nothing; still allow unpinning it.
         pinBtn.style.visibility = row.openable || row.pinned ? 'visible' : 'hidden';
-        item.append(time, badges, notes, pinBtn);
+        item.append(time, badges, notes);
+        if (row.redlineAgainst) {
+          item.append(
+            redlineAgainstButton(
+              row.redlineAgainst,
+              'Mark every change in the current text since this build (Redline PDF)',
+            ),
+          );
+        }
+        item.append(pinBtn);
         if (row.openable) {
           item.addEventListener('click', () => {
             setHistoryOpen(false);
@@ -621,7 +643,14 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           date: version.date,
         });
       });
-      item.append(day, rebuild);
+      item.append(
+        day,
+        rebuild,
+        redlineAgainstButton(
+          version.date,
+          `Mark every change in the current text since the text version of ${version.date} (Redline PDF)`,
+        ),
+      );
       historyList.appendChild(item);
     }
   }
