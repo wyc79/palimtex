@@ -252,7 +252,7 @@ describe('PalimTeX Settings page', () => {
     await send({ type: 'settings.archive', key: 'recentBuilds', value: 3 });
     expect(ensureProjectIdentity(dir).retention!.recentBuilds).toBe(3);
     await send({ type: 'settings.archive', key: 'dailyCanonicalDays', value: -1 });
-    expect(state().error).toMatch(/non-negative/i);
+    expect(state().error).toMatch(/whole number/i);
     expect(ensureProjectIdentity(dir).retention!.dailyCanonicalDays).toBe(30);
     expect(state().archive.cleanup).toBe('manual');
   });

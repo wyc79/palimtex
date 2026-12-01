@@ -19,7 +19,7 @@ const ROLE_OPTIONS: Array<[DocumentRoleChoice, string]> = [
 ];
 const HISTORY_OPTIONS: Array<[PdfHistoryChoice, string]> = [
   ['archive', 'Keep versions'],
-  ['latest-only', 'Latest PDF only'],
+  ['latest-only', 'Latest only'],
 ];
 
 function formatBytes(bytes: number): string {
@@ -82,7 +82,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
   const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : undefined;
   const send = (msg: SettingsWebviewToHostMessage) => vscode?.postMessage(msg);
 
-  const documentsSection = (state: SettingsState): HTMLElement => {
+  const documentsGroup = (state: SettingsState): HTMLElement => {
     const body = el('tbody');
     for (const doc of state.documents) {
       const name = el('td', { className: 'ptx-path' }, el('code', { textContent: doc.path }));
@@ -90,19 +90,19 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         name.append(
           el('span', {
             className: 'ptx-badge',
-            textContent: 'primary',
-            title: 'Built by default when a command does not name a document',
+            textContent: 'default',
+            title: 'Used when a command does not name a document',
           }),
         );
       }
       if (doc.note) name.append(el('div', { className: 'ptx-hint', textContent: doc.note }));
-      const history = select(HISTORY_OPTIONS, doc.history, `PDF history for ${doc.path}`, (value) =>
+      const history = select(HISTORY_OPTIONS, doc.history, `PDF history of ${doc.path}`, (value) =>
         send({ type: 'settings.documentHistory', path: doc.path, history: value }),
       );
       history.disabled = doc.role === 'none';
       const bib = el('td', { className: 'ptx-bib' });
       if (doc.bib.length > 0) bib.append(el('div', { textContent: doc.bib.join(', ') }));
-      const connect = el('button', { type: 'button', textContent: 'Connect .bib…' });
+      const connect = el('button', { type: 'button', textContent: 'Add .bib…' });
       connect.disabled = doc.role === 'none';
       connect.addEventListener('click', () =>
         send({ type: 'settings.connectBib', path: doc.path }),
@@ -132,7 +132,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       el('p', {
         className: 'ptx-hint',
         textContent:
-          'Each main or supplementary document builds its own PDF with its own history. A supplement differs in one way: typed numbers like "Supplementary Figure S3" in a main document are checked against it.',
+          'Each tracked document builds its own PDF and history. Supplementary: references such as "Figure S3" in Main documents are checked against it.',
       }),
       el(
         'table',
@@ -143,7 +143,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
           el(
             'tr',
             {},
-            ...['File', 'Role', 'PDF history', 'Bibliography'].map((h) =>
+            ...['File', 'Role', 'PDF History', 'Bibliography'].map((h) =>
               el('th', { textContent: h }),
             ),
           ),
@@ -153,7 +153,24 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     );
   };
 
-  const archiveSection = (state: SettingsState): HTMLElement => {
+  const outputGroup = (state: SettingsState): HTMLElement => {
+    const change = el('button', { type: 'button', textContent: 'Change…' });
+    change.addEventListener('click', () => send({ type: 'settings.changeRenderFolder' }));
+    return el(
+      'div',
+      {},
+      el('h3', { textContent: 'Output' }),
+      el(
+        'div',
+        { className: 'ptx-row' },
+        el('span', { className: 'ptx-key', textContent: 'Render folder' }),
+        el('code', { textContent: state.renderDir }),
+        change,
+      ),
+    );
+  };
+
+  const archiveGroup = (state: SettingsState): HTMLElement => {
     const { archive } = state;
     const number = (key: 'recentBuilds' | 'dailyCanonicalDays', value: number) => {
       const input = el('input', { type: 'number', min: '0', step: '1', value: String(value) });
@@ -162,34 +179,35 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       );
       return input;
     };
-    const cleanUp = el('button', { type: 'button', textContent: 'Clean up now' });
+    const cleanUp = el('button', { type: 'button', textContent: 'Clean Up Now' });
     cleanUp.disabled = archive.removableBuilds === 0;
     cleanUp.addEventListener('click', () => send({ type: 'settings.cleanUpNow' }));
     return el(
       'div',
       {},
-      el('h3', { textContent: 'PDF archive' }),
+      el('h3', { textContent: 'PDF Archive' }),
       field(
-        'Recent versions kept per document',
+        'Versions to keep',
         number('recentBuilds', archive.recentBuilds),
-        'Rebuilds of identical text count as one version.',
+        'Per document. Identical rebuilds count once.',
       ),
       field(
-        'Days with one Original PDF kept per day',
+        'Daily snapshots (days)',
         number('dailyCanonicalDays', archive.dailyCanonicalDays),
+        'Keeps one Original PDF per day for this many days.',
       ),
       field(
-        'Remove old PDFs',
+        'Cleanup',
         select(
           [
-            ['automatic', 'Automatically after each render'],
-            ['manual', 'Only when I click Clean up'],
+            ['automatic', 'Automatic (after each render)'],
+            ['manual', 'Manual'],
           ],
           archive.cleanup,
-          'Remove old PDFs',
+          'Cleanup',
           (value) => send({ type: 'settings.archive', key: 'cleanup', value }),
         ),
-        'Always kept: the latest build, the versions above, pinned builds, builds open in a viewer, and builds linked to comments or suggestions.',
+        'Never removed: the latest PDF, pinned PDFs, PDFs open in a viewer, and PDFs linked to comments or suggestions.',
       ),
       el(
         'div',
@@ -197,17 +215,42 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         el('span', {
           className: 'ptx-stats',
           textContent:
-            `${archive.keptBuilds} archived PDF(s), ${formatBytes(archive.keptBytes)}` +
+            `${archive.keptBuilds} PDF${archive.keptBuilds === 1 ? '' : 's'} · ${formatBytes(archive.keptBytes)}` +
             (archive.removableBuilds > 0
-              ? ` · ${archive.removableBuilds} can be removed (${formatBytes(archive.removableBytes)})`
-              : ' · nothing to remove'),
+              ? ` · ${archive.removableBuilds} removable (${formatBytes(archive.removableBytes)})`
+              : ' · none removable'),
         }),
         cleanUp,
       ),
     );
   };
 
-  const personalSection = (state: SettingsState): HTMLElement => {
+  const fixedGroup = (state: SettingsState): HTMLElement =>
+    el(
+      'div',
+      {},
+      el('h3', { textContent: 'Set at Project Creation' }),
+      el(
+        'div',
+        { className: 'ptx-row' },
+        el('span', { className: 'ptx-key', textContent: 'History storage' }),
+        el('span', {
+          textContent:
+            state.fixed.historyMode === 'per-user' ? 'Per-user files' : 'Single shared file',
+        }),
+      ),
+      el(
+        'div',
+        { className: 'ptx-row' },
+        el('span', { className: 'ptx-key', textContent: 'Git' }),
+        el('span', {
+          textContent:
+            state.fixed.gitPolicy === 'ignore-all' ? 'palimtex/ ignored' : 'History tracked',
+        }),
+      ),
+    );
+
+  const userSection = (state: SettingsState): HTMLElement => {
     const { personal } = state;
     const name = el('input', {
       type: 'text',
@@ -229,46 +272,44 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     return el(
       'section',
       {},
-      el('h2', { textContent: 'You, on this computer' }),
-      el('p', {
-        className: 'ptx-hint',
-        textContent: 'Your VS Code settings. They are not saved in the project.',
-      }),
+      el('h2', { textContent: 'User Settings' }),
+      el('p', { className: 'ptx-hint', textContent: 'Not saved to the project folder.' }),
       field(
-        'Your name on comments and suggestions',
+        'Author name',
         name,
-        `Empty: "${personal.authorFallback}" is used.`,
+        `Shown on your comments and suggestions. Default: ${personal.authorFallback}`,
       ),
       field(
-        'Open rendered PDFs in',
+        'PDF viewer',
         select(
           [
             ['builtin', 'PalimTeX PDF View'],
-            ['external', 'Your system PDF viewer'],
+            ['external', 'System default'],
           ],
           personal.pdfOpenMode,
-          'Open rendered PDFs in',
+          'PDF viewer',
           (value) => send({ type: 'settings.personal', key: 'pdfOpenMode', value }),
         ),
       ),
       toggle(
-        'Refresh the Proposed PDF when suggestions change',
+        'Auto-refresh Proposed PDF',
         checkbox('autoRefreshProposedPdf', personal.autoRefreshProposedPdf),
+        'Rebuilds the Proposed PDF when suggestions change.',
       ),
       toggle(
-        'Allow shell escape in LaTeX Workshop recipes',
+        'Allow shell escape',
         checkbox('allowShellEscape', personal.allowShellEscape),
-        'Lets LaTeX run programs. Only applies in trusted workspaces.',
+        'LaTeX Workshop recipes in trusted workspaces only. Lets LaTeX run external programs.',
       ),
       field(
-        'History storage for projects you set up',
+        'History storage for new projects',
         select(
           [
-            ['per-user', 'One file per person (for Google Drive, Box, Git)'],
-            ['single', 'One shared file'],
+            ['per-user', 'Per-user files (Google Drive, Box, Git)'],
+            ['single', 'Single shared file'],
           ],
           personal.historyMode,
-          'History storage for projects you set up',
+          'History storage for new projects',
           (value) => send({ type: 'settings.personal', key: 'historyMode', value }),
         ),
       ),
@@ -277,37 +318,26 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
   };
 
   const render = (state: SettingsState) => {
-    const changeFolder = el('button', { type: 'button', textContent: 'Change…' });
-    changeFolder.addEventListener('click', () => send({ type: 'settings.changeRenderFolder' }));
     mountEl.replaceChildren(
       el('h1', { textContent: `PalimTeX Settings · ${state.projectName}` }),
+      el('p', { className: 'ptx-hint', textContent: 'Changes apply immediately.' }),
       ...(state.error ? [el('div', { className: 'ptx-error', textContent: state.error })] : []),
       ...(state.notice ? [el('div', { className: 'ptx-notice', textContent: state.notice })] : []),
       el(
         'section',
         {},
-        el('h2', { textContent: 'This project' }),
+        el('h2', { textContent: 'Project Settings' }),
         el('p', {
           className: 'ptx-hint',
           textContent:
-            'Saved in palimtex/config.json, so the CLI, agents and collaborators use them too. Changes save at once.',
+            'Saved to palimtex/config.json. Shared with collaborators, agents and the CLI.',
         }),
-        documentsSection(state),
-        el('h3', { textContent: 'Rendered PDFs' }),
-        el(
-          'div',
-          { className: 'ptx-row' },
-          el('span', {}, 'Render folder: ', el('code', { textContent: state.renderDir })),
-          changeFolder,
-        ),
-        archiveSection(state),
-        el('h3', { textContent: 'Set when the project was created' }),
-        el('div', {
-          className: 'ptx-fixed',
-          textContent: `History storage: ${state.fixed.historyMode === 'per-user' ? 'one file per person' : 'one shared file'} · Git: ${state.fixed.gitPolicy === 'ignore-all' ? 'palimtex/ ignored' : 'history tracked'}`,
-        }),
+        documentsGroup(state),
+        outputGroup(state),
+        archiveGroup(state),
+        fixedGroup(state),
       ),
-      personalSection(state),
+      userSection(state),
     );
   };
 
@@ -315,7 +345,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     const msg = event.data as SettingsHostToWebviewMessage | undefined;
     if (msg?.type === 'settings.state') render(msg.state);
   });
-  mountEl.replaceChildren(el('p', { className: 'ptx-hint', textContent: 'Loading settings…' }));
+  mountEl.replaceChildren(el('p', { className: 'ptx-hint', textContent: 'Loading…' }));
   send({ type: 'settings.ready' });
 }
 

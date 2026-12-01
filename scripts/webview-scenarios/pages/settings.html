@@ -88,7 +88,7 @@
               .join(',') === 'main,none,supplement',
             'current roles',
           );
-          check(rows()[0].textContent.includes('primary'), 'primary badge');
+          check(rows()[0].textContent.includes('default'), 'default badge');
           check(rows()[1].textContent.includes('backup or archive folder'), 'why untracked');
         },
       );
@@ -106,7 +106,7 @@
           );
           const history = rows()[1].querySelector('select[aria-label^="PDF history"]');
           check(history.disabled, 'history should be disabled for an untracked file');
-          check(button(rows()[1], 'Connect .bib…').disabled, 'connect should be disabled');
+          check(button(rows()[1], 'Add .bib…').disabled, 'connect should be disabled');
           const suppHistory = rows()[2].querySelector('select[aria-label^="PDF history"]');
           check(suppHistory.value === 'latest-only', suppHistory.value);
           change(suppHistory, 'archive');
@@ -123,7 +123,7 @@
         async () => {
           clearPosted();
           show(baseState());
-          const mode = app.querySelector('select[aria-label="Remove old PDFs"]');
+          const mode = app.querySelector('select[aria-label="Cleanup"]');
           check(mode.value === 'automatic', mode.value);
           change(mode, 'manual');
           const recent = app.querySelector('input[type="number"]');
@@ -133,15 +133,15 @@
             .join(',');
           check(sent === 'cleanup=manual,recentBuilds=4', sent);
           check(
-            button(app, 'Clean up now').disabled,
+            button(app, 'Clean Up Now').disabled,
             'nothing to remove: button should be disabled',
           );
           const state = baseState();
           state.archive.removableBuilds = 2;
           state.archive.removableBytes = 2_800_000;
           show(state);
-          check(app.textContent.includes('2 can be removed (2.7 MB)'), 'removable summary');
-          button(app, 'Clean up now').click();
+          check(app.textContent.includes('2 removable (2.7 MB)'), 'removable summary');
+          button(app, 'Clean Up Now').click();
           check(posted('settings.cleanUpNow').length === 1, 'clean up message');
         },
       );
@@ -166,7 +166,7 @@
             app.querySelector('.ptx-error')?.textContent === 'Keep at least one main document.',
             'error strip',
           );
-          show({ ...baseState(), notice: 'Removed 2 archived PDF build(s).' });
+          show({ ...baseState(), notice: 'Removed 2 PDFs (2.7 MB).' });
           check(
             !app.querySelector('.ptx-error') && app.querySelector('.ptx-notice'),
             'notice replaces error',
