@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -25,6 +25,11 @@ export interface LatexCompileOptions {
   allowEngineFallback: boolean;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  /**
+   * Async only: each program run as it starts: latexmk's rules (`Run number 2 of rule
+   * 'pdflatex'` gives `{ tool: 'pdflatex', pass: 2 }`) or a fallback engine or bibtex pass.
+   */
+  onRun?: (run: { tool: string; pass: number }) => void;
 }
 
 export interface LatexCompileResult {
@@ -113,51 +118,93 @@ export function runLatexCompileSync(options: LatexCompileOptions): LatexCompileR
   return { exitCode: pass.exitCode, output: outputs.join(''), usedFallback: true };
 }
 
+/** How long a cancelled build's programs get to exit after SIGTERM before SIGKILL. */
+const KILL_GRACE_MS = 3000;
+
+/**
+ * Stop a program and every program it started (latexmk runs pdflatex, bibtex, …). On POSIX the
+ * child leads its own process group; on Windows `taskkill /T` walks the tree.
+ */
+function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.pid === undefined) return;
+  try {
+    if (process.platform === 'win32') {
+      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+    } else {
+      process.kill(-child.pid, signal);
+    }
+  } catch {
+    // Already gone.
+  }
+}
+
+const RULE_RUN_RE = /Run number (\d+) of rule '([^']+)'/g;
+
 function runCommandAsync(
   cwd: string,
   spec: LatexCommandSpec,
   env?: NodeJS.ProcessEnv,
   signal?: AbortSignal,
+  onRun?: LatexCompileOptions['onRun'],
 ): Promise<{ exitCode: number; output: string; cancelled?: boolean }> {
   if (signal?.aborted) {
     return Promise.resolve({ exitCode: 1, output: 'Build cancelled.', cancelled: true });
   }
   return new Promise((resolve) => {
-    const child = spawn(spec.command, spec.args, { cwd, ...(env ? { env } : {}) });
+    const child = spawn(spec.command, spec.args, {
+      cwd,
+      ...(env ? { env } : {}),
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    });
     let output = '';
+    let pendingLine = '';
+    let cancelled = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
-    const finish = (exitCode: number, cancelled = false) => {
+    const finish = (exitCode: number) => {
       if (settled) return;
       settled = true;
+      clearTimeout(killTimer);
       signal?.removeEventListener('abort', onAbort);
       resolve({ exitCode, output, ...(cancelled ? { cancelled: true } : {}) });
     };
+    // Settle only once the programs have exited, so nothing writes into a removed folder.
     const onAbort = () => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // The process may have exited between the signal and kill.
-      }
+      cancelled = true;
       output = `${output}\nBuild cancelled.`;
-      finish(1, true);
+      killProcessTree(child, 'SIGTERM');
+      killTimer = setTimeout(() => killProcessTree(child, 'SIGKILL'), KILL_GRACE_MS);
     };
     signal?.addEventListener('abort', onAbort, { once: true });
-    child.stdout.on('data', (chunk: Buffer) => {
-      output = `${output}${chunk.toString('utf8')}`.slice(-32_000);
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      output = `${output}${chunk.toString('utf8')}`.slice(-32_000);
-    });
+    const collect = (chunk: Buffer) => {
+      const text = chunk.toString('utf8');
+      output = `${output}${text}`.slice(-32_000);
+      if (!onRun) return;
+      const lines = `${pendingLine}${text}`.split('\n');
+      pendingLine = lines.pop() ?? '';
+      for (const match of lines.join('\n').matchAll(RULE_RUN_RE)) {
+        onRun({ tool: match[2]!.split(' ')[0]!, pass: Number(match[1]) });
+      }
+    };
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
     child.on('error', (error) => {
       output = `${output}\n${error.message}`;
       finish(1);
     });
-    child.on('close', (code) => finish(code ?? 1));
+    child.on('close', (code) => finish(cancelled ? 1 : (code ?? 1)));
   });
 }
 
 export async function runLatexCompile(options: LatexCompileOptions): Promise<LatexCompileResult> {
-  const primary = await runCommandAsync(options.cwd, options.primary, options.env, options.signal);
+  const primary = await runCommandAsync(
+    options.cwd,
+    options.primary,
+    options.env,
+    options.signal,
+    options.onRun,
+  );
   const pdfPath = path.join(options.cwd, `${options.baseName}.pdf`);
   if (primary.cancelled) return { ...primary, usedFallback: false };
   if (primary.exitCode === 0 && fs.existsSync(pdfPath)) {
@@ -169,6 +216,8 @@ export async function runLatexCompile(options: LatexCompileOptions): Promise<Lat
 
   const direct = options.directEngine ?? { command: options.engine };
   const outputs = [primary.output, `\n--- ${options.engine} fallback ---\n`];
+  let passes = 1;
+  options.onRun?.({ tool: options.engine, pass: passes });
   let pass = await runCommandAsync(
     options.cwd,
     { command: direct.command, args: directEngineArgs(direct, options.targetTex) },
@@ -188,6 +237,7 @@ export async function runLatexCompile(options: LatexCompileOptions): Promise<Lat
     fs.existsSync(auxPath) && /\\bibdata\s*\{/.test(fs.readFileSync(auxPath, 'utf8'));
   if (needsBibtex) {
     const bibtex = options.bibtex ?? { command: 'bibtex' };
+    options.onRun?.({ tool: 'bibtex', pass: 1 });
     const bibResult = await runCommandAsync(
       options.cwd,
       { command: bibtex.command, args: [...(bibtex.argsPrefix ?? []), options.baseName] },
@@ -202,6 +252,8 @@ export async function runLatexCompile(options: LatexCompileOptions): Promise<Lat
 
   const remainingPasses = needsBibtex ? 2 : 1;
   for (let i = 0; i < remainingPasses; i += 1) {
+    passes += 1;
+    options.onRun?.({ tool: options.engine, pass: passes });
     pass = await runCommandAsync(
       options.cwd,
       { command: direct.command, args: directEngineArgs(direct, options.targetTex) },

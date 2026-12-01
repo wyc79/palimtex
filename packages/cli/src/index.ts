@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
 import {
+  BuildCopyError,
   EXIT_CODES,
   EventLogError,
   type ExitCode,
@@ -293,7 +294,8 @@ function mapError(err: unknown): { code: string; message: string; exitCode: Exit
     err instanceof SessionError ||
     err instanceof OpError ||
     err instanceof LockError ||
-    err instanceof EventLogError
+    err instanceof EventLogError ||
+    err instanceof BuildCopyError
   ) {
     return { code: err.code, message: err.message, exitCode: err.exitCode };
   }

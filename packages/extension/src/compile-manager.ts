@@ -255,15 +255,13 @@ export class ShadowBuildManager {
 
     const ctrl = new AbortController();
     this.controllers.set(k, ctrl);
+    // A caller's signal (Cancel on the progress notification) stops this build too.
+    if (opts.signal?.aborted) ctrl.abort();
+    opts.signal?.addEventListener('abort', () => ctrl.abort(), { once: true });
     listener?.onStart?.({ projectRoot, mode });
 
     try {
-      const res = await this.runner(projectRoot, {
-        ...opts,
-        mode,
-        persistShadowDir: opts.persistShadowDir ?? true,
-        signal: ctrl.signal,
-      });
+      const res = await this.runner(projectRoot, { ...opts, mode, signal: ctrl.signal });
       if (this.controllers.get(k) === ctrl) {
         this.controllers.delete(k);
       }

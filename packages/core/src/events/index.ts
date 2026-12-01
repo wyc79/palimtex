@@ -146,7 +146,8 @@ export interface ProjectedState {
   counters: ProjectedCounters;
 }
 
-function isProcessAlive(pid: number): boolean {
+/** Whether a process with this id runs on this machine (EPERM: it runs as another user). */
+export function isProcessAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);

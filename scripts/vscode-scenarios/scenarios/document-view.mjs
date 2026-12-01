@@ -1,7 +1,8 @@
 /**
- * Document View: the custom editor opens a .tex file and shows its text; edits made in the same
- * file while it is open are checked against pending suggestions (a live edit over one marks it
- * conflicting in the event log, an edit elsewhere leaves it pending).
+ * Document View: the custom editor opens a .tex file and shows its text; Jump to Raw LaTeX Source
+ * from the Command Palette opens that file in the text editor; edits made in the same file while
+ * it is open are checked against pending suggestions (a live edit over one marks it conflicting in
+ * the event log, an edit elsewhere leaves it pending).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -40,6 +41,19 @@ scenario(
     const tab = customEditorTab(DOCUMENT_VIEW, intro);
     check(tab.isActive, 'the Document View tab is not the active tab');
     check(!textEditorTab(intro), 'a text editor opened instead of, or as well as, Document View');
+  },
+);
+
+scenario(
+  'document view: Jump to Raw LaTeX Source from the Command Palette opens the file Document View shows',
+  async () => {
+    const root = setUpProject('basic-paper');
+    const intro = path.join(root, 'sections', 'introduction.tex');
+    await openDocumentView(intro, 'Collaborative academic writing');
+    check(!vscode.window.activeTextEditor, 'a text editor is active next to Document View');
+    // As from the Command Palette: no file argument.
+    await vscode.commands.executeCommand('palimtex.openRawSource');
+    await waitFor('the text editor on the file', () => textEditorTab(intro)?.isActive);
   },
 );
 

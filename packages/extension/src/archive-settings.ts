@@ -53,6 +53,8 @@ interface CleanupWords {
     retention: ArchiveRetentionSettings,
   ) => { message: string; detail: string };
   removed: (count: number, size: string, skipped: number) => string;
+  /** Scratch folders builds left behind (removed with the archived PDFs, or alone). */
+  removedFolders: (folders: string) => string;
 }
 
 /** Each surface words the same cleanup its own way; both report builds kept meanwhile. */
@@ -72,6 +74,7 @@ const CLEANUP_WORDS: Record<ArchiveCleanupSurface, CleanupWords> = {
     removed: (count, size, skipped) =>
       `PalimTeX removed ${count} archived PDF build(s) (${size}).` +
       (skipped > 0 ? ` ${skipped} became protected meanwhile and were kept.` : ''),
+    removedFolders: (folders) => `PalimTeX removed ${folders}.`,
   },
   settings: {
     nothing: () => 'Nothing to remove.',
@@ -83,6 +86,7 @@ const CLEANUP_WORDS: Record<ArchiveCleanupSurface, CleanupWords> = {
     removed: (count, size, skipped) =>
       `Removed ${plural(count, 'PDF')} (${size}).` +
       (skipped > 0 ? ` Kept ${plural(skipped, 'PDF')} that became protected meanwhile.` : ''),
+    removedFolders: (folders) => `Removed ${folders}.`,
   },
 };
 
@@ -99,27 +103,46 @@ export async function cleanUpArchiveNow(
   const words = CLEANUP_WORDS[surface];
   const retention = syncArchiveSettings(projectRoot);
   const plan = planPdfArchiveCleanup(projectRoot);
-  if (plan.eligibleBuilds.length === 0) {
+  const leftovers = plan.leftoverWorkFolders.length;
+  if (plan.eligibleBuilds.length === 0 && leftovers === 0) {
     return { notice: words.nothing(plan.builds.length), cleaned: false };
   }
-  const prompt = words.confirm(
-    plan.eligibleBuilds.length,
-    formatBytes(plan.eligibleBytes),
-    retention,
-  );
+  const folders = (count: number, bytes: number) =>
+    `${plural(count, 'leftover build folder')} (${formatBytes(bytes)})`;
+  const leftoverWhat =
+    'copies of the project that builds which stopped left in palimtex/build/work or the system temp folder.';
+  const prompt =
+    plan.eligibleBuilds.length > 0
+      ? words.confirm(plan.eligibleBuilds.length, formatBytes(plan.eligibleBytes), retention)
+      : {
+          message: `Remove ${folders(leftovers, plan.leftoverWorkBytes)}?`,
+          detail: `They are ${leftoverWhat}`,
+        };
+  const detail =
+    plan.eligibleBuilds.length > 0 && leftovers > 0
+      ? `${prompt.detail} Also removes ${folders(leftovers, plan.leftoverWorkBytes)}: ${leftoverWhat}`
+      : prompt.detail;
   const choice = await vscode.window.showWarningMessage(
     prompt.message,
-    { modal: true, detail: prompt.detail },
+    { modal: true, detail },
     'Remove',
   );
   if (choice !== 'Remove') return undefined;
   const result = cleanupPdfArchive(projectRoot, actor);
+  const notices = [
+    plan.eligibleBuilds.length > 0
+      ? words.removed(
+          result.removedBuildIds.length,
+          formatBytes(result.removedBytes),
+          result.skippedBuilds.length,
+        )
+      : '',
+    result.removedWorkFolders.length > 0
+      ? words.removedFolders(folders(result.removedWorkFolders.length, result.removedWorkBytes))
+      : '',
+  ];
   return {
-    notice: words.removed(
-      result.removedBuildIds.length,
-      formatBytes(result.removedBytes),
-      result.skippedBuilds.length,
-    ),
+    notice: notices.filter(Boolean).join(' ') || words.nothing(plan.builds.length),
     cleaned: true,
   };
 }

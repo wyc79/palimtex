@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import {
   type HistoryMode,
   type ProjectedState,
+  type RenderPdfResult,
   type Revision,
   type SourceOp,
   acceptRevisions,
@@ -77,6 +78,7 @@ import {
 } from './figure-bridge.js';
 import { buildManuscriptOutline } from './outline.js';
 import { PalimtexPdfViewManager } from './pdf-view.js';
+import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
 import {
   chooseRenderFolder,
   ensureRenderFolder,
@@ -142,14 +144,6 @@ async function jumpToSourceOffset(
   editor.revealRange(new vscode.Range(vPos, vPos));
 }
 
-let sharedOutputChannel: vscode.OutputChannel | undefined;
-function getOutputChannel(): vscode.OutputChannel {
-  if (!sharedOutputChannel) {
-    sharedOutputChannel = vscode.window.createOutputChannel('PalimTeX');
-  }
-  return sharedOutputChannel;
-}
-
 async function renderPdfForUri(
   projectRoot: string,
   docUri: vscode.Uri,
@@ -186,29 +180,64 @@ async function renderPdfForUri(
   if (!(await ensureRenderFolder(projectRoot, actor))) return;
   syncArchiveSettings(projectRoot);
 
-  const result = await vscode.window.withProgress(
-    {
-      location: vscode.ProgressLocation.Notification,
-      title: `PalimTeX: Rendering ${mode} PDF${rootTex ? ` (${rootTex})` : ''}...`,
-      cancellable: false,
-    },
-    () =>
-      renderPdfAsync(projectRoot, {
-        compileRoot,
-        ...(rootTex ? { rootTex } : {}),
-        currentFileFsPath: docUri.fsPath,
+  const outChannel = palimtexOutputChannel();
+  let result: RenderPdfResult;
+  try {
+    result = await withRenderProgress(
+      `PalimTeX: Rendering ${mode} PDF${rootTex ? ` (${rootTex})` : ''}...`,
+      ({ signal, onProgress }) =>
+        renderPdfAsync(projectRoot, {
+          compileRoot,
+          ...(rootTex ? { rootTex } : {}),
+          currentFileFsPath: docUri.fsPath,
+          mode,
+          allowShellEscape: compile.allowShellEscape,
+          ...(compile.customCommand ? { customCommand: compile.customCommand } : {}),
+          ...(unsavedOverrides ? { unsavedOverrides } : {}),
+          signal,
+          onProgress,
+        }),
+    );
+  } catch (error) {
+    // The build stopped before TeX ran (e.g. a file whose copy stalled).
+    const message = `PDF render stopped: ${errorMessage(error)}`;
+    outChannel.appendLine(message);
+    if (webview) {
+      void webview.postMessage({
+        type: 'pdf.rendered',
+        ok: false,
+        hasWarnings: true,
         mode,
-        persistShadowDir: true,
-        allowShellEscape: compile.allowShellEscape,
-        ...(compile.customCommand ? { customCommand: compile.customCommand } : {}),
-        ...(unsavedOverrides ? { unsavedOverrides } : {}),
-      }),
-  );
+        durationMs: 0,
+        message,
+      });
+    }
+    const action = await vscode.window.showErrorMessage(`PalimTeX: ${message}`, 'Show Log');
+    if (action === 'Show Log') outChannel.show(true);
+    return;
+  }
+  if (result.cancelled) {
+    const message = 'Render cancelled; nothing was saved.';
+    if (webview) {
+      void webview.postMessage({
+        type: 'pdf.rendered',
+        ok: false,
+        hasWarnings: false,
+        mode,
+        durationMs: 0,
+        message,
+      });
+    }
+    void vscode.window.showInformationMessage(`PalimTeX: ${message}`);
+    return;
+  }
 
-  const outChannel = getOutputChannel();
   outChannel.appendLine(
     `[Render ${new Date().toISOString()}] root=${result.rootTex} mode=${result.mode} engine=${result.engine} ok=${String(result.ok)} exit=${result.exitCode} duration=${result.durationMs}ms out=${result.pdfPath ?? result.outputDir}`,
   );
+  if (result.skippedDirs?.length) {
+    outChannel.appendLine(`Left out of the build: ${result.skippedDirs.join(', ')}`);
+  }
   if (result.warningsSummary) {
     outChannel.appendLine(`Warnings / BibTeX notes:\n${result.warningsSummary}`);
   }
@@ -1407,7 +1436,13 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
     vscode.commands.registerCommand('palimtex.openRawSource', async (uri?: vscode.Uri) => {
-      const target = uri ?? vscode.window.activeTextEditor?.document.uri;
+      // From the Command Palette while Document View (a custom editor) is active there is no
+      // active text editor: use the file of the active tab.
+      const activeTab = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+      const target =
+        uri ??
+        vscode.window.activeTextEditor?.document.uri ??
+        (activeTab instanceof vscode.TabInputCustom ? activeTab.uri : undefined);
       if (target) {
         await vscode.commands.executeCommand('vscode.openWith', target, 'default');
       }

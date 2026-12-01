@@ -27,22 +27,22 @@ CLI and extension tests live in those packages; fixture projects live in `../../
 - `sessions.test.ts`: staging sessions capture text, bib and binary changes without touching canonical files; render output folders left out; incremental capture, discard, comment links, two-document staging, staging-location safety
 - `history-verify.test.ts`: historical snapshot context and replacement checks (stored comments and PDF selections), cross-round history, `verifyProject` findings (incl. `@type(key,` entries, a stale pending suggestion) and shadow latexmk, engine detection, proposed render without canonical changes
 - `latex-index.test.ts`: BibTeX parsing, bib discovery and duplicate keys, biblatex, cite and ref parse and format, `\includegraphics` and `\graphicspath` parsing, labels after comment lines; pending revision amendment; PDF reading highlights and point anchors
-- `latex-runner.test.ts`: latexmk fallback to direct engine passes, explicit compiler kept, same policy async
+- `latex-runner.test.ts`: latexmk fallback to direct engine passes, explicit compiler kept, same policy async, each run reported, cancel kills the process tree
 - `verify-compile-root.test.ts`: verify and render resolve graphics and class files from the root file's folder, where a suggested staged figure goes too
 - `render-cloud-placeholders.test.ts`: shadow builds over cloud-only placeholder files (simulated failing copies)
+- `render-scratch.test.ts`: where builds compile (project or system temp folder), scratch folders removed after success, failure and cancel, steps reported, kept PDF and SyncTeX of unrecorded builds, SyncTeX of removed folders still mapping, cleanup of leftover scratch folders
 
 **PDF**
 - `pdf-archive.test.ts`: archive retention and protection, freshness, identical builds as one version, cleanup mode and safety, publication and its recovery
 - `render-folder.test.ts`: render folder config and layout, publication recovery, journaled folder moves, setup and Organize, cleanup
 - `redline-changes.test.ts`: Redline only with pending changes, stale copies, `eventsChangeProposedPdf`, `applyRevisionOps` (at once, in order, skip, stop)
 - `pdf-synctex.test.ts`: PDF text normalization, lineno filtering, SyncTeX parsing and line-height guard, shell-escape stripping, real SyncTeX on basic-paper
-- `pdf-locate.test.ts`: PDF click-to-locate via SyncTeX; nothing for a PDF without SyncTeX
-- `pdf-annotations.test.ts`: PDF date parsing; external annotation import with SyncTeX anchoring, provenance and dedupe
+- `pdf-locate.test.ts`: PDF click-to-locate via SyncTeX; nothing for a PDF without SyncTeX. `pdf-annotations.test.ts`: PDF date parsing; external annotation import with SyncTeX anchoring, provenance and dedupe
 - `pdf-comment-records.test.ts`: PDF comment records (untracked PDFs, outside paths, build copies by hash), `describeAnchorLocation`, `anchorSpan`, legacy confidence; which document a PDF comment is of (build, viewer, file or folder name, older comments by hash, never palimtex/build) and which comments a document's PDF lists (D2)
 - `native-notes.test.ts`: notes saved inside PDFs: add, list, reply, edit, resolve, delete, bulk delete, changed or signed refusal, one backup, concurrent saves; to-dos in the PDF (keys, prefix, Completed, the one parser, agent tags, Make To-do)
 
 **Repo checks**
-- `known-failures.test.ts`: replays user-reported failures catalogued in `../../../docs/known-failures.md` (core scenarios, with variants) on the two-doc-paper fixture
+- `known-failures.test.ts`: replays user-reported failures catalogued in `../../../docs/known-failures.md` (core scenarios, with variants) on the two-doc-paper fixture; a faked `node:fs` simulates placeholders and copies that stall or crawl
 - `catalogues.test.ts`: checks every folder catalogue lists its files (also header, 60-line cap, existing paths, fixture folders, root index)
 
 ## Depends on / used by
