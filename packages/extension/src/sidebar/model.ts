@@ -82,6 +82,8 @@ function documentLabels(
 function originLabeller(projectRoot: string, roots: readonly ProjectRootConfig[]) {
   const labelOf = documentLabels(roots);
   const texts = new Map<string, string | undefined>();
+  /** Each file's root document, looked up once per snapshot. */
+  const documents = new Map<string, string | undefined>();
   const textOf = (relPath: string) => {
     if (!texts.has(relPath)) {
       try {
@@ -104,15 +106,19 @@ function originLabeller(projectRoot: string, roots: readonly ProjectRootConfig[]
     }
     const source = location.source;
     if (!source) return 'Unknown location';
-    let document: string | undefined;
-    try {
-      document = findRootTexForFile(
-        projectRoot,
-        fromProjectRel(projectRoot, source.relPath),
-      )?.relPath;
-    } catch {
-      document = undefined;
+    if (!documents.has(source.relPath)) {
+      let document: string | undefined;
+      try {
+        document = findRootTexForFile(
+          projectRoot,
+          fromProjectRel(projectRoot, source.relPath),
+        )?.relPath;
+      } catch {
+        document = undefined;
+      }
+      documents.set(source.relPath, document);
     }
+    const document = documents.get(source.relPath);
     const text = source.from !== undefined ? textOf(source.relPath) : undefined;
     const line =
       text !== undefined ? `line ${offsetToLineCol(text, source.from!).line + 1}` : undefined;

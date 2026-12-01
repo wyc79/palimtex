@@ -249,6 +249,16 @@
           "command": "palimtex.openSettingsHere",
           "when": "webviewId == 'palimtex.pdfView'",
           "group": "palimtex@9"
+        },
+        {
+          "submenu": "palimtex.addTodo",
+          "when": "webviewId == 'palimtex.pdfPanel'",
+          "group": "palimtex@2"
+        },
+        {
+          "command": "palimtex.openSettingsHere",
+          "when": "webviewId == 'palimtex.pdfPanel'",
+          "group": "palimtex@9"
         }
       ],
       "explorer/context": [

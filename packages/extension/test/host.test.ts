@@ -508,7 +508,8 @@ describe('extension host pure core helpers (T2.1)', () => {
       ['Write more', 'PalimTeX: Add To-do: Write more'],
       ['Custom…', 'PalimTeX: Add To-do: Custom…'],
     ]);
-    for (const view of ['palimtex.documentView', 'palimtex.pdfView']) {
+    // PDF View is also the panel Render PDF opens (palimtex.pdfPanel).
+    for (const view of ['palimtex.documentView', 'palimtex.pdfView', 'palimtex.pdfPanel']) {
       const items = menus['webview/context']!.filter((m) => m.when === `webviewId == '${view}'`);
       expect(items.some((m) => m.submenu === 'palimtex.addTodo')).toBe(true);
       expect(items.some((m) => m.command === 'palimtex.openSettingsHere')).toBe(true);

@@ -25,6 +25,8 @@ import {
 } from '../scenario-kit.mjs';
 
 const DOCUMENT_VIEW = 'palimtex.documentView';
+/** Introduction words no earlier scenario changes (review.mjs accepts a change to its first words). */
+const INTRO_WORDS = 'deterministic source preservation';
 const PDF_VIEW = 'palimtex.pdfView';
 const SIDEBAR = 'PalimTeX Review';
 const agent = { kind: 'agent', name: 'scenario-agent' };
@@ -105,30 +107,32 @@ scenario(
   async () => {
     const root = setUpProject('basic-paper');
     const rel = 'sections/introduction.tex';
-    await openDocumentView(path.join(root, rel), 'Collaborative academic writing');
+    await openDocumentView(path.join(root, rel), INTRO_WORDS);
     // Select words in the editor as a person would.
     const selected = await waitFor('a selection with its comment box', () =>
-      inWebview('PalimTeX Document View', (doc) => {
-        const editor = doc.querySelector('.ProseMirror');
-        const walker = doc.createTreeWalker(editor, 4);
-        let node;
-        while ((node = walker.nextNode())) {
-          const at = node.textContent.indexOf('Collaborative academic writing');
-          if (at < 0) continue;
-          editor.focus();
-          const range = doc.createRange();
-          range.setStart(node, at);
-          range.setEnd(node, at + 'Collaborative academic writing'.length);
-          const sel = doc.defaultView.getSelection();
-          sel.removeAllRanges();
-          sel.addRange(range);
-          break;
-        }
-        return (
-          doc.defaultView.getComputedStyle(doc.querySelector('.palimtex-popover')).display !==
-          'none'
-        );
-      }),
+      inWebview(
+        'PalimTeX Document View',
+        (doc, words) => {
+          const editor = doc.querySelector('.ProseMirror');
+          const walker = doc.createTreeWalker(editor, 4);
+          let node;
+          while ((node = walker.nextNode())) {
+            const at = node.textContent.indexOf(words);
+            if (at < 0) continue;
+            editor.focus();
+            const range = doc.createRange();
+            range.setStart(node, at);
+            range.setEnd(node, at + words.length);
+            const sel = doc.defaultView.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            break;
+          }
+          const box = doc.querySelector('.palimtex-popover');
+          return doc.defaultView.getComputedStyle(box).display !== 'none';
+        },
+        INTRO_WORDS,
+      ),
     );
     check(selected, 'no comment box for the selection');
     await vscode.commands.executeCommand('palimtex.addTodoVerify');
@@ -149,7 +153,8 @@ scenario(
     const created = await waitFor('the to-do in the event log', () =>
       readEvents(root).events.find(
         (event) =>
-          event.type === 'comment.created' && event.payload.comment.annotationKind === 'todo',
+          event.type === 'comment.created' &&
+          event.payload.comment.body === 'Check against the original call',
       ),
     );
     const { comment } = created.payload;
@@ -159,10 +164,7 @@ scenario(
       created.actor.kind === 'human' && created.actor.name === AUTHOR,
       `made by ${JSON.stringify(created.actor)}`,
     );
-    check(
-      comment.anchor.historical.quote === 'Collaborative academic writing',
-      comment.anchor.historical.quote,
-    );
+    check(comment.anchor.historical.quote === INTRO_WORDS, comment.anchor.historical.quote);
   },
 );
 
@@ -310,10 +312,7 @@ scenario(
 
     // Document View's own menu item runs palimtex.openSettingsHere for the view's project.
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
-    await openDocumentView(
-      path.join(root, 'sections', 'introduction.tex'),
-      'Collaborative academic writing',
-    );
+    await openDocumentView(path.join(root, 'sections', 'introduction.tex'), INTRO_WORDS);
     await vscode.commands.executeCommand('palimtex.openSettingsHere');
     await waitFor('the Settings page tab again', () =>
       webviewPanelTab('palimtex.settings', 'basic-paper'),
