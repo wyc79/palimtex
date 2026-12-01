@@ -19,7 +19,7 @@ Rules for this suite:
 | CLI scenarios | `npm run check` (`packages/cli/test/known-failures.test.ts`) | The built `palimtex` binary on copies of the fixture |
 | Core scenarios | `npm run check` (`packages/core/test/known-failures.test.ts`) | Rendering, verify and redline on the fixture, with online-only placeholder copies simulated |
 | Extension scenarios | `npm run check` (`packages/extension/test/known-failures.test.ts`) | The PDF View host with the real event tailer, setup, and bulk actions (VS Code API faked in `test/support/vscode-pdf-host.ts`) |
-| Browser scenarios | `npm run build && npm run test:webview` | The bundled PDF View and Document View in headless Chrome (`scripts/webview-scenarios/`), driven by mouse, keyboard and wheel events against a generated PDF (45 scenarios) |
+| Browser scenarios | `npm run build && npm run test:webview` | The bundled PDF View and Document View in headless Chrome (`scripts/webview-scenarios/`), driven by mouse, keyboard and wheel events against a generated PDF (43 scenarios) |
 
 The browser scenarios need Chrome, or `CHROME_PATH` set to one. Without it they are skipped.
 
@@ -57,6 +57,7 @@ The browser scenarios need Chrome, or `CHROME_PATH` set to one. Without it they 
 | P14 | "A comment stores the PDF's hash but not its file name" | A PDF PalimTeX did not build (`untracked`). The render folder's latest copy opened from the Explorer, matched by hash to its build. | extension KF-P12–P14 v1, v3 |
 | P15 | "palimtex comments list shows no page or position for PDF comments" | Not reproduced. List by `--pdf` and `--page`. An absolute `--pdf` path. Other pages excluded. | CLI KF-P13–P16 v1–v2 |
 | P16 | "mappingConfidence: 0 / buildAssociation: legacy_unknown in one place and confidence: 1 in another" | New records use one value. An older record is normalized when read. | CLI KF-P13–P16 v4 |
+| #11 | "compatibility to comment on any pdf and save comment natively to pdf like foxit adobe acrobat if palim project is not tracking this pdf … and the agent can still see it, and hide the deterministic replacement section" | Outside a project there is no setup prompt, and comments, replies and resolve are saved into the PDF. Inside a project, a PDF PalimTeX did not build uses reader mode while a recorded build does not. Notes from another reader app are listed and answerable. A file changed on disk is not overwritten. A signed PDF is refused. One backup is kept per PDF, outside or inside a project. Reader mode hides the replacement section, mode buttons and locate items. | CLI KF-#11 v1–v5; browser `pdf-reader-mode.html` #11 v1–v2; `native-notes.test.ts`; `pdf-history.test.ts` |
 | #4 | "doc view have click to locate, pdf does not" | Cmd/Ctrl+click opens the spot in Document View, and a plain click does nothing. Right-click **Show in Source** and **Show in Document View**. A real SyncTeX round trip maps two different source files to their lines. A PDF without SyncTeX, or the Redline PDF, explains why nothing opens. | browser `pdf-view-precision.html` #4 v1–v3; `pdf-locate.test.ts`; `pdf-history.test.ts` |
 | #5 | "in pdf when i select and dont start from beginning of the row, it auto starts from the beginning of row, and moving handle does not support moving to non beginning places" | A real browser selection from mid-line keeps only those words. A selection that wraps lines is exact at both ends. Handles move by character within a line and across lines. Line numbers in the browser text fall back to whole items. | browser `pdf-view-precision.html` #5; `char-selection.test.ts` |
 | #6 | "if i marked a sub-sentence in docview, the whole paragraph will be marked in pdf view" | A part of a line is drawn over just those words. Words wrapping onto the next line are covered. LaTeX source (`\emph`, `~`) matches typeset text. Unmatched words keep the line boxes. The comment's end line is looked up too. | browser `pdf-view-precision.html` #6; `quote-rects.test.ts`; `pdf-overlays.test.ts` |
@@ -74,4 +75,3 @@ Each needs scenarios with variants when its fix lands. Workstream letters refer 
 
 | ID | Report | Workstream |
 |---|---|---|
-| #11 | "comment on any pdf and save comment natively to pdf … if palim project is not tracking this pdf" | H |

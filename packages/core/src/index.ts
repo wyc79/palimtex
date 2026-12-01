@@ -144,6 +144,19 @@ export {
 } from './snapshots/index.js';
 export { connectBibliographyFiles } from './latex/connect-bib.js';
 export {
+  PdfNotesError,
+  addNativePdfNote,
+  deleteNativePdfNote,
+  editNativePdfNote,
+  listNativePdfNotes,
+  nativeNotesBackupPath,
+  replyNativePdfNote,
+  resolveNativePdfNote,
+  type NativeNotesWriteOptions,
+  type NativePdfNote,
+  type PdfNotesErrorCode,
+} from './pdf/native-notes.js';
+export {
   getProjectRootConfig,
   listProjectRoots,
   scanRootCandidates,

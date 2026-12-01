@@ -18,6 +18,8 @@ import {
   rejectRevision,
 } from '@palimtex/core';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { listNativePdfNotes, sha256 } from '@palimtex/core';
 import { EventLogTailer } from '../src/event-watcher.js';
 import { resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
 
@@ -581,5 +583,141 @@ describe('PDF click-to-locate (#4)', () => {
       target: 'source',
     });
     expect(jumped).toEqual([]);
+  });
+});
+
+describe('reader mode for PDFs PalimTeX does not build (#11)', () => {
+  async function paperPdf(dir: string, name = 'paper.pdf'): Promise<string> {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    doc
+      .addPage([612, 792])
+      .drawText('A paper being read, with a key claim.', { x: 72, y: 700, size: 10, font });
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, await doc.save());
+    return file;
+  }
+
+  async function openFromExplorer(manager: PalimtexPdfViewManager, pdf: string) {
+    const panel = (
+      vscode.window as unknown as {
+        createWebviewPanel: (...args: unknown[]) => vscode.WebviewPanel;
+      }
+    ).createWebviewPanel('palimtex.pdfView', path.basename(pdf), {}, {});
+    await manager.resolveCustomEditor(manager.openCustomDocument(vscode.Uri.file(pdf)), panel);
+    const recorded = vscodeState.panels.at(-1)!;
+    await recorded.send({ type: 'pdf.ready' });
+    return recorded;
+  }
+
+  function readerManager(root: string, onSetup: () => void): PalimtexPdfViewManager {
+    const manager = new PalimtexPdfViewManager(
+      {
+        extensionUri: vscode.Uri.file(path.join(root, 'ext')),
+      } as unknown as vscode.ExtensionContext,
+      {
+        ensureInitialized: async () => {
+          onSetup();
+          return false;
+        },
+        resolveAuthor: () => ({ kind: 'human', name: 'reader' }),
+        resolveOutputDir: (projectRoot) => path.join(projectRoot, 'palimtex', 'rendered'),
+        onStateMutated: () => {},
+        revealInDocumentView: async () => {},
+        jumpToSourceOffset: async () => {},
+      },
+    );
+    managers.push(manager);
+    return manager;
+  }
+
+  it('comments on a PDF outside any project are saved into the PDF, with no setup prompt', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-reader-'));
+    tempDirs.push(dir);
+    const pdf = await paperPdf(dir);
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    let setupAsked = 0;
+    const panel = await openFromExplorer(
+      readerManager(dir, () => (setupAsked += 1)),
+      pdf,
+    );
+    expect(setupAsked).toBe(0);
+    expect(panel.last('pdf.load')).toMatchObject({ readerMode: true, comments: [] });
+
+    await panel.send({
+      type: 'pdf.createComment',
+      page: 1,
+      rects: [{ x: 72, y: 82, w: 200, h: 12 }],
+      selectedText: 'a key claim',
+      isRegionSelection: false,
+      body: 'Is this supported?',
+    });
+    let { notes } = await listNativePdfNotes(pdf);
+    expect(notes.map((n) => [n.kind, n.contents, n.author, n.quote])).toEqual([
+      ['highlight', 'Is this supported?', 'reader', 'a key claim'],
+    ]);
+    expect(panel.last('pdf.stateUpdate').comments.map((c) => c.body)).toEqual([
+      'Is this supported?',
+    ]);
+
+    await panel.send({ type: 'pdf.commentReply', commentId: notes[0]!.id, body: 'Checked.' });
+    await panel.send({ type: 'pdf.commentResolve', commentId: notes[0]!.id });
+    ({ notes } = await listNativePdfNotes(pdf));
+    expect(notes[0]).toMatchObject({ resolved: true, replies: [{ contents: 'Checked.' }] });
+    expect(fs.readdirSync(path.join(dir, '.palimtex-pdf-backups'))).toHaveLength(1);
+    expect(fs.existsSync(path.join(dir, 'palimtex'))).toBe(false);
+  });
+
+  it('a PDF changed on disk since it was opened is not overwritten', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-reader-changed-'));
+    tempDirs.push(dir);
+    const pdf = await paperPdf(dir);
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const panel = await openFromExplorer(
+      readerManager(dir, () => {}),
+      pdf,
+    );
+    fs.appendFileSync(pdf, '\n% saved by another app\n');
+    const onDisk = fs.readFileSync(pdf);
+    vscodeState.warningAnswers.push('Reload');
+    await panel.send({
+      type: 'pdf.createComment',
+      page: 1,
+      rects: [{ x: 300, y: 300, w: 12, h: 12 }],
+      isRegionSelection: false,
+      isPointSelection: true,
+      body: 'Lost?',
+    });
+    expect(vscodeState.warnings.at(-1)).toMatch(/changed on disk/);
+    expect(fs.readFileSync(pdf).equals(onDisk)).toBe(true);
+    expect(panel.last('pdf.load').pdfBuildHash).toBe(sha256(onDisk));
+  });
+
+  it('a PDF in a project uses reader mode unless PalimTeX built it', async () => {
+    const root = makeProject();
+    fs.mkdirSync(path.join(root, 'reading'));
+    const paper = await paperPdf(path.join(root, 'reading'));
+    vscodeState.workspaceFolders = [{ uri: { fsPath: root } }];
+    const manager = readerManager(root, () => {});
+    expect((await openFromExplorer(manager, paper)).last('pdf.load')).toMatchObject({
+      readerMode: true,
+    });
+
+    const build = publish(root, 'canonical', '2026-11-29T09:00:00.000Z');
+    let setupAsked = 0;
+    const tracked = readerManager(root, () => (setupAsked += 1));
+    const panelCount = vscodeState.panels.length;
+    const createPanel = (
+      vscode.window as unknown as {
+        createWebviewPanel: (...args: unknown[]) => vscode.WebviewPanel;
+      }
+    ).createWebviewPanel;
+    await tracked.resolveCustomEditor(
+      tracked.openCustomDocument(vscode.Uri.file(archivedPdf(root, build))),
+      createPanel('palimtex.pdfView', 'build', {}, {}),
+    );
+    // A recorded build goes through the normal project flow (here: setup declined).
+    expect(setupAsked).toBe(1);
+    expect(vscodeState.panels.length).toBe(panelCount + 1);
   });
 });

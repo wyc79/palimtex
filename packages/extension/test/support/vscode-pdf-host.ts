@@ -53,12 +53,17 @@ export const dictationModule = {
 };
 
 export const vscodeModule = (() => {
-  const fileUri = (fsPath: string) => ({
-    fsPath,
-    path: fsPath.replaceAll('\\', '/'),
-    scheme: 'file',
-    toString: () => `file:///${fsPath.replaceAll('\\', '/')}`,
-  });
+  const fileUri = (fsPath: string, query = '') => {
+    const uri = {
+      fsPath,
+      path: fsPath.replaceAll('\\', '/'),
+      scheme: 'file',
+      query,
+      toString: () => `file:///${fsPath.replaceAll('\\', '/')}${query ? `?${query}` : ''}`,
+      with: (change: { query?: string }) => fileUri(fsPath, change.query ?? query),
+    };
+    return uri;
+  };
   const createWebviewPanel = (
     _viewType: string,
     _title: string,

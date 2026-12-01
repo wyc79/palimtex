@@ -1,0 +1,148 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-pdf.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 900px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-pdf.js"></script>
+    <script type="module">
+      // PDF View reader mode scenarios for known failure #11 (docs/known-failures.md).
+      await wait(200);
+      const buf = new Uint8Array(await (await fetch('scenario.pdf')).arrayBuffer());
+      let bin = '';
+      for (const b of buf) bin += String.fromCharCode(b);
+      const rect = { x: 300, y: 300, w: 12, h: 12 };
+      const note = {
+        commentId: 'ptx-1',
+        anchor: {
+          anchorId: 'PDF-ptx-1',
+          kind: 'pdf_only',
+          historical: { pdf: { page: 1, rects: [rect], isPoint: true } },
+          current: {
+            status: 'pdf_only',
+            confidence: 0,
+            pdf: { page: 1, rects: [rect], isPoint: true },
+          },
+        },
+        body: 'Where does this number come from?',
+        author: { kind: 'human', name: 'Colleague' },
+        status: 'open',
+        replies: [],
+        linkedRevisionIds: [],
+        conflictsWithCommentIds: [],
+        createdAt: '',
+        updatedAt: '',
+      };
+      const overlays = [
+        {
+          id: 'ptx-1',
+          kind: 'comment',
+          page: 1,
+          rects: [rect],
+          status: 'open',
+          anchorStatus: 'pdf_only',
+          label: note.body,
+          isPoint: true,
+          point: { x: 306, y: 306 },
+        },
+      ];
+      window.postMessage(
+        {
+          type: 'pdf.load',
+          readerMode: true,
+          pdfBase64: btoa(bin),
+          pdfBuildHash: 'r1',
+          workerUrl: new URL('webview-pdf.worker.mjs', location.href).href,
+          mode: 'canonical',
+          availableModes: ['canonical'],
+          title: 'paper.pdf',
+          isRedline: false,
+          compileStatus: 'Comments are saved in this PDF',
+          overlays,
+          comments: [note],
+          revisions: [],
+          batches: [],
+          conflicts: [],
+        },
+        '*',
+      );
+      for (
+        let i = 0;
+        i < 100 && document.querySelectorAll('.ptx-pdf-page-wrap .textLayer span').length < 2;
+        i++
+      )
+        await wait(100);
+      const wrap = document.querySelector('.ptx-pdf-page-wrap');
+      const r = wrap.getBoundingClientRect();
+      const s = r.width / 612;
+      const at = (x, y) => ({ clientX: r.left + x * s, clientY: r.top + y * s });
+      const visible = (el) =>
+        Boolean(el) && getComputedStyle(el).display !== 'none' && el.offsetParent !== null;
+
+      scenario("#11 v1: the PDF's own notes show as comment cards", async () => {
+        const card = document.querySelector('.ptx-pdf-card[data-card-id="ptx-1"]');
+        check(card?.textContent.includes('Where does this number come from?'), 'note card missing');
+        check(
+          !button(card, 'Doc View') && !button(card, 'Source'),
+          'source buttons on a reader-mode card',
+        );
+      });
+
+      scenario(
+        '#11 v2: no Original/Proposed/Redline buttons and no locate items in reader mode',
+        async () => {
+          check(
+            !visible(
+              [...document.querySelectorAll('.ptx-pdf-group')].find((g) =>
+                g.textContent.includes('Proposed'),
+              ),
+            ),
+            'mode buttons shown',
+          );
+          wrap.dispatchEvent(
+            new MouseEvent('contextmenu', {
+              bubbles: true,
+              cancelable: true,
+              button: 2,
+              ...at(120, 668),
+            }),
+          );
+          await wait(30);
+          const menu = document.querySelector('.ptx-pdf-context-menu');
+          check(
+            !visible(button(menu, 'Show in Source')) &&
+              !visible(button(menu, 'Show in Document View')),
+            'locate items shown',
+          );
+          check(
+            visible(button(menu, 'Add Comment Here')) && visible(button(menu, 'Find…')),
+            'comment or find missing',
+          );
+          button(menu, 'Add Comment Here').click();
+          await wait(30);
+          const popover = document.querySelector('.ptx-pdf-popover');
+          check(
+            !visible(popover.querySelector('.ptx-pdf-popover-section')),
+            'replacement section shown',
+          );
+          clearPosted();
+          popover.querySelector('textarea').value = 'Check the appendix.';
+          button(popover, 'Comment').click();
+          check(posted('pdf.createComment').length === 1, 'comment not sent');
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

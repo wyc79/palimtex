@@ -93,7 +93,7 @@ export function parsePdfDate(raw: string | undefined): string | undefined {
   return Number.isFinite(d.getTime()) ? d.toISOString() : undefined;
 }
 
-function decodePdfTextObject(obj: unknown): string | undefined {
+export function decodePdfTextObject(obj: unknown): string | undefined {
   if (obj instanceof PDFString || obj instanceof PDFHexString) {
     try {
       const decoded = obj.decodeText();
@@ -105,7 +105,7 @@ function decodePdfTextObject(obj: unknown): string | undefined {
   return undefined;
 }
 
-function readNumberArray(obj: unknown): number[] {
+export function readNumberArray(obj: unknown): number[] {
   if (!(obj instanceof PDFArray)) return [];
   const nums: number[] = [];
   for (let i = 0; i < obj.size(); i++) {
@@ -117,7 +117,7 @@ function readNumberArray(obj: unknown): number[] {
   return nums;
 }
 
-function pdfBottomRectToTopLeft(
+export function pdfBottomRectToTopLeft(
   x1: number,
   y1: number,
   x2: number,
@@ -136,7 +136,7 @@ function pdfBottomRectToTopLeft(
   };
 }
 
-function quadPointsToTopLeftRects(quads: number[], pageHeight: number): PdfRect[] {
+export function quadPointsToTopLeftRects(quads: number[], pageHeight: number): PdfRect[] {
   const rects: PdfRect[] = [];
   for (let i = 0; i + 7 < quads.length; i += 8) {
     const xs = [quads[i]!, quads[i + 2]!, quads[i + 4]!, quads[i + 6]!];

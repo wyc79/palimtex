@@ -27,7 +27,16 @@ import {
   getPdfBuildStatus,
   hasPendingRedlineChanges,
   importExternalPdfAnnotations,
+  listNativePdfNotes,
   listPdfBuildSummaries,
+  listPdfBuilds,
+  PdfNotesError,
+  addNativePdfNote,
+  deleteNativePdfNote,
+  editNativePdfNote,
+  replyNativePdfNote,
+  resolveNativePdfNote,
+  type NativePdfNote,
   locatePdfPointInSource,
   makeOp,
   planPdfArchiveCleanup,
@@ -63,6 +72,7 @@ import {
 } from './compile-manager.js';
 import { runBulkReview } from './bulk-review.js';
 import { resolvePdfOverlaysForState } from './pdf-overlays.js';
+import { notesToComments, notesToOverlays } from './pdf-reader-mode.js';
 import { confirmBulkReview, startDictation } from './review-prompts.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
 
@@ -88,6 +98,11 @@ interface ManagedPdfPanel {
   panel: vscode.WebviewPanel;
   projectRoot: string;
   mode: PdfMode;
+  /** A PDF PalimTeX does not build: comments live in the PDF itself (#11). */
+  readerMode?: boolean;
+  /** Folder that counts as the root for the reader-mode backup. */
+  readerRoot?: string;
+  readerNotes?: NativePdfNote[];
   pdfPath?: string;
   synctexPath?: string;
   compileRoot?: string;
@@ -216,6 +231,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   }
 
   private buildLoadPayload(entry: ManagedPdfPanel): PdfHostToWebviewMessage {
+    if (entry.readerMode) return this.buildReaderPayload(entry, 'pdf.load');
     const state = this.readStateSafe(entry.projectRoot);
     const comments = [...state.comments.values()];
     const revisions = [...state.revisions.values()];
@@ -265,6 +281,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   }
 
   private buildStateUpdatePayload(entry: ManagedPdfPanel): PdfHostToWebviewMessage {
+    if (entry.readerMode) return this.buildReaderPayload(entry, 'pdf.stateUpdate');
     const state = this.readStateSafe(entry.projectRoot);
     const comments = [...state.comments.values()];
     const revisions = [...state.revisions.values()];
@@ -298,6 +315,174 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       ...(entry.pdfBuildHash ? { pdfBuildHash: entry.pdfBuildHash } : {}),
       ...(entry.nonFatalError ? { nonFatalError: entry.nonFatalError } : {}),
     };
+  }
+
+  /** Reader mode payloads: the PDF's own notes as comments; no suggestions or modes. */
+  private buildReaderPayload(
+    entry: ManagedPdfPanel,
+    type: 'pdf.load' | 'pdf.stateUpdate',
+  ): PdfHostToWebviewMessage {
+    const notes = entry.readerNotes ?? [];
+    const common = {
+      overlays: notesToOverlays(notes),
+      comments: notesToComments(notes),
+      revisions: [],
+      batches: [],
+      conflicts: [],
+      mode: 'canonical' as const,
+      availableModes: ['canonical'] as PdfMode[],
+      readerMode: true,
+      ...(entry.pdfBuildHash ? { pdfBuildHash: entry.pdfBuildHash } : {}),
+    };
+    if (type === 'pdf.stateUpdate') return { type, ...common };
+    const pdfUri = entry.pdfPath
+      ? entry.panel.webview
+          .asWebviewUri(vscode.Uri.file(entry.pdfPath))
+          // The file can change on disk (other apps, our own saves): never reuse a cached copy.
+          .with({ query: `v=${(entry.pdfBuildHash ?? '').slice(0, 12)}` })
+          .toString()
+      : undefined;
+    return {
+      type,
+      ...common,
+      ...(pdfUri ? { pdfUrl: pdfUri } : {}),
+      workerUrl: this.getWorkerUri(entry.panel.webview),
+      title: entry.pdfPath ? path.basename(entry.pdfPath) : 'PDF',
+      isRedline: false,
+      compileStatus: 'Comments are saved in this PDF',
+    };
+  }
+
+  private async refreshReaderNotes(entry: ManagedPdfPanel): Promise<void> {
+    if (!entry.pdfPath || !fs.existsSync(entry.pdfPath)) return;
+    const listed = await listNativePdfNotes(entry.pdfPath);
+    entry.readerNotes = listed.notes;
+    entry.pdfBuildHash = listed.sha256;
+  }
+
+  /**
+   * Comment actions on a reader-mode PDF write standard annotations into the file. Returns
+   * false for messages the regular handler should take.
+   */
+  private async handleReaderMessage(
+    entry: ManagedPdfPanel,
+    msg: PdfWebviewToHostMessage,
+  ): Promise<boolean> {
+    const pdfPath = entry.pdfPath!;
+    const author = this.callbacks.resolveAuthor().name;
+    const write = { expectedSha256: entry.pdfBuildHash, workspaceRoot: entry.readerRoot };
+    try {
+      switch (msg.type) {
+        case 'pdf.ready':
+          await this.refreshReaderNotes(entry);
+          void entry.panel.webview.postMessage(this.buildLoadPayload(entry));
+          this.postVersionState(entry);
+          return true;
+        case 'pdf.createComment':
+          await addNativePdfNote(
+            pdfPath,
+            {
+              page: msg.page,
+              rects: msg.rects,
+              kind: msg.isPointSelection ? 'note' : 'highlight',
+              contents: msg.body,
+              author,
+              ...(msg.selectedText || msg.nearbyText
+                ? { quote: (msg.selectedText ?? msg.nearbyText)! }
+                : {}),
+            },
+            write,
+          );
+          break;
+        case 'pdf.createHighlight':
+          await addNativePdfNote(
+            pdfPath,
+            {
+              page: msg.page,
+              rects: msg.rects,
+              kind: 'highlight',
+              contents: '',
+              author,
+              ...(msg.selectedText ? { quote: msg.selectedText } : {}),
+            },
+            write,
+          );
+          break;
+        case 'pdf.commentEdit':
+        case 'pdf.promoteHighlight':
+          await editNativePdfNote(pdfPath, msg.commentId, { contents: msg.body }, write);
+          break;
+        case 'pdf.commentReply':
+          await replyNativePdfNote(pdfPath, msg.commentId, { contents: msg.body, author }, write);
+          break;
+        case 'pdf.commentDelete':
+          await deleteNativePdfNote(pdfPath, msg.commentId, write);
+          break;
+        case 'pdf.commentResolve':
+        case 'pdf.commentReopen':
+          await resolveNativePdfNote(
+            pdfPath,
+            msg.commentId,
+            { author, resolved: msg.type === 'pdf.commentResolve' },
+            write,
+          );
+          break;
+        case 'pdf.bulk': {
+          if (msg.action !== 'resolveComments' && msg.action !== 'deleteComments') return true;
+          const notes = new Map((entry.readerNotes ?? []).map((note) => [note.id, note]));
+          const ids = msg.ids.filter(
+            (id) => notes.has(id) && (msg.action === 'deleteComments' || !notes.get(id)!.resolved),
+          );
+          if (ids.length === 0) return true;
+          if (
+            msg.action === 'deleteComments' &&
+            !(await confirmBulkReview(
+              `Delete ${ids.length} comment${ids.length === 1 ? '' : 's'}?`,
+              'They are removed from the PDF file (a backup of the previous file is kept).',
+              'Delete',
+            ))
+          ) {
+            return true;
+          }
+          for (const id of ids) {
+            const step = { ...write, expectedSha256: entry.pdfBuildHash };
+            const res =
+              msg.action === 'deleteComments'
+                ? await deleteNativePdfNote(pdfPath, id, step)
+                : await resolveNativePdfNote(pdfPath, id, { author }, step);
+            entry.pdfBuildHash = res.sha256;
+          }
+          break;
+        }
+        case 'pdf.resolveSelection':
+          return true;
+        case 'pdf.locateSource':
+          void vscode.window.showInformationMessage(
+            'PalimTeX: this PDF was not built by PalimTeX, so it has no source to locate.',
+          );
+          return true;
+        default:
+          return false;
+      }
+      await this.refreshReaderNotes(entry);
+      void entry.panel.webview.postMessage(this.buildStateUpdatePayload(entry));
+    } catch (error) {
+      if (error instanceof PdfNotesError && error.code === 'PDF_CHANGED') {
+        const pick = await vscode.window.showWarningMessage(
+          `${error.message} Your comment was not saved.`,
+          'Reload',
+        );
+        if (pick === 'Reload') {
+          await this.refreshReaderNotes(entry);
+          void entry.panel.webview.postMessage(this.buildLoadPayload(entry));
+        }
+      } else {
+        void vscode.window.showErrorMessage(
+          `PalimTeX: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return true;
   }
 
   /** Mode buttons for a payload, checking pending Redline changes once. */
@@ -757,6 +942,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   private attachMessageHandler(entry: ManagedPdfPanel): vscode.Disposable {
     return entry.panel.webview.onDidReceiveMessage(async (msg: PdfWebviewToHostMessage) => {
       const actor = this.callbacks.resolveAuthor();
+      if (entry.readerMode && (await this.handleReaderMessage(entry, msg))) return;
       try {
         switch (msg.type) {
           case 'pdf.ready':
@@ -1417,19 +1603,27 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     webviewPanel: vscode.WebviewPanel,
   ): Promise<void> {
     const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    const projectRoot =
-      findProjectRoot(path.dirname(document.uri.fsPath), wsRoot) ??
-      wsRoot ??
-      path.dirname(document.uri.fsPath);
-    if (!(await this.callbacks.ensureInitialized(projectRoot))) {
+    const pdfPath = document.uri.fsPath;
+    const found = findProjectRoot(path.dirname(pdfPath), wsRoot);
+    const projectRoot = found ?? wsRoot ?? path.dirname(pdfPath);
+    const stem = pdfPath.replace(/\.pdf$/i, '');
+    const synctexCand = [`${stem}.synctex.gz`, `${stem}.synctex`].find((p) => fs.existsSync(p));
+    const pdfBuildHash = fs.existsSync(pdfPath) ? sha256(fs.readFileSync(pdfPath)) : undefined;
+    // A PDF PalimTeX does not build (no SyncTeX, no recorded build) opens in reader mode: no
+    // project setup, and comments are saved into the PDF itself (#11).
+    const initialized = Boolean(
+      found && fs.existsSync(path.join(found, 'palimtex', 'config.json')),
+    );
+    const knownBuild =
+      initialized &&
+      Boolean(pdfBuildHash) &&
+      listPdfBuilds(found!).some((build) => build.pdfSha256 === pdfBuildHash);
+    const readerMode = !synctexCand && !knownBuild;
+    if (!readerMode && !(await this.callbacks.ensureInitialized(projectRoot))) {
       webviewPanel.webview.options = { enableScripts: false };
       webviewPanel.webview.html = buildProjectSetupRequiredHtml(projectRoot);
       return;
     }
-    const pdfPath = document.uri.fsPath;
-    const stem = pdfPath.replace(/\.pdf$/i, '');
-    const synctexCand = [`${stem}.synctex.gz`, `${stem}.synctex`].find((p) => fs.existsSync(p));
-    const pdfBuildHash = fs.existsSync(pdfPath) ? sha256(fs.readFileSync(pdfPath)) : undefined;
 
     webviewPanel.webview.options = {
       enableScripts: true,
@@ -1444,6 +1638,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       synctexPath: synctexCand,
       pdfBuildHash,
       standaloneExternal: !synctexCand,
+      ...(readerMode ? { readerMode: true, readerRoot: wsRoot ?? path.dirname(pdfPath) } : {}),
     };
     this.customPanels.add(entry);
     const msgDisp = this.attachMessageHandler(entry);
