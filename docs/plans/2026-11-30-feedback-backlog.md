@@ -5,7 +5,8 @@ This backlog covers user feedback from real use on a Google Drive manuscript wit
 - the agreed multi-root steps (**M1–M4**);
 - nine requests (**#1–#9**);
 - eleven reported problems (**P1–P11**);
-- five later requests (**#10–#14**).
+- five later requests (**#10–#14**);
+- five problems with PDF comment records found while an agent worked through them (**P12–P16**).
 
 Every cause below was checked against the code on `main` at `d30f55b`, and P4 also against the project's event log. Sizes: **S** is under half a day, **M** is one to two days, **L** is several days.
 
@@ -15,6 +16,7 @@ Every cause below was checked against the code on `main` at `d30f55b`, and P4 al
 |---|---|---|---|---|
 | A | Stop the Proposed rebuild loop | P4 (host side) | S–M | **Done** (`m5/proposed-refresh-loop`). It had filled the archive with 40 identical Proposed builds in about 5 minutes (56 MB on Drive). |
 | B | Quick fixes | #3, #2 (native find), P6, P7+P8, P10 | S each | Small and independent. They remove the most visible friction. |
+| I | PDF comment records an agent can use | P12–P16 | S–M | An agent working through PDF comments had to recover targets and PDFs by hand. Do it together with G. |
 | G | Comment parity in PDF View | #10, #12, #13, #14 | S each | Document View already has most of these. PDF View lacks dictation, edit, zoom shortcuts and two-way navigation. |
 | C | Main and supplementary documents (roots) | M1–M4, #9, P5, #7, #8 | L overall | Foundation for setup, connecting `.bib` files, the latest-only mode, and checks across documents. |
 | D | Session capture | P9, P3, P11 (P10 in B) | M | Faster sessions on Drive, and captures you can review card by card. |
@@ -213,3 +215,49 @@ The rest of C builds on M1, which needs a roots list in the config. Today the co
     - Signed PDFs must be refused either way.
   - **When to save.** Saving immediately can conflict with Acrobat or Drive holding the file. A safer flow is to detect hash changes since the PDF was loaded and warn before overwriting.
   - **PDFs inside a project.** Whether a PDF inside a project that isn't a build (a reference paper in the repo) also uses reader mode, or offers both reader mode and project comments.
+
+## I. PDF comment records an agent can use
+
+Checked against comments on the affected project.
+- C-013 (`C-yuanchenwang-013`) is a point comment about an image legend.
+- C-014 is a two-line text selection.
+- Both were made on `rendered_supplementary/supp_revised_draft_2026-11-27_v5.pdf`, which the project's own scripts rendered outside PalimTeX.
+
+- **P12. C-013 was saved as a 12×12 point although a range was selected** (S–M).
+  - Cause: a plain drag without Shift over a figure selects no text, so mouseup opens nothing (`webview-pdf/src/webview.ts:1477-1520`). A later right-click finds no selection and saves a point (`:1581-1587`, `makePointAnchorRect`).
+  - Other ways to end up with a point:
+    - the popover's `popTextarea.focus()` clears the DOM selection (`:698`);
+    - the right-click is more than 8 pt from the selection (`isPointNearRects(..., 8)`).
+  - Region boxes require Shift+drag or the region tool (`:1415`).
+  - Fix:
+    - A plain drag that selects no text becomes a region box.
+    - Right-clicking inside the last selection or region reuses it.
+    - Remember the last selection so focusing the popover doesn't lose it.
+- **P13. PDF comments don't save the selected text** (S). Partly confirmed.
+  - Text and region selections do store `anchor.historical.pdf.selectedText` (C-014 has it, extended to whole lines by #5), but it is not copied into `anchor.current`. Point comments store no text at all.
+  - Fix:
+    - Store the text of the PDF items inside or nearest the box, such as a figure's caption or legend, as `nearbyText` for points and empty regions.
+    - Show the quote in the location summary from P15.
+- **P14. A comment stores the PDF's hash but not its file** (S).
+  - Cause: `AnchorHistoricalPdf` has `pdfBuildHash` and `buildId` but no path (`core/src/anchors/index.ts:15-29`). For a PDF opened from the Explorer, the panel has no `buildId` (`extension/src/pdf-view.ts` `resolveCustomEditor`), so the anchor records `buildAssociation: legacy_unknown` (`core/src/pdf/synctex.ts:497`). C-013's hash matches no build record; only hashing every PDF found the file.
+  - Fix:
+    - Record `pdfRelPath` (project-relative, or absolute outside the project) on every PDF anchor, set from the panel's `pdfPath` when the comment or highlight is created.
+    - When the panel has no `buildId`, look up a build by `pdfSha256` and record `hash_unique`.
+- **P15. `palimtex comments list` shows no page or position for PDF comments** (S). Not reproduced.
+  - The current CLI returns the same full records from `list` as from `get`, including `anchor.historical.pdf.page`/`rects` (checked with the installed CLI, linked to this repo's build).
+  - The real gaps:
+    - `--file` filters only on `anchor.historical.relPath`, so PDF comments cannot be selected by PDF;
+    - nothing summarizes where a comment points.
+  - Fix:
+    - Add `--pdf <path>` and `--page <n>` filters.
+    - Add a computed `location` to `list` and `get`: `{ pdf: { relPath, page, kind: text|region|point, quote, nearbyText }, source?: { relPath, line, quote }, reliability }`.
+    - Document it in the skill's CLI reference.
+- **P16. Contradictory reliability fields** (S).
+  - Cause: `createPdfAnchor` sets `current.confidence: 1.0` for every PDF-only anchor (`core/src/anchors/index.ts:199-201`). `historical.pdf.mappingConfidence` defaults to 0 for the same anchor, and `buildAssociation` falls back to `legacy_unknown`, a value meant for comments that predate build records.
+  - Fix:
+    - Use one meaning: confidence of the source mapping, so 0 or absent for PDF-only anchors.
+    - Add a `buildAssociation: "untracked"` value for PDFs that are not PalimTeX builds.
+    - Normalize older records during projection.
+    - Check the PDF View badge (`formatAnchorBadge`) and the sidebar for consumers that read `confidence`.
+- **Related:** P14 and P15 also serve H, the reader mode for untracked PDFs. Recording `pdfRelPath` now lets H show existing comments on the right file later.
+
