@@ -1,0 +1,59 @@
+---
+name: core/test
+description: Vitest suites for `@palimtex/core`, the core known-failure scenarios, and the folder-catalogue check; look here before adding a core test so it joins the suite that already covers that behaviour.
+depends: `@palimtex/core` (aliased to its source), a few direct imports from `../src/`, `vitest`, `fast-check`, `pdf-lib`, Node built-ins
+---
+
+## Owns / does not own
+
+Owns tests of core behaviour, the replay of core-level user-reported failures, and the catalogue check.
+CLI and extension tests live in those packages; fixture projects live in `../../../tests/fixtures/` (own catalogue); the failure list lives in the docs folder.
+
+## What is where
+
+**Core state and source**
+- `smoke.test.ts`: schema version, exit codes, envelopes, `sha256Pure` matching `sha256`
+- `events.test.ts`: event log hash chain, schema-1 replay, PDF build streams, truncated tail, stale and live locks, concurrent writers, replay timing, per-user streams
+- `project.test.ts`: config migration, comment stripping, root discovery and ambiguity, include graph (missing inputs, cycles), init, nested palimtex folders
+- `project-roots.test.ts`: main and supplement roots (discovery, recording, verify across documents), latest-only documents, connecting bib files, several main documents
+- `source.test.ts`: lossless partitioner and inline tokenizer on all fixtures, malformed input, CRLF, fast-check lossless and op properties, op validation and rebase, partition timing
+- `snapshots.test.ts`: source snapshot dedupe and identity, recorder inputs, generated TeX, hash checks, traversal and junction escapes
+- `atomic-file.test.ts`: atomic writes retry Windows rename contention but not other errors
+
+**Review workflow and compile**
+- `revisions.test.ts`: anchor rebasing, comment and revision lifecycles, no canonical mutation, op checks, overlaps, dependency groups, comment edit, reanchor and delete, supersede
+- `transactions.test.ts`: asset staging, WAL crash rollback and recovery, existing-asset protection, unsaved-buffer and human-only guards, multi-file dependency commits
+- `sessions.test.ts`: staging sessions capture text, bib and binary changes without touching canonical files; incremental capture, discard, comment links, two-document staging, staging-location safety
+- `history-verify.test.ts`: historical snapshot context and replacement checks, cross-round history, `verifyProject` findings and shadow latexmk, proposed render without canonical changes
+- `latex-index.test.ts`: BibTeX parsing, bib discovery and duplicate keys, biblatex, cite and ref parse and format; pending revision amendment; PDF reading highlights and point anchors
+- `latex-runner.test.ts`: latexmk fallback to direct engine passes, explicit compiler kept, same policy async
+- `verify-compile-root.test.ts`: verify and render resolve graphics and class files from the root file's folder
+- `render-cloud-placeholders.test.ts`: shadow builds over cloud-only placeholder files (simulated failing copies)
+
+**PDF**
+- `pdf-archive.test.ts`: archive retention and protection, freshness, identical builds as one version, cleanup mode and safety, publication and its recovery
+- `render-folder.test.ts`: render folder config and layout, publication recovery, journaled folder moves, setup and Organize, cleanup
+- `redline-changes.test.ts`: Redline only with pending changes, stale copies, `eventsChangeProposedPdf`
+- `pdf-synctex.test.ts`: PDF text normalization, lineno filtering, SyncTeX parsing and line-height guard, shell-escape stripping, real SyncTeX on basic-paper
+- `pdf-locate.test.ts`: PDF click-to-locate via SyncTeX; nothing for a PDF without SyncTeX
+- `pdf-annotations.test.ts`: PDF date parsing; external annotation import with SyncTeX anchoring, provenance and dedupe
+- `pdf-comment-records.test.ts`: PDF comment records (untracked PDFs, outside paths, build copies by hash), `describeAnchorLocation`, legacy confidence
+- `native-notes.test.ts`: notes saved inside PDFs: add, list, reply, edit, resolve, delete, bulk delete, changed or signed refusal, one backup, concurrent saves
+
+**Repo checks**
+- `known-failures.test.ts`: replays user-reported failures catalogued in `../../../docs/known-failures.md` (core scenarios, with variants) on the two-doc-paper fixture
+- `catalogues.test.ts`: checks every folder catalogue lists its files (also header, 60-line cap, existing paths, fixture folders, root index)
+
+## Depends on / used by
+
+Tests import `@palimtex/core`, which vitest aliases to the core source (`../src/`). They use the basic-paper, malformed, resume-set and two-doc-paper fixtures (the source suite reads every fixture) and copy them to temp folders before writing.
+
+## Build and test
+
+One file: `npx vitest run packages/core/test/<file>`. Full suite: `npm run check` (typecheck, lint, format, all vitest suites). Vitest global setup builds core and CLI first. Suites that compile (e.g. pdf-synctex, history-verify) call the real latexmk and synctex.
+
+## Rules when changing here
+
+- Add to the suite that already covers the behaviour; a new user-reported failure gets an entry in the failure list and scenarios with variants in the known-failures suite.
+- Invented content only (no real manuscript text, file names, paths or personal details); work in temp copies, never in the fixtures, and leave no TeX build artifacts in the repo.
+- Keep the lossless-partitioning fast-check properties in the source suite.

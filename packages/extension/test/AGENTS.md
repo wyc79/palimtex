@@ -1,0 +1,42 @@
+---
+name: extension/test
+description: Vitest suites for the VS Code Extension Host (activation, PDF View, renders, setup, sidebar, Settings page) with a faked vscode module; look here to test or replay a bug in the extension.
+depends: ../src modules, @palimtex/core, @palimtex/webview-doc and @palimtex/webview-pdf types, vitest, pdf-lib
+---
+
+## Owns / does not own
+
+Owns the extension tests and the fake VS Code host they share. The code under test is in ../src (own catalogue).
+Fixtures live in tests/fixtures/ at the repo root (own catalogue); browser webview scenarios live in scripts/webview-scenarios at the root.
+
+## What is where
+
+- `activation.test.ts`: activation and ordinary commands create no project state until setup is accepted; declined setup blocks PDF and sidebar actions; dirty buffers; find in both views
+- `bulk-review.test.ts`: `runBulkReview` resolves without asking, deletes, accepts or rejects only after confirmation, and skips items that no longer apply
+- `compile-manager.test.ts`: LaTeX Workshop recipe detection and shell-escape stripping, Workspace Trust, debounced and cancelled shadow builds, build selection and viewer leases
+- `figures.test.ts`: figure insertion in Suggesting and Editing modes, figure card edits, image and table path resolution, pending figure images
+- `host.test.ts`: buffer registry, event tailing, outline, source ops to line/column edits, external-edit conflicts, dictation commands, and the manifest's commands, keybindings and settings
+- `known-failures.test.ts`: replays user-reported failures catalogued in docs/known-failures.md through the PDF View host on the two-doc-paper fixture, each with variants
+- `pdf-history.test.ts`: PDF View version history, pinning and cleanup, Redline, Proposed PDF auto-refresh, PDF comment records, dictation and bulk actions
+- `pdf-overlays.test.ts`: `resolvePdfOverlaysForState` places source, PDF-only and revision pins via SyncTeX
+- `project-initialization.test.ts`: existing projects recognised; setup only after consent; main and supplement question; one consent prompt for concurrent callers
+- `render-folder.test.ts`: one-time render folder setup, moves only after confirmation, continue or cancel an interrupted move, organize, outside folders refused
+- `root-documents.test.ts`: main and supplement picker in one pop-up; latest-only PDF history and bibliography connection commands
+- `settings.test.ts`: Settings page host: document roles, PDF history, archive rules and cleanup saved to the project, personal settings saved to VS Code
+- `sidebar.test.ts`: `buildSidebarSnapshot` gathers round, comments by surface, batches, conflicts, verify and history; captured figure cards
+- `support/vscode-pdf-host.ts`: recording fake of the vscode API for PDF View host tests (`vscodeModule`, `vscodeState`, `resetVscodeState`, `dictationModule`, `RecordingPanel`)
+
+## Depends on / used by
+
+Imports the modules in ../src directly (vitest aliases the workspace packages to their src). Run by the root vitest config.
+
+## Build and test
+
+One file: npx vitest run packages/extension/test/<file>. Full suite: `npm run check`. Bundle: `npm run build`. Webview scenarios: `npm run test:webview` (needs Chrome, after a build).
+
+## Rules when changing here
+
+- Tests fake the vscode module with vi.mock; PDF View host tests reuse the recording fake in support rather than writing another.
+- Work in temporary copies of fixtures and remove them after each test; leave no TeX build output in the repo.
+- Use invented content only: never real manuscript text, file names, paths or personal details.
+- Every new user-reported failure gets an entry in docs/known-failures.md and scenarios with variants in the known-failures suite.

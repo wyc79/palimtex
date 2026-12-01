@@ -1,0 +1,60 @@
+---
+name: webview-doc
+description: The Document View webview (@palimtex/webview-doc), with the lossless ProseMirror projection of LaTeX, Editing/Suggesting/Reviewing modes, Track Changes, previews, figure cards and the backslash command picker; look here for anything shown or typed inside Document View.
+depends: @palimtex/core (type imports only), @palimtex/core/browser (runtime), prosemirror-*, katex
+---
+
+## Owns / does not own
+
+Owns everything that runs inside the Document View webview: LaTeX to ProseMirror projection and back to source ops, editing and suggesting controllers, previews, cards and popovers.
+Does not own the VS Code side (panel, buffer sync, applying ops, figure import: packages/extension/src), review state and ops (packages/core/src) or the PDF View (packages/webview-pdf).
+
+## What is where
+
+- `src/webview.ts`: browser entry bundled as the Document View; builds the editor, toolbar, outline, raw-block/figure/table cards, comment and revision cards, and handles host messages; `mountDocumentWebview`
+- `src/index.ts`: package entry re-exporting the pure modules below for the extension host, the PDF webview and tests (not the browser entry)
+- `src/protocol.ts`: host/webview message and mode types; `HostToWebviewMessage`, `WebviewToHostMessage`, `EditorMode`, `ViewMode`, `SuggestSyncAction`, `OutlineFile`
+- `src/schema.ts`: ProseMirror schema (paragraph, heading, lists, figure/caption/raw LaTeX blocks, math and cite/ref/label chips, comment and pending insert/delete marks); `palimtexSchema`
+- `src/projection.ts`: lossless projection of a .tex source through core `partition`/`tokenizeInline` into a doc, and minimal source ops back; `projectLatexToDoc`, `serializeBlockNode`, `inlineTokensToPMNodes`, `diffProjectedBlocksToSourceOps`
+- `src/editing.ts`: Native Editing: atomic-safe Backspace/Delete/Enter, bold/italic/underline, input rules, IME guard, Reviewing read-only guard; `NativeEditingController`, `createNativeEditingPlugins`, `createPalimtexInputRules`, `safeBackspace`
+- `src/suggesting.ts`: Suggesting mode, coalescing typing into pending revisions and rebasing them over direct edits; `SuggestingController`, `reconcileEditingOverPending`
+- `src/track-changes.ts`: inline Track Changes with pending insert/delete marks, hydrating revisions into the doc and syncing edits back; `rewriteSuggestingTransaction`, `hydrateInlineRevisionsIntoDoc`, `extractTrackedRuns`, `planSuggestingSync`
+- `src/structural-decorations.ts`: decorations for suggestions and comments (redline, structural badges, figure/equation suggestions, highlights); `buildSuggestionDecorations`, `isDisplayEquationLatex`, `isFigureLatex`
+- `src/popover.ts`: selection to source-range mapping both ways, comment/replace popover actions, revision card models; `resolveSelectionToSourceRange`, `resolveSourceRangeToPmRange`, `buildCommentAction`, `buildDeterministicReplaceAction`, `buildRevisionCards`
+- `src/preview.ts`: pure LaTeX preview helpers (balanced args, KaTeX cleanup, includegraphics paths, tables, caption ranges, macro expansion); `extractBalancedCommandArg`, `prepareKatexLatex`, `parseLatexTable`, `expandPreviewMacros`
+- `src/inline-views.ts`: KaTeX and chip node views for inline atoms, rich snippet rendering; `createInlineAtomNodeViews`, `renderKatexPrepared`, `renderRichLatexSnippet`
+- `src/figures.ts`: figure environment LaTeX and validated insert/update ops; `buildFigureLatex`, `makeInsertFigureOp`, `makeUpdateFigureOp`, `normalizeFigureIncludePath`
+- `src/snippet-editor.ts`: single-region rich editor with raw LaTeX fallback (used by the PDF View replace box); `createDocSnippetEditor`, `canEditSnippetAsRichDoc`, `computeSnippetLatexFromDoc`, `computeMinimalSnippetDiff`
+- `src/command-catalog.ts`: catalogue of insertable LaTeX commands and context filtering; `LATEX_COMMAND_CATALOG`, `filterLatexCommands`
+- `src/command-composition.ts`: backslash command pre-edit state machine and ProseMirror plugin (no doc change until confirmed); `CommandCompositionController`, `createCommandCompositionPlugin`
+- `src/parameter-picker.ts`: shared citation/reference parameter picker popup; `createParameterPicker`
+- `src/styles.css`: Document View styles on VS Code theme variables
+- `src/css.d.ts`: type declaration for CSS imports
+- `test/projection.test.ts`: schema and lossless projection, fast-check zero-edit zero-op property, LaTeX tie (#3); reads basic-paper and malformed fixtures
+- `test/editing.test.ts`: Native Editing (atomic macros, byte-exact undo, CJK/emoji IME, input rules, underline, Enter); reads basic-paper and cjk-paper
+- `test/suggesting.test.ts`: Suggesting coalescing, in-place revision editing, Track Changes; uses a temp copy of basic-paper
+- `test/popover.test.ts`: selection popover mapping and revision cards; reads basic-paper
+- `test/preview.test.ts`: math, figure and table preview helpers; reads basic-paper
+- `test/figures-docview.test.ts`: pending figure insertions as cards (P2) and comments on a figure (#1)
+- `test/snippet-editor.test.ts`: snippet editor helpers for the single-region PDF replace
+- `test/command-composition.test.ts`: backslash command composition, filtering by packages and mode, Enter confirm
+
+## Depends on / used by
+
+Imports core types from @palimtex/core and runtime code from @palimtex/core/browser, plus prosemirror-* and katex. Never imports vscode or the extension.
+Used by packages/extension (bundles the browser entry; the host imports the protocol types, figure op helpers and `reconcileEditingOverPending`), packages/webview-pdf (snippet editor) and the Document View pages in scripts/webview-scenarios.
+
+## Build and test
+
+`npm run build` compiles this package and bundles the browser entry into the extension's dist folder (webview-doc.js and .css). Unit tests run in Node with `npm run check` (vitest; `@palimtex/webview-doc` resolves to the source index).
+Browser behaviour: `npm run build && npm run test:webview -- document-view` (needs Chrome).
+
+## Rules when changing here
+
+- Source runs in a browser: no Node APIs (fs, path, process) under src; tests may use them.
+- Talk to the host only through the message types in the protocol module; a new message needs its type there and a handler in the extension host.
+- Runtime imports from core only through `@palimtex/core/browser`; `@palimtex/core` is for `import type` only.
+- Keep projection lossless: core partition and inline tokens rejoin to the exact source, and an unedited doc diffs to zero ops (fast-check guarded).
+- Never write canonical files: Editing sends ops, Suggesting sends revision proposals, Reviewing is read-only, and creating a comment never starts an agent.
+- Atomic inline nodes (math, cite, ref, macros) are selected before deletion and never merged into raw LaTeX or figure blocks.
+- Known failures #1, #3, #14, #15, P1, P2 are covered here and in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.
