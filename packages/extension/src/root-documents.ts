@@ -18,11 +18,30 @@ function toPosix(value: string): string {
   return value.split(path.sep).join('/');
 }
 
+type DocumentRole = 'main' | 'supplement' | 'none';
+
+const ROLE_LABEL: Record<DocumentRole, string> = {
+  main: 'Main',
+  supplement: 'Supplementary',
+  none: 'Not tracked',
+};
+const NEXT_ROLE: Record<DocumentRole, DocumentRole> = {
+  main: 'supplement',
+  supplement: 'none',
+  none: 'main',
+};
+
+interface DocumentRow extends vscode.QuickPickItem {
+  rel?: string;
+  save?: true;
+}
+
 /**
- * Ask which documents to track, which of them are supplements to another document, and
- * (when one-off copies are suggested or already set) which keep only their latest PDF.
- * Everything not a supplement is its own main document (e.g. two canonical resumes).
- * Existing per-document settings are kept.
+ * One pop-up listing every document with its role. Selecting a document switches it
+ * Main → Supplementary → Not tracked; its row button toggles "keep only the latest PDF" (for a
+ * one-off copy); the top row saves. Starts from the current settings, or from suggestions for
+ * a new project. Main documents come first, the primary one (current, else suggested) leading;
+ * other per-document settings are kept.
  */
 export async function pickProjectRoots(
   projectRoot: string,
@@ -31,86 +50,113 @@ export async function pickProjectRoots(
 ): Promise<ProjectRootConfig[] | undefined> {
   if (candidates.length === 0) return undefined;
   const currentByPath = new Map(current.map((root) => [root.path, root]));
-  const tracked = await vscode.window.showQuickPick(
-    candidates.map((candidate) => ({
-      label: candidate.path,
-      description:
-        candidate.suggestedRole === 'ignore' ? candidate.reason : candidate.suggestedRole,
-      picked:
-        current.length > 0
-          ? currentByPath.has(candidate.path)
-          : candidate.suggestedRole !== 'ignore',
-    })),
-    {
-      title: `PalimTeX: Which documents should PalimTeX track? (${path.basename(projectRoot)})`,
-      placeHolder: 'Each compiles on its own. Leave out backups and notes.',
-      canPickMany: true,
-      ignoreFocusOut: true,
-    },
-  );
-  if (!tracked || tracked.length === 0) return undefined;
-  const paths = tracked.map((pick) => pick.label);
-  const byPath = new Map(candidates.map((candidate) => [candidate.path, candidate]));
-
-  let supplements = new Set<string>();
-  if (paths.length > 1) {
-    const picks = await vscode.window.showQuickPick(
-      paths.map((rel) => ({
-        label: rel,
-        picked: currentByPath.has(rel)
-          ? currentByPath.get(rel)!.role === 'supplement'
-          : byPath.get(rel)?.suggestedRole === 'supplement',
-      })),
-      {
-        title: 'PalimTeX: Which of these are supplements to another document?',
-        placeHolder: 'Pick none if every document stands on its own (e.g. separate resumes).',
-        canPickMany: true,
-        ignoreFocusOut: true,
-      },
-    );
-    if (!picks) return undefined;
-    supplements = new Set(picks.map((pick) => pick.label));
-    // Supplements belong to a main document: keep at least one.
-    if (supplements.size === paths.length) supplements.delete(paths[0]!);
+  const docs = new Map<string, { role: DocumentRole; latestOnly: boolean; note?: string }>();
+  for (const candidate of candidates) {
+    const configured = currentByPath.get(candidate.path);
+    const suggested: DocumentRole =
+      candidate.suggestedRole === 'ignore' ? 'none' : candidate.suggestedRole;
+    docs.set(candidate.path, {
+      role: current.length > 0 ? (configured?.role ?? 'none') : suggested,
+      latestOnly: configured
+        ? configured.history === 'latest-only'
+        : candidate.suggestedHistory === 'latest-only',
+      ...(candidate.suggestedRole === 'ignore' ? { note: candidate.reason } : {}),
+    });
   }
-
-  const latestOnly = new Set(
-    paths.filter((rel) =>
-      currentByPath.has(rel)
-        ? currentByPath.get(rel)!.history === 'latest-only'
-        : byPath.get(rel)?.suggestedHistory === 'latest-only',
-    ),
-  );
-  if (latestOnly.size > 0) {
-    const picks = await vscode.window.showQuickPick(
-      paths.map((rel) => ({ label: rel, picked: latestOnly.has(rel) })),
-      {
-        title: 'PalimTeX: Which keep only their latest PDF?',
-        placeHolder:
-          'One-off copies (e.g. a resume tailored to one posting) keep no archived versions.',
-        canPickMany: true,
-        ignoreFocusOut: true,
-      },
-    );
-    if (!picks) return undefined;
-    latestOnly.clear();
-    for (const pick of picks) latestOnly.add(pick.label);
+  // A configured document the scan did not reach stays in the list.
+  for (const root of current) {
+    if (!docs.has(root.path)) {
+      docs.set(root.path, { role: root.role, latestOnly: root.history === 'latest-only' });
+    }
   }
+  const primary =
+    current.find((root) => root.role === 'main')?.path ??
+    candidates.find((candidate) => candidate.suggestedRole === 'main')?.path;
 
-  const toRoot = (rel: string): ProjectRootConfig => {
-    const bib = currentByPath.get(rel)?.bib;
-    return {
-      path: rel,
-      role: supplements.has(rel) ? 'supplement' : 'main',
-      ...(latestOnly.has(rel) ? { history: 'latest-only' as const } : {}),
-      ...(bib ? { bib } : {}),
-    };
+  const latestButton: vscode.QuickInputButton = {
+    iconPath: new vscode.ThemeIcon('history'),
+    tooltip: 'Keep only the latest PDF (a one-off copy) / keep PDF versions',
   };
-  // Main documents first (the first one is the project's primary document), then supplements.
-  return [
-    ...paths.filter((rel) => !supplements.has(rel)).map(toRoot),
-    ...paths.filter((rel) => supplements.has(rel)).map(toRoot),
-  ];
+  const pick = vscode.window.createQuickPick<DocumentRow>();
+  pick.title = `PalimTeX: Main and Supplementary Documents (${path.basename(projectRoot)})`;
+  pick.placeholder =
+    'Select a document to switch it: Main → Supplementary → Not tracked. Then select Save.';
+  pick.ignoreFocusOut = true;
+  pick.keepScrollPosition = true;
+  pick.matchOnDescription = true;
+
+  const withRole = (role: DocumentRole) =>
+    [...docs].filter(([, doc]) => doc.role === role).map(([rel]) => rel);
+  const render = () => {
+    const activeRel = pick.activeItems[0]?.rel;
+    const mains = withRole('main').length;
+    const save: DocumentRow = {
+      label:
+        mains === 0
+          ? '$(warning) Choose at least one main document to save'
+          : `$(check) Save: ${mains} main, ${withRole('supplement').length} supplementary`,
+      save: true,
+      alwaysShow: true,
+    };
+    const rows: DocumentRow[] = [...docs].map(([rel, doc]) => ({
+      label: rel,
+      rel,
+      description:
+        ROLE_LABEL[doc.role] +
+        (doc.role !== 'none' && doc.latestOnly ? ' · latest PDF only' : '') +
+        (doc.role === 'none' && doc.note ? ` · ${doc.note}` : ''),
+      buttons: doc.role === 'none' ? [] : [latestButton],
+    }));
+    pick.items = [save, { label: 'Documents', kind: vscode.QuickPickItemKind.Separator }, ...rows];
+    const active = rows.find((row) => row.rel === activeRel);
+    if (active) pick.activeItems = [active];
+  };
+
+  const result = (): ProjectRootConfig[] => {
+    const toRoot = (rel: string, role: 'main' | 'supplement'): ProjectRootConfig => {
+      const bib = currentByPath.get(rel)?.bib;
+      return {
+        path: rel,
+        role,
+        ...(docs.get(rel)!.latestOnly ? { history: 'latest-only' as const } : {}),
+        ...(bib ? { bib } : {}),
+      };
+    };
+    const mains = withRole('main').sort((a, b) => Number(b === primary) - Number(a === primary));
+    return [
+      ...mains.map((rel) => toRoot(rel, 'main')),
+      ...withRole('supplement').map((rel) => toRoot(rel, 'supplement')),
+    ];
+  };
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: ProjectRootConfig[] | undefined) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+      pick.dispose();
+    };
+    pick.onDidAccept(() => {
+      const row = pick.activeItems[0];
+      if (row?.save) {
+        if (withRole('main').length > 0) finish(result());
+      } else if (row?.rel) {
+        const doc = docs.get(row.rel)!;
+        doc.role = NEXT_ROLE[doc.role];
+        render();
+      }
+    });
+    pick.onDidTriggerItemButton(({ item }) => {
+      if (!item.rel) return;
+      const doc = docs.get(item.rel)!;
+      doc.latestOnly = !doc.latestOnly;
+      render();
+    });
+    pick.onDidHide(() => finish(undefined));
+    render();
+    pick.show();
+  });
 }
 
 /** The project-relative root document for an open file (undefined outside any document). */

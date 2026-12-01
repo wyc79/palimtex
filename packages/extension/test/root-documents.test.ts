@@ -12,14 +12,98 @@ import {
   updateProjectRoot,
 } from '@palimtex/core';
 
-const ui = vi.hoisted(() => ({
-  answers: [] as Array<string | string[] | undefined>,
-  picks: [] as Array<{ labels: string[]; picked: string[]; title?: string }>,
-  infos: [] as string[],
-}));
+const ui = vi.hoisted(() => {
+  type Item = { label: string; description?: string; kind?: number; buttons?: unknown[] };
+  /** A recording stand-in for vscode.window.createQuickPick, driven like a person would. */
+  class FakeQuickPick {
+    title?: string;
+    placeholder?: string;
+    items: Item[] = [];
+    activeItems: Item[] = [];
+    buttons: unknown[] = [];
+    ignoreFocusOut = false;
+    keepScrollPosition = false;
+    visible = false;
+    private readonly handlers: Record<string, Array<(e?: unknown) => void>> = {
+      accept: [],
+      hide: [],
+      itemButton: [],
+      button: [],
+    };
+    private on(name: string, fn: (e?: unknown) => void) {
+      this.handlers[name]!.push(fn);
+      return { dispose() {} };
+    }
+    onDidAccept(fn: () => void) {
+      return this.on('accept', fn);
+    }
+    onDidHide(fn: () => void) {
+      return this.on('hide', fn);
+    }
+    onDidTriggerItemButton(fn: (e?: unknown) => void) {
+      return this.on('itemButton', fn);
+    }
+    onDidTriggerButton(fn: (e?: unknown) => void) {
+      return this.on('button', fn);
+    }
+    show() {
+      this.visible = true;
+    }
+    hide() {
+      if (!this.visible) return;
+      this.visible = false;
+      for (const fn of this.handlers.hide!) fn();
+    }
+    dispose() {
+      this.hide();
+    }
+    private item(label: string): Item {
+      const found = this.items.find((item) => item.label === label);
+      if (!found) throw new Error(`No row ${label}: ${this.items.map((i) => i.label).join(', ')}`);
+      return found;
+    }
+    /** Document rows as "path: description". */
+    rows(): string[] {
+      return this.items
+        .filter((item) => item.kind !== -1 && !item.label.startsWith('$('))
+        .map((item) => `${item.label}: ${item.description ?? ''}`);
+    }
+    saveRow(): string {
+      return this.items.find((item) => item.label.startsWith('$('))!.label;
+    }
+    /** Click a row (or press Enter on it). */
+    select(label: string) {
+      this.activeItems = [this.item(label)];
+      for (const fn of this.handlers.accept!) fn();
+    }
+    pressSave() {
+      this.select(this.saveRow());
+    }
+    pressItemButton(label: string) {
+      const item = this.item(label);
+      for (const fn of this.handlers.itemButton!) fn({ item, button: item.buttons![0] });
+    }
+  }
+  return {
+    answers: [] as Array<string | string[] | undefined>,
+    picks: [] as Array<{ labels: string[]; picked: string[]; title?: string }>,
+    infos: [] as string[],
+    quickPicks: [] as FakeQuickPick[],
+    FakeQuickPick,
+  };
+});
 
 vi.mock('vscode', () => ({
+  QuickPickItemKind: { Separator: -1, Default: 0 },
+  ThemeIcon: class {
+    constructor(readonly id: string) {}
+  },
   window: {
+    createQuickPick: () => {
+      const pick = new ui.FakeQuickPick();
+      ui.quickPicks.push(pick);
+      return pick;
+    },
     showQuickPick: async (
       items: Array<{ label: string; picked?: boolean }>,
       opts?: { title?: string },
@@ -54,6 +138,7 @@ beforeEach(() => {
   ui.answers.length = 0;
   ui.picks.length = 0;
   ui.infos.length = 0;
+  ui.quickPicks.length = 0;
 });
 afterEach(() => {
   while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
@@ -73,76 +158,120 @@ function makeProject(): string {
   return root;
 }
 
-describe('choosing main and supplementary documents (#9)', () => {
-  it('asks which documents to track, then which are supplements, with suggestions preselected', async () => {
+describe('choosing main and supplementary documents in one pop-up (#9)', () => {
+  it('shows every document with its suggested role in one pop-up, and Save keeps them', async () => {
     const root = makeProject();
-    ui.answers.push(['tex/main.tex', 'tex/supp.tex'], ['tex/supp.tex']);
-    const roots = await pickProjectRoots(root, scanRootCandidates(root));
-    expect(roots).toEqual([
+    const result = pickProjectRoots(root, scanRootCandidates(root));
+    const pick = ui.quickPicks[0]!;
+    expect(pick.rows()).toEqual([
+      'tex/backup/old.tex: Not tracked · backup or archive folder',
+      'tex/main.tex: Main',
+      'tex/supp.tex: Supplementary',
+    ]);
+    pick.pressSave();
+    expect(await result).toEqual([
       { path: 'tex/main.tex', role: 'main' },
       { path: 'tex/supp.tex', role: 'supplement' },
     ]);
-    expect(ui.picks[0]).toMatchObject({
-      labels: ['tex/backup/old.tex', 'tex/main.tex', 'tex/supp.tex'],
-      picked: ['tex/main.tex', 'tex/supp.tex'],
-    });
-    expect(ui.picks[1]).toMatchObject({
-      labels: ['tex/main.tex', 'tex/supp.tex'],
-      picked: ['tex/supp.tex'],
-    });
-    // Nothing suggests a one-off copy, so there is no third question.
-    expect(ui.picks).toHaveLength(2);
+    expect(ui.quickPicks).toHaveLength(1);
+    expect(ui.picks).toHaveLength(0);
   });
 
-  it('changes the documents of an existing project and keeps their settings', async () => {
+  it('selecting a document switches it Main → Supplementary → Not tracked → Main, without leaving the pop-up', async () => {
+    const root = makeProject();
+    const result = pickProjectRoots(root, scanRootCandidates(root));
+    const pick = ui.quickPicks[0]!;
+    const role = (rel: string) =>
+      pick
+        .rows()
+        .find((row) => row.startsWith(`${rel}: `))!
+        .slice(rel.length + 2);
+    pick.select('tex/supp.tex');
+    expect(role('tex/supp.tex')).toBe('Not tracked');
+    pick.select('tex/supp.tex');
+    expect(role('tex/supp.tex')).toBe('Main');
+    pick.select('tex/supp.tex');
+    expect(role('tex/supp.tex')).toBe('Supplementary');
+    pick.select('tex/backup/old.tex');
+    expect(role('tex/backup/old.tex')).toBe('Main');
+    expect(pick.visible).toBe(true);
+    expect(pick.saveRow()).toMatch(/2 main, 1 supplementary/);
+    pick.pressSave();
+    // The suggested main stays first: it is the project's primary document.
+    expect(await result).toEqual([
+      { path: 'tex/main.tex', role: 'main' },
+      { path: 'tex/backup/old.tex', role: 'main' },
+      { path: 'tex/supp.tex', role: 'supplement' },
+    ]);
+  });
+
+  it('does not save without a main document, and says so in the pop-up', async () => {
+    const root = makeProject();
+    const result = pickProjectRoots(root, scanRootCandidates(root));
+    const pick = ui.quickPicks[0]!;
+    pick.select('tex/main.tex');
+    pick.pressSave();
+    expect(pick.visible).toBe(true);
+    expect(pick.saveRow()).toMatch(/at least one main/i);
+    pick.select('tex/supp.tex');
+    pick.select('tex/supp.tex');
+    pick.pressSave();
+    expect(await result).toEqual([
+      { path: 'tex/supp.tex', role: 'main' },
+      { path: 'tex/main.tex', role: 'supplement' },
+    ]);
+  });
+
+  it('opens an existing project with its current roles, keeps their settings, and closing changes nothing', async () => {
     const root = makeProject();
     initProject(root, { rootTex: 'tex/main.tex' });
     setProjectRoots(root, [
-      { path: 'tex/main.tex', role: 'main' },
+      { path: 'tex/main.tex', role: 'main', bib: ['tex/other.bib'] },
       { path: 'tex/supp.tex', role: 'supplement', history: 'latest-only' },
     ]);
-    ui.answers.push(['tex/main.tex', 'tex/supp.tex'], ['tex/supp.tex'], ['tex/supp.tex']);
-    await chooseRootDocuments(root);
-    expect(ui.picks[1]!.picked).toEqual(['tex/supp.tex']);
-    expect(ui.picks[2]!.picked).toEqual(['tex/supp.tex']);
-    expect(listProjectRoots(root)[1]).toEqual({
-      path: 'tex/supp.tex',
-      role: 'supplement',
-      history: 'latest-only',
-    });
+    const done = chooseRootDocuments(root);
+    const pick = ui.quickPicks[0]!;
+    expect(pick.rows()).toEqual([
+      'tex/backup/old.tex: Not tracked · backup or archive folder',
+      'tex/main.tex: Main',
+      'tex/supp.tex: Supplementary · latest PDF only',
+    ]);
+    pick.pressSave();
+    await done;
+    expect(listProjectRoots(root)).toEqual([
+      { path: 'tex/main.tex', role: 'main', bib: ['tex/other.bib'] },
+      { path: 'tex/supp.tex', role: 'supplement', history: 'latest-only' },
+    ]);
 
-    ui.answers.push(undefined);
-    await chooseRootDocuments(root);
-    expect(listProjectRoots(root)).toHaveLength(2);
+    const again = chooseRootDocuments(root);
+    ui.quickPicks[1]!.select('tex/main.tex');
+    ui.quickPicks[1]!.hide();
+    await again;
+    expect(listProjectRoots(root)[0]!.role).toBe('main');
   });
 
-  it('sets up two canonical resumes and a tailored copy that keeps only its latest PDF', async () => {
+  it('sets up two canonical resumes and a tailored copy; the row button toggles "latest PDF only"', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-resume-picker-'));
     tempDirs.push(root);
     fs.cpSync(fileURLToPath(new URL('../../../tests/fixtures/resume-set', import.meta.url)), root, {
       recursive: true,
     });
-    const docs = [
-      'fictional_project_management_canonical.tex',
-      'fictional_resume_tailored.tex',
-      'fictional_resume.tex',
-    ];
-    ui.answers.push(docs, [], ['fictional_resume_tailored.tex']);
-    const roots = await pickProjectRoots(root, scanRootCandidates(root));
-    expect(ui.picks[0]!.picked).toEqual(docs);
-    expect(ui.picks[2]!.picked).toEqual(['fictional_resume_tailored.tex']);
-    expect(roots).toEqual([
+    const result = pickProjectRoots(root, scanRootCandidates(root));
+    const pick = ui.quickPicks[0]!;
+    expect(pick.rows()).toEqual([
+      'fictional_project_management_canonical.tex: Main',
+      'fictional_resume_tailored.tex: Main · latest PDF only',
+      'fictional_resume.tex: Main',
+    ]);
+    pick.pressItemButton('fictional_resume.tex');
+    expect(pick.rows()[2]).toBe('fictional_resume.tex: Main · latest PDF only');
+    pick.pressItemButton('fictional_resume.tex');
+    pick.pressSave();
+    expect(await result).toEqual([
       { path: 'fictional_project_management_canonical.tex', role: 'main' },
       { path: 'fictional_resume_tailored.tex', role: 'main', history: 'latest-only' },
       { path: 'fictional_resume.tex', role: 'main' },
     ]);
-  });
-
-  it('keeps one main document even if every chosen document is marked a supplement', async () => {
-    const root = makeProject();
-    ui.answers.push(['tex/main.tex', 'tex/supp.tex'], ['tex/main.tex', 'tex/supp.tex']);
-    const roots = await pickProjectRoots(root, scanRootCandidates(root));
-    expect(roots?.map((r) => r.role)).toEqual(['main', 'supplement']);
   });
 });
 
