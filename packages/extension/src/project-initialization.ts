@@ -9,6 +9,38 @@ import {
 
 export type ProjectInitializationChoice = 'initialize' | 'not-now' | undefined;
 
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => {
+    const entities: Record<string, string> = {
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    };
+    return entities[char]!;
+  });
+}
+
+export function buildProjectSetupRequiredHtml(projectRoot: string): string {
+  const projectName = escapeHtml(path.basename(path.resolve(projectRoot)) || projectRoot);
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PalimTeX Setup Required</title>
+</head>
+<body>
+  <main>
+    <h1>PalimTeX is not initialized</h1>
+    <p>No files were created in <strong>${projectName}</strong>.</p>
+    <p>Run <strong>PalimTeX: Initialize Current Project</strong> from the Command Palette, then reopen this view.</p>
+  </main>
+</body>
+</html>`;
+}
+
 export function hasPalimtexConfig(projectRoot: string): boolean {
   return fs.existsSync(path.join(path.resolve(projectRoot), 'palimtex', 'config.json'));
 }

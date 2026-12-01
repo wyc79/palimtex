@@ -51,8 +51,16 @@ npm run package:vsix
 code --install-extension palimtex.vsix
 ```
 
+On Windows PowerShell, the equivalent install command is:
+
+```powershell
+npm run package:vsix
+code --install-extension .\palimtex.vsix --force
+```
+
 - **Install via UI instead of CLI:** Open VS Code → **Extensions** (`Cmd+Shift+X` / `Ctrl+Shift+X`) → **`...` (Views and More Actions)** → **Install from VSIX...** → select `palimtex.vsix` from this repo.
 - **macOS `code` command missing?** Open VS Code Command Palette (`Cmd+Shift+P`) → run **`Shell Command: Install 'code' command in PATH`**, or call `"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"` directly.
+- Installing or activating the extension does **not** create files in the workspace. Project state is created only after one of the explicit initialization choices below.
 
 ### Option B — Offline Permanent Install into VS Code Extensions Folder (No `vsce` / No Network)
 
@@ -131,12 +139,13 @@ For always-on zero-mutation paper guardrails inside a manuscript repository, app
 
 ## Quick Start
 
-1. **Open any `.tex` file in VS Code:** Right-click the `.tex` file in Explorer → **Open With...** → **PalimTeX Document View** (or run **`PalimTeX: Open in Document View`** from the Command Palette).
-2. **Initialize review tracking in your manuscript folder (once per paper):**
+1. **Initialize review tracking once per manuscript:** Open the manuscript folder in VS Code and run **`PalimTeX: Initialize Current Project`** from the Command Palette, or initialize from a terminal:
    ```bash
    cd /path/to/your-latex-paper
    palimtex init --start-round "Round 1"
    ```
+   You can also skip this step and open a `.tex` or `.pdf` with PalimTeX; the first PalimTeX view asks whether to **Initialize Project** or choose **Not Now**. Choosing **Not Now** creates nothing.
+2. **Open any `.tex` file in VS Code:** Right-click the `.tex` file in Explorer → **Open With...** → **PalimTeX Document View** (or run **`PalimTeX: Open in Document View`** from the Command Palette).
 3. **Edit, review & comment:**
    - Select text in Document View to attach a **Comment** (type or click **🎙 Dictate** for OS Dictation). Double-click any open comment card to edit it, click **`×`** to delete, or click a highlight and drag its **start/end handles** to resize the range.
    - Type directly in **Suggesting** mode for Word-style inline Track Changes.
@@ -145,6 +154,8 @@ For always-on zero-mutation paper guardrails inside a manuscript repository, app
 5. **Collaborating on Google Drive, Box, or Git:**
    - PalimTeX keeps one overarching `palimtex/` folder at the workspace root and writes per-collaborator timestamped streams under `palimtex/history/users/<actor>.jsonl` alongside human-readable Markdown diffs in `<actor>.diff.md` (with collision-free IDs such as `C-alice-001` / `REV-bob-001`). Set your name in VS Code Settings via `palimtex.authorName`.
    - If older edits created nested `palimtex/` subfolders (e.g. inside `latex_source/`), run **`PalimTeX: Consolidate Nested palimtex Folders`** (or `palimtex consolidate`) to merge them into the single workspace root store.
+
+Initialization creates `palimtex/config.json`, a generated `palimtex/.gitignore`, and local `history/`, `state/`, and `staging/` directories. A newly generated, untracked store with no reviews can be discarded safely; after using PalimTeX, inspect it first because it may contain comments, revisions, sessions, or PDF history you want to keep.
 
 ---
 

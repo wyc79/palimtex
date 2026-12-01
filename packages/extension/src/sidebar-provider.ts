@@ -23,6 +23,7 @@ import type {
 
 export interface SidebarHostCallbacks {
   resolveProjectRoot: () => string | null;
+  ensureInitialized: (projectRoot: string) => Promise<boolean>;
   resolveAuthor: () => EventActor;
   onStateMutated: (projectRoot: string, opts?: { resyncDocs?: boolean }) => void;
   openPdfView: (projectRoot: string) => Promise<void>;
@@ -107,6 +108,18 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           void webviewView.webview.postMessage({
             type: 'sidebar.error',
             message: 'Open a LaTeX workspace folder to use PalimTeX Review.',
+          });
+          return;
+        }
+        if (
+          msg.type !== 'sidebar.ready' &&
+          msg.type !== 'sidebar.refresh' &&
+          !(await this.callbacks.ensureInitialized(root))
+        ) {
+          void webviewView.webview.postMessage({
+            type: 'sidebar.error',
+            message:
+              'PalimTeX is not initialized. Run “PalimTeX: Initialize Current Project” to enable review actions.',
           });
           return;
         }

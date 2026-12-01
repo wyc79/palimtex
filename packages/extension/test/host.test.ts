@@ -357,6 +357,7 @@ describe('extension host pure core helpers (T2.1)', () => {
         'onView:palimtex.reviewSidebar',
       ]),
     );
+    expect(pkg.activationEvents).not.toContain('workspaceContains:**/*.tex');
     expect(pkg.contributes.customEditors.some((e) => e.viewType === 'palimtex.pdfView')).toBe(true);
     expect(pkg.contributes.viewsContainers.activitybar[0]?.id).toBe('palimtex');
     const iconAbs = fileURLToPath(
@@ -368,6 +369,7 @@ describe('extension host pure core helpers (T2.1)', () => {
     const cmdIds = pkg.contributes.commands.map((c) => c.command);
     expect(cmdIds).toEqual(
       expect.arrayContaining([
+        'palimtex.initializeProject',
         'palimtex.openPdfView',
         'palimtex.importPdfAnnotations',
         'palimtex.runVerification',

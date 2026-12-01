@@ -44,8 +44,10 @@ import {
   detectLatexWorkshopRecipe,
 } from './compile-manager.js';
 import { resolvePdfOverlaysForState } from './pdf-overlays.js';
+import { buildProjectSetupRequiredHtml } from './project-initialization.js';
 
 export interface PdfViewHostCallbacks {
+  ensureInitialized: (projectRoot: string) => Promise<boolean>;
   resolveAuthor: () => EventActor;
   resolveOutputDir: (projectRoot: string) => string;
   onStateMutated: (projectRoot: string, opts?: { resyncDocs?: boolean }) => void;
@@ -930,6 +932,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       findProjectRoot(path.dirname(document.uri.fsPath), wsRoot) ??
       wsRoot ??
       path.dirname(document.uri.fsPath);
+    if (!(await this.callbacks.ensureInitialized(projectRoot))) {
+      webviewPanel.webview.options = { enableScripts: false };
+      webviewPanel.webview.html = buildProjectSetupRequiredHtml(projectRoot);
+      return;
+    }
     const pdfPath = document.uri.fsPath;
     const stem = pdfPath.replace(/\.pdf$/i, '');
     const synctexCand = [`${stem}.synctex.gz`, `${stem}.synctex`].find((p) => fs.existsSync(p));
