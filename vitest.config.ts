@@ -4,6 +4,9 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     include: ['packages/*/test/**/*.test.ts'],
+    globalSetup: ['./vitest.global-setup.ts'],
+    // Scenario tests spawn the CLI and latexmk; under full-suite load 5 s is too tight.
+    testTimeout: 30000,
   },
   resolve: {
     alias: {

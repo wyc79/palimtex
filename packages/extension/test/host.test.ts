@@ -205,28 +205,28 @@ describe('extension host pure core helpers (T2.1)', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-multiroot-'));
     tempDirs.push(dir);
     fs.writeFileSync(
-      path.join(dir, 'main_revised.tex'),
+      path.join(dir, 'article.tex'),
       '\\documentclass{article}\n\\begin{document}\n\\section{Main Intro}\nHello.\n\\end{document}\n',
       'utf8',
     );
     fs.writeFileSync(
-      path.join(dir, 'supp_revised.tex'),
+      path.join(dir, 'supplement.tex'),
       '\\documentclass{article}\n\\begin{document}\n\\section{Appendix}\nSupp.\n\\end{document}\n',
       'utf8',
     );
 
-    const outline = buildManuscriptOutline(dir, 'main_revised.tex');
-    expect(outline.map((f) => f.relPath)).toEqual(['main_revised.tex']);
+    const outline = buildManuscriptOutline(dir, 'article.tex');
+    expect(outline.map((f) => f.relPath)).toEqual(['article.tex']);
     expect(outline[0]?.headings.map((h) => h.title)).toEqual(['Main Intro']);
   });
 
-  it('builds connected manuscript outline for nested latex_source root from both main and child .tex files', () => {
+  it('builds connected manuscript outline for nested src root from both main and child .tex files', () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-nested-outline-'));
     tempDirs.push(ws);
-    const nested = path.join(ws, 'latex_source');
+    const nested = path.join(ws, 'src');
     fs.mkdirSync(path.join(nested, 'sections'), { recursive: true });
     fs.writeFileSync(
-      path.join(nested, 'main_revised.tex'),
+      path.join(nested, 'article.tex'),
       [
         '\\documentclass{article}',
         '\\begin{document}',
@@ -246,32 +246,32 @@ describe('extension host pure core helpers (T2.1)', () => {
       '\\section{Methods}\nBody.\n',
       'utf8',
     );
-    // Standalone sibling root in latex_source/ to verify child-to-root matching picks main_revised.tex
+    // Standalone sibling root in src/ to verify child-to-root matching picks article.tex
     fs.writeFileSync(
-      path.join(nested, 'supp_revised.tex'),
+      path.join(nested, 'supplement.tex'),
       '\\documentclass{article}\n\\begin{document}\n\\section{Appendix}\nSupp.\n\\end{document}\n',
       'utf8',
     );
 
     const expectedConnected = [
-      'latex_source/main_revised.tex',
-      'latex_source/00_abstract.tex',
-      'latex_source/sections/03_methods.tex',
+      'src/article.tex',
+      'src/00_abstract.tex',
+      'src/sections/03_methods.tex',
     ];
 
-    // Even when opened with workspace root uninitialized, opening main_revised OR a child section
+    // Even when opened with workspace root uninitialized, opening article OR a child section
     // lists the full connected manuscript tree:
-    expect(
-      buildManuscriptOutline(ws, 'latex_source/main_revised.tex').map((f) => f.relPath),
-    ).toEqual(expectedConnected);
-    expect(
-      buildManuscriptOutline(ws, 'latex_source/sections/03_methods.tex').map((f) => f.relPath),
-    ).toEqual(expectedConnected);
+    expect(buildManuscriptOutline(ws, 'src/article.tex').map((f) => f.relPath)).toEqual(
+      expectedConnected,
+    );
+    expect(buildManuscriptOutline(ws, 'src/sections/03_methods.tex').map((f) => f.relPath)).toEqual(
+      expectedConnected,
+    );
 
-    // Sibling standalone root gets its own graph rather than silently inheriting main_revised.tex
-    expect(
-      buildManuscriptOutline(ws, 'latex_source/supp_revised.tex').map((f) => f.relPath),
-    ).toEqual(['latex_source/supp_revised.tex']);
+    // Sibling standalone root gets its own graph rather than silently inheriting article.tex
+    expect(buildManuscriptOutline(ws, 'src/supplement.tex').map((f) => f.relPath)).toEqual([
+      'src/supplement.tex',
+    ]);
   });
 
   it('builds platform-specific OS dictation trigger commands cleanly', () => {

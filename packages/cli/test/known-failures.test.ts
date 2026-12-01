@@ -1,0 +1,497 @@
+/**
+ * Known failures, replayed the way they were reported: through the `palimtex` CLI on a
+ * project shaped like the one they came from (tests/fixtures/two-doc-paper), each with
+ * variations of the original conditions. Catalog: docs/known-failures.md.
+ */
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  type Anchor,
+  anchorPdfSelectionToSource,
+  createComment,
+  initProject,
+  sha256,
+  transact,
+} from '@palimtex/core';
+
+const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
+const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
+const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
+const MAIN = 'src/article.tex';
+const SUPP = 'src/supplement.tex';
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+interface CliResult {
+  status: number;
+  json: { ok: boolean; data?: unknown; error?: { code: string; message: string } };
+}
+
+function cli(dir: string, ...args: string[]): CliResult {
+  const res = spawnSync(process.execPath, [CLI_BIN, '--project', dir, ...args], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  });
+  const stdout = res.stdout.trim();
+  if (!stdout) throw new Error(`CLI produced no output (exit=${res.status}): ${res.stderr}`);
+  return { status: res.status ?? 1, json: JSON.parse(stdout) as CliResult['json'] };
+}
+
+function data<T>(res: CliResult): T {
+  if (!res.json.ok) throw new Error(`CLI failed: ${JSON.stringify(res.json.error)}`);
+  return res.json.data as T;
+}
+
+/** A fresh copy of the two-document project, optionally set up with both documents. */
+function project(opts: { init?: boolean } = {}): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-'));
+  tempDirs.push(dir);
+  fs.cpSync(FIXTURE, dir, { recursive: true });
+  fs.rmSync(path.join(dir, 'README.md'));
+  if (opts.init) data(cli(dir, 'init', '--root', MAIN, '--supplement', SUPP));
+  return dir;
+}
+
+function edit(dir: string, rel: string, change: (text: string) => string): void {
+  const file = path.join(dir, rel);
+  fs.writeFileSync(file, change(fs.readFileSync(file, 'utf8')));
+}
+
+type Finding = { code: string; relPath?: string; details?: Record<string, unknown> };
+const codes = (findings: Finding[]) => findings.map((f) => f.code);
+
+describe('KF-P5/#9 "set-up wrote rootTex main.tex without checking it exists"', () => {
+  it('v1: init without --root in a two-document folder lists both instead of guessing', () => {
+    const dir = project();
+    const res = cli(dir, 'init');
+    expect(res.status).not.toBe(0);
+    expect(res.json.error?.message).toContain(`${MAIN} (main)`);
+    expect(res.json.error?.message).toContain(`${SUPP} (supplement)`);
+    expect(res.json.error?.message).not.toContain('article_old.tex');
+    expect(fs.existsSync(path.join(dir, 'palimtex'))).toBe(false);
+  });
+
+  it('v2: init without --root finds a single document in a subfolder', () => {
+    const dir = project();
+    fs.rmSync(path.join(dir, SUPP));
+    const res = data<{ config: { rootTex: string } }>(cli(dir, 'init'));
+    expect(res.config.rootTex).toBe(MAIN);
+  });
+
+  it('v3: init with a --root that does not exist creates nothing', () => {
+    const dir = project();
+    const res = cli(dir, 'init', '--root', 'main.tex');
+    expect(res.status).not.toBe(0);
+    expect(res.json.error?.message).toContain('main.tex');
+    expect(fs.existsSync(path.join(dir, 'palimtex'))).toBe(false);
+  });
+
+  it('v4: init with --root and --supplement records both documents', () => {
+    const dir = project({ init: true });
+    const roots = data<{ roots: Array<{ path: string; role: string }> }>(cli(dir, 'roots', 'list'));
+    expect(roots.roots.map((r) => [r.path, r.role])).toEqual([
+      [MAIN, 'main'],
+      [SUPP, 'supplement'],
+    ]);
+  });
+});
+
+describe('KF-P6 "palimtex status still reports rootTex: null after config.json names a file"', () => {
+  it('v1: a project set up without the CLI (no init event) reports its root', () => {
+    const dir = project();
+    initProject(dir, { rootTex: MAIN });
+    expect(data(cli(dir, 'status'))).toMatchObject({ rootTex: MAIN, rootTexExists: true });
+  });
+
+  it('v2: editing config.json to another root is reported right away', () => {
+    const dir = project({ init: true });
+    const configPath = path.join(dir, 'palimtex', 'config.json');
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+    fs.writeFileSync(configPath, JSON.stringify({ ...config, rootTex: SUPP, roots: undefined }));
+    expect(data(cli(dir, 'status'))).toMatchObject({ rootTex: SUPP, rootTexExists: true });
+  });
+
+  it('v3: a root that was deleted is reported as missing, not as null', () => {
+    const dir = project({ init: true });
+    fs.rmSync(path.join(dir, MAIN));
+    expect(data(cli(dir, 'status'))).toMatchObject({ rootTex: MAIN, rootTexExists: false });
+  });
+});
+
+describe('KF-P7 "verify looks for \\includegraphics files from the project root"', () => {
+  it('v1: figures next to each document are found', () => {
+    const dir = project({ init: true });
+    const report = data<{ findings: Finding[] }>(cli(dir, 'verify'));
+    expect(codes(report.findings)).not.toContain('MISSING_ASSET');
+  });
+
+  it('v2: a figure that really is missing is the only one reported, for its document', () => {
+    const dir = project({ init: true });
+    fs.rmSync(path.join(dir, 'src', 'figures', 'supp', 'curve_b.png'));
+    const missing = data<{ findings: Finding[] }>(cli(dir, 'verify')).findings.filter(
+      (f) => f.code === 'MISSING_ASSET',
+    );
+    expect(missing).toHaveLength(1);
+    expect(missing[0]).toMatchObject({ relPath: SUPP, details: { rootTex: SUPP } });
+  });
+
+  it('v3: a bare name found through \\graphicspath is not reported', () => {
+    const dir = project({ init: true });
+    edit(dir, MAIN, (t) =>
+      t.replace('\\usepackage{amsmath}', '\\usepackage{amsmath}\n\\graphicspath{{figures/main/}}'),
+    );
+    edit(dir, 'src/sections/approach.tex', (t) => t.replace('{figures/main/diagram}', '{diagram}'));
+    const report = data<{ findings: Finding[] }>(cli(dir, 'verify'));
+    expect(codes(report.findings)).not.toContain('MISSING_ASSET');
+  });
+});
+
+describe('KF-P8 "verify --compile can\'t find the class file next to the main .tex"', () => {
+  it('v1: both documents compile with the local class', () => {
+    const dir = project({ init: true });
+    const report = data<{
+      findings: Finding[];
+      summary: {
+        shadowCompile?: { ok: boolean };
+        documents: Array<{ shadowCompile?: { ok: boolean } }>;
+      };
+    }>(cli(dir, 'verify', '--compile'));
+    expect(report.summary.shadowCompile?.ok).toBe(true);
+    expect(report.summary.documents.map((d) => d.shadowCompile?.ok)).toEqual([true, true]);
+  }, 120000);
+
+  it('v2: --root compiles just that document', () => {
+    const dir = project({ init: true });
+    const report = data<{ summary: { shadowCompile?: { ok: boolean }; documents?: unknown } }>(
+      cli(dir, 'verify', '--compile', '--root', SUPP),
+    );
+    expect(report.summary.shadowCompile?.ok).toBe(true);
+    expect(report.summary.documents).toBeUndefined();
+  }, 120000);
+
+  it('v3: a class file that is really missing fails clearly instead of crashing', () => {
+    const dir = project({ init: true });
+    fs.rmSync(path.join(dir, 'src', 'localclass.cls'));
+    const report = data<{ findings: Finding[] }>(cli(dir, 'verify', '--compile', '--root', MAIN));
+    expect(codes(report.findings)).toContain('SHADOW_COMPILE_FAILED');
+  }, 120000);
+
+  it('v4: palimtex render also runs TeX inside the root .tex folder', () => {
+    const dir = project({ init: true });
+    expect(data(cli(dir, 'render', '--mode', 'canonical'))).toMatchObject({ ok: true });
+    const supp = data<{ ok: boolean; pdfPath: string }>(
+      cli(dir, 'render', '--mode', 'canonical', '--root', SUPP),
+    );
+    expect(supp.ok).toBe(true);
+    expect(path.basename(supp.pdfPath)).toMatch(/^supplement/);
+  }, 120000);
+});
+
+describe('KF-M2 "both documents should be able to cross-reference"', () => {
+  it('v1: typed supplement numbers within range raise nothing', () => {
+    const dir = project({ init: true });
+    const report = data<{ findings: Finding[] }>(cli(dir, 'verify'));
+    expect(codes(report.findings)).not.toContain('SUPPLEMENT_REF_OUT_OF_RANGE');
+  });
+
+  it.each([
+    ['Supplementary Figure S3', 'figure', 3],
+    ['Fig.~S4', 'figure', 4],
+    ['Supplementary Table~S2', 'table', 2],
+    ['Tables S5', 'table', 5],
+  ])('v2: "%s" beyond the supplement is flagged', (mention, kind, number) => {
+    const dir = project({ init: true });
+    edit(dir, 'src/sections/findings.tex', (t) => `${t}See ${mention}.\n`);
+    const flagged = data<{ findings: Finding[] }>(cli(dir, 'verify')).findings.filter(
+      (f) => f.code === 'SUPPLEMENT_REF_OUT_OF_RANGE',
+    );
+    expect(flagged).toHaveLength(1);
+    expect(flagged[0]!.details).toMatchObject({ kind, number });
+  });
+
+  it('v3: a commented-out mention is ignored', () => {
+    const dir = project({ init: true });
+    edit(dir, 'src/sections/findings.tex', (t) => `${t}% See Supplementary Figure S9.\n`);
+    const report = data<{ findings: Finding[] }>(cli(dir, 'verify'));
+    expect(codes(report.findings)).not.toContain('SUPPLEMENT_REF_OUT_OF_RANGE');
+  });
+
+  it('v4: \\ref into the supplement is broken without \\externaldocument and fine with it', () => {
+    const dir = project({ init: true });
+    edit(dir, 'src/sections/findings.tex', (t) => `${t}See Figure~\\ref{fig:s-errors}.\n`);
+    const broken = data<{ findings: Finding[] }>(cli(dir, 'verify')).findings.filter(
+      (f) => f.code === 'BROKEN_REF',
+    );
+    expect(broken).toHaveLength(1);
+    expect(broken[0]!.details).toMatchObject({ rootTex: MAIN, definedIn: SUPP });
+    edit(dir, MAIN, (t) =>
+      t.replace(
+        '\\usepackage{amsmath}',
+        '\\usepackage{amsmath}\n\\usepackage{xr}\n\\externaldocument{supplement}',
+      ),
+    );
+    const report = data<{ findings: Finding[] }>(cli(dir, 'verify'));
+    expect(codes(report.findings)).not.toContain('BROKEN_REF');
+  });
+});
+
+describe('KF-#7 "for unconnected bibs: choose which ones to connect"', () => {
+  it('v1: connecting a file to the main document proposes the \\bibliography change', () => {
+    const dir = project({ init: true });
+    const res = data<{
+      revisions: Array<{ sourceOps: Array<{ relPath: string; replacement: string }> }>;
+    }>(cli(dir, 'bib', 'connect', 'src/extra.bib'));
+    expect(res.revisions[0]!.sourceOps[0]).toMatchObject({
+      relPath: MAIN,
+      replacement: '\\bibliography{refs,extra}',
+    });
+  });
+
+  it('v2: connecting it again is refused with a clear message', () => {
+    const dir = project({ init: true });
+    data(cli(dir, 'bib', 'connect', 'src/extra.bib'));
+    edit(dir, MAIN, (t) => t.replace('\\bibliography{refs}', '\\bibliography{refs,extra}'));
+    const res = cli(dir, 'bib', 'connect', 'src/extra.bib');
+    expect(res.status).not.toBe(0);
+    expect(res.json.error?.message).toContain('already');
+  });
+
+  it('v3: connecting to the supplement changes only the supplement', () => {
+    const dir = project({ init: true });
+    const res = data<{ revisions: Array<{ sourceOps: Array<{ relPath: string }> }> }>(
+      cli(dir, 'bib', 'connect', 'src/extra.bib', '--root', SUPP),
+    );
+    expect(res.revisions[0]!.sourceOps[0]!.relPath).toBe(SUPP);
+  });
+});
+
+describe('KF-#8 "a one-off mode that keeps only the latest rendered PDF"', () => {
+  it('v1: a latest-only supplement keeps one PDF while the main text keeps versions', () => {
+    const dir = project({ init: true });
+    data(cli(dir, 'roots', 'history', SUPP, 'latest-only'));
+    for (let i = 0; i < 2; i += 1) {
+      expect(data(cli(dir, 'render', '--mode', 'canonical', '--root', SUPP))).toMatchObject({
+        ok: true,
+      });
+    }
+    expect(
+      data<{ buildId?: string }>(cli(dir, 'render', '--mode', 'canonical')).buildId,
+    ).toBeDefined();
+    const history = data<{ builds: Array<{ build: { rootTex: string } }> }>(
+      cli(dir, 'pdf', 'history'),
+    );
+    expect(history.builds.map((b) => b.build.rootTex)).toEqual(['article.tex']);
+    expect(fs.existsSync(path.join(dir, 'palimtex', 'rendered', 'supplement.pdf'))).toBe(true);
+  }, 180000);
+
+  it('v2: --no-archive keeps only the latest copy for that one render', () => {
+    const dir = project({ init: true });
+    const res = data<{ ok: boolean; buildId?: string }>(
+      cli(dir, 'render', '--mode', 'canonical', '--no-archive'),
+    );
+    expect(res).toMatchObject({ ok: true });
+    expect(res.buildId).toBeUndefined();
+  }, 120000);
+});
+
+describe('KF-P10 "session capture has no option to link its revisions to the comment they answer"', () => {
+  function capture(dir: string, ...extra: string[]): CliResult {
+    const started = data<{ session: { sessionId: string }; stagingDir: string }>(
+      cli(dir, 'session', 'start', '--name', 'answer', '--agent', 'agent'),
+    );
+    fs.appendFileSync(
+      path.join(started.stagingDir, 'src', 'sections', 'findings.tex'),
+      'One more sentence.\n',
+    );
+    return cli(dir, 'session', 'capture', started.session.sessionId, ...extra);
+  }
+  function comment(dir: string, quote: string): string {
+    return data<{ commentId: string }>(
+      cli(
+        dir,
+        'comments',
+        'add',
+        '--file',
+        'src/sections/findings.tex',
+        '--quote',
+        quote,
+        '--body',
+        'Expand this.',
+      ),
+    ).commentId;
+  }
+
+  it('v1: --comment links every captured revision to the comment', () => {
+    const dir = project({ init: true });
+    const id = comment(dir, 'shortened the slowest station');
+    const res = data<{ revisions: Array<{ commentIds: string[] }> }>(capture(dir, '--comment', id));
+    expect(res.revisions.every((r) => r.commentIds.includes(id))).toBe(true);
+    const got = data<{ linkedRevisionIds: string[] }>(cli(dir, 'comments', 'get', id));
+    expect(got.linkedRevisionIds).toHaveLength(res.revisions.length);
+  });
+
+  it('v2: several comments at once', () => {
+    const dir = project({ init: true });
+    const ids = [
+      comment(dir, 'shortened the slowest station'),
+      comment(dir, 'Error rates by shift'),
+    ];
+    const res = data<{ revisions: Array<{ commentIds: string[] }> }>(
+      capture(dir, '--comment', ids.join(',')),
+    );
+    expect(res.revisions[0]!.commentIds).toEqual(ids);
+  });
+
+  it('v3: an unknown comment is refused and nothing is captured', () => {
+    const dir = project({ init: true });
+    const res = capture(dir, '--comment', 'C404');
+    expect(res.status).not.toBe(0);
+    expect(res.json.error?.message).toContain('C404');
+    expect(
+      data<{ counts: { revisionsPending: number } }>(cli(dir, 'status')).counts.revisionsPending,
+    ).toBe(0);
+  });
+});
+
+describe('KF-P13–P16 PDF comments an agent has to work through', () => {
+  /** A PDF rendered by the project's own scripts, outside PalimTeX (no build record). */
+  function externalPdf(dir: string): string {
+    const pdfPath = path.join(dir, 'exports', 'appendix_draft.pdf');
+    fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
+    fs.writeFileSync(pdfPath, '%PDF-1.4\n% exported elsewhere\ntrailer\n<<>>\n%%EOF\n');
+    return pdfPath;
+  }
+  function pdfComment(
+    dir: string,
+    pdfPath: string,
+    input: Partial<Parameters<typeof anchorPdfSelectionToSource>[0]>,
+  ) {
+    const { anchor } = anchorPdfSelectionToSource({
+      projectRoot: dir,
+      pdfPath,
+      page: 2,
+      rects: [{ x: 180, y: 240, w: 12, h: 12 }],
+      pdfBuildHash: sha256(fs.readFileSync(pdfPath)),
+      ...input,
+    });
+    return createComment(
+      dir,
+      { kind: 'human', name: 'reviewer' },
+      {
+        body: 'Axis labels are too small.',
+        anchor: { kind: 'prebuilt', anchor: { ...anchor, anchorId: 'ANC-PENDING' } },
+      },
+    );
+  }
+  type Listed = {
+    commentId: string;
+    location: Record<string, unknown> & { pdf?: Record<string, unknown> };
+  };
+
+  it('v1 (P14/P15): a comment on an untracked PDF names its file and page in the list', () => {
+    const dir = project({ init: true });
+    const c = pdfComment(dir, externalPdf(dir), {
+      isPointSelection: true,
+      point: { x: 186, y: 246 },
+      nearbyText: 'Figure 2. Error rate by shift.',
+    });
+    const listed = data<{ comments: Listed[] }>(
+      cli(dir, 'comments', 'list', '--pdf', 'exports/appendix_draft.pdf', '--page', '2'),
+    ).comments;
+    expect(listed.map((l) => l.commentId)).toEqual([c.commentId]);
+    expect(listed[0]!.location).toMatchObject({
+      reliability: 'pdf_only',
+      confidence: 0,
+      pdf: {
+        relPath: 'exports/appendix_draft.pdf',
+        page: 2,
+        kind: 'point',
+        nearbyText: 'Figure 2. Error rate by shift.',
+        buildAssociation: 'untracked',
+      },
+    });
+  });
+
+  it('v2 (P15): the --pdf filter also takes an absolute path, and other pages are excluded', () => {
+    const dir = project({ init: true });
+    const pdfPath = externalPdf(dir);
+    pdfComment(dir, pdfPath, { selectedText: 'Error rates by shift' });
+    expect(
+      data<{ comments: unknown[] }>(cli(dir, 'comments', 'list', '--pdf', pdfPath)).comments,
+    ).toHaveLength(1);
+    expect(
+      data<{ comments: unknown[] }>(cli(dir, 'comments', 'list', '--pdf', pdfPath, '--page', '3'))
+        .comments,
+    ).toHaveLength(0);
+  });
+
+  it('v3 (P13): a selected range keeps its text and is not a point', () => {
+    const dir = project({ init: true });
+    const c = pdfComment(dir, externalPdf(dir), {
+      rects: [
+        { x: 72, y: 300, w: 400, h: 12 },
+        { x: 72, y: 314, w: 200, h: 12 },
+      ],
+      selectedText: 'Error rates by shift are reported',
+    });
+    const got = data<{ location: { pdf: Record<string, unknown> } }>(
+      cli(dir, 'comments', 'get', c.commentId),
+    );
+    expect(got.location.pdf).toMatchObject({
+      kind: 'text',
+      quote: 'Error rates by shift are reported',
+    });
+  });
+
+  it('v4 (P16): an older record with confidence 1 next to mappingConfidence 0 reads as one value', () => {
+    const dir = project({ init: true });
+    const legacy: Anchor = {
+      anchorId: 'ANC-0001',
+      kind: 'pdf_only',
+      historical: {
+        pdf: {
+          page: 5,
+          rects: [{ x: 1, y: 2, w: 12, h: 12 }],
+          buildAssociation: 'legacy_unknown',
+          mappingConfidence: 0,
+        },
+      },
+      current: {
+        status: 'pdf_only',
+        confidence: 1,
+        pdf: { page: 5, rects: [{ x: 1, y: 2, w: 12, h: 12 }] },
+      },
+    };
+    transact(dir, { kind: 'human', name: 'reviewer' }, () => [
+      {
+        type: 'comment.created',
+        payload: {
+          comment: {
+            commentId: 'C001',
+            anchor: legacy,
+            body: 'Older comment',
+            author: { kind: 'human', name: 'reviewer' },
+            status: 'open',
+            replies: [],
+            linkedRevisionIds: [],
+            conflictsWithCommentIds: [],
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        },
+      },
+    ]);
+    const got = data<{ anchor: Anchor; location: { confidence: number } }>(
+      cli(dir, 'comments', 'get', 'C001'),
+    );
+    expect(got.anchor.current.confidence).toBe(0);
+    expect(got.location.confidence).toBe(0);
+  });
+});

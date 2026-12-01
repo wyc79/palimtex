@@ -55,9 +55,9 @@ describe('Doc snippet editor helpers (single-region PDF replace)', () => {
 
   it('preserves untouched soft newlines and inline LaTeX atoms when editing in ProseMirror', () => {
     const baseRaw = [
-      'Every variant lost accuracy on $x_i$',
-      'and calibration remained poor \\cite{doe2025},',
-      'especially on the shifted test split.',
+      'Every station slowed down on $x_i$',
+      'and timing remained slow \\cite{doe2025},',
+      'especially on the night shift.',
     ].join('\n');
 
     const proj = projectLatexToDoc(baseRaw);
@@ -73,7 +73,7 @@ describe('Doc snippet editor helpers (single-region PDF replace)', () => {
       schema: palimtexSchema,
       doc: proj.doc,
     });
-    const span = findTextSpan(state.doc, 'remained poor');
+    const span = findTextSpan(state.doc, 'remained slow');
     const nextState = state.apply(state.tr.insertText('held steady', span.from, span.to));
 
     const updated = computeSnippetLatexFromDoc(
@@ -85,9 +85,9 @@ describe('Doc snippet editor helpers (single-region PDF replace)', () => {
     expect(updated.changedFromBase).toBe(true);
     expect(updated.nextLatex).toBe(
       [
-        'Every variant lost accuracy on $x_i$',
-        'and calibration held steady \\cite{doe2025},',
-        'especially on the shifted test split.',
+        'Every station slowed down on $x_i$',
+        'and timing held steady \\cite{doe2025},',
+        'especially on the night shift.',
       ].join('\n'),
     );
   });

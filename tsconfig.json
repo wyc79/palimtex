@@ -9,5 +9,10 @@
       "@palimtex/webview-pdf": ["./packages/webview-pdf/src/index.ts"]
     }
   },
-  "include": ["packages/*/src/**/*", "packages/*/test/**/*", "vitest.config.ts"]
+  "include": [
+    "packages/*/src/**/*",
+    "packages/*/test/**/*",
+    "vitest.config.ts",
+    "vitest.global-setup.ts"
+  ]
 }

@@ -78,8 +78,8 @@ Every cause below was checked against the code on `main` at `d30f55b`, and P4 al
   - Cause: status returns `state.rootTex` (`cli/src/index.ts:401`), which only the CLI `init` event sets. Extension setup and later edits to `config.json` are never read back.
   - Fix: read roots from the config through `discoverRootTex` now, and from the roots list after C.
 - **P7 + P8. `verify` resolves paths from the project root** (S–M, one shared fix).
-  - P7: `assetExists` (`core/src/verify/index.ts:381-412`) tries only paths relative to the project root plus `\graphicspath`. It never tries the root `.tex` file's folder, so every figure in `latex_source/figures/` is reported missing.
-  - P8: `verify --compile` copies the whole project and runs latexmk with `cwd` at the project root and `targetTex: latex_source/main_revised.tex` (`:712`, `:736-745`). The `.cls` file next to the main `.tex` is not found.
+  - P7: `assetExists` (`core/src/verify/index.ts:381-412`) tries only paths relative to the project root plus `\graphicspath`. It never tries the root `.tex` file's folder, so every figure in the root's `figures/` subfolder is reported missing.
+  - P8: `verify --compile` copies the whole project and runs latexmk with `cwd` at the project root and `targetTex: <subfolder>/<root>.tex` (`:712`, `:736-745`). The `.cls` file next to the main `.tex` is not found.
   - Fix:
     - Split the root into a compile folder and a file name, as rendering already does with `findRootTexForFile`.
     - Resolve assets relative to the compile folder.
@@ -97,7 +97,7 @@ Every cause below was checked against the code on `main` at `d30f55b`, and P4 al
   - Core API: `listProjectRoots`, `setProjectRoots`, `updateProjectRoot`, `getProjectRootConfig` (`core/src/project/roots.ts`).
   - `status` returns `roots`.
 - **#9:**
-  - `scanRootCandidates` scans subfolders for `\documentclass` files and suggests main, supplement or ignore. It ignores backups and `standalone` figures. On the affected project it found `main_revised.tex` and `supp_revised.tex` in 95 ms.
+  - `scanRootCandidates` scans subfolders for `\documentclass` files and suggests main, supplement or ignore. It ignores backups and `standalone` figures. On the affected project it found the main document and the supplement in 95 ms.
   - Extension setup asks only when more than one document is possible: a main pick, then a multi-pick for supplements. **PalimTeX: Choose Main and Supplementary Documents** changes them later.
   - CLI: `init --supplement`, `roots list`, `roots set`.
 - **P5:**
@@ -298,9 +298,9 @@ The rest of C builds on M1, which needs a roots list in the config. Today the co
 - **P16:** PDF-only anchors use `confidence` = `mappingConfidence` (0). Older records are normalized during projection (`normalizeLegacyAnchor`).
 
 Checked against comments on the affected project.
-- C-013 (`C-yuanchenwang-013`) is a point comment about an image legend.
+- C-013 is a point comment about a figure.
 - C-014 is a two-line text selection.
-- Both were made on `rendered_supplementary/supp_revised_draft_2026-11-27_v5.pdf`, which the project's own scripts rendered outside PalimTeX.
+- Both were made on a supplement PDF that the project's own scripts rendered outside PalimTeX.
 
 - **P12. C-013 was saved as a 12×12 point although a range was selected** (S–M).
   - Cause: a plain drag without Shift over a figure selects no text, so mouseup opens nothing (`webview-pdf/src/webview.ts:1477-1520`). A later right-click finds no selection and saves a point (`:1581-1587`, `makePointAnchorRect`).

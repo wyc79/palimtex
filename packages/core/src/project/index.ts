@@ -559,6 +559,29 @@ export function ensureProjectIdentity(root: string): PalimtexConfig {
 }
 
 /**
+ * The root for a new project without an explicit one: the usual discovery, else the one
+ * document a subfolder scan finds (e.g. `latex_source/main.tex`). Several possible documents
+ * is a choice for the person: list them instead of guessing.
+ */
+function discoverInitialRootTex(absDir: string): string {
+  try {
+    return discoverRootTex(absDir).rootTex;
+  } catch (error) {
+    if (!(error instanceof ProjectError) || error.code === 'invalid_config') throw error;
+    const usable = scanRootCandidates(absDir).filter((c) => c.suggestedRole !== 'ignore');
+    if (usable.length === 1) return usable[0]!.path;
+    if (usable.length > 1) {
+      throw new ProjectError(
+        'ambiguous_root',
+        `Several documents found: ${usable.map((c) => `${c.path} (${c.suggestedRole})`).join(', ')}. Choose with --root <main.tex> [--supplement <supp.tex>].`,
+        usable.map((c) => c.path),
+      );
+    }
+    throw error;
+  }
+}
+
+/**
  * Initialize `palimtex/` directory structure, `.gitignore`, and `config.json`.
  */
 export function initProject(dir: string, opts: InitProjectOptions = {}): InitProjectResult {
@@ -569,7 +592,7 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
   // Never set a project up on a root file that does not exist (nothing is created first).
   let newRootTex: string | undefined;
   if (!fs.existsSync(configPath)) {
-    newRootTex = opts.rootTex ? toPosix(opts.rootTex) : discoverRootTex(absDir).rootTex;
+    newRootTex = opts.rootTex ? toPosix(opts.rootTex) : discoverInitialRootTex(absDir);
     const absRootTex = path.join(absDir, newRootTex);
     if (!fs.existsSync(absRootTex) || !fs.statSync(absRootTex).isFile()) {
       throw new ProjectError(

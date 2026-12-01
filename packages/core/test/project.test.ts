@@ -188,11 +188,11 @@ describe('project discovery and .tex graph', () => {
 
   it('prefers outermost overarching palimtex/ root and consolidates nested palimtex/ folders', () => {
     const ws = makeTempDir('palimtex-consolidate-');
-    const nested = path.join(ws, 'latex_source');
+    const nested = path.join(ws, 'src');
     const secDir = path.join(nested, 'sections');
     fs.mkdirSync(secDir, { recursive: true });
     fs.writeFileSync(
-      path.join(nested, 'main_revised.tex'),
+      path.join(nested, 'article.tex'),
       '\\documentclass{article}\n\\begin{document}\n\\input{sections/intro}\n\\end{document}\n',
       'utf8',
     );
@@ -203,11 +203,11 @@ describe('project discovery and .tex graph', () => {
     );
 
     // Create both an overarching root store and a stray nested store
-    initProject(ws, { rootTex: 'latex_source/main_revised.tex', historyMode: 'per-user' });
-    initProject(nested, { rootTex: 'main_revised.tex' });
+    initProject(ws, { rootTex: 'src/article.tex', historyMode: 'per-user' });
+    initProject(nested, { rootTex: 'article.tex' });
     createComment(
       nested,
-      { kind: 'human', name: 'yuanchen' },
+      { kind: 'human', name: 'tester' },
       {
         body: 'Tighten intro wording.',
         anchor: { relPath: 'sections/intro.tex', from: 16, to: 28 },
@@ -219,7 +219,7 @@ describe('project discovery and .tex graph', () => {
     expect(findNestedPalimtexDirs(ws)).toEqual([nested]);
 
     const res = consolidateNestedPalimtex(ws);
-    expect(res.consolidatedDirs).toEqual(['latex_source']);
+    expect(res.consolidatedDirs).toEqual(['src']);
     expect(res.importedEvents).toBeGreaterThanOrEqual(1);
     expect(fs.existsSync(path.join(nested, 'palimtex'))).toBe(false);
     expect(findNestedPalimtexDirs(ws)).toEqual([]);
@@ -227,17 +227,17 @@ describe('project discovery and .tex graph', () => {
     const state = readCurrentState(ws);
     const comments = [...state.comments.values()];
     expect(comments).toHaveLength(1);
-    expect(comments[0]?.anchor.current.relPath).toBe('latex_source/sections/intro.tex');
+    expect(comments[0]?.anchor.current.relPath).toBe('src/sections/intro.tex');
   });
 
   it('resolves nested rootTex \\input/\\include/\\import/bib/figures paths relative to the manuscript directory', () => {
     const ws = makeTempDir('palimtex-nested-graph-');
-    const nested = path.join(ws, 'latex_source');
+    const nested = path.join(ws, 'src');
     fs.mkdirSync(path.join(nested, 'sections', 'sub'), { recursive: true });
     fs.mkdirSync(path.join(nested, 'figures'), { recursive: true });
 
     fs.writeFileSync(
-      path.join(nested, 'main_revised.tex'),
+      path.join(nested, 'article.tex'),
       [
         '\\documentclass{article}',
         '\\begin{document}',
@@ -261,17 +261,17 @@ describe('project discovery and .tex graph', () => {
     );
     fs.writeFileSync(path.join(nested, 'refs.bib'), '@article{k2025, title={X}}\n');
 
-    const graph = buildTexGraph(ws, 'latex_source/main_revised.tex');
+    const graph = buildTexGraph(ws, 'src/article.tex');
     expect(graph.missing).toEqual([]);
     expect(graph.cycles).toEqual([]);
     expect(graph.files.map((f) => f.relPath)).toEqual([
-      'latex_source/main_revised.tex',
-      'latex_source/00_abstract.tex',
-      'latex_source/sections/03_methods.tex',
-      'latex_source/sections/detail.tex',
-      'latex_source/sections/sub/04_extra.tex',
+      'src/article.tex',
+      'src/00_abstract.tex',
+      'src/sections/03_methods.tex',
+      'src/sections/detail.tex',
+      'src/sections/sub/04_extra.tex',
     ]);
-    expect(graph.bibFiles).toEqual(['latex_source/refs.bib']);
-    expect(graph.graphicsPaths).toEqual(['latex_source/figures/']);
+    expect(graph.bibFiles).toEqual(['src/refs.bib']);
+    expect(graph.graphicsPaths).toEqual(['src/figures/']);
   });
 });

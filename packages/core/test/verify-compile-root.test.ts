@@ -22,7 +22,7 @@ const PNG = Buffer.from(
 function makeSubfolderProject(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-verify-subdir-'));
   tempDirs.push(root);
-  const src = path.join(root, 'latex_source');
+  const src = path.join(root, 'src');
   fs.mkdirSync(path.join(src, 'figures'), { recursive: true });
   fs.writeFileSync(path.join(src, 'figures', 'plot.png'), PNG);
   fs.writeFileSync(
@@ -44,7 +44,7 @@ function makeSubfolderProject(): string {
       '',
     ].join('\n'),
   );
-  initProject(root, { rootTex: 'latex_source/main.tex' });
+  initProject(root, { rootTex: 'src/main.tex' });
   return root;
 }
 
@@ -54,7 +54,7 @@ describe('verify resolves paths from the root .tex folder (P7, P8)', () => {
     const report = verifyProject(root);
     expect(report.findings.filter((f) => f.code === 'MISSING_ASSET')).toEqual([]);
 
-    fs.rmSync(path.join(root, 'latex_source', 'figures', 'plot.png'));
+    fs.rmSync(path.join(root, 'src', 'figures', 'plot.png'));
     const missing = verifyProject(root).findings.filter((f) => f.code === 'MISSING_ASSET');
     expect(missing).toHaveLength(1);
     expect(missing[0]!.message).toContain('figures/plot');
@@ -70,7 +70,7 @@ describe('verify resolves paths from the root .tex folder (P7, P8)', () => {
   it('renders from the root .tex folder too, with or without an explicit --root', () => {
     const root = makeSubfolderProject();
     expect(renderPdf(root, { mode: 'canonical' })).toMatchObject({ ok: true });
-    expect(renderPdf(root, { mode: 'canonical', rootTex: 'latex_source/main.tex' })).toMatchObject({
+    expect(renderPdf(root, { mode: 'canonical', rootTex: 'src/main.tex' })).toMatchObject({
       ok: true,
       rootTex: 'main.tex',
     });

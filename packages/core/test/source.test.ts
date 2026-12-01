@@ -165,7 +165,7 @@ describe('LaTeX block partitioner, inline tokenizer, and SourceOp', () => {
       'Bayesian neural networks give a predictive distribution.',
       '',
       '\\begin{itemize}',
-      '  \\item Calibration improves.',
+      '  \\item Timing improves.',
       '\\end{itemize}',
       '\\end{abstract}',
       '',

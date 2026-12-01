@@ -7,15 +7,15 @@ const PAGE_WIDTH = 612;
 describe('PDF comment targets for figures and right-clicks (P12, P13)', () => {
   const items: PdfTextItem[] = [
     { str: 'Accuracy', x: 120, y: 180, w: 40, h: 8 },
-    { str: 'Deferral fraction', x: 150, y: 300, w: 80, h: 8 },
-    { str: 'Figure S5. Deferral curves for each variant.', x: 72, y: 330, w: 300, h: 10 },
+    { str: 'Station time', x: 150, y: 300, w: 80, h: 8 },
+    { str: 'Figure 2. Time per station for each variant.', x: 72, y: 330, w: 300, h: 10 },
     { str: 'Unrelated paragraph far below.', x: 72, y: 600, w: 200, h: 10 },
   ];
 
   it('collects the text inside and around a point or box, such as a legend or caption', () => {
     const near = findNearbyPdfText(items, PAGE_WIDTH, { x: 140, y: 250, w: 60, h: 60 });
-    expect(near).toContain('Deferral fraction');
-    expect(near).toContain('Figure S5. Deferral curves');
+    expect(near).toContain('Station time');
+    expect(near).toContain('Figure 2. Time per station');
     expect(near).not.toContain('Unrelated paragraph');
   });
 
