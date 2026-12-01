@@ -19,11 +19,14 @@ import {
   detectOverlappingComments,
   detectRevisionConflicts,
   editComment,
+  errorMessage,
   findNestedPalimtexDirs,
   findProjectRoot,
   findRootTexForFile,
+  hasProjectConfig,
   isActiveRevision,
   isProposedRevision,
+  offsetToLineCol,
   proposeRevisions,
   readCurrentState,
   checkRevisionsAgainstDisk,
@@ -49,7 +52,7 @@ import {
   makeUpdateFigureOp,
 } from '@palimtex/webview-doc';
 import { EditorBufferRegistry } from './buffer-sync.js';
-import { checkCompileTrust, detectLatexWorkshopRecipe } from './compile-manager.js';
+import { resolveCompileConfig } from './compile-manager.js';
 import { runBulkReview } from './bulk-review.js';
 import {
   chooseRootDocuments,
@@ -58,7 +61,7 @@ import {
   rootTexForFile,
   setDocumentPdfHistory,
 } from './root-documents.js';
-import { confirmBulkReview, startDictation } from './review-prompts.js';
+import { acceptBatchFromView, confirmBulkReview, startDictation } from './review-prompts.js';
 import { syncArchiveSettings } from './archive-settings.js';
 import { openSettingsPanel } from './settings/panel.js';
 import { EventLogTailer } from './event-watcher.js';
@@ -79,16 +82,11 @@ import {
 import {
   ProjectInitializationGate,
   buildProjectSetupRequiredHtml,
-  hasPalimtexConfig,
   initializeExtensionProject,
   obviousProjectRoots,
 } from './project-initialization.js';
 import { PalimtexSidebarProvider } from './sidebar-provider.js';
-import {
-  offsetToLineCol,
-  reconcileExternalTextChange,
-  sourceOpsToLineColEdits,
-} from './workspace-bridge.js';
+import { reconcileExternalTextChange, sourceOpsToLineColEdits } from './workspace-bridge.js';
 
 /** The name used when `palimtex.authorName` is empty: the OS username. */
 function fallbackAuthorName(): string {
@@ -123,6 +121,23 @@ function resolveProjectRootForUri(uri: vscode.Uri): string {
   return findProjectRoot(path.dirname(uri.fsPath)) ?? path.dirname(uri.fsPath);
 }
 
+/** Open a project file in the text editor at `column`, with the cursor at `offset`. */
+async function jumpToSourceOffset(
+  projectRoot: string,
+  relPath: string,
+  offset: number,
+  column: vscode.ViewColumn,
+): Promise<void> {
+  const doc = await vscode.workspace.openTextDocument(
+    vscode.Uri.file(path.resolve(projectRoot, relPath)),
+  );
+  const editor = await vscode.window.showTextDocument(doc, column);
+  const pos = offsetToLineCol(doc.getText(), offset);
+  const vPos = new vscode.Position(pos.line, pos.character);
+  editor.selection = new vscode.Selection(vPos, vPos);
+  editor.revealRange(new vscode.Range(vPos, vPos));
+}
+
 let sharedOutputChannel: vscode.OutputChannel | undefined;
 function getOutputChannel(): vscode.OutputChannel {
   if (!sharedOutputChannel) {
@@ -141,12 +156,9 @@ async function renderPdfForUri(
   onOutputDirChanged?: (newDir: string) => void,
   pdfManager?: PalimtexPdfViewManager,
 ): Promise<void> {
-  const allowShellSetting = vscode.workspace
-    .getConfiguration('palimtex')
-    .get<boolean>('allowShellEscape', false);
-  const trust = checkCompileTrust(vscode.workspace.isTrusted, allowShellSetting);
-  if (!trust.allowed) {
-    void vscode.window.showWarningMessage(trust.reason ?? 'Workspace is untrusted.');
+  const compile = resolveCompileConfig(vscode.workspace);
+  if (!compile.allowed) {
+    void vscode.window.showWarningMessage(compile.reason ?? 'Workspace is untrusted.');
     if (webview) {
       void webview.postMessage({
         type: 'pdf.rendered',
@@ -154,20 +166,11 @@ async function renderPdfForUri(
         hasWarnings: true,
         mode,
         durationMs: 0,
-        message: trust.reason ?? 'Workspace is untrusted.',
+        message: compile.reason ?? 'Workspace is untrusted.',
       });
     }
     return;
   }
-
-  const lwCfg = vscode.workspace.getConfiguration('latex-workshop.latex');
-  const detectedRecipe = detectLatexWorkshopRecipe(
-    {
-      recipes: lwCfg.get<Array<{ name?: string; tools?: unknown[] }>>('recipes'),
-      tools: lwCfg.get<Array<{ name?: string; command?: string; args?: unknown[] }>>('tools'),
-    },
-    trust.allowShellEscape,
-  );
 
   const resolvedRoot = findRootTexForFile(projectRoot, docUri.fsPath);
   const compileRoot = resolvedRoot?.compileRoot ?? projectRoot;
@@ -192,10 +195,8 @@ async function renderPdfForUri(
         currentFileFsPath: docUri.fsPath,
         mode,
         persistShadowDir: true,
-        allowShellEscape: trust.allowShellEscape,
-        ...(detectedRecipe.source === 'latex-workshop'
-          ? { customCommand: { command: detectedRecipe.command, args: detectedRecipe.args } }
-          : {}),
+        allowShellEscape: compile.allowShellEscape,
+        ...(compile.customCommand ? { customCommand: compile.customCommand } : {}),
         ...(unsavedOverrides ? { unsavedOverrides } : {}),
       }),
   );
@@ -774,36 +775,24 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             }
             break;
           case 'batch.accept': {
-            const state = readCurrentState(projectRoot);
-            const batch = state.batches.get(msg.batchId);
-            if (batch) {
-              const pending = batch.revisionIds.filter(
-                (rid) => state.revisions.get(rid)?.status === 'pending',
-              );
-              if (pending.length > 0) {
-                if (document.isDirty) await document.save();
-                applyingAcceptedRevision = true;
-                try {
-                  acceptRevisions(projectRoot, actor, pending, { reason: msg.reason });
-                } finally {
-                  applyingAcceptedRevision = false;
-                }
-              }
+            applyingAcceptedRevision = true;
+            try {
+              await acceptBatchFromView(projectRoot, actor, msg.batchId, msg.reason);
+            } finally {
+              applyingAcceptedRevision = false;
             }
             syncDocument();
             this.broadcastState(projectRoot);
             break;
           }
-          case 'source.jumpToOffset': {
-            const targetUri = vscode.Uri.file(path.resolve(projectRoot, msg.relPath));
-            const doc = await vscode.workspace.openTextDocument(targetUri);
-            const editor = await vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside);
-            const pos = offsetToLineCol(doc.getText(), msg.offset);
-            const vPos = new vscode.Position(pos.line, pos.character);
-            editor.selection = new vscode.Selection(vPos, vPos);
-            editor.revealRange(new vscode.Range(vPos, vPos));
+          case 'source.jumpToOffset':
+            await jumpToSourceOffset(
+              projectRoot,
+              msg.relPath,
+              msg.offset,
+              vscode.ViewColumn.Beside,
+            );
             break;
-          }
           case 'outline.openFile': {
             const docDir = path.dirname(document.uri.fsPath);
             const resolvedRoot = findRootTexForFile(projectRoot, document.uri.fsPath);
@@ -968,9 +957,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
         }
       } catch (err) {
-        void vscode.window.showErrorMessage(
-          `PalimTeX: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(err)}`);
       }
     });
 
@@ -1121,7 +1108,7 @@ export function activate(context: vscode.ExtensionContext): void {
       return ready;
     } catch (error) {
       void vscode.window.showErrorMessage(
-        `PalimTeX could not initialize this project: ${error instanceof Error ? error.message : String(error)}`,
+        `PalimTeX could not initialize this project: ${errorMessage(error)}`,
       );
       return false;
     }
@@ -1143,15 +1130,8 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     revealInDocumentView: (root, relPath, from, to, commentId, revisionId) =>
       provider.revealInDocumentView(root, relPath, from, to, commentId, revisionId),
-    jumpToSourceOffset: async (root, relPath, offset) => {
-      const targetUri = vscode.Uri.file(path.resolve(root, relPath));
-      const doc = await vscode.workspace.openTextDocument(targetUri);
-      const editor = await vscode.window.showTextDocument(doc, vscode.ViewColumn.Active);
-      const pos = offsetToLineCol(doc.getText(), offset);
-      const vPos = new vscode.Position(pos.line, pos.character);
-      editor.selection = new vscode.Selection(vPos, vPos);
-      editor.revealRange(new vscode.Range(vPos, vPos));
-    },
+    jumpToSourceOffset: (root, relPath, offset) =>
+      jumpToSourceOffset(root, relPath, offset, vscode.ViewColumn.Active),
   });
   provider.setPdfManager(pdfManager);
 
@@ -1186,15 +1166,8 @@ export function activate(context: vscode.ExtensionContext): void {
         await pdfManager.openOrCompileProjectPdf(root, 'proposed');
       }
     },
-    jumpToSourceOffset: async (root, relPath, offset) => {
-      const targetUri = vscode.Uri.file(path.resolve(root, relPath));
-      const doc = await vscode.workspace.openTextDocument(targetUri);
-      const editor = await vscode.window.showTextDocument(doc, vscode.ViewColumn.Active);
-      const pos = offsetToLineCol(doc.getText(), offset);
-      const vPos = new vscode.Position(pos.line, pos.character);
-      editor.selection = new vscode.Selection(vPos, vPos);
-      editor.revealRange(new vscode.Range(vPos, vPos));
-    },
+    jumpToSourceOffset: (root, relPath, offset) =>
+      jumpToSourceOffset(root, relPath, offset, vscode.ViewColumn.Active),
   });
   provider.onStateBroadcast((root) => {
     sidebarProvider.refresh(root);
@@ -1250,19 +1223,19 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidChangeTextDocument((e) => {
       if (e.document.uri.scheme !== 'file' || !e.document.isDirty) return;
       const root = resolveProjectRootForUri(e.document.uri);
-      if (!hasPalimtexConfig(root)) return;
+      if (!hasProjectConfig(root)) return;
       resolveBufferRegistry(root).markDirty(e.document.uri.fsPath, e.document.getText());
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
       if (doc.uri.scheme !== 'file') return;
       const root = resolveProjectRootForUri(doc.uri);
-      if (!hasPalimtexConfig(root)) return;
+      if (!hasProjectConfig(root)) return;
       resolveBufferRegistry(root).markClean(doc.uri.fsPath, doc.getText());
     }),
     vscode.workspace.onDidCloseTextDocument((doc) => {
       if (doc.uri.scheme !== 'file') return;
       const root = resolveProjectRootForUri(doc.uri);
-      if (!hasPalimtexConfig(root)) return;
+      if (!hasProjectConfig(root)) return;
       resolveBufferRegistry(root).remove(doc.uri.fsPath);
     }),
   );
@@ -1274,7 +1247,7 @@ export function activate(context: vscode.ExtensionContext): void {
         void vscode.window.showWarningMessage('PalimTeX: Open a LaTeX workspace first.');
         return;
       }
-      if (hasPalimtexConfig(targetRoot)) {
+      if (hasProjectConfig(targetRoot)) {
         prepareBuffers(targetRoot);
         void vscode.window.showInformationMessage(
           `PalimTeX is already initialized in ${targetRoot}.`,
@@ -1300,7 +1273,7 @@ export function activate(context: vscode.ExtensionContext): void {
         );
       } catch (error) {
         void vscode.window.showErrorMessage(
-          `PalimTeX initialization failed: ${error instanceof Error ? error.message : String(error)}`,
+          `PalimTeX initialization failed: ${errorMessage(error)}`,
         );
       }
     }),
@@ -1324,9 +1297,7 @@ export function activate(context: vscode.ExtensionContext): void {
         await chooseRootDocuments(targetRoot);
         sidebarProvider.refresh(targetRoot);
       } catch (error) {
-        void vscode.window.showErrorMessage(
-          `PalimTeX: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
       }
     }),
     vscode.commands.registerCommand('palimtex.setPdfHistory', async () => {
@@ -1348,9 +1319,7 @@ export function activate(context: vscode.ExtensionContext): void {
           sidebarProvider.refresh(targetRoot);
         }
       } catch (error) {
-        void vscode.window.showErrorMessage(
-          `PalimTeX: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
       }
     }),
     vscode.commands.registerCommand('palimtex.findInView', () =>

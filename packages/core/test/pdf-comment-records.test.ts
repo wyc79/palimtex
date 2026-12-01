@@ -6,6 +6,7 @@ import {
   type Anchor,
   type EventActor,
   anchorPdfSelectionToSource,
+  anchorSpan,
   captureSourceSnapshot,
   createComment,
   describeAnchorLocation,
@@ -160,6 +161,25 @@ describe('PDF comment records an agent can use (P12–P16)', () => {
       reliability: 'exact',
       confidence: 1,
       source: { relPath: 'main.tex', from: at, to: at + 5, quote: 'Text.' },
+    });
+  });
+
+  it('reads where an anchor points now, falling back field by field to where it was made', () => {
+    const historical = { relPath: 'main.tex', from: 10, to: 15, quote: 'Text.' };
+    expect(anchorSpan({ historical, current: { status: 'valid', confidence: 1 } })).toEqual(
+      historical,
+    );
+    expect(
+      anchorSpan({
+        historical,
+        current: { status: 'rebased', confidence: 0.95, relPath: 'sections/a.tex', from: 40 },
+      }),
+    ).toEqual({ relPath: 'sections/a.tex', from: 40, to: 15, quote: 'Text.' });
+    expect(anchorSpan({ historical: {}, current: { status: 'pdf_only', confidence: 0 } })).toEqual({
+      relPath: undefined,
+      from: undefined,
+      to: undefined,
+      quote: undefined,
     });
   });
 

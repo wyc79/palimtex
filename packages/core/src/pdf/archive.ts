@@ -40,6 +40,7 @@ import {
   projectRenderDir,
   renderStemForRoot,
 } from './render-folder.js';
+import { errorMessage } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
 import {
@@ -577,12 +578,7 @@ export function publishPdfBuild(
         if (!archivePublished) {
           if (fs.existsSync(tempDir)) fs.rmSync(tempDir, { recursive: true, force: true });
           if (renderedTempPath) fs.rmSync(renderedTempPath, { force: true });
-          appendAborted(
-            absRoot,
-            actor,
-            reservation.buildId,
-            error instanceof Error ? error.message : String(error),
-          );
+          appendAborted(absRoot, actor, reservation.buildId, errorMessage(error));
           fs.rmSync(journalPath(absRoot), { force: true });
         }
         throw error;

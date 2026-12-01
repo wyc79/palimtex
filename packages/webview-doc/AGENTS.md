@@ -33,7 +33,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 - `test/projection.test.ts`: schema and lossless projection, figure cards only for one live unstarred image, fast-check zero-edit zero-op property, LaTeX tie (#3); reads basic-paper and malformed fixtures
 - `test/editing.test.ts`: Native Editing (atomic macros, byte-exact undo, CJK/emoji IME, input rules, underline, Enter); reads basic-paper and cjk-paper
 - `test/suggesting.test.ts`: Suggesting coalescing, in-place revision editing, Track Changes, clean view without conflicting suggestions; uses a temp copy of basic-paper
-- `test/popover.test.ts`: selection popover mapping and revision cards; reads basic-paper
+- `test/popover.test.ts`: selection popover mapping and revision cards (grouped by all linked suggestions, unlike core's accept closure); reads basic-paper
 - `test/preview.test.ts`: math, figure and table preview helpers; reads basic-paper
 - `test/figures-docview.test.ts`: pending figure insertions as cards (P2) and comments on a figure (#1)
 - `test/snippet-editor.test.ts`: snippet editor helpers for the single-region PDF replace

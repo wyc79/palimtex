@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type Anchor, normalizeLegacyAnchor } from '../anchors/index.js';
+import { type Anchor, anchorSpan, normalizeLegacyAnchor } from '../anchors/index.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import type { PdfBuildRecord, PdfBuildReservation, PdfBuildStream } from '../pdf/builds.js';
 import type {
@@ -1004,7 +1004,7 @@ function formatEventsAsDiffMarkdown(events: PalimtexEvent[]): string {
 
     if (ev.type === 'comment.created' && ev.payload.comment) {
       const c = ev.payload.comment as Comment;
-      const rel = c.anchor.current.relPath ?? c.anchor.historical.relPath ?? 'pdf_only';
+      const rel = anchorSpan(c.anchor).relPath ?? 'pdf_only';
       lines.push(`- File: \`${rel}\``);
       if (c.anchor.historical.quote) {
         lines.push(`- Quote: \`${c.anchor.historical.quote.replace(/\r?\n/g, ' ')}\``);

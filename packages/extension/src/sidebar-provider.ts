@@ -4,9 +4,11 @@ import * as vscode from 'vscode';
 import {
   type EventActor,
   acceptRevisions,
+  anchorSpan,
   completeRound,
   createComment,
   deleteComment,
+  errorMessage,
   readCurrentState,
   rejectRevision,
   reopenComment,
@@ -15,6 +17,7 @@ import {
   startRound,
   verifyProject,
 } from '@palimtex/core';
+import { acceptBatchFromView } from './review-prompts.js';
 import { buildSidebarSnapshot } from './sidebar/model.js';
 import type {
   SidebarHostToWebviewMessage,
@@ -187,10 +190,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
                   value: oldComment.body,
                 }));
               if (!newBody || !newBody.trim()) break;
-              const relPath =
-                oldComment.anchor.current.relPath ?? oldComment.anchor.historical.relPath;
-              const from = oldComment.anchor.current.from ?? oldComment.anchor.historical.from;
-              const to = oldComment.anchor.current.to ?? oldComment.anchor.historical.to;
+              const { relPath, from, to } = anchorSpan(oldComment.anchor);
               createComment(root, actor, {
                 body: newBody.trim(),
                 supersedesCommentIds: [msg.commentId],
@@ -220,20 +220,10 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
               rejectRevision(root, actor, msg.revisionId, msg.reason);
               this.callbacks.onStateMutated(root);
               break;
-            case 'batch.accept': {
-              const state = readCurrentState(root);
-              const batch = state.batches.get(msg.batchId);
-              if (batch) {
-                const pending = batch.revisionIds.filter(
-                  (rid) => state.revisions.get(rid)?.status === 'pending',
-                );
-                if (pending.length > 0) {
-                  acceptRevisions(root, actor, pending, { reason: msg.reason });
-                }
-              }
+            case 'batch.accept':
+              await acceptBatchFromView(root, actor, msg.batchId, msg.reason);
               this.callbacks.onStateMutated(root, { resyncDocs: true });
               break;
-            }
             case 'reveal.doc':
               await this.callbacks.revealInDocumentView(
                 root,
@@ -268,7 +258,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
         } catch (err) {
           void webviewView.webview.postMessage({
             type: 'sidebar.error',
-            message: err instanceof Error ? err.message : String(err),
+            message: errorMessage(err),
           });
         }
       },

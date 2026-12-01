@@ -6,6 +6,7 @@ import {
   deleteComment,
   isActionableComment,
   isActiveRevision,
+  plural,
   readCurrentState,
   rejectRevision,
   resolveComment,
@@ -27,8 +28,6 @@ export type BulkReviewConfirm = (
   detail: string,
   button: string,
 ) => Promise<boolean>;
-
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** "src/refs.bib (2), src/supplement.tex (1)" for the files these revisions change. */
 function filesOf(revisions: readonly Revision[]): string {

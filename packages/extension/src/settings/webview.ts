@@ -1,5 +1,5 @@
 import './styles.css';
-import { formatBytes } from '@palimtex/core/browser';
+import { formatBytes, plural } from '@palimtex/core/browser';
 import type {
   DocumentRoleChoice,
   PdfHistoryChoice,
@@ -211,7 +211,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         el('span', {
           className: 'ptx-stats',
           textContent:
-            `${archive.keptBuilds} PDF${archive.keptBuilds === 1 ? '' : 's'} · ${formatBytes(archive.keptBytes)}` +
+            `${plural(archive.keptBuilds, 'PDF')} · ${formatBytes(archive.keptBytes)}` +
             (archive.removableBuilds > 0
               ? ` · ${archive.removableBuilds} removable (${formatBytes(archive.removableBytes)})`
               : ' · none removable'),

@@ -44,6 +44,27 @@ export function resolveInsideRoot(
   return absTarget;
 }
 
+/** Why `readFileInsideRoot` read nothing. */
+export type InsideRootReadError = 'outside' | 'missing' | 'linked_outside';
+
+/**
+ * The text of the file at `relPath` inside `root`, or why not: the path leaves the root
+ * (`outside`), is not a file (`missing`), or leaves the root through a link (`linked_outside`).
+ */
+export function readFileInsideRoot(
+  root: string,
+  relPath: string,
+): { text: string } | { error: InsideRootReadError } {
+  const absRoot = path.resolve(root);
+  const absTarget = path.resolve(absRoot, relPath);
+  if (!isContained(absRoot, absTarget)) return { error: 'outside' };
+  if (!fs.existsSync(absTarget) || !fs.statSync(absTarget).isFile()) return { error: 'missing' };
+  if (!isContained(fs.realpathSync(absRoot), fs.realpathSync(absTarget))) {
+    return { error: 'linked_outside' };
+  }
+  return { text: fs.readFileSync(absTarget, 'utf8') };
+}
+
 /** The absolute path of a staged asset, or null when it is not inside palimtex/staging/assets/. */
 export function stagedAssetPath(root: string, stagedRelPath: string): string | null {
   const stagingRoot = path.resolve(root, 'palimtex', 'staging', 'assets');

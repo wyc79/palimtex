@@ -591,6 +591,17 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
     expect(batchAcc.status).toBe(0);
     expect(fs.existsSync(path.join(dir, 'figures', 'ablation.png'))).toBe(true);
     expect(fs.readFileSync(path.join(dir, 'references.bib'), 'utf8')).toContain('agent2026');
+    // Accepting it again has nothing to do, and says so with the same refusal each time
+    const again = runCli(['--project', dir, 'batch', 'accept', capBatchId, '--human-confirm']);
+    expect(again.status).toBe(2);
+    expect(again.json).toMatchObject({
+      ok: false,
+      error: {
+        code: 'NO_PENDING_REVISIONS',
+        message: `Batch ${capBatchId} has no pending revisions.`,
+        exitCode: 2,
+      },
+    });
 
     // 6. Round 2 historical cross-check + verify
     expect(runCli(['--project', dir, 'round', 'complete']).status).toBe(0);

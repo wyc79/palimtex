@@ -15,6 +15,7 @@ import { PROJECT_SKIP_DIRS, buildTexGraph } from '../project/index.js';
 import { listProjectRoots } from '../project/roots.js';
 import { listPdfBuilds } from './builds.js';
 import { readSnapshotSource } from '../snapshots/index.js';
+import { offsetToLineCol } from '../source/ops.js';
 import { partition } from '../source/partition.js';
 import { sha256 } from '../util/hash.js';
 import {
@@ -23,7 +24,7 @@ import {
   findBlockAtLine,
   normalizePdfSelectionText,
 } from './text-utils.js';
-import { toPosix } from '../util/paths.js';
+import { readFileInsideRoot, toPosix } from '../util/paths.js';
 
 export interface SynctexEditMatch {
   inputPath: string;
@@ -512,17 +513,8 @@ function rebaseSnapshotAnchorToLive(
   opts: AnchorPdfSelectionOptions,
 ): Anchor {
   if (!opts.sourceSnapshotId || !anchor.historical.relPath) return anchor;
-  const livePath = path.join(projectRoot, anchor.historical.relPath);
-  let liveText: string | null = null;
-  if (fs.existsSync(livePath) && fs.statSync(livePath).isFile()) {
-    const realRoot = fs.realpathSync(projectRoot);
-    const realLive = fs.realpathSync(livePath);
-    const relative = path.relative(realRoot, realLive);
-    if (!relative.startsWith('..') && !path.isAbsolute(relative)) {
-      liveText = fs.readFileSync(realLive, 'utf8');
-    }
-  }
-  return rebaseAnchor(anchor, liveText);
+  const live = readFileInsideRoot(projectRoot, anchor.historical.relPath);
+  return rebaseAnchor(anchor, 'text' in live ? live.text : null);
 }
 
 /** The commented PDF as a project-relative path, or absolute when outside the project. */
@@ -940,20 +932,13 @@ export interface ResolvedPdfTarget {
   line: number;
 }
 
+/** The 1-based line and column SyncTeX expects for `offset` in `text`. */
 export function offsetToOneBasedLineCol(
   text: string,
   offset: number,
 ): { line: number; col: number } {
-  const clamped = Math.max(0, Math.min(offset, text.length));
-  let line = 1;
-  let lastBreak = -1;
-  for (let i = 0; i < clamped; i++) {
-    if (text[i] === '\n') {
-      line += 1;
-      lastBreak = i;
-    }
-  }
-  return { line, col: clamped - lastBreak };
+  const { line, character } = offsetToLineCol(text, offset);
+  return { line: line + 1, col: character + 1 };
 }
 
 /**

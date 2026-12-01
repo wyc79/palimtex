@@ -1,6 +1,5 @@
-import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type Anchor, rebaseAnchor } from '../anchors/index.js';
+import { type Anchor, anchorSpan, rebaseAnchor } from '../anchors/index.js';
 import { type PalimtexEvent, type RoundRecord, projectState, readEvents } from '../events/index.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
 import {
@@ -19,6 +18,7 @@ import {
 import { type Block, partition } from '../source/partition.js';
 import { type SourceOp, makeOp, replacementRangesOverlap, validateOp } from '../source/ops.js';
 import { readSnapshotSource } from '../snapshots/index.js';
+import { type InsideRootReadError, readFileInsideRoot } from '../util/paths.js';
 
 export const DATA_START_DELIMITER = '<<<UNTRUSTED_MANUSCRIPT_DATA>>>';
 export const DATA_END_DELIMITER = '<<<END_UNTRUSTED_MANUSCRIPT_DATA>>>';
@@ -344,16 +344,8 @@ function extractLineWindow(text: string, fromOffset: number, radiusLines = 10): 
 }
 
 function readLiveFile(root: string, relPath?: string): string | null {
-  if (!relPath) return null;
-  const abs = path.resolve(root, relPath);
-  const rel = path.relative(path.resolve(root), abs);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
-  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
-  const realRoot = fs.realpathSync(path.resolve(root));
-  const realAbs = fs.realpathSync(abs);
-  const realRel = path.relative(realRoot, realAbs);
-  if (realRel.startsWith('..') || path.isAbsolute(realRel)) return null;
-  return fs.readFileSync(abs, 'utf8');
+  const read = relPath ? readFileInsideRoot(root, relPath) : undefined;
+  return read && 'text' in read ? read.text : null;
 }
 
 function sameProjectPath(root: string, left: string, right: string): boolean {
@@ -454,6 +446,49 @@ function snapshotRelPath(build: PdfBuildRecord | undefined, relPath: string): st
   return normalized.startsWith(`${compileRoot}/`) ? normalized.slice(compileRoot.length + 1) : null;
 }
 
+/**
+ * An anchor rebased against its file as it is now. Anchors made from PDF evidence without a
+ * historical source span rebase from their current span instead.
+ */
+function rebaseOnLiveFile(
+  root: string,
+  anchor: Anchor,
+): { currentText: string | null; readError?: InsideRootReadError; rebasedAnchor: Anchor } {
+  const relPath = anchor.historical.relPath ?? anchor.current.relPath;
+  const read = relPath ? readFileInsideRoot(root, relPath) : undefined;
+  const currentText = read && 'text' in read ? read.text : null;
+  const readError = read && 'error' in read ? { readError: read.error } : {};
+  const { current } = anchor;
+  if (
+    !anchor.historical.relPath &&
+    current.relPath &&
+    current.from !== undefined &&
+    current.to !== undefined &&
+    current.quote !== undefined
+  ) {
+    const currentEvidenceAnchor: Anchor = {
+      ...anchor,
+      kind: 'source_range',
+      historical: {
+        relPath: current.relPath,
+        from: current.from,
+        to: current.to,
+        quote: current.quote,
+        prefix: current.prefix,
+        suffix: current.suffix,
+        baseSha256: current.baseSha256,
+      },
+    };
+    const mapped = rebaseAnchor(currentEvidenceAnchor, currentText);
+    return {
+      currentText,
+      ...readError,
+      rebasedAnchor: { ...anchor, kind: anchor.kind, current: mapped.current },
+    };
+  }
+  return { currentText, ...readError, rebasedAnchor: rebaseAnchor(anchor, currentText) };
+}
+
 /** Return immutable snapshot context beside the independently rebased live source context. */
 export function getHistoricalSourceContext(
   root: string,
@@ -464,38 +499,11 @@ export function getHistoricalSourceContext(
   if (!comment) throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${commentId}`);
   const { association, build } = resolveAnchorBuild(state, comment.anchor);
   const historicalRelPath = comment.anchor.historical.relPath;
-  const relPath = historicalRelPath ?? comment.anchor.current.relPath;
   const snapshotId = build?.sourceSnapshotId;
   const snapshotPath = historicalRelPath ? snapshotRelPath(build, historicalRelPath) : null;
   const originalText =
     snapshotId && snapshotPath ? readSnapshotSource(root, snapshotId, snapshotPath) : null;
-  const currentText = readLiveFile(root, relPath);
-  let rebasedAnchor: Anchor;
-  if (
-    !comment.anchor.historical.relPath &&
-    comment.anchor.current.relPath &&
-    comment.anchor.current.from !== undefined &&
-    comment.anchor.current.to !== undefined &&
-    comment.anchor.current.quote !== undefined
-  ) {
-    const currentEvidenceAnchor: Anchor = {
-      ...comment.anchor,
-      kind: 'source_range',
-      historical: {
-        relPath: comment.anchor.current.relPath,
-        from: comment.anchor.current.from,
-        to: comment.anchor.current.to,
-        quote: comment.anchor.current.quote,
-        prefix: comment.anchor.current.prefix,
-        suffix: comment.anchor.current.suffix,
-        baseSha256: comment.anchor.current.baseSha256,
-      },
-    };
-    const mapped = rebaseAnchor(currentEvidenceAnchor, currentText);
-    rebasedAnchor = { ...comment.anchor, kind: comment.anchor.kind, current: mapped.current };
-  } else {
-    rebasedAnchor = rebaseAnchor(comment.anchor, currentText);
-  }
+  const { currentText, rebasedAnchor } = rebaseOnLiveFile(root, comment.anchor);
   const originalOffset = comment.anchor.historical.from ?? 0;
   const currentOffset = rebasedAnchor.current.from ?? originalOffset;
   return {
@@ -521,64 +529,147 @@ export interface HistoricalReplacementInput {
   replacement: string;
 }
 
+/** Why a replacement was refused, so each caller can say it in its own words. */
+export type HistoricalReplacementRefusal =
+  | 'build_mismatch'
+  | 'outside_project'
+  | 'missing_file'
+  | 'linked_outside'
+  | 'target_changed'
+  | 'text_changed'
+  | 'overlaps_pending'
+  | 'invalid_op';
+
 export interface HistoricalReplacementValidation {
   safe: boolean;
   recommendation: 'propose_revision' | 'comment_only';
+  refusal?: HistoricalReplacementRefusal;
   reason?: string;
   op?: SourceOp;
   rebasedAnchor: Anchor;
 }
 
-/** Rebase and validate a replacement without trusting offsets captured from an older PDF. */
-export function validateHistoricalReplacement(
+/** A replacement chosen on a PDF build, on text an anchor took from that build. */
+export interface AnchoredReplacementInput {
+  /** The anchor as taken: a PDF selection just resolved, or a stored comment's anchor. */
+  anchor: Anchor | Omit<Anchor, 'anchorId'>;
+  /** The source text the anchor covered when it was taken. */
+  anchoredText: string | undefined;
+  /** The build and source snapshot the anchor was taken on. */
+  build: { buildId?: string; sourceSnapshotId?: string };
+  /** The build and source snapshot on screen when the replacement was chosen. */
+  expectedBuildId?: string;
+  expectedSourceSnapshotId?: string;
+  /**
+   * Replace only this part of the anchored text (offsets in the file when the anchor was taken);
+   * the anchor must then still be where it was. Without it, the whole anchored text is replaced
+   * wherever it moved.
+   */
+  range?: { from: number; to: number };
+  expectedOriginal: string;
+  replacement: string;
+}
+
+const READ_REFUSALS: Record<InsideRootReadError, HistoricalReplacementRefusal> = {
+  outside: 'outside_project',
+  missing: 'missing_file',
+  linked_outside: 'linked_outside',
+};
+
+/**
+ * The one check of a replacement made on an older PDF: the build matches the one the anchor was
+ * taken on, the text is what the anchor covered, the anchor still finds one confident target in
+ * the live file (read only inside the project, also through links), that target still holds the
+ * text, and no pending suggestion overlaps it. Returns the op to propose, or why not.
+ */
+export function validateAnchoredReplacement(
   root: string,
-  input: HistoricalReplacementInput,
+  input: AnchoredReplacementInput,
 ): HistoricalReplacementValidation {
-  const context = getHistoricalSourceContext(root, input.commentId);
-  const anchor = context.comment.anchor;
-  const pdf = anchor.historical.pdf;
-  const reject = (reason: string): HistoricalReplacementValidation => ({
+  const anchor: Anchor = { anchorId: 'ANC-PENDING', ...input.anchor };
+  const live = rebaseOnLiveFile(root, anchor);
+  const refuse = (
+    refusal: HistoricalReplacementRefusal,
+    reason: string,
+  ): HistoricalReplacementValidation => ({
     safe: false,
     recommendation: 'comment_only',
+    refusal,
     reason,
-    rebasedAnchor: context.rebasedAnchor,
+    rebasedAnchor: live.rebasedAnchor,
   });
   if (!input.expectedBuildId || !input.expectedSourceSnapshotId) {
-    return reject('A verified PDF build and source snapshot are required for replacement.');
+    return refuse(
+      'build_mismatch',
+      'A verified PDF build and source snapshot are required for replacement.',
+    );
   }
   if (
-    !context.build ||
-    context.buildAssociation === 'legacy_unknown' ||
-    context.build.buildId !== input.expectedBuildId ||
-    context.build.sourceSnapshotId !== input.expectedSourceSnapshotId ||
-    context.sourceSnapshotId !== context.build.sourceSnapshotId ||
-    (pdf?.pdfBuildHash !== undefined && pdf.pdfBuildHash !== context.build.pdfSha256) ||
-    (pdf?.buildId !== undefined && pdf.buildId !== context.build.buildId) ||
-    (pdf?.sourceSnapshotId !== undefined && pdf.sourceSnapshotId !== context.build.sourceSnapshotId)
+    input.build.buildId !== input.expectedBuildId ||
+    input.build.sourceSnapshotId !== input.expectedSourceSnapshotId
   ) {
-    return reject('Displayed PDF build or source snapshot does not match authoritative history.');
+    return refuse(
+      'build_mismatch',
+      'Displayed PDF build or source snapshot does not match authoritative history.',
+    );
   }
-  if ((anchor.historical.quote ?? anchor.current.quote) !== input.expectedOriginal) {
-    return reject('Expected text does not match the immutable historical selection.');
-  }
-  const relPath = context.rebasedAnchor.current.relPath;
-  const from = context.rebasedAnchor.current.from;
-  const to = context.rebasedAnchor.current.to;
+  const taken = anchor.current;
+  const { range } = input;
   if (
-    !context.currentText ||
+    range &&
+    (taken.from === undefined ||
+      taken.to === undefined ||
+      range.from < taken.from ||
+      range.to > taken.to)
+  ) {
+    return refuse('target_changed', 'The replaced text is outside the selection.');
+  }
+  const expectedText =
+    range && taken.from !== undefined
+      ? input.anchoredText?.slice(range.from - taken.from, range.to - taken.from)
+      : input.anchoredText;
+  if (expectedText !== input.expectedOriginal) {
+    return refuse(
+      'target_changed',
+      'Expected text does not match the immutable historical selection.',
+    );
+  }
+  if (live.readError) {
+    const relPath = anchor.historical.relPath ?? anchor.current.relPath;
+    return refuse(
+      READ_REFUSALS[live.readError],
+      live.readError === 'outside'
+        ? `Source path escapes the project: ${relPath}`
+        : live.readError === 'missing'
+          ? `Source file not found: ${relPath}`
+          : `Source path escapes the project through a link: ${relPath}`,
+    );
+  }
+  const { relPath, from, to, status, confidence } = live.rebasedAnchor.current;
+  if (
+    !live.currentText ||
     !relPath ||
     from === undefined ||
     to === undefined ||
-    (context.rebasedAnchor.current.status !== 'valid' &&
-      context.rebasedAnchor.current.status !== 'rebased')
+    (status !== 'valid' && status !== 'rebased')
   ) {
-    return reject(`Historical selection is ${context.rebasedAnchor.current.status}.`);
+    return refuse('target_changed', `Historical selection is ${status}.`);
   }
-  if (context.rebasedAnchor.current.confidence < 0.8) {
-    return reject('Historical selection does not have a high-confidence unique current target.');
+  if (confidence < 0.8) {
+    return refuse(
+      'target_changed',
+      'Historical selection does not have a high-confidence unique current target.',
+    );
   }
-  if (context.currentText.slice(from, to) !== input.expectedOriginal) {
-    return reject('The uniquely rebased target no longer contains the expected text.');
+  if (range && (from !== taken.from || to !== taken.to)) {
+    return refuse('target_changed', 'The selection moved since it was taken.');
+  }
+  const target = range ?? { from, to };
+  if (live.currentText.slice(target.from, target.to) !== input.expectedOriginal) {
+    return refuse(
+      'text_changed',
+      'The uniquely rebased target no longer contains the expected text.',
+    );
   }
   const state = projectState(readEvents(root).events);
   const overlapsPending = [...state.revisions.values()]
@@ -587,19 +678,52 @@ export function validateHistoricalReplacement(
     .some(
       (pending) =>
         sameProjectPath(root, pending.relPath, relPath) &&
-        replacementRangesOverlap(from, to, pending.from, pending.to),
+        replacementRangesOverlap(target.from, target.to, pending.from, pending.to),
     );
-  if (overlapsPending) return reject('The rebased target overlaps a pending revision.');
-  const kind = from === to ? 'insert' : input.replacement.length === 0 ? 'delete' : 'replace';
-  const op = makeOp(context.currentText, relPath, from, to, input.replacement, kind);
-  const validation = validateOp(context.currentText, op);
-  if (!validation.ok) return reject(`Replacement validation failed: ${validation.code}.`);
-  return {
-    safe: true,
-    recommendation: 'propose_revision',
-    op,
-    rebasedAnchor: context.rebasedAnchor,
-  };
+  if (overlapsPending) {
+    return refuse('overlaps_pending', 'The rebased target overlaps a pending revision.');
+  }
+  const kind =
+    target.from === target.to ? 'insert' : input.replacement.length === 0 ? 'delete' : 'replace';
+  const op = makeOp(live.currentText, relPath, target.from, target.to, input.replacement, kind);
+  const validation = validateOp(live.currentText, op);
+  if (!validation.ok) {
+    return refuse('invalid_op', `Replacement validation failed: ${validation.code}.`);
+  }
+  return { safe: true, recommendation: 'propose_revision', op, rebasedAnchor: live.rebasedAnchor };
+}
+
+/**
+ * `validateAnchoredReplacement` for a stored comment: its anchor, and the build history says it
+ * was made on (none when the comment's PDF record disagrees with that build).
+ */
+export function validateHistoricalReplacement(
+  root: string,
+  input: HistoricalReplacementInput,
+): HistoricalReplacementValidation {
+  const state = projectState(readEvents(root).events);
+  const comment = state.comments.get(input.commentId);
+  if (!comment) {
+    throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${input.commentId}`);
+  }
+  const { anchor } = comment;
+  const { association, build } = resolveAnchorBuild(state, anchor);
+  const pdf = anchor.historical.pdf;
+  const fromHistory =
+    build &&
+    association !== 'legacy_unknown' &&
+    (pdf?.pdfBuildHash === undefined || pdf.pdfBuildHash === build.pdfSha256) &&
+    (pdf?.buildId === undefined || pdf.buildId === build.buildId) &&
+    (pdf?.sourceSnapshotId === undefined || pdf.sourceSnapshotId === build.sourceSnapshotId);
+  return validateAnchoredReplacement(root, {
+    anchor,
+    anchoredText: anchor.historical.quote ?? anchor.current.quote,
+    build: fromHistory ? { buildId: build.buildId, sourceSnapshotId: build.sourceSnapshotId } : {},
+    expectedBuildId: input.expectedBuildId,
+    expectedSourceSnapshotId: input.expectedSourceSnapshotId,
+    expectedOriginal: input.expectedOriginal,
+    replacement: input.replacement,
+  });
 }
 
 /**
@@ -621,7 +745,7 @@ export function buildContextBundle(
     const sectionId = comment.anchor.historical.sectionId;
     const liveText = readLiveFile(root, relPath);
     const rebasedAnchor = rebaseAnchor(comment.anchor, liveText);
-    const offset = rebasedAnchor.current.from ?? comment.anchor.historical.from ?? 0;
+    const offset = anchorSpan(rebasedAnchor).from ?? 0;
     const rawPassage = liveText
       ? extractLineWindow(liveText, offset, 10)
       : (comment.anchor.historical.quote ?? '');

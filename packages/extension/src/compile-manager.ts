@@ -139,6 +139,53 @@ export function checkCompileTrust(
   };
 }
 
+/** The part of `vscode.workspace` the compile settings are read from (a fake in tests). */
+export interface CompileSettingsSource {
+  readonly isTrusted: boolean;
+  getConfiguration(section: string): {
+    get<T>(key: string): T | undefined;
+    get<T>(key: string, defaultValue: T): T;
+  };
+}
+
+/** What a compile may run with; `allowed: false` carries the reason to show. */
+export interface CompileConfig {
+  allowed: boolean;
+  reason?: string;
+  allowShellEscape: boolean;
+  customCommand?: { command: string; args: string[] };
+}
+
+/**
+ * Settle a compile before it runs: Workspace Trust and the allowShellEscape setting
+ * (`checkCompileTrust`), then the LaTeX Workshop recipe, if any, as the command to run
+ * (`detectLatexWorkshopRecipe`). Render PDF and PDF View builds both call this.
+ */
+export function resolveCompileConfig(workspace: CompileSettingsSource): CompileConfig {
+  const allowShellSetting = workspace
+    .getConfiguration('palimtex')
+    .get<boolean>('allowShellEscape', false);
+  const trust = checkCompileTrust(workspace.isTrusted, allowShellSetting);
+  if (!trust.allowed) {
+    return { allowed: false, reason: trust.reason, allowShellEscape: false };
+  }
+  const lwCfg = workspace.getConfiguration('latex-workshop.latex');
+  const detected = detectLatexWorkshopRecipe(
+    {
+      recipes: lwCfg.get<LatexWorkshopRecipeConfig[]>('recipes'),
+      tools: lwCfg.get<LatexWorkshopToolConfig[]>('tools'),
+    },
+    trust.allowShellEscape,
+  );
+  return {
+    allowed: true,
+    allowShellEscape: trust.allowShellEscape,
+    ...(detected.source === 'latex-workshop'
+      ? { customCommand: { command: detected.command, args: detected.args } }
+      : {}),
+  };
+}
+
 export type ShadowBuildRunner = (
   projectRoot: string,
   opts: RenderPdfOptions,

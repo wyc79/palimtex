@@ -9,9 +9,11 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   captureSourceSnapshot,
+  createComment,
   ensureProjectIdentity,
   initProject,
   listProjectRoots,
+  planPdfArchiveCleanup,
   publishPdfBuild,
   setProjectRoots,
 } from '@palimtex/core';
@@ -29,6 +31,23 @@ const ui = vi.hoisted(() => ({
   warningAnswers: [] as Array<string | undefined>,
   executed: [] as string[],
 }));
+
+const archive = vi.hoisted(() => ({
+  /** Runs inside the cleanup's final check, as another window protecting a PDF right then would. */
+  duringCleanup: undefined as (() => void) | undefined,
+}));
+
+vi.mock('@palimtex/core', async (importOriginal) => {
+  const core = await importOriginal<typeof import('@palimtex/core')>();
+  return {
+    ...core,
+    cleanupPdfArchive: (...[root, actor, options]: Parameters<typeof core.cleanupPdfArchive>) =>
+      core.cleanupPdfArchive(root, actor, {
+        ...options,
+        beforeFinalEligibilityCheck: () => archive.duringCleanup?.(),
+      }),
+  };
+});
 
 vi.mock('vscode', () => {
   const uri = (fsPath: string) => ({ fsPath, toString: () => `file://${fsPath}` });
@@ -115,6 +134,7 @@ const SUPP = 'src/supplement.tex';
 const tempDirs: string[] = [];
 
 beforeEach(() => {
+  archive.duringCleanup = undefined;
   ui.panels.length = 0;
   ui.config.clear();
   ui.updates.length = 0;
@@ -271,6 +291,31 @@ describe('PalimTeX Settings page', () => {
     expect(ui.warnings).toHaveLength(2);
     expect(state().archive).toMatchObject({ keptBuilds: 1, removableBuilds: 0 });
     expect(state().notice).toMatch(/removed 1/i);
+  });
+
+  it('Clean up now also says how many PDFs became protected meanwhile and were kept', async () => {
+    const dir = project();
+    publishCopy(dir);
+    publishCopy(dir);
+    publishCopy(dir);
+    const { state, send } = await open(dir);
+    expect(state().archive).toMatchObject({ keptBuilds: 3, removableBuilds: 2 });
+    const [protectedId] = planPdfArchiveCleanup(dir).eligibleBuilds.map((item) => item.buildId);
+    archive.duringCleanup = () =>
+      createComment(
+        dir,
+        { kind: 'human', name: 'reviewer' },
+        {
+          body: 'Keep this version.',
+          anchor: { kind: 'pdf_only', pdf: { page: 1, rects: [], buildId: protectedId } },
+        },
+      );
+    ui.warningAnswers.push('Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().archive).toMatchObject({ keptBuilds: 2, removableBuilds: 0 });
+    expect(state().notice).toMatch(
+      /^Removed 1 PDF \(\d+ KB\)\. Kept 1 PDF that became protected meanwhile\.$/,
+    );
   });
 
   it('your own settings go to VS Code settings for you, not into the project', async () => {

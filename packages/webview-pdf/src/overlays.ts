@@ -1,5 +1,10 @@
 import type { AnchorStatus, Comment, Revision, RevisionBatch } from '@palimtex/core';
-import { isActiveRevision, isClosedComment, isHighlightComment } from '@palimtex/core/browser';
+import {
+  anchorSpan,
+  isActiveRevision,
+  isClosedComment,
+  isHighlightComment,
+} from '@palimtex/core/browser';
 import type { PdfOverlayPin } from './protocol.js';
 
 export interface PdfHighlightCardView {
@@ -105,6 +110,7 @@ export function buildPdfCommentCards(
     .map((c) => {
       const ov = overlayByComment.get(c.commentId);
       const page = ov?.page ?? c.anchor.current.pdf?.page ?? c.anchor.historical.pdf?.page;
+      const span = anchorSpan(c.anchor);
       return {
         commentId: c.commentId,
         body: c.body,
@@ -114,9 +120,9 @@ export function buildPdfCommentCards(
         confidence: c.anchor.current.confidence,
         candidateCount: c.anchor.current.candidateCount,
         page,
-        relPath: c.anchor.current.relPath ?? c.anchor.historical.relPath,
-        from: c.anchor.current.from ?? c.anchor.historical.from,
-        to: c.anchor.current.to ?? c.anchor.historical.to,
+        relPath: span.relPath,
+        from: span.from,
+        to: span.to,
         quotedText: c.anchor.historical.pdf?.selectedText ?? c.anchor.historical.quote,
         externalSource: c.externalPdfProvenance
           ? `${c.externalPdfProvenance.sourcePdfFileName} (${c.externalPdfProvenance.subtype})`
@@ -146,13 +152,14 @@ export function buildPdfHighlightCards(
     .map((c) => {
       const ov = overlayById.get(c.commentId);
       const page = ov?.page ?? c.anchor.current.pdf?.page ?? c.anchor.historical.pdf?.page;
+      const span = anchorSpan(c.anchor);
       return {
         commentId: c.commentId,
         anchorStatus: c.anchor.current.status,
         page,
-        relPath: c.anchor.current.relPath ?? c.anchor.historical.relPath,
-        from: c.anchor.current.from ?? c.anchor.historical.from,
-        to: c.anchor.current.to ?? c.anchor.historical.to,
+        relPath: span.relPath,
+        from: span.from,
+        to: span.to,
         quotedText: c.anchor.historical.pdf?.selectedText ?? c.anchor.historical.quote,
       };
     });

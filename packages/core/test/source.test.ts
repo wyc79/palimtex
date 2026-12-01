@@ -8,6 +8,8 @@ import {
   applyOps,
   invertOp,
   makeOp,
+  offsetToLineCol,
+  offsetToOneBasedLineCol,
   partition,
   rebaseOp,
   tokenizeInline,
@@ -240,6 +242,34 @@ describe('LaTeX block partitioner, inline tokenizer, and SourceOp', () => {
         },
       ),
       { numRuns: 500 },
+    );
+  });
+
+  it('turns an offset into one line and character, 0-based for editors and 1-based for SyncTeX', () => {
+    const text = 'ab\ncd\n\nx';
+    expect([0, 2, 3, 5, 6, 7, 8, 99, -4].map((o) => offsetToLineCol(text, o))).toEqual([
+      { line: 0, character: 0 },
+      { line: 0, character: 2 },
+      { line: 1, character: 0 },
+      { line: 1, character: 2 },
+      { line: 2, character: 0 },
+      { line: 3, character: 0 },
+      { line: 3, character: 1 },
+      { line: 3, character: 1 },
+      { line: 0, character: 0 },
+    ]);
+    fc.assert(
+      fc.property(fc.string({ maxLength: 80 }), fc.integer({ min: -5, max: 90 }), (t, offset) => {
+        const { line, character } = offsetToLineCol(t, offset);
+        const clamped = Math.max(0, Math.min(offset, t.length));
+        const lines = t.split('\n');
+        expect(lines.slice(0, line).join('\n').length + (line > 0 ? 1 : 0) + character).toBe(
+          clamped,
+        );
+        expect(character).toBeLessThanOrEqual(lines[line]!.length);
+        expect(offsetToOneBasedLineCol(t, offset)).toEqual({ line: line + 1, col: character + 1 });
+      }),
+      { numRuns: 300 },
     );
   });
 

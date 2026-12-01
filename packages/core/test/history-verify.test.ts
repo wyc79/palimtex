@@ -30,6 +30,7 @@ import {
   sha256,
   stageAsset,
   startRound,
+  validateAnchoredReplacement,
   validateHistoricalReplacement,
   verifyProject,
 } from '@palimtex/core';
@@ -355,6 +356,97 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
         replacement: 'must not escape',
       }),
     ).toMatchObject({ safe: false, recommendation: 'comment_only' });
+  });
+
+  it('checks a replacement on a PDF selection: part of it while unmoved, the whole wherever it moved', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-anchored-replace-'));
+    tempDirs.push(dir);
+    const relPath = 'notes.tex';
+    const text = 'Lead line.\nThe invented harbor wall stands here.\n';
+    fs.writeFileSync(path.join(dir, relPath), text);
+    initProject(dir, { rootTex: relPath });
+    const quote = 'invented harbor wall';
+    const from = text.indexOf(quote);
+    const anchor = createPdfAnchor(
+      'ANC-PENDING',
+      'pdf_region',
+      { page: 1, rects: [], buildId: 'BUILD-1', sourceSnapshotId: 'SRC-1' },
+      { relPath, text, from, to: from + quote.length },
+    );
+    const word = from + 'invented '.length;
+    const check = (change: Partial<Parameters<typeof validateAnchoredReplacement>[1]> = {}) =>
+      validateAnchoredReplacement(dir, {
+        anchor,
+        anchoredText: quote,
+        build: { buildId: 'BUILD-1', sourceSnapshotId: 'SRC-1' },
+        expectedBuildId: 'BUILD-1',
+        expectedSourceSnapshotId: 'SRC-1',
+        range: { from: word, to: word + 'harbor'.length },
+        expectedOriginal: 'harbor',
+        replacement: 'river',
+        ...change,
+      });
+
+    expect(check()).toMatchObject({
+      safe: true,
+      op: { relPath, from: word, to: word + 6, expectedOriginal: 'harbor', kind: 'replace' },
+    });
+    expect(check({ expectedBuildId: 'BUILD-2' }).refusal).toBe('build_mismatch');
+    expect(check({ range: { from: from - 1, to: word } }).refusal).toBe('target_changed');
+    expect(check({ expectedOriginal: 'Harbor' }).refusal).toBe('target_changed');
+
+    fs.writeFileSync(path.join(dir, relPath), `% added first\n${text}`);
+    expect(check()).toMatchObject({
+      refusal: 'target_changed',
+      reason: 'The selection moved since it was taken.',
+    });
+    const whole = check({ range: undefined, expectedOriginal: quote });
+    expect(whole).toMatchObject({ safe: true, op: { from: from + '% added first\n'.length } });
+
+    proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'reviewer' },
+      { revisions: [{ sourceOps: [whole.op!], explanation: 'Pending on the same words' }] },
+    );
+    expect(check({ range: undefined, expectedOriginal: quote }).refusal).toBe('overlaps_pending');
+
+    fs.rmSync(path.join(dir, relPath));
+    expect(check()).toMatchObject({
+      refusal: 'missing_file',
+      reason: `Source file not found: ${relPath}`,
+    });
+  });
+
+  it('reads a project file whose name starts with two dots as inside the project', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-dotdot-name-'));
+    tempDirs.push(dir);
+    const text = 'An invented aside kept in a dotted file.\n';
+    fs.writeFileSync(
+      path.join(dir, 'main.tex'),
+      '\\documentclass{article}\n\\begin{document}\n\\input{..aside}\n\\end{document}\n',
+    );
+    fs.writeFileSync(path.join(dir, '..aside.tex'), text);
+    initProject(dir, { rootTex: 'main.tex' });
+    const from = text.indexOf('invented aside');
+    const comment = createComment(
+      dir,
+      { kind: 'human', name: 'reviewer' },
+      {
+        body: 'Shorten this aside.',
+        anchor: {
+          kind: 'prebuilt',
+          anchor: createPdfAnchor(
+            'ANC-PENDING',
+            'pdf_region',
+            { page: 1, rects: [] },
+            { relPath: '..aside.tex', text, from, to: from + 'invented aside'.length },
+          ),
+        },
+      },
+    );
+    const context = getHistoricalSourceContext(dir, comment.commentId);
+    expect(context.currentText).toBe(text);
+    expect(context.rebasedAnchor.current).toMatchObject({ status: 'valid', from });
   });
 
   it('retrieves Round 1 resolved comments and rejected revisions in Round 2 (Experiment G)', () => {

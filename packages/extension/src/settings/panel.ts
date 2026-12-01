@@ -4,8 +4,8 @@ import * as vscode from 'vscode';
 import {
   type ArchiveRetentionSettings,
   type EventActor,
-  cleanupPdfArchive,
   ensureProjectIdentity,
+  errorMessage,
   getPdfArchiveStats,
   listProjectRoots,
   planPdfArchiveCleanup,
@@ -15,9 +15,12 @@ import {
   setProjectRoots,
   updatePdfArchiveSettings,
   updateProjectRoot,
-  formatBytes,
 } from '@palimtex/core';
-import { syncArchiveSettings } from '../archive-settings.js';
+import {
+  ARCHIVE_VSCODE_KEYS,
+  cleanUpArchiveNow,
+  syncArchiveSettings,
+} from '../archive-settings.js';
 import { chooseRenderFolder } from '../render-folder.js';
 import {
   connectBibliography,
@@ -40,21 +43,12 @@ export interface SettingsPanelDeps {
   onProjectChanged?: (projectRoot: string, renderFolder?: string) => void;
 }
 
-/** VS Code settings that override the project's archive rules when set explicitly. */
-const ARCHIVE_VSCODE_KEYS: Record<ArchiveSettingKey, string> = {
-  recentBuilds: 'pdfArchiveRecentBuilds',
-  dailyCanonicalDays: 'pdfArchiveDailyCanonicalDays',
-  cleanup: 'pdfArchiveCleanup',
-};
-
 const PERSONAL_CHOICES: Partial<Record<PersonalSettingKey, readonly string[]>> = {
   pdfOpenMode: ['builtin', 'external'],
   historyMode: ['per-user', 'single'],
 };
 
 const openPanels = new Map<string, vscode.WebviewPanel>();
-
-const pdfs = (n: number) => `${n} PDF${n === 1 ? '' : 's'}`;
 
 function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState {
   const roots = listProjectRoots(projectRoot);
@@ -167,7 +161,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
     try {
       state = buildState(projectRoot, deps);
     } catch (err) {
-      error = err instanceof Error ? err.message : String(err);
+      error = errorMessage(err);
       return;
     }
     void panel.webview.postMessage({
@@ -232,26 +226,9 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
         await followExplicitArchiveSetting(msg.key, value);
         return;
       }
-      case 'settings.cleanUpNow': {
-        const plan = planPdfArchiveCleanup(projectRoot);
-        if (plan.eligibleBuilds.length === 0) {
-          notice = 'Nothing to remove.';
-          return;
-        }
-        const answer = await vscode.window.showWarningMessage(
-          `Remove ${pdfs(plan.eligibleBuilds.length)} from the archive (${formatBytes(plan.eligibleBytes)})?`,
-          {
-            modal: true,
-            detail:
-              'History entries are kept. Never removed: the latest PDF, pinned PDFs, PDFs open in a viewer, and PDFs linked to comments or suggestions.',
-          },
-          'Remove',
-        );
-        if (answer !== 'Remove') return;
-        const result = cleanupPdfArchive(projectRoot, deps.resolveAuthor());
-        notice = `Removed ${pdfs(result.removedBuildIds.length)} (${formatBytes(result.removedBytes)}).`;
+      case 'settings.cleanUpNow':
+        notice = (await cleanUpArchiveNow(projectRoot, deps.resolveAuthor(), 'settings'))?.notice;
         return;
-      }
       case 'settings.changeRenderFolder': {
         const chosen = await chooseRenderFolder(projectRoot, deps.resolveAuthor());
         if (chosen) {
@@ -286,7 +263,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
     try {
       await handle(msg);
     } catch (err) {
-      error = err instanceof Error ? err.message : String(err);
+      error = errorMessage(err);
     }
     post();
   });

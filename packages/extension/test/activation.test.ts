@@ -3,7 +3,15 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkUnsavedBuffers, initProject, renderPdfAsync, setProjectRoots } from '@palimtex/core';
+import {
+  checkUnsavedBuffers,
+  initProject,
+  makeOp,
+  proposeRevisions,
+  readCurrentState,
+  renderPdfAsync,
+  setProjectRoots,
+} from '@palimtex/core';
 
 const vscodeState = vi.hoisted(() => ({
   workspaceRoot: '',
@@ -13,9 +21,16 @@ const vscodeState = vi.hoisted(() => ({
   customEditorOptions: new Map<string, unknown>(),
   executed: [] as string[],
   changeHandler: undefined as ((event: unknown) => void) | undefined,
+  changeHandlers: [] as Array<(event: unknown) => void>,
+  saveHandlers: [] as Array<(document: unknown) => void>,
   textDocuments: [] as unknown[],
   /** Documents `openTextDocument` can open, by file path (none unless a test adds them). */
   openableDocuments: new Map<string, unknown>(),
+  viewProviders: new Map<string, unknown>(),
+  /** Each `showTextDocument` call: the file, the editor column and the cursor set on it. */
+  shownDocuments: [] as Array<{ fsPath: string; column: unknown; cursor?: unknown }>,
+  infos: [] as string[],
+  errors: [] as string[],
 }));
 
 // Only rendering is replaced, so a test can see which document a render was asked for.
@@ -58,10 +73,16 @@ vi.mock('vscode', () => {
     },
     isTrusted: true,
     onDidChangeTextDocument: (handler: (event: unknown) => void) => {
-      vscodeState.changeHandler = handler;
+      vscodeState.changeHandlers.push(handler);
+      vscodeState.changeHandler = (event) => {
+        for (const listener of vscodeState.changeHandlers) listener(event);
+      };
       return disposable();
     },
-    onDidSaveTextDocument: () => disposable(),
+    onDidSaveTextDocument: (handler: (document: unknown) => void) => {
+      vscodeState.saveHandlers.push(handler);
+      return disposable();
+    },
     onDidCloseTextDocument: () => disposable(),
     openTextDocument: async (uri?: { fsPath: string }) =>
       uri ? vscodeState.openableDocuments.get(uri.fsPath) : undefined,
@@ -73,13 +94,34 @@ vi.mock('vscode', () => {
       vscodeState.customEditorOptions.set(viewType, options);
       return disposable();
     },
-    registerWebviewViewProvider: () => disposable(),
-    showInformationMessage: async () => vscodeState.prompts.shift(),
+    registerWebviewViewProvider: (viewType: string, provider: unknown) => {
+      vscodeState.viewProviders.set(viewType, provider);
+      return disposable();
+    },
+    showInformationMessage: async (message: string) => {
+      vscodeState.infos.push(message);
+      return vscodeState.prompts.shift();
+    },
     showWarningMessage: async () => undefined,
-    showErrorMessage: async () => undefined,
+    showErrorMessage: async (message: string) => {
+      vscodeState.errors.push(message);
+      return undefined;
+    },
     showInputBox: async () => undefined,
     showOpenDialog: async () => undefined,
-    showTextDocument: async () => undefined,
+    showTextDocument: async (document: { uri: { fsPath: string } }, column: unknown) => {
+      const shown: (typeof vscodeState.shownDocuments)[number] = {
+        fsPath: document.uri.fsPath,
+        column,
+      };
+      vscodeState.shownDocuments.push(shown);
+      return {
+        set selection(value: { active: unknown }) {
+          shown.cursor = value.active;
+        },
+        revealRange() {},
+      };
+    },
     withProgress: async (_options: unknown, task: () => Promise<unknown>) => task(),
     createOutputChannel: () => ({ appendLine() {}, show() {}, dispose() {} }),
   };
@@ -102,12 +144,22 @@ vi.mock('vscode', () => {
       joinPath: (base: { fsPath: string }, ...segments: string[]) =>
         fileUri([base.fsPath, ...segments].join('/')),
     },
-    ViewColumn: { Active: 1 },
+    ViewColumn: { Active: 1, Beside: -2 },
     ProgressLocation: { Notification: 15 },
     ConfigurationTarget: { Workspace: 2 },
-    Position: class {},
+    Position: class {
+      constructor(
+        readonly line: number,
+        readonly character: number,
+      ) {}
+    },
     Range: class {},
-    Selection: class {},
+    Selection: class {
+      constructor(
+        readonly anchor: unknown,
+        readonly active: unknown,
+      ) {}
+    },
   };
 });
 
@@ -116,6 +168,7 @@ import { PalimtexPdfViewManager } from '../src/pdf-view.js';
 import { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
 
 const tempDirs: string[] = [];
+const contexts: vscode.ExtensionContext[] = [];
 
 function makeWorkspace(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-activation-'));
@@ -147,6 +200,88 @@ function makePanel(): vscode.WebviewPanel {
   } as unknown as vscode.WebviewPanel;
 }
 
+/** A webview panel (or view) whose host message handler the test calls, as the webview would. */
+function interactivePanel() {
+  let handler: ((msg: unknown) => Promise<void>) | undefined;
+  const posted: Array<{ type: string }> = [];
+  const webview = {
+    options: {},
+    html: '',
+    cspSource: 'test-source',
+    asWebviewUri: (uri: vscode.Uri) => uri,
+    onDidReceiveMessage: (fn: (msg: unknown) => Promise<void>) => {
+      handler = fn;
+      return { dispose() {} };
+    },
+    postMessage: async (msg: { type: string }) => {
+      posted.push(msg);
+      return true;
+    },
+  };
+  const panel = { webview, active: false, onDidDispose: () => ({ dispose() {} }), reveal() {} };
+  return { panel, posted, send: async (msg: unknown) => handler?.(msg) };
+}
+
+/** An open text document; `save` writes it and tells the extension, as VS Code does. */
+function textDocument(fsPath: string) {
+  const doc = {
+    uri: vscode.Uri.file(fsPath),
+    fileName: fsPath,
+    isDirty: false,
+    saves: 0,
+    text: fs.readFileSync(fsPath, 'utf8'),
+    getText: () => doc.text,
+    save: async () => {
+      fs.writeFileSync(fsPath, doc.text);
+      doc.isDirty = false;
+      doc.saves += 1;
+      for (const handler of vscodeState.saveHandlers) handler(doc);
+      return true;
+    },
+  };
+  vscodeState.textDocuments.push(doc);
+  vscodeState.openableDocuments.set(fsPath, doc);
+  return doc;
+}
+
+/** Type into an open document without saving it. */
+function editUnsaved(doc: ReturnType<typeof textDocument>, text: string): void {
+  doc.text = text;
+  doc.isDirty = true;
+  vscodeState.changeHandler?.({ document: doc });
+}
+
+/**
+ * Activate on an initialized project and open its three views as VS Code would: Document View
+ * on `document`, PDF View on a compiled main.pdf (with SyncTeX data) and the review sidebar.
+ */
+async function openViews(root: string, document: ReturnType<typeof textDocument>) {
+  const context = makeContext(root);
+  contexts.push(context);
+  activate(context);
+  const doc = interactivePanel();
+  const docProvider = vscodeState.customEditors.get(
+    'palimtex.documentView',
+  ) as vscode.CustomTextEditorProvider;
+  await docProvider.resolveCustomTextEditor(document as never, doc.panel as never, {} as never);
+  fs.writeFileSync(path.join(root, 'main.pdf'), '%PDF-1.4\n%%EOF\n');
+  fs.writeFileSync(path.join(root, 'main.synctex.gz'), 'synctex');
+  const pdf = interactivePanel();
+  const pdfManager = vscodeState.customEditors.get('palimtex.pdfView') as PalimtexPdfViewManager;
+  await pdfManager.resolveCustomEditor(
+    pdfManager.openCustomDocument(vscode.Uri.file(path.join(root, 'main.pdf'))),
+    pdf.panel as never,
+  );
+  const sidebar = interactivePanel();
+  (
+    vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
+  ).resolveWebviewView({
+    webview: sidebar.panel.webview,
+    onDidDispose: () => ({ dispose() {} }),
+  } as never);
+  return { doc, pdf, sidebar };
+}
+
 beforeEach(() => {
   vscodeState.workspaceRoot = '';
   vscodeState.prompts.length = 0;
@@ -155,11 +290,20 @@ beforeEach(() => {
   vscodeState.customEditorOptions.clear();
   vscodeState.executed.length = 0;
   vscodeState.changeHandler = undefined;
+  vscodeState.changeHandlers.length = 0;
+  vscodeState.saveHandlers.length = 0;
   vscodeState.textDocuments.length = 0;
   vscodeState.openableDocuments.clear();
+  vscodeState.viewProviders.clear();
+  vscodeState.shownDocuments.length = 0;
+  vscodeState.infos.length = 0;
+  vscodeState.errors.length = 0;
 });
 
 afterEach(() => {
+  while (contexts.length > 0) {
+    for (const item of contexts.pop()!.subscriptions) item.dispose();
+  }
   while (tempDirs.length > 0) {
     fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -387,5 +531,116 @@ describe('extension initialization boundary', () => {
         when: "webviewId == 'palimtex.documentView'",
       }),
     );
+  });
+});
+
+describe('jumping to the LaTeX source from each view', () => {
+  it('opens the file beside Document View, and in place from PDF View and the sidebar', async () => {
+    const root = makeWorkspace();
+    const mainPath = path.join(root, 'main.tex');
+    fs.writeFileSync(
+      mainPath,
+      '\\documentclass{article}\n\\begin{document}\nSome invented text.\n\\end{document}\n',
+    );
+    initProject(root, { rootTex: 'main.tex' });
+    vscodeState.workspaceRoot = root;
+    const main = textDocument(mainPath);
+    const views = await openViews(root, main);
+    const offset = main.text.indexOf('invented');
+
+    await views.doc.send({ type: 'source.jumpToOffset', relPath: 'main.tex', offset });
+    await views.pdf.send({ type: 'pdf.jumpToSource', relPath: 'main.tex', offset });
+    await views.sidebar.send({ type: 'jump.source', relPath: 'main.tex', offset });
+
+    const cursor = { line: 2, character: 'Some '.length };
+    expect(vscodeState.shownDocuments).toEqual([
+      { fsPath: mainPath, column: vscode.ViewColumn.Beside, cursor },
+      { fsPath: mainPath, column: vscode.ViewColumn.Active, cursor },
+      { fsPath: mainPath, column: vscode.ViewColumn.Active, cursor },
+    ]);
+  });
+});
+
+describe('accepting a batch from Document View, PDF View or the sidebar', () => {
+  const MAIN = 'main.tex';
+  const INTRO = 'sections/intro.tex';
+
+  function makeBatchProject(): string {
+    const root = makeWorkspace();
+    fs.writeFileSync(
+      path.join(root, MAIN),
+      '\\documentclass{article}\n\\begin{document}\n\\input{sections/intro}\nBody W0 text.\n\\end{document}\n',
+    );
+    fs.mkdirSync(path.join(root, 'sections'));
+    fs.writeFileSync(path.join(root, INTRO), 'Opening W0 text.\n');
+    initProject(root, { rootTex: MAIN });
+    vscodeState.workspaceRoot = root;
+    return root;
+  }
+
+  /** One batch changing both files: marker W{n-1} becomes W{n}. */
+  function proposeBatch(root: string, n: number): string {
+    const ops = [MAIN, INTRO].map((rel) => {
+      const text = fs.readFileSync(path.join(root, rel), 'utf8');
+      const at = text.indexOf(`W${n - 1}`);
+      return makeOp(text, rel, at, at + 2, `W${n}`, 'replace');
+    });
+    return proposeRevisions(
+      root,
+      { kind: 'agent', name: 'agent' },
+      {
+        batchName: `Round ${n}`,
+        revisions: ops.map((op) => ({ sourceOps: [op], explanation: `Marker ${n}` })),
+      },
+    ).batch.batchId;
+  }
+
+  it("saves the batch's unsaved files first, so each view accepts the whole batch", async () => {
+    const root = makeBatchProject();
+    const main = textDocument(path.join(root, MAIN));
+    const intro = textDocument(path.join(root, INTRO));
+    const views = await openViews(root, main);
+    const accepts = [
+      (batchId: string) => views.doc.send({ type: 'batch.accept', batchId }),
+      (batchId: string) => views.pdf.send({ type: 'pdf.batchAccept', batchId }),
+      (batchId: string) => views.sidebar.send({ type: 'batch.accept', batchId }),
+    ];
+    for (const [index, accept] of accepts.entries()) {
+      const n = index + 1;
+      const batchId = proposeBatch(root, n);
+      // The open intro file has an unsaved note; Document View shows main.tex, not this file.
+      editUnsaved(intro, `${fs.readFileSync(path.join(root, INTRO), 'utf8')}% unsaved note ${n}\n`);
+      await accept(batchId);
+      const state = readCurrentState(root);
+      expect(
+        state.batches.get(batchId)!.revisionIds.map((id) => state.revisions.get(id)!.status),
+      ).toEqual(['accepted', 'accepted']);
+      expect(fs.readFileSync(path.join(root, INTRO), 'utf8')).toBe(
+        `Opening W${n} text.\n${Array.from({ length: n }, (_, i) => `% unsaved note ${i + 1}\n`).join('')}`,
+      );
+      expect(fs.readFileSync(path.join(root, MAIN), 'utf8')).toContain(`Body W${n} text.`);
+      expect(intro.saves).toBe(n);
+    }
+    expect(main.saves).toBe(0);
+    expect(vscodeState.errors).toEqual([]);
+    expect(views.sidebar.posted.filter((msg) => msg.type === 'sidebar.error')).toEqual([]);
+  });
+
+  it('says there is nothing to accept when the batch has nothing pending', async () => {
+    const root = makeBatchProject();
+    const views = await openViews(root, textDocument(path.join(root, MAIN)));
+    const batchId = proposeBatch(root, 1);
+    await views.sidebar.send({ type: 'batch.accept', batchId });
+    expect(vscodeState.infos).toEqual([]);
+
+    await views.doc.send({ type: 'batch.accept', batchId });
+    await views.pdf.send({ type: 'pdf.batchAccept', batchId });
+    await views.sidebar.send({ type: 'batch.accept', batchId });
+    await views.pdf.send({ type: 'pdf.batchAccept', batchId: 'BATCH-404' });
+    expect(vscodeState.infos).toEqual([
+      ...Array(3).fill(`PalimTeX: Batch ${batchId} has no pending revisions.`),
+      'PalimTeX: Batch not found: BATCH-404',
+    ]);
+    expect(vscodeState.errors).toEqual([]);
   });
 });

@@ -11,18 +11,19 @@ Fixtures live in tests/fixtures/ at the repo root (own catalogue); browser webvi
 
 ## What is where
 
-- `activation.test.ts`: activation and ordinary commands create no project state until setup is accepted; declined setup blocks PDF and sidebar actions; dirty buffers; find in both views; Render PDF compiles the open file's own document
+- `activation.test.ts`: activation and ordinary commands create no project state until setup is accepted; declined setup blocks PDF and sidebar actions; dirty buffers; find in both views; Render PDF compiles the open file's own document; the three views opened through activation (jump to source, accepting a batch)
 - `bulk-review.test.ts`: `runBulkReview` resolves without asking, deletes, accepts or rejects only after confirmation, and skips items that no longer apply
-- `compile-manager.test.ts`: LaTeX Workshop recipe detection and shell-escape stripping, Workspace Trust, debounced and cancelled shadow builds, build selection and viewer leases
+- `compile-manager.test.ts`: LaTeX Workshop recipe detection and shell-escape stripping, Workspace Trust, the compile config built from both, debounced and cancelled shadow builds, build selection and viewer leases
 - `figures.test.ts`: figure insertion in Suggesting and Editing modes, figure card edits, image and table path resolution (multi-folder and per-document `\graphicspath`), pending figure images
 - `host.test.ts`: buffer registry, event tailing, outline (supplement-only files), source ops to line/column edits, live and external edits judged as on opening (moved, changed, dependent suggestions), dictation commands, and the manifest's commands, keybindings and settings
 - `known-failures.test.ts`: replays user-reported failures catalogued in docs/known-failures.md through the PDF View host on the two-doc-paper fixture, each with variants
 - `pdf-history.test.ts`: PDF View version history, pinning and cleanup, Redline, Proposed PDF auto-refresh, PDF comment records, dictation and bulk actions
+- `pdf-replace.test.ts`: PDF View Replace proposes one suggestion for a resolved selection, or refuses with its own message (build, selection, moved text, overlap, missing file, linked folder)
 - `pdf-overlays.test.ts`: `resolvePdfOverlaysForState` places source, PDF-only and revision pins via SyncTeX
 - `project-initialization.test.ts`: existing projects recognised; setup only after consent; main and supplement question; one consent prompt for concurrent callers
 - `render-folder.test.ts`: one-time render folder setup, moves only after confirmation, continue or cancel an interrupted move, organize, outside folders refused
 - `root-documents.test.ts`: main and supplement picker in one pop-up; latest-only PDF history and bibliography connection commands
-- `settings.test.ts`: Settings page host: document roles, PDF history, archive rules and cleanup saved to the project, personal settings saved to VS Code
+- `settings.test.ts`: Settings page host: document roles, PDF history, archive rules and cleanup saved to the project (and builds kept meanwhile reported), personal settings saved to VS Code
 - `sidebar.test.ts`: `buildSidebarSnapshot` gathers round, comments by surface, batches, conflicts, verify and history; captured figure cards
 - `support/vscode-pdf-host.ts`: recording fake of the vscode API for PDF View host tests (`vscodeModule`, `vscodeState`, `resetVscodeState`, `dictationModule`, `RecordingPanel`)
 

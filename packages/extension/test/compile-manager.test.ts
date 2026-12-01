@@ -16,6 +16,7 @@ import {
   checkCompileTrust,
   coreViewerLeaseClient,
   detectLatexWorkshopRecipe,
+  resolveCompileConfig,
 } from '../src/compile-manager.js';
 
 const tempDirs: string[] = [];
@@ -96,6 +97,40 @@ describe('LaTeX Workshop bridge, Workspace Trust & ShadowBuildManager (T3.1)', (
       allowed: true,
       allowShellEscape: true,
     });
+  });
+
+  it('settles a compile from Workspace Trust, the shell-escape setting and the LaTeX Workshop recipe', () => {
+    const workspace = (isTrusted: boolean, settings: Record<string, unknown>) => ({
+      isTrusted,
+      getConfiguration: (section: string) => ({
+        get: <T>(key: string, fallback?: T) =>
+          (`${section}.${key}` in settings ? settings[`${section}.${key}`] : fallback) as T,
+      }),
+    });
+    const recipe = {
+      'latex-workshop.latex.recipes': [{ name: 'xelatexmk', tools: ['xelatexmk'] }],
+      'latex-workshop.latex.tools': [
+        { name: 'xelatexmk', command: 'latexmk', args: ['-xelatex', '-shell-escape', '%DOC%'] },
+      ],
+    };
+    expect(resolveCompileConfig(workspace(false, recipe))).toEqual({
+      allowed: false,
+      reason: 'Workspace is untrusted. Trust this workspace before running LaTeX compilation.',
+      allowShellEscape: false,
+    });
+    expect(resolveCompileConfig(workspace(true, {}))).toEqual({
+      allowed: true,
+      allowShellEscape: false,
+    });
+    const safe = resolveCompileConfig(workspace(true, recipe));
+    expect(safe).toMatchObject({ allowed: true, allowShellEscape: false });
+    expect(safe.customCommand?.command).toBe('latexmk');
+    expect(safe.customCommand?.args).not.toContain('-shell-escape');
+    const escaped = resolveCompileConfig(
+      workspace(true, { ...recipe, 'palimtex.allowShellEscape': true }),
+    );
+    expect(escaped).toMatchObject({ allowed: true, allowShellEscape: true });
+    expect(escaped.customCommand?.args).toContain('-shell-escape');
   });
 
   it('debounces scheduled builds and cancels superseded in-flight builds', async () => {

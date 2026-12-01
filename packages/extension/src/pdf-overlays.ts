@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import {
   type ProjectedState,
   type ResolvedPdfTarget,
+  anchorSpan,
   isActiveRevision,
   isHighlightComment,
   resolveSourceOffsetsToPdfBoxes,
@@ -68,9 +69,7 @@ export function resolvePdfOverlaysForState(opts: ResolveOverlaysOptions): PdfOve
 
   for (const comment of opts.state.comments.values()) {
     if (comment.status === 'deleted') continue;
-    const relPath = comment.anchor.current.relPath ?? comment.anchor.historical.relPath;
-    const from = comment.anchor.current.from ?? comment.anchor.historical.from;
-    const to = comment.anchor.current.to ?? comment.anchor.historical.to;
+    const { relPath, from, to, quote } = anchorSpan(comment.anchor);
 
     const storedPdf = comment.anchor.current.pdf ?? comment.anchor.historical.pdf;
     const hashMatches =
@@ -93,7 +92,6 @@ export function resolvePdfOverlaysForState(opts: ResolveOverlaysOptions): PdfOve
         approximate = true;
       }
     }
-    const quote = comment.anchor.current.quote ?? comment.anchor.historical.quote;
 
     if ((!rects || rects.length === 0) && storedPdf) {
       page = storedPdf.page;

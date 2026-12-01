@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { type EventDraft, type HistoryMode, readEvents, transact } from '../events/index.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
+import { errorMessage } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { blankCommentsInText, stripComments, stripCommentsFromText } from './strip-comments.js';
 // Called only at run time, so this import cycle with roots.ts is safe.
@@ -147,10 +148,7 @@ export interface TexGraph {
 const DEFAULT_GITIGNORE = 'staging/\nstate/\nbuild/\nsnapshots/\n';
 
 function isPalimtexRootDir(dir: string): boolean {
-  return (
-    fs.existsSync(path.join(dir, 'palimtex', 'config.json')) ||
-    fs.existsSync(path.join(dir, 'palimtex', 'history'))
-  );
+  return hasProjectConfig(dir) || fs.existsSync(path.join(dir, 'palimtex', 'history'));
 }
 
 /**
@@ -494,6 +492,11 @@ function writeConfigAtomic(configPath: string, config: PalimtexConfig): void {
   writeFileAtomicSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
 }
 
+/** Whether the project is set up for PalimTeX (it has palimtex/config.json). */
+export function hasProjectConfig(root: string): boolean {
+  return fs.existsSync(path.join(path.resolve(root), 'palimtex', 'config.json'));
+}
+
 /** The project's palimtex/config.json, or undefined when the project has none. */
 export function readProjectConfig(root: string): PalimtexConfig | undefined {
   const file = path.join(path.resolve(root), 'palimtex', 'config.json');
@@ -518,7 +521,7 @@ export function ensureProjectIdentity(root: string): PalimtexConfig {
   } catch (error) {
     throw new ProjectError(
       'invalid_config',
-      `Unable to read PalimTeX config: ${error instanceof Error ? error.message : String(error)}`,
+      `Unable to read PalimTeX config: ${errorMessage(error)}`,
       [],
       EXIT_CODES.VALIDATION,
     );

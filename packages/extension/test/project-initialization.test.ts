@@ -2,10 +2,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { initProject } from '@palimtex/core';
+import { hasProjectConfig, initProject } from '@palimtex/core';
 import {
   ProjectInitializationGate,
-  hasPalimtexConfig,
   initializeExtensionProject,
 } from '../src/project-initialization.js';
 
@@ -39,7 +38,7 @@ describe('extension project initialization', () => {
     });
 
     expect(ready).toBe(true);
-    expect(hasPalimtexConfig(project)).toBe(true);
+    expect(hasProjectConfig(project)).toBe(true);
     expect(fs.readFileSync(configPath, 'utf8')).toBe(before);
   });
 

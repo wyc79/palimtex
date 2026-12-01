@@ -12,7 +12,7 @@ import {
   PDFString,
 } from 'pdf-lib';
 import type { PdfRect } from '../anchors/index.js';
-import { findProjectRoot } from '../project/index.js';
+import { findProjectRoot, hasProjectConfig } from '../project/index.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { sha256 } from '../util/hash.js';
 import {
@@ -85,7 +85,7 @@ export function nativeNotesBackupPath(
   const abs = path.resolve(pdfPath);
   const name = `${sha256(abs).slice(0, 12)}-${path.basename(abs)}`;
   const project = findProjectRoot(path.dirname(abs), opts.workspaceRoot ?? path.parse(abs).root);
-  if (project && fs.existsSync(path.join(project, 'palimtex', 'config.json'))) {
+  if (project && hasProjectConfig(project)) {
     return path.join(project, 'palimtex', 'state', 'pdf-backups', name);
   }
   return path.join(opts.workspaceRoot ?? path.dirname(abs), '.palimtex-pdf-backups', name);

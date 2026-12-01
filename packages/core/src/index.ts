@@ -53,7 +53,7 @@ export function fail(
 
 export { sha256 } from './util/hash.js';
 export { canonicalJson } from './util/canonical-json.js';
-export { formatBytes } from './util/format.js';
+export { errorMessage, formatBytes, plural } from './util/format.js';
 export { fromProjectRel, isContained, toPosix } from './util/paths.js';
 export {
   EventLogError,
@@ -90,6 +90,7 @@ export {
   ensureProjectIdentity,
   findNestedPalimtexDirs,
   findProjectRoot,
+  hasProjectConfig,
   initProject,
   readProjectConfig,
   stripComments,
@@ -112,6 +113,7 @@ export {
   invertOp,
   locateTextAnchor,
   makeOp,
+  offsetToLineCol,
   partition,
   rangesOverlap,
   replacementRangesOverlap,
@@ -182,6 +184,7 @@ export {
   anchorFromLineRange,
   createPdfAnchor,
   createPdfOnlyAnchor,
+  anchorSpan,
   createSourceAnchor,
   describeAnchorLocation,
   findEnclosingSectionId,
@@ -190,6 +193,7 @@ export {
   type Anchor,
   type AnchorLocation,
   type AnchorReliability,
+  type AnchorSpan,
   type AnchorCurrent,
   type AnchorCurrentPdf,
   type AnchorHistorical,
@@ -260,7 +264,9 @@ export {
 export {
   SimulatedCrashError,
   TransactionError,
+  acceptBatch,
   acceptRevisions,
+  batchPendingRevisions,
   checkUnsavedBuffers,
   recoverIncompleteTransaction,
   referenceExistingAsset,
@@ -297,6 +303,7 @@ export {
   getHistoricalSourceContext,
   getHistoryItem,
   searchHistory,
+  validateAnchoredReplacement,
   validateHistoricalReplacement,
   wrapUntrustedData,
   type CommentContextBundle,
@@ -304,7 +311,9 @@ export {
   type FileContextBundle,
   type HistoryItemLookup,
   type HistorySearchHit,
+  type AnchoredReplacementInput,
   type HistoricalReplacementInput,
+  type HistoricalReplacementRefusal,
   type HistoricalReplacementValidation,
   type HistoricalSourceContext,
   type RoundContextBundle,
