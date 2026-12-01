@@ -1,6 +1,9 @@
 import { locateTextAnchor } from '../source/ops.js';
 import { partition } from '../source/partition.js';
 import { sha256 } from '../util/hash.js';
+import { anchorSpan } from './span.js';
+
+export { anchorSpan, type AnchorSpan } from './span.js';
 
 export type AnchorKind = 'source_range' | 'source_block' | 'pdf_region' | 'pdf_only';
 
@@ -369,11 +372,8 @@ export function describeAnchorLocation(anchor: Anchor): AnchorLocation {
         : 'mapped'
       : current.status;
   const location: AnchorLocation = { reliability, confidence: current.confidence };
-  const relPath = current.relPath ?? historical.relPath;
+  const { relPath, from, to, quote } = anchorSpan(anchor);
   if (anchor.kind !== 'pdf_only' && relPath) {
-    const from = current.from ?? historical.from;
-    const to = current.to ?? historical.to;
-    const quote = current.quote ?? historical.quote;
     location.source = {
       relPath,
       ...(from !== undefined ? { from } : {}),

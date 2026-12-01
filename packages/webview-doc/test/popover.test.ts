@@ -7,6 +7,8 @@ import {
   type Revision,
   type RevisionBatch,
   applyOps,
+  createInitialState,
+  getDependencyGroup,
   makeOp,
 } from '@palimtex/core';
 import {
@@ -285,6 +287,49 @@ describe('selection popover and revision cards (T2.6)', () => {
     expect(conflictCard.revisionIds).toEqual(['REV-003']);
     expect(conflictCard.status).toBe('conflicting');
     expect(conflictCard.conflictReasons).toContain('Overlaps raw source edit');
+  });
+
+  it("groups a card by everything linked to it, unlike core's accept closure (so it keeps its own grouping)", () => {
+    const now = '2026-11-29T00:00:00.000Z';
+    const rev = (id: string, deps: string[], extra: Partial<Revision> = {}): Revision => ({
+      revisionId: id,
+      batchId: 'BATCH-001',
+      commentIds: [],
+      dependsOnRevisionIds: deps,
+      sourceOps: [],
+      assetOps: [],
+      status: 'pending',
+      explanation: id,
+      citedHistoryIds: [],
+      verificationFindings: [],
+      createdAt: now,
+      updatedAt: now,
+      ...extra,
+    });
+    const closure = (revisions: Revision[], id: string) => {
+      const state = createInitialState();
+      for (const r of revisions) state.revisions.set(r.revisionId, r);
+      return getDependencyGroup(state, id).map((r) => r.revisionId);
+    };
+    const cardIds = (revisions: Revision[]) =>
+      buildRevisionCards(revisions, [], []).map((card) => card.revisionIds);
+
+    // A suggestion shares one card with the suggestions built on it; core's closure of the
+    // first one (what accepting it takes along) is only itself.
+    const chain = [rev('REV-001', []), rev('REV-002', ['REV-001']), rev('REV-003', ['REV-001'])];
+    expect(cardIds(chain)).toEqual([['REV-001', 'REV-002', 'REV-003']]);
+    expect(closure(chain, 'REV-001')).toEqual(['REV-001']);
+    // A settled suggestion in the same group gets no card; core's closure still lists it.
+    const settled = [
+      rev('REV-001', [], { groupId: 'GRP-1', status: 'accepted' }),
+      rev('REV-002', [], { groupId: 'GRP-1' }),
+    ];
+    expect(cardIds(settled)).toEqual([['REV-002']]);
+    expect(closure(settled, 'REV-002')).toEqual(['REV-001', 'REV-002']);
+    // A dependency cycle still shows its cards; core refuses it.
+    const cycle = [rev('REV-001', ['REV-002']), rev('REV-002', ['REV-001'])];
+    expect(cardIds(cycle)).toEqual([['REV-001', 'REV-002']]);
+    expect(() => closure(cycle, 'REV-001')).toThrow(/cycle/);
   });
 
   it('inverts source offsets back to exact ProseMirror positions across formatted text and macros', () => {

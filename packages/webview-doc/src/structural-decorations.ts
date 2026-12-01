@@ -2,6 +2,7 @@ import type { Node as PMNode } from 'prosemirror-model';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import type { Comment, Revision, SourceOpKind } from '@palimtex/core';
 import {
+  anchorSpan,
   findIncludeGraphics,
   isActionableComment,
   isActiveRevision,
@@ -451,15 +452,11 @@ export function buildSuggestionDecorations(
 
   if (proj) {
     for (const comment of openComments) {
-      const cRel = comment.anchor.current.relPath ?? comment.anchor.historical.relPath;
-      if (relPath && cRel !== relPath) continue;
+      const span = anchorSpan(comment.anchor);
+      if (relPath && span.relPath !== relPath) continue;
       const usePreview = previewCommentRange && previewCommentRange.commentId === comment.commentId;
-      const from = usePreview
-        ? previewCommentRange.from
-        : (comment.anchor.current.from ?? comment.anchor.historical.from);
-      const to = usePreview
-        ? previewCommentRange.to
-        : (comment.anchor.current.to ?? comment.anchor.historical.to);
+      const from = usePreview ? previewCommentRange.from : span.from;
+      const to = usePreview ? previewCommentRange.to : span.to;
       if (typeof from !== 'number' || typeof to !== 'number' || to <= from) continue;
 
       const mapped = resolveSourceRangeToPmRange(proj, from, to, doc);

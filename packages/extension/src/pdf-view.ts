@@ -4,6 +4,8 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
   type Anchor,
+  type AnchorPdfSelectionOptions,
+  type AnchorPdfSelectionResult,
   type EventActor,
   type PalimtexEvent,
   type PdfBuildRecord,
@@ -907,6 +909,35 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     this.postVersionState(entry);
   }
 
+  /** Anchor a selection on the PDF this panel shows (its build, SyncTeX and mode). */
+  private anchorSelection(
+    entry: ManagedPdfPanel,
+    selection: Pick<
+      AnchorPdfSelectionOptions,
+      | 'page'
+      | 'rects'
+      | 'selectedText'
+      | 'isRegionSelection'
+      | 'isPointSelection'
+      | 'point'
+      | 'nearbyText'
+    >,
+  ): AnchorPdfSelectionResult {
+    return anchorPdfSelectionToSource({
+      projectRoot: entry.projectRoot,
+      compileRoot: entry.compileRoot,
+      shadowDir: entry.shadowDir,
+      pdfPath: entry.pdfPath,
+      synctexPath: entry.synctexPath,
+      ...selection,
+      pdfBuildHash: entry.pdfBuildHash,
+      buildId: entry.buildId,
+      sourceSnapshotId: entry.sourceSnapshotId,
+      buildPublishedAt: entry.buildPublishedAt,
+      isRedlinePdf: entry.mode === 'redline',
+    });
+  }
+
   private registerProjectPanel(entry: ManagedPdfPanel): void {
     const selection = new PdfBuildSelection(coreViewerLeaseClient(entry.projectRoot));
     entry.selection = selection;
@@ -979,21 +1010,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             break;
           case 'pdf.resolveSelection': {
             entry.resolvedSelections?.clear();
-            const anchored = anchorPdfSelectionToSource({
-              projectRoot: entry.projectRoot,
-              compileRoot: entry.compileRoot,
-              shadowDir: entry.shadowDir,
-              pdfPath: entry.pdfPath,
-              synctexPath: entry.synctexPath,
+            const anchored = this.anchorSelection(entry, {
               page: msg.page,
               rects: msg.rects,
               selectedText: msg.selectedText,
               isRegionSelection: msg.isRegionSelection,
-              pdfBuildHash: entry.pdfBuildHash,
-              buildId: entry.buildId,
-              sourceSnapshotId: entry.sourceSnapshotId,
-              buildPublishedAt: entry.buildPublishedAt,
-              isRedlinePdf: entry.mode === 'redline',
             });
             const relPath = anchored.anchor.current.relPath;
             const from = anchored.anchor.current.from;
@@ -1167,21 +1188,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             break;
           }
           case 'pdf.reanchorComment': {
-            const anchored = anchorPdfSelectionToSource({
-              projectRoot: entry.projectRoot,
-              compileRoot: entry.compileRoot,
-              shadowDir: entry.shadowDir,
-              pdfPath: entry.pdfPath,
-              synctexPath: entry.synctexPath,
+            const anchored = this.anchorSelection(entry, {
               page: msg.page,
               rects: msg.rects,
               selectedText: msg.selectedText,
               isRegionSelection: msg.isRegionSelection,
-              pdfBuildHash: entry.pdfBuildHash,
-              buildId: entry.buildId,
-              sourceSnapshotId: entry.sourceSnapshotId,
-              buildPublishedAt: entry.buildPublishedAt,
-              isRedlinePdf: entry.mode === 'redline',
             });
             reanchorComment(entry.projectRoot, actor, msg.commentId, {
               kind: 'prebuilt',
@@ -1191,12 +1202,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             break;
           }
           case 'pdf.createComment': {
-            const anchored = anchorPdfSelectionToSource({
-              projectRoot: entry.projectRoot,
-              compileRoot: entry.compileRoot,
-              shadowDir: entry.shadowDir,
-              pdfPath: entry.pdfPath,
-              synctexPath: entry.synctexPath,
+            const anchored = this.anchorSelection(entry, {
               page: msg.page,
               rects: msg.rects,
               selectedText: msg.selectedText,
@@ -1204,11 +1210,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               isPointSelection: msg.isPointSelection,
               point: msg.point,
               ...(msg.nearbyText ? { nearbyText: msg.nearbyText } : {}),
-              pdfBuildHash: entry.pdfBuildHash,
-              buildId: entry.buildId,
-              sourceSnapshotId: entry.sourceSnapshotId,
-              buildPublishedAt: entry.buildPublishedAt,
-              isRedlinePdf: entry.mode === 'redline',
             });
             createComment(entry.projectRoot, actor, {
               body: msg.body,
@@ -1221,21 +1222,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             break;
           }
           case 'pdf.createHighlight': {
-            const anchored = anchorPdfSelectionToSource({
-              projectRoot: entry.projectRoot,
-              compileRoot: entry.compileRoot,
-              shadowDir: entry.shadowDir,
-              pdfPath: entry.pdfPath,
-              synctexPath: entry.synctexPath,
+            const anchored = this.anchorSelection(entry, {
               page: msg.page,
               rects: msg.rects,
               selectedText: msg.selectedText,
               isRegionSelection: false,
-              pdfBuildHash: entry.pdfBuildHash,
-              buildId: entry.buildId,
-              sourceSnapshotId: entry.sourceSnapshotId,
-              buildPublishedAt: entry.buildPublishedAt,
-              isRedlinePdf: entry.mode === 'redline',
             });
             createComment(entry.projectRoot, actor, {
               body: '',

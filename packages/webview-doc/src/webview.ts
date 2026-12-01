@@ -11,6 +11,7 @@ import type {
   RevisionBatch,
 } from '@palimtex/core';
 import {
+  anchorSpan,
   errorMessage,
   findIncludeGraphics,
   formatCitationDisplay,
@@ -2090,10 +2091,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
         if (Number.isFinite(cellFrom) && Number.isFinite(cellTo) && cellTo > cellFrom) {
           for (const cmt of openComments) {
-            const cRel = cmt.anchor.current.relPath ?? cmt.anchor.historical.relPath;
+            const { relPath: cRel, from: cFrom, to: cTo } = anchorSpan(cmt.anchor);
             if (cRel !== cellRel) continue;
-            const cFrom = cmt.anchor.current.from ?? cmt.anchor.historical.from;
-            const cTo = cmt.anchor.current.to ?? cmt.anchor.historical.to;
             if (
               typeof cFrom === 'number' &&
               typeof cTo === 'number' &&
@@ -2602,7 +2601,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
     const includedRelPaths = new Set(Object.values(currentInputContents).map((v) => v.relPath));
     const fileComments = currentComments.filter((c) => {
-      const cRelPath = c.anchor.current.relPath ?? c.anchor.historical.relPath;
+      const cRelPath = anchorSpan(c.anchor).relPath;
       return (
         (!currentRelPath ||
           cRelPath === currentRelPath ||
@@ -2653,7 +2652,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
       strongId.textContent = cmt.commentId;
       const authorPill = document.createElement('span');
       authorPill.className = 'palimtex-pill';
-      const cRelPath = cmt.anchor.current.relPath ?? cmt.anchor.historical.relPath;
+      const cSpan = anchorSpan(cmt.anchor);
+      const cRelPath = cSpan.relPath;
       const fileTag =
         cRelPath && cRelPath !== currentRelPath ? ` · ${cRelPath.split('/').pop()}` : '';
       authorPill.textContent = `${cmt.author.kind} · ${cmt.author.name} (${cmt.status})${fileTag}`;
@@ -2771,7 +2771,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         refreshCardsRail();
       });
 
-      if (cRelPath && (cmt.anchor.current.from ?? cmt.anchor.historical.from) !== undefined) {
+      if (cRelPath && cSpan.from !== undefined) {
         const cardFoot = document.createElement('div');
         cardFoot.className = 'palimtex-card-actions';
         const pdfLocBtn = document.createElement('button');
@@ -2782,7 +2782,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           vscode?.postMessage({
             type: 'pdf.showAtOffset',
             relPath: cRelPath,
-            offset: cmt.anchor.current.from ?? cmt.anchor.historical.from ?? 0,
+            offset: cSpan.from ?? 0,
             commentId: cmt.commentId,
           });
         });
@@ -3144,8 +3144,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     if (!commentId || (side !== 'start' && side !== 'end')) return;
     const target = currentComments.find((c) => c.commentId === commentId);
     if (!target) return;
-    const origFrom = target.anchor.current.from ?? target.anchor.historical.from;
-    const origTo = target.anchor.current.to ?? target.anchor.historical.to;
+    const { from: origFrom, to: origTo } = anchorSpan(target.anchor);
     if (typeof origFrom !== 'number' || typeof origTo !== 'number') return;
 
     e.preventDefault();
@@ -3204,8 +3203,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
     if (!nextRange || !currentRelPath || nextRange.to <= nextRange.from) return;
     const target = currentComments.find((c) => c.commentId === drag.commentId);
-    const prevFrom = target?.anchor.current.from ?? target?.anchor.historical.from;
-    const prevTo = target?.anchor.current.to ?? target?.anchor.historical.to;
+    const prev = target ? anchorSpan(target.anchor) : undefined;
+    const prevFrom = prev?.from;
+    const prevTo = prev?.to;
     if (nextRange.from !== prevFrom || nextRange.to !== prevTo) {
       vscode?.postMessage({
         type: 'comment.reanchor',

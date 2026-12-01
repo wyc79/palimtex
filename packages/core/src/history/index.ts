@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type Anchor, rebaseAnchor } from '../anchors/index.js';
+import { type Anchor, anchorSpan, rebaseAnchor } from '../anchors/index.js';
 import { type PalimtexEvent, type RoundRecord, projectState, readEvents } from '../events/index.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
 import {
@@ -621,7 +621,7 @@ export function buildContextBundle(
     const sectionId = comment.anchor.historical.sectionId;
     const liveText = readLiveFile(root, relPath);
     const rebasedAnchor = rebaseAnchor(comment.anchor, liveText);
-    const offset = rebasedAnchor.current.from ?? comment.anchor.historical.from ?? 0;
+    const offset = anchorSpan(rebasedAnchor).from ?? 0;
     const rawPassage = liveText
       ? extractLineWindow(liveText, offset, 10)
       : (comment.anchor.historical.quote ?? '');

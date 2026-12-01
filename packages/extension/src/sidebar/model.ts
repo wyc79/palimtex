@@ -3,6 +3,7 @@ import {
   type ProjectedState,
   type Revision,
   type VerifyReport,
+  anchorSpan,
   checkUnsavedBuffers,
   createInitialState,
   detectOverlappingComments,
@@ -31,9 +32,7 @@ function classifyCommentSurface(comment: Comment): SidebarCommentSurface {
 }
 
 function toSidebarComment(c: Comment): SidebarCommentItem {
-  const relPath = c.anchor.current.relPath ?? c.anchor.historical.relPath;
-  const from = c.anchor.current.from ?? c.anchor.historical.from;
-  const to = c.anchor.current.to ?? c.anchor.historical.to;
+  const { relPath, from, to } = anchorSpan(c.anchor);
   const page = c.anchor.current.pdf?.page ?? c.anchor.historical.pdf?.page;
   return {
     commentId: c.commentId,

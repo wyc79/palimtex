@@ -121,6 +121,23 @@ function resolveProjectRootForUri(uri: vscode.Uri): string {
   return findProjectRoot(path.dirname(uri.fsPath)) ?? path.dirname(uri.fsPath);
 }
 
+/** Open a project file in the text editor at `column`, with the cursor at `offset`. */
+async function jumpToSourceOffset(
+  projectRoot: string,
+  relPath: string,
+  offset: number,
+  column: vscode.ViewColumn,
+): Promise<void> {
+  const doc = await vscode.workspace.openTextDocument(
+    vscode.Uri.file(path.resolve(projectRoot, relPath)),
+  );
+  const editor = await vscode.window.showTextDocument(doc, column);
+  const pos = offsetToLineCol(doc.getText(), offset);
+  const vPos = new vscode.Position(pos.line, pos.character);
+  editor.selection = new vscode.Selection(vPos, vPos);
+  editor.revealRange(new vscode.Range(vPos, vPos));
+}
+
 let sharedOutputChannel: vscode.OutputChannel | undefined;
 function getOutputChannel(): vscode.OutputChannel {
   if (!sharedOutputChannel) {
@@ -792,16 +809,14 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             this.broadcastState(projectRoot);
             break;
           }
-          case 'source.jumpToOffset': {
-            const targetUri = vscode.Uri.file(path.resolve(projectRoot, msg.relPath));
-            const doc = await vscode.workspace.openTextDocument(targetUri);
-            const editor = await vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside);
-            const pos = offsetToLineCol(doc.getText(), msg.offset);
-            const vPos = new vscode.Position(pos.line, pos.character);
-            editor.selection = new vscode.Selection(vPos, vPos);
-            editor.revealRange(new vscode.Range(vPos, vPos));
+          case 'source.jumpToOffset':
+            await jumpToSourceOffset(
+              projectRoot,
+              msg.relPath,
+              msg.offset,
+              vscode.ViewColumn.Beside,
+            );
             break;
-          }
           case 'outline.openFile': {
             const docDir = path.dirname(document.uri.fsPath);
             const resolvedRoot = findRootTexForFile(projectRoot, document.uri.fsPath);
@@ -1139,15 +1154,8 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     revealInDocumentView: (root, relPath, from, to, commentId, revisionId) =>
       provider.revealInDocumentView(root, relPath, from, to, commentId, revisionId),
-    jumpToSourceOffset: async (root, relPath, offset) => {
-      const targetUri = vscode.Uri.file(path.resolve(root, relPath));
-      const doc = await vscode.workspace.openTextDocument(targetUri);
-      const editor = await vscode.window.showTextDocument(doc, vscode.ViewColumn.Active);
-      const pos = offsetToLineCol(doc.getText(), offset);
-      const vPos = new vscode.Position(pos.line, pos.character);
-      editor.selection = new vscode.Selection(vPos, vPos);
-      editor.revealRange(new vscode.Range(vPos, vPos));
-    },
+    jumpToSourceOffset: (root, relPath, offset) =>
+      jumpToSourceOffset(root, relPath, offset, vscode.ViewColumn.Active),
   });
   provider.setPdfManager(pdfManager);
 
@@ -1182,15 +1190,8 @@ export function activate(context: vscode.ExtensionContext): void {
         await pdfManager.openOrCompileProjectPdf(root, 'proposed');
       }
     },
-    jumpToSourceOffset: async (root, relPath, offset) => {
-      const targetUri = vscode.Uri.file(path.resolve(root, relPath));
-      const doc = await vscode.workspace.openTextDocument(targetUri);
-      const editor = await vscode.window.showTextDocument(doc, vscode.ViewColumn.Active);
-      const pos = offsetToLineCol(doc.getText(), offset);
-      const vPos = new vscode.Position(pos.line, pos.character);
-      editor.selection = new vscode.Selection(vPos, vPos);
-      editor.revealRange(new vscode.Range(vPos, vPos));
-    },
+    jumpToSourceOffset: (root, relPath, offset) =>
+      jumpToSourceOffset(root, relPath, offset, vscode.ViewColumn.Active),
   });
   provider.onStateBroadcast((root) => {
     sidebarProvider.refresh(root);

@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import {
   type EventActor,
   acceptRevisions,
+  anchorSpan,
   completeRound,
   createComment,
   deleteComment,
@@ -188,10 +189,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
                   value: oldComment.body,
                 }));
               if (!newBody || !newBody.trim()) break;
-              const relPath =
-                oldComment.anchor.current.relPath ?? oldComment.anchor.historical.relPath;
-              const from = oldComment.anchor.current.from ?? oldComment.anchor.historical.from;
-              const to = oldComment.anchor.current.to ?? oldComment.anchor.historical.to;
+              const { relPath, from, to } = anchorSpan(oldComment.anchor);
               createComment(root, actor, {
                 body: newBody.trim(),
                 supersedesCommentIds: [msg.commentId],

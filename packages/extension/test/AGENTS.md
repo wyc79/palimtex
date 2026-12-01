@@ -11,7 +11,7 @@ Fixtures live in tests/fixtures/ at the repo root (own catalogue); browser webvi
 
 ## What is where
 
-- `activation.test.ts`: activation and ordinary commands create no project state until setup is accepted; declined setup blocks PDF and sidebar actions; dirty buffers; find in both views; Render PDF compiles the open file's own document
+- `activation.test.ts`: activation and ordinary commands create no project state until setup is accepted; declined setup blocks PDF and sidebar actions; dirty buffers; find in both views; Render PDF compiles the open file's own document; the three views opened through activation (jump to source)
 - `bulk-review.test.ts`: `runBulkReview` resolves without asking, deletes, accepts or rejects only after confirmation, and skips items that no longer apply
 - `compile-manager.test.ts`: LaTeX Workshop recipe detection and shell-escape stripping, Workspace Trust, debounced and cancelled shadow builds, build selection and viewer leases
 - `figures.test.ts`: figure insertion in Suggesting and Editing modes, figure card edits, image and table path resolution (multi-folder and per-document `\graphicspath`), pending figure images
