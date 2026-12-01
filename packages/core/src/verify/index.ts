@@ -55,6 +55,7 @@ import { tokenizeInline } from '../source/inline.js';
 import { partition } from '../source/partition.js';
 import { checkUnsavedBuffers } from '../transactions/index.js';
 import { captureSourceSnapshot } from '../snapshots/index.js';
+import { errorMessage, plural } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { runLatexCompile, runLatexCompileSync } from './latex-runner.js';
 import { toPosix } from '../util/paths.js';
@@ -511,7 +512,7 @@ function checkSupplementReferences(
           severity: 'warning',
           code: 'SUPPLEMENT_REF_OUT_OF_RANGE',
           relPath,
-          message: `${relPath} mentions Supplementary ${label} S${number}, but ${supplement.rootTex} has ${available[kind]} ${kind}${available[kind] === 1 ? '' : 's'}.`,
+          message: `${relPath} mentions Supplementary ${label} S${number}, but ${supplement.rootTex} has ${plural(available[kind], kind)}.`,
           details: {
             rootTex: result.rootTex,
             supplement: supplement.rootTex,
@@ -1637,14 +1638,14 @@ function finalizeRenderResult(
             : {}),
         };
       } catch (error) {
-        archiveFailure = `Managed PDF publication failed: ${error instanceof Error ? error.message : String(error)}`;
+        archiveFailure = `Managed PDF publication failed: ${errorMessage(error)}`;
         warningsSummary = archiveFailure;
       }
       if (archiveRecord) {
         try {
           archiveCleanup = cleanUpArchiveAfterRender(job.projectRoot, job.actor);
         } catch (error) {
-          const note = `Archive cleanup skipped: ${error instanceof Error ? error.message : String(error)}`;
+          const note = `Archive cleanup skipped: ${errorMessage(error)}`;
           warningsSummary = warningsSummary ? `${warningsSummary}\n${note}` : note;
         }
       }
@@ -1666,7 +1667,7 @@ function finalizeRenderResult(
           job.compiledPdfPath,
         );
       } catch (error) {
-        const note = `Could not update the latest PDF copy: ${error instanceof Error ? error.message : String(error)}`;
+        const note = `Could not update the latest PDF copy: ${errorMessage(error)}`;
         warningsSummary = warningsSummary ? `${warningsSummary}\n${note}` : note;
       }
       pdfPath = archiveRecord?.archivedPdfPath ?? latestCopy ?? job.compiledPdfPath;
@@ -1729,7 +1730,7 @@ function noRedlineChangesResult(job: PreparedRenderJob): RenderPdfResult {
         roots: [{ compileRoot: job.compileRoot, rootTex: job.rootTex }],
       });
     } catch (error) {
-      note = `${note} Could not tidy the old Redline copy: ${error instanceof Error ? error.message : String(error)}`;
+      note = `${note} Could not tidy the old Redline copy: ${errorMessage(error)}`;
     }
   }
   return {

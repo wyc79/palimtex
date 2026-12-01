@@ -14,6 +14,7 @@ import {
   previewRenderFolderMove,
   projectRenderDir,
   resolveRenderDir,
+  errorMessage,
   formatBytes,
 } from '@palimtex/core';
 
@@ -28,10 +29,6 @@ function hasRenderDir(projectRoot: string): boolean {
   } catch {
     return false;
   }
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** Absolute render folder for a project (configured, or the default before setup). */
@@ -94,7 +91,7 @@ async function runSetup(
     return true;
   } catch (error) {
     void vscode.window.showErrorMessage(
-      `PalimTeX could not finish setting up ${renderDir}: ${errorText(error)} Choose the same folder again to continue.`,
+      `PalimTeX could not finish setting up ${renderDir}: ${errorMessage(error)} Choose the same folder again to continue.`,
     );
     return false;
   }
@@ -131,7 +128,7 @@ export async function offerPendingRenderMove(
       );
     }
   } catch (error) {
-    void vscode.window.showErrorMessage(`PalimTeX: ${errorText(error)}`);
+    void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
   }
 }
 
@@ -175,7 +172,7 @@ export async function ensureRenderFolder(projectRoot: string, actor: EventActor)
       .filter(Boolean)
       .join('\n');
   } catch (error) {
-    detail = `Rendered PDFs will be kept in ${proposed}. (${errorText(error)})`;
+    detail = `Rendered PDFs will be kept in ${proposed}. (${errorMessage(error)})`;
   }
   const choice = await vscode.window.showInformationMessage(
     `Set up rendered PDFs for ${path.basename(projectRoot)}?`,
@@ -205,7 +202,7 @@ export async function ensureRenderFolder(projectRoot: string, actor: EventActor)
         legacy ? [legacy] : [],
       );
     } catch (error) {
-      void vscode.window.showErrorMessage(`PalimTeX: ${errorText(error)}`);
+      void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
       return false;
     }
   }
@@ -318,7 +315,7 @@ export async function chooseRenderFolder(
     );
     return resolveRenderDir(projectRoot, target);
   } catch (error) {
-    void vscode.window.showErrorMessage(`PalimTeX: ${errorText(error)}`);
+    void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
     return undefined;
   }
 }

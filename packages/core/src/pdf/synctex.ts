@@ -15,6 +15,7 @@ import { PROJECT_SKIP_DIRS, buildTexGraph } from '../project/index.js';
 import { listProjectRoots } from '../project/roots.js';
 import { listPdfBuilds } from './builds.js';
 import { readSnapshotSource } from '../snapshots/index.js';
+import { offsetToLineCol } from '../source/ops.js';
 import { partition } from '../source/partition.js';
 import { sha256 } from '../util/hash.js';
 import {
@@ -940,20 +941,13 @@ export interface ResolvedPdfTarget {
   line: number;
 }
 
+/** The 1-based line and column SyncTeX expects for `offset` in `text`. */
 export function offsetToOneBasedLineCol(
   text: string,
   offset: number,
 ): { line: number; col: number } {
-  const clamped = Math.max(0, Math.min(offset, text.length));
-  let line = 1;
-  let lastBreak = -1;
-  for (let i = 0; i < clamped; i++) {
-    if (text[i] === '\n') {
-      line += 1;
-      lastBreak = i;
-    }
-  }
-  return { line, col: clamped - lastBreak };
+  const { line, character } = offsetToLineCol(text, offset);
+  return { line: line + 1, col: character + 1 };
 }
 
 /**

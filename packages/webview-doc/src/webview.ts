@@ -11,6 +11,7 @@ import type {
   RevisionBatch,
 } from '@palimtex/core';
 import {
+  errorMessage,
   findIncludeGraphics,
   formatCitationDisplay,
   isActionableComment,
@@ -1614,7 +1615,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
 
   const showErrorBanner = (err: unknown) => {
-    const msgText = err instanceof Error ? err.message : String(err);
+    const msgText = errorMessage(err);
     conflictBannerMsg.textContent = `PalimTeX Webview Error: ${msgText}`;
     conflictBanner.style.display = 'flex';
   };

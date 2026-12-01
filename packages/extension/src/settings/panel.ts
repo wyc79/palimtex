@@ -6,9 +6,11 @@ import {
   type EventActor,
   cleanupPdfArchive,
   ensureProjectIdentity,
+  errorMessage,
   getPdfArchiveStats,
   listProjectRoots,
   planPdfArchiveCleanup,
+  plural,
   projectRenderDir,
   resolveHistoryMode,
   scanRootCandidates,
@@ -53,8 +55,6 @@ const PERSONAL_CHOICES: Partial<Record<PersonalSettingKey, readonly string[]>> =
 };
 
 const openPanels = new Map<string, vscode.WebviewPanel>();
-
-const pdfs = (n: number) => `${n} PDF${n === 1 ? '' : 's'}`;
 
 function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState {
   const roots = listProjectRoots(projectRoot);
@@ -167,7 +167,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
     try {
       state = buildState(projectRoot, deps);
     } catch (err) {
-      error = err instanceof Error ? err.message : String(err);
+      error = errorMessage(err);
       return;
     }
     void panel.webview.postMessage({
@@ -239,7 +239,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
           return;
         }
         const answer = await vscode.window.showWarningMessage(
-          `Remove ${pdfs(plan.eligibleBuilds.length)} from the archive (${formatBytes(plan.eligibleBytes)})?`,
+          `Remove ${plural(plan.eligibleBuilds.length, 'PDF')} from the archive (${formatBytes(plan.eligibleBytes)})?`,
           {
             modal: true,
             detail:
@@ -249,7 +249,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
         );
         if (answer !== 'Remove') return;
         const result = cleanupPdfArchive(projectRoot, deps.resolveAuthor());
-        notice = `Removed ${pdfs(result.removedBuildIds.length)} (${formatBytes(result.removedBytes)}).`;
+        notice = `Removed ${plural(result.removedBuildIds.length, 'PDF')} (${formatBytes(result.removedBytes)}).`;
         return;
       }
       case 'settings.changeRenderFolder': {
@@ -286,7 +286,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
     try {
       await handle(msg);
     } catch (err) {
-      error = err instanceof Error ? err.message : String(err);
+      error = errorMessage(err);
     }
     post();
   });

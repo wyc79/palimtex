@@ -21,6 +21,7 @@ import {
   detectOverlappingComments,
   detectRevisionConflicts,
   editComment,
+  errorMessage,
   eventsChangeProposedPdf,
   findProjectRoot,
   getPdfBuildStatus,
@@ -46,6 +47,7 @@ import {
   planPdfArchiveCleanup,
   promoteHighlightToComment,
   proposeRevisions,
+  plural,
   pruneStaleRedlineCopies,
   replacementRangesOverlap,
   readCurrentState,
@@ -442,7 +444,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           if (
             msg.action === 'deleteComments' &&
             !(await confirmBulkReview(
-              `Delete ${ids.length} comment${ids.length === 1 ? '' : 's'}?`,
+              `Delete ${plural(ids.length, 'comment')}?`,
               'They are removed from the PDF file (a backup of the previous file is kept).',
               'Delete',
             ))
@@ -480,9 +482,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           void entry.panel.webview.postMessage(this.buildLoadPayload(entry));
         }
       } else {
-        void vscode.window.showErrorMessage(
-          `PalimTeX: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
       }
     }
     return true;
@@ -1374,9 +1374,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             break;
         }
       } catch (err) {
-        void vscode.window.showErrorMessage(
-          `PalimTeX PDF View: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        void vscode.window.showErrorMessage(`PalimTeX PDF View: ${errorMessage(err)}`);
       }
     });
   }

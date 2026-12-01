@@ -213,6 +213,23 @@ export function findAllOccurrences(haystack: string, needle: string): number[] {
   return indices;
 }
 
+/**
+ * The 0-based line and character (UTF-16 units) of `offset` in `text`, clamped to the text.
+ * Editors use it as is; SyncTeX adds 1 to both (`offsetToOneBasedLineCol`).
+ */
+export function offsetToLineCol(text: string, offset: number): { line: number; character: number } {
+  const clamped = Math.max(0, Math.min(offset, text.length));
+  let line = 0;
+  let lineStart = 0;
+  for (let i = 0; i < clamped; i++) {
+    if (text[i] === '\n') {
+      line += 1;
+      lineStart = i + 1;
+    }
+  }
+  return { line, character: clamped - lineStart };
+}
+
 export function rangesOverlap(aFrom: number, aTo: number, bFrom: number, bTo: number): boolean {
   if (aFrom === aTo && bFrom === bTo) {
     return aFrom === bFrom;

@@ -1,9 +1,10 @@
-import { OpError, type SourceOp, checkRevisionsAgainstDisk, validateOp } from '@palimtex/core';
-
-export interface LineCol {
-  line: number;
-  character: number;
-}
+import {
+  OpError,
+  type SourceOp,
+  checkRevisionsAgainstDisk,
+  offsetToLineCol,
+  validateOp,
+} from '@palimtex/core';
 
 export interface LineColEdit {
   startLine: number;
@@ -11,25 +12,6 @@ export interface LineColEdit {
   endLine: number;
   endChar: number;
   newText: string;
-}
-
-/**
- * Convert a UTF-16 string offset into 0-based `{ line, character }` coordinates for VS Code.
- */
-export function offsetToLineCol(text: string, offset: number): LineCol {
-  const clamped = Math.max(0, Math.min(offset, text.length));
-  let line = 0;
-  let lastLineStart = 0;
-  for (let i = 0; i < clamped; i++) {
-    if (text[i] === '\n') {
-      line += 1;
-      lastLineStart = i + 1;
-    }
-  }
-  return {
-    line,
-    character: clamped - lastLineStart,
-  };
 }
 
 /**

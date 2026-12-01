@@ -1,3 +1,4 @@
+import { plural } from '@palimtex/core/browser';
 import type { PdfHistoryBuild, PdfVersionStatus } from './protocol.js';
 
 export interface PdfHistoryRow {
@@ -64,7 +65,7 @@ function toRow(build: PdfHistoryBuild): PdfHistoryRow {
     badges,
     ...(build.annotationCount > 0
       ? {
-          annotationLabel: `${build.annotationCount} note${build.annotationCount === 1 ? '' : 's'}`,
+          annotationLabel: plural(build.annotationCount, 'note'),
         }
       : {}),
     ...(relationships.length > 0

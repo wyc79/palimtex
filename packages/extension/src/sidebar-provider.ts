@@ -7,6 +7,7 @@ import {
   completeRound,
   createComment,
   deleteComment,
+  errorMessage,
   readCurrentState,
   rejectRevision,
   reopenComment,
@@ -268,7 +269,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
         } catch (err) {
           void webviewView.webview.postMessage({
             type: 'sidebar.error',
-            message: err instanceof Error ? err.message : String(err),
+            message: errorMessage(err),
           });
         }
       },

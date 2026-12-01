@@ -19,11 +19,13 @@ import {
   detectOverlappingComments,
   detectRevisionConflicts,
   editComment,
+  errorMessage,
   findNestedPalimtexDirs,
   findProjectRoot,
   findRootTexForFile,
   isActiveRevision,
   isProposedRevision,
+  offsetToLineCol,
   proposeRevisions,
   readCurrentState,
   checkRevisionsAgainstDisk,
@@ -84,11 +86,7 @@ import {
   obviousProjectRoots,
 } from './project-initialization.js';
 import { PalimtexSidebarProvider } from './sidebar-provider.js';
-import {
-  offsetToLineCol,
-  reconcileExternalTextChange,
-  sourceOpsToLineColEdits,
-} from './workspace-bridge.js';
+import { reconcileExternalTextChange, sourceOpsToLineColEdits } from './workspace-bridge.js';
 
 /** The name used when `palimtex.authorName` is empty: the OS username. */
 function fallbackAuthorName(): string {
@@ -968,9 +966,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
         }
       } catch (err) {
-        void vscode.window.showErrorMessage(
-          `PalimTeX: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(err)}`);
       }
     });
 
@@ -1121,7 +1117,7 @@ export function activate(context: vscode.ExtensionContext): void {
       return ready;
     } catch (error) {
       void vscode.window.showErrorMessage(
-        `PalimTeX could not initialize this project: ${error instanceof Error ? error.message : String(error)}`,
+        `PalimTeX could not initialize this project: ${errorMessage(error)}`,
       );
       return false;
     }
@@ -1300,7 +1296,7 @@ export function activate(context: vscode.ExtensionContext): void {
         );
       } catch (error) {
         void vscode.window.showErrorMessage(
-          `PalimTeX initialization failed: ${error instanceof Error ? error.message : String(error)}`,
+          `PalimTeX initialization failed: ${errorMessage(error)}`,
         );
       }
     }),
@@ -1324,9 +1320,7 @@ export function activate(context: vscode.ExtensionContext): void {
         await chooseRootDocuments(targetRoot);
         sidebarProvider.refresh(targetRoot);
       } catch (error) {
-        void vscode.window.showErrorMessage(
-          `PalimTeX: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
       }
     }),
     vscode.commands.registerCommand('palimtex.setPdfHistory', async () => {
@@ -1348,9 +1342,7 @@ export function activate(context: vscode.ExtensionContext): void {
           sidebarProvider.refresh(targetRoot);
         }
       } catch (error) {
-        void vscode.window.showErrorMessage(
-          `PalimTeX: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
       }
     }),
     vscode.commands.registerCommand('palimtex.findInView', () =>

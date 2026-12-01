@@ -11,6 +11,7 @@ export {
   invertOp,
   locateTextAnchor,
   makeOp,
+  offsetToLineCol,
   rangesOverlap,
   replacementRangesOverlap,
   rebaseOp,

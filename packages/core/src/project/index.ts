@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { type EventDraft, type HistoryMode, readEvents, transact } from '../events/index.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
+import { errorMessage } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { blankCommentsInText, stripComments, stripCommentsFromText } from './strip-comments.js';
 // Called only at run time, so this import cycle with roots.ts is safe.
@@ -518,7 +519,7 @@ export function ensureProjectIdentity(root: string): PalimtexConfig {
   } catch (error) {
     throw new ProjectError(
       'invalid_config',
-      `Unable to read PalimTeX config: ${error instanceof Error ? error.message : String(error)}`,
+      `Unable to read PalimTeX config: ${errorMessage(error)}`,
       [],
       EXIT_CODES.VALIDATION,
     );

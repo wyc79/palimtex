@@ -3,7 +3,7 @@ export {
   stripComments,
   stripCommentsFromText,
 } from './project/strip-comments.js';
-export { formatBytes } from './util/format.js';
+export { errorMessage, formatBytes, plural } from './util/format.js';
 export {
   ANCHOR_CONFIDENCE_THRESHOLD,
   MAX_LINE_HEIGHT_PT,

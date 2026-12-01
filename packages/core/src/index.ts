@@ -53,7 +53,7 @@ export function fail(
 
 export { sha256 } from './util/hash.js';
 export { canonicalJson } from './util/canonical-json.js';
-export { formatBytes } from './util/format.js';
+export { errorMessage, formatBytes, plural } from './util/format.js';
 export { fromProjectRel, isContained, toPosix } from './util/paths.js';
 export {
   EventLogError,
@@ -112,6 +112,7 @@ export {
   invertOp,
   locateTextAnchor,
   makeOp,
+  offsetToLineCol,
   partition,
   rangesOverlap,
   replacementRangesOverlap,

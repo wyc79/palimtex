@@ -12,11 +12,11 @@ CLI and extension tests live in those packages; fixture projects live in `../../
 ## What is where
 
 **Core state and source**
-- `smoke.test.ts`: schema version, exit codes, envelopes, `sha256Pure` matching `sha256`
+- `smoke.test.ts`: schema version, exit codes, envelopes, `sha256Pure` matching `sha256`; sizes, counts and error text for people
 - `events.test.ts`: event log hash chain, schema-1 replay, PDF build streams, truncated tail, stale and live locks, concurrent writers, replay timing, per-user streams
 - `project.test.ts`: config migration, comment stripping (one line, whole files, offset-keeping), root discovery and ambiguity, include graph (missing inputs, cycles), init, nested palimtex folders
 - `project-roots.test.ts`: main and supplement roots (discovery, recording, verify across documents), latest-only documents, connecting bib files, several main documents, a file's root document (`findRootTexForFile`), PDF quote fallback across the supplement
-- `source.test.ts`: lossless partitioner and inline tokenizer on all fixtures, malformed input, CRLF, fast-check lossless and op properties, op validation and rebase, partition timing
+- `source.test.ts`: lossless partitioner and inline tokenizer on all fixtures, malformed input, CRLF, fast-check lossless and op properties, offset to line and character, op validation and rebase, partition timing
 - `snapshots.test.ts`: source snapshot dedupe and identity, commented-out images left out, recorder inputs, generated TeX, hash checks, traversal and junction escapes
 - `atomic-file.test.ts`: atomic writes retry Windows rename contention but not other errors
 

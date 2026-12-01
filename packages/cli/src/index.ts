@@ -18,6 +18,7 @@ import {
   SessionError,
   type SourceOp,
   type SourceOpKind,
+  errorMessage,
   TransactionError,
   acceptRevisions,
   cleanupPdfArchive,
@@ -280,7 +281,7 @@ function mapError(err: unknown): { code: string; message: string; exitCode: Exit
   }
   return {
     code: 'UNEXPECTED_ERROR',
-    message: err instanceof Error ? err.message : String(err),
+    message: errorMessage(err),
     exitCode: EXIT_CODES.VALIDATION,
   };
 }

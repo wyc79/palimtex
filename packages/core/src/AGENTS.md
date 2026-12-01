@@ -20,7 +20,7 @@ PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/` (
 - `source/index.ts`: re-exports the three browser-safe modules below
 - `source/partition.ts`: lossless contiguous block scanner; `partition`, `Block`, `BlockKind`
 - `source/inline.ts`: lossless inline tokenizer (math, cite, ref, label, format, macro, escape, comment); `tokenizeInline`
-- `source/ops.ts`: hash-checked text edits (`SourceOp`); `makeOp`, `validateOp`, `applyOps`, `invertOp`, `transformOp`, `rebaseOp`, `findAllOccurrences`, `locateTextAnchor`, `rangesOverlap`, `OpError`
+- `source/ops.ts`: hash-checked text edits (`SourceOp`); `makeOp`, `validateOp`, `applyOps`, `invertOp`, `transformOp`, `rebaseOp`, `findAllOccurrences`, `locateTextAnchor`, `rangesOverlap`, `offsetToLineCol` (the one offset to line and character), `OpError`
 - `anchors/index.ts`: source and PDF anchors and their rebasing; `createSourceAnchor`, `anchorFromLineRange`, `createPdfAnchor`, `createPdfOnlyAnchor`, `rebaseAnchor`, `describeAnchorLocation`, `findEnclosingSectionId`
 - `revisions/types.ts`: record types `Comment`, `Revision`, `RevisionBatch`, `SessionRecord`, `AssetOp`, `BatchConflict`
 - `revisions/status.ts`: browser-safe, the one definition of active (pending, draft, conflicting) and proposed (pending, draft) suggestions and closed comments; `isActiveRevision`, `isProposedRevision`, `isClosedComment`, `isHighlightComment`, `isActionableComment`, the status sets
@@ -39,7 +39,7 @@ PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/` (
 - `util/canonical-json.ts`: `canonicalJson` (sorted-key JSON for hashing)
 - `util/atomic-file.ts`: the one atomic writer, `writeFileAtomicSync` (temp file, fsync, rename with Windows retry), plus `renameWithWindowsRetrySync`, `sleepSync`
 - `util/paths.ts`: the shared path helpers; `toPosix`, `isContained`, `fromProjectRel`, `resolveInsideRoot` (symlink-safe, caller supplies the error), `stagedAssetPath`
-- `util/format.ts`: `formatBytes` (browser-safe, also used by the extension and its webviews)
+- `util/format.ts`: browser-safe text for people, also used by the CLI, extension and webviews; `formatBytes`, `plural`, `errorMessage`
 
 ## Depends on / used by
 
