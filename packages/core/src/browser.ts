@@ -1,4 +1,8 @@
-export { stripComments } from './project/strip-comments.js';
+export {
+  blankCommentsInText,
+  stripComments,
+  stripCommentsFromText,
+} from './project/strip-comments.js';
 export { formatBytes } from './util/format.js';
 export {
   ANCHOR_CONFIDENCE_THRESHOLD,
@@ -60,8 +64,11 @@ export function isActionableComment(c: {
   );
 }
 export {
+  findBalanced,
+  findIncludeGraphics,
   formatCitationCommand,
   formatCitationDisplay,
+  parseGraphicsPaths,
   skipWs,
   formatReferenceCommand,
   parseBibtexEntries,
@@ -70,6 +77,7 @@ export {
   searchBibEntries,
   searchLabelEntries,
   type BibEntry,
+  type IncludeGraphics,
   type LabelEntry,
   type LatexPackageInfo,
   type LatexProjectIndex,

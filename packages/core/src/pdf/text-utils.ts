@@ -1,3 +1,4 @@
+import { findBalanced } from '../latex/commands.js';
 import { type Block, partition } from '../source/partition.js';
 import { findAllOccurrences } from '../source/ops.js';
 
@@ -322,17 +323,8 @@ export function stripLatexWithOffsetMap(tex: string): { plain: string; toRawOffs
         while (k < tex.length && (tex[k] === ' ' || tex[k] === '\t')) k += 1;
         while (k < tex.length && (tex[k] === '[' || tex[k] === '{')) {
           const open = tex[k]!;
-          const close = open === '[' ? ']' : '}';
-          let depth = 1;
-          k += 1;
-          while (k < tex.length && depth > 0) {
-            if (tex[k] === '\\') k += 2;
-            else {
-              if (tex[k] === open) depth += 1;
-              else if (tex[k] === close) depth -= 1;
-              k += 1;
-            }
-          }
+          const close = findBalanced(tex, k, open, open === '[' ? ']' : '}');
+          k = close === -1 ? tex.length : close + 1;
         }
         i = k;
         continue;

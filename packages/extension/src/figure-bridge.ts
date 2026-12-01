@@ -7,37 +7,52 @@ import {
   type EventActor,
   type Revision,
   type RevisionBatch,
+  PROJECT_SKIP_DIRS,
   ReviewError,
   acceptRevisions,
   buildTexGraph,
-  discoverRootTex,
+  findIncludeGraphics,
   findRootTexForFile,
   graphicsTargetMatches,
+  listProjectRoots,
+  parseGraphicsPaths,
   proposeRevisions,
   referenceExistingAsset,
   stageAsset,
-  stripComments,
+  stripCommentsFromText,
   toPosix,
 } from '@palimtex/core';
 import {
   type EditorMode,
-  extractIncludeGraphicsPaths,
   makeInsertFigureOp,
   normalizeFigureIncludePath,
 } from '@palimtex/webview-doc';
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.pdf', '.eps', '.svg']);
 const RASTER_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif'];
-const SKIP_DIRS = new Set(['palimtex', '.git', 'node_modules']);
 
-function getGraphicsPaths(projectRoot: string): string[] {
+/**
+ * The `\graphicspath` folders (project-relative) of the document a file belongs to, or of
+ * every root document (main and supplements) when no file is given; `figures/` when none.
+ */
+function getGraphicsPaths(projectRoot: string, documentFsPath?: string): string[] {
+  let rootTexs: string[] = [];
   try {
-    const { rootTex } = discoverRootTex(projectRoot);
-    const graph = buildTexGraph(projectRoot, rootTex);
-    return graph.graphicsPaths.length > 0 ? graph.graphicsPaths : ['figures/'];
+    rootTexs = documentFsPath
+      ? [findRootTexForFile(projectRoot, documentFsPath)?.relPath ?? ''].filter(Boolean)
+      : listProjectRoots(projectRoot).map((root) => root.path);
   } catch {
-    return ['figures/'];
+    rootTexs = [];
   }
+  const dirs = new Set<string>();
+  for (const rootTex of rootTexs) {
+    try {
+      for (const dir of buildTexGraph(projectRoot, rootTex).graphicsPaths) dirs.add(dir);
+    } catch {
+      // An unreadable document adds no folders.
+    }
+  }
+  return dirs.size > 0 ? [...dirs] : ['figures/'];
 }
 
 /**
@@ -54,7 +69,7 @@ export function listProjectImages(projectRoot: string): string[] {
   function walk(absDir: string): void {
     if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) return;
     for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
-      if (SKIP_DIRS.has(entry.name)) continue;
+      if (PROJECT_SKIP_DIRS.has(entry.name)) continue;
       const full = path.join(absDir, entry.name);
       if (entry.isDirectory()) {
         walk(full);
@@ -122,7 +137,7 @@ export function insertFigureTransaction(
     throw new ReviewError('FILE_NOT_FOUND', `Source file not found: ${opts.relPath}`);
   }
   const sourceText = fs.readFileSync(absTex, 'utf8');
-  const graphicsPaths = getGraphicsPaths(absRoot);
+  const graphicsPaths = getGraphicsPaths(absRoot, absTex);
 
   let assetOp: AssetOp;
   if (opts.existingRelPath) {
@@ -188,12 +203,6 @@ export function insertFigureTransaction(
   };
 }
 
-function extractInlineGraphicsPaths(text: string): string[] {
-  const m = text.match(/\\graphicspath\s*\{([\s\S]*?)\}/);
-  if (!m?.[1]) return [];
-  return [...m[1].matchAll(/\{([^}]+)\}/g)].map((g) => g[1]!.trim()).filter(Boolean);
-}
-
 /**
  * Resolve every `\includegraphics{target}` path in `text` to an existing browser-renderable
  * raster/SVG file on disk (handling extensionless paths, sibling previews for `.pdf`/`.eps`,
@@ -205,7 +214,7 @@ export function resolveDocumentImageFiles(
   text: string,
   workspaceRoots: string[] = [],
 ): Record<string, string> {
-  const targets = extractIncludeGraphicsPaths(text);
+  const targets = findIncludeGraphics(text).map((include) => include.path);
   if (targets.length === 0) return {};
 
   const absRoot = path.resolve(projectRoot);
@@ -218,8 +227,8 @@ export function resolveDocumentImageFiles(
 
   const graphicsSubdirs = [
     '',
-    ...getGraphicsPaths(absRoot),
-    ...extractInlineGraphicsPaths(text),
+    ...getGraphicsPaths(absRoot, documentFsPath),
+    ...parseGraphicsPaths(text),
     'figures',
     'figs',
     'images',
@@ -292,10 +301,7 @@ export function resolveDocumentTableInputs(
   documentFsPath: string,
   text: string,
 ): Record<string, { relPath: string; text: string }> {
-  const uncommented = text
-    .split(/\r?\n/)
-    .map((line) => stripComments(line))
-    .join('\n');
+  const uncommented = stripCommentsFromText(text);
 
   const absRoot = path.resolve(projectRoot);
   const docDir = path.dirname(path.resolve(documentFsPath));
@@ -363,7 +369,10 @@ export function resolvePendingFigureImages(
     .flatMap((rev) => rev.sourceOps.filter((op) => op.relPath === relPath))
     .map((op) => op.replacement)
     .join('\n');
-  const targets = new Set([...Object.keys(existing), ...extractIncludeGraphicsPaths(insertedText)]);
+  const targets = new Set([
+    ...Object.keys(existing),
+    ...findIncludeGraphics(insertedText).map((include) => include.path),
+  ]);
   const proposed: Record<string, string> = {};
   for (const raw of targets) {
     const current = existing[raw];

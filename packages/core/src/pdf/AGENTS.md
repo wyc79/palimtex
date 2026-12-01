@@ -1,7 +1,7 @@
 ---
 name: core/src/pdf
 description: The PDF side of the core (build records and archive retention, the render folder, Proposed and Redline inputs, SyncTeX mapping, PDF text normalization, imported PDF annotations and notes saved inside PDFs); look here for anything about compiled or annotated PDFs.
-depends: Node built-ins, `pdf-lib`, and sibling core modules (events, project, snapshots, revisions, anchors, source, util)
+depends: Node built-ins, `pdf-lib`, and sibling core modules (events, project, snapshots, revisions, anchors, source, latex, util)
 ---
 
 ## Owns / does not own
@@ -23,7 +23,7 @@ Compiling (latexmk, engines, shadow worktrees) lives in `../verify/`; anchors in
 
 ## Depends on / used by
 
-Imports `pdf-lib` (annotations, native notes) and core modules in `../events/`, `../project/`, `../snapshots/`, `../revisions/`, `../anchors/`, `../source/` and `../util/`. Never imports `../verify/`.
+Imports `pdf-lib` (annotations, native notes) and core modules in `../events/`, `../project/`, `../snapshots/`, `../revisions/`, `../anchors/`, `../source/`, `../latex/` (browser-safe parsers) and `../util/`. Never imports `../verify/`.
 Used by `../verify/` (publishes builds after compiling), by events and history (build record types), by the CLI and extension through `@palimtex/core`, and by the webviews through `@palimtex/core/browser` (text utils only).
 
 ## Build and test

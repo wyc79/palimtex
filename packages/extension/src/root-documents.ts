@@ -12,7 +12,6 @@ import {
   scanRootCandidates,
   setProjectRoots,
   updateProjectRoot,
-  toPosix,
 } from '@palimtex/core';
 
 export type DocumentRole = 'main' | 'supplement' | 'none';
@@ -218,19 +217,12 @@ export async function pickProjectRoots(
   });
 }
 
-/** The project-relative root document for an open file (undefined outside any document). */
+/** The project-relative root document for an open file (core `findRootTexForFile`). */
 export function rootTexForFile(
   projectRoot: string,
   fsPath: string | undefined,
 ): string | undefined {
-  if (!fsPath) return undefined;
-  try {
-    const found = findRootTexForFile(projectRoot, fsPath);
-    if (!found) return undefined;
-    return toPosix(path.relative(projectRoot, path.join(found.compileRoot, found.rootTex)));
-  } catch {
-    return undefined;
-  }
+  return fsPath ? findRootTexForFile(projectRoot, fsPath)?.relPath : undefined;
 }
 
 /** The document a command acts on: the active file's, else the only one, else ask. */

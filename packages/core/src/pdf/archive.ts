@@ -15,6 +15,7 @@ import {
 import {
   type ArchiveRetentionSettings,
   type PalimtexConfig,
+  PROJECT_SKIP_DIRS,
   ensureProjectIdentity,
 } from '../project/index.js';
 import { computeProposalFingerprint } from '../revisions/index.js';
@@ -1034,20 +1035,12 @@ function computeMaterializedProposalIdentity(
 ): { sourceStateHash: string; snapshotId: string } {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-status-'));
   try {
-    const excluded = new Set([
-      '.git',
-      'node_modules',
-      'palimtex',
-      'rendered_pdfs',
-      'rendered_main',
-      'rendered_supplementary',
-    ]);
     fs.cpSync(root, workspace, {
       recursive: true,
       filter: (source) => {
         const relative = path.relative(root, source);
         if (!relative) return true;
-        return !excluded.has(relative.split(path.sep)[0]!);
+        return !PROJECT_SKIP_DIRS.has(relative.split(path.sep)[0]!);
       },
     });
 

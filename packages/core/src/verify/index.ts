@@ -25,18 +25,21 @@ import {
   writeLatestRenderedCopy,
 } from '../pdf/render-folder.js';
 import {
+  PROJECT_SKIP_DIRS,
   ProjectError,
   type TexGraph,
   buildTexGraph,
   discoverRootTex,
   ensureProjectIdentity,
-  stripComments,
+  stripCommentsFromText,
 } from '../project/index.js';
 import {
   type ProjectRootConfig,
+  findRootTexForFile,
   getProjectRootConfig,
   listProjectRoots,
 } from '../project/roots.js';
+import { findBalanced, findIncludeGraphics, parseBibtexEntries } from '../latex/commands.js';
 import { buildTexProcessEnv } from '../pdf/synctex.js';
 import {
   type Revision,
@@ -170,14 +173,6 @@ export interface RenderPdfResult {
 }
 
 const IMAGE_EXTS = ['', '.png', '.pdf', '.jpg', '.jpeg', '.eps'];
-const SKIP_COPY_TOP = new Set([
-  'palimtex',
-  '.git',
-  'node_modules',
-  'rendered_main',
-  'rendered_supplementary',
-  'rendered_pdfs',
-]);
 const TEX_INTERMEDIATE_SUFFIXES = [
   '.aux',
   '.bbl',
@@ -235,18 +230,7 @@ function collectScopedRevisions(
   return [];
 }
 
-function parseBibKeys(bibText: string): Set<string> {
-  const keys = new Set<string>();
-  const re = /@(?!comment\b|preamble\b|string\b)[a-zA-Z]+\s*\{\s*([^,\s}]+)/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(bibText)) !== null) {
-    if (m[1]) {
-      keys.add(m[1].trim());
-    }
-  }
-  return keys;
-}
-
+/** Every top-level `{...}` argument of a macro's raw text (escaped braces skipped). */
 function extractBraceArgs(rawMacro: string): string[] {
   const args: string[] = [];
   let i = 0;
@@ -256,21 +240,10 @@ function extractBraceArgs(rawMacro: string): string[] {
       continue;
     }
     if (rawMacro[i] === '{') {
-      let depth = 1;
-      const start = i + 1;
-      i += 1;
-      while (i < rawMacro.length && depth > 0) {
-        if (rawMacro[i] === '\\') {
-          i += 2;
-          continue;
-        }
-        if (rawMacro[i] === '{') depth += 1;
-        else if (rawMacro[i] === '}') depth -= 1;
-        i += 1;
-      }
-      if (depth === 0) {
-        args.push(rawMacro.slice(start, i - 1));
-      }
+      const close = findBalanced(rawMacro, i, '{', '}');
+      if (close === -1) break;
+      args.push(rawMacro.slice(i + 1, close));
+      i = close + 1;
       continue;
     }
     i += 1;
@@ -282,7 +255,6 @@ interface ExtractedTexRefs {
   labels: string[];
   cites: string[];
   refs: string[];
-  graphics: string[];
 }
 
 function scanInlineRecursive(text: string, out: ExtractedTexRefs, depth = 0): void {
@@ -302,16 +274,9 @@ function scanInlineRecursive(text: string, out: ExtractedTexRefs, depth = 0): vo
       if (tok.meta?.innerFrom !== undefined && tok.meta.innerTo !== undefined) {
         scanInlineRecursive(text.slice(tok.meta.innerFrom, tok.meta.innerTo), out, depth + 1);
       }
-    } else if (tok.kind === 'macro') {
-      if (tok.meta?.command === 'includegraphics') {
-        const args = extractBraceArgs(tok.raw);
-        if (args[0]) {
-          out.graphics.push(args[0].trim());
-        }
-      } else {
-        for (const inner of extractBraceArgs(tok.raw)) {
-          scanInlineRecursive(inner, out, depth + 1);
-        }
+    } else if (tok.kind === 'macro' && tok.meta?.command !== 'includegraphics') {
+      for (const inner of extractBraceArgs(tok.raw)) {
+        scanInlineRecursive(inner, out, depth + 1);
       }
     }
   }
@@ -344,7 +309,7 @@ function copyProjectTreeForShadow(
   const visit = (relDir: string): void => {
     const isTop = relDir === '';
     for (const entry of fs.readdirSync(path.join(srcRoot, relDir), { withFileTypes: true })) {
-      if (isTop && SKIP_COPY_TOP.has(entry.name)) continue;
+      if (isTop && PROJECT_SKIP_DIRS.has(entry.name)) continue;
       const relPath = path.join(relDir, entry.name);
       const src = path.join(srcRoot, relPath);
       const dst = path.join(dstRoot, relPath);
@@ -447,14 +412,6 @@ function assetExists(
   return false;
 }
 
-/** Uncommented text, so commented-out LaTeX never counts. */
-function uncommentedText(text: string): string {
-  return text
-    .split(/\r?\n/)
-    .map((line) => stripComments(line))
-    .join('\n');
-}
-
 const EXTERNAL_DOCUMENT_RE = /\\externaldocument(?:\[([^\]]*)\])?\{([^}]+)\}/g;
 
 /**
@@ -467,7 +424,7 @@ function resolveReferences(results: RootVerification[], multi: boolean): Verific
     const external: Array<{ prefix: string; labels: Map<string, string> }> = [];
     const rootDir = path.posix.dirname(result.rootTex);
     for (const relPath of result.texFiles) {
-      for (const match of uncommentedText(result.virtualText.get(relPath) ?? '').matchAll(
+      for (const match of stripCommentsFromText(result.virtualText.get(relPath) ?? '').matchAll(
         EXTERNAL_DOCUMENT_RE,
       )) {
         const target = path.posix
@@ -526,7 +483,7 @@ function checkSupplementReferences(
   if (!supplement) return [];
   const available = { figure: 0, table: 0 };
   for (const relPath of supplement.texFiles) {
-    for (const match of uncommentedText(supplement.virtualText.get(relPath) ?? '').matchAll(
+    for (const match of stripCommentsFromText(supplement.virtualText.get(relPath) ?? '').matchAll(
       FLOAT_ENV_RE,
     )) {
       available[/table/i.test(match[1]!) ? 'table' : 'figure'] += 1;
@@ -538,7 +495,7 @@ function checkSupplementReferences(
     if (result === supplement) continue;
     if (roots.find((root) => root.path === result.rootTex)?.role !== 'main') continue;
     for (const relPath of result.texFiles) {
-      for (const match of uncommentedText(result.virtualText.get(relPath) ?? '').matchAll(
+      for (const match of stripCommentsFromText(result.virtualText.get(relPath) ?? '').matchAll(
         TYPED_SUPPLEMENT_REF_RE,
       )) {
         const word = match[1] ?? match[3] ?? '';
@@ -707,8 +664,8 @@ function verifyRootDocument(
       continue;
     }
     hasAnyBib = true;
-    for (const key of parseBibKeys(content)) {
-      bibKeys.add(key);
+    for (const entry of parseBibtexEntries(content, bib)) {
+      bibKeys.add(entry.key);
     }
   }
 
@@ -721,7 +678,8 @@ function verifyRootDocument(
   for (const relPath of texFilesChecked) {
     const content = virtualText.get(relPath)!;
     const blocks = partition(content);
-    const extracted: ExtractedTexRefs = { labels: [], cites: [], refs: [], graphics: [] };
+    const extracted: ExtractedTexRefs = { labels: [], cites: [], refs: [] };
+    const graphics: string[] = [];
 
     for (const block of blocks) {
       if (block.meta.malformed) {
@@ -746,11 +704,9 @@ function verifyRootDocument(
       ) {
         continue;
       }
-      const uncommented = block.raw
-        .split(/\r?\n/)
-        .map((line) => stripComments(line))
-        .join('\n');
+      const uncommented = stripCommentsFromText(block.raw);
       scanInlineRecursive(uncommented, extracted);
+      graphics.push(...findIncludeGraphics(uncommented).map((include) => include.path));
     }
 
     for (const lbl of extracted.labels) {
@@ -771,7 +727,7 @@ function verifyRootDocument(
     for (const target of extracted.refs) {
       allRefs.push({ relPath, target });
     }
-    for (const gfx of extracted.graphics) {
+    for (const gfx of graphics) {
       if (!assetExists(absRoot, gfx, graph.graphicsPaths, virtualAssets, compileRel)) {
         findings.push({
           severity: 'error',
@@ -1039,100 +995,11 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
   };
 }
 
-const DOC_CLASS_RE = /\\documentclass(?:\s*\[[^\]]*\])?\s*\{/;
-
-/**
- * Find the root `.tex` file (and compilation root directory) for any active `.tex` file,
- * supporting both single-root, nested `latex_source/sections/*.tex`, and multi-root folders.
- */
-export function findRootTexForFile(
-  searchRoot: string,
-  currentFsPath: string,
-): { compileRoot: string; rootTex: string } | null {
-  const absFile = path.resolve(currentFsPath);
-  const absSearchRoot = path.resolve(searchRoot);
-
-  if (fs.existsSync(absFile) && fs.statSync(absFile).isFile()) {
-    const rawContent = fs.readFileSync(absFile, 'utf8');
-    const firstLines = rawContent.split(/\r?\n/, 5);
-    for (const line of firstLines) {
-      const m = line.match(/^\s*%\s*!TEX\s+root\s*=\s*(.+?)\s*$/i);
-      if (m?.[1]) {
-        const targetAbs = path.resolve(path.dirname(absFile), m[1].trim());
-        if (fs.existsSync(targetAbs) && fs.statSync(targetAbs).isFile()) {
-          return {
-            compileRoot: path.dirname(targetAbs),
-            rootTex: path.basename(targetAbs),
-          };
-        }
-      }
-    }
-    const content = stripComments(rawContent);
-    if (DOC_CLASS_RE.test(content)) {
-      return {
-        compileRoot: path.dirname(absFile),
-        rootTex: path.basename(absFile),
-      };
-    }
-  }
-
-  const candidateDirs: string[] = [];
-  let cursor = path.dirname(absFile);
-  for (let depth = 0; depth < 5; depth++) {
-    candidateDirs.push(cursor);
-    if (cursor === absSearchRoot) break;
-    const parent = path.dirname(cursor);
-    if (parent === cursor) break;
-    cursor = parent;
-  }
-  if (!candidateDirs.includes(absSearchRoot)) {
-    candidateDirs.push(absSearchRoot);
-  }
-
-  for (const dir of candidateDirs) {
-    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
-    const rootCandidates = fs
-      .readdirSync(dir, { withFileTypes: true })
-      .filter((e) => e.isFile() && e.name.endsWith('.tex'))
-      .map((e) => e.name)
-      .filter((name) => {
-        try {
-          return DOC_CLASS_RE.test(stripComments(fs.readFileSync(path.join(dir, name), 'utf8')));
-        } catch {
-          return false;
-        }
-      });
-
-    if (rootCandidates.length === 0) continue;
-    const relTarget = toPosix(path.relative(dir, absFile));
-    for (const cand of rootCandidates) {
-      try {
-        const g = buildTexGraph(dir, cand);
-        if (g.files.some((f) => f.relPath === relTarget)) {
-          return { compileRoot: dir, rootTex: cand };
-        }
-      } catch {
-        // Ignore graph build error on candidate and continue.
-      }
-    }
-    if (rootCandidates.length === 1) {
-      return { compileRoot: dir, rootTex: rootCandidates[0]! };
-    }
-  }
-
-  try {
-    const { rootTex } = discoverRootTex(absSearchRoot);
-    return { compileRoot: absSearchRoot, rootTex };
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Inspect comment-stripped root `.tex` preamble to choose `pdflatex`, `xelatex`, or `lualatex`.
  */
 export function detectLatexEngine(rootTexContent: string): LatexEngine {
-  const cleaned = stripComments(rootTexContent);
+  const cleaned = stripCommentsFromText(rootTexContent);
   if (/\\usepackage(?:\s*\[[^\]]*\])?\s*\{[^}]*\b(xeCJK|fontspec)\b[^}]*\}/.test(cleaned)) {
     return 'xelatex';
   }

@@ -11,7 +11,8 @@ import {
   findEnclosingSectionId,
   rebaseAnchor,
 } from '../anchors/index.js';
-import { buildTexGraph, discoverRootTex } from '../project/index.js';
+import { PROJECT_SKIP_DIRS, buildTexGraph } from '../project/index.js';
+import { listProjectRoots } from '../project/roots.js';
 import { listPdfBuilds } from './builds.js';
 import { readSnapshotSource } from '../snapshots/index.js';
 import { partition } from '../source/partition.js';
@@ -457,18 +458,19 @@ function readSelectionSource(
   return fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
 }
 
+/** The `.tex` files of every root document (main and supplements), else every `.tex` file. */
 function collectProjectTexFiles(projectRoot: string): string[] {
   try {
-    const { rootTex } = discoverRootTex(projectRoot);
-    const graph = buildTexGraph(projectRoot, rootTex);
-    return graph.files.map((f) => f.relPath);
+    const files = new Set<string>();
+    for (const root of listProjectRoots(projectRoot)) {
+      for (const file of buildTexGraph(projectRoot, root.path).files) files.add(file.relPath);
+    }
+    return [...files];
   } catch {
     const found: string[] = [];
     const walk = (dir: string): void => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (entry.name === 'palimtex' || entry.name === '.git' || entry.name === 'node_modules') {
-          continue;
-        }
+        if (PROJECT_SKIP_DIRS.has(entry.name)) continue;
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) walk(full);
         else if (entry.isFile() && entry.name.endsWith('.tex')) {

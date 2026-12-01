@@ -252,6 +252,15 @@ describe('session capture on a two-document project (D: P9, P3, P11)', () => {
     expect(fileCount).toBe(files.length);
   });
 
+  it('leaves older render output folders out of the editable copy', () => {
+    const dir = copyBasicPaper();
+    fs.mkdirSync(path.join(dir, 'rendered_main'));
+    fs.writeFileSync(path.join(dir, 'rendered_main', 'main.pdf'), '%PDF-1.4\n%%EOF\n');
+    const { stagingDir } = startSession(dir, agent, { name: 'no-render-output' });
+    expect(fs.existsSync(path.join(stagingDir, 'main.tex'))).toBe(true);
+    expect(fs.existsSync(path.join(stagingDir, 'rendered_main'))).toBe(false);
+  });
+
   it('P9: stages in the system temp folder when asked (or for cloud folders) and cleans up after capture', () => {
     const dir = twoDocProject();
     const { session, stagingDir } = startSession(dir, agent, { name: 'temp', staging: 'temp' });

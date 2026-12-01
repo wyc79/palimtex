@@ -78,6 +78,21 @@ describe('deterministic historical source snapshots', () => {
     expect(changed.inventory.sourceStateHash).not.toBe(first.inventory.sourceStateHash);
   });
 
+  it('leaves commented-out images out of the graph-fallback inventory', () => {
+    const root = makeProject();
+    fs.writeFileSync(path.join(root, 'figures', 'retired.png'), Buffer.from([137, 80, 78, 71]));
+    fs.writeFileSync(path.join(root, 'figures', 'spaced.png'), Buffer.from([137, 80, 78, 71]));
+    fs.appendFileSync(
+      path.join(root, 'sections', 'intro.tex'),
+      '% \\includegraphics{figures/retired.png}\n\\includegraphics* [width=2cm] {figures/spaced}\n',
+    );
+    const inputs = captureSourceSnapshot(root, { rootTex: 'main.tex' }).inventory.inputs.map(
+      (input) => input.logicalPath,
+    );
+    expect(inputs).toContain('figures/spaced.png');
+    expect(inputs).not.toContain('figures/retired.png');
+  });
+
   it('uses recorder inputs, stores generated TeX under _generated, and rejects escaping junctions', () => {
     const root = makeProject();
     const outside = makeTempDir('palimtex-snapshot-external-');

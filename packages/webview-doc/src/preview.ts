@@ -1,4 +1,9 @@
-import { skipWs } from '@palimtex/core/browser';
+import {
+  blankCommentsInText,
+  findBalanced,
+  skipWs,
+  stripCommentsFromText,
+} from '@palimtex/core/browser';
 export interface PreparedKatex {
   latex: string;
   labels: string[];
@@ -33,63 +38,6 @@ export interface ParsedLatexTable {
   bodyRows: ParsedTableCell[][];
 }
 
-function findBalancedEnd(text: string, openIdx: number, openCh: string, closeCh: string): number {
-  if (text[openIdx] !== openCh) return -1;
-  let depth = 0;
-  let i = openIdx;
-  while (i < text.length) {
-    const ch = text[i]!;
-    if (ch === '\\') {
-      i += 2;
-      continue;
-    }
-    if (ch === openCh) {
-      depth += 1;
-    } else if (ch === closeCh) {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
-    i += 1;
-  }
-  return -1;
-}
-
-function stripUnescapedComments(text: string): string {
-  return text
-    .split('\n')
-    .map((line) => {
-      for (let i = 0; i < line.length; i++) {
-        if (line[i] === '\\') {
-          i += 1;
-          continue;
-        }
-        if (line[i] === '%') {
-          return line.slice(0, i);
-        }
-      }
-      return line;
-    })
-    .join('\n');
-}
-
-function blankUnescapedComments(text: string): string {
-  return text
-    .split('\n')
-    .map((line) => {
-      for (let i = 0; i < line.length; i++) {
-        if (line[i] === '\\') {
-          i += 1;
-          continue;
-        }
-        if (line[i] === '%') {
-          return line.slice(0, i) + ' '.repeat(line.length - i);
-        }
-      }
-      return line;
-    })
-    .join('\n');
-}
-
 function scanCommandBalancedArgs(text: string, commandName: string): CommandArgSpan[] {
   const results: CommandArgSpan[] = [];
   const cmdRe = new RegExp(`\\\\${commandName}(?![A-Za-z*])`, 'g');
@@ -98,12 +46,12 @@ function scanCommandBalancedArgs(text: string, commandName: string): CommandArgS
   while ((m = cmdRe.exec(text)) !== null) {
     let idx = skipWs(text, m.index + m[0].length);
     if (text[idx] === '[') {
-      const closeOpt = findBalancedEnd(text, idx, '[', ']');
+      const closeOpt = findBalanced(text, idx, '[', ']');
       if (closeOpt === -1) continue;
       idx = skipWs(text, closeOpt + 1);
     }
     if (text[idx] !== '{') continue;
-    const closeBrace = findBalancedEnd(text, idx, '{', '}');
+    const closeBrace = findBalanced(text, idx, '{', '}');
     if (closeBrace === -1) continue;
     const rawInner = text.slice(idx + 1, closeBrace);
     const leadingWs = rawInner.length - rawInner.replace(/^\s+/, '').length;
@@ -139,7 +87,7 @@ export function extractBalancedCommandArgSpan(
   text: string,
   commandName: string,
 ): CommandArgSpan | null {
-  const blanked = blankUnescapedComments(text);
+  const blanked = blankCommentsInText(text);
   const matches = scanCommandBalancedArgs(blanked, commandName);
   return matches[0] ?? null;
 }
@@ -207,7 +155,7 @@ export function extractAllBalancedCommandArgs(text: string, commandName: string)
  * without choking on `\label{...}`, `\nonumber`, `%` comments, or `multline`.
  */
 export function prepareKatexLatex(rawLatex: string, displayMode: boolean): PreparedKatex {
-  let cleaned = stripUnescapedComments(rawLatex).trim();
+  let cleaned = stripCommentsFromText(rawLatex).trim();
 
   if (!displayMode) {
     if (cleaned.startsWith('\\(') && cleaned.endsWith('\\)')) {
@@ -239,15 +187,6 @@ export function prepareKatexLatex(rawLatex: string, displayMode: boolean): Prepa
   return { latex: cleaned, labels };
 }
 
-/**
- * Extract all `\includegraphics[...]{path}` paths inside a figure block or source chunk.
- */
-export function extractIncludeGraphicsPaths(rawLatex: string): string[] {
-  const uncommented = stripUnescapedComments(rawLatex);
-  const matches = [...uncommented.matchAll(/\\includegraphics(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}/g)];
-  return matches.map((m) => m[1]!.trim()).filter(Boolean);
-}
-
 function parseColSpecAligns(spec: string): TableAlign[] {
   const aligns: TableAlign[] = [];
   let i = 0;
@@ -256,7 +195,7 @@ function parseColSpecAligns(spec: string): TableAlign[] {
     if (ch === '@') {
       const next = skipWs(spec, i + 1);
       if (spec[next] === '{') {
-        const end = findBalancedEnd(spec, next, '{', '}');
+        const end = findBalanced(spec, next, '{', '}');
         if (end !== -1) {
           i = end + 1;
           continue;
@@ -266,7 +205,7 @@ function parseColSpecAligns(spec: string): TableAlign[] {
     if (ch === 'l' || ch === 'X' || ch === 'p' || ch === 'm' || ch === 'b') {
       aligns.push('left');
       if ((ch === 'p' || ch === 'm' || ch === 'b') && spec[skipWs(spec, i + 1)] === '{') {
-        const end = findBalancedEnd(spec, skipWs(spec, i + 1), '{', '}');
+        const end = findBalanced(spec, skipWs(spec, i + 1), '{', '}');
         if (end !== -1) {
           i = end + 1;
           continue;
@@ -305,7 +244,7 @@ function splitTopLevelRows(body: string, bodyFrom: number): RawSegment[] {
         let next = i + 2;
         const afterWs = skipWs(body, next);
         if (body[afterWs] === '[') {
-          const closeBracket = findBalancedEnd(body, afterWs, '[', ']');
+          const closeBracket = findBalanced(body, afterWs, '[', ']');
           if (closeBracket !== -1) {
             next = closeBracket + 1;
           }
@@ -402,7 +341,7 @@ function parseTableCell(
       const args: Array<{ content: string; contentStart: number }> = [];
       for (let k = 0; k < 3; k++) {
         if (work[idx] !== '{') break;
-        const end = findBalancedEnd(work, idx, '{', '}');
+        const end = findBalanced(work, idx, '{', '}');
         if (end === -1) break;
         args.push({ content: work.slice(idx + 1, end), contentStart: offset + idx + 1 });
         idx = skipWs(work, end + 1);
@@ -417,13 +356,13 @@ function parseTableCell(
     if (work.startsWith('\\multirow')) {
       let idx = skipWs(work, '\\multirow'.length);
       if (work[idx] === '[') {
-        const endOpt = findBalancedEnd(work, idx, '[', ']');
+        const endOpt = findBalanced(work, idx, '[', ']');
         if (endOpt !== -1) idx = skipWs(work, endOpt + 1);
       }
       const args: Array<{ content: string; contentStart: number }> = [];
       for (let k = 0; k < 3; k++) {
         if (work[idx] !== '{') break;
-        const end = findBalancedEnd(work, idx, '{', '}');
+        const end = findBalanced(work, idx, '{', '}');
         if (end === -1) break;
         args.push({ content: work.slice(idx + 1, end), contentStart: offset + idx + 1 });
         idx = skipWs(work, end + 1);
@@ -461,7 +400,7 @@ function parseTableCell(
  * HTML-renderable grid with optional caption, labels, header rows, and cell spans.
  */
 export function parseLatexTable(rawLatex: string): ParsedLatexTable | null {
-  const blanked = blankUnescapedComments(rawLatex);
+  const blanked = blankCommentsInText(rawLatex);
   const beginRe = /\\begin\s*\{(tabular\*?|tabularx|tabulary|longtable)\}/;
   const beginMatch = beginRe.exec(blanked);
   if (!beginMatch) return null;
@@ -474,21 +413,21 @@ export function parseLatexTable(rawLatex: string): ParsedLatexTable | null {
 
   let cursor = afterBegin;
   if (blanked[cursor] === '[') {
-    const closeOpt = findBalancedEnd(blanked, cursor, '[', ']');
+    const closeOpt = findBalanced(blanked, cursor, '[', ']');
     if (closeOpt !== -1) cursor = skipWs(blanked, closeOpt + 1);
   }
 
   // `tabular*`, `tabularx`, and `tabulary` take a width `{...}` before the column spec `{...}`
   if (envName === 'tabular*' || envName === 'tabularx' || envName === 'tabulary') {
     if (blanked[cursor] === '{') {
-      const closeWidth = findBalancedEnd(blanked, cursor, '{', '}');
+      const closeWidth = findBalanced(blanked, cursor, '{', '}');
       if (closeWidth !== -1) cursor = skipWs(blanked, closeWidth + 1);
     }
   }
 
   let colAligns: TableAlign[] = [];
   if (blanked[cursor] === '{') {
-    const closeSpec = findBalancedEnd(blanked, cursor, '{', '}');
+    const closeSpec = findBalanced(blanked, cursor, '{', '}');
     if (closeSpec !== -1) {
       colAligns = parseColSpecAligns(blanked.slice(cursor + 1, closeSpec));
       cursor = closeSpec + 1;
@@ -629,7 +568,7 @@ function skipHSpaces(text: string, pos: number): number {
 function skipOptionalBracketArgs(text: string, pos: number): number {
   let cursor = skipWs(text, pos);
   while (cursor < text.length && text[cursor] === '[') {
-    const closeOpt = findBalancedEnd(text, cursor, '[', ']');
+    const closeOpt = findBalanced(text, cursor, '[', ']');
     if (closeOpt === -1) break;
     cursor = skipWs(text, closeOpt + 1);
   }
@@ -716,7 +655,7 @@ export function expandPreviewMacros(text: string): string {
       let next = i + 2;
       const afterSpace = skipHSpaces(text, next);
       if (text[afterSpace] === '[') {
-        const closeOpt = findBalancedEnd(text, afterSpace, '[', ']');
+        const closeOpt = findBalanced(text, afterSpace, '[', ']');
         if (closeOpt !== -1) next = closeOpt + 1;
       }
       out += text.slice(i, next);
@@ -746,7 +685,7 @@ export function expandPreviewMacros(text: string): string {
     if (PREVIEW_UNWRAP_SINGLE.has(cmd)) {
       const braceIdx = skipOptionalBracketArgs(text, cmdEnd);
       if (text[braceIdx] === '{') {
-        const close = findBalancedEnd(text, braceIdx, '{', '}');
+        const close = findBalanced(text, braceIdx, '{', '}');
         if (close !== -1) {
           out += expandPreviewMacros(text.slice(braceIdx + 1, close));
           i = close + 1;
@@ -766,7 +705,7 @@ export function expandPreviewMacros(text: string): string {
       for (let k = 0; k < sizedCount; k++) {
         cursor = skipOptionalBracketArgs(text, cursor);
         if (text[cursor] !== '{') break;
-        const close = findBalancedEnd(text, cursor, '{', '}');
+        const close = findBalanced(text, cursor, '{', '}');
         if (close === -1) break;
         lastContent = text.slice(cursor + 1, close);
         lastEnd = close + 1;
@@ -785,7 +724,7 @@ export function expandPreviewMacros(text: string): string {
     if (cmd === 'num' || cmd === 'si' || cmd === 'SI') {
       const firstBrace = skipOptionalBracketArgs(text, cmdEnd);
       if (text[firstBrace] === '{') {
-        const firstClose = findBalancedEnd(text, firstBrace, '{', '}');
+        const firstClose = findBalanced(text, firstBrace, '{', '}');
         if (firstClose !== -1) {
           const firstVal = text.slice(firstBrace + 1, firstClose);
           if (cmd === 'num') {
@@ -801,7 +740,7 @@ export function expandPreviewMacros(text: string): string {
           // cmd === 'SI'
           const secondBrace = skipOptionalBracketArgs(text, firstClose + 1);
           if (text[secondBrace] === '{') {
-            const secondClose = findBalancedEnd(text, secondBrace, '{', '}');
+            const secondClose = findBalanced(text, secondBrace, '{', '}');
             if (secondClose !== -1) {
               const unit = cleanSiUnit(text.slice(secondBrace + 1, secondClose));
               out += `${firstVal.trim()} ${unit}`;
@@ -828,7 +767,7 @@ export function expandPreviewMacros(text: string): string {
     if (PREVIEW_DROP_ONE_ARG.has(cmd)) {
       const braceIdx = skipOptionalBracketArgs(text, cmdEnd);
       if (text[braceIdx] === '{') {
-        const close = findBalancedEnd(text, braceIdx, '{', '}');
+        const close = findBalanced(text, braceIdx, '{', '}');
         if (close !== -1) {
           i = skipHSpaces(text, close + 1);
           continue;
@@ -844,7 +783,7 @@ export function expandPreviewMacros(text: string): string {
       for (let k = 0; k < 2; k++) {
         cursor = skipWs(text, cursor);
         if (text[cursor] !== '{') break;
-        const close = findBalancedEnd(text, cursor, '{', '}');
+        const close = findBalanced(text, cursor, '{', '}');
         if (close === -1) break;
         cursor = close + 1;
         consumed = k === 1;
@@ -858,11 +797,11 @@ export function expandPreviewMacros(text: string): string {
     if (cmd === 'textcolor') {
       const colorBrace = skipOptionalBracketArgs(text, cmdEnd);
       if (text[colorBrace] === '{') {
-        const colorClose = findBalancedEnd(text, colorBrace, '{', '}');
+        const colorClose = findBalanced(text, colorBrace, '{', '}');
         if (colorClose !== -1) {
           const textBrace = skipWs(text, colorClose + 1);
           if (text[textBrace] === '{') {
-            const textClose = findBalancedEnd(text, textBrace, '{', '}');
+            const textClose = findBalanced(text, textBrace, '{', '}');
             if (textClose !== -1) {
               out += expandPreviewMacros(text.slice(textBrace + 1, textClose));
               i = textClose + 1;
@@ -878,7 +817,7 @@ export function expandPreviewMacros(text: string): string {
     const braceArgs: string[] = [];
     let lastArgEnd = -1;
     while (scan < text.length && text[scan] === '{') {
-      const close = findBalancedEnd(text, scan, '{', '}');
+      const close = findBalanced(text, scan, '{', '}');
       if (close === -1) break;
       braceArgs.push(text.slice(scan + 1, close));
       lastArgEnd = close + 1;

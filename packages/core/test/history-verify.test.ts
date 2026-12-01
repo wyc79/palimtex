@@ -473,6 +473,42 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
     expect(codes.has('MISSING_ASSET')).toBe(true);
   }, 15_000);
 
+  it('reads parenthesised BibTeX entries and ignores images that are commented out', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-ver-parens-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(
+      path.join(dir, 'main.tex'),
+      [
+        '\\documentclass{article}',
+        '\\begin{document}',
+        'As shown before \\cite{rowan2019,lonely}.',
+        '% \\includegraphics{retired-plot}',
+        '\\bibliographystyle{plain}',
+        '\\bibliography{refs}',
+        '\\end{document}',
+        '',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'refs.bib'),
+      '@misc{lonely}\n@article(rowan2019,\n  title = {Tide tables},\n  year = 2019\n)\n',
+    );
+    initProject(dir);
+    const codes = verifyProject(dir).findings.map((f) => f.code);
+    expect(codes).not.toContain('MISSING_CITE_KEY');
+    expect(codes).not.toContain('MISSING_ASSET');
+  });
+
+  it('detects the LaTeX engine past comment lines at the top of the file', () => {
+    expect(
+      detectLatexEngine(
+        '% !TEX program = xelatex\n\\documentclass{article}\n\\usepackage{fontspec}\n',
+      ),
+    ).toBe('xelatex');
+    expect(detectLatexEngine('% notes\n\\usepackage{luacode}\n')).toBe('lualatex');
+    expect(detectLatexEngine('\\usepackage{amsmath} % not fontspec\n')).toBe('pdflatex');
+  });
+
   it('verifies pending batch in-memory (including staged assets) without mutating canonical files', () => {
     const dir = copyFixture(BASIC_PAPER, 'palimtex-ver-batch-');
     const agent = { kind: 'agent' as const, name: 'codex' };
@@ -509,7 +545,7 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
     const dir = copyFixture(BASIC_PAPER, 'palimtex-render-');
     const methodsAbs = path.join(dir, 'sections', 'methods.tex');
     const resolved = findRootTexForFile(dir, methodsAbs);
-    expect(resolved).toEqual({ compileRoot: dir, rootTex: 'main.tex' });
+    expect(resolved).toEqual({ compileRoot: dir, rootTex: 'main.tex', relPath: 'main.tex' });
 
     expect(detectLatexEngine('\\usepackage{xeCJK}\n\\begin{document}\\end{document}')).toBe(
       'xelatex',

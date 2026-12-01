@@ -1,3 +1,5 @@
+import { findBalanced } from '../latex/commands.js';
+
 export type InlineTokenKind =
   'text' | 'math' | 'cite' | 'ref' | 'label' | 'format' | 'macro' | 'comment' | 'escape';
 
@@ -33,32 +35,6 @@ const CITE_COMMANDS = new Set([
 ]);
 const REF_COMMANDS = new Set(['ref', 'eqref', 'cref', 'Cref', 'autoref', 'pageref']);
 const FORMAT_COMMANDS = new Set(['textbf', 'textit', 'emph', 'underline']);
-
-function findBalancedDelimiter(
-  text: string,
-  openIndex: number,
-  openCh: string,
-  closeCh: string,
-): number {
-  if (text[openIndex] !== openCh) return -1;
-  let depth = 0;
-  let i = openIndex;
-  while (i < text.length) {
-    const ch = text[i]!;
-    if (ch === '\\') {
-      i += 2;
-      continue;
-    }
-    if (ch === openCh) {
-      depth += 1;
-    } else if (ch === closeCh) {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
-    i += 1;
-  }
-  return -1;
-}
 
 function skipWhitespace(text: string, pos: number): number {
   let i = pos;
@@ -216,7 +192,7 @@ export function tokenizeInline(text: string, baseOffset = 0): InlineToken[] {
           let scan = skipWhitespace(text, cursor);
           let okArgs = true;
           while (text[scan] === '[') {
-            const closeOpt = findBalancedDelimiter(text, scan, '[', ']');
+            const closeOpt = findBalanced(text, scan, '[', ']');
             if (closeOpt === -1) {
               okArgs = false;
               break;
@@ -224,7 +200,7 @@ export function tokenizeInline(text: string, baseOffset = 0): InlineToken[] {
             scan = skipWhitespace(text, closeOpt + 1);
           }
           if (okArgs && text[scan] === '{') {
-            const closeBrace = findBalancedDelimiter(text, scan, '{', '}');
+            const closeBrace = findBalanced(text, scan, '{', '}');
             if (closeBrace !== -1) {
               flushText(i);
               const keys = text
@@ -253,7 +229,7 @@ export function tokenizeInline(text: string, baseOffset = 0): InlineToken[] {
         if (REF_COMMANDS.has(cmd)) {
           const scan = skipWhitespace(text, cursor);
           if (text[scan] === '{') {
-            const closeBrace = findBalancedDelimiter(text, scan, '{', '}');
+            const closeBrace = findBalanced(text, scan, '{', '}');
             if (closeBrace !== -1) {
               flushText(i);
               const end = closeBrace + 1;
@@ -276,7 +252,7 @@ export function tokenizeInline(text: string, baseOffset = 0): InlineToken[] {
         if (cmd === 'label') {
           const scan = skipWhitespace(text, cursor);
           if (text[scan] === '{') {
-            const closeBrace = findBalancedDelimiter(text, scan, '{', '}');
+            const closeBrace = findBalanced(text, scan, '{', '}');
             if (closeBrace !== -1) {
               flushText(i);
               const end = closeBrace + 1;
@@ -299,7 +275,7 @@ export function tokenizeInline(text: string, baseOffset = 0): InlineToken[] {
         if (FORMAT_COMMANDS.has(cmd)) {
           const scan = skipWhitespace(text, cursor);
           if (text[scan] === '{') {
-            const closeBrace = findBalancedDelimiter(text, scan, '{', '}');
+            const closeBrace = findBalanced(text, scan, '{', '}');
             if (closeBrace !== -1) {
               flushText(i);
               const end = closeBrace + 1;
@@ -329,14 +305,14 @@ export function tokenizeInline(text: string, baseOffset = 0): InlineToken[] {
         while (true) {
           const nextNonWs = skipWhitespace(text, scan);
           if (text[nextNonWs] === '[') {
-            const closeOpt = findBalancedDelimiter(text, nextNonWs, '[', ']');
+            const closeOpt = findBalanced(text, nextNonWs, '[', ']');
             if (closeOpt === -1) {
               balanced = false;
               break;
             }
             scan = closeOpt + 1;
           } else if (text[nextNonWs] === '{') {
-            const closeBrace = findBalancedDelimiter(text, nextNonWs, '{', '}');
+            const closeBrace = findBalanced(text, nextNonWs, '{', '}');
             if (closeBrace === -1) {
               balanced = false;
               break;

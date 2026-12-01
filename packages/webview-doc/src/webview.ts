@@ -11,6 +11,7 @@ import type {
   RevisionBatch,
 } from '@palimtex/core';
 import {
+  findIncludeGraphics,
   formatCitationDisplay,
   isActionableComment,
   makeOp,
@@ -55,7 +56,6 @@ import {
   extractAllBalancedCommandArgs,
   extractBalancedCommandArg,
   extractBalancedCommandArgSpan,
-  extractIncludeGraphicsPaths,
   parseLatexTable,
 } from './preview.js';
 import {
@@ -347,7 +347,8 @@ function createRawBlockNodeView(
     }
   }
 
-  const multiImgPaths = previewKind === 'figure' ? extractIncludeGraphicsPaths(rawLatex) : [];
+  const multiImgPaths =
+    previewKind === 'figure' ? findIncludeGraphics(rawLatex).map((include) => include.path) : [];
 
   const header = document.createElement('div');
   header.className = 'palimtex-raw-header';

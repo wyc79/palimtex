@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   ProjectError,
+  anchorPdfSelectionToSource,
   discoverRootTex,
+  findRootTexForFile,
   initProject,
   listProjectRoots,
   scanRootCandidates,
@@ -304,5 +306,78 @@ describe('independent documents in one folder: two canonical resumes and a tailo
     const report = verifyProject(dir);
     expect(report.summary.documents?.map((d) => d.rootTex)).toEqual([A, B, T]);
     expect(report.findings.filter((f) => f.severity === 'error')).toEqual([]);
+  });
+});
+
+describe("one resolver for a file's root document", () => {
+  function tempProject(): string {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-file-root-'));
+    tempDirs.push(root);
+    return root;
+  }
+
+  it('finds the supplement for a file only it includes, even when both documents open with a comment', () => {
+    const root = tempProject();
+    write(root, 'main.tex', `% Main manuscript\n${doc('\\input{intro}')}`);
+    write(root, 'supp.tex', `% Supplementary material\n${doc('\\input{extra}')}`);
+    write(root, 'intro.tex', 'Intro.\n');
+    write(root, 'extra.tex', 'Extra.\n');
+    expect(findRootTexForFile(root, path.join(root, 'extra.tex'))).toEqual({
+      compileRoot: root,
+      rootTex: 'supp.tex',
+      relPath: 'supp.tex',
+    });
+    expect(findRootTexForFile(root, path.join(root, 'intro.tex'))?.relPath).toBe('main.tex');
+  });
+
+  it('prefers a configured document whose inputs include the file over the nearest document', () => {
+    const root = tempProject();
+    write(root, 'main.tex', doc('\\input{sections/intro}'));
+    write(root, 'sections/intro.tex', 'Intro.\n');
+    write(root, 'sections/extra.tex', 'Extra.\n');
+    write(root, 'supp/supplement.tex', doc('\\input{../sections/extra}'));
+    initProject(root, { rootTex: 'main.tex' });
+    setProjectRoots(root, [
+      { path: 'main.tex', role: 'main' },
+      { path: 'supp/supplement.tex', role: 'supplement' },
+    ]);
+    expect(findRootTexForFile(root, path.join(root, 'sections', 'extra.tex'))).toEqual({
+      compileRoot: path.join(root, 'supp'),
+      rootTex: 'supplement.tex',
+      relPath: 'supp/supplement.tex',
+    });
+    expect(findRootTexForFile(root, path.join(root, 'sections', 'intro.tex'))?.relPath).toBe(
+      'main.tex',
+    );
+  });
+
+  it('follows a % !TEX root comment when no configured document includes the file', () => {
+    const root = tempProject();
+    write(root, 'main.tex', doc('Body.'));
+    write(root, 'thesis.tex', doc('Thesis.'));
+    write(root, 'drafts/chapter.tex', '% !TEX root = ../thesis.tex\n\\section{One}\n');
+    initProject(root, { rootTex: 'main.tex' });
+    expect(findRootTexForFile(root, path.join(root, 'drafts', 'chapter.tex'))?.relPath).toBe(
+      'thesis.tex',
+    );
+  });
+
+  it('finds a sentence from the supplement when a PDF selection has no SyncTeX to follow', () => {
+    const root = makeTwoDocProject();
+    write(root, 'src/supplement.tex', doc('\\input{supp/details}'));
+    write(root, 'src/supp/details.tex', 'Calibration drift stayed under two percent all season.\n');
+    initProject(root, { rootTex: 'src/article.tex' });
+    setProjectRoots(root, [
+      { path: 'src/article.tex', role: 'main' },
+      { path: 'src/supplement.tex', role: 'supplement' },
+    ]);
+    const { anchor, matchedRelPath } = anchorPdfSelectionToSource({
+      projectRoot: root,
+      page: 2,
+      rects: [{ x: 72, y: 300, w: 200, h: 12 }],
+      selectedText: 'Calibration drift stayed under two percent all season.',
+    });
+    expect(matchedRelPath).toBe('src/supp/details.tex');
+    expect(anchor.current.relPath).toBe('src/supp/details.tex');
   });
 });

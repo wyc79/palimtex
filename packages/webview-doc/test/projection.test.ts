@@ -92,6 +92,22 @@ describe('ProseMirror schema and lossless LaTeX projection (T2.2)', () => {
     expect(malformedCount).toBeGreaterThanOrEqual(2);
   });
 
+  it('shows a figure card only for the one image a figure really includes', () => {
+    const figureNode = (body: string) => {
+      const source = `\\begin{figure}[t]\n\\centering\n${body}\n\\caption{Gauge.}\n\\end{figure}\n`;
+      const proj = projectLatexToDoc(source);
+      expect(diffProjectedBlocksToSourceOps(source, 'f.tex', proj, proj.doc)).toEqual([]);
+      return proj.doc.firstChild!;
+    };
+    // A commented-out image is not the figure's image.
+    expect(figureNode('% \\includegraphics{gauge}').type.name).toBe('raw_latex_block');
+    const card = figureNode('% \\includegraphics{old}\n\\includegraphics[width=3cm] {gauge}');
+    expect(card.type.name).toBe('figure_block');
+    expect(card.attrs).toMatchObject({ imageRelPath: 'gauge', width: '3cm' });
+    // A starred image cannot be rewritten by the card, so it stays raw LaTeX.
+    expect(figureNode('\\includegraphics*{gauge}').type.name).toBe('raw_latex_block');
+  });
+
   it('edits prose adjacent to \\method{} cleanly and restores canonical source via invertOp', () => {
     const methodsPath = path.join(FIXTURES_DIR, 'basic-paper', 'sections', 'methods.tex');
     const source = fs.readFileSync(methodsPath, 'utf8');

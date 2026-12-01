@@ -13,6 +13,7 @@ import {
   detectOverlappingComments,
   discoverProjectBibliography,
   discoverProjectLabels,
+  findIncludeGraphics,
   formatCitationCommand,
   formatCitationDisplay,
   formatReferenceCommand,
@@ -22,6 +23,7 @@ import {
   makeOp,
   parseBibtexEntries,
   parseCitationCommand,
+  parseGraphicsPaths,
   parseReferenceCommand,
   promoteHighlightToComment,
   proposeRevisions,
@@ -220,6 +222,55 @@ describe('LaTeX bibliography, package, and label indexing (Stage 2 & 3)', () => 
     const pkg = detectLatexPackages(root);
     expect(pkg.citationPackage).toBe('biblatex');
     expect(pkg.citationStyle).toBe('numeric');
+  });
+
+  it('keeps reading BibTeX past an entry without fields and an unbalanced entry', () => {
+    const text = [
+      '@misc{lonely}',
+      '@article{broken, title={Unclosed',
+      '@book(after, title = {Later}, year = 2021)',
+      '',
+    ].join('\n');
+    expect(parseBibtexEntries(text, 'refs.bib').map((entry) => entry.key)).toEqual([
+      'lonely',
+      'after',
+    ]);
+  });
+
+  it('parses \\includegraphics and \\graphicspath once, skipping comments and keeping offsets', () => {
+    const text = [
+      '\\graphicspath{{figs/}{img/}} % {old/}',
+      '% \\includegraphics{retired}',
+      '\\includegraphics*[width=0.5\\linewidth] {figs/a.png}',
+      '\\includegraphics{ b }',
+    ].join('\n');
+    const found = findIncludeGraphics(text);
+    expect(found.map((g) => [g.path, g.starred, g.options])).toEqual([
+      ['figs/a.png', true, 'width=0.5\\linewidth'],
+      ['b', false, undefined],
+    ]);
+    expect(text.slice(found[0]!.from, found[0]!.to)).toBe(
+      '\\includegraphics*[width=0.5\\linewidth] {figs/a.png}',
+    );
+    expect(text.slice(found[1]!.pathFrom, found[1]!.pathTo)).toBe('b');
+    expect(parseGraphicsPaths(text)).toEqual(['figs/', 'img/']);
+    expect(parseGraphicsPaths('% \\graphicspath{{old/}}\n')).toEqual([]);
+  });
+
+  it('finds labels in a block after a comment line, at their source offsets', () => {
+    const root = makeTempProject();
+    const body = [
+      '\\begin{figure}',
+      '% alternate layout kept for later',
+      '\\centering',
+      '\\caption{Tide gauge readings.\\label{fig:tides}}',
+      '\\end{figure}',
+    ].join('\n');
+    const source = `\\documentclass{article}\n\\begin{document}\n${body}\n\\end{document}\n`;
+    fs.writeFileSync(path.join(root, 'main.tex'), source);
+    const label = discoverProjectLabels(root, 'main.tex').find((l) => l.key === 'fig:tides');
+    expect(label?.kind).toBe('figure');
+    expect(label!.offset).toBe(source.indexOf('\\label{fig:tides}'));
   });
 });
 

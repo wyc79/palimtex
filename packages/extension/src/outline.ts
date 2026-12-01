@@ -53,9 +53,9 @@ function extractGraphOutline(absRoot: string, rootRelPath: string): OutlineFile[
 
 /**
  * Build an ordered manuscript outline (`\input`/`\include`/`\subfile`/`\import` tree + section headings)
- * for cross-file navigation from the per-file Document View. Resolves the enclosing root `.tex`
- * (including nested manuscript directories inside a workspace root) and falls back gracefully
- * when a folder has multiple standalone roots or no initialized `palimtex/` metadata.
+ * for cross-file navigation from the per-file Document View: the tree of the document the
+ * open file belongs to (core `findRootTexForFile`: configured main or supplement first), else
+ * of the project's root, else of the file alone.
  */
 export function buildManuscriptOutline(
   projectRoot: string,
@@ -67,32 +67,19 @@ export function buildManuscriptOutline(
     : undefined;
 
   let outline: OutlineFile[] = [];
-  try {
-    const { rootTex } = discoverRootTex(absRoot);
-    const candidate = extractGraphOutline(absRoot, rootTex);
-    if (!normCurrent || candidate.some((entry) => entry.relPath === normCurrent)) {
-      outline = candidate;
-    }
-  } catch {
-    // Fall through to file-scoped root discovery below.
-  }
-
-  if (outline.length === 0 && normCurrent) {
-    const absCurrent = path.resolve(absRoot, normCurrent);
-    const resolved = findRootTexForFile(absRoot, absCurrent);
-    if (resolved) {
-      const relRoot = path.posix.normalize(
-        path
-          .relative(absRoot, path.join(resolved.compileRoot, resolved.rootTex))
-          .split(path.sep)
-          .join('/'),
-      );
-      if (relRoot && !relRoot.startsWith('..') && !path.posix.isAbsolute(relRoot)) {
-        outline = extractGraphOutline(absRoot, relRoot);
-      }
+  if (normCurrent) {
+    const relRoot = findRootTexForFile(absRoot, path.resolve(absRoot, normCurrent))?.relPath;
+    if (relRoot && !relRoot.startsWith('..') && !path.posix.isAbsolute(relRoot)) {
+      outline = extractGraphOutline(absRoot, relRoot);
     }
     if (outline.length === 0) {
       outline = extractGraphOutline(absRoot, normCurrent);
+    }
+  } else {
+    try {
+      outline = extractGraphOutline(absRoot, discoverRootTex(absRoot).rootTex);
+    } catch {
+      outline = [];
     }
   }
 
