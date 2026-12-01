@@ -44,6 +44,9 @@ Always start cleanly before proposing anything:
 - Always run `palimtex verify` (plus `--compile` when shadow build verification is requested) before finishing: see [verification.md](references/verification.md).
 - Summarize briefly in plain language what revision IDs/batches and anchored comments were created, without mutating canonical files.
 
+### 4. Submission Packaging (when asked)
+- To produce a submission or resubmission copy (single `.tex`, single bibliography, figures in the venue's format, marked-up copy), package it into a separate folder and never restructure the project. For each figure, take the most native route: regenerate it from its script, export it from its vector source, or convert a raster that has no source. See [submission-packaging.md](references/submission-packaging.md).
+
 ## CLI & JSON Contract Reference
 - Full CLI commands, exit codes, and JSON input schemas: [cli-protocol.md](references/cli-protocol.md).
 - For always-on workspace guardrails in a paper repo's `AGENTS.md`: [assets/AGENTS-template.md](assets/AGENTS-template.md).
