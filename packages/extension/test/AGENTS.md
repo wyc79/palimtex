@@ -18,6 +18,7 @@ Fixtures live in tests/fixtures/ at the repo root (own catalogue); browser webvi
 - `host.test.ts`: buffer registry, event tailing, outline (supplement-only files), source ops to line/column edits, live and external edits judged as on opening (moved, changed, dependent suggestions), dictation commands, and the manifest's commands, keybindings and settings
 - `known-failures.test.ts`: replays user-reported failures catalogued in docs/known-failures.md through the PDF View host on the two-doc-paper fixture, each with variants
 - `pdf-history.test.ts`: PDF View version history, pinning and cleanup, Redline, Proposed PDF auto-refresh, PDF comment records, dictation and bulk actions
+- `pdf-replace.test.ts`: PDF View Replace proposes one suggestion for a resolved selection, or refuses with its own message (build, selection, moved text, overlap, missing file, linked folder)
 - `pdf-overlays.test.ts`: `resolvePdfOverlaysForState` places source, PDF-only and revision pins via SyncTeX
 - `project-initialization.test.ts`: existing projects recognised; setup only after consent; main and supplement question; one consent prompt for concurrent callers
 - `render-folder.test.ts`: one-time render folder setup, moves only after confirmation, continue or cancel an interrupted move, organize, outside folders refused

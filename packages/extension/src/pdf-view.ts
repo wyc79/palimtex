@@ -7,6 +7,7 @@ import {
   type AnchorPdfSelectionOptions,
   type AnchorPdfSelectionResult,
   type EventActor,
+  type HistoricalReplacementRefusal,
   type PalimtexEvent,
   type PdfBuildRecord,
   type PdfBuildSummary,
@@ -43,16 +44,12 @@ import {
   resolveRenderDir,
   projectRenderDir,
   type NativePdfNote,
-  isProposedRevision,
   locatePdfPointInSource,
-  makeOp,
   promoteHighlightToComment,
   proposeRevisions,
   plural,
   pruneStaleRedlineCopies,
-  replacementRangesOverlap,
   readCurrentState,
-  rebaseAnchor,
   reanchorComment,
   rejectRevision,
   reopenComment,
@@ -60,6 +57,7 @@ import {
   resolveComment,
   resolveSourceOffsetsToPdfBoxes,
   setPdfBuildPinned,
+  validateAnchoredReplacement,
   sha256,
   renderPdfAsync,
 } from '@palimtex/core';
@@ -139,6 +137,24 @@ interface ManagedPdfPanel {
     }
   >;
 }
+
+/** PDF View's words for each reason core's replacement check refuses a Replace. */
+const REPLACE_REFUSALS: Record<
+  HistoricalReplacementRefusal,
+  (target: { relPath: string; from: number; to: number }, reason?: string) => string
+> = {
+  build_mismatch: () =>
+    'Replacement does not match the host-resolved high-confidence PDF selection.',
+  outside_project: ({ relPath }) => `Source path escapes the project: ${relPath}`,
+  missing_file: ({ relPath }) => `Source file not found: ${relPath}`,
+  linked_outside: ({ relPath }) => `Source path escapes the project through a link: ${relPath}`,
+  target_changed: () => 'Historical selection changed or no longer has a unique safe target.',
+  text_changed: ({ relPath, from, to }) =>
+    `Target LaTeX changed on disk at ${relPath}:${from}..${to}; re-select and try again.`,
+  overlaps_pending: () =>
+    'This historical selection overlaps a pending revision; create a comment or resolve the existing proposal first.',
+  invalid_op: (_target, reason) => reason ?? 'The replacement is not a valid edit.',
+};
 
 const NO_REDLINE_NOTICE =
   'No pending changes are left, so there is no Redline; showing the Original.';
@@ -1016,90 +1032,30 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
                 'Displayed PDF build changed after this selection was resolved; re-select and try again.',
               );
             }
-            if (
-              resolved.buildId !== msg.buildId ||
-              resolved.sourceSnapshotId !== msg.sourceSnapshotId ||
-              resolved.relPath !== msg.relPath ||
-              resolved.anchor.current.confidence < 0.8
-            ) {
+            if (resolved.relPath !== msg.relPath || resolved.anchor.current.confidence < 0.8) {
+              throw new Error(REPLACE_REFUSALS.build_mismatch(msg));
+            }
+            const checked = validateAnchoredReplacement(entry.projectRoot, {
+              anchor: resolved.anchor,
+              anchoredText: resolved.rawLatex,
+              build: { buildId: resolved.buildId, sourceSnapshotId: resolved.sourceSnapshotId },
+              expectedBuildId: msg.buildId,
+              expectedSourceSnapshotId: msg.sourceSnapshotId,
+              range: { from: msg.from, to: msg.to },
+              expectedOriginal: msg.expectedOriginal,
+              replacement: msg.replacement,
+            });
+            if (!checked.op) {
               throw new Error(
-                'Replacement does not match the host-resolved high-confidence PDF selection.',
+                REPLACE_REFUSALS[checked.refusal ?? 'invalid_op'](msg, checked.reason),
               );
             }
-            const absTex = path.resolve(entry.projectRoot, msg.relPath);
-            const relativeTarget = path.relative(path.resolve(entry.projectRoot), absTex);
-            if (
-              relativeTarget === '..' ||
-              relativeTarget.startsWith(`..${path.sep}`) ||
-              path.isAbsolute(relativeTarget)
-            ) {
-              throw new Error(`Source path escapes the project: ${msg.relPath}`);
-            }
-            if (!fs.existsSync(absTex)) {
-              throw new Error(`Source file not found: ${msg.relPath}`);
-            }
-            const realRoot = fs.realpathSync(entry.projectRoot);
-            const realTarget = fs.realpathSync(absTex);
-            const realRelative = path.relative(realRoot, realTarget);
-            if (
-              realRelative === '..' ||
-              realRelative.startsWith(`..${path.sep}`) ||
-              path.isAbsolute(realRelative)
-            ) {
-              throw new Error(`Source path escapes the project through a link: ${msg.relPath}`);
-            }
-            const sourceText = fs.readFileSync(absTex, 'utf8');
-            const revalidatedAnchor = rebaseAnchor(
-              { ...resolved.anchor, anchorId: 'ANC-PENDING' },
-              sourceText,
-            );
-            if (
-              (revalidatedAnchor.current.status !== 'valid' &&
-                revalidatedAnchor.current.status !== 'rebased') ||
-              revalidatedAnchor.current.confidence < 0.8 ||
-              revalidatedAnchor.current.from !== resolved.from ||
-              revalidatedAnchor.current.to !== resolved.to ||
-              msg.from < resolved.from ||
-              msg.to > resolved.to ||
-              msg.expectedOriginal !==
-                resolved.rawLatex.slice(msg.from - resolved.from, msg.to - resolved.from)
-            ) {
-              throw new Error(
-                'Historical selection changed or no longer has a unique safe target.',
-              );
-            }
-            const liveSlice = sourceText.slice(msg.from, msg.to);
-            if (liveSlice !== msg.expectedOriginal) {
-              throw new Error(
-                `Target LaTeX changed on disk at ${msg.relPath}:${msg.from}..${msg.to}; re-select and try again.`,
-              );
-            }
-            const overlapsPending = [...readCurrentState(entry.projectRoot).revisions.values()]
-              .filter(isProposedRevision)
-              .flatMap((revision) => revision.sourceOps)
-              .some(
-                (op) =>
-                  (process.platform === 'win32'
-                    ? path.resolve(entry.projectRoot, op.relPath).toLowerCase() ===
-                      path.resolve(entry.projectRoot, msg.relPath).toLowerCase()
-                    : path.resolve(entry.projectRoot, op.relPath) ===
-                      path.resolve(entry.projectRoot, msg.relPath)) &&
-                  replacementRangesOverlap(msg.from, msg.to, op.from, op.to),
-              );
-            if (overlapsPending) {
-              throw new Error(
-                'This historical selection overlaps a pending revision; create a comment or resolve the existing proposal first.',
-              );
-            }
-            const opKind =
-              msg.from === msg.to ? 'insert' : msg.replacement.length === 0 ? 'delete' : 'replace';
-            const op = makeOp(sourceText, msg.relPath, msg.from, msg.to, msg.replacement, opKind);
             proposeRevisions(entry.projectRoot, actor, {
               batchName: `PDF Replace in ${path.basename(msg.relPath)}`,
               origin: 'manual_replace',
               revisions: [
                 {
-                  sourceOps: [op],
+                  sourceOps: [checked.op],
                   explanation: msg.explanation?.trim() || 'Deterministic replacement from PDF View',
                 },
               ],

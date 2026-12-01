@@ -24,7 +24,7 @@ import {
   findBlockAtLine,
   normalizePdfSelectionText,
 } from './text-utils.js';
-import { toPosix } from '../util/paths.js';
+import { readFileInsideRoot, toPosix } from '../util/paths.js';
 
 export interface SynctexEditMatch {
   inputPath: string;
@@ -513,17 +513,8 @@ function rebaseSnapshotAnchorToLive(
   opts: AnchorPdfSelectionOptions,
 ): Anchor {
   if (!opts.sourceSnapshotId || !anchor.historical.relPath) return anchor;
-  const livePath = path.join(projectRoot, anchor.historical.relPath);
-  let liveText: string | null = null;
-  if (fs.existsSync(livePath) && fs.statSync(livePath).isFile()) {
-    const realRoot = fs.realpathSync(projectRoot);
-    const realLive = fs.realpathSync(livePath);
-    const relative = path.relative(realRoot, realLive);
-    if (!relative.startsWith('..') && !path.isAbsolute(relative)) {
-      liveText = fs.readFileSync(realLive, 'utf8');
-    }
-  }
-  return rebaseAnchor(anchor, liveText);
+  const live = readFileInsideRoot(projectRoot, anchor.historical.relPath);
+  return rebaseAnchor(anchor, 'text' in live ? live.text : null);
 }
 
 /** The commented PDF as a project-relative path, or absolute when outside the project. */

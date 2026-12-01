@@ -28,7 +28,7 @@ PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/` (
 - `transactions/index.ts`: human acceptance with a WAL journal, crash recovery, asset staging; `acceptRevisions`, `acceptBatch` (the one batch accept for CLI and views), `batchPendingRevisions`, `recoverIncompleteTransaction`, `stageAsset`, `referenceExistingAsset`, `checkUnsavedBuffers`, `TransactionError`
 - `sessions/index.ts`: isolated agent staging copies captured as revision batches; `startSession`, `getSessionStatus`, `captureSession`, `discardSession`, `SessionError`
 - `snapshots/index.ts`: stored source snapshots and build-input inventories; `captureSourceSnapshot`, `getSourceSnapshot`, `readSnapshotSource`, `computeBuildInputInventory`, `computeSourceSnapshotIdentity`
-- `history/index.ts`: history search and agent context bundles; `searchHistory`, `getHistoryItem`, `buildContextBundle`, `getHistoricalSourceContext`, `validateHistoricalReplacement`, `wrapUntrustedData`, `extractKeywords`
+- `history/index.ts`: history search and agent context bundles; `searchHistory`, `getHistoryItem`, `buildContextBundle`, `getHistoricalSourceContext`, `validateAnchoredReplacement` (the one check of a replacement made on an older PDF; PDF View calls it), `validateHistoricalReplacement` (the same for a stored comment), `wrapUntrustedData`, `extractKeywords`
 - `latex/commands.ts`: pure (browser-safe) LaTeX and BibTeX parsing, formatting, search; the one balanced-delimiter scanner `findBalanced`, `findIncludeGraphics`, `parseGraphicsPaths`, `parseBibtexEntries`, `parseCitationCommand`, `formatCitationCommand`, `parseReferenceCommand`, `formatReferenceCommand`, `formatCitationDisplay`, `searchBibEntries`, `searchLabelEntries`, `skipWs`
 - `latex/index.ts`: project-wide bibliography, label and package index; `buildLatexProjectIndex`, `discoverProjectBibliography`, `discoverProjectLabels`, `detectLatexPackages`, `graphicsTargetMatches`
 - `latex/connect-bib.ts`: `connectBibliographyFiles` (proposes the bibliography command edit, records bib files on a root)
@@ -38,7 +38,7 @@ PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/` (
 - `util/sha256-pure.ts`: `sha256Pure`, SHA-256 without Node built-ins, for browser-safe code
 - `util/canonical-json.ts`: `canonicalJson` (sorted-key JSON for hashing)
 - `util/atomic-file.ts`: the one atomic writer, `writeFileAtomicSync` (temp file, fsync, rename with Windows retry), plus `renameWithWindowsRetrySync`, `sleepSync`
-- `util/paths.ts`: the shared path helpers; `toPosix`, `isContained`, `fromProjectRel`, `resolveInsideRoot` (symlink-safe, caller supplies the error), `stagedAssetPath`
+- `util/paths.ts`: the shared path helpers; `toPosix`, `isContained`, `fromProjectRel`, `resolveInsideRoot` (symlink-safe, caller supplies the error), `readFileInsideRoot` (reads a project file, or says why not), `stagedAssetPath`
 - `util/format.ts`: browser-safe text for people, also used by the CLI, extension and webviews; `formatBytes`, `plural`, `errorMessage`
 
 ## Depends on / used by
