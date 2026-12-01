@@ -29,9 +29,11 @@ import {
   clampRegionRect,
   computePdfTextRangeFromPoints,
   extractSelectedPdfRegion,
+  findNearbyPdfText,
   isPointNearRects,
   makePointAnchorRect,
   pdfPtPointToViewportPx,
+  pickRightClickSelection,
   pdfPtRectToViewportPx,
   resizeRegionRectFromHandle,
   viewportPxPointToPdfPt,
@@ -57,6 +59,8 @@ interface PendingSelectionState {
   isRegionSelection: boolean;
   isPointSelection?: boolean;
   point?: { x: number; y: number };
+  /** Text near a point or inside an empty box, e.g. a figure's legend or caption. */
+  nearbyText?: string;
   requestId: string;
   resolved?: {
     status: AnchorStatus;
@@ -139,6 +143,10 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   let pendingSelection: PendingSelectionState | null = null;
   let draggingHandle: DraggingHandleState | null = null;
   let isPointerSelecting = false;
+  /** Where a plain (non-Shift) drag started, so a drag over a figure can become a box. */
+  let plainDragStart: { x: number; y: number } | null = null;
+  /** The last text selection or box, reused by a right-click inside it (P12). */
+  let lastSelection: Omit<PendingSelectionState, 'requestId' | 'resolved'> | null = null;
   let reqCounter = 0;
 
   // Build shell DOM
@@ -678,12 +686,30 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     renderPageOverlays();
   }
 
+  /** Open the comment popover for a drawn box, keeping its text or the text around it. */
+  function showRegionPopover(ev: MouseEvent, ptBox: PdfRect, page: number): void {
+    const pageState = renderedPages.get(page);
+    if (!pageState) return;
+    const extracted = extractSelectedPdfRegion(pageState.textItems, pageState.pageWidthPt, [ptBox]);
+    const nearbyText = extracted.text
+      ? ''
+      : findNearbyPdfText(pageState.textItems, pageState.pageWidthPt, ptBox);
+    showPopover(ev.clientX, ev.clientY, {
+      page,
+      rects: [ptBox],
+      ...(extracted.text ? { selectedText: extracted.text } : {}),
+      ...(nearbyText ? { nearbyText } : {}),
+      isRegionSelection: true,
+    });
+  }
+
   function showPopover(
     clientX: number,
     clientY: number,
     sel: Omit<PendingSelectionState, 'requestId' | 'resolved'>,
   ): void {
     hideContextMenu();
+    if (!sel.isPointSelection) lastSelection = { ...sel };
     pendingSelection = {
       ...sel,
       requestId: '',
@@ -743,6 +769,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       isRegionSelection: pendingSelection.isRegionSelection,
       ...(pendingSelection.isPointSelection ? { isPointSelection: true } : {}),
       ...(pendingSelection.point ? { point: pendingSelection.point } : {}),
+      ...(pendingSelection.nearbyText ? { nearbyText: pendingSelection.nearbyText } : {}),
       body,
     });
     hidePopover();
@@ -1429,7 +1456,12 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         isPointerSelecting = true;
 
         const useRegion = currentTool === 'region' || ev.shiftKey;
-        if (!useRegion) return;
+        if (!useRegion) {
+          const startRect = wrap.getBoundingClientRect();
+          plainDragStart = { x: ev.clientX - startRect.left, y: ev.clientY - startRect.top };
+          return;
+        }
+        plainDragStart = null;
         ev.preventDefault();
         window.getSelection()?.removeAllRanges();
         const rect = wrap.getBoundingClientRect();
@@ -1477,25 +1509,40 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
             pageState.pageWidthPt,
             pageState.pageHeightPt,
           );
-          if (ptBox) {
-            const extracted = extractSelectedPdfRegion(pageState.textItems, pageState.pageWidthPt, [
-              ptBox,
-            ]);
-            showPopover(ev.clientX, ev.clientY, {
-              page: pageNo,
-              rects: [ptBox],
-              ...(extracted.text ? { selectedText: extracted.text } : {}),
-              isRegionSelection: true,
-            });
-          }
+          if (ptBox) showRegionPopover(ev, ptBox, pageNo);
           return;
         }
 
         if (!wasSelecting) return;
 
+        // A plain drag that selects no text (e.g. across a figure) becomes a box (P12).
+        const dragStartPx = plainDragStart;
+        plainDragStart = null;
+        const showDragRegion = (): void => {
+          if (!dragStartPx) return;
+          const rect = wrap.getBoundingClientRect();
+          const curX = ev.clientX - rect.left;
+          const curY = ev.clientY - rect.top;
+          const ptBox = clampRegionRect(
+            viewportPxRectToPdfPt(
+              {
+                x: Math.min(dragStartPx.x, curX),
+                y: Math.min(dragStartPx.y, curY),
+                w: Math.abs(curX - dragStartPx.x),
+                h: Math.abs(curY - dragStartPx.y),
+              },
+              pageState.scale,
+            ),
+            pageState.pageWidthPt,
+            pageState.pageHeightPt,
+          );
+          if (ptBox) showRegionPopover(ev, ptBox, pageNo);
+        };
+
         // Standard column-aware text selection on mouseup (popover opens only on release)
         const sel = window.getSelection();
         if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+          showDragRegion();
           return;
         }
         const range = sel.getRangeAt(0);
@@ -1535,6 +1582,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
             selectedText: extracted.text,
             isRegionSelection: false,
           });
+        } else {
+          showDragRegion();
         }
       });
 
@@ -1593,12 +1642,29 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           }
         }
 
+        // The popover's focus clears the browser selection: reuse the last one (P12).
+        const reused = pickRightClickSelection({
+          page: pageNo,
+          point: clickPt,
+          last: lastSelection,
+        });
+        if (reused) {
+          openContextMenu(ev.clientX, ev.clientY, reused);
+          return;
+        }
+        const pointRect = makePointAnchorRect(
+          clickPt,
+          pageState.pageWidthPt,
+          pageState.pageHeightPt,
+        );
+        const nearbyText = findNearbyPdfText(pageState.textItems, pageState.pageWidthPt, pointRect);
         openContextMenu(ev.clientX, ev.clientY, {
           page: pageNo,
-          rects: [makePointAnchorRect(clickPt, pageState.pageWidthPt, pageState.pageHeightPt)],
+          rects: [pointRect],
           isRegionSelection: false,
           isPointSelection: true,
           point: clickPt,
+          ...(nearbyText ? { nearbyText } : {}),
         });
       });
 

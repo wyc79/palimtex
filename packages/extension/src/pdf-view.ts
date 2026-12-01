@@ -1024,6 +1024,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               isRegionSelection: msg.isRegionSelection,
               isPointSelection: msg.isPointSelection,
               point: msg.point,
+              ...(msg.nearbyText ? { nearbyText: msg.nearbyText } : {}),
               pdfBuildHash: entry.pdfBuildHash,
               buildId: entry.buildId,
               sourceSnapshotId: entry.sourceSnapshotId,

@@ -170,6 +170,7 @@ export type PdfWebviewToHostMessage =
       isRegionSelection: boolean;
       isPointSelection?: boolean;
       point?: { x: number; y: number };
+      nearbyText?: string;
       body: string;
     }
   | {

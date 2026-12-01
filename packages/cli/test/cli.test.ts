@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { PDFArray, PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import {
+  anchorPdfSelectionToSource,
   captureSourceSnapshot,
   createComment,
   initProject,
@@ -219,6 +220,70 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
       rootTex: 'missing.tex',
       rootTexExists: false,
     });
+  });
+
+  it('lists PDF comments by PDF and page with a location summary (P15)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-pdf-list-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(
+      path.join(dir, 'main.tex'),
+      '\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n',
+    );
+    initProject(dir, { rootTex: 'main.tex' });
+    const pdfPath = path.join(dir, 'rendered_supplementary', 'supp.pdf');
+    fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
+    fs.writeFileSync(pdfPath, '%PDF-1.4\n% external\ntrailer\n<<>>\n%%EOF\n');
+    const { anchor } = anchorPdfSelectionToSource({
+      projectRoot: dir,
+      pdfPath,
+      page: 5,
+      rects: [{ x: 182.4, y: 245.2, w: 12, h: 12 }],
+      isPointSelection: true,
+      point: { x: 188.4, y: 251.2 },
+      nearbyText: 'Figure S5 legend',
+      pdfBuildHash: sha256(fs.readFileSync(pdfPath)),
+    });
+    const comment = createComment(
+      dir,
+      { kind: 'human', name: 'reader' },
+      {
+        body: 'Legend overlaps the plot.',
+        anchor: { kind: 'prebuilt', anchor: { ...anchor, anchorId: 'ANC-PENDING' } },
+      },
+    );
+
+    const listed = runCli([
+      '--project',
+      dir,
+      'comments',
+      'list',
+      '--pdf',
+      'rendered_supplementary/supp.pdf',
+      '--page',
+      '5',
+    ]);
+    expect(listed.status).toBe(0);
+    const items = (listed.json.data as { comments: Array<Record<string, unknown>> }).comments;
+    expect(items.map((item) => item.commentId)).toEqual([comment.commentId]);
+    expect(items[0]!.location).toMatchObject({
+      reliability: 'pdf_only',
+      pdf: {
+        relPath: 'rendered_supplementary/supp.pdf',
+        page: 5,
+        kind: 'point',
+        nearbyText: 'Figure S5 legend',
+        buildAssociation: 'untracked',
+      },
+    });
+    for (const filter of [
+      ['--pdf', 'other.pdf'],
+      ['--page', '4'],
+    ]) {
+      const none = runCli(['--project', dir, 'comments', 'list', ...filter]);
+      expect((none.json.data as { comments: unknown[] }).comments).toEqual([]);
+    }
+    const got = runCli(['--project', dir, 'comments', 'get', comment.commentId]);
+    expect((got.json.data as { location: unknown }).location).toEqual(items[0]!.location);
   });
 
   it('returns exit code 4 (PROJECT_NOT_FOUND) outside an initialized project', () => {

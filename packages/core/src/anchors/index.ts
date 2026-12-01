@@ -21,17 +21,30 @@ export interface AnchorHistoricalPdf {
   sourceSnapshotId?: string;
   buildPublishedAt?: string;
   createdAt?: string;
+  /** Confidence of the PDF → source mapping (0 when nothing in the source was matched). */
   mappingConfidence?: number;
-  buildAssociation?: 'exact' | 'hash_unique' | 'legacy_unknown';
+  /**
+   * How the PDF relates to a recorded PalimTeX build: `exact` (viewer knew the build),
+   * `hash_unique` (matched one build by hash), `untracked` (no build has this PDF, e.g. a
+   * PDF rendered elsewhere), or `legacy_unknown` (older records, or several matches).
+   */
+  buildAssociation?: 'exact' | 'hash_unique' | 'untracked' | 'legacy_unknown';
+  /** The PDF the comment was made on: project-relative, or absolute outside the project. */
+  pdfRelPath?: string;
   selectedText?: string;
+  /** Text near a point or inside an empty region (e.g. a figure's legend or caption). */
+  nearbyText?: string;
   point?: { x: number; y: number };
   isPoint?: boolean;
+  /** A drawn box rather than a text selection. */
+  isRegion?: boolean;
 }
 
 export interface AnchorCurrentPdf {
   page: number;
   rects: PdfRect[];
   pdfBuildHash?: string;
+  pdfRelPath?: string;
   point?: { x: number; y: number };
   isPoint?: boolean;
 }
@@ -184,6 +197,17 @@ export function createPdfOnlyAnchor(
   return base;
 }
 
+function currentPdfOf(pdf: AnchorHistoricalPdf): AnchorCurrentPdf {
+  return {
+    page: pdf.page,
+    rects: pdf.rects,
+    pdfBuildHash: pdf.pdfBuildHash,
+    ...(pdf.pdfRelPath ? { pdfRelPath: pdf.pdfRelPath } : {}),
+    ...(pdf.point ? { point: pdf.point } : {}),
+    ...(pdf.isPoint ? { isPoint: true } : {}),
+  };
+}
+
 export function createPdfAnchor(
   anchorId: string,
   kind: 'pdf_region' | 'pdf_only',
@@ -198,14 +222,9 @@ export function createPdfAnchor(
       historical: { pdf: historicalPdf },
       current: {
         status: 'pdf_only',
-        confidence: 1.0,
-        pdf: {
-          page: pdf.page,
-          rects: pdf.rects,
-          pdfBuildHash: pdf.pdfBuildHash,
-          ...(pdf.point ? { point: pdf.point } : {}),
-          ...(pdf.isPoint ? { isPoint: true } : {}),
-        },
+        // Same meaning as mappingConfidence: nothing in the source is matched.
+        confidence: historicalPdf.mappingConfidence,
+        pdf: currentPdfOf(pdf),
       },
     };
   }
@@ -226,13 +245,7 @@ export function createPdfAnchor(
     },
     current: {
       ...base.current,
-      pdf: {
-        page: pdf.page,
-        rects: pdf.rects,
-        pdfBuildHash: pdf.pdfBuildHash,
-        ...(pdf.point ? { point: pdf.point } : {}),
-        ...(pdf.isPoint ? { isPoint: true } : {}),
-      },
+      pdf: currentPdfOf(pdf),
     },
   };
 }
@@ -314,4 +327,75 @@ export function rebaseAnchor(anchor: Anchor, liveText: string | null): Anchor {
       candidateCount: 0,
     },
   };
+}
+
+/**
+ * Older PDF-only records stored `current.confidence: 1` next to `mappingConfidence: 0`.
+ * Read them with the single meaning used now (confidence of the source mapping).
+ */
+export function normalizeLegacyAnchor(anchor: Anchor): Anchor {
+  if (anchor.kind !== 'pdf_only' || anchor.current.status !== 'pdf_only') return anchor;
+  const confidence = anchor.historical.pdf?.mappingConfidence ?? 0;
+  if (anchor.current.confidence === confidence) return anchor;
+  return { ...anchor, current: { ...anchor.current, confidence } };
+}
+
+export type AnchorReliability =
+  'exact' | 'mapped' | 'rebased' | 'ambiguous' | 'pdf_only' | 'orphaned' | 'deleted';
+
+/** A compact answer to "where does this comment point?", for agents and lists. */
+export interface AnchorLocation {
+  reliability: AnchorReliability;
+  confidence: number;
+  source?: { relPath: string; from?: number; to?: number; quote?: string };
+  pdf?: {
+    relPath?: string;
+    page: number;
+    kind: 'text' | 'region' | 'point';
+    quote?: string;
+    nearbyText?: string;
+    buildId?: string;
+    buildAssociation?: AnchorHistoricalPdf['buildAssociation'];
+    rects: PdfRect[];
+  };
+}
+
+export function describeAnchorLocation(anchor: Anchor): AnchorLocation {
+  const { current, historical } = anchor;
+  const reliability: AnchorReliability =
+    current.status === 'valid'
+      ? current.confidence >= 0.999
+        ? 'exact'
+        : 'mapped'
+      : current.status;
+  const location: AnchorLocation = { reliability, confidence: current.confidence };
+  const relPath = current.relPath ?? historical.relPath;
+  if (anchor.kind !== 'pdf_only' && relPath) {
+    const from = current.from ?? historical.from;
+    const to = current.to ?? historical.to;
+    const quote = current.quote ?? historical.quote;
+    location.source = {
+      relPath,
+      ...(from !== undefined ? { from } : {}),
+      ...(to !== undefined ? { to } : {}),
+      ...(quote ? { quote } : {}),
+    };
+  }
+  const hp = historical.pdf;
+  const pdf = current.pdf ?? hp;
+  if (pdf) {
+    const kind = pdf.isPoint ? 'point' : hp?.isRegion || !hp?.selectedText ? 'region' : 'text';
+    const pdfRelPath = current.pdf?.pdfRelPath ?? hp?.pdfRelPath;
+    location.pdf = {
+      ...(pdfRelPath ? { relPath: pdfRelPath } : {}),
+      page: pdf.page,
+      kind,
+      ...(hp?.selectedText ? { quote: hp.selectedText } : {}),
+      ...(hp?.nearbyText ? { nearbyText: hp.nearbyText } : {}),
+      ...(hp?.buildId ? { buildId: hp.buildId } : {}),
+      ...(hp?.buildAssociation ? { buildAssociation: hp.buildAssociation } : {}),
+      rects: pdf.rects,
+    };
+  }
+  return location;
 }

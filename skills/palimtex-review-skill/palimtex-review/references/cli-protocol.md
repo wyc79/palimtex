@@ -9,8 +9,9 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
   - `palimtex round list`
   - `palimtex round start --name "Round N"`
 - **Comments (Read + Agent-Anchored Commenting):**
-  - `palimtex comments list --open`
+  - `palimtex comments list --open` (filter PDF comments with `--pdf <path> [--page <n>]`)
   - `palimtex comments get <commentId>`
+  - Every listed or fetched comment carries a computed `location`: `reliability` (`exact`, `mapped`, `rebased`, `ambiguous`, `pdf_only`, `orphaned`, `deleted`), `confidence` (of the source mapping), `source` (`relPath`, `from`, `to`, `quote`) when mapped, and `pdf` (`relPath` of the commented PDF, `page`, `kind` = `text`/`region`/`point`, `quote`, `nearbyText` such as a figure's legend, `buildId`, `buildAssociation` = `exact`/`hash_unique`/`untracked`/`legacy_unknown`, `rects`). Use `location.pdf.relPath` to open the right PDF; `untracked` means a PDF PalimTeX did not build.
   - `palimtex comments add --file <relPath> --quote "<unique quote>" --body "..." --author <agent> --actor-kind agent`
   - `palimtex comments reply <commentId> --body "..." [--needs-clarification] --actor-kind agent --author <agent>`
 - **History & Progressive Context:**

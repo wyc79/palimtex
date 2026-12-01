@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { Anchor } from '../anchors/index.js';
+import { type Anchor, normalizeLegacyAnchor } from '../anchors/index.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import type { PdfBuildRecord, PdfBuildReservation, PdfBuildStream } from '../pdf/builds.js';
 import type {
@@ -672,6 +672,7 @@ const REDUCERS: Record<string, Reducer> = {
 
     const comment: Comment = {
       ...raw,
+      ...(raw.anchor ? { anchor: normalizeLegacyAnchor(raw.anchor) } : {}),
       replies: [...(raw.replies ?? [])],
       linkedRevisionIds: [...(raw.linkedRevisionIds ?? [])],
       conflictsWithCommentIds: [...(raw.conflictsWithCommentIds ?? [])],
@@ -753,7 +754,11 @@ const REDUCERS: Record<string, Reducer> = {
     }
     const comment = state.comments.get(commentId);
     if (!comment) return;
-    comment.anchor = { ...comment.anchor, kind: rawAnchor.kind, current: rawAnchor.current };
+    comment.anchor = normalizeLegacyAnchor({
+      ...comment.anchor,
+      kind: rawAnchor.kind,
+      current: rawAnchor.current,
+    });
     comment.updatedAt = event.at;
     state.anchors.set(comment.anchor.anchorId, comment.anchor);
   },

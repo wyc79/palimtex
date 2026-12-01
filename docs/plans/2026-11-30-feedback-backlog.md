@@ -16,7 +16,7 @@ Every cause below was checked against the code on `main` at `d30f55b`, and P4 al
 |---|---|---|---|---|
 | A | Stop the Proposed rebuild loop | P4 (host side) | S–M | **Done** (`m5/proposed-refresh-loop`). It had filled the archive with 40 identical Proposed builds in about 5 minutes (56 MB on Drive). |
 | B | Quick fixes | #3, #2 (native find), P6, P7+P8, P10 | S each | **Done** (`m5/quick-fixes`). |
-| I | PDF comment records an agent can use | P12–P16 | S–M | An agent working through PDF comments had to recover targets and PDFs by hand. Do it together with G. |
+| I | PDF comment records an agent can use | P12–P16 | S–M | **Done** (`m5/pdf-comment-records`). |
 | G | Comment parity in PDF View | #10, #12, #13, #14 | S each | Document View already has most of these. PDF View lacks dictation, edit, zoom shortcuts and two-way navigation. |
 | C | Main and supplementary documents (roots) | M1–M4, #9, P5, #7, #8 | L overall | Foundation for setup, connecting `.bib` files, the latest-only mode, and checks across documents. |
 | D | Session capture | P9, P3, P11 (P10 in B) | M | Faster sessions on Drive, and captures you can review card by card. |
@@ -228,6 +228,20 @@ The rest of C builds on M1, which needs a roots list in the config. Today the co
   - **PDFs inside a project.** Whether a PDF inside a project that isn't a build (a reference paper in the repo) also uses reader mode, or offers both reader mode and project comments.
 
 ## I. PDF comment records an agent can use
+
+**Done** (`m5/pdf-comment-records`):
+
+- **P12:**
+  - A plain drag that selects no text becomes a box.
+  - A right-click inside the last selection or box reuses it (`pickRightClickSelection`).
+  - Checked in headless Chrome against the bundled viewer and a generated PDF: a drag across a figure, a right-click inside it, a right-click elsewhere, and **Find…**.
+- **P13:** points and empty boxes store `nearbyText` (`findNearbyPdfText`: text within 36 pt, else the closest line, capped at 200 characters).
+- **P14:**
+  - PDF anchors store `pdfRelPath`.
+  - Without a viewer build ID, a unique hash match records `buildId` with `hash_unique`.
+  - With no match, the anchor records `untracked`. PDF annotation import records the imported PDF's path the same way.
+- **P15:** `comments list` and `comments get` add a computed `location` (`describeAnchorLocation`). `comments list` also takes `--pdf <path>` and `--page <n>`. The skill CLI reference documents both.
+- **P16:** PDF-only anchors use `confidence` = `mappingConfidence` (0). Older records are normalized during projection (`normalizeLegacyAnchor`).
 
 Checked against comments on the affected project.
 - C-013 (`C-yuanchenwang-013`) is a point comment about an image legend.

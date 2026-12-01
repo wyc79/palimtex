@@ -28,6 +28,7 @@ import {
   checkUnsavedBuffers,
   completeRound,
   consolidateNestedPalimtex,
+  describeAnchorLocation,
   discoverRootTex,
   createComment,
   detectOverlappingComments,
@@ -115,6 +116,13 @@ interface ProposalFileJson {
     verificationFindings?: string[];
     retainedBuildIds?: string[];
   }>;
+}
+
+/** A PDF path as comments record it: project-relative, or absolute outside the project. */
+function normalizePdfFilter(root: string, value: string): string {
+  const abs = path.resolve(root, value);
+  const rel = path.relative(root, abs);
+  return rel.startsWith('..') || path.isAbsolute(rel) ? abs : rel.split(path.sep).join('/');
 }
 
 function resolveProjectRoot(projectOpt?: string): string {
@@ -485,6 +493,8 @@ export function createProgram(): Command {
     .option('--include-highlights', 'Include PDF reading highlights alongside comments')
     .option('--round <id>', 'Filter by round ID')
     .option('--file <path>', 'Filter by project-relative file path')
+    .option('--pdf <path>', 'Filter PDF comments by the PDF they were made on')
+    .option('--page <n>', 'Filter PDF comments by page number')
     .action(
       (opts: {
         open?: boolean;
@@ -492,6 +502,8 @@ export function createProgram(): Command {
         includeHighlights?: boolean;
         round?: string;
         file?: string;
+        pdf?: string;
+        page?: string;
       }) =>
         runAction(() => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
@@ -512,7 +524,16 @@ export function createProgram(): Command {
           if (opts.file) {
             list = list.filter((c) => c.anchor.historical.relPath === opts.file);
           }
-          return { comments: list };
+          let located = list.map((c) => ({ ...c, location: describeAnchorLocation(c.anchor) }));
+          if (opts.pdf) {
+            const wanted = normalizePdfFilter(root, opts.pdf);
+            located = located.filter((c) => c.location.pdf?.relPath === wanted);
+          }
+          if (opts.page) {
+            const page = Number(opts.page);
+            located = located.filter((c) => c.location.pdf?.page === page);
+          }
+          return { comments: located };
         }),
     );
 
@@ -527,7 +548,7 @@ export function createProgram(): Command {
         if (!comment) {
           throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${id}`);
         }
-        return comment;
+        return { ...comment, location: describeAnchorLocation(comment.anchor) };
       }),
     );
 
