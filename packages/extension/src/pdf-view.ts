@@ -58,6 +58,7 @@ import {
   setPdfBuildPinned,
   sha256,
   renderPdfAsync,
+  formatBytes,
 } from '@palimtex/core';
 import type {
   PdfHistoryBuild,
@@ -150,12 +151,6 @@ const MODE_LABEL: Record<PdfMode, string> = {
 
 function projectFile(projectRoot: string, relPath: string): string {
   return path.join(projectRoot, ...relPath.split('/'));
-}
-
-function formatBytes(bytes: number): string {
-  return bytes >= 1024 * 1024
-    ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-    : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
 function toHistoryBuild(summary: PdfBuildSummary): PdfHistoryBuild {

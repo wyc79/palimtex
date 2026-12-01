@@ -1,4 +1,5 @@
 export { stripComments } from './project/strip-comments.js';
+export { formatBytes } from './util/format.js';
 export {
   ANCHOR_CONFIDENCE_THRESHOLD,
   MAX_LINE_HEIGHT_PT,
@@ -61,6 +62,7 @@ export function isActionableComment(c: {
 export {
   formatCitationCommand,
   formatCitationDisplay,
+  skipWs,
   formatReferenceCommand,
   parseBibtexEntries,
   parseCitationCommand,

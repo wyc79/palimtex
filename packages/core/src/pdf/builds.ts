@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import { type ProjectedState, projectState, readEvents } from '../events/index.js';
 import type { BuildInputEntry } from '../snapshots/index.js';
+import { toPosix } from '../util/paths.js';
 
 export type PdfBuildType = 'canonical' | 'proposed' | 'redline';
 
@@ -65,12 +66,13 @@ export interface ListPdfBuildsFilter {
   buildType?: PdfBuildType;
 }
 
-function toPosix(value: string): string {
-  return value.split(path.sep).join('/').replace(/^\.\//, '');
+/** A project-relative POSIX path without a leading ./ */
+function toPosixRel(value: string): string {
+  return toPosix(value).replace(/^\.\//, '');
 }
 
 export function pdfBuildStreamKey(rootTex: string, buildType: PdfBuildType): string {
-  return `${toPosix(path.normalize(rootTex))}::${buildType}`;
+  return `${toPosixRel(path.normalize(rootTex))}::${buildType}`;
 }
 
 export function listPdfBuilds(root: string, filter: ListPdfBuildsFilter = {}): PdfBuildRecord[] {
@@ -87,7 +89,7 @@ export function selectPdfBuilds(
       (build) =>
         (!filter.projectId || build.projectId === filter.projectId) &&
         (!filter.rootTex ||
-          (build.projectRootTex ?? build.rootTex) === toPosix(path.normalize(filter.rootTex))) &&
+          (build.projectRootTex ?? build.rootTex) === toPosixRel(path.normalize(filter.rootTex))) &&
         (!filter.buildType || build.buildType === filter.buildType),
     )
     .sort(

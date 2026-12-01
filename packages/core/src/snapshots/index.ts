@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { buildTexGraph, discoverRootTex } from '../project/index.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
+import { isContained, toPosix } from '../util/paths.js';
 
 const SNAPSHOT_SCHEMA_VERSION = 1;
 const NAVIGABLE_EXTENSIONS = new Set([
@@ -126,10 +127,6 @@ interface BufferedInput extends BuildInputEntry {
   data: Buffer;
 }
 
-function toPosix(value: string): string {
-  return value.split(path.sep).join('/');
-}
-
 function normalizeRelativePath(value: string): string | null {
   const normalized = toPosix(path.normalize(value)).replace(/^\.\//, '');
   if (
@@ -141,14 +138,6 @@ function normalizeRelativePath(value: string): string | null {
     return null;
   }
   return normalized;
-}
-
-function isContained(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate);
-  return (
-    relative === '' ||
-    (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))
-  );
 }
 
 function logicalPathForInput(compileRoot: string, absolutePath: string, rawPath: string): string {

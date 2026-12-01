@@ -35,7 +35,7 @@ import {
   renderStemForRoot,
 } from './render-folder.js';
 import { sha256 } from '../util/hash.js';
-import { renameWithWindowsRetrySync } from '../util/atomic-file.js';
+import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
 import {
   type PdfBuildRecord,
   type PdfBuildReservation,
@@ -45,6 +45,7 @@ import {
   pdfBuildStreamKey,
   selectPdfBuilds,
 } from './builds.js';
+import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
 
 const ARCHIVE_SCHEMA_VERSION = 1;
 
@@ -193,24 +194,8 @@ interface PublicationJournal {
   renderedPdfRelPath?: string;
 }
 
-function toPosix(value: string): string {
-  return value.split(path.sep).join('/');
-}
-
-function fromProjectRel(root: string, relPath: string): string {
-  return path.join(root, ...relPath.split('/'));
-}
-
 function projectRelative(root: string, absolutePath: string): string {
   return toPosix(path.relative(root, absolutePath));
-}
-
-function isContained(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate);
-  return (
-    relative === '' ||
-    (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))
-  );
 }
 
 function normalizeCompileRootRelPath(root: string, value = '.'): string {
@@ -221,28 +206,6 @@ function normalizeCompileRootRelPath(root: string, value = '.'): string {
   }
   const relative = projectRelative(root, resolved);
   return relative || '.';
-}
-
-function writeAtomic(targetPath: string, data: string): void {
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  const tempPath = `${targetPath}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`;
-  const fd = fs.openSync(tempPath, 'wx');
-  try {
-    fs.writeSync(fd, data, undefined, 'utf8');
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-  try {
-    renameWithWindowsRetrySync(tempPath, targetPath);
-  } catch (error) {
-    try {
-      fs.rmSync(tempPath, { force: true });
-    } catch {
-      // Preserve the atomic rename failure.
-    }
-    throw error;
-  }
 }
 
 function archiveRoot(root: string): string {
@@ -300,7 +263,7 @@ function pointerForBuild(root: string, build: PdfBuildRecord): PdfBuildPointer {
 
 function writePointer(root: string, build: PdfBuildRecord): PdfBuildPointer {
   const pointer = pointerForBuild(root, build);
-  writeAtomic(
+  writeFileAtomicSync(
     fromProjectRel(root, pointer.pointerRelPath),
     `${JSON.stringify(pointer, null, 2)}\n`,
   );
@@ -331,7 +294,7 @@ export function readPdfBuildPointer(
 }
 
 function writeJournal(root: string, journal: PublicationJournal): void {
-  writeAtomic(journalPath(root), `${JSON.stringify(journal, null, 2)}\n`);
+  writeFileAtomicSync(journalPath(root), `${JSON.stringify(journal, null, 2)}\n`);
 }
 
 function reserveBuild(
@@ -918,7 +881,7 @@ function readViewerLeases(root: string): ViewerLease[] {
 }
 
 function writeViewerLease(root: string, lease: ViewerLease): void {
-  writeAtomic(viewerLeasePath(root, lease.leaseId), `${JSON.stringify(lease, null, 2)}\n`);
+  writeFileAtomicSync(viewerLeasePath(root, lease.leaseId), `${JSON.stringify(lease, null, 2)}\n`);
 }
 
 export function acquireViewerLease(
@@ -1024,7 +987,7 @@ export function updatePdfArchiveSettings(
       if (!Number.isInteger(next.dailyCanonicalDays) || next.dailyCanonicalDays < 0) {
         throw new Error('dailyCanonicalDays must be a non-negative integer');
       }
-      writeAtomic(
+      writeFileAtomicSync(
         path.join(absRoot, 'palimtex', 'config.json'),
         `${JSON.stringify({ ...config, retention: next }, null, 2)}\n`,
       );

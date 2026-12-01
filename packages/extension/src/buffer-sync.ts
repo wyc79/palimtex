@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { sha256 } from '@palimtex/core';
+import { sha256, toPosix } from '@palimtex/core';
 
 export interface EditorBufferEntry {
   isDirty: boolean;
@@ -11,10 +11,6 @@ export interface EditorBufferEntry {
 
 export interface EditorBuffersFile {
   buffers: Record<string, EditorBufferEntry>;
-}
-
-function toPosix(p: string): string {
-  return p.split(path.sep).join('/');
 }
 
 /**

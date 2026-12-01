@@ -36,6 +36,10 @@ import type {
   Revision,
   RevisionBatch,
 } from './types.js';
+import { resolveInsideRoot as resolveInside, stagedAssetPath, toPosix } from '../util/paths.js';
+
+const resolveInsideRoot = (root: string, relPath: string) =>
+  resolveInside(root, relPath, (message) => new ReviewError('PATH_OUTSIDE_ROOT', message));
 
 export { isActionableComment, isHighlightComment };
 
@@ -71,34 +75,6 @@ export class ReviewError extends Error {
     this.code = code;
     this.exitCode = exitCode;
   }
-}
-
-function resolveInsideRoot(root: string, relPath: string): string {
-  const absRoot = path.resolve(root);
-  const absTarget = path.resolve(absRoot, relPath);
-  const rel = path.relative(absRoot, absTarget);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new ReviewError('PATH_OUTSIDE_ROOT', `Path escapes project root: ${relPath}`);
-  }
-  if (fs.existsSync(absTarget)) {
-    const realRoot = fs.realpathSync(absRoot);
-    const realTarget = fs.realpathSync(absTarget);
-    const realRel = path.relative(realRoot, realTarget);
-    if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
-      throw new ReviewError('PATH_OUTSIDE_ROOT', `Path escapes project root: ${relPath}`);
-    }
-  }
-  return absTarget;
-}
-
-function resolveInsideStagingAssets(root: string, stagedRelPath: string): string | null {
-  const stagingRoot = path.resolve(root, 'palimtex', 'staging', 'assets');
-  const absTarget = path.resolve(root, stagedRelPath);
-  const rel = path.relative(stagingRoot, absTarget);
-  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
-    return null;
-  }
-  return absTarget;
 }
 
 export function readCurrentState(root: string): ProjectedState {
@@ -782,7 +758,7 @@ function planDiskCheck(
   state: ProjectedState,
   opts: { relPaths?: readonly string[] },
 ): { drafts: EventDraft[]; result: RevisionDiskCheck } {
-  const wanted = opts.relPaths ? new Set(opts.relPaths.map(toPosixPath)) : undefined;
+  const wanted = opts.relPaths ? new Set(opts.relPaths.map(toPosix)) : undefined;
   const texts = new Map<string, string | undefined>();
   const textOf = (relPath: string) => {
     if (!texts.has(relPath)) {
@@ -795,7 +771,7 @@ function planDiskCheck(
   const result: RevisionDiskCheck = { rebasedRevisionIds: [], conflicted: [] };
   for (const rev of state.revisions.values()) {
     if (rev.status !== 'pending' && rev.status !== 'draft') continue;
-    if (wanted && !rev.sourceOps.some((op) => wanted.has(toPosixPath(op.relPath)))) continue;
+    if (wanted && !rev.sourceOps.some((op) => wanted.has(toPosix(op.relPath)))) continue;
     // Ops of a revision that builds on another active one are written against the text after
     // it, not the file on disk; they are checked once what they depend on is accepted.
     if (
@@ -846,10 +822,6 @@ export function checkRevisionsAgainstDisk(
     return plan.drafts;
   });
   return result;
-}
-
-function toPosixPath(relPath: string): string {
-  return relPath.replace(/\\/g, '/');
 }
 
 function buildProposedDrafts(
@@ -1028,7 +1000,7 @@ export function rejectRevision(
   });
 
   for (const rel of candidateStagedPaths) {
-    const absStaged = resolveInsideStagingAssets(root, rel);
+    const absStaged = stagedAssetPath(root, rel);
     if (absStaged && fs.existsSync(absStaged)) {
       fs.rmSync(absStaged, { force: true });
     }

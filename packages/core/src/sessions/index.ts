@@ -18,6 +18,7 @@ import {
 import { type SourceOp, applyOps, makeOp } from '../source/ops.js';
 import { stageAsset } from '../transactions/index.js';
 import { sha256 } from '../util/hash.js';
+import { toPosix } from '../util/paths.js';
 
 export class SessionError extends Error {
   readonly code: string;
@@ -123,10 +124,6 @@ const BINARY_EXTS = new Set([
   '.zip',
   '.gz',
 ]);
-
-function toPosix(p: string): string {
-  return p.split(path.sep).join('/');
-}
 
 function getRootPdfName(root: string): string | null {
   try {

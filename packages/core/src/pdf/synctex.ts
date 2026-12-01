@@ -22,6 +22,7 @@ import {
   findBlockAtLine,
   normalizePdfSelectionText,
 } from './text-utils.js';
+import { toPosix } from '../util/paths.js';
 
 export interface SynctexEditMatch {
   inputPath: string;
@@ -36,10 +37,6 @@ export interface SynctexViewBox {
   w: number;
   h: number;
   oversized?: boolean;
-}
-
-function toPosix(p: string): string {
-  return p.split(path.sep).join('/');
 }
 
 export function buildTexProcessEnv(): NodeJS.ProcessEnv {

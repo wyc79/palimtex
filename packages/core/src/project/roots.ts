@@ -1,7 +1,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
-import { type PalimtexConfig, ProjectError, discoverRootTex, stripComments } from './index.js';
+import {
+  type PalimtexConfig,
+  ProjectError,
+  discoverRootTex,
+  readProjectConfig,
+  stripComments,
+} from './index.js';
+import { toPosix } from '../util/paths.js';
 
 /** A top-level LaTeX document the project compiles on its own (e.g. main text, supplement). */
 export type ProjectRootRole = 'main' | 'supplement';
@@ -44,18 +51,8 @@ export function isBackupLikeDir(relDir: string): boolean {
   return IGNORE_DIR_RE.test(relDir);
 }
 
-function toPosix(value: string): string {
-  return value.split(path.sep).join('/');
-}
-
 function configPathOf(projectRoot: string): string {
   return path.join(path.resolve(projectRoot), 'palimtex', 'config.json');
-}
-
-function readConfig(projectRoot: string): PalimtexConfig | undefined {
-  const file = configPathOf(projectRoot);
-  if (!fs.existsSync(file)) return undefined;
-  return JSON.parse(fs.readFileSync(file, 'utf8')) as PalimtexConfig;
 }
 
 /**
@@ -100,7 +97,7 @@ export function scanRootCandidates(projectRoot: string): RootCandidate[] {
 
   let configuredMain: string | undefined;
   try {
-    configuredMain = readConfig(absRoot)?.rootTex;
+    configuredMain = readProjectConfig(absRoot)?.rootTex;
   } catch {
     configuredMain = undefined;
   }
@@ -150,7 +147,7 @@ export function scanRootCandidates(projectRoot: string): RootCandidate[] {
  * discovered root as the main document.
  */
 export function listProjectRoots(projectRoot: string): ProjectRootConfig[] {
-  const roots = readConfig(projectRoot)?.roots;
+  const roots = readProjectConfig(projectRoot)?.roots;
   if (Array.isArray(roots) && roots.length > 0) {
     return roots.map((root) => ({
       ...root,
@@ -180,7 +177,7 @@ export function setProjectRoots(
   roots: readonly ProjectRootConfig[],
 ): PalimtexConfig {
   const absRoot = path.resolve(projectRoot);
-  const config = readConfig(absRoot);
+  const config = readProjectConfig(absRoot);
   if (!config) {
     throw new ProjectError('project_not_found', `No PalimTeX project at ${absRoot}`);
   }

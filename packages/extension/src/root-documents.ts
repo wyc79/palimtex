@@ -12,11 +12,8 @@ import {
   scanRootCandidates,
   setProjectRoots,
   updateProjectRoot,
+  toPosix,
 } from '@palimtex/core';
-
-function toPosix(value: string): string {
-  return value.split(path.sep).join('/');
-}
 
 export type DocumentRole = 'main' | 'supplement' | 'none';
 
