@@ -148,10 +148,7 @@ export interface TexGraph {
 const DEFAULT_GITIGNORE = 'staging/\nstate/\nbuild/\nsnapshots/\n';
 
 function isPalimtexRootDir(dir: string): boolean {
-  return (
-    fs.existsSync(path.join(dir, 'palimtex', 'config.json')) ||
-    fs.existsSync(path.join(dir, 'palimtex', 'history'))
-  );
+  return hasProjectConfig(dir) || fs.existsSync(path.join(dir, 'palimtex', 'history'));
 }
 
 /**
