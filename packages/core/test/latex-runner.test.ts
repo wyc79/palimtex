@@ -120,7 +120,7 @@ describe('cross-platform LaTeX compiler runner', () => {
     expect(fs.existsSync(path.join(fixture.cwd, 'main.pdf'))).toBe(true);
   });
 
-  it('reports each run latexmk starts, and each fallback pass (D3: progress)', async () => {
+  it('reports each run latexmk starts, and each fallback pass (D4: progress)', async () => {
     const fixture = makeCompilerFixture();
     const latexmk = path.join(fixture.cwd, 'fake-latexmk.mjs');
     fs.writeFileSync(
@@ -165,7 +165,7 @@ describe('cross-platform LaTeX compiler runner', () => {
     ]);
   });
 
-  it('cancelling stops latexmk and every program it started, then settles (D3: Cancel)', async () => {
+  it('cancelling stops latexmk and every program it started, then settles (D4: Cancel)', async () => {
     const fixture = makeCompilerFixture();
     const pidFile = path.join(fixture.cwd, 'engine.pid');
     // Stands in for latexmk running pdflatex: a child that keeps running until killed.

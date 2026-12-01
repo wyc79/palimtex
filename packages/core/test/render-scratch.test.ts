@@ -1,5 +1,5 @@
 /**
- * Where builds compile, and that nothing is left behind (D2 in docs/known-failures.md): every
+ * Where builds compile, and that nothing is left behind (D3 in docs/known-failures.md): every
  * render copies the document into its own scratch folder (`palimtex/build/work/<job>` in a local
  * project, the system temp folder for a cloud-synced one), keeps only the PDF and SyncTeX the
  * build needs, and removes the folder; archive cleanup removes folders builds left behind.
@@ -129,7 +129,7 @@ function marker(dir: string, pid: number): void {
   );
 }
 
-describe('D2 "palimtex/build/ held 606 MB in 48 work folders": builds leave nothing behind', () => {
+describe('D3 "palimtex/build/ held 606 MB in 48 work folders": builds leave nothing behind', () => {
   it('v1: a local project compiles in palimtex/build/work, removes the folder, and clicks still map', () => {
     const dir = localProject();
     const progress: RenderProgress[] = [];
@@ -253,7 +253,7 @@ describe('D2 "palimtex/build/ held 606 MB in 48 work folders": builds leave noth
   });
 });
 
-describe('D2: archive cleanup removes scratch folders that builds left behind', () => {
+describe('D3: archive cleanup removes scratch folders that builds left behind', () => {
   it('v8: stopped builds and older layouts are removed and measured; folders in use stay', () => {
     const dir = localProject();
     const work = path.join(dir, 'palimtex', 'build', 'work');

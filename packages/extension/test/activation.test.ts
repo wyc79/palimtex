@@ -702,7 +702,7 @@ describe('accepting a batch from Document View, PDF View or the sidebar', () => 
   });
 });
 
-describe('Render PDF progress and Cancel (KF-D3 "Rendering canonical PDF (…)… stuck")', () => {
+describe('Render PDF progress and Cancel (KF-D4 "Rendering canonical PDF (…)… stuck")', () => {
   function renderProject() {
     const root = makeWorkspace();
     initProject(root, { rootTex: 'main.tex' });

@@ -592,7 +592,7 @@ describe('KF-D1 "Reject all skips conflicting suggestions and those on non-.tex 
   });
 });
 
-describe('KF-D3 "Rendering canonical PDF (…)… stuck" in PDF View', () => {
+describe('KF-D4 "Rendering canonical PDF (…)… stuck" in PDF View', () => {
   /** A build that reports its steps, then runs until it is cancelled. */
   const runsUntilCancelled =
     (seen: { signal?: AbortSignal }): ShadowBuildRunner =>
@@ -667,7 +667,7 @@ describe('KF-D3 "Rendering canonical PDF (…)… stuck" in PDF View', () => {
   });
 });
 
-describe('KF-D2 "palimtex/build/ held 606 MB in 48 work folders" in PDF View', () => {
+describe('KF-D3 "palimtex/build/ held 606 MB in 48 work folders" in PDF View', () => {
   it('v10: Clean Up Old PDFs offers the leftover build folders, removes them and says how much', async () => {
     const dir = project();
     const leftover = path.join(

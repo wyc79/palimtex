@@ -120,7 +120,7 @@ function makePlaceholder(dir: string, rel: string): string {
 }
 
 describe('KF-O1 "ECANCELED: operation canceled, copyfile …/backup/…tex -> …/palimtex/build/…"', () => {
-  // Since D3 (2026-12-01) builds leave backup folders out, so their placeholders are never read.
+  // Since D4 (2026-12-01) builds leave backup folders out, so their placeholders are never read.
   it.each([
     [
       'v1: an old backup .tex (the original report)',
@@ -174,7 +174,7 @@ describe('KF-O1 "ECANCELED: operation canceled, copyfile …/backup/…tex -> �
 
   it('v7: verify --compile reports the skipped file as a warning, not an error', () => {
     const dir = project();
-    // Outside a backup folder, which verify leaves out too (D3).
+    // Outside a backup folder, which verify leaves out too (D4).
     const placeholder = makePlaceholder(dir, 'src/extra.bib');
     const report = verifyProject(dir, { shadowCompile: true, rootTex: MAIN });
     expect(report.summary.shadowCompile?.ok).toBe(true);
@@ -302,7 +302,7 @@ describe('KF-O4 "the Redline PDF should only render when there are changes in Do
   });
 });
 
-describe('KF-D3 "Rendering canonical PDF (…)… stuck" (a copy into a synced folder never finished)', () => {
+describe('KF-D4 "Rendering canonical PDF (…)… stuck" (a copy into a synced folder never finished)', () => {
   const workJobs = (dir: string): string[] => {
     const work = path.join(dir, 'palimtex', 'build', 'work');
     return fs.existsSync(work) ? fs.readdirSync(work) : [];
