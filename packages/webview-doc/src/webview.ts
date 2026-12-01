@@ -17,9 +17,13 @@ import {
   formatCitationDisplay,
   isActionableComment,
   isActiveRevision,
+  isDoneTodo,
   isProposedRevision,
+  isTodoComment,
   makeOp,
   parseCitationCommand,
+  suggestedTodoTypeOf,
+  todoTypeLabel,
   parseReferenceCommand,
   tokenizeInline,
 } from '@palimtex/core/browser';
@@ -77,6 +81,7 @@ import type {
 import { palimtexSchema } from './schema.js';
 import { type PreviewCommentRange, buildSuggestionDecorations } from './structural-decorations.js';
 import { SuggestingController } from './suggesting.js';
+import { createTodoToggle, createTodoTypePicker } from './todo-toggle.js';
 import {
   applyPendingInsertRange,
   extractTrackedRuns,
@@ -1135,7 +1140,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
   popBtnRow.style.flexWrap = 'wrap';
   popBtnRow.style.gap = '6px';
   popBtnRow.append(popCommentBtn, popDictateBtn, popCloseBtn);
-  popover.append(popPreview, popCommentBox, popBtnRow);
+  // One comment box for comments and to-dos: the To-do switch saves it as a to-do.
+  const popTodo = createTodoToggle();
+  popTodo.onChange((on) => {
+    popCommentBtn.textContent = on ? 'Save To-do' : 'Save Comment';
+  });
+  popover.append(popPreview, popCommentBox, popTodo.element, popBtnRow);
 
   // Floating backslash command completion menu & shared parameter picker
   const cmdMenu = document.createElement('div');
@@ -2600,15 +2610,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
 
     const includedRelPaths = new Set(Object.values(currentInputContents).map((v) => v.relPath));
-    const fileComments = currentComments.filter((c) => {
+    const inThisFile = (c: Comment) => {
       const cRelPath = anchorSpan(c.anchor).relPath;
       return (
-        (!currentRelPath ||
-          cRelPath === currentRelPath ||
-          (cRelPath ? includedRelPaths.has(cRelPath) : false)) &&
-        isActionableComment(c)
+        !currentRelPath ||
+        cRelPath === currentRelPath ||
+        (cRelPath ? includedRelPaths.has(cRelPath) : false)
       );
-    });
+    };
+    const fileComments = currentComments.filter((c) => inThisFile(c) && isActionableComment(c));
     const commentIds = fileComments.map((c) => c.commentId);
     cardsRail.appendChild(
       railHeader(
@@ -2656,7 +2666,14 @@ export function mountDocumentWebview(container: HTMLElement): void {
       const cRelPath = cSpan.relPath;
       const fileTag =
         cRelPath && cRelPath !== currentRelPath ? ` · ${cRelPath.split('/').pop()}` : '';
-      authorPill.textContent = `${cmt.author.kind} · ${cmt.author.name} (${cmt.status})${fileTag}`;
+      const isTodo = isTodoComment(cmt);
+      authorPill.textContent = isTodo
+        ? `To-do · ${todoTypeLabel(cmt.todoType)} · ${cmt.author.name}${fileTag}`
+        : `${cmt.author.kind} · ${cmt.author.name} (${cmt.status})${fileTag}`;
+      if (isTodo) {
+        el.classList.add('palimtex-card-todo');
+        head.appendChild(todoCheckbox(cmt));
+      }
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'palimtex-card-close-btn';
@@ -2740,10 +2757,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
         const body = document.createElement('div');
         body.textContent = cmt.body;
         el.appendChild(body);
+        if (!isTodo) el.appendChild(makeTodoRow(cmt));
       }
 
       el.addEventListener('click', (e) => {
-        if ((e.target as HTMLElement).closest('button, textarea, input')) return;
+        if ((e.target as HTMLElement).closest('button, textarea, input, select')) return;
         activeCommentId = cmt.commentId;
         view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
         refreshTableCommentHighlights();
@@ -2763,7 +2781,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       });
 
       el.addEventListener('dblclick', (e) => {
-        if ((e.target as HTMLElement).closest('button, textarea, input')) return;
+        if ((e.target as HTMLElement).closest('button, textarea, input, select')) return;
         e.stopPropagation();
         activeCommentId = cmt.commentId;
         editingCommentId = cmt.commentId;
@@ -2792,11 +2810,80 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
       cardsRail.appendChild(el);
     }
+
+    // Done to-dos stay listed, checked, so they can be reopened.
+    const doneTodos = currentComments.filter((c) => inThisFile(c) && isDoneTodo(c));
+    if (doneTodos.length > 0) {
+      cardsRail.appendChild(railHeader(`Done To-dos (${doneTodos.length})`, []));
+      for (const todo of doneTodos) {
+        const el = document.createElement('div');
+        el.className = 'palimtex-card palimtex-card-todo palimtex-card-todo-done';
+        const head = document.createElement('div');
+        head.className = 'palimtex-card-head';
+        const strongId = document.createElement('strong');
+        strongId.textContent = todo.commentId;
+        const pill = document.createElement('span');
+        pill.className = 'palimtex-pill';
+        pill.textContent = `To-do · ${todoTypeLabel(todo.todoType)} · done`;
+        head.append(todoCheckbox(todo), strongId, pill);
+        const body = document.createElement('div');
+        body.textContent = todo.body;
+        el.append(head, body);
+        cardsRail.appendChild(el);
+      }
+    }
+  };
+
+  /** A to-do's checkbox: checking marks it done, unchecking reopens it. */
+  const todoCheckbox = (cmt: Comment): HTMLInputElement => {
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.className = 'palimtex-todo-check';
+    box.checked = isDoneTodo(cmt);
+    box.title = box.checked ? 'Done: uncheck to reopen' : 'Mark done';
+    box.setAttribute('aria-label', box.title);
+    box.addEventListener('click', (e) => e.stopPropagation());
+    box.addEventListener('change', () => {
+      vscode?.postMessage({
+        type: box.checked ? 'comment.resolve' : 'comment.reopen',
+        commentId: cmt.commentId,
+      });
+    });
+    return box;
+  };
+
+  /** Make To-do on a comment card; highlighted and pre-filled when an agent suggested one. */
+  const makeTodoRow = (cmt: Comment): HTMLElement => {
+    const suggested = suggestedTodoTypeOf(cmt);
+    const row = document.createElement('div');
+    row.className = `palimtex-card-actions palimtex-make-todo${suggested ? ' suggested' : ''}`;
+    const picker = createTodoTypePicker('palimtex-make-todo-picker');
+    picker.setType(suggested);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = 'Make To-do';
+    btn.title = suggested
+      ? `${cmt.author.name} suggests a to-do: ${todoTypeLabel(suggested)}`
+      : 'Turn this comment into a to-do';
+    if (suggested) btn.className = 'primary';
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (picker.missingWords()) return;
+      const todoType = picker.type();
+      vscode?.postMessage({
+        type: 'comment.makeTodo',
+        commentId: cmt.commentId,
+        ...(todoType ? { todoType } : {}),
+      });
+    });
+    row.append(picker.element, btn);
+    return row;
   };
 
   const hidePopover = () => {
     const hadSelection = currentSelection !== null;
     popover.style.display = 'none';
+    popTodo.set(false);
     currentSelection = null;
     editorHost
       .querySelectorAll<HTMLElement>('.palimtex-table-cell-selected')
@@ -3112,12 +3199,49 @@ export function mountDocumentWebview(container: HTMLElement): void {
   popCommentBtn.addEventListener('click', () => {
     if (!currentSelection) return;
     const body = popCommentBox.value.trim();
-    if (!body) return;
-    const action = buildCommentAction(currentSelection, body);
+    const todo = popTodo.value();
+    if (popTodo.missingWords() || (!body && !todo?.type)) return;
+    const action = buildCommentAction(currentSelection, body, todo);
     vscode?.postMessage(action.message);
     popCommentBox.value = '';
     hidePopover();
   });
+
+  /** Where the last right-click landed, for Add To-do at a spot with no selection. */
+  let lastContextPoint: { left: number; top: number } | null = null;
+  editorHost.addEventListener('contextmenu', (e: MouseEvent) => {
+    lastContextPoint = { left: e.clientX, top: e.clientY };
+  });
+
+  /** Select the word at a screen point (Add To-do on a spot rather than a selection). */
+  const selectWordAt = (point: { left: number; top: number }): boolean => {
+    const hit = view.posAtCoords(point);
+    if (!hit) return false;
+    const $pos = view.state.doc.resolve(hit.pos);
+    const parent = $pos.parent;
+    if (!parent.isTextblock) return false;
+    // One character per inline leaf (math, cite) keeps offsets aligned with positions.
+    const text = parent.textBetween(0, parent.content.size, undefined, '\ufffc');
+    const isWordChar = (ch: string | undefined) => !!ch && /[\p{L}\p{N}_'’-]/u.test(ch);
+    let start = $pos.parentOffset;
+    let end = $pos.parentOffset;
+    while (start > 0 && isWordChar(text[start - 1])) start -= 1;
+    while (end < text.length && isWordChar(text[end])) end += 1;
+    if (end <= start) return false;
+    const base = $pos.start();
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, base + start, base + end)),
+    );
+    return currentSelection !== null;
+  };
+
+  /** Add To-do: the comment box on the selection (or the word right-clicked), switch on. */
+  const composeTodo = (todoType?: string) => {
+    const hasSelection = currentSelection !== null && popover.style.display !== 'none';
+    if (!hasSelection && !(lastContextPoint && selectWordAt(lastContextPoint))) return;
+    popTodo.set(true, todoType);
+    if (todoType !== 'custom') requestAnimationFrame(() => popCommentBox.focus());
+  };
 
   wireDictateButton(popDictateBtn, popCommentBox);
 
@@ -3634,6 +3758,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
         outputDirBtn.title = `Rendered PDF output folder: ${msg.outputDir} (click to change)`;
       } else if (msg.type === 'editor.command') {
         runEditorCommand(msg.command, true);
+      } else if (msg.type === 'todo.compose') {
+        composeTodo(msg.todoType);
       } else if (msg.type === 'reveal.range') {
         if (msg.relPath !== currentRelPath) return;
         if (msg.commentId) {

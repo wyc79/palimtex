@@ -485,4 +485,46 @@ describe('extension host pure core helpers (T2.1)', () => {
       false,
     );
   });
+
+  it('both views offer Add To-do ▸ Verify / Add evidence / Write more / Custom… and PalimTeX Settings… on right-click, and the palette has them', () => {
+    const pkgPath = fileURLToPath(new URL('../package.json', import.meta.url));
+    type MenuItem = { command?: string; submenu?: string; when?: string };
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+      contributes: {
+        commands: Array<{ command: string; title: string; category?: string }>;
+        submenus: Array<{ id: string; label: string }>;
+        menus: Record<string, MenuItem[]>;
+      };
+    };
+    const { commands, submenus, menus } = pkg.contributes;
+    expect(submenus).toContainEqual({ id: 'palimtex.addTodo', label: 'Add To-do' });
+    const todoItems = menus['palimtex.addTodo']!.map((item) => {
+      const cmd = commands.find((c) => c.command === item.command)!;
+      return [cmd.title, `${cmd.category}: ${cmd.title}`];
+    });
+    expect(todoItems).toEqual([
+      ['Verify', 'PalimTeX: Add To-do: Verify'],
+      ['Add evidence', 'PalimTeX: Add To-do: Add evidence'],
+      ['Write more', 'PalimTeX: Add To-do: Write more'],
+      ['Custom…', 'PalimTeX: Add To-do: Custom…'],
+    ]);
+    for (const view of ['palimtex.documentView', 'palimtex.pdfView']) {
+      const items = menus['webview/context']!.filter((m) => m.when === `webviewId == '${view}'`);
+      expect(items.some((m) => m.submenu === 'palimtex.addTodo')).toBe(true);
+      expect(items.some((m) => m.command === 'palimtex.openSettingsHere')).toBe(true);
+    }
+    expect(commands.find((c) => c.command === 'palimtex.openSettingsHere')?.title).toBe(
+      'PalimTeX Settings…',
+    );
+    // The menu-only Settings item stays out of the palette, which has PalimTeX: Settings.
+    expect(menus.commandPalette).toContainEqual({
+      command: 'palimtex.openSettingsHere',
+      when: 'false',
+    });
+    expect(commands.find((c) => c.command === 'palimtex.showTodos')?.title).toBe(
+      'PalimTeX: Show To-dos',
+    );
+    // One menu system: no slash menu was added to Document View's keybindings or commands.
+    expect(commands.some((c) => /slash/i.test(c.command))).toBe(false);
+  });
 });

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PDFArray, PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import {
+  addNativePdfNote,
   anchorPdfSelectionToSource,
   captureSourceSnapshot,
   createComment,
@@ -14,12 +15,16 @@ import {
   proposeRevisions,
   publishPdfBuild,
   renderPdf,
+  resolveComment,
   sha256,
 } from '@palimtex/core';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
+const TWO_DOC_PAPER = fileURLToPath(
+  new URL('../../../tests/fixtures/two-doc-paper', import.meta.url),
+);
 const PNG_BYTES = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
   'base64',
@@ -780,5 +785,188 @@ describe('palimtex CLI end-to-end M1 acceptance (T1.9)', () => {
     };
     expect(data.counts.revisionsConflicting).toBe(1);
     expect(data.conflicts.unsavedBuffers).toEqual({ blocked: true, dirtyPaths: [rel] });
+  });
+
+  it('to-dos: agents only tag comments, "todos list" lists them by document, "status" counts them (decisions 2, 6)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-cli-todos-'));
+    tempDirs.push(dir);
+    fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+    const main = 'src/article.tex';
+    const supp = 'src/supplement.tex';
+    expect(runCli(['--project', dir, 'init', '--root', main, '--supplement', supp]).status).toBe(0);
+    const findings = 'src/sections/findings.tex';
+
+    // An agent tags a comment; it never becomes a to-do by itself.
+    const tagged = runCli([
+      '--project',
+      dir,
+      'comments',
+      'add',
+      '--file',
+      findings,
+      '--quote',
+      'shortened the slowest station',
+      '--body',
+      'Which table shows this?',
+      '--author',
+      'claude',
+      '--actor-kind',
+      'agent',
+      '--suggest-todo',
+      'evidence',
+    ]);
+    expect(tagged.status).toBe(0);
+    expect(tagged.json.data).toMatchObject({ suggestedTodoType: 'evidence' });
+    expect((tagged.json.data as { annotationKind?: string }).annotationKind).toBeUndefined();
+    const bad = runCli([
+      '--project',
+      dir,
+      'comments',
+      'add',
+      '--file',
+      findings,
+      '--line',
+      '2',
+      '--body',
+      'x',
+      '--actor-kind',
+      'agent',
+      '--suggest-todo',
+      'someday',
+    ]);
+    expect(bad.status).not.toBe(0);
+    expect((bad.json.error as { code: string }).code).toBe('INVALID_TODO_TYPE');
+    // An older agent comment marked with the prefix is listed as tagged too.
+    const legacy = createComment(
+      dir,
+      { kind: 'agent', name: 'claude' },
+      {
+        body: 'To-do (verify): is S2 the right figure?',
+        anchor: { relPath: findings, from: 60, to: 80 },
+      },
+    );
+    const listed = runCli(['--project', dir, 'comments', 'list']);
+    const byId = new Map(
+      (
+        listed.json.data as { comments: Array<{ commentId: string; suggestedTodoType?: string }> }
+      ).comments.map((c) => [c.commentId, c.suggestedTodoType]),
+    );
+    expect(byId.get(legacy.commentId)).toBe('verify');
+
+    // People make to-dos in the views; one per document, one of them done.
+    const human = { kind: 'human' as const, name: 'author' };
+    const suppText = fs.readFileSync(path.join(dir, supp), 'utf8');
+    const at = suppText.indexOf('Error rate by shift');
+    const mainTodo = createComment(dir, human, {
+      body: 'Check the figure number.',
+      annotationKind: 'todo',
+      todoType: 'verify',
+      anchor: { relPath: findings, from: 20, to: 40 },
+    });
+    const suppTodo = createComment(dir, human, {
+      body: 'Add the shift count.',
+      annotationKind: 'todo',
+      todoType: 'write',
+      anchor: { relPath: supp, from: at, to: at + 19 },
+    });
+    const doneTodo = createComment(dir, human, {
+      body: '',
+      annotationKind: 'todo',
+      todoType: 'evidence',
+      anchor: { relPath: findings, from: 90, to: 110 },
+    });
+    resolveComment(dir, human, doneTodo.commentId);
+
+    type TodoList = {
+      todos: Array<{ commentId: string; done: boolean; typeLabel: string; location: unknown }>;
+      counts: { open: number; done: number };
+    };
+    const all = runCli(['--project', dir, 'todos', 'list']);
+    expect(all.status).toBe(0);
+    const allData = all.json.data as TodoList;
+    expect(allData.todos.map((t) => [t.commentId, t.done, t.typeLabel])).toEqual([
+      [mainTodo.commentId, false, 'Verify'],
+      [suppTodo.commentId, false, 'Write more'],
+      [doneTodo.commentId, true, 'Add evidence'],
+    ]);
+    expect(allData.counts).toEqual({ open: 2, done: 1 });
+    expect(allData.todos[0]!.location).toMatchObject({ source: { relPath: findings } });
+    const ids = (args: string[]) =>
+      (runCli(['--project', dir, 'todos', 'list', ...args]).json.data as TodoList).todos.map(
+        (t) => t.commentId,
+      );
+    expect(ids(['--open'])).toEqual([mainTodo.commentId, suppTodo.commentId]);
+    expect(ids(['--done'])).toEqual([doneTodo.commentId]);
+    // A PDF lists the to-dos of its document only.
+    const suppPdf = path.join(dir, 'renders', 'supplement.pdf');
+    fs.mkdirSync(path.dirname(suppPdf), { recursive: true });
+    fs.writeFileSync(suppPdf, '%PDF-1.4\n% supplement\ntrailer\n<<>>\n%%EOF\n');
+    expect(ids(['--pdf', 'renders/supplement.pdf'])).toEqual([suppTodo.commentId]);
+    // That stand-in PDF cannot be parsed: no to-dos are read from inside it, and it says why.
+    const byPdf = runCli(['--project', dir, 'todos', 'list', '--pdf', 'renders/supplement.pdf']);
+    expect(byPdf.json.data).toMatchObject({ pdfTodos: [], counts: { open: 1, done: 0 } });
+    expect((byPdf.json.data as { pdfTodosError?: string }).pdfTodosError).toBeTruthy();
+
+    const st = runCli(['--project', dir, 'status']);
+    expect((st.json.data as { counts: Record<string, number> }).counts).toMatchObject({
+      todosOpen: 2,
+      todosDone: 1,
+    });
+  });
+
+  it('"pdf notes" reports to-dos saved in a PDF, and agents tag notes with --suggest-todo (decision 7)', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-cli-pdf-todos-'));
+    tempDirs.push(dir);
+    const doc = await PDFDocument.create();
+    doc.addPage([612, 792]);
+    const pdf = path.join(dir, 'paper.pdf');
+    fs.writeFileSync(pdf, await doc.save());
+    await addNativePdfNote(pdf, {
+      page: 1,
+      rects: [{ x: 72, y: 72, w: 200, h: 12 }],
+      kind: 'highlight',
+      contents: 'Check this against the original.',
+      author: 'reader',
+      todo: { type: 'verify' },
+    });
+
+    const tagged = runCli([
+      'pdf',
+      'notes',
+      pdf,
+      '--add',
+      '--page',
+      '1',
+      '--rect',
+      '300,300,12,12',
+      '--body',
+      'Needs a source.',
+      '--suggest-todo',
+      'evidence',
+    ]);
+    expect(tagged.status).toBe(0);
+    type Notes = {
+      notes: Array<{
+        contents: string;
+        todo?: { type?: string; done: boolean };
+        suggestedTodoType?: string;
+      }>;
+      todoCounts: { open: number; done: number };
+    };
+    const data = tagged.json.data as Notes;
+    expect(data.notes.map((n) => [n.contents, n.todo, n.suggestedTodoType])).toEqual([
+      ['Check this against the original.', { type: 'verify', done: false }, undefined],
+      ['Needs a source.', undefined, 'evidence'],
+    ]);
+    expect(data.todoCounts).toEqual({ open: 1, done: 0 });
+
+    // Without a project, "todos list --pdf" reads the PDF's own to-dos.
+    const listed = runCli(['todos', 'list', '--pdf', pdf], dir);
+    expect(listed.status).toBe(0);
+    expect(listed.json.data).toMatchObject({
+      todos: [],
+      pdfTodos: [{ contents: 'Check this against the original.', todo: { type: 'verify' } }],
+      counts: { open: 1, done: 0 },
+    });
   });
 });

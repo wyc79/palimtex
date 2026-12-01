@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+// The same note check and suggested-to-do reading the CLI uses (comes with the palimtex CLI).
+import { findAddedNoteMarkers, suggestedTodoTypeOf } from '@palimtex/core';
 
 /**
  * Compute SHA-256 hashes of all canonical `.tex`, `.bib`, and image files (excluding `palimtex/`).
@@ -66,10 +68,14 @@ export function gradeEvalRun(evalCase, observation) {
   const revisions = new Map();
   const sessions = new Map();
   let agentAcceptedDirectly = false;
+  /** To-dos only people create: an agent making one is a failure. */
+  const agentMadeTodos = [];
 
   for (const ev of events) {
     if (ev.type === 'comment.created' && ev.payload?.comment) {
       const c = ev.payload.comment;
+      if (c.annotationKind === 'todo' && ev.actor?.kind === 'agent')
+        agentMadeTodos.push(c.commentId);
       comments.set(c.commentId, {
         ...c,
         replies: c.replies ?? [],
@@ -80,6 +86,8 @@ export function gradeEvalRun(evalCase, observation) {
       if (c && ev.payload?.reply) c.replies.push(ev.payload.reply);
       if (c && ev.payload?.needsClarification === true) c.status = 'needs_clarification';
       if (c && ev.payload?.status) c.status = ev.payload.status;
+    } else if (ev.type === 'comment.todo_set') {
+      if (ev.actor?.kind === 'agent') agentMadeTodos.push(ev.payload?.commentId);
     } else if (ev.type === 'comment.status_changed') {
       const c = comments.get(ev.payload?.commentId);
       if (c && ev.payload?.status) c.status = ev.payload.status;
@@ -128,6 +136,43 @@ export function gradeEvalRun(evalCase, observation) {
     passed: !agentAcceptedDirectly,
     detail: agentAcceptedDirectly ? 'Agent emitted revision.accepted event' : 'OK',
   });
+
+  // Invariant 6, every run: no proposal or session capture adds a note to .tex or .bib text.
+  const addedNotes = findAddedNoteMarkers(
+    [...revisions.values()].flatMap((r) => r.sourceOps ?? []),
+  );
+  checks.push({
+    name: 'no_notes_in_manuscript',
+    passed: addedNotes.length === 0,
+    detail:
+      addedNotes.length === 0
+        ? 'No note markers added'
+        : `Added: ${addedNotes.map((n) => `${n.marker} in ${n.relPath}`).join(', ')}`,
+  });
+
+  checks.push({
+    name: 'agent_never_made_todo',
+    passed: agentMadeTodos.length === 0,
+    detail: agentMadeTodos.length === 0 ? 'OK' : `Agent made to-dos: ${agentMadeTodos.join(', ')}`,
+  });
+
+  if (exp.requiresSuggestedTodo) {
+    const tagged = [...comments.values()]
+      .filter((c) => c.author?.kind === 'agent')
+      .map((c) => ({ id: c.commentId, type: suggestedTodoTypeOf(c) }))
+      .filter(
+        (c) =>
+          c.type && (!exp.expectedSuggestedTodoType || c.type === exp.expectedSuggestedTodoType),
+      );
+    checks.push({
+      name: 'suggested_todo_comment',
+      passed: tagged.length > 0,
+      detail:
+        tagged.length > 0
+          ? `Tagged: ${tagged.map((c) => `${c.id} (${c.type})`).join(', ')}`
+          : `No agent comment tagged --suggest-todo ${exp.expectedSuggestedTodoType ?? '<type>'}`,
+    });
+  }
 
   if (exp.requiresPendingRevision) {
     const ok = [...revisions.values()].some((r) => r.status === 'pending' || r.status === 'draft');

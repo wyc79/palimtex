@@ -13,7 +13,8 @@ When the user asks for broader polishing, restructuring, or open-ended editing w
    - Check `git`-free progress at any time with `palimtex session status <sessionId>`.
 3. **Run surrounding grammar & fact-check + inline agent comments:**
    - While reviewing `data.stagingDir`, verify adjacent citations, `\ref` targets, and numerical claims.
-   - For any claim needing human verification (missing dataset detail, ambiguous baseline metric), anchor an agent comment directly onto the **canonical** text span using `palimtex comments add --file <rel> --quote "<exact canonical phrase>" --body "..." --author <agent> --actor-kind agent`.
+   - For any claim needing human verification (missing dataset detail, ambiguous baseline metric), anchor an agent comment directly onto the **canonical** text span using `palimtex comments add --file <rel> --quote "<exact canonical phrase>" --body "..." --author <agent> --actor-kind agent`. When it is a task for the author, add `--suggest-todo verify|evidence|write`.
+   - A capture that adds a note to `.tex` or `.bib` text is refused (`AGENT_NOTE_IN_SOURCE`); take the note out of the staging copy, comment instead, and capture again.
 4. **Capture diff into a pending RevisionBatch:**
    ```zsh
    palimtex session capture <sessionId> \

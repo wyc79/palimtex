@@ -34,6 +34,10 @@ export interface PdfOverlayPin {
   approximate?: boolean;
   /** The source text the pin covers, used to clip approximate line boxes to these words (#6). */
   quote?: string;
+  /** A to-do's pin: its type label and whether it is done (drawn with its own marker). */
+  todo?: { label: string; done: boolean };
+  /** An agent suggested this comment become a to-do (right-click offers Make To-do). */
+  suggestedTodoType?: string;
 }
 
 export type PdfArtifactState = 'available' | 'missing' | 'corrupt' | 'removed';
@@ -135,6 +139,11 @@ export type PdfHostToWebviewMessage =
       sourceSnapshotId?: string;
       selectionToken?: string;
     }
+  /**
+   * Add To-do from VS Code's own menu or the command palette: the comment box on the last
+   * selection with the To-do switch on and this type (`custom` for the person's own words).
+   */
+  | { type: 'pdf.composeTodo'; todoType?: string }
   | {
       type: 'pdf.versionState';
       /** False for standalone external PDFs and projects without a PDF archive. */
@@ -188,6 +197,8 @@ export type PdfWebviewToHostMessage =
       point?: { x: number; y: number };
       nearbyText?: string;
       body: string;
+      /** Saved as a to-do (the comment box's To-do switch). */
+      todo?: { type?: string };
     }
   | {
       type: 'pdf.createHighlight';
@@ -201,6 +212,10 @@ export type PdfWebviewToHostMessage =
   | { type: 'pdf.commentDelete'; commentId: string }
   | { type: 'pdf.commentResolve'; commentId: string }
   | { type: 'pdf.commentReopen'; commentId: string }
+  /** Make To-do (right-click on a comment's pin): a person approving or making a to-do. */
+  | { type: 'pdf.makeTodo'; commentId: string; todoType?: string }
+  /** Right-click PalimTeX Settings…: open the Settings page. */
+  | { type: 'pdf.openSettings' }
   | { type: 'pdf.revisionAccept'; revisionIds: string[]; reason?: string }
   | { type: 'pdf.revisionReject'; revisionId: string; reason?: string }
   | { type: 'pdf.batchAccept'; batchId: string; reason?: string }

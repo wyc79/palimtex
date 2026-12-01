@@ -148,6 +148,31 @@ describe('selection popover and revision cards (T2.6)', () => {
     expect(() => buildCommentAction(selection, '   \n\t ')).toThrow(/non-empty/i);
   });
 
+  it('the same comment box saves a to-do: with its type, and without words when it has a type', () => {
+    const selection = {
+      relPath: 'sections/methods.tex',
+      from: 24,
+      to: 35,
+      exactText: 'theta_{t+1}',
+      blockId: 'blk-2',
+    };
+    expect(
+      buildCommentAction(selection, 'Check the step size', { type: 'verify' }).message,
+    ).toEqual({
+      type: 'comment.create',
+      relPath: 'sections/methods.tex',
+      from: 24,
+      to: 35,
+      body: 'Check the step size',
+      todo: { type: 'verify' },
+    });
+    expect(buildCommentAction(selection, '  ', { type: 'write' }).message).toMatchObject({
+      body: '',
+      todo: { type: 'write' },
+    });
+    expect(() => buildCommentAction(selection, ' ', {})).toThrow(/non-empty/i);
+  });
+
   it('builds mode-aware deterministic Replace actions whose SourceOps apply cleanly', () => {
     const source = 'We propose a simple baseline.';
     const proj = projectLatexToDoc(source);

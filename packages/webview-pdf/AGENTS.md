@@ -11,9 +11,9 @@ Does not own the VS Code side (panel, builds, SyncTeX lookups, bulk actions: pac
 
 ## What is where
 
-- `src/webview.ts`: browser entry bundled as the PDF View; renders pages with PDF.js and a text layer, mode toolbar, selection popover, comment/highlight/revision cards and boxes, version history, zoom, reader mode; `mountPdfWebview`
+- `src/webview.ts`: browser entry bundled as the PDF View; renders pages with PDF.js and a text layer, mode toolbar, selection popover (with the To-do switch), page right-click menu (Add To-do ▸, Make To-do on a pin, PalimTeX Settings…), comment/highlight/revision cards and boxes, to-do pins, version history, zoom, reader mode; `mountPdfWebview`
 - `src/index.ts`: package entry re-exporting every module below except the browser entry
-- `src/protocol.ts`: host/webview message and view-model types; `PdfHostToWebviewMessage`, `PdfWebviewToHostMessage`, `PdfOverlayPin`, `PdfMode`, `PdfHistoryBuild`, `PdfVersionStatus`, `BulkReviewAction`
+- `src/protocol.ts`: host/webview message and view-model types (a pin's to-do marker and suggested type); `PdfHostToWebviewMessage`, `PdfWebviewToHostMessage`, `PdfOverlayPin`, `PdfMode`, `PdfHistoryBuild`, `PdfVersionStatus`, `BulkReviewAction`
 - `src/transport.ts`: thin message transport for VS Code webviews and browser tests; `createHostTransport`
 - `src/selection.ts`: PDF-point/viewport geometry and selections (column-aware text, mid-line ranges, region boxes, nearby text, right-click target, quote-narrowed boxes); `extractSelectedPdfRegion`, `computePdfTextRangeFromPoints`, `clampRegionRect`, `findNearbyPdfText`, `pickRightClickSelection`, `narrowRectsToQuote`
 - `src/overlays.ts`: overlay pins by page and card view models with anchor badges (closed comments offer Reopen), and the From another PDF cards (D2); `groupOverlaysByPage`, `buildPdfCommentCards`, `buildPdfHighlightCards`, `buildPdfOtherPdfCards`, `buildPdfRevisionCards`, `formatAnchorBadge`

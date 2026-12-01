@@ -14,16 +14,19 @@ Does not own the webview code (packages/webview-doc, packages/webview-pdf, the S
 - `run.mjs`: runner for `npm run test:webview`; finds Chrome, generates a two-page PDF with invented text, serves pages, kit and bundles on localhost, drives each page over the DevTools protocol, prints pass/fail per scenario; optional page-name filter
 - `scenario-kit.js`: helpers loaded by every page; fakes `acquireVsCodeApi` to record posted messages, and defines `scenario`, `finish`, `wait`, `posted`, `clearPosted`, `button`, `check`
 - `pages/document-view.html`: Document View; #3 v1–v3 (LaTeX tie shows as a space, viewing makes no edits), #14 (a highlight reveals its comment card), #15 (Accept/Reject/Resolve/Delete all)
+- `pages/document-view-todos.html`: Document View to-dos; todos v1–v7 (the comment box's To-do switch and types, Add To-do from VS Code's menu, Custom…, card checkboxes, Make To-do pre-filled on tagged comments, the margin marker)
 - `pages/document-view-figures.html`: Document View figure cards; #1 v1–v3 (commenting on a figure), P1 v1–v2 (pending image replacement side by side), P2 v1 (pending figure insertion shown as a card)
 - `pages/pdf-view.html`: PDF View; P12 v1–v7 (box comments over figures, right-click targets, after zoom), #2 (Find…), #10 v1–v2 (Dictate), #12 v1–v4 (zoom), #13 v1–v5 (edit and reply to comments), #14 v1–v2 (card and box locate each other), #15 (bulk buttons)
 - `pages/pdf-view-precision.html`: PDF View; #4 v1–v3 (Cmd/Ctrl+click and right-click locate), #5 (mid-line selection), #6 (only the commented words highlighted), P4 v1–v4 (scroll position across reloads)
 - `pages/pdf-view-documents.html`: PDF View on one document's PDF; D2 v1–v4 (comments from another PDF listed apart with page and quote, never drawn, left out of Resolve all / Delete all, still resolvable, gone after a state update)
+- `pages/pdf-view-todos.html`: PDF View to-dos; todos v1–v7 (right-click Add To-do ▸ and PalimTeX Settings…, the switch, to-do pins, Make To-do on a tagged pin, Add To-do from VS Code's menu, reader mode)
 - `pages/pdf-reader-mode.html`: PDF View reader mode for an untracked PDF; #11 v1–v2 (the PDF's own notes as comment cards, no mode buttons or locate items)
+- `pages/sidebar.html`: the review sidebar; sidebar v1–v6 (where each card is from, click to locate, From another PDF, the To-dos filter and checkboxes, Make To-do, Show To-dos)
 - `pages/settings.html`: the extension's Settings page; settings v1–v4 (role dropdown per document, saving roles, cleanup mode and keep rules, own settings with errors and results shown)
 
 ## Depends on / used by
 
-The runner uses Node built-ins and pdf-lib (installed through @palimtex/core). Pages load the built webview-doc, webview-pdf (with its worker) and webview-settings bundles and CSS from the extension's dist folder, served by file name.
+The runner uses Node built-ins and pdf-lib (installed through @palimtex/core). Pages load the built webview-doc, webview-pdf (with its worker), webview-sidebar and webview-settings bundles and CSS from the extension's dist folder, served by file name.
 Used by `npm run test:webview` and cited in the tests column of docs/known-failures.md. Not part of `npm run check`.
 
 ## Build and test

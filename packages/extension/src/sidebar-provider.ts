@@ -9,6 +9,7 @@ import {
   createComment,
   deleteComment,
   errorMessage,
+  makeTodo,
   readCurrentState,
   rejectRevision,
   reopenComment,
@@ -20,6 +21,7 @@ import {
 import { acceptBatchFromView } from './review-prompts.js';
 import { buildSidebarSnapshot } from './sidebar/model.js';
 import type {
+  SidebarFilter,
   SidebarHostToWebviewMessage,
   SidebarWebviewToHostMessage,
 } from './sidebar/protocol.js';
@@ -47,6 +49,8 @@ export interface SidebarHostCallbacks {
     revisionId?: string,
   ) => Promise<void>;
   jumpToSourceOffset: (projectRoot: string, relPath: string, offset: number) => Promise<void>;
+  /** Show a comment where it was made (clicking its card). */
+  locateComment: (projectRoot: string, commentId: string) => Promise<void>;
 }
 
 /**
@@ -83,6 +87,19 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   <script nonce="${nonce}" src="${scriptUri.toString()}"></script>
 </body>
 </html>`;
+  }
+
+  /** A filter asked for before the view was showing, applied once it is ready. */
+  private pendingFilter: SidebarFilter | undefined;
+
+  /** Switch the list to one filter (PalimTeX: Show To-dos). */
+  showFilter(filter: SidebarFilter): void {
+    if (!this.view) {
+      this.pendingFilter = filter;
+      return;
+    }
+    const msg: SidebarHostToWebviewMessage = { type: 'sidebar.filter', filter };
+    void this.view.webview.postMessage(msg);
   }
 
   refresh(projectRoot?: string): void {
@@ -136,6 +153,10 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
                 this.currentSearchQuery = msg.searchQuery;
               }
               this.refresh(root);
+              if (msg.type === 'sidebar.ready' && this.pendingFilter) {
+                this.showFilter(this.pendingFilter);
+                this.pendingFilter = undefined;
+              }
               break;
             case 'round.start': {
               const name =
@@ -211,6 +232,13 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             case 'comment.delete':
               deleteComment(root, actor, msg.commentId);
               this.callbacks.onStateMutated(root);
+              break;
+            case 'comment.makeTodo':
+              makeTodo(root, actor, msg.commentId, { todoType: msg.todoType });
+              this.callbacks.onStateMutated(root);
+              break;
+            case 'comment.locate':
+              await this.callbacks.locateComment(root, msg.commentId);
               break;
             case 'revision.accept':
               acceptRevisions(root, actor, msg.revisionIds, { reason: msg.reason });

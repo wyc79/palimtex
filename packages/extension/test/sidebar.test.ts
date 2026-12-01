@@ -14,12 +14,16 @@ import {
   rejectRevision,
   reopenComment,
   resolveComment,
+  setProjectRoots,
   startRound,
   startSession,
 } from '@palimtex/core';
-import { buildSidebarSnapshot } from '../src/sidebar/model.js';
+import { buildSidebarSnapshot, commentLocateTarget } from '../src/sidebar/model.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
+const TWO_DOC_PAPER = fileURLToPath(
+  new URL('../../../tests/fixtures/two-doc-paper', import.meta.url),
+);
 const tempDirs: string[] = [];
 
 afterEach(() => {
@@ -229,5 +233,103 @@ describe('sidebar cards for captured figures (P3)', () => {
     expect(revisions.find((r) => r.relPath === 'sections/results.tex')?.groupId).toBe(
       assetCard?.groupId,
     );
+  });
+});
+
+describe('the sidebar is the one list of comments and to-dos (2026-12-01)', () => {
+  it('counts open and done to-dos, labels their types, keeps agent suggestions, and says where each card is from', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-todos-'));
+    tempDirs.push(dir);
+    fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+    initProject(dir, { rootTex: 'src/article.tex' });
+    setProjectRoots(dir, [
+      { path: 'src/article.tex', role: 'main' },
+      { path: 'src/supplement.tex', role: 'supplement' },
+    ]);
+    const human = { kind: 'human' as const, name: 'author' };
+    const agent = { kind: 'agent' as const, name: 'claude' };
+    const findings = 'src/sections/findings.tex';
+    const findingsText = fs.readFileSync(path.join(dir, findings), 'utf8');
+    const at = findingsText.indexOf('shortened the slowest station');
+
+    const openTodo = createComment(dir, human, {
+      body: 'Check the station numbers.',
+      annotationKind: 'todo',
+      todoType: 'verify',
+      anchor: { relPath: findings, from: at, to: at + 9 },
+    });
+    const doneTodo = createComment(dir, human, {
+      body: 'Ask a co-author about S2.',
+      annotationKind: 'todo',
+      todoType: 'ask a co-author',
+      anchor: { relPath: findings, from: 0, to: 8 },
+    });
+    resolveComment(dir, human, doneTodo.commentId);
+    const tagged = createComment(dir, agent, {
+      body: 'Which table shows this?',
+      suggestedTodoType: 'evidence',
+      anchor: { relPath: findings, from: at, to: at + 9 },
+    });
+    const onSupplementPdf = createComment(dir, human, {
+      body: 'Legend is cut off.',
+      anchor: {
+        kind: 'pdf_only',
+        pdf: {
+          page: 3,
+          rects: [{ x: 72, y: 90, w: 40, h: 12 }],
+          pdfRelPath: 'renders/supplement_revised.pdf',
+          document: 'src/supplement.tex',
+        },
+      },
+    });
+    const unknownPdf = createComment(dir, human, {
+      body: 'From an old printout.',
+      anchor: { kind: 'pdf_only', pdf: { page: 14, rects: [{ x: 1, y: 1, w: 9, h: 9 }] } },
+    });
+
+    const snap = buildSidebarSnapshot(dir, { includeVerify: false });
+    expect(snap.todoCounts).toEqual({ open: 1, done: 1 });
+    const open = new Map(snap.openComments.map((c) => [c.commentId, c]));
+    expect(open.get(openTodo.commentId)).toMatchObject({
+      isTodo: true,
+      todoType: 'verify',
+      todoLabel: 'Verify',
+      done: false,
+      origin: 'Main · src/sections/findings.tex · line 2',
+    });
+    expect(open.get(tagged.commentId)).toMatchObject({
+      isTodo: false,
+      suggestedTodoType: 'evidence',
+    });
+    expect(open.get(onSupplementPdf.commentId)).toMatchObject({
+      origin: 'Supplement · supplement_revised.pdf · p.3',
+      fromOtherPdf: false,
+    });
+    expect(open.get(unknownPdf.commentId)).toMatchObject({
+      origin: 'Unknown PDF · p.14',
+      fromOtherPdf: true,
+    });
+    const done = snap.historicalComments.find((c) => c.commentId === doneTodo.commentId);
+    expect(done).toMatchObject({ isTodo: true, done: true, todoLabel: 'ask a co-author' });
+    // Clicking a card: source comments open Document View, PDF comments their PDF at the page.
+    expect(commentLocateTarget(dir, openTodo)).toEqual({
+      view: 'doc',
+      relPath: findings,
+      from: at,
+      to: at + 9,
+    });
+    expect(commentLocateTarget(dir, onSupplementPdf)).toEqual({
+      view: 'pdf',
+      pdfPath: path.join(dir, 'renders', 'supplement_revised.pdf'),
+      page: 3,
+      rects: [{ x: 72, y: 90, w: 40, h: 12 }],
+    });
+    expect(commentLocateTarget(dir, unknownPdf)).toMatchObject({ view: 'pdf', page: 14 });
+    expect(commentLocateTarget(dir, unknownPdf)).not.toHaveProperty('pdfPath');
+    expect(snap.todoTypes).toEqual([
+      { id: 'verify', label: 'Verify' },
+      { id: 'evidence', label: 'Add evidence' },
+      { id: 'write', label: 'Write more' },
+    ]);
   });
 });

@@ -1332,3 +1332,52 @@ html,
   outline-color: #eab308;
   box-shadow: 0 0 0 4px rgba(234, 179, 8, 0.25);
 }
+
+/* To-dos: a green underline, a box in the left margin, cards with a checkbox. */
+.palimtex-todo-highlight {
+  background: rgba(34, 197, 94, 0.16);
+  border-bottom: 2px solid rgba(34, 197, 94, 0.8);
+}
+
+.palimtex-todo-marker {
+  position: absolute;
+  left: 6px;
+  font-size: 14px;
+  line-height: 1.72;
+  color: var(--vscode-charts-green, #22c55e);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.palimtex-card-todo {
+  border-left: 3px solid var(--vscode-charts-green, #22c55e);
+}
+
+.palimtex-card-todo-done {
+  opacity: 0.7;
+}
+
+.palimtex-todo-check {
+  margin: 0 4px 0 0;
+  cursor: pointer;
+}
+
+.palimtex-make-todo select,
+.palimtex-make-todo input,
+.palimtex-todo-toggle select,
+.palimtex-todo-toggle input:not([type='checkbox']) {
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 4px;
+  border-radius: 3px;
+  border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35));
+  background: var(--vscode-input-background, rgba(128, 128, 128, 0.14));
+  color: var(--vscode-input-foreground, inherit);
+}
+
+.palimtex-make-todo.suggested {
+  background: rgba(34, 197, 94, 0.12);
+  border-radius: 3px;
+  padding: 3px;
+}

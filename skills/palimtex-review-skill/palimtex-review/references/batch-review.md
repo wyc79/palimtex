@@ -26,4 +26,5 @@ palimtex comments add \
   --author claude-code \
   --actor-kind agent
 ```
+When the passage needs work from the author (a fact to verify, evidence to add, more to write), add `--suggest-todo verify|evidence|write`. The author turns it into a to-do or dismisses it; never write the task into the `.tex` text.
 Only place questions in your final chat summary when they are global manuscript decisions with no concrete text span to anchor onto.

@@ -9,8 +9,12 @@ import type {
   Revision,
   RevisionBatch,
 } from '@palimtex/core';
-import type { PdfTextItem } from '@palimtex/core/browser';
-import { computeMinimalSnippetDiff, createDocSnippetEditor } from '@palimtex/webview-doc';
+import { todoTypeLabel, type PdfTextItem } from '@palimtex/core/browser';
+import {
+  computeMinimalSnippetDiff,
+  createDocSnippetEditor,
+  createTodoToggle,
+} from '@palimtex/webview-doc';
 import {
   buildPdfCommentCards,
   buildPdfHighlightCards,
@@ -126,6 +130,12 @@ function createTrashSvg(): SVGSVGElement {
   }
   return svg;
 }
+
+/** A to-do's pin has its own marker: a box, ticked when done. */
+const todoPinClass = (pin: PdfOverlayPin) =>
+  pin.todo ? ` todo${pin.todo.done ? ' done' : ''}` : '';
+const pinTagText = (pin: PdfOverlayPin) =>
+  pin.todo ? `${pin.todo.done ? '☑' : '☐'} ${pin.id} · ${pin.todo.label}` : pin.id;
 
 export function mountPdfWebview(mountEl: HTMLElement): void {
   const transport = createHostTransport<PdfHostToWebviewMessage, PdfWebviewToHostMessage>();
@@ -380,7 +390,19 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     popReplaceActions,
   );
 
-  popover.append(popHeader, popQuote, popTextarea, popCommentActions, popReplaceSection);
+  // One comment box for comments and to-dos: the To-do switch saves it as a to-do.
+  const popTodo = createTodoToggle();
+  popTodo.onChange((on) => {
+    popSubmit.textContent = on ? 'Add To-do' : 'Comment';
+  });
+  popover.append(
+    popHeader,
+    popQuote,
+    popTextarea,
+    popTodo.element,
+    popCommentActions,
+    popReplaceSection,
+  );
 
   // PDF context menu (the native webview menu is replaced on pages)
   const contextMenu = document.createElement('div');
@@ -441,6 +463,64 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     zoomToFit('page');
   });
 
+  // Add To-do ▸ Verify / Add evidence / Write more / Custom…: the comment box, switch on.
+  const ctxTodoTrigger = document.createElement('button');
+  ctxTodoTrigger.type = 'button';
+  ctxTodoTrigger.className = 'ptx-pdf-ctx-sub-trigger';
+  ctxTodoTrigger.textContent = 'Add To-do ▸';
+  const ctxTodoSubmenu = document.createElement('div');
+  ctxTodoSubmenu.className = 'ptx-pdf-context-submenu';
+  const setTodoSubmenu = (open: boolean) => {
+    ctxTodoSubmenu.style.display = open ? 'flex' : 'none';
+  };
+  ctxTodoTrigger.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    setTodoSubmenu(ctxTodoSubmenu.style.display !== 'flex');
+  });
+  ctxTodoTrigger.addEventListener('mouseenter', () => setTodoSubmenu(true));
+  for (const [todoType, label] of [
+    ['verify', 'Verify'],
+    ['evidence', 'Add evidence'],
+    ['write', 'Write more'],
+    ['custom', 'Custom…'],
+  ] as const) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.textContent = label;
+    item.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const target = pendingContextTarget;
+      hideContextMenu();
+      if (!target) return;
+      showPopover(target.clientX, target.clientY, target.sel);
+      popTodo.set(true, todoType);
+    });
+    ctxTodoSubmenu.appendChild(item);
+  }
+  contextMenu.insertBefore(ctxTodoSubmenu, ctxAddCommentBtn.nextSibling);
+  contextMenu.insertBefore(ctxTodoTrigger, ctxTodoSubmenu);
+  /** Make To-do, when the right-click lands on a comment's pin (pre-filled when suggested). */
+  const ctxMakeTodoBtn = document.createElement('button');
+  ctxMakeTodoBtn.type = 'button';
+  ctxMakeTodoBtn.textContent = 'Make To-do';
+  contextMenu.insertBefore(ctxMakeTodoBtn, ctxTodoTrigger);
+  let contextPin: PdfOverlayPin | null = null;
+  ctxMakeTodoBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const pin = contextPin;
+    hideContextMenu();
+    if (!pin) return;
+    transport.postMessage({
+      type: 'pdf.makeTodo',
+      commentId: pin.id,
+      ...(pin.suggestedTodoType ? { todoType: pin.suggestedTodoType } : {}),
+    });
+  });
+  addContextMenuItem('PalimTeX Settings…', () => {
+    hideContextMenu();
+    transport.postMessage({ type: 'pdf.openSettings' });
+  });
+
   let pendingContextTarget: {
     clientX: number;
     clientY: number;
@@ -450,6 +530,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   function hideContextMenu(): void {
     contextMenu.style.display = 'none';
     pendingContextTarget = null;
+    contextPin = null;
+    setTodoSubmenu(false);
   }
 
   function openContextMenu(
@@ -458,6 +540,14 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     sel: Omit<PendingSelectionState, 'requestId' | 'resolved'>,
   ): void {
     pendingContextTarget = { clientX, clientY, sel };
+    const pin = contextPin;
+    const suggested = pin?.suggestedTodoType;
+    ctxMakeTodoBtn.style.display = pin ? '' : 'none';
+    ctxMakeTodoBtn.classList.toggle('suggested', Boolean(suggested));
+    ctxMakeTodoBtn.textContent = suggested
+      ? `Make To-do (${todoTypeLabel(suggested)})`
+      : 'Make To-do';
+    setTodoSubmenu(false);
     contextMenu.style.display = 'flex';
     const left = Math.min(window.innerWidth - 170, Math.max(8, clientX));
     const top = Math.min(window.innerHeight - contextMenu.offsetHeight - 8, Math.max(8, clientY));
@@ -748,6 +838,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   function hidePopover(): void {
     popover.style.display = 'none';
     popTextarea.value = '';
+    popTodo.set(false);
     replaceEditor.clear();
     popReplaceEditorHost.style.display = 'none';
     popModeToggle.style.display = 'none';
@@ -830,7 +921,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   popSubmit.addEventListener('click', () => {
     if (!pendingSelection) return;
     const body = popTextarea.value.trim();
-    if (!body) return;
+    const todo = popTodo.value();
+    if (popTodo.missingWords() || (!body && !todo?.type)) return;
     transport.postMessage({
       type: 'pdf.createComment',
       page: pendingSelection.page,
@@ -841,6 +933,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       ...(pendingSelection.point ? { point: pendingSelection.point } : {}),
       ...(pendingSelection.nearbyText ? { nearbyText: pendingSelection.nearbyText } : {}),
       body,
+      ...(todo ? { todo } : {}),
     });
     hidePopover();
   });
@@ -902,13 +995,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         if (pin.isPoint && pin.point) {
           const ptPx = pdfPtPointToViewportPx(pin.point, pState.scale);
           const dot = document.createElement('div');
-          dot.className = `ptx-pdf-point-pin${activeFocusId === pin.id ? ' pulse' : ''}`;
+          dot.className = `ptx-pdf-point-pin${activeFocusId === pin.id ? ' pulse' : ''}${todoPinClass(pin)}`;
           dot.style.left = `${ptPx.x}px`;
           dot.style.top = `${ptPx.y}px`;
           dot.title = `${pin.id}: ${pin.label}`;
           const tag = document.createElement('span');
           tag.className = 'ptx-pdf-pin-tag';
-          tag.textContent = pin.id;
+          tag.textContent = pinTagText(pin);
           dot.appendChild(tag);
           dot.dataset.pinId = pin.id;
           dot.addEventListener('click', (ev) => {
@@ -929,7 +1022,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
         pxRects.forEach((px, idx) => {
           const box = document.createElement('div');
-          box.className = `ptx-pdf-pin-box ${pin.kind} ${pin.anchorStatus ?? ''}`;
+          box.className = `ptx-pdf-pin-box ${pin.kind} ${pin.anchorStatus ?? ''}${todoPinClass(pin)}`;
           if (activeFocusId === pin.id) {
             box.classList.add('pulse');
           }
@@ -942,7 +1035,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           if (idx === 0 && pin.kind !== 'highlight') {
             const tag = document.createElement('span');
             tag.className = 'ptx-pdf-pin-tag';
-            tag.textContent = pin.id;
+            tag.textContent = pinTagText(pin);
             box.appendChild(tag);
           }
           box.dataset.pinId = pin.id;
@@ -2055,6 +2148,11 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       wrap.addEventListener('contextmenu', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        // On a comment's pin (not yet a to-do), the menu offers Make To-do.
+        const pinId = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-pin-id]')
+          ?.dataset.pinId;
+        contextPin =
+          currentOverlays.find((p) => p.id === pinId && p.kind === 'comment' && !p.todo) ?? null;
         const wrapRect = wrap.getBoundingClientRect();
         const clickPt = viewportPxPointToPdfPt(
           { x: ev.clientX - wrapRect.left, y: ev.clientY - wrapRect.top },
@@ -2314,8 +2412,15 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     } else if (msg.type === 'pdf.versionState') {
       versionState = msg;
       renderVersionState();
+    } else if (msg.type === 'pdf.composeTodo') {
+      // From VS Code's menu or the palette: the comment box on the last selection.
+      if (!lastSelection) return;
+      const area = viewport.getBoundingClientRect();
+      showPopover(area.left + 24, area.top + 24, lastSelection);
+      popTodo.set(true, msg.todoType);
     } else if (msg.type === 'pdf.scrollTo') {
-      if (rendering) {
+      // Before the first PDF is on screen (a view just opened to show a comment), wait for it.
+      if (rendering || !currentPdfDoc) {
         pendingScrollTo = { page: msg.page, id: msg.commentId ?? msg.revisionId };
       } else {
         scrollToPagePin(msg.page, msg.commentId ?? msg.revisionId);

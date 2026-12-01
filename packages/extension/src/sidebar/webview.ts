@@ -2,6 +2,7 @@ import './styles.css';
 import type {
   SidebarCommentItem,
   SidebarCommentSurface,
+  SidebarFilter,
   SidebarHostToWebviewMessage,
   SidebarSnapshot,
   SidebarWebviewToHostMessage,
@@ -13,7 +14,6 @@ interface VsCodeApiLike {
 declare function acquireVsCodeApi(): VsCodeApiLike;
 
 type SidebarTab = 'open' | 'verify' | 'history';
-type SurfaceFilter = 'all' | SidebarCommentSurface;
 
 const SURFACE_LABELS: Record<SidebarCommentSurface, string> = {
   doc: 'Doc',
@@ -22,11 +22,14 @@ const SURFACE_LABELS: Record<SidebarCommentSurface, string> = {
   external_pdf: 'External PDF',
 };
 
+/** A card listed among history (closed): offers Reopen rather than Resolve. */
+const isClosedItem = (c: SidebarCommentItem) => c.canReopen || c.status === 'deleted';
+
 export function mountSidebarWebview(mountEl: HTMLElement): void {
   const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : undefined;
   let snapshot: SidebarSnapshot | null = null;
   let activeTab: SidebarTab = 'open';
-  let surfaceFilter: SurfaceFilter = 'all';
+  let surfaceFilter: SidebarFilter = 'all';
   let searchQuery = '';
   let searchDebounce: ReturnType<typeof setTimeout> | null = null;
 
@@ -85,19 +88,108 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   mountEl.innerHTML = '';
   mountEl.appendChild(root);
 
+  /**
+   * Make To-do: a type picker (none, the three types, or the person's own words) and the
+   * button. On an agent's tagged comment the button is highlighted and the type pre-filled.
+   */
+  function renderMakeTodo(c: SidebarCommentItem): HTMLElement {
+    const row = document.createElement('div');
+    row.className = `ptx-sb-make-todo${c.suggestedTodoType ? ' suggested' : ''}`;
+    const select = document.createElement('select');
+    select.className = 'ptx-sb-todo-type';
+    select.title = 'To-do type';
+    const options: Array<[string, string]> = [
+      ['', 'No type'],
+      ...(snapshot?.todoTypes ?? []).map((t): [string, string] => [t.id, t.label]),
+      ['custom', 'Custom…'],
+    ];
+    for (const [value, label] of options) {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = label;
+      select.appendChild(option);
+    }
+    select.value = c.suggestedTodoType ?? '';
+    const custom = document.createElement('input');
+    custom.className = 'ptx-sb-todo-custom';
+    custom.placeholder = 'Your own type';
+    custom.style.display = 'none';
+    select.addEventListener('change', () => {
+      custom.style.display = select.value === 'custom' ? '' : 'none';
+      if (select.value === 'custom') custom.focus();
+    });
+    const make = document.createElement('button');
+    make.textContent = 'Make To-do';
+    if (c.suggestedTodoType) {
+      make.className = 'primary';
+      const label = snapshot?.todoTypes.find((t) => t.id === c.suggestedTodoType)?.label;
+      make.title = `${c.author} suggests a to-do: ${label ?? c.suggestedTodoType}`;
+    } else {
+      make.title = 'Turn this comment into a to-do';
+    }
+    make.addEventListener('click', () => {
+      const todoType = select.value === 'custom' ? custom.value.trim() : select.value;
+      if (select.value === 'custom' && !todoType) {
+        custom.focus();
+        return;
+      }
+      vscode?.postMessage({
+        type: 'comment.makeTodo',
+        commentId: c.commentId,
+        ...(todoType ? { todoType } : {}),
+      });
+    });
+    row.append(select, custom, make);
+    return row;
+  }
+
   function renderCommentCard(c: SidebarCommentItem, isHistory: boolean): HTMLElement {
     const card = document.createElement('div');
-    card.className = 'ptx-sb-card';
+    card.className = `ptx-sb-card${c.isTodo ? ' ptx-sb-todo' : ''}${c.done ? ' done' : ''}`;
+    card.dataset.commentId = c.commentId;
+    card.title = 'Click to show it where it was made';
+    // Clicking the card (not its controls) shows the comment where it was made.
+    card.addEventListener('click', (ev) => {
+      if ((ev.target as HTMLElement).closest('button, input, select, textarea, label')) return;
+      vscode?.postMessage({ type: 'comment.locate', commentId: c.commentId });
+    });
 
     const head = document.createElement('div');
     head.className = 'ptx-sb-card-head';
     const title = document.createElement('strong');
     title.textContent = `${c.commentId} · ${c.author}`;
+    if (c.isTodo) {
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.className = 'ptx-sb-todo-check';
+      check.checked = Boolean(c.done);
+      check.title = c.done ? 'Done: uncheck to reopen' : 'Mark done';
+      check.setAttribute('aria-label', check.title);
+      check.addEventListener('change', () => {
+        vscode?.postMessage({
+          type: check.checked ? 'comment.resolve' : 'comment.reopen',
+          commentId: c.commentId,
+        });
+      });
+      const titleWrap = document.createElement('span');
+      titleWrap.className = 'ptx-sb-todo-title';
+      titleWrap.append(check, title);
+      head.appendChild(titleWrap);
+    } else {
+      head.appendChild(title);
+    }
     const pill = document.createElement('span');
     pill.className = `ptx-sb-pill${c.anchorStatus === 'ambiguous' || c.anchorStatus === 'orphaned' ? ' warn' : ''}`;
-    pill.textContent = `${SURFACE_LABELS[c.surface]} · ${c.status}${c.anchorStatus === 'ambiguous' ? ' · Ambiguous' : ''}`;
-    head.append(title, pill);
+    pill.textContent = c.isTodo
+      ? `To-do · ${c.todoLabel ?? 'To-do'}${c.done ? ' · done' : ''}`
+      : `${SURFACE_LABELS[c.surface]} · ${c.status}${c.anchorStatus === 'ambiguous' ? ' · Ambiguous' : ''}`;
+    head.appendChild(pill);
     card.appendChild(head);
+
+    const origin = document.createElement('div');
+    origin.className = 'ptx-sb-origin';
+    origin.textContent = c.origin;
+    card.appendChild(origin);
 
     if (c.quote) {
       const q = document.createElement('div');
@@ -176,8 +268,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       delBtn.addEventListener('click', () => {
         vscode?.postMessage({ type: 'comment.delete', commentId: c.commentId });
       });
-      actions.append(resBtn, delBtn);
-    } else {
+      // A to-do is marked done with its checkbox.
+      if (!c.isTodo) actions.appendChild(resBtn);
+      actions.appendChild(delBtn);
+    } else if (!c.isTodo) {
       if (c.canReopen) {
         const reoBtn = document.createElement('button');
         reoBtn.textContent = 'Reopen';
@@ -197,7 +291,21 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     }
 
     card.appendChild(actions);
+    if (!isHistory && !c.isTodo) card.appendChild(renderMakeTodo(c));
     return card;
+  }
+
+  /** The comments one filter lists: to-dos open and done, or From another PDF. */
+  function filteredComments(s: SidebarSnapshot): SidebarCommentItem[] {
+    if (surfaceFilter === 'all') return s.openComments;
+    if (surfaceFilter === 'todos') {
+      return [
+        ...s.openComments.filter((c) => c.isTodo),
+        ...s.historicalComments.filter((c) => c.isTodo),
+      ];
+    }
+    if (surfaceFilter === 'other_pdf') return s.openComments.filter((c) => c.fromOtherPdf);
+    return s.openComments.filter((c) => c.surface === surfaceFilter);
   }
 
   function render(): void {
@@ -250,15 +358,19 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (activeTab === 'open') {
       const filters = document.createElement('div');
       filters.className = 'ptx-sb-filters';
+      const otherPdfCount = snapshot.openComments.filter((c) => c.fromOtherPdf).length;
       for (const [key, label] of [
         ['all', 'All'],
+        ['todos', `To-dos (${snapshot.todoCounts.open} open · ${snapshot.todoCounts.done} done)`],
         ['doc', 'Doc'],
         ['pdf', 'PDF'],
         ['pdf_only', 'PDF-only'],
         ['external_pdf', 'External'],
-      ] as Array<[SurfaceFilter, string]>) {
+        ['other_pdf', `From another PDF (${otherPdfCount})`],
+      ] as Array<[SidebarFilter, string]>) {
         const b = document.createElement('button');
         b.textContent = label;
+        b.dataset.filter = key;
         if (surfaceFilter === key) b.className = 'active';
         b.addEventListener('click', () => {
           surfaceFilter = key;
@@ -270,21 +382,31 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
 
       const cTitle = document.createElement('div');
       cTitle.className = 'ptx-sb-section-title';
-      const filteredComments =
-        surfaceFilter === 'all'
-          ? snapshot.openComments
-          : snapshot.openComments.filter((c) => c.surface === surfaceFilter);
-      cTitle.textContent = `Open Comments (${filteredComments.length})`;
+      const listed = filteredComments(snapshot);
+      cTitle.textContent =
+        surfaceFilter === 'todos'
+          ? `To-dos (${listed.length})`
+          : surfaceFilter === 'other_pdf'
+            ? `From another PDF (${listed.length})`
+            : `Open Comments (${listed.length})`;
       body.appendChild(cTitle);
+      if (surfaceFilter === 'other_pdf' && listed.length > 0) {
+        const note = document.createElement('div');
+        note.className = 'ptx-sb-meta';
+        note.textContent =
+          'PDF comments not known to be on any document’s PDF (older records); they are not drawn on a PDF.';
+        body.appendChild(note);
+      }
 
-      if (filteredComments.length === 0) {
+      if (listed.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'ptx-sb-empty';
-        empty.textContent = 'No open comments in this filter.';
+        empty.textContent =
+          surfaceFilter === 'todos' ? 'No to-dos yet.' : 'No open comments in this filter.';
         body.appendChild(empty);
       } else {
-        for (const c of filteredComments) {
-          body.appendChild(renderCommentCard(c, false));
+        for (const c of listed) {
+          body.appendChild(renderCommentCard(c, isClosedItem(c)));
         }
       }
 
@@ -544,6 +666,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     } else if (msg.type === 'sidebar.error') {
       alertStrip.textContent = msg.message;
       alertStrip.style.display = 'block';
+    } else if (msg.type === 'sidebar.filter') {
+      activeTab = 'open';
+      surfaceFilter = msg.filter;
+      render();
     }
   });
 

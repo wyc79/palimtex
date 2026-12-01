@@ -12,6 +12,7 @@ import {
   type PalimtexEvent,
   type PdfBuildRecord,
   type PdfBuildSummary,
+  type PdfRect,
   type ProjectedState,
   type RenderPdfMode,
   type RenderPdfResult,
@@ -39,6 +40,8 @@ import {
   deleteNativePdfNote,
   deleteNativePdfNotes,
   editNativePdfNote,
+  makeNativePdfTodo,
+  makeTodo,
   replyNativePdfNote,
   resolveNativePdfNote,
   resolveNativePdfNotes,
@@ -103,6 +106,15 @@ export interface PdfViewHostCallbacks {
     revisionId?: string,
   ) => Promise<void>;
   jumpToSourceOffset: (projectRoot: string, relPath: string, offset: number) => Promise<void>;
+  /** Right-click PalimTeX Settings…: the Settings page for this project. */
+  openSettings?: (projectRoot: string) => Promise<void>;
+}
+
+/** Where to scroll a PDF View once it shows its PDF (a comment located from the sidebar). */
+interface PendingPdfReveal {
+  page: number;
+  rects: PdfRect[];
+  commentId?: string;
 }
 
 interface ManagedPdfPanel {
@@ -210,6 +222,8 @@ function isInsideDir(dir: string, candidate: string): boolean {
 export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvider<PdfReadonlyDocument> {
   private readonly projectPanels = new Map<string, ManagedPdfPanel>();
   private readonly customPanels = new Set<ManagedPdfPanel>();
+  /** PDFs being opened to show a comment, by absolute path. */
+  private readonly pendingReveals = new Map<string, PendingPdfReveal>();
   private readonly overlayCache = new Map<string, ResolvedPdfTarget | null>();
   readonly buildManager = new ShadowBuildManager((projectRoot, opts) => {
     syncArchiveSettings(projectRoot);
@@ -460,6 +474,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           await this.refreshReaderNotes(entry);
           void entry.panel.webview.postMessage(this.buildLoadPayload(entry));
           this.postVersionState(entry);
+          this.postPendingReveal(entry);
           return true;
         case 'pdf.createComment':
           await addNativePdfNote(
@@ -473,9 +488,13 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               ...(msg.selectedText || msg.nearbyText
                 ? { quote: (msg.selectedText ?? msg.nearbyText)! }
                 : {}),
+              ...(msg.todo ? { todo: msg.todo } : {}),
             },
             write,
           );
+          break;
+        case 'pdf.makeTodo':
+          await makeNativePdfTodo(pdfPath, msg.commentId, { type: msg.todoType }, write);
           break;
         case 'pdf.createHighlight':
           await addNativePdfNote(
@@ -968,6 +987,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           case 'pdf.ready':
             void entry.panel.webview.postMessage(this.buildLoadPayload(entry));
             this.postVersionState(entry);
+            this.postPendingReveal(entry);
             break;
           case 'pdf.switchMode':
             if (entry.standaloneExternal) break;
@@ -1152,6 +1172,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             });
             createComment(entry.projectRoot, actor, {
               body: msg.body,
+              ...(msg.todo ? { annotationKind: 'todo', todoType: msg.todo.type } : {}),
               anchor: {
                 kind: 'prebuilt',
                 anchor: { ...anchored.anchor, anchorId: 'ANC-PENDING' },
@@ -1160,6 +1181,13 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             this.callbacks.onStateMutated(entry.projectRoot);
             break;
           }
+          case 'pdf.makeTodo':
+            makeTodo(entry.projectRoot, actor, msg.commentId, { todoType: msg.todoType });
+            this.callbacks.onStateMutated(entry.projectRoot);
+            break;
+          case 'pdf.openSettings':
+            await this.callbacks.openSettings?.(entry.projectRoot);
+            break;
           case 'pdf.createHighlight': {
             const anchored = this.anchorSelection(entry, {
               page: msg.page,
@@ -1402,6 +1430,73 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         ...(revisionId ? { revisionId } : {}),
       });
     }
+  }
+
+  /**
+   * Add To-do from VS Code's menu or the palette: the active PDF View opens its comment box on
+   * the last selection with the To-do switch on. False when no PDF View is active.
+   */
+  composeTodoInActive(todoType?: string): boolean {
+    const active = [...this.projectPanels.values(), ...this.customPanels].find(
+      (entry) => entry.panel.active,
+    );
+    if (!active) return false;
+    void active.panel.webview.postMessage({ type: 'pdf.composeTodo', todoType });
+    return true;
+  }
+
+  /**
+   * Show a PDF comment where it was made (clicking its sidebar card): its own PDF at its page
+   * and box when that file is there, else the project PDF (by its source span, or its page).
+   */
+  async revealCommentInPdf(
+    projectRoot: string,
+    target: { pdfPath?: string; page: number; rects: PdfRect[]; relPath?: string; from?: number },
+    commentId?: string,
+  ): Promise<void> {
+    const reveal: PendingPdfReveal = { page: target.page, rects: target.rects, commentId };
+    if (target.pdfPath && fs.existsSync(target.pdfPath)) {
+      const wanted = path.resolve(target.pdfPath);
+      const open = [...this.customPanels, ...this.projectPanels.values()].find(
+        (entry) => entry.pdfPath && path.resolve(entry.pdfPath) === wanted,
+      );
+      if (open) {
+        open.panel.reveal(open.panel.viewColumn ?? vscode.ViewColumn.Active, false);
+        this.postReveal(open, reveal);
+        return;
+      }
+      this.pendingReveals.set(wanted, reveal);
+      await vscode.commands.executeCommand(
+        'vscode.openWith',
+        vscode.Uri.file(wanted),
+        'palimtex.pdfView',
+      );
+      return;
+    }
+    if (target.relPath && target.from !== undefined) {
+      await this.showSourceOffsetInPdf(projectRoot, target.relPath, target.from, commentId);
+      return;
+    }
+    const entry = await this.openOrCompileProjectPdf(projectRoot, 'proposed');
+    if (entry) this.postReveal(entry, reveal);
+  }
+
+  private postReveal(entry: ManagedPdfPanel, reveal: PendingPdfReveal): void {
+    void entry.panel.webview.postMessage({
+      type: 'pdf.scrollTo',
+      page: reveal.page,
+      rects: reveal.rects,
+      ...(reveal.commentId ? { commentId: reveal.commentId } : {}),
+    });
+  }
+
+  /** A view opened to show a comment scrolls there once it has its PDF. */
+  private postPendingReveal(entry: ManagedPdfPanel): void {
+    const key = entry.pdfPath ? path.resolve(entry.pdfPath) : undefined;
+    const reveal = key ? this.pendingReveals.get(key) : undefined;
+    if (!key || !reveal) return;
+    this.pendingReveals.delete(key);
+    this.postReveal(entry, reveal);
   }
 
   async importAnnotationsPrompt(projectRoot: string, defaultPdfPath?: string): Promise<void> {

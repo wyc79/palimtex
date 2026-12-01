@@ -26,6 +26,7 @@ import {
   hasProjectConfig,
   isActiveRevision,
   isProposedRevision,
+  makeTodo,
   offsetToLineCol,
   proposeRevisions,
   readCurrentState,
@@ -34,6 +35,8 @@ import {
   referenceExistingAsset,
   rejectRevision,
   renderPdfAsync,
+  reopenComment,
+  resolveComment,
   sha256,
   stageAsset,
   startRound,
@@ -86,6 +89,7 @@ import {
   obviousProjectRoots,
 } from './project-initialization.js';
 import { PalimtexSidebarProvider } from './sidebar-provider.js';
+import { commentLocateTarget } from './sidebar/model.js';
 import { reconcileExternalTextChange, sourceOpsToLineColEdits } from './workspace-bridge.js';
 
 /** The name used when `palimtex.authorName` is empty: the OS username. */
@@ -695,8 +699,21 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           case 'comment.create':
             createComment(projectRoot, actor, {
               body: msg.body,
+              ...(msg.todo ? { annotationKind: 'todo', todoType: msg.todo.type } : {}),
               anchor: { relPath: msg.relPath, from: msg.from, to: msg.to },
             });
+            this.broadcastState(projectRoot);
+            break;
+          case 'comment.makeTodo':
+            makeTodo(projectRoot, actor, msg.commentId, { todoType: msg.todoType });
+            this.broadcastState(projectRoot);
+            break;
+          case 'comment.resolve':
+            resolveComment(projectRoot, actor, msg.commentId);
+            this.broadcastState(projectRoot);
+            break;
+          case 'comment.reopen':
+            reopenComment(projectRoot, actor, msg.commentId);
             this.broadcastState(projectRoot);
             break;
           case 'comment.edit':
@@ -992,6 +1009,15 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     return false;
   }
 
+  /** Add To-do from VS Code's menu or the palette, in the active Document View. */
+  composeTodoInActive(todoType?: string): boolean {
+    const active = [...this.webviews].find((entry) => entry.panel.active);
+    if (!active) return false;
+    const msg: HostToWebviewMessage = { type: 'todo.compose', todoType };
+    void active.panel.webview.postMessage(msg);
+    return true;
+  }
+
   refreshAllForRoot(projectRoot: string, opts?: { resyncDocs?: boolean }): void {
     this.broadcastState(projectRoot, opts);
   }
@@ -1132,6 +1158,7 @@ export function activate(context: vscode.ExtensionContext): void {
       provider.revealInDocumentView(root, relPath, from, to, commentId, revisionId),
     jumpToSourceOffset: (root, relPath, offset) =>
       jumpToSourceOffset(root, relPath, offset, vscode.ViewColumn.Active),
+    openSettings: (root) => openSettingsForRoot(root),
   });
   provider.setPdfManager(pdfManager);
 
@@ -1168,10 +1195,39 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     jumpToSourceOffset: (root, relPath, offset) =>
       jumpToSourceOffset(root, relPath, offset, vscode.ViewColumn.Active),
+    locateComment: async (root, commentId) => {
+      const comment = readCurrentState(root).comments.get(commentId);
+      const target = comment ? commentLocateTarget(root, comment) : undefined;
+      if (target?.view === 'doc') {
+        await provider.revealInDocumentView(
+          root,
+          target.relPath,
+          target.from,
+          target.to,
+          commentId,
+        );
+      } else if (target) {
+        await pdfManager.revealCommentInPdf(root, target, commentId);
+      }
+    },
   });
   provider.onStateBroadcast((root) => {
     sidebarProvider.refresh(root);
   });
+
+  /** The Settings page for a project (the palette, the sidebar gear, both views' menus). */
+  async function openSettingsForRoot(targetRoot: string | null): Promise<void> {
+    if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+    openSettingsPanel(targetRoot, {
+      extensionUri: context.extensionUri,
+      resolveAuthor: () => ({ kind: 'human', name: resolveAuthorName() }),
+      authorFallback: fallbackAuthorName,
+      onProjectChanged: (root, renderFolder) => {
+        sidebarProvider.refresh(root);
+        if (renderFolder) provider.notifyOutputDirChanged(renderFolder);
+      },
+    });
+  }
 
   const runConsolidate = async (targetRoot: string) => {
     const nested = findNestedPalimtexDirs(targetRoot);
@@ -1278,17 +1334,36 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
     vscode.commands.registerCommand('palimtex.openSettings', async () => {
-      const targetRoot = resolveActiveProjectRoot();
-      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
-      openSettingsPanel(targetRoot, {
-        extensionUri: context.extensionUri,
-        resolveAuthor: () => ({ kind: 'human', name: resolveAuthorName() }),
-        authorFallback: fallbackAuthorName,
-        onProjectChanged: (root, renderFolder) => {
-          sidebarProvider.refresh(root);
-          if (renderFolder) provider.notifyOutputDirChanged(renderFolder);
-        },
-      });
+      await openSettingsForRoot(resolveActiveProjectRoot());
+    }),
+    // Right-click PalimTeX Settings… in Document View and PDF View: the view's own project.
+    vscode.commands.registerCommand('palimtex.openSettingsHere', async () => {
+      const input = vscode.window.tabGroups?.activeTabGroup.activeTab?.input as
+        { uri?: vscode.Uri; viewType?: string } | undefined;
+      const viewUri = input?.viewType && input.uri?.scheme === 'file' ? input.uri : undefined;
+      await openSettingsForRoot(
+        viewUri ? resolveProjectRootForUri(viewUri) : resolveActiveProjectRoot(),
+      );
+    }),
+    ...(
+      [
+        ['palimtex.addTodoVerify', 'verify'],
+        ['palimtex.addTodoEvidence', 'evidence'],
+        ['palimtex.addTodoWrite', 'write'],
+        ['palimtex.addTodoCustom', 'custom'],
+      ] as const
+    ).map(([command, todoType]) =>
+      vscode.commands.registerCommand(command, () => {
+        if (provider.composeTodoInActive(todoType)) return;
+        if (pdfManager.composeTodoInActive(todoType)) return;
+        void vscode.window.showInformationMessage(
+          'PalimTeX: select text in Document View or PDF View to add a to-do there.',
+        );
+      }),
+    ),
+    vscode.commands.registerCommand('palimtex.showTodos', async () => {
+      await vscode.commands.executeCommand('workbench.view.extension.palimtex');
+      sidebarProvider.showFilter('todos');
     }),
     vscode.commands.registerCommand('palimtex.chooseRootDocuments', async () => {
       const targetRoot = resolveActiveProjectRoot();
