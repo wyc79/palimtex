@@ -11,6 +11,11 @@ import {
   verifyChain,
 } from '../events/index.js';
 import { publishPdfBuild } from '../pdf/archive.js';
+import {
+  projectRenderDir,
+  resolveRenderDir,
+  writeLatestRenderedCopy,
+} from '../pdf/render-folder.js';
 import { ProjectError, buildTexGraph, discoverRootTex, stripComments } from '../project/index.js';
 import { buildTexProcessEnv } from '../pdf/synctex.js';
 import {
@@ -909,6 +914,8 @@ interface PreparedRenderJob {
   isRedline?: boolean;
   actor: EventActor;
   publishArchive: boolean;
+  /** Write the latest copy into the project's render folder instead of a one-off output copy. */
+  useRenderFolder: boolean;
   requireZeroExit: boolean;
   proposalFingerprint?: string;
   redlineParentDirs?: { canonical: string; proposed: string };
@@ -1184,14 +1191,18 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
   const useTimestamp = opts.timestamp ?? true;
   const timestamp = useTimestamp ? formatLocalTimestamp() : undefined;
   const requestedOut = opts.outputDir ?? opts.outDir;
+  const projectInitialized = fs.existsSync(path.join(absProjectRoot, 'palimtex', 'config.json'));
+  // Initialized projects render into their render folder (latest copies + archive/); an explicit
+  // output folder keeps the one-off copy behavior, and uninitialized projects keep rendered_pdfs.
+  const useRenderFolder = !requestedOut && projectInitialized;
   const outputDir = requestedOut
     ? path.resolve(requestedOut)
-    : path.join(absProjectRoot, 'rendered_pdfs');
+    : useRenderFolder
+      ? resolveRenderDir(absProjectRoot, projectRenderDir(absProjectRoot))
+      : path.join(absProjectRoot, 'rendered_pdfs');
   const jobId = randomUUID();
   const actor = opts.actor ?? { kind: 'system', name: 'palimtex-render' };
-  const publishArchive =
-    opts.skipArchivePublication !== true &&
-    fs.existsSync(path.join(absProjectRoot, 'palimtex', 'config.json'));
+  const publishArchive = opts.skipArchivePublication !== true && projectInitialized;
 
   if (mode === 'redline') {
     const canonicalDir = resolveShadowDir(absProjectRoot, 'canonical', jobId);
@@ -1275,6 +1286,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
           isRedline: true,
           actor,
           publishArchive,
+          useRenderFolder,
           requireZeroExit: Boolean(opts.customCommand),
           ...(frozenProposalFingerprint ? { proposalFingerprint: frozenProposalFingerprint } : {}),
           redlineParentDirs: { canonical: canonicalDir, proposed: proposedDir },
@@ -1301,6 +1313,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
         isRedline: true,
         actor,
         publishArchive,
+        useRenderFolder,
         requireZeroExit: Boolean(opts.customCommand),
         ...(frozenProposalFingerprint ? { proposalFingerprint: frozenProposalFingerprint } : {}),
         redlineParentDirs: { canonical: canonicalDir, proposed: proposedDir },
@@ -1328,6 +1341,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
       isRedline: true,
       actor,
       publishArchive,
+      useRenderFolder,
       requireZeroExit: Boolean(opts.customCommand),
       ...(frozenProposalFingerprint ? { proposalFingerprint: frozenProposalFingerprint } : {}),
       redlineParentDirs: { canonical: canonicalDir, proposed: proposedDir },
@@ -1373,6 +1387,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
     ...(unavailableWarning ? { preflightWarning: unavailableWarning } : {}),
     actor,
     publishArchive,
+    useRenderFolder,
     requireZeroExit: Boolean(opts.customCommand),
     ...(frozenProposalFingerprint ? { proposalFingerprint: frozenProposalFingerprint } : {}),
   };
@@ -1415,14 +1430,13 @@ function finalizeRenderResult(
   const buildNotes = [job.preflightWarning, blgSummary].filter(Boolean).join('\n');
 
   if (hasFreshPdf) {
-    fs.mkdirSync(job.outputDir, { recursive: true });
-    fs.copyFileSync(job.compiledPdfPath, job.finalPdfPath);
-    let hasSynctex = false;
-    if (fs.existsSync(job.compiledSynctexPath)) {
-      fs.copyFileSync(job.compiledSynctexPath, job.finalSynctexPath);
-      hasSynctex = true;
+    const hasSynctex = fs.existsSync(job.compiledSynctexPath);
+    if (!job.useRenderFolder) {
+      fs.mkdirSync(job.outputDir, { recursive: true });
+      fs.copyFileSync(job.compiledPdfPath, job.finalPdfPath);
+      if (hasSynctex) fs.copyFileSync(job.compiledSynctexPath, job.finalSynctexPath);
     }
-    const pdfBuildHash = sha256(fs.readFileSync(job.finalPdfPath));
+    const pdfBuildHash = sha256(fs.readFileSync(job.compiledPdfPath));
     const hasWarnings = exitCode !== 0 || Boolean(job.preflightWarning);
     let warningsSummary = hasWarnings ? buildNotes || enrichedLog.slice(-600).trim() : undefined;
     let archiveRecord:
@@ -1509,6 +1523,30 @@ function finalizeRenderResult(
         warningsSummary = archiveFailure;
       }
     }
+    let pdfPath = job.finalPdfPath;
+    let synctexPath = hasSynctex ? job.finalSynctexPath : undefined;
+    if (job.useRenderFolder) {
+      // Latest copy on top of the render folder (Original/Redline only); the viewer shows the
+      // immutable archived PDF when the build was recorded, else this compile's own output.
+      const projectRootTex = toPosix(
+        path.relative(job.projectRoot, path.resolve(job.compileRoot, job.rootTex)),
+      );
+      let latestCopy: string | undefined;
+      try {
+        latestCopy = writeLatestRenderedCopy(
+          job.projectRoot,
+          projectRootTex,
+          job.mode,
+          job.compiledPdfPath,
+        );
+      } catch (error) {
+        const note = `Could not update the latest PDF copy: ${error instanceof Error ? error.message : String(error)}`;
+        warningsSummary = warningsSummary ? `${warningsSummary}\n${note}` : note;
+      }
+      pdfPath = archiveRecord?.archivedPdfPath ?? latestCopy ?? job.compiledPdfPath;
+      synctexPath =
+        archiveRecord?.archivedSynctexPath ?? (hasSynctex ? job.compiledSynctexPath : undefined);
+    }
     return {
       ok: archiveFailure === undefined,
       hasWarnings: hasWarnings || archiveFailure !== undefined,
@@ -1520,8 +1558,8 @@ function finalizeRenderResult(
       outDir: job.outputDir,
       shadowDir: job.shadowDir,
       ...(job.timestamp ? { timestamp: job.timestamp } : {}),
-      pdfPath: job.finalPdfPath,
-      ...(hasSynctex ? { synctexPath: job.finalSynctexPath } : {}),
+      pdfPath,
+      ...(synctexPath ? { synctexPath } : {}),
       pdfBuildHash,
       ...(archiveRecord ?? {}),
       exitCode: archiveFailure ? 1 : exitCode,

@@ -190,7 +190,8 @@
         "palimtex.renderOutputDir": {
           "type": "string",
           "default": "",
-          "description": "Default output folder for rendered PDFs. Leave empty for <projectRoot>/rendered_pdfs. Relative paths resolve from the workspace root."
+          "description": "Deprecated: only pre-fills the one-time render folder setup for older projects. Each project now keeps its render folder in palimtex/config.json (default palimtex/rendered); change it with PalimTeX: Set Render Output Folder.",
+          "deprecationMessage": "Use PalimTeX: Set Render Output Folder; the render folder is stored per project."
         },
         "palimtex.pdfOpenMode": {
           "type": "string",

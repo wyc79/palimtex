@@ -196,7 +196,7 @@ function makeManager(root: string, runner: ShadowBuildRunner): PalimtexPdfViewMa
     {
       ensureInitialized: async () => true,
       resolveAuthor: () => ({ kind: 'human', name: 'tester' }),
-      resolveOutputDir: (projectRoot) => path.join(projectRoot, 'rendered_pdfs'),
+      resolveOutputDir: (projectRoot) => path.join(projectRoot, 'palimtex', 'rendered'),
       onStateMutated: () => {},
       revealInDocumentView: async () => {},
       jumpToSourceOffset: async () => {},
@@ -342,7 +342,7 @@ describe('PDF View version history host (Task 5)', () => {
 
     await panel.send({ type: 'pdf.openArchiveFolder' });
     expect(vscodeState.executed).toEqual([
-      { command: 'revealFileInOS', fsPath: path.join(root, 'palimtex', 'build', 'archive') },
+      { command: 'revealFileInOS', fsPath: path.join(root, 'palimtex', 'rendered', 'archive') },
     ]);
     expect(vscodeState.errors).toEqual([]);
   });

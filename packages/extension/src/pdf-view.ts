@@ -63,6 +63,8 @@ export interface PdfViewHostCallbacks {
   ensureInitialized: (projectRoot: string) => Promise<boolean>;
   resolveAuthor: () => EventActor;
   resolveOutputDir: (projectRoot: string) => string;
+  /** One-time render folder setup before compiling; false when the user chose Not Now. */
+  ensureRenderFolder?: (projectRoot: string) => Promise<boolean>;
   onStateMutated: (projectRoot: string, opts?: { resyncDocs?: boolean }) => void;
   revealInDocumentView: (
     projectRoot: string,
@@ -330,6 +332,12 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   }
 
   private async runBuildForEntry(entry: ManagedPdfPanel, mode: RenderPdfMode): Promise<void> {
+    if (
+      this.callbacks.ensureRenderFolder &&
+      !(await this.callbacks.ensureRenderFolder(entry.projectRoot))
+    ) {
+      return;
+    }
     const cfg = this.resolveCompileConfig();
     if (!cfg.allowed) {
       entry.nonFatalError = cfg.reason;
@@ -349,8 +357,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       mode,
       compileRoot: entry.compileRoot,
       rootTex: entry.rootTex,
-      outputDir: this.callbacks.resolveOutputDir(entry.projectRoot),
-      timestamp: false,
       persistShadowDir: true,
       allowShellEscape: cfg.allowShellEscape,
       ...(cfg.customCommand ? { customCommand: cfg.customCommand } : {}),
@@ -402,6 +408,17 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
 
   private hasArchive(projectRoot: string): boolean {
     return fs.existsSync(path.join(projectRoot, 'palimtex', 'config.json'));
+  }
+
+  private hasRenderFolder(projectRoot: string): boolean {
+    try {
+      const config = JSON.parse(
+        fs.readFileSync(path.join(projectRoot, 'palimtex', 'config.json'), 'utf8'),
+      ) as { renderDir?: string };
+      return typeof config.renderDir === 'string';
+    } catch {
+      return false;
+    }
   }
 
   private isArchivedPdf(entry: ManagedPdfPanel): boolean {
@@ -542,9 +559,12 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
 
   private async revealArchive(projectRoot: string, buildId?: string): Promise<void> {
     const build = buildId ? readCurrentState(projectRoot).pdfBuilds.get(buildId) : undefined;
+    const renderArchive = path.join(this.callbacks.resolveOutputDir(projectRoot), 'archive');
     const target = build?.artifacts.pdfRelPath
       ? projectFile(projectRoot, build.artifacts.pdfRelPath)
-      : path.join(projectRoot, 'palimtex', 'build', 'archive');
+      : fs.existsSync(renderArchive)
+        ? renderArchive
+        : path.join(projectRoot, 'palimtex', 'build', 'archive');
     if (!fs.existsSync(target)) {
       void vscode.window.showInformationMessage(
         'PalimTeX has not archived any PDF builds for this project yet.',
@@ -593,7 +613,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           `Kept: the latest and ${retention.recentBuilds} most recent builds per root and mode, ` +
           `one Original build per day for ${retention.dailyCanonicalDays} days, pinned builds, ` +
           'builds open in a viewer, and builds linked to comments, highlights, or revisions. ' +
-          'Removed builds stay in history; only their PDF files are deleted.',
+          'Removed builds stay in history; their PDFs are deleted from the render folder archive ' +
+          '(Proposed builds: palimtex/build/archive). Legacy PDFs and latest copies are never removed.',
       },
       'Remove',
     );
@@ -1179,6 +1200,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     if (!autoRefresh) return;
     const entry = this.projectPanels.get(projectRoot);
     if (!entry || entry.mode !== 'proposed') return;
+    // Background builds never prompt; they wait for the one-time render folder setup.
+    if (this.hasArchive(projectRoot) && !this.hasRenderFolder(projectRoot)) return;
     const cfg = this.resolveCompileConfig();
     if (!cfg.allowed) return;
 
@@ -1189,8 +1212,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           mode: 'proposed',
           compileRoot: entry.compileRoot,
           rootTex: entry.rootTex,
-          outputDir: this.callbacks.resolveOutputDir(projectRoot),
-          timestamp: false,
           persistShadowDir: true,
           allowShellEscape: cfg.allowShellEscape,
           ...(cfg.customCommand ? { customCommand: cfg.customCommand } : {}),

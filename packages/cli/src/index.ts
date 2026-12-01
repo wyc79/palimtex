@@ -55,6 +55,8 @@ import {
   readCurrentState,
   readEvents,
   recoverIncompleteTransaction,
+  recoverRenderFolderMove,
+  getPendingRenderFolderMove,
   rejectRevision,
   renderPdf,
   reopenComment,
@@ -1013,11 +1015,23 @@ export function createProgram(): Command {
   // 11. recover
   program
     .command('recover')
-    .description('Recover or roll back any incomplete WAL transaction')
+    .description(
+      'Recover or roll back any incomplete WAL transaction and finish a committed render folder move',
+    )
     .action(() =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        return recoverIncompleteTransaction(root);
+        const transaction = recoverIncompleteTransaction(root);
+        const renderFolderMove = recoverRenderFolderMove(root, {
+          kind: 'system',
+          name: 'palimtex-recover',
+        });
+        const pendingRenderFolderMove = getPendingRenderFolderMove(root);
+        return {
+          ...transaction,
+          ...(renderFolderMove ? { renderFolderMove } : {}),
+          ...(pendingRenderFolderMove ? { pendingRenderFolderMove } : {}),
+        };
       }),
     );
 
