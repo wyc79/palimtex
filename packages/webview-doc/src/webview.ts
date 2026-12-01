@@ -754,6 +754,10 @@ function createFigureCardNodeView(
   extras: {
     hasProjectedCaption: boolean;
     onHidePopover: () => void;
+    /** Comment on the whole figure (button or right-click on the image, #1). */
+    onCommentFigure: (rect: DOMRect) => void;
+    /** The image a pending suggestion proposes for this figure, if any (P1). */
+    getProposedImageUri: (rawPath: string) => string | undefined;
   },
 ): NodeView {
   const dom = document.createElement('div');
@@ -775,10 +779,32 @@ function createFigureCardNodeView(
   jumpBtn.addEventListener('click', () => {
     onJumpToSource(Math.max(0, Number(node.attrs.sourceFrom ?? 0)));
   });
-  header.append(title, jumpBtn);
+  const commentBtn = document.createElement('button');
+  commentBtn.type = 'button';
+  commentBtn.textContent = 'Comment';
+  commentBtn.title = 'Comment on this figure (or right-click the image)';
+  commentBtn.addEventListener('click', () => extras.onCommentFigure(dom.getBoundingClientRect()));
+  header.append(title, commentBtn, jumpBtn);
   dom.appendChild(header);
 
   const imgUri = imageRelPath ? getImageUri(imageRelPath) : undefined;
+  // Current and proposed images side by side while a replacement is pending (P1).
+  const compare = document.createElement('div');
+  compare.className = 'palimtex-figure-compare';
+  const renderProposed = () => {
+    const proposedUri = imageRelPath ? extras.getProposedImageUri(imageRelPath) : undefined;
+    compare.replaceChildren();
+    compare.style.display = proposedUri ? '' : 'none';
+    if (!proposedUri) return;
+    const label = document.createElement('div');
+    label.className = 'palimtex-figure-compare-label';
+    label.textContent = 'Proposed (pending)';
+    const img = document.createElement('img');
+    img.src = proposedUri;
+    img.alt = `Proposed ${imageRelPath}`;
+    img.draggable = false;
+    compare.append(label, img);
+  };
   if (imgUri) {
     const previewBox = document.createElement('div');
     previewBox.className = 'palimtex-figure-preview';
@@ -786,14 +812,23 @@ function createFigureCardNodeView(
     img.src = imgUri;
     img.alt = captionText || imageRelPath;
     img.draggable = false;
+    img.title = 'Right-click to comment on this figure';
+    img.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      extras.onCommentFigure(img.getBoundingClientRect());
+    });
     previewBox.appendChild(img);
+    previewBox.appendChild(compare);
     dom.appendChild(previewBox);
   } else if (imageRelPath) {
     const missing = document.createElement('div');
     missing.className = 'palimtex-figure-placeholder';
     missing.textContent = `No browser-renderable preview found for "${imageRelPath}" (vector .pdf/.eps or missing file — use Edit in Source or attach PNG/JPG/SVG).`;
     dom.appendChild(missing);
+    dom.appendChild(compare);
   }
+  renderProposed();
+  window.addEventListener('palimtex:pending-images', renderProposed);
 
   const grid = document.createElement('div');
   grid.className = 'palimtex-figure-grid';
@@ -879,6 +914,7 @@ function createFigureCardNodeView(
   return {
     dom,
     stopEvent: () => true,
+    destroy: () => window.removeEventListener('palimtex:pending-images', renderProposed),
   };
 }
 
@@ -1115,6 +1151,19 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let currentBatches: RevisionBatch[] = [];
   let currentConflicts: BatchConflict[] = [];
   let currentImageUris: Record<string, string> = {};
+  let currentPendingImageUris: Record<string, string> = {};
+  /**
+   * Update image maps (a missing map means unchanged); figure cards refresh their proposed
+   * image when it changes.
+   */
+  const setImageMaps = (images?: Record<string, string>, pending?: Record<string, string>) => {
+    if (images) currentImageUris = images;
+    if (pending && JSON.stringify(pending) !== JSON.stringify(currentPendingImageUris)) {
+      currentPendingImageUris = pending;
+      window.dispatchEvent(new Event('palimtex:pending-images'));
+    }
+  };
+  const resolveFigureImage = (raw: string) => currentPendingImageUris[raw] ?? currentImageUris[raw];
   let currentInputContents: Record<string, { relPath: string; text: string }> = {};
   let currentLatexIndex: LatexProjectIndex = {
     bibEntries: [],
@@ -1864,6 +1913,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
             currentSelection ? { from: currentSelection.from, to: currentSelection.to } : null,
             renderSuggestionContent,
             hydratedRevisionIds,
+            resolveFigureImage,
           ).decorationSet;
         },
         apply(tr, oldSet, _oldState, newState) {
@@ -1880,6 +1930,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
               currentSelection ? { from: currentSelection.from, to: currentSelection.to } : null,
               renderSuggestionContent,
               hydratedRevisionIds,
+              resolveFigureImage,
             ).decorationSet;
           }
           return oldSet.map(tr.mapping, tr.doc);
@@ -2888,6 +2939,16 @@ export function mountDocumentWebview(container: HTMLElement): void {
           {
             hasProjectedCaption: hasProjectedInlineCaption(rawBlock),
             onHidePopover: hidePopover,
+            onCommentFigure: (rect) =>
+              openSubSelectionPopover({
+                from: sf,
+                to: st,
+                exactText: rawBlock,
+                blockId: String(n.attrs.blockId ?? `figure-${sf}`),
+                rect,
+                previewLabel: `Figure: ${String(n.attrs.imageRelPath ?? '') || 'figure'}`,
+              }),
+            getProposedImageUri: (rawPath) => currentPendingImageUris[rawPath],
           },
         );
       },
@@ -3377,7 +3438,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentRevisions = msg.revisions;
         currentBatches = msg.batches;
         currentConflicts = msg.conflicts;
-        currentImageUris = msg.imageUris ?? {};
+        setImageMaps(msg.imageUris ?? {}, msg.pendingImageUris ?? {});
         currentInputContents = msg.inputContents ?? {};
         if (msg.latexIndex) {
           currentLatexIndex = msg.latexIndex;
@@ -3425,6 +3486,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       } else if (msg.type === 'state.update') {
         currentComments = msg.comments;
         currentRevisions = msg.revisions;
+        setImageMaps(msg.imageUris, msg.pendingImageUris);
         currentBatches = msg.batches;
         currentConflicts = msg.conflicts;
         if (msg.latexIndex) {
