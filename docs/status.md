@@ -1,7 +1,7 @@
 # PalimTeX Status
 
 **Current Milestone:** M3 Complete (VS Code Extension MVP + Structured LaTeX Commands & PDF Highlight/Context UX Polish) & M4 Complete (Headless & Contract Verified) — **M5 In Progress** (Hardening, Packaging & End-to-End Demo)
-**Latest Verified Run:** macOS `npm run check` passed 59 test files / 542 tests, `npm run build` completed, `npm run test:webview` passed 51 browser scenarios, and `npm run test:vscode` passed 13 scenarios in a real VS Code three times (render scratch folders, progress and Cancel, merged with PDF comments per document). A CLI run over every fixture differed from main only where expected: `skippedDirs` on renders with a backup folder, the archive status's leftover-folder fields, and an unrecorded build's SyncTeX in `palimtex/build/latest/`.
+**Latest Verified Run:** macOS (load average 25–74) `npm run check` passed 60 test files / 571 tests in 102 s, `npm run build && npm run test:webview` passed 55 browser scenarios, and `npm run test:vscode` passed 14 scenarios in a real VS Code three times (text versions A1: blob store, daily text versions, Rebuild this version, versions list). A CLI run over every fixture differed from main only in the new `dailyTextVersion(s)` fields of `status` and `render`, the archive settings' `dailyTextVersionDays` and `dailyCanonicalBefore`, the cleanup plan's `unusedSnapshots` and `expiredDailyVersions`, `daily_canonical_retention` no longer on new Original PDFs, and the snapshot IDs of documents with figures (they now cover the figures).
 
 ## Milestones & Tasks
 
