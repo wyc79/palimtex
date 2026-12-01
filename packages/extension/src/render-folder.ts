@@ -282,6 +282,9 @@ export async function chooseRenderFolder(
             plan.missingLatestCopies.length > 0
               ? `Missing latest copies are restored: ${plan.missingLatestCopies.join(', ')}.`
               : '',
+            plan.staleRedlineCopies.length > 0
+              ? `Redline copies without pending changes are cleared: ${plan.staleRedlineCopies.join(', ')}.`
+              : '',
           ]
             .filter(Boolean)
             .join('\n'),

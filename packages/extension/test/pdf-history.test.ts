@@ -9,9 +9,12 @@ import {
   type RenderPdfResult,
   captureSourceSnapshot,
   initProject,
+  makeOp,
   planPdfArchiveCleanup,
+  proposeRevisions,
   publishPdfBuild,
   readCurrentState,
+  rejectRevision,
 } from '@palimtex/core';
 import type { PdfHostToWebviewMessage, PdfWebviewToHostMessage } from '@palimtex/webview-pdf';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
@@ -378,6 +381,63 @@ describe('PDF View version history host (Task 5)', () => {
     await panel.send({ type: 'pdf.pinBuild', buildId: 'BLD-0001', pinned: true });
     await panel.send({ type: 'pdf.openLatest' });
     expect(fs.existsSync(path.join(root, 'palimtex'))).toBe(false);
+    expect(vscodeState.errors).toEqual([]);
+  });
+
+  it('offers Redline only while pending changes exist and leaves it when they are gone', async () => {
+    const root = makeProject();
+    const c1 = publish(root, 'canonical', '2026-11-29T09:00:00.000Z');
+    let builds = 0;
+    const manager = makeManager(root, async (_projectRoot, opts) => {
+      builds += 1;
+      return resultFor(root, publish(root, opts.mode ?? 'proposed', new Date().toISOString()));
+    });
+    await manager.openRenderedPdf(root, resultFor(root, c1));
+    const panel = vscodeState.panels[0]!;
+    await panel.send({ type: 'pdf.ready' });
+    expect(panel.last('pdf.load')).toMatchObject({
+      availableModes: ['canonical', 'proposed'],
+      redlineDisabledReason: expect.stringMatching(/no pending changes/i),
+    });
+
+    // Redline cannot be built without changes.
+    await panel.send({ type: 'pdf.switchMode', mode: 'redline' });
+    expect(builds).toBe(0);
+
+    const text = fs.readFileSync(path.join(root, 'main.tex'), 'utf8');
+    const at = text.indexOf('Text.');
+    const { revisions } = proposeRevisions(
+      root,
+      { kind: 'human', name: 'tester' },
+      {
+        batchName: 'Wording',
+        origin: 'manual_suggesting',
+        revisions: [
+          {
+            sourceOps: [makeOp(text, 'main.tex', at, at + 5, 'Words.', 'replace')],
+            explanation: 'x',
+          },
+        ],
+      },
+    );
+    manager.broadcastState(root);
+    expect(panel.last('pdf.stateUpdate').availableModes).toEqual([
+      'canonical',
+      'proposed',
+      'redline',
+    ]);
+
+    await panel.send({ type: 'pdf.switchMode', mode: 'redline' });
+    expect(builds).toBe(1);
+    expect(panel.last('pdf.load').mode).toBe('redline');
+
+    rejectRevision(root, { kind: 'human', name: 'tester' }, revisions[0]!.revisionId);
+    manager.broadcastState(root);
+    await vi.waitFor(() => expect(panel.last('pdf.load').mode).toBe('canonical'));
+    await vi.waitFor(() =>
+      expect(panel.last('pdf.stateUpdate').nonFatalError).toMatch(/no pending changes/i),
+    );
+    expect(panel.last('pdf.stateUpdate').availableModes).toEqual(['canonical', 'proposed']);
     expect(vscodeState.errors).toEqual([]);
   });
 });

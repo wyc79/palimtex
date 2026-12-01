@@ -64,6 +64,22 @@ Naming:
 - A compile that produces a PDF but exits with LaTeX errors updates the top-level copy (as today)
   and is not recorded.
 
+## Redline Only With Pending Changes
+
+A Redline exists only while pending or draft suggestions change this manuscript: a `.tex` file in
+the root's `\input` graph, any other file under the compile root (e.g. `.bib`), or a staged asset.
+Suggestions on another manuscript's `.tex` files do not count.
+
+- Without such changes, a Redline render is not compiled or recorded and returns
+  `noRedlineChanges` (CLI `render --mode redline` included).
+- The PDF View disables Redline with a tooltip; a panel following the latest Redline returns to the
+  Original when the last change is accepted or rejected (a historical Redline opened from History
+  stays).
+- Only what is current is shown: the top-level `<stem>_redline.pdf` is removed once no changes
+  remain. A copy identical to a recorded build is deleted (the archive keeps it); any other copy
+  (e.g. a Redline compile with LaTeX errors, never recorded) is filed into `archive/` as legacy.
+  Organize applies the same rule and never restores a Redline copy without pending changes.
+
 ## Data Model Changes
 
 - `PalimtexConfig.renderDir?: string` — project-relative POSIX path, must resolve inside the

@@ -13,6 +13,7 @@ import { DEFAULT_RENDER_DIR, type PalimtexConfig } from '../project/index.js';
 import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
 import { sha256 } from '../util/hash.js';
 import type { PdfBuildRecord, PdfBuildType } from './builds.js';
+import { hasPendingRedlineChanges } from './proposed-changes.js';
 
 /** PalimTeX-owned folders a render folder may never live in. */
 const RESERVED_DIRS = [
@@ -66,6 +67,8 @@ export interface RenderMoveResult {
   keptChangedSources: string[];
   removedStaleDirs: string[];
   restoredLatestCopies: string[];
+  /** Stale top-level Redline copies removed (or filed into archive/) by Organize. */
+  removedStaleRedlineCopies?: string[];
 }
 
 export interface RenderOrganizePlan {
@@ -80,7 +83,16 @@ export interface RenderOrganizePlan {
   files: RenderMoveFile[];
   staleDirs: string[];
   missingLatestCopies: string[];
+  /** Top-level Redline copies shown although no pending changes remain (removed or filed). */
+  staleRedlineCopies: string[];
   bytes: number;
+}
+
+export interface RenderRootRef {
+  /** Absolute compile root. */
+  compileRoot: string;
+  /** Root TeX relative to the compile root. */
+  rootTex: string;
 }
 
 interface RenderMoveJournal {
@@ -677,6 +689,129 @@ function latestRecordedBuilds(state: ProjectedState): PdfBuildRecord[] {
   return [...latest.values()];
 }
 
+/** Every manuscript root with a recorded build, resolved from its newest record. */
+function recordedRoots(root: string, state: ProjectedState): RenderRootRef[] {
+  const byRoot = new Map<string, PdfBuildRecord>();
+  for (const build of state.pdfBuilds.values()) {
+    const key = build.projectRootTex ?? build.rootTex;
+    const current = byRoot.get(key);
+    if (!current || build.publishedAt.localeCompare(current.publishedAt) > 0) {
+      byRoot.set(key, build);
+    }
+  }
+  return [...byRoot.values()].map((build) => ({
+    compileRoot: path.resolve(root, build.compileRootRelPath ?? '.'),
+    rootTex: build.rootTex,
+  }));
+}
+
+function projectRootTexOf(root: string, ref: RenderRootRef): string {
+  return toPosix(path.relative(root, path.resolve(ref.compileRoot, ref.rootTex)));
+}
+
+function redlineIsCurrent(root: string, state: ProjectedState, ref: RenderRootRef): boolean {
+  return hasPendingRedlineChanges(root, {
+    compileRoot: ref.compileRoot,
+    rootTex: ref.rootTex,
+    state,
+  });
+}
+
+function staleRedlineCopyPaths(
+  root: string,
+  state: ProjectedState,
+  renderDir: string,
+  roots: RenderRootRef[],
+): string[] {
+  const stale = new Set<string>();
+  for (const ref of roots) {
+    const rel = latestRenderedCopyRelPath(
+      renderDir,
+      renderStemForRoot(state, projectRootTexOf(root, ref)),
+      'redline',
+    )!;
+    if (fs.existsSync(fromProjectRel(root, rel)) && !redlineIsCurrent(root, state, ref)) {
+      stale.add(rel);
+    }
+  }
+  return [...stale].sort();
+}
+
+/**
+ * "Only show what's current": remove top-level Redline copies once no pending changes remain.
+ * A copy identical to a recorded build is deleted (the archive keeps it); any other copy (e.g. a
+ * Redline compile with LaTeX errors, never recorded) is filed into `archive/` as a legacy file.
+ * Caller holds the publish lock.
+ */
+function pruneStaleRedlineCopiesLocked(
+  root: string,
+  roots?: RenderRootRef[],
+): { removed: string[]; filed: string[] } {
+  const state = projectState(readEvents(root).events);
+  const renderDir = normalizeRenderDir(root, projectRenderDir(root));
+  const removed: string[] = [];
+  const filed: string[] = [];
+  const recordedHashes = new Set(
+    [...state.pdfBuilds.values()]
+      .filter(
+        (build) =>
+          build.artifactLifecycle === 'retained' &&
+          build.artifacts.pdfRelPath &&
+          fs.existsSync(fromProjectRel(root, build.artifacts.pdfRelPath)),
+      )
+      .map((build) => build.pdfSha256),
+  );
+  for (const rel of staleRedlineCopyPaths(
+    root,
+    state,
+    renderDir,
+    roots ?? recordedRoots(root, state),
+  )) {
+    const abs = fromProjectRel(root, rel);
+    const hash = hashFile(abs);
+    if (recordedHashes.has(hash)) {
+      fs.rmSync(abs, { force: true });
+      removed.push(rel);
+      continue;
+    }
+    const { date, time } = localRenderStamp(fs.statSync(abs).mtime.toISOString());
+    const base = path.posix.basename(rel, '.pdf');
+    const target = allocateTarget(
+      root,
+      `${renderDir}/archive/${date}`,
+      `${base}_${time}`,
+      new Set(),
+      hash,
+    );
+    const targetAbs = fromProjectRel(root, target);
+    fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
+    if (fs.existsSync(targetAbs)) {
+      fs.rmSync(abs, { force: true }); // identical content is already filed
+    } else {
+      copyVerified(
+        root,
+        { from: rel, to: target, sha256: hash, size: fs.statSync(abs).size },
+        randomUUID(),
+      );
+      fs.rmSync(abs, { force: true });
+    }
+    filed.push(target);
+  }
+  return { removed, filed };
+}
+
+export function pruneStaleRedlineCopies(
+  root: string,
+  options: { roots?: RenderRootRef[] } = {},
+): { removed: string[]; filed: string[] } {
+  const absRoot = path.resolve(root);
+  return withEventLock(
+    absRoot,
+    () => pruneStaleRedlineCopiesLocked(absRoot, options.roots),
+    BUILD_PUBLISH_LOCK,
+  );
+}
+
 /**
  * Plan the one-time setup or a later Organize of the render folder: relocate recorded Original and
  * Redline PDFs into `archive/`, file loose timestamped PDFs as legacy files, move stray SyncTeX
@@ -818,6 +953,15 @@ export function planRenderFolderOrganize(
 
   const missingLatestCopies: string[] = [];
   for (const build of latestRecordedBuilds(state)) {
+    if (
+      build.buildType === 'redline' &&
+      !redlineIsCurrent(absRoot, state, {
+        compileRoot: path.resolve(absRoot, build.compileRootRelPath ?? '.'),
+        rootTex: build.rootTex,
+      })
+    ) {
+      continue;
+    }
     const rel = latestRenderedCopyRelPath(
       renderDir,
       renderStemForRoot(state, build.projectRootTex ?? build.rootTex),
@@ -826,6 +970,12 @@ export function planRenderFolderOrganize(
     if (rel && !fs.existsSync(fromProjectRel(absRoot, rel))) missingLatestCopies.push(rel);
   }
   missingLatestCopies.sort();
+  const staleRedlineCopies = staleRedlineCopyPaths(
+    absRoot,
+    state,
+    renderDir,
+    recordedRoots(absRoot, state),
+  );
 
   const needsSetup = !configured;
   return {
@@ -835,13 +985,15 @@ export function planRenderFolderOrganize(
       !needsSetup &&
       pendingFiles.length === 0 &&
       staleDirs.length === 0 &&
-      missingLatestCopies.length === 0,
+      missingLatestCopies.length === 0 &&
+      staleRedlineCopies.length === 0,
     legacyPdfCount,
     duplicatePdfCount,
     relocatedBuildCount,
     files: pendingFiles,
     staleDirs,
     missingLatestCopies,
+    staleRedlineCopies,
     bytes: pendingFiles.reduce((sum, file) => sum + file.size, 0),
   };
 }
@@ -851,6 +1003,15 @@ function restoreLatestCopies(root: string): string[] {
   const renderDir = normalizeRenderDir(root, projectRenderDir(root));
   const restored: string[] = [];
   for (const build of latestRecordedBuilds(state)) {
+    if (
+      build.buildType === 'redline' &&
+      !redlineIsCurrent(root, state, {
+        compileRoot: path.resolve(root, build.compileRootRelPath ?? '.'),
+        rootTex: build.rootTex,
+      })
+    ) {
+      continue;
+    }
     const rel = latestRenderedCopyRelPath(
       renderDir,
       renderStemForRoot(state, build.projectRootTex ?? build.rootTex),
@@ -908,6 +1069,7 @@ export function organizeRenderFolder(
         restoredLatestCopies: [],
       };
       if (plan.needsSetup || plan.files.length > 0 || plan.staleDirs.length > 0) {
+        // Journaled moves only; Redline pruning and latest copies are handled after.
         const legacyRoots = (options.legacyDirs ?? [])
           .map((dir) => {
             try {
@@ -935,6 +1097,8 @@ export function organizeRenderFolder(
         result = executeJournal(absRoot, actor, journal, options.hooks);
       }
       result.restoredLatestCopies = restoreLatestCopies(absRoot);
+      const pruned = pruneStaleRedlineCopiesLocked(absRoot);
+      result.removedStaleRedlineCopies = [...pruned.removed, ...pruned.filed];
       return result;
     },
     BUILD_PUBLISH_LOCK,

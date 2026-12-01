@@ -94,6 +94,7 @@ export {
   organizeRenderFolder,
   planRenderFolderOrganize,
   previewRenderFolderMove,
+  pruneStaleRedlineCopies,
   projectRenderDir,
   recoverRenderFolderMove,
   renderStemForRoot,
@@ -106,4 +107,10 @@ export {
   type RenderMoveResult,
   type RenderMoveStep,
   type RenderOrganizePlan,
+  type RenderRootRef,
 } from './render-folder.js';
+export {
+  activeProposalRevisions,
+  hasPendingRedlineChanges,
+  type RedlineChangeOptions,
+} from './proposed-changes.js';

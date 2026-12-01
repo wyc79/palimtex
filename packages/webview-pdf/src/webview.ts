@@ -1612,6 +1612,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     void renderPdfPages(true);
   });
 
+  function applyModeAvailability(available: PdfMode[], redlineDisabledReason?: string): void {
+    for (const [m, btn] of modeButtons.entries()) {
+      btn.disabled = !available.includes(m);
+      btn.title = m === 'redline' && btn.disabled ? (redlineDisabledReason ?? '') : '';
+    }
+  }
+
   async function loadPdfMessage(
     msg: Extract<PdfHostToWebviewMessage, { type: 'pdf.load' }>,
   ): Promise<void> {
@@ -1631,9 +1638,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       banner.style.display = 'none';
     }
 
-    for (const [m, btn] of modeButtons.entries()) {
-      btn.disabled = !msg.availableModes.includes(m);
-    }
+    applyModeAvailability(msg.availableModes, msg.redlineDisabledReason);
     syncToolbarState();
     renderCardsRail();
 
@@ -1672,6 +1677,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       currentBatches = msg.batches;
       currentConflicts = msg.conflicts;
       if (msg.mode) currentMode = msg.mode;
+      if (msg.availableModes) applyModeAvailability(msg.availableModes, msg.redlineDisabledReason);
       if (msg.compileStatus !== undefined) statusSpan.textContent = msg.compileStatus;
       if (msg.nonFatalError) {
         bannerText.textContent = msg.nonFatalError;
