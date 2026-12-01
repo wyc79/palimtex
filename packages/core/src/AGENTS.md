@@ -7,7 +7,7 @@ depends: Node built-ins and `diff`; no other workspace package (`pdf-lib` only i
 ## Owns / does not own
 
 Owns the review state and logic shared by the CLI, extension and webviews; they call it rather than re-implement it.
-PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/`; stored versions (build snapshots, the blob store, daily text versions) in `snapshots/` (each its own catalogue). Commands live in the CLI package, UI in the extension and webview packages, tests in `../test/`.
+PDF builds, archive, render folder, SyncTeX and PDF annotations live in `pdf/`; stored versions (build snapshots, the blob store, daily text versions, checkpoints) in `snapshots/` (each its own catalogue). Commands live in the CLI package, UI in the extension and webview packages, tests in `../test/`.
 
 ## What is where
 
@@ -52,7 +52,7 @@ Build with `npm run build` (core compiles to dist). Tests are in `../test/`; vit
 
 - No VS Code, DOM or LLM dependencies: core builds and tests headlessly. Relative imports end in .js (NodeNext ESM).
 - Partitioning stays lossless: `blocks.map(b => b.raw).join('') === source` and `tokens.map(t => t.raw).join('') === text` (fast-check properties in the tests).
-- Allocate every ID (R001, C001, REV-001, BATCH-001, ANC-0001, SES-001, builds) with `nextId` inside `transact`, which holds palimtex/state/events.lock.
+- Allocate every ID (R001, C001, REV-001, BATCH-001, ANC-0001, SES-001, builds, CKP-001) with `nextId` inside `transact`, which holds palimtex/state/events.lock.
 - Canonical .tex, .bib and image files change only through `acceptRevisions` with a human actor (or direct Editing mode); proposals, sessions, verify and render work on copies.
 - `rebaseAnchor` updates `anchor.current` only; never mutate `anchor.historical`.
 - Anything the browser entry re-exports must not import `node:` modules (hash with `sha256Pure`).

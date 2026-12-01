@@ -65,6 +65,7 @@ export interface PalimtexConfig {
   retention?: ArchiveRetentionSettings;
   search?: HistorySearchSettings;
   context?: ReviewContextSettings;
+  checkpoints?: CheckpointSettings;
   /**
    * Project-relative folder holding rendered PDFs (latest copies plus `archive/`). Absent until
    * the one-time render folder setup runs for projects created before this setting existed.
@@ -106,6 +107,14 @@ export interface ArchiveRetentionSettings {
   cleanup: 'automatic' | 'manual';
 }
 
+/** Automatic return checkpoints (see `takeAutomaticCheckpoint`). */
+export interface CheckpointSettings {
+  /** Days without a new text version after which the text as left is saved; 0 turns it off. */
+  automaticAfterDays: number;
+  /** Automatic checkpoints kept, newest first; renamed or kept ones are manual and not counted. */
+  automaticKept: number;
+}
+
 export interface HistorySearchSettings {
   enabled: boolean;
   maxResults: number;
@@ -126,6 +135,11 @@ const DEFAULT_RETENTION: ArchiveRetentionSettings = {
   dailyCanonicalDays: 30,
   dailyTextVersionDays: 365,
   cleanup: 'automatic',
+};
+
+const DEFAULT_CHECKPOINTS: CheckpointSettings = {
+  automaticAfterDays: 7,
+  automaticKept: 3,
 };
 
 const DEFAULT_SEARCH: HistorySearchSettings = {
@@ -562,6 +576,7 @@ export function ensureProjectIdentity(root: string): PalimtexConfig {
     },
     search: { ...DEFAULT_SEARCH, ...existing.search },
     context: { ...DEFAULT_CONTEXT, ...existing.context },
+    checkpoints: { ...DEFAULT_CHECKPOINTS, ...existing.checkpoints },
   };
   if (JSON.stringify(migrated) !== JSON.stringify(existing)) {
     writeConfigAtomic(configPath, migrated);

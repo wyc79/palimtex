@@ -4,6 +4,12 @@ import { projectState, readEvents } from '../events/index.js';
 import type { PdfBuildRecord, PdfBuildType } from '../pdf/builds.js';
 import { listProjectRoots } from '../project/roots.js';
 import { toPosix } from '../util/paths.js';
+import {
+  type CheckpointKind,
+  type CheckpointPdfState,
+  findCheckpoint,
+  listCheckpoints,
+} from './checkpoints.js';
 import { listDailyTextVersions, type DailyTextVersion } from './daily.js';
 import { getSourceSnapshot, type SourceSnapshotManifest } from './index.js';
 
@@ -26,6 +32,8 @@ export interface ResolvedTextVersion {
   snapshotId: string;
   /** The day, when it is a daily text version. */
   date?: string;
+  /** The checkpoint it was named by. */
+  checkpoint?: { checkpointId: string; name: string };
 }
 
 export interface TextVersionFigureChange {
@@ -58,12 +66,26 @@ export interface BuildSnapshotRow extends VersionContent {
   rebuiltFrom?: { snapshotId: string; date?: string };
 }
 
+/** A checkpoint's version of the document, with its Original PDF (see `listCheckpoints`). */
+export interface CheckpointVersionRow extends VersionContent {
+  checkpointId: string;
+  name: string;
+  note?: string;
+  kind: CheckpointKind;
+  createdAt: string;
+  buildId?: string;
+  pdf: CheckpointPdfState;
+  pdfError?: string;
+}
+
 export interface DocumentTextVersions {
   rootTex: string;
   /** Newest first. */
   dailyVersions: DailyTextVersionRow[];
   /** Snapshots of the builds still kept, newest first. */
   builds: BuildSnapshotRow[];
+  /** Its checkpoints, newest first. */
+  checkpoints: CheckpointVersionRow[];
 }
 
 const normalize = (rootTex: string) => toPosix(path.normalize(rootTex)).replace(/^\.\//, '');
@@ -78,8 +100,9 @@ function keptBuilds(root: string, rootTex: string): PdfBuildRecord[] {
 }
 
 /**
- * Find a stored version of `rootTex` by its day (`YYYY-MM-DD`, a daily text version) or its
- * snapshot ID (`SRC-…`, or a unique start of at least 8 hex digits; daily versions and kept builds).
+ * Find a stored version of `rootTex` by its day (`YYYY-MM-DD`, a daily text version), a checkpoint
+ * (its ID `CKP-…` or exact name) or its snapshot ID (`SRC-…`, or a unique start of at least 8 hex
+ * digits; daily versions and kept builds).
  */
 export function resolveTextVersion(
   root: string,
@@ -101,10 +124,28 @@ export function resolveTextVersion(
     }
     return { rootTex: rel, snapshotId: match.snapshotId, date: match.date };
   }
+  const checkpoint = findCheckpoint(projectState(readEvents(root).events), value);
+  if (checkpoint) {
+    const document = checkpoint.documents.find((item) => item.rootTex === rel);
+    if (!document) {
+      throw new TextVersionError(
+        'VERSION_NOT_FOUND',
+        `Checkpoint ${checkpoint.checkpointId} (${checkpoint.name}) has no version of ${rel}.`,
+      );
+    }
+    return {
+      rootTex: rel,
+      snapshotId: document.snapshotId,
+      checkpoint: { checkpointId: checkpoint.checkpointId, name: checkpoint.name },
+    };
+  }
+  if (/^CKP-/i.test(value)) {
+    throw new TextVersionError('VERSION_NOT_FOUND', `No checkpoint ${value}.`);
+  }
   if (!/^SRC-[a-f0-9]{8,64}$/.test(value)) {
     throw new TextVersionError(
       'VERSION_INVALID',
-      `Not a version: ${value}. Give a day (YYYY-MM-DD) or a snapshot ID (SRC-…).`,
+      `Not a version: ${value}. Give a day (YYYY-MM-DD), a checkpoint (its ID or name) or a snapshot ID (SRC-…).`,
     );
   }
   const known = new Map<string, string | undefined>();
@@ -211,6 +252,7 @@ export function listTextVersions(
 ): { documents: DocumentTextVersions[] } {
   const absRoot = path.resolve(root);
   const daily = listDailyTextVersions(absRoot);
+  const checkpoints = listCheckpoints(absRoot);
   let roots: string[];
   if (options.rootTex) {
     roots = [normalize(options.rootTex)];
@@ -227,6 +269,7 @@ export function listTextVersions(
         ...configured,
         ...daily.map((item) => item.rootTex),
         ...builds.map((build) => normalize(buildRoot(build))),
+        ...checkpoints.flatMap((checkpoint) => checkpoint.documents.map((doc) => doc.rootTex)),
       ]),
     ];
   }
@@ -253,6 +296,27 @@ export function listTextVersions(
         buildType: item.buildType,
         publishedAt: item.publishedAt,
         ...(item.rebuiltFrom ? { rebuiltFrom: item.rebuiltFrom } : {}),
+        ...content,
+      })),
+      checkpoints: withFigureChanges(
+        checkpoints.flatMap((checkpoint) =>
+          checkpoint.documents
+            .filter((doc) => doc.rootTex === rootTex)
+            .map((document) => ({ checkpoint, document })),
+        ),
+        ({ document }) => ({
+          snapshotId: document.snapshotId,
+          manifest: getSourceSnapshot(absRoot, document.snapshotId),
+        }),
+      ).map(({ item: { checkpoint, document }, content }) => ({
+        checkpointId: checkpoint.checkpointId,
+        name: checkpoint.name,
+        ...(checkpoint.note ? { note: checkpoint.note } : {}),
+        kind: checkpoint.kind,
+        createdAt: checkpoint.createdAt,
+        ...(document.buildId ? { buildId: document.buildId } : {}),
+        pdf: document.pdf,
+        ...(document.pdfError ? { pdfError: document.pdfError } : {}),
         ...content,
       })),
     })),
