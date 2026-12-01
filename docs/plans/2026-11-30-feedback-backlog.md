@@ -6,6 +6,7 @@ This backlog covers user feedback from real use on a Google Drive manuscript wit
 - nine requests (**#1–#9**);
 - eleven reported problems (**P1–P11**);
 - five later requests (**#10–#14**);
+- one more request (**#15**): buttons in both views to resolve or delete all comments, and accept or reject all suggestions;
 - five problems with PDF comment records found while an agent worked through them (**P12–P16**).
 
 Every cause below was checked against the code on `main` at `d30f55b`, and P4 also against the project's event log. Sizes: **S** is under half a day, **M** is one to two days, **L** is several days.
@@ -17,7 +18,7 @@ Every cause below was checked against the code on `main` at `d30f55b`, and P4 al
 | A | Stop the Proposed rebuild loop | P4 (host side) | S–M | **Done** (`m5/proposed-refresh-loop`). It had filled the archive with 40 identical Proposed builds in about 5 minutes (56 MB on Drive). |
 | B | Quick fixes | #3, #2 (native find), P6, P7+P8, P10 | S each | **Done** (`m5/quick-fixes`). |
 | I | PDF comment records an agent can use | P12–P16 | S–M | **Done** (`m5/pdf-comment-records`). |
-| G | Comment parity in PDF View | #10, #12, #13, #14 | S each | Document View already has most of these. PDF View lacks dictation, edit, zoom shortcuts and two-way navigation. |
+| G | Comment parity in PDF View, plus bulk actions | #10, #12, #13, #14, #15 | S each | **Done** (`m5/pdf-view-parity`). |
 | C | Main and supplementary documents (roots) | M1–M4, #9, P5, #7, #8 | L overall | Foundation for setup, connecting `.bib` files, the latest-only mode, and checks across documents. |
 | D | Session capture | P9, P3, P11 (P10 in B) | M | Faster sessions on Drive, and captures you can review card by card. |
 | E | Figures in Document View | P1, P2, #1 | M | Pending figure changes become visible and commentable. |
@@ -180,6 +181,30 @@ The rest of C builds on M1, which needs a roots list in the config. Today the co
     - Queue `scrollTo` until rendering finishes.
 
 ## G. Comment parity in PDF View
+
+**Done** (`m5/pdf-view-parity`). Each item was checked in headless Chrome against the bundled webviews.
+
+- **#10:**
+  - The PDF comment popover and the inline edit and reply boxes have **🎙 Dictate** (`pdf.dictate`).
+  - Both views share `startDictation` (`extension/src/review-prompts.ts`).
+- **#12:**
+  - Zoom keeps the content under the cursor in place (`zoomScrollTarget`).
+  - Ways to zoom:
+    - `+`, `−` and `0` while the PDF has focus. Cmd/Ctrl+= is left to VS Code's window zoom.
+    - Ctrl/Cmd + scroll and trackpad pinch.
+    - **↔ Fit width** and **⤢ Fit page** toolbar buttons.
+    - Right-click **Zoom In**, **Zoom Out**, **Fit Width** and **Fit Page**.
+  - Zoom limits are 25–400%.
+- **#13:**
+  - Double-clicking a comment card, or its highlight on the page, opens an inline editor (Save, Dictate, Cancel; Cmd/Ctrl+Enter saves) that posts `pdf.commentEdit`.
+  - **Reply** opens a reply box that posts `pdf.commentReply`.
+  - Unsent text survives state updates.
+- **#14:**
+  - In PDF View, clicking any card scrolls to and pulses its own box on the page. The card is focused in place, so a double-click still lands. Clicking a highlight scrolls its card into view and flashes it.
+  - In Document View, clicking a highlight now also scrolls its card into view and flashes it.
+- **#15:**
+  - Section headers in both views have **Accept all** / **Reject all** (suggestions) and **Resolve all** / **Delete all** (comments). Each covers exactly the items listed; Document View lists the current file.
+  - The extension runs these through `runBulkReview` (`extension/src/bulk-review.ts`). Resolving does not ask; deleting, rejecting and accepting ask once in a modal. Items that no longer apply are skipped.
 
 - **#10. Dictate in PDF comments** (S).
   - Document View has a **🎙 Dictate** button in the comment popover and the edit box (`webview-doc/src/webview.ts:1085-1096`, `:1573-1580`). It posts `comment.dictate`, and the extension calls `triggerOsDictation` (`extension/src/dictation.ts`, `extension.ts:658`). PDF View has none.
