@@ -18,6 +18,7 @@ import {
   readSnapshotFile,
   readSnapshotSource,
   recordDailyTextVersions,
+  recordDailyTextVersionsAsync,
   renderPdf,
   resolveTextVersion,
   setProjectRoots,
@@ -173,6 +174,20 @@ describe('daily text versions (text versions A1, decision 2)', () => {
     expect(recordDailyTextVersions(dir, { rootTex: SUPP, now: onDay(21) })).toEqual([
       expect.objectContaining({ outcome: 'created' }),
     ]);
+  });
+
+  it('takes the same versions without blocking (VS Code) as the synchronous check (CLI)', async () => {
+    const sync = twoDocProject();
+    const async = twoDocProject();
+    const ids = (dir: string) => listDailyTextVersions(dir).map((v) => [v.rootTex, v.snapshotId]);
+    recordDailyTextVersions(sync, { now: onDay(20) });
+    expect(
+      (await recordDailyTextVersionsAsync(async, { now: onDay(20) })).map((r) => r.outcome),
+    ).toEqual(['created', 'created']);
+    expect(ids(async)).toEqual(ids(sync));
+    expect(
+      (await recordDailyTextVersionsAsync(async, { now: onDay(20) })).map((r) => r.outcome),
+    ).toEqual(['unchanged', 'unchanged']);
   });
 
   it('takes none when set to 0 days, and names a document it cannot read', () => {

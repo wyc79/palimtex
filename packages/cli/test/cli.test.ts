@@ -845,7 +845,15 @@ describe('text versions (A1)', () => {
     ]);
 
     // Rebuild the day's version: an ordinary recorded build that does not become the latest.
-    const rebuilt = runCli(['--project', dir, 'render', '--version', today, '--root', 'main.tex']);
+    const rebuilt = runCli([
+      '--project',
+      dir,
+      'render',
+      '--from-version',
+      today,
+      '--root',
+      'main.tex',
+    ]);
     expect(rebuilt.status).toBe(0);
     const rebuiltData = rebuilt.json.data as { buildId: string; ok: boolean; version: unknown };
     expect(rebuiltData).toMatchObject({
@@ -858,16 +866,26 @@ describe('text versions (A1)', () => {
       build: { rebuiltFrom: { date: today }, buildType: 'canonical' },
     });
 
-    expect(runCli(['--project', dir, 'render', '--version', '1999-01-01']).json).toMatchObject({
-      ok: false,
-      error: { code: 'VERSION_NOT_FOUND' },
-    });
+    expect(runCli(['--project', dir, 'render', '--from-version', '1999-01-01']).json).toMatchObject(
+      {
+        ok: false,
+        error: { code: 'VERSION_NOT_FOUND' },
+      },
+    );
     for (const extra of [['--no-archive'], ['--mode', 'redline']]) {
-      const refused = runCli(['--project', dir, 'render', '--version', today, ...extra]);
+      const refused = runCli(['--project', dir, 'render', '--from-version', today, ...extra]);
       expect(refused.status).toBe(2);
       expect(refused.json).toMatchObject({ ok: false });
     }
   }, 180_000);
+
+  it('palimtex --version and -V still print the CLI version', () => {
+    for (const flag of ['--version', '-V']) {
+      const res = spawnSync(process.execPath, [CLI_BIN, flag], { encoding: 'utf8' });
+      expect(res.status).toBe(0);
+      expect(res.stdout.trim()).toBe('0.0.0');
+    }
+  });
 
   it('configures how many days of daily text versions are kept', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-text-days-cli-'));

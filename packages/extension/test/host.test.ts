@@ -491,7 +491,7 @@ describe('extension host pure core helpers (T2.1)', () => {
 });
 
 describe('daily text versions after saves (text versions A1)', () => {
-  it('takes versions after a save, at most once a minute per project, and on stop', () => {
+  it('takes versions after a save, at most once a minute per project, and on stop', async () => {
     vi.useFakeTimers({ now: new Date(2026, 10, 20, 9, 0, 0), toFake: ['setTimeout', 'Date'] });
     const dir = copyBasicPaper();
     const lines: string[] = [];
@@ -500,9 +500,10 @@ describe('daily text versions after saves (text versions A1)', () => {
 
     scheduler.saved(dir);
     scheduler.saved(dir);
-    vi.advanceTimersByTime(9_999);
+    await vi.advanceTimersByTimeAsync(9_999);
     expect(versions()).toEqual([]);
-    vi.advanceTimersByTime(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await scheduler.flush();
     expect(versions()).toHaveLength(1);
     expect(lines).toEqual([
       expect.stringMatching(/^Saved the 2026-11-20 text version of main\.tex/),
@@ -511,7 +512,8 @@ describe('daily text versions after saves (text versions A1)', () => {
     // A save without a change adds nothing (and says nothing).
     const first = versions();
     scheduler.saved(dir);
-    vi.advanceTimersByTime(60_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await scheduler.flush();
     expect(versions()).toEqual(first);
     expect(lines).toHaveLength(1);
 
@@ -519,9 +521,10 @@ describe('daily text versions after saves (text versions A1)', () => {
     const intro = path.join(dir, 'sections', 'introduction.tex');
     fs.appendFileSync(intro, '\nOne more sentence.\n');
     scheduler.saved(dir);
-    vi.advanceTimersByTime(10_000);
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(versions()).toEqual(first);
-    vi.advanceTimersByTime(50_000);
+    await vi.advanceTimersByTimeAsync(50_000);
+    await scheduler.flush();
     expect(versions()).toHaveLength(1);
     expect(versions()).not.toEqual(first);
     expect(lines).toHaveLength(2);
@@ -530,7 +533,7 @@ describe('daily text versions after saves (text versions A1)', () => {
     fs.appendFileSync(intro, '\nWritten just before closing.\n');
     const beforeStop = versions();
     scheduler.saved(dir);
-    scheduler.dispose();
+    await scheduler.flush();
     expect(versions()).not.toEqual(beforeStop);
     expect(lines).toHaveLength(3);
   });

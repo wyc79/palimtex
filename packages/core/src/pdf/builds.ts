@@ -38,7 +38,7 @@ export interface PdfBuildRecord {
   pinned: boolean;
   warnings?: string[];
   /**
-   * A stored text version compiled again on request (`palimtex render --version`, PDF View's
+   * A stored text version compiled again on request (`palimtex render --from-version`, PDF View's
    * Rebuild this version): an ordinary build in its stream, but never the stream's latest PDF
    * while the stream has another build.
    */

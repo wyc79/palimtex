@@ -28,6 +28,11 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
   - `palimtex pdf archive status` shows the keep rules and what cleanup would remove.
   - `palimtex pdf archive configure [--recent <n>] [--daily-days <n>] [--cleanup automatic|manual]` changes them. `automatic` (the default) removes unprotected archived PDFs after each render.
   - Builds of identical sources count as one version, and only the newest copy is kept.
+- **Text versions (earlier states of a document):**
+  - `palimtex status` and `palimtex render` also store the day's text version of each document (its text and figures, one per day, only when they changed); the output says which (`dailyTextVersions`, `dailyTextVersion`).
+  - `palimtex versions list [--root <tex>]` lists each document's daily versions and build snapshots with day, snapshot ID, size and the figures that changed.
+  - `palimtex render --from-version <YYYY-MM-DD | SRC-id> [--root <tex>]` compiles a stored version as an Original PDF. It is recorded with `rebuiltFrom` and never replaces the latest PDF; files the version did not store are taken from the project and listed in `version.currentFilesUsed`.
+  - `palimtex pdf archive configure --text-days <n>` sets how many days daily versions are kept (default 365).
 - **History & Progressive Context:**
   - `palimtex history search "<query>"` (includes rejected revisions by default; pass `--no-rejected` to exclude them)
   - `palimtex history get <id>`

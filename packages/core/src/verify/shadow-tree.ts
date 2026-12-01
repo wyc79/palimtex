@@ -193,7 +193,8 @@ export async function listShadowTree(
   return listing;
 }
 
-function isCloudPlaceholderError(error: unknown): boolean {
+/** A cloud-only placeholder the storage provider could not download (macOS File Provider). */
+export function isCloudPlaceholderError(error: unknown): boolean {
   return CLOUD_PLACEHOLDER_ERROR_CODES.has((error as NodeJS.ErrnoException).code ?? '');
 }
 
@@ -266,6 +267,51 @@ function copyFileWatched(
     writer.on('close', () => finish());
     arm();
     reader.pipe(writer);
+  });
+}
+
+/**
+ * Read one file without blocking, failing like {@link copyFileWatched}: when no data arrives for
+ * `stallMs` (a file of a synced folder that does not download), or with the storage provider's
+ * error for a cloud-only placeholder.
+ */
+export function readFileWatched(
+  file: string,
+  stallMs: number,
+  onStall: () => Error,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  if (signal?.aborted) return Promise.reject(buildCancelledError());
+  return new Promise((resolve, reject) => {
+    const reader = fs.createReadStream(file);
+    const chunks: Buffer[] = [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    const finish = (error?: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      if (error === undefined) {
+        resolve(Buffer.concat(chunks));
+        return;
+      }
+      reader.destroy();
+      reject(error);
+    };
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => finish(onStall()), stallMs);
+    };
+    const onAbort = () => finish(buildCancelledError());
+    signal?.addEventListener('abort', onAbort, { once: true });
+    reader.on('data', (chunk: Buffer | string) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      arm();
+    });
+    reader.on('error', finish);
+    reader.on('end', () => finish());
+    arm();
   });
 }
 

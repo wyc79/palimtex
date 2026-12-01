@@ -121,6 +121,24 @@ export interface CaptureSourceSnapshotOptions {
    * checks of the same project files, such as daily text versions on save.
    */
   reuseHashes?: boolean;
+  /**
+   * How to read a project file (default: synchronously from disk). Daily text versions in VS Code
+   * pass a reader that serves files already read without blocking (and throws for one not read yet).
+   */
+  readFile?: ProjectFileReader;
+}
+
+/**
+ * Reads a project file in full (an absolute path). `stamp` is the file's {@link fileStamp} when
+ * it was read, for a file read before this call.
+ */
+export type ProjectFileReader = (absPath: string) => { data: Buffer; stamp?: string };
+
+const readFromDisk: ProjectFileReader = (absPath) => ({ data: fs.readFileSync(absPath) });
+
+/** What identifies one state of a file without reading it: size, file times and inode. */
+export function fileStamp(stat: fs.Stats): string {
+  return `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}`;
 }
 
 export interface SourceSnapshotCapture {
@@ -153,20 +171,26 @@ const RACY_MS = 2000;
 function hashInput(
   realPath: string,
   reuse: boolean,
+  readFile: ProjectFileReader,
 ): { sha256: string; bytes: number; load(): Buffer } {
-  const load = () => fs.readFileSync(realPath);
+  const load = () => readFile(realPath).data;
   if (reuse) {
     const stat = fs.statSync(realPath);
-    const stamp = `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}`;
+    const stamp = fileStamp(stat);
     const cached = HASH_CACHE.get(realPath);
     if (cached?.stamp === stamp) return { sha256: cached.sha256, bytes: stat.size, load };
-    const data = load();
-    const digest = sha256(data);
-    if (data.length === stat.size && Date.now() - Math.max(stat.mtimeMs, stat.ctimeMs) > RACY_MS) {
+    const read = readFile(realPath);
+    const digest = sha256(read.data);
+    // Cached only for the state that was read, and never for a file changed a moment ago.
+    if (
+      (read.stamp ?? stamp) === stamp &&
+      read.data.length === stat.size &&
+      Date.now() - Math.max(stat.mtimeMs, stat.ctimeMs) > RACY_MS
+    ) {
       if (HASH_CACHE.size >= HASH_CACHE_LIMIT) HASH_CACHE.clear();
       HASH_CACHE.set(realPath, { stamp, sha256: digest });
     }
-    return { sha256: digest, bytes: data.length, load: () => data };
+    return { sha256: digest, bytes: read.data.length, load: () => read.data };
   }
   const data = load();
   return { sha256: sha256(data), bytes: data.length, load: () => data };
@@ -229,12 +253,13 @@ function discoverGraphicInputs(
   compileRoot: string,
   texPaths: string[],
   graphicsPaths: string[],
+  readFile: ProjectFileReader,
 ): string[] {
   const found = new Set<string>();
   for (const texPath of texPaths) {
     const absoluteTex = path.join(compileRoot, texPath);
     if (!fs.existsSync(absoluteTex)) continue;
-    const source = fs.readFileSync(absoluteTex, 'utf8');
+    const source = readFile(absoluteTex).data.toString('utf8');
     for (const { path: target } of findIncludeGraphics(source)) {
       const bases = [path.dirname(absoluteTex), compileRoot];
       for (const graphicsPath of graphicsPaths) {
@@ -257,14 +282,20 @@ function discoverGraphicInputs(
   return [...found];
 }
 
-function fallbackInputs(compileRoot: string, rootTex: string): string[] {
-  const graph = buildTexGraph(compileRoot, rootTex);
+function fallbackInputs(
+  compileRoot: string,
+  rootTex: string,
+  readFile: ProjectFileReader,
+): string[] {
+  const graph = buildTexGraph(compileRoot, rootTex, (absFile) =>
+    readFile(absFile).data.toString('utf8'),
+  );
   const texPaths = graph.files.map((file) => file.relPath);
   const paths = new Set<string>([
     ...texPaths,
     ...graph.bibFiles,
     ...walkLocalSupportFiles(compileRoot),
-    ...discoverGraphicInputs(compileRoot, texPaths, graph.graphicsPaths),
+    ...discoverGraphicInputs(compileRoot, texPaths, graph.graphicsPaths, readFile),
   ]);
   return [...paths];
 }
@@ -274,6 +305,7 @@ function bufferFilesystemInput(
   realCompileRoot: string,
   rawPath: string,
   reuseHashes: boolean,
+  readFile: ProjectFileReader,
 ): { input?: BufferedInput; external?: ExternalSnapshotInput } {
   const absolutePath = path.isAbsolute(rawPath)
     ? path.normalize(rawPath)
@@ -293,7 +325,7 @@ function bufferFilesystemInput(
     return { external: { logicalPath, available: false } };
   }
 
-  const hashed = hashInput(realPath, reuseHashes);
+  const hashed = hashInput(realPath, reuseHashes, readFile);
   const extension = path.extname(logicalPath).toLowerCase();
   return {
     input: {
@@ -532,7 +564,10 @@ function prepareSnapshotInputs(
   const recorderUsed = recorderInputs.length > 0;
   const rawInputs = recorderUsed
     ? [...recorderInputs, ...(options.synctexInputPaths ?? []), rootTex]
-    : [...fallbackInputs(compileRoot, rootTex), ...(options.synctexInputPaths ?? [])];
+    : [
+        ...fallbackInputs(compileRoot, rootTex, options.readFile ?? readFromDisk),
+        ...(options.synctexInputPaths ?? []),
+      ];
 
   const bufferedByLogicalPath = new Map<string, BufferedInput>();
   const externalByLogicalPath = new Map<string, ExternalSnapshotInput>();
@@ -543,6 +578,7 @@ function prepareSnapshotInputs(
       realCompileRoot,
       rawInput,
       options.reuseHashes === true,
+      options.readFile ?? readFromDisk,
     );
     if (input) bufferedByLogicalPath.set(input.logicalPath, input);
     if (external) externalByLogicalPath.set(external.logicalPath, external);
@@ -662,11 +698,16 @@ export function computeSourceStateHashForInputs(
   );
 }
 
-/** Store every input as a blob unless its content is already stored (each distinct file once). */
+/**
+ * Store every input as a blob unless its content is already stored (each distinct file once).
+ * Every missing file is read before anything is written, so a read that fails writes nothing.
+ */
 function storeInputBlobs(root: string, inputs: readonly BufferedInput[]): void {
-  for (const input of inputs) {
-    if (findBlob(root, input.sha256)) continue;
-    const stored = storeBlob(root, input.load(), input.kind === 'binary' ? 'binary' : 'text');
+  const missing = inputs
+    .filter((input) => !findBlob(root, input.sha256))
+    .map((input) => ({ input, data: input.load() }));
+  for (const { input, data } of missing) {
+    const stored = storeBlob(root, data, input.kind === 'binary' ? 'binary' : 'text');
     if (stored.sha256 !== input.sha256) {
       throw new Error(`Snapshot input changed while it was stored: ${input.logicalPath}`);
     }

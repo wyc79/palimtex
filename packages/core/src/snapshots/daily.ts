@@ -7,8 +7,15 @@ import { errorMessage } from '../util/format.js';
 import { isContained, rootStorageKey, toPosix } from '../util/paths.js';
 import { withEventLock } from '../events/index.js';
 import {
+  DEFAULT_COPY_STALL_MS,
+  isCloudPlaceholderError,
+  readFileWatched,
+} from '../verify/shadow-tree.js';
+import {
   SNAPSHOTS_LOCK,
+  type ProjectFileReader,
   captureSourceSnapshotLocked,
+  fileStamp,
   computeSourceSnapshotIdentity,
   getSourceSnapshot,
 } from './index.js';
@@ -39,10 +46,12 @@ export interface DailyTextVersion {
 
 /**
  * `created`: the day's first version; `replaced`: a later change the same day; `unchanged`: same
- * content as the latest stored version; `off`: daily text versions are set to 0 days; `failed`:
- * the document could not be read (see `error`).
+ * content as the latest stored version; `off`: daily text versions are set to 0 days; `skipped`:
+ * a file did not download (`file`), so no version this time; `failed`: the document could not be
+ * read (see `error`).
  */
-export type DailyTextVersionOutcome = 'created' | 'replaced' | 'unchanged' | 'off' | 'failed';
+export type DailyTextVersionOutcome =
+  'created' | 'replaced' | 'unchanged' | 'off' | 'skipped' | 'failed';
 
 export interface DailyTextVersionResult {
   rootTex: string;
@@ -51,6 +60,8 @@ export interface DailyTextVersionResult {
   snapshotId?: string;
   /** The version this one follows (the latest stored before it), when it changed. */
   previousSnapshotId?: string;
+  /** `skipped`: the project file that did not download (project-relative). */
+  file?: string;
   error?: string;
 }
 
@@ -129,67 +140,84 @@ export function recordDailyTextVersion(
   rootTex: string,
   options: { now?: Date } = {},
 ): DailyTextVersionResult {
-  const absRoot = path.resolve(root);
   const relRootTex = normalizeRootTex(rootTex);
   const now = options.now ?? new Date();
+  try {
+    return takeDailyTextVersion(path.resolve(root), relRootTex, now);
+  } catch (error) {
+    return {
+      rootTex: relRootTex,
+      date: localDateKey(now),
+      outcome: 'failed',
+      error: errorMessage(error),
+    };
+  }
+}
+
+/** One document's version (see `recordDailyTextVersion`); throws what stops it. */
+function takeDailyTextVersion(
+  absRoot: string,
+  relRootTex: string,
+  now: Date,
+  readFile?: ProjectFileReader,
+): DailyTextVersionResult {
   const date = localDateKey(now);
   if (ensureProjectIdentity(absRoot).retention!.dailyTextVersionDays <= 0) {
     return { rootTex: relRootTex, date, outcome: 'off' };
   }
-  try {
-    const absTex = path.resolve(absRoot, relRootTex);
-    if (!isContained(absRoot, absTex) || !fs.statSync(absTex).isFile()) {
-      throw new Error(`Root document not found: ${relRootTex}`);
-    }
-    // Paths are relative to the document's folder, where TeX compiles it (as in its builds).
-    const inputs = {
-      compileRoot: path.dirname(absTex),
-      rootTex: path.basename(absTex),
-      reuseHashes: true,
-    };
-    const identity = computeSourceSnapshotIdentity(absRoot, inputs);
-    const latest = listDailyTextVersions(absRoot, relRootTex).find((item) => item.date <= date);
-    if (
-      latest?.snapshotId === identity.snapshotId &&
-      getSourceSnapshot(absRoot, latest.snapshotId)
-    ) {
-      return { rootTex: relRootTex, date, outcome: 'unchanged', snapshotId: latest.snapshotId };
-    }
-    const target = pointerPath(absRoot, relRootTex, date);
-    const replaced = fs.existsSync(target);
-    // The snapshot and its pointer under one lock, so cleanup never sees one without the other.
-    const snapshotId = withEventLock(
-      absRoot,
-      () => {
-        const id = captureSourceSnapshotLocked(absRoot, inputs).manifest.snapshotId;
-        const pointer: DailyTextVersion = {
-          schemaVersion: POINTER_SCHEMA_VERSION,
-          rootTex: relRootTex,
-          compileRootRelPath: toPosix(path.relative(absRoot, inputs.compileRoot)) || '.',
-          date,
-          snapshotId: id,
-          savedAt: now.toISOString(),
-        };
-        writeFileAtomicSync(target, `${JSON.stringify(pointer, null, 2)}\n`);
-        return id;
-      },
-      { lockName: SNAPSHOTS_LOCK, timeoutMs: 30_000 },
-    );
-    return {
-      rootTex: relRootTex,
-      date,
-      outcome: replaced ? 'replaced' : 'created',
-      snapshotId,
-      ...(latest ? { previousSnapshotId: latest.snapshotId } : {}),
-    };
-  } catch (error) {
-    return { rootTex: relRootTex, date, outcome: 'failed', error: errorMessage(error) };
+  const absTex = path.resolve(absRoot, relRootTex);
+  if (!isContained(absRoot, absTex) || !fs.statSync(absTex).isFile()) {
+    throw new Error(`Root document not found: ${relRootTex}`);
   }
+  // Paths are relative to the document's folder, where TeX compiles it (as in its builds).
+  const inputs = {
+    compileRoot: path.dirname(absTex),
+    rootTex: path.basename(absTex),
+    reuseHashes: true,
+    ...(readFile ? { readFile } : {}),
+  };
+  const identity = computeSourceSnapshotIdentity(absRoot, inputs);
+  const latest = listDailyTextVersions(absRoot, relRootTex).find((item) => item.date <= date);
+  if (latest?.snapshotId === identity.snapshotId && getSourceSnapshot(absRoot, latest.snapshotId)) {
+    return { rootTex: relRootTex, date, outcome: 'unchanged', snapshotId: latest.snapshotId };
+  }
+  const target = pointerPath(absRoot, relRootTex, date);
+  const replaced = fs.existsSync(target);
+  // The snapshot and its pointer under one lock, so cleanup never sees one without the other.
+  const snapshotId = withEventLock(
+    absRoot,
+    () => {
+      const id = captureSourceSnapshotLocked(absRoot, inputs).manifest.snapshotId;
+      const pointer: DailyTextVersion = {
+        schemaVersion: POINTER_SCHEMA_VERSION,
+        rootTex: relRootTex,
+        compileRootRelPath: toPosix(path.relative(absRoot, inputs.compileRoot)) || '.',
+        date,
+        snapshotId: id,
+        savedAt: now.toISOString(),
+      };
+      writeFileAtomicSync(target, `${JSON.stringify(pointer, null, 2)}\n`);
+      return id;
+    },
+    { lockName: SNAPSHOTS_LOCK, timeoutMs: 30_000 },
+  );
+  return {
+    rootTex: relRootTex,
+    date,
+    outcome: replaced ? 'replaced' : 'created',
+    snapshotId,
+    ...(latest ? { previousSnapshotId: latest.snapshotId } : {}),
+  };
+}
+
+function documentsOf(root: string, rootTex: string | undefined): string[] {
+  return rootTex ? [rootTex] : listProjectRoots(root).map((item) => item.path);
 }
 
 /**
  * Take today's text version of every document of the project (or only `rootTex`), each when it
- * changed. Never throws: a document that cannot be read is reported as `failed`.
+ * changed. Never throws: a document that cannot be read is reported as `failed`. Reads files
+ * synchronously (the CLI); VS Code uses {@link recordDailyTextVersionsAsync}.
  */
 export function recordDailyTextVersions(
   root: string,
@@ -198,13 +226,134 @@ export function recordDailyTextVersions(
   const now = options.now ?? new Date();
   let roots: string[];
   try {
-    roots = options.rootTex ? [options.rootTex] : listProjectRoots(root).map((item) => item.path);
+    roots = documentsOf(root, options.rootTex);
   } catch (error) {
     return [
       { rootTex: '', date: localDateKey(now), outcome: 'failed', error: errorMessage(error) },
     ];
   }
   return roots.map((rootTex) => recordDailyTextVersion(root, rootTex, { now }));
+}
+
+/** Thrown by the async reader for a file it has not read yet: read it, then try again. */
+class FileNotReadYet extends Error {
+  constructor(readonly file: string) {
+    super(`Not read yet: ${file}`);
+  }
+}
+
+/** Thrown by the async reader for a file that stalled or is a cloud-only placeholder. */
+class FileUnavailable extends Error {
+  constructor(
+    readonly file: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Project files read without blocking, shared by the documents of one run. The synchronous
+ * snapshot code reads through `read`, which serves a file read already and otherwise throws
+ * {@link FileNotReadYet}; the caller then reads it with {@link ProjectFiles.load} and starts over.
+ */
+class ProjectFiles {
+  private readonly data = new Map<string, { data: Buffer; stamp: string }>();
+  private readonly failures = new Map<string, Error>();
+
+  constructor(private readonly stallMs: number) {}
+
+  private key(file: string): string {
+    try {
+      return fs.realpathSync(file);
+    } catch {
+      return path.resolve(file);
+    }
+  }
+
+  readonly read: ProjectFileReader = (file) => {
+    const key = this.key(file);
+    const failure = this.failures.get(key);
+    if (failure) throw failure;
+    const read = this.data.get(key);
+    if (!read) throw new FileNotReadYet(file);
+    return read;
+  };
+
+  async load(file: string, name: string): Promise<void> {
+    const key = this.key(file);
+    const seconds = Math.round(this.stallMs / 1000);
+    try {
+      // The file's state before reading: a hash of what was read is only reused for that state.
+      const stamp = fileStamp(await fs.promises.stat(file));
+      const data = await readFileWatched(
+        file,
+        this.stallMs,
+        () => new FileUnavailable(file, `${name} did not download within ${seconds} s`),
+      );
+      this.data.set(key, { data, stamp });
+    } catch (error) {
+      this.failures.set(
+        key,
+        error instanceof FileUnavailable
+          ? error
+          : isCloudPlaceholderError(error)
+            ? new FileUnavailable(file, `${name} is a cloud-only file that could not be downloaded`)
+            : (error as Error),
+      );
+    }
+  }
+}
+
+/**
+ * {@link recordDailyTextVersions} without blocking the caller's thread (the extension host):
+ * every project file is read asynchronously, and one that stalls for `stallMs` (default as for
+ * builds, {@link DEFAULT_COPY_STALL_MS}) or is a cloud-only placeholder makes that document's
+ * version `skipped` for this run, naming the file. Nothing is written for a skipped document.
+ */
+export async function recordDailyTextVersionsAsync(
+  root: string,
+  options: { rootTex?: string; now?: Date; stallMs?: number } = {},
+): Promise<DailyTextVersionResult[]> {
+  const absRoot = path.resolve(root);
+  const now = options.now ?? new Date();
+  const date = localDateKey(now);
+  let roots: string[];
+  try {
+    roots = documentsOf(absRoot, options.rootTex);
+  } catch (error) {
+    return [{ rootTex: '', date, outcome: 'failed', error: errorMessage(error) }];
+  }
+  const files = new ProjectFiles(options.stallMs ?? DEFAULT_COPY_STALL_MS);
+  const projectName = (file: string) => toPosix(path.relative(absRoot, file));
+  const results: DailyTextVersionResult[] = [];
+  for (const rootTex of roots) {
+    const relRootTex = normalizeRootTex(rootTex);
+    for (;;) {
+      try {
+        results.push(takeDailyTextVersion(absRoot, relRootTex, now, files.read));
+        break;
+      } catch (error) {
+        if (error instanceof FileNotReadYet) {
+          await files.load(error.file, projectName(error.file));
+          continue;
+        }
+        results.push(
+          error instanceof FileUnavailable
+            ? {
+                rootTex: relRootTex,
+                date,
+                outcome: 'skipped',
+                file: projectName(error.file),
+                error: error.message,
+              }
+            : { rootTex: relRootTex, date, outcome: 'failed', error: errorMessage(error) },
+        );
+        break;
+      }
+    }
+  }
+  return results;
 }
 
 /**

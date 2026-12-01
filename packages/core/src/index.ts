@@ -161,6 +161,7 @@ export {
   localDateKey,
   recordDailyTextVersion,
   recordDailyTextVersions,
+  recordDailyTextVersionsAsync,
   type DailyTextVersion,
   type DailyTextVersionOutcome,
   type DailyTextVersionResult,

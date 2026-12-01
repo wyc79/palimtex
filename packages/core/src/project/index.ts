@@ -364,8 +364,14 @@ function resolveGraphPath(
 
 /**
  * Build the `.tex` `\input`/`\include`/`\subfile`/`\import` dependency graph starting at `rootTex`.
+ * `readText` reads each file (default: synchronously from disk); daily text versions pass one
+ * that serves files read beforehand without blocking.
  */
-export function buildTexGraph(dir: string, rootTex: string): TexGraph {
+export function buildTexGraph(
+  dir: string,
+  rootTex: string,
+  readText: (absFile: string) => string = (absFile) => fs.readFileSync(absFile, 'utf8'),
+): TexGraph {
   const absDir = path.resolve(dir);
   const normalizedRoot = path.posix.normalize(rootTex.replace(/\\/g, '/'));
   const rootDirRel = path.posix.dirname(normalizedRoot);
@@ -399,7 +405,7 @@ export function buildTexGraph(dir: string, rootTex: string): TexGraph {
     inStack.add(relPath);
     stack.push(relPath);
 
-    const raw = fs.readFileSync(absFile, 'utf8');
+    const raw = readText(absFile);
     const fileSha = sha256(raw);
     const uncommented = stripCommentsFromText(raw);
 

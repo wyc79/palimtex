@@ -299,9 +299,7 @@ export function createProgram(): Command {
   program
     .name('palimtex')
     .description('PalimTeX local-first LaTeX review & track-changes CLI')
-    // `-V` only: `render --version` names a stored text version, and commander reads a
-    // program option anywhere on the command line.
-    .version('0.0.0', '-V')
+    .version('0.0.0')
     .option('--project <dir>', 'Project root directory (defaults to searching from cwd)')
     .option('--pretty', 'Pretty-print JSON output', false);
 
@@ -1295,7 +1293,7 @@ export function createProgram(): Command {
       'Keep only the latest PDF for this render (no archived version or build record)',
     )
     .option(
-      '--version <dayOrId>',
+      '--from-version <dayOrId>',
       'Rebuild a stored text version (a day YYYY-MM-DD or a snapshot ID, see "versions list") as an Original PDF',
     )
     .action(
@@ -1307,7 +1305,7 @@ export function createProgram(): Command {
           outDir?: string;
           timestamp: boolean;
           archive: boolean;
-          version?: string;
+          fromVersion?: string;
         },
         command: Command,
       ) =>
@@ -1323,8 +1321,8 @@ export function createProgram(): Command {
           const dailyTextVersion = document
             ? recordDailyTextVersions(root, { rootTex: document })[0]
             : undefined;
-          let fromVersion: { snapshotId: string; date?: string } | undefined;
-          if (opts.version) {
+          let storedVersion: { snapshotId: string; date?: string } | undefined;
+          if (opts.fromVersion) {
             if (!opts.archive) {
               throw new CliError(
                 'INVALID_OPTIONS',
@@ -1340,8 +1338,8 @@ export function createProgram(): Command {
             if (!document) {
               throw new CliError('ROOT_REQUIRED', 'Name the document with --root.');
             }
-            const resolved = resolveTextVersion(root, document, opts.version);
-            fromVersion = {
+            const resolved = resolveTextVersion(root, document, opts.fromVersion);
+            storedVersion = {
               snapshotId: resolved.snapshotId,
               ...(resolved.date ? { date: resolved.date } : {}),
             };
@@ -1358,13 +1356,13 @@ export function createProgram(): Command {
             throw new ReviewError('INVALID_ENGINE', `Invalid engine: ${opts.engine}`);
           }
           const result = renderPdf(root, {
-            mode: fromVersion ? 'canonical' : opts.mode,
+            mode: storedVersion ? 'canonical' : opts.mode,
             ...(opts.root ? { rootTex: opts.root } : {}),
             engine: opts.engine as 'auto' | LatexEngine,
             ...(opts.outDir ? { outputDir: opts.outDir } : {}),
             timestamp: opts.timestamp,
             ...(opts.archive ? {} : { skipArchivePublication: true }),
-            ...(fromVersion ? { fromVersion } : {}),
+            ...(storedVersion ? { fromVersion: storedVersion } : {}),
           });
           return { ...result, ...(dailyTextVersion ? { dailyTextVersion } : {}) };
         }),

@@ -20,7 +20,7 @@ export class TextVersionError extends Error {
   }
 }
 
-/** One stored version of a document's text and figures, as `palimtex render --version` takes. */
+/** One stored version of a document's text and figures, as `palimtex render --from-version` takes. */
 export interface ResolvedTextVersion {
   rootTex: string;
   snapshotId: string;
