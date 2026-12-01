@@ -1,0 +1,155 @@
+# Feedback Backlog (2026-11-30)
+
+This backlog covers user feedback from real use on a Google Drive manuscript with a main and a supplementary document. It has three sources:
+
+- the agreed multi-root steps (**M1–M4**);
+- nine requests (**#1–#9**);
+- eleven reported problems (**P1–P11**).
+
+Every cause below was checked against the code on `main` at `d30f55b`, and P4 also against the project's event log. Sizes: **S** is under half a day, **M** is one to two days, **L** is several days.
+
+## Recommended order
+
+| # | Workstream | Items | Size | Why this position |
+|---|---|---|---|---|
+| A | Stop the Proposed rebuild loop | P4 (host side) | S–M | Actively harmful. It filled the archive with 40 identical Proposed builds in about 5 minutes (56 MB on Drive). |
+| B | Quick fixes | #3, #2 (native find), P6, P7+P8, P10 | S each | Small and independent. They remove the most visible friction. |
+| C | Main and supplementary documents (roots) | M1–M4, #9, P5, #7, #8 | L overall | Foundation for setup, connecting `.bib` files, the latest-only mode, and checks across documents. |
+| D | Session capture | P9, P3, P11 (P10 in B) | M | Faster sessions on Drive, and captures you can review card by card. |
+| E | Figures in Document View | P1, P2, #1 | M | Pending figure changes become visible and commentable. |
+| F | Precise PDF ↔ source mapping | #4, #5, #6, P4 (webview side) | M–L | Shares one SyncTeX and text-matching layer. Done best after A has stopped the reloads. |
+
+## A. Stop the Proposed rebuild loop
+
+**P4. The PDF preview keeps reloading and the scroll position jumps.** Confirmed.
+
+- **Evidence:** `palimtex/history/users/system-palimtex-render.jsonl` holds 40 `pdf.build_published` events for `proposed` with the same `proposalFingerprint` (`ea17716d…`) and `sourceStateHash` (`c847d675…`). They came about 8 seconds apart, from 06:45 to 06:47 UTC.
+- **Cause:**
+  1. The event tailer callback calls `scheduleProposedAutoRefresh` on any new event (`packages/extension/src/extension.ts:289-293`).
+  2. Each Proposed build appends `pdf.build_reserved` and `pdf.build_published`, which fire the tailer again. Then an 800 ms debounce runs (`compile-manager.ts:237-268`), then another build.
+  3. Each finished build posts `pdf.load` (`pdf-view.ts:412`). The hash always differs because `SOURCE_DATE_EPOCH` is not set (`core/src/pdf/synctex.ts:45-54`).
+  4. Comment events also trigger a full rebuild, and `proposeReplace` schedules twice (`pdf-view.ts:954` plus the tailer).
+- **Fix:**
+  - Auto-refresh only on events that change proposed text (`revision.*`, `batch.*` acceptance, asset staging). Never on `pdf.*` or comment events.
+  - Skip the build when the displayed build already has the same `proposalFingerprint` and `sourceStateHash`.
+  - In `openRenderedPdf`, reassign `webview.options` only when `localResourceRoots` actually changes (`pdf-view.ts:1153-1156`). Do not post `pdf.load` for the build that is already displayed.
+  - Set `SOURCE_DATE_EPOCH` for reproducible output, which can be done separately.
+  - Add a regression test: publishing a build must not schedule another one.
+- **After the fix:** check that archive cleanup removes the 40 duplicate Proposed builds.
+
+## B. Quick fixes
+
+- **#3. `~` shows up literally ("Section~3")** (S).
+  - Cause: `normalizePlainTextWithMap` (`webview-doc/src/projection.ts:73-94`) passes `~` through unchanged. Raw and table previews already convert it (`inline-views.ts:25-37`).
+  - Fix: map `~` to U+00A0 one character for one, so the offset maps are unchanged. Map U+00A0 back to `~` in `serializeInlineNodes` (`projection.ts:395`) so it produces no diff and the source stays lossless. `\~` is a separate escape token, so it is unaffected.
+- **#2. Search in both views (quick version)** (S).
+  - Cause: no panel sets `enableFindWidget`. That covers `pdf-view.ts:1126-1130` and `:1177-1181`, and the custom editors in `extension.ts:1170-1175`. The PDF webview's custom menu has only "Add Comment Here" (`webview-pdf/src/webview.ts:344-349`).
+  - Fix:
+    - Set `enableFindWidget` on both panels and both custom editors.
+    - Add a right-click **Find…** item that runs `editor.action.webvieweditor.showFind`.
+    - Limits: matches that span lines or hyphenation are missed. A custom search bar (M) is a later option, tracked under F.
+- **P6. `palimtex status` shows `rootTex: null`** (S).
+  - Cause: status returns `state.rootTex` (`cli/src/index.ts:401`), which only the CLI `init` event sets. Extension setup and later edits to `config.json` are never read back.
+  - Fix: read roots from the config through `discoverRootTex` now, and from the roots list after C.
+- **P7 + P8. `verify` resolves paths from the project root** (S–M, one shared fix).
+  - P7: `assetExists` (`core/src/verify/index.ts:381-412`) tries only paths relative to the project root plus `\graphicspath`. It never tries the root `.tex` file's folder, so every figure in `latex_source/figures/` is reported missing.
+  - P8: `verify --compile` copies the whole project and runs latexmk with `cwd` at the project root and `targetTex: latex_source/main_revised.tex` (`:712`, `:736-745`). The `.cls` file next to the main `.tex` is not found.
+  - Fix:
+    - Split the root into a compile folder and a file name, as rendering already does with `findRootTexForFile`.
+    - Resolve assets relative to the compile folder.
+    - Compile with `cwd` set to the compile folder, reusing `populateShadowTree`.
+- **P10. Capture can't link its revisions to comments** (S).
+  - Cause: `CaptureSessionOptions` has no comment field, and `commentIds: []` is hardcoded (`core/src/sessions/index.ts:534`, `:555`). Proposals already support `commentIds` with back-links (`events/index.ts:800-808`).
+  - Fix: add `commentIds` to the capture options and the CLI `session capture --comment <ids…>`, validated as proposals are.
+
+## C. Main and supplementary documents (roots)
+
+The rest of C builds on M1, which needs a roots list in the config. Today the config holds one `rootTex` string (`core/src/project/index.ts:34`).
+
+- **M1. Record every root document** (M).
+  - Add `roots: [{ path, role: "main" | "supplement", history?: "archive" | "latest-only", bib?: string[] }]` to `PalimtexConfig`, keeping `rootTex` as an alias for the main root.
+  - Code that assumes one root and must loop over roots or accept a root:
+    - `discoverRootTex` (`project/index.ts:156`);
+    - `verifyProject` (`verify/index.ts:450`);
+    - CLI `verify` and `status`;
+    - extension `runVerification` (`extension.ts:1294`);
+    - `buildLatexProjectIndex` (`extension.ts:399`, `:707`);
+    - session `getRootPdfName` (`sessions/index.ts:118-126`).
+  - Rendering is already root-aware (`renderStemForRoot`).
+- **#9. Setup asks which `.tex` files are main or supplementary** (M, needs M1).
+  - Today `discoverRootTex` scans only top-level `.tex` files and silently picks `main.tex` when several exist (`project/index.ts:185-241`). Extension setup never asks.
+  - Fix: scan recursively for `\documentclass` files (reuse `DOC_CLASS_RE` and `findRootTexForFile`). Offer a QuickPick to mark each as Main, Supplementary or Ignore. Add CLI `init --root a.tex --root b.tex`.
+- **P5. Setup writes `rootTex: "main.tex"` without checking it exists** (S, folded into #9).
+  - Cause: extension setup keeps the default `main.tex` when discovery fails (`extension/src/project-initialization.ts:53-58`, same in `consolidateNestedPalimtex`). `initProject` never checks the file.
+  - Fix: validate in `initProject`, and prompt instead of guessing.
+- **M2. Verify every root, plus checks across documents** (M, needs M1).
+  - Run the existing checks per root.
+  - Accept references into another root when `\externaldocument` is present.
+  - Flag typed references such as "Supplementary Table S3" whose number doesn't match the supplement's actual numbering. The current manuscript has about 10 of these and no `\externaldocument`.
+- **M3. Ordered builds that share `.aux` files for `\externaldocument`** (M, optional).
+  - Shadow builds skip `.aux` and isolate each root today.
+- **M4. Skill procedure for moving content between documents** (S).
+  - The skill (`skills/palimtex-review-skill/palimtex-review/`) never mentions several roots or `--root`.
+  - Add the procedure: a paired delete in one document and insert in the other, linked with `groupId`/`dependsOnRevisionIds`. Update labels and references, then verify both roots.
+- **#7. Choose which `.bib` files to connect** (M, needs M1).
+  - Cause: `discoverProjectBibliography` (`latex/index.ts:167-226`) treats only the given root's `\bibliography`/`\addbibresource` files as registered and walks the whole project every time. With two roots, the supplement's `.bib` looks unconnected.
+  - Fix: add a `bib` list per root in the config and a **PalimTeX: Connect Bibliography Files…** multi-select command. Adding the `\addbibresource` line to the source itself stays a proposed revision.
+- **#8. One-off render mode that keeps only the latest PDF** (M, needs M1).
+  - The switch already exists: `RenderPdfOptions.skipArchivePublication` (`verify/index.ts:111`, read at `:1183`). Without archiving, the latest copy is still written to the render folder. Nothing exposes it.
+  - Fix: a per-root `history: "latest-only"` setting read by `prepareRenderJob`, plus CLI `render --no-archive` and an extension command.
+  - Caveat: a root with no build records has no History panel entries and no build-pinned PDF anchors.
+
+## D. Session capture
+
+- **P9. `session start` copies the whole project and leaves the copy** (M).
+  - Cause: `collectFiles` walks everything except top-level `palimtex/.git/node_modules` (`sessions/index.ts:77-79`, `:168-193`), reads every file inside `transact`, and stores a text baseline. A non-incremental capture never deletes the copy (`:612-618`); only `discardSession` does.
+  - Fix: copy only the root's compile folder or `\input` graph (after M1). Allow staging outside the cloud folder. Delete the staging copy and baseline after a successful non-incremental capture.
+- **P3. A separate "Captured N staged binary asset(s)" card** (S–M).
+  - Cause: `revisionMentionsAsset` (`sessions/index.ts:398-407`) misses `\includegraphics{figures/figS6}`, which has a folder and no extension, and paths resolved through `\graphicspath`. An unmatched asset becomes a standalone revision with no `groupId`. The sidebar model drops `assetOps` (`extension/src/sidebar/model.ts:70-90`).
+  - Fix: parse `\includegraphics` targets and normalize them through `\graphicspath` and the extension list. Give any asset still unmatched a shared `groupId` with the `.tex` revisions, so `acceptRevisions` pulls both in through `getDependencyGroup`. Name the files on the card and show `assetOps` in the sidebar.
+- **P11. Every captured revision gets the same batch explanation** (S–M).
+  - Cause: `explanation: opts.instruction ?? generic` is copied onto each per-file revision (`sessions/index.ts:539-541`).
+  - Fix: accept a capture notes file (`--notes notes.json`) that maps each file or hunk to an explanation and `commentIds` (shared with P10). Keep the instruction only on the batch. Optionally split revisions by hunk.
+
+## E. Figures in Document View
+
+- **P1. A pending image replacement isn't shown** (M).
+  - Cause: images resolve only from files on disk (`extension.ts:385-395` → `figure-bridge.ts:204`), and `stagedAssetId` is always `null` (`webview-doc/src/projection.ts:318`). A pending `replace` on a figure block gets only a block class (`structural-decorations.ts:296-330`), and a `replace_asset` revision with no text ops gets no decoration at all.
+  - Fix: send the staged file URIs of pending asset ops to the webview, and have the figure card show the current and proposed images side by side.
+- **P2. A pending figure insertion renders as heading-sized text** (S–M; inferred from code, not yet reproduced).
+  - Cause: an insert at a block's end maps inline into the preceding block (`popover.ts:494`, where `<= block.to` counts as inside). The insert widget then renders the figure LaTeX inside the heading (`structural-decorations.ts:233-288`). The fallback target `?? blockRanges[0]` (`:187-190`) can also land on the first heading.
+  - Fix: when the inserted text contains `\begin{figure`, render a read-only figure-card widget at the block boundary, following the existing display-equation special case (`:98-106`).
+- **#1. Comment on an image (click or right-click)** (M).
+  - Cause: the figure card is `contentEditable=false` with `stopEvent: () => true` (`webview-doc/src/webview.ts:739-883`), so the selection popover never opens. Unlike raw blocks and tables, `figure_block` is not wired to `openSubSelectionPopover`. Comments that are not inline are not highlighted either (`structural-decorations.ts:352`).
+  - Fix: open the comment popover from a click or `contextmenu` on the image, covering the figure's source range. Add a node decoration for comments at block level.
+
+## F. Precise PDF ↔ source mapping
+
+- **#4. PDF click-to-locate** (M).
+  - Document View → PDF already works through **Show in PDF**. PDF → source works only from existing pins and cards (`webview-pdf/src/webview.ts:829-843`).
+  - Fix:
+    - Add a `pdf.locateSource {page, point}` message, sent on Cmd/Ctrl+click or double-click.
+    - Add **Show in Document View** and **Show in Source** context items.
+    - Extract a core helper `locatePdfPointInSource` from the point path in `synctex.ts:512-545`.
+    - Disable it in Redline, where SyncTeX points into `diff.tex`.
+- **#5. PDF selection snaps to whole lines** (M).
+  - Cause: `extractSelectedPdfRegion` keeps every intersecting text item with its full `str` (`webview-pdf/src/selection.ts:118-128`). Handle drags snap to item indices (`:142-196`). pdflatex emits about one item per line.
+  - Fix:
+    - Build the quote from the DOM selection: map each span to its item index and character offset, then slice the first and last items.
+    - Move handles by character, using `caretRangeFromPoint` or interpolated character x.
+    - Add pdf.js's `endOfContent` mechanism.
+- **#6. Commenting part of a sentence in Document View highlights the whole paragraph in the PDF** (M–L).
+  - Cause: overlay lookup uses only `from` (`extension/src/pdf-overlays.ts:67`). `resolveSourceOffsetsToPdfBoxes` maps one source line to every PDF line box with that line number (`synctex.ts:866-908`), and an unwrapped paragraph is one source line.
+  - Fix: take the line boxes for both `from` and `to`. Match the stripped quote against the page's PDF text items, clip to the matching characters, and cache the result in `anchor.current.pdf` with the build hash. Fall back to line boxes.
+- **#2 (full search)**: a custom find bar over the PDF text items and the Document View source, with highlights. Matches span lines. M per view.
+- **P4 (webview side)** (M).
+  - Cause:
+    - `currentPdfBuildHash` is assigned before `prevHash` is read (`webview-pdf/src/webview.ts:1626`, `:1659`).
+    - `renderPdfPages` clears the viewport, resetting the scroll to 0 (`:1320`).
+    - Loads are neither serialized nor cancelled (`:1672`).
+    - A `scrollTo` that arrives mid-render is overwritten by the final restore.
+  - Fix:
+    - Add a load-generation token.
+    - Capture scroll as page plus fraction before any await.
+    - Swap pages in place.
+    - Queue `scrollTo` until rendering finishes.
