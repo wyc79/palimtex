@@ -12,4 +12,5 @@ coverage/
 *.bbl
 *.blg
 *.vsix
+.worktrees/
 tests/fixtures/**/*.pdf
