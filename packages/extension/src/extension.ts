@@ -24,7 +24,6 @@ import {
   proposeRevisions,
   readCurrentState,
   reanchorComment,
-  recoverIncompleteTransaction,
   referenceExistingAsset,
   rejectRevision,
   renderPdfAsync,
@@ -311,7 +310,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
 
   constructor(
     private readonly context: vscode.ExtensionContext,
-    private readonly bufferRegistry: EditorBufferRegistry,
+    private readonly resolveBufferRegistry: (projectRoot: string) => EditorBufferRegistry,
     private readonly ensureInitialized: (projectRoot: string) => Promise<boolean>,
   ) {}
 
@@ -510,6 +509,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       webviewPanel.webview.html = buildProjectSetupRequiredHtml(projectRoot);
       return;
     }
+    const bufferRegistry = this.resolveBufferRegistry(projectRoot);
     this.ensureTailer(projectRoot);
 
     webviewPanel.webview.options = {
@@ -556,9 +556,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       if (e.document.uri.toString() === document.uri.toString()) {
         const nextText = e.document.getText();
         if (e.document.isDirty) {
-          this.bufferRegistry.markDirty(relPath, nextText);
+          bufferRegistry.markDirty(relPath, nextText);
         } else {
-          this.bufferRegistry.markClean(relPath, nextText);
+          bufferRegistry.markClean(relPath, nextText);
         }
         if (!applyingAcceptedRevision && nextText !== lastKnownText) {
           const { conflictingRevisionIds } = reconcileExternalTextChange(
@@ -1050,7 +1050,37 @@ export function activate(context: vscode.ExtensionContext): void {
   const projectRoot = workspaceFolder
     ? (findProjectRoot(workspaceFolder, workspaceFolder) ?? workspaceFolder)
     : null;
-  const bufferRegistry = new EditorBufferRegistry(projectRoot ?? process.cwd());
+  const bufferRegistries = new Map<string, EditorBufferRegistry>();
+  const preparedBufferRoots = new Set<string>();
+  const rootKey = (root: string): string => {
+    const resolved = path.resolve(root);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  const resolveBufferRegistry = (root: string): EditorBufferRegistry => {
+    const resolved = path.resolve(root);
+    const key = rootKey(resolved);
+    let registry = bufferRegistries.get(key);
+    if (!registry) {
+      registry = new EditorBufferRegistry(resolved);
+      bufferRegistries.set(key, registry);
+    }
+    return registry;
+  };
+  const prepareBuffers = (root: string): void => {
+    const key = rootKey(root);
+    if (preparedBufferRoots.has(key)) return;
+    const registry = resolveBufferRegistry(root);
+    for (const document of vscode.workspace.textDocuments) {
+      if (
+        document.uri.scheme === 'file' &&
+        document.isDirty &&
+        rootKey(resolveProjectRootForUri(document.uri)) === key
+      ) {
+        registry.markDirty(document.uri.fsPath, document.getText());
+      }
+    }
+    preparedBufferRoots.add(key);
+  };
   const initializationGate = new ProjectInitializationGate(resolveConfiguredHistoryMode);
   const ensureInitialized = async (root: string): Promise<boolean> => {
     try {
@@ -1067,7 +1097,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (action === 'Initialize Project') return 'initialize';
         return action === 'Not Now' ? 'not-now' : undefined;
       });
-      if (ready) recoverIncompleteTransaction(root);
+      if (ready) prepareBuffers(root);
       return ready;
     } catch (error) {
       void vscode.window.showErrorMessage(
@@ -1077,7 +1107,11 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
-  const provider = new PalimtexDocumentEditorProvider(context, bufferRegistry, ensureInitialized);
+  const provider = new PalimtexDocumentEditorProvider(
+    context,
+    resolveBufferRegistry,
+    ensureInitialized,
+  );
   const pdfManager = new PalimtexPdfViewManager(context, {
     ensureInitialized,
     resolveAuthor: () => ({ kind: 'human', name: resolveAuthorName() }),
@@ -1145,14 +1179,16 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   const runConsolidate = async (targetRoot: string) => {
-    const res = consolidateNestedPalimtex(targetRoot);
-    provider.refreshAllForRoot(res.rootDir);
-    if (res.consolidatedDirs.length === 0) {
+    const nested = findNestedPalimtexDirs(targetRoot);
+    if (nested.length === 0) {
       void vscode.window.showInformationMessage(
         'PalimTeX: No nested palimtex/ folders found under workspace root.',
       );
       return;
     }
+    if (!(await ensureInitialized(targetRoot))) return;
+    const res = consolidateNestedPalimtex(targetRoot);
+    provider.refreshAllForRoot(res.rootDir);
     void vscode.window.showInformationMessage(
       `PalimTeX consolidated ${res.consolidatedDirs.length} folder(s) (${res.importedEvents} event(s)) into ${path.join(res.rootDir, 'palimtex', 'history', 'users')}.`,
     );
@@ -1188,24 +1224,22 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     vscode.workspace.onDidChangeTextDocument((e) => {
-      if (
-        projectRoot &&
-        hasPalimtexConfig(projectRoot) &&
-        e.document.uri.scheme === 'file' &&
-        e.document.isDirty
-      ) {
-        bufferRegistry.markDirty(e.document.uri.fsPath, e.document.getText());
-      }
+      if (e.document.uri.scheme !== 'file' || !e.document.isDirty) return;
+      const root = resolveProjectRootForUri(e.document.uri);
+      if (!hasPalimtexConfig(root)) return;
+      resolveBufferRegistry(root).markDirty(e.document.uri.fsPath, e.document.getText());
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
-      if (projectRoot && hasPalimtexConfig(projectRoot) && doc.uri.scheme === 'file') {
-        bufferRegistry.markClean(doc.uri.fsPath, doc.getText());
-      }
+      if (doc.uri.scheme !== 'file') return;
+      const root = resolveProjectRootForUri(doc.uri);
+      if (!hasPalimtexConfig(root)) return;
+      resolveBufferRegistry(root).markClean(doc.uri.fsPath, doc.getText());
     }),
     vscode.workspace.onDidCloseTextDocument((doc) => {
-      if (projectRoot && hasPalimtexConfig(projectRoot) && doc.uri.scheme === 'file') {
-        bufferRegistry.remove(doc.uri.fsPath);
-      }
+      if (doc.uri.scheme !== 'file') return;
+      const root = resolveProjectRootForUri(doc.uri);
+      if (!hasPalimtexConfig(root)) return;
+      resolveBufferRegistry(root).remove(doc.uri.fsPath);
     }),
   );
 
@@ -1217,6 +1251,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       if (hasPalimtexConfig(targetRoot)) {
+        prepareBuffers(targetRoot);
         void vscode.window.showInformationMessage(
           `PalimTeX is already initialized in ${targetRoot}.`,
         );
@@ -1224,7 +1259,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       try {
         const result = initializeExtensionProject(targetRoot, resolveConfiguredHistoryMode());
-        recoverIncompleteTransaction(targetRoot);
+        prepareBuffers(targetRoot);
         provider.refreshAllForRoot(targetRoot);
         sidebarProvider.refresh(targetRoot);
         void vscode.window.showInformationMessage(

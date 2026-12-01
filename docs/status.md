@@ -1,7 +1,7 @@
 # PalimTeX Status
 
 **Current Milestone:** M3 Complete (VS Code Extension MVP + Structured LaTeX Commands & PDF Highlight/Context UX Polish) & M4 Complete (Headless & Contract Verified) — **M5 In Progress** (Hardening, Packaging & End-to-End Demo)
-**Latest Verified Run:** Windows `npm run check` passed 33 test files / 180 tests; `npm run build` completed; `npm run package:vsix` produced a 3.3 MB `palimtex.vsix`; the worktree contained no project-level `palimtex/` store after packaging.
+**Latest Verified Run:** Windows `npm run check` passed 33 test files / 184 tests; `npm run build` completed; `npm run package:vsix` produced a 3.3 MB `palimtex.vsix`; the worktree contained no project-level `palimtex/` store after packaging.
 
 ## Milestones & Tasks
 

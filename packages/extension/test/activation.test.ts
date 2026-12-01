@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { checkUnsavedBuffers, initProject } from '@palimtex/core';
 
 const vscodeState = vi.hoisted(() => ({
   workspaceRoot: '',
@@ -10,6 +11,7 @@ const vscodeState = vi.hoisted(() => ({
   commands: new Map<string, (...args: unknown[]) => unknown>(),
   customEditors: new Map<string, unknown>(),
   changeHandler: undefined as ((event: unknown) => void) | undefined,
+  textDocuments: [] as unknown[],
 }));
 
 vi.mock('vscode', () => {
@@ -30,7 +32,9 @@ vi.mock('vscode', () => {
       get: <T>(_key: string, fallback?: T) => fallback,
       update: async () => undefined,
     }),
-    textDocuments: [],
+    get textDocuments() {
+      return vscodeState.textDocuments;
+    },
     isTrusted: true,
     onDidChangeTextDocument: (handler: (event: unknown) => void) => {
       vscodeState.changeHandler = handler;
@@ -122,6 +126,7 @@ beforeEach(() => {
   vscodeState.commands.clear();
   vscodeState.customEditors.clear();
   vscodeState.changeHandler = undefined;
+  vscodeState.textDocuments.length = 0;
 });
 
 afterEach(() => {
@@ -208,6 +213,84 @@ describe('extension initialization boundary', () => {
     await receive({ type: 'round.start', name: 'Must not start' });
 
     expect(gateCalls).toBe(1);
+    expect(fs.existsSync(path.join(root, 'palimtex'))).toBe(false);
+  });
+
+  it('does not recover an incomplete transaction during an ordinary command', async () => {
+    const root = makeWorkspace();
+    initProject(root, { historyMode: 'per-user' });
+    const journalPath = path.join(root, 'palimtex', 'state', 'tx-journal.json');
+    fs.writeFileSync(
+      journalPath,
+      JSON.stringify({
+        txId: 'TX-live',
+        state: 'committed',
+        revisionIds: [],
+        sourceTargets: [],
+        assetTargets: [],
+        startedAt: '2026-11-30T00:00:00.000Z',
+      }),
+      'utf8',
+    );
+    vscodeState.workspaceRoot = root;
+    activate(makeContext(root));
+
+    await vscodeState.commands.get('palimtex.runVerification')?.();
+
+    expect(fs.existsSync(journalPath)).toBe(true);
+  });
+
+  it('tracks nested-project dirty buffers in the nested initialized store', () => {
+    const root = makeWorkspace();
+    const nested = path.join(root, 'paper');
+    fs.mkdirSync(nested);
+    const texPath = path.join(nested, 'main.tex');
+    fs.writeFileSync(texPath, '\\documentclass{article}\n', 'utf8');
+    initProject(nested, { historyMode: 'per-user' });
+    vscodeState.workspaceRoot = root;
+    activate(makeContext(root));
+
+    vscodeState.changeHandler?.({
+      document: {
+        uri: vscode.Uri.file(texPath),
+        isDirty: true,
+        getText: () => 'dirty nested source',
+      },
+    });
+
+    expect(checkUnsavedBuffers(nested, ['main.tex'])).toEqual({
+      blocked: true,
+      dirtyPaths: ['main.tex'],
+    });
+    expect(fs.existsSync(path.join(root, 'palimtex'))).toBe(false);
+  });
+
+  it('seeds documents that were already dirty when explicit initialization begins', async () => {
+    const root = makeWorkspace();
+    const texPath = path.join(root, 'main.tex');
+    vscodeState.workspaceRoot = root;
+    vscodeState.textDocuments.push({
+      uri: vscode.Uri.file(texPath),
+      isDirty: true,
+      getText: () => 'unsaved before initialization',
+    });
+    activate(makeContext(root));
+
+    await vscodeState.commands.get('palimtex.initializeProject')?.();
+
+    expect(checkUnsavedBuffers(root, ['main.tex'])).toEqual({
+      blocked: true,
+      dirtyPaths: ['main.tex'],
+    });
+  });
+
+  it('keeps a no-op consolidation command write-free', async () => {
+    const root = makeWorkspace();
+    vscodeState.workspaceRoot = root;
+    activate(makeContext(root));
+
+    await vscodeState.commands.get('palimtex.consolidateStores')?.();
+
     expect(fs.existsSync(path.join(root, 'palimtex'))).toBe(false);
   });
 });
