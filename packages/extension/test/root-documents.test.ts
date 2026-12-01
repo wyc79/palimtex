@@ -79,6 +79,13 @@ const ui = vi.hoisted(() => {
     pressSave() {
       this.select(this.saveRow());
     }
+    /** Every row as "label: description" (e.g. a document's role list). */
+    menu(): string[] {
+      return this.items.map((item) => `${item.label}: ${item.description ?? ''}`);
+    }
+    pressBack() {
+      for (const fn of this.handlers.button!) fn(this.buttons[0]);
+    }
     pressItemButton(label: string) {
       const item = this.item(label);
       for (const fn of this.handlers.itemButton!) fn({ item, button: item.buttons![0] });
@@ -95,6 +102,7 @@ const ui = vi.hoisted(() => {
 
 vi.mock('vscode', () => ({
   QuickPickItemKind: { Separator: -1, Default: 0 },
+  QuickInputButtons: { Back: { tooltip: 'Back' } },
   ThemeIcon: class {
     constructor(readonly id: string) {}
   },
@@ -177,7 +185,7 @@ describe('choosing main and supplementary documents in one pop-up (#9)', () => {
     expect(ui.picks).toHaveLength(0);
   });
 
-  it('selecting a document switches it Main → Supplementary → Not tracked → Main, without leaving the pop-up', async () => {
+  it('selecting a document opens its role list in the same pop-up; picking a role returns to the documents', async () => {
     const root = makeProject();
     const result = pickProjectRoots(root, scanRootCandidates(root));
     const pick = ui.quickPicks[0]!;
@@ -187,14 +195,27 @@ describe('choosing main and supplementary documents in one pop-up (#9)', () => {
         .find((row) => row.startsWith(`${rel}: `))!
         .slice(rel.length + 2);
     pick.select('tex/supp.tex');
+    expect(pick.title).toContain('tex/supp.tex');
+    expect(pick.menu()).toEqual([
+      'Main: ',
+      'Supplementary: current',
+      'Not tracked: ',
+      'Keep only the latest PDF: off',
+    ]);
+    pick.select('Not tracked');
+    expect(role('tex/supp.tex')).toBe('Not tracked');
+    pick.select('tex/backup/old.tex');
+    expect(pick.menu()).toEqual(['Main: ', 'Supplementary: ', 'Not tracked: current']);
+    pick.select('Main');
+    // Back leaves the role as it was.
+    pick.select('tex/supp.tex');
+    pick.pressBack();
     expect(role('tex/supp.tex')).toBe('Not tracked');
     pick.select('tex/supp.tex');
-    expect(role('tex/supp.tex')).toBe('Main');
-    pick.select('tex/supp.tex');
-    expect(role('tex/supp.tex')).toBe('Supplementary');
-    pick.select('tex/backup/old.tex');
+    pick.select('Supplementary');
     expect(role('tex/backup/old.tex')).toBe('Main');
     expect(pick.visible).toBe(true);
+    expect(ui.quickPicks).toHaveLength(1);
     expect(pick.saveRow()).toMatch(/2 main, 1 supplementary/);
     pick.pressSave();
     // The suggested main stays first: it is the project's primary document.
@@ -210,11 +231,12 @@ describe('choosing main and supplementary documents in one pop-up (#9)', () => {
     const result = pickProjectRoots(root, scanRootCandidates(root));
     const pick = ui.quickPicks[0]!;
     pick.select('tex/main.tex');
+    pick.select('Supplementary');
     pick.pressSave();
     expect(pick.visible).toBe(true);
     expect(pick.saveRow()).toMatch(/at least one main/i);
     pick.select('tex/supp.tex');
-    pick.select('tex/supp.tex');
+    pick.select('Main');
     pick.pressSave();
     expect(await result).toEqual([
       { path: 'tex/supp.tex', role: 'main' },
@@ -245,12 +267,13 @@ describe('choosing main and supplementary documents in one pop-up (#9)', () => {
 
     const again = chooseRootDocuments(root);
     ui.quickPicks[1]!.select('tex/main.tex');
+    ui.quickPicks[1]!.select('Not tracked');
     ui.quickPicks[1]!.hide();
     await again;
     expect(listProjectRoots(root)[0]!.role).toBe('main');
   });
 
-  it('sets up two canonical resumes and a tailored copy; the row button toggles "latest PDF only"', async () => {
+  it('sets up two canonical resumes and a tailored copy; the role list toggles "latest PDF only"', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-resume-picker-'));
     tempDirs.push(root);
     fs.cpSync(fileURLToPath(new URL('../../../tests/fixtures/resume-set', import.meta.url)), root, {
@@ -263,9 +286,12 @@ describe('choosing main and supplementary documents in one pop-up (#9)', () => {
       'fictional_resume_tailored.tex: Main · latest PDF only',
       'fictional_resume.tex: Main',
     ]);
-    pick.pressItemButton('fictional_resume.tex');
+    pick.select('fictional_resume.tex');
+    pick.select('Keep only the latest PDF');
     expect(pick.rows()[2]).toBe('fictional_resume.tex: Main · latest PDF only');
-    pick.pressItemButton('fictional_resume.tex');
+    pick.select('fictional_resume.tex');
+    expect(pick.menu()[3]).toBe('Keep only the latest PDF: on');
+    pick.select('Keep only the latest PDF');
     pick.pressSave();
     expect(await result).toEqual([
       { path: 'fictional_project_management_canonical.tex', role: 'main' },

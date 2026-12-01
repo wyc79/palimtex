@@ -25,23 +25,22 @@ const ROLE_LABEL: Record<DocumentRole, string> = {
   supplement: 'Supplementary',
   none: 'Not tracked',
 };
-const NEXT_ROLE: Record<DocumentRole, DocumentRole> = {
-  main: 'supplement',
-  supplement: 'none',
-  none: 'main',
-};
 
 interface DocumentRow extends vscode.QuickPickItem {
   rel?: string;
   save?: true;
+  role?: DocumentRole;
+  toggleLatest?: true;
 }
 
+const LATEST_ONLY_LABEL = 'Keep only the latest PDF';
+
 /**
- * One pop-up listing every document with its role. Selecting a document switches it
- * Main → Supplementary → Not tracked; its row button toggles "keep only the latest PDF" (for a
- * one-off copy); the top row saves. Starts from the current settings, or from suggestions for
- * a new project. Main documents come first, the primary one (current, else suggested) leading;
- * other per-document settings are kept.
+ * One pop-up listing every document with its role. Selecting a document opens its role list
+ * in the same pop-up (Main, Supplementary, Not tracked, and "keep only the latest PDF" for a
+ * one-off copy); picking one returns to the documents, and the top row saves. Starts from the
+ * current settings, or from suggestions for a new project. Main documents come first, the
+ * primary one (current, else suggested) leading; other per-document settings are kept.
  */
 export async function pickProjectRoots(
   projectRoot: string,
@@ -73,22 +72,23 @@ export async function pickProjectRoots(
     current.find((root) => root.role === 'main')?.path ??
     candidates.find((candidate) => candidate.suggestedRole === 'main')?.path;
 
-  const latestButton: vscode.QuickInputButton = {
-    iconPath: new vscode.ThemeIcon('history'),
-    tooltip: 'Keep only the latest PDF (a one-off copy) / keep PDF versions',
-  };
+  const title = `PalimTeX: Main and Supplementary Documents (${path.basename(projectRoot)})`;
   const pick = vscode.window.createQuickPick<DocumentRow>();
-  pick.title = `PalimTeX: Main and Supplementary Documents (${path.basename(projectRoot)})`;
-  pick.placeholder =
-    'Select a document to switch it: Main → Supplementary → Not tracked. Then select Save.';
   pick.ignoreFocusOut = true;
-  pick.keepScrollPosition = true;
   pick.matchOnDescription = true;
+  /** The document whose role list is showing, if any. */
+  let editing: string | undefined;
+  let returnTo: string | undefined;
 
   const withRole = (role: DocumentRole) =>
     [...docs].filter(([, doc]) => doc.role === role).map(([rel]) => rel);
-  const render = () => {
-    const activeRel = pick.activeItems[0]?.rel;
+
+  const showDocuments = () => {
+    editing = undefined;
+    pick.title = title;
+    pick.placeholder = 'Select a document to choose its role, then select Save.';
+    pick.buttons = [];
+    pick.value = '';
     const mains = withRole('main').length;
     const save: DocumentRow = {
       label:
@@ -105,11 +105,40 @@ export async function pickProjectRoots(
         ROLE_LABEL[doc.role] +
         (doc.role !== 'none' && doc.latestOnly ? ' · latest PDF only' : '') +
         (doc.role === 'none' && doc.note ? ` · ${doc.note}` : ''),
-      buttons: doc.role === 'none' ? [] : [latestButton],
     }));
     pick.items = [save, { label: 'Documents', kind: vscode.QuickPickItemKind.Separator }, ...rows];
-    const active = rows.find((row) => row.rel === activeRel);
-    if (active) pick.activeItems = [active];
+    const back = rows.find((row) => row.rel === returnTo);
+    if (back) pick.activeItems = [back];
+  };
+
+  const showRoles = (rel: string) => {
+    editing = rel;
+    returnTo = rel;
+    const doc = docs.get(rel)!;
+    pick.title = `PalimTeX: Role for ${rel}`;
+    pick.placeholder = 'Choose a role (Back keeps the current one).';
+    pick.buttons = [vscode.QuickInputButtons.Back];
+    pick.value = '';
+    const roles: DocumentRow[] = (['main', 'supplement', 'none'] as const).map((role) => ({
+      label: ROLE_LABEL[role],
+      role,
+      description: doc.role === role ? 'current' : '',
+    }));
+    pick.items = [
+      ...roles,
+      ...(doc.role === 'none'
+        ? []
+        : [
+            {
+              label: LATEST_ONLY_LABEL,
+              description: doc.latestOnly ? 'on' : 'off',
+              detail: 'For a one-off copy: no archived versions, just the latest PDF.',
+              toggleLatest: true as const,
+            },
+          ]),
+    ];
+    const current = roles.find((row) => row.role === doc.role);
+    if (current) pick.activeItems = [current];
   };
 
   const result = (): ProjectRootConfig[] => {
@@ -139,22 +168,23 @@ export async function pickProjectRoots(
     };
     pick.onDidAccept(() => {
       const row = pick.activeItems[0];
-      if (row?.save) {
+      if (!row) return;
+      if (editing) {
+        const doc = docs.get(editing)!;
+        if (row.role) doc.role = row.role;
+        if (row.toggleLatest) doc.latestOnly = !doc.latestOnly;
+        showDocuments();
+      } else if (row.save) {
         if (withRole('main').length > 0) finish(result());
-      } else if (row?.rel) {
-        const doc = docs.get(row.rel)!;
-        doc.role = NEXT_ROLE[doc.role];
-        render();
+      } else if (row.rel) {
+        showRoles(row.rel);
       }
     });
-    pick.onDidTriggerItemButton(({ item }) => {
-      if (!item.rel) return;
-      const doc = docs.get(item.rel)!;
-      doc.latestOnly = !doc.latestOnly;
-      render();
+    pick.onDidTriggerButton((button) => {
+      if (button === vscode.QuickInputButtons.Back) showDocuments();
     });
     pick.onDidHide(() => finish(undefined));
-    render();
+    showDocuments();
     pick.show();
   });
 }
