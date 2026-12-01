@@ -837,6 +837,35 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
     ).toBeGreaterThanOrEqual(4);
   });
 
+  it('starts dictation from a reply or edit box without asking to set up the project', async () => {
+    const root = makeWorkspace();
+    let gateCalls = 0;
+    const provider = new PalimtexSidebarProvider(makeContext(root), {
+      resolveProjectRoot: () => root,
+      ensureInitialized: async () => {
+        gateCalls += 1;
+        return false;
+      },
+      resolveAuthor: () => ({ kind: 'human', name: 'tester' }),
+      onStateMutated() {},
+      openPdfView: async () => undefined,
+      importPdfAnnotations: async () => undefined,
+      revealInDocumentView: async () => undefined,
+      revealInPdfView: async () => undefined,
+      jumpToSourceOffset: async () => undefined,
+      locateComment: async () => undefined,
+    });
+    const sidebar = interactivePanel();
+    provider.resolveWebviewView({
+      webview: sidebar.panel.webview,
+      onDidDispose: () => ({ dispose() {} }),
+    } as never);
+    await sidebar.send({ type: 'dictate' });
+    expect(vscodeState.dictations).toBe(1);
+    expect(gateCalls).toBe(0);
+    expect(sidebar.posted).toEqual([]);
+  });
+
   it("lists the active reader-mode PDF's notes and saves the group's actions into that PDF", async () => {
     const { root, main } = sidebarProject();
     const views = await openViews(root, main);

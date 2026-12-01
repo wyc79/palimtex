@@ -109,7 +109,7 @@ scenario(
     await waitFor(`the sidebar card of ${comment.commentId} highlighted on screen`, () =>
       cardShown(`.ptx-sb-card[data-comment-id="${comment.commentId}"]`),
     );
-    // The PDF View keeps the focus, so reading can go on.
+    // PDF View stays the active editor, so reading can go on.
     check(customEditorTab(PDF_VIEW, file)?.isActive, 'PDF View is no longer the active tab');
   },
   { timeout: 60000 },

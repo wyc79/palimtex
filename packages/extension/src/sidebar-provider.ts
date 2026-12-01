@@ -156,7 +156,11 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
 
     const msgDisp = webviewView.webview.onDidReceiveMessage(
       async (msg: SidebarWebviewToHostMessage) => {
-        // A reader-mode PDF's notes live in that PDF: no project or setup needed.
+        // Dictation and a reader-mode PDF's notes (they live in that PDF) need no project setup.
+        if (msg.type === 'dictate') {
+          await startDictation();
+          return;
+        }
         if (isPdfNoteMessage(msg)) {
           try {
             await this.callbacks.pdfNoteAction?.(msg);
@@ -261,9 +265,6 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
               this.callbacks.onStateMutated(root, {
                 resyncDocs: msg.action === 'acceptSuggestions',
               });
-              break;
-            case 'dictate':
-              await startDictation();
               break;
             case 'comment.resolve':
               resolveComment(root, actor, msg.commentId);

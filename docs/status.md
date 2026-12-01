@@ -1,7 +1,7 @@
 # PalimTeX Status
 
 **Current Milestone:** M3 Complete (VS Code Extension MVP + Structured LaTeX Commands & PDF Highlight/Context UX Polish) & M4 Complete (Headless & Contract Verified) — **M5 In Progress** (Hardening, Packaging & End-to-End Demo)
-**Latest Verified Run:** macOS `npm run check` passed 59 test files / 572 tests, `npm run build` completed, `npm run test:webview` passed 71 browser scenarios, and `npm run test:vscode` passed 19 scenarios in a real VS Code three times (to-dos and the sidebar as the one list, merged with render scratch folders). A CLI run over every fixture differed from main only by the new `todosOpen`/`todosDone` status counts; an agent comment with `--suggest-todo` kept its type, and an agent suggestion adding `% TODO` was refused (`AGENT_NOTE_IN_SOURCE`).
+**Latest Verified Run:** macOS `npm run check` passed 60 test files / 581 tests, `npm run build` completed, `npm run test:webview` passed 82 browser scenarios, and `npm run test:vscode` passed 21 scenarios in a real VS Code three times (the review sidebar as the single list, KF D5; the machine's load average was 38–73 during the runs).
 
 ## Milestones & Tasks
 
