@@ -1,0 +1,97 @@
+/**
+ * Render PDF and PDF View, with real latexmk: Render PDF on a supplement-only file builds the
+ * supplement (not the main text) and shows it; PDF View opens that build; a PDF PalimTeX did not
+ * build opens in reader mode without setting the project up. Runs in order: later scenarios here
+ * open the PDF the first one builds (filter with "render" to run them together).
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import * as vscode from 'vscode';
+import { listPdfBuilds } from '@palimtex/core';
+import {
+  check,
+  customEditorTab,
+  inWebview,
+  projects,
+  runDismissing,
+  scenario,
+  setUpProject,
+  waitFor,
+  waitForWebviewText,
+  webviewPanelTab,
+} from '../scenario-kit.mjs';
+
+const PDF_VIEW = 'palimtex.pdfView';
+const SUPPLEMENT = 'src/supplement.tex';
+
+const buildsOf = (root, rootTex) =>
+  listPdfBuilds(root).filter((build) => (build.projectRootTex ?? build.rootTex) === rootTex);
+
+/** The newest recorded supplement build's PDF in the two-doc-paper copy. */
+function supplementPdf() {
+  const root = projects['two-doc-paper'];
+  const [build] = buildsOf(root, SUPPLEMENT);
+  check(build?.artifacts.pdfRelPath, 'no supplement build: run the Render PDF scenario first');
+  return path.join(root, ...build.artifacts.pdfRelPath.split('/'));
+}
+
+/** Wait until the PDF View page shows at least one drawn page. */
+const waitForPdfPages = () =>
+  waitFor(
+    'PDF View to draw a page',
+    () =>
+      inWebview('PalimTeX PDF View', (doc) =>
+        [...doc.querySelectorAll('.ptx-pdf-page-wrap canvas')].some((canvas) => canvas.width > 0),
+      ),
+    { timeout: 30000 },
+  );
+
+scenario(
+  "render: Render PDF on the supplement builds the supplement's PDF, not the main text's",
+  async () => {
+    const root = setUpProject('two-doc-paper');
+    const supplement = vscode.Uri.file(path.join(root, ...SUPPLEMENT.split('/')));
+    // The command ends with a message offering buttons; it returns once that is dismissed.
+    await runDismissing('palimtex.renderPdf', [supplement], { timeout: 150000 });
+
+    const builds = buildsOf(root, SUPPLEMENT);
+    check(builds.length === 1, `${builds.length} supplement builds recorded`);
+    const [build] = builds;
+    check(build.buildType === 'proposed', `the build is ${build.buildType}, not proposed`);
+    const pdf = path.join(root, ...build.artifacts.pdfRelPath.split('/'));
+    check(fs.existsSync(pdf), `the recorded PDF is missing: ${pdf}`);
+    check(fs.readFileSync(pdf).subarray(0, 5).toString() === '%PDF-', 'the file is not a PDF');
+    const others = listPdfBuilds(root).filter((other) => other.buildId !== build.buildId);
+    check(
+      others.length === 0,
+      `other documents were built: ${others.map((other) => other.projectRootTex ?? other.rootTex).join(', ')}`,
+    );
+    await waitFor('the PDF panel', () => webviewPanelTab('palimtex.pdfPanel'));
+    await waitForPdfPages();
+    await waitForWebviewText('PalimTeX PDF View', 'Supplementary Material');
+  },
+  { timeout: 180000 },
+);
+
+scenario(
+  'render: Open With PDF View on the built supplement PDF opens the PDF View editor',
+  async () => {
+    const pdf = supplementPdf();
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(pdf), PDF_VIEW);
+    await waitFor('the PDF View tab', () => customEditorTab(PDF_VIEW, pdf));
+    await waitForPdfPages();
+  },
+);
+
+scenario(
+  'render: a PDF PalimTeX did not build opens in reader mode, setting nothing up',
+  async () => {
+    const fresh = projects['fresh-paper'];
+    const copy = path.join(fresh, 'shared-draft.pdf');
+    fs.copyFileSync(supplementPdf(), copy);
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(copy), PDF_VIEW);
+    await waitFor('the PDF View tab', () => customEditorTab(PDF_VIEW, copy));
+    await waitForPdfPages();
+    check(!fs.existsSync(path.join(fresh, 'palimtex')), 'opening the PDF set up a palimtex folder');
+  },
+);

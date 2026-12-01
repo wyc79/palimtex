@@ -7,7 +7,7 @@ depends: ../src modules, @palimtex/core, @palimtex/webview-doc and @palimtex/web
 ## Owns / does not own
 
 Owns the extension tests and the fake VS Code host they share. The code under test is in ../src (own catalogue).
-Fixtures live in tests/fixtures/ at the repo root (own catalogue); browser webview scenarios live in scripts/webview-scenarios at the root.
+Fixtures live in tests/fixtures/ at the repo root (own catalogue); browser webview scenarios live in scripts/webview-scenarios and real VS Code scenarios in scripts/vscode-scenarios at the root.
 
 ## What is where
 
@@ -33,7 +33,7 @@ Imports the modules in ../src directly (vitest aliases the workspace packages to
 
 ## Build and test
 
-One file: npx vitest run packages/extension/test/<file>. Full suite: `npm run check`. Bundle: `npm run build`. Webview scenarios: `npm run test:webview` (needs Chrome, after a build).
+One file: npx vitest run packages/extension/test/<file>. Full suite: `npm run check`. Bundle: `npm run build`. Webview scenarios: `npm run test:webview` (needs Chrome, after a build). The built extension in a real VS Code: `npm run test:vscode` (after a build).
 
 ## Rules when changing here
 

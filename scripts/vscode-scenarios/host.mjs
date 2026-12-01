@@ -1,0 +1,14 @@
+/**
+ * Entry point VS Code loads in its Extension Host (`--extensionTestsPath`): registers the scenario
+ * files in the order they run, then runs them. VS Code exits with an error when `run` throws.
+ */
+import { finish } from './scenario-kit.mjs';
+import './scenarios/activation.mjs';
+import './scenarios/document-view.mjs';
+import './scenarios/render.mjs';
+import './scenarios/review.mjs';
+import './scenarios/setup.mjs';
+
+export async function run() {
+  await finish();
+}

@@ -22,6 +22,7 @@ Each code folder has a catalogue: an `AGENTS.md` of at most 60 lines saying what
 | `packages/webview-doc/` | [webview-doc](packages/webview-doc/AGENTS.md): Document View webview (ProseMirror projection, suggesting, figures) and its tests |
 | `packages/webview-pdf/` | [webview-pdf](packages/webview-pdf/AGENTS.md): PDF View webview (PDF.js, overlays, selection, reader mode) and its tests |
 | `scripts/webview-scenarios/` | [webview-scenarios](scripts/webview-scenarios/AGENTS.md): headless Chrome scenarios for the bundled webviews |
+| `scripts/vscode-scenarios/` | [vscode-scenarios](scripts/vscode-scenarios/AGENTS.md): the built extension run inside a real VS Code on temporary fixture copies |
 | `tests/fixtures/` | [fixtures](tests/fixtures/AGENTS.md): invented LaTeX projects used by the tests, and which suites use each |
 
 Not catalogued: `docs/` (plans, research, status and the known-failures list; records, read directly) and `skills/palimtex-review-skill/` (structured by its own `README.md`).
@@ -33,6 +34,7 @@ Not catalogued: `docs/` (plans, research, status and the known-failures list; re
 - **Runtime & modules:** Node.js `>=20`, npm workspaces, ESM with `NodeNext` (`"type": "module"`). All relative imports inside TypeScript source must use `.js` extensions (e.g. `import { sha256 } from '../util/hash.js'`).
 - **Standard checks:** Run `npm run check` (`tsc -p tsconfig.json` + `eslint .` + `prettier --check .` + `vitest run`) and `npm run build` (`tsc -b packages/core packages/cli packages/webview-doc packages/extension && npm run bundle:extension`). Use `npm run format` to auto-format.
 - **Known failures:** Every user-reported failure is replayed with variants in [docs/known-failures.md](docs/known-failures.md) (CLI, core and extension scenarios run in `npm run check`; webview scenarios run with `npm run build && npm run test:webview`, which needs Chrome). Add an entry and scenarios for every new report, with invented content only: never real manuscript text, file names, paths, or personal details.
+- **Real VS Code scenarios:** `npm run build && npm run test:vscode` launches the built extension in a real VS Code (pinned version downloaded into the git-ignored `.vscode-test/`, or `VSCODE_EXECUTABLE`; throwaway profile, other extensions disabled) and runs `scripts/vscode-scenarios/` against temporary fixture copies with real latexmk. It needs a display and opens a window, so like `test:webview` it is not part of `npm run check`; run it when a change touches activation, commands, custom editors, webviews or renders.
 - **Fixture compilation:** Verify `tests/fixtures/basic-paper` only in a temporary copy (e.g. `/tmp/bp` with `latexmk -pdf -synctex=1 -interaction=nonstopmode main.tex`). Never leave TeX build artifacts in the repo.
 - **Environment notes:** On this macOS setup, `/usr/bin/git` hits an `xcode-select` error inside the sandbox; use `/Library/Developer/CommandLineTools/usr/bin/git` (git writes to `.git/` require running outside the sandbox). `npm install` also requires network access.
 
