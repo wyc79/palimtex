@@ -8,11 +8,13 @@ import {
   acceptRevisions,
   captureSession,
   createComment,
+  defaultStagingLocation,
   discardSession,
   getSessionStatus,
   initProject,
   readCurrentState,
   rejectRevision,
+  setProjectRoots,
   sha256,
   startSession,
 } from '@palimtex/core';
@@ -202,5 +204,172 @@ describe('isolated agent editing staging sessions (T1.7)', () => {
     expect(readCurrentState(dir).comments.get(comment.commentId)!.linkedRevisionIds).toEqual([
       captured.revisions[0]!.revisionId,
     ]);
+  });
+});
+
+describe('session capture on a two-document project (D: P9, P3, P11)', () => {
+  const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
+  const agent = { kind: 'agent' as const, name: 'agent' };
+
+  function twoDocProject(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-ses-two-'));
+    tempDirs.push(dir);
+    fs.cpSync(FIXTURE, dir, { recursive: true });
+    // Unrelated project material that a session must not copy.
+    fs.mkdirSync(path.join(dir, 'results'));
+    fs.writeFileSync(path.join(dir, 'results', 'table.csv'), 'a,b\n1,2\n');
+    initProject(dir, { rootTex: 'src/article.tex' });
+    setProjectRoots(dir, [
+      { path: 'src/article.tex', role: 'main' },
+      { path: 'src/supplement.tex', role: 'supplement' },
+    ]);
+    return dir;
+  }
+
+  const listFiles = (base: string): string[] => {
+    const out: string[] = [];
+    const walk = (rel: string) => {
+      for (const entry of fs.readdirSync(path.join(base, rel), { withFileTypes: true })) {
+        const child = rel ? `${rel}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) walk(child);
+        else out.push(child);
+      }
+    };
+    walk('');
+    return out.sort();
+  };
+
+  it("P9: copies only the documents' folders, without backups or unrelated folders", () => {
+    const dir = twoDocProject();
+    const { stagingDir, fileCount } = startSession(dir, agent, { name: 'scoped' });
+    const files = listFiles(stagingDir);
+    expect(files).toContain('src/article.tex');
+    expect(files).toContain('src/supplement.tex');
+    expect(files).toContain('src/figures/main/diagram.png');
+    expect(files.some((f) => f.startsWith('results/'))).toBe(false);
+    expect(files.some((f) => f.startsWith('src/backup_old/'))).toBe(false);
+    expect(fileCount).toBe(files.length);
+  });
+
+  it('P9: stages in the system temp folder when asked (or for cloud folders) and cleans up after capture', () => {
+    const dir = twoDocProject();
+    const { session, stagingDir } = startSession(dir, agent, { name: 'temp', staging: 'temp' });
+    expect(path.resolve(stagingDir).startsWith(path.resolve(os.tmpdir()))).toBe(true);
+    expect(
+      fs.existsSync(path.join(dir, 'palimtex', 'staging', 'sessions', session.sessionId)),
+    ).toBe(false);
+    fs.appendFileSync(
+      path.join(stagingDir, 'src', 'sections', 'findings.tex'),
+      'One more sentence.\n',
+    );
+    expect(getSessionStatus(dir, session.sessionId).modifiedText).toEqual([
+      'src/sections/findings.tex',
+    ]);
+    captureSession(dir, agent, session.sessionId);
+    expect(fs.existsSync(stagingDir)).toBe(false);
+    expect(
+      defaultStagingLocation('/Users/a/Library/CloudStorage/GoogleDrive-x/My Drive/paper'),
+    ).toBe('temp');
+    expect(defaultStagingLocation('/Users/a/Dropbox/paper')).toBe('temp');
+    expect(defaultStagingLocation('/Users/a/code/paper')).toBe('project');
+  });
+
+  it('P9: a final capture removes the in-project copy too; an incremental one keeps it', () => {
+    const dir = twoDocProject();
+    const { session, stagingDir } = startSession(dir, agent, { name: 'inc', staging: 'project' });
+    const findings = path.join(stagingDir, 'src', 'sections', 'findings.tex');
+    fs.appendFileSync(findings, 'First.\n');
+    captureSession(dir, agent, session.sessionId, { incremental: true });
+    expect(fs.existsSync(stagingDir)).toBe(true);
+    fs.appendFileSync(findings, 'Second.\n');
+    captureSession(dir, agent, session.sessionId);
+    expect(fs.existsSync(stagingDir)).toBe(false);
+    expect(
+      fs.existsSync(
+        path.join(dir, 'palimtex', 'staging', 'sessions', `${session.sessionId}.baseline.json`),
+      ),
+    ).toBe(false);
+  });
+
+  it.each([
+    [
+      'a path with folders and no extension',
+      '\\includegraphics[width=0.4\\linewidth]{figures/main/new_plot}',
+    ],
+    [
+      'a bare name through \\graphicspath',
+      '\\graphicspath{{figures/main/}}\n\\includegraphics{new_plot}',
+    ],
+    ['the file name with its extension', '\\includegraphics{figures/main/new_plot.png}'],
+  ])('P3: a new figure included as %s travels with that .tex suggestion', (_label, include) => {
+    const dir = twoDocProject();
+    const { session, stagingDir } = startSession(dir, agent, { name: 'figure' });
+    fs.writeFileSync(path.join(stagingDir, 'src', 'figures', 'main', 'new_plot.png'), PNG_BYTES);
+    fs.appendFileSync(path.join(stagingDir, 'src', 'sections', 'approach.tex'), `\n${include}\n`);
+    const { revisions } = captureSession(dir, agent, session.sessionId);
+    expect(revisions).toHaveLength(1);
+    expect(revisions[0]!.assetOps.map((a) => a.targetRelPath)).toEqual([
+      'src/figures/main/new_plot.png',
+    ]);
+  });
+
+  it("P3: a figure nothing references is grouped with the session's .tex suggestions and named", () => {
+    const dir = twoDocProject();
+    const { session, stagingDir } = startSession(dir, agent, { name: 'loose' });
+    fs.writeFileSync(path.join(stagingDir, 'src', 'figures', 'supp', 'curve_c.png'), PNG_BYTES);
+    fs.appendFileSync(path.join(stagingDir, 'src', 'sections', 'findings.tex'), 'More.\n');
+    const { revisions } = captureSession(dir, agent, session.sessionId);
+    expect(revisions).toHaveLength(2);
+    const [tex, asset] = revisions;
+    expect(asset!.assetOps.map((a) => a.targetRelPath)).toEqual(['src/figures/supp/curve_c.png']);
+    expect(asset!.explanation).toContain('src/figures/supp/curve_c.png');
+    expect(asset!.groupId).toBeDefined();
+    expect(tex!.groupId).toBe(asset!.groupId);
+  });
+
+  it('P11: each card says what it changes; notes give a file its own explanation and comments', () => {
+    const dir = twoDocProject();
+    const c = createComment(
+      dir,
+      { kind: 'human', name: 'reviewer' },
+      {
+        body: 'Say by how much.',
+        anchor: { relPath: 'src/sections/findings.tex', from: 0, to: 8 },
+      },
+    );
+    const { session, stagingDir } = startSession(dir, agent, {
+      name: 'notes',
+      instruction: 'Polish wording',
+    });
+    const findings = path.join(stagingDir, 'src', 'sections', 'findings.tex');
+    fs.writeFileSync(findings, fs.readFileSync(findings, 'utf8').replace('shortened', 'cut'));
+    fs.appendFileSync(
+      path.join(stagingDir, 'src', 'sections', 'introduction.tex'),
+      'A new closing sentence.\n',
+    );
+    const { batch, revisions } = captureSession(dir, agent, session.sessionId, {
+      instruction: 'Polish wording',
+      notes: {
+        'src/sections/findings.tex': {
+          explanation: 'State the size of the change.',
+          commentIds: [c.commentId],
+        },
+      },
+    });
+    const byFile = new Map(revisions.map((r) => [r.sourceOps[0]!.relPath, r]));
+    expect(byFile.get('src/sections/findings.tex')).toMatchObject({
+      explanation: 'State the size of the change.',
+      commentIds: [c.commentId],
+    });
+    const intro = byFile.get('src/sections/introduction.tex')!;
+    expect(intro.explanation).not.toBe('Polish wording');
+    expect(intro.explanation).toContain('src/sections/introduction.tex');
+    expect(intro.explanation).toContain('added "A new closing sentence."');
+    expect(batch.provenance.instruction).toBe('Polish wording');
+    expect(() =>
+      captureSession(dir, agent, session.sessionId, {
+        notes: { 'src/nope.tex': { explanation: 'x' } },
+      }),
+    ).toThrow();
   });
 });

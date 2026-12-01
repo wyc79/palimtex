@@ -20,7 +20,7 @@ Every cause below was checked against the code on `main` at `d30f55b`, and P4 al
 | I | PDF comment records an agent can use | P12–P16 | S–M | **Done** (`m5/pdf-comment-records`). |
 | G | Comment parity in PDF View, plus bulk actions | #10, #12, #13, #14, #15 | S each | **Done** (`m5/pdf-view-parity`). |
 | C | Main and supplementary documents (roots) | M1–M4, #9, P5, #7, #8 | L overall | **Done** (`m5/multi-root`), except M3 (optional). |
-| D | Session capture | P9, P3, P11 (P10 in B) | M | Faster sessions on Drive, and captures you can review card by card. |
+| D | Session capture | P9, P3, P11 (P10 in B) | M | **Done** (`m5/session-capture`). |
 | E | Figures in Document View | P1, P2, #1 | M | Pending figure changes become visible and commentable. |
 | F | Precise PDF ↔ source mapping | #4, #5, #6, P4 (webview side) | M–L | Shares one SyncTeX and text-matching layer. Done best after A has stopped the reloads. |
 | H | Comment on any PDF, saved in the PDF | #11 | L | New mode for reading papers. It needs design decisions first (see H). |
@@ -155,6 +155,20 @@ The rest of C builds on M1, which needs a roots list in the config. Today the co
   - Caveat: a root with no build records has no History panel entries and no build-pinned PDF anchors.
 
 ## D. Session capture
+
+**Done** (`m5/session-capture`):
+
+- **P9:**
+  - `startSession` copies only the root documents' folders (whole project when a root is at the top), without backup-like folders. The scope is recorded on the session.
+  - It stages in the system temp folder for cloud-synced paths (`defaultStagingLocation`), or as chosen with `--staging project|temp`.
+  - A final capture deletes the copy and baseline; an incremental one keeps them.
+- **P3:**
+  - `\includegraphics` targets match an asset with or without folders and extension, also through `\graphicspath` and `./`.
+  - A new figure no change names shares a `groupId` with the capture's `.tex` revisions, so `acceptRevisions` pulls it in. The card names the file.
+  - Sidebar cards list the figure files.
+- **P11:**
+  - Each revision describes its own change (`describeFileChange`), and the instruction stays on the batch.
+  - `notes` (CLI `--notes notes.json`) set a file's explanation and `commentIds`. Notes for files the capture did not change are refused.
 
 - **P9. `session start` copies the whole project and leaves the copy** (M).
   - Cause: `collectFiles` walks everything except top-level `palimtex/.git/node_modules` (`sessions/index.ts:77-79`, `:168-193`), reads every file inside `transact`, and stores a text baseline. A non-incremental capture never deletes the copy (`:612-618`); only `discardSession` does.

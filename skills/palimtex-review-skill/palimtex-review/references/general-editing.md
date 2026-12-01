@@ -21,5 +21,6 @@ When the user asks for broader polishing, restructuring, or open-ended editing w
      --comment C003
    ```
    Pass `--comment <ids>` (comma-separated) when the edits answer existing comments, so each captured revision links to them; a reply alone does not create the link.
+   Each captured file becomes its own card. Give each one a reason with `--notes notes.json`, mapping project-relative files to `{"explanation": "...", "commentIds": ["C003"]}`. Otherwise PalimTeX describes the change itself. A new figure is attached to the card whose `\includegraphics` names it; keep figure files and the lines that include them in the same capture.
    This converts staged edits into exact validated `SourceOp`s inside a pending `RevisionBatch`, cleans up or preserves your snapshot, and leaves canonical files SHA-256 identical until human acceptance.
 5. **Abandon safely if unneeded:** Run `palimtex session discard <sessionId>` if no valid edits remain.

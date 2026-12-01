@@ -50,6 +50,8 @@ export interface SidebarRevisionItem {
   from?: number;
   to?: number;
   diffPreview: string;
+  /** Figure/binary files this revision adds or replaces (shown on the card, P3). */
+  assetFiles?: Array<{ relPath: string; kind: string }>;
   decisionReason?: string;
   decisionActor?: string;
   updatedAt: string;

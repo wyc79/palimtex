@@ -341,6 +341,16 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
               cited.textContent = `Cited history: ${rev.citedHistoryIds.join(', ')}`;
               rBox.appendChild(cited);
             }
+            if (rev.assetFiles?.length) {
+              const files = document.createElement('div');
+              files.className = 'ptx-sb-meta';
+              files.textContent = `Figure files: ${rev.assetFiles
+                .map(
+                  (file) => `${file.relPath} (${file.kind === 'import_new' ? 'new' : 'replaced'})`,
+                )
+                .join(', ')}${rev.groupId ? ' · accepted together with its group' : ''}`;
+              rBox.appendChild(files);
+            }
             if (rev.diffPreview) {
               const pre = document.createElement('pre');
               pre.className = 'ptx-sb-diff';

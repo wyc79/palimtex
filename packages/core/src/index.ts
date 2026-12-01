@@ -241,6 +241,7 @@ export {
 } from './transactions/index.js';
 export {
   SessionError,
+  defaultStagingLocation,
   captureSession,
   discardSession,
   getSessionStatus,

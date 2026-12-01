@@ -495,3 +495,182 @@ describe('KF-P13–P16 PDF comments an agent has to work through', () => {
     expect(got.location.confidence).toBe(0);
   });
 });
+
+describe('KF-P9 "session start copies the whole project into palimtex/staging/ and leaves the copy there after capture"', () => {
+  function start(dir: string, ...extra: string[]) {
+    return data<{ session: { sessionId: string }; stagingDir: string; fileCount: number }>(
+      cli(dir, 'session', 'start', '--name', 'edit', '--agent', 'agent', ...extra),
+    );
+  }
+
+  it("v1: only the documents' folder is copied, not unrelated folders or backups", () => {
+    const dir = project({ init: true });
+    fs.mkdirSync(path.join(dir, 'results', 'runs'), { recursive: true });
+    for (let i = 0; i < 50; i += 1)
+      fs.writeFileSync(path.join(dir, 'results', 'runs', `run${i}.csv`), 'x\n');
+    const started = start(dir, '--staging', 'project');
+    expect(fs.existsSync(path.join(started.stagingDir, 'results'))).toBe(false);
+    expect(fs.existsSync(path.join(started.stagingDir, 'src', 'backup_old'))).toBe(false);
+    expect(fs.existsSync(path.join(started.stagingDir, MAIN))).toBe(true);
+    expect(started.fileCount).toBeLessThan(20);
+  });
+
+  it('v2: --staging temp keeps the copy out of the project folder, and capture removes it', () => {
+    const dir = project({ init: true });
+    const started = start(dir, '--staging', 'temp');
+    expect(path.resolve(started.stagingDir).startsWith(path.resolve(os.tmpdir()))).toBe(true);
+    expect(fs.readdirSync(path.join(dir, 'palimtex', 'staging', 'sessions'))).toEqual([]);
+    fs.appendFileSync(path.join(started.stagingDir, 'src', 'sections', 'findings.tex'), 'More.\n');
+    data(cli(dir, 'session', 'capture', started.session.sessionId));
+    expect(fs.existsSync(started.stagingDir)).toBe(false);
+  });
+
+  it('v3: an incremental capture keeps the copy; the final capture removes it', () => {
+    const dir = project({ init: true });
+    const started = start(dir, '--staging', 'project');
+    const file = path.join(started.stagingDir, 'src', 'sections', 'findings.tex');
+    fs.appendFileSync(file, 'First.\n');
+    data(cli(dir, 'session', 'capture', started.session.sessionId, '--incremental'));
+    expect(fs.existsSync(started.stagingDir)).toBe(true);
+    fs.appendFileSync(file, 'Second.\n');
+    data(cli(dir, 'session', 'capture', started.session.sessionId));
+    expect(fs.readdirSync(path.join(dir, 'palimtex', 'staging', 'sessions'))).toEqual([]);
+  });
+});
+
+describe('KF-P3 "Session capture puts images in a separate card … so accepting only one side breaks the build"', () => {
+  const PNG = fs.readFileSync(path.join(FIXTURE, 'src', 'figures', 'supp', 'curve_a.png'));
+  type Captured = {
+    revisions: Array<{
+      revisionId: string;
+      groupId?: string;
+      explanation: string;
+      assetOps: Array<{ targetRelPath: string }>;
+    }>;
+  };
+
+  function captureWithFigure(
+    dir: string,
+    include: string,
+    figure = 'src/figures/supp/curve_c.png',
+  ): Captured {
+    const started = data<{ session: { sessionId: string }; stagingDir: string }>(
+      cli(dir, 'session', 'start', '--name', 'figure', '--agent', 'agent', '--staging', 'project'),
+    );
+    fs.writeFileSync(path.join(started.stagingDir, figure), PNG);
+    edit(started.stagingDir, SUPP, (t) =>
+      t.replace('\\end{document}', `${include}\n\\end{document}`),
+    );
+    return data<Captured>(cli(dir, 'session', 'capture', started.session.sessionId));
+  }
+
+  it.each([
+    [
+      'a path with folders and no extension (the original case)',
+      '\\includegraphics[width=0.4\\linewidth]{figures/supp/curve_c}',
+    ],
+    [
+      'a bare name through \\graphicspath',
+      '\\graphicspath{{figures/supp/}}\n\\includegraphics{curve_c}',
+    ],
+    ['the file name with extension and ./ prefix', '\\includegraphics{./figures/supp/curve_c.png}'],
+  ])(
+    'v1: a new figure included as %s is on the same card as its .tex change',
+    (_label, include) => {
+      const dir = project({ init: true });
+      const captured = captureWithFigure(dir, include);
+      expect(captured.revisions).toHaveLength(1);
+      expect(captured.revisions[0]!.assetOps.map((a) => a.targetRelPath)).toEqual([
+        'src/figures/supp/curve_c.png',
+      ]);
+    },
+  );
+
+  it('v2: a figure no .tex change names is grouped and named; accepting the .tex side brings it along', () => {
+    const dir = project({ init: true });
+    const captured = captureWithFigure(
+      dir,
+      '\\newcommand{\\extrafig}{curve}% figure included through a macro',
+    );
+    const [tex, figure] = captured.revisions;
+    expect(figure!.explanation).toContain('src/figures/supp/curve_c.png');
+    expect(tex!.groupId).toBe(figure!.groupId);
+    data(cli(dir, 'revisions', 'accept', tex!.revisionId, '--human-confirm'));
+    expect(fs.existsSync(path.join(dir, 'src', 'figures', 'supp', 'curve_c.png'))).toBe(true);
+  });
+});
+
+describe('KF-P11 "Every captured revision gets the same batch-level explanation"', () => {
+  function startAndEdit(dir: string): string {
+    const started = data<{ session: { sessionId: string }; stagingDir: string }>(
+      cli(dir, 'session', 'start', '--name', 'polish', '--agent', 'agent', '--staging', 'project'),
+    );
+    edit(started.stagingDir, 'src/sections/findings.tex', (t) => t.replace('shortened', 'cut'));
+    edit(started.stagingDir, SUPP, (t) => t.replace('Error rate by shift.', 'Errors per shift.'));
+    return started.session.sessionId;
+  }
+  type Captured = {
+    batch: { provenance: { instruction?: string } };
+    revisions: Array<{
+      explanation: string;
+      commentIds: string[];
+      sourceOps: Array<{ relPath: string }>;
+    }>;
+  };
+
+  it('v1: each card says what its own file changes; the instruction stays on the batch', () => {
+    const dir = project({ init: true });
+    const captured = data<Captured>(
+      cli(dir, 'session', 'capture', startAndEdit(dir), '--instruction', 'Polish wording'),
+    );
+    const [first, second] = captured.revisions.map((r) => r.explanation);
+    expect(first).not.toBe(second);
+    expect(first).toContain('replaced "');
+    expect(captured.revisions.map((r) => r.explanation).some((e) => e === 'Polish wording')).toBe(
+      false,
+    );
+    expect(captured.batch.provenance.instruction).toBe('Polish wording');
+  });
+
+  it('v2: a notes file gives a file its own explanation and comment link', () => {
+    const dir = project({ init: true });
+    const commentId = data<{ commentId: string }>(
+      cli(
+        dir,
+        'comments',
+        'add',
+        '--file',
+        SUPP,
+        '--quote',
+        'Error rate by shift.',
+        '--body',
+        'Shorter caption.',
+      ),
+    ).commentId;
+    const notes = path.join(dir, 'notes.json');
+    fs.writeFileSync(
+      notes,
+      JSON.stringify({ [SUPP]: { explanation: 'Shorten the caption.', commentIds: [commentId] } }),
+    );
+    const captured = data<Captured>(
+      cli(dir, 'session', 'capture', startAndEdit(dir), '--notes', notes),
+    );
+    const supp = captured.revisions.find((r) => r.sourceOps[0]!.relPath === SUPP)!;
+    expect(supp).toMatchObject({ explanation: 'Shorten the caption.', commentIds: [commentId] });
+  });
+
+  it('v3: a note for a file the capture did not change is refused and nothing is captured', () => {
+    const dir = project({ init: true });
+    const notes = path.join(dir, 'notes.json');
+    fs.writeFileSync(
+      notes,
+      JSON.stringify({ 'src/sections/introduction.tex': { explanation: 'x' } }),
+    );
+    const res = cli(dir, 'session', 'capture', startAndEdit(dir), '--notes', notes);
+    expect(res.status).not.toBe(0);
+    expect(res.json.error?.message).toContain('src/sections/introduction.tex');
+    expect(
+      data<{ counts: { revisionsPending: number } }>(cli(dir, 'status')).counts.revisionsPending,
+    ).toBe(0);
+  });
+});

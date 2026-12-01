@@ -123,6 +123,13 @@ export interface SessionRecord {
   name: string;
   instruction?: string;
   stagingRelDir: string;
+  /** Staging outside the project (e.g. the system temp folder for cloud-synced projects). */
+  stagingAbsDir?: string;
+  /**
+   * What the session copied: the root documents' folders, without backup-like folders.
+   * Absent for older sessions, which copied the whole project.
+   */
+  scope?: { dirs: string[]; rootPdfs: string[] };
   status: SessionStatus;
   createdAt: string;
   updatedAt: string;

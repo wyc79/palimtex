@@ -924,9 +924,19 @@ export function createProgram(): Command {
     .description('Start an isolated staging workspace for general-purpose agent edits')
     .option('--name <slug>', 'Session label')
     .option('--instruction <text>', 'Task instruction recorded in provenance')
+    .option(
+      '--staging <where>',
+      'project (palimtex/staging/sessions) or temp (system temp folder); default: temp for cloud-synced projects',
+    )
     .option('--agent <name>', 'Agent name', 'agent')
-    .action((opts: { name?: string; instruction?: string; agent: string }) =>
+    .action((opts: { name?: string; instruction?: string; staging?: string; agent: string }) =>
       runAction(() => {
+        if (opts.staging && opts.staging !== 'project' && opts.staging !== 'temp') {
+          throw new CliError(
+            'INVALID_STAGING',
+            `Invalid --staging "${opts.staging}"; use project or temp.`,
+          );
+        }
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         return startSession(
           root,
@@ -934,6 +944,7 @@ export function createProgram(): Command {
           {
             name: opts.name,
             instruction: opts.instruction,
+            ...(opts.staging ? { staging: opts.staging as 'project' | 'temp' } : {}),
           },
         );
       }),
@@ -961,6 +972,10 @@ export function createProgram(): Command {
     .option('--instruction <text>', 'Instruction note recorded on captured batch')
     .option('--round <id>', 'Target round ID')
     .option('--comment <ids>', 'Comma-separated comment IDs this capture answers')
+    .option(
+      '--notes <file>',
+      'JSON file mapping captured files to {"explanation": "...", "commentIds": [...]}',
+    )
     .option('--agent <name>', 'Agent name', 'agent')
     .action(
       (
@@ -971,6 +986,7 @@ export function createProgram(): Command {
           instruction?: string;
           round?: string;
           comment?: string;
+          notes?: string;
           agent: string;
         },
       ) =>
@@ -980,12 +996,19 @@ export function createProgram(): Command {
             .split(',')
             .map((value) => value.trim())
             .filter(Boolean);
+          const notes = opts.notes
+            ? (JSON.parse(fs.readFileSync(path.resolve(opts.notes), 'utf8')) as Record<
+                string,
+                { explanation?: string; commentIds?: string[] }
+              >)
+            : undefined;
           return captureSession(root, { kind: 'agent', name: opts.agent }, id, {
             incremental: opts.incremental,
             batchName: opts.batchName,
             instruction: opts.instruction,
             roundId: opts.round,
             ...(commentIds.length > 0 ? { commentIds } : {}),
+            ...(notes ? { notes } : {}),
           });
         }),
     );
