@@ -85,10 +85,8 @@ export interface CheckpointRecord {
 /** `ready`: its PDF is kept; `pending`: to be built; `failed`: could not be built; `missing`: gone. */
 export type CheckpointPdfState = 'ready' | 'pending' | 'failed' | 'missing';
 
-export interface CheckpointSummary extends Omit<
-  CheckpointRecord,
-  'documents' | 'deletedAt' | 'deletedReason'
-> {
+/** A checkpoint with each document's PDF state (a pruned one keeps its `deletedAt`). */
+export interface CheckpointSummary extends Omit<CheckpointRecord, 'documents'> {
   documents: Array<CheckpointDocument & { pdf: CheckpointPdfState; pdfRelPath?: string }>;
 }
 
@@ -244,10 +242,8 @@ function summarize(
   state: ProjectedState,
   checkpoint: CheckpointRecord,
 ): CheckpointSummary {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { deletedAt, deletedReason, ...rest } = checkpoint;
   return {
-    ...rest,
+    ...checkpoint,
     documents: checkpoint.documents.map((document) => {
       const build = document.buildId ? state.pdfBuilds.get(document.buildId) : undefined;
       const pdf = pdfPathOf(root, build);
