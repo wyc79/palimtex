@@ -53,6 +53,8 @@ const PERSONAL_CHOICES: Partial<Record<PersonalSettingKey, readonly string[]>> =
 
 const openPanels = new Map<string, vscode.WebviewPanel>();
 
+const pdfs = (n: number) => `${n} PDF${n === 1 ? '' : 's'}`;
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -190,7 +192,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
         choice.role = msg.role;
         const next = rootsFromChoices(choices, roots, primary);
         if (!next) {
-          error = 'Keep at least one main document: the project builds it by default.';
+          error = 'At least one Main document is required.';
           return;
         }
         setProjectRoots(projectRoot, next);
@@ -199,7 +201,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
       }
       case 'settings.documentHistory': {
         if (!listProjectRoots(projectRoot).some((root) => root.path === msg.path)) {
-          error = `Choose a role for ${msg.path} first.`;
+          error = `${msg.path} is not tracked. Set its role first.`;
           return;
         }
         updateProjectRoot(projectRoot, msg.path, { history: msg.history });
@@ -226,7 +228,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
         } else {
           value = Number(msg.value);
           if (!Number.isInteger(value) || value < 0) {
-            error = 'Enter a non-negative whole number.';
+            error = 'Must be a whole number, 0 or more.';
             return;
           }
         }
@@ -237,27 +239,27 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
       case 'settings.cleanUpNow': {
         const plan = planPdfArchiveCleanup(projectRoot);
         if (plan.eligibleBuilds.length === 0) {
-          notice = 'Nothing to clean up.';
+          notice = 'Nothing to remove.';
           return;
         }
         const answer = await vscode.window.showWarningMessage(
-          `Remove ${plan.eligibleBuilds.length} archived PDF build(s) (${formatBytes(plan.eligibleBytes)})?`,
+          `Remove ${pdfs(plan.eligibleBuilds.length)} from the archive (${formatBytes(plan.eligibleBytes)})?`,
           {
             modal: true,
             detail:
-              'They stay listed in history; their PDF files are deleted. Kept: the latest build, recent and daily versions, pinned builds, builds open in a viewer, and builds linked to comments or suggestions.',
+              'History entries are kept. Never removed: the latest PDF, pinned PDFs, PDFs open in a viewer, and PDFs linked to comments or suggestions.',
           },
           'Remove',
         );
         if (answer !== 'Remove') return;
         const result = cleanupPdfArchive(projectRoot, deps.resolveAuthor());
-        notice = `Removed ${result.removedBuildIds.length} archived PDF build(s) (${formatBytes(result.removedBytes)}).`;
+        notice = `Removed ${pdfs(result.removedBuildIds.length)} (${formatBytes(result.removedBytes)}).`;
         return;
       }
       case 'settings.changeRenderFolder': {
         const chosen = await chooseRenderFolder(projectRoot, deps.resolveAuthor());
         if (chosen) {
-          notice = `Rendered PDFs now go to ${projectRenderDir(projectRoot)}.`;
+          notice = `Render folder: ${projectRenderDir(projectRoot)}`;
           deps.onProjectChanged?.(projectRoot, chosen);
         }
         return;

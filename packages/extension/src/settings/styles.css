@@ -130,8 +130,11 @@ code {
   margin: 8px 0;
 }
 
-.ptx-stats,
-.ptx-fixed {
+.ptx-key {
+  min-width: 150px;
+}
+
+.ptx-stats {
   color: var(--vscode-descriptionForeground, #6b7280);
 }
 
