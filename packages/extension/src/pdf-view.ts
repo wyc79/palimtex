@@ -5,6 +5,7 @@ import * as vscode from 'vscode';
 import {
   type Anchor,
   type EventActor,
+  type PalimtexEvent,
   type PdfBuildRecord,
   type PdfBuildSummary,
   type ProjectedState,
@@ -21,6 +22,7 @@ import {
   detectRevisionConflicts,
   editComment,
   ensureProjectIdentity,
+  eventsChangeProposedPdf,
   findProjectRoot,
   getPdfBuildStatus,
   hasPendingRedlineChanges,
@@ -148,6 +150,11 @@ function toHistoryBuild(summary: PdfBuildSummary): PdfHistoryBuild {
 class PdfReadonlyDocument implements vscode.CustomDocument {
   constructor(public readonly uri: vscode.Uri) {}
   dispose(): void {}
+}
+
+function isInsideDir(dir: string, candidate: string): boolean {
+  const rel = path.relative(path.resolve(dir), path.resolve(candidate));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
 /**
@@ -311,10 +318,25 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       vscode.Uri.file(this.callbacks.resolveOutputDir(projectRoot)),
       ...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri),
     ];
-    if (extraFile) {
-      roots.push(vscode.Uri.file(path.dirname(extraFile)));
+    const extraDir = extraFile ? path.dirname(extraFile) : undefined;
+    if (extraDir && !roots.some((root) => isInsideDir(root.fsPath, extraDir))) {
+      roots.push(vscode.Uri.file(extraDir));
     }
     return roots;
+  }
+
+  /** Replacing `webview.options` can reset the webview, so only do it when roots change. */
+  private ensureResourceRoots(entry: ManagedPdfPanel, pdfPath?: string): void {
+    const roots = this.getWebviewResourceRoots(entry.projectRoot, pdfPath);
+    const current = new Set(
+      (entry.panel.webview.options.localResourceRoots ?? []).map((uri) => uri.fsPath),
+    );
+    if (roots.every((root) => current.has(root.fsPath))) return;
+    entry.panel.webview.options = {
+      ...entry.panel.webview.options,
+      enableScripts: true,
+      localResourceRoots: roots,
+    };
   }
 
   private resolveCompileConfig(): {
@@ -392,7 +414,15 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       });
       return;
     }
-    entry.resolvedSelections?.clear();
+    const alreadyDisplayed =
+      result.ok &&
+      Boolean(result.pdfPath) &&
+      entry.mode === result.mode &&
+      entry.pdfPath === result.pdfPath &&
+      entry.buildId === result.buildId &&
+      Boolean(result.pdfBuildHash) &&
+      entry.pdfBuildHash === result.pdfBuildHash;
+    if (!alreadyDisplayed) entry.resolvedSelections?.clear();
     entry.mode = result.mode;
     entry.compileRoot = result.compileRoot;
     entry.rootTex = result.rootTex;
@@ -409,7 +439,10 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       entry.nonFatalError = result.hasWarnings ? result.warningsSummary : undefined;
       entry.panel.title = `PDF: ${path.basename(result.pdfPath)}`;
       entry.selection?.setDisplayedBuild(entry.buildId);
-      void entry.panel.webview.postMessage(this.buildLoadPayload(entry));
+      // Reloading the PDF on screen resets the viewer and its scroll position.
+      void entry.panel.webview.postMessage(
+        alreadyDisplayed ? this.buildStateUpdatePayload(entry) : this.buildLoadPayload(entry),
+      );
     } else if (result.isRedline || result.nonFatal) {
       entry.nonFatalError = result.logTail?.trim() || 'latexdiff redline build failed (non-fatal).';
       void entry.panel.webview.postMessage({
@@ -1150,10 +1183,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       return;
     }
 
-    entry.panel.webview.options = {
-      enableScripts: true,
-      localResourceRoots: this.getWebviewResourceRoots(projectRoot, result.pdfPath),
-    };
+    this.ensureResourceRoots(entry, result.pdfPath);
     entry.panel.reveal(vscode.ViewColumn.Active, false);
     entry.selection?.openLatest(result.mode);
     this.applyRenderResultToEntry(entry, result);
@@ -1262,7 +1292,13 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     }
   }
 
-  scheduleProposedAutoRefresh(projectRoot: string): void {
+  /**
+   * Rebuild the Proposed PDF in the background. With `events` (from the event tailer),
+   * only suggestion changes trigger a build: a build's own `pdf.*` events must not start
+   * the next one, and comments never change the PDF.
+   */
+  scheduleProposedAutoRefresh(projectRoot: string, events?: readonly PalimtexEvent[]): void {
+    if (events && !eventsChangeProposedPdf(events)) return;
     const autoRefresh = vscode.workspace
       .getConfiguration('palimtex')
       .get<boolean>('autoRefreshProposedPdf', true);

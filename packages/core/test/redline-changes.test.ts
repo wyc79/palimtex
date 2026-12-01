@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   type EventActor,
   captureSourceSnapshot,
+  eventsChangeProposedPdf,
   hasPendingRedlineChanges,
   initProject,
   listPdfBuilds,
@@ -172,5 +173,25 @@ describe('Redline only when the Document View has pending changes', () => {
     expect(planRenderFolderOrganize(dir).missingLatestCopies).toEqual([
       'palimtex/rendered/main_redline.pdf',
     ]);
+  });
+});
+
+describe('eventsChangeProposedPdf', () => {
+  it('is true only when suggestion text may have changed', () => {
+    const of = (...types: string[]) => types.map((type) => ({ type }));
+    // A build's own events, comments and rounds never change the Proposed PDF.
+    expect(eventsChangeProposedPdf(of('pdf.build_reserved', 'pdf.build_published'))).toBe(false);
+    expect(eventsChangeProposedPdf(of('comment.created', 'comment.edited'))).toBe(false);
+    expect(eventsChangeProposedPdf(of('round.started', 'batch.created'))).toBe(false);
+    expect(eventsChangeProposedPdf([])).toBe(false);
+    for (const type of [
+      'revision.proposed',
+      'revision.accepted',
+      'revision.rejected',
+      'revision.superseded',
+      'revision.conflicted',
+    ]) {
+      expect(eventsChangeProposedPdf(of('pdf.build_published', type))).toBe(true);
+    }
   });
 });

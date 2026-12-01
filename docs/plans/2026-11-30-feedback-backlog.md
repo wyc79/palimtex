@@ -13,7 +13,7 @@ Every cause below was checked against the code on `main` at `d30f55b`, and P4 al
 
 | # | Workstream | Items | Size | Why this position |
 |---|---|---|---|---|
-| A | Stop the Proposed rebuild loop | P4 (host side) | S–M | Actively harmful. It filled the archive with 40 identical Proposed builds in about 5 minutes (56 MB on Drive). |
+| A | Stop the Proposed rebuild loop | P4 (host side) | S–M | **Done** (`m5/proposed-refresh-loop`). It had filled the archive with 40 identical Proposed builds in about 5 minutes (56 MB on Drive). |
 | B | Quick fixes | #3, #2 (native find), P6, P7+P8, P10 | S each | Small and independent. They remove the most visible friction. |
 | G | Comment parity in PDF View | #10, #12, #13, #14 | S each | Document View already has most of these. PDF View lacks dictation, edit, zoom shortcuts and two-way navigation. |
 | C | Main and supplementary documents (roots) | M1–M4, #9, P5, #7, #8 | L overall | Foundation for setup, connecting `.bib` files, the latest-only mode, and checks across documents. |
@@ -38,7 +38,16 @@ Every cause below was checked against the code on `main` at `d30f55b`, and P4 al
   - In `openRenderedPdf`, reassign `webview.options` only when `localResourceRoots` actually changes (`pdf-view.ts:1153-1156`). Do not post `pdf.load` for the build that is already displayed.
   - Set `SOURCE_DATE_EPOCH` for reproducible output, which can be done separately.
   - Add a regression test: publishing a build must not schedule another one.
-- **After the fix:** check that archive cleanup removes the 40 duplicate Proposed builds.
+- **Done** (`m5/proposed-refresh-loop`):
+  - Background refresh now builds only when the new events include a `revision.*` event (`eventsChangeProposedPdf` in `core/src/pdf/proposed-changes.ts`). The extension's event tailer passes its events to `scheduleProposedAutoRefresh`.
+  - Showing the build that is already on screen posts a state update instead of `pdf.load`.
+  - `webview.options` is replaced only when the resource roots change. A PDF folder inside the project no longer adds a new root for every build.
+  - Tests: one wires a real `EventLogTailer` to the manager, and one checks reopening the displayed build. Both failed before the fix.
+- **Not done here:**
+  - `SOURCE_DATE_EPOCH`;
+  - comparing proposal fingerprints before compiling (not needed once only suggestion events trigger builds);
+  - the webview-side scroll fixes, which remain under F.
+- **Archive cleanup:** on the affected project, the existing cleanup would remove 30 of the duplicate Proposed builds (42.9 MB of 62.9 MB archived). The 10 most recent stay under `retention.recentBuilds: 10`.
 
 ## B. Quick fixes
 
