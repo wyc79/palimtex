@@ -2,7 +2,14 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { initProject, renderPdf, verifyProject } from '@palimtex/core';
+import {
+  initProject,
+  makeOp,
+  proposeRevisions,
+  renderPdf,
+  stageAsset,
+  verifyProject,
+} from '@palimtex/core';
 
 const tempDirs: string[] = [];
 
@@ -74,5 +81,41 @@ describe('verify resolves paths from the root .tex folder (P7, P8)', () => {
       ok: true,
       rootTex: 'main.tex',
     });
+  }, 120000);
+
+  it('puts a suggested new figure next to the root .tex in the Proposed render', () => {
+    const root = makeSubfolderProject();
+    const png = path.join(root, '..', `${path.basename(root)}-added.png`);
+    fs.writeFileSync(png, PNG);
+    tempDirs.push(png);
+    const staged = stageAsset(root, png, 'src/figures/added.png', 'import_new');
+    const mainRel = 'src/main.tex';
+    const text = fs.readFileSync(path.join(root, mainRel), 'utf8');
+    const at = text.indexOf('\\end{document}');
+    const op = makeOp(
+      text,
+      mainRel,
+      at,
+      at,
+      '\\begin{figure}\n\\includegraphics[width=1cm]{figures/added}\n\\caption{Added.}\n\\end{figure}\n',
+      'figure_insert',
+    );
+    proposeRevisions(
+      root,
+      { kind: 'agent', name: 'helper' },
+      {
+        batchName: 'Add a figure',
+        revisions: [{ sourceOps: [op], assetOps: [staged], explanation: 'Add a figure' }],
+      },
+    );
+
+    const result = renderPdf(root, { mode: 'proposed', persistShadowDir: true });
+    expect(
+      result.shadowDir && fs.existsSync(path.join(result.shadowDir, 'figures', 'added.png')),
+    ).toBe(true);
+    expect(result.logTail).not.toMatch(/figures\/added' not found/);
+    expect(result).toMatchObject({ ok: true, exitCode: 0 });
+    // Canonical files are untouched: the figure is only staged.
+    expect(fs.existsSync(path.join(root, 'src', 'figures', 'added.png'))).toBe(false);
   }, 120000);
 });

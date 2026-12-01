@@ -17,7 +17,8 @@ import {
   getDependencyGroup,
   readCurrentState,
 } from '../revisions/index.js';
-import { type SourceOp, applyOps, transformOp, validateOp } from '../source/ops.js';
+import { type AppliedRevisionOps, applyRevisionOps } from '../pdf/proposed-changes.js';
+import { type SourceOp, transformOp } from '../source/ops.js';
 import { sha256 } from '../util/hash.js';
 import { resolveInsideRoot as resolveInside, stagedAssetPath, toPosix } from '../util/paths.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
@@ -207,10 +208,7 @@ export function checkUnsavedBuffers(root: string, relPaths: string[]): UnsavedBu
 }
 
 /** Ops applied to one file together, and the file's text after them. */
-interface PatchStep {
-  ops: SourceOp[];
-  textAfter: string;
-}
+type PatchStep = AppliedRevisionOps['steps'][number];
 
 function computePatchedSources(
   root: string,
@@ -222,7 +220,6 @@ function computePatchedSources(
 } {
   const diskByFile = new Map<string, string>();
   const existedBeforeByFile = new Map<string, boolean>();
-  const allOpsByFile = new Map<string, SourceOp[]>();
 
   for (const rev of revisions) {
     for (const op of rev.sourceOps) {
@@ -233,48 +230,29 @@ function computePatchedSources(
         existedBeforeByFile.set(rel, exists);
         diskByFile.set(rel, exists ? fs.readFileSync(abs, 'utf8') : '');
       }
-      const list = allOpsByFile.get(rel) ?? [];
-      list.push(op);
-      allOpsByFile.set(rel, list);
     }
   }
 
   const patchedByFile = new Map<string, string>();
   const stepsByFile = new Map<string, PatchStep[]>();
 
-  for (const [rel, allOps] of allOpsByFile.entries()) {
-    const baseText = diskByFile.get(rel)!;
-    // First try applying all ops simultaneously against the disk snapshot (independent revisions).
-    const allValidOnBase = allOps.every((op) => validateOp(baseText, op).ok);
-    if (allValidOnBase) {
-      try {
-        const patched = applyOps(baseText, allOps);
-        patchedByFile.set(rel, patched);
-        stepsByFile.set(rel, [{ ops: allOps, textAfter: patched }]);
-        continue;
-      } catch {
-        // Fall through to sequential revision-order application.
-      }
+  for (const [rel, diskText] of diskByFile) {
+    // Dependent revisions on one file apply in order, each on the text after the last.
+    const patched = applyRevisionOps(
+      diskText,
+      revisions,
+      (rev) => rev.sourceOps.filter((op) => toPosix(op.relPath) === rel),
+      { onFailure: 'stop' },
+    );
+    const failure = patched.failures[0];
+    if (failure) {
+      throw new TransactionError(
+        'OP_VALIDATION_FAILED',
+        `Failed applying ops for ${rel} in ${failure.revision.revisionId}: ${failure.message}`,
+      );
     }
-
-    // Sequential topological order (supports dependent revisions targeting the same file).
-    let current = baseText;
-    const steps: PatchStep[] = [];
-    for (const rev of revisions) {
-      const revOps = rev.sourceOps.filter((op) => toPosix(op.relPath) === rel);
-      if (revOps.length === 0) continue;
-      try {
-        current = applyOps(current, revOps);
-        steps.push({ ops: revOps, textAfter: current });
-      } catch (err) {
-        throw new TransactionError(
-          'OP_VALIDATION_FAILED',
-          `Failed applying ops for ${rel} in ${rev.revisionId}: ${(err as Error).message}`,
-        );
-      }
-    }
-    patchedByFile.set(rel, current);
-    stepsByFile.set(rel, steps);
+    patchedByFile.set(rel, patched.text);
+    stepsByFile.set(rel, patched.steps);
   }
 
   return { patchedByFile, existedBeforeByFile, stepsByFile };

@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type EventActor,
+  type Revision,
+  type SourceOp,
+  applyRevisionOps,
   captureSourceSnapshot,
   eventsChangeProposedPdf,
   hasPendingRedlineChanges,
@@ -193,5 +196,50 @@ describe('eventsChangeProposedPdf', () => {
     ]) {
       expect(eventsChangeProposedPdf(of('pdf.build_published', type))).toBe(true);
     }
+  });
+});
+
+describe('applyRevisionOps: the one way suggestions are applied to a file', () => {
+  const text = 'Alpha beta gamma delta.\n';
+  const replace = (base: string, find: string, replacement: string): SourceOp => {
+    const from = base.indexOf(find);
+    return makeOp(base, 'a.tex', from, from + find.length, replacement, 'replace');
+  };
+  const rev = (revisionId: string, op: SourceOp) =>
+    ({ revisionId, sourceOps: [op], assetOps: [] }) as unknown as Revision;
+  const opsOf = (revision: Revision) => revision.sourceOps;
+  const stale = rev('R1', replace('Alpha zeta gamma delta.\n', 'zeta', 'eta'));
+  const fits = rev('R2', replace(text, 'delta', 'epsilon'));
+
+  it('applies independent suggestions at once, as one step', () => {
+    const out = applyRevisionOps(text, [rev('R1', replace(text, 'beta', 'theta')), fits], opsOf);
+    expect(out.text).toBe('Alpha theta gamma epsilon.\n');
+    expect(out.steps).toHaveLength(1);
+    expect(out.steps[0]!.ops).toHaveLength(2);
+    expect(out.failures).toEqual([]);
+  });
+
+  it('applies a suggestion written on the text after another one in order, a step each', () => {
+    const first = rev('R1', replace(text, 'beta', 'beta prime'));
+    const between = 'Alpha beta prime gamma delta.\n';
+    const second = rev('R2', replace(between, 'prime', 'second'));
+    const out = applyRevisionOps(text, [first, second], opsOf);
+    expect(out.text).toBe('Alpha beta second gamma delta.\n');
+    expect(out.steps.map((step) => step.textAfter)).toEqual([between, out.text]);
+  });
+
+  it('leaves out a suggestion that no longer applies and applies the rest', () => {
+    const out = applyRevisionOps(text, [stale, fits], opsOf);
+    expect(out.text).toBe('Alpha beta gamma epsilon.\n');
+    expect(out.failures.map((failure) => failure.revision.revisionId)).toEqual(['R1']);
+  });
+
+  it('with onFailure "stop", applies nothing and returns the suggestion that did not apply', () => {
+    const out = applyRevisionOps(text, [fits, stale], opsOf, { onFailure: 'stop' });
+    expect(out.text).toBe(text);
+    expect(out.steps).toEqual([]);
+    expect(out.failures).toHaveLength(1);
+    expect(out.failures[0]!.revision).toBe(stale);
+    expect(out.failures[0]!.message).toMatch(/failed validation/);
   });
 });

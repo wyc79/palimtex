@@ -541,6 +541,34 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
     expect(fs.existsSync(path.join(dir, 'figures', 'virtual-fig.png'))).toBe(false);
   });
 
+  it('reports a pending suggestion that no longer applies as VIRTUAL_PATCH_FAILED', () => {
+    const dir = copyFixture(BASIC_PAPER, 'palimtex-ver-stale-');
+    const agent = { kind: 'agent' as const, name: 'codex' };
+    const rel = 'sections/methods.tex';
+    const abs = path.join(dir, rel);
+    const text = fs.readFileSync(abs, 'utf8');
+    const find = 'byte-exact concatenation';
+    const from = text.indexOf(find);
+    const proposed = proposeRevisions(dir, agent, {
+      batchName: 'Stale batch',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, rel, from, from + find.length, 'exact joining', 'replace')],
+          explanation: 'Reword',
+        },
+      ],
+    });
+    // The text it changes is edited on disk afterwards.
+    fs.writeFileSync(abs, text.replace(find, 'lossless concatenation'));
+
+    const report = verifyProject(dir, { batchId: proposed.batch.batchId });
+    const failed = report.findings.filter((f) => f.code === 'VIRTUAL_PATCH_FAILED');
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatchObject({ severity: 'error', relPath: rel });
+    expect(failed[0]!.message).toContain(proposed.revisions[0]!.revisionId);
+    expect(report.ok).toBe(false);
+  });
+
   it('resolves root tex across nested sections and compiles shadow proposed PDF without mutating canonical files', () => {
     const dir = copyFixture(BASIC_PAPER, 'palimtex-render-');
     const methodsAbs = path.join(dir, 'sections', 'methods.tex');

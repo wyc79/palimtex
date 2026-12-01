@@ -196,6 +196,44 @@ describe('asset staging, WAL transactions, and crash recovery (T1.6)', () => {
     expect(sha256(fs.readFileSync(archAbs))).toBe(archShaBefore);
   });
 
+  it('accepts nothing when suggestions accepted together overlap (OP_VALIDATION_FAILED)', () => {
+    const dir = copyBasicPaper();
+    const human = { kind: 'human' as const, name: 'alice' };
+    const rel = 'sections/methods.tex';
+    const abs = path.join(dir, rel);
+    const before = fs.readFileSync(abs, 'utf8');
+    const suggest = (find: string, replacement: string) => {
+      const from = before.indexOf(find);
+      expect(from).toBeGreaterThanOrEqual(0);
+      return proposeRevisions(dir, human, {
+        batchName: `Edit ${find}`,
+        origin: 'manual_suggesting',
+        revisions: [
+          {
+            sourceOps: [makeOp(before, rel, from, from + find.length, replacement, 'replace')],
+            explanation: 'overlapping edit',
+          },
+        ],
+      }).revisions[0]!.revisionId;
+    };
+    const wide = suggest('byte-exact concatenation', 'byte-level joining');
+    const narrow = suggest('exact concatenation', 'exact joining');
+
+    let thrown: unknown;
+    try {
+      acceptRevisions(dir, human, [wide, narrow]);
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(TransactionError);
+    expect((thrown as TransactionError).code).toBe('OP_VALIDATION_FAILED');
+    expect((thrown as TransactionError).message).toContain(narrow);
+    expect(fs.readFileSync(abs, 'utf8')).toBe(before);
+    const state = readCurrentState(dir);
+    expect(state.revisions.get(wide)?.status).toBe('pending');
+    expect(state.revisions.get(narrow)?.status).toBe('pending');
+  });
+
   it('commits atomic dependency group across multiple files in topological order', () => {
     const dir = copyBasicPaper();
     const human = { kind: 'human' as const, name: 'alice' };

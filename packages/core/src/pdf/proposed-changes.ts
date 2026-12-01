@@ -4,7 +4,7 @@ import { type ProjectedState, projectState, readEvents } from '../events/index.j
 import { buildTexGraph } from '../project/index.js';
 import type { Revision } from '../revisions/types.js';
 import { type SourceOp, applyOps, validateOp } from '../source/ops.js';
-import { toPosix } from '../util/paths.js';
+import { isContained, toPosix } from '../util/paths.js';
 
 /**
  * Whether newly appended events may change the Proposed PDF. Only suggestion lifecycle
@@ -23,8 +23,8 @@ export function activeProposalRevisions(state: ProjectedState): Revision[] {
   );
 }
 
-/** Project-relative op path → compile-root-relative path, or undefined when outside it. */
-function compileRelPath(
+/** Project-relative path → compile-root-relative path, or undefined when outside it. */
+export function compileRelPath(
   projectRoot: string,
   compileRoot: string,
   relPath: string,
@@ -55,9 +55,59 @@ export function groupRevisionsByCompileFile(
   return byFile;
 }
 
+/** What applying suggestions to one file's text gave. */
+export interface AppliedRevisionOps {
+  text: string;
+  /** The ops applied together and the text after each step (one step when all applied at once). */
+  steps: Array<{ ops: SourceOp[]; textAfter: string }>;
+  /** Suggestions that did not apply: every one left out, or the one `'stop'` stopped at. */
+  failures: Array<{ revision: Revision; message: string }>;
+}
+
 /**
- * Apply every suggestion's ops for one compile-root file: all at once when they validate
- * together, otherwise revision by revision, skipping ones that no longer apply.
+ * The one way suggestions are applied to a file's text (Proposed renders, archive status, verify,
+ * acceptance): every suggestion's ops at once when they validate together, otherwise suggestion
+ * by suggestion in the order given, so one written against the text after another still applies.
+ * A suggestion that does not apply is left out (`onFailure: 'skip'`, the default), or, with
+ * `'stop'`, nothing is applied and the failure is returned for the caller to report or throw.
+ */
+export function applyRevisionOps(
+  text: string,
+  revisions: readonly Revision[],
+  opsFor: (revision: Revision) => SourceOp[],
+  options: { onFailure?: 'skip' | 'stop' } = {},
+): AppliedRevisionOps {
+  const perRevision = revisions
+    .map((revision) => ({ revision, ops: opsFor(revision) }))
+    .filter((entry) => entry.ops.length > 0);
+  const allOps = perRevision.flatMap((entry) => entry.ops);
+  if (allOps.length === 0) return { text, steps: [], failures: [] };
+  if (allOps.every((op) => validateOp(text, op).ok)) {
+    try {
+      const textAfter = applyOps(text, allOps);
+      return { text: textAfter, steps: [{ ops: allOps, textAfter }], failures: [] };
+    } catch {
+      // Overlapping ops: apply one suggestion at a time below.
+    }
+  }
+  let current = text;
+  const steps: AppliedRevisionOps['steps'] = [];
+  const failures: AppliedRevisionOps['failures'] = [];
+  for (const { revision, ops } of perRevision) {
+    try {
+      current = applyOps(current, ops);
+      steps.push({ ops, textAfter: current });
+    } catch (err) {
+      failures.push({ revision, message: (err as Error).message });
+      if (options.onFailure === 'stop') return { text, steps: [], failures };
+    }
+  }
+  return { text: current, steps, failures };
+}
+
+/**
+ * Apply every suggestion's ops for one compile-root file, leaving out ones that no longer apply
+ * (stale or overlapping).
  */
 export function applyRevisionsToFileText(
   projectRoot: string,
@@ -66,27 +116,37 @@ export function applyRevisionsToFileText(
   text: string,
   revisions: readonly Revision[],
 ): string {
-  const opsFor = (revision: Revision): SourceOp[] =>
+  return applyRevisionOps(text, revisions, (revision) =>
     revision.sourceOps
       .filter((op) => compileRelPath(projectRoot, compileRoot, op.relPath) === relPath)
-      .map((op) => ({ ...op, relPath }));
-  const allOps = revisions.flatMap(opsFor);
-  if (allOps.every((op) => validateOp(text, op).ok)) {
-    try {
-      return applyOps(text, allOps);
-    } catch {
-      // Fall back to sequential per-revision patching below.
-    }
-  }
-  let current = text;
+      .map((op) => ({ ...op, relPath })),
+  ).text;
+}
+
+/**
+ * Copy the staged figures that suggestions add or replace into `intoDir`, a copy of the compile
+ * root, at their place relative to it (a target outside the compile root is left out).
+ */
+export function copyStagedAssets(
+  projectRoot: string,
+  compileRoot: string,
+  intoDir: string,
+  revisions: readonly Revision[],
+): void {
   for (const revision of revisions) {
-    try {
-      current = applyOps(current, opsFor(revision));
-    } catch {
-      // An unapplicable (stale or overlapping) suggestion changes nothing.
+    for (const assetOp of revision.assetOps) {
+      if (assetOp.kind !== 'import_new' && assetOp.kind !== 'replace_asset') continue;
+      if (!assetOp.stagedRelPath) continue;
+      const rel = compileRelPath(projectRoot, compileRoot, assetOp.targetRelPath);
+      if (!rel) continue;
+      const source = path.resolve(projectRoot, assetOp.stagedRelPath);
+      const target = path.resolve(intoDir, rel);
+      if (!isContained(projectRoot, source) || !isContained(intoDir, target)) continue;
+      if (!fs.existsSync(source)) continue;
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.copyFileSync(source, target);
     }
   }
-  return current;
 }
 
 export interface RedlineChangeOptions {
