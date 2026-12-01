@@ -362,6 +362,10 @@ export interface AnchorPdfSelectionOptions {
   createdAt?: string;
   buildAssociation?: AnchorHistoricalPdf['buildAssociation'];
   isRedlinePdf?: boolean;
+  /** Text near a point or inside an empty region, recorded for readers and agents. */
+  nearbyText?: string;
+  /** The PDF the comment is on, when it differs from `pdfPath` (the SyncTeX target). */
+  commentPdfPath?: string;
 }
 
 export interface AnchorPdfSelectionResult {
@@ -460,14 +464,53 @@ function rebaseSnapshotAnchorToLive(
   return rebaseAnchor(anchor, liveText);
 }
 
+/** The commented PDF as a project-relative path, or absolute when outside the project. */
+function commentPdfRelPath(absRoot: string, opts: AnchorPdfSelectionOptions): string | undefined {
+  const file = opts.commentPdfPath ?? opts.pdfPath;
+  if (!file) return undefined;
+  const rel = path.relative(absRoot, path.resolve(file));
+  return rel.startsWith('..') || path.isAbsolute(rel) ? path.resolve(file) : toPosix(rel);
+}
+
+/**
+ * Settle which recorded build (if any) the PDF is: the viewer's build ID, else the one
+ * build whose PDF has this hash (e.g. the render folder's latest copy opened from the
+ * Explorer), else `untracked` when no build has it (a PDF rendered elsewhere).
+ */
+function withBuildAssociation(
+  absRoot: string,
+  opts: AnchorPdfSelectionOptions,
+): AnchorPdfSelectionOptions {
+  if (opts.buildAssociation) return opts;
+  if (opts.buildId) return { ...opts, buildAssociation: 'exact' };
+  if (!opts.pdfBuildHash) return { ...opts, buildAssociation: 'legacy_unknown' };
+  let matches: ReturnType<typeof listPdfBuilds> = [];
+  try {
+    matches = listPdfBuilds(absRoot).filter((build) => build.pdfSha256 === opts.pdfBuildHash);
+  } catch {
+    return { ...opts, buildAssociation: 'legacy_unknown' };
+  }
+  if (matches.length === 0) return { ...opts, buildAssociation: 'untracked' };
+  if (matches.length > 1) return { ...opts, buildAssociation: 'legacy_unknown' };
+  // Record which build this is, but keep anchoring against the live sources as before.
+  const build = matches[0]!;
+  return {
+    ...opts,
+    buildId: build.buildId,
+    buildPublishedAt: build.publishedAt,
+    buildAssociation: 'hash_unique',
+  };
+}
+
 /**
  * Resolve a PDF text or rectangular region selection into a shared `Anchor`
  * with explicit uncertainty (`valid`, `source_block`, `ambiguous`, or `pdf_only`).
  */
 export function anchorPdfSelectionToSource(
-  opts: AnchorPdfSelectionOptions,
+  input: AnchorPdfSelectionOptions,
 ): AnchorPdfSelectionResult {
-  const absRoot = path.resolve(opts.projectRoot);
+  const absRoot = path.resolve(input.projectRoot);
+  const opts = withBuildAssociation(absRoot, input);
   const associatedBuild = opts.buildId
     ? listPdfBuilds(absRoot).find((build) => build.buildId === opts.buildId)
     : undefined;
@@ -478,6 +521,7 @@ export function anchorPdfSelectionToSource(
       : undefined);
   const rects = opts.rects.length > 0 ? opts.rects : [{ x: 72, y: 72, w: 20, h: 12 }];
   const normalizedQuote = opts.selectedText ? normalizePdfSelectionText(opts.selectedText) : '';
+  const nearbyText = opts.nearbyText ? normalizePdfSelectionText(opts.nearbyText) : '';
   const anchorPoint =
     opts.point ??
     (opts.isPointSelection
@@ -494,9 +538,12 @@ export function anchorPdfSelectionToSource(
     ...(opts.sourceSnapshotId ? { sourceSnapshotId: opts.sourceSnapshotId } : {}),
     ...(opts.buildPublishedAt ? { buildPublishedAt: opts.buildPublishedAt } : {}),
     createdAt: opts.createdAt ?? new Date().toISOString(),
-    buildAssociation: opts.buildAssociation ?? (opts.buildId ? 'exact' : 'legacy_unknown'),
+    ...(opts.buildAssociation ? { buildAssociation: opts.buildAssociation } : {}),
+    ...(commentPdfRelPath(absRoot, opts) ? { pdfRelPath: commentPdfRelPath(absRoot, opts) } : {}),
     ...(normalizedQuote ? { selectedText: normalizedQuote } : {}),
+    ...(nearbyText ? { nearbyText } : {}),
     ...(opts.isPointSelection ? { isPoint: true } : {}),
+    ...(opts.isRegionSelection ? { isRegion: true } : {}),
     ...(anchorPoint ? { point: anchorPoint } : {}),
   };
 

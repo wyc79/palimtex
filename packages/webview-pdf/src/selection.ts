@@ -278,3 +278,64 @@ export function isPointNearRects(
       pt.x >= r.x - pad && pt.x <= r.x + r.w + pad && pt.y >= r.y - pad && pt.y <= r.y + r.h + pad,
   );
 }
+
+/**
+ * Text inside and around `target` (a clicked point's box or a drawn region), so a comment
+ * on a figure keeps its legend or caption. Falls back to the closest line on the page.
+ */
+export function findNearbyPdfText(
+  pageItems: readonly PdfTextItem[],
+  pageWidth: number,
+  target: PdfRect,
+  opts: { padPt?: number; maxChars?: number } = {},
+): string {
+  const pad = opts.padPt ?? 36;
+  const maxChars = opts.maxChars ?? 200;
+  const { items } = filterLinenoMarginItems(
+    pageItems.filter((it) => it.str.trim().length > 0),
+    pageWidth,
+  );
+  if (items.length === 0) return '';
+  const area: PdfRect = {
+    x: target.x - pad,
+    y: target.y - pad,
+    w: target.w + pad * 2,
+    h: target.h + pad * 2,
+  };
+  const boxOf = (it: PdfTextItem): PdfRect => ({
+    x: it.x,
+    y: it.y,
+    w: Math.max(1, it.w),
+    h: Math.max(1, it.h),
+  });
+  let picked = items.filter((it) => rectsIntersect(area, boxOf(it), 0));
+  if (picked.length === 0) {
+    const cy = target.y + target.h / 2;
+    const distance = (it: PdfTextItem) => Math.abs(it.y + it.h / 2 - cy);
+    const closest = Math.min(...items.map(distance));
+    picked = items.filter((it) => Math.abs(distance(it) - closest) <= 3);
+  }
+  const text = normalizePdfSelectionText(
+    orderColumnAwareItems(picked, pageWidth)
+      .map((it) => it.str)
+      .join(' '),
+  );
+  if (text.length <= maxChars) return text;
+  const cut = text.slice(0, maxChars);
+  const lastSpace = cut.lastIndexOf(' ');
+  return `${(lastSpace > maxChars / 2 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+}
+
+/**
+ * Decide what a right-click comments on when no text is selected: the last selection or
+ * drawn box when the click falls inside it (the popover's focus clears the browser
+ * selection), else nothing, and the caller falls back to a point.
+ */
+export function pickRightClickSelection<T extends { page: number; rects: readonly PdfRect[] }>(
+  input: { page: number; point: { x: number; y: number }; last?: T | null },
+  pad = 6,
+): T | null {
+  const last = input.last;
+  if (!last || last.page !== input.page) return null;
+  return isPointNearRects(input.point, last.rects, pad) ? last : null;
+}

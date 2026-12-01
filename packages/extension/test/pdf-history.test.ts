@@ -560,3 +560,35 @@ describe('Proposed PDF auto-refresh (P4)', () => {
     });
   });
 });
+
+describe('PDF comment records (P13, P14)', () => {
+  it('saves the PDF file, nearby text and build with a point comment', async () => {
+    const root = makeProject();
+    const p1 = publish(root, 'canonical', '2026-11-29T09:00:00.000Z');
+    const manager = makeManager(root, async () => {
+      throw new Error('no compile expected');
+    });
+    await manager.openRenderedPdf(root, resultFor(root, p1));
+    const panel = vscodeState.panels[0]!;
+    await panel.send({
+      type: 'pdf.createComment',
+      page: 1,
+      rects: [{ x: 182.4, y: 245.2, w: 12, h: 12 }],
+      isRegionSelection: false,
+      isPointSelection: true,
+      point: { x: 188.4, y: 251.2 },
+      nearbyText: 'Figure 1 legend',
+      body: 'The legend overlaps the plot.',
+    });
+    const [comment] = [...readCurrentState(root).comments.values()];
+    expect(comment!.anchor.historical.pdf).toMatchObject({
+      pdfRelPath: p1.artifacts.pdfRelPath,
+      nearbyText: 'Figure 1 legend',
+      buildId: p1.buildId,
+      buildAssociation: 'exact',
+      isPoint: true,
+    });
+    expect(comment!.anchor.current.confidence).toBe(0);
+    expect(vscodeState.errors).toEqual([]);
+  });
+});

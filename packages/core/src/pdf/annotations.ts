@@ -652,6 +652,7 @@ export async function importExternalPdfAnnotations(
     const anchored = anchorPdfSelectionToSource({
       projectRoot: absRoot,
       ...(synctexTargetPdfPath ? { pdfPath: synctexTargetPdfPath, synctexPath } : {}),
+      commentPdfPath: absPdf,
       page: annot.page,
       rects: annot.rects,
       selectedText: annot.quotedText,
@@ -664,7 +665,10 @@ export async function importExternalPdfAnnotations(
             buildPublishedAt: associatedBuild.publishedAt,
             buildAssociation: 'hash_unique' as const,
           }
-        : { buildAssociation: 'legacy_unknown' as const }),
+        : {
+            buildAssociation:
+              matchingBuilds.length === 0 ? ('untracked' as const) : ('legacy_unknown' as const),
+          }),
       createdAt: new Date().toISOString(),
     });
 
