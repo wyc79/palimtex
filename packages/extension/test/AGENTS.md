@@ -13,7 +13,7 @@ Fixtures live in tests/fixtures/ at the repo root (own catalogue); browser webvi
 
 - `activation.test.ts`: activation and ordinary commands create no project state until setup is accepted; declined setup blocks PDF and sidebar actions; dirty buffers; find in both views; Render PDF compiles the open file's own document; the three views opened through activation (jump to source)
 - `bulk-review.test.ts`: `runBulkReview` resolves without asking, deletes, accepts or rejects only after confirmation, and skips items that no longer apply
-- `compile-manager.test.ts`: LaTeX Workshop recipe detection and shell-escape stripping, Workspace Trust, debounced and cancelled shadow builds, build selection and viewer leases
+- `compile-manager.test.ts`: LaTeX Workshop recipe detection and shell-escape stripping, Workspace Trust, the compile config built from both, debounced and cancelled shadow builds, build selection and viewer leases
 - `figures.test.ts`: figure insertion in Suggesting and Editing modes, figure card edits, image and table path resolution (multi-folder and per-document `\graphicspath`), pending figure images
 - `host.test.ts`: buffer registry, event tailing, outline (supplement-only files), source ops to line/column edits, live and external edits judged as on opening (moved, changed, dependent suggestions), dictation commands, and the manifest's commands, keybindings and settings
 - `known-failures.test.ts`: replays user-reported failures catalogued in docs/known-failures.md through the PDF View host on the two-doc-paper fixture, each with variants

@@ -52,7 +52,7 @@ import {
   makeUpdateFigureOp,
 } from '@palimtex/webview-doc';
 import { EditorBufferRegistry } from './buffer-sync.js';
-import { checkCompileTrust, detectLatexWorkshopRecipe } from './compile-manager.js';
+import { resolveCompileConfig } from './compile-manager.js';
 import { runBulkReview } from './bulk-review.js';
 import {
   chooseRootDocuments,
@@ -156,12 +156,9 @@ async function renderPdfForUri(
   onOutputDirChanged?: (newDir: string) => void,
   pdfManager?: PalimtexPdfViewManager,
 ): Promise<void> {
-  const allowShellSetting = vscode.workspace
-    .getConfiguration('palimtex')
-    .get<boolean>('allowShellEscape', false);
-  const trust = checkCompileTrust(vscode.workspace.isTrusted, allowShellSetting);
-  if (!trust.allowed) {
-    void vscode.window.showWarningMessage(trust.reason ?? 'Workspace is untrusted.');
+  const compile = resolveCompileConfig(vscode.workspace);
+  if (!compile.allowed) {
+    void vscode.window.showWarningMessage(compile.reason ?? 'Workspace is untrusted.');
     if (webview) {
       void webview.postMessage({
         type: 'pdf.rendered',
@@ -169,20 +166,11 @@ async function renderPdfForUri(
         hasWarnings: true,
         mode,
         durationMs: 0,
-        message: trust.reason ?? 'Workspace is untrusted.',
+        message: compile.reason ?? 'Workspace is untrusted.',
       });
     }
     return;
   }
-
-  const lwCfg = vscode.workspace.getConfiguration('latex-workshop.latex');
-  const detectedRecipe = detectLatexWorkshopRecipe(
-    {
-      recipes: lwCfg.get<Array<{ name?: string; tools?: unknown[] }>>('recipes'),
-      tools: lwCfg.get<Array<{ name?: string; command?: string; args?: unknown[] }>>('tools'),
-    },
-    trust.allowShellEscape,
-  );
 
   const resolvedRoot = findRootTexForFile(projectRoot, docUri.fsPath);
   const compileRoot = resolvedRoot?.compileRoot ?? projectRoot;
@@ -207,10 +195,8 @@ async function renderPdfForUri(
         currentFileFsPath: docUri.fsPath,
         mode,
         persistShadowDir: true,
-        allowShellEscape: trust.allowShellEscape,
-        ...(detectedRecipe.source === 'latex-workshop'
-          ? { customCommand: { command: detectedRecipe.command, args: detectedRecipe.args } }
-          : {}),
+        allowShellEscape: compile.allowShellEscape,
+        ...(compile.customCommand ? { customCommand: compile.customCommand } : {}),
         ...(unsavedOverrides ? { unsavedOverrides } : {}),
       }),
   );

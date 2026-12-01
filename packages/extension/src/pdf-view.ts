@@ -73,9 +73,8 @@ import type {
 import {
   PdfBuildSelection,
   ShadowBuildManager,
-  checkCompileTrust,
   coreViewerLeaseClient,
-  detectLatexWorkshopRecipe,
+  resolveCompileConfig,
 } from './compile-manager.js';
 import { runBulkReview } from './bulk-review.js';
 import { resolvePdfOverlaysForState } from './pdf-overlays.js';
@@ -531,38 +530,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     };
   }
 
-  private resolveCompileConfig(): {
-    allowed: boolean;
-    reason?: string;
-    allowShellEscape: boolean;
-    customCommand?: { command: string; args: string[] };
-  } {
-    const allowShellSetting = vscode.workspace
-      .getConfiguration('palimtex')
-      .get<boolean>('allowShellEscape', false);
-    const trust = checkCompileTrust(vscode.workspace.isTrusted, allowShellSetting);
-    if (!trust.allowed) {
-      return {
-        allowed: false,
-        reason: trust.reason,
-        allowShellEscape: false,
-      };
-    }
-
-    const lwCfg = vscode.workspace.getConfiguration('latex-workshop.latex');
-    const recipes = lwCfg.get<Array<{ name?: string; tools?: unknown[] }>>('recipes');
-    const tools = lwCfg.get<Array<{ name?: string; command?: string; args?: unknown[] }>>('tools');
-    const detected = detectLatexWorkshopRecipe({ recipes, tools }, trust.allowShellEscape);
-
-    return {
-      allowed: true,
-      allowShellEscape: trust.allowShellEscape,
-      ...(detected.source === 'latex-workshop'
-        ? { customCommand: { command: detected.command, args: detected.args } }
-        : {}),
-    };
-  }
-
   private async runBuildForEntry(entry: ManagedPdfPanel, mode: RenderPdfMode): Promise<void> {
     if (
       this.callbacks.ensureRenderFolder &&
@@ -570,7 +537,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     ) {
       return;
     }
-    const cfg = this.resolveCompileConfig();
+    const cfg = resolveCompileConfig(vscode.workspace);
     if (!cfg.allowed) {
       entry.nonFatalError = cfg.reason;
       void entry.panel.webview.postMessage(this.buildStateUpdatePayload(entry));
@@ -1486,7 +1453,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     if (!entry || entry.mode !== 'proposed') return;
     // Background builds never prompt; they wait for the one-time render folder setup.
     if (hasProjectConfig(projectRoot) && !hasRenderFolder(projectRoot)) return;
-    const cfg = this.resolveCompileConfig();
+    const cfg = resolveCompileConfig(vscode.workspace);
     if (!cfg.allowed) return;
 
     void this.buildManager

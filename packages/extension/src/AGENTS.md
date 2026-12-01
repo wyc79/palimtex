@@ -15,7 +15,7 @@ Review state, revisions, renders and file writes belong to packages/core; the Do
 - `archive-settings.ts`: copies archive settings set in VS Code into the project config before renders and cleanup; the one Clean Up Now prompt and notice for PDF View and the Settings page (`syncArchiveSettings`, `cleanUpArchiveNow`, `ARCHIVE_VSCODE_KEYS`)
 - `buffer-sync.ts`: records unsaved editor buffers so CLI and agent writes refuse stale files (`EditorBufferRegistry`)
 - `bulk-review.ts`: resolve or delete all listed comments, accept or reject all listed suggestions (`runBulkReview`, `BulkReviewAction`)
-- `compile-manager.ts`: LaTeX Workshop recipe detection, Workspace Trust check, debounced shadow builds, PDF build selection and viewer leases (`detectLatexWorkshopRecipe`, `checkCompileTrust`, `ShadowBuildManager`, `PdfBuildSelection`, `coreViewerLeaseClient`)
+- `compile-manager.ts`: LaTeX Workshop recipe detection, Workspace Trust check, the one compile config for Render PDF and PDF View builds, debounced shadow builds, PDF build selection and viewer leases (`detectLatexWorkshopRecipe`, `checkCompileTrust`, `resolveCompileConfig`, `ShadowBuildManager`, `PdfBuildSelection`, `coreViewerLeaseClient`)
 - `dictation.ts`: per-platform OS dictation command and trigger (`buildOsDictationCommand`, `triggerOsDictation`)
 - `event-watcher.ts`: tails the shared and per-user event logs for events appended by CLI, agents or collaborators (`EventLogTailer`)
 - `figure-bridge.ts`: figure inserts through core revisions and asset staging; image, table-input and pending-image lookup for Document View (`insertFigureTransaction`, `listProjectImages`, `resolveDocumentImageFiles`, `resolveDocumentTableInputs`, `resolvePendingFigureImages`)
@@ -54,5 +54,5 @@ The bundle script builds the host to dist/extension.cjs and each webview to its 
 - Comments, suggestions and figure inserts go through core (`createComment`, `proposeRevisions`, `stageAsset`, `acceptRevisions`); no parallel pipeline and no direct canonical writes outside acceptance or Editing mode.
 - Webviews and host talk only through the message types in the protocol files here and in webview-doc and webview-pdf.
 - Do not create project state on activation or ordinary edits; ask through `ProjectInitializationGate` first (activation tests).
-- Run `checkCompileTrust` before compiling; shell escape stays off unless the allowShellEscape setting is on.
+- Run `resolveCompileConfig` (which runs `checkCompileTrust`) before compiling; shell escape stays off unless the allowShellEscape setting is on.
 - Relative imports use .js extensions; a new command also goes in the package manifest.
