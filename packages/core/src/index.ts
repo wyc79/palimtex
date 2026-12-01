@@ -61,6 +61,7 @@ export {
   nextId,
   projectState,
   readEvents,
+  resolveHistoryMode,
   sanitizeActorSlug,
   transact,
   verifyChain,

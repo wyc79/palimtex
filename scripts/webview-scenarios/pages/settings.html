@@ -1,0 +1,184 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-settings.css" />
+    <style>
+      body {
+        width: 1000px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="webview-settings.js"></script>
+    <script type="module">
+      // PalimTeX Settings page (2026-12-01 requests: a dropdown per .tex file, a cleanup mode
+      // selector, one page for all settings). Invented project content only.
+      const baseState = () => ({
+        projectName: 'two-doc-paper',
+        documents: [
+          {
+            path: 'src/article.tex',
+            role: 'main',
+            history: 'archive',
+            bib: ['src/refs.bib'],
+            primary: true,
+          },
+          {
+            path: 'src/backup_old/article_old.tex',
+            role: 'none',
+            history: 'archive',
+            bib: [],
+            primary: false,
+            note: 'backup or archive folder',
+          },
+          {
+            path: 'src/supplement.tex',
+            role: 'supplement',
+            history: 'latest-only',
+            bib: [],
+            primary: false,
+          },
+        ],
+        renderDir: 'palimtex/rendered',
+        archive: {
+          recentBuilds: 10,
+          dailyCanonicalDays: 30,
+          cleanup: 'automatic',
+          keptBuilds: 3,
+          keptBytes: 4_300_000,
+          removableBuilds: 0,
+          removableBytes: 0,
+        },
+        fixed: { historyMode: 'per-user', gitPolicy: 'track-history' },
+        personal: {
+          authorName: '',
+          authorFallback: 'reviewer',
+          pdfOpenMode: 'builtin',
+          autoRefreshProposedPdf: true,
+          allowShellEscape: false,
+          historyMode: 'per-user',
+        },
+      });
+      const show = (state) =>
+        window.dispatchEvent(
+          new MessageEvent('message', { data: { type: 'settings.state', state } }),
+        );
+      const app = document.getElementById('app');
+      const rows = () => [...app.querySelectorAll('.ptx-documents tbody tr')];
+      const role = (row) => row.querySelector('select[aria-label^="Role"]');
+      const change = (input, value) => {
+        input.value = value;
+        input.dispatchEvent(new Event('change'));
+      };
+
+      scenario(
+        'settings v1: asks the host for its state, then shows one role dropdown per .tex file',
+        async () => {
+          check(posted('settings.ready').length === 1, 'no ready message');
+          show(baseState());
+          check(rows().length === 3, `rows: ${rows().length}`);
+          const options = [...role(rows()[0]).options].map((o) => o.textContent);
+          check(options.join('|') === 'Main|Supplementary|Not tracked', options.join('|'));
+          check(
+            rows()
+              .map((r) => role(r).value)
+              .join(',') === 'main,none,supplement',
+            'current roles',
+          );
+          check(rows()[0].textContent.includes('primary'), 'primary badge');
+          check(rows()[1].textContent.includes('backup or archive folder'), 'why untracked');
+        },
+      );
+
+      scenario(
+        'settings v2: choosing a role from the dropdown saves it; untracked files have no PDF history',
+        async () => {
+          clearPosted();
+          show(baseState());
+          change(role(rows()[1]), 'main');
+          const [msg] = posted('settings.documentRole');
+          check(
+            msg?.path === 'src/backup_old/article_old.tex' && msg.role === 'main',
+            JSON.stringify(msg),
+          );
+          const history = rows()[1].querySelector('select[aria-label^="PDF history"]');
+          check(history.disabled, 'history should be disabled for an untracked file');
+          check(button(rows()[1], 'Connect .bib…').disabled, 'connect should be disabled');
+          const suppHistory = rows()[2].querySelector('select[aria-label^="PDF history"]');
+          check(suppHistory.value === 'latest-only', suppHistory.value);
+          change(suppHistory, 'archive');
+          const [hist] = posted('settings.documentHistory');
+          check(
+            hist?.path === 'src/supplement.tex' && hist.history === 'archive',
+            JSON.stringify(hist),
+          );
+        },
+      );
+
+      scenario(
+        'settings v3: the cleanup mode selector and keep rules save; Clean up now only when there is something to remove',
+        async () => {
+          clearPosted();
+          show(baseState());
+          const mode = app.querySelector('select[aria-label="Remove old PDFs"]');
+          check(mode.value === 'automatic', mode.value);
+          change(mode, 'manual');
+          const recent = app.querySelector('input[type="number"]');
+          change(recent, '4');
+          const sent = posted('settings.archive')
+            .map((m) => `${m.key}=${m.value}`)
+            .join(',');
+          check(sent === 'cleanup=manual,recentBuilds=4', sent);
+          check(
+            button(app, 'Clean up now').disabled,
+            'nothing to remove: button should be disabled',
+          );
+          const state = baseState();
+          state.archive.removableBuilds = 2;
+          state.archive.removableBytes = 2_800_000;
+          show(state);
+          check(app.textContent.includes('2 can be removed (2.7 MB)'), 'removable summary');
+          button(app, 'Clean up now').click();
+          check(posted('settings.cleanUpNow').length === 1, 'clean up message');
+        },
+      );
+
+      scenario(
+        'settings v4: your own settings save as you change them, and errors and results show at the top',
+        async () => {
+          clearPosted();
+          show(baseState());
+          const name = app.querySelector('input[type="text"]');
+          check(name.placeholder === 'reviewer', name.placeholder);
+          change(name, '  Reviewer A  ');
+          const refresh = [...app.querySelectorAll('input[type="checkbox"]')][0];
+          refresh.checked = false;
+          refresh.dispatchEvent(new Event('change'));
+          const sent = posted('settings.personal')
+            .map((m) => `${m.key}=${m.value}`)
+            .join(',');
+          check(sent === 'authorName=Reviewer A,autoRefreshProposedPdf=false', sent);
+          show({ ...baseState(), error: 'Keep at least one main document.' });
+          check(
+            app.querySelector('.ptx-error')?.textContent === 'Keep at least one main document.',
+            'error strip',
+          );
+          show({ ...baseState(), notice: 'Removed 2 archived PDF build(s).' });
+          check(
+            !app.querySelector('.ptx-error') && app.querySelector('.ptx-notice'),
+            'notice replaces error',
+          );
+          button(app, 'Change…').click();
+          button(app, 'Open in VS Code Settings').click();
+          check(posted('settings.changeRenderFolder').length === 1, 'render folder');
+          check(posted('settings.openVsCodeSettings').length === 1, 'vs code settings');
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

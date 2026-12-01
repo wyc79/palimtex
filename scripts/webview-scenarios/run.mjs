@@ -74,6 +74,8 @@ async function main() {
     'webview-pdf.worker.mjs',
     'webview-doc.js',
     'webview-doc.css',
+    'webview-settings.js',
+    'webview-settings.css',
   ]) {
     if (!fs.existsSync(path.join(dist, file))) {
       console.error(`missing ${file}: run npm run build first`);

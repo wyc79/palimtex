@@ -89,6 +89,17 @@ await esbuild.build({
   plugins: [palimtexResolvePlugin],
 });
 
+await esbuild.build({
+  entryPoints: [path.join(EXTENSION_DIR, 'src', 'settings', 'webview.ts')],
+  outfile: path.join(DIST_DIR, 'webview-settings.js'),
+  bundle: true,
+  platform: 'browser',
+  format: 'iife',
+  target: 'es2022',
+  sourcemap: true,
+  plugins: [palimtexResolvePlugin],
+});
+
 const pdfWorkerSrc = path.join(
   REPO_ROOT,
   'node_modules',
@@ -102,6 +113,6 @@ if (!fs.existsSync(pdfWorkerSrc)) {
 fs.copyFileSync(pdfWorkerSrc, path.join(DIST_DIR, 'webview-pdf.worker.mjs'));
 
 console.log(
-  `Bundled extension -> ${path.relative(REPO_ROOT, path.join(DIST_DIR, 'extension.cjs'))}, webview-doc.js, webview-pdf.js, webview-pdf.worker.mjs, and webview-sidebar.js`,
+  `Bundled extension -> ${path.relative(REPO_ROOT, path.join(DIST_DIR, 'extension.cjs'))}, webview-doc.js, webview-pdf.js, webview-pdf.worker.mjs, webview-sidebar.js, and webview-settings.js`,
 );
 process.exit(0);

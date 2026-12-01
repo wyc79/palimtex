@@ -64,6 +64,11 @@
         "title": "PalimTeX: Find in View"
       },
       {
+        "command": "palimtex.openSettings",
+        "title": "PalimTeX: Settings",
+        "icon": "$(gear)"
+      },
+      {
         "command": "palimtex.chooseRootDocuments",
         "title": "PalimTeX: Choose Main and Supplementary Documents"
       },
@@ -178,6 +183,13 @@
       }
     ],
     "menus": {
+      "view/title": [
+        {
+          "command": "palimtex.openSettings",
+          "when": "view == palimtex.reviewSidebar",
+          "group": "navigation"
+        }
+      ],
       "webview/context": [
         {
           "command": "palimtex.findInView",
