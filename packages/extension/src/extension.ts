@@ -57,6 +57,7 @@ import {
 } from './root-documents.js';
 import { confirmBulkReview, startDictation } from './review-prompts.js';
 import { syncArchiveSettings } from './archive-settings.js';
+import { openSettingsPanel } from './settings/panel.js';
 import { EventLogTailer } from './event-watcher.js';
 import {
   insertFigureTransaction,
@@ -90,12 +91,8 @@ function toPosix(p: string): string {
   return p.split(path.sep).join('/');
 }
 
-function resolveAuthorName(): string {
-  const configured = vscode.workspace
-    .getConfiguration('palimtex')
-    .get<string>('authorName', '')
-    .trim();
-  if (configured) return configured;
+/** The name used when `palimtex.authorName` is empty: the OS username. */
+function fallbackAuthorName(): string {
   try {
     const user = os.userInfo().username.trim();
     if (user) return user;
@@ -103,6 +100,14 @@ function resolveAuthorName(): string {
     // Fallback below if OS userInfo unavailable.
   }
   return 'human';
+}
+
+function resolveAuthorName(): string {
+  const configured = vscode.workspace
+    .getConfiguration('palimtex')
+    .get<string>('authorName', '')
+    .trim();
+  return configured || fallbackAuthorName();
 }
 
 function resolveConfiguredHistoryMode(): HistoryMode {
@@ -1309,6 +1314,19 @@ export function activate(context: vscode.ExtensionContext): void {
           `PalimTeX initialization failed: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
+    }),
+    vscode.commands.registerCommand('palimtex.openSettings', async () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+      openSettingsPanel(targetRoot, {
+        extensionUri: context.extensionUri,
+        resolveAuthor: () => ({ kind: 'human', name: resolveAuthorName() }),
+        authorFallback: fallbackAuthorName,
+        onProjectChanged: (root, renderFolder) => {
+          sidebarProvider.refresh(root);
+          if (renderFolder) provider.notifyOutputDirChanged(renderFolder);
+        },
+      });
     }),
     vscode.commands.registerCommand('palimtex.chooseRootDocuments', async () => {
       const targetRoot = resolveActiveProjectRoot();

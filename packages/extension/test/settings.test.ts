@@ -1,0 +1,295 @@
+/**
+ * The PalimTeX Settings page host: one place for project settings (config.json) and personal
+ * VS Code settings, driven through the page's messages. Uses the invented two-doc-paper fixture.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  captureSourceSnapshot,
+  ensureProjectIdentity,
+  initProject,
+  listProjectRoots,
+  publishPdfBuild,
+  setProjectRoots,
+} from '@palimtex/core';
+import type { SettingsState, SettingsWebviewToHostMessage } from '../src/settings/protocol.js';
+
+const ui = vi.hoisted(() => ({
+  panels: [] as Array<{
+    posted: Array<{ type: string; state: unknown }>;
+    send: (msg: unknown) => Promise<void>;
+    html: () => string;
+  }>,
+  config: new Map<string, unknown>(),
+  updates: [] as Array<{ key: string; value: unknown; target: unknown }>,
+  warnings: [] as string[],
+  warningAnswers: [] as Array<string | undefined>,
+  executed: [] as string[],
+}));
+
+vi.mock('vscode', () => {
+  const uri = (fsPath: string) => ({ fsPath, toString: () => `file://${fsPath}` });
+  return {
+    ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
+    ViewColumn: { Active: -1 },
+    QuickPickItemKind: { Separator: -1, Default: 0 },
+    QuickInputButtons: { Back: {} },
+    ThemeIcon: class {},
+    Uri: {
+      file: uri,
+      joinPath: (base: { fsPath: string }, ...parts: string[]) =>
+        uri([base.fsPath, ...parts].join('/')),
+    },
+    workspace: {
+      getConfiguration: () => ({
+        get: <T>(key: string, fallback?: T) =>
+          (ui.config.has(key) ? ui.config.get(key) : fallback) as T,
+        inspect: (key: string) => (ui.config.has(key) ? { globalValue: ui.config.get(key) } : {}),
+        update: async (key: string, value: unknown, target: unknown) => {
+          ui.updates.push({ key, value, target });
+          if (value === undefined) ui.config.delete(key);
+          else ui.config.set(key, value);
+        },
+      }),
+      onDidChangeConfiguration: () => ({ dispose() {} }),
+      workspaceFolders: undefined,
+    },
+    window: {
+      createWebviewPanel: () => {
+        let handler: ((msg: unknown) => Promise<void>) | undefined;
+        const posted: Array<{ type: string; state: unknown }> = [];
+        const panel = {
+          webview: {
+            html: '',
+            options: {},
+            cspSource: 'test-csp',
+            asWebviewUri: (u: unknown) => u,
+            onDidReceiveMessage: (fn: (msg: unknown) => Promise<void>) => {
+              handler = fn;
+              return { dispose() {} };
+            },
+            postMessage: async (msg: { type: string; state: unknown }) => {
+              posted.push(msg);
+              return true;
+            },
+          },
+          onDidDispose: () => ({ dispose() {} }),
+          reveal() {},
+          dispose() {},
+          title: '',
+        };
+        ui.panels.push({
+          posted,
+          send: async (msg) => handler?.(msg),
+          html: () => panel.webview.html,
+        });
+        return panel;
+      },
+      showWarningMessage: async (message: string) => {
+        ui.warnings.push(message);
+        return ui.warningAnswers.shift();
+      },
+      showInformationMessage: async () => undefined,
+      showErrorMessage: async () => undefined,
+      showOpenDialog: async () => undefined,
+      createQuickPick: () => {
+        throw new Error('The settings page uses no pop-ups');
+      },
+    },
+    commands: {
+      executeCommand: async (command: string) => {
+        ui.executed.push(command);
+      },
+    },
+  };
+});
+
+import { openSettingsPanel } from '../src/settings/panel.js';
+
+const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
+const MAIN = 'src/article.tex';
+const SUPP = 'src/supplement.tex';
+const tempDirs: string[] = [];
+
+beforeEach(() => {
+  ui.panels.length = 0;
+  ui.config.clear();
+  ui.updates.length = 0;
+  ui.warnings.length = 0;
+  ui.warningAnswers.length = 0;
+  ui.executed.length = 0;
+});
+afterEach(() => {
+  while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+function project(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-settings-'));
+  tempDirs.push(dir);
+  fs.cpSync(FIXTURE, dir, { recursive: true });
+  initProject(dir, { rootTex: MAIN });
+  setProjectRoots(dir, [
+    { path: MAIN, role: 'main' },
+    { path: SUPP, role: 'supplement' },
+  ]);
+  return dir;
+}
+
+async function open(dir: string) {
+  openSettingsPanel(dir, {
+    extensionUri: { fsPath: '/ext', toString: () => 'file:///ext' } as never,
+    resolveAuthor: () => ({ kind: 'human', name: 'reviewer' }),
+    authorFallback: () => 'os-user',
+  });
+  const panel = ui.panels.at(-1)!;
+  await panel.send({ type: 'settings.ready' });
+  const state = () =>
+    panel.posted.filter((m) => m.type === 'settings.state').at(-1)!.state as SettingsState;
+  const send = (msg: SettingsWebviewToHostMessage) => panel.send(msg);
+  return { panel, state, send };
+}
+
+let builds = 0;
+function publishCopy(dir: string): void {
+  builds += 1;
+  const snapshot = captureSourceSnapshot(dir, { rootTex: MAIN });
+  const pdfPath = path.join(dir, 'compiled', `build-${builds}.pdf`);
+  fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
+  fs.writeFileSync(pdfPath, `%PDF-1.4\n% build ${builds}\ntrailer\n<<>>\n%%EOF\n`);
+  publishPdfBuild(
+    dir,
+    { kind: 'system', name: 'test' },
+    {
+      rootTex: 'article.tex',
+      buildType: 'proposed',
+      compiledAt: new Date().toISOString(),
+      publishedAt: new Date(Date.now() + builds).toISOString(),
+      sourceSnapshotId: snapshot.manifest.snapshotId,
+      sourceStateHash: snapshot.inventory.sourceStateHash,
+      compileRootRelPath: 'src',
+      sourceInventoryRootTex: snapshot.inventory.rootTex,
+      sourceInputs: snapshot.inventory.inputs,
+      pdfPath,
+    },
+  );
+}
+
+describe('PalimTeX Settings page', () => {
+  it('shows every .tex file with its role and PDF history, the archive rules, and your own settings', async () => {
+    const dir = project();
+    const { state, panel } = await open(dir);
+    expect(panel.html()).toContain('webview-settings.js');
+    expect(state().documents).toEqual([
+      { path: MAIN, role: 'main', history: 'archive', bib: [], primary: true },
+      {
+        path: 'src/backup_old/article_old.tex',
+        role: 'none',
+        history: 'archive',
+        bib: [],
+        primary: false,
+        note: 'backup or archive folder',
+      },
+      { path: SUPP, role: 'supplement', history: 'archive', bib: [], primary: false },
+    ]);
+    expect(state().archive).toMatchObject({
+      recentBuilds: 10,
+      dailyCanonicalDays: 30,
+      cleanup: 'automatic',
+      keptBuilds: 0,
+      removableBuilds: 0,
+    });
+    expect(state().renderDir).toBe('palimtex/rendered');
+    expect(state().fixed).toEqual({ historyMode: 'single', gitPolicy: 'track-history' });
+    expect(state().personal).toEqual({
+      authorName: '',
+      authorFallback: 'os-user',
+      pdfOpenMode: 'builtin',
+      autoRefreshProposedPdf: true,
+      allowShellEscape: false,
+      historyMode: 'per-user',
+    });
+  });
+
+  it('a role dropdown saves at once, and the last main document cannot be taken away', async () => {
+    const dir = project();
+    const { state, send } = await open(dir);
+    await send({ type: 'settings.documentRole', path: SUPP, role: 'main' });
+    expect(listProjectRoots(dir).map((r) => [r.path, r.role])).toEqual([
+      [MAIN, 'main'],
+      [SUPP, 'main'],
+    ]);
+    await send({ type: 'settings.documentRole', path: MAIN, role: 'none' });
+    await send({ type: 'settings.documentRole', path: SUPP, role: 'supplement' });
+    expect(state().error).toMatch(/at least one main/i);
+    expect(listProjectRoots(dir).map((r) => [r.path, r.role])).toEqual([[SUPP, 'main']]);
+    expect(state().documents.find((d) => d.path === SUPP)!.role).toBe('main');
+    await send({ type: 'settings.documentRole', path: MAIN, role: 'main' });
+    expect(state().error).toBeUndefined();
+  });
+
+  it('the PDF history dropdown keeps only the latest PDF for that document', async () => {
+    const dir = project();
+    const { state, send } = await open(dir);
+    await send({ type: 'settings.documentHistory', path: SUPP, history: 'latest-only' });
+    expect(listProjectRoots(dir)[1]).toEqual({
+      path: SUPP,
+      role: 'supplement',
+      history: 'latest-only',
+    });
+    expect(state().documents.find((d) => d.path === SUPP)!.history).toBe('latest-only');
+  });
+
+  it('archive rules save to the project, and an explicit VS Code value follows so it does not override them', async () => {
+    const dir = project();
+    ui.config.set('pdfArchiveCleanup', 'automatic');
+    const { state, send } = await open(dir);
+    await send({ type: 'settings.archive', key: 'cleanup', value: 'manual' });
+    expect(ensureProjectIdentity(dir).retention!.cleanup).toBe('manual');
+    expect(ui.config.get('pdfArchiveCleanup')).toBe('manual');
+    await send({ type: 'settings.archive', key: 'recentBuilds', value: 3 });
+    expect(ensureProjectIdentity(dir).retention!.recentBuilds).toBe(3);
+    await send({ type: 'settings.archive', key: 'dailyCanonicalDays', value: -1 });
+    expect(state().error).toMatch(/non-negative/i);
+    expect(ensureProjectIdentity(dir).retention!.dailyCanonicalDays).toBe(30);
+    expect(state().archive.cleanup).toBe('manual');
+  });
+
+  it('Clean up now asks first, then removes the older identical builds', async () => {
+    const dir = project();
+    publishCopy(dir);
+    publishCopy(dir);
+    const { state, send } = await open(dir);
+    expect(state().archive).toMatchObject({ keptBuilds: 2, removableBuilds: 1 });
+    ui.warningAnswers.push(undefined);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().archive.removableBuilds).toBe(1);
+    ui.warningAnswers.push('Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings).toHaveLength(2);
+    expect(state().archive).toMatchObject({ keptBuilds: 1, removableBuilds: 0 });
+    expect(state().notice).toMatch(/removed 1/i);
+  });
+
+  it('your own settings go to VS Code settings for you, not into the project', async () => {
+    const dir = project();
+    const { state, send } = await open(dir);
+    await send({ type: 'settings.personal', key: 'authorName', value: 'Reviewer A' });
+    await send({ type: 'settings.personal', key: 'autoRefreshProposedPdf', value: false });
+    expect(ui.updates).toEqual([
+      { key: 'authorName', value: 'Reviewer A', target: 1 },
+      { key: 'autoRefreshProposedPdf', value: false, target: 1 },
+    ]);
+    expect(state().personal).toMatchObject({
+      authorName: 'Reviewer A',
+      autoRefreshProposedPdf: false,
+    });
+    expect(fs.readFileSync(path.join(dir, 'palimtex', 'config.json'), 'utf8')).not.toContain(
+      'Reviewer A',
+    );
+    await send({ type: 'settings.openVsCodeSettings' });
+    expect(ui.executed).toEqual(['workbench.action.openSettings']);
+  });
+});

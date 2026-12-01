@@ -18,9 +18,79 @@ function toPosix(value: string): string {
   return value.split(path.sep).join('/');
 }
 
-type DocumentRole = 'main' | 'supplement' | 'none';
+export type DocumentRole = 'main' | 'supplement' | 'none';
 
-const ROLE_LABEL: Record<DocumentRole, string> = {
+export interface DocumentChoice {
+  role: DocumentRole;
+  latestOnly: boolean;
+  /** Why an untracked candidate was not suggested. */
+  note?: string;
+}
+
+/**
+ * Every candidate document's role and PDF history: the current settings, or suggestions for a
+ * new project (configured documents the scan did not reach are included), and the primary
+ * document (the current first main one, else the suggested one).
+ */
+export function initialDocumentChoices(
+  candidates: readonly RootCandidate[],
+  current: readonly ProjectRootConfig[],
+): { choices: Map<string, DocumentChoice>; primary?: string } {
+  const currentByPath = new Map(current.map((root) => [root.path, root]));
+  const choices = new Map<string, DocumentChoice>();
+  for (const candidate of candidates) {
+    const configured = currentByPath.get(candidate.path);
+    const suggested: DocumentRole =
+      candidate.suggestedRole === 'ignore' ? 'none' : candidate.suggestedRole;
+    choices.set(candidate.path, {
+      role: current.length > 0 ? (configured?.role ?? 'none') : suggested,
+      latestOnly: configured
+        ? configured.history === 'latest-only'
+        : candidate.suggestedHistory === 'latest-only',
+      ...(candidate.suggestedRole === 'ignore' ? { note: candidate.reason } : {}),
+    });
+  }
+  for (const root of current) {
+    if (!choices.has(root.path)) {
+      choices.set(root.path, { role: root.role, latestOnly: root.history === 'latest-only' });
+    }
+  }
+  const primary =
+    current.find((root) => root.role === 'main')?.path ??
+    candidates.find((candidate) => candidate.suggestedRole === 'main')?.path;
+  return { choices, ...(primary ? { primary } : {}) };
+}
+
+/**
+ * The project's root documents for these choices: main documents first (the primary one
+ * leading), then supplements; connected `.bib` files are kept. Undefined without a main one.
+ */
+export function rootsFromChoices(
+  choices: ReadonlyMap<string, DocumentChoice>,
+  current: readonly ProjectRootConfig[],
+  primary?: string,
+): ProjectRootConfig[] | undefined {
+  const bibByPath = new Map(current.map((root) => [root.path, root.bib]));
+  const withRole = (role: DocumentRole) =>
+    [...choices].filter(([, choice]) => choice.role === role).map(([rel]) => rel);
+  const mains = withRole('main').sort((a, b) => Number(b === primary) - Number(a === primary));
+  if (mains.length === 0) return undefined;
+  const toRoot = (rel: string, role: 'main' | 'supplement'): ProjectRootConfig => {
+    const bib = bibByPath.get(rel);
+    return {
+      path: rel,
+      role,
+      ...(choices.get(rel)!.latestOnly ? { history: 'latest-only' as const } : {}),
+      ...(bib ? { bib } : {}),
+    };
+  };
+  return [
+    ...mains.map((rel) => toRoot(rel, 'main')),
+    ...withRole('supplement').map((rel) => toRoot(rel, 'supplement')),
+  ];
+}
+
+export const ROLE_LABEL: Record<DocumentRole, string> = {
   main: 'Main',
   supplement: 'Supplementary',
   none: 'Not tracked',
@@ -48,29 +118,7 @@ export async function pickProjectRoots(
   current: readonly ProjectRootConfig[] = [],
 ): Promise<ProjectRootConfig[] | undefined> {
   if (candidates.length === 0) return undefined;
-  const currentByPath = new Map(current.map((root) => [root.path, root]));
-  const docs = new Map<string, { role: DocumentRole; latestOnly: boolean; note?: string }>();
-  for (const candidate of candidates) {
-    const configured = currentByPath.get(candidate.path);
-    const suggested: DocumentRole =
-      candidate.suggestedRole === 'ignore' ? 'none' : candidate.suggestedRole;
-    docs.set(candidate.path, {
-      role: current.length > 0 ? (configured?.role ?? 'none') : suggested,
-      latestOnly: configured
-        ? configured.history === 'latest-only'
-        : candidate.suggestedHistory === 'latest-only',
-      ...(candidate.suggestedRole === 'ignore' ? { note: candidate.reason } : {}),
-    });
-  }
-  // A configured document the scan did not reach stays in the list.
-  for (const root of current) {
-    if (!docs.has(root.path)) {
-      docs.set(root.path, { role: root.role, latestOnly: root.history === 'latest-only' });
-    }
-  }
-  const primary =
-    current.find((root) => root.role === 'main')?.path ??
-    candidates.find((candidate) => candidate.suggestedRole === 'main')?.path;
+  const { choices: docs, primary } = initialDocumentChoices(candidates, current);
 
   const title = `PalimTeX: Main and Supplementary Documents (${path.basename(projectRoot)})`;
   const pick = vscode.window.createQuickPick<DocumentRow>();
@@ -141,23 +189,6 @@ export async function pickProjectRoots(
     if (current) pick.activeItems = [current];
   };
 
-  const result = (): ProjectRootConfig[] => {
-    const toRoot = (rel: string, role: 'main' | 'supplement'): ProjectRootConfig => {
-      const bib = currentByPath.get(rel)?.bib;
-      return {
-        path: rel,
-        role,
-        ...(docs.get(rel)!.latestOnly ? { history: 'latest-only' as const } : {}),
-        ...(bib ? { bib } : {}),
-      };
-    };
-    const mains = withRole('main').sort((a, b) => Number(b === primary) - Number(a === primary));
-    return [
-      ...mains.map((rel) => toRoot(rel, 'main')),
-      ...withRole('supplement').map((rel) => toRoot(rel, 'supplement')),
-    ];
-  };
-
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value: ProjectRootConfig[] | undefined) => {
@@ -175,7 +206,8 @@ export async function pickProjectRoots(
         if (row.toggleLatest) doc.latestOnly = !doc.latestOnly;
         showDocuments();
       } else if (row.save) {
-        if (withRole('main').length > 0) finish(result());
+        const roots = rootsFromChoices(docs, current, primary);
+        if (roots) finish(roots);
       } else if (row.rel) {
         showRoles(row.rel);
       }

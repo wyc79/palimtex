@@ -187,7 +187,8 @@ function shortNamespaceForActor(actor: EventActor): string {
   return clean || actor.kind;
 }
 
-function resolveHistoryMode(root: string, explicitMode?: HistoryMode): HistoryMode {
+/** The history storage a project uses: its config, else what is on disk. */
+export function resolveHistoryMode(root: string, explicitMode?: HistoryMode): HistoryMode {
   if (explicitMode) return explicitMode;
   const configPath = path.join(root, 'palimtex', 'config.json');
   if (fs.existsSync(configPath)) {

@@ -19,7 +19,7 @@ Rules for this suite:
 | CLI scenarios | `npm run check` (`packages/cli/test/known-failures.test.ts`) | The built `palimtex` binary on copies of the fixture |
 | Core scenarios | `npm run check` (`packages/core/test/known-failures.test.ts`) | Rendering, verify and redline on the fixture, with online-only placeholder copies simulated |
 | Extension scenarios | `npm run check` (`packages/extension/test/known-failures.test.ts`) | The PDF View host with the real event tailer, setup, and bulk actions (VS Code API faked in `test/support/vscode-pdf-host.ts`) |
-| Browser scenarios | `npm run build && npm run test:webview` | The bundled PDF View and Document View in headless Chrome (`scripts/webview-scenarios/`), driven by mouse, keyboard and wheel events against a generated PDF (43 scenarios) |
+| Browser scenarios | `npm run build && npm run test:webview` | The bundled PDF View, Document View and Settings page in headless Chrome (`scripts/webview-scenarios/`), driven by mouse, keyboard and wheel events against a generated PDF (47 scenarios) |
 
 The browser scenarios need Chrome, or `CHROME_PATH` set to one. Without it they are skipped.
 
