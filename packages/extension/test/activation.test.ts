@@ -165,6 +165,8 @@ describe('extension initialization boundary', () => {
     const root = makeWorkspace();
     const pdfPath = path.join(root, 'main.pdf');
     fs.writeFileSync(pdfPath, '%PDF-1.4\n%%EOF\n', 'utf8');
+    // A compiled output (it has SyncTeX data) belongs to a project, so it asks for setup.
+    fs.writeFileSync(path.join(root, 'main.synctex.gz'), 'synctex', 'utf8');
     let gateCalls = 0;
     const manager = new PalimtexPdfViewManager(makeContext(root), {
       ensureInitialized: async () => {

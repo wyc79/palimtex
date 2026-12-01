@@ -27,7 +27,14 @@ import {
   captureSession,
   checkUnsavedBuffers,
   completeRound,
+  PdfNotesError,
+  addNativePdfNote,
   connectBibliographyFiles,
+  deleteNativePdfNote,
+  editNativePdfNote,
+  listNativePdfNotes,
+  replyNativePdfNote,
+  resolveNativePdfNote,
   consolidateNestedPalimtex,
   describeAnchorLocation,
   listProjectRoots,
@@ -264,6 +271,9 @@ function mapError(err: unknown): { code: string; message: string; exitCode: Exit
     err instanceof EventLogError
   ) {
     return { code: err.code, message: err.message, exitCode: err.exitCode };
+  }
+  if (err instanceof PdfNotesError) {
+    return { code: err.code, message: err.message, exitCode: EXIT_CODES.VALIDATION };
   }
   return {
     code: 'UNEXPECTED_ERROR',
@@ -1271,6 +1281,117 @@ export function createProgram(): Command {
 
   // 13. pdf
   const pdfCmd = program.command('pdf').description('PDF annotation import and inspection');
+  pdfCmd
+    .command('notes <pdf>')
+    .description(
+      'Read or write comments stored in a PDF itself (highlights and sticky notes that Acrobat, Foxit and Preview show); needs no PalimTeX project',
+    )
+    .option('--add', 'Add a comment (with --page, --rect, --body)')
+    .option('--reply <id>', 'Reply to a comment (with --body)')
+    .option('--edit <id>', "Replace a comment's text (with --body)")
+    .option('--resolve <id>', 'Mark a comment resolved')
+    .option('--reopen <id>', 'Mark a resolved comment open again')
+    .option('--delete <id>', 'Delete a comment and its replies')
+    .option('--page <n>', 'Page for --add')
+    .option(
+      '--rect <x,y,w,h>',
+      'Box in top-left PDF points for --add (repeatable for multi-line highlights)',
+      collectValues,
+      [] as string[],
+    )
+    .option('--kind <kind>', 'highlight | note (for --add)', 'note')
+    .option('--quote <text>', 'Quoted text to store with --add')
+    .option('--body <text>', 'Comment text')
+    .option('--author <name>', 'Author name', 'agent')
+    .option('--expect-sha <hash>', 'Refuse to write unless the PDF still has this SHA-256')
+    .option('--backup-root <dir>', 'Root folder for the backup when the PDF is not in a project')
+    .action(
+      (
+        pdf: string,
+        opts: {
+          add?: boolean;
+          reply?: string;
+          edit?: string;
+          resolve?: string;
+          reopen?: string;
+          delete?: string;
+          page?: string;
+          rect: string[];
+          kind: string;
+          quote?: string;
+          body?: string;
+          author: string;
+          expectSha?: string;
+          backupRoot?: string;
+        },
+      ) =>
+        runAsyncAction(async () => {
+          const pdfPath = path.resolve(pdf);
+          if (!fs.existsSync(pdfPath)) throw new CliError('PDF_NOT_FOUND', `PDF not found: ${pdf}`);
+          const write = {
+            ...(opts.expectSha ? { expectedSha256: opts.expectSha } : {}),
+            ...(opts.backupRoot ? { workspaceRoot: path.resolve(opts.backupRoot) } : {}),
+          };
+          const needBody = () => {
+            if (!opts.body?.trim())
+              throw new CliError('MISSING_BODY', 'Pass --body with the comment text.');
+            return opts.body.trim();
+          };
+          let changed: Record<string, unknown> | undefined;
+          if (opts.add) {
+            const page = Number(opts.page);
+            if (!Number.isInteger(page) || page < 1)
+              throw new CliError('INVALID_PAGE', 'Pass --page <n>.');
+            const rects = opts.rect.map((value) => {
+              const [x, y, w, h] = value.split(',').map(Number);
+              if ([x, y, w, h].some((n) => n === undefined || Number.isNaN(n))) {
+                throw new CliError('INVALID_RECT', `Invalid --rect "${value}"; use x,y,w,h.`);
+              }
+              return { x: x!, y: y!, w: w!, h: h! };
+            });
+            if (rects.length === 0)
+              throw new CliError('INVALID_RECT', 'Pass at least one --rect x,y,w,h.');
+            if (opts.kind !== 'highlight' && opts.kind !== 'note') {
+              throw new CliError(
+                'INVALID_KIND',
+                `Invalid --kind "${opts.kind}"; use highlight or note.`,
+              );
+            }
+            changed = await addNativePdfNote(
+              pdfPath,
+              {
+                page,
+                rects,
+                kind: opts.kind,
+                contents: needBody(),
+                author: opts.author,
+                ...(opts.quote ? { quote: opts.quote } : {}),
+              },
+              write,
+            );
+          } else if (opts.reply) {
+            changed = await replyNativePdfNote(
+              pdfPath,
+              opts.reply,
+              { contents: needBody(), author: opts.author },
+              write,
+            );
+          } else if (opts.edit) {
+            changed = await editNativePdfNote(pdfPath, opts.edit, { contents: needBody() }, write);
+          } else if (opts.resolve || opts.reopen) {
+            changed = await resolveNativePdfNote(
+              pdfPath,
+              (opts.resolve ?? opts.reopen)!,
+              { author: opts.author, resolved: Boolean(opts.resolve) },
+              write,
+            );
+          } else if (opts.delete) {
+            changed = await deleteNativePdfNote(pdfPath, opts.delete, write);
+          }
+          const listed = await listNativePdfNotes(pdfPath);
+          return { pdf: pdfPath, ...(changed ? { changed } : {}), ...listed };
+        }),
+    );
   pdfCmd
     .command('import-annotations <annotatedPdf>')
     .description(

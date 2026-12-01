@@ -23,7 +23,7 @@ Every cause below was checked against the code on `main` at `d30f55b`, and P4 al
 | D | Session capture | P9, P3, P11 (P10 in B) | M | **Done** (`m5/session-capture`). |
 | E | Figures in Document View | P1, P2, #1 | M | **Done** (`m5/docview-figures`). |
 | F | Precise PDF ↔ source mapping | #4, #5, #6, P4 (webview side) | M–L | **Done** (`m5/pdf-precision`). |
-| H | Comment on any PDF, saved in the PDF | #11 | L | New mode for reading papers. It needs design decisions first (see H). |
+| H | Comment on any PDF, saved in the PDF | #11 | L | **Done** (`m5/pdf-reader-mode`). |
 
 ## A. Stop the Proposed rebuild loop
 
@@ -302,6 +302,21 @@ The rest of C builds on M1, which needs a roots list in the config. Today the co
     - The **Doc View** and **Source** buttons stay for jumping across views.
 
 ## H. Comment on any PDF, saved in the PDF itself
+
+**Done** (`m5/pdf-reader-mode`), with the safe defaults:
+
+- **Core:** `core/src/pdf/native-notes.ts` lists, adds (highlight or sticky note), replies (`/IRT`), edits, resolves (review-state reply) and deletes standard annotations. The quote is stored under a custom `/PTXQuote` key.
+- **Every write:**
+  - checks the hash the file had when it was read (`PDF_CHANGED`);
+  - refuses signed PDFs (`PDF_SIGNED`);
+  - saves through pdf-lib and writes atomically.
+- **Backups:** one per PDF, replaced on each save. Inside a project they go under `palimtex/state/pdf-backups/` (gitignored); otherwise in `.palimtex-pdf-backups/` at the workspace root, or next to the PDF from the CLI.
+- **Reader mode:**
+  - A PDF with no SyncTeX and no recorded build opens without project setup. Its notes appear as comment cards.
+  - Comment actions write into the file. The replacement section, mode buttons and locate items are hidden.
+  - A file changed on disk prompts **Reload** instead of overwriting.
+- **CLI:** `palimtex pdf notes <file.pdf>` (list, `--add`, `--reply`, `--edit`, `--resolve`, `--reopen`, `--delete`, `--expect-sha`), documented in the skill.
+- **Not done:** older PalimTeX project comments made on untracked PDFs before reader mode stay in the project history (sidebar and `comments list`). They are not copied into the PDF.
 
 - **#11. Annotate PDFs that PalimTeX doesn't track** (L), for example papers you're reading or PDFs rendered elsewhere. Comments are saved as standard PDF annotations that Acrobat, Foxit and Preview can show, and the agent can still read them.
 - **Today:**

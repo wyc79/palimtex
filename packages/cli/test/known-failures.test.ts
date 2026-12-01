@@ -674,3 +674,201 @@ describe('KF-P11 "Every captured revision gets the same batch-level explanation"
     ).toBe(0);
   });
 });
+
+describe('KF-#11 "comment on any pdf and save comment natively to pdf … and the agent can still see it"', () => {
+  async function readingPdf(dir: string, opts: { signed?: boolean; foreignNote?: boolean } = {}) {
+    const { PDFDocument, PDFName, PDFString, StandardFonts } = await import('pdf-lib');
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const page = doc.addPage([612, 792]);
+    page.drawText('A paper being read, with a key claim worth checking.', {
+      x: 72,
+      y: 700,
+      size: 10,
+      font,
+    });
+    if (opts.foreignNote) {
+      // A sticky note made in another reader app (no PalimTeX id).
+      const note = doc.context.register(
+        doc.context.obj({
+          Type: 'Annot',
+          Subtype: 'Text',
+          Rect: [300, 500, 320, 520],
+          Contents: PDFString.of('Where does this number come from?'),
+          T: PDFString.of('Colleague'),
+        }),
+      );
+      page.node.addAnnot(note);
+    }
+    if (opts.signed) {
+      doc.catalog.set(PDFName.of('AcroForm'), doc.context.obj({ Fields: [], SigFlags: 3 }));
+    }
+    const file = path.join(dir, 'paper.pdf');
+    fs.writeFileSync(file, await doc.save());
+    return file;
+  }
+  function looseDir(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-reading-'));
+    tempDirs.push(dir);
+    return dir;
+  }
+  type Notes = {
+    sha256: string;
+    notes: Array<{
+      id: string;
+      kind: string;
+      contents: string;
+      author?: string;
+      quote?: string;
+      resolved: boolean;
+      replies: Array<{ contents: string }>;
+    }>;
+  };
+
+  it('v1: an agent adds, reads, replies to and resolves comments in a PDF outside any project', async () => {
+    const dir = looseDir();
+    const pdf = await readingPdf(dir);
+    const added = data<Notes & { changed: { id: string } }>(
+      cli(
+        dir,
+        'pdf',
+        'notes',
+        pdf,
+        '--add',
+        '--page',
+        '1',
+        '--rect',
+        '72,82,300,12',
+        '--kind',
+        'highlight',
+        '--quote',
+        'a key claim',
+        '--body',
+        'Is this claim supported?',
+        '--author',
+        'agent',
+      ),
+    );
+    const id = added.changed.id;
+    data(cli(dir, 'pdf', 'notes', pdf, '--reply', id, '--body', 'Yes: see the second table.'));
+    const listed = data<Notes>(
+      cli(dir, 'pdf', 'notes', pdf, '--resolve', id, '--author', 'reader'),
+    );
+    expect(listed.notes).toEqual([
+      expect.objectContaining({
+        id,
+        kind: 'highlight',
+        contents: 'Is this claim supported?',
+        quote: 'a key claim',
+        resolved: true,
+        replies: [expect.objectContaining({ contents: 'Yes: see the second table.' })],
+      }),
+    ]);
+    expect(fs.existsSync(path.join(dir, 'palimtex'))).toBe(false);
+  });
+
+  it('v2: notes made in another reader app are listed and can be answered', async () => {
+    const dir = looseDir();
+    const pdf = await readingPdf(dir, { foreignNote: true });
+    const [note] = data<Notes>(cli(dir, 'pdf', 'notes', pdf)).notes;
+    expect(note).toMatchObject({
+      kind: 'note',
+      contents: 'Where does this number come from?',
+      author: 'Colleague',
+    });
+    const answered = data<Notes>(
+      cli(dir, 'pdf', 'notes', pdf, '--reply', note!.id, '--body', 'From the appendix.'),
+    );
+    expect(answered.notes[0]!.replies.map((r) => r.contents)).toEqual(['From the appendix.']);
+  });
+
+  it('v3: a PDF changed since it was read is not overwritten', async () => {
+    const dir = looseDir();
+    const pdf = await readingPdf(dir);
+    const { sha256: before } = data<Notes>(cli(dir, 'pdf', 'notes', pdf));
+    fs.appendFileSync(pdf, '\n% saved by another app\n');
+    const onDisk = fs.readFileSync(pdf);
+    const res = cli(
+      dir,
+      'pdf',
+      'notes',
+      pdf,
+      '--add',
+      '--page',
+      '1',
+      '--rect',
+      '1,1,12,12',
+      '--body',
+      'x',
+      '--expect-sha',
+      before,
+    );
+    expect(res.json.error?.code).toBe('PDF_CHANGED');
+    expect(fs.readFileSync(pdf).equals(onDisk)).toBe(true);
+  });
+
+  it('v4: a signed PDF is left unchanged', async () => {
+    const dir = looseDir();
+    const pdf = await readingPdf(dir, { signed: true });
+    const before = fs.readFileSync(pdf);
+    const res = cli(
+      dir,
+      'pdf',
+      'notes',
+      pdf,
+      '--add',
+      '--page',
+      '1',
+      '--rect',
+      '1,1,12,12',
+      '--body',
+      'x',
+    );
+    expect(res.json.error?.code).toBe('PDF_SIGNED');
+    expect(fs.readFileSync(pdf).equals(before)).toBe(true);
+  });
+
+  it('v5: one backup per PDF: next to it outside a project, in palimtex/ storage inside one', async () => {
+    const dir = looseDir();
+    const pdf = await readingPdf(dir);
+    for (const body of ['one', 'two']) {
+      data(
+        cli(
+          dir,
+          'pdf',
+          'notes',
+          pdf,
+          '--add',
+          '--page',
+          '1',
+          '--rect',
+          '1,1,12,12',
+          '--body',
+          body,
+        ),
+      );
+    }
+    expect(fs.readdirSync(path.join(dir, '.palimtex-pdf-backups'))).toHaveLength(1);
+
+    const proj = project({ init: true });
+    fs.mkdirSync(path.join(proj, 'reading'));
+    const inProject = await readingPdf(path.join(proj, 'reading'));
+    data(
+      cli(
+        proj,
+        'pdf',
+        'notes',
+        inProject,
+        '--add',
+        '--page',
+        '1',
+        '--rect',
+        '1,1,12,12',
+        '--body',
+        'x',
+      ),
+    );
+    expect(fs.readdirSync(path.join(proj, 'palimtex', 'state', 'pdf-backups'))).toHaveLength(1);
+    expect(fs.existsSync(path.join(proj, 'reading', '.palimtex-pdf-backups'))).toBe(false);
+  });
+});

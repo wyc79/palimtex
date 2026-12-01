@@ -171,7 +171,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   toolbar.className = 'ptx-pdf-toolbar';
 
   const modeGroup = document.createElement('div');
-  modeGroup.className = 'ptx-pdf-group';
+  modeGroup.className = 'ptx-pdf-group ptx-source-only';
   const modeButtons = new Map<PdfMode, HTMLButtonElement>();
   for (const [m, label] of [
     ['canonical', 'Original'],
@@ -347,7 +347,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   popCommentActions.append(popHighlightBtn, popDictateBtn, popCancel, popSubmit);
 
   const popReplaceSection = document.createElement('div');
-  popReplaceSection.className = 'ptx-pdf-popover-section';
+  popReplaceSection.className = 'ptx-pdf-popover-section ptx-source-only';
   const popReplaceHead = document.createElement('div');
   popReplaceHead.className = 'ptx-pdf-popover-section-head';
   const popReplaceTitle = document.createElement('strong');
@@ -411,8 +411,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       });
     }
   };
-  addContextMenuItem('Show in Document View', () => locateFromMenu('doc'));
-  addContextMenuItem('Show in Source', () => locateFromMenu('source'));
+  // Source-only controls are hidden in reader mode (PDFs PalimTeX does not build, #11).
+  addContextMenuItem('Show in Document View', () => locateFromMenu('doc')).classList.add(
+    'ptx-source-only',
+  );
+  addContextMenuItem('Show in Source', () => locateFromMenu('source')).classList.add(
+    'ptx-source-only',
+  );
   addContextMenuItem('Find…', () => {
     hideContextMenu();
     transport.postMessage({ type: 'pdf.find' });
@@ -2158,6 +2163,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   ): Promise<void> {
     const gen = ++loadGeneration;
     const previousHash = currentPdfBuildHash;
+    shell.classList.toggle('ptx-reader-mode', Boolean(msg.readerMode));
     currentMode = msg.mode;
     currentOverlays = msg.overlays;
     currentComments = msg.comments;

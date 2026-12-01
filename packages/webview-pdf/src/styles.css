@@ -862,3 +862,8 @@ body,
 .ptx-pdf-page-wrap .textLayer.selecting .endOfContent {
   top: 0;
 }
+
+/* Reader mode (#11): a PDF PalimTeX does not build has no source, modes or suggestions. */
+.ptx-reader-mode .ptx-source-only {
+  display: none !important;
+}

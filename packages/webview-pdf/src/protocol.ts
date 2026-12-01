@@ -75,6 +75,8 @@ export type PdfHostToWebviewMessage =
       availableModes: PdfMode[];
       /** Tooltip for a disabled Redline button (no pending changes). */
       redlineDisabledReason?: string;
+      /** A PDF PalimTeX does not build: comments are saved in the PDF; no source actions. */
+      readerMode?: boolean;
       pdfBuildHash?: string;
       title: string;
       isRedline: boolean;
@@ -96,6 +98,8 @@ export type PdfHostToWebviewMessage =
       mode?: PdfMode;
       availableModes?: PdfMode[];
       redlineDisabledReason?: string;
+      /** A PDF PalimTeX does not build: comments are saved in the PDF; no source actions. */
+      readerMode?: boolean;
       pdfBuildHash?: string;
       compileStatus?: string;
       nonFatalError?: string;

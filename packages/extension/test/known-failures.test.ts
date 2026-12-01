@@ -15,8 +15,8 @@ import {
   type RenderPdfResult,
   captureSourceSnapshot,
   createComment,
-  describeAnchorLocation,
   initProject,
+  listNativePdfNotes,
   makeOp,
   proposeRevisions,
   publishPdfBuild,
@@ -275,11 +275,27 @@ describe('KF-P12–P14 "C-013 was saved as a 12×12 point / no selected text / n
   }
   const lastComment = (dir: string) => [...readCurrentState(dir).comments.values()].at(-1)!;
 
-  it('v1: a point on a PDF PalimTeX did not build keeps the file, nearby text and "untracked"', async () => {
+  // Since #11, a PDF PalimTeX did not build keeps its comments in the PDF file itself.
+  async function exportedPdf(dir: string): Promise<string> {
+    const { PDFDocument, StandardFonts } = await import('pdf-lib');
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    for (let i = 0; i < 2; i += 1) {
+      doc
+        .addPage([612, 792])
+        .drawText(`Page ${i + 1} of an exported appendix.`, { x: 72, y: 700, size: 10, font });
+    }
+    fs.mkdirSync(path.join(dir, 'exports'), { recursive: true });
+    const file = path.join(dir, 'exports', 'appendix.pdf');
+    fs.writeFileSync(file, await doc.save());
+    return file;
+  }
+
+  it('v1: a point on a PDF PalimTeX did not build is saved in that PDF with its nearby text', async () => {
     const dir = project();
-    fs.mkdirSync(path.join(dir, 'exports'));
-    fs.writeFileSync(path.join(dir, 'exports', 'appendix.pdf'), '%PDF-1.4\n% elsewhere\n%%EOF\n');
+    const pdf = await exportedPdf(dir);
     const panel = await openFromExplorer(dir, 'exports/appendix.pdf');
+    await panel.send({ type: 'pdf.ready' });
     await panel.send({
       type: 'pdf.createComment',
       page: 2,
@@ -290,24 +306,22 @@ describe('KF-P12–P14 "C-013 was saved as a 12×12 point / no selected text / n
       nearbyText: 'Figure 2. Error rate by shift.',
       body: 'Axis labels are too small.',
     });
-    expect(describeAnchorLocation(lastComment(dir).anchor)).toMatchObject({
-      reliability: 'pdf_only',
-      confidence: 0,
-      pdf: {
-        relPath: 'exports/appendix.pdf',
-        page: 2,
-        kind: 'point',
-        nearbyText: 'Figure 2. Error rate by shift.',
-        buildAssociation: 'untracked',
-      },
+    const { notes } = await listNativePdfNotes(pdf);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatchObject({
+      page: 2,
+      kind: 'note',
+      contents: 'Axis labels are too small.',
+      quote: 'Figure 2. Error rate by shift.',
     });
+    expect([...readCurrentState(dir).comments.values()]).toEqual([]);
   });
 
   it('v2: a box drawn over a figure is saved as a box with its size, not a point', async () => {
     const dir = project();
-    fs.mkdirSync(path.join(dir, 'exports'));
-    fs.writeFileSync(path.join(dir, 'exports', 'appendix.pdf'), '%PDF-1.4\n% elsewhere\n%%EOF\n');
+    const pdf = await exportedPdf(dir);
     const panel = await openFromExplorer(dir, 'exports/appendix.pdf');
+    await panel.send({ type: 'pdf.ready' });
     await panel.send({
       type: 'pdf.createComment',
       page: 1,
@@ -316,8 +330,9 @@ describe('KF-P12–P14 "C-013 was saved as a 12×12 point / no selected text / n
       nearbyText: 'Figure 1. Assembly time per station.',
       body: 'Regenerate this figure.',
     });
-    const location = describeAnchorLocation(lastComment(dir).anchor);
-    expect(location.pdf).toMatchObject({ kind: 'region', rects: [{ w: 300, h: 200 }] });
+    const { notes } = await listNativePdfNotes(pdf);
+    expect(notes[0]).toMatchObject({ kind: 'highlight' });
+    expect(notes[0]!.rects[0]).toMatchObject({ x: 150, y: 170, w: 300, h: 200 });
   });
 
   it("v3: the render folder's latest copy opened from the Explorer is matched to its build", async () => {

@@ -16,6 +16,13 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
   - Every listed or fetched comment carries a computed `location`: `reliability` (`exact`, `mapped`, `rebased`, `ambiguous`, `pdf_only`, `orphaned`, `deleted`), `confidence` (of the source mapping), `source` (`relPath`, `from`, `to`, `quote`) when mapped, and `pdf` (`relPath` of the commented PDF, `page`, `kind` = `text`/`region`/`point`, `quote`, `nearbyText` such as a figure's legend, `buildId`, `buildAssociation` = `exact`/`hash_unique`/`untracked`/`legacy_unknown`, `rects`). Use `location.pdf.relPath` to open the right PDF; `untracked` means a PDF PalimTeX did not build.
   - `palimtex comments add --file <relPath> --quote "<unique quote>" --body "..." --author <agent> --actor-kind agent`
   - `palimtex comments reply <commentId> --body "..." [--needs-clarification] --actor-kind agent --author <agent>`
+- **Comments saved inside a PDF (reader mode, works without a project):**
+  - PDFs PalimTeX did not build (papers being read, PDFs rendered elsewhere) keep their comments in the PDF itself as standard highlights and sticky notes.
+  - `palimtex pdf notes <file.pdf>` lists `notes`. Each has `id`, `page`, `kind`, `contents`, `author`, `quote`, `rects` (top-left PDF points), `replies` and `resolved`. The listing also returns the file's `sha256`.
+  - Answer with `palimtex pdf notes <file.pdf> --reply <id> --body "..." --author <agent>`.
+  - Other actions: `--add --page <n> --rect x,y,w,h [--kind highlight|note] [--quote "..."] --body "..."`, `--edit <id> --body`, `--resolve <id>`, `--reopen <id>`, `--delete <id>`.
+  - Pass `--expect-sha <sha256>` from your last listing so a file changed by another app is never overwritten (`PDF_CHANGED`). Signed PDFs are refused (`PDF_SIGNED`).
+  - Each save keeps one backup of the previous file.
 - **History & Progressive Context:**
   - `palimtex history search "<query>"` (includes rejected revisions by default; pass `--no-rejected` to exclude them)
   - `palimtex history get <id>`
