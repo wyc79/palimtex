@@ -201,3 +201,33 @@ describe('Unified Review Sidebar snapshot model (T3.5)', () => {
     expect(afterReopen.openComments.some((c) => c.commentId === cSup.commentId)).toBe(true);
   });
 });
+
+describe('sidebar cards for captured figures (P3)', () => {
+  it('names the figure files on a card and says they are accepted with their group', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-assets-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const agent = { kind: 'agent' as const, name: 'agent' };
+    const { session, stagingDir } = startSession(dir, agent, {
+      name: 'figures',
+      staging: 'project',
+    });
+    fs.copyFileSync(
+      path.join(dir, 'figures', 'results.png'),
+      path.join(stagingDir, 'figures', 'extra_panel.png'),
+    );
+    fs.appendFileSync(path.join(stagingDir, 'sections', 'results.tex'), '\nOne more line.\n');
+    captureSession(dir, agent, session.sessionId);
+
+    const revisions = buildSidebarSnapshot(dir).pendingBatches.flatMap((b) => b.revisions);
+    const assetCard = revisions.find((r) => r.assetFiles?.length);
+    expect(assetCard?.assetFiles).toEqual([
+      { relPath: 'figures/extra_panel.png', kind: 'import_new' },
+    ]);
+    expect(assetCard?.groupId).toBeDefined();
+    expect(revisions.find((r) => r.relPath === 'sections/results.tex')?.groupId).toBe(
+      assetCard?.groupId,
+    );
+  });
+});

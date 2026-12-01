@@ -1,9 +1,11 @@
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { diffLines } from 'diff';
 import { type EventActor, type EventDraft, nextId, transact } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import { discoverRootTex } from '../project/index.js';
+import { isBackupLikeDir, listProjectRoots } from '../project/roots.js';
 import {
   type AssetOp,
   type Revision,
@@ -42,6 +44,11 @@ export interface SessionBaseline {
 export interface StartSessionOptions {
   name?: string;
   instruction?: string;
+  /**
+   * Where the editable copy lives: inside the project (`palimtex/staging/sessions/`) or the
+   * system temp folder. Default: temp for cloud-synced projects, else the project.
+   */
+  staging?: 'project' | 'temp';
 }
 
 export interface StartSessionResult {
@@ -68,6 +75,8 @@ export interface CaptureSessionOptions {
   roundId?: string;
   /** Comments this capture answers; every captured revision links to them. */
   commentIds?: string[];
+  /** Per-file explanation and comment links (project-relative path → note). */
+  notes?: Record<string, { explanation?: string; commentIds?: string[] }>;
 }
 
 export interface CaptureSessionResult {
@@ -160,6 +169,50 @@ function copyFileCoW(src: string, dst: string, binary: boolean): void {
   fs.copyFileSync(src, dst);
 }
 
+const CLOUD_PATH_RE =
+  /\/Library\/CloudStorage\/|\/(Google ?Drive|GoogleDrive[^/]*|Dropbox[^/]*|OneDrive[^/]*|iCloud Drive|Box|Box Sync)\/|\/Mobile Documents\/com~apple~CloudDocs\//i;
+
+/** Cloud-synced projects stage in the system temp folder so the copy is not uploaded. */
+export function defaultStagingLocation(absRoot: string): 'project' | 'temp' {
+  return CLOUD_PATH_RE.test(`${toPosix(path.resolve(absRoot))}/`) ? 'temp' : 'project';
+}
+
+/** The root documents' folders (whole project when a root sits at the top) and root PDFs. */
+function sessionScope(absRoot: string): NonNullable<SessionRecord['scope']> {
+  let roots: string[] = [];
+  try {
+    roots = listProjectRoots(absRoot).map((root) => root.path);
+  } catch {
+    roots = [];
+  }
+  const dirs = [...new Set(roots.map((root) => path.posix.dirname(root)))];
+  const topDirs =
+    dirs.length === 0 || dirs.includes('.')
+      ? ['.']
+      : dirs.filter((dir) => !dirs.some((other) => other !== dir && dir.startsWith(`${other}/`)));
+  return {
+    dirs: topDirs.sort(),
+    rootPdfs: roots.map((root) => root.replace(/\.tex$/i, '.pdf')).sort(),
+  };
+}
+
+function sessionPaths(
+  absRoot: string,
+  sessionId: string,
+  session?: Pick<SessionRecord, 'stagingAbsDir'>,
+): { stagingDir: string; baselinePath: string } {
+  if (session?.stagingAbsDir) {
+    return {
+      stagingDir: session.stagingAbsDir,
+      baselinePath: `${session.stagingAbsDir}.baseline.json`,
+    };
+  }
+  return {
+    stagingDir: sessionDirPath(absRoot, sessionId),
+    baselinePath: baselineFilePath(absRoot, sessionId),
+  };
+}
+
 function baselineFilePath(root: string, sessionId: string): string {
   return path.join(root, 'palimtex', 'staging', 'sessions', `${sessionId}.baseline.json`);
 }
@@ -168,36 +221,49 @@ function sessionDirPath(root: string, sessionId: string): string {
   return path.join(root, 'palimtex', 'staging', 'sessions', sessionId);
 }
 
-function collectFiles(baseDir: string, rootPdfName: string | null, isRootTree: boolean): string[] {
+function collectFiles(
+  baseDir: string,
+  rootPdfName: string | null,
+  isRootTree: boolean,
+  scope?: SessionRecord['scope'],
+): string[] {
   const results: string[] = [];
+  const rootPdfs = new Set(scope?.rootPdfs ?? []);
 
   function walk(absDir: string, relPrefix: string): void {
+    if (!fs.existsSync(absDir)) return;
     const entries = fs
       .readdirSync(absDir, { withFileTypes: true })
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-      if (isRootTree && relPrefix === '' && SKIP_TOP_LEVEL.has(entry.name)) {
+      if (relPrefix === '' && (isRootTree || scope) && SKIP_TOP_LEVEL.has(entry.name)) {
         continue;
       }
       if (entry.isDirectory()) {
         if (SKIP_DIR_NAMES.has(entry.name)) continue;
+        // Scoped sessions leave backups and archived copies out of the editable copy.
+        if (scope && isBackupLikeDir(rel)) continue;
         walk(path.join(absDir, entry.name), rel);
       } else if (entry.isFile()) {
-        if (isIgnoredArtifact(rel, rootPdfName)) continue;
+        if (isIgnoredArtifact(rel, rootPdfName) || rootPdfs.has(rel)) continue;
         results.push(rel);
       }
     }
   }
 
-  if (fs.existsSync(baseDir)) {
-    walk(baseDir, '');
+  for (const dir of scope?.dirs ?? ['.']) {
+    walk(dir === '.' ? baseDir : path.join(baseDir, dir), dir === '.' ? '' : dir);
   }
   return results;
 }
 
-function buildBaselineFromDir(baseDir: string, rootPdfName: string | null): SessionBaseline {
-  const relFiles = collectFiles(baseDir, rootPdfName, false);
+function buildBaselineFromDir(
+  baseDir: string,
+  rootPdfName: string | null,
+  scope?: SessionRecord['scope'],
+): SessionBaseline {
+  const relFiles = collectFiles(baseDir, rootPdfName, false, scope);
   const manifest: Record<string, SessionFileEntry> = {};
   const textSnapshots: Record<string, string> = {};
 
@@ -230,7 +296,10 @@ export function startSession(
 ): StartSessionResult {
   const absRoot = path.resolve(root);
   const rootPdfName = getRootPdfName(absRoot);
-  const filesToCopy = collectFiles(absRoot, rootPdfName, true);
+  // Copy only what the documents use (P9): their folders, without backups.
+  const scope = sessionScope(absRoot);
+  const filesToCopy = collectFiles(absRoot, rootPdfName, true, scope);
+  const location = opts.staging ?? defaultStagingLocation(absRoot);
 
   let createdSession!: SessionRecord;
   let stagingDir!: string;
@@ -238,7 +307,17 @@ export function startSession(
 
   transact(root, actor, (state) => {
     const sessionId = nextId(state, 'session');
-    stagingDir = sessionDirPath(absRoot, sessionId);
+    const tempDir =
+      location === 'temp'
+        ? path.join(os.tmpdir(), 'palimtex-sessions', sha256(absRoot).slice(0, 16), sessionId)
+        : undefined;
+    const paths = sessionPaths(
+      absRoot,
+      sessionId,
+      tempDir ? { stagingAbsDir: tempDir } : undefined,
+    );
+    stagingDir = paths.stagingDir;
+    fs.rmSync(stagingDir, { recursive: true, force: true });
     fs.mkdirSync(stagingDir, { recursive: true });
 
     const manifest: Record<string, SessionFileEntry> = {};
@@ -263,7 +342,7 @@ export function startSession(
     }
 
     const baseline: SessionBaseline = { manifest, textSnapshots };
-    fs.writeFileSync(baselineFilePath(absRoot, sessionId), JSON.stringify(baseline), 'utf8');
+    fs.writeFileSync(paths.baselinePath, JSON.stringify(baseline), 'utf8');
 
     const at = new Date().toISOString();
     createdSession = {
@@ -271,6 +350,8 @@ export function startSession(
       name: opts.name ?? sessionId,
       instruction: opts.instruction,
       stagingRelDir: toPosix(path.relative(absRoot, stagingDir)),
+      ...(tempDir ? { stagingAbsDir: tempDir } : {}),
+      scope,
       status: 'active',
       createdAt: at,
       updatedAt: at,
@@ -307,14 +388,13 @@ export function getSessionStatus(root: string, sessionId: string): SessionStatus
     throw new SessionError('SESSION_DISCARDED', `Session ${sessionId} has been discarded.`);
   }
 
-  const basePath = baselineFilePath(absRoot, sessionId);
+  const { stagingDir, baselinePath: basePath } = sessionPaths(absRoot, sessionId, session);
   if (!fs.existsSync(basePath)) {
     throw new SessionError('SESSION_BASELINE_MISSING', `Baseline missing for session ${sessionId}`);
   }
   const baseline = JSON.parse(fs.readFileSync(basePath, 'utf8')) as SessionBaseline;
-  const stagingDir = sessionDirPath(absRoot, sessionId);
   const rootPdfName = getRootPdfName(absRoot);
-  const currentRelFiles = collectFiles(stagingDir, rootPdfName, false);
+  const currentRelFiles = collectFiles(stagingDir, rootPdfName, false, session.scope);
   const currentSet = new Set(currentRelFiles);
 
   const modifiedText: string[] = [];
@@ -399,15 +479,48 @@ function buildDiffSourceOps(oldText: string, newText: string, relPath: string): 
   return ops;
 }
 
+const INCLUDE_GRAPHICS_RE = /\\includegraphics\*?(?:\[[^\]]*\])?\{([^}]+)\}/g;
+
+/**
+ * Whether these ops include the asset: an `\includegraphics` target that names it with or
+ * without folders and extension (`figures/x`, `x` via `\graphicspath`, `x.png`), or the
+ * file name written out.
+ */
 function revisionMentionsAsset(ops: SourceOp[], assetRelPath: string): boolean {
   const fileName = path.posix.basename(assetRelPath);
-  const stem = path.posix.basename(assetRelPath, path.posix.extname(assetRelPath));
-  return ops.some(
-    (op) =>
-      op.replacement.includes(assetRelPath) ||
-      op.replacement.includes(fileName) ||
-      (stem.length > 0 && op.replacement.includes(`{${stem}}`)),
-  );
+  const assetNoExt = assetRelPath.replace(/\.[^./]+$/, '');
+  return ops.some((op) => {
+    for (const match of op.replacement.matchAll(INCLUDE_GRAPHICS_RE)) {
+      const target = path.posix
+        .normalize(match[1]!.trim().replace(/\\/g, '/'))
+        .replace(/^\.\//, '');
+      const targetNoExt = target.replace(/\.[^./]+$/, '');
+      if (assetNoExt === targetNoExt || assetNoExt.endsWith(`/${targetNoExt}`)) return true;
+    }
+    return op.replacement.includes(assetRelPath) || op.replacement.includes(fileName);
+  });
+}
+
+function quoteSnippet(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return `"${flat.length > 60 ? `${flat.slice(0, 57)}…` : flat}"`;
+}
+
+/** What one captured file's revision changes, so each card stands on its own (P11). */
+function describeFileChange(relPath: string, ops: SourceOp[], assets: AssetOp[]): string {
+  const parts = ops
+    .slice(0, 2)
+    .map((op) =>
+      op.kind === 'insert'
+        ? `added ${quoteSnippet(op.replacement)}`
+        : op.kind === 'delete'
+          ? `removed ${quoteSnippet(op.expectedOriginal)}`
+          : `replaced ${quoteSnippet(op.expectedOriginal)} with ${quoteSnippet(op.replacement)}`,
+    );
+  const more = ops.length > 2 ? `, and ${ops.length - 2} more change(s)` : '';
+  const files =
+    assets.length > 0 ? `; includes ${assets.map((a) => a.targetRelPath).join(', ')}` : '';
+  return `${relPath}: ${parts.join('; ')}${more}${files}.`;
 }
 
 /**
@@ -440,9 +553,9 @@ export function captureSession(
     throw new SessionError('NO_SESSION_CHANGES', `No changes detected in session ${sessionId}.`);
   }
 
-  const basePath = baselineFilePath(absRoot, sessionId);
+  const sessionRecord = readCurrentState(absRoot).sessions.get(sessionId)!;
+  const { stagingDir, baselinePath: basePath } = sessionPaths(absRoot, sessionId, sessionRecord);
   const baseline = JSON.parse(fs.readFileSync(basePath, 'utf8')) as SessionBaseline;
-  const stagingDir = sessionDirPath(absRoot, sessionId);
 
   const opsByFile = new Map<string, SourceOp[]>();
 
@@ -493,6 +606,20 @@ export function captureSession(
     }
   }
 
+  // Every note must name a captured file.
+  const capturedFiles = new Set([
+    ...opsByFile.keys(),
+    ...stagedAssetOps.map((a) => a.targetRelPath),
+  ]);
+  for (const notePath of Object.keys(opts.notes ?? {})) {
+    if (!capturedFiles.has(notePath)) {
+      throw new SessionError(
+        'UNKNOWN_NOTE_FILE',
+        `Note for ${notePath}, but this capture has no changes to it (captured: ${[...capturedFiles].join(', ')}).`,
+      );
+    }
+  }
+
   let capturedResult!: CaptureSessionResult;
 
   transact(absRoot, actor, (state) => {
@@ -508,11 +635,15 @@ export function captureSession(
     }
 
     const commentIds = [...new Set(opts.commentIds ?? [])];
-    for (const commentId of commentIds) {
+    const noteCommentIds = Object.values(opts.notes ?? {}).flatMap((note) => note.commentIds ?? []);
+    for (const commentId of [...commentIds, ...noteCommentIds]) {
       if (!state.comments.has(commentId)) {
         throw new ReviewError('COMMENT_NOT_FOUND', `Referenced comment not found: ${commentId}`);
       }
     }
+    const linksFor = (rel: string) => [
+      ...new Set([...commentIds, ...(opts.notes?.[rel]?.commentIds ?? [])]),
+    ];
 
     // Link incremental captures on the same file to the latest prior pending revision from this session.
     const priorPendingByFile = new Map<string, string>();
@@ -532,6 +663,11 @@ export function captureSession(
     const at = new Date().toISOString();
     const roundId = opts.roundId ?? state.activeRoundId;
 
+    // A new figure no .tex change names is probably still needed by one (e.g. through a
+    // macro): group it with this capture's .tex revisions so neither is accepted alone (P3).
+    const looseNew = unattachedAssets.filter((aop) => aop.kind === 'import_new');
+    const groupId = looseNew.length > 0 && opsByFile.size > 0 ? `GRP-${batchId}` : undefined;
+
     const revisions: Revision[] = [];
     for (const [rel, ops] of [...opsByFile.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
       const revisionId = nextId(state, 'revision');
@@ -541,14 +677,14 @@ export function captureSession(
         revisionId,
         batchId,
         roundId,
-        commentIds: [...commentIds],
+        ...(groupId ? { groupId } : {}),
+        commentIds: linksFor(rel),
         dependsOnRevisionIds: priorDep ? [priorDep] : [],
         sourceOps: ops,
         assetOps: attachedAssets,
         status: 'pending',
-        explanation:
-          opts.instruction ??
-          `Captured ${ops.length} source op(s)${attachedAssets.length ? ` and ${attachedAssets.length} asset(s)` : ''} on ${rel} from session ${sessionId}.`,
+        // The batch keeps the instruction; each card says what it changes (P11).
+        explanation: opts.notes?.[rel]?.explanation ?? describeFileChange(rel, ops, attachedAssets),
         citedHistoryIds: [],
         verificationFindings: [],
         createdAt: at,
@@ -558,16 +694,23 @@ export function captureSession(
 
     if (unattachedAssets.length > 0) {
       const revisionId = nextId(state, 'revision');
+      const names = unattachedAssets.map((aop) => aop.targetRelPath);
+      const noted = names.map((name) => opts.notes?.[name]?.explanation).find(Boolean);
       revisions.push({
         revisionId,
         batchId,
         roundId,
-        commentIds: [...commentIds],
+        ...(groupId ? { groupId } : {}),
+        commentIds: [...new Set(names.flatMap((name) => linksFor(name)))],
         dependsOnRevisionIds: [],
         sourceOps: [],
         assetOps: unattachedAssets,
         status: 'pending',
-        explanation: `Captured ${unattachedAssets.length} staged binary asset(s) from session ${sessionId}.`,
+        explanation:
+          noted ??
+          (groupId
+            ? `Figure file(s) ${names.join(', ')} from session ${sessionId}. No .tex change in this capture names them, so they are grouped with its .tex suggestions and accepted together.`
+            : `Updated figure file(s) ${names.join(', ')} from session ${sessionId}; the .tex files that include them are unchanged.`),
         citedHistoryIds: [],
         verificationFindings: [],
         createdAt: at,
@@ -621,8 +764,12 @@ export function captureSession(
 
   if (opts.incremental === true) {
     const rootPdfName = getRootPdfName(absRoot);
-    const nextBaseline = buildBaselineFromDir(stagingDir, rootPdfName);
+    const nextBaseline = buildBaselineFromDir(stagingDir, rootPdfName, sessionRecord.scope);
     fs.writeFileSync(basePath, JSON.stringify(nextBaseline), 'utf8');
+  } else {
+    // A final capture is done with the editable copy; staged figures were already copied.
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+    fs.rmSync(basePath, { force: true });
   }
 
   return capturedResult;
@@ -634,11 +781,13 @@ export function captureSession(
  */
 export function discardSession(root: string, actor: EventActor, sessionId: string): SessionRecord {
   const absRoot = path.resolve(root);
+  let record: SessionRecord | undefined;
   transact(absRoot, actor, (state) => {
     const existing = state.sessions.get(sessionId);
     if (!existing) {
       throw new SessionError('SESSION_NOT_FOUND', `Session not found: ${sessionId}`);
     }
+    record = existing;
     return [
       {
         type: 'session.discarded',
@@ -647,8 +796,9 @@ export function discardSession(root: string, actor: EventActor, sessionId: strin
     ];
   });
 
-  fs.rmSync(sessionDirPath(absRoot, sessionId), { recursive: true, force: true });
-  fs.rmSync(baselineFilePath(absRoot, sessionId), { force: true });
+  const { stagingDir, baselinePath } = sessionPaths(absRoot, sessionId, record);
+  fs.rmSync(stagingDir, { recursive: true, force: true });
+  fs.rmSync(baselinePath, { force: true });
 
   return readCurrentState(absRoot).sessions.get(sessionId)!;
 }

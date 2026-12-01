@@ -57,6 +57,9 @@ The browser scenarios need Chrome, or `CHROME_PATH` set to one. Without it they 
 | P14 | "A comment stores the PDF's hash but not its file name" | A PDF PalimTeX did not build (`untracked`). The render folder's latest copy opened from the Explorer, matched by hash to its build. | extension KF-P12–P14 v1, v3 |
 | P15 | "palimtex comments list shows no page or position for PDF comments" | Not reproduced. List by `--pdf` and `--page`. An absolute `--pdf` path. Other pages excluded. | CLI KF-P13–P16 v1–v2 |
 | P16 | "mappingConfidence: 0 / buildAssociation: legacy_unknown in one place and confidence: 1 in another" | New records use one value. An older record is normalized when read. | CLI KF-P13–P16 v4 |
+| P3 | "Session capture puts images in a separate 'Captured N staged binary asset(s)' card that doesn't say what it is or that the .tex change depends on it" | A new figure included with folders and no extension (original), as a bare name through `\graphicspath`, or as `./name.png` lands on the same card. A figure no change names is grouped, named, and pulled in when its `.tex` side is accepted. The sidebar names the figure files. | CLI KF-P3 v1–v2; `sessions.test.ts`; `sidebar.test.ts` |
+| P9 | "session start copies the whole project into palimtex/staging/ (about 5 minutes on Google Drive) and leaves the copy there after capture" | Only the documents' folder is copied, without unrelated folders or backups. `--staging temp` keeps the copy out of the project and capture removes it. Cloud-synced paths default to temp. An incremental capture keeps the copy and the final one removes it. | CLI KF-P9 v1–v3; `sessions.test.ts` |
+| P11 | "Every captured revision gets the same batch-level explanation, so no card says what that card changes" | Each card describes its own file's change and the instruction stays on the batch. A notes file sets a file's explanation and comment link. A note for an unchanged file is refused and nothing is captured. | CLI KF-P11 v1–v3; `sessions.test.ts` |
 
 ## Pending: reported, fix not landed yet
 
@@ -70,8 +73,5 @@ Each needs scenarios with variants when its fix lands. Workstream letters refer 
 | #6 | "if i marked a sub-sentence in docview, the whole paragraph will be marked in pdf view" | F |
 | P1 | "Document View keeps showing the current image while an image replacement is pending" | E |
 | P2 | "A pending figure insertion shows up in Document View as large section-heading text" | E |
-| P3 | "Session capture puts images in a separate 'Captured N staged binary asset(s)' card" | D |
 | P4 (webview) | Scroll position after a real reload | F |
-| P9 | "session start copies the whole project into palimtex/staging/ and leaves the copy there" | D |
-| P11 | "Every captured revision gets the same batch-level explanation" | D |
 | #11 | "comment on any pdf and save comment natively to pdf … if palim project is not tracking this pdf" | H |

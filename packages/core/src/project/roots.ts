@@ -36,6 +36,11 @@ const IGNORE_DIR_RE =
 const SUPPLEMENT_RE = /supp|supplement|appendix|(^|[_-])si([_.-]|$)/i;
 const MAIN_RE = /main|manuscript|paper|article/i;
 
+/** Whether a project-relative folder looks like backups or archived copies. */
+export function isBackupLikeDir(relDir: string): boolean {
+  return IGNORE_DIR_RE.test(relDir);
+}
+
 function toPosix(value: string): string {
   return value.split(path.sep).join('/');
 }

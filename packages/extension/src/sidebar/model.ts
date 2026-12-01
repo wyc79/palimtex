@@ -88,6 +88,9 @@ function toSidebarRevision(projectRoot: string, rev: Revision): SidebarRevisionI
     verificationFindings: rev.verificationFindings,
     ...(firstOp ? { relPath: firstOp.relPath, from: firstOp.from, to: firstOp.to } : {}),
     diffPreview,
+    ...(rev.assetOps.length > 0
+      ? { assetFiles: rev.assetOps.map((aop) => ({ relPath: aop.targetRelPath, kind: aop.kind })) }
+      : {}),
     ...(rev.decision?.reason ? { decisionReason: rev.decision.reason } : {}),
     ...(rev.decision?.actor ? { decisionActor: rev.decision.actor.name } : {}),
     updatedAt: rev.updatedAt,
