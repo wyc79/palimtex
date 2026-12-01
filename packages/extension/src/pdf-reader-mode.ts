@@ -1,5 +1,6 @@
 import type { Comment, NativePdfNote } from '@palimtex/core';
 import type { PdfOverlayPin } from '@palimtex/webview-pdf';
+import { todoPinFields } from './pdf-overlays.js';
 
 /**
  * Reader mode (#11): a PDF PalimTeX does not build keeps its comments in the PDF itself.
@@ -10,9 +11,15 @@ export function notesToComments(notes: readonly NativePdfNote[]): Comment[] {
     const at = note.modifiedAt ?? '';
     return {
       commentId: note.id,
-      ...(note.kind === 'highlight' && !note.contents
-        ? { annotationKind: 'highlight' as const }
-        : {}),
+      ...(note.todo
+        ? {
+            annotationKind: 'todo' as const,
+            ...(note.todo.type ? { todoType: note.todo.type } : {}),
+          }
+        : note.kind === 'highlight' && !note.contents
+          ? { annotationKind: 'highlight' as const }
+          : {}),
+      ...(note.suggestedTodoType ? { suggestedTodoType: note.suggestedTodoType } : {}),
       anchor: {
         anchorId: `PDF-${note.id}`,
         kind: 'pdf_only',
@@ -52,12 +59,16 @@ export function notesToComments(notes: readonly NativePdfNote[]): Comment[] {
 }
 
 export function notesToOverlays(notes: readonly NativePdfNote[]): PdfOverlayPin[] {
+  const comments = new Map(notesToComments(notes).map((c) => [c.commentId, c]));
   return notes
     .filter((note) => note.rects.length > 0)
     .map((note) => ({
       id: note.id,
       kind:
-        note.kind === 'highlight' && !note.contents ? ('highlight' as const) : ('comment' as const),
+        note.kind === 'highlight' && !note.contents && !note.todo
+          ? ('highlight' as const)
+          : ('comment' as const),
+      ...todoPinFields(comments.get(note.id)!),
       page: note.page,
       rects: note.rects,
       status: note.resolved ? 'resolved' : 'open',

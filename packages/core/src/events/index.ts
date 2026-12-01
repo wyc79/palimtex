@@ -31,6 +31,7 @@ export type EventType =
   | 'comment.superseded'
   | 'comment.reopened'
   | 'comment.edited'
+  | 'comment.todo_set'
   | 'comment.reanchored'
   | 'comment.pdf_document_inferred'
   | 'comment.deleted'
@@ -745,6 +746,20 @@ const REDUCERS: Record<string, Reducer> = {
       event.payload.annotationKind === 'highlight'
     ) {
       comment.annotationKind = event.payload.annotationKind;
+    }
+    comment.updatedAt = event.at;
+  },
+  // A person made the comment a to-do, or changed its type (no type clears it).
+  'comment.todo_set': (state, event) => {
+    const commentId = event.payload.commentId;
+    if (typeof commentId !== 'string') return;
+    const comment = state.comments.get(commentId);
+    if (!comment) return;
+    comment.annotationKind = 'todo';
+    if (typeof event.payload.todoType === 'string') {
+      comment.todoType = event.payload.todoType;
+    } else {
+      delete comment.todoType;
     }
     comment.updatedAt = event.at;
   },

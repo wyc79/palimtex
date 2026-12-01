@@ -7,6 +7,7 @@ import './scenarios/activation.mjs';
 import './scenarios/document-view.mjs';
 import './scenarios/render.mjs';
 import './scenarios/review.mjs';
+import './scenarios/todos.mjs';
 import './scenarios/setup.mjs';
 
 export async function run() {

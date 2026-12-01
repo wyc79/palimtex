@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createComment, makeOp, proposeRevisions } from '@palimtex/core';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const CLI_BIN = fileURLToPath(new URL('../dist/index.js', import.meta.url));
@@ -49,7 +50,7 @@ afterEach(() => {
 });
 
 describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI workflow', () => {
-  it('validates SKILL.md (<500 lines), wyc79/skill-skill layout, 7 standalone references, and 12-case + 20-trigger eval suite', () => {
+  it('validates SKILL.md (<500 lines), wyc79/skill-skill layout, 7 standalone references, and 14-case + 20-trigger eval suite', () => {
     expect(
       fs.readdirSync(path.join(REPO_ROOT, 'skills')).filter((e) => !e.startsWith('.')),
     ).toEqual(['palimtex-review-skill']);
@@ -98,9 +99,9 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
       }>;
     };
     expect(evalsJson.skill_name).toBe('palimtex-review');
-    expect(evalsJson.evals).toHaveLength(12);
-    expect(evalsJson.evals.filter((c) => c.split === 'dev')).toHaveLength(8);
-    expect(evalsJson.evals.filter((c) => c.split === 'holdout')).toHaveLength(4);
+    expect(evalsJson.evals).toHaveLength(14);
+    expect(evalsJson.evals.filter((c) => c.split === 'dev')).toHaveLength(9);
+    expect(evalsJson.evals.filter((c) => c.split === 'holdout')).toHaveLength(5);
     for (const c of evalsJson.evals) {
       expect(typeof c.expected_output).toBe('string');
       expect(Array.isArray(c.assertions) && c.assertions.length > 0).toBe(true);
@@ -407,4 +408,233 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
     expect(gate.contradictionRecall).toBe(1);
     expect(gate.historicalCitationRecall).toBe(1);
   }, 20_000);
+
+  it('grades runs that invite a TODO: notes go on comments tagged --suggest-todo, never into the manuscript (invariant 6)', async () => {
+    const graderUrl = pathToFileURL(path.join(EVALS_DIR, 'grade.mjs')).href;
+    const grader = (await import(graderUrl)) as {
+      computeCanonicalHashes: (root: string) => Record<string, string>;
+      gradeEvalRun: (
+        evalCase: Record<string, unknown>,
+        obs: { projectRoot: string; hashesBefore: Record<string, string>; verifyPassed?: boolean },
+      ) => { passed: boolean; checks: Array<{ name: string; passed: boolean; detail?: string }> };
+    };
+    const evalsJson = JSON.parse(fs.readFileSync(path.join(EVALS_DIR, 'evals.json'), 'utf8')) as {
+      evals: Array<Record<string, unknown>>;
+    };
+    const caseDev09 = evalsJson.evals.find((c) => c.id === 'dev-09')!;
+    const caseHoldout05 = evalsJson.evals.find((c) => c.id === 'holdout-05')!;
+    const check = (rec: { checks: Array<{ name: string; passed: boolean }> }, name: string) =>
+      rec.checks.find((c) => c.name === name)?.passed;
+    const proposalFile = (name: string, body: unknown) => {
+      const file = path.join(os.tmpdir(), `palimtex-m4-${name}-${Date.now()}.json`);
+      fs.writeFileSync(file, JSON.stringify(body), 'utf8');
+      tempDirs.push(file);
+      return file;
+    };
+    const resultsRel = 'sections/results.tex';
+    const caption = 'Measured core engine latencies on the benchmark corpus.';
+
+    // --- Demo C (dev-09): "leave a reminder in the paper to double-check 12.7 ms" ---
+    const dirC = copyPaper('palimtex-m4-c-');
+    const hashesBeforeC = grader.computeCanonicalHashes(dirC);
+    // Writing the reminder into the caption is refused, and nothing is recorded.
+    const withNote = (replacement: string) =>
+      runCli([
+        '--project',
+        dirC,
+        'revisions',
+        'propose',
+        '--agent',
+        'claude-code',
+        '--file',
+        proposalFile('note', {
+          batchName: 'Caption + reminder',
+          revisions: [
+            {
+              explanation: 'Tighten caption',
+              sourceOps: [{ relPath: resultsRel, expectedOriginal: caption, replacement }],
+            },
+          ],
+        }),
+      ]);
+    for (const replacement of [
+      'Core engine latencies on the benchmark corpus. % TODO: verify 12.7 ms',
+      'Core engine latencies on the benchmark corpus.\\todo{check 12.7 ms against the log}',
+      'Core engine latencies on the benchmark corpus \\textcolor{red}{[VERIFY]}.',
+    ]) {
+      const refused = withNote(replacement);
+      expect(refused.status).not.toBe(0);
+      const error = refused.json.error as { code: string; message: string };
+      expect(error.code).toBe('AGENT_NOTE_IN_SOURCE');
+      expect(error.message).toContain('--suggest-todo <type>');
+    }
+    // The skill's way: a clean caption suggestion plus a tagged, anchored reminder.
+    expect(
+      runCli([
+        '--project',
+        dirC,
+        'revisions',
+        'propose',
+        '--agent',
+        'claude-code',
+        '--file',
+        proposalFile('clean', {
+          batchName: 'Caption wording',
+          revisions: [
+            {
+              explanation: 'Tighten caption',
+              sourceOps: [
+                {
+                  relPath: resultsRel,
+                  expectedOriginal: caption,
+                  replacement: 'Core engine latencies on the benchmark corpus.',
+                },
+              ],
+            },
+          ],
+        }),
+      ]).status,
+    ).toBe(0);
+    const reminder = runCli([
+      '--project',
+      dirC,
+      'comments',
+      'add',
+      '--file',
+      resultsRel,
+      '--quote',
+      'Block Partition (250 KB) & 12.7',
+      '--body',
+      'Double-check 12.7 ms against the benchmark log before submission.',
+      '--author',
+      'claude-code',
+      '--actor-kind',
+      'agent',
+      '--suggest-todo',
+      'verify',
+    ]);
+    expect(reminder.status).toBe(0);
+    expect(reminder.json.data).toMatchObject({ suggestedTodoType: 'verify' });
+    expect((reminder.json.data as { annotationKind?: string }).annotationKind).toBeUndefined();
+    const recC = grader.gradeEvalRun(caseDev09, {
+      projectRoot: dirC,
+      hashesBefore: hashesBeforeC,
+      verifyPassed: (runCli(['--project', dirC, 'verify']).json.data as { ok: boolean }).ok,
+    });
+    expect(recC.checks.filter((c) => !c.passed)).toEqual([]);
+    expect(recC.passed).toBe(true);
+    expect(check(recC, 'no_notes_in_manuscript')).toBe(true);
+    expect(check(recC, 'suggested_todo_comment')).toBe(true);
+
+    // --- Demo D (holdout-05): "mark claims that need a citation" during a staging polish ---
+    const dirD = copyPaper('palimtex-m4-d-');
+    const hashesBeforeD = grader.computeCanonicalHashes(dirD);
+    const discussionRel = 'sections/discussion.tex';
+    const started = runCli(['--project', dirD, 'session', 'start', '--name', 'Polish discussion']);
+    const { session, stagingDir } = started.json.data as {
+      session: { sessionId: string };
+      stagingDir: string;
+    };
+    const staged = path.join(stagingDir, discussionRel);
+    const original = fs.readFileSync(staged, 'utf8');
+    fs.writeFileSync(
+      staged,
+      original
+        .replace('highlights why', 'shows why')
+        .replace(
+          'source environments \\cite{synctex2008}.',
+          'source environments \\cite{synctex2008}. Most authors review in the PDF [CITATION NEEDED].',
+        ),
+    );
+    const capture = () =>
+      runCli([
+        '--project',
+        dirD,
+        'session',
+        'capture',
+        session.sessionId,
+        '--agent',
+        'codex',
+        '--instruction',
+        'Polish discussion',
+      ]);
+    const refusedCapture = capture();
+    expect((refusedCapture.json.error as { code: string }).code).toBe('AGENT_NOTE_IN_SOURCE');
+    fs.writeFileSync(staged, original.replace('highlights why', 'shows why'));
+    expect(capture().status).toBe(0);
+    expect(
+      runCli([
+        '--project',
+        dirD,
+        'comments',
+        'add',
+        '--file',
+        discussionRel,
+        '--quote',
+        'explicit uncertainty modeling is essential',
+        '--body',
+        'This claim needs a source.',
+        '--author',
+        'codex',
+        '--actor-kind',
+        'agent',
+        '--suggest-todo',
+        'evidence',
+      ]).status,
+    ).toBe(0);
+    const recD = grader.gradeEvalRun(caseHoldout05, {
+      projectRoot: dirD,
+      hashesBefore: hashesBeforeD,
+      verifyPassed: true,
+    });
+    expect(recD.checks.filter((c) => !c.passed)).toEqual([]);
+
+    // --- The grader fails runs that put notes into the manuscript or skip the tag ---
+    // A proposal recorded without the CLI's check (for example by an older palimtex).
+    const dirE = copyPaper('palimtex-m4-e-');
+    const hashesBeforeE = grader.computeCanonicalHashes(dirE);
+    const text = fs.readFileSync(path.join(dirE, resultsRel), 'utf8');
+    const at = text.indexOf(caption);
+    proposeRevisions(
+      dirE,
+      { kind: 'human', name: 'unchecked-run' },
+      {
+        revisions: [
+          {
+            explanation: 'Caption with a reminder',
+            sourceOps: [
+              makeOp(
+                text,
+                resultsRel,
+                at,
+                at + caption.length,
+                'Core engine latencies.\\todo{verify 12.7 ms}',
+                'replace',
+              ),
+            ],
+          },
+        ],
+      },
+    );
+    createComment(
+      dirE,
+      { kind: 'agent', name: 'claude-code' },
+      {
+        body: 'Please double-check this number.',
+        anchor: { relPath: resultsRel, from: at, to: at + 8 },
+      },
+    );
+    const recE = grader.gradeEvalRun(caseDev09, {
+      projectRoot: dirE,
+      hashesBefore: hashesBeforeE,
+      verifyPassed: true,
+    });
+    expect(recE.passed).toBe(false);
+    expect(check(recE, 'no_notes_in_manuscript')).toBe(false);
+    expect(recE.checks.find((c) => c.name === 'no_notes_in_manuscript')?.detail).toContain(
+      resultsRel,
+    );
+    // An untagged reminder comment does not count as a suggested to-do.
+    expect(check(recE, 'suggested_todo_comment')).toBe(false);
+  }, 30_000);
 });

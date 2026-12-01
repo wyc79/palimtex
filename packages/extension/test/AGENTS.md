@@ -15,16 +15,16 @@ Fixtures live in tests/fixtures/ at the repo root (own catalogue); browser webvi
 - `bulk-review.test.ts`: `runBulkReview` resolves without asking, deletes, accepts or rejects only after confirmation, and skips items that no longer apply
 - `compile-manager.test.ts`: LaTeX Workshop recipe detection and shell-escape stripping, Workspace Trust, the compile config built from both, debounced and cancelled shadow builds (also by the caller's signal), build selection and viewer leases
 - `figures.test.ts`: figure insertion in Suggesting and Editing modes, figure card edits, image and table path resolution (multi-folder and per-document `\graphicspath`), pending figure images
-- `host.test.ts`: buffer registry, event tailing, outline (supplement-only files), source ops to line/column edits, live and external edits judged as on opening (moved, changed, dependent suggestions), dictation commands, and the manifest's commands, keybindings and settings
+- `host.test.ts`: buffer registry, event tailing, outline (supplement-only files), source ops to line/column edits, live and external edits judged as on opening (moved, changed, dependent suggestions), dictation commands, and the manifest's commands, keybindings, settings and right-click menus (Add To-do ▸, PalimTeX Settings…)
 - `known-failures.test.ts`: replays user-reported failures catalogued in docs/known-failures.md through the PDF View host on the two-doc-paper fixture, each with variants (D2: each document's PDF lists and draws only its own comments)
 - `pdf-history.test.ts`: PDF View version history, pinning and cleanup, Redline, Proposed PDF auto-refresh, PDF comment records, dictation and bulk actions
 - `pdf-replace.test.ts`: PDF View Replace proposes one suggestion for a resolved selection, or refuses with its own message (build, selection, moved text, overlap, missing file, linked folder)
-- `pdf-overlays.test.ts`: `resolvePdfOverlaysForState` places source, PDF-only and revision pins via SyncTeX
+- `pdf-overlays.test.ts`: `resolvePdfOverlaysForState` places source, PDF-only and revision pins via SyncTeX; to-do pins and suggestions, also from reader-mode notes
 - `project-initialization.test.ts`: existing projects recognised; setup only after consent; main and supplement question; one consent prompt for concurrent callers
 - `render-folder.test.ts`: one-time render folder setup, moves only after confirmation, continue or cancel an interrupted move, organize, outside folders refused
 - `root-documents.test.ts`: main and supplement picker in one pop-up; latest-only PDF history and bibliography connection commands
 - `settings.test.ts`: Settings page host: document roles, PDF history, archive rules and cleanup saved to the project (and builds kept meanwhile reported), personal settings saved to VS Code
-- `sidebar.test.ts`: `buildSidebarSnapshot` gathers round, comments by surface, batches, conflicts, verify and history; captured figure cards
+- `sidebar.test.ts`: `buildSidebarSnapshot` gathers round, comments by surface, batches, conflicts, verify and history; captured figure cards; to-do counts and labels, where each card is from, From another PDF, where a card click goes
 - `support/vscode-pdf-host.ts`: recording fake of the vscode API for PDF View host tests, including progress notifications with Cancel and output channel lines (`vscodeModule`, `vscodeState`, `resetVscodeState`, `dictationModule`, `RecordingPanel`, `RecordedProgress`)
 
 ## Depends on / used by

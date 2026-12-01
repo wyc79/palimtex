@@ -76,6 +76,8 @@ async function main() {
     'webview-doc.css',
     'webview-settings.js',
     'webview-settings.css',
+    'webview-sidebar.js',
+    'webview-sidebar.css',
   ]) {
     if (!fs.existsSync(path.join(dist, file))) {
       console.error(`missing ${file}: run npm run build first`);

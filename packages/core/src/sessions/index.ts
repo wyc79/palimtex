@@ -15,6 +15,7 @@ import {
   ReviewError,
   type SessionRecord,
   readCurrentState,
+  refuseAddedNoteMarkers,
 } from '../revisions/index.js';
 import { type SourceOp, applyOps, makeOp } from '../source/ops.js';
 import { stageAsset } from '../transactions/index.js';
@@ -577,6 +578,9 @@ export function captureSession(
     const oldText = baseline.textSnapshots[rel] ?? '';
     opsByFile.set(rel, [makeOp(oldText, rel, 0, oldText.length, '', 'delete')]);
   }
+
+  // Notes for the author go on anchored comments, never into the manuscript.
+  if (actor.kind === 'agent') refuseAddedNoteMarkers([...opsByFile.values()].flat());
 
   const stagedAssetOps: AssetOp[] = [];
   for (const rel of diff.addedBinary) {

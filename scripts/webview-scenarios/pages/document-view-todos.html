@@ -1,0 +1,312 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      // Document View to-dos (owner decisions 2026-12-01): the comment box's To-do switch, Add
+      // To-do from VS Code's menu, to-do cards with a checkbox, Make To-do, the margin marker.
+      // Invented content only.
+      await wait(300);
+      const text = [
+        'The second layout shortened the slowest station by four minutes.',
+        '',
+        'Error rates by shift are reported in the supplement.',
+        '',
+        'Station seven was rebuilt after the trial ended.',
+        '',
+        'All shifts used the same timing settings.',
+        '',
+      ].join('\n');
+      const range = (find) => {
+        const from = text.indexOf(find);
+        return { from, to: from + find.length };
+      };
+      const mk = (id, find, body, over = {}) => {
+        const { from, to } = range(find);
+        return {
+          commentId: id,
+          body,
+          author: { kind: 'human', name: 'reviewer' },
+          status: 'open',
+          replies: [],
+          linkedRevisionIds: [],
+          conflictsWithCommentIds: [],
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+          anchor: {
+            anchorId: `A-${id}`,
+            kind: 'source_range',
+            historical: { relPath: 'main.tex', from, to, quote: find },
+            current: { relPath: 'main.tex', from, to, status: 'valid', confidence: 1, quote: find },
+          },
+          ...over,
+        };
+      };
+      const agent = { kind: 'agent', name: 'helper-agent' };
+      const comments = [
+        mk('C001', 'four minutes', 'Check against the log.', {
+          annotationKind: 'todo',
+          todoType: 'verify',
+        }),
+        mk('C002', 'timing settings', 'Done already.', {
+          annotationKind: 'todo',
+          todoType: 'write',
+          status: 'resolved',
+        }),
+        mk('C003', 'reported in the supplement', 'Which figure?', {
+          author: agent,
+          suggestedTodoType: 'evidence',
+        }),
+        mk('C004', 'rebuilt after the trial', 'To-do (verify): was it after or during?', {
+          author: agent,
+        }),
+        mk('C005', 'Station seven', 'Nice detail.'),
+      ];
+      window.postMessage(
+        {
+          type: 'document.load',
+          relPath: 'main.tex',
+          text,
+          baseSha256: 'x',
+          mode: 'suggesting',
+          viewMode: 'redline',
+          outline: [],
+          comments,
+          revisions: [],
+          batches: [],
+          conflicts: [],
+        },
+        '*',
+      );
+      await wait(600);
+      const editor = document.querySelector('.ProseMirror');
+      const rail = document.querySelector('.palimtex-cards-rail');
+      const popover = document.querySelector('.palimtex-popover');
+      const shown = (el) => Boolean(el) && getComputedStyle(el).display !== 'none';
+      const toggle = () => popover.querySelector('.palimtex-todo-switch');
+      const typeSelect = () => popover.querySelector('.palimtex-todo-picker-type');
+      const customInput = () => popover.querySelector('.palimtex-todo-picker-custom');
+      const card = (id) =>
+        [...rail.querySelectorAll('.palimtex-card')].find((c) =>
+          c.querySelector('strong')?.textContent.startsWith(id),
+        );
+
+      /** Select `find` in the editor as a person would (DOM selection while focused). */
+      const selectText = async (find) => {
+        editor.focus();
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+          const at = node.textContent.indexOf(find);
+          if (at >= 0) {
+            const r = document.createRange();
+            r.setStart(node, at);
+            r.setEnd(node, at + find.length);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(r);
+            await wait(150);
+            return;
+          }
+        }
+        throw new Error(`text not found: ${find}`);
+      };
+      /** Right-click on the middle of a word (VS Code shows its own menu then). */
+      const rightClickWord = async (word) => {
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+          const at = node.textContent.indexOf(word);
+          if (at < 0) continue;
+          const r = document.createRange();
+          r.setStart(node, at + 1);
+          r.setEnd(node, at + 2);
+          const box = r.getBoundingClientRect();
+          editor.dispatchEvent(
+            new MouseEvent('contextmenu', {
+              bubbles: true,
+              cancelable: true,
+              button: 2,
+              clientX: box.left + box.width / 2,
+              clientY: box.top + box.height / 2,
+            }),
+          );
+          return;
+        }
+        throw new Error(`word not found: ${word}`);
+      };
+      const clearSelection = async () => {
+        window.getSelection().removeAllRanges();
+        button(popover, 'Close').click();
+        await wait(80);
+      };
+
+      scenario(
+        'todos v1: the comment box has a To-do switch with a type picker; saving sends a to-do',
+        async () => {
+          clearPosted();
+          await selectText('second layout');
+          check(shown(popover), 'no comment box for the selection');
+          check(toggle() && !toggle().checked, 'no To-do switch, or it starts on');
+          check(!shown(typeSelect().parentElement), 'type picker shown while the switch is off');
+          toggle().click();
+          check(shown(typeSelect().parentElement), 'type picker hidden with the switch on');
+          check(
+            [...typeSelect().options].map((o) => o.textContent).join('|') ===
+              'No type|Verify|Add evidence|Write more|Custom…',
+            [...typeSelect().options].map((o) => o.textContent).join('|'),
+          );
+          typeSelect().value = 'verify';
+          typeSelect().dispatchEvent(new Event('change'));
+          popover.querySelector('textarea').value = 'Confirm against the log';
+          button(popover, 'Save To-do').click();
+          const sent = posted('comment.create').at(-1);
+          check(
+            sent?.todo?.type === 'verify' &&
+              sent.body === 'Confirm against the log' &&
+              text.slice(sent.from, sent.to) === 'second layout',
+            JSON.stringify(sent),
+          );
+          check(!shown(popover), 'comment box still open after saving');
+        },
+      );
+
+      scenario(
+        'todos v2: a typed to-do saves without words; a plain comment still needs them',
+        async () => {
+          clearPosted();
+          await selectText('slowest station');
+          button(popover, 'Save Comment').click();
+          check(posted('comment.create').length === 0, 'an empty comment was sent');
+          toggle().click();
+          typeSelect().value = 'write';
+          typeSelect().dispatchEvent(new Event('change'));
+          button(popover, 'Save To-do').click();
+          const sent = posted('comment.create').at(-1);
+          check(sent?.todo?.type === 'write' && sent.body === '', JSON.stringify(sent));
+        },
+      );
+
+      scenario(
+        'todos v3: Add To-do from VS Code’s menu on a right-clicked word opens the box with the type chosen',
+        async () => {
+          clearPosted();
+          await clearSelection();
+          await rightClickWord('shift');
+          window.postMessage({ type: 'todo.compose', todoType: 'evidence' }, '*');
+          await wait(200);
+          check(shown(popover), 'no comment box opened');
+          check(toggle().checked && typeSelect().value === 'evidence', 'switch or type not set');
+          button(popover, 'Save To-do').click();
+          const sent = posted('comment.create').at(-1);
+          check(
+            sent?.todo?.type === 'evidence' && text.slice(sent.from, sent.to) === 'shift',
+            JSON.stringify(sent),
+          );
+        },
+      );
+
+      scenario(
+        'todos v4: Add To-do ▸ Custom… asks for the words, and sends them as the type',
+        async () => {
+          clearPosted();
+          await selectText('Station seven');
+          window.postMessage({ type: 'todo.compose', todoType: 'custom' }, '*');
+          await wait(150);
+          check(typeSelect().value === 'custom' && shown(customInput()), 'no field for own words');
+          popover.querySelector('textarea').value = 'Ask the line manager';
+          button(popover, 'Save To-do').click();
+          check(posted('comment.create').length === 0, 'saved without the custom words');
+          customInput().value = 'ask a colleague';
+          button(popover, 'Save To-do').click();
+          const sent = posted('comment.create').at(-1);
+          check(sent?.todo?.type === 'ask a colleague', JSON.stringify(sent));
+        },
+      );
+
+      scenario(
+        'todos v5: to-do cards have a checkbox; checking marks done, unchecking a done one reopens it',
+        async () => {
+          clearPosted();
+          const open = card('C001');
+          const box = open?.querySelector('.palimtex-todo-check');
+          check(box && !box.checked, 'open to-do card has no unchecked checkbox');
+          check(/To-do · Verify/.test(open.textContent), open?.textContent);
+          box.click();
+          check(posted('comment.resolve').at(-1)?.commentId === 'C001', 'resolve not sent');
+          const doneTitle = [...rail.querySelectorAll('.palimtex-rail-title')].find((t) =>
+            t.textContent.startsWith('Done To-dos'),
+          );
+          check(doneTitle?.textContent === 'Done To-dos (1)', doneTitle?.textContent);
+          const doneBox = card('C002')?.querySelector('.palimtex-todo-check');
+          check(doneBox?.checked, 'done to-do not listed checked');
+          doneBox.click();
+          check(posted('comment.reopen').at(-1)?.commentId === 'C002', 'reopen not sent');
+        },
+      );
+
+      scenario(
+        'todos v6: Make To-do is highlighted and pre-filled on agent-tagged comments (also the older prefix)',
+        async () => {
+          clearPosted();
+          const tagged = card('C003');
+          const make = button(tagged, 'Make To-do');
+          check(make?.classList.contains('primary'), 'tagged Make To-do not highlighted');
+          check(
+            tagged.querySelector('.palimtex-make-todo-picker-type').value === 'evidence',
+            'type not pre-filled',
+          );
+          make.click();
+          check(
+            JSON.stringify(posted('comment.makeTodo').at(-1)) ===
+              JSON.stringify({ type: 'comment.makeTodo', commentId: 'C003', todoType: 'evidence' }),
+            JSON.stringify(posted('comment.makeTodo')),
+          );
+          const legacy = card('C004');
+          check(
+            legacy.querySelector('.palimtex-make-todo-picker-type').value === 'verify' &&
+              button(legacy, 'Make To-do').classList.contains('primary'),
+            'older To-do (verify): prefix not treated as tagged',
+          );
+          const plain = button(card('C005'), 'Make To-do');
+          check(plain && !plain.classList.contains('primary'), 'plain comment highlighted');
+          plain.click();
+          const sent = posted('comment.makeTodo').at(-1);
+          check(sent.commentId === 'C005' && sent.todoType === undefined, JSON.stringify(sent));
+          check(!button(card('C001'), 'Make To-do'), 'a to-do offers Make To-do');
+        },
+      );
+
+      scenario('todos v7: a to-do has its own highlight and a marker in the margin', async () => {
+        const hl = editor.querySelector('.palimtex-todo-highlight[data-comment-id="C001"]');
+        check(hl?.textContent.includes('four minutes'), 'no to-do highlight');
+        const marker = editor.querySelector('.palimtex-todo-marker[data-comment-id="C001"]');
+        check(marker, 'no margin marker');
+        const pane = document.querySelector('.palimtex-editor-pane').getBoundingClientRect();
+        const para = hl.closest('p').getBoundingClientRect();
+        const m = marker.getBoundingClientRect();
+        check(m.right <= para.left && m.left >= pane.left, `marker not in the margin: ${m.left}`);
+        check(Math.abs(m.top - hl.getBoundingClientRect().top) < 20, 'marker not beside its line');
+        check(
+          !editor.querySelector('.palimtex-todo-highlight[data-comment-id="C005"]'),
+          'a plain comment is marked as a to-do',
+        );
+      });
+
+      await finish();
+    </script>
+  </body>
+</html>

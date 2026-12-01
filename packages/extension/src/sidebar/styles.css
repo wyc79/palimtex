@@ -203,3 +203,50 @@ body,
   color: #fca5a5;
   background: rgba(239, 68, 68, 0.18);
 }
+
+.ptx-sb-card[data-comment-id] {
+  cursor: pointer;
+}
+
+.ptx-sb-origin {
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground, #9ca3af);
+}
+
+.ptx-sb-todo {
+  border-left: 3px solid var(--vscode-charts-green, #22c55e);
+}
+
+.ptx-sb-todo.done > div:not(.ptx-sb-card-head) {
+  opacity: 0.65;
+}
+
+.ptx-sb-todo-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ptx-sb-make-todo {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
+.ptx-sb-make-todo select,
+.ptx-sb-make-todo input {
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 4px;
+  border-radius: 3px;
+  border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35));
+  background: var(--vscode-input-background, rgba(128, 128, 128, 0.14));
+  color: var(--vscode-input-foreground, inherit);
+}
+
+.ptx-sb-make-todo.suggested {
+  padding: 3px 4px;
+  border-radius: 3px;
+  background: rgba(34, 197, 94, 0.12);
+}

@@ -18,6 +18,7 @@ Does not own the extension (packages/extension), host unit tests with a faked vs
 - `scenarios/document-view.mjs`: Open in Document View opens the custom editor showing the file; Jump to Raw LaTeX Source with no argument opens that file's text editor; a live WorkspaceEdit over a pending suggestion marks it conflicting in the event log, one elsewhere leaves both pending
 - `scenarios/render.mjs`: Render PDF on the supplement builds only the supplement (real latexmk), shows it and leaves no scratch folder; a build started in PDF View is recorded and leaves none either; PDF View opens that build; a PDF PalimTeX did not build opens in reader mode without setup
 - `scenarios/review.mjs`: Accept Batch clicked in the real sidebar saves the batch's unsaved file first and accepts every suggestion; Complete Active Review Round completes the round as the configured reviewer
+- `scenarios/todos.mjs`: Add To-do: Verify from the palette opens Document View's comment box (saved as the reviewer's to-do); Make To-do and the checkbox in the real sidebar; clicking a sidebar card opens Document View, or PDF View at the page; PalimTeX Settings… from PDF View's right-click menu and Document View's command; Show To-dos
 - `scenarios/setup.mjs`: PalimTeX: Settings opens the Settings page for the active file's project with its documents; Initialize Current Project sets up a single-document project
 
 ## Depends on / used by

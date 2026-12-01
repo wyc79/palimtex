@@ -9,7 +9,7 @@ Owns the manifest, the build and packaging scripts, the media, and the contribut
 Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Document and PDF webviews are packages/webview-doc and packages/webview-pdf.
 
 ## What is where
-- `package.json`: manifest: activation events, custom editors, sidebar view, commands, keybindings, menus, settings
+- `package.json`: manifest: activation events, custom editors, sidebar view, commands, keybindings, menus (the `palimtex.addTodo` submenu in both views' right-click menus), settings
 - `tsconfig.json`: composite build of src into dist; references core, webview-doc, webview-pdf
 - `scripts/bundle.mjs`: esbuild bundles of the host (CJS, vscode external) and the doc, pdf, sidebar and settings webviews; copies the PDF.js worker; lists every shipped file in dist/bundle-manifest.json
 - `scripts/package-vsix.mjs`: stages the files named in dist/bundle-manifest.json plus the icon and runs vsce to make palimtex.vsix
@@ -18,6 +18,9 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 ## Contributions
 - palimtex.findInView: Find in View (Document View right-click menu)
 - palimtex.openSettings: open the Settings page (gear on the sidebar title)
+- palimtex.openSettingsHere: PalimTeX Settings… in both views' right-click menus (not in the palette)
+- palimtex.addTodoVerify, addTodoEvidence, addTodoWrite, addTodoCustom: Add To-do ▸ Verify, Add evidence, Write more, Custom… (both views' right-click menus and the palette): the comment box with the To-do switch on
+- palimtex.showTodos: show the sidebar's To-dos filter
 - palimtex.chooseRootDocuments: choose main and supplementary documents
 - palimtex.setPdfHistory: keep PDF versions or only the latest for this document
 - palimtex.connectBibliography: connect bibliography files to a document
@@ -32,11 +35,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.completeRound: complete the active review round
 - palimtex.chooseRenderOutputDir: set the render output folder (Explorer folder menu)
 - palimtex.consolidateStores: consolidate nested palimtex folders
-- palimtex.doc.toggleBold: bold in Document View (Cmd/Ctrl+B)
-- palimtex.doc.toggleItalic: italic in Document View (Cmd/Ctrl+I)
-- palimtex.doc.toggleUnderline: underline in Document View (Cmd/Ctrl+U)
-- palimtex.doc.undo: undo in Document View (Cmd/Ctrl+Z)
-- palimtex.doc.redo: redo in Document View (Cmd+Shift+Z, Ctrl+Y, Ctrl+Shift+Z)
+- palimtex.doc.toggleBold, toggleItalic, toggleUnderline, undo, redo: in Document View (Cmd/Ctrl+B, I, U, Z; redo Cmd+Shift+Z, Ctrl+Y, Ctrl+Shift+Z)
 - palimtex.authorName (setting): name on comments, revisions and history files; empty means the OS username
 - palimtex.historyMode (setting): per-user streams (default) or one shared events file
 - palimtex.renderOutputDir (setting): deprecated; only pre-fills the one-time render folder setup

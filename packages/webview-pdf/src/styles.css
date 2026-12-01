@@ -867,3 +867,46 @@ body,
 .ptx-reader-mode .ptx-source-only {
   display: none !important;
 }
+
+/* To-dos: a green pin with a box (ticked when done). */
+.ptx-pdf-pin-box.comment.todo {
+  background: rgba(34, 197, 94, 0.16);
+  border: 1.5px solid rgba(34, 197, 94, 0.9);
+}
+
+.ptx-pdf-point-pin.todo {
+  background: #22c55e;
+  border-radius: 3px;
+}
+
+.ptx-pdf-pin-box.todo .ptx-pdf-pin-tag,
+.ptx-pdf-point-pin.todo .ptx-pdf-pin-tag {
+  background: #166534;
+}
+
+.ptx-pdf-pin-box.todo.done,
+.ptx-pdf-point-pin.todo.done {
+  opacity: 0.55;
+}
+
+.ptx-pdf-context-submenu {
+  display: none;
+  flex-direction: column;
+  padding-left: 12px;
+}
+
+.ptx-pdf-context-menu button.suggested {
+  font-weight: 600;
+  color: var(--vscode-charts-green, #22c55e);
+}
+
+.palimtex-todo-toggle select,
+.palimtex-todo-toggle input:not([type='checkbox']) {
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 4px;
+  border-radius: 3px;
+  border: 1px solid var(--palimtex-border);
+  background: var(--vscode-input-background, rgba(128, 128, 128, 0.14));
+  color: var(--vscode-input-foreground, inherit);
+}

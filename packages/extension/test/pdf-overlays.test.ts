@@ -6,12 +6,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   createComment,
   initProject,
+  resolveComment,
   makeOp,
   proposeRevisions,
   readCurrentState,
   renderPdf,
 } from '@palimtex/core';
 import { resolvePdfOverlaysForState } from '../src/pdf-overlays.js';
+import { notesToComments, notesToOverlays } from '../src/pdf-reader-mode.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const tempDirs: string[] = [];
@@ -123,4 +125,88 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
     expect(redlineOverlays.some((o) => o.id === 'REV-001')).toBe(false);
     expect(redlineOverlays.some((o) => o.id === 'C002')).toBe(true);
   }, 45_000);
+});
+
+describe('to-do pins (decision 5)', () => {
+  it('a to-do pin carries its type label and done state; a tagged comment carries its suggestion', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-ov-todo-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const pdf = (page: number) => ({ page, rects: [{ x: 72, y: 90, w: 40, h: 12 }] });
+    const todo = createComment(
+      dir,
+      { kind: 'human', name: 'alice' },
+      {
+        body: 'Check it.',
+        annotationKind: 'todo',
+        todoType: 'verify',
+        anchor: { kind: 'pdf_only', pdf: pdf(1) },
+      },
+    );
+    const done = createComment(
+      dir,
+      { kind: 'human', name: 'alice' },
+      {
+        body: 'Own words.',
+        annotationKind: 'todo',
+        todoType: 'ask Bo',
+        anchor: { kind: 'pdf_only', pdf: pdf(2) },
+      },
+    );
+    resolveComment(dir, { kind: 'human', name: 'alice' }, done.commentId);
+    const tagged = createComment(
+      dir,
+      { kind: 'agent', name: 'claude' },
+      {
+        body: 'Needs a source.',
+        suggestedTodoType: 'evidence',
+        anchor: { kind: 'pdf_only', pdf: pdf(1) },
+      },
+    );
+    const pins = new Map(
+      resolvePdfOverlaysForState({ projectRoot: dir, state: readCurrentState(dir) }).map((p) => [
+        p.id,
+        p,
+      ]),
+    );
+    expect(pins.get(todo.commentId)).toMatchObject({ todo: { label: 'Verify', done: false } });
+    expect(pins.get(done.commentId)).toMatchObject({ todo: { label: 'ask Bo', done: true } });
+    expect(pins.get(tagged.commentId)!.todo).toBeUndefined();
+    expect(pins.get(tagged.commentId)!.suggestedTodoType).toBe('evidence');
+  });
+
+  it("reader mode shows a PDF's own to-dos as to-dos, with their pins marked", () => {
+    const note = (over: Record<string, unknown>) => ({
+      id: 'n1',
+      page: 1,
+      kind: 'note' as const,
+      contents: 'Check the year.',
+      rects: [{ x: 10, y: 10, w: 12, h: 12 }],
+      replies: [],
+      resolved: false,
+      ...over,
+    });
+    const notes = [
+      note({ todo: { type: 'verify', done: false } }),
+      note({ id: 'n2', resolved: true, todo: { type: 'own words', done: true } }),
+      note({ id: 'n3', suggestedTodoType: 'write' }),
+    ];
+    const [open, done, tagged] = notesToComments(notes);
+    expect(open).toMatchObject({ annotationKind: 'todo', todoType: 'verify', status: 'open' });
+    expect(done).toMatchObject({
+      annotationKind: 'todo',
+      todoType: 'own words',
+      status: 'resolved',
+    });
+    expect(tagged).toMatchObject({ suggestedTodoType: 'write' });
+    expect(tagged!.annotationKind).toBeUndefined();
+    const pins = notesToOverlays(notes);
+    expect(pins.map((p) => p.todo)).toEqual([
+      { label: 'Verify', done: false },
+      { label: 'own words', done: true },
+      undefined,
+    ]);
+    expect(pins[2]!.suggestedTodoType).toBe('write');
+  });
 });

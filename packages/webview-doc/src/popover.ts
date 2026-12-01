@@ -523,9 +523,11 @@ export function resolveSourceRangeToPmRange(
 export function buildCommentAction(
   selection: ResolvedSelectionRange,
   body: string,
+  /** Save it as a to-do (the comment box's To-do switch); a typed to-do may have no words. */
+  todo?: { type?: string },
 ): CommentPopoverAction {
   const trimmed = body.trim();
-  if (trimmed.length === 0) {
+  if (trimmed.length === 0 && !todo?.type) {
     throw new Error('Comment body must be non-empty.');
   }
   return {
@@ -536,6 +538,7 @@ export function buildCommentAction(
       from: selection.from,
       to: selection.to,
       body: trimmed,
+      ...(todo ? { todo } : {}),
     },
   };
 }

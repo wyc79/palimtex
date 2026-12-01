@@ -428,6 +428,7 @@ describe('extension initialization boundary', () => {
       revealInDocumentView: async () => undefined,
       revealInPdfView: async () => undefined,
       jumpToSourceOffset: async () => undefined,
+      locateComment: async () => undefined,
     });
     let receive!: (message: { type: 'round.start'; name: string }) => Promise<void>;
     const panel = makePanel();

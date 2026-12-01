@@ -59,6 +59,18 @@ export {
   isProposedRevision,
 } from './revisions/status.js';
 export {
+  TODO_TYPES,
+  TODO_TYPE_LABELS,
+  isDoneTodo,
+  isOpenTodo,
+  isTodoComment,
+  normalizeTodoType,
+  parseSuggestedTodoType,
+  suggestedTodoTypeOf,
+  todoTypeLabel,
+  type SuggestedTodoType,
+} from './revisions/todos.js';
+export {
   findBalanced,
   findIncludeGraphics,
   formatCitationCommand,

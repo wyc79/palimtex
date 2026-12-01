@@ -20,7 +20,19 @@ import {
   type RoundRecord,
 } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
-import { isActionableComment, isActiveRevision, isProposedRevision } from './status.js';
+import {
+  isActionableComment,
+  isActiveRevision,
+  isClosedComment,
+  isProposedRevision,
+} from './status.js';
+import {
+  NOTE_MARKER_HINT,
+  findAddedNoteMarkers,
+  isTodoComment,
+  normalizeTodoType,
+  parseSuggestedTodoType,
+} from './todos.js';
 import { applyOps, rangesOverlap, rebaseOp, validateOp, type SourceOp } from '../source/ops.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
@@ -51,6 +63,20 @@ export {
   isHighlightComment,
   isProposedRevision,
 } from './status.js';
+export {
+  NOTE_MARKER_HINT,
+  TODO_TYPES,
+  TODO_TYPE_LABELS,
+  findAddedNoteMarkers,
+  isDoneTodo,
+  isOpenTodo,
+  isTodoComment,
+  normalizeTodoType,
+  parseSuggestedTodoType,
+  suggestedTodoTypeOf,
+  todoTypeLabel,
+  type SuggestedTodoType,
+} from './todos.js';
 
 export type {
   AssetOp,
@@ -178,6 +204,10 @@ export type CreateCommentAnchorInput =
 export interface CreateCommentInput {
   body: string;
   annotationKind?: CommentAnnotationKind;
+  /** For a to-do: `verify`, `evidence`, `write`, or the person's own words. */
+  todoType?: string;
+  /** An agent suggesting this comment become a to-do (`verify`, `evidence` or `write`). */
+  suggestedTodoType?: string;
   roundId?: string;
   anchor: CreateCommentAnchorInput;
   supersedesCommentIds?: string[];
@@ -186,9 +216,40 @@ export interface CreateCommentInput {
   historyMode?: 'single' | 'per-user';
 }
 
+/** A to-do type as stored, or a ReviewError naming what is wrong with it. */
+function todoTypeInput(value: string | undefined): string | undefined {
+  try {
+    return normalizeTodoType(value);
+  } catch (error) {
+    throw new ReviewError('INVALID_TODO_TYPE', (error as Error).message);
+  }
+}
+
+function refuseAgentTodo(actor: EventActor, code: string, action: string): void {
+  if (actor.kind === 'agent') {
+    throw new ReviewError(
+      code,
+      `Only a person may ${action} a to-do. Suggest one instead: palimtex comments add … --suggest-todo <type>`,
+    );
+  }
+}
+
 export function createComment(root: string, actor: EventActor, input: CreateCommentInput): Comment {
   const annotationKind: CommentAnnotationKind = input.annotationKind ?? 'comment';
-  if (annotationKind !== 'highlight' && !input.body.trim()) {
+  const isTodo = annotationKind === 'todo';
+  if (isTodo) refuseAgentTodo(actor, 'AGENT_CANNOT_CREATE_TODO', 'create');
+  const todoType = isTodo ? todoTypeInput(input.todoType) : undefined;
+  const suggestedTodoType =
+    input.suggestedTodoType === undefined || isTodo
+      ? undefined
+      : parseSuggestedTodoType(input.suggestedTodoType);
+  if (input.suggestedTodoType !== undefined && !isTodo && !suggestedTodoType) {
+    throw new ReviewError(
+      'INVALID_TODO_TYPE',
+      `Unknown to-do type "${input.suggestedTodoType}"; use verify, evidence or write.`,
+    );
+  }
+  if (annotationKind !== 'highlight' && !input.body.trim() && !todoType) {
     throw new ReviewError('EMPTY_COMMENT_BODY', 'Comment body cannot be empty');
   }
 
@@ -271,7 +332,9 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
       createdComment = {
         commentId,
         roundId,
-        ...(annotationKind === 'highlight' ? { annotationKind: 'highlight' } : {}),
+        ...(annotationKind !== 'comment' ? { annotationKind } : {}),
+        ...(todoType ? { todoType } : {}),
+        ...(suggestedTodoType ? { suggestedTodoType } : {}),
         anchor,
         body: annotationKind === 'highlight' ? (input.body ?? '') : input.body,
         author: actor,
@@ -371,6 +434,10 @@ export function setCommentStatus(
     if (!existing) {
       throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${commentId}`);
     }
+    // Done and open again are a person's call for to-dos (done is resolved, above).
+    if (status === 'reopened' && isTodoComment(existing)) {
+      refuseAgentTodo(actor, 'AGENT_CANNOT_REOPEN_TODO', 'reopen');
+    }
     const at = new Date().toISOString();
     if (status === 'reopened') {
       return [
@@ -440,6 +507,46 @@ export function editComment(
         payload: { commentId, body },
       },
     ];
+  });
+
+  return readCurrentState(root).comments.get(commentId)!;
+}
+
+/**
+ * Make a comment (an agent's suggestion, or anyone's) a to-do of `todoType`, or change or clear
+ * a to-do's type. People only: this is how they approve an agent's suggested to-do. A closed
+ * comment becomes an open to-do again.
+ */
+export function makeTodo(
+  root: string,
+  actor: EventActor,
+  commentId: string,
+  opts: { todoType?: string } = {},
+): Comment {
+  refuseAgentTodo(actor, 'AGENT_CANNOT_MAKE_TODO', 'make');
+  const todoType = todoTypeInput(opts.todoType);
+  transact(root, actor, (state) => {
+    const existing = state.comments.get(commentId);
+    if (!existing) {
+      throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${commentId}`);
+    }
+    if (existing.status === 'deleted') {
+      throw new ReviewError(
+        'COMMENT_DELETED',
+        `Cannot make a deleted comment a to-do: ${commentId}`,
+      );
+    }
+    if (!existing.body.trim() && !todoType) {
+      throw new ReviewError('EMPTY_COMMENT_BODY', 'A to-do without words needs a type');
+    }
+    const at = new Date().toISOString();
+    const drafts: EventDraft[] = [
+      { type: 'comment.todo_set', at, payload: { commentId, ...(todoType ? { todoType } : {}) } },
+    ];
+    if (isClosedComment(existing) && !isTodoComment(existing)) {
+      drafts.push({ type: 'comment.reopened', at, payload: { commentId, reason: 'Made a to-do' } });
+    }
+    return drafts;
   });
 
   return readCurrentState(root).comments.get(commentId)!;
@@ -864,6 +971,10 @@ function buildProposedDrafts(
     throw new ReviewError('ROUND_NOT_FOUND', `Round not found: ${input.roundId}`);
   }
 
+  if (actor.kind === 'agent') {
+    refuseAddedNoteMarkers(input.revisions.flatMap((item) => item.sourceOps ?? []));
+  }
+
   const batchId = nextId(state, 'batch');
   const origin: BatchOrigin =
     input.origin ?? (actor.kind === 'agent' ? 'agent_structured' : 'manual_suggesting');
@@ -950,6 +1061,20 @@ function buildProposedDrafts(
 
   batch.revisionIds = revisions.map((r) => r.revisionId);
   return { batch, revisions, drafts };
+}
+
+/**
+ * Refuse agent edits that add notes (`% TODO`, `\todo`, placeholders, verify markers) to `.tex`
+ * or `.bib` text: notes go on anchored comments. Proposals and session captures call this.
+ */
+export function refuseAddedNoteMarkers(ops: readonly SourceOp[]): void {
+  const found = findAddedNoteMarkers(ops);
+  if (found.length === 0) return;
+  const where = found.map(({ relPath, marker }) => `${marker} in ${relPath}`).join(', ');
+  throw new ReviewError(
+    'AGENT_NOTE_IN_SOURCE',
+    `Agents may not add notes to the manuscript (${where}). ${NOTE_MARKER_HINT}`,
+  );
 }
 
 export function proposeRevisions(
