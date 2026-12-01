@@ -1,0 +1,130 @@
+import type { PdfHistoryBuild, PdfVersionStatus } from './protocol.js';
+
+export interface PdfHistoryRow {
+  buildId: string;
+  timeLabel: string;
+  badges: string[];
+  annotationLabel?: string;
+  protectionTitle?: string;
+  pinned: boolean;
+  /** False when the archived PDF is missing, corrupt, or removed by cleanup. */
+  openable: boolean;
+}
+
+export interface PdfHistoryGroup {
+  /** UTC date, `YYYY-MM-DD`. */
+  dateKey: string;
+  label: string;
+  rows: PdfHistoryRow[];
+}
+
+export interface PdfVersionBanner {
+  tone: 'none' | 'info' | 'warn' | 'error';
+  message: string;
+  action?: 'openLatest' | 'recompile';
+}
+
+/** Protection reasons that come from review relationships rather than retention policy. */
+const RELATIONSHIP_PROTECTION: Record<string, string> = {
+  annotation: 'annotations',
+  revision: 'revisions',
+  review_evidence: 'review evidence',
+};
+
+const UNAVAILABLE_LABEL: Record<string, string> = {
+  missing: 'Missing',
+  corrupt: 'Corrupt',
+  removed: 'Removed',
+};
+
+function utcDateKey(iso: string): string {
+  return new Date(iso).toISOString().slice(0, 10);
+}
+
+function utcTimeLabel(iso: string): string {
+  return `${new Date(iso).toISOString().slice(11, 16)} UTC`;
+}
+
+function formatUtc(iso: string): string {
+  return `${utcDateKey(iso)} ${utcTimeLabel(iso)}`;
+}
+
+function toRow(build: PdfHistoryBuild): PdfHistoryRow {
+  const badges = [build.isLatest ? 'Latest' : 'Archived'];
+  if (build.pinned) badges.push('Pinned');
+  const relationships = build.protectedBy
+    .map((kind) => RELATIONSHIP_PROTECTION[kind])
+    .filter((label): label is string => Boolean(label));
+  if (relationships.length > 0 && !build.pinned) badges.push('Protected');
+  const unavailable = UNAVAILABLE_LABEL[build.availability];
+  if (unavailable) badges.push(unavailable);
+  return {
+    buildId: build.buildId,
+    timeLabel: utcTimeLabel(build.publishedAt),
+    badges,
+    ...(build.annotationCount > 0
+      ? {
+          annotationLabel: `${build.annotationCount} note${build.annotationCount === 1 ? '' : 's'}`,
+        }
+      : {}),
+    ...(relationships.length > 0
+      ? { protectionTitle: `Kept by cleanup because of linked ${relationships.join(', ')}` }
+      : {}),
+    pinned: build.pinned,
+    openable: build.availability === 'available',
+  };
+}
+
+/** Group a stream's builds by UTC publication date, newest first. */
+export function groupPdfBuildHistory(
+  builds: readonly PdfHistoryBuild[],
+  now: string | Date,
+): PdfHistoryGroup[] {
+  const nowMs = new Date(now).getTime();
+  const today = utcDateKey(new Date(nowMs).toISOString());
+  const yesterday = utcDateKey(new Date(nowMs - 86_400_000).toISOString());
+  const groups = new Map<string, PdfHistoryGroup>();
+  const sorted = [...builds].sort(
+    (a, b) => b.publishedAt.localeCompare(a.publishedAt) || b.buildId.localeCompare(a.buildId),
+  );
+  for (const build of sorted) {
+    const dateKey = utcDateKey(build.publishedAt);
+    let group = groups.get(dateKey);
+    if (!group) {
+      const label = dateKey === today ? 'Today' : dateKey === yesterday ? 'Yesterday' : dateKey;
+      group = { dateKey, label, rows: [] };
+      groups.set(dateKey, group);
+    }
+    group.rows.push(toRow(build));
+  }
+  return [...groups.values()];
+}
+
+/**
+ * One primary banner for the displayed build, by priority: unavailable artifacts, archived
+ * (a newer build exists), outdated (sources or proposals changed), then current (no banner).
+ */
+export function describePdfVersionStatus(status: PdfVersionStatus): PdfVersionBanner {
+  if (status.artifactAvailability !== 'available') {
+    return {
+      tone: 'error',
+      message: `The PDF files for this build (${formatUtc(status.publishedAt)}) are ${status.artifactAvailability}; its history and notes are kept.`,
+      action: status.isLatestForStream ? 'recompile' : 'openLatest',
+    };
+  }
+  if (!status.isLatestForStream) {
+    return {
+      tone: 'info',
+      message: `Viewing an archived PDF from ${formatUtc(status.publishedAt)}. Newer builds won't replace it until you open the latest.`,
+      action: 'openLatest',
+    };
+  }
+  if (!status.matchesCurrentSource) {
+    return {
+      tone: 'warn',
+      message: 'This PDF is outdated: the source or pending proposals changed since it was built.',
+      action: 'recompile',
+    };
+  }
+  return { tone: 'none', message: '' };
+}

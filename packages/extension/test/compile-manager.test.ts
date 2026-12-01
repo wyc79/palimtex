@@ -1,10 +1,53 @@
-import { describe, expect, it } from 'vitest';
-import { type RenderPdfResult } from '@palimtex/core';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
+  type RenderPdfResult,
+  captureSourceSnapshot,
+  initProject,
+  planPdfArchiveCleanup,
+  publishPdfBuild,
+  updatePdfArchiveSettings,
+} from '@palimtex/core';
+import {
+  PdfBuildSelection,
   ShadowBuildManager,
   checkCompileTrust,
+  coreViewerLeaseClient,
   detectLatexWorkshopRecipe,
 } from '../src/compile-manager.js';
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+function publishArchivedBuild(root: string, name: string, publishedAt: string): string {
+  const snapshot = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+  const pdfPath = path.join(root, 'compiled', `${name}.pdf`);
+  fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
+  fs.writeFileSync(pdfPath, '%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n');
+  return publishPdfBuild(
+    root,
+    { kind: 'system', name: 'test' },
+    {
+      rootTex: 'main.tex',
+      buildType: 'canonical',
+      compiledAt: publishedAt,
+      publishedAt,
+      sourceSnapshotId: snapshot.manifest.snapshotId,
+      sourceStateHash: snapshot.inventory.sourceStateHash,
+      compileRootRelPath: '.',
+      sourceInventoryRootTex: snapshot.inventory.rootTex,
+      sourceInputs: snapshot.inventory.inputs,
+      pdfPath,
+    },
+  ).buildId;
+}
 
 describe('LaTeX Workshop bridge, Workspace Trust & ShadowBuildManager (T3.1)', () => {
   it('detects LaTeX Workshop recipe and strips -shell-escape unless explicitly enabled', () => {
@@ -107,5 +150,118 @@ describe('LaTeX Workshop bridge, Workspace Trust & ShadowBuildManager (T3.1)', (
     expect(manager.getLatestResult('/tmp/proj', 'proposed')?.pdfPath).toBe('/tmp/proj/out-3.pdf');
     void first;
     manager.dispose();
+  });
+});
+
+describe('PDF View build selection and viewer leases (Task 5)', () => {
+  function fakeLeases() {
+    const calls: string[] = [];
+    let next = 0;
+    return {
+      calls,
+      client: {
+        acquire: (buildId: string) => {
+          next += 1;
+          calls.push(`acquire ${buildId} -> L${next}`);
+          return `L${next}`;
+        },
+        renew: (leaseId: string) => {
+          calls.push(`renew ${leaseId}`);
+        },
+        release: (leaseId: string) => {
+          calls.push(`release ${leaseId}`);
+        },
+      },
+    };
+  }
+
+  it('keeps an intentional historical selection until Open Latest, per mode stream', () => {
+    const selection = new PdfBuildSelection(fakeLeases().client);
+    expect(selection.followsLatest('canonical')).toBe(true);
+
+    selection.openHistorical('canonical', 'BLD-0002');
+    expect(selection.followsLatest('canonical')).toBe(false);
+    expect(selection.historicalBuildId('canonical')).toBe('BLD-0002');
+    // A later canonical publication must not replace the historical view.
+    expect(selection.shouldDisplayPublished('canonical')).toBe(false);
+    // Other mode streams keep following their latest builds.
+    expect(selection.followsLatest('proposed')).toBe(true);
+    expect(selection.shouldDisplayPublished('proposed')).toBe(true);
+
+    selection.openLatest('canonical');
+    expect(selection.followsLatest('canonical')).toBe(true);
+    expect(selection.historicalBuildId('canonical')).toBeUndefined();
+    expect(selection.shouldDisplayPublished('canonical')).toBe(true);
+  });
+
+  it('moves one viewer lease with the displayed build and releases it on dispose', () => {
+    const leases = fakeLeases();
+    const selection = new PdfBuildSelection(leases.client);
+
+    selection.setDisplayedBuild('BLD-0001');
+    selection.setDisplayedBuild('BLD-0001');
+    selection.renewLease();
+    selection.setDisplayedBuild('BLD-0002');
+    selection.setDisplayedBuild(undefined);
+    selection.setDisplayedBuild('BLD-0003');
+    selection.dispose();
+    selection.renewLease();
+    selection.setDisplayedBuild('BLD-0004');
+
+    expect(leases.calls).toEqual([
+      'acquire BLD-0001 -> L1',
+      'renew L1',
+      'release L1',
+      'acquire BLD-0002 -> L2',
+      'release L2',
+      'acquire BLD-0003 -> L3',
+      'release L3',
+    ]);
+  });
+
+  it('never lets a lease failure break viewing', () => {
+    const selection = new PdfBuildSelection({
+      acquire: () => {
+        throw new Error('lock timeout');
+      },
+      renew: () => {
+        throw new Error('gone');
+      },
+      release: () => {
+        throw new Error('gone');
+      },
+    });
+    expect(() => {
+      selection.setDisplayedBuild('BLD-0001');
+      selection.renewLease();
+      selection.setDisplayedBuild('BLD-0002');
+      selection.dispose();
+    }).not.toThrow();
+  });
+
+  it('protects a displayed archived build from cleanup only while it is on screen', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-lease-'));
+    tempDirs.push(root);
+    fs.writeFileSync(
+      path.join(root, 'main.tex'),
+      '\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n',
+    );
+    initProject(root, { rootTex: 'main.tex' });
+    updatePdfArchiveSettings(root, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    const old = publishArchivedBuild(root, 'old', '2026-11-20T12:00:00.000Z');
+    publishArchivedBuild(root, 'latest', '2026-11-21T12:00:00.000Z');
+    const reasonsFor = (buildId: string) =>
+      planPdfArchiveCleanup(root)
+        .builds.find((item) => item.buildId === buildId)!
+        .reasons.map((reason) => reason.kind);
+    expect(reasonsFor(old)).toEqual([]);
+
+    const selection = new PdfBuildSelection(coreViewerLeaseClient(root));
+    selection.openHistorical('canonical', old);
+    selection.setDisplayedBuild(old);
+    expect(reasonsFor(old)).toEqual(['viewer_lease']);
+
+    selection.dispose();
+    expect(reasonsFor(old)).toEqual([]);
   });
 });

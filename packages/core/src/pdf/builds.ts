@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import { projectState, readEvents } from '../events/index.js';
+import { type ProjectedState, projectState, readEvents } from '../events/index.js';
 import type { BuildInputEntry } from '../snapshots/index.js';
 
 export type PdfBuildType = 'canonical' | 'proposed' | 'redline';
@@ -74,7 +74,14 @@ export function pdfBuildStreamKey(rootTex: string, buildType: PdfBuildType): str
 }
 
 export function listPdfBuilds(root: string, filter: ListPdfBuildsFilter = {}): PdfBuildRecord[] {
-  const state = projectState(readEvents(root).events);
+  return selectPdfBuilds(projectState(readEvents(root).events), filter);
+}
+
+/** Filter and order (newest first) the builds of an already projected state. */
+export function selectPdfBuilds(
+  state: ProjectedState,
+  filter: ListPdfBuildsFilter = {},
+): PdfBuildRecord[] {
   return [...state.pdfBuilds.values()]
     .filter(
       (build) =>

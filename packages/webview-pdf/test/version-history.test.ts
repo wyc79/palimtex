@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest';
+import {
+  type PdfHistoryBuild,
+  type PdfVersionStatus,
+  describePdfVersionStatus,
+  groupPdfBuildHistory,
+} from '@palimtex/webview-pdf';
+
+function build(overrides: Partial<PdfHistoryBuild> & { buildId: string }): PdfHistoryBuild {
+  return {
+    buildType: 'canonical',
+    publishedAt: '2026-11-30T12:00:00.000Z',
+    isLatest: false,
+    pinned: false,
+    protectedBy: [],
+    availability: 'available',
+    annotationCount: 0,
+    ...overrides,
+  };
+}
+
+function status(overrides: Partial<PdfVersionStatus> = {}): PdfVersionStatus {
+  return {
+    buildId: 'BLD-0002',
+    publishedAt: '2026-11-29T08:05:00.000Z',
+    isLatestForStream: true,
+    matchesCurrentSource: true,
+    artifactAvailability: 'available',
+    ...overrides,
+  };
+}
+
+describe('PDF version history model (Task 5)', () => {
+  it('groups builds by UTC date, newest first, with Today/Yesterday labels', () => {
+    const groups = groupPdfBuildHistory(
+      [
+        build({ buildId: 'BLD-0001', publishedAt: '2026-11-27T22:10:00.000Z' }),
+        build({ buildId: 'BLD-0003', publishedAt: '2026-11-30T00:10:00.000Z' }),
+        build({ buildId: 'BLD-0002', publishedAt: '2026-11-29T23:59:00.000Z' }),
+        build({ buildId: 'BLD-0004', publishedAt: '2026-11-30T09:45:00.000Z', isLatest: true }),
+      ],
+      '2026-11-30T10:00:00.000Z',
+    );
+
+    expect(groups.map((group) => [group.dateKey, group.label])).toEqual([
+      ['2026-11-30', 'Today'],
+      ['2026-11-29', 'Yesterday'],
+      ['2026-11-27', '2026-11-27'],
+    ]);
+    expect(groups[0]!.rows.map((row) => [row.buildId, row.timeLabel])).toEqual([
+      ['BLD-0004', '09:45 UTC'],
+      ['BLD-0003', '00:10 UTC'],
+    ]);
+  });
+
+  it('labels latest/archived builds, annotation counts, pins, protection, and missing artifacts', () => {
+    const [group] = groupPdfBuildHistory(
+      [
+        build({ buildId: 'BLD-0005', isLatest: true, annotationCount: 1 }),
+        build({ buildId: 'BLD-0004', pinned: true, annotationCount: 2, protectedBy: ['pinned'] }),
+        build({
+          buildId: 'BLD-0003',
+          protectedBy: ['annotation', 'recent_retention'],
+          annotationCount: 3,
+        }),
+        build({ buildId: 'BLD-0002', protectedBy: ['recent_retention'] }),
+        build({ buildId: 'BLD-0001', availability: 'removed' }),
+      ],
+      '2026-11-30T13:00:00.000Z',
+    );
+    const rows = new Map(group!.rows.map((row) => [row.buildId, row]));
+
+    expect(rows.get('BLD-0005')).toMatchObject({
+      badges: ['Latest'],
+      annotationLabel: '1 note',
+      openable: true,
+    });
+    expect(rows.get('BLD-0004')).toMatchObject({
+      badges: ['Archived', 'Pinned'],
+      annotationLabel: '2 notes',
+    });
+    expect(rows.get('BLD-0003')!.badges).toEqual(['Archived', 'Protected']);
+    expect(rows.get('BLD-0003')!.protectionTitle).toContain('annotations');
+    expect(rows.get('BLD-0002')!.badges).toEqual(['Archived']);
+    expect(rows.get('BLD-0002')!.annotationLabel).toBeUndefined();
+    expect(rows.get('BLD-0001')).toMatchObject({
+      badges: ['Archived', 'Removed'],
+      openable: false,
+    });
+  });
+
+  it('shows exactly one banner by priority: unavailable, archived, outdated, then current', () => {
+    const missingArchived = describePdfVersionStatus(
+      status({
+        artifactAvailability: 'missing',
+        isLatestForStream: false,
+        matchesCurrentSource: false,
+      }),
+    );
+    expect(missingArchived.tone).toBe('error');
+    expect(missingArchived.action).toBe('openLatest');
+
+    const missingLatest = describePdfVersionStatus(status({ artifactAvailability: 'corrupt' }));
+    expect(missingLatest.tone).toBe('error');
+    expect(missingLatest.action).toBe('recompile');
+
+    const archived = describePdfVersionStatus(
+      status({ isLatestForStream: false, matchesCurrentSource: false }),
+    );
+    expect(archived).toMatchObject({ tone: 'info', action: 'openLatest' });
+    expect(archived.message).toContain('2026-11-29 08:05 UTC');
+
+    const outdated = describePdfVersionStatus(status({ matchesCurrentSource: false }));
+    expect(outdated).toMatchObject({ tone: 'warn', action: 'recompile' });
+
+    expect(describePdfVersionStatus(status())).toEqual({ tone: 'none', message: '' });
+  });
+});

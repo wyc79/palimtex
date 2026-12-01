@@ -28,8 +28,10 @@ import {
   type PdfBuildRecord,
   type PdfBuildReservation,
   type PdfBuildType,
+  type ListPdfBuildsFilter,
   listPdfBuilds,
   pdfBuildStreamKey,
+  selectPdfBuilds,
 } from './builds.js';
 
 const ARCHIVE_SCHEMA_VERSION = 1;
@@ -102,6 +104,18 @@ export interface PdfBuildStatus {
   artifactAvailability: PdfArtifactAvailability;
   annotationCount: number;
   protected: boolean;
+  protectionReasons: PdfBuildProtectionReason[];
+}
+
+/**
+ * One history row. `artifactAvailability` is an existence check only (it never reads or hashes the
+ * archived PDF); `getPdfBuildStatus` performs full hash validation for the displayed build.
+ */
+export interface PdfBuildSummary {
+  build: PdfBuildRecord;
+  isLatestForStream: boolean;
+  artifactAvailability: Exclude<PdfArtifactAvailability, 'corrupt'>;
+  annotationCount: number;
   protectionReasons: PdfBuildProtectionReason[];
 }
 
@@ -747,16 +761,24 @@ function artifactBytes(root: string, build: PdfBuildRecord): number {
   return bytes;
 }
 
-function artifactAvailability(root: string, build: PdfBuildRecord): PdfArtifactAvailability {
+function artifactPresence(
+  root: string,
+  build: PdfBuildRecord,
+): Exclude<PdfArtifactAvailability, 'corrupt'> {
   if (build.artifactLifecycle === 'removed') return 'removed';
   const requiredPaths = [
     build.artifacts.manifestRelPath,
     build.artifacts.pdfRelPath,
     build.artifacts.synctexRelPath,
   ].filter((value): value is string => Boolean(value));
-  if (requiredPaths.some((relPath) => !fs.existsSync(fromProjectRel(root, relPath)))) {
-    return 'missing';
-  }
+  return requiredPaths.some((relPath) => !fs.existsSync(fromProjectRel(root, relPath)))
+    ? 'missing'
+    : 'available';
+}
+
+function artifactAvailability(root: string, build: PdfBuildRecord): PdfArtifactAvailability {
+  const presence = artifactPresence(root, build);
+  if (presence !== 'available') return presence;
   if (!managedArchiveDir(root, build)) return 'corrupt';
   const archiveDir = path.dirname(fromProjectRel(root, build.artifacts.manifestRelPath));
   const manifest = validateArchive(root, archiveDir);
@@ -1418,16 +1440,54 @@ export function restorePdfBuildArtifacts(
   );
 }
 
+/** Non-deleted comments and highlights whose historical PDF anchor names each build. */
+function countAnnotationsByBuild(state: ProjectedState): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const comment of state.comments.values()) {
+    if (comment.status === 'deleted') continue;
+    const buildId = (comment.anchor?.historical?.pdf as { buildId?: string } | undefined)?.buildId;
+    if (buildId) counts.set(buildId, (counts.get(buildId) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * Summarize build history (newest first) from one event read and one retention plan, so a history
+ * list does not repeat `getPdfBuildStatus`'s per-build plan and source hashing.
+ */
+export function listPdfBuildSummaries(
+  root: string,
+  filter: ListPdfBuildsFilter = {},
+): PdfBuildSummary[] {
+  const absRoot = path.resolve(root);
+  const config = ensureProjectIdentity(absRoot);
+  const { events } = readEvents(absRoot);
+  const state = projectState(events);
+  const plan = buildPdfArchiveCleanupPlan(
+    absRoot,
+    normalizeNow(),
+    state,
+    events,
+    config,
+    readViewerLeases(absRoot),
+  );
+  const reasonsByBuild = new Map(plan.builds.map((item) => [item.buildId, item.reasons]));
+  const annotations = countAnnotationsByBuild(state);
+  return selectPdfBuilds(state, filter).map((build) => ({
+    build,
+    isLatestForStream: state.pdfBuildStreams.get(build.streamKey)?.latestBuildId === build.buildId,
+    artifactAvailability: artifactPresence(absRoot, build),
+    annotationCount: annotations.get(build.buildId) ?? 0,
+    protectionReasons: reasonsByBuild.get(build.buildId) ?? [],
+  }));
+}
+
 export function getPdfBuildStatus(root: string, buildId: string): PdfBuildStatus {
   const absRoot = path.resolve(root);
   const build = requireBuild(absRoot, buildId);
   const state = projectState(readEvents(absRoot).events);
   const planItem = planPdfArchiveCleanup(absRoot).builds.find((item) => item.buildId === buildId)!;
-  const annotationCount = [...state.comments.values()].filter((comment) => {
-    if (comment.status === 'deleted') return false;
-    const pdf = comment.anchor?.historical?.pdf as { buildId?: string } | undefined;
-    return pdf?.buildId === buildId;
-  }).length;
+  const annotationCount = countAnnotationsByBuild(state).get(buildId) ?? 0;
   const currentProposalFingerprint = computeProposalFingerprint(state.revisions.values());
   const matchesCurrentProposal =
     build.buildType === 'canonical' ||

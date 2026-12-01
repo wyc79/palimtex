@@ -14,6 +14,7 @@ import {
   getPdfArchiveStats,
   getPdfBuildStatus,
   initProject,
+  listPdfBuildSummaries,
   listPdfBuilds,
   nextId,
   pdfBuildStreamKey,
@@ -784,6 +785,37 @@ describe('PDF archive retention, protection, and availability', () => {
     restorePdfBuildArtifacts(root, ACTOR, old.buildId);
     expect(getPdfBuildStatus(root, old.buildId).artifactAvailability).toBe('available');
     expect(getPdfArchiveStats(root).retainedBuilds).toBe(2);
+  });
+
+  it('summarizes one stream history in a single pass without hashing archived PDFs', () => {
+    const root = makeProject();
+    const older = publish(root, 'canonical', 'older', 'main.tex', '2026-11-28T12:00:00.000Z');
+    const pinned = publish(root, 'canonical', 'pinned', 'main.tex', '2026-11-29T12:00:00.000Z');
+    const latest = publish(root, 'canonical', 'latest', 'main.tex', '2026-11-30T12:00:00.000Z');
+    publish(root, 'proposed', 'other-stream', 'main.tex', '2026-11-30T13:00:00.000Z');
+    setPdfBuildPinned(root, ACTOR, pinned.buildId, true);
+    addCommentRelationship(root, older.buildId, 'open', 'C001');
+    addCommentRelationship(root, older.buildId, 'deleted', 'C002');
+    fs.writeFileSync(absoluteFromRel(root, pinned.artifacts.pdfRelPath!), 'changed bytes');
+    fs.rmSync(absoluteFromRel(root, latest.artifacts.pdfRelPath!));
+
+    const rows = listPdfBuildSummaries(root, { rootTex: 'main.tex', buildType: 'canonical' });
+
+    expect(rows.map((row) => row.build.buildId)).toEqual([
+      latest.buildId,
+      pinned.buildId,
+      older.buildId,
+    ]);
+    expect(rows.map((row) => row.isLatestForStream)).toEqual([true, false, false]);
+    expect(rows.map((row) => row.annotationCount)).toEqual([0, 0, 1]);
+    expect(rows[1]!.build.pinned).toBe(true);
+    expect(rows[1]!.protectionReasons.map((reason) => reason.kind)).toContain('pinned');
+    expect(rows[2]!.protectionReasons.map((reason) => reason.kind)).toContain('annotation');
+    expect(rows[0]!.artifactAvailability).toBe('missing');
+    // Existence-only check; hash validation stays in getPdfBuildStatus for the displayed build.
+    expect(rows[1]!.artifactAvailability).toBe('available');
+    expect(getPdfBuildStatus(root, pinned.buildId).artifactAvailability).toBe('corrupt');
+    expect(getPdfBuildStatus(root, older.buildId).annotationCount).toBe(1);
   });
 });
 
