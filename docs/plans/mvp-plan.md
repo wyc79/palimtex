@@ -174,6 +174,8 @@ palimtex/
    - Publish standalone CLI (`npm i -g palimtex`) for headless-only / CI / remote agent users.
    - Distribute `palimtex-review` independently via `npx skills add <owner>/palimtex` (matching `wyc79/skill-skill` layout where `evals/` stays in repo and only `SKILL.md` + `references/` install).
 4. **T5.4 Execute & Verify Full 28-Step End-to-End Demonstration** (plus General-Purpose Agent Track Changes demo).
+5. **T5.5 Version-Aware PDF History:** Preserve immutable source snapshots and canonical/proposed/redline PDF archives with retention, recovery, current pointers, and historical anchor provenance.
+6. **T5.6 Explicit Initialization & Windows Hardening:** Keep extension installation/activation side-effect-free; provide `palimtex init`, **PalimTeX: Initialize Current Project**, and first-view consent; guard stateful extension entry points; and tolerate transient Windows atomic-rename contention without weakening publication locks.
 
 ---
 

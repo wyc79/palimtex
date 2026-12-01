@@ -23,6 +23,7 @@ import {
 } from '../snapshots/index.js';
 import { applyOps, validateOp } from '../source/ops.js';
 import { sha256 } from '../util/hash.js';
+import { renameWithWindowsRetrySync } from '../util/atomic-file.js';
 import {
   type PdfBuildRecord,
   type PdfBuildReservation,
@@ -205,7 +206,7 @@ function writeAtomic(targetPath: string, data: string): void {
     fs.closeSync(fd);
   }
   try {
-    fs.renameSync(tempPath, targetPath);
+    renameWithWindowsRetrySync(tempPath, targetPath);
   } catch (error) {
     try {
       fs.rmSync(tempPath, { force: true });

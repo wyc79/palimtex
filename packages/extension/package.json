@@ -15,8 +15,7 @@
   "activationEvents": [
     "onCustomEditor:palimtex.documentView",
     "onCustomEditor:palimtex.pdfView",
-    "onView:palimtex.reviewSidebar",
-    "workspaceContains:**/*.tex"
+    "onView:palimtex.reviewSidebar"
   ],
   "contributes": {
     "customEditors": [
@@ -60,6 +59,10 @@
       ]
     },
     "commands": [
+      {
+        "command": "palimtex.initializeProject",
+        "title": "PalimTeX: Initialize Current Project"
+      },
       {
         "command": "palimtex.openDocumentView",
         "title": "PalimTeX: Open in Document View"
