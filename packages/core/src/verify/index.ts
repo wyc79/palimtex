@@ -14,7 +14,10 @@ import {
 import { cleanupPdfArchive, planPdfArchiveCleanup, publishPdfBuild } from '../pdf/archive.js';
 import {
   activeProposalRevisions,
+  applyRevisionOps,
   applyRevisionsToFileText,
+  compileRelPath,
+  copyStagedAssets,
   groupRevisionsByCompileFile,
   hasPendingRedlineChanges,
 } from '../pdf/proposed-changes.js';
@@ -49,7 +52,6 @@ import {
   getDependencyGroup,
 } from '../revisions/index.js';
 import { tokenizeInline } from '../source/inline.js';
-import { applyOps, validateOp } from '../source/ops.js';
 import { partition } from '../source/partition.js';
 import { checkUnsavedBuffers } from '../transactions/index.js';
 import { captureSourceSnapshot } from '../snapshots/index.js';
@@ -578,7 +580,6 @@ function verifyRootDocument(
   const scopedRevs = collectScopedRevisions(state, opts);
   const virtualText = new Map<string, string>();
   const virtualAssets = new Set<string>();
-  const stagedAssetsToCopy: Array<{ stagedRelPath: string; targetRelPath: string }> = [];
 
   for (const file of graph.files) {
     const abs = path.join(absRoot, file.relPath);
@@ -593,60 +594,35 @@ function verifyRootDocument(
     }
   }
 
-  const opsByFile = new Map<string, (typeof scopedRevs)[number]['sourceOps']>();
+  const patchedFiles = new Set<string>();
   for (const rev of scopedRevs) {
     for (const op of rev.sourceOps) {
       if (otherRootFiles.has(op.relPath)) continue;
-      const list = opsByFile.get(op.relPath) ?? [];
-      list.push(op);
-      opsByFile.set(op.relPath, list);
+      patchedFiles.add(op.relPath);
       if (!virtualText.has(op.relPath)) {
         const abs = path.resolve(absRoot, op.relPath);
         virtualText.set(op.relPath, fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '');
       }
     }
-    for (const aop of rev.assetOps) {
-      virtualAssets.add(aop.targetRelPath);
-      if ((aop.kind === 'import_new' || aop.kind === 'replace_asset') && aop.stagedRelPath) {
-        stagedAssetsToCopy.push({
-          stagedRelPath: aop.stagedRelPath,
-          targetRelPath: aop.targetRelPath,
-        });
-      }
-    }
+    for (const aop of rev.assetOps) virtualAssets.add(aop.targetRelPath);
   }
 
-  for (const [relPath, allOps] of opsByFile.entries()) {
-    const baseText = virtualText.get(relPath) ?? '';
-    if (allOps.every((op) => validateOp(baseText, op).ok)) {
-      try {
-        virtualText.set(relPath, applyOps(baseText, allOps));
-        continue;
-      } catch {
-        // Fallback to sequential application below.
-      }
+  for (const relPath of patchedFiles) {
+    const patched = applyRevisionOps(
+      virtualText.get(relPath) ?? '',
+      scopedRevs,
+      (rev) => rev.sourceOps.filter((op) => op.relPath === relPath),
+      { onFailure: 'stop' },
+    );
+    for (const { revision, message } of patched.failures) {
+      findings.push({
+        severity: 'error',
+        code: 'VIRTUAL_PATCH_FAILED',
+        relPath,
+        message: `Pending revision ${revision.revisionId} cannot be applied cleanly: ${message}`,
+      });
     }
-    let current = baseText;
-    let failed = false;
-    for (const rev of scopedRevs) {
-      const revOps = rev.sourceOps.filter((op) => op.relPath === relPath);
-      if (revOps.length === 0) continue;
-      try {
-        current = applyOps(current, revOps);
-      } catch (err) {
-        findings.push({
-          severity: 'error',
-          code: 'VIRTUAL_PATCH_FAILED',
-          relPath,
-          message: `Pending revision ${rev.revisionId} cannot be applied cleanly: ${(err as Error).message}`,
-        });
-        failed = true;
-        break;
-      }
-    }
-    if (!failed) {
-      virtualText.set(relPath, current);
-    }
+    virtualText.set(relPath, patched.text);
   }
 
   // 4. Parse .bib keys
@@ -759,14 +735,10 @@ function verifyRootDocument(
     fs.mkdirSync(shadowDir, { recursive: true });
     try {
       // Compile like rendering does: copy the root .tex folder and run TeX inside it.
-      const toCompileRel = (relPath: string): string | undefined => {
-        const mapped = compileRel === '.' ? relPath : path.posix.relative(compileRel, relPath);
-        return mapped.startsWith('..') || path.posix.isAbsolute(mapped) ? undefined : mapped;
-      };
-      const unavailableFiles = copyProjectTreeForShadow(
-        path.join(absRoot, compileRel),
-        shadowDir,
-      ).map((relPath) => (compileRel === '.' ? relPath : path.posix.join(compileRel, relPath)));
+      const compileRoot = path.join(absRoot, compileRel);
+      const unavailableFiles = copyProjectTreeForShadow(compileRoot, shadowDir).map((relPath) =>
+        compileRel === '.' ? relPath : path.posix.join(compileRel, relPath),
+      );
       const unavailableWarning = formatUnavailableFilesWarning(unavailableFiles);
       if (unavailableWarning) {
         findings.push({
@@ -777,22 +749,13 @@ function verifyRootDocument(
         });
       }
       for (const [relPath, text] of virtualText.entries()) {
-        const target = toCompileRel(relPath);
+        const target = compileRelPath(absRoot, compileRoot, relPath);
         if (!target) continue;
         const dst = path.join(shadowDir, target);
         fs.mkdirSync(path.dirname(dst), { recursive: true });
         fs.writeFileSync(dst, text, 'utf8');
       }
-      for (const item of stagedAssetsToCopy) {
-        const src = path.join(absRoot, item.stagedRelPath);
-        const target = toCompileRel(item.targetRelPath);
-        if (!target) continue;
-        const dst = path.join(shadowDir, target);
-        if (fs.existsSync(src)) {
-          fs.mkdirSync(path.dirname(dst), { recursive: true });
-          fs.copyFileSync(src, dst);
-        }
-      }
+      copyStagedAssets(absRoot, compileRoot, shadowDir, scopedRevs);
       const t0 = performance.now();
       const targetTex = path.posix.basename(toPosix(rootTex));
       const engine = detectLatexEngine(fs.readFileSync(path.join(shadowDir, targetTex), 'utf8'));
@@ -1194,18 +1157,7 @@ function populateShadowTree(
 
   const activeRevs = activeProposalRevisions(state);
   const frozenProposalFingerprint = computeProposalFingerprint(activeRevs);
-  for (const rev of activeRevs) {
-    for (const aop of rev.assetOps) {
-      if ((aop.kind === 'import_new' || aop.kind === 'replace_asset') && aop.stagedRelPath) {
-        const src = path.join(absProjectRoot, aop.stagedRelPath);
-        const dst = path.join(shadowDir, aop.targetRelPath);
-        if (fs.existsSync(src)) {
-          fs.mkdirSync(path.dirname(dst), { recursive: true });
-          fs.copyFileSync(src, dst);
-        }
-      }
-    }
-  }
+  copyStagedAssets(absProjectRoot, compileRoot, shadowDir, activeRevs);
 
   for (const [relPath, revsForFile] of groupRevisionsByCompileFile(
     absProjectRoot,

@@ -47,22 +47,16 @@ export {
   type ValidateOpResult,
 } from './source/index.js';
 export type { CommentAnnotationKind } from './revisions/types.js';
-
-export function isHighlightComment(c: { annotationKind?: 'comment' | 'highlight' }): boolean {
-  return c.annotationKind === 'highlight';
-}
-
-export function isActionableComment(c: {
-  annotationKind?: 'comment' | 'highlight';
-  status: string;
-}): boolean {
-  return (
-    !isHighlightComment(c) &&
-    c.status !== 'resolved' &&
-    c.status !== 'superseded' &&
-    c.status !== 'deleted'
-  );
-}
+export {
+  ACTIVE_REVISION_STATUSES,
+  CLOSED_COMMENT_STATUSES,
+  PROPOSED_REVISION_STATUSES,
+  isActionableComment,
+  isActiveRevision,
+  isClosedComment,
+  isHighlightComment,
+  isProposedRevision,
+} from './revisions/status.js';
 export {
   findBalanced,
   findIncludeGraphics,

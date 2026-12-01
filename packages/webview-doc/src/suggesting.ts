@@ -1,5 +1,5 @@
 import type { Revision, SourceOp, SourceOpKind } from '@palimtex/core';
-import { makeOp, rangesOverlap, rebaseOp } from '@palimtex/core/browser';
+import { makeOp } from '@palimtex/core/browser';
 import type { EditorMode, ViewMode } from './protocol.js';
 
 export interface SuggestingSessionOptions {
@@ -224,59 +224,4 @@ export class SuggestingController {
       sourceOps: [updatedOp, ...existingRevision.sourceOps.slice(1)],
     };
   }
-}
-
-export interface EditingOverPendingResult {
-  conflictingRevisionIds: string[];
-  rebasedRevisions: Array<{ revisionId: string; ops: SourceOp[] }>;
-}
-
-/**
- * Reconcile direct Editing-mode ops (or external raw-source changes) against pending revisions:
- * - Overlapping pending revisions are flagged in `conflictingRevisionIds` (never silently discarded).
- * - Non-overlapping pending revisions are monotonically rebased onto `liveSource`.
- */
-export function reconcileEditingOverPending(
-  liveSource: string,
-  directEditOps: SourceOp[],
-  pendingRevisions: Revision[],
-): EditingOverPendingResult {
-  const conflictingRevisionIds: string[] = [];
-  const rebasedRevisions: Array<{ revisionId: string; ops: SourceOp[] }> = [];
-
-  for (const rev of pendingRevisions) {
-    if (rev.status !== 'pending' && rev.status !== 'draft') continue;
-
-    const overlapsDirect = rev.sourceOps.some((pendingOp) =>
-      directEditOps.some(
-        (directOp) =>
-          directOp.relPath === pendingOp.relPath &&
-          rangesOverlap(directOp.from, directOp.to, pendingOp.from, pendingOp.to),
-      ),
-    );
-    if (overlapsDirect) {
-      conflictingRevisionIds.push(rev.revisionId);
-      continue;
-    }
-
-    const nextOps: SourceOp[] = [];
-    let allClean = true;
-    for (const op of rev.sourceOps) {
-      const rebased = rebaseOp(liveSource, op);
-      if ((rebased.status === 'valid' || rebased.status === 'rebased') && rebased.op) {
-        nextOps.push(rebased.op);
-      } else {
-        allClean = false;
-        break;
-      }
-    }
-
-    if (allClean) {
-      rebasedRevisions.push({ revisionId: rev.revisionId, ops: nextOps });
-    } else {
-      conflictingRevisionIds.push(rev.revisionId);
-    }
-  }
-
-  return { conflictingRevisionIds, rebasedRevisions };
 }

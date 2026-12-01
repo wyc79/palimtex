@@ -26,7 +26,12 @@ import {
   getSourceSnapshot,
   type BuildInputEntry,
 } from '../snapshots/index.js';
-import { applyOps, validateOp } from '../source/ops.js';
+import {
+  activeProposalRevisions,
+  applyRevisionsToFileText,
+  copyStagedAssets,
+  groupRevisionsByCompileFile,
+} from './proposed-changes.js';
 import {
   allocateRenderedArchivePath,
   finishCommittedRenderMoveLocked,
@@ -1044,64 +1049,19 @@ function computeMaterializedProposalIdentity(
       },
     });
 
-    const activeRevisions = [...state.revisions.values()].filter(
-      (revision) => revision.status === 'pending' || revision.status === 'draft',
-    );
-    const revisionsByFile = new Map<string, typeof activeRevisions>();
-    for (const revision of activeRevisions) {
-      for (const assetOp of revision.assetOps) {
-        if (
-          (assetOp.kind === 'import_new' || assetOp.kind === 'replace_asset') &&
-          assetOp.stagedRelPath
-        ) {
-          const source = path.resolve(root, assetOp.stagedRelPath);
-          const target = path.resolve(workspace, assetOp.targetRelPath);
-          if (
-            isContained(root, source) &&
-            isContained(workspace, target) &&
-            fs.existsSync(source)
-          ) {
-            fs.mkdirSync(path.dirname(target), { recursive: true });
-            fs.copyFileSync(source, target);
-          }
-        }
-      }
-      for (const op of revision.sourceOps) {
-        const revisions = revisionsByFile.get(op.relPath) ?? [];
-        if (!revisions.includes(revision)) revisions.push(revision);
-        revisionsByFile.set(op.relPath, revisions);
-      }
-    }
-
-    for (const [relPath, revisions] of revisionsByFile) {
+    // The workspace is a copy of the whole project, so it is its own compile root here.
+    const revisions = activeProposalRevisions(state);
+    copyStagedAssets(root, root, workspace, revisions);
+    for (const [relPath, revs] of groupRevisionsByCompileFile(root, root, revisions)) {
       const target = path.resolve(workspace, relPath);
       if (!isContained(workspace, target)) continue;
-      let current = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '';
-      const allOps = revisions.flatMap((revision) =>
-        revision.sourceOps.filter((op) => op.relPath === relPath),
-      );
-      if (allOps.every((op) => validateOp(current, op).ok)) {
-        try {
-          current = applyOps(current, allOps);
-          fs.mkdirSync(path.dirname(target), { recursive: true });
-          fs.writeFileSync(target, current, 'utf8');
-          continue;
-        } catch {
-          // Fall through to the same sequential best-effort materialization used by rendering.
-        }
-      }
-      for (const revision of revisions) {
-        try {
-          current = applyOps(
-            current,
-            revision.sourceOps.filter((op) => op.relPath === relPath),
-          );
-        } catch {
-          // An unapplicable pending revision is omitted from both render and status materialization.
-        }
-      }
+      const current = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '';
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, current, 'utf8');
+      fs.writeFileSync(
+        target,
+        applyRevisionsToFileText(root, root, relPath, current, revs),
+        'utf8',
+      );
     }
 
     const workspaceCompileRoot = path.resolve(workspace, compileRootRelPath);

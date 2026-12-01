@@ -113,7 +113,9 @@ export {
 } from './render-folder.js';
 export {
   activeProposalRevisions,
+  applyRevisionOps,
   eventsChangeProposedPdf,
   hasPendingRedlineChanges,
+  type AppliedRevisionOps,
   type RedlineChangeOptions,
 } from './proposed-changes.js';

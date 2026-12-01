@@ -59,6 +59,8 @@ import {
   importExternalPdfAnnotations,
   initProject,
   isActionableComment,
+  isActiveRevision,
+  isClosedComment,
   isHighlightComment,
   listPdfBuilds,
   makeOp,
@@ -470,9 +472,7 @@ export function createProgram(): Command {
         const conflictingRevisions = detectRevisionConflicts(revisions);
         const touchedFiles = [
           ...new Set(
-            revisions
-              .filter((r) => r.status === 'pending')
-              .flatMap((r) => r.sourceOps.map((o) => o.relPath)),
+            revisions.filter(isActiveRevision).flatMap((r) => r.sourceOps.map((o) => o.relPath)),
           ),
         ];
         const unsavedBuffers = checkUnsavedBuffers(root, touchedFiles);
@@ -594,9 +594,7 @@ export function createProgram(): Command {
             list = list.filter((c) => !isHighlightComment(c));
           }
           if (onlyOpen) {
-            list = list.filter(
-              (c) => c.status !== 'resolved' && c.status !== 'superseded' && c.status !== 'deleted',
-            );
+            list = list.filter((c) => !isClosedComment(c) && c.status !== 'deleted');
           }
           if (opts.round) {
             list = list.filter((c) => c.roundId === opts.round);
@@ -789,7 +787,7 @@ export function createProgram(): Command {
         if (opts.pending) {
           list = list.filter((r) => r.status === 'pending');
         } else if (!opts.all) {
-          list = list.filter((r) => ['pending', 'draft', 'conflicting'].includes(r.status));
+          list = list.filter(isActiveRevision);
         }
         if (opts.batch) {
           list = list.filter((r) => r.batchId === opts.batch);

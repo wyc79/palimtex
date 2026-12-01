@@ -4,9 +4,12 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  type CommentStatus,
+  type RevisionStatus,
   ReviewError,
   anchorFromLineRange,
   buildTexGraph,
+  checkRevisionsAgainstDisk,
   completeRound,
   createComment,
   createPdfOnlyAnchor,
@@ -17,6 +20,9 @@ import {
   editComment,
   getDependencyGroup,
   initProject,
+  isActiveRevision,
+  isClosedComment,
+  isProposedRevision,
   makeOp,
   proposeRevisions,
   readCurrentState,
@@ -34,6 +40,7 @@ import {
   transact,
   verifyChain,
 } from '@palimtex/core';
+import * as browser from '@palimtex/core/browser';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 
@@ -422,5 +429,114 @@ describe('one path check for proposals and acceptance (merged duplicate)', () =>
       ),
     ).toThrow(/escapes project root/);
     expect(fs.readdirSync(outside)).toEqual([]);
+  });
+});
+
+describe('one check of suggestions against their files, saved or live (merged duplicate)', () => {
+  const human = { kind: 'human' as const, name: 'alice' };
+  const rel = 'sections/methods.tex';
+  const find = 'byte-exact concatenation';
+
+  function suggest(dir: string) {
+    const text = fs.readFileSync(path.join(dir, rel), 'utf8');
+    const from = text.indexOf(find);
+    const { revisions } = proposeRevisions(dir, human, {
+      batchName: 'Reword',
+      origin: 'manual_suggesting',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, rel, from, from + find.length, 'exact joining', 'replace')],
+          explanation: 'Reword',
+        },
+      ],
+    });
+    return { text, revision: revisions[0]! };
+  }
+  const note = '% An invented note typed at the top.\n';
+
+  it('judges an unsaved text: text that only moved keeps its saved ops, changed text conflicts', () => {
+    const dir = copyBasicPaper();
+    const { text, revision } = suggest(dir);
+    const eventsBefore = readEvents(dir).events.length;
+
+    const moved = checkRevisionsAgainstDisk(dir, {
+      relPaths: [rel],
+      unsavedTexts: { [rel]: note + text },
+    });
+    expect(moved).toEqual({ rebasedRevisionIds: [], conflicted: [] });
+    expect(readEvents(dir).events).toHaveLength(eventsBefore);
+    expect(readCurrentState(dir).revisions.get(revision.revisionId)?.sourceOps).toEqual(
+      revision.sourceOps,
+    );
+
+    const changed = checkRevisionsAgainstDisk(dir, {
+      relPaths: [rel],
+      unsavedTexts: { [rel]: text.replace(find, 'lossless concatenation') },
+    });
+    expect(changed.conflicted.map((item) => item.revisionId)).toEqual([revision.revisionId]);
+    expect(changed.conflicted[0]!.reason).toMatch(/was changed after it was suggested/);
+    expect(readCurrentState(dir).revisions.get(revision.revisionId)?.status).toBe('conflicting');
+  });
+
+  it('treats an unsaved text equal to the saved file as the file: a moved suggestion follows it', () => {
+    const dir = copyBasicPaper();
+    const { text, revision } = suggest(dir);
+    fs.writeFileSync(path.join(dir, rel), note + text);
+
+    const result = checkRevisionsAgainstDisk(dir, {
+      relPaths: [rel],
+      unsavedTexts: { [rel]: note + text },
+    });
+    expect(result).toEqual({ rebasedRevisionIds: [revision.revisionId], conflicted: [] });
+    const op = readCurrentState(dir).revisions.get(revision.revisionId)!.sourceOps[0]!;
+    expect((note + text).slice(op.from, op.to)).toBe(find);
+  });
+});
+
+describe('one definition of which statuses are active, proposed and closed (merged duplicate)', () => {
+  it('classifies every suggestion and comment status, also through the browser entry', () => {
+    const revisionStatuses: RevisionStatus[] = [
+      'draft',
+      'pending',
+      'conflicting',
+      'accepted',
+      'rejected',
+      'superseded',
+    ];
+    const of = (status: string) => ({ status });
+    expect(revisionStatuses.filter((s) => isActiveRevision(of(s)))).toEqual([
+      'draft',
+      'pending',
+      'conflicting',
+    ]);
+    expect(revisionStatuses.filter((s) => isProposedRevision(of(s)))).toEqual(['draft', 'pending']);
+    expect(isActiveRevision(undefined)).toBe(false);
+
+    const commentStatuses: CommentStatus[] = [
+      'open',
+      'needs_clarification',
+      'proposed',
+      'addressed',
+      'verified',
+      'resolved',
+      'reopened',
+      'superseded',
+      'deleted',
+    ];
+    expect(commentStatuses.filter((s) => isClosedComment(of(s)))).toEqual([
+      'resolved',
+      'superseded',
+    ]);
+    expect(commentStatuses.filter((s) => browser.isActionableComment(of(s)))).toEqual([
+      'open',
+      'needs_clarification',
+      'proposed',
+      'addressed',
+      'verified',
+      'reopened',
+    ]);
+    expect(browser.isActiveRevision).toBe(isActiveRevision);
+    expect(browser.isProposedRevision).toBe(isProposedRevision);
+    expect(browser.isClosedComment).toBe(isClosedComment);
   });
 });

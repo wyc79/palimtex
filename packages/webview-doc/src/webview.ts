@@ -14,6 +14,8 @@ import {
   findIncludeGraphics,
   formatCitationDisplay,
   isActionableComment,
+  isActiveRevision,
+  isProposedRevision,
   makeOp,
   parseCitationCommand,
   parseReferenceCommand,
@@ -1196,10 +1198,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const ids = new Set<string>();
     if (!currentRelPath) return ids;
     for (const r of currentRevisions) {
-      if (
-        (r.status === 'pending' || r.status === 'draft' || r.status === 'conflicting') &&
-        r.sourceOps.some((op) => op.relPath === currentRelPath)
-      ) {
+      if (isActiveRevision(r) && r.sourceOps.some((op) => op.relPath === currentRelPath)) {
         ids.add(r.revisionId);
       }
     }
@@ -3300,7 +3299,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     flushSuggestingNow();
     renderPdfBtn.disabled = true;
     renderPdfBtn.textContent = 'Rendering PDF...';
-    const hasPending = currentRevisions.some((r) => r.status === 'pending' || r.status === 'draft');
+    const hasPending = currentRevisions.some(isProposedRevision);
     vscode?.postMessage({
       type: 'pdf.render',
       mode: currentViewMode === 'clean_proposed' || hasPending ? 'proposed' : 'canonical',
@@ -3498,11 +3497,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         }
         if (
           editingRevisionId &&
-          !currentRevisions.some(
-            (r) =>
-              r.revisionId === editingRevisionId &&
-              (r.status === 'pending' || r.status === 'draft' || r.status === 'conflicting'),
-          )
+          !currentRevisions.some((r) => r.revisionId === editingRevisionId && isActiveRevision(r))
         ) {
           editingRevisionId = null;
         }
