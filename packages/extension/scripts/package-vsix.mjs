@@ -9,18 +9,14 @@ import { URL, fileURLToPath } from 'node:url';
 const EXTENSION_DIR = fileURLToPath(new URL('..', import.meta.url));
 const REPO_ROOT = path.resolve(EXTENSION_DIR, '../..');
 const DIST_DIR = path.join(EXTENSION_DIR, 'dist');
-const REQUIRED_FILES = [
-  'extension.cjs',
-  'webview-doc.js',
-  'webview-doc.css',
-  'webview-pdf.js',
-  'webview-pdf.css',
-  'webview-pdf.worker.mjs',
-  'webview-sidebar.js',
-  'webview-sidebar.css',
-];
-
-for (const file of REQUIRED_FILES) {
+// The bundle step lists every file it built, so a new webview is never left out of the VSIX.
+const manifestPath = path.join(DIST_DIR, 'bundle-manifest.json');
+if (!fs.existsSync(manifestPath)) {
+  console.error('Missing packages/extension/dist/bundle-manifest.json. Run "npm run build" first.');
+  process.exit(1);
+}
+const SHIPPED_FILES = JSON.parse(fs.readFileSync(manifestPath, 'utf8')).files;
+for (const file of SHIPPED_FILES) {
   if (!fs.existsSync(path.join(DIST_DIR, file))) {
     console.error(`Missing built bundle: packages/extension/dist/${file}`);
     console.error('Run "npm run build" first.');
@@ -45,7 +41,7 @@ try {
   fs.writeFileSync(path.join(stageDir, 'package.json'), `${JSON.stringify(stagedPkg, null, 2)}\n`);
   const stageDist = path.join(stageDir, 'dist');
   fs.mkdirSync(stageDist, { recursive: true });
-  for (const file of REQUIRED_FILES) {
+  for (const file of SHIPPED_FILES) {
     fs.copyFileSync(path.join(DIST_DIR, file), path.join(stageDist, file));
   }
   const mediaSrc = path.join(EXTENSION_DIR, 'media', 'palimtex-icon.svg');

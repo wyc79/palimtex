@@ -34,7 +34,19 @@ const palimtexResolvePlugin = {
 
 fs.mkdirSync(DIST_DIR, { recursive: true });
 
-await esbuild.build({
+/** Every file the extension ships from dist/, in build order (read by package-vsix.mjs). */
+const shipped = [];
+
+/** Build one bundle and record it, with the stylesheet esbuild emits beside it, if any. */
+async function bundle(options) {
+  await esbuild.build(options);
+  const name = path.basename(options.outfile);
+  shipped.push(name);
+  const css = name.replace(/\.(c?js)$/, '.css');
+  if (css !== name && fs.existsSync(path.join(DIST_DIR, css))) shipped.push(css);
+}
+
+await bundle({
   entryPoints: [path.join(EXTENSION_DIR, 'src', 'extension.ts')],
   outfile: path.join(DIST_DIR, 'extension.cjs'),
   bundle: true,
@@ -46,7 +58,7 @@ await esbuild.build({
   plugins: [palimtexResolvePlugin],
 });
 
-await esbuild.build({
+await bundle({
   entryPoints: [path.join(REPO_ROOT, 'packages', 'webview-doc', 'src', 'webview.ts')],
   outfile: path.join(DIST_DIR, 'webview-doc.js'),
   bundle: true,
@@ -62,7 +74,7 @@ await esbuild.build({
   plugins: [palimtexResolvePlugin],
 });
 
-await esbuild.build({
+await bundle({
   entryPoints: [path.join(REPO_ROOT, 'packages', 'webview-pdf', 'src', 'webview.ts')],
   outfile: path.join(DIST_DIR, 'webview-pdf.js'),
   bundle: true,
@@ -78,7 +90,7 @@ await esbuild.build({
   plugins: [palimtexResolvePlugin],
 });
 
-await esbuild.build({
+await bundle({
   entryPoints: [path.join(EXTENSION_DIR, 'src', 'sidebar', 'webview.ts')],
   outfile: path.join(DIST_DIR, 'webview-sidebar.js'),
   bundle: true,
@@ -89,7 +101,7 @@ await esbuild.build({
   plugins: [palimtexResolvePlugin],
 });
 
-await esbuild.build({
+await bundle({
   entryPoints: [path.join(EXTENSION_DIR, 'src', 'settings', 'webview.ts')],
   outfile: path.join(DIST_DIR, 'webview-settings.js'),
   bundle: true,
@@ -111,8 +123,11 @@ if (!fs.existsSync(pdfWorkerSrc)) {
   throw new Error(`Missing PDF.js worker at ${pdfWorkerSrc}`);
 }
 fs.copyFileSync(pdfWorkerSrc, path.join(DIST_DIR, 'webview-pdf.worker.mjs'));
+shipped.push('webview-pdf.worker.mjs');
 
-console.log(
-  `Bundled extension -> ${path.relative(REPO_ROOT, path.join(DIST_DIR, 'extension.cjs'))}, webview-doc.js, webview-pdf.js, webview-pdf.worker.mjs, webview-sidebar.js, and webview-settings.js`,
+fs.writeFileSync(
+  path.join(DIST_DIR, 'bundle-manifest.json'),
+  `${JSON.stringify({ files: shipped }, null, 2)}\n`,
 );
+console.log(`Bundled extension -> ${path.relative(REPO_ROOT, DIST_DIR)}: ${shipped.join(', ')}`);
 process.exit(0);
