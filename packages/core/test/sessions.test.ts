@@ -17,6 +17,7 @@ import {
   setProjectRoots,
   sha256,
   startSession,
+  transact,
 } from '@palimtex/core';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
@@ -371,5 +372,72 @@ describe('session capture on a two-document project (D: P9, P3, P11)', () => {
         notes: { 'src/nope.tex': { explanation: 'x' } },
       }),
     ).toThrow();
+  });
+});
+
+describe('session staging locations are never trusted blindly (review fixes)', () => {
+  const agent = { kind: 'agent' as const, name: 'agent' };
+
+  it("a copied project cannot touch the original project's temp staging folder", () => {
+    const original = copyBasicPaper();
+    const { session, stagingDir } = startSession(original, agent, {
+      name: 'temp',
+      staging: 'temp',
+    });
+    fs.appendFileSync(
+      path.join(stagingDir, 'sections', 'conclusion.tex'),
+      '\nUnsaved agent work.\n',
+    );
+    const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-ses-copy-'));
+    tempDirs.push(copy);
+    fs.cpSync(original, copy, { recursive: true });
+
+    expect(() => discardSession(copy, agent, session.sessionId)).toThrow(SessionError);
+    expect(() => captureSession(copy, agent, session.sessionId)).toThrow(SessionError);
+    expect(fs.readFileSync(path.join(stagingDir, 'sections', 'conclusion.tex'), 'utf8')).toContain(
+      'Unsaved agent work.',
+    );
+    // The original still works.
+    expect(getSessionStatus(original, session.sessionId).modifiedText).toEqual([
+      'sections/conclusion.tex',
+    ]);
+  });
+
+  it('a session record pointing somewhere else is refused, and nothing there is deleted', () => {
+    const dir = copyBasicPaper();
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-not-staging-'));
+    tempDirs.push(elsewhere);
+    fs.writeFileSync(path.join(elsewhere, 'precious.txt'), 'keep me\n');
+    transact(dir, agent, () => [
+      {
+        type: 'session.started',
+        payload: {
+          session: {
+            sessionId: 'SES-099',
+            name: 'crafted',
+            stagingRelDir: 'x',
+            stagingAbsDir: elsewhere,
+            status: 'active',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+            capturedBatchIds: [],
+          },
+        },
+      },
+    ]);
+    expect(() => discardSession(dir, agent, 'SES-099')).toThrow(/staging/i);
+    expect(fs.readFileSync(path.join(elsewhere, 'precious.txt'), 'utf8')).toBe('keep me\n');
+  });
+
+  it('status after a final capture reports "captured" instead of failing', () => {
+    const dir = copyBasicPaper();
+    const { session, stagingDir } = startSession(dir, agent, { name: 'done', staging: 'project' });
+    fs.appendFileSync(path.join(stagingDir, 'sections', 'conclusion.tex'), '\nDone.\n');
+    captureSession(dir, agent, session.sessionId);
+    expect(getSessionStatus(dir, session.sessionId)).toMatchObject({
+      status: 'captured',
+      modifiedText: [],
+      addedText: [],
+    });
   });
 });

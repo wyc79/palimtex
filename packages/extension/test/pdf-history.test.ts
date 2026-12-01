@@ -693,6 +693,88 @@ describe('reader mode for PDFs PalimTeX does not build (#11)', () => {
     expect(panel.last('pdf.load').pdfBuildHash).toBe(sha256(onDisk));
   });
 
+  it("PDFs in the project's render folder are never reader mode, even without a build record", async () => {
+    const root = makeProject();
+    // A latest-only document's copy, or a build that finished with errors: no record, no SyncTeX.
+    const latest = path.join(root, 'palimtex', 'rendered', 'main.pdf');
+    fs.mkdirSync(path.dirname(latest), { recursive: true });
+    fs.writeFileSync(latest, await PDFDocument.create().then((d) => d.addPage() && d.save()));
+    vscodeState.workspaceFolders = [{ uri: { fsPath: root } }];
+    let setupAsked = 0;
+    const manager = readerManager(root, () => (setupAsked += 1));
+    const createPanel = (
+      vscode.window as unknown as {
+        createWebviewPanel: (...args: unknown[]) => vscode.WebviewPanel;
+      }
+    ).createWebviewPanel;
+    await manager.resolveCustomEditor(
+      manager.openCustomDocument(vscode.Uri.file(latest)),
+      createPanel('palimtex.pdfView', 'latest', {}, {}),
+    );
+    expect(setupAsked).toBe(1);
+    expect((await listNativePdfNotes(latest)).notes).toEqual([]);
+  });
+
+  it('bulk delete in reader mode removes exactly the chosen notes in one save', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-reader-bulk-'));
+    tempDirs.push(dir);
+    const { PDFString } = await import('pdf-lib');
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([612, 792]);
+    for (let i = 0; i < 4; i++) {
+      page.node.addAnnot(
+        doc.context.register(
+          doc.context.obj({
+            Type: 'Annot',
+            Subtype: 'Text',
+            Rect: [10, 10 + i * 20, 30, 30 + i * 20],
+            Contents: PDFString.of(`note-${i + 1}`),
+          } as never),
+        ),
+      );
+    }
+    const pdf = path.join(dir, 'foreign.pdf');
+    fs.writeFileSync(pdf, await doc.save());
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const panel = await openFromExplorer(
+      readerManager(dir, () => {}),
+      pdf,
+    );
+    const ids = panel.last('pdf.load').comments.map((c) => c.commentId);
+    vscodeState.warningAnswers.push('Delete');
+    await panel.send({ type: 'pdf.bulk', action: 'deleteComments', ids: [ids[1]!, ids[2]!] });
+    expect((await listNativePdfNotes(pdf)).notes.map((n) => n.contents)).toEqual([
+      'note-1',
+      'note-4',
+    ]);
+  });
+
+  it('two comments sent quickly are both saved', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-reader-quick-'));
+    tempDirs.push(dir);
+    const pdf = await paperPdf(dir);
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const panel = await openFromExplorer(
+      readerManager(dir, () => {}),
+      pdf,
+    );
+    const comment = (body: string) =>
+      panel.send({
+        type: 'pdf.createComment',
+        page: 1,
+        rects: [{ x: 300, y: 300, w: 12, h: 12 }],
+        isRegionSelection: false,
+        isPointSelection: true,
+        body,
+      });
+    await Promise.all([comment('first'), comment('second')]);
+    expect((await listNativePdfNotes(pdf)).notes.map((n) => n.contents).sort()).toEqual([
+      'first',
+      'second',
+    ]);
+    expect(vscodeState.warnings).toEqual([]);
+  });
+
   it('a PDF in a project uses reader mode unless PalimTeX built it', async () => {
     const root = makeProject();
     fs.mkdirSync(path.join(root, 'reading'));

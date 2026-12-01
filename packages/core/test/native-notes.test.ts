@@ -7,6 +7,7 @@ import {
   PdfNotesError,
   addNativePdfNote,
   deleteNativePdfNote,
+  deleteNativePdfNotes,
   editNativePdfNote,
   initProject,
   listNativePdfNotes,
@@ -182,5 +183,103 @@ describe('comments saved in the PDF itself (#11)', () => {
         path.join(project, 'palimtex', 'state', 'pdf-backups'),
       ),
     ).toBe(true);
+  });
+});
+
+describe('native PDF notes: review fixes', () => {
+  /** A PDF with notes written by another app: no /NM ids; optionally direct (inline) dicts. */
+  async function foreignNotes(dir: string, count: number, inline = false): Promise<string> {
+    const { PDFString } = await import('pdf-lib');
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([612, 792]);
+    for (let i = 0; i < count; i++) {
+      const dict = doc.context.obj({
+        Type: 'Annot',
+        Subtype: 'Text',
+        Rect: [10, 10 + i * 20, 30, 30 + i * 20],
+        Contents: PDFString.of(`note-${i + 1}`),
+      } as never);
+      page.node.addAnnot(inline ? (dict as never) : doc.context.register(dict));
+    }
+    const file = path.join(dir, 'foreign.pdf');
+    fs.writeFileSync(file, await doc.save());
+    return file;
+  }
+
+  it('bulk delete removes exactly the chosen notes, even without ids from the writer', async () => {
+    const dir = tempDir();
+    const pdf = await foreignNotes(dir, 5);
+    const before = (await listNativePdfNotes(pdf)).notes;
+    const chosen = [before[1]!.id, before[2]!.id];
+    await deleteNativePdfNotes(pdf, chosen, { workspaceRoot: dir });
+    expect((await listNativePdfNotes(pdf)).notes.map((n) => n.contents)).toEqual([
+      'note-1',
+      'note-4',
+      'note-5',
+    ]);
+    // Ids stay the same for the notes that remain.
+    expect((await listNativePdfNotes(pdf)).notes.map((n) => n.id)).toEqual([
+      before[0]!.id,
+      before[3]!.id,
+      before[4]!.id,
+    ]);
+  });
+
+  it('two saves at once both land', async () => {
+    const dir = tempDir();
+    const pdf = await makePdf(dir);
+    const { sha256: hash } = await listNativePdfNotes(pdf);
+    const results = await Promise.allSettled(
+      ['first', 'second'].map((contents) =>
+        addNativePdfNote(
+          pdf,
+          { page: 1, rects: [{ x: 1, y: 1, w: 12, h: 12 }], kind: 'note', contents, author: 'r' },
+          { expectedSha256: hash },
+        ),
+      ),
+    );
+    const saved = (await listNativePdfNotes(pdf)).notes.map((n) => n.contents);
+    // Either both are saved, or the second is refused as a change since it was read; never silently lost.
+    const refused = results.filter((r) => r.status === 'rejected');
+    expect(saved.length + refused.length).toBe(2);
+    for (const r of refused)
+      expect((r as PromiseRejectedResult).reason).toMatchObject({ code: 'PDF_CHANGED' });
+  });
+
+  it('replies and resolves on notes stored inline in the page work', async () => {
+    const dir = tempDir();
+    const pdf = await foreignNotes(dir, 1, true);
+    const [note] = (await listNativePdfNotes(pdf)).notes;
+    await replyNativePdfNote(pdf, note!.id, { contents: 'A reply.', author: 'agent' });
+    await resolveNativePdfNote(pdf, note!.id, { author: 'agent' });
+    const [after] = (await listNativePdfNotes(pdf)).notes;
+    expect(after).toMatchObject({
+      contents: 'note-1',
+      resolved: true,
+      replies: [{ contents: 'A reply.' }],
+    });
+  });
+
+  it('deleted comments leave no text behind in the file, and resolve uses text states', async () => {
+    const dir = tempDir();
+    const pdf = await makePdf(dir);
+    const { id } = await addNativePdfNote(pdf, {
+      page: 1,
+      rects: [{ x: 1, y: 1, w: 12, h: 12 }],
+      kind: 'note',
+      contents: 'SECRET-REMARK-123',
+      author: 'r',
+    });
+    await resolveNativePdfNote(pdf, id, { author: 'r' });
+    const raw = fs.readFileSync(pdf, 'latin1');
+    expect(raw).toMatch(/\/State\s*\(Completed\)/);
+    expect(raw).toMatch(/\/StateModel\s*\(Review\)/);
+    await deleteNativePdfNote(pdf, id);
+    const afterDelete = await PDFDocument.load(fs.readFileSync(pdf));
+    const contents = afterDelete.context
+      .enumerateIndirectObjects()
+      .map(([, obj]) => obj.toString())
+      .join('\n');
+    expect(contents).not.toContain('SECRET-REMARK');
   });
 });

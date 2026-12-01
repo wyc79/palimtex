@@ -98,6 +98,8 @@ function pdfDate(date = new Date()): string {
 
 interface AnnotEntry {
   ref: string;
+  /** The indirect reference, when the page lists the annotation by reference. */
+  refObj?: PDFRef;
   page: number;
   dict: PDFDict;
   annots: PDFArray;
@@ -127,13 +129,17 @@ function collectAnnots(doc: PDFDocument): AnnotEntry[] {
         stateObj instanceof PDFName ? stateObj.decodeText() : decodePdfTextObject(stateObj);
       out.push({
         ref: raw instanceof PDFRef ? raw.toString() : `inline-${pageIndex}-${i}`,
+        ...(raw instanceof PDFRef ? { refObj: raw } : {}),
         page: pageIndex + 1,
         dict,
         annots,
         index: i,
+        // Without a writer's /NM, the object number is a stable id (positions shift on delete).
         id:
           decodePdfTextObject(dict.lookup(PDFName.of('NM')))?.trim() ||
-          `p${pageIndex + 1}-a${i + 1}`,
+          (raw instanceof PDFRef
+            ? `obj-${raw.objectNumber}-${raw.generationNumber}`
+            : `p${pageIndex + 1}-inline-${i + 1}`),
         subtype,
         ...(irt instanceof PDFRef ? { irt: irt.toString() } : {}),
         ...(stateText ? { state: stateText } : {}),
@@ -207,8 +213,32 @@ function isSigned(doc: PDFDocument): boolean {
   return flags instanceof PDFNumber && flags.asNumber() > 0;
 }
 
+/** One write at a time per PDF, so two quick saves cannot both start from the same file. */
+const pdfLocks = new Map<string, Promise<unknown>>();
+
+function withPdfLock<T>(pdfPath: string, run: () => Promise<T>): Promise<T> {
+  const key = path.resolve(pdfPath);
+  const previous = pdfLocks.get(key) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(run);
+  pdfLocks.set(key, next);
+  void next
+    .catch(() => undefined)
+    .finally(() => {
+      if (pdfLocks.get(key) === next) pdfLocks.delete(key);
+    });
+  return next;
+}
+
 /** Load, change, back up the previous file, then write atomically. */
-async function mutatePdf<T>(
+function mutatePdf<T>(
+  pdfPath: string,
+  opts: NativeNotesWriteOptions,
+  change: (doc: PDFDocument) => T,
+): Promise<T & { sha256: string }> {
+  return withPdfLock(pdfPath, () => mutatePdfNow(pdfPath, opts, change));
+}
+
+async function mutatePdfNow<T>(
   pdfPath: string,
   opts: NativeNotesWriteOptions,
   change: (doc: PDFDocument) => T,
@@ -229,11 +259,29 @@ async function mutatePdf<T>(
   }
   const result = change(doc);
   const out = await doc.save({ useObjectStreams: false });
+  // Another app may have saved while this one worked: never overwrite its changes.
+  if (sha256(fs.readFileSync(pdfPath)) !== sha256(bytes)) {
+    throw new PdfNotesError(
+      'PDF_CHANGED',
+      `${path.basename(pdfPath)} changed on disk while saving; reload it before commenting.`,
+    );
+  }
   const backup = nativeNotesBackupPath(pdfPath, opts);
   fs.mkdirSync(path.dirname(backup), { recursive: true });
   fs.writeFileSync(backup, bytes);
   writeFileAtomicSync(pdfPath, out);
   return { ...result, sha256: sha256(Buffer.from(out)) };
+}
+
+/** An indirect reference for the annotation (replies point at it with /IRT). */
+function ensureRef(doc: PDFDocument, entry: AnnotEntry): PDFRef {
+  if (entry.refObj) return entry.refObj;
+  // Keep the id it was listed under once it becomes an indirect object.
+  if (!entry.dict.get(PDFName.of('NM'))) entry.dict.set(PDFName.of('NM'), PDFString.of(entry.id));
+  const ref = doc.context.register(entry.dict);
+  entry.annots.set(entry.index, ref);
+  entry.refObj = ref;
+  return ref;
 }
 
 function findEntry(doc: PDFDocument, id: string): AnnotEntry {
@@ -328,7 +376,7 @@ export async function replyNativePdfNote(
     const added = addAnnotation(doc, parent.page, {
       Subtype: 'Text',
       Rect: parent.dict.lookup(PDFName.of('Rect')),
-      IRT: PDFRef.of(Number(parent.ref.split(' ')[0]), Number(parent.ref.split(' ')[1])),
+      IRT: ensureRef(doc, parent),
       RT: 'R',
       Name: 'Comment',
       Contents: text(input.contents),
@@ -359,17 +407,30 @@ export async function resolveNativePdfNote(
   input: { author: string; resolved?: boolean },
   opts: NativeNotesWriteOptions = {},
 ): Promise<{ sha256: string }> {
+  return resolveNativePdfNotes(pdfPath, [id], input, opts);
+}
+
+/** Resolve (or reopen) several notes in one save. */
+export async function resolveNativePdfNotes(
+  pdfPath: string,
+  ids: readonly string[],
+  input: { author: string; resolved?: boolean },
+  opts: NativeNotesWriteOptions = {},
+): Promise<{ sha256: string }> {
   return mutatePdf(pdfPath, opts, (doc) => {
-    const parent = findEntry(doc, id);
-    addAnnotation(doc, parent.page, {
-      Subtype: 'Text',
-      Rect: parent.dict.lookup(PDFName.of('Rect')),
-      IRT: PDFRef.of(Number(parent.ref.split(' ')[0]), Number(parent.ref.split(' ')[1])),
-      State: input.resolved === false ? 'None' : 'Completed',
-      StateModel: 'Review',
-      Contents: text(''),
-      T: text(input.author),
-    });
+    for (const id of ids) {
+      const parent = findEntry(doc, id);
+      addAnnotation(doc, parent.page, {
+        Subtype: 'Text',
+        Rect: parent.dict.lookup(PDFName.of('Rect')),
+        IRT: ensureRef(doc, parent),
+        // Text strings, as the PDF spec defines them for review states.
+        State: PDFString.of(input.resolved === false ? 'None' : 'Completed'),
+        StateModel: PDFString.of('Review'),
+        Contents: text(''),
+        T: text(input.author),
+      });
+    }
     return {};
   });
 }
@@ -380,11 +441,65 @@ export async function deleteNativePdfNote(
   id: string,
   opts: NativeNotesWriteOptions = {},
 ): Promise<{ sha256: string }> {
+  return deleteNativePdfNotes(pdfPath, [id], opts);
+}
+
+/**
+ * Delete several notes with their replies and pop-ups in one save. Every id is resolved
+ * before anything is removed, and the removed objects are dropped from the file so their
+ * text does not linger in it.
+ */
+export async function deleteNativePdfNotes(
+  pdfPath: string,
+  ids: readonly string[],
+  opts: NativeNotesWriteOptions = {},
+): Promise<{ sha256: string }> {
   return mutatePdf(pdfPath, opts, (doc) => {
-    const target = findEntry(doc, id);
-    const doomed = collectAnnots(doc).filter((e) => e.ref === target.ref || e.irt === target.ref);
-    // Remove from the end so indexes stay valid.
-    for (const entry of doomed.sort((a, b) => b.index - a.index)) entry.annots.remove(entry.index);
+    const entries = collectAnnots(doc);
+    const targets = new Set(
+      ids.map((id) => {
+        const entry = entries.find((e) => e.id === id);
+        if (!entry) throw new PdfNotesError('NOTE_NOT_FOUND', `No comment ${id} in this PDF.`);
+        return entry.ref;
+      }),
+    );
+    const doomed = entries.filter((e) => targets.has(e.ref) || (e.irt && targets.has(e.irt)));
+    const doomedRefs = new Set(doomed.map((e) => e.ref));
+    const popupRefs = new Set(
+      doomed
+        .map((e) => e.dict.get(PDFName.of('Popup')))
+        .filter((p): p is PDFRef => p instanceof PDFRef)
+        .map((p) => p.toString()),
+    );
+
+    const removals = new Map<PDFArray, Set<number>>();
+    const deadObjects: PDFRef[] = [];
+    const remove = (annots: PDFArray, index: number, ref?: PDFRef) => {
+      const set = removals.get(annots) ?? new Set<number>();
+      set.add(index);
+      removals.set(annots, set);
+      if (ref) deadObjects.push(ref);
+    };
+    for (const entry of doomed) remove(entry.annots, entry.index, entry.refObj);
+    // Pop-up windows belonging to removed notes (Acrobat adds these).
+    for (const page of doc.getPages()) {
+      const annots = page.node.Annots();
+      if (!annots) continue;
+      for (let i = 0; i < annots.size(); i++) {
+        const raw = annots.get(i);
+        const dict = doc.context.lookup(raw);
+        const parent = dict instanceof PDFDict ? dict.get(PDFName.of('Parent')) : undefined;
+        const isPopupOfDoomed =
+          (raw instanceof PDFRef && popupRefs.has(raw.toString())) ||
+          (parent instanceof PDFRef && doomedRefs.has(parent.toString()));
+        if (isPopupOfDoomed) remove(annots, i, raw instanceof PDFRef ? raw : undefined);
+      }
+    }
+    // Remove from the end so indexes stay valid, then drop the objects themselves.
+    for (const [annots, indexes] of removals) {
+      for (const index of [...indexes].sort((a, b) => b - a)) annots.remove(index);
+    }
+    for (const ref of deadObjects) doc.context.delete(ref);
     return {};
   });
 }

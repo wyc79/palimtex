@@ -60,8 +60,8 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
   }
   ```
 - **Isolated Staging Sessions (General Editing):**
-  - `palimtex session start --name "..." --instruction "..." [--staging project|temp]` (copies only the root documents' folders; cloud-synced projects stage in the system temp folder by default; `data.stagingDir` is where to edit)
-  - `palimtex session status <sessionId>`
+  - `palimtex session start --name "..." --instruction "..." [--staging project|temp]` (copies only the root documents' folders; cloud-synced projects stage in the system temp folder by default; `data.stagingDir` is where to edit, and files you create outside the copied folders are not captured)
+  - `palimtex session status <sessionId>` (after a final capture it reports `captured` with no file changes)
   - `palimtex session capture <sessionId> --agent <name> --instruction "..." [--comment <ids>] [--notes <notes.json>]` (a final capture removes the editable copy; `--incremental` keeps it)
   - `palimtex session discard <sessionId>`
 - **Verification & Shadow Render:**

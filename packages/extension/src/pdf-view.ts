@@ -33,9 +33,13 @@ import {
   PdfNotesError,
   addNativePdfNote,
   deleteNativePdfNote,
+  deleteNativePdfNotes,
   editNativePdfNote,
   replyNativePdfNote,
   resolveNativePdfNote,
+  resolveNativePdfNotes,
+  resolveRenderDir,
+  projectRenderDir,
   type NativePdfNote,
   locatePdfPointInSource,
   makeOp,
@@ -103,6 +107,8 @@ interface ManagedPdfPanel {
   /** Folder that counts as the root for the reader-mode backup. */
   readerRoot?: string;
   readerNotes?: NativePdfNote[];
+  /** Reader-mode messages run one at a time (each save starts from the previous one). */
+  readerQueue?: Promise<unknown>;
   pdfPath?: string;
   synctexPath?: string;
   compileRoot?: string;
@@ -444,13 +450,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           ) {
             return true;
           }
-          for (const id of ids) {
-            const step = { ...write, expectedSha256: entry.pdfBuildHash };
-            const res =
-              msg.action === 'deleteComments'
-                ? await deleteNativePdfNote(pdfPath, id, step)
-                : await resolveNativePdfNote(pdfPath, id, { author }, step);
-            entry.pdfBuildHash = res.sha256;
+          // One save (and one backup) for the whole action.
+          if (msg.action === 'deleteComments') {
+            await deleteNativePdfNotes(pdfPath, ids, write);
+          } else {
+            await resolveNativePdfNotes(pdfPath, ids, { author }, write);
           }
           break;
         }
@@ -942,7 +946,13 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   private attachMessageHandler(entry: ManagedPdfPanel): vscode.Disposable {
     return entry.panel.webview.onDidReceiveMessage(async (msg: PdfWebviewToHostMessage) => {
       const actor = this.callbacks.resolveAuthor();
-      if (entry.readerMode && (await this.handleReaderMessage(entry, msg))) return;
+      if (entry.readerMode) {
+        const turn = (entry.readerQueue ?? Promise.resolve())
+          .catch(() => undefined)
+          .then(() => this.handleReaderMessage(entry, msg));
+        entry.readerQueue = turn;
+        if (await turn) return;
+      }
       try {
         switch (msg.type) {
           case 'pdf.ready':
@@ -1618,7 +1628,16 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       initialized &&
       Boolean(pdfBuildHash) &&
       listPdfBuilds(found!).some((build) => build.pdfSha256 === pdfBuildHash);
-    const readerMode = !synctexCand && !knownBuild;
+    // PalimTeX's own output folders hold builds even without a record (a latest-only copy,
+    // or a build that finished with errors); comments there must not go into the file.
+    const inPalimtexOutput =
+      initialized &&
+      [
+        resolveRenderDir(found!, projectRenderDir(found!)),
+        path.join(found!, 'palimtex'),
+        path.join(found!, 'rendered_pdfs'),
+      ].some((dir) => isInsideDir(dir, pdfPath));
+    const readerMode = !synctexCand && !knownBuild && !inPalimtexOutput;
     if (!readerMode && !(await this.callbacks.ensureInitialized(projectRoot))) {
       webviewPanel.webview.options = { enableScripts: false };
       webviewPanel.webview.html = buildProjectSetupRequiredHtml(projectRoot);
