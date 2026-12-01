@@ -22,7 +22,7 @@ Fixtures live in tests/fixtures/ at the repo root (own catalogue); browser webvi
 - `project-initialization.test.ts`: existing projects recognised; setup only after consent; main and supplement question; one consent prompt for concurrent callers
 - `render-folder.test.ts`: one-time render folder setup, moves only after confirmation, continue or cancel an interrupted move, organize, outside folders refused
 - `root-documents.test.ts`: main and supplement picker in one pop-up; latest-only PDF history and bibliography connection commands
-- `settings.test.ts`: Settings page host: document roles, PDF history, archive rules and cleanup saved to the project, personal settings saved to VS Code
+- `settings.test.ts`: Settings page host: document roles, PDF history, archive rules and cleanup saved to the project (and builds kept meanwhile reported), personal settings saved to VS Code
 - `sidebar.test.ts`: `buildSidebarSnapshot` gathers round, comments by surface, batches, conflicts, verify and history; captured figure cards
 - `support/vscode-pdf-host.ts`: recording fake of the vscode API for PDF View host tests (`vscodeModule`, `vscodeState`, `resetVscodeState`, `dictationModule`, `RecordingPanel`)
 

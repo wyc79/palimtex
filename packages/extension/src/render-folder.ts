@@ -13,6 +13,7 @@ import {
   planRenderFolderOrganize,
   previewRenderFolderMove,
   projectRenderDir,
+  readProjectConfig,
   resolveRenderDir,
   errorMessage,
   formatBytes,
@@ -20,12 +21,10 @@ import {
 
 const offeredPendingMoves = new Set<string>();
 
-function hasRenderDir(projectRoot: string): boolean {
+/** Whether the one-time render folder setup has run (the project config names a folder). */
+export function hasRenderFolder(projectRoot: string): boolean {
   try {
-    const config = JSON.parse(
-      fs.readFileSync(path.join(projectRoot, 'palimtex', 'config.json'), 'utf8'),
-    ) as { renderDir?: string };
-    return typeof config.renderDir === 'string';
+    return typeof readProjectConfig(projectRoot)?.renderDir === 'string';
   } catch {
     return false;
   }
@@ -137,7 +136,7 @@ export async function offerPendingRenderMove(
  * surface an interrupted move once per session. Returns false when the user chose Not Now.
  */
 export async function ensureRenderFolder(projectRoot: string, actor: EventActor): Promise<boolean> {
-  if (hasRenderDir(projectRoot)) {
+  if (hasRenderFolder(projectRoot)) {
     const pending = getPendingRenderFolderMove(projectRoot);
     if (pending && pending.phase !== 'committed' && !offeredPendingMoves.has(projectRoot)) {
       offeredPendingMoves.add(projectRoot);
@@ -234,7 +233,7 @@ export async function chooseRenderFolder(
 
   try {
     const target = toProjectRenderDir(projectRoot, chosen);
-    if (!hasRenderDir(projectRoot)) {
+    if (!hasRenderFolder(projectRoot)) {
       const legacy = legacyRenderOutputDir(projectRoot);
       return (await runSetup(projectRoot, actor, target, legacy ? [legacy] : []))
         ? resolveRenderDir(projectRoot, target)

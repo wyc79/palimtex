@@ -23,6 +23,7 @@ import {
   findNestedPalimtexDirs,
   findProjectRoot,
   findRootTexForFile,
+  hasProjectConfig,
   isActiveRevision,
   isProposedRevision,
   offsetToLineCol,
@@ -81,7 +82,6 @@ import {
 import {
   ProjectInitializationGate,
   buildProjectSetupRequiredHtml,
-  hasPalimtexConfig,
   initializeExtensionProject,
   obviousProjectRoots,
 } from './project-initialization.js';
@@ -1247,19 +1247,19 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidChangeTextDocument((e) => {
       if (e.document.uri.scheme !== 'file' || !e.document.isDirty) return;
       const root = resolveProjectRootForUri(e.document.uri);
-      if (!hasPalimtexConfig(root)) return;
+      if (!hasProjectConfig(root)) return;
       resolveBufferRegistry(root).markDirty(e.document.uri.fsPath, e.document.getText());
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
       if (doc.uri.scheme !== 'file') return;
       const root = resolveProjectRootForUri(doc.uri);
-      if (!hasPalimtexConfig(root)) return;
+      if (!hasProjectConfig(root)) return;
       resolveBufferRegistry(root).markClean(doc.uri.fsPath, doc.getText());
     }),
     vscode.workspace.onDidCloseTextDocument((doc) => {
       if (doc.uri.scheme !== 'file') return;
       const root = resolveProjectRootForUri(doc.uri);
-      if (!hasPalimtexConfig(root)) return;
+      if (!hasProjectConfig(root)) return;
       resolveBufferRegistry(root).remove(doc.uri.fsPath);
     }),
   );
@@ -1271,7 +1271,7 @@ export function activate(context: vscode.ExtensionContext): void {
         void vscode.window.showWarningMessage('PalimTeX: Open a LaTeX workspace first.');
         return;
       }
-      if (hasPalimtexConfig(targetRoot)) {
+      if (hasProjectConfig(targetRoot)) {
         prepareBuffers(targetRoot);
         void vscode.window.showInformationMessage(
           `PalimTeX is already initialized in ${targetRoot}.`,

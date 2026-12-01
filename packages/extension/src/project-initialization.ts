@@ -5,6 +5,7 @@ import {
   type InitProjectResult,
   type ProjectRootConfig,
   type RootCandidate,
+  hasProjectConfig,
   initProject,
   scanRootCandidates,
   setProjectRoots,
@@ -61,10 +62,6 @@ export function buildProjectSetupRequiredHtml(projectRoot: string): string {
 </html>`;
 }
 
-export function hasPalimtexConfig(projectRoot: string): boolean {
-  return fs.existsSync(path.join(path.resolve(projectRoot), 'palimtex', 'config.json'));
-}
-
 export function initializeExtensionProject(
   projectRoot: string,
   historyMode: HistoryMode,
@@ -103,7 +100,7 @@ export class ProjectInitializationGate {
     requestConsent: () => Promise<ProjectInitializationChoice>,
   ): Promise<boolean> {
     const root = path.resolve(projectRoot);
-    if (hasPalimtexConfig(root)) return Promise.resolve(true);
+    if (hasProjectConfig(root)) return Promise.resolve(true);
 
     const key = process.platform === 'win32' ? root.toLowerCase() : root;
     const active = this.inFlight.get(key);
@@ -122,7 +119,7 @@ export class ProjectInitializationGate {
   ): Promise<boolean> {
     const choice = await requestConsent();
     if (choice !== 'initialize') return false;
-    if (!hasPalimtexConfig(projectRoot)) {
+    if (!hasProjectConfig(projectRoot)) {
       const candidates = scanRootCandidates(projectRoot);
       let roots = obviousProjectRoots(candidates);
       if (!roots && candidates.length > 0 && this.chooseRoots) {

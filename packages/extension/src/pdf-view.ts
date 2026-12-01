@@ -16,7 +16,6 @@ import {
   type ResolvedPdfTarget,
   acceptRevisions,
   anchorPdfSelectionToSource,
-  cleanupPdfArchive,
   createComment,
   createInitialState,
   deleteComment,
@@ -27,6 +26,7 @@ import {
   eventsChangeProposedPdf,
   findProjectRoot,
   getPdfBuildStatus,
+  hasProjectConfig,
   hasPendingRedlineChanges,
   importExternalPdfAnnotations,
   listNativePdfNotes,
@@ -46,7 +46,6 @@ import {
   isProposedRevision,
   locatePdfPointInSource,
   makeOp,
-  planPdfArchiveCleanup,
   promoteHighlightToComment,
   proposeRevisions,
   plural,
@@ -63,7 +62,6 @@ import {
   setPdfBuildPinned,
   sha256,
   renderPdfAsync,
-  formatBytes,
 } from '@palimtex/core';
 import type {
   PdfHistoryBuild,
@@ -83,8 +81,9 @@ import { runBulkReview } from './bulk-review.js';
 import { resolvePdfOverlaysForState } from './pdf-overlays.js';
 import { notesToComments, notesToOverlays } from './pdf-reader-mode.js';
 import { confirmBulkReview, startDictation } from './review-prompts.js';
-import { syncArchiveSettings } from './archive-settings.js';
+import { cleanUpArchiveNow, syncArchiveSettings } from './archive-settings.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
+import { hasRenderFolder } from './render-folder.js';
 
 export interface PdfViewHostCallbacks {
   ensureInitialized: (projectRoot: string) => Promise<boolean>;
@@ -704,21 +703,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     void entry.panel.webview.postMessage(this.buildStateUpdatePayload(entry));
   }
 
-  private hasArchive(projectRoot: string): boolean {
-    return fs.existsSync(path.join(projectRoot, 'palimtex', 'config.json'));
-  }
-
-  private hasRenderFolder(projectRoot: string): boolean {
-    try {
-      const config = JSON.parse(
-        fs.readFileSync(path.join(projectRoot, 'palimtex', 'config.json'), 'utf8'),
-      ) as { renderDir?: string };
-      return typeof config.renderDir === 'string';
-    } catch {
-      return false;
-    }
-  }
-
   private isArchivedPdf(entry: ManagedPdfPanel): boolean {
     if (!entry.buildId || !entry.pdfPath) return false;
     const rel = path.relative(
@@ -769,7 +753,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       followLatest: true,
       builds: [],
     };
-    if (!entry.selection || !this.hasArchive(entry.projectRoot)) {
+    if (!entry.selection || !hasProjectConfig(entry.projectRoot)) {
       void entry.panel.webview.postMessage(disabled);
       return;
     }
@@ -825,7 +809,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     entry.selection?.openLatest(entry.mode);
     const cached = this.buildManager.getLatestResult(entry.projectRoot, entry.mode);
     const cachedUsable = Boolean(cached?.ok && cached.pdfPath && fs.existsSync(cached.pdfPath));
-    const latest = this.hasArchive(entry.projectRoot)
+    const latest = hasProjectConfig(entry.projectRoot)
       ? this.streamSummaries(entry).find((row) => row.isLatestForStream)
       : undefined;
     if (
@@ -872,41 +856,12 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(target));
   }
 
-  /** Explicitly set VS Code retention settings override the project config; others keep it. */
+  /** Clean Up Now in the version history: the shared prompt and notice, in PDF View's words. */
   private async cleanupArchivePrompt(entry: ManagedPdfPanel, actor: EventActor): Promise<void> {
-    const root = entry.projectRoot;
-    const retention = syncArchiveSettings(root);
-    const plan = planPdfArchiveCleanup(root);
-    if (plan.eligibleBuilds.length === 0) {
-      void vscode.window.showInformationMessage(
-        `PalimTeX: nothing to clean up. All ${plan.builds.length} archived PDF build(s) are kept.`,
-      );
-      return;
-    }
-    const choice = await vscode.window.showWarningMessage(
-      `Remove ${plan.eligibleBuilds.length} old archived PDF build(s) (${formatBytes(plan.eligibleBytes)})?`,
-      {
-        modal: true,
-        detail:
-          `Kept: the latest and ${retention.recentBuilds} most recent versions per root and mode ` +
-          '(identical rebuilds count as one), ' +
-          `one Original build per day for ${retention.dailyCanonicalDays} days, pinned builds, ` +
-          'builds open in a viewer, and builds linked to comments, highlights, or revisions. ' +
-          'Removed builds stay in history; their PDFs are deleted from the render folder archive ' +
-          '(Proposed builds: palimtex/build/archive). Legacy PDFs and latest copies are never removed.',
-      },
-      'Remove',
-    );
-    if (choice !== 'Remove') return;
-    const result = cleanupPdfArchive(root, actor);
-    const skipped =
-      result.skippedBuilds.length > 0
-        ? ` ${result.skippedBuilds.length} became protected meanwhile and were kept.`
-        : '';
-    void vscode.window.showInformationMessage(
-      `PalimTeX removed ${result.removedBuildIds.length} archived PDF build(s) (${formatBytes(result.removedBytes)}).${skipped}`,
-    );
-    this.postVersionState(entry);
+    const outcome = await cleanUpArchiveNow(entry.projectRoot, actor, 'pdf-view');
+    if (!outcome) return;
+    void vscode.window.showInformationMessage(outcome.notice);
+    if (outcome.cleaned) this.postVersionState(entry);
   }
 
   /** Anchor a selection on the PDF this panel shows (its build, SyncTeX and mode). */
@@ -989,15 +944,15 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             break;
           case 'pdf.openBuild':
             // History needs an initialized store; never create one implicitly (Q7).
-            if (!entry.selection || !this.hasArchive(entry.projectRoot)) break;
+            if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
             this.openBuild(entry, msg.buildId);
             break;
           case 'pdf.openLatest':
-            if (!entry.selection || !this.hasArchive(entry.projectRoot)) break;
+            if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
             await this.showLatest(entry);
             break;
           case 'pdf.pinBuild':
-            if (!entry.selection || !this.hasArchive(entry.projectRoot)) break;
+            if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
             setPdfBuildPinned(entry.projectRoot, actor, msg.buildId, msg.pinned);
             this.postVersionState(entry);
             break;
@@ -1005,7 +960,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             await this.revealArchive(entry.projectRoot, msg.buildId);
             break;
           case 'pdf.cleanupArchive':
-            if (!entry.selection || !this.hasArchive(entry.projectRoot)) break;
+            if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
             await this.cleanupArchivePrompt(entry, actor);
             break;
           case 'pdf.resolveSelection': {
@@ -1498,7 +1453,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   }
 
   broadcastState(projectRoot: string): void {
-    if (this.hasRenderFolder(projectRoot)) {
+    if (hasRenderFolder(projectRoot)) {
       try {
         pruneStaleRedlineCopies(projectRoot);
       } catch {
@@ -1530,7 +1485,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const entry = this.projectPanels.get(projectRoot);
     if (!entry || entry.mode !== 'proposed') return;
     // Background builds never prompt; they wait for the one-time render folder setup.
-    if (this.hasArchive(projectRoot) && !this.hasRenderFolder(projectRoot)) return;
+    if (hasProjectConfig(projectRoot) && !hasRenderFolder(projectRoot)) return;
     const cfg = this.resolveCompileConfig();
     if (!cfg.allowed) return;
 
@@ -1590,9 +1545,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const pdfBuildHash = fs.existsSync(pdfPath) ? sha256(fs.readFileSync(pdfPath)) : undefined;
     // A PDF PalimTeX does not build (no SyncTeX, no recorded build) opens in reader mode: no
     // project setup, and comments are saved into the PDF itself (#11).
-    const initialized = Boolean(
-      found && fs.existsSync(path.join(found, 'palimtex', 'config.json')),
-    );
+    const initialized = Boolean(found && hasProjectConfig(found));
     const knownBuild =
       initialized &&
       Boolean(pdfBuildHash) &&

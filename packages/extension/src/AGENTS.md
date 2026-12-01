@@ -12,7 +12,7 @@ Review state, revisions, renders and file writes belong to packages/core; the Do
 ## What is where
 
 - `extension.ts`: activation entry; registers Document View, PDF View, sidebar, commands and buffer/event watchers (`activate`, `deactivate`)
-- `archive-settings.ts`: copies archive settings set in VS Code into the project config before renders and cleanup (`syncArchiveSettings`)
+- `archive-settings.ts`: copies archive settings set in VS Code into the project config before renders and cleanup; the one Clean Up Now prompt and notice for PDF View and the Settings page (`syncArchiveSettings`, `cleanUpArchiveNow`, `ARCHIVE_VSCODE_KEYS`)
 - `buffer-sync.ts`: records unsaved editor buffers so CLI and agent writes refuse stale files (`EditorBufferRegistry`)
 - `bulk-review.ts`: resolve or delete all listed comments, accept or reject all listed suggestions (`runBulkReview`, `BulkReviewAction`)
 - `compile-manager.ts`: LaTeX Workshop recipe detection, Workspace Trust check, debounced shadow builds, PDF build selection and viewer leases (`detectLatexWorkshopRecipe`, `checkCompileTrust`, `ShadowBuildManager`, `PdfBuildSelection`, `coreViewerLeaseClient`)
@@ -23,8 +23,8 @@ Review state, revisions, renders and file writes belong to packages/core; the Do
 - `pdf-overlays.ts`: places comments and pending revisions on PDF pages via SyncTeX (`resolvePdfOverlaysForState`)
 - `pdf-reader-mode.ts`: shows notes stored inside a PDF PalimTeX did not build as comments and pins (`notesToComments`, `notesToOverlays`)
 - `pdf-view.ts`: PDF View custom editor and Render PDF panel: PDF.js webview, overlays, comments, revisions, version history (`PalimtexPdfViewManager`, `PdfViewHostCallbacks`)
-- `project-initialization.ts`: consent gate before creating the palimtex store, root choice, setup-required page (`ProjectInitializationGate`, `initializeExtensionProject`, `obviousProjectRoots`, `hasPalimtexConfig`, `buildProjectSetupRequiredHtml`)
-- `render-folder.ts`: project render folder setup, Set Render Output Folder moves, interrupted-move prompt (`resolveProjectRenderFolder`, `ensureRenderFolder`, `chooseRenderFolder`, `offerPendingRenderMove`)
+- `project-initialization.ts`: consent gate before creating the palimtex store, root choice, setup-required page (`ProjectInitializationGate`, `initializeExtensionProject`, `obviousProjectRoots`, `buildProjectSetupRequiredHtml`; core's `hasProjectConfig` says whether a project is set up)
+- `render-folder.ts`: project render folder setup, Set Render Output Folder moves, interrupted-move prompt (`resolveProjectRenderFolder`, `hasRenderFolder`, `ensureRenderFolder`, `chooseRenderFolder`, `offerPendingRenderMove`)
 - `review-prompts.ts`: prompts shared by both views (`startDictation`, `confirmBulkReview`)
 - `root-documents.ts`: main and supplement picker in one quick pick; PDF history and bibliography commands (`pickProjectRoots`, `chooseRootDocuments`, `setDocumentPdfHistory`, `connectBibliography`, `rootTexForFile`, `initialDocumentChoices`, `rootsFromChoices`)
 - `sidebar-provider.ts`: webview view provider for the Unified Review Sidebar; runs its actions through core (`PalimtexSidebarProvider`, `SidebarHostCallbacks`)

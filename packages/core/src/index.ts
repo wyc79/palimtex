@@ -90,6 +90,7 @@ export {
   ensureProjectIdentity,
   findNestedPalimtexDirs,
   findProjectRoot,
+  hasProjectConfig,
   initProject,
   readProjectConfig,
   stripComments,

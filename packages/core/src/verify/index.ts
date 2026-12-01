@@ -34,6 +34,7 @@ import {
   buildTexGraph,
   discoverRootTex,
   ensureProjectIdentity,
+  hasProjectConfig,
   stripCommentsFromText,
 } from '../project/index.js';
 import {
@@ -1253,7 +1254,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
   const useTimestamp = opts.timestamp ?? true;
   const timestamp = useTimestamp ? formatLocalTimestamp() : undefined;
   const requestedOut = opts.outputDir ?? opts.outDir;
-  const projectInitialized = fs.existsSync(path.join(absProjectRoot, 'palimtex', 'config.json'));
+  const projectInitialized = hasProjectConfig(absProjectRoot);
   // Initialized projects render into their render folder (latest copies + archive/); an explicit
   // output folder keeps the one-off copy behavior, and uninitialized projects keep rendered_pdfs.
   const useRenderFolder = !requestedOut && projectInitialized;

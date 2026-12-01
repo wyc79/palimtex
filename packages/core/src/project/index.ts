@@ -495,6 +495,11 @@ function writeConfigAtomic(configPath: string, config: PalimtexConfig): void {
   writeFileAtomicSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
 }
 
+/** Whether the project is set up for PalimTeX (it has palimtex/config.json). */
+export function hasProjectConfig(root: string): boolean {
+  return fs.existsSync(path.join(path.resolve(root), 'palimtex', 'config.json'));
+}
+
 /** The project's palimtex/config.json, or undefined when the project has none. */
 export function readProjectConfig(root: string): PalimtexConfig | undefined {
   const file = path.join(path.resolve(root), 'palimtex', 'config.json');

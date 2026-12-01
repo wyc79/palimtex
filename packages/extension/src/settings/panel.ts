@@ -4,22 +4,23 @@ import * as vscode from 'vscode';
 import {
   type ArchiveRetentionSettings,
   type EventActor,
-  cleanupPdfArchive,
   ensureProjectIdentity,
   errorMessage,
   getPdfArchiveStats,
   listProjectRoots,
   planPdfArchiveCleanup,
-  plural,
   projectRenderDir,
   resolveHistoryMode,
   scanRootCandidates,
   setProjectRoots,
   updatePdfArchiveSettings,
   updateProjectRoot,
-  formatBytes,
 } from '@palimtex/core';
-import { syncArchiveSettings } from '../archive-settings.js';
+import {
+  ARCHIVE_VSCODE_KEYS,
+  cleanUpArchiveNow,
+  syncArchiveSettings,
+} from '../archive-settings.js';
 import { chooseRenderFolder } from '../render-folder.js';
 import {
   connectBibliography,
@@ -41,13 +42,6 @@ export interface SettingsPanelDeps {
   /** Documents or the render folder changed: other views should refresh. */
   onProjectChanged?: (projectRoot: string, renderFolder?: string) => void;
 }
-
-/** VS Code settings that override the project's archive rules when set explicitly. */
-const ARCHIVE_VSCODE_KEYS: Record<ArchiveSettingKey, string> = {
-  recentBuilds: 'pdfArchiveRecentBuilds',
-  dailyCanonicalDays: 'pdfArchiveDailyCanonicalDays',
-  cleanup: 'pdfArchiveCleanup',
-};
 
 const PERSONAL_CHOICES: Partial<Record<PersonalSettingKey, readonly string[]>> = {
   pdfOpenMode: ['builtin', 'external'],
@@ -232,26 +226,9 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
         await followExplicitArchiveSetting(msg.key, value);
         return;
       }
-      case 'settings.cleanUpNow': {
-        const plan = planPdfArchiveCleanup(projectRoot);
-        if (plan.eligibleBuilds.length === 0) {
-          notice = 'Nothing to remove.';
-          return;
-        }
-        const answer = await vscode.window.showWarningMessage(
-          `Remove ${plural(plan.eligibleBuilds.length, 'PDF')} from the archive (${formatBytes(plan.eligibleBytes)})?`,
-          {
-            modal: true,
-            detail:
-              'History entries are kept. Never removed: the latest PDF, pinned PDFs, PDFs open in a viewer, and PDFs linked to comments or suggestions.',
-          },
-          'Remove',
-        );
-        if (answer !== 'Remove') return;
-        const result = cleanupPdfArchive(projectRoot, deps.resolveAuthor());
-        notice = `Removed ${plural(result.removedBuildIds.length, 'PDF')} (${formatBytes(result.removedBytes)}).`;
+      case 'settings.cleanUpNow':
+        notice = (await cleanUpArchiveNow(projectRoot, deps.resolveAuthor(), 'settings'))?.notice;
         return;
-      }
       case 'settings.changeRenderFolder': {
         const chosen = await chooseRenderFolder(projectRoot, deps.resolveAuthor());
         if (chosen) {
