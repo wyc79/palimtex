@@ -286,28 +286,63 @@ function isTexIntermediateFile(fileName: string): boolean {
   return TEX_INTERMEDIATE_SUFFIXES.some((suffix) => lower.endsWith(suffix));
 }
 
+/**
+ * Errno codes for a cloud-only placeholder (Google Drive, iCloud, Dropbox, ... File Provider
+ * files on macOS) whose on-demand download was cancelled or is not permitted.
+ */
+const CLOUD_PLACEHOLDER_ERROR_CODES = new Set(['ECANCELED', 'EDEADLK']);
+
+/**
+ * Copy the compile tree into a shadow build directory. Files whose cloud download fails are
+ * skipped rather than aborting the build: most are unrelated to compilation (backups, old
+ * outputs), and any the build does need surface as LaTeX missing-file errors. Returns the
+ * skipped files as POSIX paths relative to `srcRoot`.
+ */
 function copyProjectTreeForShadow(
   srcRoot: string,
   dstRoot: string,
-  opts?: { skipAbsDir?: string; skipRootPdfName?: string; isTopLevel?: boolean },
-): void {
-  const isTop = opts?.isTopLevel ?? true;
-  const skipAbsDir = opts?.skipAbsDir ? path.resolve(opts.skipAbsDir) : undefined;
-  const entries = fs.readdirSync(srcRoot, { withFileTypes: true });
-  for (const entry of entries) {
-    if (isTop && SKIP_COPY_TOP.has(entry.name)) continue;
-    const src = path.join(srcRoot, entry.name);
-    const dst = path.join(dstRoot, entry.name);
-    if (skipAbsDir && path.resolve(src) === skipAbsDir) continue;
-    if (entry.isDirectory()) {
-      fs.mkdirSync(dst, { recursive: true });
-      copyProjectTreeForShadow(src, dst, { skipAbsDir, isTopLevel: false });
-    } else if (entry.isFile()) {
-      if (isTexIntermediateFile(entry.name)) continue;
-      if (isTop && opts?.skipRootPdfName && entry.name === opts.skipRootPdfName) continue;
-      fs.copyFileSync(src, dst);
+  opts: { skipAbsDir?: string; skipRootPdfName?: string } = {},
+): string[] {
+  const skipAbsDir = opts.skipAbsDir ? path.resolve(opts.skipAbsDir) : undefined;
+  const unavailable: string[] = [];
+  const visit = (relDir: string): void => {
+    const isTop = relDir === '';
+    for (const entry of fs.readdirSync(path.join(srcRoot, relDir), { withFileTypes: true })) {
+      if (isTop && SKIP_COPY_TOP.has(entry.name)) continue;
+      const relPath = path.join(relDir, entry.name);
+      const src = path.join(srcRoot, relPath);
+      const dst = path.join(dstRoot, relPath);
+      if (skipAbsDir && path.resolve(src) === skipAbsDir) continue;
+      if (entry.isDirectory()) {
+        fs.mkdirSync(dst, { recursive: true });
+        visit(relPath);
+      } else if (entry.isFile()) {
+        if (isTexIntermediateFile(entry.name)) continue;
+        if (isTop && opts.skipRootPdfName && entry.name === opts.skipRootPdfName) continue;
+        try {
+          fs.copyFileSync(src, dst);
+        } catch (error) {
+          if (!CLOUD_PLACEHOLDER_ERROR_CODES.has((error as NodeJS.ErrnoException).code ?? '')) {
+            throw error;
+          }
+          // Never leave a truncated copy that TeX would silently read as an empty file.
+          fs.rmSync(dst, { force: true });
+          unavailable.push(toPosix(relPath));
+        }
+      }
     }
-  }
+  };
+  visit('');
+  return unavailable;
+}
+
+function formatUnavailableFilesWarning(relPaths: readonly string[]): string | undefined {
+  if (relPaths.length === 0) return undefined;
+  return (
+    `Skipped ${relPaths.length} cloud-only file(s) that the storage provider could not download: ` +
+    `${relPaths.join(', ')}. If the build needs any of them, make the folder available offline ` +
+    `(e.g. Google Drive "Available offline") and rebuild.`
+  );
 }
 
 function cleanShadowBuildDir(shadowDir: string, rootPdfName: string): void {
@@ -660,7 +695,16 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
     const shadowDir = path.join(absRoot, 'palimtex', 'build', `verify-${randomUUID().slice(0, 8)}`);
     fs.mkdirSync(shadowDir, { recursive: true });
     try {
-      copyProjectTreeForShadow(absRoot, shadowDir);
+      const unavailableFiles = copyProjectTreeForShadow(absRoot, shadowDir);
+      const unavailableWarning = formatUnavailableFilesWarning(unavailableFiles);
+      if (unavailableWarning) {
+        findings.push({
+          severity: 'warning',
+          code: 'CLOUD_FILES_UNAVAILABLE',
+          message: unavailableWarning,
+          details: { relPaths: unavailableFiles },
+        });
+      }
       for (const [relPath, text] of virtualText.entries()) {
         const dst = path.join(shadowDir, relPath);
         fs.mkdirSync(path.dirname(dst), { recursive: true });
@@ -977,10 +1021,10 @@ function populateShadowTree(
   outputDir: string,
   mode: 'canonical' | 'proposed',
   unsavedOverrides?: Record<string, string>,
-): string | undefined {
+): { proposalFingerprint?: string; unavailableFiles: string[] } {
   fs.mkdirSync(shadowDir, { recursive: true });
   cleanShadowBuildDir(shadowDir, `${baseName}.pdf`);
-  copyProjectTreeForShadow(compileRoot, shadowDir, {
+  const unavailableFiles = copyProjectTreeForShadow(compileRoot, shadowDir, {
     skipAbsDir: outputDir,
     skipRootPdfName: `${baseName}.pdf`,
   });
@@ -994,7 +1038,7 @@ function populateShadowTree(
   }
 
   if (mode !== 'proposed') {
-    return undefined;
+    return { unavailableFiles };
   }
 
   let state = createInitialState();
@@ -1067,7 +1111,7 @@ function populateShadowTree(
     fs.mkdirSync(path.dirname(targetDst), { recursive: true });
     fs.writeFileSync(targetDst, current, 'utf8');
   }
-  return frozenProposalFingerprint;
+  return { proposalFingerprint: frozenProposalFingerprint, unavailableFiles };
 }
 
 function buildCompilerInvocation(
@@ -1154,8 +1198,15 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
     const proposedDir = resolveShadowDir(absProjectRoot, 'proposed', jobId);
     const redlineDir = resolveShadowDir(absProjectRoot, 'redline', jobId);
 
-    populateShadowTree(absProjectRoot, compileRoot, canonicalDir, baseName, outputDir, 'canonical');
-    const frozenProposalFingerprint = populateShadowTree(
+    const canonicalTree = populateShadowTree(
+      absProjectRoot,
+      compileRoot,
+      canonicalDir,
+      baseName,
+      outputDir,
+      'canonical',
+    );
+    const proposedTree = populateShadowTree(
       absProjectRoot,
       compileRoot,
       proposedDir,
@@ -1164,6 +1215,10 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
       'proposed',
       opts.unsavedOverrides,
     );
+    const frozenProposalFingerprint = proposedTree.proposalFingerprint;
+    const unavailableWarning = formatUnavailableFilesWarning([
+      ...new Set([...canonicalTree.unavailableFiles, ...proposedTree.unavailableFiles]),
+    ]);
 
     fs.mkdirSync(redlineDir, { recursive: true });
     cleanShadowBuildDir(redlineDir, 'diff.pdf');
@@ -1211,7 +1266,12 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
           compiledSynctexPath: path.join(redlineDir, 'diff.synctex.gz'),
           finalPdfPath,
           finalSynctexPath,
-          preflightWarning: `latexdiff unavailable; used the built-in redline fallback: ${diffErr || `exit ${diffRes.status ?? 1}`}`,
+          preflightWarning: [
+            `latexdiff unavailable; used the built-in redline fallback: ${diffErr || `exit ${diffRes.status ?? 1}`}`,
+            unavailableWarning,
+          ]
+            .filter(Boolean)
+            .join('\n'),
           isRedline: true,
           actor,
           publishArchive,
@@ -1237,6 +1297,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
         finalPdfPath,
         finalSynctexPath,
         nonFatalError: `latexdiff failed (non-fatal): ${diffErr || `exit ${diffRes.status ?? 1}`}`,
+        ...(unavailableWarning ? { preflightWarning: unavailableWarning } : {}),
         isRedline: true,
         actor,
         publishArchive,
@@ -1263,6 +1324,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
       compiledSynctexPath: path.join(redlineDir, 'diff.synctex.gz'),
       finalPdfPath,
       finalSynctexPath,
+      ...(unavailableWarning ? { preflightWarning: unavailableWarning } : {}),
       isRedline: true,
       actor,
       publishArchive,
@@ -1273,7 +1335,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
   }
 
   const shadowDir = resolveShadowDir(absProjectRoot, mode, jobId);
-  const frozenProposalFingerprint = populateShadowTree(
+  const shadowTree = populateShadowTree(
     absProjectRoot,
     compileRoot,
     shadowDir,
@@ -1282,6 +1344,8 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
     mode,
     opts.unsavedOverrides,
   );
+  const frozenProposalFingerprint = shadowTree.proposalFingerprint;
+  const unavailableWarning = formatUnavailableFilesWarning(shadowTree.unavailableFiles);
 
   const compiledPdfPath = path.join(shadowDir, `${baseName}.pdf`);
   const compiledSynctexPath = path.join(shadowDir, `${baseName}.synctex.gz`);
@@ -1306,6 +1370,7 @@ function prepareRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Pre
     compiledSynctexPath,
     finalPdfPath,
     finalSynctexPath,
+    ...(unavailableWarning ? { preflightWarning: unavailableWarning } : {}),
     actor,
     publishArchive,
     requireZeroExit: Boolean(opts.customCommand),
@@ -1347,6 +1412,7 @@ function finalizeRenderResult(
   const enrichedLog = blgSummary
     ? `${compileLog}\n--- BibTeX (.blg) ---\n${blgSummary}`
     : compileLog;
+  const buildNotes = [job.preflightWarning, blgSummary].filter(Boolean).join('\n');
 
   if (hasFreshPdf) {
     fs.mkdirSync(job.outputDir, { recursive: true });
@@ -1358,9 +1424,7 @@ function finalizeRenderResult(
     }
     const pdfBuildHash = sha256(fs.readFileSync(job.finalPdfPath));
     const hasWarnings = exitCode !== 0 || Boolean(job.preflightWarning);
-    let warningsSummary = hasWarnings
-      ? (blgSummary ?? job.preflightWarning ?? enrichedLog.slice(-600).trim())
-      : undefined;
+    let warningsSummary = hasWarnings ? buildNotes || enrichedLog.slice(-600).trim() : undefined;
     let archiveRecord:
       | {
           buildId: string;
@@ -1481,7 +1545,7 @@ function finalizeRenderResult(
     ...(job.timestamp ? { timestamp: job.timestamp } : {}),
     exitCode,
     durationMs,
-    ...(blgSummary ? { warningsSummary: blgSummary } : {}),
+    ...(buildNotes ? { warningsSummary: buildNotes } : {}),
     logTail: enrichedLog.slice(-1600),
     ...(extra.cancelled ? { cancelled: true } : {}),
     ...(job.isRedline ? { nonFatal: true, isRedline: true } : {}),
