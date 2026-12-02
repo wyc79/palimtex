@@ -4,6 +4,7 @@
 import { spawnSync } from 'node:child_process';
 import console from 'node:console';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import process from 'node:process';
 import { URL, fileURLToPath } from 'node:url';
@@ -62,8 +63,42 @@ fs.writeFileSync(path.join(copyDir, 'BUILT_FROM.txt'), `${label}\n`);
 
 console.log(`\nCopied the built extension (${label}) to ${path.relative(REPO_ROOT, copyDir)}`);
 
-const project = process.argv[2];
-const command = `code --extensionDevelopmentPath="${copyDir}" ${project ? `"${path.resolve(project)}"` : '<project folder>'}`;
+const project = process.argv[2] ? path.resolve(process.argv[2]) : undefined;
+
+function isExecutable(file) {
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// VS Code's `code` command is on PATH only after "Shell Command: Install 'code' command in PATH";
+// the app always carries its own copy. PALIMTEX_CODE names another editor's (cursor, codium).
+function findEditorCommand() {
+  if (process.env.PALIMTEX_CODE) {
+    const named = process.env.PALIMTEX_CODE;
+    return isExecutable(named) ? { file: named, shown: `"${named}"` } : { missing: [named] };
+  }
+  const onPath = (process.env.PATH ?? '')
+    .split(path.delimiter)
+    .filter(Boolean)
+    .map((dir) => path.join(dir, 'code'))
+    .find(isExecutable);
+  if (onPath) return { file: onPath, shown: 'code' };
+  const inApp = path.join('Visual Studio Code.app', 'Contents', 'Resources', 'app', 'bin', 'code');
+  const appCandidates = [
+    path.join(os.homedir(), 'Applications', inApp),
+    path.join('/Applications', inApp),
+  ];
+  const fromApp = appCandidates.find(isExecutable);
+  if (fromApp) return { file: fromApp, shown: `"${fromApp}"` };
+  return { missing: ['code on PATH', ...appCandidates] };
+}
+
+const editor = findEditorCommand();
+const command = `${editor.shown ?? 'code'} --extensionDevelopmentPath="${copyDir}" ${project ? `"${project}"` : '<project folder>'}`;
 console.log(`Open a project with it:\n  ${command}`);
 
 const others = fs
@@ -76,16 +111,23 @@ if (others.length > 0) {
 }
 
 if (project) {
-  const launched = spawnSync(
-    'code',
-    [`--extensionDevelopmentPath=${copyDir}`, path.resolve(project)],
-    { stdio: 'inherit' },
-  );
-  if (launched.status === 0) {
-    console.log('Opened the project in a new VS Code window with this copy.');
-  } else {
+  if (editor.missing) {
     console.log(
-      "Could not start VS Code's \"code\" command; run the command above (or install it: Command Palette → Shell Command: Install 'code' command in PATH).",
+      `Could not find VS Code's command line (looked for ${editor.missing.join(', ')}). ` +
+        "Install it from VS Code (Command Palette → Shell Command: Install 'code' command in PATH), " +
+        'or set PALIMTEX_CODE to its path, then run the command above.',
     );
+  } else {
+    const launched = spawnSync(editor.file, [`--extensionDevelopmentPath=${copyDir}`, project], {
+      stdio: 'inherit',
+    });
+    if (launched.status === 0) {
+      console.log('Opened the project in a new VS Code window with this copy.');
+    } else {
+      const why = launched.error
+        ? launched.error.message
+        : `exited with status ${launched.status ?? launched.signal}`;
+      console.log(`${editor.file} ${why}; run the command above to try again.`);
+    }
   }
 }
