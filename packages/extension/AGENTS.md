@@ -13,6 +13,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - `tsconfig.json`: composite build of src into dist; references core, webview-doc, webview-pdf
 - `scripts/bundle.mjs`: esbuild bundles of the host (CJS, vscode external) and the doc, pdf, sidebar and settings webviews (KaTeX fonts inlined in the first three); copies the PDF.js worker; lists every shipped file in dist/bundle-manifest.json
 - `scripts/package-vsix.mjs`: stages the files named in dist/bundle-manifest.json plus the icon and runs vsce to make palimtex.vsix
+- `scripts/refresh-stable-copy.mjs`: copies package.json, media and the files named in dist/bundle-manifest.json into .worktrees/stable-extension-<commit> (`-modified` with uncommitted changes) so a window keeps one build; prints or runs the `code --extensionDevelopmentPath` launch and lists older copies
 - `media/palimtex-icon.svg`: activity-bar icon for the PalimTeX Review container
 
 ## Contributions
@@ -34,8 +35,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.openPdfView: open PDF View
 - palimtex.importPdfAnnotations: import annotations from an external PDF
 - palimtex.runVerification: run deterministic verification
-- palimtex.startRound: start a review round
-- palimtex.completeRound: complete the active review round
+- palimtex.startRound, completeRound: start a review round, complete the active one
 - palimtex.chooseRenderOutputDir: set the render output folder (Explorer folder menu)
 - palimtex.consolidateStores: consolidate nested palimtex folders
 - palimtex.doc.toggleBold, toggleItalic, toggleUnderline, undo, redo: in Document View (Cmd/Ctrl+B, I, U, Z; redo Cmd+Shift+Z, Ctrl+Y, Ctrl+Shift+Z)
@@ -50,10 +50,10 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.allowShellEscape (setting): allow shell-escape flags from LaTeX Workshop recipes (default off)
 
 ## Depends on / used by
-Bundles pull core, webview-doc and webview-pdf in from their src via an exact-match alias; VS Code loads the bundled host from dist. The root scripts bundle:extension and package:vsix run the two scripts.
+Bundles pull core, webview-doc and webview-pdf in from their src via an exact-match alias; VS Code loads the bundled host from dist. The root scripts bundle:extension, package:vsix and refresh:extension (after a build) run the three scripts.
 
 ## Build and test
-`npm run build` (tsc -b, then bundle:extension into dist); `npm run check` runs every test; `npm run package:vsix` makes the VSIX.
+`npm run build` (tsc -b, then bundle:extension into dist); `npm run check` runs every test; `npm run package:vsix` makes the VSIX; `npm run refresh:extension [-- <folder>]` makes a frozen copy (tested by test/refresh-stable-copy.test.ts).
 
 ## Rules when changing here
 - A new command needs both a commands entry here and a registerCommand call in the host; host.test.ts checks the ids and settings defaults.
