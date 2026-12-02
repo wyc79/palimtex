@@ -52,6 +52,7 @@
           keptBytes: 4_300_000,
           removableBuilds: 0,
           removableBytes: 0,
+          removableOther: '',
         },
         checkpoints: {
           automaticAfterDays: 7,
@@ -199,6 +200,24 @@
           show(state);
           check(app.textContent.includes('2 removable (2.7 MB)'), 'removable summary');
           button(app, 'Clean Up Now').click();
+          check(posted('settings.cleanUpNow').length === 1, 'clean up message');
+        },
+      );
+
+      scenario(
+        'settings v3b: no PDF to remove, but stored versions nothing uses: Clean up now is offered and says what goes',
+        async () => {
+          clearPosted();
+          const state = baseState();
+          state.archive.removableOther = '2 unused stored versions';
+          show(state);
+          check(
+            app.textContent.includes('none removable · also 2 unused stored versions'),
+            'stored versions in the summary',
+          );
+          const cleanUp = button(app, 'Clean Up Now');
+          check(!cleanUp.disabled, 'button should be enabled');
+          cleanUp.click();
           check(posted('settings.cleanUpNow').length === 1, 'clean up message');
         },
       );

@@ -416,6 +416,7 @@ export {
   type VerifyReport,
 } from './verify/index.js';
 export {
+  firstLatexErrors,
   runLatexCompile,
   runLatexCompileSync,
   type DirectLatexCommandSpec,

@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   ProjectError,
@@ -19,6 +20,7 @@ import {
   stripComments,
   stripCommentsFromText,
 } from '@palimtex/core';
+import { findTexIncludes } from '../src/project/index.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 
@@ -173,6 +175,107 @@ describe('project discovery and .tex graph', () => {
     expect(graph.files.map((f) => f.relPath)).toEqual(['main.tex', 'sec/a.tex', 'sec/b.tex']);
     expect(graph.missing).toEqual(['sec/missing.tex']);
     expect(graph.cycles).toEqual([['sec/a.tex', 'sec/b.tex', 'sec/a.tex']]);
+  });
+
+  it('follows \\input without braces as TeX reads it: the name runs to a space or the end of the line (Q44)', () => {
+    const text = [
+      '\\input sections/intro',
+      '\\input  sections/methods.tex % the methods',
+      '\\input sections/results% no space before the comment',
+      'Text \\input tables/main and more text.',
+      '\\input macros.def',
+      '% \\input sections/commented',
+      '\\inputencoding{utf8}',
+      '\\inputencoding utf8',
+      '\\include sections/unbraced-include',
+      '\\newcommand{\\part}[1]{\\input #1}',
+      '\\input{sections/braced}',
+      '\\input',
+      '',
+    ].join('\n');
+    const includes = findTexIncludes(text);
+    expect(includes.map((include) => include.target)).toEqual([
+      'sections/intro.tex',
+      'sections/methods.tex',
+      'sections/results.tex',
+      'tables/main.tex',
+      'macros.def',
+      'sections/braced.tex',
+    ]);
+    expect(includes.map((include) => text.slice(include.from, include.to))).toEqual([
+      '\\input sections/intro',
+      '\\input  sections/methods.tex',
+      '\\input sections/results',
+      '\\input tables/main',
+      '\\input macros.def',
+      '\\input{sections/braced}',
+    ]);
+    expect(includes.every((include) => include.command === 'input')).toBe(true);
+
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, 'sections'));
+    fs.writeFileSync(
+      path.join(dir, 'main.tex'),
+      '\\documentclass{article}\n\\begin{document}\n\\input sections/intro\n\\end{document}\n',
+    );
+    fs.writeFileSync(path.join(dir, 'sections', 'intro.tex'), '\\input sections/inner % nested\n');
+    fs.writeFileSync(path.join(dir, 'sections', 'inner.tex'), 'Inner text.\n');
+    const graph = buildTexGraph(dir, 'main.tex');
+    expect(graph.files.map((file) => file.relPath)).toEqual([
+      'main.tex',
+      'sections/intro.tex',
+      'sections/inner.tex',
+    ]);
+    expect(graph.missing).toEqual([]);
+  });
+
+  it('finds each include of a generated text once, in order, its spans splitting the text losslessly (Q44)', () => {
+    const name = fc
+      .tuple(
+        fc.stringMatching(/^[a-z][a-z0-9_-]{0,7}$/),
+        fc.option(fc.stringMatching(/^[a-z][a-z0-9_-]{0,7}$/), { nil: undefined }),
+        fc.boolean(),
+      )
+      .map(([dir, file, ext]) => `${file ? `${dir}/${file}` : dir}${ext ? '.tex' : ''}`);
+    const asTarget = (value: string) => (value.endsWith('.tex') ? value : `${value}.tex`);
+    const fragment = fc.oneof(
+      name.map((n) => ({ text: `\\input ${n}\n`, targets: [asTarget(n)] })),
+      name.map((n) => ({ text: `\\input ${n} % note\n`, targets: [asTarget(n)] })),
+      name.map((n) => ({ text: `\\input ${n}% note\n`, targets: [asTarget(n)] })),
+      name.map((n) => ({ text: `Words \\input ${n} words.\n`, targets: [asTarget(n)] })),
+      name.map((n) => ({ text: `\\input{${n}}\n`, targets: [asTarget(n)] })),
+      name.map((n) => ({ text: `% \\input ${n}\n`, targets: [] as string[] })),
+      name.map((n) => ({ text: `\\include ${n}\n`, targets: [] as string[] })),
+      fc.constantFrom(
+        { text: '\\inputencoding{utf8}\n', targets: [] as string[] },
+        { text: '\\inputencoding utf8\n', targets: [] as string[] },
+        { text: '\\newcommand{\\part}[1]{\\input #1}\n', targets: [] as string[] },
+        { text: 'Prose with 99\\% and {braces}.\n', targets: [] as string[] },
+        { text: '\n', targets: [] as string[] },
+      ),
+    );
+    fc.assert(
+      fc.property(fc.array(fragment, { maxLength: 12 }), (parts) => {
+        const text = parts.map((part) => part.text).join('');
+        const includes = findTexIncludes(text);
+        expect(includes.map((include) => include.target)).toEqual(
+          parts.flatMap((part) => part.targets),
+        );
+        // Ordered, disjoint spans: the gaps and the commands give back the text.
+        let at = 0;
+        const pieces: string[] = [];
+        for (const include of includes) {
+          expect(include.from).toBeGreaterThanOrEqual(at);
+          expect(include.to).toBeGreaterThan(include.from);
+          expect(text.slice(include.from, include.to)).toMatch(/^\\input/);
+          pieces.push(text.slice(at, include.from), text.slice(include.from, include.to));
+          at = include.to;
+        }
+        pieces.push(text.slice(at));
+        expect(pieces.join('')).toBe(text);
+      }),
+      { numRuns: 300 },
+    );
   });
 
   it('initializes palimtex directory without overwriting existing config and finds project root from subdirs', () => {

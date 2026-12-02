@@ -73,7 +73,7 @@ import {
 import { TextVersionError } from '../snapshots/versions.js';
 import { errorMessage, plural } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
-import { runLatexCompile, runLatexCompileSync } from './latex-runner.js';
+import { firstLatexErrors, runLatexCompile, runLatexCompileSync } from './latex-runner.js';
 import {
   bibliographyPasses,
   gitAgainstCommands,
@@ -109,6 +109,8 @@ export interface VerifyOptions {
   shadowCompile?: boolean;
   /** Check only this root document (default: every root document of the project). */
   rootTex?: string;
+  /** TeX Live's file lookup (default `kpsewhich` on PATH); tests name one that is not there. */
+  kpsewhichBin?: string;
 }
 
 export interface ShadowCompileResult {
@@ -229,6 +231,8 @@ export interface RenderPdfResult {
   durationMs: number;
   warningsSummary?: string;
   logTail: string;
+  /** A compile that exited with errors: its first LaTeX errors, each with its `l.<n>` line. */
+  latexErrors?: string[];
   cancelled?: boolean;
   nonFatal?: boolean;
   isRedline?: boolean;
@@ -526,12 +530,38 @@ interface RootVerification {
 }
 
 /** All per-document checks for one root `.tex` (references are resolved across documents later). */
+type TexLiveLookup = (name: string, cwd: string) => 'found' | 'not-found' | 'unavailable';
+
+/**
+ * Whether TeX finds a file the project does not have (a TeX Live macro file such as `epsf.tex`,
+ * `\input epsf` or `\input{epsf}`): kpsewhich, TeX Live's own lookup, run in the document's folder
+ * as TeX is. Each answer is kept for the verify run; `unavailable` when kpsewhich cannot be run.
+ */
+function texLiveLookup(bin = 'kpsewhich'): TexLiveLookup {
+  const answers = new Map<string, ReturnType<TexLiveLookup>>();
+  return (name, cwd) => {
+    const key = `${cwd}\0${name}`;
+    let answer = answers.get(key);
+    if (!answer) {
+      const res = spawnSync(bin, [name], { cwd, encoding: 'utf8', env: buildTexProcessEnv() });
+      answer = res.error
+        ? 'unavailable'
+        : res.status === 0 && res.stdout.trim()
+          ? 'found'
+          : 'not-found';
+      answers.set(key, answer);
+    }
+    return answer;
+  };
+}
+
 function verifyRootDocument(
   absRoot: string,
   rootTex: string,
   graphs: Map<string, TexGraph>,
   state: ProjectedState,
   opts: VerifyOptions,
+  findInTexLive: TexLiveLookup,
 ): RootVerification {
   const findings: VerificationFinding[] = [];
   const graph = graphs.get(rootTex)!;
@@ -547,11 +577,21 @@ function verifyRootDocument(
   // TeX runs in the root .tex folder: class files, figures and inputs resolve from there.
   const compileRel = path.posix.dirname(toPosix(rootTex));
   for (const missing of graph.missing) {
+    // Not a project file: missing unless TeX finds it by the name it was given (from its folder).
+    const name = path.posix.relative(compileRel, missing);
+    const lookup =
+      name.startsWith('../') || path.posix.isAbsolute(name)
+        ? 'not-found'
+        : findInTexLive(name, path.join(absRoot, compileRel));
+    if (lookup === 'found') continue;
     findings.push({
       severity: 'error',
       code: 'MISSING_INPUT',
       relPath: missing,
-      message: `Referenced TeX input file not found: ${missing}`,
+      message:
+        lookup === 'unavailable'
+          ? `Referenced TeX input file not found: ${missing} (kpsewhich is not available, so whether TeX Live has it could not be checked)`
+          : `Referenced TeX input file not found: ${missing}`,
     });
   }
   for (const cycle of graph.cycles) {
@@ -856,7 +896,10 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
   }
   const multi = roots.length > 1;
   const graphs = new Map(roots.map((root) => [root.path, buildTexGraph(absRoot, root.path)]));
-  const results = roots.map((root) => verifyRootDocument(absRoot, root.path, graphs, state, opts));
+  const findInTexLive = texLiveLookup(opts.kpsewhichBin);
+  const results = roots.map((root) =>
+    verifyRootDocument(absRoot, root.path, graphs, state, opts, findInTexLive),
+  );
   const tag = (finding: VerificationFinding, rootTex: string): VerificationFinding =>
     multi ? { ...finding, details: { ...finding.details, rootTex } } : finding;
   for (const result of results) {
@@ -1543,6 +1586,8 @@ interface RedlineSides {
   oldDir: string;
   /** The text shown: the Proposed text, or (against) the current Original. */
   newDir: string;
+  /** How the build's warnings name each text. */
+  names: { old: string; new: string };
   unavailableFiles: string[];
   skippedDirs: string[];
   /** Said with the build's warnings (e.g. reference lists not compared). */
@@ -1568,6 +1613,7 @@ function* populateProposalSides(
   return {
     oldDir: canonicalDir,
     newDir: proposedDir,
+    names: { old: 'Original', new: 'Proposed' },
     unavailableFiles: [
       ...new Set([...canonicalTree.unavailableFiles, ...proposedTree.unavailableFiles]),
     ],
@@ -1595,6 +1641,7 @@ function* populateAgainstSides(
   return {
     oldDir: earlierDir,
     newDir: currentDir,
+    names: { old: 'earlier', new: 'current' },
     unavailableFiles: [...new Set([...earlier.unavailableFiles, ...current.unavailableFiles])],
     skippedDirs: [...new Set([...earlier.skippedDirs, ...current.skippedDirs])],
     notes: earlier.notes,
@@ -1712,21 +1759,21 @@ function* populateEarlierText(
 }
 
 /**
- * Reference lists: `latexdiff --flatten` marks the list only when `<root>.bbl` sits next to each
- * root file, so each side that uses BibTeX (`\bibliography{…}`) gets one draft TeX pass and
- * BibTeX. When a side cannot make its list (or uses biblatex) neither is flattened and the build
- * says so: the list then shows the current references, unmarked.
+ * Reference lists, in every Redline: `latexdiff --flatten` marks the list only when `<root>.bbl`
+ * sits next to each root file, so each side that uses BibTeX (`\bibliography{…}`) gets one draft
+ * TeX pass and BibTeX. When a side cannot make its list (or uses biblatex) neither is flattened
+ * and the build says so: the list then shows the current references, unmarked.
  */
 function* compareReferenceLists(plan: RenderPlan, sides: RedlineSides): RenderSteps<string[]> {
   const bbl = (dir: string) => path.join(dir, `${plan.rootTex.replace(/\.tex$/i, '')}.bbl`);
   const outcomes: Array<{
-    side: 'earlier' | 'current';
+    side: string;
     dir: string;
     outcome: 'none' | 'made' | 'failed' | 'biblatex';
   }> = [];
   for (const [side, dir] of [
-    ['earlier', sides.oldDir],
-    ['current', sides.newDir],
+    [sides.names.old, sides.oldDir],
+    [sides.names.new, sides.newDir],
   ] as const) {
     const texts: string[] = [];
     const graph = buildTexGraph(dir, plan.rootTex, (absFile) => {
@@ -1774,7 +1821,7 @@ function* populateRedlineJob(
     { skipAbsDirs: plan.skipAbsDirs, skipRootPdfName: `${plan.baseName}.pdf` },
     (rel) => toPosix(path.relative(plan.projectRoot, path.join(plan.compileRoot, rel))),
   );
-  if (plan.against) sides.notes.push(...(yield* compareReferenceLists(plan, sides)));
+  sides.notes.push(...(yield* compareReferenceLists(plan, sides)));
   const unavailableWarning = [formatUnavailableFilesWarning(unavailableFiles), ...sides.notes]
     .filter(Boolean)
     .join('\n');
@@ -2004,6 +2051,8 @@ function finalizeRenderResult(
     .filter(Boolean)
     .join('\n');
   const skipped = job.skippedDirs.length > 0 ? { skippedDirs: job.skippedDirs } : {};
+  const errors = exitCode !== 0 && !extra.cancelled ? firstLatexErrors(combinedOutput) : [];
+  const latexErrors = errors.length > 0 ? { latexErrors: errors } : {};
 
   if (hasFreshPdf) {
     onProgress?.({ step: 'saving' });
@@ -2189,6 +2238,7 @@ function finalizeRenderResult(
       durationMs,
       ...(warningsSummary ? { warningsSummary } : {}),
       logTail: `${enrichedLog}${archiveFailure ? `\n${archiveFailure}` : ''}`.slice(-1600),
+      ...latexErrors,
       ...(job.isRedline ? { isRedline: true } : {}),
       ...(job.version
         ? { version: { ...job.version, currentFilesUsed: versionCurrentFiles } }
@@ -2214,6 +2264,7 @@ function finalizeRenderResult(
     durationMs,
     ...(buildNotes ? { warningsSummary: buildNotes } : {}),
     logTail: enrichedLog.slice(-1600),
+    ...latexErrors,
     ...(extra.cancelled ? { cancelled: true } : {}),
     ...(job.isRedline ? { nonFatal: true, isRedline: true } : {}),
     ...skipped,
@@ -2299,7 +2350,8 @@ function cleanUpArchiveAfterRender(
     plan.eligibleBuilds.length === 0 &&
     plan.leftoverWorkFolders.length === 0 &&
     !plan.unusedSnapshots &&
-    !plan.expiredDailyVersions
+    !plan.expiredDailyVersions &&
+    !plan.unusedBlobs
   ) {
     return undefined;
   }

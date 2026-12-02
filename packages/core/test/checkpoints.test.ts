@@ -207,6 +207,9 @@ describe('checkpoints are event-logged (text versions A2, decision 1)', () => {
 describe("each checkpoint keeps every document's Original PDF (decision 2)", () => {
   it("reuses a kept Original build of exactly that text, and builds none it can't reuse", () => {
     const dir = twoDocProject();
+    // A style file the supplement never loads: a version stores every local style file, a
+    // build only what TeX and BibTeX read.
+    fs.writeFileSync(path.join(dir, 'src', 'unused-macros.sty'), '\\ProvidesPackage{unused}\n');
     const rendered = renderPdf(dir, { mode: 'canonical', rootTex: SUPP });
     expect(rendered.ok).toBe(true);
     const suppBuild = readCurrentState(dir).pdfBuilds.get(rendered.buildId!)!;
@@ -214,7 +217,7 @@ describe("each checkpoint keeps every document's Original PDF (decision 2)", () 
     const checkpoint = addCheckpoint(dir, PERSON, { name: 'Reuse' });
     const supp = checkpoint.documents.find((doc) => doc.rootTex === SUPP)!;
     expect(supp).toMatchObject({ buildId: suppBuild.buildId, pdf: 'ready' });
-    // The build's snapshot is not the version's (builds record what TeX read), yet it matches.
+    // The build's snapshot is not the version's (builds record what they read), yet it matches.
     expect(suppBuild.sourceSnapshotId).not.toBe(supp.snapshotId);
     expect(checkpoint.documents.find((doc) => doc.rootTex === MAIN)!.pdf).toBe('pending');
     expect(pendingCheckpointPdfs(dir)).toEqual([

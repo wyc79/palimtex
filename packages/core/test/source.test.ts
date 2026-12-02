@@ -85,6 +85,10 @@ const LATEX_FRAGMENTS = [
   '\\[\na = b\n',
   '% comment line\n',
   '\\input{sections/methods}\n',
+  // TeX's own \input form: the name runs to a space or the end of the line (Q44).
+  '\\input sections/methods\n',
+  '\\input sections/methods.tex % a comment after it\n',
+  '\\inputencoding{utf8}\n',
   'Unbalanced { brace line.\n',
   '\n',
   '\r\n',

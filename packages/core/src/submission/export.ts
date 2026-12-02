@@ -15,6 +15,7 @@ import { isContained, toPosix } from '../util/paths.js';
 import {
   type AsyncStepContext,
   type LatexEngine,
+  type RenderPdfResult,
   type RenderProgress,
   type RenderSteps,
   buildCompilerInvocation,
@@ -256,7 +257,7 @@ async function buildOriginal(
   if (!result.ok || !result.pdfPath || !isFile(result.pdfPath)) {
     throw new SubmissionError(
       'ORIGINAL_NOT_BUILT',
-      `The Original PDF of ${document} could not be built, so there is nothing to prove a copy against: ${(result.warningsSummary ?? result.logTail).trim().slice(-600)}`,
+      `The Original PDF of ${document} could not be built, so there is nothing to prove a copy against: ${firstErrors(result) ?? (result.warningsSummary ?? result.logTail).trim().slice(-600)}`,
     );
   }
   const inputs = result.buildId
@@ -271,10 +272,17 @@ async function buildOriginal(
     ...(inputs ? { recorded: new Set(inputs.map((input) => input.logicalPath)) } : {}),
     ...(result.exitCode !== 0
       ? {
-          warning: `The Original PDF built with errors: ${(result.warningsSummary ?? '').slice(0, 400)}`,
+          warning: `The Original PDF built with errors${firstErrors(result) ? `. ${firstErrors(result)}` : `: ${(result.warningsSummary ?? '').slice(0, 400)}`}`,
         }
       : {}),
   };
+}
+
+/** A build's first LaTeX errors for people ("First 2 errors:" and each with its l.<n> line). */
+function firstErrors(result: RenderPdfResult): string | undefined {
+  const errors = result.latexErrors ?? [];
+  if (errors.length === 0) return undefined;
+  return `${errors.length === 1 ? 'First error' : `First ${errors.length} errors`}:\n${errors.join('\n')}`;
 }
 
 function documentOf(root: string, rootTex?: string): string {

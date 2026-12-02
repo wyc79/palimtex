@@ -591,6 +591,47 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
     expect(codes).not.toContain('MISSING_ASSET');
   });
 
+  it('does not call an input TeX finds in TeX Live missing, braced or not; a really missing one still is (Q44)', () => {
+    const project = (rootTex: string, inputs: string[]) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-ver-inputs-'));
+      tempDirs.push(dir);
+      fs.mkdirSync(path.dirname(path.join(dir, rootTex)), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, rootTex),
+        [
+          '\\documentclass{article}',
+          ...inputs,
+          '\\begin{document}',
+          'Text.',
+          '\\end{document}',
+          '',
+        ].join('\n'),
+      );
+      initProject(dir, { rootTex });
+      return dir;
+    };
+    const missing = (report: ReturnType<typeof verifyProject>) =>
+      report.findings
+        .filter((finding) => finding.code === 'MISSING_INPUT')
+        .map((finding) => [finding.severity, finding.relPath]);
+
+    // A document in a subfolder: TeX runs there, so the name is looked up from there.
+    const unbraced = project('src/paper.tex', ['\\input epsf', '\\input nothere']);
+    expect(missing(verifyProject(unbraced))).toEqual([['error', 'src/nothere.tex']]);
+    const braced = project('main.tex', ['\\input{epsf}', '\\input{nothere}']);
+    expect(missing(verifyProject(braced))).toEqual([['error', 'nothere.tex']]);
+
+    // Without kpsewhich, as before: missing, and the finding says why it could not tell.
+    const report = verifyProject(braced, { kpsewhichBin: '/nonexistent/kpsewhich' });
+    expect(missing(report)).toEqual([
+      ['error', 'epsf.tex'],
+      ['error', 'nothere.tex'],
+    ]);
+    expect(report.findings.find((finding) => finding.relPath === 'epsf.tex')?.message).toMatch(
+      /kpsewhich.*not available/i,
+    );
+  });
+
   it('detects the LaTeX engine past comment lines at the top of the file', () => {
     expect(
       detectLatexEngine(

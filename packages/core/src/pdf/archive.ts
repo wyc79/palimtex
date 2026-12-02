@@ -32,7 +32,7 @@ import {
   getSourceSnapshot,
   type BuildInputEntry,
 } from '../snapshots/index.js';
-import { blobsDir, listBlobs } from '../snapshots/blobs.js';
+import { type BlobEntry, blobsDir, listBlobs } from '../snapshots/blobs.js';
 import { checkpointHoldings } from '../snapshots/checkpoints.js';
 import {
   dailyVersionsDir,
@@ -194,6 +194,9 @@ export interface PdfArchiveCleanupPlan {
    */
   unusedSnapshots?: number;
   expiredDailyVersions?: number;
+  /** Stored files (blobs) no snapshot in use names, past their hour, and their size on disk. */
+  unusedBlobs?: number;
+  unusedBlobBytes?: number;
 }
 
 export interface PdfArchiveCleanupOptions {
@@ -1367,10 +1370,14 @@ export function planPdfArchiveCleanup(
     config.retention!,
     now,
   );
+  const unused = unusedSnapshotStorage(absRoot, usage.needed, now);
+  const unusedBlobs = unused.blobs.filter((blob) => blob.sha256);
   return {
     ...plan,
-    unusedSnapshots: storedSnapshotIds(absRoot).filter((id) => !usage.needed.has(id)).length,
+    unusedSnapshots: unused.snapshotIds.length,
     expiredDailyVersions: usage.daily.expired.length,
+    unusedBlobs: unusedBlobs.length,
+    unusedBlobBytes: unusedBlobs.reduce((sum, blob) => sum + blob.bytes, 0),
   };
 }
 
@@ -1498,6 +1505,41 @@ function storedSnapshotIds(root: string): string[] {
 }
 
 /**
+ * What in palimtex/snapshots nothing needs: the snapshot folders not in `needed`, and the blobs
+ * (and interrupted temporary writes) no needed manifest names, once past their hour. The plan
+ * counts these; cleanup removes them.
+ */
+function unusedSnapshotStorage(
+  root: string,
+  needed: Set<string>,
+  now: string,
+): { snapshotIds: string[]; blobs: BlobEntry[] } {
+  const snapshotsDir = path.join(root, 'palimtex', 'snapshots');
+  const referenced = new Set<string>();
+  const snapshotIds: string[] = [];
+  for (const snapshotId of storedSnapshotIds(root)) {
+    if (!needed.has(snapshotId)) {
+      snapshotIds.push(snapshotId);
+      continue;
+    }
+    for (const digest of manifestBlobDigests(
+      path.join(snapshotsDir, snapshotId, 'manifest.json'),
+    )) {
+      referenced.add(digest);
+    }
+  }
+  const nowMs = Date.parse(now);
+  const { blobs, temporary } = listBlobs(root);
+  return {
+    snapshotIds: snapshotIds.sort(),
+    blobs: [...blobs, ...temporary].filter(
+      (blob) =>
+        !(blob.sha256 && referenced.has(blob.sha256)) && nowMs - blob.mtimeMs > BLOB_GRACE_MS,
+    ),
+  };
+}
+
+/**
  * The snapshots in use: those of kept (or protected) builds, of the daily text versions cleanup
  * keeps and of live checkpoints, with the daily versions split into kept and expired.
  */
@@ -1565,28 +1607,18 @@ function cleanOrphanedSnapshots(
         result.removedDailyVersions.push({ rootTex: version.rootTex, date: version.date });
       }
 
-      const referencedBlobs = new Set<string>();
-      for (const entry of fs.readdirSync(snapshotsDir, { withFileTypes: true })) {
-        if (!entry.isDirectory() || !/^SRC-[a-f0-9]{64}$/.test(entry.name)) continue;
-        const target = path.join(snapshotsDir, entry.name);
-        if (needed.has(entry.name)) {
-          for (const digest of manifestBlobDigests(path.join(target, 'manifest.json'))) {
-            referencedBlobs.add(digest);
-          }
-          continue;
-        }
+      const unused = unusedSnapshotStorage(root, needed, now);
+      for (const snapshotId of unused.snapshotIds) {
+        const target = path.join(snapshotsDir, snapshotId);
         const realTarget = fs.realpathSync(target);
         if (!isContained(realSnapshotsDir, realTarget)) {
           throw new Error(`Snapshot path escapes managed storage: ${target}`);
         }
         fs.rmSync(target, { recursive: true, force: true });
-        result.removedSnapshotIds.push(entry.name);
+        result.removedSnapshotIds.push(snapshotId);
       }
 
-      const nowMs = Date.parse(now);
-      const { blobs, temporary } = listBlobs(root);
-      for (const blob of [...blobs, ...temporary]) {
-        if (referencedBlobs.has(blob.sha256) || nowMs - blob.mtimeMs <= BLOB_GRACE_MS) continue;
+      for (const blob of unused.blobs) {
         fs.rmSync(path.join(blobsDir(root), blob.name), { force: true });
         if (blob.sha256) {
           result.removedBlobs += 1;

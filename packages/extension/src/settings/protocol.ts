@@ -48,6 +48,11 @@ export interface SettingsState {
     keptBytes: number;
     removableBuilds: number;
     removableBytes: number;
+    /**
+     * What Clean Up Now removes besides PDFs (leftover build folders, stored versions nothing
+     * uses), in words; empty when nothing.
+     */
+    removableOther: string;
   };
   /** Checkpoints and the automatic return checkpoint (`checkpoints` in the project config). */
   checkpoints: {

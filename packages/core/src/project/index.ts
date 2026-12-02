@@ -303,7 +303,10 @@ export function discoverRootTex(dir: string): RootDiscoveryResult {
   throw new ProjectError('root_not_found', `No root .tex file found in ${absDir}`);
 }
 
-/** One `\input`, `\include`, `\subfile`, `\import` or `\subimport` in a `.tex` text. */
+/**
+ * One `\input`, `\include`, `\subfile`, `\import` or `\subimport` in a `.tex` text. `\input` may
+ * also be TeX's own form without braces (`\input sections/intro`).
+ */
 export interface TexInclude {
   command: 'input' | 'include' | 'subfile' | 'import' | 'subimport';
   /** Offsets of the whole command in the text. */
@@ -313,8 +316,13 @@ export interface TexInclude {
   target: string;
 }
 
+/**
+ * The braced commands, then TeX's `\input name`: spaces after `\input` (so not `\inputencoding`),
+ * then the name up to the first space or the end of its line (a comment is blanked to spaces
+ * first). Not a macro parameter (`\input #1`); `\include` takes braces only, as LaTeX requires.
+ */
 const TEX_INCLUDE_RE =
-  /\\(input|include|subfile)\s*\{([^}]+)\}|\\((?:sub)?import)\*?\s*\{([^}]+)\}\s*\{([^}]+)\}/g;
+  /\\(input|include|subfile)\s*\{([^}]+)\}|\\((?:sub)?import)\*?\s*\{([^}]+)\}\s*\{([^}]+)\}|\\input[ \t]+([^\s{}%\\#]+)/g;
 
 const unquoteTexPath = (value: string) =>
   value
@@ -338,6 +346,8 @@ export function findTexIncludes(text: string): TexInclude[] {
         to,
         target: normalizeTexTarget(match[2]),
       });
+    } else if (match[6]) {
+      found.push({ command: 'input', from, to, target: normalizeTexTarget(match[6]) });
     } else if (match[3] && match[4] && match[5]) {
       found.push({
         command: match[3] as TexInclude['command'],

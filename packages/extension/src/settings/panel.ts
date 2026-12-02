@@ -28,6 +28,7 @@ import {
   ARCHIVE_VSCODE_KEYS,
   type ArchiveVsCodeRule,
   cleanUpArchiveNow,
+  describeOtherLeftovers,
   syncArchiveSettings,
 } from '../archive-settings.js';
 import { chooseRenderFolder } from '../render-folder.js';
@@ -95,6 +96,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       keptBytes: stats.bytes,
       removableBuilds: plan.eligibleBuilds.length,
       removableBytes: plan.eligibleBytes,
+      removableOther: describeOtherLeftovers(plan, retention),
     },
     checkpoints: {
       list: listCheckpoints(projectRoot).map((checkpoint) => ({

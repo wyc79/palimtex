@@ -417,6 +417,42 @@ describe('flattening a document for a submission copy', () => {
   });
 });
 
+describe('flattening an \\input without braces (Q44)', () => {
+  it('puts the file in place of the command and its name, keeping what follows on the line', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-flatten-'));
+    tempDirs.push(dir);
+    writeFiles(dir, {
+      'main.tex': [
+        '\\documentclass{article}',
+        '\\inputencoding{utf8}',
+        '\\begin{document}',
+        '\\input parts/a',
+        '\\input parts/b.tex % the second part',
+        '% \\input parts/commented',
+        '\\end{document}',
+        '',
+      ].join('\n'),
+      'parts/a.tex': 'Part A.\n',
+      'parts/b.tex': 'Part B.\n',
+    });
+    const tree = transformTexTree(dir, 'main.tex', { singleTex: true });
+    expect(tree.files.get('main.tex')).toBe(
+      [
+        '\\documentclass{article}',
+        '\\inputencoding{utf8}',
+        '\\begin{document}',
+        'Part A.',
+        'Part B. % the second part',
+        '% \\input parts/commented',
+        '\\end{document}',
+        '',
+      ].join('\n'),
+    );
+    expect(tree.inlined).toEqual(['parts/a.tex', 'parts/b.tex']);
+    expect(tree.missing).toEqual([]);
+  });
+});
+
 describe('one .bib with only the cited entries', () => {
   const library = [
     '@string{jnl = "Journal of Invented Results"}',

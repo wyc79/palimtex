@@ -67,6 +67,33 @@ function directEngineArgs(spec: DirectLatexCommandSpec, targetTex: string): stri
   ];
 }
 
+/** A TeX error line: `! …`, or `file:line: …` with `-file-line-error`. */
+const TEX_ERROR_LINE = /^(?:! |(?:[A-Za-z]:)?[^\s:][^:]*:\d+: )/;
+
+/**
+ * The first LaTeX errors in a compile's output (TeX's terminal output, as latexmk echoes it): each
+ * error line with the `l.<n>` line that shows where it stopped, once each (latexmk's later passes
+ * repeat them), at most `max`. Empty when the output has none.
+ */
+export function firstLatexErrors(output: string, max = 3): string[] {
+  const lines = output.split(/\r?\n/);
+  const errors: string[] = [];
+  for (let i = 0; i < lines.length && errors.length < max; i++) {
+    if (!TEX_ERROR_LINE.test(lines[i]!)) continue;
+    let where: string | undefined;
+    for (let j = i + 1; j < Math.min(lines.length, i + 12); j++) {
+      if (TEX_ERROR_LINE.test(lines[j]!)) break;
+      if (/^l\.\d+/.test(lines[j]!)) {
+        where = lines[j]!.trimEnd();
+        break;
+      }
+    }
+    const error = where ? `${lines[i]!.trimEnd()}\n${where}` : lines[i]!.trimEnd();
+    if (!errors.includes(error)) errors.push(error);
+  }
+  return errors;
+}
+
 export function runLatexCompileSync(options: LatexCompileOptions): LatexCompileResult {
   const primary = runCommand(options.cwd, options.primary, options.env);
   const pdfPath = path.join(options.cwd, `${options.baseName}.pdf`);

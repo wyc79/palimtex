@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -20,6 +21,7 @@ import {
   recordDailyTextVersions,
   recordDailyTextVersionsAsync,
   renderPdf,
+  renderPdfAsync,
   resolveTextVersion,
   setProjectRoots,
   sha256,
@@ -60,6 +62,13 @@ function twoDocProject(): string {
     { path: SUPP, role: 'supplement' },
   ]);
   return dir;
+}
+
+/** A PDF's words, read with poppler's pdftotext. */
+function pdfText(pdf: string): string {
+  const res = spawnSync('pdftotext', [pdf, '-'], { encoding: 'utf8' });
+  expect(res.status, res.stderr).toBe(0);
+  return res.stdout.replace(/\s+/g, ' ');
 }
 
 const outcomes = (dir: string, now: Date) =>
@@ -267,6 +276,37 @@ describe('cleanup keeps daily text versions and removes unused blobs (decisions 
   });
 });
 
+describe('the cleanup plan names the stored versions and files cleanup removes (Q42)', () => {
+  it('counts the stored files nothing uses (after their hour) and their size, as cleanup removes them', () => {
+    const dir = twoDocProject();
+    const approach = path.join(dir, 'src', 'sections', 'approach.tex');
+    fs.appendFileSync(approach, '\nMorning text.\n');
+    recordDailyTextVersions(dir, { rootTex: MAIN, now: onDay(20, 9) });
+    fs.appendFileSync(approach, '\nAfternoon text.\n');
+    recordDailyTextVersions(dir, { rootTex: MAIN, now: onDay(20, 15) });
+    // The morning version was replaced; its one approach.tex blob is still in its hour.
+    expect(planPdfArchiveCleanup(dir)).toMatchObject({
+      unusedSnapshots: 1,
+      unusedBlobs: 0,
+      unusedBlobBytes: 0,
+    });
+
+    const later = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    const plan = planPdfArchiveCleanup(dir, { now: later });
+    expect(plan).toMatchObject({ unusedSnapshots: 1, unusedBlobs: 1 });
+    expect(plan.unusedBlobBytes).toBeGreaterThan(0);
+    const result = cleanupPdfArchive(dir, ACTOR, { now: later });
+    expect(result.removedSnapshotIds).toHaveLength(1);
+    expect(result.removedBlobs).toBe(plan.unusedBlobs);
+    expect(result.removedBlobBytes).toBe(plan.unusedBlobBytes);
+    expect(planPdfArchiveCleanup(dir, { now: later })).toMatchObject({
+      unusedSnapshots: 0,
+      unusedBlobs: 0,
+      unusedBlobBytes: 0,
+    });
+  });
+});
+
 describe('automatic cleanup after a render (decisions 1 and 3)', () => {
   it('also removes versions replaced during the day, when no PDF is removable', () => {
     const dir = twoDocProject();
@@ -355,6 +395,35 @@ describe('rebuilding a stored version (decision 4)', () => {
     expect(plan.builds.find((item) => item.buildId === rebuilt.buildId)?.reasons).toEqual([
       { kind: 'recent_retention' },
     ]);
+  }, 120_000);
+
+  it("rebuilds a build's version with the references it was built with, not today's .bib", async () => {
+    const dir = twoDocProject();
+    const built = await renderPdfAsync(dir, { mode: 'canonical', rootTex: SUPP });
+    expect(built.ok, built.logTail).toBe(true);
+    const build = readCurrentState(dir).pdfBuilds.get(built.buildId!)!;
+    expect(readSnapshotSource(dir, build.sourceSnapshotId, 'refs.bib')).toContain(
+      'Balancing Assembly Lines',
+    );
+
+    // The cited reference retitled since the build.
+    const refs = path.join(dir, 'src', 'refs.bib');
+    fs.writeFileSync(
+      refs,
+      fs
+        .readFileSync(refs, 'utf8')
+        .replace('Balancing Assembly Lines', 'Rebalanced Widget Stations'),
+    );
+    const rebuilt = await renderPdfAsync(dir, {
+      mode: 'canonical',
+      rootTex: SUPP,
+      fromVersion: { snapshotId: build.sourceSnapshotId },
+    });
+    expect(rebuilt.ok, rebuilt.logTail).toBe(true);
+    expect(rebuilt.version?.currentFilesUsed).toEqual([]);
+    const text = pdfText(rebuilt.pdfPath!);
+    expect(text).toMatch(/Balancing assembly lines/i);
+    expect(text).not.toMatch(/Rebalanced/i);
   }, 120_000);
 
   it('uses the current file for what an older snapshot did not store, and says so', () => {
