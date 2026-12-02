@@ -62,6 +62,11 @@ export interface ProjectUpdate {
   changes: ProjectChanges;
   /** Open Document Views load their text again (accepted suggestions changed the files). */
   resyncDocs: boolean;
+  /**
+   * A host action asked for it (the person acted in this project); false when only the event
+   * log tailer saw events others appended (an agent, a build): those do not switch the sidebar.
+   */
+  requested: boolean;
   /** The project's files, read without blocking and kept between updates (checked first). */
   files: AsyncProjectFileReader;
 }
@@ -108,6 +113,7 @@ interface PendingUpdate {
   state?: ProjectedState;
   full: boolean;
   resyncDocs: boolean;
+  requested: boolean;
   waiters: Array<() => void>;
   timer?: ReturnType<typeof setTimeout>;
 }
@@ -142,6 +148,7 @@ export class ProjectUpdates {
     const job = this.job(projectRoot);
     job.full ||= opts.full === true;
     job.resyncDocs ||= opts.resyncDocs === true;
+    job.requested = true;
     return new Promise((resolve) => {
       job.waiters.push(resolve);
       this.schedule(projectRoot);
@@ -173,7 +180,7 @@ export class ProjectUpdates {
   private job(projectRoot: string): PendingUpdate {
     let job = this.pending.get(projectRoot);
     if (!job) {
-      job = { events: [], full: false, resyncDocs: false, waiters: [] };
+      job = { events: [], full: false, resyncDocs: false, requested: false, waiters: [] };
       this.pending.set(projectRoot, job);
     }
     return job;
@@ -227,6 +234,7 @@ export class ProjectUpdates {
       full,
       changes: full ? EVERYTHING : describeChanges(events),
       resyncDocs: job.resyncDocs,
+      requested: job.requested,
       files,
     });
     reportUnavailableFiles(projectRoot, this.options.log);

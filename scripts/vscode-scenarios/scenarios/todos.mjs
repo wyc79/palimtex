@@ -304,10 +304,12 @@ scenario(
         }),
       { timeout: 30000 },
     );
-    const tab = await waitFor('the Settings page tab', () =>
-      webviewPanelTab('palimtex.settings', 'basic-paper'),
+    // VS Code reports a new panel's tab as opened (not yet active), then as active in a separate
+    // event: a check between the two saw an inactive tab (1 run in 23), so wait for the active one.
+    await waitFor(
+      'the Settings page to be the active tab',
+      () => webviewPanelTab('palimtex.settings', 'basic-paper')?.isActive,
     );
-    check(tab.isActive, 'the Settings page is not the active tab');
     await waitForWebviewText('PalimTeX Settings', 'main.tex');
 
     // Document View's own menu item runs palimtex.openSettingsHere for the view's project.

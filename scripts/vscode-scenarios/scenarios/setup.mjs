@@ -24,10 +24,11 @@ scenario(
     const root = setUpProject('two-doc-paper');
     await openTextEditor(path.join(root, 'src', 'supplement.tex'));
     await vscode.commands.executeCommand('palimtex.openSettings');
-    const tab = await waitFor('the Settings page tab', () =>
-      webviewPanelTab('palimtex.settings', 'two-doc-paper'),
+    // VS Code reports a new panel's tab as opened, then as active in a separate event.
+    await waitFor(
+      'the Settings page to be the active tab',
+      () => webviewPanelTab('palimtex.settings', 'two-doc-paper')?.isActive,
     );
-    check(tab.isActive, 'the Settings page is not the active tab');
     // Both documents of this project are listed with their roles.
     await waitForWebviewText('PalimTeX Settings', 'src/supplement.tex');
     await waitForWebviewText('PalimTeX Settings', 'src/article.tex');

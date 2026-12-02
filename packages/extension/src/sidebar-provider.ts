@@ -92,6 +92,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   /** The snapshot waiting to be built (requests meanwhile join it) and the one being built. */
   private queued: { root?: string; update?: ProjectUpdate; done: Promise<void> } | undefined;
   private building: Promise<void> = Promise.resolve();
+  /** The project whose list the sidebar shows. */
+  private shownRoot: string | undefined;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -164,8 +166,20 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     void this.render(projectRoot);
   }
 
-  /** One update of the project's views (KF D8): its list, from the update's state and files. */
+  /**
+   * One update of the project's views (KF D8): its list, from the update's state and files. The
+   * list stays on the project in front: events another project records (an agent, a build
+   * finishing) refresh it only once it is shown or acted on, so a card's buttons never vanish
+   * under the person's click.
+   */
   applyUpdate(update: ProjectUpdate): Promise<void> {
+    const shown = this.shownRoot;
+    const inFront = this.callbacks.resolveProjectRoot();
+    const same = (a: string | null | undefined) =>
+      Boolean(a) && path.resolve(a!) === path.resolve(update.projectRoot);
+    if (!update.requested && shown !== undefined && !same(shown) && !same(inFront)) {
+      return Promise.resolve();
+    }
     return this.render(update.projectRoot, update);
   }
 
@@ -210,6 +224,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       ),
     );
     const msg: SidebarHostToWebviewMessage = { type: 'sidebar.snapshot', snapshot };
+    this.shownRoot = root;
     void this.view?.webview.postMessage(msg);
   }
 

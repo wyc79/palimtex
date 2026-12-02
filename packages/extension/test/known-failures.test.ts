@@ -1373,6 +1373,68 @@ describe('KF-D8 "the entire performance now is pretty slow … I click save comm
     ]);
   }, 30000);
 
+  it('v16: events recorded in another project do not switch the sidebar away from the project in front, so its buttons stay', async () => {
+    const front = project();
+    const other = project();
+    vscodeState.workspaceFolders = [{ uri: { fsPath: front } }, { uri: { fsPath: other } }];
+    const context = {
+      extensionUri: vscode.Uri.file(path.join(front, 'ext')),
+      subscriptions: [] as Array<{ dispose(): unknown }>,
+    };
+    activate(context as unknown as vscode.ExtensionContext);
+    contexts.push(context);
+    const create = (
+      vscode.window as unknown as { createWebviewPanel: (...a: unknown[]) => unknown }
+    ).createWebviewPanel;
+    // Document View on the other project's section: that project's event log is watched.
+    const file = path.join(other, FINDINGS);
+    create('palimtex.documentView', 'findings.tex', {}, {});
+    const doc = vscodeState.panels.at(-1)!;
+    await (
+      vscodeState.customEditors.get('palimtex.documentView') as vscode.CustomTextEditorProvider
+    ).resolveCustomTextEditor(
+      {
+        uri: vscode.Uri.file(file),
+        fileName: file,
+        isDirty: false,
+        getText: () => fs.readFileSync(file, 'utf8'),
+        save: async () => true,
+      } as never,
+      doc.panel as never,
+      {} as never,
+    );
+    await doc.send({ type: 'ready' } as never);
+    // The sidebar on the project in front, listing a batch with its Accept Batch.
+    create('palimtex.reviewSidebar', 'Review', {}, {});
+    const sidebar = vscodeState.panels.at(-1)!;
+    (
+      vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
+    ).resolveWebviewView({
+      webview: (sidebar.panel as { webview: unknown }).webview,
+      visible: true,
+      show() {},
+      onDidDispose: () => ({ dispose() {} }),
+    } as never);
+    suggest(front, FINDINGS, 'shortened', 'cut');
+    await sidebar.send({ type: 'sidebar.ready' } as never);
+    await vi.waitFor(() => expect(lastSnapshot(sidebar).pendingBatches).toHaveLength(1));
+    expect(lastSnapshot(sidebar).projectRoot).toBe(front);
+
+    // An agent (or a build) records something in the other project meanwhile.
+    suggest(other, FINDINGS, 'Error rates', 'Errors');
+    await vi.waitFor(
+      () => {
+        const update = all(doc, 'state.update').at(-1) as unknown as
+          { revisions: Array<{ explanation: string }> } | undefined;
+        expect(update?.revisions.map((r) => r.explanation)).toContain('Error rates');
+      },
+      { timeout: 8000 },
+    );
+    await settle(200);
+    expect(lastSnapshot(sidebar).projectRoot).toBe(front);
+    expect(lastSnapshot(sidebar).pendingBatches.map((b) => b.name)).toEqual(['shortened']);
+  }, 30000);
+
   it('v15: Show in PDF for a comment, with no PDF built this session, shows the latest Proposed PDF and builds nothing', async () => {
     const dir = project();
     const build = publish(dir, 'proposed');

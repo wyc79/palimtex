@@ -2093,6 +2093,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       full: true,
       changes: { comments: true, revisions: true, builds: true, checkpoints: true, other: true },
       resyncDocs: false,
+      requested: true,
       files,
     });
   }
