@@ -143,8 +143,16 @@ export interface SessionRecord {
   capturedBatchIds: string[];
 }
 
+/**
+ * `duplicate_comments`: overlapping comments with the same text (whitespace and case aside), such
+ * as one saved twice; `contradictory_comments`: overlapping comments whose texts differ.
+ */
 export type BatchConflictKind =
-  'internal_op_overlap' | 'pending_op_overlap' | 'contradictory_comments' | 'unsaved_buffer';
+  | 'internal_op_overlap'
+  | 'pending_op_overlap'
+  | 'contradictory_comments'
+  | 'duplicate_comments'
+  | 'unsaved_buffer';
 
 export interface BatchConflict {
   kind: BatchConflictKind;

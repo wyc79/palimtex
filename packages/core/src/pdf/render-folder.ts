@@ -11,6 +11,7 @@ import {
 } from '../events/index.js';
 import { DEFAULT_RENDER_DIR, type PalimtexConfig, readProjectConfig } from '../project/index.js';
 import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
+import { localDateKey } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import type { PdfBuildRecord, PdfBuildType } from './builds.js';
 import { hasPendingRedlineChanges } from './proposed-changes.js';
@@ -180,7 +181,7 @@ export function localRenderStamp(iso: string): { date: string; time: string } {
   const d = new Date(iso);
   const p = (n: number) => String(n).padStart(2, '0');
   return {
-    date: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`,
+    date: localDateKey(d),
     time: `${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`,
   };
 }

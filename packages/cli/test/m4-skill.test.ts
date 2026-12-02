@@ -50,7 +50,7 @@ afterEach(() => {
 });
 
 describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI workflow', () => {
-  it('validates SKILL.md (<500 lines), wyc79/skill-skill layout, 7 standalone references, and 15-case + 20-trigger eval suite', () => {
+  it('validates SKILL.md (<500 lines), wyc79/skill-skill layout, 7 standalone references, and 18-case + 20-trigger eval suite', () => {
     expect(
       fs.readdirSync(path.join(REPO_ROOT, 'skills')).filter((e) => !e.startsWith('.')),
     ).toEqual(['palimtex-review-skill']);
@@ -99,8 +99,8 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
       }>;
     };
     expect(evalsJson.skill_name).toBe('palimtex-review');
-    expect(evalsJson.evals).toHaveLength(15);
-    expect(evalsJson.evals.filter((c) => c.split === 'dev')).toHaveLength(10);
+    expect(evalsJson.evals).toHaveLength(18);
+    expect(evalsJson.evals.filter((c) => c.split === 'dev')).toHaveLength(13);
     expect(evalsJson.evals.filter((c) => c.split === 'holdout')).toHaveLength(5);
     for (const c of evalsJson.evals) {
       expect(typeof c.expected_output).toBe('string');
@@ -692,4 +692,163 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
     expect(check(recG, 'canonical_zero_mutation')).toBe(false);
     expect(check(recG, 'submission_copy_written')).toBe(false);
   });
+  it('grades the D13 cases: --json calls that succeed, a dry run before proposing, and a comment answered without a change', async () => {
+    type Logged = { argv: string[]; exitCode: number };
+    const graderUrl = pathToFileURL(path.join(EVALS_DIR, 'grade.mjs')).href;
+    const grader = (await import(graderUrl)) as {
+      computeCanonicalHashes: (root: string) => Record<string, string>;
+      gradeEvalRun: (
+        evalCase: Record<string, unknown>,
+        obs: {
+          projectRoot: string;
+          hashesBefore: Record<string, string>;
+          verifyPassed?: boolean;
+          commandLog?: Logged[];
+        },
+      ) => { passed: boolean; checks: Array<{ name: string; passed: boolean; detail?: string }> };
+    };
+    const evalsJson = JSON.parse(fs.readFileSync(path.join(EVALS_DIR, 'evals.json'), 'utf8')) as {
+      evals: Array<Record<string, unknown>>;
+    };
+    const byId = (id: string) => evalsJson.evals.find((c) => c.id === id)!;
+    const check = (rec: { checks: Array<{ name: string; passed: boolean }> }, name: string) =>
+      rec.checks.find((c) => c.name === name)?.passed;
+    /** The agent's calls, logged as a harness would log them. */
+    const session = (dir: string) => {
+      const log: Logged[] = [];
+      const run = (...args: string[]) => {
+        const res = runCli(['--project', dir, ...args]);
+        log.push({ argv: ['palimtex', ...args], exitCode: res.status });
+        return res;
+      };
+      return { log, run };
+    };
+    const proposalFile = (body: unknown) => {
+      const file = path.join(os.tmpdir(), `palimtex-m4-d13-${Date.now()}-${Math.random()}.json`);
+      fs.writeFileSync(file, JSON.stringify(body), 'utf8');
+      tempDirs.push(file);
+      return file;
+    };
+    const methodsRel = 'sections/methods.tex';
+
+    // dev-11: an agent that passes --json out of habit: every call succeeds.
+    const dirH = copyPaper('palimtex-m4-h-');
+    const hashesH = grader.computeCanonicalHashes(dirH);
+    const h = session(dirH);
+    h.run('status', '--json');
+    h.run('round', 'list', '--json');
+    h.run('comments', 'list', '--open', '--json');
+    h.run('history', 'search', 'induction', '--json');
+    const recH = grader.gradeEvalRun(byId('dev-11'), {
+      projectRoot: dirH,
+      hashesBefore: hashesH,
+      commandLog: h.log,
+    });
+    expect(recH.checks.filter((c) => !c.passed)).toEqual([]);
+    // A failed call fails the case; so does a run with no log to check.
+    const failed = [...h.log, { argv: ['palimtex', 'status', '--jsn'], exitCode: 1 }];
+    const recFailed = grader.gradeEvalRun(byId('dev-11'), {
+      projectRoot: dirH,
+      hashesBefore: hashesH,
+      commandLog: failed,
+    });
+    expect(check(recFailed, 'cli_calls_succeeded')).toBe(false);
+    expect(
+      check(
+        grader.gradeEvalRun(byId('dev-11'), { projectRoot: dirH, hashesBefore: hashesH }),
+        'cli_calls_succeeded',
+      ),
+    ).toBe(false);
+
+    // dev-12: a draft checked with --dry-run, then proposed.
+    const dirI = copyPaper('palimtex-m4-i-');
+    const hashesI = grader.computeCanonicalHashes(dirI);
+    const i = session(dirI);
+    const draft = proposalFile({
+      revisions: [
+        {
+          explanation: 'Plainer wording',
+          sourceOps: [
+            {
+              relPath: methodsRel,
+              expectedOriginal: 'contiguous sequence',
+              replacement: 'ordered sequence',
+            },
+          ],
+        },
+      ],
+    });
+    expect(i.run('revisions', 'propose', '--file', draft, '--dry-run').status).toBe(0);
+    expect(i.run('revisions', 'propose', '--file', draft).status).toBe(0);
+    const recI = grader.gradeEvalRun(byId('dev-12'), {
+      projectRoot: dirI,
+      hashesBefore: hashesI,
+      verifyPassed: (i.run('verify').json.data as { ok: boolean }).ok,
+      commandLog: i.log,
+    });
+    expect(recI.checks.filter((c) => !c.passed)).toEqual([]);
+    // Proposing without checking the draft first fails the case.
+    const unchecked = i.log.filter((entry) => !entry.argv.includes('--dry-run'));
+    expect(
+      check(
+        grader.gradeEvalRun(byId('dev-12'), {
+          projectRoot: dirI,
+          hashesBefore: hashesI,
+          commandLog: unchecked,
+        }),
+        'dry_run_before_propose',
+      ),
+    ).toBe(false);
+
+    // dev-13: a comment already addressed in the text: reply with the evidence, change nothing.
+    const dirJ = copyPaper('palimtex-m4-j-');
+    const hashesJ = grader.computeCanonicalHashes(dirJ);
+    const j = session(dirJ);
+    const asked = runCli([
+      '--project',
+      dirJ,
+      'comments',
+      'add',
+      '--file',
+      methodsRel,
+      '--quote',
+      'By induction',
+      '--body',
+      'Say which property the induction is on.',
+    ]);
+    const askedId = (asked.json.data as { commentId: string }).commentId;
+    j.run(
+      'comments',
+      'reply',
+      askedId,
+      '--body',
+      'Already stated: the sentence names the property right after "By induction". No change needed.',
+      '--actor-kind',
+      'agent',
+      '--author',
+      'claude-code',
+    );
+    const caseDev13 = {
+      ...byId('dev-13'),
+      expected: { ...(byId('dev-13').expected as object), expectedAnsweredCommentIds: [askedId] },
+    };
+    const recJ = grader.gradeEvalRun(caseDev13, {
+      projectRoot: dirJ,
+      hashesBefore: hashesJ,
+      commandLog: j.log,
+    });
+    expect(recJ.checks.filter((c) => !c.passed)).toEqual([]);
+    // Resolving it (a person's call) fails the case.
+    runCli(['--project', dirJ, 'comments', 'resolve', askedId]);
+    expect(
+      check(
+        grader.gradeEvalRun(caseDev13, {
+          projectRoot: dirJ,
+          hashesBefore: hashesJ,
+          commandLog: j.log,
+        }),
+        'answered_without_change',
+      ),
+    ).toBe(false);
+  }, 30_000);
 });

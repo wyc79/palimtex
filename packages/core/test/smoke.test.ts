@@ -5,9 +5,12 @@ import {
   errorMessage,
   fail,
   formatBytes,
+  localDateKey,
+  localRenderStamp,
   ok,
   plural,
   sha256,
+  withLocalDates,
 } from '@palimtex/core';
 import { sha256Pure } from '../src/util/sha256-pure.js';
 
@@ -49,5 +52,41 @@ describe('@palimtex/core smoke test', () => {
     expect(errorMessage(new Error('lock held'))).toBe('lock held');
     expect(errorMessage('plain text')).toBe('plain text');
     expect(errorMessage(42)).toBe('42');
+  });
+
+  it('adds the local day of every UTC time to the object holding it, by the rule archive folders use (D13)', () => {
+    const previous = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      const late = '2026-12-02T00:30:00.000Z';
+      const dated = withLocalDates({
+        comment: { createdAt: late, body: 'at noon', replies: [{ at: late, body: 'x' }] },
+        rounds: [{ startedAt: late, completedAt: undefined, name: 'createdAt' }],
+        notATime: { createdAt: 'yesterday', date: '2026-12-02' },
+      });
+      expect(dated).toEqual({
+        comment: {
+          createdAt: late,
+          body: 'at noon',
+          replies: [{ at: late, body: 'x', localDates: { at: '2026-12-01' } }],
+          localDates: { createdAt: '2026-12-01' },
+        },
+        rounds: [
+          {
+            startedAt: late,
+            completedAt: undefined,
+            name: 'createdAt',
+            localDates: { startedAt: '2026-12-01' },
+          },
+        ],
+        notATime: { createdAt: 'yesterday', date: '2026-12-02' },
+      });
+      expect(localDateKey(new Date(late))).toBe(localRenderStamp(late).date);
+      process.env.TZ = 'UTC';
+      expect(withLocalDates({ at: late })).toEqual({ at: late, localDates: { at: '2026-12-02' } });
+    } finally {
+      if (previous === undefined) delete process.env.TZ;
+      else process.env.TZ = previous;
+    }
   });
 });

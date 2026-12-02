@@ -13,13 +13,14 @@ import {
   LockError,
   OpError,
   ProjectError,
+  type ProposalOpInput,
+  type ProposalPreview,
+  type VerifyReport,
   type ProposeRevisionItemInput,
   type ProposeRevisionsInput,
   ReviewError,
   SessionError,
   TextVersionError,
-  type SourceOp,
-  type SourceOpKind,
   errorMessage,
   TransactionError,
   acceptBatch,
@@ -77,8 +78,12 @@ import {
   todoTypeLabel,
   type Comment,
   type NativePdfNote,
-  makeOp,
+  findAddedInvisibleCharacters,
+  findAllOccurrences,
+  listActiveRounds,
   nextId,
+  offsetToLineCol,
+  placeProposalOp,
   ok,
   projectState,
   planPdfArchiveCleanup,
@@ -102,6 +107,7 @@ import {
   validateProposalInputs,
   verifyChain,
   verifyProject,
+  withLocalDates,
   listTextVersions,
   recordDailyTextVersions,
   resolveTextVersion,
@@ -140,19 +146,6 @@ class CliError extends Error {
   }
 }
 
-interface ProposalOpInput {
-  opId?: string;
-  relPath: string;
-  baseSha256?: string;
-  from?: number;
-  to?: number;
-  expectedOriginal: string;
-  replacement: string;
-  contextPrefix?: string;
-  contextSuffix?: string;
-  kind?: SourceOpKind;
-}
-
 interface ProposalFileJson {
   batchName?: string;
   roundId?: string;
@@ -171,6 +164,32 @@ interface ProposalFileJson {
   }>;
 }
 
+interface ProposalCommandOptions {
+  file: string;
+  agent: string;
+  batchName?: string;
+  round?: string;
+  compile: boolean;
+  root?: string;
+}
+
+const PROPOSAL_HELP = `
+Each op in sourceOps needs only:
+  relPath           project-relative file
+  expectedOriginal  the exact text it changes, as in the file now ("" for an insertion)
+  replacement       the new text
+Optional:
+  from, to          offsets in UTF-16 code units of the file's text (JavaScript string
+                    indices: not bytes; an emoji counts 2). Without them the op is found
+                    by its text, which must occur exactly once.
+  contextPrefix     text right before expectedOriginal (or before an insertion point)
+  contextSuffix     text right after it; either picks one of several matches
+  kind              replace (default), insert, delete, ...
+An insertion: expectedOriginal "" with contextPrefix and/or contextSuffix found together
+once (or from = to). Text found more than once is refused with each match's line.
+The result names the round the batch joined (round: null when none).
+`;
+
 /** Commander collector for repeatable options. */
 function collectValues(value: string, previous: string[]): string[] {
   return [...previous, value];
@@ -181,6 +200,12 @@ function normalizeProjectPath(root: string, value: string): string {
   const abs = path.resolve(root, value);
   const rel = path.relative(root, abs);
   return rel.startsWith('..') || path.isAbsolute(rel) ? abs : rel.split(path.sep).join('/');
+}
+
+/** A project file's text, or undefined when it does not exist. */
+function readProjectText(root: string, relPath: string): string | undefined {
+  const abs = path.resolve(root, relPath);
+  return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined;
 }
 
 /** A comment as listed: with its location and, when an agent suggested one, its to-do type. */
@@ -210,18 +235,18 @@ function findUniqueSubstringOffset(haystack: string, needle: string, relPath: st
   if (needle.length === 0) {
     throw new CliError('INVALID_QUOTE', `Empty quote/target in ${relPath}.`);
   }
-  const first = haystack.indexOf(needle);
-  if (first === -1) {
+  const matches = findAllOccurrences(haystack, needle);
+  if (matches.length === 0) {
     throw new CliError('TARGET_NOT_FOUND', `Quote/target not found in ${relPath}.`);
   }
-  const second = haystack.indexOf(needle, first + 1);
-  if (second !== -1) {
+  if (matches.length > 1) {
+    const lines = matches.map((at) => offsetToLineCol(haystack, at).line + 1);
     throw new CliError(
       'AMBIGUOUS_TARGET',
-      `Quote/target appears multiple times in ${relPath}; specify --from/--to or --line.`,
+      `Quote/target appears ${matches.length} times in ${relPath} (lines ${[...new Set(lines)].join(', ')}); quote more of the text, or specify --from/--to or --line.`,
     );
   }
-  return first;
+  return matches[0]!;
 }
 
 function normalizeProposalFile(
@@ -245,46 +270,10 @@ function normalizeProposalFile(
   }
 
   const revisions: ProposeRevisionItemInput[] = parsed.revisions.map((item) => {
-    const sourceOps: SourceOp[] = (item.sourceOps ?? []).map((rawOp) => {
-      if (
-        rawOp.opId &&
-        rawOp.baseSha256 &&
-        rawOp.from !== undefined &&
-        rawOp.to !== undefined &&
-        rawOp.contextPrefix !== undefined &&
-        rawOp.contextSuffix !== undefined &&
-        rawOp.kind
-      ) {
-        return rawOp as SourceOp;
-      }
+    const sourceOps = (item.sourceOps ?? []).map((rawOp) => {
       const absTarget = path.resolve(root, rawOp.relPath);
-      const exists = fs.existsSync(absTarget);
-      if (!exists && rawOp.from === 0 && rawOp.to === 0 && rawOp.expectedOriginal === '') {
-        return makeOp('', rawOp.relPath, 0, 0, rawOp.replacement, rawOp.kind ?? 'insert');
-      }
-      if (!exists) {
-        throw new CliError('FILE_NOT_FOUND', `Target source file not found: ${rawOp.relPath}`);
-      }
-      const liveText = fs.readFileSync(absTarget, 'utf8');
-      let from = rawOp.from;
-      let to = rawOp.to;
-      if (from === undefined || to === undefined) {
-        const idx = findUniqueSubstringOffset(liveText, rawOp.expectedOriginal, rawOp.relPath);
-        from = idx;
-        to = idx + rawOp.expectedOriginal.length;
-      }
-      const built = makeOp(
-        liveText,
-        rawOp.relPath,
-        from,
-        to,
-        rawOp.replacement,
-        rawOp.kind ?? 'replace',
-      );
-      if (built.expectedOriginal !== rawOp.expectedOriginal) {
-        built.expectedOriginal = rawOp.expectedOriginal;
-      }
-      return built;
+      const text = fs.existsSync(absTarget) ? fs.readFileSync(absTarget, 'utf8') : undefined;
+      return placeProposalOp(text, rawOp);
     });
 
     return {
@@ -344,17 +333,19 @@ export function createProgram(): Command {
     .description('PalimTeX local-first LaTeX review & track-changes CLI')
     .version('0.0.0')
     .option('--project <dir>', 'Project root directory (defaults to searching from cwd)')
-    .option('--pretty', 'Pretty-print JSON output', false);
+    .option('--pretty', 'Pretty-print JSON output', false)
+    .option('--json', 'Accepted and ignored: every command prints one JSON envelope already');
 
   const printEnvelope = (payload: unknown): void => {
     const pretty = Boolean(program.opts().pretty);
     console.log(JSON.stringify(payload, null, pretty ? 2 : 0));
   };
 
+  // Stored times stay UTC; each object with one also gets its local day (`localDates`).
   const runAction = <T>(fn: () => T): void => {
     try {
       const data = fn();
-      printEnvelope(ok(data));
+      printEnvelope(ok(withLocalDates(data)));
       process.exitCode = EXIT_CODES.OK;
     } catch (err) {
       const mapped = mapError(err);
@@ -366,7 +357,7 @@ export function createProgram(): Command {
   const runAsyncAction = async <T>(fn: () => Promise<T>): Promise<void> => {
     try {
       const data = await fn();
-      printEnvelope(ok(data));
+      printEnvelope(ok(withLocalDates(data)));
       process.exitCode = EXIT_CODES.OK;
     } catch (err) {
       const mapped = mapError(err);
@@ -552,6 +543,9 @@ export function createProgram(): Command {
           ),
         ];
         const unsavedBuffers = checkUnsavedBuffers(root, touchedFiles);
+        const revisionWarnings = findAddedInvisibleCharacters(revisions, (relPath) =>
+          readProjectText(root, relPath),
+        );
         // config.json is the source of truth; the init event is only history (and the
         // extension sets projects up without one).
         let rootTex: string | null = state.rootTex ?? null;
@@ -573,6 +567,7 @@ export function createProgram(): Command {
             }
           })(),
           activeRoundId: state.activeRoundId ?? null,
+          activeRounds: listActiveRounds(state),
           chainValid: chain.ok,
           truncatedTail,
           txJournalPending,
@@ -594,6 +589,7 @@ export function createProgram(): Command {
             conflictingRevisions,
             unsavedBuffers,
           },
+          revisionWarnings,
           dailyTextVersions,
         };
       }),
@@ -614,7 +610,9 @@ export function createProgram(): Command {
     );
   roundCmd
     .command('complete')
-    .description('Complete an active review round')
+    .description(
+      'Complete a review round (default: the current one), also an empty stray one; status lists active rounds with what each holds',
+    )
     .option('--id <roundId>', 'Round ID (defaults to active round)')
     .option('--git-commit <sha>', 'Optional Git commit SHA snapshot reference')
     .option('--author <name>', 'Human actor name', 'human')
@@ -834,7 +832,9 @@ export function createProgram(): Command {
 
   commentsCmd
     .command('resolve <id>')
-    .description('Mark a comment resolved, or a to-do done (human only)')
+    .description(
+      'People only: mark any comment resolved, or a to-do done. Agents never resolve or reopen comments or to-dos: answer with "comments reply" (the evidence, or why no change is needed) and leave it open for the person',
+    )
     .option('--reason <text>', 'Optional resolution reason')
     .option('--author <name>', 'Human actor name', 'human')
     .action((id: string, opts: { reason?: string; author: string }) =>
@@ -846,7 +846,9 @@ export function createProgram(): Command {
 
   commentsCmd
     .command('reopen <id>')
-    .description('Reopen a resolved comment, or a done to-do (human only)')
+    .description(
+      'People only: reopen a resolved comment, or a done to-do. Agents never resolve or reopen comments or to-dos: answer with "comments reply" instead',
+    )
     .option('--reason <text>', 'Optional reopen reason')
     .option('--author <name>', 'Human actor name', 'human')
     .action((id: string, opts: { reason?: string; author: string }) =>
@@ -947,7 +949,16 @@ export function createProgram(): Command {
         if (opts.batch) {
           list = list.filter((r) => r.batchId === opts.batch);
         }
-        return { revisions: list };
+        // Invisible characters a pending suggestion would add: a warning, not a refusal.
+        const warnings = findAddedInvisibleCharacters(list, (relPath) =>
+          readProjectText(root, relPath),
+        );
+        return {
+          revisions: list.map((r) => {
+            const own = warnings.filter((w) => w.revisionId === r.revisionId);
+            return own.length > 0 ? { ...r, warnings: own } : r;
+          }),
+        };
       }),
     );
 
@@ -967,43 +978,82 @@ export function createProgram(): Command {
       }),
     );
 
-  revCmd
-    .command('validate')
-    .description('Validate a proposal JSON file without modifying state or canonical files')
-    .requiredOption('--file <proposal.json>', 'Path to proposal JSON file')
-    .option('--agent <name>', 'Agent name', 'agent')
-    .option('--batch-name <name>', 'Override batch name')
-    .option('--round <id>', 'Target round ID')
-    .action((opts: { file: string; agent: string; batchName?: string; round?: string }) =>
-      runAction(() => {
-        const root = resolveProjectRoot(program.opts().project as string | undefined);
-        const input = normalizeProposalFile(root, opts.file, {
-          batchName: opts.batchName,
-          roundId: opts.round,
-          agent: opts.agent,
-        });
-        return validateProposalInputs(root, { kind: 'agent', name: opts.agent }, input);
-      }),
-    );
+  /** A proposal checked as `propose` checks it and nothing recorded (`--dry-run`, `validate`). */
+  const previewProposal = (
+    root: string,
+    opts: ProposalCommandOptions,
+  ): ProposalPreview & { verify?: VerifyReport } => {
+    const input = normalizeProposalFile(root, opts.file, {
+      batchName: opts.batchName,
+      roundId: opts.round,
+      agent: opts.agent,
+    });
+    const preview = validateProposalInputs(root, { kind: 'agent', name: opts.agent }, input);
+    if (!opts.compile) return preview;
+    // Compiled as verify --compile compiles: in its scratch build folder, removed afterwards.
+    const verify = verifyProject(root, {
+      draftRevisions: preview.revisions,
+      shadowCompile: true,
+      ...(opts.root ? { rootTex: opts.root } : {}),
+    });
+    return { ...preview, verify };
+  };
+  const proposalOptions = (command: Command): Command =>
+    command
+      .requiredOption('--file <proposal.json>', 'Path to proposal JSON file')
+      .option('--agent <name>', 'Agent name', 'agent')
+      .option('--batch-name <name>', 'Override batch name')
+      .option('--round <id>', 'Target round ID (default: the active round, see status)')
+      .option(
+        '--compile',
+        'With --dry-run (or validate): also compile the proposed text in a scratch folder, as verify --compile does',
+        false,
+      )
+      .option('--root <tex>', 'With --compile: compile only this root document');
 
-  revCmd
-    .command('propose')
-    .description('Propose a RevisionBatch from a JSON proposal file (canonical untouched)')
-    .requiredOption('--file <proposal.json>', 'Path to proposal JSON file')
-    .option('--agent <name>', 'Agent name', 'agent')
-    .option('--batch-name <name>', 'Override batch name')
-    .option('--round <id>', 'Target round ID')
-    .action((opts: { file: string; agent: string; batchName?: string; round?: string }) =>
-      runAction(() => {
-        const root = resolveProjectRoot(program.opts().project as string | undefined);
-        const input = normalizeProposalFile(root, opts.file, {
-          batchName: opts.batchName,
-          roundId: opts.round,
-          agent: opts.agent,
-        });
-        return proposeRevisions(root, { kind: 'agent', name: opts.agent }, input);
-      }),
-    );
+  proposalOptions(
+    revCmd
+      .command('validate')
+      .description(
+        'Check a proposal JSON file without recording anything (the same as propose --dry-run)',
+      ),
+  ).action((opts: ProposalCommandOptions) =>
+    runAction(() => {
+      const root = resolveProjectRoot(program.opts().project as string | undefined);
+      return previewProposal(root, opts);
+    }),
+  );
+
+  proposalOptions(
+    revCmd
+      .command('propose')
+      .description(
+        'Propose a RevisionBatch from a JSON proposal file (canonical files untouched); --dry-run records nothing',
+      )
+      .option(
+        '--dry-run',
+        'Run every check and return what would be recorded (offsets, lines, context, round, overlaps, warnings); records nothing',
+        false,
+      )
+      .addHelpText('after', PROPOSAL_HELP),
+  ).action((opts: ProposalCommandOptions & { dryRun: boolean }) =>
+    runAction(() => {
+      const root = resolveProjectRoot(program.opts().project as string | undefined);
+      if (opts.dryRun) return previewProposal(root, opts);
+      if (opts.compile) {
+        throw new CliError(
+          'INVALID_OPTIONS',
+          '--compile goes with --dry-run; after proposing, run verify --batch <id> --compile.',
+        );
+      }
+      const input = normalizeProposalFile(root, opts.file, {
+        batchName: opts.batchName,
+        roundId: opts.round,
+        agent: opts.agent,
+      });
+      return proposeRevisions(root, { kind: 'agent', name: opts.agent }, input);
+    }),
+  );
 
   revCmd
     .command('accept <ids...>')

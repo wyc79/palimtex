@@ -53,7 +53,7 @@ export function fail(
 
 export { sha256 } from './util/hash.js';
 export { canonicalJson } from './util/canonical-json.js';
-export { errorMessage, formatBytes, plural } from './util/format.js';
+export { errorMessage, formatBytes, localDateKey, plural, withLocalDates } from './util/format.js';
 export { fromProjectRel, isContained, toPosix } from './util/paths.js';
 export {
   EventLogError,
@@ -113,6 +113,7 @@ export {
 export {
   OpError,
   applyOps,
+  findAllOccurrences,
   invertOp,
   locateTextAnchor,
   makeOp,
@@ -161,7 +162,6 @@ export {
   AsyncProjectFileReader,
   ProjectFileUnavailableError,
   listDailyTextVersions,
-  localDateKey,
   recordDailyTextVersion,
   recordDailyTextVersions,
   recordDailyTextVersionsAsync,
@@ -316,6 +316,17 @@ export {
   supersedeRevision,
   supersedeRevisions,
   validateProposalInputs,
+  INVISIBLE_CHARACTERS,
+  findAddedInvisibleCharacters,
+  listActiveRounds,
+  placeProposalOp,
+  proposalRound,
+  type ActiveRoundSummary,
+  type DraftRevision,
+  type InvisibleCharacterFinding,
+  type ProposalOpInput,
+  type ProposalPreview,
+  type ProposalRound,
   type RevisionDiskCheck,
   type AssetOp,
   type AssetOpKind,

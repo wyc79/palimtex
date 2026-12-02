@@ -8,6 +8,7 @@ export {
 export {
   OpError,
   applyOps,
+  findAllOccurrences,
   invertOp,
   locateTextAnchor,
   makeOp,
