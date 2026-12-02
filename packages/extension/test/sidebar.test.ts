@@ -755,3 +755,102 @@ describe('the sidebar as the single list: left over from D5', () => {
     });
   });
 });
+
+describe('the Resolved group: resolved comments and settled suggestions (KF D10)', () => {
+  it('lists accepted suggestions too, each where it was, without reading the file for a diff', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-resolved-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const human = { kind: 'human' as const, name: 'alice' };
+    const introRel = 'sections/introduction.tex';
+    const text = fs.readFileSync(path.join(dir, introRel), 'utf8');
+    const replace = (words: string, replacement: string) => {
+      const at = text.indexOf(words);
+      return {
+        sourceOps: [makeOp(text, introRel, at, at + words.length, replacement, 'replace')],
+        explanation: `Say ${replacement}`,
+      };
+    };
+    const [accepted, rejected] = proposeRevisions(dir, human, {
+      batchName: 'Wording',
+      origin: 'manual_suggesting',
+      revisions: [
+        replace('explicit human approval', 'direct human approval'),
+        replace('reconciling direct prose authoring', 'joining prose authoring'),
+      ],
+    }).revisions;
+    acceptRevisions(dir, human, [accepted!.revisionId]);
+    rejectRevision(dir, human, rejected!.revisionId, 'Keep the original');
+    const todo = createComment(dir, human, {
+      body: 'Check the claim.',
+      annotationKind: 'todo',
+      todoType: 'verify',
+      anchor: { relPath: introRel, from: 10, to: 20 },
+    });
+    resolveComment(dir, human, todo.commentId);
+
+    const snap = buildSidebarSnapshot(dir, { includeVerify: false });
+    const settled = new Map(snap.historicalRevisions.map((r) => [r.revisionId, r]));
+    expect(settled.get(accepted!.revisionId)).toMatchObject({ status: 'accepted' });
+    expect(settled.get(rejected!.revisionId)).toMatchObject({
+      status: 'rejected',
+      decisionReason: 'Keep the original',
+    });
+    // An accepted suggestion is shown where its text now is.
+    const op = accepted!.sourceOps[0]!;
+    expect(settled.get(accepted!.revisionId)).toMatchObject({
+      relPath: introRel,
+      from: op.from,
+      to: op.from + 'direct human approval'.length,
+      diffPreview: '- explicit human approval\n+ direct human approval',
+    });
+    expect(snap.historicalComments.map((c) => [c.commentId, c.done])).toEqual([
+      [todo.commentId, true],
+    ]);
+  });
+});
+
+describe('duplicate comments are shown apart from conflicts (KF D13)', () => {
+  it('lists the pair as duplicates, and a suggestion answering them is not conflicting', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-dup-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const human = { kind: 'human' as const, name: 'alice' };
+    const introRel = 'sections/introduction.tex';
+    const text = fs.readFileSync(path.join(dir, introRel), 'utf8');
+    const words = 'explicit human approval';
+    const at = text.indexOf(words);
+    const first = createComment(dir, human, {
+      body: 'Say who approves.',
+      anchor: { relPath: introRel, from: at, to: at + words.length },
+    });
+    const again = createComment(dir, human, {
+      body: 'say who  approves.',
+      anchor: { relPath: introRel, from: at + 2, to: at + words.length },
+    });
+    const answer = proposeRevisions(dir, human, {
+      batchName: 'Who approves',
+      origin: 'manual_suggesting',
+      revisions: [
+        {
+          sourceOps: [
+            makeOp(text, introRel, at, at + words.length, 'approval by the author', 'replace'),
+          ],
+          explanation: 'Name the approver',
+          commentIds: [first.commentId, again.commentId],
+        },
+      ],
+    }).revisions[0]!;
+
+    const snap = buildSidebarSnapshot(dir, { includeVerify: false });
+    expect(snap.conflicts.map((c) => [c.kind, ...c.commentIds])).toEqual([
+      ['duplicate_comments', first.commentId, again.commentId],
+    ]);
+    const card = snap.pendingBatches
+      .flatMap((b) => b.revisions)
+      .find((r) => r.revisionId === answer.revisionId);
+    expect(card?.conflictReasons).toBeUndefined();
+  });
+});

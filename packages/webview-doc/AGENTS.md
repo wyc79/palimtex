@@ -11,13 +11,13 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 
 ## What is where
 
-- `src/webview.ts`: browser entry bundled as the Document View; builds the editor over the whole view (no cards list: a clicked highlight or suggestion asks the review sidebar for its card), toolbar, outline, raw-block/figure/table cards, and handles host messages (Add To-do opens the comment box); `mountDocumentWebview`
+- `src/webview.ts`: browser entry bundled as the Document View; builds the editor over the whole view (no cards list: a clicked highlight or suggestion asks the review sidebar for its card), toolbar, outline, raw-block/figure/table cards, and handles host messages (Add To-do opens the comment box; a resolved or settled item's sidebar card outlines where it was for a moment, D10); `mountDocumentWebview`
 - `src/index.ts`: package entry re-exporting the pure modules below for the extension host, the PDF webview and tests (not the browser entry)
-- `src/protocol.ts`: host/webview message and mode types; `HostToWebviewMessage`, `WebviewToHostMessage`, `EditorMode`, `ViewMode`, `SuggestSyncAction`, `OutlineFile`
+- `src/protocol.ts`: host/webview message and mode types (a `suggest.sync` and its `suggest.synced` reply share an id); `HostToWebviewMessage`, `WebviewToHostMessage`, `EditorMode`, `ViewMode`, `SuggestSyncAction`, `SuggestSyncReply`, `OutlineFile`
 - `src/schema.ts`: ProseMirror schema (paragraph, heading, lists, figure/caption/raw LaTeX blocks, math and cite/ref/label chips, comment and pending insert/delete marks); `palimtexSchema`
 - `src/projection.ts`: lossless projection of a .tex source through core `partition`/`tokenizeInline` into a doc, and minimal source ops back; `projectLatexToDoc`, `serializeBlockNode`, `inlineTokensToPMNodes`, `diffProjectedBlocksToSourceOps`, `serIdxToOrigOffset`, `headingPrefixLen`
-- `src/editing.ts`: Native Editing: atomic-safe Backspace/Delete/Enter, bold/italic/underline, input rules, IME guard, Reviewing read-only guard; `NativeEditingController`, `createNativeEditingPlugins`, `createPalimtexInputRules`, `safeBackspace`
-- `src/suggesting.ts`: Suggesting mode, coalescing typing into pending revisions (core rechecks them after direct edits); `SuggestingController`
+- `src/editing.ts`: Native Editing: atomic-safe Backspace/Delete/Enter, bold/italic/underline, input rules, IME guard, Reviewing read-only guard, typed U+00A0 stored as a space (D9); `NativeEditingController`, `createNativeEditingPlugins`, `createTypedSpacePlugin`, `createPalimtexInputRules`, `safeBackspace`
+- `src/suggesting.ts`: Suggesting mode, coalescing typing into pending revisions (core rechecks them after direct edits); one sync with the host at a time, ended only by its own reply, whose effects outlast older states (D9); `SuggestingController`, `SuggestSyncTracker`
 - `src/track-changes.ts`: inline Track Changes with pending insert/delete marks, hydrating revisions into the doc and syncing edits back; `rewriteSuggestingTransaction`, `hydrateInlineRevisionsIntoDoc`, `extractTrackedRuns`, `planSuggestingSync`
 - `src/structural-decorations.ts`: decorations for suggestions and comments (redline, structural badges, figure/equation suggestions, highlights, to-do margin markers; the clean view shows only what the Proposed PDF compiles); `buildSuggestionDecorations`, `isDisplayEquationLatex`, `isFigureLatex`
 - `src/popover.ts`: selection to source-range mapping both ways, comment/replace popover actions, revision card models (the review sidebar's suggestion groups and conflicts); `resolveSelectionToSourceRange`, `resolveSourceRangeToPmRange`, `buildCommentAction`, `buildDeterministicReplaceAction`, `buildRevisionCards`
@@ -31,8 +31,8 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 - `src/todo-toggle.ts`: the comment box's To-do switch and the to-do type picker (also used by PDF View and Make To-do); `createTodoToggle`, `createTodoTypePicker`
 - `src/styles.css`, `src/css.d.ts`: Document View styles on VS Code theme variables; the CSS import type
 - `test/projection.test.ts`: schema and lossless projection, figure cards only for one live unstarred image, fast-check zero-edit zero-op property, LaTeX tie (#3); reads basic-paper and malformed fixtures
-- `test/editing.test.ts`: Native Editing (atomic macros, byte-exact undo, CJK/emoji IME, input rules, underline, Enter); reads basic-paper and cjk-paper
-- `test/suggesting.test.ts`: Suggesting coalescing, in-place revision editing, Track Changes, clean view without conflicting suggestions; uses a temp copy of basic-paper
+- `test/editing.test.ts`: Native Editing (atomic macros, byte-exact undo, CJK/emoji IME, input rules, underline, Enter, typed spaces D9); reads basic-paper and cjk-paper
+- `test/suggesting.test.ts`: Suggesting coalescing, in-place revision editing, Track Changes, clean view without conflicting suggestions, one suggestion per typed word however the host answers (D9); uses a temp copy of basic-paper
 - `test/popover.test.ts`: selection popover mapping, comment and to-do actions, and revision cards (grouped by all linked suggestions, unlike core's accept closure); reads basic-paper
 - `test/preview.test.ts`: math, figure and table preview helpers; reads basic-paper
 - `test/figures-docview.test.ts`: pending figure insertions as cards (P2) and comments on a figure (#1)
@@ -57,4 +57,4 @@ Browser behaviour: `npm run build && npm run test:webview -- document-view` (nee
 - Keep projection lossless: core partition and inline tokens rejoin to the exact source, and an unedited doc diffs to zero ops (fast-check guarded).
 - Never write canonical files: Editing sends ops, Suggesting sends revision proposals, Reviewing is read-only, and creating a comment never starts an agent.
 - Atomic inline nodes (math, cite, ref, macros) are selected before deletion and never merged into raw LaTeX or figure blocks.
-- Known failures #1, #3, #14, P1, P2 and D6 (no list beside the text; the review sidebar holds the cards) are covered here and in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.
+- Known failures #1, #3, #14, P1, P2, D6 (no list beside the text; the review sidebar holds the cards) and D9 are covered here and in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.

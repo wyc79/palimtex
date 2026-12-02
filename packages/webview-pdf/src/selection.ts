@@ -100,6 +100,37 @@ export function mergeLineRects(rects: readonly PdfRect[]): PdfRect[] {
 }
 
 /**
+ * Cut the browser's selection boxes to the page text they cover (D11): a box over a `lineno`
+ * number alone (the text layer lists each number next to its line, so a range from the first
+ * word of a line holds one) is dropped, and a box reaching into the margin or past the line's
+ * end is cut to its first and last characters. Otherwise mergeLineRects joins the number to
+ * its line, and the highlight and its start handle begin at the number.
+ */
+function clipRectsToText(
+  selectionRects: readonly PdfRect[],
+  pageItems: readonly PdfTextItem[],
+  pageWidth: number,
+): PdfRect[] {
+  const { items: text } = filterLinenoMarginItems(
+    pageItems.filter((it) => it.str.trim().length > 0),
+    pageWidth,
+  );
+  if (text.length === 0) return [...selectionRects];
+  const clipped: PdfRect[] = [];
+  for (const rect of selectionRects) {
+    const covered = text.filter((it) =>
+      rectsIntersect(rect, { x: it.x, y: it.y, w: Math.max(1, it.w), h: Math.max(1, it.h) }, 0),
+    );
+    if (covered.length === 0) continue;
+    const x0 = Math.max(rect.x, Math.min(...covered.map((it) => it.x)));
+    const x1 = Math.min(rect.x + rect.w, Math.max(...covered.map((it) => it.x + it.w)));
+    if (x1 - x0 < 1) continue;
+    clipped.push({ ...rect, x: Number(x0.toFixed(2)), w: Number((x1 - x0).toFixed(2)) });
+  }
+  return clipped;
+}
+
+/**
  * The browser's own selection text is exact to the character; whole text items run from the
  * start of the line (#5). Prefer the browser text when it is part of the items' text (with
  * or without leading line numbers), else keep the items' text.
@@ -157,7 +188,7 @@ export function extractSelectedPdfRegion(
 
   return {
     text: exactSelectionText(normalized, fallbackText),
-    rects: mergeLineRects(selectionRects),
+    rects: mergeLineRects(clipRectsToText(selectionRects, pageItems, pageWidth)),
     filteredLinenoCount: filteredCount,
   };
 }

@@ -419,6 +419,8 @@ body,
   line-height: 1.55;
   min-height: 58px;
   user-select: text;
+  /* Typed spaces stay spaces, not U+00A0 (D9; as the sidebar's editor). */
+  white-space: pre-wrap;
 }
 
 .ptx-doc-snippet-editor .ProseMirror p {
@@ -793,4 +795,24 @@ body,
   border: 1px solid var(--palimtex-border);
   background: var(--vscode-input-background, rgba(128, 128, 128, 0.14));
   color: var(--vscode-input-foreground, inherit);
+}
+
+/* Where a resolved comment or settled suggestion is, outlined for a moment (no pin, KF D10). */
+.ptx-pdf-reveal-box {
+  position: absolute;
+  border: 2px solid var(--palimtex-accent);
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 5;
+  animation: ptx-pdf-reveal-fade 2s ease-out forwards;
+}
+
+@keyframes ptx-pdf-reveal-fade {
+  0%,
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
 }

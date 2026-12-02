@@ -1,6 +1,6 @@
 import type { Revision, SourceOp, SourceOpKind } from '@palimtex/core';
-import { makeOp } from '@palimtex/core/browser';
-import type { EditorMode, ViewMode } from './protocol.js';
+import { isActiveRevision, makeOp } from '@palimtex/core/browser';
+import type { EditorMode, SuggestSyncReply, ViewMode } from './protocol.js';
 
 export interface SuggestingSessionOptions {
   relPath: string;
@@ -223,5 +223,116 @@ export class SuggestingController {
       explanation: explanation ?? `Updated suggestion ${existingRevision.revisionId} in place`,
       sourceOps: [updatedOp, ...existingRevision.sourceOps.slice(1)],
     };
+  }
+}
+
+/**
+ * Document View's suggestion syncs with the extension host (known failure D9). One sync is in
+ * flight at a time, and only the host's reply to it ends it: a state update sent for another
+ * reason, or queued before the host read the sync, must not, or the next sync is planned
+ * against suggestions that do not have this typing yet and proposes it a second time. Typing
+ * meanwhile is synced once the reply is in. A reply's effects are kept over any state older
+ * than it that arrives later (the host answering out of order).
+ */
+export class SuggestSyncTracker {
+  private seq = 0;
+  private inFlightId: string | null = null;
+  /** The document was reloaded while the sync was in flight: it no longer shows that typing. */
+  private inFlightOrphaned = false;
+  private resyncWanted = false;
+  private readonly created = new Map<string, Revision>();
+  private readonly settled = new Map<string, 'superseded' | 'rejected'>();
+  /** Suggestions this view's syncs created while it shows them: reverting one rejects it. */
+  readonly sessionTrackedIds = new Set<string>();
+
+  constructor(private readonly idPrefix = `sync-${Date.now().toString(36)}`) {}
+
+  /** A sync is waiting for its reply. */
+  get busy(): boolean {
+    return this.inFlightId !== null;
+  }
+
+  /** Start a sync and return its id (call only when not busy). */
+  begin(): string {
+    if (this.inFlightId) throw new Error('A suggestion sync is already waiting for its reply.');
+    this.seq += 1;
+    this.inFlightId = `${this.idPrefix}-${this.seq}`;
+    this.inFlightOrphaned = false;
+    return this.inFlightId;
+  }
+
+  /** Typing arrived while a sync was in flight: sync again after its reply. */
+  requestResync(): void {
+    this.resyncWanted = true;
+  }
+
+  /** Whether to sync again now (and forget that it was wanted). */
+  takeResync(): boolean {
+    const wanted = this.resyncWanted;
+    this.resyncWanted = false;
+    return wanted;
+  }
+
+  /** The host's reply: true when it answers the sync in flight (its effects are then kept). */
+  acknowledge(reply: SuggestSyncReply): boolean {
+    if (!this.inFlightId || reply.syncId !== this.inFlightId) return false;
+    this.inFlightId = null;
+    for (const rev of reply.created) {
+      this.created.set(rev.revisionId, rev);
+      if (!this.inFlightOrphaned) this.sessionTrackedIds.add(rev.revisionId);
+    }
+    for (const { revisionId, status } of reply.settled) {
+      this.settled.set(revisionId, status);
+      this.sessionTrackedIds.delete(revisionId);
+    }
+    return true;
+  }
+
+  /**
+   * The suggestions to plan against: a state older than a reply already in (it lacks a
+   * suggestion the reply created, or shows one it settled as still open) gets the reply's
+   * effects. Suggestions never leave the review state and settled ones never reopen, so such
+   * a state can only be older.
+   */
+  overlay(revisions: readonly Revision[]): Revision[] {
+    const seen = new Set<string>();
+    const out = revisions.map((rev) => {
+      seen.add(rev.revisionId);
+      const status = this.settled.get(rev.revisionId);
+      return status && isActiveRevision(rev) ? { ...rev, status } : rev;
+    });
+    for (const [id, rev] of this.created) {
+      if (seen.has(id)) continue;
+      const status = this.settled.get(id);
+      out.push(status ? { ...rev, status } : rev);
+    }
+    return out;
+  }
+
+  /** Forget tracked suggestions no longer open (settled elsewhere); true when one was. */
+  pruneTracked(revisions: readonly Revision[]): boolean {
+    let pruned = false;
+    for (const id of [...this.sessionTrackedIds]) {
+      if (!revisions.some((rev) => rev.revisionId === id && isActiveRevision(rev))) {
+        this.sessionTrackedIds.delete(id);
+        pruned = true;
+      }
+    }
+    return pruned;
+  }
+
+  /**
+   * The document was loaded again (its text changed): typing not yet synced is gone, and what
+   * a sync in flight creates is shown from the store, not as typed here.
+   */
+  documentReloaded(): void {
+    this.sessionTrackedIds.clear();
+    this.resyncWanted = false;
+    if (this.inFlightId) this.inFlightOrphaned = true;
+  }
+
+  /** Switching mode: nothing typed in this session is tracked any more. */
+  forgetTracked(): void {
+    this.sessionTrackedIds.clear();
   }
 }

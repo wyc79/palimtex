@@ -247,10 +247,60 @@ export function createReviewingGuardPlugin(getMode: () => EditorMode): Plugin {
   });
 }
 
+const NO_BREAK_SPACE = '\u00a0';
+
+/**
+ * Spaces typed in the browser are stored as spaces (known failure D9): contenteditable puts a
+ * U+00A0 where a typed space sits next to another space or at the edge of a text node, which
+ * is not what the person typed. Only text a transaction puts in is changed: a no-break space
+ * the source already had stays, a `~` stays as typed, and IME composition is left alone.
+ */
+export function createTypedSpacePlugin(): Plugin {
+  return new Plugin({
+    appendTransaction(transactions, _oldState, newState) {
+      // Ranges of the new document that these transactions inserted.
+      let ranges: Array<[number, number]> = [];
+      for (const tr of transactions) {
+        const skip =
+          !tr.docChanged || tr.getMeta('history$') || tr.getMeta('composition') !== undefined;
+        for (const step of tr.steps) {
+          const map = step.getMap();
+          ranges = ranges.map(([from, to]) => [map.map(from, -1), map.map(to, 1)]);
+          if (skip) continue;
+          map.forEach((_oldFrom, _oldTo, newFrom, newTo) => {
+            if (newTo > newFrom) ranges.push([newFrom, newTo]);
+          });
+        }
+      }
+      const spaces: Array<{ pos: number; node: PMNode }> = [];
+      for (const [from, to] of ranges) {
+        newState.doc.nodesBetween(from, to, (node, pos) => {
+          if (!node.isText || !node.text?.includes(NO_BREAK_SPACE)) return;
+          for (let i = 0; i < node.text.length; i++) {
+            const at = pos + i;
+            if (node.text[i] === NO_BREAK_SPACE && at >= from && at < to)
+              spaces.push({ pos: at, node });
+          }
+        });
+      }
+      if (spaces.length === 0) return null;
+      const tr = newState.tr;
+      const done = new Set<number>();
+      for (const { pos, node } of spaces.sort((a, b) => b.pos - a.pos)) {
+        if (done.has(pos)) continue;
+        done.add(pos);
+        tr.replaceWith(pos, pos + 1, palimtexSchema.text(' ', node.marks));
+      }
+      return tr;
+    },
+  });
+}
+
 export function createNativeEditingPlugins(opts: { getMode?: () => EditorMode } = {}): Plugin[] {
   const getMode = opts.getMode ?? (() => 'editing');
   return [
     createReviewingGuardPlugin(getMode),
+    createTypedSpacePlugin(),
     inputRules({ rules: createPalimtexInputRules() }),
     history(),
     keymap({

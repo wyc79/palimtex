@@ -19,6 +19,8 @@
       // they showing in 2 places? i think the extension side bar (left) is good enough"): what
       // the PDF View's right-hand lists offered now lives here (#13 edit and reply, #15 bulk
       // buttons, D2 per-document lists, #11 reader-mode notes), and a PDF pin reveals its card.
+      // Since D10 resolved comments and settled suggestions are one folded group, Resolved,
+      // at the end of the list (the History tab's lists moved there).
       // The state mirrors the two-doc-paper shape with invented content.
       const MAIN = 'src/article.tex';
       const SUPP = 'src/supplement.tex';
@@ -76,7 +78,15 @@
         }),
       ];
       const historicalComments = [
-        item('C005', { status: 'resolved', canReopen: true, body: 'An old remark.' }),
+        item('C005', {
+          status: 'resolved',
+          canReopen: true,
+          body: 'An old remark.',
+          relPath: 'src/sections/findings.tex',
+          from: 80,
+          to: 95,
+          updatedAt: '2026-12-01T10:00:00Z',
+        }),
         item('C006', {
           status: 'resolved',
           canReopen: true,
@@ -85,6 +95,7 @@
           todoType: 'write',
           todoLabel: 'Write more',
           body: 'Add the second layout.',
+          updatedAt: '2026-12-01T08:00:00Z',
         }),
       ];
       const highlights = [
@@ -113,6 +124,24 @@
         documents: [MAIN],
         ...over,
       });
+      // Settled suggestions (KF D10): accepted, rejected, superseded.
+      const historicalRevisions = [
+        revision('REV-010', {
+          status: 'accepted',
+          from: 100,
+          to: 112,
+          explanation: 'Shorter wording',
+          updatedAt: '2026-12-01T11:00:00Z',
+        }),
+        revision('REV-011', {
+          status: 'rejected',
+          relPath: 'src/supplement.tex',
+          documents: [SUPP],
+          decisionReason: 'Keep the original',
+          updatedAt: '2026-12-01T09:00:00Z',
+        }),
+        revision('REV-012', { status: 'superseded', updatedAt: '2026-12-01T07:00:00Z' }),
+      ];
       const pendingBatches = [
         {
           batchId: 'BATCH-001',
@@ -138,7 +167,7 @@
         unsavedDirtyPaths: [],
         verifyReport: null,
         historicalComments,
-        historicalRevisions: [],
+        historicalRevisions,
         searchQuery: '',
         searchHits: [],
         todoCounts: { open: 1, done: 1 },
@@ -188,11 +217,26 @@
       };
       const reveal = (over) => send({ type: 'sidebar.reveal', kind: 'comment', ...over });
       const editorIn = (card) => card?.querySelector('.ptx-sb-inline-editor textarea');
+      /** The Resolved group's fold button (D10). */
+      const resolvedToggle = () => body.querySelector('.ptx-sb-resolved-toggle');
+      const resolvedOpen = () => resolvedToggle()?.getAttribute('aria-expanded') === 'true';
+      const setResolvedOpen = async (open) => {
+        if (resolvedToggle() && resolvedOpen() !== open) {
+          resolvedToggle().click();
+          await wait(20);
+        }
+      };
+      /** The cards inside the Resolved group, in order. */
+      const inResolved = () =>
+        [...body.querySelectorAll('.ptx-sb-resolved .ptx-sb-card')].map(
+          (c) => c.dataset.commentId ?? c.dataset.revisionId,
+        );
       const resetView = async () => {
         tab('Open').click();
         await wait(20);
         await showFilter('all');
         if (docFilter()) await chooseDocument('');
+        await setResolvedOpen(false);
       };
 
       scenario(
@@ -234,12 +278,15 @@
             activeFilter() === 'todos' && cardOf('C006')?.classList.contains('active'),
             'done to-do not shown',
           );
+          // A resolved comment is in the Resolved group, unfolded to show it (D10).
           await reveal({ id: 'C005' });
           check(
-            tab('History').classList.contains('active'),
-            'resolved comment: History tab not shown',
+            tab('Open').classList.contains('active') && resolvedOpen(),
+            'resolved comment: the Resolved group not opened',
           );
           check(cardOf('C005')?.classList.contains('active'), 'resolved comment card not active');
+          check(inView(cardOf('C005')), 'resolved comment card not scrolled into view');
+          await setResolvedOpen(false);
           await reveal({ id: 'C007', kind: 'highlight' });
           check(
             activeFilter() === 'highlights' && cardOf('C007')?.classList.contains('active'),
@@ -384,8 +431,8 @@
               ...historicalComments,
             ],
           });
-          tab('History').click();
-          await wait(20);
+          await setResolvedOpen(true);
+          check(inResolved().includes('C003'), `Resolved lists ${inResolved().join()}`);
           clearPosted();
           button(cardOf('C003'), 'Reopen').click();
           button(cardOf('C003'), 'Delete comment').click();
@@ -531,6 +578,144 @@
           check(docFilter().value === '', `document ${docFilter().value}`);
           check(revisionCard('REV-001')?.classList.contains('active'), 'suggestion not shown');
           await resetView();
+        },
+      );
+
+      scenario(
+        'D10 (original): resolved comments and settled suggestions are one folded group at the end',
+        async () => {
+          await snapshot();
+          await resetView();
+          const group = body.querySelector('.ptx-sb-resolved');
+          check(group && group === body.lastElementChild, 'no Resolved group at the end');
+          check(
+            resolvedToggle()?.textContent.includes('Resolved (5)'),
+            resolvedToggle()?.textContent,
+          );
+          check(!resolvedOpen() && inResolved().length === 0, 'the group is not folded');
+          tab('History').click();
+          await wait(20);
+          check(
+            !body.textContent.includes('Resolved / Superseded') &&
+              !body.textContent.includes('Rejected / Superseded'),
+            'History still lists resolved items',
+          );
+        },
+      );
+
+      scenario(
+        'D10 v1: unfolded, it lists them newest first; Reopen and Delete work from it',
+        async () => {
+          await resetView();
+          await setResolvedOpen(true);
+          check(
+            inResolved().join() === 'REV-010,C005,REV-011,C006,REV-012',
+            `order ${inResolved().join()}`,
+          );
+          const accepted = revisionCard('REV-010');
+          check(
+            accepted.textContent.includes('accepted') &&
+              accepted.textContent.includes('Shorter wording'),
+            accepted.textContent,
+          );
+          check(!button(accepted, 'Accept') && !button(accepted, 'Reject'), 'settled card acts');
+          check(
+            revisionCard('REV-011').textContent.includes('Keep the original'),
+            'no reason on the rejected card',
+          );
+          clearPosted();
+          button(cardOf('C005'), 'Reopen').click();
+          button(cardOf('C005'), 'Delete comment').click();
+          const box = cardOf('C006').querySelector('.ptx-sb-todo-check');
+          box.checked = false;
+          box.dispatchEvent(new Event('change'));
+          check(
+            JSON.stringify(window.__posted.map((m) => `${m.type}:${m.commentId}`)) ===
+              JSON.stringify(['comment.reopen:C005', 'comment.delete:C005', 'comment.reopen:C006']),
+            JSON.stringify(window.__posted),
+          );
+          // Under To-dos the done to-do is listed above already: not twice.
+          await showFilter('todos');
+          check(
+            body.querySelectorAll('.ptx-sb-card[data-comment-id="C006"]').length === 1,
+            'a done to-do listed twice',
+          );
+          check(!inResolved().includes('C006'), 'the group repeats the to-dos');
+        },
+      );
+
+      scenario('D10 v2: the group follows the document filter', async () => {
+        await resetView();
+        await setResolvedOpen(true);
+        await chooseDocument(SUPP);
+        check(resolvedToggle().textContent.includes('Resolved (1)'), resolvedToggle().textContent);
+        check(inResolved().join() === 'REV-011', inResolved().join());
+        await chooseDocument(MAIN);
+        check(
+          inResolved().join() === 'REV-010,C005,C006,REV-012',
+          `main lists ${inResolved().join()}`,
+        );
+      });
+
+      scenario(
+        'D10 v3: clicking a card in it shows the item where it was, without reopening it',
+        async () => {
+          await resetView();
+          await setResolvedOpen(true);
+          clearPosted();
+          cardOf('C005').querySelector('.ptx-sb-origin').click();
+          revisionCard('REV-010').querySelector('.ptx-sb-card-head').click();
+          check(
+            JSON.stringify(window.__posted) ===
+              JSON.stringify([
+                { type: 'comment.locate', commentId: 'C005' },
+                {
+                  type: 'reveal.doc',
+                  relPath: 'src/sections/findings.tex',
+                  from: 100,
+                  to: 112,
+                  revisionId: 'REV-010',
+                },
+              ]),
+            JSON.stringify(window.__posted),
+          );
+          check(revisionCard('REV-010').classList.contains('active'), 'card not marked');
+          await resetView();
+        },
+      );
+
+      scenario(
+        'D13 (sidebar): the same comment saved twice is shown as a duplicate, not as a conflict',
+        async () => {
+          const alert = () => document.querySelector('.ptx-sb-alert');
+          const duplicate = {
+            kind: 'duplicate_comments',
+            relPath: 'src/sections/findings.tex',
+            commentIds: ['C001', 'C008'],
+            revisionIds: [],
+            message: 'Comments C001 and C008 have the same text over overlapping ranges',
+          };
+          await snapshot({ conflicts: [duplicate] });
+          check(
+            alert().textContent === 'Attention: 1 duplicate comment (C001 and C008)',
+            alert().textContent,
+          );
+          const contradictory = {
+            ...duplicate,
+            kind: 'contradictory_comments',
+            commentIds: ['C001', 'C009'],
+            message: 'Overlapping comments C001 and C009',
+          };
+          await snapshot({
+            conflicts: [duplicate, contradictory, { ...duplicate, commentIds: ['C002', 'C012'] }],
+          });
+          check(
+            alert().textContent ===
+              'Attention: 1 conflict(s) · 2 duplicate comments (C001 and C008, C002 and C012)',
+            alert().textContent,
+          );
+          await snapshot();
+          check(getComputedStyle(alert()).display === 'none', 'the alert stays');
         },
       );
 

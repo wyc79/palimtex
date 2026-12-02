@@ -81,6 +81,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   let amendBox: AmendBox | null = null;
   /** Focus the Edit box once it is on screen (just opened). */
   let focusAmend = false;
+  /** The Resolved group at the end of the list is unfolded (folded until asked, KF D10). */
+  let resolvedOpen = false;
 
   const root = document.createElement('div');
   root.className = 'ptx-sb';
@@ -662,6 +664,76 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     return rBox;
   }
 
+  /**
+   * A settled suggestion's card in the Resolved group: what it changed and how it was settled.
+   * Clicking it shows the change where it was in Document View, for a moment (KF D10).
+   */
+  function renderSettledRevisionCard(rev: SidebarRevisionItem): HTMLElement {
+    const revKey: CardKey = `revision:${rev.revisionId}`;
+    const card = document.createElement('div');
+    card.className = `ptx-sb-card ptx-sb-settled${activeCard === revKey ? ' active' : ''}`;
+    card.dataset.revisionId = rev.revisionId;
+    const showInDoc = () =>
+      post({
+        type: 'reveal.doc',
+        relPath: rev.relPath!,
+        from: rev.from,
+        to: rev.to,
+        revisionId: rev.revisionId,
+      });
+    if (rev.relPath) {
+      card.title = 'Click to show where it was in Document View';
+      card.addEventListener('click', (ev) => {
+        if ((ev.target as HTMLElement).closest('button')) return;
+        markActive(revKey);
+        showInDoc();
+      });
+    }
+    const head = document.createElement('div');
+    head.className = 'ptx-sb-card-head';
+    const title = document.createElement('strong');
+    title.textContent = `${rev.revisionId} (${rev.status})`;
+    const pill = document.createElement('span');
+    pill.className = 'ptx-sb-pill';
+    pill.textContent = rev.relPath ?? rev.batchId;
+    head.append(title, pill);
+    const explanation = document.createElement('div');
+    explanation.textContent = rev.explanation;
+    card.append(head, explanation);
+    if (rev.decisionReason) {
+      const reason = document.createElement('div');
+      reason.className = 'ptx-sb-meta';
+      reason.textContent = `Reason: ${rev.decisionReason}`;
+      card.appendChild(reason);
+    }
+    if (rev.diffPreview) {
+      const pre = document.createElement('pre');
+      pre.className = 'ptx-sb-diff';
+      pre.textContent = rev.diffPreview;
+      card.appendChild(pre);
+    }
+    if (rev.relPath) {
+      const actions = document.createElement('div');
+      actions.className = 'ptx-sb-actions';
+      const docB = document.createElement('button');
+      docB.textContent = 'Doc';
+      docB.addEventListener('click', showInDoc);
+      const pdfB = document.createElement('button');
+      pdfB.textContent = 'PDF';
+      pdfB.addEventListener('click', () =>
+        post({
+          type: 'reveal.pdf',
+          relPath: rev.relPath,
+          offset: rev.from,
+          revisionId: rev.revisionId,
+        }),
+      );
+      actions.append(docB, pdfB);
+      card.appendChild(actions);
+    }
+    return card;
+  }
+
   /** Mark a card active in place (no re-render, so a click on it still lands). */
   function markActive(key: CardKey): void {
     activeCard = key;
@@ -759,6 +831,69 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   }
 
   /**
+   * The Resolved group (KF D10): resolved comments (done to-dos too) under the current filters
+   * and settled suggestions of the chosen document, newest first. Done to-dos already listed
+   * under To-dos are not repeated.
+   */
+  function resolvedItems(
+    s: SidebarSnapshot,
+    filter = surfaceFilter,
+  ): Array<{ comment: SidebarCommentItem } | { revision: SidebarRevisionItem }> {
+    const closed = s.historicalComments.filter((c) =>
+      filter === 'all'
+        ? true
+        : filter === 'todos' || filter === 'highlights'
+          ? false
+          : filter === 'other_pdf'
+            ? c.fromOtherPdf
+            : c.surface === filter,
+    );
+    const items = [
+      ...closed.filter(inDocument).map((comment) => ({ comment, at: comment.updatedAt })),
+      ...s.historicalRevisions
+        .filter((r) => !documentFilter || (r.documents ?? []).includes(documentFilter))
+        .map((revision) => ({ revision, at: revision.updatedAt })),
+    ];
+    return items
+      .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
+      .map((item) => ('comment' in item ? { comment: item.comment } : { revision: item.revision }));
+  }
+
+  /** The folded group at the end of the open list: Resolved (N). */
+  function renderResolvedGroup(s: SidebarSnapshot): HTMLElement {
+    const items = resolvedItems(s);
+    const group = document.createElement('div');
+    group.className = 'ptx-sb-resolved';
+    const toggle = document.createElement('button');
+    toggle.className = 'ptx-sb-resolved-toggle';
+    toggle.textContent = `${resolvedOpen ? '▾' : '▸'} Resolved (${items.length})`;
+    toggle.title = resolvedOpen
+      ? 'Fold the resolved comments and settled suggestions'
+      : 'Show the resolved comments and settled suggestions';
+    toggle.setAttribute('aria-expanded', String(resolvedOpen));
+    toggle.addEventListener('click', () => {
+      resolvedOpen = !resolvedOpen;
+      render();
+    });
+    group.appendChild(toggle);
+    if (!resolvedOpen) return group;
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'ptx-sb-empty';
+      empty.textContent = 'Nothing resolved in this filter.';
+      group.appendChild(empty);
+    }
+    for (const item of items) {
+      group.appendChild(
+        'comment' in item
+          ? renderCommentCard(item.comment, true)
+          : renderSettledRevisionCard(item.revision),
+      );
+    }
+    return group;
+  }
+
+  /**
    * A PDF pin was clicked: show its card, switching tab, filter or document filter when they
    * hide it, scroll to it and flash it (and open its editor on a double-click).
    */
@@ -776,10 +911,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     } else if (ref.kind === 'revision') {
       activeTab = 'open';
       key = `revision:${ref.id}`;
-      const rev = s.pendingBatches.flatMap((b) => b.revisions).find((r) => r.revisionId === ref.id);
+      const settled = s.historicalRevisions.find((r) => r.revisionId === ref.id);
+      const rev =
+        s.pendingBatches.flatMap((b) => b.revisions).find((r) => r.revisionId === ref.id) ??
+        settled;
       if (documentFilter && rev && !(rev.documents ?? []).includes(documentFilter)) {
         documentFilter = '';
       }
+      if (settled) resolvedOpen = true;
     } else {
       const find = (list: SidebarCommentItem[]) => list.find((c) => c.commentId === ref.id);
       const highlight = find(s.highlights);
@@ -788,14 +927,17 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       const item = highlight ?? open ?? closed;
       if (!item) return;
       if (!inDocument(item)) documentFilter = '';
+      activeTab = 'open';
       if (highlight) {
-        activeTab = 'open';
         surfaceFilter = 'highlights';
       } else if (open || closed?.isTodo) {
-        activeTab = 'open';
         if (!filteredComments(s).includes(item)) surfaceFilter = open ? 'all' : 'todos';
       } else {
-        activeTab = 'history';
+        // A resolved comment is in the Resolved group (KF D10), unfolded to show it.
+        if (!resolvedItems(s).some((r) => 'comment' in r && r.comment === item)) {
+          surfaceFilter = 'all';
+        }
+        resolvedOpen = true;
       }
       key = `comment:${ref.id}`;
     }
@@ -886,8 +1028,17 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     };
 
     const alerts: string[] = [];
-    if (snapshot.conflicts.length > 0) {
-      alerts.push(`${snapshot.conflicts.length} conflict(s)`);
+    // The same comment saved twice is a duplicate to tidy up, not a conflict (KF D13).
+    const duplicates = snapshot.conflicts.filter((c) => c.kind === 'duplicate_comments');
+    const conflictCount = snapshot.conflicts.length - duplicates.length;
+    if (conflictCount > 0) {
+      alerts.push(`${conflictCount} conflict(s)`);
+    }
+    if (duplicates.length > 0) {
+      const pairs = duplicates.map((c) => c.commentIds.join(' and ')).join(', ');
+      alerts.push(
+        `${duplicates.length} duplicate comment${duplicates.length === 1 ? '' : 's'} (${pairs})`,
+      );
     }
     if (snapshot.unsavedDirtyPaths.length > 0) {
       alerts.push(`${snapshot.unsavedDirtyPaths.length} unsaved buffer(s)`);
@@ -1067,6 +1218,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           body.appendChild(bCard);
         }
       }
+
+      // Resolved comments and settled suggestions: one folded group, last (KF D10).
+      body.appendChild(renderResolvedGroup(snapshot));
     } else if (activeTab === 'verify') {
       const rep = snapshot.verifyReport;
       const summary = document.createElement('div');
@@ -1150,41 +1304,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         card.textContent = `${rnd.roundId}${rnd.name ? ` · ${rnd.name}` : ''} (${rnd.status})`;
         body.appendChild(card);
       }
-
-      const hcTitle = document.createElement('div');
-      hcTitle.className = 'ptx-sb-section-title';
-      hcTitle.textContent = `Resolved / Superseded Comments (${snapshot.historicalComments.length})`;
-      body.appendChild(hcTitle);
-      for (const c of snapshot.historicalComments) {
-        body.appendChild(renderCommentCard(c, true));
-      }
-
-      const hrTitle = document.createElement('div');
-      hrTitle.className = 'ptx-sb-section-title';
-      hrTitle.textContent = `Rejected / Superseded Revisions (${snapshot.historicalRevisions.length})`;
-      body.appendChild(hrTitle);
-      for (const rev of snapshot.historicalRevisions) {
-        const card = document.createElement('div');
-        card.className = 'ptx-sb-card';
-        const head = document.createElement('div');
-        head.className = 'ptx-sb-card-head';
-        const title = document.createElement('strong');
-        title.textContent = `${rev.revisionId} (${rev.status})`;
-        const pill = document.createElement('span');
-        pill.className = 'ptx-sb-pill';
-        pill.textContent = rev.relPath ?? rev.batchId;
-        head.append(title, pill);
-        const bodyTxt = document.createElement('div');
-        bodyTxt.textContent = rev.explanation;
-        card.append(head, bodyTxt);
-        if (rev.decisionReason) {
-          const reason = document.createElement('div');
-          reason.className = 'ptx-sb-meta';
-          reason.textContent = `Reason: ${rev.decisionReason}`;
-          card.appendChild(reason);
-        }
-        body.appendChild(card);
-      }
+      // Resolved comments and settled suggestions are the open list's Resolved group (KF D10).
     }
   }
 

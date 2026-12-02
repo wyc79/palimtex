@@ -7,6 +7,7 @@ import {
   createComment,
   initProject,
   resolveComment,
+  reopenComment,
   makeOp,
   proposeRevisions,
   readCurrentState,
@@ -124,6 +125,38 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
     });
     expect(redlineOverlays.some((o) => o.id === 'REV-001')).toBe(false);
     expect(redlineOverlays.some((o) => o.id === 'C002')).toBe(true);
+
+    // Once settled or resolved they are not drawn, though SyncTeX still places them (KF D10).
+    const drawnWith = (revisionStatus: string, commentStatus: string) => {
+      const revisions = new Map(state.revisions);
+      revisions.set('REV-001', {
+        ...state.revisions.get('REV-001')!,
+        status: revisionStatus as never,
+      });
+      const comments = new Map(state.comments);
+      comments.set('C001', { ...state.comments.get('C001')!, status: commentStatus as never });
+      return resolvePdfOverlaysForState({
+        projectRoot: dir,
+        compileRoot: rendered.compileRoot,
+        shadowDir: rendered.shadowDir,
+        pdfPath: rendered.pdfPath,
+        synctexPath: rendered.synctexPath,
+        pdfBuildHash: rendered.pdfBuildHash,
+        state: { ...state, revisions, comments },
+      }).map((o) => o.id);
+    };
+    expect(drawnWith('conflicting', 'reopened')).toEqual(
+      expect.arrayContaining(['REV-001', 'C001']),
+    );
+    for (const [revisionStatus, commentStatus] of [
+      ['accepted', 'resolved'],
+      ['rejected', 'superseded'],
+      ['superseded', 'resolved'],
+    ]) {
+      const drawn = drawnWith(revisionStatus!, commentStatus!);
+      expect(drawn).not.toContain('REV-001');
+      expect(drawn).not.toContain('C001');
+    }
   }, 45_000);
 });
 
@@ -171,7 +204,8 @@ describe('to-do pins (decision 5)', () => {
       ]),
     );
     expect(pins.get(todo.commentId)).toMatchObject({ todo: { label: 'Verify', done: false } });
-    expect(pins.get(done.commentId)).toMatchObject({ todo: { label: 'ask Bo', done: true } });
+    // A done to-do is resolved: listed in the sidebar's Resolved group, not drawn (KF D10).
+    expect(pins.has(done.commentId)).toBe(false);
     expect(pins.get(tagged.commentId)!.todo).toBeUndefined();
     expect(pins.get(tagged.commentId)!.suggestedTodoType).toBe('evidence');
   });
@@ -202,11 +236,43 @@ describe('to-do pins (decision 5)', () => {
     expect(tagged).toMatchObject({ suggestedTodoType: 'write' });
     expect(tagged!.annotationKind).toBeUndefined();
     const pins = notesToOverlays(notes);
-    expect(pins.map((p) => p.todo)).toEqual([
-      { label: 'Verify', done: false },
-      { label: 'own words', done: true },
-      undefined,
+    // The resolved (done) note is not drawn (KF D10).
+    expect(pins.map((p) => [p.id, p.todo])).toEqual([
+      ['n1', { label: 'Verify', done: false }],
+      ['n3', undefined],
     ]);
-    expect(pins[2]!.suggestedTodoType).toBe('write');
+    expect(pins[1]!.suggestedTodoType).toBe('write');
+  });
+});
+
+describe('resolved and settled items stay off the PDF (KF D10)', () => {
+  it('draws open comments and to-dos, not resolved or superseded comments or done to-dos', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-ov-resolved-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const alice = { kind: 'human' as const, name: 'alice' };
+    const at = (page: number) => ({
+      kind: 'pdf_only' as const,
+      pdf: { page, rects: [{ x: 72, y: 90 + page * 20, w: 40, h: 12 }] },
+    });
+    const make = (body: string, page: number, over: Record<string, unknown> = {}) =>
+      createComment(dir, alice, { body, anchor: at(page), ...over }).commentId;
+    const open = make('Still open.', 1);
+    const resolved = make('Fixed already.', 1);
+    resolveComment(dir, alice, resolved);
+    const openTodo = make('Check it.', 2, { annotationKind: 'todo', todoType: 'verify' });
+    const doneTodo = make('Done.', 2, { annotationKind: 'todo', todoType: 'write' });
+    resolveComment(dir, alice, doneTodo);
+    const older = make('First wording.', 3);
+    const newer = make('Second wording.', 3, { supersedesCommentIds: [older] });
+    const reopened = make('Not fixed after all.', 3);
+    resolveComment(dir, alice, reopened);
+    reopenComment(dir, alice, reopened, 'Still wrong');
+
+    const state = readCurrentState(dir);
+    expect(state.comments.get(older)?.status).toBe('superseded');
+    const drawn = resolvePdfOverlaysForState({ projectRoot: dir, state }).map((p) => p.id);
+    expect(drawn.sort()).toEqual([open, openTodo, newer, reopened].sort());
   });
 });

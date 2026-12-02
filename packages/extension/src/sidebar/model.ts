@@ -226,8 +226,10 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
 }
 
 /**
- * A pending suggestion's card: `card` is the card Document View's rail gave it (the suggestions
- * linked to it, and why they conflict).
+ * A suggestion's card: `card` is the card Document View's rail gave a pending one (the
+ * suggestions linked to it, and why they conflict). A settled one (the Resolved group, KF D10)
+ * shows its change as stored, without reading the file, and an accepted one is located where
+ * its text now is.
  */
 function toSidebarRevision(
   projectRoot: string,
@@ -236,15 +238,23 @@ function toSidebarRevision(
   card?: RevisionCardModel,
 ): SidebarRevisionItem {
   const firstOp = rev.sourceOps[0];
-  let diffPreview = '';
-  try {
-    diffPreview = formatRevisionDiff(projectRoot, rev).slice(0, 700);
-  } catch {
-    diffPreview = rev.sourceOps
+  const opsPreview = () =>
+    rev.sourceOps
       .map((op) => `- ${op.expectedOriginal}\n+ ${op.replacement}`)
       .join('\n')
       .slice(0, 700);
+  let diffPreview = '';
+  if (!isActiveRevision(rev)) {
+    diffPreview = opsPreview();
+  } else {
+    try {
+      diffPreview = formatRevisionDiff(projectRoot, rev).slice(0, 700);
+    } catch {
+      diffPreview = opsPreview();
+    }
   }
+  const to =
+    firstOp && rev.status === 'accepted' ? firstOp.from + firstOp.replacement.length : firstOp?.to;
   return {
     revisionId: rev.revisionId,
     batchId: rev.batchId,
@@ -255,7 +265,7 @@ function toSidebarRevision(
     commentIds: rev.commentIds,
     citedHistoryIds: rev.citedHistoryIds,
     verificationFindings: rev.verificationFindings,
-    ...(firstOp ? { relPath: firstOp.relPath, from: firstOp.from, to: firstOp.to } : {}),
+    ...(firstOp ? { relPath: firstOp.relPath, from: firstOp.from, to } : {}),
     diffPreview,
     ...(rev.assetOps.length > 0
       ? { assetFiles: rev.assetOps.map((aop) => ({ relPath: aop.targetRelPath, kind: aop.kind })) }
@@ -418,10 +428,13 @@ export function buildSidebarSnapshot(
     ...detectRevisionConflicts(allRevs),
   ];
   // The cards Document View's rail drew: suggestions linked by group or dependency share one.
+  // A suggestion answering the same comment saved twice does not conflict (KF D13).
   const cardOf = new Map(
-    buildRevisionCards(allRevs, [...state.batches.values()], conflicts).flatMap((card) =>
-      card.revisionIds.map((id) => [id, card] as const),
-    ),
+    buildRevisionCards(
+      allRevs,
+      [...state.batches.values()],
+      conflicts.filter((c) => c.kind !== 'duplicate_comments'),
+    ).flatMap((card) => card.revisionIds.map((id) => [id, card] as const)),
   );
 
   const documentsOf = documentsByRevision(projectRoot, roots);
@@ -444,8 +457,9 @@ export function buildSidebarSnapshot(
     }
   }
 
+  // Settled suggestions, accepted ones too: the sidebar's Resolved group (KF D10).
   const historicalRevisions = [...state.revisions.values()]
-    .filter((r) => r.status === 'rejected' || r.status === 'superseded')
+    .filter((r) => r.status === 'accepted' || r.status === 'rejected' || r.status === 'superseded')
     .map((r) => toSidebarRevision(projectRoot, r, documentsOf))
     .reverse();
 

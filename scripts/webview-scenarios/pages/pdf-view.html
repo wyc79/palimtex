@@ -16,7 +16,7 @@
     <script src="scenario-kit.js"></script>
     <script type="module" src="webview-pdf.js"></script>
     <script type="module">
-      // PDF View scenarios for known failures P12, #2, #10, #12, #13, #14, D5 (docs/known-failures.md);
+      // PDF View scenarios for known failures P12, #2, #10, #12, #13, #14, D5, D10 (docs/known-failures.md);
       // the lists, editing and bulk buttons are the sidebar's (sidebar-single-list.html).
       await wait(200);
       const buf = new Uint8Array(await (await fetch('scenario.pdf')).arrayBuffer());
@@ -250,6 +250,38 @@
               JSON.stringify([{ type: 'pdf.revealCard', id: 'REV-001', kind: 'revision' }]),
             JSON.stringify(posted('pdf.revealCard')),
           );
+        },
+      );
+
+      scenario(
+        'D10 v6: a resolved comment’s sidebar card outlines its place for a moment, with no pin',
+        async () => {
+          // The host draws no pin for it (resolved), and sends its page and box to show.
+          const place = { x: 72, y: 60, w: 300, h: 16 };
+          window.postMessage(
+            { type: 'pdf.scrollTo', page: 1, rects: [place], commentId: 'C-OLD' },
+            '*',
+          );
+          await wait(120);
+          const outline = wrapOf(1).querySelector('.ptx-pdf-reveal-box');
+          check(Boolean(outline), 'its place is not shown');
+          const r = outline.getBoundingClientRect();
+          const page = wrapOf(1).getBoundingClientRect();
+          const s = page.width / 612;
+          check(
+            Math.abs(r.left - (page.left + place.x * s)) < 4 && Math.abs(r.width - place.w * s) < 8,
+            `outline at ${r.left}, ${r.width}px`,
+          );
+          check(!document.querySelector('[data-pin-id="C-OLD"]'), 'drawn as a pin');
+          await wait(2600);
+          check(!wrapOf(1).querySelector('.ptx-pdf-reveal-box'), 'the outline stays');
+          // A pin's card still pulses its pin, with no extra outline.
+          window.postMessage(
+            { type: 'pdf.scrollTo', page: 1, rects: [box], commentId: 'C001' },
+            '*',
+          );
+          await wait(60);
+          check(!wrapOf(1).querySelector('.ptx-pdf-reveal-box'), 'an outline over a pin');
         },
       );
 

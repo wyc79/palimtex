@@ -11,11 +11,11 @@ Does not own the lists of comments, to-dos and suggestions (the review sidebar, 
 
 ## What is where
 
-- `src/webview.ts`: browser entry bundled as the PDF View; renders pages with PDF.js and a text layer (full width: no lists beside them), mode toolbar, selection popover (with the To-do switch), page right-click menu (Add To-do ▸, Make To-do on a pin, Add Checkpoint… outside reader mode, PalimTeX Settings…), comment/highlight/revision pins (hover preview; click reveals the card in the sidebar, double-click edits it there), to-do pins, version history (with the document's checkpoints and daily text versions, Rebuild this version and Save as checkpoint; Redline against this version on versions and Original or Proposed builds), zoom, reader mode; `mountPdfWebview`
+- `src/webview.ts`: browser entry bundled as the PDF View; renders pages with PDF.js and a text layer (full width: no lists beside them), mode toolbar, selection popover (with the To-do switch), page right-click menu (Add To-do ▸, Make To-do on a pin, Add Checkpoint… outside reader mode, PalimTeX Settings…), comment/highlight/revision pins (hover preview; click reveals the card in the sidebar, double-click edits it there; an item with no pin, resolved or settled, outlined for a moment when shown, D10), to-do pins, version history (with the document's checkpoints and daily text versions, Rebuild this version and Save as checkpoint; Redline against this version on versions and Original or Proposed builds), zoom, reader mode; `mountPdfWebview`
 - `src/index.ts`: package entry re-exporting every module below except the browser entry
 - `src/protocol.ts`: host/webview message and view-model types (pins only, a pin's to-do marker and suggested type, `pdf.revealCard`; comment messages only for a reader-mode PDF's notes); `PdfHostToWebviewMessage`, `PdfWebviewToHostMessage`, `PdfOverlayPin`, `PdfMode`, `PdfHistoryBuild`, `PdfCheckpoint`, `PdfVersionStatus`, `BulkReviewAction`
 - `src/transport.ts`: thin message transport for VS Code webviews and browser tests; `createHostTransport`
-- `src/selection.ts`: PDF-point/viewport geometry and selections (column-aware text, mid-line ranges, region boxes, nearby text, right-click target, quote-narrowed boxes); `extractSelectedPdfRegion`, `computePdfTextRangeFromPoints`, `clampRegionRect`, `findNearbyPdfText`, `pickRightClickSelection`, `narrowRectsToQuote`
+- `src/selection.ts`: PDF-point/viewport geometry and selections (column-aware text, mid-line ranges, boxes cut to the selected words without line numbers (D11), region boxes, nearby text, right-click target, quote-narrowed boxes); `extractSelectedPdfRegion`, `computePdfTextRangeFromPoints`, `clampRegionRect`, `findNearbyPdfText`, `pickRightClickSelection`, `narrowRectsToQuote`
 - `src/overlays.ts`: overlay pins by page and a pin's hover preview (author and first line); `groupOverlaysByPage`, `pinPreview`
 - `src/version-history.ts`: build history grouped by date (rebuilt versions, checkpoint PDFs and Redlines against an earlier version marked, which builds and checkpoints can be compared with), checkpoints and daily text versions by local day, and the one version banner; `groupPdfBuildHistory`, `checkpointRows`, `textVersionRows`, `describePdfVersionStatus`
 - `src/zoom.ts`: zoom limits and step, wheel, fit and scroll-target math; `clampZoom`, `stepZoom`, `wheelZoom`, `fitZoom`, `zoomScrollTarget`
@@ -23,7 +23,7 @@ Does not own the lists of comments, to-dos and suggestions (the review sidebar, 
 - `src/styles.css`: PDF View styles on VS Code theme variables
 - `src/css.d.ts`: type declaration for CSS imports
 - `test/selection-overlays.test.ts`: selection extraction, pins by page and their hover preview (T3.2/T3.4, D5)
-- `test/char-selection.test.ts`: selections that start or end mid-line (#5)
+- `test/char-selection.test.ts`: selections that start or end mid-line (#5); boxes and handles not at line numbers or the row's edge (D11)
 - `test/quote-rects.test.ts`: highlighting only the commented part of a sentence (#6)
 - `test/selection-context.test.ts`: comment targets for figures and right-clicks (P12, P13)
 - `test/scroll-anchor.test.ts`: reading position across reloads and zoom (P4)
@@ -48,5 +48,5 @@ Browser behaviour: `npm run build && npm run test:webview -- pdf` (needs Chrome)
 - Rects are top-left PDF points; convert to screen pixels only with the selection helpers at the current scale, so boxes survive zoom.
 - Keep logic pure in the small modules so it can be unit-tested; the browser entry only wires DOM and messages.
 - A comment keeps its selected text (a point keeps nearby text), not just coordinates (P13).
-- Known failures #2, #4, #5, #6, #10 to #14, P4, P12, D2 and D5 are replayed in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.
+- Known failures #2, #4, #5, #6, #10 to #14, P4, P12, D2, D5, D10 and D11 are replayed in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.
 - No lists beside the pages (D5): comments, to-dos and suggestions are listed in the review sidebar; a pin points to its card there.

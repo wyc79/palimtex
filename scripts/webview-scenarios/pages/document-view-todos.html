@@ -248,6 +248,27 @@
         );
       });
 
+      scenario(
+        'D14 (original): the To-do label beside its checkbox stays on one line in the comment box',
+        async () => {
+          await selectText('second layout');
+          check(shown(popover), 'no comment box for the selection');
+          const lines = () => {
+            const label = toggle().parentElement;
+            const words = [...label.childNodes].find((n) => n.nodeType === Node.TEXT_NODE);
+            const r = document.createRange();
+            r.selectNodeContents(words);
+            return new Set([...r.getClientRects()].map((rect) => Math.round(rect.top))).size;
+          };
+          check(lines() === 1, `"To-do" wraps onto ${lines()} lines (switch off)`);
+          toggle().click();
+          check(lines() === 1, `"To-do" wraps onto ${lines()} lines (switch on)`);
+          const box = toggle().getBoundingClientRect();
+          check(box.width < 24, `the checkbox is ${Math.round(box.width)}px wide`);
+          toggle().click();
+        },
+      );
+
       await finish();
     </script>
   </body>

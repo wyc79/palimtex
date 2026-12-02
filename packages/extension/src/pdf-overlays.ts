@@ -5,6 +5,7 @@ import {
   type ResolvedPdfTarget,
   anchorSpan,
   isActiveRevision,
+  isClosedComment,
   isDoneTodo,
   isHighlightComment,
   isTodoComment,
@@ -44,7 +45,9 @@ export interface ResolveOverlaysOptions {
 
 /**
  * Resolve all active comments and pending revisions into page-level `PdfOverlayPin` entries
- * using SyncTeX forward lookup (with per-build caching) and stored PDF coordinates.
+ * using SyncTeX forward lookup (with per-build caching) and stored PDF coordinates. Resolved
+ * comments (done to-dos too) and settled suggestions are not drawn: the sidebar's Resolved
+ * group lists them and shows each where it was for a moment when clicked (KF D10).
  */
 export function resolvePdfOverlaysForState(opts: ResolveOverlaysOptions): PdfOverlayPin[] {
   const pins: PdfOverlayPin[] = [];
@@ -89,7 +92,7 @@ export function resolvePdfOverlaysForState(opts: ResolveOverlaysOptions): PdfOve
   };
 
   for (const comment of opts.comments ?? opts.state.comments.values()) {
-    if (comment.status === 'deleted') continue;
+    if (comment.status === 'deleted' || isClosedComment(comment)) continue;
     const { relPath, from, to, quote } = anchorSpan(comment.anchor);
 
     const storedPdf = comment.anchor.current.pdf ?? comment.anchor.historical.pdf;

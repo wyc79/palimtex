@@ -460,3 +460,34 @@ body,
   color: #f59e0b;
   border-color: rgba(245, 158, 11, 0.5);
 }
+
+/* The Resolved group at the end of the list: folded until asked (KF D10). */
+.ptx-sb-resolved {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.28));
+}
+
+.ptx-sb-resolved-toggle {
+  align-self: flex-start;
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  color: var(--vscode-descriptionForeground, #9ca3af);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+
+.ptx-sb-resolved-toggle:hover {
+  color: var(--vscode-foreground, inherit);
+}
+
+.ptx-sb-settled {
+  opacity: 0.85;
+}
