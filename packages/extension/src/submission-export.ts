@@ -6,6 +6,7 @@ import {
   type SubmissionProgress,
   type SubmissionReport,
   SubmissionError,
+  UPLOAD_FOLDER,
   errorMessage,
   exportSubmission,
   isContained,
@@ -82,7 +83,14 @@ export function formatSubmissionReport(report: SubmissionReport): string[] {
   lines.push(`  Figures (${report.figures.length}):`);
   for (const figure of report.figures) {
     lines.push(
-      `    ${figure.file}${figure.source ? ` (from ${figure.source})` : ''}: ${figure.status}`,
+      `    ${figure.file}${
+        figure.inTex || figure.source
+          ? ` (${[
+              ...(figure.inTex ? [`in the .tex: ${figure.inTex}`] : []),
+              ...(figure.source ? [`from ${figure.source}`] : []),
+            ].join(', ')})`
+          : ''
+      }: ${figure.status}`,
       ...figure.checks.map(
         (check) =>
           `      ${check.check}: ${check.status}, needs ${check.required}, found ${check.found}`,
@@ -121,7 +129,10 @@ export function summarizeSubmissionReport(projectRoot: string, report: Submissio
   const counts = (['pass', 'fail', 'unknown'] as const)
     .filter((status) => report.figureSummary[status] > 0)
     .map((status) => `${report.figureSummary[status]} ${status}`);
-  return `PalimTeX: Exported ${report.rootTex} to ${folder}. Figures: ${counts.join(', ') || 'none'}. Proof: ${describeProof(report.proof)}. Details in the PalimTeX output.`;
+  const apart = report.figures.some((figure) => figure.inTex)
+    ? ` (the venue’s files in ${UPLOAD_FOLDER}/)`
+    : '';
+  return `PalimTeX: Exported ${report.rootTex} to ${folder}. Figures: ${counts.join(', ') || 'none'}${apart}. Proof: ${describeProof(report.proof)}. Details in the PalimTeX output.`;
 }
 
 /**

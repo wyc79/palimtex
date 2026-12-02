@@ -8,24 +8,26 @@ Use this when the user asks to prepare a submission or resubmission. Typical req
 
 1. **Package into a separate folder; never restructure the project.**
    - The project stays multi-file, because PalimTeX's comments, suggestions and views work per file.
-   - Copies go only into `submission/<profile>-<YYYY-MM-DD>/` at the project root (what `palimtex export` writes), or the folder the user names (`--out`).
+   - Copies go only into `submission/<profile>-<YYYY-MM-DD>/` at the project root (what `palimtex export` writes; in a project with several documents, one folder per document in it, e.g. `.../main/` and `.../supplement/`), or the folder the user names (`--out`, outside the project or under `submission/`; anywhere else in the project is refused).
    - Never flatten, rename, convert or overwrite the project's own `.tex`, `.bib` or figure files (invariant 1).
 2. **Pick the profile, then state the plan.**
-   - The venue's requirements are recorded as a submission profile in the project (the author edits them on the Settings page): one `.tex` or not, the bibliography (`bbl`: the reference list pasted into the `.tex`; `bib`: one `.bib` with only the cited entries; `keep`: the `.bib` files as they are), accepted figure types, minimum dpi, colour mode and figure names (`Figure{n}`: numbered by first use).
+   - The venue's requirements are recorded as a submission profile in the project (the author edits them on the Settings page): one `.tex` or not, the bibliography (`bbl`: the reference list pasted into the `.tex`; `bib`: one `.bib` with only the cited entries; `keep`: the `.bib` files as they are), accepted figure types, minimum dpi, colour mode, figure names (`Figure{n}`: numbered by first use) and figure placement (`in-tex`: the files the `.tex` includes are the venue's; `separate`: the `.tex` keeps compilable figures and the venue's files go in the copy's `upload/` folder, named alike).
+   - A venue that wants TIFF (or any format TeX cannot include) needs placement `separate`: with `in-tex` the copy stops compiling once its figures are TIFF, and the report warns. Ask the user to set it on the Settings page.
    - `palimtex export --profile <name>` with an unknown name lists the profiles. A project with none has `default` (one `.tex`, `bbl`, pdf/eps/png/jpg at 300 dpi, `Figure{n}`).
    - If no profile matches the venue's guidelines, tell the user which values to set on the Settings page; do not edit `palimtex/config.json` yourself.
    - Ask the user only where the guidelines are unclear.
 3. **Export.** `palimtex export --profile <name> [--root <tex>] [--out <dir>] [--redline-against <earlier>]`
    - Builds the document's Original PDF, then writes the copy: one `.tex` with `\input`/`\include` put in (when the profile asks), the bibliography as the profile asks, the class and style files the build read, and only the figures the build used, renamed by the scheme with the `.tex` pointing at the new names.
-   - An existing folder is never reused: the next free name (`-2`, `-3`, …) is taken.
+   - An existing folder is never reused: the next free name (`-2`, `-3`, …) is taken for the folder written (with several documents, the document's folder).
+   - Placement `separate`: the project's figures are also copied into `upload/` under the same names, so the check fails on them until you replace them.
    - biblatex cannot have its `.bbl` pasted into the `.tex`: the export writes one `.bib` with the cited entries instead and says so in `data.bibliography.note`. Tell the user.
    - One document per run: run it again with `--root` for the supplement.
 4. **Read the report** (`data`, see [cli-protocol.md](cli-protocol.md)):
-   - `figures[]`: each figure's `file`, `source` (the project file), `type`, `width`/`height`, `dpi`, `color`, `status` (`pass`, `fail`, `unknown`) and `checks[]` (`type`, `dpi`, `color`, `name`, each with `required` and `found`).
+   - `figures[]`: each figure's `file` (placed apart: the one in `upload/`, with `inTex` the file the `.tex` includes), `source` (the project file), `type`, `width`/`height`, `dpi`, `color`, `status` (`pass`, `fail`, `unknown`) and `checks[]` (`type`, `dpi`, `color`, `name`, each with `required` and `found`).
    - `unknown` is not a pass: the file does not state the value (a vector PDF or EPS has no dpi; many PNGs store none). Judge it yourself: for a raster, its pixel size at the printed width.
    - `bibliography`: what was done (`done`), the entries kept and cited keys missing from every `.bib`.
    - `proof`: the copy compiled from a clean scratch folder and compared with the Original PDF: `same` (page count and the words on each page), `different` (`differingPages` with the words only one side has), `pages-only` (no `pdftotext` on PATH: only page counts compared; say so), `not-compiled` (`compile.logTail`).
-5. **Fix each failing figure natively, in the copy's folder.**
+5. **Fix each failing figure natively, in the copy's folder** (placed apart: in its `upload/` folder; leave the compilable figures the `.tex` includes as they are).
    - **Generated by a script** in any language (Python, R, MATLAB, Julia, a notebook, …):
      - find the script by searching the project and its code folders for the figure's source file name or stem;
      - re-run it so it writes the required format and resolution natively, for example matplotlib `savefig("Figure2.tif", dpi=600)`, R `ggsave("Figure2.tif", dpi = 600)`, or MATLAB `exportgraphics(fig, "Figure2.tif", "Resolution", 600)`;
@@ -37,9 +39,9 @@ Use this when the user asks to prepare a submission or resubmission. Typical req
      - convert the file as it is, for example `sips -s format tiff in.png --out Figure3.tif` on macOS;
      - never upsample to fake a resolution;
      - report its real pixel size and its effective dpi at the printed width, and flag it if that is below the requirement.
-   - Remove the figure file you replaced from the copy, so only one `Figure<n>.*` is left. The copy's `.tex` names figures without an extension, so it finds the new file; edit the copy's `.tex` only if it names one.
+   - Remove the figure file you replaced, so only one `Figure<n>.*` is left in that folder. With figures in the `.tex`, the copy's `.tex` names them without an extension, so it finds the new file; edit the copy's `.tex` only if it names one.
 6. **Check again until the checks pass.** `palimtex export --profile <name> --check <folder> [--root <tex>]` runs the same figure checks and proof on the copy as it is now and changes nothing. Images no `\includegraphics` names are listed in `otherImages`.
-   - pdfLaTeX cannot include TIFF: with TIFF figures the proof's compile reports them missing. Say so; the venue builds the PDF from its own upload.
+   - Placed apart, the proof compiles the `.tex` with its compilable figures, and the check judges the files in `upload/`: the venue gets both the `.tex` folder and `upload/`.
 7. **Marked-up copy for a resubmission.** Add `--redline-against <earlier>` to the export: the Redline of every change since `<earlier>` (a checkpoint saved when it was sent, its folder or `.tex` file, a stored version or build of that day from `palimtex versions list`, or `git:<tag>`) is built as `palimtex render --mode redline --against` builds it and copied into the folder as `<base>_redline_vs_<label>.pdf` (`data.redline`). If its warnings say the reference lists were not compared, tell the user the list in the marked-up copy is unmarked.
 8. **Report.** State:
    - the folder and what is in it;

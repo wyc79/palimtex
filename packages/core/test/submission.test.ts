@@ -20,6 +20,7 @@ import {
   readFigureInfo,
   readProjectConfig,
   setSubmissionProfiles,
+  submissionProfileWarnings,
   submissionProfiles,
   transformTexTree,
 } from '@palimtex/core';
@@ -61,6 +62,7 @@ describe('submission profiles in the project config', () => {
         minDpi: 300,
         color: 'any',
         naming: 'Figure{n}',
+        placement: 'in-tex',
       },
     });
     expect(() => findSubmissionProfile(root, 'conference')).toThrow(
@@ -75,9 +77,10 @@ describe('submission profiles in the project config', () => {
     ensureProjectIdentity(root);
     const config = readProjectConfig(root);
     expect(config?.submission?.profiles?.map((p) => p.name)).toEqual(['Journal-A', 'default']);
+    // A profile recorded before figure placement existed puts its figures in the .tex.
     expect(findSubmissionProfile(root, 'journal-a')).toEqual({
       ...journal,
-      figures: { ...journal.figures, types: ['tif', 'eps', 'jpg'] },
+      figures: { ...journal.figures, types: ['tif', 'eps', 'jpg'], placement: 'in-tex' },
     });
     expect(config?.rootTex).toBe('main.tex');
   });
@@ -95,6 +98,10 @@ describe('submission profiles in the project config', () => {
       ['names without a number', { ...journal, figures: { ...journal.figures, naming: 'Fig' } }],
       ['names with a folder', { ...journal, figures: { ...journal.figures, naming: 'f/{n}' } }],
       ['an unknown bibliography mode', { ...journal, bibliography: 'inline' }],
+      [
+        'an unknown figure placement',
+        { ...journal, figures: { ...journal.figures, placement: 'beside' } },
+      ],
       ['single .tex not yes or no', { ...journal, singleTex: 'yes' }],
     ];
     for (const [label, value] of variants) {
@@ -109,6 +116,18 @@ describe('submission profiles in the project config', () => {
       expect((error as SubmissionError).code, label).toBe('INVALID_PROFILE');
     }
     expect(fs.readFileSync(path.join(root, 'palimtex', 'config.json'), 'utf8')).toBe(before);
+  });
+
+  it('warns when a profile asks for TIFF figures in the .tex, which TeX cannot include', () => {
+    const tiff = (placement: 'in-tex' | 'separate') => ({
+      ...DEFAULT_SUBMISSION_PROFILE,
+      figures: { ...DEFAULT_SUBMISSION_PROFILE.figures, types: ['tif', 'eps'], placement },
+    });
+    expect(submissionProfileWarnings(tiff('in-tex'))).toEqual([
+      'TeX engines cannot include TIFF figures, so a copy with TIFF figures in its .tex does not compile: set the figure placement to "separate" (the .tex keeps compilable figures; the TIFF files go in upload/).',
+    ]);
+    expect(submissionProfileWarnings(tiff('separate'))).toEqual([]);
+    expect(submissionProfileWarnings(DEFAULT_SUBMISSION_PROFILE)).toEqual([]);
   });
 
   it('names a new profile so it is unique, and builds figure names from the scheme', () => {

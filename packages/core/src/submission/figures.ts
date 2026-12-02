@@ -256,7 +256,7 @@ const pixels = (info: FigureInfo) =>
 export function checkFigure(
   info: FigureInfo,
   fileName: string,
-  rules: SubmissionFigureRules,
+  rules: Pick<SubmissionFigureRules, 'types' | 'minDpi' | 'color'>,
   expectedStem?: string,
 ): { status: FigureCheckStatus; checks: FigureCheck[] } {
   const base = path.posix.basename(fileName.replace(/\\/g, '/'));

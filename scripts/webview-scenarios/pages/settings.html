@@ -92,13 +92,20 @@
                 minDpi: 300,
                 color: 'any',
                 naming: 'Figure{n}',
+                placement: 'in-tex',
               },
             },
             {
               name: 'Journal-C',
               singleTex: false,
               bibliography: 'bib',
-              figures: { types: ['tif', 'eps'], minDpi: 600, color: 'cmyk', naming: 'Fig{n}' },
+              figures: {
+                types: ['tif', 'eps'],
+                minDpi: 600,
+                color: 'cmyk',
+                naming: 'Fig{n}',
+                placement: 'separate',
+              },
             },
           ],
         },
@@ -368,6 +375,14 @@
             control(journal, 'Figure names').value === 'Fig{n}',
             control(journal, 'Figure names').value,
           );
+          check(
+            control(journal, 'Figure placement').value === 'separate',
+            control(journal, 'Figure placement').value,
+          );
+          check(
+            control(profiles()[0], 'Figure placement').value === 'in-tex',
+            control(profiles()[0], 'Figure placement').value,
+          );
           check(group.textContent.includes('never converts'), 'the hint says PalimTeX only checks');
 
           change(control(journal, 'Figure types'), 'TIF, eps,pdf');
@@ -380,6 +395,8 @@
           check(lastProfiles()[1].singleTex === true, 'single .tex not sent');
           change(control(journal, 'Bibliography'), 'keep');
           change(control(journal, 'Colour'), 'rgb');
+          change(control(journal, 'Figure placement'), 'in-tex');
+          check(lastProfiles()[1].figures.placement === 'in-tex', 'placement not sent');
           change(control(journal, 'Name'), '  Journal-D ');
           sent = lastProfiles()[1];
           check(

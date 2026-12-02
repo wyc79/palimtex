@@ -463,7 +463,13 @@ describe('Submission profiles on the Settings page (Export Submission Copy)', ()
           name: 'Journal-C',
           singleTex: false,
           bibliography: 'bib',
-          figures: { types: ['TIFF', '.eps'], minDpi: 600, color: 'cmyk', naming: 'Fig{n}' },
+          figures: {
+            types: ['TIFF', '.eps'],
+            minDpi: 600,
+            color: 'cmyk',
+            naming: 'Fig{n}',
+            placement: 'separate',
+          },
         },
       ],
     });
@@ -472,7 +478,13 @@ describe('Submission profiles on the Settings page (Export Submission Copy)', ()
       name: 'Journal-C',
       singleTex: false,
       bibliography: 'bib',
-      figures: { types: ['tif', 'eps'], minDpi: 600, color: 'cmyk', naming: 'Fig{n}' },
+      figures: {
+        types: ['tif', 'eps'],
+        minDpi: 600,
+        color: 'cmyk',
+        naming: 'Fig{n}',
+        placement: 'separate',
+      },
     });
 
     const saved = readProjectConfig(dir)?.submission;

@@ -1520,6 +1520,7 @@ describe('palimtex export (Export Submission Copy)', () => {
         'INVALID_OPTIONS',
       ],
       [['--profile', 'default', '--check', 'submission/nowhere'], 'COPY_NOT_FOUND'],
+      [['--profile', 'default', '--out', path.join(dir, 'copies')], 'OUT_IN_PROJECT'],
     ] as const) {
       const refused = await runCliAsync(['--project', dir, 'export', ...args]);
       expect(refused.status).toBe(2);

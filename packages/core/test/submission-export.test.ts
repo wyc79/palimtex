@@ -18,7 +18,7 @@ import {
   setSubmissionProfiles,
   sha256,
 } from '@palimtex/core';
-import { DPI_600_PPM, makePng } from './support/images.js';
+import { DPI_600_PPM, makePng, makeTiff } from './support/images.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
 const TWO_DOC_PAPER = fileURLToPath(
@@ -282,6 +282,55 @@ describe('palimtex export: a venue-ready copy beside the project', () => {
     expect(redline?.against?.label).toBe('as-sent');
   });
 
+  it('gives each document of a two-document project its own folder in the day’s submission folder', async () => {
+    const root = tempDir('palimtex-export-two-');
+    const doc = (body: string) =>
+      `\\documentclass{article}\n\\begin{document}\n${body}\n\\end{document}\n`;
+    fs.writeFileSync(path.join(root, 'main.tex'), doc('The main text.'));
+    fs.mkdirSync(path.join(root, 'supp'));
+    fs.writeFileSync(path.join(root, 'supp', 'supplement.tex'), doc('The supplement.'));
+    initProject(root, { rootTex: 'main.tex' });
+    setProjectRoots(root, [
+      { path: 'main.tex', role: 'main' },
+      { path: 'supp/supplement.tex', role: 'supplement' },
+    ]);
+    const day = path.join(root, 'submission', `default-${localDateKey(new Date())}`);
+    // The supplement's folder exists already: only the folder written gets the next free name.
+    fs.mkdirSync(path.join(day, 'supplement'), { recursive: true });
+    fs.writeFileSync(path.join(day, 'supplement', 'keep.txt'), 'already here');
+
+    const main = await exportSubmission(root, { profile: 'default' });
+    const supplement = await exportSubmission(root, {
+      profile: 'default',
+      rootTex: 'supp/supplement.tex',
+    });
+
+    expect(main.folder).toBe(path.join(day, 'main'));
+    expect(supplement.folder).toBe(path.join(day, 'supplement-2'));
+    expect(filesIn(day)).toEqual([
+      'main/main.tex',
+      'supplement-2/supplement.tex',
+      'supplement/keep.txt',
+    ]);
+    expect([main.proof.status, supplement.proof.status]).toEqual(['same', 'same']);
+  });
+
+  it('refuses --out inside the project outside submission/, before building anything', async () => {
+    const root = copyFixture(BASIC_PAPER);
+    initProject(root);
+    for (const outDir of ['copies', path.join(root, 'sections', 'flat'), 'palimtex/out']) {
+      const error = await exportSubmission(root, { profile: 'default', outDir }).catch(
+        (caught) => caught,
+      );
+      expect(error, outDir).toBeInstanceOf(SubmissionError);
+      expect((error as SubmissionError).code, outDir).toBe('OUT_IN_PROJECT');
+      expect((error as SubmissionError).message, outDir).toMatch(/submission\//);
+    }
+    expect(fs.existsSync(path.join(root, 'copies'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'sections', 'flat'))).toBe(false);
+    expect(listPdfBuilds(root)).toEqual([]);
+  });
+
   it('refuses an unknown profile or a document that does not compile, and writes nothing', async () => {
     const root = copyFixture(BASIC_PAPER);
     initProject(root);
@@ -340,5 +389,80 @@ describe('palimtex export --check: the same checks on a copy the agent fixed', (
     expect(report.proof).toMatchObject({ status: 'same', pages: { original: 2, copy: 2 } });
     expect(filesIn(folder)).toEqual(filesBefore);
     expect(scratchLeft(root)).toEqual([]);
+  });
+});
+
+describe('figures placed apart: the venue’s files in upload/, compilable ones in the .tex', () => {
+  it('proves a TIFF-only copy with the project’s figures, fails the upload until an agent puts a TIFF there', async () => {
+    const root = copyFixture(BASIC_PAPER);
+    initProject(root);
+    setSubmissionProfiles(root, [
+      {
+        name: 'tiff-journal',
+        singleTex: true,
+        bibliography: 'bbl',
+        figures: {
+          types: ['tif'],
+          minDpi: 600,
+          color: 'rgb',
+          naming: 'Figure{n}',
+          placement: 'separate',
+        },
+      },
+    ]);
+
+    const report = await exportSubmission(root, { profile: 'tiff-journal' });
+
+    expect(report.files).toEqual([
+      'Figure1.png',
+      'Figure2.png',
+      'main.tex',
+      'upload/Figure1.png',
+      'upload/Figure2.png',
+    ]);
+    expect(report.proof).toMatchObject({ status: 'same', pages: { original: 2, copy: 2 } });
+    expect(report.warnings).toEqual([]);
+    expect(report.figures.map((f) => [f.n, f.file, f.inTex, f.source, f.status])).toEqual([
+      [1, 'upload/Figure1.png', 'Figure1.png', 'figures/architecture.png', 'fail'],
+      [2, 'upload/Figure2.png', 'Figure2.png', 'figures/results.png', 'fail'],
+    ]);
+    expect(report.figures[0]!.checks[0]).toEqual({
+      check: 'type',
+      status: 'fail',
+      required: 'tif',
+      found: 'png',
+    });
+
+    // The agent's part: Figure 1 in the venue's format, natively, in place of the copied PNG.
+    fs.rmSync(path.join(report.folder, 'upload', 'Figure1.png'));
+    fs.writeFileSync(
+      path.join(report.folder, 'upload', 'Figure1.tif'),
+      makeTiff({ width: 900, height: 900, photometric: 2, samples: 3, xres: [600, 1], unit: 2 }),
+    );
+    const checked = await checkSubmissionCopy(root, {
+      profile: 'tiff-journal',
+      folder: report.folder,
+    });
+    expect(checked.figures.map((f) => [f.file, f.inTex, f.status])).toEqual([
+      ['upload/Figure1.tif', 'Figure1.png', 'pass'],
+      ['upload/Figure2.png', 'Figure2.png', 'fail'],
+    ]);
+    expect(checked.figureSummary).toEqual({ pass: 1, fail: 1, unknown: 0 });
+    expect(checked.proof.status).toBe('same');
+  });
+
+  it('warns that TeX cannot include TIFF when such a profile keeps its figures in the .tex', async () => {
+    const root = copyFixture(BASIC_PAPER);
+    initProject(root);
+    setSubmissionProfiles(root, [
+      {
+        name: 'tiff-in-tex',
+        singleTex: true,
+        bibliography: 'keep',
+        figures: { types: ['tif'], minDpi: 0, color: 'any', naming: 'Figure{n}' },
+      },
+    ]);
+    const report = await exportSubmission(root, { profile: 'tiff-in-tex' });
+    expect(report.warnings).toEqual([expect.stringMatching(/cannot include TIFF.*"separate"/)]);
   });
 });

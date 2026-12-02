@@ -1442,7 +1442,13 @@ describe('PalimTeX: Export Submission Copy…', () => {
     name: 'Journal-C',
     singleTex: false,
     bibliography: 'bib' as const,
-    figures: { types: ['tif'], minDpi: 600, color: 'cmyk' as const, naming: 'Fig{n}' },
+    figures: {
+      types: ['tif'],
+      minDpi: 600,
+      color: 'cmyk' as const,
+      naming: 'Fig{n}',
+      placement: 'separate' as const,
+    },
   };
   function twoDocuments(): string {
     const root = makeWorkspace();
@@ -1462,15 +1468,16 @@ describe('PalimTeX: Export Submission Copy…', () => {
   const report = (root: string): SubmissionReport => ({
     profile: journal,
     rootTex: 'supp/supplement.tex',
-    folder: path.join(root, 'submission', 'Journal-C-2026-12-01'),
+    folder: path.join(root, 'submission', 'Journal-C-2026-12-01', 'supplement'),
     mainFile: 'supplement.tex',
-    files: ['Fig1.tif', 'supplement.bib', 'supplement.tex'],
+    files: ['Fig1.png', 'supplement.bib', 'supplement.tex', 'upload/Fig1.png'],
     figures: [
       {
         n: 1,
-        file: 'Fig1.tif',
-        source: 'supp/curve.tif',
-        type: 'tif',
+        file: 'upload/Fig1.png',
+        inTex: 'Fig1.png',
+        source: 'supp/curve.png',
+        type: 'png',
         vector: false,
         width: 60,
         height: 60,
@@ -1478,7 +1485,7 @@ describe('PalimTeX: Export Submission Copy…', () => {
         color: 'rgb',
         status: 'fail',
         checks: [
-          { check: 'type', status: 'pass', required: 'tif', found: 'tif' },
+          { check: 'type', status: 'fail', required: 'tif', found: 'png' },
           {
             check: 'dpi',
             status: 'fail',
@@ -1486,7 +1493,7 @@ describe('PalimTeX: Export Submission Copy…', () => {
             found: '150 dpi (60 × 60 px)',
           },
           { check: 'color', status: 'fail', required: 'cmyk', found: 'rgb' },
-          { check: 'name', status: 'pass', required: 'Fig1.*', found: 'Fig1.tif' },
+          { check: 'name', status: 'pass', required: 'Fig1.*', found: 'Fig1.png' },
         ],
       },
     ],
@@ -1545,15 +1552,15 @@ describe('PalimTeX: Export Submission Copy…', () => {
       true,
     );
     const lines = vscodeState.outputLines.join('\n');
-    expect(lines).toContain('Fig1.tif (from supp/curve.tif): fail');
+    expect(lines).toContain('upload/Fig1.png (in the .tex: Fig1.png, from supp/curve.png): fail');
     expect(lines).toContain('dpi: fail, needs at least 600 dpi, found 150 dpi (60 × 60 px)');
     expect(lines).toContain('Proof: same');
     expect(vscodeState.infos.at(-1)).toBe(
-      'PalimTeX: Exported supp/supplement.tex to submission/Journal-C-2026-12-01. Figures: 1 fail. Proof: the copy’s PDF has the Original’s 1 page and words. Details in the PalimTeX output.',
+      'PalimTeX: Exported supp/supplement.tex to submission/Journal-C-2026-12-01/supplement. Figures: 1 fail (the venue’s files in upload/). Proof: the copy’s PDF has the Original’s 1 page and words. Details in the PalimTeX output.',
     );
     expect(vscodeState.executedWith.at(-1)).toEqual({
       id: 'revealFileInOS',
-      args: [path.join(root, 'submission', 'Journal-C-2026-12-01')],
+      args: [path.join(root, 'submission', 'Journal-C-2026-12-01', 'supplement')],
     });
   });
 

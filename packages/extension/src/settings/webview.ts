@@ -29,6 +29,10 @@ const BIBLIOGRAPHY_OPTIONS: Array<[SubmissionProfile['bibliography'], string]> =
   ['bib', 'One .bib with the cited entries'],
   ['keep', 'The .bib files as they are'],
 ];
+const PLACEMENT_OPTIONS: Array<[SubmissionProfile['figures']['placement'], string]> = [
+  ['in-tex', 'In the .tex'],
+  ['separate', 'Apart: compilable ones in the .tex, the venue’s files in upload/'],
+];
 const COLOR_OPTIONS: Array<[SubmissionProfile['figures']['color'], string]> = [
   ['any', 'Any'],
   ['rgb', 'RGB'],
@@ -451,6 +455,14 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
             profile.figures.color = value;
             save();
           }),
+        ),
+        field(
+          'Figure placement',
+          select(PLACEMENT_OPTIONS, profile.figures.placement, 'Figure placement', (value) => {
+            profile.figures.placement = value;
+            save();
+          }),
+          'Apart for formats TeX cannot include (TIFF): the copy still compiles, and the files to upload are checked.',
         ),
         field(
           'Figure names',

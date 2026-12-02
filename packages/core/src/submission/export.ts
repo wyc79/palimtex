@@ -40,8 +40,11 @@ import {
   type SubmissionBibliography,
   type SubmissionProfile,
   SubmissionError,
+  UPLOAD_FOLDER,
   figureStem,
   findSubmissionProfile,
+  normalizeFigureType,
+  submissionProfileWarnings,
 } from './profiles.js';
 import { transformTexTree } from './tex.js';
 
@@ -96,6 +99,8 @@ export type SubmissionFigure = FigureInfo & {
   file: string;
   /** The project file it was copied from (an export), project-relative. */
   source?: string;
+  /** Figures placed apart: the file the copy's .tex includes (`file` is the venue's, in upload/). */
+  inTex?: string;
   status: FigureCheckStatus;
   checks: FigureCheck[];
 };
@@ -283,22 +288,57 @@ function documentOf(root: string, rootTex?: string): string {
   return document;
 }
 
-/** `submission/<profile>-<date>` (or `outDir`), else the next free `-2`, `-3`, …: never an existing folder. */
+/** A path with links resolved as far as it exists (the rest appended), to compare folders. */
+function realPath(target: string): string {
+  let existing = target;
+  while (!fs.existsSync(existing) && path.dirname(existing) !== existing) {
+    existing = path.dirname(existing);
+  }
+  return path.join(fs.realpathSync(existing), path.relative(existing, target));
+}
+
+const SUBMISSION_FOLDERS = ['submission', 'submissions'];
+
+/**
+ * `outDir`, checked: outside the project, or inside it only in `submission/` or `submissions/`.
+ * Anywhere else in the project the root scan would offer the copy's `.tex` as a document, and
+ * builds would copy it.
+ */
+function checkOutDir(root: string, outDir: string): string {
+  const target = path.resolve(root, outDir);
+  const realRoot = fs.realpathSync(root);
+  const real = realPath(target);
+  const inSubmission = SUBMISSION_FOLDERS.some((name) =>
+    isContained(path.join(realRoot, name), real),
+  );
+  if (isContained(realRoot, real) && !inSubmission) {
+    throw new SubmissionError(
+      'OUT_IN_PROJECT',
+      `${target} is inside the project, where its .tex would be offered as a document and builds would copy it: write the copy under submission/ (e.g. --out submission/<name>) or outside the project.`,
+    );
+  }
+  return target;
+}
+
+/**
+ * Where the copy goes: `outDir` (checked), else `submission/<profile>-<date>/`, with a folder per
+ * document (`<base name>/`) when the project has several, so one venue's day holds the main text
+ * and the supplement side by side. The folder written is always new: when it exists the next free
+ * name (`-2`, `-3`, …) is taken.
+ */
 function allocateFolder(
   root: string,
   profile: string,
+  document: string,
   outDir: string | undefined,
   now: Date,
 ): string {
+  const day = path.join(root, 'submission', `${profile}-${localDateKey(now)}`);
   const base = outDir
-    ? path.resolve(root, outDir)
-    : path.join(root, 'submission', `${profile}-${localDateKey(now)}`);
-  if (isContained(path.join(root, 'palimtex'), base)) {
-    throw new SubmissionError(
-      'OUT_IN_STORE',
-      `${base} is inside PalimTeX's own folder: choose another.`,
-    );
-  }
+    ? checkOutDir(root, outDir)
+    : listProjectRoots(root).length > 1
+      ? path.join(day, path.posix.basename(document).replace(/\.tex$/i, ''))
+      : day;
   fs.mkdirSync(path.dirname(base), { recursive: true });
   for (let n = 1; ; n++) {
     const candidate = n === 1 ? base : `${base}-${n}`;
@@ -485,7 +525,11 @@ function writeCopy(
 
   for (const [rel, text] of tree.files) write(rel, text);
   for (const [source, name] of figureNames) {
-    write(name, fs.readFileSync(fromSource(source)));
+    const bytes = fs.readFileSync(fromSource(source));
+    write(name, bytes);
+    // Placed apart, the venue's files start as the project's: the check judges them, the agent
+    // replaces them natively.
+    if (profile.figures.placement === 'separate') write(`${UPLOAD_FOLDER}/${name}`, bytes);
     sources.set(name, projectRel(source));
   }
 
@@ -602,23 +646,68 @@ async function checkCopy(ctx: {
     },
   });
   const naming = profile.figures.naming;
-  const figures: SubmissionFigure[] = [...order].map(([file, n]) => {
-    const info = readFigureInfo(fs.readFileSync(path.join(folder, file)));
+  // Placed apart, the venue's file for a figure is the one in upload/ named like the file the
+  // .tex includes (any extension; one of an accepted type first): that is the one checked.
+  const separate = profile.figures.placement === 'separate';
+  const uploads = separate ? filesUnder(path.join(folder, UPLOAD_FOLDER)) : [];
+  const accepted = profile.figures.types.map(normalizeFigureType);
+  const usedUploads = new Set<string>();
+  const stemOf = (rel: string) => path.posix.basename(rel).replace(/\.[^.]+$/, '');
+  const figures: SubmissionFigure[] = [...order].map(([inTex, n]) => {
     const expected = naming.includes('{name}') ? undefined : figureStem(naming, n, '');
-    const source = ctx.sources?.get(file);
+    const source = ctx.sources?.get(inTex);
+    const common = { n, ...(source ? { source } : {}) };
+    if (!separate) {
+      const info = readFigureInfo(fs.readFileSync(path.join(folder, inTex)));
+      return {
+        ...common,
+        file: inTex,
+        ...info,
+        ...checkFigure(info, inTex, profile.figures, expected),
+      };
+    }
+    const candidates = uploads.filter((rel) => !rel.includes('/') && stemOf(rel) === stemOf(inTex));
+    const chosen =
+      candidates.find((rel) => accepted.includes(normalizeFigureType(path.posix.extname(rel)))) ??
+      candidates[0];
+    if (!chosen) {
+      return {
+        ...common,
+        file: `${UPLOAD_FOLDER}/${stemOf(inTex)}`,
+        inTex,
+        type: 'unknown',
+        vector: false,
+        color: 'unknown',
+        status: 'fail',
+        checks: [
+          {
+            check: 'type',
+            status: 'fail',
+            required: accepted.join(', '),
+            found: `no ${stemOf(inTex)}.* in ${UPLOAD_FOLDER}/`,
+          },
+        ],
+      };
+    }
+    usedUploads.add(chosen);
+    const info = readFigureInfo(fs.readFileSync(path.join(folder, UPLOAD_FOLDER, chosen)));
     return {
-      n,
-      file,
-      ...(source ? { source } : {}),
+      ...common,
+      file: `${UPLOAD_FOLDER}/${chosen}`,
+      inTex,
       ...info,
-      ...checkFigure(info, file, profile.figures, expected),
+      ...checkFigure(info, chosen, profile.figures, expected),
     };
   });
   const figureSummary = { pass: 0, fail: 0, unknown: 0 };
   for (const figure of figures) figureSummary[figure.status] += 1;
   const base = mainFile.replace(/\.tex$/i, '');
+  const named = new Set([
+    ...order.keys(),
+    ...[...usedUploads].map((rel) => `${UPLOAD_FOLDER}/${rel}`),
+  ]);
   const otherImages = filesUnder(folder).filter(
-    (rel) => IMAGE_FILE_RE.test(rel) && !order.has(rel) && !rel.startsWith(`${base}_redline`),
+    (rel) => IMAGE_FILE_RE.test(rel) && !named.has(rel) && !rel.startsWith(`${base}_redline`),
   );
 
   // The proof: the copy compiled from a clean scratch copy.
@@ -711,6 +800,7 @@ export async function exportSubmission(
   const root = path.resolve(projectRoot);
   const profile = findSubmissionProfile(root, opts.profile);
   const document = documentOf(root, opts.rootTex);
+  if (opts.outDir) checkOutDir(root, opts.outDir);
   const against = opts.redlineAgainst
     ? resolveRedlineAgainst(root, document, opts.redlineAgainst, { cwd: opts.cwd ?? root })
     : undefined;
@@ -720,7 +810,7 @@ export async function exportSubmission(
   const jobDir = createBuildJobDir(root);
   let folder: string | undefined;
   try {
-    folder = allocateFolder(root, profile.name, opts.outDir, opts.now ?? new Date());
+    folder = allocateFolder(root, profile.name, document, opts.outDir, opts.now ?? new Date());
     progress({ step: 'preparing' });
     const prepared = await runRenderStepsAsync(
       prepareSource(original, jobDir, profile, [...renderOutputDirs(root), folder], (rel) =>
@@ -785,7 +875,11 @@ export async function exportSubmission(
       bibliography: written.bibliography,
       ...checked,
       ...(redline ? { redline } : {}),
-      warnings: [...(original.warning ? [original.warning] : []), ...written.warnings],
+      warnings: [
+        ...submissionProfileWarnings(profile),
+        ...(original.warning ? [original.warning] : []),
+        ...written.warnings,
+      ],
     };
   } catch (error) {
     // An export that did not finish leaves no folder behind.
@@ -860,7 +954,10 @@ export async function checkSubmissionCopy(
       folder,
       mainFile,
       ...checked,
-      warnings: original.warning ? [original.warning] : [],
+      warnings: [
+        ...submissionProfileWarnings(profile),
+        ...(original.warning ? [original.warning] : []),
+      ],
     };
   } catch (error) {
     if (isBuildCancelled(error)) throw cancelled();

@@ -6,17 +6,17 @@ depends: Node built-ins and sibling core modules (events, project, latex, pdf fo
 
 ## Owns / does not own
 
-Owns the `submission.profiles` part of palimtex/config.json and everything `palimtex export` (and its `--check`) does: the copy in `submission/<profile>-<YYYY-MM-DD>/` (or a given folder), its report, and the checks of a copy.
+Owns the `submission.profiles` part of palimtex/config.json and everything `palimtex export` (and its `--check`) does: the copy in `submission/<profile>-<YYYY-MM-DD>/` (a `<document>/` folder in it per document when the project has several; or a given folder outside the project or in submission/), its report, and the checks of a copy.
 Compiling is `../verify/` (the Original render, latexmk runs, the Redline against an earlier version); comparing two PDFs is `../pdf/compare.ts`; the include and bibliography parsers are `../project/` and `../latex/`. The CLI command, the VS Code command and the Settings page only call these. Converting figures is nobody's job here: the profile records, the export checks and reports, the agent fixes figures natively (the palimtex-review skill).
 
 ## What is where
 
 - `index.ts`: re-exports this folder for the core entry
-- `profiles.ts`: the profile type (one .tex, bibliography `bbl`/`bib`/`keep`, figure types, minimum dpi, colour mode, naming with `{n}` and `{name}`), the default profile, reading, checking and saving profiles, names from the scheme; `SubmissionProfile`, `DEFAULT_SUBMISSION_PROFILE`, `submissionProfiles`, `newSubmissionProfile`, `checkSubmissionProfiles`, `setSubmissionProfiles` (under the build-publish lock), `findSubmissionProfile`, `normalizeFigureType`, `figureStem`, `SubmissionError`
+- `profiles.ts`: the profile type (one .tex, bibliography `bbl`/`bib`/`keep`, figure types, minimum dpi, colour mode, naming with `{n}` and `{name}`, placement `in-tex` or `separate`: the venue's files apart in the copy's upload folder), the default profile, reading, checking and saving profiles, names from the scheme, what cannot work as asked (TIFF in the .tex); `SubmissionProfile`, `DEFAULT_SUBMISSION_PROFILE`, `UPLOAD_FOLDER`, `submissionProfileWarnings`, `submissionProfiles`, `newSubmissionProfile`, `checkSubmissionProfiles`, `setSubmissionProfiles` (under the build-publish lock), `findSubmissionProfile`, `normalizeFigureType`, `figureStem`, `SubmissionError`
 - `figures.ts`: a figure's type, pixel size, stored dpi and colour mode from its own bytes (PNG, JPEG with JFIF and Exif, TIFF, GIF, BMP; PDF, EPS and SVG are vector) and the check against a profile (`unknown` when the file does not state a value); `readFigureInfo`, `checkFigure`, `FigureInfo`, `FigureCheck`
 - `tex.ts`: a document's .tex files as a copy writes them: `\input`, `\include`, `\subfile` and `\import` put in place the way TeX reads them (or each file kept), figures and bibliography commands offered in document order; `transformTexTree`
 - `bibliography.ts`: cited keys from .aux (BibTeX) or .bcf (biblatex), one .bib of the cited entries as written (with `@string`, `@preamble` and cross-referenced entries); `citedKeysFromAux`, `citedKeysFromBcf`, `citedBibliography`
-- `export.ts`: the pipeline: the Original PDF built (`renderPdfAsync`), the document's folder copied to a build scratch folder with a draft TeX pass and BibTeX there, the copy written (only the figures the build read, renamed; the classes and other files it read), its figures checked, the copy compiled in the scratch folder and compared with the Original PDF, the Redline against an earlier version copied in; `exportSubmission`, `checkSubmissionCopy` (the same checks on a copy as it is), `SubmissionReport`, `SubmissionProgress`
+- `export.ts`: the pipeline: the Original PDF built (`renderPdfAsync`), the document's folder copied to a build scratch folder with a draft TeX pass and BibTeX there, the copy written in a new folder (only the figures the build read, renamed, and placed apart also into the upload folder; the classes and other files it read), its figures checked (placed apart: the upload folder's file named like each one the .tex includes), the copy compiled in the scratch folder and compared with the Original PDF, the Redline against an earlier version copied in; `exportSubmission`, `checkSubmissionCopy` (the same checks on a copy as it is), `SubmissionReport`, `SubmissionProgress`
 
 ## Depends on / used by
 
@@ -28,7 +28,7 @@ Built with the core. Tests: `../../test/submission.test.ts` (profiles, reading a
 
 ## Rules when changing here
 
-- Never write outside the copy's folder and the build scratch folder; never write a project file. An existing folder is never reused (next free name); an export that fails or is cancelled removes its folder.
+- Never write outside the copy's folder and the build scratch folder; never write a project file; refuse an `--out` inside the project but outside submission/ (its .tex would become a document). An existing folder is never reused (next free name); an export that fails or is cancelled removes its folder.
 - Never convert or resample a figure. A value a file does not state is `unknown`, never a pass; never claim a match the proof did not measure (`pages-only` without `pdftotext`).
 - The proof compares words per page read in content stream order (`pdftotext -raw`): reading order changes with layout.
 - `pdftotext` is optional and found on PATH (with TeX's PATH); `pdf-lib` stays in `../pdf/`.

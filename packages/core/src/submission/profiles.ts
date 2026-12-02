@@ -13,6 +13,16 @@ export type SubmissionBibliography = 'bbl' | 'bib' | 'keep';
 /** The colour mode a venue asks for in raster figures. */
 export type SubmissionColor = 'rgb' | 'cmyk' | 'any';
 
+/**
+ * Where a copy's figures go: `in-tex`, the files the `.tex` includes are the venue's; `separate`,
+ * the `.tex` keeps compilable figures and the venue's files (e.g. TIFF, which TeX cannot include)
+ * go in the copy's `upload/` folder, named alike.
+ */
+export type SubmissionFigurePlacement = 'in-tex' | 'separate';
+
+/** The folder of a copy holding the venue's figure files when they are placed apart. */
+export const UPLOAD_FOLDER = 'upload';
+
 export interface SubmissionFigureRules {
   /** Accepted file types: lower-case extensions without the dot (`jpeg` is `jpg`, `tiff` is `tif`). */
   types: string[];
@@ -24,6 +34,7 @@ export interface SubmissionFigureRules {
    * its own name (e.g. `Figure{n}`, `Fig{n}_{name}`).
    */
   naming: string;
+  placement: SubmissionFigurePlacement;
 }
 
 /** One venue's requirements, recorded in the project config (`submission.profiles`). */
@@ -53,7 +64,13 @@ export const DEFAULT_SUBMISSION_PROFILE: SubmissionProfile = {
   name: 'default',
   singleTex: true,
   bibliography: 'bbl',
-  figures: { types: ['pdf', 'eps', 'png', 'jpg'], minDpi: 300, color: 'any', naming: 'Figure{n}' },
+  figures: {
+    types: ['pdf', 'eps', 'png', 'jpg'],
+    minDpi: 300,
+    color: 'any',
+    naming: 'Figure{n}',
+    placement: 'in-tex',
+  },
 };
 
 const PROFILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/;
@@ -67,8 +84,16 @@ export function normalizeFigureType(value: string): string {
   return TYPE_ALIASES[bare] ?? bare;
 }
 
+/** A profile's copy; one recorded before figure placement existed puts its figures in the .tex. */
 function copyProfile(profile: SubmissionProfile): SubmissionProfile {
-  return { ...profile, figures: { ...profile.figures, types: [...profile.figures.types] } };
+  return {
+    ...profile,
+    figures: {
+      ...profile.figures,
+      types: [...profile.figures.types],
+      placement: profile.figures.placement ?? 'in-tex',
+    },
+  };
 }
 
 /** The project's submission profiles; the default one while it records none. */
@@ -131,12 +156,26 @@ function checkProfile(value: unknown): SubmissionProfile {
       `Profile "${name}": figure names need {n} (the figure's number) or {name} (its own name), with letters, digits, dots, hyphens or underscores around them, e.g. Figure{n}.`,
     );
   }
+  const placement = figures?.placement ?? 'in-tex';
+  if (placement !== 'in-tex' && placement !== 'separate') {
+    throw invalid(`Profile "${name}": figure placement must be in-tex or separate.`);
+  }
   return {
     name,
     singleTex: profile.singleTex,
     bibliography: profile.bibliography as SubmissionBibliography,
-    figures: { types, minDpi, color: figures!.color as SubmissionColor, naming },
+    figures: { types, minDpi, color: figures!.color as SubmissionColor, naming, placement },
   };
+}
+
+/** What a profile asks for that cannot work as asked, said in every export's report. */
+export function submissionProfileWarnings(profile: SubmissionProfile): string[] {
+  const tiff = profile.figures.types.map(normalizeFigureType).includes('tif');
+  return tiff && profile.figures.placement !== 'separate'
+    ? [
+        `TeX engines cannot include TIFF figures, so a copy with TIFF figures in its .tex does not compile: set the figure placement to "separate" (the .tex keeps compilable figures; the TIFF files go in ${UPLOAD_FOLDER}/).`,
+      ]
+    : [];
 }
 
 /** Profiles checked for saving: each one valid, names unique (ignoring case, like folders). */
