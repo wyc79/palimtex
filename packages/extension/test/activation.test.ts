@@ -848,6 +848,81 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
     ).toBeGreaterThanOrEqual(4);
   });
 
+  it("edits a suggestion's text and explanation from its card through core (KF D6)", async () => {
+    const { root, main } = sidebarProject();
+    const views = await openViews(root, main);
+    const at = main.text.indexOf('invented');
+    const {
+      revisions: [rev],
+    } = proposeRevisions(
+      root,
+      { kind: 'agent', name: 'helper-agent' },
+      {
+        batchName: 'Wording',
+        revisions: [
+          {
+            sourceOps: [makeOp(main.text, 'main.tex', at, at + 8, 'made-up', 'replace')],
+            explanation: 'Plainer',
+          },
+        ],
+      },
+    );
+    await views.sidebar.send({
+      type: 'revision.amend',
+      revisionId: rev!.revisionId,
+      replacement: 'imagined',
+      explanation: 'Plainer still',
+    });
+    const state = readCurrentState(root);
+    expect(state.revisions.get(rev!.revisionId)!.status).toBe('superseded');
+    const amended = [...state.revisions.values()].filter((r) => r.status === 'pending');
+    expect(amended).toHaveLength(1);
+    expect(amended[0]).toMatchObject({
+      explanation: 'Plainer still',
+      sourceOps: [expect.objectContaining({ from: at, to: at + 8, replacement: 'imagined' })],
+    });
+    // Nothing was written to the file: it is still a suggestion.
+    expect(fs.readFileSync(path.join(root, 'main.tex'), 'utf8')).toContain('invented');
+    expect(views.sidebar.posted.filter((msg) => msg.type === 'sidebar.error')).toEqual([]);
+    // Document View shows the amended suggestion at once.
+    expect(views.doc.posted.at(-1)).toMatchObject({ type: 'state.update' });
+  });
+
+  it("accepting from a card or Accept all saves the suggestion's unsaved file first, as Document View's cards did (KF D6)", async () => {
+    const { root, main } = sidebarProject();
+    const views = await openViews(root, main);
+    const propose = (find: string, replacement: string) => {
+      const text = fs.readFileSync(path.join(root, 'main.tex'), 'utf8');
+      const at = text.indexOf(find);
+      return proposeRevisions(
+        root,
+        { kind: 'agent', name: 'helper-agent' },
+        {
+          batchName: find,
+          revisions: [
+            {
+              sourceOps: [makeOp(text, 'main.tex', at, at + find.length, replacement, 'replace')],
+              explanation: find,
+            },
+          ],
+        },
+      ).revisions[0]!.revisionId;
+    };
+    const one = propose('invented', 'made-up');
+    editUnsaved(main, `${fs.readFileSync(path.join(root, 'main.tex'), 'utf8')}% unsaved note 1\n`);
+    await views.sidebar.send({ type: 'revision.accept', revisionIds: [one] });
+    expect(readCurrentState(root).revisions.get(one)!.status).toBe('accepted');
+    expect(main.saves).toBe(1);
+
+    const two = propose('review', 'read');
+    editUnsaved(main, `${fs.readFileSync(path.join(root, 'main.tex'), 'utf8')}% unsaved note 2\n`);
+    vscodeState.prompts.length = 0;
+    await views.sidebar.send({ type: 'bulk', action: 'acceptSuggestions', ids: [two] });
+    expect(main.saves).toBe(2);
+    expect(fs.readFileSync(path.join(root, 'main.tex'), 'utf8')).toContain('% unsaved note 2');
+    expect(views.sidebar.posted.filter((msg) => msg.type === 'sidebar.error')).toEqual([]);
+  });
+
   it('starts dictation from a reply or edit box without asking to set up the project', async () => {
     const root = makeWorkspace();
     let gateCalls = 0;

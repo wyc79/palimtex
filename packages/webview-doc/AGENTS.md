@@ -20,11 +20,11 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 - `src/suggesting.ts`: Suggesting mode, coalescing typing into pending revisions (core rechecks them after direct edits); `SuggestingController`
 - `src/track-changes.ts`: inline Track Changes with pending insert/delete marks, hydrating revisions into the doc and syncing edits back; `rewriteSuggestingTransaction`, `hydrateInlineRevisionsIntoDoc`, `extractTrackedRuns`, `planSuggestingSync`
 - `src/structural-decorations.ts`: decorations for suggestions and comments (redline, structural badges, figure/equation suggestions, highlights, to-do margin markers; the clean view shows only what the Proposed PDF compiles); `buildSuggestionDecorations`, `isDisplayEquationLatex`, `isFigureLatex`
-- `src/popover.ts`: selection to source-range mapping both ways, comment/replace popover actions, revision card models; `resolveSelectionToSourceRange`, `resolveSourceRangeToPmRange`, `buildCommentAction`, `buildDeterministicReplaceAction`, `buildRevisionCards`
+- `src/popover.ts`: selection to source-range mapping both ways, comment/replace popover actions, revision card models (the review sidebar's suggestion groups and conflicts); `resolveSelectionToSourceRange`, `resolveSourceRangeToPmRange`, `buildCommentAction`, `buildDeterministicReplaceAction`, `buildRevisionCards`
 - `src/preview.ts`: pure LaTeX preview helpers (balanced args, KaTeX cleanup, tables, caption ranges, macro expansion; `\includegraphics`, comments and brace scanning come from core); `extractBalancedCommandArg`, `prepareKatexLatex`, `parseLatexTable`, `expandPreviewMacros`
 - `src/inline-views.ts`: KaTeX and chip node views for inline atoms, rich snippet rendering; `createInlineAtomNodeViews`, `renderKatexPrepared`, `renderRichLatexSnippet`
 - `src/figures.ts`: figure environment LaTeX and validated insert/update ops; `buildFigureLatex`, `makeInsertFigureOp`, `makeUpdateFigureOp`, `normalizeFigureIncludePath`
-- `src/snippet-editor.ts`: single-region rich editor with raw LaTeX fallback (used by the PDF View replace box); `createDocSnippetEditor`, `canEditSnippetAsRichDoc`, `computeSnippetLatexFromDoc`, `computeMinimalSnippetDiff`
+- `src/snippet-editor.ts`: single-region rich editor with raw LaTeX fallback (used by the PDF View replace box and the sidebar's suggestion Edit box); `createDocSnippetEditor`, `canEditSnippetAsRichDoc`, `computeSnippetLatexFromDoc`, `computeMinimalSnippetDiff`
 - `src/command-catalog.ts`: catalogue of insertable LaTeX commands and context filtering; `LATEX_COMMAND_CATALOG`, `filterLatexCommands`
 - `src/command-composition.ts`: backslash command pre-edit state machine and ProseMirror plugin (no doc change until confirmed); `CommandCompositionController`, `createCommandCompositionPlugin`
 - `src/parameter-picker.ts`: shared citation/reference parameter picker popup; `createParameterPicker`
@@ -42,7 +42,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 ## Depends on / used by
 
 Imports core types from @palimtex/core and runtime code from @palimtex/core/browser, plus prosemirror-* and katex. Never imports vscode or the extension.
-Used by packages/extension (bundles the browser entry; the host imports the protocol types and figure op helpers), packages/webview-pdf (snippet editor) and the Document View pages in scripts/webview-scenarios.
+Used by packages/extension (bundles the browser entry; the host imports the protocol types, figure op helpers and revision cards; the sidebar the snippet editor), packages/webview-pdf (snippet editor) and the Document View pages in scripts/webview-scenarios.
 
 ## Build and test
 

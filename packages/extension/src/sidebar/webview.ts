@@ -1,4 +1,6 @@
+import 'katex/dist/katex.min.css';
 import './styles.css';
+import { type DocSnippetEditor, createDocSnippetEditor } from '@palimtex/webview-doc';
 import type {
   BulkReviewAction,
   SidebarCardRef,
@@ -6,6 +8,7 @@ import type {
   SidebarCommentSurface,
   SidebarFilter,
   SidebarHostToWebviewMessage,
+  SidebarRevisionItem,
   SidebarSnapshot,
   SidebarWebviewToHostMessage,
 } from './protocol.js';
@@ -47,6 +50,16 @@ interface OpenEditor {
 }
 const editorKey = (e: Pick<OpenEditor, 'mode' | 'card'>) => `${e.mode}:${e.card}`;
 
+/**
+ * The open Edit box on a suggestion card (Document View's rail had it): a rich editor of the text
+ * the suggestion puts in, with Raw LaTeX, and its explanation. Kept across re-renders.
+ */
+interface AmendBox {
+  revisionId: string;
+  element: HTMLElement;
+  editor: DocSnippetEditor;
+}
+
 export function mountSidebarWebview(mountEl: HTMLElement): void {
   const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : undefined;
   let snapshot: SidebarSnapshot | null = null;
@@ -65,6 +78,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   let focusEditorKey: string | null = null;
   /** A reveal that arrived before the first snapshot. */
   let pendingReveal: SidebarCardRef | null = null;
+  let amendBox: AmendBox | null = null;
+  /** Focus the Edit box once it is on screen (just opened). */
+  let focusAmend = false;
 
   const root = document.createElement('div');
   root.className = 'ptx-sb';
@@ -428,6 +444,216 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     return card;
   }
 
+  function closeAmend(): void {
+    amendBox?.editor.destroy();
+    amendBox = null;
+    render();
+  }
+
+  /** Edit on a suggestion card: its text in a rich editor (or raw LaTeX) and its explanation. */
+  function openAmend(rev: SidebarRevisionItem): void {
+    amendBox?.editor.destroy();
+    const element = document.createElement('div');
+    element.className = 'ptx-sb-amend';
+    const head = document.createElement('div');
+    head.className = 'ptx-sb-card-head';
+    const title = document.createElement('strong');
+    title.textContent = `Amend ${rev.revisionId}`;
+    const modeBtn = document.createElement('button');
+    head.append(title, modeBtn);
+    const editorHost = document.createElement('div');
+    const explanation = document.createElement('input');
+    explanation.className = 'ptx-sb-amend-explanation';
+    explanation.placeholder = 'Amendment explanation...';
+    explanation.value = rev.explanation;
+    const actions = document.createElement('div');
+    actions.className = 'ptx-sb-actions';
+    const save = document.createElement('button');
+    save.className = 'primary';
+    save.textContent = 'Save Amendment';
+    save.disabled = true;
+    const cancel = document.createElement('button');
+    cancel.textContent = 'Cancel';
+    actions.append(save, cancel);
+    element.append(head, editorHost, explanation, actions);
+
+    const changedExplanation = () => explanation.value.trim() !== rev.explanation.trim();
+    const submit = () => {
+      const { latex, changed } = editor.getValue();
+      if (!changed && !changedExplanation()) return;
+      post({
+        type: 'revision.amend',
+        revisionId: rev.revisionId,
+        replacement: latex,
+        explanation: explanation.value.trim() || rev.explanation,
+      });
+      closeAmend();
+    };
+    const editor = createDocSnippetEditor(editorHost, {
+      onChange: (_latex, changed) => {
+        save.disabled = !changed && !changedExplanation();
+      },
+      onSubmit: submit,
+    });
+    const showMode = (state: { mode: 'doc' | 'raw'; canUseDoc: boolean }) => {
+      modeBtn.style.display = state.canUseDoc ? '' : 'none';
+      modeBtn.textContent = state.mode === 'doc' ? 'Raw LaTeX' : 'Doc View';
+    };
+    showMode(editor.load(rev.editableText ?? '', rev.relPath ?? ''));
+    modeBtn.addEventListener('click', () => {
+      showMode(editor.toggleMode());
+      editor.focus();
+    });
+    explanation.addEventListener('input', () => {
+      save.disabled = !editor.getValue().changed && !changedExplanation();
+    });
+    explanation.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+        ev.preventDefault();
+        submit();
+      }
+    });
+    save.addEventListener('click', submit);
+    cancel.addEventListener('click', closeAmend);
+    element.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        closeAmend();
+      }
+    });
+    amendBox = { revisionId: rev.revisionId, element, editor };
+    focusAmend = true;
+  }
+
+  /**
+   * A pending suggestion's card: what it changes and why, Accept and Reject (for its whole group
+   * when it is accepted with others), Edit, and where to see it.
+   */
+  function renderRevisionCard(rev: SidebarRevisionItem): HTMLElement {
+    const revKey: CardKey = `revision:${rev.revisionId}`;
+    const rBox = document.createElement('div');
+    const conflicting = rev.status === 'conflicting' || Boolean(rev.conflictReasons?.length);
+    rBox.className = `ptx-sb-card${conflicting ? ' conflict' : ''}${activeCard === revKey ? ' active' : ''}`;
+    rBox.dataset.revisionId = rev.revisionId;
+    if (rev.relPath) {
+      // Clicking the card (not its controls) shows the suggestion in Document View.
+      rBox.title = 'Click to show it in Document View';
+      rBox.addEventListener('click', (ev) => {
+        if ((ev.target as HTMLElement).closest('button, input, select, textarea, .ptx-sb-amend')) {
+          return;
+        }
+        markActive(revKey);
+        post({
+          type: 'reveal.doc',
+          relPath: rev.relPath!,
+          from: rev.from,
+          to: rev.to,
+          revisionId: rev.revisionId,
+        });
+      });
+    }
+    const rHead = document.createElement('div');
+    rHead.className = 'ptx-sb-card-head';
+    const rId = document.createElement('strong');
+    rId.textContent = `${rev.revisionId} (${rev.status})`;
+    const rPill = document.createElement('span');
+    rPill.className = `ptx-sb-pill${conflicting ? ' warn' : ''}`;
+    rPill.textContent = rev.relPath ?? 'asset';
+    rHead.append(rId, rPill);
+
+    const rExp = document.createElement('div');
+    rExp.textContent = rev.explanation || 'Pending revision';
+    rBox.append(rHead, rExp);
+
+    if (rev.conflictReasons?.length) {
+      const warn = document.createElement('div');
+      warn.className = 'ptx-sb-conflict';
+      warn.textContent = `Conflict: ${rev.conflictReasons.join('; ')}`;
+      rBox.appendChild(warn);
+    }
+    if (rev.citedHistoryIds.length > 0) {
+      const cited = document.createElement('div');
+      cited.className = 'ptx-sb-meta';
+      cited.textContent = `Cited history: ${rev.citedHistoryIds.join(', ')}`;
+      rBox.appendChild(cited);
+    }
+    if (rev.assetFiles?.length) {
+      const files = document.createElement('div');
+      files.className = 'ptx-sb-meta';
+      files.textContent = `Figure files: ${rev.assetFiles
+        .map((file) => `${file.relPath} (${file.kind === 'import_new' ? 'new' : 'replaced'})`)
+        .join(', ')}${rev.groupId ? ' · accepted together with its group' : ''}`;
+      rBox.appendChild(files);
+    }
+    if (rev.diffPreview) {
+      const pre = document.createElement('pre');
+      pre.className = 'ptx-sb-diff';
+      pre.textContent = rev.diffPreview;
+      rBox.appendChild(pre);
+    }
+    const rActs = document.createElement('div');
+    rActs.className = 'ptx-sb-actions';
+    const group = rev.group ?? [rev.revisionId];
+    const acc = document.createElement('button');
+    acc.className = 'primary';
+    acc.textContent = group.length > 1 ? `Accept group (${group.length})` : 'Accept';
+    acc.addEventListener('click', () => {
+      post({ type: 'revision.accept', revisionIds: group });
+    });
+    const rej = document.createElement('button');
+    rej.textContent = group.length > 1 ? `Reject group (${group.length})` : 'Reject';
+    rej.addEventListener('click', () => {
+      for (const revisionId of group) post({ type: 'revision.reject', revisionId });
+    });
+    rActs.append(acc, rej);
+    const editing = amendBox?.revisionId === rev.revisionId;
+    if (rev.editableText !== undefined) {
+      const editB = document.createElement('button');
+      editB.textContent = editing ? 'Close Edit' : 'Edit';
+      editB.addEventListener('click', () => {
+        if (amendBox?.revisionId === rev.revisionId) {
+          closeAmend();
+        } else {
+          openAmend(rev);
+          render();
+        }
+      });
+      rActs.appendChild(editB);
+    }
+    if (rev.relPath) {
+      const docB = document.createElement('button');
+      docB.textContent = 'Doc';
+      docB.addEventListener('click', () => {
+        post({
+          type: 'reveal.doc',
+          relPath: rev.relPath!,
+          from: rev.from,
+          to: rev.to,
+          revisionId: rev.revisionId,
+        });
+      });
+      const srcB = document.createElement('button');
+      srcB.textContent = 'Source';
+      srcB.addEventListener('click', () => {
+        post({ type: 'jump.source', relPath: rev.relPath!, offset: rev.from });
+      });
+      const pdfB = document.createElement('button');
+      pdfB.textContent = 'PDF';
+      pdfB.addEventListener('click', () => {
+        post({
+          type: 'reveal.pdf',
+          relPath: rev.relPath,
+          offset: rev.from,
+          revisionId: rev.revisionId,
+        });
+      });
+      rActs.append(docB, srcB, pdfB);
+    }
+    rBox.appendChild(rActs);
+    if (editing) rBox.appendChild(amendBox!.element);
+    return rBox;
+  }
+
   /** Mark a card active in place (no re-render, so a click on it still lands). */
   function markActive(key: CardKey): void {
     activeCard = key;
@@ -562,7 +788,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       key = `comment:${ref.id}`;
     }
     activeCard = key;
-    if (ref.edit && ref.kind !== 'revision') {
+    if (ref.edit && ref.kind === 'revision') {
+      const rev = s.pendingBatches
+        .flatMap((b) => b.revisions)
+        .find((r) => r.revisionId === ref.id && r.editableText !== undefined);
+      if (rev && amendBox?.revisionId !== rev.revisionId) openAmend(rev);
+    } else if (ref.edit) {
       openEditor = { mode: 'edit', card: key, commentId: ref.id, pdfNote: Boolean(ref.pdfNote) };
       focusEditorKey = editorKey(openEditor);
     }
@@ -586,6 +817,20 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const typingAt = typingArea
       ? [typingArea.selectionStart, typingArea.selectionEnd, body.scrollTop]
       : undefined;
+    // The Edit box is moved into the rebuilt card, not rebuilt: its editor keeps its state.
+    const amendFocus = amendBox?.element.contains(document.activeElement)
+      ? (document.activeElement as HTMLElement)
+      : null;
+    const amendScroll = body.scrollTop;
+    if (
+      amendBox &&
+      !snapshot.pendingBatches.some((b) =>
+        b.revisions.some((r) => r.revisionId === amendBox!.revisionId),
+      )
+    ) {
+      amendBox.editor.destroy();
+      amendBox = null;
+    }
     if (surfaceFilter === 'highlights' && snapshot.highlights.length === 0) surfaceFilter = 'all';
     if (documentFilter && !snapshot.documents.some((d) => d.path === documentFilter)) {
       documentFilter = '';
@@ -606,7 +851,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       } else {
         area.setSelectionRange(area.value.length, area.value.length);
       }
+    } else if (amendBox && (focusAmend || amendFocus)) {
+      if (amendFocus?.classList.contains('ptx-sb-amend-explanation')) amendFocus.focus();
+      else amendBox.editor.focus();
+      if (!focusAmend) body.scrollTop = amendScroll;
     }
+    focusAmend = false;
   }
 
   function renderBody(snapshot: SidebarSnapshot): void {
@@ -794,92 +1044,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           bMeta.textContent = `${batch.origin} · ${batch.provenance.agentName ?? batch.provenance.author}${batch.provenance.sessionId ? ` · ${batch.provenance.sessionId}` : ''}`;
           bCard.append(bHead, bMeta);
 
-          for (const rev of batch.revisions) {
-            const revKey: CardKey = `revision:${rev.revisionId}`;
-            const rBox = document.createElement('div');
-            rBox.className = `ptx-sb-card${activeCard === revKey ? ' active' : ''}`;
-            rBox.dataset.revisionId = rev.revisionId;
-            const rHead = document.createElement('div');
-            rHead.className = 'ptx-sb-card-head';
-            const rId = document.createElement('strong');
-            rId.textContent = `${rev.revisionId} (${rev.status})`;
-            const rPill = document.createElement('span');
-            rPill.className = `ptx-sb-pill${rev.status === 'conflicting' ? ' warn' : ''}`;
-            rPill.textContent = rev.relPath ?? 'asset';
-            rHead.append(rId, rPill);
-
-            const rExp = document.createElement('div');
-            rExp.textContent = rev.explanation || 'Pending revision';
-            rBox.append(rHead, rExp);
-
-            if (rev.citedHistoryIds.length > 0) {
-              const cited = document.createElement('div');
-              cited.className = 'ptx-sb-meta';
-              cited.textContent = `Cited history: ${rev.citedHistoryIds.join(', ')}`;
-              rBox.appendChild(cited);
-            }
-            if (rev.assetFiles?.length) {
-              const files = document.createElement('div');
-              files.className = 'ptx-sb-meta';
-              files.textContent = `Figure files: ${rev.assetFiles
-                .map(
-                  (file) => `${file.relPath} (${file.kind === 'import_new' ? 'new' : 'replaced'})`,
-                )
-                .join(', ')}${rev.groupId ? ' · accepted together with its group' : ''}`;
-              rBox.appendChild(files);
-            }
-            if (rev.diffPreview) {
-              const pre = document.createElement('pre');
-              pre.className = 'ptx-sb-diff';
-              pre.textContent = rev.diffPreview;
-              rBox.appendChild(pre);
-            }
-            const rActs = document.createElement('div');
-            rActs.className = 'ptx-sb-actions';
-            const acc = document.createElement('button');
-            acc.className = 'primary';
-            acc.textContent = 'Accept';
-            acc.addEventListener('click', () => {
-              post({ type: 'revision.accept', revisionIds: [rev.revisionId] });
-            });
-            const rej = document.createElement('button');
-            rej.textContent = 'Reject';
-            rej.addEventListener('click', () => {
-              post({ type: 'revision.reject', revisionId: rev.revisionId });
-            });
-            rActs.append(acc, rej);
-            if (rev.relPath) {
-              const docB = document.createElement('button');
-              docB.textContent = 'Doc';
-              docB.addEventListener('click', () => {
-                post({
-                  type: 'reveal.doc',
-                  relPath: rev.relPath!,
-                  from: rev.from,
-                  to: rev.to,
-                  revisionId: rev.revisionId,
-                });
-              });
-              const srcB = document.createElement('button');
-              srcB.textContent = 'Source';
-              srcB.addEventListener('click', () => {
-                post({ type: 'jump.source', relPath: rev.relPath!, offset: rev.from });
-              });
-              const pdfB = document.createElement('button');
-              pdfB.textContent = 'PDF';
-              pdfB.addEventListener('click', () => {
-                post({
-                  type: 'reveal.pdf',
-                  relPath: rev.relPath,
-                  offset: rev.from,
-                  revisionId: rev.revisionId,
-                });
-              });
-              rActs.append(docB, srcB, pdfB);
-            }
-            rBox.appendChild(rActs);
-            bCard.appendChild(rBox);
-          }
+          for (const rev of batch.revisions) bCard.appendChild(renderRevisionCard(rev));
           body.appendChild(bCard);
         }
       }

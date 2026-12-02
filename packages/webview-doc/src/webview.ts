@@ -3795,6 +3795,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
             setTimeout(() => match.classList.remove('palimtex-rev-focus'), 1500);
           }
         }
+        // A suggestion card clicked in the sidebar: outline its marks in the text.
+        if (msg.revisionId) focusRevisionInEditor(msg.revisionId);
       }
     } catch (err) {
       showErrorBanner(err);

@@ -147,6 +147,34 @@
       });
 
       scenario(
+        'D6 v4: a suggestion card clicked in the sidebar outlines the suggestion in the text',
+        async () => {
+          const marks = () => [...editor.querySelectorAll('[data-revision-id="REV-001"]')];
+          check(marks().length > 0, 'suggestion not drawn in the text');
+          window.postMessage(
+            {
+              type: 'reveal.range',
+              relPath: 'main.tex',
+              from: op.from,
+              to: op.to,
+              revisionId: 'REV-001',
+            },
+            '*',
+          );
+          await wait(100);
+          check(
+            marks().length > 0 && marks().every((m) => m.classList.contains('palimtex-rev-focus')),
+            'suggestion not outlined',
+          );
+          await wait(1600);
+          check(
+            marks().every((m) => !m.classList.contains('palimtex-rev-focus')),
+            'outline never ends',
+          );
+        },
+      );
+
+      scenario(
         '#14: clicking a highlight far down reveals and flashes its comment card',
         async () => {
           rail.scrollTop = 0;

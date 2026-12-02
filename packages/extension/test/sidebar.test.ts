@@ -17,6 +17,7 @@ import {
   setProjectRoots,
   startRound,
   startSession,
+  transact,
 } from '@palimtex/core';
 import { notesToComments } from '../src/pdf-reader-mode.js';
 import { buildSidebarSnapshot, commentLocateTarget } from '../src/sidebar/model.js';
@@ -590,5 +591,56 @@ describe('the sidebar as the single list: what the PDF View listed (owner, 2026-
       isHighlight: true,
       quote: 'station layouts',
     });
+  });
+});
+
+describe("the sidebar as the single list: what Document View's cards rail listed (KF D6)", () => {
+  it('gives a suggestion card its conflict reasons, the suggestions accepted with it, and the text to edit', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-d6-'));
+    tempDirs.push(dir);
+    fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+    initProject(dir, { rootTex: 'src/article.tex' });
+    const agent = { kind: 'agent' as const, name: 'helper-agent' };
+    const findings = 'src/sections/findings.tex';
+    const text = fs.readFileSync(path.join(dir, findings), 'utf8');
+    const op = (find: string, replacement: string) => {
+      const at = text.indexOf(find);
+      expect(at).toBeGreaterThanOrEqual(0);
+      return makeOp(text, findings, at, at + find.length, replacement, 'replace');
+    };
+    const { revisions } = proposeRevisions(dir, agent, {
+      batchName: 'Wording',
+      origin: 'agent_structured',
+      revisions: [
+        { groupId: 'GRP-1', sourceOps: [op('shortened', 'cut')], explanation: 'Shorter' },
+        { groupId: 'GRP-1', sourceOps: [op('slowest', 'longest')], explanation: 'Plainer' },
+        { sourceOps: [op('station', 'stage')], explanation: 'One word' },
+        {
+          sourceOps: [op('Error rates', 'Errors'), op('second layout', 'new layout')],
+          explanation: 'Two places',
+        },
+      ],
+    });
+    const [grouped1, grouped2, single, twoPlaces] = revisions.map((r) => r.revisionId);
+    transact(dir, { kind: 'system', name: 'test' }, () => [
+      { type: 'revision.conflicted', payload: { revisionId: single, reason: 'edited on disk' } },
+    ]);
+
+    const listed = new Map(
+      buildSidebarSnapshot(dir, { includeVerify: false })
+        .pendingBatches.flatMap((b) => b.revisions)
+        .map((r) => [r.revisionId, r]),
+    );
+    // Accept and Reject act on everything accepted together, as the rail's group card did.
+    expect(listed.get(grouped1!)?.group).toEqual([grouped1, grouped2]);
+    expect(listed.get(grouped2!)?.group).toEqual([grouped1, grouped2]);
+    expect(listed.get(single!)?.group).toBeUndefined();
+    // Why a suggestion cannot be accepted, said on its card.
+    expect(listed.get(single!)?.conflictReasons).toEqual(['edited on disk']);
+    expect(listed.get(grouped1!)?.conflictReasons).toBeUndefined();
+    // A suggestion with one change can be edited on its card; one with two cannot.
+    expect(listed.get(single!)?.editableText).toBe('stage');
+    expect(listed.get(grouped1!)?.editableText).toBe('cut');
+    expect(listed.get(twoPlaces!)?.editableText).toBeUndefined();
   });
 });

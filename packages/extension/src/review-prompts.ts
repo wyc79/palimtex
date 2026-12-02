@@ -4,7 +4,9 @@ import {
   type EventActor,
   ReviewError,
   acceptBatch,
+  acceptRevisions,
   batchPendingRevisions,
+  getDependencyGroup,
   readCurrentState,
   toPosix,
 } from '@palimtex/core';
@@ -33,10 +35,50 @@ export async function startDictation(): Promise<void> {
 export const confirmBulkReview: BulkReviewConfirm = async (message, detail, button) =>
   (await vscode.window.showWarningMessage(message, { modal: true, detail }, button)) === button;
 
+/** Save the open editors with unsaved changes to these project files (acceptance refuses them). */
+async function saveUnsavedFiles(projectRoot: string, files: ReadonlySet<string>): Promise<void> {
+  for (const document of vscode.workspace.textDocuments) {
+    if (document.uri.scheme !== 'file' || !document.isDirty) continue;
+    if (files.has(toPosix(path.relative(projectRoot, document.uri.fsPath)))) {
+      await document.save();
+    }
+  }
+}
+
 /**
- * Accept a batch from Document View, PDF View or the sidebar: save the open editors with unsaved
- * changes to the files its pending suggestions change (acceptance refuses unsaved files), then
- * accept it through core. Nothing pending, or a batch that is gone, is said in a short message.
+ * Before accepting suggestions from the sidebar (one card, a group or Accept all): save the
+ * unsaved files they and what is accepted with them change, as Document View's cards did.
+ */
+export async function saveFilesOfSuggestions(
+  projectRoot: string,
+  revisionIds: readonly string[],
+): Promise<void> {
+  const state = readCurrentState(projectRoot);
+  const files = new Set<string>();
+  for (const id of revisionIds) {
+    if (!state.revisions.has(id)) continue;
+    for (const revision of getDependencyGroup(state, id)) {
+      for (const op of revision.sourceOps) files.add(toPosix(op.relPath));
+    }
+  }
+  await saveUnsavedFiles(projectRoot, files);
+}
+
+/** Accept suggestions from a card: their unsaved files are saved first. */
+export async function acceptRevisionsFromView(
+  projectRoot: string,
+  actor: EventActor,
+  revisionIds: string[],
+  reason?: string,
+): Promise<void> {
+  await saveFilesOfSuggestions(projectRoot, revisionIds);
+  acceptRevisions(projectRoot, actor, revisionIds, { reason });
+}
+
+/**
+ * Accept a batch from the sidebar: save the open editors with unsaved changes to the files its
+ * pending suggestions change (acceptance refuses unsaved files), then accept it through core.
+ * Nothing pending, or a batch that is gone, is said in a short message.
  */
 export async function acceptBatchFromView(
   projectRoot: string,
@@ -50,12 +92,7 @@ export async function acceptBatchFromView(
         revision.sourceOps.map((op) => toPosix(op.relPath)),
       ),
     );
-    for (const document of vscode.workspace.textDocuments) {
-      if (document.uri.scheme !== 'file' || !document.isDirty) continue;
-      if (files.has(toPosix(path.relative(projectRoot, document.uri.fsPath)))) {
-        await document.save();
-      }
-    }
+    await saveUnsavedFiles(projectRoot, files);
     acceptBatch(projectRoot, actor, batchId, { reason });
   } catch (error) {
     if (

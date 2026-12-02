@@ -335,3 +335,111 @@ body,
   border: 1px dashed var(--vscode-panel-border, rgba(128, 128, 128, 0.4));
   border-radius: 6px;
 }
+
+/* A suggestion card (clicking it shows the suggestion in Document View). */
+.ptx-sb-card[data-revision-id][title] {
+  cursor: pointer;
+}
+
+.ptx-sb-card.conflict {
+  border-color: #f59e0b;
+}
+
+.ptx-sb-conflict {
+  font-size: 11px;
+  color: #f59e0b;
+}
+
+/* Edit on a suggestion card: the text it puts in (rich or raw LaTeX) and its explanation. */
+.ptx-sb-amend {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  cursor: auto;
+}
+
+.ptx-sb-amend-explanation {
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35));
+  background: var(--vscode-input-background, transparent);
+  color: var(--vscode-input-foreground, inherit);
+}
+
+.ptx-doc-snippet-editor {
+  border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35));
+  border-radius: 4px;
+  background: var(--vscode-input-background, transparent);
+  color: var(--vscode-input-foreground, inherit);
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.ptx-doc-snippet-editor:focus-within {
+  border-color: var(--vscode-focusBorder, #3b82f6);
+}
+
+.ptx-doc-snippet-editor .ProseMirror {
+  outline: none;
+  padding: 5px 7px;
+  font-size: 12px;
+  line-height: 1.5;
+  min-height: 52px;
+  white-space: pre-wrap;
+}
+
+.ptx-doc-snippet-editor .ProseMirror p {
+  margin: 0.25em 0;
+}
+
+.ptx-doc-snippet-raw {
+  display: block;
+  width: 100%;
+  min-height: 60px;
+  resize: vertical;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+  outline: none;
+}
+
+.palimtex-chip-math,
+.palimtex-chip-cite,
+.palimtex-chip-ref,
+.palimtex-chip-label,
+.palimtex-chip-macro,
+.palimtex-chip-escape {
+  display: inline-block;
+  padding: 0 4px;
+  margin: 0 1px;
+  border-radius: 3px;
+  background: rgba(128, 128, 128, 0.14);
+  border: 1px solid rgba(128, 128, 128, 0.26);
+  font-size: 0.9em;
+}
+
+.palimtex-chip-math {
+  background: rgba(59, 130, 246, 0.1);
+  border-color: rgba(59, 130, 246, 0.3);
+}
+
+.palimtex-chip-cite {
+  color: var(--vscode-textLink-foreground, #60a5fa);
+}
+
+.palimtex-inline-code {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.92em;
+}
+
+.palimtex-inline-smallcaps {
+  font-variant: small-caps;
+}
+
+.palimtex-inline-underline {
+  text-decoration: underline;
+}

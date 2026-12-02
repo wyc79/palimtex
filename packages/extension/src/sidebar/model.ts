@@ -33,6 +33,7 @@ import {
   selectCommentsForPdf,
   verifyProject,
 } from '@palimtex/core';
+import { type RevisionCardModel, buildRevisionCards } from '@palimtex/webview-doc';
 import type {
   SidebarBatchItem,
   SidebarCommentItem,
@@ -188,7 +189,15 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
   };
 }
 
-function toSidebarRevision(projectRoot: string, rev: Revision): SidebarRevisionItem {
+/**
+ * A pending suggestion's card: `card` is the card Document View's rail gave it (the suggestions
+ * linked to it, and why they conflict).
+ */
+function toSidebarRevision(
+  projectRoot: string,
+  rev: Revision,
+  card?: RevisionCardModel,
+): SidebarRevisionItem {
   const firstOp = rev.sourceOps[0];
   let diffPreview = '';
   try {
@@ -217,6 +226,9 @@ function toSidebarRevision(projectRoot: string, rev: Revision): SidebarRevisionI
     ...(rev.decision?.reason ? { decisionReason: rev.decision.reason } : {}),
     ...(rev.decision?.actor ? { decisionActor: rev.decision.actor.name } : {}),
     updatedAt: rev.updatedAt,
+    ...(card?.conflictReasons.length ? { conflictReasons: card.conflictReasons } : {}),
+    ...(card && card.revisionIds.length > 1 ? { group: card.revisionIds } : {}),
+    ...(card && rev.sourceOps.length === 1 ? { editableText: rev.sourceOps[0]!.replacement } : {}),
   };
 }
 
@@ -342,12 +354,24 @@ export function buildSidebarSnapshot(
     .filter((c) => isHighlightComment(c) && !isClosedComment(c))
     .map(toItem);
 
+  const allRevs = [...state.revisions.values()];
+  const conflicts = [
+    ...detectOverlappingComments(allComments),
+    ...detectRevisionConflicts(allRevs),
+  ];
+  // The cards Document View's rail drew: suggestions linked by group or dependency share one.
+  const cardOf = new Map(
+    buildRevisionCards(allRevs, [...state.batches.values()], conflicts).flatMap((card) =>
+      card.revisionIds.map((id) => [id, card] as const),
+    ),
+  );
+
   const pendingBatches: SidebarBatchItem[] = [];
   for (const batch of state.batches.values()) {
     const activeRevs = batch.revisionIds
       .map((id) => state.revisions.get(id))
       .filter((r): r is Revision => isActiveRevision(r))
-      .map((r) => toSidebarRevision(projectRoot, r));
+      .map((r) => toSidebarRevision(projectRoot, r, cardOf.get(r.revisionId)));
     if (activeRevs.length > 0) {
       pendingBatches.push({
         batchId: batch.batchId,
@@ -365,12 +389,6 @@ export function buildSidebarSnapshot(
     .filter((r) => r.status === 'rejected' || r.status === 'superseded')
     .map((r) => toSidebarRevision(projectRoot, r))
     .reverse();
-
-  const allRevs = [...state.revisions.values()];
-  const conflicts = [
-    ...detectOverlappingComments(allComments),
-    ...detectRevisionConflicts(allRevs),
-  ];
 
   const touchedFiles = [
     ...new Set(allRevs.filter(isActiveRevision).flatMap((r) => r.sourceOps.map((o) => o.relPath))),

@@ -90,6 +90,7 @@ await bundle({
   plugins: [palimtexResolvePlugin],
 });
 
+// The sidebar's suggestion Edit box is Document View's snippet editor (KaTeX fonts inlined).
 await bundle({
   entryPoints: [path.join(EXTENSION_DIR, 'src', 'sidebar', 'webview.ts')],
   outfile: path.join(DIST_DIR, 'webview-sidebar.js'),
@@ -98,6 +99,11 @@ await bundle({
   format: 'iife',
   target: 'es2022',
   sourcemap: true,
+  loader: {
+    '.woff2': 'dataurl',
+    '.woff': 'dataurl',
+    '.ttf': 'dataurl',
+  },
   plugins: [palimtexResolvePlugin],
 });
 
