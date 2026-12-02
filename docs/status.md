@@ -1,7 +1,7 @@
 # PalimTeX Status
 
 **Current Milestone:** M3 Complete (VS Code Extension MVP + Structured LaTeX Commands & PDF Highlight/Context UX Polish) & M4 Complete (Headless & Contract Verified) — **M5 In Progress** (Hardening, Packaging & End-to-End Demo)
-**Latest Verified Run:** macOS, Covered Window branch: `npm run check` exited 0 with 716 tests in 66 files passed (108 s, load average 32–40); `npm run build && npm run test:webview` passed 111 browser scenarios; `npm run test:vscode` passed 27 scenarios in a real VS Code three times (37.6, 38.8, 48.4 s) and `npm run test:vscode -- --covered` four times (39.1–44.4 s), load average 30–60 throughout. The 8 on-screen timeouts of the Export Submission Copy branch's two earlier runs are explained and reproduced: the test window was covered by another app (KF D7).
+**Latest Verified Run:** macOS, VS Code harness hidden-window branch (lead re-run on the merge tree): `npm run check` exited 0 with 716 tests in 66 files passed (110 s, load average 29–36); `npm run build && npm run test:webview` passed 111 browser scenarios; `npm run test:vscode` passed 27 scenarios three times, and `npm run test:vscode -- --covered` (the test window covered and unfocused for the whole run, KF D7) passed 27 twice; a CLI run over every fixture matched main.
 
 ## Milestones & Tasks
 
