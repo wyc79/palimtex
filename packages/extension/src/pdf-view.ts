@@ -18,12 +18,9 @@ import {
   type RenderPdfMode,
   type RenderPdfResult,
   type ResolvedPdfTarget,
-  acceptRevisions,
   anchorPdfSelectionToSource,
   createComment,
   createInitialState,
-  deleteComment,
-  editComment,
   errorMessage,
   eventsChangeProposedPdf,
   findProjectRoot,
@@ -49,17 +46,12 @@ import {
   type NativePdfNote,
   locatePdfPointInSource,
   pdfAnchorDocument,
-  promoteHighlightToComment,
   proposeRevisions,
   plural,
   pruneStaleRedlineCopies,
   readCurrentState,
   reanchorComment,
   recordPdfCommentDocuments,
-  rejectRevision,
-  reopenComment,
-  replyComment,
-  resolveComment,
   resolvePdfDocument,
   resolveSourceOffsetsToPdfBoxes,
   selectCommentsForPdf,
@@ -86,10 +78,9 @@ import {
   coreViewerLeaseClient,
   resolveCompileConfig,
 } from './compile-manager.js';
-import { runBulkReview } from './bulk-review.js';
 import { resolvePdfOverlaysForState } from './pdf-overlays.js';
 import { notesToComments, notesToOverlays } from './pdf-reader-mode.js';
-import { acceptBatchFromView, confirmBulkReview, startDictation } from './review-prompts.js';
+import { confirmBulkReview, startDictation } from './review-prompts.js';
 import { cleanUpArchiveNow, syncArchiveSettings } from './archive-settings.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
@@ -1427,42 +1418,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             this.callbacks.onStateMutated(entry.projectRoot);
             break;
           }
-          case 'pdf.promoteHighlight':
-            promoteHighlightToComment(entry.projectRoot, actor, msg.commentId, msg.body);
-            this.callbacks.onStateMutated(entry.projectRoot);
-            break;
-          case 'pdf.commentReply':
-            replyComment(entry.projectRoot, actor, msg.commentId, msg.body);
-            this.callbacks.onStateMutated(entry.projectRoot);
-            break;
-          case 'pdf.commentEdit':
-            editComment(entry.projectRoot, actor, msg.commentId, msg.body);
-            this.callbacks.onStateMutated(entry.projectRoot);
-            break;
-          case 'pdf.commentDelete':
-            deleteComment(entry.projectRoot, actor, msg.commentId);
-            this.callbacks.onStateMutated(entry.projectRoot);
-            break;
-          case 'pdf.commentResolve':
-            resolveComment(entry.projectRoot, actor, msg.commentId);
-            this.callbacks.onStateMutated(entry.projectRoot);
-            break;
-          case 'pdf.commentReopen':
-            reopenComment(entry.projectRoot, actor, msg.commentId);
-            this.callbacks.onStateMutated(entry.projectRoot);
-            break;
-          case 'pdf.revisionAccept':
-            acceptRevisions(entry.projectRoot, actor, msg.revisionIds, { reason: msg.reason });
-            this.callbacks.onStateMutated(entry.projectRoot, { resyncDocs: true });
-            break;
-          case 'pdf.revisionReject':
-            rejectRevision(entry.projectRoot, actor, msg.revisionId, msg.reason);
-            this.callbacks.onStateMutated(entry.projectRoot);
-            break;
-          case 'pdf.batchAccept':
-            await acceptBatchFromView(entry.projectRoot, actor, msg.batchId, msg.reason);
-            this.callbacks.onStateMutated(entry.projectRoot, { resyncDocs: true });
-            break;
           case 'pdf.revealInDoc':
             await this.callbacks.revealInDocumentView(
               entry.projectRoot,
@@ -1514,24 +1469,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             }
             break;
           }
-          case 'pdf.jumpToSource':
-            await this.callbacks.jumpToSourceOffset(
-              entry.projectRoot,
-              msg.relPath,
-              msg.offset ?? 0,
-            );
-            break;
           case 'pdf.importAnnotations':
             await this.importAnnotationsPrompt(entry.projectRoot, entry.pdfPath);
             break;
           case 'pdf.dictate':
             await startDictation();
-            break;
-          case 'pdf.bulk':
-            await runBulkReview(entry.projectRoot, actor, msg, confirmBulkReview);
-            this.callbacks.onStateMutated(entry.projectRoot, {
-              resyncDocs: msg.action === 'acceptSuggestions',
-            });
             break;
           case 'pdf.find':
             await vscode.commands.executeCommand('editor.action.webvieweditor.showFind');

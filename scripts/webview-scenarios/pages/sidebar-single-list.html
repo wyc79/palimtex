@@ -110,6 +110,7 @@
         to: 70,
         diffPreview: '- shortened\n+ cut',
         updatedAt: '2026-12-01T00:00:00Z',
+        documents: [MAIN],
         ...over,
       });
       const pendingBatches = [
@@ -119,7 +120,10 @@
           origin: 'manual_suggesting',
           provenance: { author: 'author', createdAt: '2026-12-01T00:00:00Z' },
           status: 'open',
-          revisions: [revision('REV-001'), revision('REV-002', { relPath: SUPP })],
+          revisions: [
+            revision('REV-001'),
+            revision('REV-002', { relPath: SUPP, documents: [SUPP] }),
+          ],
         },
       ];
       const base = {
@@ -471,6 +475,64 @@
           JSON.stringify(posted('jump.source')),
         );
       });
+
+      scenario(
+        'D5 v7: each card says how well its comment is anchored, with what that means on hover',
+        async () => {
+          await resetView();
+          await snapshot({
+            openComments: [
+              item('C101', { anchorLabel: 'Anchored (92%)', anchorDetail: 'confidence (92%)' }),
+              item('C102', {
+                anchorStatus: 'ambiguous',
+                confidence: 0,
+                candidateCount: 2,
+                anchorLabel: 'Ambiguous (2+ matches)',
+                anchorDetail: 'Multiple matching passages exist',
+              }),
+              item('C103', { surface: 'pdf_only', anchorStatus: 'pdf_only', page: 2 }),
+            ],
+          });
+          const badge = (id) => cardOf(id)?.querySelector('.ptx-sb-anchor');
+          check(badge('C101')?.textContent === 'Anchored (92%)', badge('C101')?.textContent);
+          check(badge('C101').title === 'confidence (92%)', 'no explanation on hover');
+          check(
+            badge('C102')?.textContent === 'Ambiguous (2+ matches)',
+            badge('C102')?.textContent,
+          );
+          check(badge('C102').classList.contains('ambiguous'), 'ambiguous badge not marked');
+          check(!badge('C103'), 'a PDF-only box has an anchor badge');
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'D6 v11: with a document chosen, its suggestions are listed and Accept all / Reject all cover only them',
+        async () => {
+          await resetView();
+          const listedRevisions = () =>
+            [...body.querySelectorAll('.ptx-sb-card[data-revision-id]')].map(
+              (c) => c.dataset.revisionId,
+            );
+          check(listedRevisions().join() === 'REV-001,REV-002', listedRevisions().join());
+          await chooseDocument(SUPP);
+          check(listedRevisions().join() === 'REV-002', listedRevisions().join());
+          clearPosted();
+          button(body, 'Accept all').click();
+          button(body, 'Reject all').click();
+          check(
+            posted('bulk')
+              .map((m) => `${m.action}:${m.ids.join(',')}`)
+              .join('|') === 'acceptSuggestions:REV-002|rejectSuggestions:REV-002',
+            JSON.stringify(posted('bulk')),
+          );
+          // A suggestion revealed from the other document switches the filter back.
+          await send({ type: 'sidebar.reveal', kind: 'revision', id: 'REV-001' });
+          check(docFilter().value === '', `document ${docFilter().value}`);
+          check(revisionCard('REV-001')?.classList.contains('active'), 'suggestion not shown');
+          await resetView();
+        },
+      );
 
       const notes = [
         item('pdf-note-1', {

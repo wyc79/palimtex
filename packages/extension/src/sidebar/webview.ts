@@ -330,8 +330,16 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       ? 'Highlight'
       : c.isTodo
         ? `To-do · ${c.todoLabel ?? 'To-do'}${c.done ? ' · done' : ''}`
-        : `${SURFACE_LABELS[c.surface]} · ${c.status}${c.anchorStatus === 'ambiguous' ? ' · Ambiguous' : ''}`;
+        : `${SURFACE_LABELS[c.surface]} · ${c.status}`;
     head.appendChild(pill);
+    if (c.anchorLabel) {
+      // How well it is anchored to its text (as PDF View's cards said).
+      const anchor = document.createElement('span');
+      anchor.className = `ptx-sb-anchor ${c.anchorStatus}`;
+      anchor.textContent = c.anchorLabel;
+      if (c.anchorDetail) anchor.title = c.anchorDetail;
+      head.appendChild(anchor);
+    }
     card.appendChild(head);
 
     const origin = document.createElement('div');
@@ -768,6 +776,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     } else if (ref.kind === 'revision') {
       activeTab = 'open';
       key = `revision:${ref.id}`;
+      const rev = s.pendingBatches.flatMap((b) => b.revisions).find((r) => r.revisionId === ref.id);
+      if (documentFilter && rev && !(rev.documents ?? []).includes(documentFilter)) {
+        documentFilter = '';
+      }
     } else {
       const find = (list: SidebarCommentItem[]) => list.find((c) => c.commentId === ref.id);
       const highlight = find(s.highlights);
@@ -995,12 +1007,19 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         }
       }
 
-      const revisionIds = snapshot.pendingBatches.flatMap((b) =>
-        b.revisions.map((r) => r.revisionId),
-      );
+      // With a document chosen, its suggestions only (Accept all / Reject all cover those).
+      const batches = snapshot.pendingBatches
+        .map((b) => ({
+          ...b,
+          revisions: b.revisions.filter(
+            (r) => !documentFilter || (r.documents ?? []).includes(documentFilter),
+          ),
+        }))
+        .filter((b) => b.revisions.length > 0);
+      const revisionIds = batches.flatMap((b) => b.revisions.map((r) => r.revisionId));
       body.appendChild(
         sectionHead(
-          `Pending Revision Batches (${snapshot.pendingBatches.length})`,
+          `Pending Revision Batches (${batches.length})`,
           revisionIds.length === 0
             ? []
             : [
@@ -1018,13 +1037,13 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         ),
       );
 
-      if (snapshot.pendingBatches.length === 0) {
+      if (batches.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'ptx-sb-empty';
         empty.textContent = 'No pending revision batches.';
         body.appendChild(empty);
       } else {
-        for (const batch of snapshot.pendingBatches) {
+        for (const batch of batches) {
           const bCard = document.createElement('div');
           bCard.className = 'ptx-sb-card';
           const bHead = document.createElement('div');

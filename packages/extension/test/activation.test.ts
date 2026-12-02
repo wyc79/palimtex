@@ -626,8 +626,13 @@ describe('extension initialization boundary', () => {
   });
 });
 
+/** VS Code's tab in front is the custom editor of `viewType` on `file`. */
+function frontTab(viewType: string, file: string): void {
+  vscodeState.activeTabInput = new vscode.TabInputCustom(vscode.Uri.file(file), viewType);
+}
+
 describe('jumping to the LaTeX source from each view', () => {
-  it('opens the file beside Document View, and in place from PDF View and the sidebar', async () => {
+  it("opens the file beside Document View, and in place from the sidebar's cards (PDF View's since D5)", async () => {
     const root = makeWorkspace();
     const mainPath = path.join(root, 'main.tex');
     fs.writeFileSync(
@@ -641,7 +646,10 @@ describe('jumping to the LaTeX source from each view', () => {
     const offset = main.text.indexOf('invented');
 
     await views.doc.send({ type: 'source.jumpToOffset', relPath: 'main.tex', offset });
-    await views.pdf.send({ type: 'pdf.jumpToSource', relPath: 'main.tex', offset });
+    // A card's Source with PDF View in front, then with nothing custom in front.
+    frontTab('palimtex.pdfView', path.join(root, 'main.pdf'));
+    await views.sidebar.send({ type: 'jump.source', relPath: 'main.tex', offset });
+    vscodeState.activeTabInput = undefined;
     await views.sidebar.send({ type: 'jump.source', relPath: 'main.tex', offset });
 
     const cursor = { line: 2, character: 'Some '.length };
@@ -653,7 +661,7 @@ describe('jumping to the LaTeX source from each view', () => {
   });
 });
 
-describe('accepting a batch from Document View, PDF View or the sidebar', () => {
+describe("accepting a batch from Document View, or from the sidebar's cards (PDF View's since D5)", () => {
   const MAIN = 'main.tex';
   const INTRO = 'sections/intro.tex';
 
@@ -694,8 +702,14 @@ describe('accepting a batch from Document View, PDF View or the sidebar', () => 
     const views = await openViews(root, main);
     const accepts = [
       (batchId: string) => views.doc.send({ type: 'batch.accept', batchId }),
-      (batchId: string) => views.pdf.send({ type: 'pdf.batchAccept', batchId }),
-      (batchId: string) => views.sidebar.send({ type: 'batch.accept', batchId }),
+      (batchId: string) => {
+        frontTab('palimtex.pdfView', path.join(root, 'main.pdf'));
+        return views.sidebar.send({ type: 'batch.accept', batchId });
+      },
+      (batchId: string) => {
+        vscodeState.activeTabInput = undefined;
+        return views.sidebar.send({ type: 'batch.accept', batchId });
+      },
     ];
     for (const [index, accept] of accepts.entries()) {
       const n = index + 1;
@@ -726,9 +740,11 @@ describe('accepting a batch from Document View, PDF View or the sidebar', () => 
     expect(vscodeState.infos).toEqual([]);
 
     await views.doc.send({ type: 'batch.accept', batchId });
-    await views.pdf.send({ type: 'pdf.batchAccept', batchId });
+    frontTab('palimtex.pdfView', path.join(root, 'main.pdf'));
     await views.sidebar.send({ type: 'batch.accept', batchId });
-    await views.pdf.send({ type: 'pdf.batchAccept', batchId: 'BATCH-404' });
+    vscodeState.activeTabInput = undefined;
+    await views.sidebar.send({ type: 'batch.accept', batchId });
+    await views.sidebar.send({ type: 'batch.accept', batchId: 'BATCH-404' });
     expect(vscodeState.infos).toEqual([
       ...Array(3).fill(`PalimTeX: Batch ${batchId} has no pending revisions.`),
       'PalimTeX: Batch not found: BATCH-404',

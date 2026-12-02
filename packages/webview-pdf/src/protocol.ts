@@ -227,9 +227,8 @@ export type PdfWebviewToHostMessage =
    */
   | { type: 'pdf.revealCard'; id: string; kind: PdfOverlayPin['kind']; edit?: boolean }
   /*
-   * Comment and suggestion actions. The page's own lists are gone (the sidebar runs these for
-   * project comments through core); the host still takes them, and reader mode runs the
-   * sidebar's actions on a PDF's own notes through them.
+   * Actions on the notes of a reader-mode PDF, saved into that PDF: the sidebar's cards send
+   * them (`readerMessageFor`); project comments and suggestions run through the sidebar.
    */
   | { type: 'pdf.promoteHighlight'; commentId: string; body: string }
   | { type: 'pdf.commentReply'; commentId: string; body: string }
@@ -241,9 +240,6 @@ export type PdfWebviewToHostMessage =
   | { type: 'pdf.makeTodo'; commentId: string; todoType?: string }
   /** Right-click PalimTeX Settings…: open the Settings page. */
   | { type: 'pdf.openSettings' }
-  | { type: 'pdf.revisionAccept'; revisionIds: string[]; reason?: string }
-  | { type: 'pdf.revisionReject'; revisionId: string; reason?: string }
-  | { type: 'pdf.batchAccept'; batchId: string; reason?: string }
   | {
       type: 'pdf.revealInDoc';
       relPath: string;
@@ -252,7 +248,6 @@ export type PdfWebviewToHostMessage =
       commentId?: string;
       revisionId?: string;
     }
-  | { type: 'pdf.jumpToSource'; relPath: string; offset?: number }
   | { type: 'pdf.importAnnotations' }
   | { type: 'pdf.openExternal' }
   | { type: 'pdf.find' }
@@ -264,6 +259,7 @@ export type PdfWebviewToHostMessage =
       target: 'doc' | 'source';
     }
   | { type: 'pdf.dictate' }
+  /** Resolve all / Delete all on a reader-mode PDF's notes (the sidebar's notes group). */
   | { type: 'pdf.bulk'; action: BulkReviewAction; ids: string[] }
   | { type: 'pdf.openBuild'; buildId: string }
   | { type: 'pdf.openLatest' }

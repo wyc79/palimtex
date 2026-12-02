@@ -22,6 +22,10 @@ export interface SidebarCommentItem {
   anchorStatus: AnchorStatus;
   confidence: number;
   candidateCount?: number;
+  /** How well it is anchored to its text: `Anchored (92%)`, `Ambiguous (2+ matches)`, … */
+  anchorLabel?: string;
+  /** What that label means (the label's tooltip). */
+  anchorDetail?: string;
   body: string;
   author: string;
   relPath?: string;
@@ -84,6 +88,8 @@ export interface SidebarRevisionItem {
   group?: string[];
   /** A suggestion making one change: the text it puts in, which its card can edit. */
   editableText?: string;
+  /** The documents that read the files it changes (all of them for one changing no file). */
+  documents: string[];
 }
 
 export interface SidebarBatchItem {

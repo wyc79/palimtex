@@ -443,3 +443,20 @@ body,
 .palimtex-inline-underline {
   text-decoration: underline;
 }
+
+/* How well a comment is anchored to its text (Anchored (92%), Ambiguous (2+ matches), …). */
+.ptx-sb-anchor {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  color: var(--vscode-descriptionForeground, #9ca3af);
+  white-space: nowrap;
+}
+
+.ptx-sb-anchor.ambiguous,
+.ptx-sb-anchor.orphaned,
+.ptx-sb-anchor.deleted {
+  color: #f59e0b;
+  border-color: rgba(245, 158, 11, 0.5);
+}

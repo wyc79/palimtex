@@ -445,6 +445,7 @@ export {
   recordPdfCommentDocuments,
   resolvePdfDocument,
   selectCommentsForPdf,
+  documentReadsFile,
   type CommentsForPdf,
   type PdfDocumentMatch,
   type PdfDocumentQuery,

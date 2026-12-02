@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  type AnchorCurrent,
   type Comment,
   type PdfRect,
   type ProjectRootConfig,
@@ -24,6 +25,7 @@ import {
   createInitialState,
   detectOverlappingComments,
   detectRevisionConflicts,
+  documentReadsFile,
   formatRevisionDiff,
   isActiveRevision,
   isClosedComment,
@@ -136,6 +138,39 @@ interface CardPlacement {
   isFromOtherPdf: (c: Comment) => boolean;
 }
 
+/**
+ * How well a comment is anchored to its text, as PDF View's cards said it: a label and what it
+ * means. None for a box on a PDF page (its card says PDF-only already).
+ */
+function anchorBadge(
+  current: AnchorCurrent,
+): Pick<SidebarCommentItem, 'anchorLabel' | 'anchorDetail'> {
+  const pct = Math.round(current.confidence * 100);
+  switch (current.status) {
+    case 'pdf_only':
+      return {};
+    case 'ambiguous':
+      return {
+        anchorLabel: `Ambiguous (${current.candidateCount ?? 2}+ matches)`,
+        anchorDetail: 'Multiple matching passages exist; refine the selection or review manually.',
+      };
+    case 'orphaned':
+      return {
+        anchorLabel: 'Orphaned',
+        anchorDetail: 'Its text is no longer in the file; reanchor it or resolve it.',
+      };
+    case 'deleted':
+      return { anchorLabel: 'Deleted', anchorDetail: 'The text it was on was deleted.' };
+    default: {
+      const label = current.status === 'rebased' ? 'Rebased' : 'Anchored';
+      return {
+        anchorLabel: current.confidence < 1 ? `${label} (${pct}%)` : label,
+        anchorDetail: `SyncTeX + normalized text alignment confidence (${pct}%). Values between 85%–99% happen when inline macros (e.g. \\method{}), \\cite{}/\\ref{}, or line-wrap hyphens differ slightly between PDF text and raw LaTeX.`,
+      };
+    }
+  }
+}
+
 function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentItem {
   const { relPath, from, to } = anchorSpan(c.anchor);
   const nearbyText = c.anchor.historical.pdf?.nearbyText;
@@ -150,6 +185,7 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
     anchorStatus: c.anchor.current.status,
     confidence: c.anchor.current.confidence,
     candidateCount: c.anchor.current.candidateCount,
+    ...anchorBadge(c.anchor.current),
     body: c.body,
     author: c.externalPdfProvenance?.externalAuthor ?? c.author.name,
     ...(relPath ? { relPath } : {}),
@@ -196,6 +232,7 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
 function toSidebarRevision(
   projectRoot: string,
   rev: Revision,
+  documentsOf: (rev: Revision) => string[],
   card?: RevisionCardModel,
 ): SidebarRevisionItem {
   const firstOp = rev.sourceOps[0];
@@ -229,6 +266,27 @@ function toSidebarRevision(
     ...(card?.conflictReasons.length ? { conflictReasons: card.conflictReasons } : {}),
     ...(card && card.revisionIds.length > 1 ? { group: card.revisionIds } : {}),
     ...(card && rev.sourceOps.length === 1 ? { editableText: rev.sourceOps[0]!.replacement } : {}),
+    documents: documentsOf(rev),
+  };
+}
+
+/**
+ * Which documents list each suggestion: those that read a file it changes (core's
+ * `documentReadsFile`, the rule for source comments too); every document for one changing no
+ * file (a figure file only).
+ */
+function documentsByRevision(
+  projectRoot: string,
+  roots: readonly ProjectRootConfig[],
+): (rev: Revision) => string[] {
+  const readers = roots.map((root) => ({
+    document: root.path,
+    reads: documentReadsFile(projectRoot, root.path, roots),
+  }));
+  return (rev) => {
+    const files = rev.sourceOps.map((op) => op.relPath);
+    if (files.length === 0) return readers.map((r) => r.document);
+    return readers.filter((r) => files.some((file) => r.reads(file))).map((r) => r.document);
   };
 }
 
@@ -366,12 +424,13 @@ export function buildSidebarSnapshot(
     ),
   );
 
+  const documentsOf = documentsByRevision(projectRoot, roots);
   const pendingBatches: SidebarBatchItem[] = [];
   for (const batch of state.batches.values()) {
     const activeRevs = batch.revisionIds
       .map((id) => state.revisions.get(id))
       .filter((r): r is Revision => isActiveRevision(r))
-      .map((r) => toSidebarRevision(projectRoot, r, cardOf.get(r.revisionId)));
+      .map((r) => toSidebarRevision(projectRoot, r, documentsOf, cardOf.get(r.revisionId)));
     if (activeRevs.length > 0) {
       pendingBatches.push({
         batchId: batch.batchId,
@@ -387,7 +446,7 @@ export function buildSidebarSnapshot(
 
   const historicalRevisions = [...state.revisions.values()]
     .filter((r) => r.status === 'rejected' || r.status === 'superseded')
-    .map((r) => toSidebarRevision(projectRoot, r))
+    .map((r) => toSidebarRevision(projectRoot, r, documentsOf))
     .reverse();
 
   const touchedFiles = [

@@ -161,6 +161,8 @@ export const vscodeModule = (() => {
       get workspaceFolders() {
         return vscodeState.workspaceFolders;
       },
+      // No open text editors (the sidebar saves unsaved ones before accepting).
+      textDocuments: [],
       isTrusted: true,
       getConfiguration: () => ({
         get: <T>(_key: string, fallback?: T) => fallback,
