@@ -242,8 +242,10 @@ describe('Redline against a past build (decisions 1 to 3)', () => {
     expect(ordinaryRecord.diff).toMatch(/\\DIFadd\{busiest/);
     // The ordinary Redline compares the Original with the suggestions only.
     expect(ordinaryRecord.diff).not.toMatch(/\\DIFdel\{balance/);
-    // As before: the reference list is left to BibTeX (not flattened into the comparison).
-    expect(ordinaryRecord.diff).toContain('\\bibliography{refs}');
+    // Its reference list is compared too (Q41), and the suggestion changes no citation.
+    expect(ordinaryRecord.diff).not.toContain('\\bibliography{refs}');
+    expect(ordinaryRecord.diff).toMatch(/\n\\bibitem\{alpha2019\}\n/);
+    expect(ordinaryRecord.diff).not.toMatch(/\\DIF(add|del)begin\s*\\bibitem/);
     const ordinaryCopy = sha256(fs.readFileSync(path.join(renderDir(dir), 'article_redline.pdf')));
 
     const against = resolveRedlineAgainst(dir, MAIN, original.buildId!);

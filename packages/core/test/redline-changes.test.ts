@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type EventActor,
+  type RenderPdfResult,
   type Revision,
   type SourceOp,
   applyRevisionOps,
@@ -19,8 +20,11 @@ import {
   proposeRevisions,
   pruneStaleRedlineCopies,
   publishPdfBuild,
+  readCurrentState,
+  readSnapshotSource,
   rejectRevision,
   renderPdf,
+  renderPdfAsync,
   sha256,
 } from '@palimtex/core';
 
@@ -177,6 +181,76 @@ describe('Redline only when the Document View has pending changes', () => {
       'palimtex/rendered/main_redline.pdf',
     ]);
   });
+});
+
+describe('reference lists in the Redline of pending suggestions (Q41)', () => {
+  /** The latexdiff output a recorded Redline compiled. */
+  function diffOf(dir: string, result: RenderPdfResult): string {
+    expect(result.ok, result.logTail).toBe(true);
+    const build = readCurrentState(dir).pdfBuilds.get(result.buildId!)!;
+    return readSnapshotSource(dir, build.sourceSnapshotId, '_generated/diff.tex') ?? '';
+  }
+
+  it('marks a reference a suggestion stops citing and one it starts citing', async () => {
+    const dir = makePaper();
+    // An entry no text cites yet.
+    fs.appendFileSync(
+      path.join(dir, 'references.bib'),
+      '\n@misc{widgets2024,\n  author = {Wren Widget},\n  title = {Invented Widget Notes},\n  year = {2024}\n}\n',
+    );
+    suggest(
+      dir,
+      'sections/introduction.tex',
+      '\\cite{lamport1994latex,knuth1984texbook}',
+      '\\cite{lamport1994latex}',
+    );
+    suggest(
+      dir,
+      'sections/related.tex',
+      '\\cite{overleaf2023,lyx2022}',
+      '\\cite{overleaf2023,lyx2022,widgets2024}',
+    );
+
+    const result = await renderPdfAsync(dir, { mode: 'redline' });
+    const diff = diffOf(dir, result);
+    expect(diff).not.toContain('\\bibliography{references}');
+    expect(diff).toMatch(/\\DIFdelbegin \\bibitem\{knuth1984texbook\}\s*\\DIFdel\{Donald/);
+    expect(diff).toMatch(/\\DIFaddbegin\s*\\bibitem\{widgets2024\}\s*\\DIFadd\{Wren/);
+    // A reference cited on both sides is not marked.
+    expect(diff).toMatch(/\n\\bibitem\{vaswani2017attention\}\n/);
+    expect(result.warningsSummary ?? '').not.toMatch(/reference list/i);
+  }, 240_000);
+
+  it('says so, and flattens neither side, when the Proposed text cannot make its list', async () => {
+    const dir = makePaper();
+    suggest(dir, 'main.tex', '\\bibliography{references}', '\\bibliography{no-such-file}');
+    const result = await renderPdfAsync(dir, { mode: 'redline' });
+    const diff = diffOf(dir, result);
+    expect(diff).not.toContain('\\bibitem');
+    expect(result.warningsSummary).toMatch(
+      /reference lists were not compared.*could not make the Proposed text's list/is,
+    );
+  }, 240_000);
+
+  it('leaves a biblatex list unmarked, and says so', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-redline-biblatex-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(
+      path.join(dir, 'refs.bib'),
+      '@misc{alpha2019,\n  author = {Ann Alpha},\n  title = {Balancing Lines},\n  year = {2019}\n}\n\n@misc{beta2020,\n  author = {Bo Beta},\n  title = {Shift Effects},\n  year = {2020}\n}\n',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'paper.tex'),
+      '\\documentclass{article}\n\\usepackage{biblatex}\n\\addbibresource{refs.bib}\n\\begin{document}\nStations are balanced \\cite{alpha2019}.\n\\printbibliography\n\\end{document}\n',
+    );
+    initProject(dir, { rootTex: 'paper.tex' });
+    suggest(dir, 'paper.tex', '\\cite{alpha2019}', '\\cite{alpha2019,beta2020}');
+    const result = await renderPdfAsync(dir, { mode: 'redline', rootTex: 'paper.tex' });
+    const diff = diffOf(dir, result);
+    expect(diff).toContain('\\printbibliography');
+    expect(diff).not.toContain('\\bibitem');
+    expect(result.warningsSummary).toMatch(/biblatex.*unmarked/is);
+  }, 240_000);
 });
 
 describe('eventsChangeProposedPdf', () => {

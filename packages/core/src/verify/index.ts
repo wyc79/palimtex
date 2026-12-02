@@ -1543,6 +1543,8 @@ interface RedlineSides {
   oldDir: string;
   /** The text shown: the Proposed text, or (against) the current Original. */
   newDir: string;
+  /** How the build's warnings name each text. */
+  names: { old: string; new: string };
   unavailableFiles: string[];
   skippedDirs: string[];
   /** Said with the build's warnings (e.g. reference lists not compared). */
@@ -1568,6 +1570,7 @@ function* populateProposalSides(
   return {
     oldDir: canonicalDir,
     newDir: proposedDir,
+    names: { old: 'Original', new: 'Proposed' },
     unavailableFiles: [
       ...new Set([...canonicalTree.unavailableFiles, ...proposedTree.unavailableFiles]),
     ],
@@ -1595,6 +1598,7 @@ function* populateAgainstSides(
   return {
     oldDir: earlierDir,
     newDir: currentDir,
+    names: { old: 'earlier', new: 'current' },
     unavailableFiles: [...new Set([...earlier.unavailableFiles, ...current.unavailableFiles])],
     skippedDirs: [...new Set([...earlier.skippedDirs, ...current.skippedDirs])],
     notes: earlier.notes,
@@ -1712,21 +1716,21 @@ function* populateEarlierText(
 }
 
 /**
- * Reference lists: `latexdiff --flatten` marks the list only when `<root>.bbl` sits next to each
- * root file, so each side that uses BibTeX (`\bibliography{…}`) gets one draft TeX pass and
- * BibTeX. When a side cannot make its list (or uses biblatex) neither is flattened and the build
- * says so: the list then shows the current references, unmarked.
+ * Reference lists, in every Redline: `latexdiff --flatten` marks the list only when `<root>.bbl`
+ * sits next to each root file, so each side that uses BibTeX (`\bibliography{…}`) gets one draft
+ * TeX pass and BibTeX. When a side cannot make its list (or uses biblatex) neither is flattened
+ * and the build says so: the list then shows the current references, unmarked.
  */
 function* compareReferenceLists(plan: RenderPlan, sides: RedlineSides): RenderSteps<string[]> {
   const bbl = (dir: string) => path.join(dir, `${plan.rootTex.replace(/\.tex$/i, '')}.bbl`);
   const outcomes: Array<{
-    side: 'earlier' | 'current';
+    side: string;
     dir: string;
     outcome: 'none' | 'made' | 'failed' | 'biblatex';
   }> = [];
   for (const [side, dir] of [
-    ['earlier', sides.oldDir],
-    ['current', sides.newDir],
+    [sides.names.old, sides.oldDir],
+    [sides.names.new, sides.newDir],
   ] as const) {
     const texts: string[] = [];
     const graph = buildTexGraph(dir, plan.rootTex, (absFile) => {
@@ -1774,7 +1778,7 @@ function* populateRedlineJob(
     { skipAbsDirs: plan.skipAbsDirs, skipRootPdfName: `${plan.baseName}.pdf` },
     (rel) => toPosix(path.relative(plan.projectRoot, path.join(plan.compileRoot, rel))),
   );
-  if (plan.against) sides.notes.push(...(yield* compareReferenceLists(plan, sides)));
+  sides.notes.push(...(yield* compareReferenceLists(plan, sides)));
   const unavailableWarning = [formatUnavailableFilesWarning(unavailableFiles), ...sides.notes]
     .filter(Boolean)
     .join('\n');
