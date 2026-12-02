@@ -109,6 +109,8 @@ export interface VerifyOptions {
   shadowCompile?: boolean;
   /** Check only this root document (default: every root document of the project). */
   rootTex?: string;
+  /** TeX Live's file lookup (default `kpsewhich` on PATH); tests name one that is not there. */
+  kpsewhichBin?: string;
 }
 
 export interface ShadowCompileResult {
@@ -528,12 +530,38 @@ interface RootVerification {
 }
 
 /** All per-document checks for one root `.tex` (references are resolved across documents later). */
+type TexLiveLookup = (name: string, cwd: string) => 'found' | 'not-found' | 'unavailable';
+
+/**
+ * Whether TeX finds a file the project does not have (a TeX Live macro file such as `epsf.tex`,
+ * `\input epsf` or `\input{epsf}`): kpsewhich, TeX Live's own lookup, run in the document's folder
+ * as TeX is. Each answer is kept for the verify run; `unavailable` when kpsewhich cannot be run.
+ */
+function texLiveLookup(bin = 'kpsewhich'): TexLiveLookup {
+  const answers = new Map<string, ReturnType<TexLiveLookup>>();
+  return (name, cwd) => {
+    const key = `${cwd}\0${name}`;
+    let answer = answers.get(key);
+    if (!answer) {
+      const res = spawnSync(bin, [name], { cwd, encoding: 'utf8', env: buildTexProcessEnv() });
+      answer = res.error
+        ? 'unavailable'
+        : res.status === 0 && res.stdout.trim()
+          ? 'found'
+          : 'not-found';
+      answers.set(key, answer);
+    }
+    return answer;
+  };
+}
+
 function verifyRootDocument(
   absRoot: string,
   rootTex: string,
   graphs: Map<string, TexGraph>,
   state: ProjectedState,
   opts: VerifyOptions,
+  findInTexLive: TexLiveLookup,
 ): RootVerification {
   const findings: VerificationFinding[] = [];
   const graph = graphs.get(rootTex)!;
@@ -549,11 +577,21 @@ function verifyRootDocument(
   // TeX runs in the root .tex folder: class files, figures and inputs resolve from there.
   const compileRel = path.posix.dirname(toPosix(rootTex));
   for (const missing of graph.missing) {
+    // Not a project file: missing unless TeX finds it by the name it was given (from its folder).
+    const name = path.posix.relative(compileRel, missing);
+    const lookup =
+      name.startsWith('../') || path.posix.isAbsolute(name)
+        ? 'not-found'
+        : findInTexLive(name, path.join(absRoot, compileRel));
+    if (lookup === 'found') continue;
     findings.push({
       severity: 'error',
       code: 'MISSING_INPUT',
       relPath: missing,
-      message: `Referenced TeX input file not found: ${missing}`,
+      message:
+        lookup === 'unavailable'
+          ? `Referenced TeX input file not found: ${missing} (kpsewhich is not available, so whether TeX Live has it could not be checked)`
+          : `Referenced TeX input file not found: ${missing}`,
     });
   }
   for (const cycle of graph.cycles) {
@@ -858,7 +896,10 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
   }
   const multi = roots.length > 1;
   const graphs = new Map(roots.map((root) => [root.path, buildTexGraph(absRoot, root.path)]));
-  const results = roots.map((root) => verifyRootDocument(absRoot, root.path, graphs, state, opts));
+  const findInTexLive = texLiveLookup(opts.kpsewhichBin);
+  const results = roots.map((root) =>
+    verifyRootDocument(absRoot, root.path, graphs, state, opts, findInTexLive),
+  );
   const tag = (finding: VerificationFinding, rootTex: string): VerificationFinding =>
     multi ? { ...finding, details: { ...finding.details, rootTex } } : finding;
   for (const result of results) {
