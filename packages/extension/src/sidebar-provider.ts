@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import {
   type Comment,
   type EventActor,
-  acceptRevisions,
+  amendPendingRevision,
   anchorSpan,
   completeRound,
   createComment,
@@ -22,7 +22,13 @@ import {
   verifyProject,
 } from '@palimtex/core';
 import { runBulkReview } from './bulk-review.js';
-import { acceptBatchFromView, confirmBulkReview, startDictation } from './review-prompts.js';
+import {
+  acceptBatchFromView,
+  acceptRevisionsFromView,
+  confirmBulkReview,
+  saveFilesOfSuggestions,
+  startDictation,
+} from './review-prompts.js';
 import { buildSidebarSnapshot } from './sidebar/model.js';
 import type {
   SidebarCardRef,
@@ -92,7 +98,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src ${webview.cspSource} data:;" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="stylesheet" href="${styleUri.toString()}" />
   <title>PalimTeX Review</title>
@@ -266,6 +272,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
               this.callbacks.onStateMutated(root);
               break;
             case 'bulk':
+              if (msg.action === 'acceptSuggestions') await saveFilesOfSuggestions(root, msg.ids);
               await runBulkReview(root, actor, msg, confirmBulkReview);
               this.callbacks.onStateMutated(root, {
                 resyncDocs: msg.action === 'acceptSuggestions',
@@ -320,13 +327,29 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
               await this.callbacks.locateComment(root, msg.commentId);
               break;
             case 'revision.accept':
-              acceptRevisions(root, actor, msg.revisionIds, { reason: msg.reason });
+              await acceptRevisionsFromView(root, actor, msg.revisionIds, msg.reason);
               this.callbacks.onStateMutated(root, { resyncDocs: true });
               break;
             case 'revision.reject':
               rejectRevision(root, actor, msg.revisionId, msg.reason);
               this.callbacks.onStateMutated(root);
               break;
+            case 'revision.amend': {
+              const [op, ...more] =
+                readCurrentState(root).revisions.get(msg.revisionId)?.sourceOps ?? [];
+              if (!op || more.length > 0) {
+                throw new Error(
+                  `${msg.revisionId} cannot be edited here: it does not make exactly one change.`,
+                );
+              }
+              amendPendingRevision(root, actor, msg.revisionId, {
+                sourceOps: [{ ...op, replacement: msg.replacement }],
+                ...(msg.explanation !== undefined ? { explanation: msg.explanation } : {}),
+                reason: 'Amended pending proposal in the review sidebar',
+              });
+              this.callbacks.onStateMutated(root);
+              break;
+            }
             case 'batch.accept':
               await acceptBatchFromView(root, actor, msg.batchId, msg.reason);
               this.callbacks.onStateMutated(root, { resyncDocs: true });

@@ -75,6 +75,7 @@ import { PalimtexPdfViewManager } from '../src/pdf-view.js';
 import { ProjectInitializationGate } from '../src/project-initialization.js';
 import { DailyTextVersionScheduler } from '../src/text-versions.js';
 import { buildSidebarSnapshot } from '../src/sidebar/model.js';
+import { openSidebar } from './support/sidebar-view.js';
 
 const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
 const MAIN = 'src/article.tex';
@@ -401,21 +402,18 @@ describe('KF-P12–P14 "C-013 was saved as a 12×12 point / no selected text / n
 });
 
 describe('KF-#15 "a button to approve all / delete all comments and suggestions"', () => {
-  async function open(dir: string) {
-    const m = manager(dir, async () => resultFor(dir, publish(dir, 'proposed')));
-    await m.openRenderedPdf(dir, resultFor(dir, publish(dir, 'canonical')));
-    return vscodeState.panels[0]!;
-  }
+  // The buttons are the review sidebar's since D5 (PDF View) and D6 (Document View).
+  const open = async (dir: string) => openSidebar(dir, HUMAN);
 
   it('v1: Resolve all skips comments that are already resolved or are highlights', async () => {
     const dir = project();
-    const panel = await open(dir);
+    const sidebar = await open(dir);
     const open1 = comment(dir, 'src/sections/findings.tex', 'shortened');
     const done = comment(dir, 'src/sections/findings.tex', 'Error rates');
     resolveComment(dir, HUMAN, done);
     const highlight = comment(dir, 'src/sections/introduction.tex', 'station layouts', 'highlight');
-    await panel.send({
-      type: 'pdf.bulk',
+    await sidebar.send({
+      type: 'bulk',
       action: 'resolveComments',
       ids: [open1, done, highlight],
     });
@@ -429,23 +427,23 @@ describe('KF-#15 "a button to approve all / delete all comments and suggestions"
 
   it('v2: cancelling Delete all changes nothing', async () => {
     const dir = project();
-    const panel = await open(dir);
+    const sidebar = await open(dir);
     const id = comment(dir, 'src/sections/findings.tex', 'shortened');
     vscodeState.warningAnswers.push(undefined);
-    await panel.send({ type: 'pdf.bulk', action: 'deleteComments', ids: [id] });
+    await sidebar.send({ type: 'bulk', action: 'deleteComments', ids: [id] });
     expect(readCurrentState(dir).comments.get(id)!.status).toBe('open');
   });
 
   it('v3: Accept all accepts only what is still pending, across both documents', async () => {
     const dir = project();
-    const panel = await open(dir);
+    const sidebar = await open(dir);
     const inMain = suggest(dir, 'src/sections/findings.tex', 'shortened', 'cut');
     const inSupp = suggest(dir, SUPP, 'Error rate by shift.', 'Errors by shift.');
     const rejected = suggest(dir, 'src/sections/introduction.tex', 'balance work', 'spread work');
     rejectRevision(dir, HUMAN, rejected);
     vscodeState.warningAnswers.push('Accept');
-    await panel.send({
-      type: 'pdf.bulk',
+    await sidebar.send({
+      type: 'bulk',
       action: 'acceptSuggestions',
       ids: [inMain, inSupp, rejected],
     });
@@ -461,11 +459,11 @@ describe('KF-#15 "a button to approve all / delete all comments and suggestions"
 
   it('v4: after Reject all, Accept all has nothing to do and asks nothing', async () => {
     const dir = project();
-    const panel = await open(dir);
+    const sidebar = await open(dir);
     const id = suggest(dir, 'src/sections/findings.tex', 'shortened', 'cut');
     vscodeState.warningAnswers.push('Reject');
-    await panel.send({ type: 'pdf.bulk', action: 'rejectSuggestions', ids: [id] });
-    await panel.send({ type: 'pdf.bulk', action: 'acceptSuggestions', ids: [id] });
+    await sidebar.send({ type: 'bulk', action: 'rejectSuggestions', ids: [id] });
+    await sidebar.send({ type: 'bulk', action: 'acceptSuggestions', ids: [id] });
     expect(vscodeState.warnings).toEqual(['Reject 1 suggestion?']);
     expect(readCurrentState(dir).revisions.get(id)!.status).toBe('rejected');
   });
@@ -545,11 +543,8 @@ describe('KF-P5/#9 "when initializing: ask which .tex files are main and which a
 });
 
 describe('KF-D1 "Reject all skips conflicting suggestions and those on non-.tex files, so it can\'t clear a whole stale batch"', () => {
-  async function open(dir: string) {
-    const m = manager(dir, async () => resultFor(dir, publish(dir, 'proposed')));
-    await m.openRenderedPdf(dir, resultFor(dir, publish(dir, 'canonical')));
-    return vscodeState.panels[0]!;
-  }
+  // Reject all and Accept all are the review sidebar's buttons since D5 and D6.
+  const open = async (dir: string) => openSidebar(dir, HUMAN);
   /** One batch with a suggestion per [file, find, replacement]. */
   function batch(dir: string, name: string, items: Array<[string, string, string]>) {
     const proposed = proposeRevisions(dir, HUMAN, {
@@ -576,7 +571,7 @@ describe('KF-D1 "Reject all skips conflicting suggestions and those on non-.tex 
 
   it('v1: Reject all clears the whole stale batch, including its conflicting suggestion and its .bib change', async () => {
     const dir = project();
-    const panel = await open(dir);
+    const sidebar = await open(dir);
     const {
       batchId,
       ids: [tex, stale, bib],
@@ -587,8 +582,8 @@ describe('KF-D1 "Reject all skips conflicting suggestions and those on non-.tex 
     ]);
     markConflicting(dir, stale!);
     vscodeState.warningAnswers.push('Reject');
-    // The view lists only the .tex suggestions; the rest of the batch comes along.
-    await panel.send({ type: 'pdf.bulk', action: 'rejectSuggestions', ids: [tex!, stale!] });
+    // The list shows only the .tex suggestions; the rest of the batch comes along.
+    await sidebar.send({ type: 'bulk', action: 'rejectSuggestions', ids: [tex!, stale!] });
     const state = readCurrentState(dir);
     expect([tex, stale, bib].map((id) => state.revisions.get(id!)!.status)).toEqual([
       'rejected',
@@ -602,11 +597,11 @@ describe('KF-D1 "Reject all skips conflicting suggestions and those on non-.tex 
 
   it('v2: Reject all leaves batches the view does not list alone', async () => {
     const dir = project();
-    const panel = await open(dir);
+    const sidebar = await open(dir);
     const listed = batch(dir, 'Listed', [[FINDINGS, 'shortened', 'cut']]);
     const other = batch(dir, 'Other', [[SUPP, 'Timing settings.', 'Timing parameters.']]);
     vscodeState.warningAnswers.push('Reject');
-    await panel.send({ type: 'pdf.bulk', action: 'rejectSuggestions', ids: listed.ids });
+    await sidebar.send({ type: 'bulk', action: 'rejectSuggestions', ids: listed.ids });
     const state = readCurrentState(dir);
     expect(state.revisions.get(listed.ids[0]!)!.status).toBe('rejected');
     expect(state.revisions.get(other.ids[0]!)!.status).toBe('pending');
@@ -614,7 +609,7 @@ describe('KF-D1 "Reject all skips conflicting suggestions and those on non-.tex 
 
   it('v3: Accept all accepts what is still pending and says it skipped the conflicting one', async () => {
     const dir = project();
-    const panel = await open(dir);
+    const sidebar = await open(dir);
     const {
       ids: [ok, stale],
     } = batch(dir, 'Mixed', [
@@ -623,7 +618,7 @@ describe('KF-D1 "Reject all skips conflicting suggestions and those on non-.tex 
     ]);
     markConflicting(dir, stale!);
     vscodeState.warningAnswers.push('Accept');
-    await panel.send({ type: 'pdf.bulk', action: 'acceptSuggestions', ids: [ok!, stale!] });
+    await sidebar.send({ type: 'bulk', action: 'acceptSuggestions', ids: [ok!, stale!] });
     expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
     expect(vscodeState.warningDetails[0]).toMatch(/1 conflicting suggestion/);
     const state = readCurrentState(dir);

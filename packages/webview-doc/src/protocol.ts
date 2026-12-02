@@ -1,11 +1,9 @@
 import type {
   AssetOp,
-  BatchConflict,
   Comment,
   LatexProjectIndex,
   ProposeRevisionItemInput,
   Revision,
-  RevisionBatch,
   SourceOp,
 } from '@palimtex/core';
 
@@ -55,8 +53,6 @@ export type HostToWebviewMessage =
       outline: OutlineFile[];
       comments: Comment[];
       revisions: Revision[];
-      batches: RevisionBatch[];
-      conflicts: BatchConflict[];
       imageUris?: Record<string, string>;
       /** Proposed images that pending suggestions add or replace, by include target. */
       pendingImageUris?: Record<string, string>;
@@ -68,8 +64,6 @@ export type HostToWebviewMessage =
       type: 'state.update';
       comments: Comment[];
       revisions: Revision[];
-      batches: RevisionBatch[];
-      conflicts: BatchConflict[];
       imageUris?: Record<string, string>;
       /** Proposed images that pending suggestions add or replace, by include target. */
       pendingImageUris?: Record<string, string>;
@@ -165,21 +159,14 @@ export type WebviewToHostMessage =
       /** Saved as a to-do (the comment box's To-do switch). */
       todo?: { type?: string };
     }
-  | { type: 'comment.makeTodo'; commentId: string; todoType?: string }
-  /** A to-do's checkbox: done (resolved) or open again. */
-  | { type: 'comment.resolve'; commentId: string }
-  | { type: 'comment.reopen'; commentId: string }
-  | { type: 'comment.edit'; commentId: string; body: string }
-  | { type: 'comment.delete'; commentId: string }
   | { type: 'comment.reanchor'; commentId: string; relPath: string; from: number; to: number }
   | { type: 'comment.dictate' }
-  | {
-      type: 'review.bulk';
-      action: 'resolveComments' | 'deleteComments' | 'acceptSuggestions' | 'rejectSuggestions';
-      ids: string[];
-    }
-  | { type: 'revision.accept'; revisionIds: string[]; reason?: string }
-  | { type: 'revision.reject'; revisionId: string; reason?: string }
+  /**
+   * A highlight or suggestion clicked in the text: show its card in the review sidebar, the one
+   * list of comments and suggestions (opening its Edit box for a suggestion with `edit`).
+   */
+  | { type: 'sidebar.revealCard'; kind: 'comment' | 'revision'; id: string; edit?: boolean }
+  /** A citation or reference inside a pending suggestion, changed with the picker. */
   | {
       type: 'revision.amend';
       revisionId: string;
@@ -187,7 +174,6 @@ export type WebviewToHostMessage =
       explanation?: string;
       reason?: string;
     }
-  | { type: 'batch.accept'; batchId: string; reason?: string }
   | { type: 'latex.requestIndex' }
   | { type: 'images.list' }
   | { type: 'figure.pickExisting'; requestId: string }

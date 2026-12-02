@@ -366,6 +366,30 @@ function documentInputs(
 }
 
 /**
+ * Whether `document` reads a file: one of its inputs (a shared file is read by both
+ * documents), or a file no input lists whose own document it is. The one rule for a document's
+ * source comments and suggestions; each answer is kept for the predicate's lifetime.
+ */
+export function documentReadsFile(
+  projectRoot: string,
+  document: string,
+  roots: readonly ProjectRootConfig[] = rootsOf(path.resolve(projectRoot)),
+): (relPath: string) => boolean {
+  const absRoot = path.resolve(projectRoot);
+  let inputs: Set<string> | undefined;
+  const owned = new Map<string, boolean>();
+  return (relPath) => {
+    inputs ??= documentInputs(absRoot, document, roots);
+    if (inputs.has(relPath)) return true;
+    if (!owned.has(relPath)) {
+      const owner = findRootTexForFile(absRoot, fromProjectRel(absRoot, relPath));
+      owned.set(relPath, owner?.relPath === document);
+    }
+    return owned.get(relPath)!;
+  };
+}
+
+/**
  * The comments a PDF of `view.document` lists. Source-anchored comments belong to every
  * document whose inputs include their file (a shared file shows in both documents); PDF-only
  * comments to the document their PDF is of (or the very PDF on screen). PDF-only comments
@@ -383,17 +407,7 @@ export function selectCommentsForPdf(
   const absRoot = path.resolve(projectRoot);
   const roots = rootsOf(absRoot);
   const knownDocuments = new Set(roots.map((root) => root.path));
-  let inputs: Set<string> | undefined;
-  const owned = new Map<string, boolean>();
-  const readsFile = (relPath: string): boolean => {
-    inputs ??= documentInputs(absRoot, document, roots);
-    if (inputs.has(relPath)) return true;
-    if (!owned.has(relPath)) {
-      const owner = findRootTexForFile(absRoot, fromProjectRel(absRoot, relPath));
-      owned.set(relPath, owner?.relPath === document);
-    }
-    return owned.get(relPath)!;
-  };
+  const readsFile = documentReadsFile(absRoot, document, roots);
 
   const result: CommentsForPdf = { shown: [], fromOtherPdf: [] };
   for (const comment of all) {

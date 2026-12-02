@@ -9,7 +9,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as vscode from 'vscode';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
-import { addNativePdfNote, createComment, listNativePdfNotes, sha256 } from '@palimtex/core';
+import {
+  addNativePdfNote,
+  createComment,
+  listNativePdfNotes,
+  makeOp,
+  proposeRevisions,
+  sha256,
+} from '@palimtex/core';
 import {
   check,
   customEditorTab,
@@ -21,6 +28,7 @@ import {
 } from '../scenario-kit.mjs';
 
 const PDF_VIEW = 'palimtex.pdfView';
+const DOCUMENT_VIEW = 'palimtex.documentView';
 const SIDEBAR = 'PalimTeX Review';
 const person = { kind: 'human', name: 'co-author' };
 
@@ -154,6 +162,77 @@ scenario(
       'the note resolved in the PDF file',
       async () => (await listNativePdfNotes(file)).notes.find((note) => note.id === id)?.resolved,
     );
+  },
+  { timeout: 60000 },
+);
+
+scenario(
+  'sidebar: clicking a comment highlight, then a suggestion, in Document View opens the closed sidebar at their cards',
+  async () => {
+    const root = setUpProject('basic-paper');
+    const rel = 'sections/methods.tex';
+    const file = path.join(root, rel);
+    const text = fs.readFileSync(file, 'utf8');
+    const span = (find) => {
+      const from = text.indexOf(find);
+      check(from >= 0, `no "${find}" in ${rel}`);
+      return { from, to: from + find.length };
+    };
+    const comment = createComment(root, person, {
+      body: 'Highlight to card check.',
+      anchor: { relPath: rel, ...span('contiguous sequence') },
+    });
+    const at = span('Validate source hashes');
+    const {
+      revisions: [suggestion],
+    } = proposeRevisions(
+      root,
+      { kind: 'agent', name: 'scenario-agent' },
+      {
+        batchName: 'Click to card',
+        revisions: [
+          {
+            sourceOps: [makeOp(text, rel, at.from, at.to, 'Check source hashes', 'replace')],
+            explanation: 'Plainer verb',
+          },
+        ],
+      },
+    );
+    await vscode.commands.executeCommand('workbench.action.closeSidebar');
+    await waitFor('the side bar to close', async () => (await sideBarShowsPalimtex()) === 'hidden');
+    await vscode.commands.executeCommand('palimtex.openDocumentView', vscode.Uri.file(file));
+    await waitFor('the Document View tab', () => customEditorTab(DOCUMENT_VIEW, file));
+    // No list of cards in Document View: the text takes the whole view.
+    const clickIn = (selector) =>
+      waitFor(`${selector} clicked in Document View`, () =>
+        inWebview(
+          'PalimTeX Document View',
+          (doc, wanted) => {
+            if (doc.querySelector('.palimtex-cards-rail')) return 'a cards rail';
+            const el = doc.querySelector(wanted);
+            if (!el) return false;
+            el.dispatchEvent(new doc.defaultView.MouseEvent('click', { bubbles: true }));
+            return true;
+          },
+          selector,
+        ),
+      ).then((clicked) => check(clicked === true, clicked));
+
+    await clickIn(`.palimtex-comment-highlight[data-comment-id="${comment.commentId}"]`);
+    await waitFor(
+      'the side bar to show PalimTeX Review',
+      async () => (await sideBarShowsPalimtex()) === 'palimtex',
+    );
+    await waitFor(`the sidebar card of ${comment.commentId} highlighted on screen`, () =>
+      cardShown(`.ptx-sb-card[data-comment-id="${comment.commentId}"]`),
+    );
+    check(customEditorTab(DOCUMENT_VIEW, file)?.isActive, 'Document View is not the active tab');
+
+    await clickIn(`[data-revision-id="${suggestion.revisionId}"]`);
+    await waitFor(`the suggestion card of ${suggestion.revisionId} highlighted on screen`, () =>
+      cardShown(`.ptx-sb-card[data-revision-id="${suggestion.revisionId}"]`),
+    );
+    check(customEditorTab(DOCUMENT_VIEW, file)?.isActive, 'Document View is not the active tab');
   },
   { timeout: 60000 },
 );

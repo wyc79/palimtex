@@ -235,7 +235,7 @@ scenario('todos: clicking a source comment’s sidebar card opens Document View 
   await waitFor('Document View to show the comment active', () =>
     inWebview(
       'PalimTeX Document View',
-      (doc, id) => doc.querySelector('.palimtex-card-active strong')?.textContent === id,
+      (doc, id) => Boolean(doc.querySelector(`.palimtex-comment-active[data-comment-id="${id}"]`)),
       comment.commentId,
     ),
   );

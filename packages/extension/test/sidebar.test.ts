@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  type AnchorCurrent,
   acceptRevisions,
   captureSession,
   completeRound,
@@ -17,6 +18,7 @@ import {
   setProjectRoots,
   startRound,
   startSession,
+  transact,
 } from '@palimtex/core';
 import { notesToComments } from '../src/pdf-reader-mode.js';
 import { buildSidebarSnapshot, commentLocateTarget } from '../src/sidebar/model.js';
@@ -589,6 +591,167 @@ describe('the sidebar as the single list: what the PDF View listed (owner, 2026-
       fromOtherPdf: true,
       isHighlight: true,
       quote: 'station layouts',
+    });
+  });
+});
+
+describe("the sidebar as the single list: what Document View's cards rail listed (KF D6)", () => {
+  it('gives a suggestion card its conflict reasons, the suggestions accepted with it, and the text to edit', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-d6-'));
+    tempDirs.push(dir);
+    fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+    initProject(dir, { rootTex: 'src/article.tex' });
+    const agent = { kind: 'agent' as const, name: 'helper-agent' };
+    const findings = 'src/sections/findings.tex';
+    const text = fs.readFileSync(path.join(dir, findings), 'utf8');
+    const op = (find: string, replacement: string) => {
+      const at = text.indexOf(find);
+      expect(at).toBeGreaterThanOrEqual(0);
+      return makeOp(text, findings, at, at + find.length, replacement, 'replace');
+    };
+    const { revisions } = proposeRevisions(dir, agent, {
+      batchName: 'Wording',
+      origin: 'agent_structured',
+      revisions: [
+        { groupId: 'GRP-1', sourceOps: [op('shortened', 'cut')], explanation: 'Shorter' },
+        { groupId: 'GRP-1', sourceOps: [op('slowest', 'longest')], explanation: 'Plainer' },
+        { sourceOps: [op('station', 'stage')], explanation: 'One word' },
+        {
+          sourceOps: [op('Error rates', 'Errors'), op('second layout', 'new layout')],
+          explanation: 'Two places',
+        },
+      ],
+    });
+    const [grouped1, grouped2, single, twoPlaces] = revisions.map((r) => r.revisionId);
+    transact(dir, { kind: 'system', name: 'test' }, () => [
+      { type: 'revision.conflicted', payload: { revisionId: single, reason: 'edited on disk' } },
+    ]);
+
+    const listed = new Map(
+      buildSidebarSnapshot(dir, { includeVerify: false })
+        .pendingBatches.flatMap((b) => b.revisions)
+        .map((r) => [r.revisionId, r]),
+    );
+    // Accept and Reject act on everything accepted together, as the rail's group card did.
+    expect(listed.get(grouped1!)?.group).toEqual([grouped1, grouped2]);
+    expect(listed.get(grouped2!)?.group).toEqual([grouped1, grouped2]);
+    expect(listed.get(single!)?.group).toBeUndefined();
+    // Why a suggestion cannot be accepted, said on its card.
+    expect(listed.get(single!)?.conflictReasons).toEqual(['edited on disk']);
+    expect(listed.get(grouped1!)?.conflictReasons).toBeUndefined();
+    // A suggestion with one change can be edited on its card; one with two cannot.
+    expect(listed.get(single!)?.editableText).toBe('stage');
+    expect(listed.get(grouped1!)?.editableText).toBe('cut');
+    expect(listed.get(twoPlaces!)?.editableText).toBeUndefined();
+
+    // An agent's older "To-do (verify): …" comment pre-fills Make To-do, as the rail's card did.
+    const at = text.indexOf('Error rates');
+    const legacy = createComment(dir, agent, {
+      body: 'To-do (verify): was it after or during?',
+      anchor: { relPath: findings, from: at, to: at + 11 },
+    });
+    const card = buildSidebarSnapshot(dir, { includeVerify: false }).openComments.find(
+      (c) => c.commentId === legacy.commentId,
+    );
+    expect(card).toMatchObject({ isTodo: false, suggestedTodoType: 'verify' });
+  });
+});
+
+describe('the sidebar as the single list: left over from D5', () => {
+  it('says how well each comment is anchored, as PDF View’s cards did', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-anchors-'));
+    tempDirs.push(dir);
+    fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+    initProject(dir, { rootTex: 'src/article.tex' });
+    const human = { kind: 'human' as const, name: 'author' };
+    const findings = 'src/sections/findings.tex';
+    const at = fs.readFileSync(path.join(dir, findings), 'utf8').indexOf('shortened');
+    const anchored = (current: Pick<AnchorCurrent, 'status' | 'confidence' | 'candidateCount'>) =>
+      createComment(dir, human, {
+        body: 'An invented remark',
+        anchor: {
+          kind: 'prebuilt',
+          anchor: {
+            anchorId: 'ANC-PENDING',
+            kind: 'pdf_region',
+            historical: { relPath: findings, from: at, to: at + 9, quote: 'shortened' },
+            current: { relPath: findings, from: at, to: at + 9, quote: 'shortened', ...current },
+          },
+        },
+      }).commentId;
+    const exact = anchored({ status: 'valid', confidence: 1 });
+    const close = anchored({ status: 'valid', confidence: 0.92 });
+    const ambiguous = anchored({ status: 'ambiguous', confidence: 0, candidateCount: 3 });
+    const orphaned = anchored({ status: 'orphaned', confidence: 0 });
+    const pdfOnly = createComment(dir, human, {
+      body: 'A box on a page',
+      anchor: { kind: 'pdf_only', pdf: { page: 1, rects: [{ x: 1, y: 1, w: 9, h: 9 }] } },
+    }).commentId;
+
+    const byId = new Map(
+      buildSidebarSnapshot(dir, { includeVerify: false }).openComments.map((c) => [c.commentId, c]),
+    );
+    expect(byId.get(exact)?.anchorLabel).toBe('Anchored');
+    expect(byId.get(close)?.anchorLabel).toBe('Anchored (92%)');
+    expect(byId.get(close)?.anchorDetail).toMatch(/confidence \(92%\)/);
+    expect(byId.get(ambiguous)?.anchorLabel).toBe('Ambiguous (3+ matches)');
+    expect(byId.get(ambiguous)?.anchorDetail).toMatch(/Multiple matching passages/);
+    expect(byId.get(orphaned)?.anchorLabel).toBe('Orphaned');
+    // A box on a PDF page has no text to anchor to: its card says PDF-only already.
+    expect(byId.get(pdfOnly)?.anchorLabel).toBeUndefined();
+  });
+
+  it('lists each suggestion under the documents that read its file, so the document filter covers suggestions too', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-rev-docs-'));
+    tempDirs.push(dir);
+    fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+    const MAIN = 'src/article.tex';
+    const SUPP = 'src/supplement.tex';
+    fs.writeFileSync(path.join(dir, 'src/sections/notation.tex'), 'Let $t$ be a time.\n');
+    for (const doc of [MAIN, SUPP]) {
+      const file = path.join(dir, doc);
+      fs.writeFileSync(
+        file,
+        fs
+          .readFileSync(file, 'utf8')
+          .replace('\\begin{document}', '\\begin{document}\n\\input{sections/notation}'),
+      );
+    }
+    initProject(dir, { rootTex: MAIN });
+    setProjectRoots(dir, [
+      { path: MAIN, role: 'main' },
+      { path: SUPP, role: 'supplement' },
+    ]);
+    const agent = { kind: 'agent' as const, name: 'helper-agent' };
+    const suggest = (relPath: string, find: string, replacement: string) => {
+      const text = fs.readFileSync(path.join(dir, relPath), 'utf8');
+      const at = text.indexOf(find);
+      expect(at).toBeGreaterThanOrEqual(0);
+      return proposeRevisions(dir, agent, {
+        batchName: find,
+        revisions: [
+          {
+            sourceOps: [makeOp(text, relPath, at, at + find.length, replacement, 'replace')],
+            explanation: find,
+          },
+        ],
+      }).revisions[0]!.revisionId;
+    };
+    const inMain = suggest('src/sections/findings.tex', 'shortened', 'cut');
+    const inSupp = suggest(SUPP, 'Error rate by shift.', 'Errors by shift.');
+    const shared = suggest('src/sections/notation.tex', 'a time', 'an instant');
+    const inBib = suggest('src/refs.bib', 'Balancing Assembly Lines', 'Balancing Lines');
+
+    const documentsOf = Object.fromEntries(
+      buildSidebarSnapshot(dir, { includeVerify: false })
+        .pendingBatches.flatMap((b) => b.revisions)
+        .map((r) => [r.revisionId, r.documents]),
+    );
+    expect(documentsOf).toEqual({
+      [inMain]: [MAIN],
+      [inSupp]: [SUPP],
+      [shared]: [MAIN, SUPP],
+      [inBib]: [MAIN, SUPP],
     });
   });
 });

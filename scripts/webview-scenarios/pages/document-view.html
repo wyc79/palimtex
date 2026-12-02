@@ -16,7 +16,8 @@
     <script src="scenario-kit.js"></script>
     <script type="module" src="webview-doc.js"></script>
     <script type="module">
-      // Document View scenarios for known failures #3, #14, #15 (docs/known-failures.md).
+      // Document View scenarios for known failures #3, #14 and D6 (docs/known-failures.md).
+      // Since D6 Document View lists nothing beside the text: its cards are the review sidebar's.
       await wait(300);
       const text = [
         'See Section~\\ref{sec:approach} and Table~2 for details.',
@@ -96,7 +97,25 @@
         origin: 'manual_suggesting',
         provenance: { author: 'reviewer', createdAt: '2026-01-01T00:00:00Z' },
         status: 'open',
-        revisionIds: ['REV-001'],
+        revisionIds: ['REV-001', 'REV-002'],
+      };
+      // A suggestion that adds a citation (D6 v9: its Raw LaTeX opens the sidebar's Edit box).
+      const citeAt = text.indexOf('Filler paragraph 3 about assembly stations.') + 42;
+      const citeRevision = {
+        ...revision,
+        revisionId: 'REV-002',
+        explanation: 'Cite the line model',
+        sourceOps: [
+          {
+            ...op,
+            opId: 'op2',
+            kind: 'insert',
+            from: citeAt,
+            to: citeAt,
+            expected: '',
+            replacement: ' \\cite{alpha2019}',
+          },
+        ],
       };
       window.postMessage(
         {
@@ -108,7 +127,7 @@
           viewMode: 'redline',
           outline: [],
           comments,
-          revisions: [revision],
+          revisions: [revision, citeRevision],
           batches: [batch],
           conflicts: [],
         },
@@ -116,7 +135,7 @@
       );
       await wait(600);
       const editor = document.querySelector('.ProseMirror');
-      const rail = document.querySelector('.palimtex-cards-rail');
+      const revealed = () => posted('sidebar.revealCard');
 
       scenario('#3 v1: "Section~\\ref" and "Table~2" show a space, not a tilde', async () => {
         const first = editor.querySelector('p')?.textContent ?? '';
@@ -147,38 +166,126 @@
       });
 
       scenario(
-        '#14: clicking a highlight far down reveals and flashes its comment card',
+        'D6 v1: no cards list beside or below the text: the document takes the whole view',
         async () => {
-          rail.scrollTop = 0;
-          const hl = editor.querySelector('.palimtex-comment-highlight[data-comment-id="C099"]');
-          check(Boolean(hl), 'highlight not rendered');
-          hl.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-          await wait(700);
-          const active = rail.querySelector('.palimtex-card-active');
-          check(active?.textContent.includes('Late comment'), 'wrong card active');
-          check(active.classList.contains('palimtex-card-flash'), 'card not flashing');
-          const cr = active.getBoundingClientRect();
-          const rr = rail.getBoundingClientRect();
-          check(cr.top >= rr.top - 1 && cr.bottom <= rr.bottom + 1, 'card not scrolled into view');
+          check(!document.querySelector('.palimtex-cards-rail, aside'), 'a cards rail is shown');
+          const app = document.getElementById('app').textContent;
+          check(!app.includes('Open Comments'), 'comments listed');
+          check(!app.includes('Accept all'), 'suggestions listed');
+          const pane = document.querySelector('.palimtex-editor-pane').getBoundingClientRect();
+          const area = document.querySelector('.palimtex-workspace').getBoundingClientRect();
+          check(
+            Math.abs(pane.width - area.width) < 2 && Math.abs(pane.height - area.height) < 2,
+            `pane ${pane.width}x${pane.height} of ${area.width}x${area.height}`,
+          );
+          // Narrow windows had the rail below the text: the text keeps the whole height there too.
+          document.body.style.width = '600px';
+          await wait(50);
+          const narrow = document.querySelector('.palimtex-editor-pane').getBoundingClientRect();
+          const narrowArea = document.querySelector('.palimtex-workspace').getBoundingClientRect();
+          document.body.style.width = '';
+          check(
+            Math.abs(narrow.height - narrowArea.height) < 2 && narrow.width > 590,
+            `narrow pane ${narrow.width}x${narrow.height} of ${narrowArea.height}`,
+          );
         },
       );
 
       scenario(
-        '#15: Accept all / Reject all / Resolve all / Delete all send the listed items',
+        'D6 v4: a suggestion card clicked in the sidebar outlines the suggestion in the text',
+        async () => {
+          const marks = () => [...editor.querySelectorAll('[data-revision-id="REV-001"]')];
+          const boxes = () => [...document.querySelectorAll('.palimtex-focus-box')];
+          check(marks().length > 0, 'suggestion not drawn in the text');
+          window.postMessage(
+            {
+              type: 'reveal.range',
+              relPath: 'main.tex',
+              from: op.from,
+              to: op.to,
+              revisionId: 'REV-001',
+            },
+            '*',
+          );
+          await wait(700);
+          const covers = (box, mark) => {
+            const b = box.getBoundingClientRect();
+            const m = mark.getBoundingClientRect();
+            return b.left <= m.left && b.right >= m.right && b.top <= m.top && b.bottom >= m.bottom;
+          };
+          check(
+            marks().length > 0 && marks().every((mark) => boxes().some((box) => covers(box, mark))),
+            `suggestion not outlined: ${boxes().length} boxes`,
+          );
+          await wait(1000);
+          check(boxes().length === 0, 'outline never ends');
+        },
+      );
+
+      scenario(
+        '#14: clicking a highlight far down asks the review sidebar for its comment card',
         async () => {
           clearPosted();
-          for (const label of ['Accept all', 'Reject all', 'Resolve all', 'Delete all'])
-            button(rail, label).click();
-          const sent = posted('review.bulk').map((m) => `${m.action}:${m.ids.length}`);
+          const hl = editor.querySelector('.palimtex-comment-highlight[data-comment-id="C099"]');
+          check(Boolean(hl), 'highlight not rendered');
+          hl.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          await wait(100);
           check(
-            JSON.stringify(sent) ===
-              JSON.stringify([
-                'acceptSuggestions:1',
-                'rejectSuggestions:1',
-                'resolveComments:11',
-                'deleteComments:11',
-              ]),
-            JSON.stringify(sent),
+            JSON.stringify(revealed()) ===
+              JSON.stringify([{ type: 'sidebar.revealCard', kind: 'comment', id: 'C099' }]),
+            JSON.stringify(revealed()),
+          );
+          check(
+            editor
+              .querySelector('.palimtex-comment-highlight[data-comment-id="C099"]')
+              ?.classList.contains('palimtex-comment-active'),
+            'highlight not shown as the active comment',
+          );
+        },
+      );
+
+      scenario(
+        'D6 v2: clicking an inline suggestion asks the sidebar for its card; plain text does not',
+        async () => {
+          clearPosted();
+          const mark = editor.querySelector('[data-revision-id="REV-001"]');
+          check(Boolean(mark), 'suggestion not drawn');
+          mark.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          check(
+            JSON.stringify(revealed()) ===
+              JSON.stringify([{ type: 'sidebar.revealCard', kind: 'revision', id: 'REV-001' }]),
+            JSON.stringify(revealed()),
+          );
+          clearPosted();
+          const plain = [...editor.querySelectorAll('p')].find((p) =>
+            p.textContent.startsWith('Filler paragraph 7'),
+          );
+          plain.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          check(revealed().length === 0, `plain text asked: ${JSON.stringify(revealed())}`);
+        },
+      );
+
+      scenario(
+        "D6 v9: a pending citation's Raw LaTeX asks the sidebar to open its suggestion's Edit box",
+        async () => {
+          clearPosted();
+          const chip = editor.querySelector('[data-revision-id="REV-002"] .palimtex-chip-cite');
+          check(Boolean(chip), 'pending citation not drawn as a chip');
+          chip.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          await wait(80);
+          const raw = button(document.body, 'Raw LaTeX');
+          check(Boolean(raw), 'the citation picker offers no Raw LaTeX');
+          raw.click();
+          await wait(50);
+          check(
+            JSON.stringify(revealed().at(-1)) ===
+              JSON.stringify({
+                type: 'sidebar.revealCard',
+                kind: 'revision',
+                id: 'REV-002',
+                edit: true,
+              }),
+            JSON.stringify(revealed()),
           );
         },
       );
