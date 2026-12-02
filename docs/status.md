@@ -1,7 +1,7 @@
 # PalimTeX Status
 
 **Current Milestone:** M3 Complete (VS Code Extension MVP + Structured LaTeX Commands & PDF Highlight/Context UX Polish) & M4 Complete (Headless & Contract Verified) — **M5 In Progress** (Hardening, Packaging & End-to-End Demo)
-**Latest Verified Run:** macOS, follow-up fixes branch (lead re-run on the merge tree): `npm run check` exited 0 with 732 tests in 66 files passed (115 s, load average 33–51); `npm run build && npm run test:webview` passed 112 browser scenarios; `npm run test:vscode` passed 27 scenarios three times; a CLI run over every fixture kept every exit code, and its output differs from main only as the fixes say: builds record the `.bib` among their inputs (so snapshot IDs and source hashes change), the archive status counts unused stored files, and the malformed fixture's render and export name its first LaTeX errors.
+**Latest Verified Run:** macOS, CLI and skill fixes for a review agent (D13; lead re-run on branch `m5/agent-cli-feedback`, main unchanged since): `npm run check` exited 0 with 752 tests in 66 files passed (144 s, load average 23–44); `npm run build && npm run test:webview` passed 112 browser scenarios; `npm run test:vscode` passed 27 scenarios three times (39–42 s each); a CLI run over every fixture (98 steps) kept every exit code, and its output differs from main only by the new fields: `localDates` beside each UTC time, `status`'s `activeRounds` and `revisionWarnings`, and the `round` a proposal joined.
 
 ## Milestones & Tasks
 
