@@ -51,7 +51,7 @@ Tests import `@palimtex/core`, which vitest aliases to the core source (`../src/
 
 ## Build and test
 
-One file: `npx vitest run packages/core/test/<file>`. Full suite: `npm run check` (typecheck, lint, format, all vitest suites). Vitest global setup builds core and CLI first. Suites that compile (e.g. pdf-synctex, history-verify) call the real latexmk and synctex.
+One file: `npx vitest run packages/core/test/<file>`. Full suite: `npm run check` (typecheck, lint, format, all vitest suites). Vitest global setup builds core and CLI first. Suites that compile (e.g. pdf-synctex, history-verify) call the real latexmk and synctex, synchronously in most tests; `../../../vitest.setup.ts` lets the worker answer vitest between tests and fails a test that blocks it for over 30 s, so await builds (`renderPdfAsync`) in a test that runs many.
 
 ## Rules when changing here
 
