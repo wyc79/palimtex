@@ -1,7 +1,7 @@
 # PalimTeX Status
 
 **Current Milestone:** M3 Complete (VS Code Extension MVP + Structured LaTeX Commands & PDF Highlight/Context UX Polish) & M4 Complete (Headless & Contract Verified) — **M5 In Progress** (Hardening, Packaging & End-to-End Demo)
-**Latest Verified Run:** macOS, Document View single-list branch (D6, merged with main bb16c29; the fixture run is the lead's): `npm run check` exited 0 with 682 tests in 64 files passed twice (92.6 s at load average 19–31, 91.6 s at 22); `npm run build && npm run test:webview` passed 109 browser scenarios twice (load 54–58 and 18–23); `npm run test:vscode` passed 26 scenarios in a real VS Code three times in a row (34–36 s each, load 23–35). Every new D6 browser scenario and the new real-VS-Code `sidebar:` scenario failed against main's build before the change.
+**Latest Verified Run:** macOS, Document View single-list branch (lead re-run on the merge tree): `npm run check` exited 0 with 682 tests in 64 files passed (112 s, load average 17–40); `npm run build && npm run test:webview` passed 109 browser scenarios; `npm run test:vscode` passed 26 scenarios in a real VS Code three times; a CLI run over every fixture matched main apart from the archive folders' date.
 
 ## Milestones & Tasks
 
