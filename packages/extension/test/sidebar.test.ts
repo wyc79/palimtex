@@ -810,3 +810,47 @@ describe('the Resolved group: resolved comments and settled suggestions (KF D10)
     ]);
   });
 });
+
+describe('duplicate comments are shown apart from conflicts (KF D13)', () => {
+  it('lists the pair as duplicates, and a suggestion answering them is not conflicting', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-dup-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const human = { kind: 'human' as const, name: 'alice' };
+    const introRel = 'sections/introduction.tex';
+    const text = fs.readFileSync(path.join(dir, introRel), 'utf8');
+    const words = 'explicit human approval';
+    const at = text.indexOf(words);
+    const first = createComment(dir, human, {
+      body: 'Say who approves.',
+      anchor: { relPath: introRel, from: at, to: at + words.length },
+    });
+    const again = createComment(dir, human, {
+      body: 'say who  approves.',
+      anchor: { relPath: introRel, from: at + 2, to: at + words.length },
+    });
+    const answer = proposeRevisions(dir, human, {
+      batchName: 'Who approves',
+      origin: 'manual_suggesting',
+      revisions: [
+        {
+          sourceOps: [
+            makeOp(text, introRel, at, at + words.length, 'approval by the author', 'replace'),
+          ],
+          explanation: 'Name the approver',
+          commentIds: [first.commentId, again.commentId],
+        },
+      ],
+    }).revisions[0]!;
+
+    const snap = buildSidebarSnapshot(dir, { includeVerify: false });
+    expect(snap.conflicts.map((c) => [c.kind, ...c.commentIds])).toEqual([
+      ['duplicate_comments', first.commentId, again.commentId],
+    ]);
+    const card = snap.pendingBatches
+      .flatMap((b) => b.revisions)
+      .find((r) => r.revisionId === answer.revisionId);
+    expect(card?.conflictReasons).toBeUndefined();
+  });
+});

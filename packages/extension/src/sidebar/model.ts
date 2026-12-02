@@ -428,10 +428,13 @@ export function buildSidebarSnapshot(
     ...detectRevisionConflicts(allRevs),
   ];
   // The cards Document View's rail drew: suggestions linked by group or dependency share one.
+  // A suggestion answering the same comment saved twice does not conflict (KF D13).
   const cardOf = new Map(
-    buildRevisionCards(allRevs, [...state.batches.values()], conflicts).flatMap((card) =>
-      card.revisionIds.map((id) => [id, card] as const),
-    ),
+    buildRevisionCards(
+      allRevs,
+      [...state.batches.values()],
+      conflicts.filter((c) => c.kind !== 'duplicate_comments'),
+    ).flatMap((card) => card.revisionIds.map((id) => [id, card] as const)),
   );
 
   const documentsOf = documentsByRevision(projectRoot, roots);

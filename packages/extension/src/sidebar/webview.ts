@@ -1028,8 +1028,17 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     };
 
     const alerts: string[] = [];
-    if (snapshot.conflicts.length > 0) {
-      alerts.push(`${snapshot.conflicts.length} conflict(s)`);
+    // The same comment saved twice is a duplicate to tidy up, not a conflict (KF D13).
+    const duplicates = snapshot.conflicts.filter((c) => c.kind === 'duplicate_comments');
+    const conflictCount = snapshot.conflicts.length - duplicates.length;
+    if (conflictCount > 0) {
+      alerts.push(`${conflictCount} conflict(s)`);
+    }
+    if (duplicates.length > 0) {
+      const pairs = duplicates.map((c) => c.commentIds.join(' and ')).join(', ');
+      alerts.push(
+        `${duplicates.length} duplicate comment${duplicates.length === 1 ? '' : 's'} (${pairs})`,
+      );
     }
     if (snapshot.unsavedDirtyPaths.length > 0) {
       alerts.push(`${snapshot.unsavedDirtyPaths.length} unsaved buffer(s)`);
