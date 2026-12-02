@@ -276,6 +276,37 @@ describe('cleanup keeps daily text versions and removes unused blobs (decisions 
   });
 });
 
+describe('the cleanup plan names the stored versions and files cleanup removes (Q42)', () => {
+  it('counts the stored files nothing uses (after their hour) and their size, as cleanup removes them', () => {
+    const dir = twoDocProject();
+    const approach = path.join(dir, 'src', 'sections', 'approach.tex');
+    fs.appendFileSync(approach, '\nMorning text.\n');
+    recordDailyTextVersions(dir, { rootTex: MAIN, now: onDay(20, 9) });
+    fs.appendFileSync(approach, '\nAfternoon text.\n');
+    recordDailyTextVersions(dir, { rootTex: MAIN, now: onDay(20, 15) });
+    // The morning version was replaced; its one approach.tex blob is still in its hour.
+    expect(planPdfArchiveCleanup(dir)).toMatchObject({
+      unusedSnapshots: 1,
+      unusedBlobs: 0,
+      unusedBlobBytes: 0,
+    });
+
+    const later = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    const plan = planPdfArchiveCleanup(dir, { now: later });
+    expect(plan).toMatchObject({ unusedSnapshots: 1, unusedBlobs: 1 });
+    expect(plan.unusedBlobBytes).toBeGreaterThan(0);
+    const result = cleanupPdfArchive(dir, ACTOR, { now: later });
+    expect(result.removedSnapshotIds).toHaveLength(1);
+    expect(result.removedBlobs).toBe(plan.unusedBlobs);
+    expect(result.removedBlobBytes).toBe(plan.unusedBlobBytes);
+    expect(planPdfArchiveCleanup(dir, { now: later })).toMatchObject({
+      unusedSnapshots: 0,
+      unusedBlobs: 0,
+      unusedBlobBytes: 0,
+    });
+  });
+});
+
 describe('automatic cleanup after a render (decisions 1 and 3)', () => {
   it('also removes versions replaced during the day, when no PDF is removable', () => {
     const dir = twoDocProject();

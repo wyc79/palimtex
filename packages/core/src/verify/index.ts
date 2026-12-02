@@ -2303,7 +2303,8 @@ function cleanUpArchiveAfterRender(
     plan.eligibleBuilds.length === 0 &&
     plan.leftoverWorkFolders.length === 0 &&
     !plan.unusedSnapshots &&
-    !plan.expiredDailyVersions
+    !plan.expiredDailyVersions &&
+    !plan.unusedBlobs
   ) {
     return undefined;
   }

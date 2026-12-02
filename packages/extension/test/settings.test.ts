@@ -12,8 +12,10 @@ import {
   captureSourceSnapshot,
   createComment,
   ensureProjectIdentity,
+  getSourceSnapshot,
   initProject,
   listCheckpoints,
+  listDailyTextVersions,
   listProjectRoots,
   planPdfArchiveCleanup,
   publishPdfBuild,
@@ -340,6 +342,36 @@ describe('PalimTeX Settings page', () => {
     expect(state().notice).toMatch(
       /^Removed 1 PDF \(\d+ KB\)\. Kept 1 PDF that became protected meanwhile\.$/,
     );
+  });
+
+  it('Clean up now offers stored versions nothing uses, and keeps a checkpoint’s (Q42)', async () => {
+    const dir = project();
+    const supplement = path.join(dir, 'src', 'supplement.tex');
+    const at = (hour: number) => new Date(2026, 10, 20, hour, 0, 0);
+    recordDailyTextVersions(dir, { rootTex: SUPP, now: at(9) });
+    const [morning] = listDailyTextVersions(dir, SUPP);
+    addCheckpoint(dir, { kind: 'human', name: 'reviewer' }, { name: 'Morning' });
+    // Two later versions the same day: each replaces the day's version before it.
+    fs.appendFileSync(supplement, '\n% noon\n');
+    recordDailyTextVersions(dir, { rootTex: SUPP, now: at(12) });
+    const [noon] = listDailyTextVersions(dir, SUPP);
+    fs.appendFileSync(supplement, '\n% evening\n');
+    recordDailyTextVersions(dir, { rootTex: SUPP, now: at(18) });
+
+    const { state, send } = await open(dir);
+    // No PDF to remove, yet something to clean up: the button is offered.
+    expect(state().archive).toMatchObject({
+      removableBuilds: 0,
+      removableOther: '1 unused stored version',
+    });
+    ui.warningAnswers.push('Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    expect(ui.warnings).toEqual(['Remove 1 unused stored version?']);
+    expect(getSourceSnapshot(dir, noon!.snapshotId)).toBeNull();
+    // The morning version is the checkpoint's: kept.
+    expect(getSourceSnapshot(dir, morning!.snapshotId)).not.toBeNull();
+    expect(state().notice).toBe('Removed 1 unused stored version.');
+    expect(state().archive.removableOther).toBe('');
   });
 
   it('your own settings go to VS Code settings for you, not into the project', async () => {

@@ -11,7 +11,9 @@ import {
   captureSourceSnapshot,
   checkpointFromBuild,
   createComment,
+  getSourceSnapshot,
   initProject,
+  listDailyTextVersions,
   makeOp,
   planPdfArchiveCleanup,
   proposeRevisions,
@@ -19,6 +21,7 @@ import {
   readCurrentState,
   recordDailyTextVersions,
   rejectRevision,
+  updatePdfArchiveSettings,
   type RenderPdfOptions,
 } from '@palimtex/core';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
@@ -259,6 +262,54 @@ describe('PDF View version history host (Task 5)', () => {
     expect(vscodeState.executed).toEqual([
       { command: 'revealFileInOS', fsPath: path.join(root, 'palimtex', 'rendered', 'archive') },
     ]);
+    expect(vscodeState.errors).toEqual([]);
+  });
+
+  it('Clean Up Old PDFs offers stored versions nothing uses; a pinned and an open PDF keep theirs (Q42)', async () => {
+    const root = makeProject();
+    const write = (text: string) =>
+      fs.writeFileSync(
+        path.join(root, 'main.tex'),
+        `\\documentclass{article}\n\\begin{document}\n${text}\n\\end{document}\n`,
+      );
+    write('First text.');
+    const c1 = publish(root, 'canonical', '2026-11-27T09:00:00.000Z');
+    write('Second text.');
+    const c2 = publish(root, 'canonical', '2026-11-28T09:00:00.000Z');
+    write('Third text.');
+    const c3 = publish(root, 'canonical', '2026-11-29T09:00:00.000Z');
+    // A day's version replaced later that day: its stored version is used by nothing.
+    write('Morning text.');
+    recordDailyTextVersions(root, { rootTex: 'main.tex', now: new Date(2026, 10, 30, 9) });
+    const [morning] = listDailyTextVersions(root, 'main.tex');
+    write('Evening text.');
+    recordDailyTextVersions(root, { rootTex: 'main.tex', now: new Date(2026, 10, 30, 18) });
+
+    const manager = makeManager(root, async () => {
+      throw new Error('no compile expected');
+    });
+    await manager.openRenderedPdf(root, resultFor(root, c3));
+    const panel = vscodeState.panels[0]!;
+    await panel.send({ type: 'pdf.ready' });
+    await panel.send({ type: 'pdf.pinBuild', buildId: c1.buildId, pinned: true });
+    await panel.send({ type: 'pdf.openBuild', buildId: c2.buildId });
+    // Only the latest kept by rule: the pin and the open viewer alone keep c1 and c2.
+    updatePdfArchiveSettings(root, { recentBuilds: 0, dailyCanonicalDays: 0 });
+    expect(reasons(root, c1.buildId)).toEqual(['pinned']);
+    expect(reasons(root, c2.buildId)).toEqual(['viewer_lease']);
+
+    vscodeState.warningAnswers.push('Remove');
+    await panel.send({ type: 'pdf.cleanupArchive' });
+    expect(vscodeState.warnings).toEqual(['Remove 1 unused stored version?']);
+    expect(vscodeState.warningDetails[0]).toMatch(/palimtex\/snapshots/);
+    expect(vscodeState.infos).toEqual(['PalimTeX removed 1 unused stored version.']);
+    expect(getSourceSnapshot(root, morning!.snapshotId)).toBeNull();
+    for (const build of [c1, c2, c3]) {
+      expect(getSourceSnapshot(root, build.sourceSnapshotId)).not.toBeNull();
+      expect(readCurrentState(root).pdfBuilds.get(build.buildId)?.artifactLifecycle).toBe(
+        'retained',
+      );
+    }
     expect(vscodeState.errors).toEqual([]);
   });
 

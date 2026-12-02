@@ -196,7 +196,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
   const archiveGroup = (state: SettingsState): HTMLElement => {
     const { archive } = state;
     const cleanUp = el('button', { type: 'button', textContent: 'Clean Up Now' });
-    cleanUp.disabled = archive.removableBuilds === 0;
+    cleanUp.disabled = archive.removableBuilds === 0 && !archive.removableOther;
     cleanUp.addEventListener('click', () => send({ type: 'settings.cleanUpNow' }));
     return el(
       'div',
@@ -229,7 +229,8 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
             `${plural(archive.keptBuilds, 'PDF')} · ${formatBytes(archive.keptBytes)}` +
             (archive.removableBuilds > 0
               ? ` · ${archive.removableBuilds} removable (${formatBytes(archive.removableBytes)})`
-              : ' · none removable'),
+              : ' · none removable') +
+            (archive.removableOther ? ` · also ${archive.removableOther}` : ''),
         }),
         cleanUp,
       ),

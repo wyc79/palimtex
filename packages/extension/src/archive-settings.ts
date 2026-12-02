@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import {
   type ArchiveRetentionSettings,
   type EventActor,
+  type PdfArchiveCleanupPlan,
   cleanupPdfArchive,
   ensureProjectIdentity,
   formatBytes,
@@ -56,8 +57,8 @@ interface CleanupWords {
     retention: ArchiveRetentionSettings,
   ) => { message: string; detail: string };
   removed: (count: number, size: string, skipped: number) => string;
-  /** Scratch folders builds left behind (removed with the archived PDFs, or alone). */
-  removedFolders: (folders: string) => string;
+  /** What else went (scratch folders builds left behind, stored versions nothing uses). */
+  removedOther: (what: string) => string;
 }
 
 /** Each surface words the same cleanup its own way; both report builds kept meanwhile. */
@@ -77,7 +78,7 @@ const CLEANUP_WORDS: Record<ArchiveCleanupSurface, CleanupWords> = {
     removed: (count, size, skipped) =>
       `PalimTeX removed ${count} archived PDF build(s) (${size}).` +
       (skipped > 0 ? ` ${skipped} became protected meanwhile and were kept.` : ''),
-    removedFolders: (folders) => `PalimTeX removed ${folders}.`,
+    removedOther: (what) => `PalimTeX removed ${what}.`,
   },
   settings: {
     nothing: () => 'Nothing to remove.',
@@ -89,9 +90,75 @@ const CLEANUP_WORDS: Record<ArchiveCleanupSurface, CleanupWords> = {
     removed: (count, size, skipped) =>
       `Removed ${plural(count, 'PDF')} (${size}).` +
       (skipped > 0 ? ` Kept ${plural(skipped, 'PDF')} that became protected meanwhile.` : ''),
-    removedFolders: (folders) => `Removed ${folders}.`,
+    removedOther: (what) => `Removed ${what}.`,
   },
 };
+
+/** "a", "a and b", "a, b and c". */
+const listed = (items: string[]) =>
+  items.length < 2 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+
+const withSize = (what: string, bytes: number) =>
+  bytes > 0 ? `${what} (${formatBytes(bytes)})` : what;
+
+const leftoverFolders = (count: number, bytes: number) =>
+  withSize(plural(count, 'leftover build folder'), bytes);
+
+/** Stored versions, daily versions past their window and stored files, as cleanup counts them. */
+function storedVersions(
+  versions: number,
+  expiredDays: number,
+  days: number,
+  files: number,
+  bytes: number,
+): string {
+  const parts = [
+    expiredDays > 0 ? `${plural(expiredDays, 'daily text version')} older than ${days} days` : '',
+    versions > 0 ? plural(versions, 'unused stored version') : '',
+    files > 0 ? plural(files, 'unused stored file') : '',
+  ].filter(Boolean);
+  return parts.length > 0 ? withSize(listed(parts), bytes) : '';
+}
+
+/**
+ * What Clean Up Now removes besides archived PDFs, as the plan counts it: scratch folders builds
+ * left behind, and stored versions nothing uses any more (core's cleanup keeps those of
+ * checkpoints, pinned PDFs and PDFs open in a viewer). Each with why it can go.
+ */
+function otherLeftovers(
+  plan: PdfArchiveCleanupPlan,
+  retention: ArchiveRetentionSettings,
+): Array<{ what: string; why: string }> {
+  const stored = storedVersions(
+    plan.unusedSnapshots ?? 0,
+    plan.expiredDailyVersions ?? 0,
+    retention.dailyTextVersionDays,
+    plan.unusedBlobs ?? 0,
+    plan.unusedBlobBytes ?? 0,
+  );
+  return [
+    plan.leftoverWorkFolders.length > 0
+      ? {
+          what: leftoverFolders(plan.leftoverWorkFolders.length, plan.leftoverWorkBytes),
+          why: 'copies of the project that builds which stopped left in palimtex/build/work or the system temp folder.',
+        }
+      : undefined,
+    stored
+      ? {
+          what: stored,
+          why: `stored copies of the text in palimtex/snapshots that no kept PDF, checkpoint or daily text version (kept ${retention.dailyTextVersionDays} days, each document its newest) uses any more. The versions of checkpoints, pinned PDFs and PDFs open in a viewer are never removed.`,
+        }
+      : undefined,
+  ].filter((item): item is { what: string; why: string } => item !== undefined);
+}
+
+/** What Clean Up Now would remove besides archived PDFs, in words; empty when nothing. */
+export function describeOtherLeftovers(
+  plan: PdfArchiveCleanupPlan,
+  retention: ArchiveRetentionSettings,
+): string {
+  return listed(otherLeftovers(plan, retention).map((item) => item.what));
+}
 
 /**
  * Clean Up Now: copy explicit VS Code archive settings into the project, ask once (modal) when
@@ -106,24 +173,24 @@ export async function cleanUpArchiveNow(
   const words = CLEANUP_WORDS[surface];
   const retention = syncArchiveSettings(projectRoot);
   const plan = planPdfArchiveCleanup(projectRoot);
-  const leftovers = plan.leftoverWorkFolders.length;
-  if (plan.eligibleBuilds.length === 0 && leftovers === 0) {
+  const others = otherLeftovers(plan, retention);
+  if (plan.eligibleBuilds.length === 0 && others.length === 0) {
     return { notice: words.nothing(plan.builds.length), cleaned: false };
   }
-  const folders = (count: number, bytes: number) =>
-    `${plural(count, 'leftover build folder')} (${formatBytes(bytes)})`;
-  const leftoverWhat =
-    'copies of the project that builds which stopped left in palimtex/build/work or the system temp folder.';
+  const also = others.map(({ what, why }) => `Also removes ${what}: ${why}`).join(' ');
   const prompt =
     plan.eligibleBuilds.length > 0
       ? words.confirm(plan.eligibleBuilds.length, formatBytes(plan.eligibleBytes), retention)
       : {
-          message: `Remove ${folders(leftovers, plan.leftoverWorkBytes)}?`,
-          detail: `They are ${leftoverWhat}`,
+          message: `Remove ${listed(others.map((item) => item.what))}?`,
+          detail:
+            others.length === 1
+              ? `They are ${others[0]!.why}`
+              : others.map(({ what, why }) => `The ${what}: ${why}`).join(' '),
         };
   const detail =
-    plan.eligibleBuilds.length > 0 && leftovers > 0
-      ? `${prompt.detail} Also removes ${folders(leftovers, plan.leftoverWorkBytes)}: ${leftoverWhat}`
+    plan.eligibleBuilds.length > 0 && others.length > 0
+      ? `${prompt.detail} ${also}`
       : prompt.detail;
   const choice = await vscode.window.showWarningMessage(
     prompt.message,
@@ -132,6 +199,20 @@ export async function cleanUpArchiveNow(
   );
   if (choice !== 'Remove') return undefined;
   const result = cleanupPdfArchive(projectRoot, actor);
+  const removedOther = listed(
+    [
+      result.removedWorkFolders.length > 0
+        ? leftoverFolders(result.removedWorkFolders.length, result.removedWorkBytes)
+        : '',
+      storedVersions(
+        result.removedSnapshotIds.length,
+        result.removedDailyVersions.length,
+        retention.dailyTextVersionDays,
+        result.removedBlobs,
+        result.removedBlobBytes,
+      ),
+    ].filter(Boolean),
+  );
   const notices = [
     plan.eligibleBuilds.length > 0
       ? words.removed(
@@ -140,9 +221,7 @@ export async function cleanUpArchiveNow(
           result.skippedBuilds.length,
         )
       : '',
-    result.removedWorkFolders.length > 0
-      ? words.removedFolders(folders(result.removedWorkFolders.length, result.removedWorkBytes))
-      : '',
+    removedOther ? words.removedOther(removedOther) : '',
   ];
   return {
     notice: notices.filter(Boolean).join(' ') || words.nothing(plan.builds.length),
