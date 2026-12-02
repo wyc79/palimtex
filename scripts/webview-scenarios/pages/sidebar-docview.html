@@ -435,6 +435,8 @@
         'todos v6: Make To-do is highlighted and pre-filled on agent-tagged comments (also the older prefix)',
         async () => {
           await snapshot({ openComments: todos });
+          body.querySelector('.ptx-sb-filters button[data-filter="all"]').click();
+          await wait(20);
           clearPosted();
           const tagged = cardOf('C203');
           const make = button(tagged, 'Make To-do');

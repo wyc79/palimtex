@@ -169,8 +169,9 @@
         'D6 v1: no cards list beside or below the text: the document takes the whole view',
         async () => {
           check(!document.querySelector('.palimtex-cards-rail, aside'), 'a cards rail is shown');
-          check(!document.body.textContent.includes('Open Comments'), 'comments listed');
-          check(!document.body.textContent.includes('Accept all'), 'suggestions listed');
+          const app = document.getElementById('app').textContent;
+          check(!app.includes('Open Comments'), 'comments listed');
+          check(!app.includes('Accept all'), 'suggestions listed');
           const pane = document.querySelector('.palimtex-editor-pane').getBoundingClientRect();
           const area = document.querySelector('.palimtex-workspace').getBoundingClientRect();
           check(
@@ -194,6 +195,7 @@
         'D6 v4: a suggestion card clicked in the sidebar outlines the suggestion in the text',
         async () => {
           const marks = () => [...editor.querySelectorAll('[data-revision-id="REV-001"]')];
+          const boxes = () => [...document.querySelectorAll('.palimtex-focus-box')];
           check(marks().length > 0, 'suggestion not drawn in the text');
           window.postMessage(
             {
@@ -205,16 +207,18 @@
             },
             '*',
           );
-          await wait(100);
+          await wait(700);
+          const covers = (box, mark) => {
+            const b = box.getBoundingClientRect();
+            const m = mark.getBoundingClientRect();
+            return b.left <= m.left && b.right >= m.right && b.top <= m.top && b.bottom >= m.bottom;
+          };
           check(
-            marks().length > 0 && marks().every((m) => m.classList.contains('palimtex-rev-focus')),
-            'suggestion not outlined',
+            marks().length > 0 && marks().every((mark) => boxes().some((box) => covers(box, mark))),
+            `suggestion not outlined: ${boxes().length} boxes`,
           );
-          await wait(1600);
-          check(
-            marks().every((m) => !m.classList.contains('palimtex-rev-focus')),
-            'outline never ends',
-          );
+          await wait(1000);
+          check(boxes().length === 0, 'outline never ends');
         },
       );
 

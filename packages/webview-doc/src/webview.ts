@@ -2078,17 +2078,36 @@ export function mountDocumentWebview(container: HTMLElement): void {
       });
   };
 
+  /**
+   * Outline parts of the text for a moment, with boxes drawn over it: a class added to the
+   * editor's own nodes would make ProseMirror redraw them (it watches their attributes).
+   */
+  const flashInText = (elements: readonly HTMLElement[]) => {
+    const pane = editorPane.getBoundingClientRect();
+    const boxes = elements
+      .flatMap((el) => [...el.getClientRects()])
+      .filter((r) => r.width > 0 && r.height > 0)
+      .map((r) => {
+        const box = document.createElement('div');
+        box.className = 'palimtex-focus-box';
+        box.style.left = `${r.left - pane.left + editorPane.scrollLeft - 2}px`;
+        box.style.top = `${r.top - pane.top + editorPane.scrollTop - 2}px`;
+        box.style.width = `${r.width + 4}px`;
+        box.style.height = `${r.height + 4}px`;
+        editorPane.appendChild(box);
+        return box;
+      });
+    setTimeout(() => boxes.forEach((box) => box.remove()), 1500);
+  };
+
   const focusRevisionInEditor = (revisionId: string) => {
-    const matches = editorHost.querySelectorAll<HTMLElement>(
-      `[data-revision-id="${CSS.escape(revisionId)}"]`,
-    );
+    const matches = [
+      ...editorHost.querySelectorAll<HTMLElement>(`[data-revision-id="${CSS.escape(revisionId)}"]`),
+    ];
     const first = matches[0];
     if (!first) return;
     first.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    matches.forEach((node) => {
-      node.classList.add('palimtex-rev-focus');
-      setTimeout(() => node.classList.remove('palimtex-rev-focus'), 1500);
-    });
+    flashInText(matches);
   };
 
   const hidePopover = () => {
@@ -2996,8 +3015,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           );
           if (match) {
             match.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            match.classList.add('palimtex-rev-focus');
-            setTimeout(() => match.classList.remove('palimtex-rev-focus'), 1500);
+            flashInText([match]);
           }
         }
         // A suggestion card clicked in the sidebar: outline its marks in the text.

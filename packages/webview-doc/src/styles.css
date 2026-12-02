@@ -628,11 +628,13 @@ html,
   opacity: 0.85;
 }
 
-.palimtex-rev-focus {
-  outline: 2px solid #60a5fa;
-  outline-offset: 2px;
+/* A comment or suggestion shown from the sidebar: outlined for a moment, over the text. */
+.palimtex-focus-box {
+  position: absolute;
+  pointer-events: none;
+  border: 2px solid #60a5fa;
   border-radius: 3px;
-  transition: outline-color 0.3s ease;
+  z-index: 5;
 }
 
 .palimtex-draft-pill {
