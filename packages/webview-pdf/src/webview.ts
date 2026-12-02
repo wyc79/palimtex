@@ -113,6 +113,20 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   let currentOverlays: PdfOverlayPin[] = [];
   /** The pin last clicked or located: drawn pulsing, with drag handles on a comment. */
   let activeFocusId: string | null = null;
+  /**
+   * Where an item with no pin is, outlined for a moment (a resolved comment's or settled
+   * suggestion's sidebar card, KF D10); gone after a while or at the next click.
+   */
+  let revealBox: { page: number; rects: PdfRect[] } | null = null;
+  let revealTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearRevealBox = (): void => {
+    if (revealTimer) clearTimeout(revealTimer);
+    revealTimer = null;
+    if (!revealBox) return;
+    revealBox = null;
+    // Removed in place: redrawing the pins under a click would lose that click.
+    for (const el of document.querySelectorAll('.ptx-pdf-reveal-box')) el.remove();
+  };
   let versionState: Extract<PdfHostToWebviewMessage, { type: 'pdf.versionState' }> | null = null;
   const renderedPages = new Map<number, RenderedPageState>();
 
@@ -527,6 +541,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     }
   });
   viewport.addEventListener('scroll', hideContextMenu);
+  // The next click ends a place shown for a moment (KF D10).
+  viewport.addEventListener('pointerdown', clearRevealBox);
 
   shell.append(toolbar, versionBanner, banner, workspace, popover, contextMenu, historyPanel);
 
@@ -1169,6 +1185,20 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         }
       }
 
+      // A resolved item's place, shown for a moment (no pin: KF D10).
+      if (revealBox?.page === pState.pageNumber) {
+        for (const rect of revealBox.rects) {
+          const px = pdfPtRectToViewportPx(rect, pState.scale);
+          const outline = document.createElement('div');
+          outline.className = 'ptx-pdf-reveal-box';
+          outline.style.left = `${px.x - 2}px`;
+          outline.style.top = `${px.y - 2}px`;
+          outline.style.width = `${Math.max(8, px.w) + 4}px`;
+          outline.style.height = `${Math.max(8, px.h) + 4}px`;
+          pState.overlayEl.appendChild(outline);
+        }
+      }
+
       // 2. Persistent draft selection highlight + start/end handles while typing (text, region, or point)
       if (pendingSelection && pendingSelection.page === pState.pageNumber) {
         if (pendingSelection.isPointSelection && pendingSelection.point) {
@@ -1315,20 +1345,29 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     return rects;
   }
 
-  /** Show a pin on its page and pulse it (a card clicked in the sidebar, or Show in PDF). */
-  function scrollToPagePin(page: number, id?: string): void {
+  /**
+   * Show a pin on its page and pulse it (a card clicked in the sidebar, or Show in PDF). An item
+   * with no pin (resolved, or a settled suggestion) has its place outlined for a moment instead.
+   */
+  function scrollToPagePin(page: number, id?: string, rects?: PdfRect[]): void {
     if (id) activeFocusId = id;
+    if (revealTimer) clearTimeout(revealTimer);
+    revealTimer = null;
+    const hasPin = Boolean(id) && currentOverlays.some((pin) => pin.id === id && pin.page === page);
+    revealBox = !hasPin && rects && rects.length > 0 ? { page, rects } : null;
     renderPageOverlays();
     const pState = renderedPages.get(page);
     if (!pState) return;
     const pinEl = id
       ? pState.overlayEl.querySelector<HTMLElement>(`[data-pin-id="${CSS.escape(id)}"]`)
       : null;
-    (pinEl ?? pState.wrapEl).scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const outline = pState.overlayEl.querySelector<HTMLElement>('.ptx-pdf-reveal-box');
+    (pinEl ?? outline ?? pState.wrapEl).scrollIntoView({ behavior: 'smooth', block: 'center' });
     if (pinEl) {
       pinEl.classList.add('pulse');
       setTimeout(() => pinEl.classList.remove('pulse'), 1500);
     }
+    if (revealBox) revealTimer = setTimeout(clearRevealBox, 2000);
   }
 
   /**
@@ -1359,7 +1398,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   let renderGeneration = 0;
   let rendering = false;
-  let pendingScrollTo: { page: number; id?: string } | null = null;
+  let pendingScrollTo: { page: number; id?: string; rects?: PdfRect[] } | null = null;
 
   /**
    * Render every page off-screen and swap them in at the end, so the old pages stay visible
@@ -1734,7 +1773,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     // A jump requested while rendering lands now instead of being overwritten.
     const queued = pendingScrollTo;
     pendingScrollTo = null;
-    if (queued) scrollToPagePin(queued.page, queued.id);
+    if (queued) scrollToPagePin(queued.page, queued.id, queued.rects);
   }
 
   /** Zoom keeping the content under `anchor` (the cursor, else the viewport centre) in place. */
@@ -1893,9 +1932,9 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     } else if (msg.type === 'pdf.scrollTo') {
       // Before the first PDF is on screen (a view just opened to show a comment), wait for it.
       if (rendering || !currentPdfDoc) {
-        pendingScrollTo = { page: msg.page, id: msg.commentId ?? msg.revisionId };
+        pendingScrollTo = { page: msg.page, id: msg.commentId ?? msg.revisionId, rects: msg.rects };
       } else {
-        scrollToPagePin(msg.page, msg.commentId ?? msg.revisionId);
+        scrollToPagePin(msg.page, msg.commentId ?? msg.revisionId, msg.rects);
       }
     } else if (msg.type === 'pdf.compileStatus') {
       if (msg.mode === currentMode) {

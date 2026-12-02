@@ -796,3 +796,23 @@ body,
   background: var(--vscode-input-background, rgba(128, 128, 128, 0.14));
   color: var(--vscode-input-foreground, inherit);
 }
+
+/* Where a resolved comment or settled suggestion is, outlined for a moment (no pin, KF D10). */
+.ptx-pdf-reveal-box {
+  position: absolute;
+  border: 2px solid var(--palimtex-accent);
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 5;
+  animation: ptx-pdf-reveal-fade 2s ease-out forwards;
+}
+
+@keyframes ptx-pdf-reveal-fade {
+  0%,
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}

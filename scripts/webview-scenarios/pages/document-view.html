@@ -61,6 +61,8 @@
           ),
         ),
         mkComment('C099', 'late target sentence', 'Late comment'),
+        // Resolved: listed in the sidebar's Resolved group, not drawn (D10).
+        { ...mkComment('C098', 'Filler paragraph 5', 'Fixed already'), status: 'resolved' },
       ];
       const op = (() => {
         const { from, to } = range('details');
@@ -117,6 +119,20 @@
           },
         ],
       };
+      // Settled suggestions: not drawn either (D10).
+      const settled = (id, find, replacement, status) => {
+        const { from, to } = range(find);
+        return {
+          ...revision,
+          revisionId: id,
+          status,
+          sourceOps: [{ ...op, opId: `op-${id}`, from, to, expected: find, replacement }],
+        };
+      };
+      const settledRevisions = [
+        settled('REV-003', 'Filler paragraph 9', 'Padding paragraph 9', 'rejected'),
+        settled('REV-004', 'Filler paragraph 11', 'Extra paragraph 11', 'superseded'),
+      ];
       window.postMessage(
         {
           type: 'document.load',
@@ -127,7 +143,7 @@
           viewMode: 'redline',
           outline: [],
           comments,
-          revisions: [revision, citeRevision],
+          revisions: [revision, citeRevision, ...settledRevisions],
           batches: [batch],
           conflicts: [],
         },
@@ -287,6 +303,60 @@
               }),
             JSON.stringify(revealed()),
           );
+        },
+      );
+
+      scenario(
+        'D10 v4: a resolved comment and settled suggestions are not drawn in the text',
+        async () => {
+          check(!editor.querySelector('[data-comment-id="C098"]'), 'resolved comment highlighted');
+          for (const id of ['REV-003', 'REV-004'])
+            check(!editor.querySelector(`[data-revision-id="${id}"]`), `${id} drawn`);
+          check(editor.querySelector('[data-comment-id="C099"]'), 'open comment not highlighted');
+        },
+      );
+
+      scenario(
+        'D10 v5: their sidebar cards outline where they were for a moment, without a highlight',
+        async () => {
+          const boxes = () => [...document.querySelectorAll('.palimtex-focus-box')];
+          const wordsBox = (find) => {
+            const p = [...editor.querySelectorAll('p')].find((el) =>
+              el.textContent.startsWith(find),
+            );
+            const r = document.createRange();
+            r.setStart(p.firstChild, 0);
+            r.setEnd(p.firstChild, find.length);
+            return r.getBoundingClientRect();
+          };
+          const covers = (box, words) => {
+            const b = box.getBoundingClientRect();
+            return (
+              b.left <= words.left + 1 &&
+              b.right >= words.right - 1 &&
+              b.top <= words.top + 1 &&
+              b.bottom >= words.bottom - 1
+            );
+          };
+          for (const [find, over] of [
+            ['Filler paragraph 5', { commentId: 'C098' }],
+            ['Filler paragraph 9', { revisionId: 'REV-003' }],
+          ]) {
+            const { from, to } = range(find);
+            window.postMessage(
+              { type: 'reveal.range', relPath: 'main.tex', from, to, ...over },
+              '*',
+            );
+            await wait(700);
+            const words = wordsBox(find);
+            check(
+              boxes().some((box) => covers(box, words)),
+              `${find}: ${boxes().length} boxes, none over the words`,
+            );
+            check(!editor.querySelector('[data-comment-id="C098"]'), 'made a highlight');
+            await wait(1000);
+            check(boxes().length === 0, 'the outline stays');
+          }
         },
       );
 

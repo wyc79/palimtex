@@ -2104,10 +2104,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
    * Outline parts of the text for a moment, with boxes drawn over it: a class added to the
    * editor's own nodes would make ProseMirror redraw them (it watches their attributes).
    */
-  const flashInText = (elements: readonly HTMLElement[]) => {
+  const flashInText = (elements: readonly HTMLElement[]) =>
+    flashRects(elements.flatMap((el) => [...el.getClientRects()]));
+
+  const flashRects = (rects: readonly DOMRect[]) => {
     const pane = editorPane.getBoundingClientRect();
-    const boxes = elements
-      .flatMap((el) => [...el.getClientRects()])
+    const boxes = rects
       .filter((r) => r.width > 0 && r.height > 0)
       .map((r) => {
         const box = document.createElement('div');
@@ -2122,14 +2124,36 @@ export function mountDocumentWebview(container: HTMLElement): void {
     setTimeout(() => boxes.forEach((box) => box.remove()), 1500);
   };
 
-  const focusRevisionInEditor = (revisionId: string) => {
+  /** Outline a suggestion's marks in the text; false when it is not drawn (settled). */
+  const focusRevisionInEditor = (revisionId: string): boolean => {
     const matches = [
       ...editorHost.querySelectorAll<HTMLElement>(`[data-revision-id="${CSS.escape(revisionId)}"]`),
     ];
     const first = matches[0];
-    if (!first) return;
+    if (!first) return false;
     first.scrollIntoView({ behavior: 'smooth', block: 'center' });
     flashInText(matches);
+    return true;
+  };
+
+  /**
+   * Outline a span of the source for a moment: where a resolved comment or a settled
+   * suggestion was, which the text does not draw (KF D10).
+   */
+  const flashSourceRange = (from: number, to: number) => {
+    if (currentProj.isEmptyPlaceholder) return;
+    const mapped = resolveSourceRangeToPmRange(currentProj, from, to, view.state.doc);
+    if (!mapped || mapped.to <= mapped.from) return;
+    const start = view.domAtPos(mapped.from);
+    const end = view.domAtPos(mapped.to);
+    const span = document.createRange();
+    try {
+      span.setStart(start.node, start.offset);
+      span.setEnd(end.node, end.offset);
+    } catch {
+      return;
+    }
+    flashRects([...span.getClientRects()]);
   };
 
   const hidePopover = () => {
@@ -2988,6 +3012,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
             );
           }
         }
+        let drawn = false;
         if (msg.commentId) {
           const match = editorHost.querySelector<HTMLElement>(
             `[data-comment-id="${CSS.escape(msg.commentId)}"]`,
@@ -2995,10 +3020,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
           if (match) {
             match.scrollIntoView({ behavior: 'smooth', block: 'center' });
             flashInText([match]);
+            drawn = true;
           }
         }
         // A suggestion card clicked in the sidebar: outline its marks in the text.
-        if (msg.revisionId) focusRevisionInEditor(msg.revisionId);
+        if (msg.revisionId) drawn = focusRevisionInEditor(msg.revisionId) || drawn;
+        // Resolved or settled (not drawn): outline where it was, for a moment (KF D10).
+        if (!drawn && (msg.commentId || msg.revisionId) && msg.from !== undefined) {
+          flashSourceRange(msg.from, Math.max(msg.to ?? msg.from, msg.from + 1));
+        }
       }
     } catch (err) {
       showErrorBanner(err);

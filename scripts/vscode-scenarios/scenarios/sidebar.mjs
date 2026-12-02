@@ -3,7 +3,9 @@
  * think the extension side bar (left) is good enough"): PDF View draws pins and lists nothing
  * beside the pages; clicking a pin opens the sidebar (even when it was closed) and highlights the
  * card there. A PDF PalimTeX did not build (reader mode) lists its own notes in the sidebar as
- * "Notes in <file>", and the group's actions are saved into that PDF.
+ * "Notes in <file>", and the group's actions are saved into that PDF. Resolved comments are not
+ * drawn; the sidebar's folded Resolved group lists them, and a card there shows where its comment
+ * was for a moment (KF D10).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,6 +17,7 @@ import {
   listNativePdfNotes,
   makeOp,
   proposeRevisions,
+  resolveComment,
   sha256,
 } from '@palimtex/core';
 import {
@@ -233,6 +236,78 @@ scenario(
       cardShown(`.ptx-sb-card[data-revision-id="${suggestion.revisionId}"]`),
     );
     check(customEditorTab(DOCUMENT_VIEW, file)?.isActive, 'Document View is not the active tab');
+  },
+  { timeout: 60000 },
+);
+
+scenario(
+  'sidebar: a resolved comment is not drawn in Document View; its card in the Resolved group shows where it was for a moment',
+  async () => {
+    const root = setUpProject('basic-paper');
+    const rel = 'sections/methods.tex';
+    const file = path.join(root, rel);
+    const text = fs.readFileSync(file, 'utf8');
+    const words = 'atomic inline protection';
+    const from = text.indexOf(words);
+    check(from >= 0, `no "${words}" in ${rel}`);
+    const comment = createComment(root, person, {
+      body: 'Resolved, then located.',
+      anchor: { relPath: rel, from, to: from + words.length },
+    });
+    resolveComment(root, person, comment.commentId);
+    await vscode.commands.executeCommand('palimtex.openDocumentView', vscode.Uri.file(file));
+    await waitFor('the Document View tab', () => customEditorTab(DOCUMENT_VIEW, file));
+    const highlighted = (id) =>
+      inWebview(
+        'PalimTeX Document View',
+        (doc, wanted) => {
+          if (!doc.querySelector('.ProseMirror p')) return 'not drawn yet';
+          return Boolean(doc.querySelector(`[data-comment-id="${wanted}"]`));
+        },
+        id,
+      );
+    await waitFor(
+      'Document View to draw the text',
+      async () => (await highlighted('none')) === false,
+    );
+    check((await highlighted(comment.commentId)) === false, 'the resolved comment is highlighted');
+
+    await vscode.commands.executeCommand('workbench.view.extension.palimtex');
+    await waitFor(
+      'its card in the unfolded Resolved group, clicked',
+      () =>
+        inWebview(
+          SIDEBAR,
+          (doc, id) => {
+            const toggle = doc.querySelector('.ptx-sb-resolved-toggle');
+            if (!toggle) {
+              [...doc.querySelectorAll('button')].find((b) => b.textContent === '↻')?.click();
+              return false;
+            }
+            if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
+            const card = doc.querySelector(
+              `.ptx-sb-resolved .ptx-sb-card[data-comment-id="${id}"]`,
+            );
+            if (!card) {
+              [...doc.querySelectorAll('button')].find((b) => b.textContent === '↻')?.click();
+              return false;
+            }
+            card.querySelector('.ptx-sb-origin').click();
+            return true;
+          },
+          comment.commentId,
+        ),
+      { interval: 250 },
+    );
+    await waitFor('Document View to outline where the comment was', () =>
+      inWebview('PalimTeX Document View', (doc) =>
+        Boolean(doc.querySelector('.palimtex-focus-box')),
+      ),
+    );
+    check((await highlighted(comment.commentId)) === false, 'the comment became a highlight');
+    await waitFor('the outline to go', async () =>
+      inWebview('PalimTeX Document View', (doc) => !doc.querySelector('.palimtex-focus-box')),
+    );
   },
   { timeout: 60000 },
 );

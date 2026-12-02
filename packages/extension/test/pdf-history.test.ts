@@ -726,7 +726,8 @@ describe('reader mode for PDFs PalimTeX does not build (#11)', () => {
     ]);
     const noteId = listed!.comments[0]!.commentId;
 
-    // Reply and resolve from the sidebar: saved into the PDF, the view's pins updated.
+    // Reply and resolve from the sidebar: saved into the PDF; once resolved, its pin goes
+    // (listed in the sidebar, not drawn: KF D10).
     changed = 0;
     await manager.runReaderNoteAction({
       type: 'pdf.commentReply',
@@ -736,16 +737,19 @@ describe('reader mode for PDFs PalimTeX does not build (#11)', () => {
     await manager.runReaderNoteAction({ type: 'pdf.commentResolve', commentId: noteId });
     const { notes } = await listNativePdfNotes(pdf);
     expect(notes[0]).toMatchObject({ resolved: true, replies: [{ contents: 'Table 2.' }] });
-    expect(panel.last('pdf.stateUpdate').overlays[0]).toMatchObject({
-      id: noteId,
-      status: 'resolved',
-    });
+    expect(
+      panel.last('pdf.stateUpdate').overlays.some((pin: { id: string }) => pin.id === noteId),
+    ).toBe(false);
     expect(changed).toBe(2);
     expect(manager.activeReaderNotes()?.comments[0]?.status).toBe('resolved');
 
-    // Clicking its card shows the note on the page.
+    // Clicking its card shows the note on the page, at its box (outlined for a moment).
     manager.revealReaderNote(noteId);
-    expect(panel.last('pdf.scrollTo')).toMatchObject({ page: 1, commentId: noteId });
+    expect(panel.last('pdf.scrollTo')).toMatchObject({
+      page: 1,
+      commentId: noteId,
+      rects: [{ x: 300, y: 300, w: 12, h: 12 }],
+    });
 
     // Another editor in front: the sidebar no longer lists these notes.
     panel.setActive(false);

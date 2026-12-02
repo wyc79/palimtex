@@ -11,7 +11,7 @@ Does not own the lists of comments, to-dos and suggestions (the review sidebar, 
 
 ## What is where
 
-- `src/webview.ts`: browser entry bundled as the PDF View; renders pages with PDF.js and a text layer (full width: no lists beside them), mode toolbar, selection popover (with the To-do switch), page right-click menu (Add To-do ▸, Make To-do on a pin, Add Checkpoint… outside reader mode, PalimTeX Settings…), comment/highlight/revision pins (hover preview; click reveals the card in the sidebar, double-click edits it there), to-do pins, version history (with the document's checkpoints and daily text versions, Rebuild this version and Save as checkpoint; Redline against this version on versions and Original or Proposed builds), zoom, reader mode; `mountPdfWebview`
+- `src/webview.ts`: browser entry bundled as the PDF View; renders pages with PDF.js and a text layer (full width: no lists beside them), mode toolbar, selection popover (with the To-do switch), page right-click menu (Add To-do ▸, Make To-do on a pin, Add Checkpoint… outside reader mode, PalimTeX Settings…), comment/highlight/revision pins (hover preview; click reveals the card in the sidebar, double-click edits it there; an item with no pin, resolved or settled, outlined for a moment when shown, D10), to-do pins, version history (with the document's checkpoints and daily text versions, Rebuild this version and Save as checkpoint; Redline against this version on versions and Original or Proposed builds), zoom, reader mode; `mountPdfWebview`
 - `src/index.ts`: package entry re-exporting every module below except the browser entry
 - `src/protocol.ts`: host/webview message and view-model types (pins only, a pin's to-do marker and suggested type, `pdf.revealCard`; comment messages only for a reader-mode PDF's notes); `PdfHostToWebviewMessage`, `PdfWebviewToHostMessage`, `PdfOverlayPin`, `PdfMode`, `PdfHistoryBuild`, `PdfCheckpoint`, `PdfVersionStatus`, `BulkReviewAction`
 - `src/transport.ts`: thin message transport for VS Code webviews and browser tests; `createHostTransport`
@@ -48,5 +48,5 @@ Browser behaviour: `npm run build && npm run test:webview -- pdf` (needs Chrome)
 - Rects are top-left PDF points; convert to screen pixels only with the selection helpers at the current scale, so boxes survive zoom.
 - Keep logic pure in the small modules so it can be unit-tested; the browser entry only wires DOM and messages.
 - A comment keeps its selected text (a point keeps nearby text), not just coordinates (P13).
-- Known failures #2, #4, #5, #6, #10 to #14, P4, P12, D2, D5 and D11 are replayed in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.
+- Known failures #2, #4, #5, #6, #10 to #14, P4, P12, D2, D5, D10 and D11 are replayed in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.
 - No lists beside the pages (D5): comments, to-dos and suggestions are listed in the review sidebar; a pin points to its card there.

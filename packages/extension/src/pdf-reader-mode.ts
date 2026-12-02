@@ -61,8 +61,9 @@ export function notesToComments(notes: readonly NativePdfNote[]): Comment[] {
 
 export function notesToOverlays(notes: readonly NativePdfNote[]): PdfOverlayPin[] {
   const comments = new Map(notesToComments(notes).map((c) => [c.commentId, c]));
+  // A resolved note is listed in the sidebar, not drawn (KF D10).
   return notes
-    .filter((note) => note.rects.length > 0)
+    .filter((note) => note.rects.length > 0 && !note.resolved)
     .map((note) => ({
       id: note.id,
       kind:

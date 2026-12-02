@@ -120,7 +120,9 @@ export interface SidebarSnapshot {
   conflicts: BatchConflict[];
   unsavedDirtyPaths: string[];
   verifyReport: VerifyReport | null;
+  /** Resolved and superseded comments (done to-dos too): the Resolved group (KF D10). */
   historicalComments: SidebarCommentItem[];
+  /** Accepted, rejected and superseded suggestions: the Resolved group too. */
   historicalRevisions: SidebarRevisionItem[];
   searchQuery: string;
   searchHits: HistorySearchHit[];

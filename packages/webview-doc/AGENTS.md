@@ -11,7 +11,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 
 ## What is where
 
-- `src/webview.ts`: browser entry bundled as the Document View; builds the editor over the whole view (no cards list: a clicked highlight or suggestion asks the review sidebar for its card), toolbar, outline, raw-block/figure/table cards, and handles host messages (Add To-do opens the comment box); `mountDocumentWebview`
+- `src/webview.ts`: browser entry bundled as the Document View; builds the editor over the whole view (no cards list: a clicked highlight or suggestion asks the review sidebar for its card), toolbar, outline, raw-block/figure/table cards, and handles host messages (Add To-do opens the comment box; a resolved or settled item's sidebar card outlines where it was for a moment, D10); `mountDocumentWebview`
 - `src/index.ts`: package entry re-exporting the pure modules below for the extension host, the PDF webview and tests (not the browser entry)
 - `src/protocol.ts`: host/webview message and mode types (a `suggest.sync` and its `suggest.synced` reply share an id); `HostToWebviewMessage`, `WebviewToHostMessage`, `EditorMode`, `ViewMode`, `SuggestSyncAction`, `SuggestSyncReply`, `OutlineFile`
 - `src/schema.ts`: ProseMirror schema (paragraph, heading, lists, figure/caption/raw LaTeX blocks, math and cite/ref/label chips, comment and pending insert/delete marks); `palimtexSchema`

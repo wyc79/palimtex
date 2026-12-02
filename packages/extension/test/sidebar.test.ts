@@ -755,3 +755,58 @@ describe('the sidebar as the single list: left over from D5', () => {
     });
   });
 });
+
+describe('the Resolved group: resolved comments and settled suggestions (KF D10)', () => {
+  it('lists accepted suggestions too, each where it was, without reading the file for a diff', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-resolved-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const human = { kind: 'human' as const, name: 'alice' };
+    const introRel = 'sections/introduction.tex';
+    const text = fs.readFileSync(path.join(dir, introRel), 'utf8');
+    const replace = (words: string, replacement: string) => {
+      const at = text.indexOf(words);
+      return {
+        sourceOps: [makeOp(text, introRel, at, at + words.length, replacement, 'replace')],
+        explanation: `Say ${replacement}`,
+      };
+    };
+    const [accepted, rejected] = proposeRevisions(dir, human, {
+      batchName: 'Wording',
+      origin: 'manual_suggesting',
+      revisions: [
+        replace('explicit human approval', 'direct human approval'),
+        replace('reconciling direct prose authoring', 'joining prose authoring'),
+      ],
+    }).revisions;
+    acceptRevisions(dir, human, [accepted!.revisionId]);
+    rejectRevision(dir, human, rejected!.revisionId, 'Keep the original');
+    const todo = createComment(dir, human, {
+      body: 'Check the claim.',
+      annotationKind: 'todo',
+      todoType: 'verify',
+      anchor: { relPath: introRel, from: 10, to: 20 },
+    });
+    resolveComment(dir, human, todo.commentId);
+
+    const snap = buildSidebarSnapshot(dir, { includeVerify: false });
+    const settled = new Map(snap.historicalRevisions.map((r) => [r.revisionId, r]));
+    expect(settled.get(accepted!.revisionId)).toMatchObject({ status: 'accepted' });
+    expect(settled.get(rejected!.revisionId)).toMatchObject({
+      status: 'rejected',
+      decisionReason: 'Keep the original',
+    });
+    // An accepted suggestion is shown where its text now is.
+    const op = accepted!.sourceOps[0]!;
+    expect(settled.get(accepted!.revisionId)).toMatchObject({
+      relPath: introRel,
+      from: op.from,
+      to: op.from + 'direct human approval'.length,
+      diffPreview: '- explicit human approval\n+ direct human approval',
+    });
+    expect(snap.historicalComments.map((c) => [c.commentId, c.done])).toEqual([
+      [todo.commentId, true],
+    ]);
+  });
+});
