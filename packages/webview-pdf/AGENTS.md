@@ -17,7 +17,7 @@ Does not own the lists of comments, to-dos and suggestions (the review sidebar, 
 - `src/transport.ts`: thin message transport for VS Code webviews and browser tests; `createHostTransport`
 - `src/selection.ts`: PDF-point/viewport geometry and selections (column-aware text, mid-line ranges, region boxes, nearby text, right-click target, quote-narrowed boxes); `extractSelectedPdfRegion`, `computePdfTextRangeFromPoints`, `clampRegionRect`, `findNearbyPdfText`, `pickRightClickSelection`, `narrowRectsToQuote`
 - `src/overlays.ts`: overlay pins by page and a pin's hover preview (author and first line); `groupOverlaysByPage`, `pinPreview`
-- `src/version-history.ts`: build history grouped by date (rebuilt versions, checkpoint PDFs and Redlines against an earlier version marked, which builds can be compared with), checkpoints and daily text versions by local day, and the one version banner; `groupPdfBuildHistory`, `checkpointRows`, `textVersionRows`, `describePdfVersionStatus`
+- `src/version-history.ts`: build history grouped by date (rebuilt versions, checkpoint PDFs and Redlines against an earlier version marked, which builds and checkpoints can be compared with), checkpoints and daily text versions by local day, and the one version banner; `groupPdfBuildHistory`, `checkpointRows`, `textVersionRows`, `describePdfVersionStatus`
 - `src/zoom.ts`: zoom limits and step, wheel, fit and scroll-target math; `clampZoom`, `stepZoom`, `wheelZoom`, `fitZoom`, `zoomScrollTarget`
 - `src/scroll-anchor.ts`: reading position as page plus offset, kept across reloads and zoom (P4); `captureScrollAnchor`, `scrollTopForAnchor`
 - `src/styles.css`: PDF View styles on VS Code theme variables

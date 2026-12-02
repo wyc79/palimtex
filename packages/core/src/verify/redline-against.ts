@@ -10,10 +10,10 @@ import { isContained, toPosix } from '../util/paths.js';
 export type { RedlineAgainst } from '../pdf/builds.js';
 
 const FORMS =
-  'a stored version (a day YYYY-MM-DD or a snapshot ID SRC-…), a build (BLD-…), a folder or a .tex file, or git:<ref>';
+  "a stored version (a day YYYY-MM-DD, a checkpoint's ID or name, or a snapshot ID SRC-…), a build (BLD-…), a folder or a .tex file, or git:<ref>";
 
-/** A day or a snapshot ID: their own "not found" says more than the list of forms. */
-const VERSION_SHAPED = /^(\d{4}-\d{2}-\d{2}|SRC-[a-f0-9]+)$/;
+/** A day, checkpoint ID or snapshot ID: their own "not found" says more than the list of forms. */
+const VERSION_SHAPED = /^(\d{4}-\d{2}-\d{2}|CKP-\S+|SRC-[a-f0-9]+)$/i;
 
 /** A file-name-safe label: letters, digits, dots and hyphens (no underscores, see the render folder). */
 export function redlineAgainstLabel(value: string): string {
@@ -101,7 +101,7 @@ function againstPath(rootTex: string, target: string): RedlineAgainst {
 /**
  * The earlier text to compare `rootTex` (project-relative) with in a Redline against an earlier
  * version: `git:<ref>`, a build ID (`BLD-…`), a stored version (anything `resolveTextVersion`
- * finds: a day, a snapshot ID), else a folder or `.tex` file (relative to `cwd`, default the
+ * finds: a day, a checkpoint's ID or name, a snapshot ID), else a folder or `.tex` file (relative to `cwd`, default the
  * project). Git refs are read only when the Redline is built.
  */
 export function resolveRedlineAgainst(
@@ -126,13 +126,17 @@ export function resolveRedlineAgainst(
   if (/^BLD-/.test(value)) return againstBuild(absRoot, document, value);
   try {
     const version = resolveTextVersion(absRoot, document, value);
+    // Named after its checkpoint or day, else the start of its snapshot ID.
     const named =
-      version.date ?? (value.startsWith('SRC-') ? version.snapshotId.slice(0, 12) : value);
+      version.checkpoint?.name ??
+      version.date ??
+      (value.startsWith('SRC-') ? version.snapshotId.slice(0, 12) : value);
     return {
       kind: 'version',
       label: redlineAgainstLabel(named),
       snapshotId: version.snapshotId,
       ...(version.date ? { date: version.date } : {}),
+      ...(version.checkpoint ? { checkpointId: version.checkpoint.checkpointId } : {}),
     };
   } catch (error) {
     if (!(error instanceof TextVersionError)) throw error;

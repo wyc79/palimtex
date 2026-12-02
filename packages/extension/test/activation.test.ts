@@ -19,6 +19,7 @@ import {
   recordDailyTextVersions,
   renderPdfAsync,
   setProjectRoots,
+  updateCheckpointSettings,
 } from '@palimtex/core';
 
 const vscodeState = vi.hoisted(() => ({
@@ -1163,6 +1164,8 @@ describe('PalimTeX: Redline Against Earlier Version… (B)', () => {
       { path: 'supp/supplement.tex', role: 'supplement' },
     ]);
     recordDailyTextVersions(root, { now: new Date(2026, 10, 20, 10, 0, 0) });
+    // (A version that old would also give an automatic return checkpoint: not this test's subject.)
+    updateCheckpointSettings(root, { automaticAfterDays: 0 });
     const sent = path.join(root, 'as-sent');
     fs.mkdirSync(sent);
     fs.writeFileSync(path.join(sent, 'supplement.tex'), doc('Supplement as sent.'));
@@ -1210,7 +1213,7 @@ describe('PalimTeX: Redline Against Earlier Version… (B)', () => {
     });
   });
 
-  it('lists the stored versions, then Original and Proposed builds (no Redline), then a folder or file', () => {
+  it('lists the checkpoints and stored versions, then Original and Proposed builds (no Redline), then a folder or file', () => {
     const row = { bytes: 1, files: 1, figures: 0, figuresChanged: null };
     const build = (
       buildId: string,
@@ -1236,9 +1239,46 @@ describe('PalimTeX: Redline Against Earlier Version… (B)', () => {
         build('BLD-000001', 'canonical', '2026-11-28T08:15:00.000Z'),
         { ...build('BLD-000000', 'canonical', '2026-11-27T08:15:00.000Z'), available: false },
       ],
-      checkpoints: [],
+      checkpoints: [
+        {
+          ...row,
+          checkpointId: 'CKP-002',
+          name: 'Automatic: as left on 2026-11-26 (back after 8 days)',
+          kind: 'automatic',
+          createdAt: '2026-12-04T07:45:00.000Z',
+          snapshotId: 'SRC-c',
+          pdf: 'pending',
+          available: true,
+        },
+        {
+          ...row,
+          checkpointId: 'CKP-001',
+          name: 'Sent to the journal',
+          kind: 'manual',
+          createdAt: '2026-11-25T16:20:00.000Z',
+          snapshotId: 'SRC-d',
+          pdf: 'ready',
+          available: true,
+        },
+        {
+          ...row,
+          checkpointId: 'CKP-000',
+          name: 'Text no longer stored',
+          kind: 'manual',
+          createdAt: '2026-11-24T16:20:00.000Z',
+          snapshotId: 'SRC-e',
+          pdf: 'missing',
+          available: false,
+        },
+      ],
     });
     expect(choices.map((choice) => [choice.label, choice.description, choice.against])).toEqual([
+      [
+        'Automatic: as left on 2026-11-26 (back after 8 days)',
+        'Automatic checkpoint saved 2026-12-04 07:45 UTC',
+        'CKP-002',
+      ],
+      ['Sent to the journal', 'Checkpoint saved 2026-11-25 16:20 UTC', 'CKP-001'],
       ['2026-11-22', 'Daily text version', '2026-11-22'],
       ['BLD-000002', 'Proposed PDF built 2026-11-29 09:30 UTC', 'BLD-000002'],
       ['BLD-000001', 'Original PDF built 2026-11-28 08:15 UTC', 'BLD-000001'],

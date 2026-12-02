@@ -1192,4 +1192,38 @@ describe('Redline against this version in PDF View History (B)', () => {
     expect(runs).toHaveLength(2);
     expect(vscodeState.errors).toEqual([expect.stringMatching(/is a Redline/)]);
   });
+
+  it("a checkpoint's Redline against this version compares with its text, named after it", async () => {
+    const root = makeProject();
+    const checkpoint = addCheckpoint(root, { kind: 'human', name: 'tester' }, { name: 'Sent out' });
+    fs.writeFileSync(
+      path.join(root, 'main.tex'),
+      '\\documentclass{article}\n\\begin{document}\nNewer text.\n\\end{document}\n',
+    );
+    const latest = publish(root, 'canonical', '2026-11-29T09:00:00.000Z');
+    const runs: RenderPdfOptions[] = [];
+    const manager = makeManager(root, async (_projectRoot, opts) => {
+      runs.push(opts);
+      return { ...resultFor(root, latest), ok: false, buildId: undefined, exitCode: 1 };
+    });
+    await manager.openRenderedPdf(root, resultFor(root, latest));
+    const panel = vscodeState.panels[0]!;
+    await panel.send({ type: 'pdf.ready' });
+    const [listed] = panel.last('pdf.versionState').checkpoints!;
+    expect(listed!.checkpointId).toBe(checkpoint.checkpointId);
+
+    await panel.send({ type: 'pdf.redlineAgainst', against: listed!.checkpointId });
+    expect(runs).toEqual([
+      expect.objectContaining({
+        mode: 'redline',
+        rootTex: 'main.tex',
+        against: {
+          kind: 'version',
+          label: 'Sent-out',
+          snapshotId: checkpoint.documents[0]!.snapshotId,
+          checkpointId: checkpoint.checkpointId,
+        },
+      }),
+    ]);
+  });
 });

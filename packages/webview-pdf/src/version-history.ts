@@ -168,6 +168,8 @@ export interface PdfCheckpointRow {
   snapshotId: string;
   /** Its name and note. */
   title: string;
+  /** What Redline against this version sends: the checkpoint's ID. */
+  redlineAgainst: string;
 }
 
 const PDF_LABELS: Record<PdfCheckpoint['pdf'], string> = {
@@ -206,6 +208,7 @@ export function checkpointRows(
         ...(checkpoint.buildId ? { buildId: checkpoint.buildId } : {}),
         snapshotId: checkpoint.snapshotId,
         title: [checkpoint.name, checkpoint.note].filter(Boolean).join('\n'),
+        redlineAgainst: checkpoint.checkpointId,
       };
     });
 }

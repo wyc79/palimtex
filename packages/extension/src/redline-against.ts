@@ -13,13 +13,22 @@ export const CHOOSE_FOLDER_OR_FILE = 'Choose folder or file…';
 
 const BUILD_KIND = { canonical: 'Original', proposed: 'Proposed', redline: 'Redline' } as const;
 
+const utcMinute = (iso: string) => `${iso.slice(0, 16).replace('T', ' ')} UTC`;
+
 /**
- * The earlier versions of one document to compare with: its stored text versions, newest first,
- * its past Original and Proposed builds (a Redline's text is itself a comparison), then a folder
- * or `.tex` file of an earlier copy.
+ * The earlier versions of one document to compare with: its checkpoints and daily text versions,
+ * newest first, its past Original and Proposed builds (a Redline's text is itself a comparison),
+ * then a folder or `.tex` file of an earlier copy. Versions no longer stored are left out.
  */
 export function redlineAgainstChoices(versions?: DocumentTextVersions): RedlineAgainstChoice[] {
   return [
+    ...(versions?.checkpoints ?? [])
+      .filter((row) => row.available)
+      .map((row) => ({
+        label: row.name,
+        description: `${row.kind === 'automatic' ? 'Automatic checkpoint' : 'Checkpoint'} saved ${utcMinute(row.createdAt)}`,
+        against: row.checkpointId,
+      })),
     ...(versions?.dailyVersions ?? [])
       .filter((row) => row.available)
       .map((row) => ({ label: row.date, description: 'Daily text version', against: row.date })),
@@ -27,7 +36,7 @@ export function redlineAgainstChoices(versions?: DocumentTextVersions): RedlineA
       .filter((row) => row.available && row.buildType !== 'redline')
       .map((row) => ({
         label: row.buildId,
-        description: `${BUILD_KIND[row.buildType]} PDF built ${row.publishedAt.slice(0, 16).replace('T', ' ')} UTC`,
+        description: `${BUILD_KIND[row.buildType]} PDF built ${utcMinute(row.publishedAt)}`,
         against: row.buildId,
       })),
     { label: CHOOSE_FOLDER_OR_FILE, description: 'An earlier copy: its folder or its .tex file' },

@@ -14,6 +14,7 @@ import {
   type EventActor,
   type RenderPdfResult,
   TextVersionError,
+  addCheckpoint,
   getPdfBuildStatus,
   getSourceSnapshot,
   initProject,
@@ -171,6 +172,37 @@ describe('Redline against a stored text version (decisions 1 to 3)', () => {
     expect(getPdfBuildStatus(dir, build.buildId).matchesCurrentSource).toBe(true);
     edit(dir, SUPP, 'Timing settings.', 'Timing settings used.');
     expect(getPdfBuildStatus(dir, build.buildId).matchesCurrentSource).toBe(false);
+  }, 240_000);
+});
+
+describe('Redline against a checkpoint (follow-up to A2)', () => {
+  it('finds a checkpoint by name or ID, named after it; an unknown checkpoint is named', () => {
+    const dir = twoDocProject();
+    const checkpoint = addCheckpoint(dir, ACTOR, { name: 'Sent to the journal' });
+    const supplement = checkpoint.documents.find((doc) => doc.rootTex === SUPP)!;
+    const expected = {
+      kind: 'version',
+      label: 'Sent-to-the-journal',
+      snapshotId: supplement.snapshotId,
+      checkpointId: checkpoint.checkpointId,
+    };
+    expect(resolveRedlineAgainst(dir, SUPP, 'Sent to the journal')).toEqual(expected);
+    expect(resolveRedlineAgainst(dir, SUPP, checkpoint.checkpointId)).toEqual(expected);
+    expect(() => resolveRedlineAgainst(dir, SUPP, 'CKP-999')).toThrow(/No checkpoint CKP-999/);
+  });
+
+  it('marks the changes since a checkpoint, as <base>_redline_vs_<its name>.pdf', async () => {
+    const dir = twoDocProject();
+    const checkpoint = addCheckpoint(dir, ACTOR, { name: 'Sent to the journal' });
+    reviseBothDocuments(dir);
+    const against = resolveRedlineAgainst(dir, SUPP, checkpoint.checkpointId);
+    const { build, diff } = recorded(
+      dir,
+      await renderPdfAsync(dir, { mode: 'redline', rootTex: SUPP, against }),
+    );
+    expect(build.against).toEqual(against);
+    expect(diff).toMatch(/\\DIFadd(FL)?\{and line/);
+    expect(topLevelPdfs(dir)).toEqual(['supplement_redline_vs_Sent-to-the-journal.pdf']);
   }, 240_000);
 });
 

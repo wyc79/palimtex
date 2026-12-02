@@ -252,4 +252,30 @@ describe('Redline against an earlier version in History (B)', () => {
       message: 'Redline of the text against git-v1, built 2026-11-29 08:05 UTC.',
     });
   });
+
+  it('offers Redline against this version on every checkpoint, by its ID', () => {
+    const rows = checkpointRows(
+      [
+        {
+          checkpointId: 'CKP-002',
+          name: 'Sent to the journal',
+          kind: 'manual',
+          createdAt: new Date(2026, 10, 30, 9, 0).toISOString(),
+          snapshotId: `SRC-${'b'.repeat(64)}`,
+          pdf: 'pending',
+        },
+        {
+          checkpointId: 'CKP-001',
+          name: 'First draft',
+          kind: 'manual',
+          createdAt: new Date(2026, 10, 29, 9, 0).toISOString(),
+          snapshotId: `SRC-${'a'.repeat(64)}`,
+          buildId: 'BLD-0001',
+          pdf: 'ready',
+        },
+      ],
+      new Date(2026, 11, 1, 12, 0),
+    );
+    expect(rows.map((row) => row.redlineAgainst)).toEqual(['CKP-002', 'CKP-001']);
+  });
 });

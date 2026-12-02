@@ -663,7 +663,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           checkpointId: checkpoint.checkpointId,
         });
       });
-      item.append(name, badges, day, rebuild);
+      item.append(
+        name,
+        badges,
+        day,
+        rebuild,
+        redlineAgainstButton(checkpoint.redlineAgainst, `the checkpoint “${checkpoint.name}”`),
+      );
       if (checkpoint.openable && checkpoint.buildId) {
         const buildId = checkpoint.buildId;
         item.classList.add('openable');

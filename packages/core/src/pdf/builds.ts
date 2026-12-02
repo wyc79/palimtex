@@ -64,6 +64,8 @@ export interface RedlineAgainst {
   snapshotId?: string;
   /** A daily text version: its day. */
   date?: string;
+  /** A checkpoint's version: the checkpoint. */
+  checkpointId?: string;
   buildId?: string;
   /** A folder or `.tex` file: project-relative inside the project, else absolute. */
   path?: string;

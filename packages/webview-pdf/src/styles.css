@@ -681,7 +681,7 @@ body,
 
 /* A checkpoint row: its name first (no time column); opens its PDF when it has one. */
 .ptx-pdf-history-row.ptx-pdf-checkpoint {
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  grid-template-columns: minmax(0, 1fr) auto auto auto auto;
   cursor: default;
 }
 
