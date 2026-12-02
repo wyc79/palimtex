@@ -1,0 +1,197 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-pdf.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 900px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-pdf.js"></script>
+    <script type="module">
+      // PDF View selections on a page with line numbers in both margins (known failure D11 in
+      // docs/known-failures.md): the highlight and its start and end handles sit at the first
+      // and last selected characters, never at a line number or the row's edge. The runner
+      // generates lineno.pdf (invented text): left numbers follow their line in the text
+      // layer, right numbers precede it.
+      await wait(200);
+      const buf = new Uint8Array(await (await fetch('lineno.pdf')).arrayBuffer());
+      let bin = '';
+      for (const b of buf) bin += String.fromCharCode(b);
+      window.postMessage(
+        {
+          type: 'pdf.load',
+          pdfBase64: btoa(bin),
+          pdfBuildHash: 'lineno-1',
+          workerUrl: new URL('webview-pdf.worker.mjs', location.href).href,
+          mode: 'canonical',
+          availableModes: ['canonical'],
+          title: 'lineno',
+          isRedline: false,
+          overlays: [],
+        },
+        '*',
+      );
+      const wrap = () => document.querySelector('.ptx-pdf-page-wrap');
+      for (let i = 0; i < 100 && !wrap()?.querySelectorAll('.textLayer span').length; i++) {
+        await wait(100);
+      }
+      await wait(200);
+      const popover = document.querySelector('.ptx-pdf-popover');
+      const spans = () => [...wrap().querySelectorAll('.textLayer span')];
+      /** The text node of the line (or number) whose text is exactly `str`. */
+      const node = (str) => {
+        const span = spans().find((el) => el.textContent === str);
+        if (!span) throw new Error(`no text layer span for ${JSON.stringify(str)}`);
+        return span.firstChild;
+      };
+      /** Where one character of a line is on screen. */
+      const charBox = (str, index) => {
+        const r = document.createRange();
+        r.setStart(node(str), index);
+        r.setEnd(node(str), index + 1);
+        return r.getBoundingClientRect();
+      };
+      /** Select as the browser does for a drag from (startNode, start) to (endNode, end). */
+      const select = async (startNode, start, endNode, end) => {
+        hide();
+        const range = document.createRange();
+        range.setStart(startNode, start);
+        range.setEnd(endNode, end);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        const first = range.getClientRects()[0];
+        const box = range.getBoundingClientRect();
+        wrap().dispatchEvent(
+          new MouseEvent('mousedown', {
+            bubbles: true,
+            button: 0,
+            clientX: first.left + 1,
+            clientY: first.top + 2,
+          }),
+        );
+        wrap().dispatchEvent(
+          new MouseEvent('mouseup', {
+            bubbles: true,
+            button: 0,
+            clientX: box.right - 1,
+            clientY: box.bottom - 2,
+          }),
+        );
+        await wait(80);
+        check(getComputedStyle(popover).display !== 'none', 'no comment box for the selection');
+      };
+      const hide = () => {
+        window.getSelection().removeAllRanges();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      };
+      const boxes = () =>
+        [...wrap().querySelectorAll('.ptx-pdf-draft-highlight')].map((el) =>
+          el.getBoundingClientRect(),
+        );
+      const handle = (side) =>
+        wrap().querySelector(`.ptx-pdf-handle-${side}`).getBoundingClientRect();
+      const numberBox = (n) => node(String(n)).parentElement.getBoundingClientRect();
+      const near = (a, b, tol = 3) => Math.abs(a - b) <= tol;
+      const L = [
+        'Each layout was timed over one week.',
+        'The second layout shortened the wait.',
+        'Other layouts stayed close together.',
+      ];
+      const R = [
+        'Error rates by shift are in tables.',
+        'Night shifts saw the fewest stops.',
+        'Day shifts had the longest queues.',
+      ];
+
+      scenario(
+        'D11 (original): from the first word of a line to mid-way through the next, numbers on the left',
+        async () => {
+          await select(node(L[0]), 0, node(L[1]), L[1].indexOf(' layout'));
+          const first = charBox(L[0], 0);
+          const lefts = boxes().map((b) => b.left);
+          check(
+            Math.min(...lefts) >= first.left - 2,
+            `a box starts at ${Math.min(...lefts)}, left of the first word (${first.left}); number 1 at ${numberBox(1).left}`,
+          );
+          check(
+            near(handle('start').left, first.left),
+            `start handle at ${handle('start').left}, first word at ${first.left}`,
+          );
+          const end = charBox(L[1], L[1].indexOf(' layout') - 1);
+          check(
+            near(handle('end').right, end.right, 5),
+            `end handle at ${handle('end').right}, last word ends at ${end.right}`,
+          );
+        },
+      );
+
+      scenario('D11 v1: numbers on the right: the end handle stays at the last word', async () => {
+        await select(node(R[0]), R[0].indexOf('rates'), node(R[1]), R[1].indexOf(' saw'));
+        const end = charBox(R[1], R[1].indexOf(' saw') - 1);
+        const rights = boxes().map((b) => b.right);
+        check(
+          Math.max(...rights) <= charBox(R[0], R[0].length - 1).right + 2,
+          `a box reaches ${Math.max(...rights)}, past the text into number ${numberBox(4).left}`,
+        );
+        check(
+          near(handle('end').right, end.right, 5) && handle('end').top > charBox(R[0], 0).bottom,
+          `end handle at ${handle('end').right}/${handle('end').top}, last word ends at ${end.right}`,
+        );
+        check(
+          near(handle('start').left, charBox(R[0], R[0].indexOf('rates')).left),
+          `start handle at ${handle('start').left}`,
+        );
+      });
+
+      scenario('D11 v2: a single-line selection that starts mid-line', async () => {
+        const from = L[1].indexOf('second');
+        await select(node(L[1]), from, node(L[1]), L[1].indexOf(' shortened'));
+        check(boxes().length === 1, `${boxes().length} boxes`);
+        check(
+          near(handle('start').left, charBox(L[1], from).left),
+          `start handle at ${handle('start').left}, "second" at ${charBox(L[1], from).left}`,
+        );
+      });
+
+      scenario('D11 v3: a selection that ends at the last word of a line', async () => {
+        // A drag past the end of the line takes the number that follows it in the text layer.
+        await select(node(L[2]), L[2].indexOf('stayed'), node('3'), 1);
+        const first = charBox(L[2], L[2].indexOf('stayed'));
+        check(
+          Math.min(...boxes().map((b) => b.left)) >= first.left - 2,
+          `a box starts at ${Math.min(...boxes().map((b) => b.left))}, number 3 at ${numberBox(3).left}`,
+        );
+        check(near(handle('start').left, first.left), `start handle at ${handle('start').left}`);
+        check(
+          near(handle('end').right, charBox(L[2], L[2].length - 1).right, 5),
+          `end handle at ${handle('end').right}`,
+        );
+      });
+
+      scenario('D11 v4: on the right, from the first word of a line across two lines', async () => {
+        await select(node(R[1]), 0, node(R[2]), R[2].indexOf(' had'));
+        const first = charBox(R[1], 0);
+        check(
+          Math.max(...boxes().map((b) => b.right)) <= charBox(R[1], R[1].length - 1).right + 2,
+          `a box reaches ${Math.max(...boxes().map((b) => b.right))}, into number 6 at ${numberBox(6).left}`,
+        );
+        check(near(handle('start').left, first.left), `start handle at ${handle('start').left}`);
+        check(
+          near(handle('end').right, charBox(R[2], R[2].indexOf(' had') - 1).right, 5),
+          `end handle at ${handle('end').right}`,
+        );
+      });
+
+      await finish();
+    </script>
+  </body>
+</html>

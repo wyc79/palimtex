@@ -11,7 +11,7 @@ Does not own the webview code (packages/webview-doc, packages/webview-pdf, the S
 
 ## What is where
 
-- `run.mjs`: runner for `npm run test:webview`; finds Chrome, generates a two-page PDF with invented text, serves pages, kit and bundles on localhost, drives each page over the DevTools protocol, prints pass/fail per scenario; optional page-name filter
+- `run.mjs`: runner for `npm run test:webview`; finds Chrome, generates a two-page PDF with invented text (served as scenario.pdf) and a two-column page with line numbers in both margins (served as lineno.pdf), serves pages, kit and bundles on localhost, drives each page over the DevTools protocol, prints pass/fail per scenario; optional page-name filter
 - `scenario-kit.js`: helpers loaded by every page; fakes `acquireVsCodeApi` to record posted messages, and defines `scenario`, `finish`, `wait`, `posted`, `clearPosted`, `button`, `check`
 - `pages/document-view.html`: Document View; #3 v1–v3 (LaTeX tie shows as a space, viewing makes no edits), D6 v1 (no cards list: the text takes the whole view), #14 and D6 v2 (a highlight or suggestion clicked asks the sidebar for its card), D6 v4 (outlined when its sidebar card is clicked), D6 v9 (a pending citation's Raw LaTeX asks for its Edit box)
 - `pages/document-view-sync.html`: Document View Suggesting with a fake host that answers late, out of order or after more typing; D9 original, v1–v6 (one typed word stored once, no U+00A0 in what is sent)
@@ -19,6 +19,7 @@ Does not own the webview code (packages/webview-doc, packages/webview-pdf, the S
 - `pages/document-view-figures.html`: Document View figure cards; #1 v1–v3 (commenting on a figure), P1 v1–v2 (pending image replacement side by side), P2 v1 (pending figure insertion shown as a card)
 - `pages/pdf-view.html`: PDF View; P12 v1–v7 (box comments over figures, right-click targets, after zoom), #2 (Find…), #10 v1 (Dictate), #12 v1–v4 (zoom), #13 v4 (a double-clicked box asks the sidebar to edit it), #14 v1–v2 (a sidebar card pulses its box; a box click asks the sidebar for its card), D5 v1–v2 (no lists beside the pages; pin hover preview)
 - `pages/pdf-view-precision.html`: PDF View; #4 v1–v3 (Cmd/Ctrl+click and right-click locate), #5 (mid-line selection), #6 (only the commented words highlighted), P4 v1–v4 (scroll position across reloads)
+- `pages/pdf-view-lineno.html`: PDF View on the generated lineno.pdf; D11 original, v1–v4 (the highlight and its start and end handles at the selected words, not at a line number on the left or right or the row's edge; single- and multi-line, from mid-line, to the last word)
 - `pages/pdf-view-documents.html`: PDF View on one document's PDF; D2 v1, v4 (comments from another PDF never drawn, nothing listed beside the pages, pins redrawn on a state update without a reload)
 - `pages/pdf-view-todos.html`: PDF View to-dos; todos v1–v7 (right-click Add To-do ▸ and PalimTeX Settings…, the switch, to-do pins, Make To-do on a tagged pin, Add To-do from VS Code's menu, reader mode), add checkpoint v1–v2 (right-click Add Checkpoint… asks the host; none in reader mode)
 - `pages/pdf-reader-mode.html`: PDF View reader mode for an untracked PDF; #11 v1–v2 (the PDF's own notes as pins that ask the sidebar for their cards, no mode buttons or locate items)

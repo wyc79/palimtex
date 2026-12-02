@@ -2,7 +2,7 @@
 /**
  * Browser scenarios for known failures (docs/known-failures.md): the bundled PDF View and
  * Document View webviews driven in headless Chrome over the DevTools protocol, against a
- * generated PDF with invented content. Run after `npm run build`:
+ * generated PDF with invented content (and one with line numbers). Run after `npm run build`:
  *
  *   npm run test:webview            # all pages
  *   npm run test:webview -- pdf     # only pages whose name contains "pdf"
@@ -54,6 +54,43 @@ async function makeScenarioPdf() {
   return Buffer.from(await doc.save());
 }
 
+/**
+ * A two-column page with `lineno`-style numbers in both outer margins, 10 pt from the text
+ * (D11). Left numbers come after their line in the text layer, right ones before it: both
+ * orders put a number inside a selection that spans lines.
+ */
+const LINENO_LINES = {
+  left: [
+    'Each layout was timed over one week.',
+    'The second layout shortened the wait.',
+    'Other layouts stayed close together.',
+  ],
+  right: [
+    'Error rates by shift are in tables.',
+    'Night shifts saw the fewest stops.',
+    'Day shifts had the longest queues.',
+  ],
+};
+async function makeLinenoPdf() {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([612, 792]);
+  const size = 10;
+  const top = 700;
+  LINENO_LINES.left.forEach((line, i) => {
+    const y = top - i * 14;
+    const number = String(i + 1);
+    page.drawText(line, { x: 72, y, size, font });
+    page.drawText(number, { x: 62 - font.widthOfTextAtSize(number, size), y, size, font });
+  });
+  LINENO_LINES.right.forEach((line, i) => {
+    const y = top - i * 14;
+    page.drawText(String(i + 4), { x: 552, y, size, font });
+    page.drawText(line, { x: 542 - font.widthOfTextAtSize(line, size), y, size, font });
+  });
+  return Buffer.from(await doc.save());
+}
+
 const types = {
   '.html': 'text/html',
   '.js': 'text/javascript',
@@ -84,12 +121,12 @@ async function main() {
       return 1;
     }
   }
-  const pdf = await makeScenarioPdf();
+  const pdfs = { 'scenario.pdf': await makeScenarioPdf(), 'lineno.pdf': await makeLinenoPdf() };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const name = path.basename(url.pathname);
     const file =
-      name === 'scenario.pdf'
+      name in pdfs
         ? null
         : fs.existsSync(path.join(here, 'pages', name))
           ? path.join(here, 'pages', name)
@@ -97,7 +134,7 @@ async function main() {
             ? path.join(here, name)
             : path.join(dist, name);
     if (!file) {
-      res.writeHead(200, { 'content-type': 'application/pdf' }).end(pdf);
+      res.writeHead(200, { 'content-type': 'application/pdf' }).end(pdfs[name]);
       return;
     }
     if (!fs.existsSync(file)) {

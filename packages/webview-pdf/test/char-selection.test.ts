@@ -76,3 +76,85 @@ describe('PDF selections that start or end mid-line (#5)', () => {
     expect(range.rects.map((r) => r.y)).toEqual([112, 124]);
   });
 });
+
+describe('selection boxes start and end at the selected words, not at line numbers (D11)', () => {
+  // A two-column page with `lineno` numbers in both outer margins, 10 pt from the text.
+  const leftLines = [
+    'Each layout was timed over one week.',
+    'The second layout shortened the wait.',
+    'Other layouts stayed close together.',
+  ];
+  const rightLines = [
+    'Error rates by shift are in the tables.',
+    'Night shifts saw the fewest stoppages.',
+  ];
+  const at = (str: string, x: number, y: number): PdfTextItem => ({
+    str,
+    x,
+    y,
+    w: str.length * 5,
+    h: 10,
+  });
+  const left = leftLines.map((str, i) => at(str, 72, 100 + i * 12));
+  const right = rightLines.map((str, i) => at(str, 340, 100 + i * 12));
+  // Numbers sit in the outer margins, about 10 pt from the columns' text.
+  const leftNumbers = leftLines.map((_, i) => at(String(i + 1), 57, 100 + i * 12));
+  const rightNumbers = rightLines.map((_, i) => at(String(i + 4), 550, 100 + i * 12));
+  const page = [...left, ...leftNumbers, ...right, ...rightNumbers];
+  const box = (it: PdfTextItem, fromChar = 0, toChar = it.str.length) => ({
+    x: it.x + fromChar * 5,
+    y: it.y,
+    w: (toChar - fromChar) * 5,
+    h: it.h,
+  });
+  const startX = (rects: Array<{ x: number }>) => Math.min(...rects.map((r) => r.x));
+
+  it('a selection from the first word of a line leaves the line number out of the first box', () => {
+    // The browser's range began in the number before the first word, and holds the next
+    // line's number too (the text layer lists each number next to its line).
+    const second = left[1]!.str.indexOf('shortened');
+    const extracted = extractSelectedPdfRegion(
+      page,
+      PAGE_WIDTH,
+      [box(leftNumbers[0]!), box(left[0]!), box(leftNumbers[1]!), box(left[1]!, 0, second)],
+      `1 ${left[0]!.str}\n2 The second layout`,
+    );
+    expect(extracted.text).toBe('Each layout was timed over one week. The second layout');
+    expect(extracted.rects).toHaveLength(2);
+    expect(extracted.rects[0]!.x).toBe(72);
+    expect(startX(extracted.rects)).toBe(72);
+  });
+
+  it('a single-line selection from mid-line keeps its start; the next number is left out', () => {
+    const from = left[1]!.str.indexOf('layout');
+    const mid = extractSelectedPdfRegion(
+      page,
+      PAGE_WIDTH,
+      [box(left[1]!, from), box(leftNumbers[2]!)],
+      'layout shortened the wait.',
+    );
+    expect(mid.rects).toEqual([box(left[1]!, from)]);
+  });
+
+  it('on the right, a number after the line is left out of the box (the end handle stays put)', () => {
+    const extracted = extractSelectedPdfRegion(
+      page,
+      PAGE_WIDTH,
+      [box(right[0]!, 6), box(rightNumbers[0]!), box(right[1]!, 0, 11), box(rightNumbers[1]!)],
+      'rates by shift are in the tables.\n4 Night shifts',
+    );
+    const ends = extracted.rects.map((r) => r.x + r.w);
+    expect(Math.max(...ends)).toBe(right[0]!.x + right[0]!.w);
+    expect(extracted.rects.at(-1)!.x + extracted.rects.at(-1)!.w).toBe(right[1]!.x + 55);
+  });
+
+  it('a box from the row’s left edge is cut to the first selected character', () => {
+    const extracted = extractSelectedPdfRegion(
+      page,
+      PAGE_WIDTH,
+      [{ x: 0, y: left[2]!.y, w: 72 + 40, h: 10 }],
+      'Other lay',
+    );
+    expect(extracted.rects).toEqual([{ x: 72, y: left[2]!.y, w: 40, h: 10 }]);
+  });
+});
