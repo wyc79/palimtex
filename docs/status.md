@@ -1,7 +1,7 @@
 # PalimTeX Status
 
 **Current Milestone:** M3 Complete (VS Code Extension MVP + Structured LaTeX Commands & PDF Highlight/Context UX Polish) & M4 Complete (Headless & Contract Verified) — **M5 In Progress** (Hardening, Packaging & End-to-End Demo)
-**Latest Verified Run:** macOS, test-suite timeouts branch: five consecutive `npm run check` runs exited 0 with all 652 tests passed and no unhandled errors (100–104 s each, load average 35–89), after the vitest worker timeout (`Timeout calling "onTaskUpdate"`) was traced to synchronous tests in a row and fixed. `npm run build && npm run test:webview` passed 91 browser scenarios and `npm run test:vscode` passed 23 scenarios in a real VS Code.
+**Latest Verified Run:** macOS, test-suite timeouts branch: after the vitest worker timeout (`Timeout calling "onTaskUpdate"`) was traced to synchronous tests in a row and fixed, ten consecutive `npm run check` runs exited 0 with all 652 tests passed and no unhandled errors (five by the fixing agent, 100–104 s at load average 35–89; five re-run by the lead, 101–105 s at load 25–39). `npm run build && npm run test:webview` passed 91 browser scenarios and `npm run test:vscode` passed 23 scenarios in a real VS Code (both twice); a CLI run over every fixture matched main apart from the archive folders' date.
 
 ## Milestones & Tasks
 
