@@ -11,7 +11,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 
 ## What is where
 
-- `src/webview.ts`: browser entry bundled as the Document View; builds the editor, toolbar, outline, raw-block/figure/table cards, comment, to-do and revision cards, and handles host messages (Add To-do opens the comment box); `mountDocumentWebview`
+- `src/webview.ts`: browser entry bundled as the Document View; builds the editor over the whole view (no cards list: a clicked highlight or suggestion asks the review sidebar for its card), toolbar, outline, raw-block/figure/table cards, and handles host messages (Add To-do opens the comment box); `mountDocumentWebview`
 - `src/index.ts`: package entry re-exporting the pure modules below for the extension host, the PDF webview and tests (not the browser entry)
 - `src/protocol.ts`: host/webview message and mode types; `HostToWebviewMessage`, `WebviewToHostMessage`, `EditorMode`, `ViewMode`, `SuggestSyncAction`, `OutlineFile`
 - `src/schema.ts`: ProseMirror schema (paragraph, heading, lists, figure/caption/raw LaTeX blocks, math and cite/ref/label chips, comment and pending insert/delete marks); `palimtexSchema`
@@ -57,4 +57,4 @@ Browser behaviour: `npm run build && npm run test:webview -- document-view` (nee
 - Keep projection lossless: core partition and inline tokens rejoin to the exact source, and an unedited doc diffs to zero ops (fast-check guarded).
 - Never write canonical files: Editing sends ops, Suggesting sends revision proposals, Reviewing is read-only, and creating a comment never starts an agent.
 - Atomic inline nodes (math, cite, ref, macros) are selected before deletion and never merged into raw LaTeX or figure blocks.
-- Known failures #1, #3, #14, #15, P1, P2 are covered here and in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.
+- Known failures #1, #3, #14, P1, P2 and D6 (no list beside the text; the review sidebar holds the cards) are covered here and in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.

@@ -661,7 +661,7 @@ describe('jumping to the LaTeX source from each view', () => {
   });
 });
 
-describe("accepting a batch from Document View, or from the sidebar's cards (PDF View's since D5)", () => {
+describe("accepting a batch from the sidebar's cards (PDF View's since D5, Document View's since D6)", () => {
   const MAIN = 'main.tex';
   const INTRO = 'sections/intro.tex';
 
@@ -701,7 +701,10 @@ describe("accepting a batch from Document View, or from the sidebar's cards (PDF
     const intro = textDocument(path.join(root, INTRO));
     const views = await openViews(root, main);
     const accepts = [
-      (batchId: string) => views.doc.send({ type: 'batch.accept', batchId }),
+      (batchId: string) => {
+        frontTab('palimtex.documentView', path.join(root, MAIN));
+        return views.sidebar.send({ type: 'batch.accept', batchId });
+      },
       (batchId: string) => {
         frontTab('palimtex.pdfView', path.join(root, 'main.pdf'));
         return views.sidebar.send({ type: 'batch.accept', batchId });
@@ -739,7 +742,8 @@ describe("accepting a batch from Document View, or from the sidebar's cards (PDF
     await views.sidebar.send({ type: 'batch.accept', batchId });
     expect(vscodeState.infos).toEqual([]);
 
-    await views.doc.send({ type: 'batch.accept', batchId });
+    frontTab('palimtex.documentView', path.join(root, MAIN));
+    await views.sidebar.send({ type: 'batch.accept', batchId });
     frontTab('palimtex.pdfView', path.join(root, 'main.pdf'));
     await views.sidebar.send({ type: 'batch.accept', batchId });
     vscodeState.activeTabInput = undefined;
@@ -786,6 +790,24 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
       id: 'C001',
       edit: true,
     });
+  });
+
+  it('a highlight or suggestion clicked in Document View shows its sidebar card, the focus staying there (KF D6)', async () => {
+    const { root, main } = sidebarProject();
+    const views = await openViews(root, main);
+    views.sidebar.posted.length = 0;
+    await views.doc.send({ type: 'sidebar.revealCard', kind: 'comment', id: 'C001' });
+    await views.doc.send({
+      type: 'sidebar.revealCard',
+      kind: 'revision',
+      id: 'REV-001',
+      edit: true,
+    });
+    expect(views.sidebarShows).toEqual([true, true]);
+    expect(views.sidebar.posted.filter((msg) => msg.type === 'sidebar.reveal')).toEqual([
+      { type: 'sidebar.reveal', kind: 'comment', id: 'C001' },
+      { type: 'sidebar.reveal', kind: 'revision', id: 'REV-001', edit: true },
+    ]);
   });
 
   it('opens the sidebar when it was never shown, and reveals the card once it is ready', async () => {

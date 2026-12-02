@@ -9,17 +9,12 @@ import {
   type RenderPdfResult,
   type Revision,
   type SourceOp,
-  acceptRevisions,
   amendPendingRevision,
   buildLatexProjectIndex,
   completeRound,
   consolidateNestedPalimtex,
   createComment,
   createInitialState,
-  deleteComment,
-  detectOverlappingComments,
-  detectRevisionConflicts,
-  editComment,
   errorMessage,
   findNestedPalimtexDirs,
   findProjectRoot,
@@ -27,7 +22,6 @@ import {
   hasProjectConfig,
   isActiveRevision,
   isProposedRevision,
-  makeTodo,
   offsetToLineCol,
   proposeRevisions,
   readCurrentState,
@@ -36,8 +30,6 @@ import {
   referenceExistingAsset,
   rejectRevision,
   renderPdfAsync,
-  reopenComment,
-  resolveComment,
   sha256,
   stageAsset,
   startRound,
@@ -57,7 +49,6 @@ import {
 } from '@palimtex/webview-doc';
 import { EditorBufferRegistry } from './buffer-sync.js';
 import { resolveCompileConfig } from './compile-manager.js';
-import { runBulkReview } from './bulk-review.js';
 import {
   chooseRootDocuments,
   connectBibliography,
@@ -65,7 +56,7 @@ import {
   rootTexForFile,
   setDocumentPdfHistory,
 } from './root-documents.js';
-import { acceptBatchFromView, confirmBulkReview, startDictation } from './review-prompts.js';
+import { startDictation } from './review-prompts.js';
 import { syncArchiveSettings } from './archive-settings.js';
 import { openSettingsPanel, refreshSettingsPanel } from './settings/panel.js';
 import { EventLogTailer } from './event-watcher.js';
@@ -93,6 +84,7 @@ import {
 } from './project-initialization.js';
 import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import { commentLocateTarget } from './sidebar/model.js';
+import type { SidebarCardRef } from './sidebar/protocol.js';
 import { reconcileExternalTextChange, sourceOpsToLineColEdits } from './workspace-bridge.js';
 import { DailyTextVersionScheduler } from './text-versions.js';
 import { CheckpointService } from './checkpoints.js';
@@ -318,6 +310,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     private readonly context: vscode.ExtensionContext,
     private readonly resolveBufferRegistry: (projectRoot: string) => EditorBufferRegistry,
     private readonly ensureInitialized: (projectRoot: string) => Promise<boolean>,
+    /** The review sidebar is the one list: a clicked highlight or suggestion shows its card. */
+    private readonly revealInSidebar: (projectRoot: string, card: SidebarCardRef) => Promise<void>,
   ) {}
 
   setPdfManager(pdfManager: PalimtexPdfViewManager): void {
@@ -356,11 +350,6 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
   private broadcastProjectedState(projectRoot: string, state: ProjectedState): void {
     const comments = [...state.comments.values()];
     const revisions = [...state.revisions.values()];
-    const batches = [...state.batches.values()];
-    const conflicts = [
-      ...detectOverlappingComments(comments),
-      ...detectRevisionConflicts(revisions),
-    ];
     for (const entry of this.webviews) {
       if (entry.projectRoot === projectRoot) {
         // Pending suggestions can add or replace figure images: send both maps again.
@@ -374,8 +363,6 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           type: 'state.update',
           comments,
           revisions,
-          batches,
-          conflicts,
           imageUris,
           pendingImageUris,
         };
@@ -466,11 +453,6 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     }
     const comments = [...state.comments.values()];
     const revisions = [...state.revisions.values()];
-    const batches = [...state.batches.values()];
-    const conflicts = [
-      ...detectOverlappingComments(comments),
-      ...detectRevisionConflicts(revisions),
-    ];
     let outline: ReturnType<typeof buildManuscriptOutline> = [];
     try {
       outline = buildManuscriptOutline(projectRoot, relPath);
@@ -509,8 +491,6 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       outline,
       comments,
       revisions,
-      batches,
-      conflicts,
       imageUris,
       pendingImageUris,
       ...(Object.keys(inputContents).length > 0 ? { inputContents } : {}),
@@ -552,7 +532,6 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     let mode: EditorMode = 'suggesting';
     let viewMode: ViewMode = 'redline';
     let lastKnownText = document.getText();
-    let applyingAcceptedRevision = false;
 
     if (!(await this.ensureInitialized(projectRoot))) {
       webviewPanel.webview.options = { enableScripts: false };
@@ -622,7 +601,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
         } else {
           bufferRegistry.markClean(relPath, nextText);
         }
-        if (!applyingAcceptedRevision && nextText !== lastKnownText) {
+        if (nextText !== lastKnownText) {
           const { conflictingRevisionIds } = reconcileExternalTextChange(
             projectRoot,
             relPath,
@@ -736,26 +715,6 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             });
             this.broadcastState(projectRoot);
             break;
-          case 'comment.makeTodo':
-            makeTodo(projectRoot, actor, msg.commentId, { todoType: msg.todoType });
-            this.broadcastState(projectRoot);
-            break;
-          case 'comment.resolve':
-            resolveComment(projectRoot, actor, msg.commentId);
-            this.broadcastState(projectRoot);
-            break;
-          case 'comment.reopen':
-            reopenComment(projectRoot, actor, msg.commentId);
-            this.broadcastState(projectRoot);
-            break;
-          case 'comment.edit':
-            editComment(projectRoot, actor, msg.commentId, msg.body);
-            this.broadcastState(projectRoot);
-            break;
-          case 'comment.delete':
-            deleteComment(projectRoot, actor, msg.commentId);
-            this.broadcastState(projectRoot);
-            break;
           case 'comment.reanchor':
             if (
               document.isDirty &&
@@ -773,36 +732,12 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           case 'comment.dictate':
             await startDictation();
             break;
-          case 'review.bulk': {
-            const accepting = msg.action === 'acceptSuggestions';
-            if (accepting && document.isDirty) await document.save();
-            applyingAcceptedRevision = accepting;
-            try {
-              await runBulkReview(projectRoot, actor, msg, confirmBulkReview);
-            } finally {
-              applyingAcceptedRevision = false;
-            }
-            if (accepting) syncDocument();
-            this.broadcastState(projectRoot);
-            break;
-          }
-          case 'revision.accept': {
-            if (document.isDirty) {
-              await document.save();
-            }
-            applyingAcceptedRevision = true;
-            try {
-              acceptRevisions(projectRoot, actor, msg.revisionIds, { reason: msg.reason });
-            } finally {
-              applyingAcceptedRevision = false;
-            }
-            syncDocument();
-            this.broadcastState(projectRoot);
-            break;
-          }
-          case 'revision.reject':
-            rejectRevision(projectRoot, actor, msg.revisionId, msg.reason);
-            this.broadcastState(projectRoot);
+          case 'sidebar.revealCard':
+            await this.revealInSidebar(projectRoot, {
+              kind: msg.kind,
+              id: msg.id,
+              ...(msg.edit ? { edit: true } : {}),
+            });
             break;
           case 'revision.amend':
             amendPendingRevision(projectRoot, actor, msg.revisionId, {
@@ -823,17 +758,6 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               // Ignore index refresh failure on malformed projects
             }
             break;
-          case 'batch.accept': {
-            applyingAcceptedRevision = true;
-            try {
-              await acceptBatchFromView(projectRoot, actor, msg.batchId, msg.reason);
-            } finally {
-              applyingAcceptedRevision = false;
-            }
-            syncDocument();
-            this.broadcastState(projectRoot);
-            break;
-          }
           case 'source.jumpToOffset':
             await jumpToSourceOffset(
               projectRoot,
@@ -1188,6 +1112,7 @@ export function activate(context: vscode.ExtensionContext): void {
     context,
     resolveBufferRegistry,
     ensureInitialized,
+    (root, card) => sidebarProvider.revealCard(root, card),
   );
   const pdfManager: PalimtexPdfViewManager = new PalimtexPdfViewManager(context, {
     ensureInitialized,

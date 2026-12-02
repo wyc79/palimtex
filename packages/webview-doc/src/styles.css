@@ -75,18 +75,12 @@ html,
   color: var(--vscode-editor-foreground, inherit);
 }
 
+/* The document takes the whole view (its comments and suggestions are in the review sidebar). */
 .palimtex-workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(220px, 260px);
+  grid-template-columns: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
-}
-
-@media (max-width: 760px) {
-  .palimtex-workspace {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) 220px;
-  }
 }
 
 .palimtex-editor-pane {
@@ -498,12 +492,6 @@ html,
   outline: 1.5px solid rgba(250, 204, 21, 0.95);
 }
 
-.palimtex-card-caption-section {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.28));
-}
-
 .palimtex-table thead th {
   border-top: 2px solid var(--vscode-editor-foreground, rgba(229, 231, 235, 0.65));
   border-bottom: 1.5px solid var(--vscode-editor-foreground, rgba(229, 231, 235, 0.55));
@@ -657,30 +645,6 @@ html,
   display: none;
 }
 
-.palimtex-card-diff {
-  font-family: var(--vscode-editor-font-family, monospace);
-  font-size: 11px;
-  padding: 5px 7px;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, 0.22);
-  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.24));
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 96px;
-  overflow-y: auto;
-}
-
-.palimtex-diff-del {
-  color: #fca5a5;
-  text-decoration: line-through;
-  display: block;
-}
-
-.palimtex-diff-ins {
-  color: #86efac;
-  display: block;
-}
-
 .palimtex-clean-proposed-block {
   border-left: 3px solid #10b981;
   padding-left: 8px;
@@ -752,125 +716,6 @@ html,
   background: #818cf8;
 }
 
-.palimtex-cards-rail {
-  border-left: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.28));
-  padding: 12px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  background: var(--vscode-sideBar-background, rgba(128, 128, 128, 0.04));
-}
-
-.palimtex-rail-title {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  opacity: 0.75;
-  margin: 4px 0 2px;
-}
-
-.palimtex-card {
-  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.3));
-  border-radius: 6px;
-  padding: 10px;
-  background: var(--vscode-editorWidget-background, rgba(128, 128, 128, 0.08));
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.palimtex-card-conflict {
-  border-color: #f59e0b;
-}
-
-.palimtex-card-active {
-  border-color: #eab308;
-  box-shadow: 0 0 0 1px rgba(234, 179, 8, 0.45);
-}
-
-.palimtex-card-flash {
-  box-shadow: 0 0 0 3px rgba(234, 179, 8, 0.6);
-  transition: box-shadow 0.3s ease;
-}
-
-.palimtex-rail-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.palimtex-rail-head-actions {
-  display: flex;
-  gap: 4px;
-}
-
-.palimtex-rail-head-actions button {
-  font-size: 11px;
-  padding: 2px 6px;
-}
-
-.palimtex-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 11px;
-}
-
-.palimtex-card-close-btn {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: none;
-  background: transparent;
-  color: inherit;
-  opacity: 0.65;
-  cursor: pointer;
-  line-height: 1;
-  padding: 3px 4px;
-  border-radius: 4px;
-}
-
-.palimtex-card-close-btn:hover {
-  opacity: 1;
-  background: rgba(239, 68, 68, 0.2);
-  color: #fca5a5;
-}
-
-.palimtex-comment-edit-box {
-  width: 100%;
-  min-height: 52px;
-  resize: vertical;
-  font: inherit;
-  font-size: 12px;
-  color: var(--vscode-input-foreground, inherit);
-  background: var(--vscode-input-background, rgba(128, 128, 128, 0.14));
-  border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35));
-  border-radius: 4px;
-  padding: 5px 7px;
-}
-
-.palimtex-pill {
-  display: inline-block;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10px;
-  background: rgba(99, 102, 241, 0.22);
-}
-
-.palimtex-card-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 2px;
-}
-
-.palimtex-card-actions button,
 .palimtex-popover button,
 .palimtex-figure-dialog button {
   font: inherit;
@@ -883,7 +728,6 @@ html,
   cursor: pointer;
 }
 
-.palimtex-card-actions button.primary,
 .palimtex-popover button.primary,
 .palimtex-figure-dialog button.primary {
   background: var(--vscode-button-background, #0e639c);
@@ -1198,8 +1042,7 @@ html,
   gap: 6px;
 }
 
-.palimtex-picker-actions button,
-.palimtex-rev-edit-panel button {
+.palimtex-picker-actions button {
   font: inherit;
   font-size: 11.5px;
   padding: 3px 8px;
@@ -1210,15 +1053,13 @@ html,
   cursor: pointer;
 }
 
-.palimtex-picker-actions button.primary,
-.palimtex-rev-edit-panel button.primary {
+.palimtex-picker-actions button.primary {
   background: var(--vscode-button-background, #0e639c);
   color: var(--vscode-button-foreground, #ffffff);
   border-color: transparent;
 }
 
-.palimtex-picker-actions button:disabled,
-.palimtex-rev-edit-panel button:disabled {
+.palimtex-picker-actions button:disabled {
   opacity: 0.45;
   cursor: default;
 }
@@ -1226,46 +1067,6 @@ html,
 .palimtex-picker-muted {
   font-size: 11px;
   opacity: 0.72;
-}
-
-.palimtex-rev-edit-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 7px;
-  border-radius: 6px;
-  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
-  background: rgba(128, 128, 128, 0.08);
-}
-
-.ptx-doc-snippet-editor {
-  border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35));
-  border-radius: 4px;
-  background: var(--vscode-input-background, rgba(128, 128, 128, 0.14));
-  color: var(--vscode-input-foreground, inherit);
-  max-height: 150px;
-  overflow-y: auto;
-}
-
-.ptx-doc-snippet-editor .ProseMirror {
-  outline: none;
-  padding: 6px 8px;
-  font-size: 12.5px;
-  line-height: 1.5;
-  min-height: 48px;
-}
-
-.ptx-doc-snippet-raw {
-  width: 100%;
-  min-height: 60px;
-  font-family: var(--vscode-editor-font-family, monospace);
-  font-size: 11.5px;
-  color: var(--vscode-input-foreground, inherit);
-  background: transparent;
-  border: none;
-  padding: 6px;
-  resize: vertical;
-  outline: none;
 }
 
 /* A pending replacement shows current and proposed images side by side (P1). */
@@ -1350,21 +1151,6 @@ html,
   -webkit-user-select: none;
 }
 
-.palimtex-card-todo {
-  border-left: 3px solid var(--vscode-charts-green, #22c55e);
-}
-
-.palimtex-card-todo-done {
-  opacity: 0.7;
-}
-
-.palimtex-todo-check {
-  margin: 0 4px 0 0;
-  cursor: pointer;
-}
-
-.palimtex-make-todo select,
-.palimtex-make-todo input,
 .palimtex-todo-toggle select,
 .palimtex-todo-toggle input:not([type='checkbox']) {
   font: inherit;
@@ -1374,10 +1160,4 @@ html,
   border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35));
   background: var(--vscode-input-background, rgba(128, 128, 128, 0.14));
   color: var(--vscode-input-foreground, inherit);
-}
-
-.palimtex-make-todo.suggested {
-  background: rgba(34, 197, 94, 0.12);
-  border-radius: 3px;
-  padding: 3px;
 }

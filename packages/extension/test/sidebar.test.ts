@@ -643,6 +643,17 @@ describe("the sidebar as the single list: what Document View's cards rail listed
     expect(listed.get(single!)?.editableText).toBe('stage');
     expect(listed.get(grouped1!)?.editableText).toBe('cut');
     expect(listed.get(twoPlaces!)?.editableText).toBeUndefined();
+
+    // An agent's older "To-do (verify): …" comment pre-fills Make To-do, as the rail's card did.
+    const at = text.indexOf('Error rates');
+    const legacy = createComment(dir, agent, {
+      body: 'To-do (verify): was it after or during?',
+      anchor: { relPath: findings, from: at, to: at + 11 },
+    });
+    const card = buildSidebarSnapshot(dir, { includeVerify: false }).openComments.find(
+      (c) => c.commentId === legacy.commentId,
+    );
+    expect(card).toMatchObject({ isTodo: false, suggestedTodoType: 'verify' });
   });
 });
 
