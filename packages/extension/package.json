@@ -101,6 +101,10 @@
         "title": "PalimTeX: Add Checkpoint…"
       },
       {
+        "command": "palimtex.addCheckpointHere",
+        "title": "Add Checkpoint…"
+      },
+      {
         "command": "palimtex.chooseRootDocuments",
         "title": "PalimTeX: Choose Main and Supplementary Documents"
       },
@@ -244,6 +248,11 @@
           "group": "palimtex@2"
         },
         {
+          "command": "palimtex.addCheckpointHere",
+          "when": "webviewId == 'palimtex.documentView'",
+          "group": "palimtex@8"
+        },
+        {
           "command": "palimtex.openSettingsHere",
           "when": "webviewId == 'palimtex.documentView'",
           "group": "palimtex@9"
@@ -254,6 +263,11 @@
           "group": "palimtex@2"
         },
         {
+          "command": "palimtex.addCheckpointHere",
+          "when": "webviewId == 'palimtex.pdfView' && !palimtex.pdfReaderMode",
+          "group": "palimtex@8"
+        },
+        {
           "command": "palimtex.openSettingsHere",
           "when": "webviewId == 'palimtex.pdfView'",
           "group": "palimtex@9"
@@ -262,6 +276,11 @@
           "submenu": "palimtex.addTodo",
           "when": "webviewId == 'palimtex.pdfPanel'",
           "group": "palimtex@2"
+        },
+        {
+          "command": "palimtex.addCheckpointHere",
+          "when": "webviewId == 'palimtex.pdfPanel'",
+          "group": "palimtex@8"
         },
         {
           "command": "palimtex.openSettingsHere",
@@ -297,6 +316,10 @@
       "commandPalette": [
         {
           "command": "palimtex.openSettingsHere",
+          "when": "false"
+        },
+        {
+          "command": "palimtex.addCheckpointHere",
           "when": "false"
         }
       ]

@@ -1415,6 +1415,27 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
       await checkpoints.addFromPalette(targetRoot, { kind: 'human', name: resolveAuthorName() });
     }),
+    // Right-click Add Checkpoint… in Document View and PDF View: the view's own project. PDF
+    // View's page menu passes its project's folder; VS Code's own menu passes the webview's
+    // context, so the view in front decides.
+    vscode.commands.registerCommand('palimtex.addCheckpointHere', async (target?: unknown) => {
+      const given = target as { scheme?: string; fsPath?: string } | undefined;
+      const input = vscode.window.tabGroups?.activeTabGroup.activeTab?.input as
+        { uri?: vscode.Uri; viewType?: string } | undefined;
+      const viewUri =
+        given?.scheme === 'file'
+          ? (given as vscode.Uri)
+          : input?.viewType && input.uri?.scheme === 'file'
+            ? input.uri
+            : undefined;
+      const targetRoot = !viewUri
+        ? resolveActiveProjectRoot()
+        : hasProjectConfig(viewUri.fsPath)
+          ? viewUri.fsPath
+          : resolveProjectRootForUri(viewUri);
+      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+      await checkpoints.addFromPalette(targetRoot, { kind: 'human', name: resolveAuthorName() });
+    }),
     vscode.commands.registerCommand('palimtex.openSettings', async () => {
       await openSettingsForRoot(resolveActiveProjectRoot());
     }),

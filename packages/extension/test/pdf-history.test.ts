@@ -895,6 +895,39 @@ describe('reader mode for PDFs PalimTeX does not build (#11)', () => {
     expect(vscodeState.warnings).toEqual([]);
   });
 
+  it("a PDF PalimTeX did not build has no Add Checkpoint…; VS Code's own menu leaves it out while it is in front", async () => {
+    const root = makeProject();
+    fs.mkdirSync(path.join(root, 'reading'));
+    const paper = await paperPdf(path.join(root, 'reading'));
+    vscodeState.workspaceFolders = [{ uri: { fsPath: root } }];
+    const build = publish(root, 'canonical', '2026-11-29T09:00:00.000Z');
+    const manager = readerManager(root, () => {}, { ensureInitialized: async () => true });
+    const reader = await openFromExplorer(manager, paper);
+    expect(reader.last('pdf.load')).toMatchObject({ readerMode: true });
+    expect(vscodeState.contexts.get('palimtex.pdfReaderMode')).toBe(true);
+    await reader.send({ type: 'pdf.addCheckpoint' });
+    expect(vscodeState.executed.map((item) => item.command)).not.toContain(
+      'palimtex.addCheckpointHere',
+    );
+
+    // A PDF PalimTeX built, in front: Add Checkpoint… asks for that PDF's project.
+    reader.setActive(false);
+    const tracked = await openFromExplorer(manager, archivedPdf(root, build));
+    expect(vscodeState.contexts.get('palimtex.pdfReaderMode')).toBe(false);
+    await tracked.send({ type: 'pdf.addCheckpoint' });
+    expect(vscodeState.executed).toContainEqual({
+      command: 'palimtex.addCheckpointHere',
+      fsPath: root,
+    });
+
+    // Back to the reader-mode PDF, then closing it.
+    tracked.setActive(false);
+    reader.setActive(true);
+    expect(vscodeState.contexts.get('palimtex.pdfReaderMode')).toBe(true);
+    reader.dispose();
+    expect(vscodeState.contexts.get('palimtex.pdfReaderMode')).toBe(false);
+  });
+
   it('a PDF in a project uses reader mode unless PalimTeX built it', async () => {
     const root = makeProject();
     fs.mkdirSync(path.join(root, 'reading'));

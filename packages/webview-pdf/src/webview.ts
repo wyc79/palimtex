@@ -468,6 +468,11 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       ...(pin.suggestedTodoType ? { todoType: pin.suggestedTodoType } : {}),
     });
   });
+  // A PDF PalimTeX did not build belongs to no project's versions: none in reader mode.
+  addContextMenuItem('Add Checkpoint…', () => {
+    hideContextMenu();
+    transport.postMessage({ type: 'pdf.addCheckpoint' });
+  }).classList.add('ptx-source-only');
   addContextMenuItem('PalimTeX Settings…', () => {
     hideContextMenu();
     transport.postMessage({ type: 'pdf.openSettings' });

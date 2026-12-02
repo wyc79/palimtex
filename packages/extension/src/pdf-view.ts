@@ -205,6 +205,9 @@ const MODE_LABEL: Record<PdfMode, string> = {
   redline: 'Redline',
 };
 
+/** Set while the PDF View in front is in reader mode (a `when` clause in the manifest). */
+const READER_MODE_CONTEXT = 'palimtex.pdfReaderMode';
+
 function projectFile(projectRoot: string, relPath: string): string {
   return path.join(projectRoot, ...relPath.split('/'));
 }
@@ -294,6 +297,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   private readonly pendingReveals = new Map<string, PendingPdfReveal>();
   /** The reader-mode PDF View last in front: the sidebar lists its notes while it is active. */
   private lastReader: ManagedPdfPanel | undefined;
+  /** The custom-editor PDF View that last set `palimtex.pdfReaderMode` (the one in front). */
+  private contextPanel: ManagedPdfPanel | undefined;
   private readonly overlayCache = new Map<string, ResolvedPdfTarget | null>();
   readonly buildManager = new ShadowBuildManager((projectRoot, opts) => {
     syncArchiveSettings(projectRoot);
@@ -1494,6 +1499,14 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             makeTodo(entry.projectRoot, actor, msg.commentId, { todoType: msg.todoType });
             this.callbacks.onStateMutated(entry.projectRoot);
             break;
+          case 'pdf.addCheckpoint':
+            // A PDF PalimTeX did not build belongs to no project's versions.
+            if (entry.readerMode || !hasProjectConfig(entry.projectRoot)) break;
+            await vscode.commands.executeCommand(
+              'palimtex.addCheckpointHere',
+              vscode.Uri.file(entry.projectRoot),
+            );
+            break;
           case 'pdf.openSettings':
             await this.callbacks.openSettings?.(entry.projectRoot);
             break;
@@ -1976,9 +1989,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const msgDisp = this.attachMessageHandler(entry);
     // The sidebar lists a reader-mode PDF's own notes while that PDF is in front.
     const viewDisp = readerMode ? this.trackReader(entry) : undefined;
+    const contextDisp = this.trackReaderModeContext(entry);
     webviewPanel.onDidDispose(() => {
       msgDisp.dispose();
       viewDisp?.dispose();
+      contextDisp.dispose();
       this.customPanels.delete(entry);
       if (this.lastReader === entry) {
         this.lastReader = undefined;
@@ -1986,6 +2001,30 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       }
     });
     webviewPanel.webview.html = this.buildHtml(webviewPanel.webview);
+  }
+
+  /**
+   * `palimtex.pdfReaderMode` says whether the PDF View in front shows a PDF PalimTeX did not
+   * build, so VS Code's own right-click menu leaves out Add Checkpoint… there.
+   */
+  private trackReaderModeContext(entry: ManagedPdfPanel): vscode.Disposable {
+    const set = (value: boolean) =>
+      void vscode.commands.executeCommand('setContext', READER_MODE_CONTEXT, value);
+    const update = () => {
+      if (!entry.panel.active) return;
+      this.contextPanel = entry;
+      set(Boolean(entry.readerMode));
+    };
+    update();
+    const listener = entry.panel.onDidChangeViewState(update);
+    return {
+      dispose: () => {
+        listener.dispose();
+        if (this.contextPanel !== entry) return;
+        this.contextPanel = undefined;
+        set(false);
+      },
+    };
   }
 
   /** A reader-mode panel opened is in front; it stays the sidebar's until another one is. */

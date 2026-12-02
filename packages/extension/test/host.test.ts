@@ -580,4 +580,35 @@ describe('daily text versions after saves (text versions A1)', () => {
     expect(versions()).not.toEqual(beforeStop);
     expect(lines).toHaveLength(3);
   });
+
+  it('both views offer Add Checkpoint… on right-click, but not a PDF PalimTeX did not build; the palette keeps PalimTeX: Add Checkpoint…', () => {
+    const pkgPath = fileURLToPath(new URL('../package.json', import.meta.url));
+    type MenuItem = { command?: string; when?: string };
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+      contributes: {
+        commands: Array<{ command: string; title: string }>;
+        menus: Record<string, MenuItem[]>;
+      };
+    };
+    const { commands, menus } = pkg.contributes;
+    const whens = menus['webview/context']!.filter(
+      (m) => m.command === 'palimtex.addCheckpointHere',
+    ).map((m) => m.when);
+    expect(whens).toEqual([
+      "webviewId == 'palimtex.documentView'",
+      // A reader-mode PDF's view sets palimtex.pdfReaderMode while it is in front.
+      "webviewId == 'palimtex.pdfView' && !palimtex.pdfReaderMode",
+      "webviewId == 'palimtex.pdfPanel'",
+    ]);
+    expect(commands.find((c) => c.command === 'palimtex.addCheckpointHere')?.title).toBe(
+      'Add Checkpoint…',
+    );
+    expect(menus.commandPalette).toContainEqual({
+      command: 'palimtex.addCheckpointHere',
+      when: 'false',
+    });
+    expect(commands.find((c) => c.command === 'palimtex.addCheckpoint')?.title).toBe(
+      'PalimTeX: Add Checkpoint…',
+    );
+  });
 });

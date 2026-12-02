@@ -245,6 +245,8 @@ export type PdfWebviewToHostMessage =
   | { type: 'pdf.makeTodo'; commentId: string; todoType?: string }
   /** Right-click PalimTeX Settings…: open the Settings page. */
   | { type: 'pdf.openSettings' }
+  /** Right-click Add Checkpoint…: the host adds one for this PDF's project (not in reader mode). */
+  | { type: 'pdf.addCheckpoint' }
   | { type: 'pdf.revisionAccept'; revisionIds: string[]; reason?: string }
   | { type: 'pdf.revisionReject'; revisionId: string; reason?: string }
   | { type: 'pdf.batchAccept'; batchId: string; reason?: string }

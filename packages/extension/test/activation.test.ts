@@ -1124,6 +1124,35 @@ describe('checkpoints from activation and the palette (text versions A2)', () =>
     );
   });
 
+  it("right-click Add Checkpoint… saves into the project of the view right-clicked, not the workspace's", async () => {
+    const workspace = checkpointWorkspace();
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-activation-other-'));
+    tempDirs.push(other);
+    fs.cpSync(TWO_DOC_PAPER, other, { recursive: true });
+    initProject(other, { rootTex: 'src/article.tex' });
+    const context = makeContext(workspace);
+    contexts.push(context);
+    activate(context);
+    const addHere = vscodeState.commands.get('palimtex.addCheckpointHere')!;
+    // From PDF View's page menu: the host passes its PDF's project.
+    vscodeState.inputAnswers.push('Sent out', '');
+    await addHere(vscode.Uri.file(other));
+    expect(listCheckpoints(other).map((checkpoint) => checkpoint.name)).toEqual(['Sent out']);
+    // From VS Code's own menu (it passes the webview's context): the view in front.
+    vscodeState.activeTabInput = new vscode.TabInputCustom(
+      vscode.Uri.file(path.join(other, 'src', 'supplement.tex')),
+      'palimtex.documentView',
+    );
+    vscodeState.inputAnswers.push('Revised', '');
+    await addHere({ webview: 'palimtex.documentView' });
+    expect(
+      listCheckpoints(other)
+        .map((checkpoint) => checkpoint.name)
+        .sort(),
+    ).toEqual(['Revised', 'Sent out']);
+    expect(listCheckpoints(workspace)).toEqual([]);
+  });
+
   it('PalimTeX: Add Checkpoint… saves every document under the name given, as the person', async () => {
     const root = checkpointWorkspace();
     const context = makeContext(root);
