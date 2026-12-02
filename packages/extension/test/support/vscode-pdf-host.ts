@@ -49,6 +49,8 @@ export const vscodeState = {
   /** Each input box shown: its options, and what its validation said about the answer. */
   inputBoxes: [] as Array<{ title?: string; prompt?: string; value?: string; problem?: string }>,
   executed: [] as Array<{ command: string; fsPath?: string }>,
+  /** Context keys set with `setContext` (for `when` clauses), by name. */
+  contexts: new Map<string, unknown>(),
   dictations: 0,
   workspaceFolders: undefined as Array<{ uri: { fsPath: string } }> | undefined,
 };
@@ -66,6 +68,7 @@ export function resetVscodeState(): void {
   vscodeState.inputAnswers.length = 0;
   vscodeState.inputBoxes.length = 0;
   vscodeState.executed.length = 0;
+  vscodeState.contexts.clear();
   vscodeState.dictations = 0;
   vscodeState.workspaceFolders = undefined;
 }
@@ -240,7 +243,11 @@ export const vscodeModule = (() => {
       },
     },
     commands: {
-      executeCommand: async (command: string, uri?: { fsPath: string }) => {
+      executeCommand: async (command: string, uri?: { fsPath: string }, value?: unknown) => {
+        if (command === 'setContext') {
+          vscodeState.contexts.set(uri as unknown as string, value);
+          return;
+        }
         vscodeState.executed.push({ command, fsPath: uri?.fsPath });
       },
     },

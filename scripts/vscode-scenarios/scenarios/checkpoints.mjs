@@ -2,9 +2,10 @@
  * Checkpoints (text versions A2): back after days away, the first PalimTeX use of a set-up project
  * in the session (here, opening Document View) saves the text as the author left it as an
  * automatic checkpoint, says so in a notice (also that the text changed meanwhile), and builds its
- * PDF in the background from that version with real latexmk. Add Checkpoint… and Save as
- * checkpoint ask for a name in an input box, so they are not driven here (the host tests cover
- * them with a faked input box).
+ * PDF in the background from that version with real latexmk. Right-click Add Checkpoint… in
+ * Document View (run as VS Code's own menu runs it) saves into that view's project, with the name
+ * and note typed into VS Code's input boxes through the window's DevTools. Save as checkpoint is
+ * covered by the host tests with a faked input box.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,10 +20,33 @@ import {
   check,
   customEditorTab,
   inWorkbench,
+  openTextEditor,
   scenario,
   setUpProject,
   waitFor,
 } from '../scenario-kit.mjs';
+
+/** Wait for VS Code's input box showing `prompt`, type `value` into it and press Enter. */
+async function answerInputBox(prompt, value) {
+  await waitFor(`the input box asking "${prompt}"`, () =>
+    inWorkbench((doc, wanted) => {
+      const widget = doc.querySelector('.quick-input-widget');
+      return (
+        widget !== null &&
+        widget.style.display !== 'none' &&
+        widget.innerText.includes(wanted) &&
+        widget.querySelector('.quick-input-box input') !== null
+      );
+    }, prompt),
+  );
+  await inWorkbench((doc, text) => {
+    const input = doc.querySelector('.quick-input-widget .quick-input-box input');
+    input.value = text;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  }, value);
+  await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+}
 
 scenario(
   'checkpoints: back after 12 days, opening a view saves the text as left, says so and builds its PDF',
@@ -84,6 +108,53 @@ scenario(
     check(fs.existsSync(path.join(root, ...build.artifacts.pdfRelPath.split('/'))), 'no PDF file');
     // Once per absence: no second checkpoint later in the session.
     check(listCheckpoints(root).length === 1, `${listCheckpoints(root).length} checkpoints`);
+  },
+  { timeout: 200000 },
+);
+
+scenario(
+  "checkpoints: right-click Add Checkpoint… in Document View saves into that view's project",
+  async () => {
+    const root = setUpProject('two-doc-paper');
+    const other = setUpProject('basic-paper');
+    const before = listCheckpoints(other).length;
+    // Another project's file is open too; the Document View in front is two-doc-paper's.
+    await openTextEditor(path.join(other, 'main.tex'));
+    const supplement = path.join(root, 'src', 'supplement.tex');
+    await vscode.commands.executeCommand('palimtex.openDocumentView', vscode.Uri.file(supplement));
+    await waitFor(
+      'the Document View tab',
+      () => customEditorTab('palimtex.documentView', supplement)?.isActive,
+    );
+    // VS Code's own right-click menu runs the command with the webview's context.
+    const adding = vscode.commands.executeCommand('palimtex.addCheckpointHere', {
+      webview: 'palimtex.documentView',
+    });
+    await answerInputBox('A name for this checkpoint', 'Sent from the right-click menu');
+    await answerInputBox('A note (optional).', '');
+    await adding;
+    const saved = await waitFor('the checkpoint', () =>
+      listCheckpoints(root).find((item) => item.name === 'Sent from the right-click menu'),
+    );
+    check(saved.kind === 'manual', `kind: ${saved.kind}`);
+    check(
+      saved.documents.map((doc) => doc.rootTex).join() === 'src/article.tex,src/supplement.tex',
+      saved.documents.map((doc) => doc.rootTex).join(),
+    );
+    check(listCheckpoints(other).length === before, 'saved into the other project too');
+    // Its PDFs are built in the background: wait for them, so no build runs into later scenarios.
+    await waitFor(
+      'the checkpoint PDFs',
+      () => {
+        const docs = listCheckpoints(root).find(
+          (item) => item.checkpointId === saved.checkpointId,
+        ).documents;
+        const failed = docs.find((doc) => doc.pdf === 'failed');
+        if (failed) throw new Error(`a PDF failed: ${failed.pdfError}`);
+        return docs.every((doc) => doc.pdf === 'ready');
+      },
+      { timeout: 150000, interval: 500 },
+    );
   },
   { timeout: 200000 },
 );

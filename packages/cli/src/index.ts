@@ -105,6 +105,8 @@ import {
   listTextVersions,
   recordDailyTextVersions,
   resolveTextVersion,
+  resolveRedlineAgainst,
+  type RedlineAgainst,
   CheckpointError,
   type EventActor,
   type RenderPdfResult,
@@ -1433,6 +1435,10 @@ export function createProgram(): Command {
       '--from-version <dayOrId>',
       'Rebuild a stored text version (a day YYYY-MM-DD, a checkpoint ID or name, or a snapshot ID; see "versions list") as an Original PDF',
     )
+    .option(
+      '--against <earlier>',
+      'Redline the current Original text against an earlier version: a day or snapshot ID (see "versions list"), a build ID (BLD-…), a folder or .tex file (an old submission copy), or git:<ref>; writes <base>_redline_vs_<label>.pdf',
+    )
     .action(
       (
         opts: {
@@ -1443,6 +1449,7 @@ export function createProgram(): Command {
           timestamp: boolean;
           archive: boolean;
           fromVersion?: string;
+          against?: string;
         },
         command: Command,
       ) =>
@@ -1458,6 +1465,26 @@ export function createProgram(): Command {
           const dailyTextVersion = document
             ? recordDailyTextVersions(root, { rootTex: document })[0]
             : undefined;
+          let against: RedlineAgainst | undefined;
+          if (opts.against) {
+            if (opts.fromVersion || !opts.archive) {
+              throw new CliError(
+                'INVALID_OPTIONS',
+                'A Redline against an earlier version compares the current text and is always recorded; leave out --from-version and --no-archive.',
+              );
+            }
+            if (command.getOptionValueSource('mode') === 'cli' && opts.mode !== 'redline') {
+              throw new CliError(
+                'INVALID_MODE',
+                'A comparison with an earlier version is a Redline: use --mode redline (or leave --mode out).',
+              );
+            }
+            if (!document) {
+              throw new CliError('ROOT_REQUIRED', 'Name the document with --root.');
+            }
+            // A folder or .tex file is found from where the command runs.
+            against = resolveRedlineAgainst(root, document, opts.against, { cwd: process.cwd() });
+          }
           let storedVersion: { snapshotId: string; date?: string } | undefined;
           if (opts.fromVersion) {
             if (!opts.archive) {
@@ -1493,13 +1520,14 @@ export function createProgram(): Command {
             throw new ReviewError('INVALID_ENGINE', `Invalid engine: ${opts.engine}`);
           }
           const result = renderPdf(root, {
-            mode: storedVersion ? 'canonical' : opts.mode,
-            ...(opts.root ? { rootTex: opts.root } : {}),
+            mode: storedVersion ? 'canonical' : against ? 'redline' : opts.mode,
+            ...(opts.root || against ? { rootTex: document } : {}),
             engine: opts.engine as 'auto' | LatexEngine,
             ...(opts.outDir ? { outputDir: opts.outDir } : {}),
             timestamp: opts.timestamp,
             ...(opts.archive ? {} : { skipArchivePublication: true }),
             ...(storedVersion ? { fromVersion: storedVersion } : {}),
+            ...(against ? { against } : {}),
           });
           // Checkpoint PDFs still to be built (e.g. an automatic checkpoint's) are built now,
           // while a compile is expected anyway.

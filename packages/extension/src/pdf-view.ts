@@ -15,6 +15,7 @@ import {
   type PdfBuildSummary,
   type PdfRect,
   type ProjectedState,
+  type RedlineAgainst,
   type RenderPdfMode,
   type RenderPdfResult,
   type ResolvedPdfTarget,
@@ -60,6 +61,8 @@ import {
   sha256,
   renderPdfAsync,
   listDailyTextVersions,
+  resolveRedlineAgainst,
+  toPosix,
   attachCheckpointPdfs,
   listCheckpoints,
   type CheckpointSummary,
@@ -193,6 +196,9 @@ const MODE_LABEL: Record<PdfMode, string> = {
   redline: 'Redline',
 };
 
+/** Set while the PDF View in front is in reader mode (a `when` clause in the manifest). */
+const READER_MODE_CONTEXT = 'palimtex.pdfReaderMode';
+
 function projectFile(projectRoot: string, relPath: string): string {
   return path.join(projectRoot, ...relPath.split('/'));
 }
@@ -211,6 +217,7 @@ function toHistoryBuild(
     availability: summary.artifactAvailability,
     annotationCount: summary.annotationCount,
     ...(summary.build.rebuiltFrom ? { rebuiltFrom: rebuiltLabel(summary.build, checkpoints) } : {}),
+    ...(summary.build.against ? { against: summary.build.against.label } : {}),
   };
 }
 
@@ -281,6 +288,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   private readonly pendingReveals = new Map<string, PendingPdfReveal>();
   /** The reader-mode PDF View last in front: the sidebar lists its notes while it is active. */
   private lastReader: ManagedPdfPanel | undefined;
+  /** The custom-editor PDF View that last set `palimtex.pdfReaderMode` (the one in front). */
+  private contextPanel: ManagedPdfPanel | undefined;
   private readonly overlayCache = new Map<string, ResolvedPdfTarget | null>();
   readonly buildManager = new ShadowBuildManager((projectRoot, opts) => {
     syncArchiveSettings(projectRoot);
@@ -908,6 +917,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         matchesCurrentSource: status.matchesCurrentSource,
         artifactAvailability: status.artifactAvailability,
         ...(rebuiltFrom ? { rebuiltFrom } : {}),
+        ...(status.build.against ? { against: status.build.against.label } : {}),
       };
     } catch {
       return undefined;
@@ -1029,6 +1039,87 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           ? ` Not stored in that version, so the current file was used: ${used.join(', ')}.`
           : ''),
     );
+  }
+
+  /**
+   * Redline against an earlier version (the palette command; History's Redline against this
+   * version): the current Original text of one document compared with `spec` (a day, snapshot
+   * ID, build ID, folder or .tex file, or git:<ref>, as core's `resolveRedlineAgainst` reads it).
+   * Built apart from the Redline's latest PDF, then shown in PDF View (in `entry`, else the
+   * project's panel).
+   */
+  async redlineAgainst(
+    projectRoot: string,
+    document: { compileRoot: string; rootTex: string },
+    spec: string,
+    entry?: ManagedPdfPanel,
+  ): Promise<RenderPdfResult | undefined> {
+    const projectRootTex = toPosix(
+      path.relative(projectRoot, path.join(document.compileRoot, document.rootTex)),
+    );
+    let against: RedlineAgainst;
+    try {
+      against = resolveRedlineAgainst(projectRoot, projectRootTex, spec);
+    } catch (error) {
+      void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
+      return undefined;
+    }
+    if (
+      this.callbacks.ensureRenderFolder &&
+      !(await this.callbacks.ensureRenderFolder(projectRoot))
+    ) {
+      return undefined;
+    }
+    const cfg = resolveCompileConfig(vscode.workspace);
+    if (!cfg.allowed) {
+      void vscode.window.showWarningMessage(cfg.reason ?? 'Workspace is untrusted.');
+      return undefined;
+    }
+    const failed = (why: string) =>
+      void vscode.window.showErrorMessage(
+        `PalimTeX could not make the Redline of ${projectRootTex} against ${against.label}: ${why}`,
+      );
+    let result: RenderPdfResult;
+    try {
+      result = await withRenderProgress(
+        `PalimTeX: Redline of ${projectRootTex} against ${against.label}...`,
+        ({ signal, onProgress }) =>
+          this.buildManager.runApart(projectRoot, {
+            mode: 'redline',
+            compileRoot: document.compileRoot,
+            rootTex: document.rootTex,
+            against,
+            allowShellEscape: cfg.allowShellEscape,
+            ...(cfg.customCommand ? { customCommand: cfg.customCommand } : {}),
+            signal,
+            onProgress,
+          }),
+      );
+    } catch (error) {
+      failed(errorMessage(error));
+      return undefined;
+    }
+    if (result.cancelled) return result;
+    const target = entry ?? this.projectPanels.get(projectRoot);
+    if (!result.ok || !result.buildId) {
+      failed(result.warningsSummary ?? `compilation failed (exit ${result.exitCode})`);
+      if (target) this.postVersionState(target);
+      return result;
+    }
+    const shown = target ?? this.createProjectPanel(projectRoot, result);
+    shown.panel.reveal(vscode.ViewColumn.Active, false);
+    this.ensureResourceRoots(shown, result.pdfPath);
+    // Shown apart: never followed as the Redline's latest PDF, even as its stream's only build.
+    const build = readCurrentState(projectRoot).pdfBuilds.get(result.buildId)!;
+    shown.selection?.openHistorical(build.buildType, build.buildId);
+    this.displayArchivedBuild(shown, build);
+    const notes = result.hasWarnings && result.warningsSummary ? ` ${result.warningsSummary}` : '';
+    void vscode.window.showInformationMessage(
+      `PalimTeX marked every change since ${against.label}: ${path.basename(
+        result.renderedCopyPath ?? result.pdfPath ?? '',
+      )}.${notes}`,
+    );
+    return result;
   }
 
   /** Show an immutable archived build; its SyncTeX and snapshot drive anchoring and overlays. */
@@ -1214,6 +1305,16 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
             await this.cleanupArchivePrompt(entry, actor);
             break;
+          case 'pdf.redlineAgainst':
+            if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
+            if (!entry.compileRoot || !entry.rootTex) break;
+            await this.redlineAgainst(
+              entry.projectRoot,
+              { compileRoot: entry.compileRoot, rootTex: entry.rootTex },
+              msg.against,
+              entry,
+            );
+            break;
           case 'pdf.rebuildVersion':
             if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
             await this.rebuildTextVersion(
@@ -1389,6 +1490,14 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             makeTodo(entry.projectRoot, actor, msg.commentId, { todoType: msg.todoType });
             this.callbacks.onStateMutated(entry.projectRoot);
             break;
+          case 'pdf.addCheckpoint':
+            // A PDF PalimTeX did not build belongs to no project's versions.
+            if (entry.readerMode || !hasProjectConfig(entry.projectRoot)) break;
+            await vscode.commands.executeCommand(
+              'palimtex.addCheckpointHere',
+              vscode.Uri.file(entry.projectRoot),
+            );
+            break;
           case 'pdf.openSettings':
             await this.callbacks.openSettings?.(entry.projectRoot);
             break;
@@ -1492,37 +1601,9 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
 
   async openRenderedPdf(projectRoot: string, result: RenderPdfResult): Promise<void> {
     this.buildManager.setLatestResult(result, projectRoot);
-    let entry = this.projectPanels.get(projectRoot);
+    const entry = this.projectPanels.get(projectRoot);
     if (!entry) {
-      const panel = vscode.window.createWebviewPanel(
-        'palimtex.pdfPanel',
-        result.pdfPath ? `PDF: ${path.basename(result.pdfPath)}` : 'PalimTeX PDF View',
-        { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
-        {
-          enableScripts: true,
-          enableFindWidget: true,
-          retainContextWhenHidden: true,
-          localResourceRoots: this.getWebviewResourceRoots(projectRoot, result.pdfPath),
-        },
-      );
-      entry = {
-        panel,
-        projectRoot,
-        mode: result.mode,
-        compileRoot: result.compileRoot,
-        rootTex: result.rootTex,
-        shadowDir: result.shadowDir,
-        pdfPath: result.pdfPath,
-        synctexPath: result.synctexPath,
-        pdfBuildHash: result.pdfBuildHash,
-        buildId: result.buildId,
-        sourceSnapshotId: result.sourceSnapshotId,
-        buildPublishedAt: result.buildId
-          ? readCurrentState(projectRoot).pdfBuilds.get(result.buildId)?.publishedAt
-          : undefined,
-        nonFatalError: result.hasWarnings ? result.warningsSummary : undefined,
-      };
-      this.registerProjectPanel(entry);
+      this.createProjectPanel(projectRoot, result);
       return;
     }
 
@@ -1530,6 +1611,40 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     entry.panel.reveal(vscode.ViewColumn.Active, false);
     entry.selection?.openLatest(result.mode);
     this.applyRenderResultToEntry(entry, result);
+  }
+
+  /** The project's PDF View panel, opened on a render's PDF. */
+  private createProjectPanel(projectRoot: string, result: RenderPdfResult): ManagedPdfPanel {
+    const panel = vscode.window.createWebviewPanel(
+      'palimtex.pdfPanel',
+      result.pdfPath ? `PDF: ${path.basename(result.pdfPath)}` : 'PalimTeX PDF View',
+      { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
+      {
+        enableScripts: true,
+        enableFindWidget: true,
+        retainContextWhenHidden: true,
+        localResourceRoots: this.getWebviewResourceRoots(projectRoot, result.pdfPath),
+      },
+    );
+    const entry: ManagedPdfPanel = {
+      panel,
+      projectRoot,
+      mode: result.mode,
+      compileRoot: result.compileRoot,
+      rootTex: result.rootTex,
+      shadowDir: result.shadowDir,
+      pdfPath: result.pdfPath,
+      synctexPath: result.synctexPath,
+      pdfBuildHash: result.pdfBuildHash,
+      buildId: result.buildId,
+      sourceSnapshotId: result.sourceSnapshotId,
+      buildPublishedAt: result.buildId
+        ? readCurrentState(projectRoot).pdfBuilds.get(result.buildId)?.publishedAt
+        : undefined,
+      nonFatalError: result.hasWarnings ? result.warningsSummary : undefined,
+    };
+    this.registerProjectPanel(entry);
+    return entry;
   }
 
   async openOrCompileProjectPdf(
@@ -1816,9 +1931,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const msgDisp = this.attachMessageHandler(entry);
     // The sidebar lists a reader-mode PDF's own notes while that PDF is in front.
     const viewDisp = readerMode ? this.trackReader(entry) : undefined;
+    const contextDisp = this.trackReaderModeContext(entry);
     webviewPanel.onDidDispose(() => {
       msgDisp.dispose();
       viewDisp?.dispose();
+      contextDisp.dispose();
       this.customPanels.delete(entry);
       if (this.lastReader === entry) {
         this.lastReader = undefined;
@@ -1826,6 +1943,30 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       }
     });
     webviewPanel.webview.html = this.buildHtml(webviewPanel.webview);
+  }
+
+  /**
+   * `palimtex.pdfReaderMode` says whether the PDF View in front shows a PDF PalimTeX did not
+   * build, so VS Code's own right-click menu leaves out Add Checkpoint… there.
+   */
+  private trackReaderModeContext(entry: ManagedPdfPanel): vscode.Disposable {
+    const set = (value: boolean) =>
+      void vscode.commands.executeCommand('setContext', READER_MODE_CONTEXT, value);
+    const update = () => {
+      if (!entry.panel.active) return;
+      this.contextPanel = entry;
+      set(Boolean(entry.readerMode));
+    };
+    update();
+    const listener = entry.panel.onDidChangeViewState(update);
+    return {
+      dispose: () => {
+        listener.dispose();
+        if (this.contextPanel !== entry) return;
+        this.contextPanel = undefined;
+        set(false);
+      },
+    };
   }
 
   /** A reader-mode panel opened is in front; it stays the sidebar's until another one is. */

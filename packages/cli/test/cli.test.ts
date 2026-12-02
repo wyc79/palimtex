@@ -1336,3 +1336,105 @@ describe('checkpoints (text versions A2)', () => {
     ).toBe(2);
   });
 });
+
+describe('Redline against an earlier version (B)', () => {
+  it('render --against takes a folder, a build or git:<ref> for one document at a time', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-redline-against-cli-'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sent-cli-'));
+    tempDirs.push(dir, outside);
+    fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+    initProject(dir, { rootTex: 'src/article.tex' });
+    const roots = ['--main', 'src/article.tex', '--supplement', 'src/supplement.tex'];
+    expect(runCli(['--project', dir, 'roots', 'set', ...roots]).status).toBe(0);
+    const original = runCli([
+      '--project',
+      dir,
+      'render',
+      '--mode',
+      'canonical',
+      '--root',
+      'src/article.tex',
+    ]);
+    expect(original.status).toBe(0);
+    const originalBuild = (original.json.data as { buildId: string }).buildId;
+    // The copy as submitted, next to where the CLI runs; the text has changed since.
+    fs.cpSync(path.join(dir, 'src'), path.join(outside, 'sent-v1'), { recursive: true });
+    const supplement = path.join(dir, 'src', 'supplement.tex');
+    fs.writeFileSync(
+      supplement,
+      fs.readFileSync(supplement, 'utf8').replace('Error rate by shift.', 'Error rate by line.'),
+    );
+    const intro = path.join(dir, 'src', 'sections', 'introduction.tex');
+    fs.writeFileSync(intro, fs.readFileSync(intro, 'utf8').replace('balance work', 'spread work'));
+
+    const against = [
+      '--project',
+      dir,
+      'render',
+      '--mode',
+      'redline',
+      '--against',
+      'sent-v1',
+      '--root',
+      'src/supplement.tex',
+    ];
+    const fromFolder = runCli(against, outside);
+    expect(fromFolder.status).toBe(0);
+    expect(fromFolder.json.data).toMatchObject({
+      ok: true,
+      isRedline: true,
+      rootTex: 'supplement.tex',
+      // (The CLI's working folder is the real path of the temporary folder.)
+      against: {
+        kind: 'path',
+        label: 'sent-v1',
+        path: path.join(fs.realpathSync(outside), 'sent-v1'),
+      },
+    });
+    const rendered = path.join(dir, 'palimtex', 'rendered');
+    expect(fs.existsSync(path.join(rendered, 'supplement_redline_vs_sent-v1.pdf'))).toBe(true);
+    const info = runCli([
+      '--project',
+      dir,
+      'pdf',
+      'info',
+      (fromFolder.json.data as { buildId: string }).buildId,
+    ]);
+    expect(info.json.data).toMatchObject({
+      build: { buildType: 'redline', against: { kind: 'path', label: 'sent-v1' } },
+    });
+
+    // A build ID, without --mode: a Redline all the same, of the main text only.
+    const fromBuild = runCli([
+      '--project',
+      dir,
+      'render',
+      '--against',
+      originalBuild,
+      '--root',
+      'src/article.tex',
+    ]);
+    expect(fromBuild.status).toBe(0);
+    expect(fromBuild.json.data).toMatchObject({
+      mode: 'redline',
+      rootTex: 'article.tex',
+      against: { kind: 'build', buildId: originalBuild, label: originalBuild },
+    });
+    expect(fs.existsSync(path.join(rendered, `article_redline_vs_${originalBuild}.pdf`))).toBe(
+      true,
+    );
+
+    // Refused: another mode, no record, with --from-version, nothing to compare, no git here.
+    for (const [extra, code] of [
+      [['--against', originalBuild, '--mode', 'canonical'], 'INVALID_MODE'],
+      [['--against', originalBuild, '--no-archive'], 'INVALID_OPTIONS'],
+      [['--against', originalBuild, '--from-version', '2026-11-20'], 'INVALID_OPTIONS'],
+      [['--against', 'nothing-here'], 'VERSION_INVALID'],
+      [['--against', 'git:v1'], 'VERSION_NOT_FOUND'],
+    ] as const) {
+      const refused = runCli(['--project', dir, 'render', '--root', 'src/article.tex', ...extra]);
+      expect(refused.status).toBe(2);
+      expect(refused.json).toMatchObject({ ok: false, error: { code } });
+    }
+  }, 240_000);
+});

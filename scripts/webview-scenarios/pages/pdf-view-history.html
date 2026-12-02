@@ -17,7 +17,8 @@
     <script type="module" src="webview-pdf.js"></script>
     <script type="module">
       // PDF View History with daily text versions (text versions A1): each day's version of the
-      // document is listed with "Rebuild this version"; and checkpoints (A2). Invented content only.
+      // document is listed with "Rebuild this version"; checkpoints (A2); versions and Original
+      // builds offer "Redline against this version" (B). Invented content only.
       await wait(200);
       const buf = new Uint8Array(await (await fetch('scenario.pdf')).arrayBuffer());
       let bin = '';
@@ -259,6 +260,108 @@
               (b) => b.textContent === 'Save as checkpoint',
             ),
             'offered on a Proposed build',
+          );
+        },
+      );
+
+      scenario(
+        'redline against v1: Redline against this version on a day or an Original build asks the host for that Redline and closes History',
+        async () => {
+          clearPosted();
+          window.postMessage(versionState('BLD-0003'), '*');
+          await wait(50);
+          if (panel().style.display !== 'flex') historyButton().click();
+          const day = [...panel().querySelectorAll('.ptx-pdf-text-version')][2];
+          button(day, 'Redline against').click();
+          check(
+            posted('pdf.redlineAgainst')[0]?.against === '2026-11-20',
+            JSON.stringify(posted('pdf.redlineAgainst')),
+          );
+          check(panel().style.display === 'none', 'History stayed open');
+          historyButton().click();
+          const latest = panel().querySelector('.ptx-pdf-history-row.current');
+          button(latest, 'Redline against').click();
+          check(
+            posted('pdf.redlineAgainst')[1]?.against === 'BLD-0003',
+            JSON.stringify(posted('pdf.redlineAgainst')),
+          );
+          check(posted('pdf.openBuild').length === 0, 'the click also opened the build');
+          check(panel().style.display === 'none', 'History stayed open');
+        },
+      );
+
+      scenario(
+        'redline against v2: a Redline against an earlier version is named in History and in the banner; Redline rows offer no Redline against',
+        async () => {
+          clearPosted();
+          window.postMessage(
+            {
+              type: 'pdf.versionState',
+              enabled: true,
+              mode: 'redline',
+              followLatest: false,
+              displayedBuildId: 'BLD-0006',
+              builds: [
+                build('BLD-0006', '2026-11-30T16:00:00.000Z', {
+                  buildType: 'redline',
+                  against: 'submitted-v1',
+                }),
+                build('BLD-0005', '2026-11-30T12:00:00.000Z', {
+                  buildType: 'redline',
+                  isLatest: true,
+                }),
+              ],
+              status: {
+                buildId: 'BLD-0006',
+                publishedAt: '2026-11-30T16:00:00.000Z',
+                isLatestForStream: false,
+                matchesCurrentSource: true,
+                artifactAvailability: 'available',
+                against: 'submitted-v1',
+              },
+              textVersions: [],
+            },
+            '*',
+          );
+          await wait(50);
+          const banner = document.querySelector('.ptx-pdf-version-banner');
+          check(
+            banner?.textContent.includes('Redline of the text against submitted-v1'),
+            banner?.textContent,
+          );
+          historyButton().click();
+          const rows = [...panel().querySelectorAll('.ptx-pdf-history-row')];
+          const named = rows.find((row) => row.textContent.includes('vs submitted-v1'));
+          check(named?.title === 'Redline of the text against submitted-v1', named?.title);
+          check(named?.classList.contains('current'), 'the Redline on screen is not marked');
+          check(
+            rows.every((row) => !button(row, 'Redline against')),
+            'a Redline row offers Redline against',
+          );
+          historyButton().click();
+          button(banner, 'Open Latest PDF').click();
+          check(posted('pdf.openLatest').length === 1, 'no openLatest');
+        },
+      );
+
+      scenario(
+        'redline against v3: a checkpoint offers Redline against, asking for that checkpoint without opening its PDF',
+        async () => {
+          clearPosted();
+          window.postMessage(checkpointState(), '*');
+          await wait(50);
+          if (panel().style.display !== 'flex') historyButton().click();
+          button(checkpointRows()[1], 'Redline against').click();
+          check(
+            posted('pdf.redlineAgainst')[0]?.against === 'CKP-001',
+            JSON.stringify(posted('pdf.redlineAgainst')),
+          );
+          check(posted('pdf.openBuild').length === 0, 'the click also opened its PDF');
+          check(panel().style.display === 'none', 'History stayed open');
+          historyButton().click();
+          check(
+            checkpointRows().every((row) => button(row, 'Redline against')),
+            'a checkpoint without Redline against',
           );
         },
       );

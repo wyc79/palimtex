@@ -22,6 +22,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.addTodoVerify, addTodoEvidence, addTodoWrite, addTodoCustom: Add To-do ▸ Verify, Add evidence, Write more, Custom… (both views' right-click menus and the palette): the comment box with the To-do switch on
 - palimtex.showTodos: show the sidebar's To-dos filter
 - palimtex.addCheckpoint: Add Checkpoint… (palette): a name and an optional note, then every document's text, figures and PDF
+- palimtex.addCheckpointHere: Add Checkpoint… in both views' right-click menus, for the view's project (not in the palette; left out for a PDF PalimTeX did not build, context key `palimtex.pdfReaderMode`)
 - palimtex.chooseRootDocuments: choose main and supplementary documents
 - palimtex.setPdfHistory: keep PDF versions or only the latest for this document
 - palimtex.connectBibliography: connect bibliography files to a document
@@ -29,6 +30,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.openDocumentView: open a .tex file in Document View
 - palimtex.openRawSource: jump to the raw LaTeX source
 - palimtex.renderPdf: render the PDF
+- palimtex.redlineAgainst: Redline Against Earlier Version… (a document's current text against a stored version, past build, folder or .tex file; takes a file of the document and the earlier version as arguments)
 - palimtex.openPdfView: open PDF View
 - palimtex.importPdfAnnotations: import annotations from an external PDF
 - palimtex.runVerification: run deterministic verification

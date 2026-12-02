@@ -43,7 +43,7 @@ Use this when the user asks to prepare a submission or resubmission. Typical req
    - Compile the submission folder from a clean copy.
    - Compare its page count and the text of each page with the current canonical PDF (`palimtex render --mode canonical`).
    - Fix any difference in the submission copy, never in the project.
-   - For a resubmission that needs a marked-up copy, put a Redline PDF into the same folder.
+   - For a resubmission that needs a marked-up copy, run `palimtex render --mode redline --against <earlier> --root <tex>` once per document (main and supplement). `<earlier>` is what was submitted: a checkpoint saved then, its folder or `.tex` file, a stored version or build of that day (`palimtex versions list`), or `git:<tag>`. Copy each `<base>_redline_vs_<label>.pdf` from the render folder into the submission folder. If the result says the reference lists were not compared, tell the user the list in the marked-up copy is unmarked.
 7. **Report.** State:
    - what was produced;
    - each figure's route (regenerated, converted or kept) and its resolution;

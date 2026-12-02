@@ -214,14 +214,24 @@ export function renderStemForRoot(state: ProjectedState, projectRootTex: string)
   return `${base}__${path.posix.basename(path.posix.dirname(projectRootTex)) || 'root'}`;
 }
 
-/** Project-relative path of the always-current copy, or undefined for Proposed builds. */
+/** A rendered PDF's name after its document's stem: `_redline`, or `_redline_vs_<label>`. */
+function renderedSuffix(buildType: PdfBuildType, againstLabel?: string): string {
+  if (buildType !== 'redline') return '';
+  return againstLabel ? `_redline_vs_${againstLabel}` : '_redline';
+}
+
+/**
+ * Project-relative path of the always-current copy, or undefined for Proposed builds. A Redline
+ * against an earlier version (`againstLabel`) has its own copy per earlier version.
+ */
 export function latestRenderedCopyRelPath(
   renderDir: string,
   stem: string,
   buildType: PdfBuildType,
+  againstLabel?: string,
 ): string | undefined {
   if (!isRenderedBuildType(buildType)) return undefined;
-  return `${renderDir}/${stem}${buildType === 'redline' ? '_redline' : ''}.pdf`;
+  return `${renderDir}/${stem}${renderedSuffix(buildType, againstLabel)}.pdf`;
 }
 
 /**
@@ -252,9 +262,10 @@ export function allocateRenderedArchivePath(
   stem: string,
   buildType: PdfBuildType,
   publishedAt: string,
+  againstLabel?: string,
 ): string {
   const { date, time } = localRenderStamp(publishedAt);
-  const suffix = buildType === 'redline' ? '_redline' : '';
+  const suffix = renderedSuffix(buildType, againstLabel);
   return allocateTarget(
     root,
     `${renderDir}/archive/${date}`,
@@ -263,12 +274,13 @@ export function allocateRenderedArchivePath(
   );
 }
 
-/** Atomically replace the top-level latest copy for a root/mode. */
+/** Atomically replace the top-level latest copy for a root/mode (or Redline against `againstLabel`). */
 export function writeLatestRenderedCopy(
   root: string,
   projectRootTex: string,
   buildType: PdfBuildType,
   pdfPath: string,
+  againstLabel?: string,
 ): string | undefined {
   const absRoot = path.resolve(root);
   const state = projectState(readEvents(absRoot).events);
@@ -277,6 +289,7 @@ export function writeLatestRenderedCopy(
     renderDir,
     renderStemForRoot(state, projectRootTex),
     buildType,
+    againstLabel,
   );
   if (!rel) return undefined;
   const target = fromProjectRel(absRoot, rel);
@@ -657,10 +670,17 @@ function knownStems(state: ProjectedState): Set<string> {
   return stems;
 }
 
+/** Per stream, the newest build the top-level copy shows (a Redline against a version has its own). */
 function latestRecordedBuilds(state: ProjectedState): PdfBuildRecord[] {
   const latest = new Map<string, PdfBuildRecord>();
   for (const build of state.pdfBuilds.values()) {
-    if (!isRenderedBuildType(build.buildType) || build.artifactLifecycle !== 'retained') continue;
+    if (
+      !isRenderedBuildType(build.buildType) ||
+      build.artifactLifecycle !== 'retained' ||
+      build.against
+    ) {
+      continue;
+    }
     const current = latest.get(build.streamKey);
     if (
       !current ||

@@ -88,6 +88,7 @@ import type { SidebarCardRef } from './sidebar/protocol.js';
 import { reconcileExternalTextChange, sourceOpsToLineColEdits } from './workspace-bridge.js';
 import { DailyTextVersionScheduler } from './text-versions.js';
 import { CheckpointService } from './checkpoints.js';
+import { chooseRedlineAgainst } from './redline-against.js';
 
 /** The name used when `palimtex.authorName` is empty: the OS username. */
 function fallbackAuthorName(): string {
@@ -1339,6 +1340,27 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
       await checkpoints.addFromPalette(targetRoot, { kind: 'human', name: resolveAuthorName() });
     }),
+    // Right-click Add Checkpoint… in Document View and PDF View: the view's own project. PDF
+    // View's page menu passes its project's folder; VS Code's own menu passes the webview's
+    // context, so the view in front decides.
+    vscode.commands.registerCommand('palimtex.addCheckpointHere', async (target?: unknown) => {
+      const given = target as { scheme?: string; fsPath?: string } | undefined;
+      const input = vscode.window.tabGroups?.activeTabGroup.activeTab?.input as
+        { uri?: vscode.Uri; viewType?: string } | undefined;
+      const viewUri =
+        given?.scheme === 'file'
+          ? (given as vscode.Uri)
+          : input?.viewType && input.uri?.scheme === 'file'
+            ? input.uri
+            : undefined;
+      const targetRoot = !viewUri
+        ? resolveActiveProjectRoot()
+        : hasProjectConfig(viewUri.fsPath)
+          ? viewUri.fsPath
+          : resolveProjectRootForUri(viewUri);
+      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+      await checkpoints.addFromPalette(targetRoot, { kind: 'human', name: resolveAuthorName() });
+    }),
     vscode.commands.registerCommand('palimtex.openSettings', async () => {
       await openSettingsForRoot(resolveActiveProjectRoot());
     }),
@@ -1458,6 +1480,40 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!(await ensureInitialized(targetRoot))) return;
       await pdfManager.openOrCompileProjectPdf(targetRoot, 'proposed');
     }),
+    // A document's current text against an earlier version: the document of `uri` (else of the
+    // active file) and `against` (else chosen from a list).
+    vscode.commands.registerCommand(
+      'palimtex.redlineAgainst',
+      async (uri?: vscode.Uri, against?: unknown) => {
+        const fileUri =
+          uri?.scheme === 'file'
+            ? uri
+            : (vscode.window.activeTextEditor?.document.uri ??
+              (vscode.window.tabGroups?.activeTabGroup.activeTab?.input as { uri?: vscode.Uri })
+                ?.uri);
+        const targetRoot =
+          fileUri?.scheme === 'file'
+            ? resolveProjectRootForUri(fileUri)
+            : resolveActiveProjectRoot();
+        if (!targetRoot) {
+          void vscode.window.showWarningMessage('PalimTeX: Open a LaTeX workspace first.');
+          return;
+        }
+        if (!(await ensureInitialized(targetRoot))) return;
+        let chosen: Awaited<ReturnType<typeof chooseRedlineAgainst>>;
+        try {
+          chosen = await chooseRedlineAgainst(
+            targetRoot,
+            fileUri?.scheme === 'file' ? fileUri.fsPath : undefined,
+            typeof against === 'string' ? against : undefined,
+          );
+        } catch (error) {
+          void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
+          return;
+        }
+        if (chosen) await pdfManager.redlineAgainst(targetRoot, chosen, chosen.against);
+      },
+    ),
     vscode.commands.registerCommand('palimtex.importPdfAnnotations', async (uri?: vscode.Uri) => {
       const targetRoot = uri
         ? resolveProjectRootForUri(uri)
