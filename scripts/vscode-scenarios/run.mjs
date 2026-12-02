@@ -7,6 +7,7 @@
  *
  *   npm run test:vscode             # all scenarios
  *   npm run test:vscode -- render   # only scenarios whose name contains "render"
+ *   npm run test:vscode -- --covered  # with the test window covered and unfocused (KF D7)
  *
  * Downloads the pinned VS Code into .vscode-test/ at the repo root on first use; set
  * VSCODE_EXECUTABLE to use an installed VS Code instead. Needs a display and latexmk.
@@ -18,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { downloadAndUnzipVSCode } from '@vscode/test-electron';
+import { evaluateInTarget } from './devtools.mjs';
 
 /** The VS Code release the scenarios run against unless VSCODE_EXECUTABLE is set. */
 const VSCODE_VERSION = '1.147.0';
@@ -35,7 +37,10 @@ const repoRoot = path.resolve(here, '..', '..');
 const extensionDir = path.join(repoRoot, 'packages', 'extension');
 const fixtures = path.join(repoRoot, 'tests', 'fixtures');
 const cacheDir = path.join(repoRoot, '.vscode-test');
-const filter = process.argv[2] ?? '';
+const args = process.argv.slice(2);
+/** `--covered`: a window of the test VS Code covers its window and takes its focus (KF D7). */
+const covered = args.includes('--covered');
+const filter = args.find((arg) => !arg.startsWith('--')) ?? '';
 
 /** Workspace folders, in order: the first is the folder the extension treats as the workspace. */
 const PROJECTS = [
@@ -187,6 +192,13 @@ function launchVsCode(executable, run, env, log) {
     '--force-disable-user-env',
     // Scenarios read and click inside webviews over the DevTools protocol (localhost only).
     `--remote-debugging-port=${run.devtoolsPort}`,
+    // Keep drawing while another window covers this one: Chromium otherwise treats a covered
+    // window as hidden and runs no animation frames, so PDF View draws no pages, Document View
+    // shows no comment box and VS Code adds no notification toast (known failure D7). A
+    // minimized window still counts as hidden.
+    '--disable-backgrounding-occluded-windows',
+    // --covered reaches VS Code's main process over its Node inspector (localhost only).
+    ...(run.inspectPort ? [`--inspect=${run.inspectPort}`] : []),
   ];
   const child = spawn(executable, args, {
     env: { ...process.env, ...env },
@@ -199,6 +211,60 @@ function launchVsCode(executable, run, env, log) {
     child.once('error', (error) => resolve({ code: null, signal: null, error }));
   });
   return { child, exited };
+}
+
+/**
+ * Runs in VS Code's main process for `--covered`: keeps a plain window of the test VS Code over
+ * its workbench window, directly above it, and gives it the focus whenever the workbench window
+ * has it, as when another app is in front. No other app or window is touched.
+ */
+const COVER_TEST_WINDOW = `(() => {
+  const { BrowserWindow } = require('electron');
+  setInterval(() => {
+    let cover = globalThis.palimtexCover;
+    const test = BrowserWindow.getAllWindows().find(
+      (w) => w !== cover && !w.isDestroyed() && w.webContents.getURL().includes('workbench'),
+    );
+    if (!test) return;
+    const b = test.getBounds();
+    const bounds = { x: b.x - 30, y: b.y - 30, width: b.width + 60, height: b.height + 60 };
+    if (!cover || cover.isDestroyed()) {
+      cover = globalThis.palimtexCover = new BrowserWindow({ ...bounds, show: false, frame: false,
+        hasShadow: false, backgroundColor: '#808080', enableLargerThanScreen: true });
+      cover.showInactive();
+    }
+    if (JSON.stringify(cover.getBounds()) !== JSON.stringify(bounds)) cover.setBounds(bounds);
+    cover.moveAbove(test.getMediaSourceId());
+    if (test.isFocused()) cover.focus();
+  }, 100);
+})()`;
+
+/**
+ * Start covering the test window (`--covered`); resolves true once the cover is shown, false if
+ * VS Code exits first, and throws if it is not shown within 60 s.
+ */
+async function coverTestWindow(inspectPort, exited) {
+  let gone = false;
+  exited.then(() => {
+    gone = true;
+  });
+  const inMain = async (expression) => {
+    const [target] = await (await fetch(`http://127.0.0.1:${inspectPort}/json/list`)).json();
+    return evaluateInTarget(target.webSocketDebuggerUrl, expression, { commandLineApi: true });
+  };
+  const deadline = Date.now() + 60000;
+  let started = false;
+  while (!gone) {
+    try {
+      if (!started) started = (await inMain(`${COVER_TEST_WINDOW}, true`)) === true;
+      if (await inMain('Boolean(globalThis.palimtexCover?.isVisible())')) return true;
+    } catch {
+      // VS Code is still starting.
+    }
+    if (Date.now() > deadline) throw new Error('could not cover the test window within 60 s');
+    await delay(250);
+  }
+  return false;
 }
 
 async function main() {
@@ -216,7 +282,11 @@ async function main() {
   const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(tempBase, 'palimtex-vsc-')));
   const resultsFile = path.join(tempRoot, 'results.jsonl');
   const log = fs.createWriteStream(path.join(tempRoot, 'vscode.log'));
-  const run = { ...prepareRun(tempRoot), devtoolsPort: await freePort() };
+  const run = {
+    ...prepareRun(tempRoot),
+    devtoolsPort: await freePort(),
+    inspectPort: covered ? await freePort() : undefined,
+  };
   const follower = followResults(resultsFile);
   const { child, exited } = launchVsCode(
     executable,
@@ -232,6 +302,20 @@ async function main() {
   );
   const interrupt = () => child.kill('SIGKILL');
   process.once('SIGINT', interrupt);
+  let coverProblem = covered ? 'the run ended before the test window was covered' : undefined;
+  if (covered) {
+    coverTestWindow(run.inspectPort, exited).then(
+      (shown) => {
+        if (!shown) return;
+        coverProblem = undefined;
+        console.log('covered: the test window is behind another window and has no focus');
+      },
+      (error) => {
+        coverProblem = error.message;
+        child.kill('SIGKILL');
+      },
+    );
+  }
 
   let problem;
   const first = await Promise.race([
@@ -258,6 +342,7 @@ async function main() {
   follower.stop();
   log.end();
 
+  if (coverProblem) problem = coverProblem;
   const { results } = follower;
   const failures = results.filter((result) => !result.pass).length;
   if (!problem && results.length === 0) problem = 'no scenario matched';
