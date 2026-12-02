@@ -757,7 +757,7 @@ html,
 }
 
 .palimtex-popover textarea,
-.palimtex-popover input,
+.palimtex-popover input:not([type='checkbox']),
 .palimtex-figure-dialog input,
 .palimtex-figure-dialog select {
   width: 100%;

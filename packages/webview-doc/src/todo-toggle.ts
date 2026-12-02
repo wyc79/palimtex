@@ -92,6 +92,9 @@ export function createTodoToggle(): TodoToggle {
   label.style.display = 'inline-flex';
   label.style.gap = '4px';
   label.style.alignItems = 'center';
+  // "To-do" stays on one line (it wrapped at the hyphen in a narrow box).
+  label.style.whiteSpace = 'nowrap';
+  label.style.flex = 'none';
   const box = document.createElement('input');
   box.type = 'checkbox';
   box.className = 'palimtex-todo-switch';
