@@ -1023,7 +1023,7 @@ describe('Seamless Track Changes & Suggesting coalescing', () => {
 });
 
 describe('one typed word, one suggestion, however late the host answers (D9)', () => {
-  const NBSP = ' ';
+  const NBSP = '\u00a0';
   const src = 'The first layout cut the wait.\n';
   const relPath = 'a.tex';
   const proj = projectLatexToDoc(src);

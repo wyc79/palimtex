@@ -407,7 +407,7 @@ describe('ProseMirror Native Editing mode (T2.3 / Experiment A)', () => {
 });
 
 describe('spaces typed in the browser are stored as spaces (D9)', () => {
-  const NBSP = ' ';
+  const NBSP = '\u00a0';
   const typeAfter = (ctrl: NativeEditingController, find: string, text: string) => {
     const pos = findTextCursor(ctrl, find, true);
     expect(pos).toBeGreaterThan(0);

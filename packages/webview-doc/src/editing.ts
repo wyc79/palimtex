@@ -247,7 +247,7 @@ export function createReviewingGuardPlugin(getMode: () => EditorMode): Plugin {
   });
 }
 
-const NO_BREAK_SPACE = ' ';
+const NO_BREAK_SPACE = '\u00a0';
 
 /**
  * Spaces typed in the browser are stored as spaces (known failure D9): contenteditable puts a

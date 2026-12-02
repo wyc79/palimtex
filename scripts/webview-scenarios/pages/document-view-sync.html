@@ -37,7 +37,7 @@
       // spaces typed in the browser are stored as spaces, not U+00A0. Typing goes through the
       // browser's own editing (execCommand), as a keyboard does. Invented content only.
       await wait(300);
-      const NBSP = ' ';
+      const NBSP = '\u00a0';
 
       // A small review store answering suggest.sync as the extension host does (extension.ts).
       const store = new Map();
