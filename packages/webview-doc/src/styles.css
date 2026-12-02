@@ -97,6 +97,11 @@ html,
   line-height: 1.72;
   min-height: 360px;
   user-select: text;
+  /* ProseMirror needs this (prosemirror-view's own CSS): with collapsing white space the browser
+     types a space next to another, or at a text node's edge, as U+00A0 (known failure D9). */
+  word-wrap: break-word;
+  white-space: pre-wrap;
+  white-space: break-spaces;
 }
 
 .palimtex-editor .ProseMirror h1,

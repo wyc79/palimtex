@@ -22,6 +22,8 @@ import {
 import { EditorState, TextSelection, type Transaction } from 'prosemirror-state';
 import {
   type CommittedDraftProposal,
+  type SuggestSyncAction,
+  SuggestSyncTracker,
   SuggestingController,
   applyPendingInsertRange,
   buildSuggestionDecorations,
@@ -1017,5 +1019,173 @@ describe('Seamless Track Changes & Suggesting coalescing', () => {
       splitState = splitState.apply(tr);
     });
     expect(hasStaleTrackChangesInDoc(splitState.doc, proj, new Set())).toBe(true);
+  });
+});
+
+describe('one typed word, one suggestion, however late the host answers (D9)', () => {
+  const NBSP = ' ';
+  const src = 'The first layout cut the wait.\n';
+  const relPath = 'a.tex';
+  const proj = projectLatexToDoc(src);
+  const typeAt = (state: EditorState, pos: number, text: string): EditorState => {
+    let next = state.apply(state.tr.setSelection(TextSelection.create(state.doc, pos)));
+    for (const ch of text)
+      next = next.apply(rewriteSuggestingTransaction(next, next.tr.insertText(ch)));
+    return next;
+  };
+  const freshState = () =>
+    EditorState.create({
+      schema: palimtexSchema,
+      doc: proj.doc,
+      plugins: createNativeEditingPlugins({ getMode: () => 'suggesting' }),
+    });
+  const afterLayout = 1 + src.indexOf('cut');
+
+  /** The review store's side of `suggest.sync`, as the extension host runs it. */
+  function makeHost() {
+    const revisions = new Map<string, Revision>();
+    let seq = 0;
+    const now = '2026-11-29T00:00:00.000Z';
+    const answer = (syncId: string, ops: SuggestSyncAction[]) => {
+      const created: Revision[] = [];
+      const settled: Array<{ revisionId: string; status: 'superseded' | 'rejected' }> = [];
+      const settle = (id: string, status: 'superseded' | 'rejected') => {
+        const rev = revisions.get(id);
+        if (!rev || !['pending', 'draft', 'conflicting'].includes(rev.status)) return;
+        revisions.set(id, { ...rev, status });
+        settled.push({ revisionId: id, status });
+      };
+      for (const item of ops) {
+        if (item.action === 'reject') {
+          settle(item.revisionId, 'rejected');
+          continue;
+        }
+        if (item.action === 'supersede')
+          item.oldRevisionIds.forEach((id) => settle(id, 'superseded'));
+        for (const input of item.revisions) {
+          seq += 1;
+          const rev: Revision = {
+            revisionId: `REV-${seq}`,
+            batchId: `BATCH-${seq}`,
+            commentIds: [],
+            dependsOnRevisionIds: [],
+            sourceOps: input.sourceOps as SourceOp[],
+            assetOps: [],
+            status: 'pending',
+            explanation: input.explanation ?? '',
+            citedHistoryIds: [],
+            verificationFindings: [],
+            createdAt: now,
+            updatedAt: now,
+          };
+          revisions.set(rev.revisionId, rev);
+          created.push(rev);
+        }
+      }
+      return { syncId, created, settled };
+    };
+    const open = () =>
+      [...revisions.values()].filter((r) => ['pending', 'draft', 'conflicting'].includes(r.status));
+    return { answer, open, all: () => [...revisions.values()] };
+  }
+
+  /** Document View's side: plan against what it knows, one sync at a time. */
+  function plan(state: EditorState, tracker: SuggestSyncTracker, known: Revision[]) {
+    return planSuggestingSync(
+      src,
+      relPath,
+      proj,
+      state.doc,
+      known,
+      new Set(),
+      tracker.sessionTrackedIds,
+    ).syncOps;
+  }
+
+  it('waits for the reply to its sync, not any state update, before syncing again (original)', () => {
+    const host = makeHost();
+    const tracker = new SuggestSyncTracker();
+    let state = typeAt(freshState(), afterLayout, 'here');
+    const first = { syncId: tracker.begin(), ops: plan(state, tracker, []) };
+    expect(first.ops.map((op) => op.action)).toEqual(['propose']);
+
+    // The host is frozen; more typing arrives, then a state update it had queued earlier.
+    state = typeAt(state, state.selection.from, ' ');
+    expect(tracker.busy).toBe(true);
+    tracker.requestResync();
+    const staleRevisions = tracker.overlay([]);
+    expect(tracker.busy).toBe(true); // a state update is not the reply: nothing is sent yet
+
+    // The host reads the sync and answers; the reply's effects count even over the older state.
+    expect(tracker.acknowledge(host.answer(first.syncId, first.ops))).toBe(true);
+    const known = tracker.overlay(staleRevisions);
+    expect(tracker.takeResync()).toBe(true);
+    const second = { syncId: tracker.begin(), ops: plan(state, tracker, known) };
+    expect(second.ops).toHaveLength(1);
+    expect(second.ops[0]).toMatchObject({ action: 'supersede', oldRevisionIds: ['REV-1'] });
+    tracker.acknowledge(host.answer(second.syncId, second.ops));
+
+    expect(host.open().map((r) => r.sourceOps[0]!.replacement)).toEqual(['here ']);
+  });
+
+  it('keeps a reply over an older state that arrives after it (host answers out of order)', () => {
+    const host = makeHost();
+    const tracker = new SuggestSyncTracker();
+    const state = typeAt(freshState(), afterLayout, 'here');
+    const first = { syncId: tracker.begin(), ops: plan(state, tracker, []) };
+    tracker.acknowledge(host.answer(first.syncId, first.ops));
+    // Rejected later in the sidebar? No: an older state, lacking the new suggestion.
+    const older = tracker.overlay([]);
+    expect(older.map((r) => [r.revisionId, r.status])).toEqual([['REV-1', 'pending']]);
+    const later = typeAt(state, state.selection.from, ' now');
+    const ops = plan(later, tracker, older);
+    expect(ops).toMatchObject([{ action: 'supersede', oldRevisionIds: ['REV-1'] }]);
+    // A newer state wins over the reply: what the store says now is kept as it is.
+    const newer = tracker.overlay(host.all().map((r) => ({ ...r, status: 'rejected' as const })));
+    expect(newer.map((r) => r.status)).toEqual(['rejected']);
+  });
+
+  it('ignores a reply to an older sync, and one after the document reloaded is not tracked', () => {
+    const host = makeHost();
+    const tracker = new SuggestSyncTracker();
+    const state = typeAt(freshState(), afterLayout, 'here');
+    const first = { syncId: tracker.begin(), ops: plan(state, tracker, []) };
+    expect(tracker.acknowledge({ syncId: 'other', created: [], settled: [] })).toBe(false);
+    expect(tracker.busy).toBe(true);
+    tracker.documentReloaded();
+    expect(tracker.acknowledge(host.answer(first.syncId, first.ops))).toBe(true);
+    expect(tracker.busy).toBe(false);
+    // The reloaded document does not show it as typed here: it is not "reverted" by the next sync.
+    expect(tracker.sessionTrackedIds.size).toBe(0);
+    expect(plan(freshState(), tracker, tracker.overlay([]))).toEqual([]);
+  });
+
+  it('rejects a word typed and deleted again before the host answered', () => {
+    const host = makeHost();
+    const tracker = new SuggestSyncTracker();
+    let state = typeAt(freshState(), afterLayout, 'gone ');
+    const first = { syncId: tracker.begin(), ops: plan(state, tracker, []) };
+    for (let i = 0; i < 5; i++) {
+      const pos = state.selection.from;
+      state = state.apply(rewriteSuggestingTransaction(state, state.tr.delete(pos - 1, pos)));
+    }
+    tracker.requestResync();
+    tracker.acknowledge(host.answer(first.syncId, first.ops));
+    expect(tracker.takeResync()).toBe(true);
+    const ops = plan(state, tracker, tracker.overlay([]));
+    expect(ops).toEqual([
+      { action: 'reject', revisionId: 'REV-1', reason: 'Reverted in Suggesting mode' },
+    ]);
+    tracker.acknowledge(host.answer(tracker.begin(), ops));
+    expect(host.open()).toEqual([]);
+  });
+
+  it('stores spaces typed as U+00A0 by the browser as spaces', () => {
+    const state = typeAt(freshState(), afterLayout, `here${NBSP}`);
+    const ops = planSuggestingSync(src, relPath, proj, state.doc, [], new Set()).syncOps;
+    expect(ops).toHaveLength(1);
+    expect(ops[0]!.action === 'propose' && ops[0]!.revisions[0]!.sourceOps![0]!.replacement).toBe(
+      'here ',
+    );
   });
 });

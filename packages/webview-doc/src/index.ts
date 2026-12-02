@@ -5,6 +5,7 @@ export {
   type OutlineFile,
   type OutlineHeading,
   type SuggestSyncAction,
+  type SuggestSyncReply,
   type ViewMode,
   type WebviewToHostMessage,
 } from './protocol.js';
@@ -44,6 +45,7 @@ export {
   createNativeEditingPlugins,
   createPalimtexInputRules,
   createReviewingGuardPlugin,
+  createTypedSpacePlugin,
   redo,
   safeBackspace,
   safeDelete,
@@ -56,6 +58,7 @@ export {
   type NativeEditingControllerOptions,
 } from './editing.js';
 export {
+  SuggestSyncTracker,
   SuggestingController,
   type CommittedDraftProposal,
   type SuggestingSessionOptions,

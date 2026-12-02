@@ -1,0 +1,393 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      // The fake host's inbox: every message Document View sends also lands here, for the
+      // scenarios to answer late, out of order, or not at all (D9).
+      window.__hostInbox = [];
+      const kitApi = window.acquireVsCodeApi;
+      window.acquireVsCodeApi = () => {
+        const api = kitApi();
+        return {
+          ...api,
+          postMessage: (m) => {
+            api.postMessage(m);
+            window.__hostInbox.push(m);
+          },
+        };
+      };
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      // Document View Suggesting while the extension host answers slowly (known failure D9 in
+      // docs/known-failures.md): one typed word gives one suggestion with the word once, and
+      // spaces typed in the browser are stored as spaces, not U+00A0. Typing goes through the
+      // browser's own editing (execCommand), as a keyboard does. Invented content only.
+      await wait(300);
+      const NBSP = ' ';
+
+      // A small review store answering suggest.sync as the extension host does (extension.ts).
+      const store = new Map();
+      let revSeq = 0;
+      const isActive = (r) => ['pending', 'draft', 'conflicting'].includes(r.status);
+      const propose = (inputs, batchName) =>
+        inputs.map((input) => {
+          revSeq += 1;
+          const id = `REV-${String(revSeq).padStart(3, '0')}`;
+          const rev = {
+            revisionId: id,
+            batchId: `BATCH-${id}`,
+            commentIds: [],
+            dependsOnRevisionIds: [],
+            sourceOps: input.sourceOps,
+            assetOps: [],
+            status: 'pending',
+            explanation: input.explanation ?? batchName,
+            citedHistoryIds: [],
+            verificationFindings: [],
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          };
+          store.set(id, rev);
+          return rev;
+        });
+      const applySync = (msg) => {
+        const created = [];
+        const settled = [];
+        const settle = (id, status) => {
+          const rev = store.get(id);
+          if (!rev || !isActive(rev)) return;
+          rev.status = status;
+          settled.push({ revisionId: id, status });
+        };
+        for (const item of msg.ops) {
+          if (item.action === 'reject') {
+            settle(item.revisionId, 'rejected');
+            continue;
+          }
+          if (item.action === 'supersede') {
+            for (const id of item.oldRevisionIds) settle(id, 'superseded');
+          }
+          created.push(...propose(item.revisions, item.batchName));
+        }
+        return { created, settled };
+      };
+      const snapshot = () => [...store.values()].map((r) => JSON.parse(JSON.stringify(r)));
+      const stateUpdate = (revisions = snapshot()) => ({
+        type: 'state.update',
+        comments: [],
+        revisions,
+      });
+      const deliver = (msg) => window.postMessage(msg, '*');
+      /** Take the syncs Document View sent and the host has not read yet. */
+      const takeSyncs = () => {
+        const syncs = window.__hostInbox.filter((m) => m.type === 'suggest.sync');
+        window.__hostInbox.length = 0;
+        return syncs;
+      };
+      /** The host reads one sync: its state update first, then its reply (extension.ts order). */
+      const answer = (sync) => {
+        const { created, settled } = applySync(sync);
+        return [stateUpdate(), { type: 'suggest.synced', syncId: sync.syncId, created, settled }];
+      };
+      /**
+       * A host that has come back: answers every sync as it arrives, until Document View has
+       * sent nothing for longer than its typing pause (1 s).
+       */
+      const settleHost = async () => {
+        let quiet = 0;
+        let answered = 0;
+        while (quiet < 1300) {
+          await wait(100);
+          const syncs = takeSyncs();
+          if (syncs.length === 0) {
+            quiet += 100;
+            continue;
+          }
+          quiet = 0;
+          answered += syncs.length;
+          check(answered <= 8, 'Document View kept syncing');
+          for (const sync of syncs) for (const msg of answer(sync)) deliver(msg);
+        }
+      };
+      /** Show U+00A0 in failure messages (it prints like a space). */
+      const visible = (value) => JSON.stringify(value).replace(/\u00a0/g, '<U+00A0>');
+      const allSent = [];
+      const recordSent = () => {
+        for (const m of window.__posted) if (m.type === 'suggest.sync') allSent.push(m);
+      };
+
+      const editor = () => document.querySelector('.ProseMirror');
+      /** A fresh document (the earlier scenarios' suggestions rejected, as a person would). */
+      const loadDoc = async (relPath, text, revisions = []) => {
+        for (const rev of store.values()) if (isActive(rev)) rev.status = 'rejected';
+        for (const rev of revisions) store.set(rev.revisionId, rev);
+        recordSent();
+        clearPosted();
+        window.__hostInbox.length = 0;
+        deliver({
+          type: 'document.load',
+          relPath,
+          text,
+          baseSha256: 'x',
+          mode: 'suggesting',
+          viewMode: 'redline',
+          outline: [],
+          comments: [],
+          revisions: snapshot(),
+        });
+        await wait(400);
+      };
+      /** Put the caret in the text node holding `find`, `at` characters into it. */
+      const caretIn = async (find, at, root = editor()) => {
+        editor().focus();
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+          const i = node.textContent.indexOf(find);
+          if (i < 0) continue;
+          const r = document.createRange();
+          r.setStart(node, i + at);
+          r.collapse(true);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(r);
+          await wait(60);
+          return;
+        }
+        throw new Error(`text not found: ${find}`);
+      };
+      /** Type as a keyboard does: one character at a time through the browser's editing. */
+      const type = async (text) => {
+        for (const ch of text) {
+          document.execCommand('insertText', false, ch);
+          await wait(40);
+        }
+      };
+      const backspace = async (count) => {
+        for (let i = 0; i < count; i++) {
+          document.execCommand('delete');
+          await wait(40);
+        }
+      };
+      const activeOn = (relPath) =>
+        [...store.values()].filter(
+          (r) => isActive(r) && r.sourceOps.some((op) => op.relPath === relPath),
+        );
+      const occurrences = (text, word) => text.split(word).length - 1;
+      const paragraphText = (find) =>
+        [...editor().querySelectorAll('p')].find((p) => p.textContent.includes(find))
+          ?.textContent ?? '';
+      /** No U+00A0 in anything Document View sent to be stored. */
+      const checkNoNbsp = () => {
+        recordSent();
+        const replacements = allSent.flatMap((m) =>
+          m.ops.flatMap((op) =>
+            (op.revisions ?? []).flatMap((r) => r.sourceOps.map((s) => s.replacement)),
+          ),
+        );
+        const bad = replacements.filter((r) => r.includes(NBSP));
+        check(bad.length === 0, `U+00A0 sent: ${visible(bad)}`);
+      };
+      /** Exactly one open suggestion on the file, putting in `expected`. */
+      const checkOne = (relPath, expected) => {
+        const open = activeOn(relPath);
+        check(
+          open.length === 1,
+          `${open.length} open suggestions: ${visible(open.map((r) => [r.revisionId, r.sourceOps[0].replacement]))}`,
+        );
+        const replacement = open[0].sourceOps.map((op) => op.replacement).join('');
+        check(
+          replacement === expected,
+          `stored ${visible(replacement)}, typed ${visible(expected)}`,
+        );
+      };
+      const text = [
+        'The first layout cut the wait in half.',
+        '',
+        'Each station was timed over one week.',
+        '',
+      ].join('\n');
+
+      scenario(
+        'D9 (original): a word typed mid-sentence while the host is frozen is stored once',
+        async () => {
+          await loadDoc('d9-original.tex', text);
+          await caretIn('layout cut', 'layout '.length);
+          await type('here');
+          await wait(1200); // Document View sends its first sync; the host is frozen.
+          const first = takeSyncs();
+          check(first.length === 1, `${first.length} syncs before the freeze`);
+          await type(' ');
+          await wait(1200); // More typing while the host has not answered.
+          // The host comes back: a state update it had queued before reading the sync arrives
+          // first, then it reads the sync and answers.
+          deliver(stateUpdate());
+          await wait(200);
+          for (const msg of answer(first[0])) deliver(msg);
+          await settleHost();
+          checkOne('d9-original.tex', 'here ');
+          const shown = paragraphText('layout');
+          check(occurrences(shown, 'here') === 1, `shown: ${JSON.stringify(shown)}`);
+          checkNoNbsp();
+        },
+      );
+
+      scenario(
+        'D9 v1: the reply arrives before its state, then an older state, then the newer one',
+        async () => {
+          await loadDoc('d9-v1.tex', text);
+          await caretIn('layout cut', 'layout '.length);
+          await type('here');
+          await wait(1200);
+          const first = takeSyncs();
+          check(first.length === 1, `${first.length} syncs`);
+          const before = stateUpdate();
+          await type(' ');
+          await wait(1200);
+          const [fresh, reply] = answer(first[0]);
+          deliver(reply);
+          await wait(100);
+          deliver(before); // queued before the host read the sync, delivered after its reply
+          await wait(100);
+          deliver(fresh);
+          await settleHost();
+          checkOne('d9-v1.tex', 'here ');
+          checkNoNbsp();
+        },
+      );
+
+      scenario(
+        'D9 v2: the host does not answer until after more typing, over several syncs',
+        async () => {
+          await loadDoc('d9-v2.tex', text);
+          await caretIn('layout cut', 'layout '.length);
+          await type('he');
+          await wait(1200);
+          await type('re');
+          await wait(1200);
+          await type(' ');
+          await wait(1200);
+          const syncs = takeSyncs();
+          check(syncs.length === 1, `${syncs.length} syncs sent before any answer`);
+          for (const msg of answer(syncs[0])) deliver(msg);
+          await settleHost();
+          checkOne('d9-v2.tex', 'here ');
+          checkNoNbsp();
+        },
+      );
+
+      scenario('D9 v3: typing at the start and at the end of a paragraph', async () => {
+        await loadDoc('d9-v3.tex', text);
+        await caretIn('Each station', 0);
+        await type('Then ');
+        await wait(1200);
+        await settleHost();
+        await caretIn('one week.', 'one week.'.length);
+        await type(' Done');
+        await wait(1200);
+        await settleHost();
+        const open = activeOn('d9-v3.tex').map((r) => r.sourceOps[0].replacement);
+        check(
+          JSON.stringify(open.sort()) === JSON.stringify([' Done', 'Then ']),
+          `stored: ${visible(open)}`,
+        );
+        checkNoNbsp();
+      });
+
+      scenario('D9 v4: typing right after a pending insertion extends it', async () => {
+        const at = text.indexOf(' over one week');
+        const pending = {
+          revisionId: 'REV-900',
+          batchId: 'BATCH-900',
+          commentIds: [],
+          dependsOnRevisionIds: [],
+          sourceOps: [
+            {
+              opId: 'op-900',
+              relPath: 'd9-v4.tex',
+              kind: 'insert',
+              from: at,
+              to: at,
+              expectedOriginal: '',
+              replacement: ' twice',
+              baseSha256: 'x',
+              contextPrefix: '',
+              contextSuffix: '',
+            },
+          ],
+          assetOps: [],
+          status: 'pending',
+          explanation: 'Suggested insert',
+          citedHistoryIds: [],
+          verificationFindings: [],
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+        };
+        await loadDoc('d9-v4.tex', text, [pending]);
+        const mark = editor().querySelector('[data-revision-id="REV-900"]');
+        check(Boolean(mark), 'the pending insertion is not shown');
+        await caretIn('twice', 'twice'.length, mark);
+        await type(' daily');
+        await wait(1200);
+        const first = takeSyncs();
+        check(first.length === 1, `${first.length} syncs`);
+        await type(' ');
+        await wait(1200);
+        deliver(stateUpdate());
+        await wait(200);
+        for (const msg of answer(first[0])) deliver(msg);
+        await settleHost();
+        checkOne('d9-v4.tex', ' twice daily ');
+        checkNoNbsp();
+      });
+
+      scenario(
+        'D9 v5: a word typed then deleted before the host answers leaves nothing',
+        async () => {
+          await loadDoc('d9-v5.tex', text);
+          await caretIn('layout cut', 'layout '.length);
+          await type('gone ');
+          await wait(1200);
+          const first = takeSyncs();
+          check(first.length === 1, `${first.length} syncs`);
+          await backspace(5);
+          await wait(1200);
+          deliver(stateUpdate());
+          await wait(200);
+          for (const msg of answer(first[0])) deliver(msg);
+          await settleHost();
+          const open = activeOn('d9-v5.tex');
+          check(open.length === 0, `left open: ${JSON.stringify(open.map((r) => r.revisionId))}`);
+          const shown = paragraphText('layout');
+          check(!shown.includes('gone'), `shown: ${JSON.stringify(shown)}`);
+        },
+      );
+
+      scenario('D9 v6: a space typed at the end of a line is stored as a space', async () => {
+        await loadDoc('d9-v6.tex', text);
+        await caretIn('in half.', 'in half.'.length);
+        await type(' ');
+        await wait(1200);
+        await settleHost();
+        checkOne('d9-v6.tex', ' ');
+        checkNoNbsp();
+      });
+
+      await finish();
+    </script>
+  </body>
+</html>

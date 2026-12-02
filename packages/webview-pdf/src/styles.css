@@ -419,6 +419,8 @@ body,
   line-height: 1.55;
   min-height: 58px;
   user-select: text;
+  /* Typed spaces stay spaces, not U+00A0 (D9; as the sidebar's editor). */
+  white-space: pre-wrap;
 }
 
 .ptx-doc-snippet-editor .ProseMirror p {

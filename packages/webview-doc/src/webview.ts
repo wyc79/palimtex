@@ -68,7 +68,7 @@ import type {
 } from './protocol.js';
 import { palimtexSchema } from './schema.js';
 import { type PreviewCommentRange, buildSuggestionDecorations } from './structural-decorations.js';
-import { SuggestingController } from './suggesting.js';
+import { SuggestSyncTracker, SuggestingController } from './suggesting.js';
 import { createTodoToggle } from './todo-toggle.js';
 import {
   applyPendingInsertRange,
@@ -1183,9 +1183,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let suggestingController: SuggestingController | null = null;
   let suggestFlushTimer: ReturnType<typeof setTimeout> | null = null;
   let hydratedRevisionIds = new Set<string>();
-  const sessionTrackedRevisionIds = new Set<string>();
-  let preSyncActiveRevIds = new Set<string>();
-  let inFlightSuggestSync = false;
+  /** One suggestion sync with the host at a time, ended only by its own reply (D9). */
+  const syncTracker = new SuggestSyncTracker();
 
   const getActiveRelPathRevIds = (): Set<string> => {
     const ids = new Set<string>();
@@ -1197,7 +1196,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
     }
     return ids;
   };
-  let needsResyncAfterUpdate = false;
   let imeCompStartPos: number | null = null;
   const ime = createImeCompositionGuard();
   const cmdController = new CommandCompositionController({
@@ -2008,8 +2006,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
       draftBadge.style.display = 'none';
       return;
     }
-    if (inFlightSuggestSync) {
-      needsResyncAfterUpdate = true;
+    // Typing while a sync waits for its reply is synced after the reply (D9).
+    if (syncTracker.busy) {
+      syncTracker.requestResync();
       return;
     }
 
@@ -2020,18 +2019,41 @@ export function mountDocumentWebview(container: HTMLElement): void {
       view.state.doc,
       currentRevisions,
       hydratedRevisionIds,
-      sessionTrackedRevisionIds,
+      syncTracker.sessionTrackedIds,
     );
     if (plan.syncOps.length === 0) {
       draftBadge.style.display = 'none';
       return;
     }
 
-    preSyncActiveRevIds = getActiveRelPathRevIds();
-    inFlightSuggestSync = true;
     draftBadge.textContent = 'Syncing suggestion...';
     draftBadge.style.display = 'inline-block';
-    vscode.postMessage({ type: 'suggest.sync', ops: plan.syncOps });
+    vscode.postMessage({ type: 'suggest.sync', syncId: syncTracker.begin(), ops: plan.syncOps });
+  };
+
+  /**
+   * After a state the editor did not make itself: rebuild the text when it no longer shows the
+   * stored suggestions (one added, settled or reverted elsewhere; `trackedSettled`: one typed in
+   * this session was settled elsewhere).
+   */
+  const rebuildIfStale = (trackedSettled = false) => {
+    if (currentMode !== 'suggesting' || suggestFlushTimer || !currentRelPath) return;
+    const expectedIds = hydrateInlineRevisionsIntoDoc(
+      currentSource,
+      currentRelPath,
+      currentProj,
+      currentRevisions,
+    ).hydratedRevisionIds;
+    const setsDiffer =
+      expectedIds.size !== hydratedRevisionIds.size ||
+      [...expectedIds].some((id) => !hydratedRevisionIds.has(id));
+    if (
+      setsDiffer ||
+      trackedSettled ||
+      hasStaleTrackChangesInDoc(view.state.doc, currentProj, getActiveRelPathRevIds())
+    ) {
+      rebuildEditorView();
+    }
   };
 
   const refreshTableCommentHighlights = () => {
@@ -2800,7 +2822,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentMode = msg.mode;
         currentViewMode = msg.viewMode;
         currentComments = msg.comments;
-        currentRevisions = msg.revisions;
+        currentRevisions = syncTracker.overlay(msg.revisions);
         setImageMaps(msg.imageUris ?? {}, msg.pendingImageUris ?? {});
         currentInputContents = msg.inputContents ?? {};
         if (msg.latexIndex) {
@@ -2828,10 +2850,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
           fileSelect.appendChild(opt);
         }
 
-        inFlightSuggestSync = false;
-        needsResyncAfterUpdate = false;
-        sessionTrackedRevisionIds.clear();
-        preSyncActiveRevIds.clear();
+        syncTracker.documentReloaded();
         if (suggestFlushTimer) {
           clearTimeout(suggestFlushTimer);
           suggestFlushTimer = null;
@@ -2847,87 +2866,48 @@ export function mountDocumentWebview(container: HTMLElement): void {
         hidePopover();
       } else if (msg.type === 'state.update') {
         currentComments = msg.comments;
-        currentRevisions = msg.revisions;
+        // A state older than a sync reply already in keeps that reply's suggestions (D9).
+        currentRevisions = syncTracker.overlay(msg.revisions);
         setImageMaps(msg.imageUris, msg.pendingImageUris);
         if (msg.latexIndex) {
           currentLatexIndex = msg.latexIndex;
           cmdController.updateContext({ packages: currentLatexIndex.packages });
           parameterPicker.updateIndex(currentLatexIndex);
         }
-        const activeRelPathIds = getActiveRelPathRevIds();
+        const trackedSettled = syncTracker.pruneTracked(currentRevisions);
+        // While a sync waits for its reply, the text keeps what was typed: the reply settles it.
+        if (!syncTracker.busy) rebuildIfStale(trackedSettled);
 
-        if (inFlightSuggestSync) {
-          inFlightSuggestSync = false;
-          for (const id of activeRelPathIds) {
-            if (!preSyncActiveRevIds.has(id)) {
-              sessionTrackedRevisionIds.add(id);
-            }
-          }
-          for (const id of [...sessionTrackedRevisionIds]) {
-            if (!activeRelPathIds.has(id)) {
-              sessionTrackedRevisionIds.delete(id);
-            }
-          }
-          preSyncActiveRevIds.clear();
-
-          if (currentMode === 'suggesting') {
-            hydratedRevisionIds = computeMatchingHydratedIds(view.state.doc);
-            const patchTr = patchRevisionIdsOnMarks(
-              view.state,
-              currentProj,
-              currentRelPath,
-              currentRevisions,
-            );
-            if (patchTr) {
-              view.updateState(view.state.apply(patchTr));
-            }
-            if (needsResyncAfterUpdate) {
-              needsResyncAfterUpdate = false;
-              flushSuggestingNow();
-            } else {
-              if (!suggestFlushTimer) {
-                draftBadge.style.display = 'none';
-              }
-              if (
-                !suggestFlushTimer &&
-                currentRelPath &&
-                hasStaleTrackChangesInDoc(view.state.doc, currentProj, activeRelPathIds)
-              ) {
-                rebuildEditorView();
-              }
-            }
-          } else {
-            needsResyncAfterUpdate = false;
-            draftBadge.style.display = 'none';
-          }
-        } else if (currentMode === 'suggesting' && !suggestFlushTimer && currentRelPath) {
-          const expectedIds = hydrateInlineRevisionsIntoDoc(
-            currentSource,
+        view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
+        refreshTableCommentHighlights();
+      } else if (msg.type === 'suggest.synced') {
+        // The host stored the sync in flight: only now may the next one be planned (D9).
+        if (!syncTracker.acknowledge(msg)) return;
+        currentRevisions = syncTracker.overlay(currentRevisions);
+        syncTracker.pruneTracked(currentRevisions);
+        if (currentMode === 'suggesting') {
+          hydratedRevisionIds = computeMatchingHydratedIds(view.state.doc);
+          const patchTr = patchRevisionIdsOnMarks(
+            view.state,
+            currentProj,
             currentRelPath,
-            currentProj,
             currentRevisions,
-          ).hydratedRevisionIds;
-          const setsDiffer =
-            expectedIds.size !== hydratedRevisionIds.size ||
-            [...expectedIds].some((id) => !hydratedRevisionIds.has(id));
-          const trackedRevRemoved = [...sessionTrackedRevisionIds].some(
-            (id) => !activeRelPathIds.has(id),
           );
-          for (const id of [...sessionTrackedRevisionIds]) {
-            if (!activeRelPathIds.has(id)) {
-              sessionTrackedRevisionIds.delete(id);
+          if (patchTr) {
+            view.updateState(view.state.apply(patchTr));
+          }
+          if (syncTracker.takeResync()) {
+            flushSuggestingNow();
+          } else {
+            if (!suggestFlushTimer) {
+              draftBadge.style.display = 'none';
             }
+            rebuildIfStale();
           }
-          const staleInDoc = hasStaleTrackChangesInDoc(
-            view.state.doc,
-            currentProj,
-            activeRelPathIds,
-          );
-          if (setsDiffer || trackedRevRemoved || staleInDoc) {
-            rebuildEditorView();
-          }
+        } else {
+          syncTracker.takeResync();
+          draftBadge.style.display = 'none';
         }
-
         view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
         refreshTableCommentHighlights();
       } else if (msg.type === 'latex.index') {
@@ -2936,8 +2916,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         parameterPicker.updateIndex(msg.index);
       } else if (msg.type === 'mode.set') {
         flushSuggestingNow();
-        sessionTrackedRevisionIds.clear();
-        preSyncActiveRevIds.clear();
+        syncTracker.forgetTracked();
         currentMode = msg.mode;
         cmdController.updateContext({ mode: currentMode });
         if (currentMode === 'reviewing') {

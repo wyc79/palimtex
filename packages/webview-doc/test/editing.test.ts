@@ -405,3 +405,32 @@ describe('ProseMirror Native Editing mode (T2.3 / Experiment A)', () => {
     expect(headingCtrl.getState().doc.child(1).type.name).toBe('paragraph');
   });
 });
+
+describe('spaces typed in the browser are stored as spaces (D9)', () => {
+  const NBSP = ' ';
+  const typeAfter = (ctrl: NativeEditingController, find: string, text: string) => {
+    const pos = findTextCursor(ctrl, find, true);
+    expect(pos).toBeGreaterThan(0);
+    ctrl.dispatch(ctrl.getState().tr.setSelection(TextSelection.create(ctrl.getState().doc, pos)));
+    return ctrl.typeText(text);
+  };
+
+  it('turns the no-break spaces contenteditable puts at text-node edges into spaces', () => {
+    const ctrl = new NativeEditingController({
+      relPath: 'a.tex',
+      source: 'The first layout cut the wait.\n',
+    });
+    // Chrome types a space next to another, or at the end of a text node, as U+00A0.
+    const ops = typeAfter(ctrl, 'The first layout', `${NBSP}here${NBSP}`);
+    expect(ops.map((op) => op.replacement).join('')).not.toContain(NBSP);
+    expect(ctrl.getSource()).toBe('The first layout here  cut the wait.\n');
+    expect(ctrl.getState().doc.textContent).not.toContain(NBSP);
+  });
+
+  it('keeps a no-break space the source already had, and a typed ~', () => {
+    const source = `Width${NBSP}of 3 cm.\n`;
+    const ctrl = new NativeEditingController({ relPath: 'a.tex', source });
+    typeAfter(ctrl, `Width${NBSP}of `, '~');
+    expect(ctrl.getSource()).toBe(`Width${NBSP}of ~3 cm.\n`);
+  });
+});

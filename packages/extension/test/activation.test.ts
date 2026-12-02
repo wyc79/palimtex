@@ -1069,6 +1069,92 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
   });
 });
 
+describe("Document View's suggestion syncs get their own reply (KF D9)", () => {
+  type Reply = {
+    type: 'suggest.synced';
+    syncId: string;
+    created: Array<{ revisionId: string; sourceOps: Array<{ replacement: string }> }>;
+    settled: Array<{ revisionId: string; status: string }>;
+  };
+  const replies = (posted: Array<{ type: string }>) =>
+    posted.filter((msg): msg is Reply => msg.type === 'suggest.synced');
+
+  it('answers each sync after its state update, naming what it stored, also when it fails', async () => {
+    const root = makeWorkspace();
+    const text =
+      '\\documentclass{article}\n\\begin{document}\nThe first layout cut the wait.\n\\end{document}\n';
+    fs.writeFileSync(path.join(root, 'main.tex'), text);
+    initProject(root, { rootTex: 'main.tex' });
+    vscodeState.workspaceRoot = root;
+    const views = await openViews(root, textDocument(path.join(root, 'main.tex')));
+    const at = text.indexOf('cut');
+    const insert = (replacement: string) => ({
+      sourceOps: [makeOp(text, 'main.tex', at, at, replacement, 'insert')],
+      explanation: 'Suggested insert in main.tex',
+    });
+    views.doc.posted.length = 0;
+
+    await views.doc.send({
+      type: 'suggest.sync',
+      syncId: 'sync-1',
+      ops: [{ action: 'propose', batchName: 'Suggesting edit #1', revisions: [insert('here')] }],
+    });
+    const types = views.doc.posted.map((msg) => msg.type);
+    expect(types.indexOf('suggest.synced')).toBeGreaterThan(types.indexOf('state.update'));
+    const [first] = replies(views.doc.posted);
+    expect(first).toMatchObject({ syncId: 'sync-1', settled: [] });
+    expect(first!.created.map((rev) => rev.sourceOps[0]!.replacement)).toEqual(['here']);
+    const firstId = first!.created[0]!.revisionId;
+
+    await views.doc.send({
+      type: 'suggest.sync',
+      syncId: 'sync-2',
+      ops: [
+        {
+          action: 'supersede',
+          oldRevisionIds: [firstId],
+          batchName: 'Suggesting edit',
+          revisions: [insert('here ')],
+          reason: 'Updated in Suggesting mode',
+        },
+      ],
+    });
+    const second = replies(views.doc.posted)[1]!;
+    expect(second.syncId).toBe('sync-2');
+    expect(second.settled).toEqual([{ revisionId: firstId, status: 'superseded' }]);
+    const secondId = second.created[0]!.revisionId;
+
+    await views.doc.send({
+      type: 'suggest.sync',
+      syncId: 'sync-3',
+      ops: [{ action: 'reject', revisionId: secondId, reason: 'Reverted in Suggesting mode' }],
+    });
+    expect(replies(views.doc.posted)[2]).toEqual({
+      type: 'suggest.synced',
+      syncId: 'sync-3',
+      created: [],
+      settled: [{ revisionId: secondId, status: 'rejected' }],
+    });
+
+    // A sync the store refuses (its text is not in the file) is still answered.
+    const stale = {
+      sourceOps: [
+        { ...makeOp(text, 'main.tex', at, at + 3, 'cuts', 'replace'), expectedOriginal: 'xyz' },
+      ],
+      explanation: 'Suggested replace in main.tex',
+    };
+    await views.doc.send({
+      type: 'suggest.sync',
+      syncId: 'sync-4',
+      ops: [{ action: 'propose', batchName: 'Suggesting edit #2', revisions: [stale] }],
+    });
+    expect(replies(views.doc.posted)[3]).toMatchObject({ syncId: 'sync-4', created: [] });
+    expect(
+      [...readCurrentState(root).revisions.values()].filter((rev) => rev.status === 'pending'),
+    ).toEqual([]);
+  });
+});
+
 describe('Render PDF progress and Cancel (KF-D4 "Rendering canonical PDF (…)… stuck")', () => {
   function renderProject() {
     const root = makeWorkspace();

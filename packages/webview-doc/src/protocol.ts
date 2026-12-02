@@ -30,6 +30,15 @@ export type SuggestSyncAction =
       reason?: string;
     };
 
+/** What the host did with one `suggest.sync` (its `suggest.synced` reply, D9). */
+export interface SuggestSyncReply {
+  syncId: string;
+  /** The suggestions it created, as stored. */
+  created: Revision[];
+  /** The suggestions it superseded or rejected. */
+  settled: Array<{ revisionId: string; status: 'superseded' | 'rejected' }>;
+}
+
 export interface OutlineHeading {
   level: number;
   title: string;
@@ -75,6 +84,8 @@ export type HostToWebviewMessage =
       type: 'latex.index';
       index: LatexProjectIndex;
     }
+  /** The host stored one `suggest.sync`: Document View may plan its next one (D9). */
+  | ({ type: 'suggest.synced' } & SuggestSyncReply)
   | {
       type: 'mode.set';
       mode: EditorMode;
@@ -148,6 +159,8 @@ export type WebviewToHostMessage =
     }
   | {
       type: 'suggest.sync';
+      /** Answered by `suggest.synced` with the same id; the next sync waits for it (D9). */
+      syncId: string;
       ops: SuggestSyncAction[];
     }
   | {

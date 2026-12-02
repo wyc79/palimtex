@@ -668,45 +668,64 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             this.broadcastState(projectRoot);
             break;
           case 'suggest.sync': {
-            for (const item of msg.ops) {
-              if (item.action === 'propose') {
-                proposeRevisions(projectRoot, actor, {
-                  batchName: item.batchName,
-                  origin: 'manual_suggesting',
-                  revisions: item.revisions,
-                });
-              } else if (item.action === 'supersede') {
-                const state = readCurrentState(projectRoot);
-                const activeOldIds = item.oldRevisionIds.filter((id) =>
-                  isActiveRevision(state.revisions.get(id)),
-                );
-                if (activeOldIds.length > 0) {
-                  supersedeRevisions(
-                    projectRoot,
-                    actor,
-                    activeOldIds,
-                    {
-                      batchName: item.batchName,
-                      origin: 'manual_suggesting',
-                      revisions: item.revisions,
-                    },
-                    item.reason,
-                  );
-                } else {
-                  proposeRevisions(projectRoot, actor, {
+            // What this sync did, for its reply: Document View plans its next sync on it (D9).
+            const reply: Extract<HostToWebviewMessage, { type: 'suggest.synced' }> = {
+              type: 'suggest.synced',
+              syncId: msg.syncId,
+              created: [],
+              settled: [],
+            };
+            try {
+              for (const item of msg.ops) {
+                if (item.action === 'propose') {
+                  const proposed = proposeRevisions(projectRoot, actor, {
                     batchName: item.batchName,
                     origin: 'manual_suggesting',
                     revisions: item.revisions,
                   });
-                }
-              } else if (item.action === 'reject') {
-                const state = readCurrentState(projectRoot);
-                if (isActiveRevision(state.revisions.get(item.revisionId))) {
-                  rejectRevision(projectRoot, actor, item.revisionId, item.reason);
+                  reply.created.push(...proposed.revisions);
+                } else if (item.action === 'supersede') {
+                  const state = readCurrentState(projectRoot);
+                  const activeOldIds = item.oldRevisionIds.filter((id) =>
+                    isActiveRevision(state.revisions.get(id)),
+                  );
+                  if (activeOldIds.length > 0) {
+                    const replaced = supersedeRevisions(
+                      projectRoot,
+                      actor,
+                      activeOldIds,
+                      {
+                        batchName: item.batchName,
+                        origin: 'manual_suggesting',
+                        revisions: item.revisions,
+                      },
+                      item.reason,
+                    );
+                    reply.created.push(...replaced.revisions);
+                    for (const revisionId of replaced.supersededRevisionIds) {
+                      reply.settled.push({ revisionId, status: 'superseded' });
+                    }
+                  } else {
+                    const proposed = proposeRevisions(projectRoot, actor, {
+                      batchName: item.batchName,
+                      origin: 'manual_suggesting',
+                      revisions: item.revisions,
+                    });
+                    reply.created.push(...proposed.revisions);
+                  }
+                } else if (item.action === 'reject') {
+                  const state = readCurrentState(projectRoot);
+                  if (isActiveRevision(state.revisions.get(item.revisionId))) {
+                    rejectRevision(projectRoot, actor, item.revisionId, item.reason);
+                    reply.settled.push({ revisionId: item.revisionId, status: 'rejected' });
+                  }
                 }
               }
+              this.broadcastState(projectRoot);
+            } finally {
+              // Also after a failure, so Document View does not wait for it forever.
+              void webviewPanel.webview.postMessage(reply);
             }
-            this.broadcastState(projectRoot);
             break;
           }
           case 'comment.create':
