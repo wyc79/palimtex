@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as vscode from 'vscode';
 import { hasProjectConfig, initProject, setProjectRoots } from '@palimtex/core';
+import { evaluateInTarget } from './devtools.mjs';
 
 /** Temporary fixture copies, one per workspace folder, keyed by folder name (see run.mjs). */
 export const projects = JSON.parse(process.env.PALIMTEX_SCENARIO_PROJECTS ?? '{}');
@@ -172,37 +173,6 @@ export async function runDismissing(command, args, { timeout = 15000 } = {}) {
   );
   await running;
   if (failure) throw failure;
-}
-
-/** Evaluate `expression` in one DevTools target and return its value. */
-function evaluateInTarget(webSocketUrl, expression) {
-  return new Promise((resolve, reject) => {
-    const socket = new WebSocket(webSocketUrl);
-    const timer = setTimeout(() => {
-      socket.close();
-      reject(new Error('DevTools did not answer'));
-    }, 5000);
-    socket.addEventListener('open', () => {
-      const params = { expression, returnByValue: true, awaitPromise: true };
-      socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params }));
-    });
-    socket.addEventListener('message', (event) => {
-      const message = JSON.parse(event.data);
-      if (message.id !== 1) return;
-      clearTimeout(timer);
-      socket.close();
-      const thrown = message.result?.exceptionDetails;
-      if (message.error || thrown) {
-        reject(new Error(message.error?.message ?? thrown.exception?.description ?? 'exception'));
-      } else {
-        resolve(message.result.result.value);
-      }
-    });
-    socket.addEventListener('error', () => {
-      clearTimeout(timer);
-      reject(new Error('DevTools connection failed'));
-    });
-  });
 }
 
 /**
