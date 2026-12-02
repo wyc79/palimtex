@@ -5,6 +5,9 @@ export default defineConfig({
   test: {
     include: ['packages/*/test/**/*.test.ts'],
     globalSetup: ['./vitest.global-setup.ts'],
+    // Turns each worker's event loop between tests and fails a test that blocks it for 30 s,
+    // so synchronous CLI and latexmk runs cannot add up to vitest's 60 s worker call timeout.
+    setupFiles: ['./vitest.setup.ts'],
     // Scenario tests spawn the CLI and latexmk; under full-suite load 5 s is too tight.
     testTimeout: 30000,
   },
