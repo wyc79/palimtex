@@ -58,6 +58,7 @@ import {
   computeProposalFingerprint,
   detectOverlappingComments,
   detectRevisionConflicts,
+  findAddedInvisibleCharacters,
   getDependencyGroup,
 } from '../revisions/index.js';
 import { tokenizeInline } from '../source/inline.js';
@@ -109,6 +110,11 @@ export interface VerifyOptions {
   shadowCompile?: boolean;
   /** Check only this root document (default: every root document of the project). */
   rootTex?: string;
+  /**
+   * Suggestions not recorded (a proposal's dry run), checked and compiled on top of the files,
+   * with the round's or batch's pending ones when those are named too.
+   */
+  draftRevisions?: Revision[];
   /** TeX Live's file lookup (default `kpsewhich` on PATH); tests name one that is not there. */
   kpsewhichBin?: string;
 }
@@ -119,6 +125,8 @@ export interface ShadowCompileResult {
   exitCode: number;
   durationMs: number;
   stderrTail?: string;
+  /** A failed compile's first LaTeX errors, each with its `l.<n>` line (as a render's). */
+  latexErrors?: string[];
 }
 
 export interface VerifyReport {
@@ -259,6 +267,13 @@ export interface RenderPdfResult {
 const IMAGE_EXTS = ['', '.png', '.pdf', '.jpg', '.jpeg', '.eps'];
 
 function collectScopedRevisions(
+  state: ReturnType<typeof projectState>,
+  opts: VerifyOptions,
+): Revision[] {
+  return [...collectRecordedRevisions(state, opts), ...(opts.draftRevisions ?? [])];
+}
+
+function collectRecordedRevisions(
   state: ReturnType<typeof projectState>,
   opts: VerifyOptions,
 ): Revision[] {
@@ -804,13 +819,21 @@ function verifyRootDocument(
       const exitCode = res.exitCode;
       const ok = exitCode === 0;
       const stderrTail = res.output ? res.output.slice(-500) : undefined;
-      shadowCompile = { ran: true, ok, exitCode, durationMs, stderrTail };
+      const latexErrors = ok ? [] : firstLatexErrors(res.output ?? '');
+      shadowCompile = {
+        ran: true,
+        ok,
+        exitCode,
+        durationMs,
+        stderrTail,
+        ...(latexErrors.length > 0 ? { latexErrors } : {}),
+      };
       if (!ok) {
         findings.push({
           severity: 'error',
           code: 'SHADOW_COMPILE_FAILED',
-          message: `Shadow LaTeX compilation failed with exit code ${exitCode}.`,
-          details: { exitCode, durationMs },
+          message: `Shadow LaTeX compilation failed with exit code ${exitCode}${latexErrors[0] ? `: ${latexErrors[0].split('\n')[0]}` : ''}.`,
+          details: { exitCode, durationMs, ...(latexErrors.length > 0 ? { latexErrors } : {}) },
         });
       }
     } finally {
@@ -908,14 +931,42 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
   findings.push(...resolveReferences(results, multi));
   if (multi) findings.push(...checkSupplementReferences(results, roots));
 
-  // 6. Active conflicts & unsaved buffers (warnings)
+  // 6. Active conflicts, invisible characters & unsaved buffers (warnings)
   for (const conflict of detectOverlappingComments([...state.comments.values()])) {
     findings.push({
       severity: 'warning',
-      code: 'OVERLAPPING_COMMENTS',
+      code: conflict.kind === 'duplicate_comments' ? 'DUPLICATE_COMMENTS' : 'OVERLAPPING_COMMENTS',
       relPath: conflict.relPath,
       message: conflict.message,
       details: { commentIds: conflict.commentIds },
+    });
+  }
+  const texts = new Map<string, string | undefined>();
+  const textOf = (relPath: string) => {
+    if (!texts.has(relPath)) {
+      const abs = path.resolve(absRoot, relPath);
+      texts.set(relPath, fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined);
+    }
+    return texts.get(relPath);
+  };
+  for (const found of findAddedInvisibleCharacters(
+    [...state.revisions.values(), ...(opts.draftRevisions ?? [])],
+    textOf,
+  )) {
+    findings.push({
+      severity: 'warning',
+      code: 'INVISIBLE_CHARACTERS',
+      relPath: found.relPath,
+      message: found.message,
+      details: {
+        revisionId: found.revisionId,
+        opId: found.opId,
+        codePoint: found.codePoint,
+        name: found.name,
+        offset: found.offset,
+        ...(found.line !== undefined ? { line: found.line } : {}),
+        excerpt: found.excerpt,
+      },
     });
   }
   for (const conflict of detectRevisionConflicts([...state.revisions.values()])) {

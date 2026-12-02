@@ -1531,3 +1531,97 @@ describe('palimtex export (Export Submission Copy)', () => {
     expect(fs.existsSync(path.join(dir, 'submission'))).toBe(false);
   });
 });
+
+describe('placing what an agent anchors or proposes (D13)', () => {
+  const introRel = 'sections/introduction.tex';
+  function paper(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-place-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    expect(runCli(['--project', dir, 'init']).status).toBe(0);
+    return dir;
+  }
+  function proposalFile(dir: string, body: unknown): string {
+    const file = path.join(path.dirname(dir), `${path.basename(dir)}-proposal.json`);
+    fs.writeFileSync(file, JSON.stringify(body));
+    tempDirs.push(file);
+    return file;
+  }
+  const errorOf = (res: { json: Record<string, unknown> }) =>
+    res.json.error as { code: string; message: string };
+
+  it('a comment quote found twice names the lines it is on', () => {
+    const dir = paper();
+    const res = runCli([
+      '--project',
+      dir,
+      'comments',
+      'add',
+      '--file',
+      introRel,
+      '--quote',
+      '\\method{}',
+      '--body',
+      'Define the name once.',
+    ]);
+    expect(res.status).toBe(2);
+    expect(errorOf(res)).toMatchObject({ code: 'AMBIGUOUS_TARGET' });
+    expect(errorOf(res).message).toContain('lines 4, 13');
+  });
+
+  it('offsets whose text is not the original say what is there; --compile without --dry-run is refused', () => {
+    const dir = paper();
+    const text = fs.readFileSync(path.join(dir, introRel), 'utf8');
+    const at = text.indexOf('reconciling');
+    const wrong = runCli([
+      '--project',
+      dir,
+      'revisions',
+      'propose',
+      '--file',
+      proposalFile(dir, {
+        revisions: [
+          {
+            explanation: 'x',
+            sourceOps: [
+              {
+                relPath: introRel,
+                from: at,
+                to: at + 11,
+                expectedOriginal: 'unifying',
+                replacement: 'joining',
+              },
+            ],
+          },
+        ],
+      }),
+    ]);
+    expect(errorOf(wrong).code).toBe('INVALID_SOURCE_OP');
+    expect(errorOf(wrong).message).toContain('"reconciling"');
+    expect(errorOf(wrong).message).toContain('line 4');
+    const file = proposalFile(dir, {
+      revisions: [
+        {
+          explanation: 'x',
+          sourceOps: [
+            { relPath: introRel, expectedOriginal: 'reconciling', replacement: 'joining' },
+          ],
+        },
+      ],
+    });
+    const compileOnly = runCli([
+      '--project',
+      dir,
+      'revisions',
+      'propose',
+      '--file',
+      file,
+      '--compile',
+    ]);
+    expect(errorOf(compileOnly).code).toBe('INVALID_OPTIONS');
+    expect(
+      (runCli(['--project', dir, 'revisions', 'list', '--all']).json.data as { revisions: [] })
+        .revisions,
+    ).toEqual([]);
+  });
+});

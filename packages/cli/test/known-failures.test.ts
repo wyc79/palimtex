@@ -3,7 +3,7 @@
  * project shaped like the one they came from (tests/fixtures/two-doc-paper), each with
  * variations of the original conditions. Catalog: docs/known-failures.md.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -1335,6 +1335,681 @@ describe('KF-D2 "the main PDF View shows and draws comments made on the suppleme
       relPath: 'rendered_supplementary/draft_v1.pdf',
       document: SUPP,
       page: 2,
+    });
+  });
+});
+
+describe('KF-D13 "a review agent\'s mock pass over the open comments: what it found hard in the CLI and skill"', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const APPROACH = 'src/sections/approach.tex';
+  const AGENT = ['--author', 'review-agent', '--actor-kind', 'agent'];
+  const PERSON = { kind: 'human' as const, name: 'author' };
+
+  /** The CLI with its environment changed (a time zone); stdout as printed. */
+  function cliRun(dir: string, env: Record<string, string>, ...args: string[]) {
+    const res = spawnSync(process.execPath, [CLI_BIN, '--project', dir, ...args], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      env: { ...process.env, ...env },
+    });
+    return { status: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
+  }
+  /** The CLI without blocking the worker (it compiles). */
+  function cliAsync(dir: string, ...args: string[]): Promise<CliResult> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [CLI_BIN, '--project', dir, ...args], {
+        cwd: REPO_ROOT,
+      });
+      let stdout = '';
+      child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf8')));
+      child.on('error', reject);
+      child.on('close', (code) => {
+        try {
+          resolve({ status: code ?? 1, json: JSON.parse(stdout.trim()) as CliResult['json'] });
+        } catch {
+          reject(new Error(`CLI produced no JSON (exit=${code}): ${stdout}`));
+        }
+      });
+    });
+  }
+  /** A proposal file outside the project. */
+  function proposalFile(body: unknown): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-proposal-'));
+    tempDirs.push(dir);
+    const file = path.join(dir, 'proposal.json');
+    fs.writeFileSync(file, JSON.stringify(body));
+    return file;
+  }
+  /** Every file in the project with its hash. */
+  function filesOf(dir: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    const walk = (rel: string) => {
+      for (const entry of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+        const child = rel ? `${rel}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) walk(child);
+        else out[child] = sha256(fs.readFileSync(path.join(dir, child)));
+      }
+    };
+    walk('');
+    return out;
+  }
+  const textOf = (dir: string, rel: string) => fs.readFileSync(path.join(dir, rel), 'utf8');
+  type Revision = {
+    revisionId: string;
+    roundId?: string;
+    sourceOps: Array<{ from: number; to: number; line?: number } & Record<string, unknown>>;
+    warnings?: Array<{ codePoint: string; name: string }>;
+  };
+  type Preview = {
+    recorded: boolean;
+    round: { roundId: string; name?: string; chosenBy: string } | null;
+    revisions: Revision[];
+    conflicts: Array<{ revisionIds: string[] }>;
+    warnings: Array<{ revisionId: string; codePoint: string; line?: number }>;
+    verify?: {
+      ok: boolean;
+      findings: Finding[];
+      summary: { shadowCompile?: { ok: boolean; latexErrors?: string[] } };
+    };
+  };
+  function propose(dir: string, body: unknown, ...extra: string[]) {
+    return cli(
+      dir,
+      'revisions',
+      'propose',
+      '--agent',
+      'review-agent',
+      '--file',
+      proposalFile(body),
+      ...extra,
+    );
+  }
+
+  it('v1: an agent passing --json (before or after the command) gets the same JSON envelope', () => {
+    const dir = project({ init: true });
+    for (const args of [
+      ['--json', 'status'],
+      ['status', '--json'],
+      ['comments', 'list', '--open', '--json'],
+      ['round', 'list', '--json', '--pretty'],
+    ]) {
+      const res = cli(dir, ...args);
+      expect(res.status, args.join(' ')).toBe(0);
+      expect(res.json.ok).toBe(true);
+    }
+    expect(data(cli(dir, 'round', 'list', '--json'))).toEqual(data(cli(dir, 'round', 'list')));
+  });
+
+  it('v2: the same comment saved twice, ranges 6 characters apart, is a duplicate naming both; a different one over it is not', () => {
+    const dir = project({ init: true });
+    const from = textOf(dir, FINDINGS).indexOf('shortened the slowest station');
+    const add = (body: string, start: number, end: number) =>
+      data<{ commentId: string }>(
+        cli(
+          dir,
+          'comments',
+          'add',
+          '--file',
+          FINDINGS,
+          '--from',
+          `${start}`,
+          '--to',
+          `${end}`,
+          '--body',
+          body,
+        ),
+      ).commentId;
+    const first = add('Which layout is this?', from, from + 29);
+    const again = add('Which layout is this? ', from + 6, from + 35);
+    type Status = {
+      conflicts: { overlappingComments: Array<{ kind: string; commentIds: string[] }> };
+    };
+    expect(data<Status>(cli(dir, 'status')).conflicts.overlappingComments).toEqual([
+      expect.objectContaining({ kind: 'duplicate_comments', commentIds: [first, again] }),
+    ]);
+    const verify = data<{ findings: Finding[] }>(cli(dir, 'verify'));
+    expect(verify.findings.filter((f) => f.code === 'DUPLICATE_COMMENTS')).toEqual([
+      expect.objectContaining({ relPath: FINDINGS, details: { commentIds: [first, again] } }),
+    ]);
+    expect(codes(verify.findings)).not.toContain('OVERLAPPING_COMMENTS');
+    // A comment asking something else over the same words still reads as a contradiction.
+    const other = add('Name the second layout instead.', from + 10, from + 20);
+    const kinds = data<Status>(cli(dir, 'status')).conflicts.overlappingComments.map((c) => [
+      c.kind,
+      ...c.commentIds,
+    ]);
+    expect(kinds).toEqual([
+      ['duplicate_comments', first, again],
+      ['contradictory_comments', first, other],
+      ['contradictory_comments', again, other],
+    ]);
+  });
+
+  it('v3: pending suggestions that add a no-break or zero-width space are flagged by status, verify and revisions list; keeping the original one is not', () => {
+    const dir = project({ init: true });
+    edit(dir, APPROACH, (text) => text.replace('one week', 'one\u00a0week'));
+    const nbsp = propose(dir, {
+      revisions: [
+        {
+          explanation: 'Reword',
+          sourceOps: [
+            {
+              relPath: FINDINGS,
+              expectedOriginal: 'shortened the slowest',
+              replacement: 'shortened the\u00a0slowest here here',
+            },
+          ],
+        },
+      ],
+    });
+    expect(nbsp.status).toBe(0);
+    for (const [original, replacement] of [
+      ['Error rates', 'Error\u200brates'],
+      ['one\u00a0week', 'two\u00a0weeks'],
+    ]) {
+      const rel = original === 'Error rates' ? FINDINGS : APPROACH;
+      expect(
+        propose(dir, {
+          revisions: [
+            {
+              explanation: 'x',
+              sourceOps: [{ relPath: rel, expectedOriginal: original, replacement }],
+            },
+          ],
+        }).status,
+      ).toBe(0);
+    }
+    type Warning = {
+      kind: string;
+      revisionId: string;
+      codePoint: string;
+      name: string;
+      line?: number;
+    };
+    const status = data<{ revisionWarnings: Warning[] }>(cli(dir, 'status'));
+    expect(
+      status.revisionWarnings.map((w) => [w.kind, w.revisionId, w.codePoint, w.name, w.line]),
+    ).toEqual([
+      ['invisible_characters', 'REV-001', 'U+00A0', 'NO-BREAK SPACE', 2],
+      ['invisible_characters', 'REV-002', 'U+200B', 'ZERO WIDTH SPACE', 3],
+    ]);
+    const verify = data<{ findings: Finding[] }>(cli(dir, 'verify'));
+    const invisible = verify.findings.filter((f) => f.code === 'INVISIBLE_CHARACTERS');
+    expect(invisible.map((f) => [f.relPath, f.details?.revisionId])).toEqual([
+      [FINDINGS, 'REV-001'],
+      [FINDINGS, 'REV-002'],
+    ]);
+    const listed = data<{ revisions: Revision[] }>(cli(dir, 'revisions', 'list')).revisions;
+    expect(listed.find((r) => r.revisionId === 'REV-001')?.warnings?.[0]).toMatchObject({
+      codePoint: 'U+00A0',
+      name: 'NO-BREAK SPACE',
+    });
+    expect(listed.find((r) => r.revisionId === 'REV-003')).not.toHaveProperty('warnings');
+  });
+
+  it('v4: propose --dry-run returns what would be recorded (offsets, lines, context, round, overlaps, warnings) and records nothing', () => {
+    const dir = project({ init: true });
+    data(cli(dir, 'round', 'start', '--name', 'Second pass'));
+    data(cli(dir, 'status'));
+    expect(
+      propose(dir, {
+        revisions: [
+          {
+            explanation: 'Pending',
+            sourceOps: [
+              {
+                relPath: FINDINGS,
+                expectedOriginal: 'slowest station',
+                replacement: 'busiest station',
+              },
+            ],
+          },
+        ],
+      }).status,
+    ).toBe(0);
+    const before = filesOf(dir);
+    const draft = {
+      revisions: [
+        {
+          explanation: 'Draft',
+          sourceOps: [
+            {
+              relPath: FINDINGS,
+              expectedOriginal: 'the slowest station',
+              replacement: 'the\u00a0slowest station',
+            },
+            {
+              relPath: APPROACH,
+              expectedOriginal: '',
+              replacement: ' Breaks were excluded.',
+              contextPrefix: 'one week of regular shifts.',
+            },
+          ],
+        },
+      ],
+    };
+    const preview = data<Preview>(propose(dir, draft, '--dry-run', '--json'));
+    const findings = textOf(dir, FINDINGS);
+    const approach = textOf(dir, APPROACH);
+    const insertAt =
+      approach.indexOf('one week of regular shifts.') + 'one week of regular shifts.'.length;
+    expect(preview).toMatchObject({
+      recorded: false,
+      round: { roundId: 'R001', name: 'Second pass', chosenBy: 'active' },
+      conflicts: [expect.objectContaining({ revisionIds: ['REV-001', 'draft-1'] })],
+      warnings: [expect.objectContaining({ revisionId: 'draft-1', codePoint: 'U+00A0', line: 2 })],
+    });
+    expect(preview.revisions[0]!.revisionId).toBe('draft-1');
+    expect(preview.revisions[0]!.sourceOps).toEqual([
+      expect.objectContaining({
+        relPath: FINDINGS,
+        from: findings.indexOf('the slowest station'),
+        line: 2,
+        contextPrefix: findings.slice(
+          findings.indexOf('the slowest station') - 40,
+          findings.indexOf('the slowest station'),
+        ),
+      }),
+      expect.objectContaining({ relPath: APPROACH, from: insertAt, to: insertAt, line: 2 }),
+    ]);
+    // Nothing recorded: no events, no IDs, no files.
+    expect(filesOf(dir)).toEqual(before);
+    const validated = data<Preview>(
+      cli(dir, 'revisions', 'validate', '--file', proposalFile(draft)),
+    );
+    const same = (w: Preview['warnings'][number]) => [w.revisionId, w.codePoint, w.line];
+    expect(validated.warnings.map(same)).toEqual(preview.warnings.map(same));
+    expect(filesOf(dir)).toEqual(before);
+    const real = data<{ revisions: Revision[] }>(propose(dir, draft));
+    expect(real.revisions[0]!.revisionId).toBe('REV-002');
+  });
+
+  it('v5: a dry run with --compile builds the draft in a scratch folder, reports its LaTeX errors, and leaves nothing behind', async () => {
+    const dir = project({ init: true });
+    data(cli(dir, 'status'));
+    const before = filesOf(dir);
+    const broken = await cliAsync(
+      dir,
+      'revisions',
+      'propose',
+      '--file',
+      proposalFile({
+        revisions: [
+          {
+            explanation: 'Typo',
+            sourceOps: [
+              {
+                relPath: FINDINGS,
+                expectedOriginal: 'The second layout',
+                replacement: 'The \\secondlayout',
+              },
+            ],
+          },
+        ],
+      }),
+      '--dry-run',
+      '--compile',
+      '--root',
+      MAIN,
+    );
+    const preview = data<Preview>(broken);
+    expect(preview.verify?.ok).toBe(false);
+    expect(preview.verify?.summary.shadowCompile?.ok).toBe(false);
+    expect(preview.verify?.summary.shadowCompile?.latexErrors?.[0]).toContain(
+      'Undefined control sequence',
+    );
+    expect(codes(preview.verify!.findings)).toContain('SHADOW_COMPILE_FAILED');
+    const fine = data<Preview>(
+      await cliAsync(
+        dir,
+        'revisions',
+        'propose',
+        '--file',
+        proposalFile({
+          revisions: [
+            {
+              explanation: 'Reword',
+              sourceOps: [
+                {
+                  relPath: FINDINGS,
+                  expectedOriginal: 'The second layout',
+                  replacement: 'The newer layout',
+                },
+              ],
+            },
+          ],
+        }),
+        '--dry-run',
+        '--compile',
+        '--root',
+        MAIN,
+      ),
+    );
+    expect(fine.verify?.summary.shadowCompile?.ok).toBe(true);
+    expect(filesOf(dir)).toEqual(before);
+  });
+
+  it('v6: a proposal with only the original text is placed; text found twice names each line and the field that resolves it; an insertion is placed by its context', () => {
+    const dir = project({ init: true });
+    const approach = textOf(dir, APPROACH);
+    const placed = data<{ revisions: Revision[] }>(
+      propose(dir, {
+        revisions: [
+          {
+            explanation: 'Longer',
+            sourceOps: [
+              { relPath: APPROACH, expectedOriginal: 'one week', replacement: 'two weeks' },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(placed.revisions[0]!.sourceOps[0]).toMatchObject({
+      from: approach.indexOf('one week'),
+      to: approach.indexOf('one week') + 8,
+    });
+
+    const twice = {
+      relPath: FINDINGS,
+      expectedOriginal: 'Supplementary Figure S',
+      replacement: 'Supplementary Fig. S',
+    };
+    const ambiguous = propose(dir, {
+      revisions: [{ explanation: 'Abbreviate', sourceOps: [twice] }],
+    });
+    expect(ambiguous.status).toBe(2);
+    expect(ambiguous.json.error?.code).toBe('AMBIGUOUS_TARGET');
+    expect(ambiguous.json.error?.message).toMatch(/line 2 .*line 3 /);
+    expect(ambiguous.json.error?.message).toContain('contextSuffix');
+    const findings = textOf(dir, FINDINGS);
+    const second = data<{ revisions: Revision[] }>(
+      propose(dir, {
+        revisions: [{ explanation: 'Abbreviate', sourceOps: [{ ...twice, contextSuffix: '2' }] }],
+      }),
+    );
+    expect(second.revisions[0]!.sourceOps[0]!.from).toBe(
+      findings.lastIndexOf('Supplementary Figure S'),
+    );
+
+    const sentence = 'reported in Supplementary Figure S2 \\cite{beta2020}.';
+    const inserted = data<{ revisions: Revision[] }>(
+      propose(dir, {
+        revisions: [
+          {
+            explanation: 'Add',
+            sourceOps: [
+              {
+                relPath: FINDINGS,
+                expectedOriginal: '',
+                replacement: ' Night shifts were slower.',
+                contextPrefix: sentence,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const at = findings.indexOf(sentence) + sentence.length;
+    expect(inserted.revisions[0]!.sourceOps[0]).toMatchObject({
+      from: at,
+      to: at,
+      expectedOriginal: '',
+    });
+    const nowhere = propose(dir, {
+      revisions: [
+        {
+          explanation: 'Add',
+          sourceOps: [{ relPath: FINDINGS, expectedOriginal: '', replacement: 'Lost.' }],
+        },
+      ],
+    });
+    expect(nowhere.json.error?.code).toBe('INSERTION_NEEDS_PLACE');
+    expect(nowhere.json.error?.message).toContain('contextPrefix');
+
+    const help = spawnSync(process.execPath, [CLI_BIN, 'revisions', 'propose', '--help'], {
+      encoding: 'utf8',
+    }).stdout;
+    for (const words of ['--dry-run', 'expectedOriginal', 'contextPrefix', 'UTF-16'])
+      expect(help).toContain(words);
+  });
+
+  it('v7: answered with no change needed: resolve and reopen say people only, and a reply leaves the comment open', () => {
+    const dir = project({ init: true });
+    for (const command of ['resolve', 'reopen']) {
+      const help = spawnSync(process.execPath, [CLI_BIN, 'comments', command, '--help'], {
+        encoding: 'utf8',
+      }).stdout;
+      expect(help).toMatch(/[Pp]eople only/);
+      expect(help).toContain('comments reply');
+    }
+    const id = data<{ commentId: string }>(
+      cli(
+        dir,
+        'comments',
+        'add',
+        '--file',
+        FINDINGS,
+        '--quote',
+        'slowest station',
+        '--body',
+        'Is S1 the right figure?',
+      ),
+    ).commentId;
+    const replied = data<{ status: string }>(
+      cli(
+        dir,
+        'comments',
+        'reply',
+        id,
+        '--body',
+        'Yes: S1 is the station timing figure (supplement, fig:s-time).',
+        ...AGENT,
+      ),
+    );
+    expect(replied.status).toBe('open');
+  });
+
+  it('v8: stray empty rounds are listed with names, start times and contents; a proposal names the round it joined; an empty one can be completed', () => {
+    const dir = project({ init: true });
+    data(cli(dir, 'round', 'start'));
+    data(cli(dir, 'round', 'start'));
+    data(cli(dir, 'round', 'start', '--name', 'Second pass'));
+    data(
+      cli(
+        dir,
+        'comments',
+        'add',
+        '--file',
+        FINDINGS,
+        '--quote',
+        'slowest station',
+        '--body',
+        'Name the station.',
+      ),
+    );
+    type Round = {
+      roundId: string;
+      name?: string;
+      startedAt: string;
+      current: boolean;
+      comments: number;
+      revisions: number;
+    };
+    const rounds = () => data<{ activeRounds: Round[] }>(cli(dir, 'status')).activeRounds;
+    expect(
+      rounds().map((r) => [r.roundId, r.name ?? null, r.current, r.comments, r.revisions]),
+    ).toEqual([
+      ['R001', null, false, 0, 0],
+      ['R002', null, false, 0, 0],
+      ['R003', 'Second pass', true, 1, 0],
+    ]);
+    expect(rounds()[0]!.startedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    const op = { relPath: APPROACH, expectedOriginal: 'one week', replacement: 'two weeks' };
+    const joined = data<{ round: Preview['round']; batch: { roundId?: string } }>(
+      propose(dir, { revisions: [{ explanation: 'x', sourceOps: [op] }] }),
+    );
+    expect(joined.round).toMatchObject({
+      roundId: 'R003',
+      name: 'Second pass',
+      chosenBy: 'active',
+    });
+    // The stray empty round is closed; the current one stays current.
+    expect(data<{ status: string }>(cli(dir, 'round', 'complete', '--id', 'R001')).status).toBe(
+      'completed',
+    );
+    expect(rounds().map((r) => [r.roundId, r.current])).toEqual([
+      ['R002', false],
+      ['R003', true],
+    ]);
+    // Once the current round is completed, a proposal that names none joins none, and says so.
+    data(cli(dir, 'round', 'complete'));
+    const none = data<{ round: Preview['round']; batch: { roundId?: string } }>(
+      propose(dir, {
+        revisions: [
+          {
+            explanation: 'x',
+            sourceOps: [{ ...op, expectedOriginal: 'regular shifts', replacement: 'shifts' }],
+          },
+        ],
+      }),
+    );
+    expect(none.round).toBeNull();
+    expect(none.batch.roundId).toBeUndefined();
+    const named = data<{ round: Preview['round'] }>(
+      propose(dir, {
+        roundId: 'R002',
+        revisions: [
+          {
+            explanation: 'x',
+            sourceOps: [{ ...op, expectedOriginal: 'timed', replacement: 'clocked' }],
+          },
+        ],
+      }),
+    );
+    expect(named.round).toMatchObject({ roundId: 'R002', chosenBy: 'named' });
+  });
+
+  it('v9: context --comment prints the passage first and the anchor once', () => {
+    const dir = project({ init: true });
+    const id = data<{ commentId: string }>(
+      cli(
+        dir,
+        'comments',
+        'add',
+        '--file',
+        FINDINGS,
+        '--quote',
+        'slowest station',
+        '--body',
+        'Name the station.',
+      ),
+    ).commentId;
+    const { stdout } = cliRun(dir, {}, 'context', '--comment', id);
+    const bundle = JSON.parse(stdout) as { data: Record<string, unknown> };
+    expect(Object.keys(bundle.data).slice(0, 3)).toEqual(['kind', 'dataPolicy', 'wrappedPassage']);
+    expect(bundle.data.wrappedPassage).toContain('shortened the slowest station');
+    expect(bundle.data.comment).not.toHaveProperty('anchor');
+    expect(stdout.split('"anchorId"')).toHaveLength(2);
+    expect(stdout.indexOf('wrappedPassage')).toBeLessThan(stdout.indexOf('"rebasedAnchor"'));
+    const from = textOf(dir, FINDINGS).indexOf('slowest station');
+    expect(bundle.data.rebasedAnchor).toMatchObject({ current: { relPath: FINDINGS, from } });
+  });
+
+  it('v10: times stay UTC and also give the local day the archive folders use, on both sides of midnight UTC', () => {
+    const dir = project({ init: true });
+    const late = '2026-12-02T00:30:00.000Z';
+    const text = textOf(dir, FINDINGS);
+    const from = text.indexOf('slowest station');
+    transact(dir, PERSON, () => [
+      { type: 'round.started', at: late, payload: { roundId: 'R001', name: 'Second pass' } },
+      {
+        type: 'comment.created',
+        at: late,
+        payload: {
+          comment: {
+            commentId: 'C001',
+            roundId: 'R001',
+            anchor: {
+              anchorId: 'ANC-0001',
+              kind: 'source_range',
+              historical: { relPath: FINDINGS, from, to: from + 15, quote: 'slowest station' },
+              current: { relPath: FINDINGS, from, to: from + 15, status: 'valid', confidence: 1 },
+            },
+            body: 'Name the station.',
+            author: PERSON,
+            status: 'open',
+            replies: [],
+            linkedRevisionIds: [],
+            conflictsWithCommentIds: [],
+            createdAt: late,
+            updatedAt: late,
+          },
+        },
+      },
+    ]);
+    // A build published at that time, archived by the local day of where PalimTeX ran.
+    const previousTz = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    let build: ReturnType<typeof publishPdfBuild>;
+    try {
+      const snapshot = captureSourceSnapshot(dir, { rootTex: MAIN });
+      const compiled = path.join(dir, 'compiled', 'article.pdf');
+      fs.mkdirSync(path.dirname(compiled), { recursive: true });
+      fs.writeFileSync(compiled, '%PDF-1.4\n% article build\ntrailer\n<<>>\n%%EOF\n');
+      build = publishPdfBuild(dir, PERSON, {
+        rootTex: MAIN,
+        buildType: 'canonical',
+        compiledAt: late,
+        publishedAt: late,
+        sourceSnapshotId: snapshot.manifest.snapshotId,
+        sourceStateHash: snapshot.inventory.sourceStateHash,
+        pdfPath: compiled,
+      });
+    } finally {
+      if (previousTz === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTz;
+    }
+    expect(build.artifacts.pdfRelPath).toContain('/archive/2026-12-01/');
+
+    type Dated = { localDates?: Record<string, string> };
+    const read = (tz: string, ...args: string[]) => {
+      const res = cliRun(dir, { TZ: tz }, ...args);
+      return (JSON.parse(res.stdout) as { data: unknown }).data;
+    };
+    for (const [tz, day] of [
+      ['America/Los_Angeles', '2026-12-01'],
+      ['UTC', '2026-12-02'],
+    ] as const) {
+      const comment = read(tz, 'comments', 'get', 'C001') as { createdAt: string } & Dated;
+      expect(comment.createdAt).toBe(late);
+      expect(comment.localDates).toEqual({ createdAt: day, updatedAt: day });
+      const round = (read(tz, 'round', 'list') as { rounds: Array<Dated> }).rounds[0]!;
+      expect(round.localDates).toEqual({ startedAt: day });
+      const built = (read(tz, 'pdf', 'history') as { builds: Array<{ build: Dated }> }).builds[0]!;
+      expect(built.build.localDates).toMatchObject({ compiledAt: day, publishedAt: day });
+    }
+    // A suggestion's times too (made now: its day is today's where the CLI runs).
+    const op = { relPath: APPROACH, expectedOriginal: 'one week', replacement: 'two weeks' };
+    data(propose(dir, { revisions: [{ explanation: 'x', sourceOps: [op] }] }));
+    const listed = (
+      read('America/Los_Angeles', 'revisions', 'list') as {
+        revisions: Array<{ createdAt: string } & Dated>;
+      }
+    ).revisions[0]!;
+    const laDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(
+      new Date(listed.createdAt),
+    );
+    expect(listed.localDates).toEqual({ createdAt: laDay, updatedAt: laDay });
+    // East of UTC the evening before is already the next day.
+    const evening = '2026-12-01T20:00:00.000Z';
+    transact(dir, PERSON, () => [
+      { type: 'round.started', at: evening, payload: { roundId: 'R002', name: 'Round 5' } },
+    ]);
+    const tokyo = (
+      read('Asia/Tokyo', 'status') as { activeRounds: Array<{ roundId: string } & Dated> }
+    ).activeRounds;
+    expect(tokyo.find((r) => r.roundId === 'R002')?.localDates).toEqual({
+      startedAt: '2026-12-02',
     });
   });
 });

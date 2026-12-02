@@ -6,6 +6,7 @@ Before generating revisions:
 2. Check for:
    - **Contradictions:** e.g. `C001` asks to move content/detail to an appendix while `C002` asks to expand it in Section 3. Do NOT silently pick one side. Record replies on both (`palimtex comments reply C001 --body "Conflicts with C002..." --needs-clarification --actor-kind agent --author <agent>`) and highlight any disputed passage directly.
    - **Duplicates:** Propose one shared revision linked to both comment IDs instead of duplicate patches.
+   - `palimtex status` (`conflicts.overlappingComments`) and `palimtex verify` flag overlapping open comments for you. `duplicate_comments` / `DUPLICATE_COMMENTS` means the same text over overlapping ranges, usually one comment saved twice: answer once, naming both IDs, and do not report it as a contradiction. `contradictory_comments` / `OVERLAPPING_COMMENTS` means the texts differ: read both and decide whether they really conflict.
 
 ## Step 2: Contextual Grammar & Fact-Check Pass (Even on Deterministic Edits)
 Even when an ask looks purely local or mechanical (renaming a term, updating a number, applying a single phrasing tweak):
@@ -16,7 +17,15 @@ Even when an ask looks purely local or mechanical (renaming a term, updating a n
    - Every `\ref{...}` and `\cite{...}` in the touched neighborhood still matches its statement.
 3. If something nearby needs fixing and the fix is clear and grounded, include a clean separate `Revision` in the proposal. If it is ambiguous or missing empirical evidence, anchor a comment right on that span instead of guessing.
 
-## Step 3: Prefer Inline Anchored Comments Over Detached Lists
+## Step 3: Comments That Need No Change
+When the text already does what a comment asks (or the ask rests on a misreading), propose nothing for it and do not resolve it: only a person resolves or reopens a comment or to-do. Reply with the evidence and leave the comment open for the person:
+```zsh
+palimtex comments reply C004 \
+  --body "Already done: Section 3 states the sample size (n = 48) in its first sentence. No change needed." \
+  --author claude-code --actor-kind agent
+```
+
+## Step 4: Prefer Inline Anchored Comments Over Detached Lists
 Use `palimtex comments add` with `--actor-kind agent` whenever you need human judgment on a specific passage:
 ```zsh
 palimtex comments add \

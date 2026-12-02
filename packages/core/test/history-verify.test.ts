@@ -886,3 +886,77 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
     expect(secondBuild?.proposalFingerprint).toBe(firstBuild.proposalFingerprint);
   });
 });
+
+describe('D13: verify and context for an agent', () => {
+  const human = { kind: 'human' as const, name: 'alice' };
+  const agent = { kind: 'agent' as const, name: 'codex' };
+  const rel = 'sections/methods.tex';
+
+  it('checks a draft proposal that is not recorded, and warns about duplicates and invisible characters', () => {
+    const dir = copyFixture(BASIC_PAPER, 'palimtex-ver-draft-');
+    const text = fs.readFileSync(path.join(dir, rel), 'utf8');
+    const find = 'byte-exact concatenation';
+    const from = text.indexOf(find);
+    // Two comments with the same text over nearly the same words (saved twice).
+    createComment(dir, human, {
+      body: 'Say why this matters.',
+      anchor: { relPath: rel, from, to: from + 20 },
+    });
+    createComment(dir, human, {
+      body: 'say why this matters. ',
+      anchor: { relPath: rel, from: from + 6, to: from + 24 },
+    });
+    proposeRevisions(dir, agent, {
+      revisions: [
+        {
+          sourceOps: [makeOp(text, rel, from, from + find.length, 'exact\u00a0joining', 'replace')],
+          explanation: 'Reword',
+        },
+      ],
+    });
+    const eventsBefore = fs.readFileSync(path.join(dir, 'palimtex', 'history', 'events.jsonl'));
+    const draft = {
+      revisionId: 'draft-1',
+      batchId: 'draft',
+      commentIds: [],
+      dependsOnRevisionIds: [],
+      sourceOps: [makeOp(text, rel, 0, 0, 'See \\cite{nobody2026}.\n', 'insert')],
+      assetOps: [],
+      status: 'pending' as const,
+      explanation: 'Draft',
+      citedHistoryIds: [],
+      verificationFindings: [],
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const report = verifyProject(dir, { draftRevisions: [draft] });
+    const codes = report.findings.map((f) => f.code);
+    expect(codes).toContain('MISSING_CITE_KEY');
+    expect(codes).toContain('DUPLICATE_COMMENTS');
+    expect(codes).not.toContain('OVERLAPPING_COMMENTS');
+    const invisible = report.findings.find((f) => f.code === 'INVISIBLE_CHARACTERS');
+    expect(invisible).toMatchObject({ severity: 'warning', relPath: rel });
+    expect(invisible!.details).toMatchObject({ revisionId: 'REV-001', codePoint: 'U+00A0' });
+    expect(fs.readFileSync(path.join(dir, 'palimtex', 'history', 'events.jsonl'))).toEqual(
+      eventsBefore,
+    );
+  });
+
+  it('puts the passage first in a comment context and prints the anchor once', () => {
+    const dir = copyFixture(BASIC_PAPER, 'palimtex-ctx-once-');
+    const text = fs.readFileSync(path.join(dir, rel), 'utf8');
+    const from = text.indexOf('byte-exact concatenation');
+    const comment = createComment(dir, human, {
+      body: 'Say why this matters.',
+      anchor: { relPath: rel, from, to: from + 24 },
+    });
+    const bundle = buildContextBundle(dir, { commentId: comment.commentId });
+    expect(Object.keys(bundle).slice(0, 3)).toEqual(['kind', 'dataPolicy', 'wrappedPassage']);
+    if (bundle.kind !== 'comment') throw new Error('expected a comment bundle');
+    expect(bundle.wrappedPassage).toContain('byte-exact concatenation');
+    expect(bundle.comment).not.toHaveProperty('anchor');
+    expect(bundle.comment.body).toBe('Say why this matters.');
+    expect(bundle.rebasedAnchor.current).toMatchObject({ relPath: rel, from, status: 'valid' });
+    expect(JSON.stringify(bundle).split(comment.anchor.anchorId)).toHaveLength(2);
+  });
+});

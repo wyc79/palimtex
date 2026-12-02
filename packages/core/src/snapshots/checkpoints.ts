@@ -24,7 +24,8 @@ import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { errorMessage, plural } from '../util/format.js';
 import type { RenderPdfOptions, RenderPdfResult } from '../verify/index.js';
 import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
-import { type DailyTextVersion, listDailyTextVersions, localDateKey } from './daily.js';
+import { localDateKey } from '../util/format.js';
+import { type DailyTextVersion, listDailyTextVersions } from './daily.js';
 import {
   type ProjectFileReader,
   captureSourceSnapshot,

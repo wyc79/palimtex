@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { ensureProjectIdentity } from '../project/index.js';
 import { listProjectRoots } from '../project/roots.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
-import { errorMessage } from '../util/format.js';
+import { errorMessage, localDateKey } from '../util/format.js';
 import { isContained, rootStorageKey, toPosix } from '../util/paths.js';
 import { withEventLock } from '../events/index.js';
 import {
@@ -63,12 +63,6 @@ export interface DailyTextVersionResult {
   /** `skipped`: the project file that did not download (project-relative). */
   file?: string;
   error?: string;
-}
-
-/** The local calendar day of `at` (`YYYY-MM-DD`): one daily version per document per day. */
-export function localDateKey(at: Date): string {
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
 }
 
 export function dailyVersionsDir(root: string): string {

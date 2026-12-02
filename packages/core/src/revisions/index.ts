@@ -33,7 +33,18 @@ import {
   normalizeTodoType,
   parseSuggestedTodoType,
 } from './todos.js';
-import { applyOps, rangesOverlap, rebaseOp, validateOp, type SourceOp } from '../source/ops.js';
+import {
+  applyOps,
+  findAllOccurrences,
+  makeOp,
+  offsetToLineCol,
+  rangesOverlap,
+  rebaseOp,
+  validateOp,
+  type SourceOp,
+  type SourceOpKind,
+} from '../source/ops.js';
+import { findAddedInvisibleCharacters, type InvisibleCharacterFinding } from './invisible.js';
 import { canonicalJson } from '../util/canonical-json.js';
 import { sha256 } from '../util/hash.js';
 import type {
@@ -77,6 +88,12 @@ export {
   todoTypeLabel,
   type SuggestedTodoType,
 } from './todos.js';
+
+export {
+  INVISIBLE_CHARACTERS,
+  findAddedInvisibleCharacters,
+  type InvisibleCharacterFinding,
+} from './invisible.js';
 
 export type {
   AssetOp,
@@ -172,6 +189,61 @@ export function completeRound(
   });
   const updated = readCurrentState(root).rounds.get(targetRoundId!);
   return updated!;
+}
+
+/** An active round with what it holds, as `status` lists it. */
+export interface ActiveRoundSummary extends RoundRecord {
+  /** The round new comments and proposals join when they name none (`activeRoundId`). */
+  current: boolean;
+  comments: number;
+  batches: number;
+  revisions: number;
+}
+
+/**
+ * Every round still active, oldest first, with how many comments, batches and suggestions it
+ * holds: a round started by mistake (e.g. by repeated clicks) shows as empty and can be completed.
+ */
+export function listActiveRounds(state: ProjectedState): ActiveRoundSummary[] {
+  const count = (items: Iterable<{ roundId?: string }>, roundId: string) =>
+    [...items].filter((item) => item.roundId === roundId).length;
+  const liveComments = [...state.comments.values()].filter((c) => c.status !== 'deleted');
+  return [...state.rounds.values()]
+    .filter((round) => round.status === 'active')
+    .map((round) => ({
+      ...round,
+      current: round.roundId === state.activeRoundId,
+      comments: count(liveComments, round.roundId),
+      batches: count(state.batches.values(), round.roundId),
+      revisions: count(state.revisions.values(), round.roundId),
+    }));
+}
+
+/** The round a proposal joins and why: named in it, or the active round when it names none. */
+export interface ProposalRound {
+  roundId: string;
+  name?: string;
+  status: RoundRecord['status'];
+  startedAt: string;
+  chosenBy: 'named' | 'active';
+}
+
+/**
+ * The round a proposal (or a comment) that names `roundId`, or none, joins: the named round, else
+ * the round started most recently while it is still active (`activeRoundId`), else no round, even
+ * when older rounds are still active.
+ */
+export function proposalRound(state: ProjectedState, roundId?: string): ProposalRound | null {
+  const id = roundId ?? state.activeRoundId;
+  const round = id ? state.rounds.get(id) : undefined;
+  if (!round) return null;
+  return {
+    roundId: round.roundId,
+    ...(round.name ? { name: round.name } : {}),
+    status: round.status,
+    startedAt: round.startedAt,
+    chosenBy: roundId ? 'named' : 'active',
+  };
 }
 
 export type CreateCommentAnchorInput =
@@ -718,6 +790,111 @@ export interface ProposeRevisionsInput {
   revisions: ProposeRevisionItemInput[];
 }
 
+/**
+ * A source op as an agent writes it in a proposal file. Required: `relPath`, `expectedOriginal`
+ * (the exact current text it changes, `""` for an insertion) and `replacement`. Optional:
+ * `from`/`to` (offsets in UTF-16 code units of the file's current text, i.e. JavaScript string
+ * indices, not bytes), `contextPrefix`/`contextSuffix` (text right before or after
+ * `expectedOriginal`, to pick one of several matches or to place an insertion) and `kind`
+ * (default `replace`). An op with every `SourceOp` field is taken as it is.
+ */
+export interface ProposalOpInput {
+  opId?: string;
+  relPath: string;
+  baseSha256?: string;
+  from?: number;
+  to?: number;
+  expectedOriginal: string;
+  replacement: string;
+  contextPrefix?: string;
+  contextSuffix?: string;
+  kind?: SourceOpKind;
+}
+
+/** At most this many matches are named when a text is found more than once. */
+const LISTED_MATCHES = 10;
+
+const quoted = (text: string) =>
+  JSON.stringify(text.length > 60 ? `${text.slice(0, 57)}...` : text);
+
+/**
+ * Turn a proposal op into a `SourceOp` against `text`, the file's current text (`undefined`: the
+ * file does not exist, which only an insertion creating it may target). Without offsets the op is
+ * found by `contextPrefix + expectedOriginal + contextSuffix`, which must occur exactly once; an
+ * insertion needs a context to be found by. Errors say what to add: each match's line when the
+ * text is there more than once, the text found at the offsets when it is not the original.
+ */
+export function placeProposalOp(text: string | undefined, input: ProposalOpInput): SourceOp {
+  const { relPath, expectedOriginal, replacement } = input;
+  if (
+    input.opId &&
+    input.baseSha256 &&
+    input.from !== undefined &&
+    input.to !== undefined &&
+    input.contextPrefix !== undefined &&
+    input.contextSuffix !== undefined &&
+    input.kind
+  ) {
+    return input as SourceOp;
+  }
+  const kind = input.kind ?? 'replace';
+  if (text === undefined) {
+    if (expectedOriginal === '' && (input.from ?? 0) === 0 && (input.to ?? 0) === 0) {
+      return makeOp('', relPath, 0, 0, replacement, input.kind ?? 'insert');
+    }
+    throw new ReviewError('FILE_NOT_FOUND', `Target source file not found: ${relPath}`);
+  }
+  const lineOf = (offset: number) => offsetToLineCol(text, offset).line + 1;
+  if (input.from !== undefined && input.to !== undefined) {
+    const op = makeOp(text, relPath, input.from, input.to, replacement, kind);
+    if (op.expectedOriginal !== expectedOriginal) {
+      throw new ReviewError(
+        'INVALID_SOURCE_OP',
+        `expectedOriginal is not the text at from ${input.from} to ${input.to} in ${relPath} (line ${lineOf(input.from)}), which is ${quoted(op.expectedOriginal)}. Offsets count UTF-16 code units of the file's text; leave out from and to to place the op by its text.`,
+      );
+    }
+    return op;
+  }
+  const prefix = input.contextPrefix ?? '';
+  const suffix = input.contextSuffix ?? '';
+  if (expectedOriginal === '' && prefix === '' && suffix === '') {
+    throw new ReviewError(
+      'INSERTION_NEEDS_PLACE',
+      `An insertion (expectedOriginal "") into ${relPath} needs a place: give contextPrefix (the text just before the insertion point) and/or contextSuffix (the text just after it), found together exactly once, or from = to (a UTF-16 offset).`,
+    );
+  }
+  const matches = findAllOccurrences(text, prefix + expectedOriginal + suffix);
+  if (matches.length === 1) {
+    const from = matches[0]! + prefix.length;
+    return makeOp(text, relPath, from, from + expectedOriginal.length, replacement, kind);
+  }
+  const what =
+    expectedOriginal === ''
+      ? 'The insertion point (contextPrefix + contextSuffix)'
+      : prefix || suffix
+        ? `expectedOriginal ${quoted(expectedOriginal)} with its context`
+        : `expectedOriginal ${quoted(expectedOriginal)}`;
+  if (matches.length === 0) {
+    const alone =
+      expectedOriginal !== '' && (prefix || suffix)
+        ? findAllOccurrences(text, expectedOriginal).length
+        : 0;
+    throw new ReviewError(
+      'TARGET_NOT_FOUND',
+      `${what} is not in ${relPath}${alone > 0 ? ` (expectedOriginal alone is, so check contextPrefix and contextSuffix)` : ''}. It must match the file's current text exactly, spaces and line breaks included.`,
+    );
+  }
+  const listed = matches
+    .slice(0, LISTED_MATCHES)
+    .map((at) => `line ${lineOf(at + prefix.length)} (from ${at + prefix.length})`)
+    .join(', ');
+  const more = matches.length > LISTED_MATCHES ? ', …' : '';
+  throw new ReviewError(
+    'AMBIGUOUS_TARGET',
+    `${what} appears ${matches.length} times in ${relPath}: ${listed}${more}. Add contextPrefix (the text just before it) or contextSuffix (the text just after it) so that it matches once, or give from and to (UTF-16 offsets).`,
+  );
+}
+
 export function computeProposalFingerprint(revisions: Iterable<Revision>): string | undefined {
   const fingerprintInput = [...revisions]
     .filter(isProposedRevision)
@@ -1081,13 +1258,18 @@ export function proposeRevisions(
   root: string,
   actor: EventActor,
   input: ProposeRevisionsInput,
-): { batch: RevisionBatch; revisions: Revision[] } {
-  let result: { batch: RevisionBatch; revisions: Revision[] } | undefined;
+): { batch: RevisionBatch; revisions: Revision[]; round: ProposalRound | null } {
+  let result:
+    { batch: RevisionBatch; revisions: Revision[]; round: ProposalRound | null } | undefined;
 
   transact(root, actor, (state) => {
     const at = new Date().toISOString();
     const built = buildProposedDrafts(root, actor, state, input, at);
-    result = { batch: built.batch, revisions: built.revisions };
+    result = {
+      batch: built.batch,
+      revisions: built.revisions,
+      round: proposalRound(state, input.roundId),
+    };
     return built.drafts;
   });
 
@@ -1343,6 +1525,16 @@ export function detectRevisionConflicts(revisions: Revision[]): BatchConflict[] 
   return conflicts;
 }
 
+/** Two comment texts that are the same apart from spacing, line breaks and case. */
+function sameCommentText(a: string, b: string): boolean {
+  const normal = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
+  return normal(a) === normal(b);
+}
+
+/**
+ * Pairs of open comments on overlapping text: `duplicate_comments` when their texts are the same
+ * (see `sameCommentText`), else `contradictory_comments`.
+ */
 export function detectOverlappingComments(comments: Comment[]): BatchConflict[] {
   const active = comments.filter(
     (c) =>
@@ -1367,12 +1559,15 @@ export function detectOverlappingComments(comments: Comment[]): BatchConflict[] 
         bc.to !== undefined &&
         rangesOverlap(ac.from, ac.to, bc.from, bc.to)
       ) {
+        const duplicate = sameCommentText(a.body, b.body);
         conflicts.push({
-          kind: 'contradictory_comments',
+          kind: duplicate ? 'duplicate_comments' : 'contradictory_comments',
           relPath: ac.relPath,
           revisionIds: [...new Set([...a.linkedRevisionIds, ...b.linkedRevisionIds])],
           commentIds: [a.commentId, b.commentId],
-          message: `Overlapping comments ${a.commentId} and ${b.commentId} on ${ac.relPath}`,
+          message: duplicate
+            ? `Comments ${a.commentId} and ${b.commentId} on ${ac.relPath} have the same text over overlapping ranges: the same comment saved twice, one answer covers both`
+            : `Overlapping comments ${a.commentId} and ${b.commentId} on ${ac.relPath}`,
         });
       }
     }
@@ -1460,21 +1655,70 @@ export function getDependencyGroup(state: ProjectedState, revisionId: string): R
   return ordered;
 }
 
+/** A draft revision as a dry run returns it: each op with its 1-based line in the file. */
+export type DraftRevision = Omit<Revision, 'sourceOps'> & {
+  sourceOps: Array<SourceOp & { line?: number }>;
+};
+
+/** What a proposal would record, checked as `proposeRevisions` checks it. */
+export interface ProposalPreview {
+  ok: true;
+  /** Always false: no events, no IDs, no files. */
+  recorded: false;
+  revisionCount: number;
+  /** The round it would join, and why; null: none. */
+  round: ProposalRound | null;
+  /** The revisions as they would be recorded, named `draft-1`, `draft-2`, … (batch `draft`). */
+  revisions: DraftRevision[];
+  /** Overlaps of the draft with active suggestions or with itself. */
+  conflicts: BatchConflict[];
+  /** Invisible characters the draft would add. */
+  warnings: InvisibleCharacterFinding[];
+}
+
 /**
- * Dry-run validation for a proposed batch against current state and disk files without writing events.
+ * Dry run of a proposal: every check `proposeRevisions` makes (comments, round, dependencies,
+ * ops against the files, notes agents may not add), then what it would record with its round,
+ * its overlaps with suggestions already pending and the invisible characters it adds. Writes
+ * nothing and allocates no ID.
  */
 export function validateProposalInputs(
   root: string,
   actor: EventActor,
   input: ProposeRevisionsInput,
-): { ok: true; revisionCount: number; conflicts: BatchConflict[] } {
+): ProposalPreview {
   const state = readCurrentState(root);
   const built = buildProposedDrafts(root, actor, state, input, new Date().toISOString());
-  const conflicts = detectRevisionConflicts([...state.revisions.values(), ...built.revisions]);
+  const draftIds = new Map(built.revisions.map((rev, i) => [rev.revisionId, `draft-${i + 1}`]));
+  const texts = new Map<string, string | undefined>();
+  const textOf = (relPath: string) => {
+    if (!texts.has(relPath)) {
+      const abs = resolveInsideRoot(root, relPath);
+      texts.set(relPath, fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined);
+    }
+    return texts.get(relPath);
+  };
+  const revisions: DraftRevision[] = built.revisions.map((rev) => ({
+    ...rev,
+    revisionId: draftIds.get(rev.revisionId)!,
+    batchId: 'draft',
+    dependsOnRevisionIds: rev.dependsOnRevisionIds.map((id) => draftIds.get(id) ?? id),
+    sourceOps: rev.sourceOps.map((op) => {
+      const text = textOf(op.relPath);
+      return text === undefined ? op : { ...op, line: offsetToLineCol(text, op.from).line + 1 };
+    }),
+  }));
+  const drafts = new Set(draftIds.values());
   return {
     ok: true,
-    revisionCount: built.revisions.length,
-    conflicts,
+    recorded: false,
+    revisionCount: revisions.length,
+    round: proposalRound(state, input.roundId),
+    revisions,
+    conflicts: detectRevisionConflicts([...state.revisions.values(), ...revisions]).filter(
+      (conflict) => conflict.revisionIds.some((id) => drafts.has(id)),
+    ),
+    warnings: findAddedInvisibleCharacters(revisions, textOf),
   };
 }
 
