@@ -347,7 +347,10 @@
           check(profiles().length === 2, `profiles: ${profiles().length}`);
           const [, journal] = profiles();
           check(control(journal, 'Name').value === 'Journal-C', control(journal, 'Name').value);
-          check(!control(journal, 'One .tex').checked, 'one .tex should be off');
+          check(
+            control(journal, '.tex files').value === 'apart',
+            control(journal, '.tex files').value,
+          );
           check(
             control(journal, 'Bibliography').value === 'bib',
             control(journal, 'Bibliography').value,
@@ -373,9 +376,7 @@
           check(sent[1].figures.types.join('|') === 'TIF|eps|pdf', JSON.stringify(sent[1].figures));
           change(control(journal, 'Minimum dpi'), '300');
           check(lastProfiles()[1].figures.minDpi === 300, JSON.stringify(lastProfiles()[1]));
-          const one = control(journal, 'One .tex');
-          one.checked = true;
-          one.dispatchEvent(new Event('change'));
+          change(control(journal, '.tex files'), 'one');
           check(lastProfiles()[1].singleTex === true, 'single .tex not sent');
           change(control(journal, 'Bibliography'), 'keep');
           change(control(journal, 'Colour'), 'rgb');

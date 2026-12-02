@@ -383,11 +383,6 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         });
         return input;
       };
-      const single = el('input', { type: 'checkbox', checked: profile.singleTex });
-      single.addEventListener('change', () => {
-        profile.singleTex = single.checked;
-        save();
-      });
       const dpi = el('input', {
         type: 'number',
         min: '0',
@@ -416,7 +411,21 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
           text(profile.name, (value) => (profile.name = value)),
           'Names the folder: submission/<name>-<date>/',
         ),
-        toggle('One .tex', single, '\\input and \\include put into one file.'),
+        field(
+          '.tex files',
+          select(
+            [
+              ['one', 'One .tex (\\input and \\include put in)'],
+              ['apart', 'As in the project'],
+            ],
+            profile.singleTex ? 'one' : 'apart',
+            '.tex files',
+            (value) => {
+              profile.singleTex = value === 'one';
+              save();
+            },
+          ),
+        ),
         field(
           'Bibliography',
           select(BIBLIOGRAPHY_OPTIONS, profile.bibliography, 'Bibliography', (value) => {
