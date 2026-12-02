@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  type PdfCheckpoint,
   type PdfHistoryBuild,
   type PdfVersionStatus,
+  checkpointRows,
   describePdfVersionStatus,
   groupPdfBuildHistory,
   textVersionRows,
@@ -152,6 +154,60 @@ describe('daily text versions in History (text versions A1)', () => {
         'Viewing the text version of 2026-11-20, rebuilt 2026-11-29 08:05 UTC. The latest PDF is unchanged.',
       action: 'openLatest',
     });
+  });
+});
+
+describe('checkpoints in History (text versions A2)', () => {
+  const checkpoint = (overrides: Partial<PdfCheckpoint> & { checkpointId: string }) =>
+    ({
+      name: 'A checkpoint',
+      kind: 'manual',
+      createdAt: new Date(2026, 10, 30, 9, 0).toISOString(),
+      snapshotId: `SRC-${'a'.repeat(64)}`,
+      pdf: 'ready',
+      buildId: 'BLD-0001',
+      ...overrides,
+    }) as PdfCheckpoint;
+
+  it('lists checkpoints newest first with their day, an Automatic badge and what their PDF is', () => {
+    const rows = checkpointRows(
+      [
+        checkpoint({ checkpointId: 'CKP-001', name: 'Sent out' }),
+        checkpoint({
+          checkpointId: 'CKP-003',
+          name: 'Automatic: as left on 2026-11-20 (back after 10 days)',
+          kind: 'automatic',
+          createdAt: new Date(2026, 11, 1, 8, 0).toISOString(),
+          pdf: 'pending',
+          buildId: undefined,
+        }),
+        checkpoint({
+          checkpointId: 'CKP-002',
+          name: 'Broken',
+          note: 'Before the big move',
+          createdAt: new Date(2026, 10, 30, 18, 0).toISOString(),
+          pdf: 'failed',
+          buildId: undefined,
+        }),
+      ],
+      new Date(2026, 11, 1, 12, 0),
+    );
+    expect(
+      rows.map((row) => [row.checkpointId, row.dayLabel, row.badges, row.pdfLabel, row.openable]),
+    ).toEqual([
+      ['CKP-003', 'Today', ['Automatic'], 'Building its PDF…', false],
+      ['CKP-002', 'Yesterday', [], 'Its PDF could not be built', false],
+      ['CKP-001', 'Yesterday', [], '', true],
+    ]);
+    expect(rows[1]!.title).toBe('Broken\nBefore the big move');
+  });
+
+  it("marks a build that is a checkpoint's PDF", () => {
+    const [group] = groupPdfBuildHistory(
+      [build({ buildId: 'BLD-0005', protectedBy: ['checkpoint', 'recent_retention'] })],
+      '2026-11-30T23:00:00.000Z',
+    );
+    expect(group!.rows[0]).toMatchObject({ badges: ['Archived', 'Checkpoint'], checkpoint: true });
   });
 });
 

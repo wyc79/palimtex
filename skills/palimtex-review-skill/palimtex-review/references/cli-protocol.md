@@ -37,10 +37,14 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
   - Builds of identical sources count as one version, and only the newest copy is kept.
 - **Text versions (earlier states of a document):**
   - `palimtex status` and `palimtex render` also store the day's text version of each document (its text and figures, one per day, only when they changed); the output says which (`dailyTextVersions`, `dailyTextVersion`).
-  - `palimtex versions list [--root <tex>]` lists each document's daily versions and build snapshots with day, snapshot ID, size and the figures that changed.
-  - `palimtex render --from-version <YYYY-MM-DD | SRC-id> [--root <tex>]` compiles a stored version as an Original PDF. It is recorded with `rebuiltFrom` and never replaces the latest PDF; files the version did not store are taken from the project and listed in `version.currentFilesUsed`.
+  - `palimtex versions list [--root <tex>]` lists each document's daily versions, build snapshots and checkpoints with day, snapshot ID, size and the figures that changed.
+  - `palimtex render --from-version <YYYY-MM-DD | CKP-id | checkpoint name | SRC-id> [--root <tex>]` compiles a stored version as an Original PDF. It is recorded with `rebuiltFrom` and never replaces the latest PDF; files the version did not store are taken from the project and listed in `version.currentFilesUsed`.
   - `palimtex pdf archive configure --text-days <n>` sets how many days daily versions are kept (default 365).
   - `palimtex render --mode redline --against <YYYY-MM-DD | SRC-id | BLD-… | folder | file.tex | git:<ref>> [--root <tex>]` marks every change in the current Original text since that earlier version, one document per run (run it again with `--root` for the supplement). A folder is matched by the document's relative path, then its file name; `git:<ref>` is only read, in a git repository. The render folder gets `<base>_redline_vs_<label>.pdf` (`data.renderedCopyPath`) and the build records `against`. BibTeX reference lists are compared too (added and removed references marked); when they cannot be (biblatex, or a side without its `.bib`), `warningsSummary` says so.
+- **Checkpoints (named versions kept until deleted):**
+  - `palimtex checkpoint add "<name>" [--note "..."] [--from-build BLD-…] --actor-kind agent --author <agent>` keeps every document's text, figures and Original PDF (`--from-build`: that Original build's text and PDF, pinned). PDFs no kept build already holds are compiled before it returns (`pdfs`). Add one before a large change when the author wants a way back.
+  - `palimtex checkpoint list [--root <tex>]` lists them with each document's `pdf` (`ready`, `pending`, `failed`). Renaming, Keep and deleting are the author's: agents get `CHECKPOINT_HUMAN_ONLY`.
+  - The first command after the author was away (no new text version for `checkpoints.automaticAfterDays`, default 7) saves the text as left as an automatic checkpoint and says so on stderr; stdout stays one envelope. Its PDF is built by the next `render`, which then lists `checkpointPdfs`.
 - **History & Progressive Context:**
   - `palimtex history search "<query>"` (includes rejected revisions by default; pass `--no-rejected` to exclude them)
   - `palimtex history get <id>`

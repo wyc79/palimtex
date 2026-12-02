@@ -11,13 +11,13 @@ Does not own the lists of comments, to-dos and suggestions (the review sidebar, 
 
 ## What is where
 
-- `src/webview.ts`: browser entry bundled as the PDF View; renders pages with PDF.js and a text layer (full width: no lists beside them), mode toolbar, selection popover (with the To-do switch), page right-click menu (Add To-do ▸, Make To-do on a pin, PalimTeX Settings…), comment/highlight/revision pins (hover preview; click reveals the card in the sidebar, double-click edits it there), to-do pins, version history (with the document's daily text versions and Rebuild this version; Redline against this version on versions and Original or Proposed builds), zoom, reader mode; `mountPdfWebview`
+- `src/webview.ts`: browser entry bundled as the PDF View; renders pages with PDF.js and a text layer (full width: no lists beside them), mode toolbar, selection popover (with the To-do switch), page right-click menu (Add To-do ▸, Make To-do on a pin, PalimTeX Settings…), comment/highlight/revision pins (hover preview; click reveals the card in the sidebar, double-click edits it there), to-do pins, version history (with the document's checkpoints and daily text versions, Rebuild this version and Save as checkpoint; Redline against this version on versions and Original or Proposed builds), zoom, reader mode; `mountPdfWebview`
 - `src/index.ts`: package entry re-exporting every module below except the browser entry
-- `src/protocol.ts`: host/webview message and view-model types (pins only, a pin's to-do marker and suggested type, `pdf.revealCard`); `PdfHostToWebviewMessage`, `PdfWebviewToHostMessage`, `PdfOverlayPin`, `PdfMode`, `PdfHistoryBuild`, `PdfVersionStatus`, `BulkReviewAction`
+- `src/protocol.ts`: host/webview message and view-model types (pins only, a pin's to-do marker and suggested type, `pdf.revealCard`); `PdfHostToWebviewMessage`, `PdfWebviewToHostMessage`, `PdfOverlayPin`, `PdfMode`, `PdfHistoryBuild`, `PdfCheckpoint`, `PdfVersionStatus`, `BulkReviewAction`
 - `src/transport.ts`: thin message transport for VS Code webviews and browser tests; `createHostTransport`
 - `src/selection.ts`: PDF-point/viewport geometry and selections (column-aware text, mid-line ranges, region boxes, nearby text, right-click target, quote-narrowed boxes); `extractSelectedPdfRegion`, `computePdfTextRangeFromPoints`, `clampRegionRect`, `findNearbyPdfText`, `pickRightClickSelection`, `narrowRectsToQuote`
 - `src/overlays.ts`: overlay pins by page and a pin's hover preview (author and first line); `groupOverlaysByPage`, `pinPreview`
-- `src/version-history.ts`: build history grouped by date (rebuilt versions and Redlines against an earlier version marked, which builds can be compared with), daily text versions by local day, and the one version banner; `groupPdfBuildHistory`, `textVersionRows`, `describePdfVersionStatus`
+- `src/version-history.ts`: build history grouped by date (rebuilt versions, checkpoint PDFs and Redlines against an earlier version marked, which builds can be compared with), checkpoints and daily text versions by local day, and the one version banner; `groupPdfBuildHistory`, `checkpointRows`, `textVersionRows`, `describePdfVersionStatus`
 - `src/zoom.ts`: zoom limits and step, wheel, fit and scroll-target math; `clampZoom`, `stepZoom`, `wheelZoom`, `fitZoom`, `zoomScrollTarget`
 - `src/scroll-anchor.ts`: reading position as page plus offset, kept across reloads and zoom (P4); `captureScrollAnchor`, `scrollTopForAnchor`
 - `src/styles.css`: PDF View styles on VS Code theme variables
@@ -28,7 +28,7 @@ Does not own the lists of comments, to-dos and suggestions (the review sidebar, 
 - `test/selection-context.test.ts`: comment targets for figures and right-clicks (P12, P13)
 - `test/scroll-anchor.test.ts`: reading position across reloads and zoom (P4)
 - `test/zoom.test.ts`: PDF View zoom (#12)
-- `test/version-history.test.ts`: version history grouping and banners, daily text versions, rebuilt versions, Redline against an earlier version
+- `test/version-history.test.ts`: version history grouping and banners, daily text versions, rebuilt versions, checkpoints, Redline against an earlier version
 
 ## Depends on / used by
 

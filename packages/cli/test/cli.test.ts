@@ -11,11 +11,14 @@ import {
   captureSourceSnapshot,
   createComment,
   initProject,
+  listDailyTextVersions,
   makeOp,
   proposeRevisions,
   publishPdfBuild,
+  recordDailyTextVersions,
   renderPdf,
   resolveComment,
+  setProjectRoots,
   sha256,
 } from '@palimtex/core';
 
@@ -1096,6 +1099,240 @@ describe('text versions (A1)', () => {
     });
     expect(
       runCli(['--project', dir, 'pdf', 'archive', 'configure', '--text-days', '-1']).status,
+    ).toBe(2);
+  });
+});
+
+describe('checkpoints (text versions A2)', () => {
+  const MAIN = 'src/article.tex';
+  const SUPP = 'src/supplement.tex';
+  const twoDocProject = (prefix: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    tempDirs.push(dir);
+    fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+    initProject(dir, { rootTex: MAIN });
+    setProjectRoots(dir, [
+      { path: MAIN, role: 'main' },
+      { path: SUPP, role: 'supplement' },
+    ]);
+    return dir;
+  };
+  type Doc = { rootTex: string; snapshotId: string; buildId?: string; pdf: string };
+  type Checkpoint = { checkpointId: string; name: string; kind: string; documents: Doc[] };
+  const listed = (dir: string) =>
+    (runCli(['--project', dir, 'checkpoint', 'list']).json.data as { checkpoints: Checkpoint[] })
+      .checkpoints;
+
+  it('checkpoint add keeps every document with its Original PDF; list, rename, keep, delete', () => {
+    const dir = twoDocProject('palimtex-checkpoints-cli-');
+    const added = runCli([
+      '--project',
+      dir,
+      'checkpoint',
+      'add',
+      'Sent to co-authors',
+      '--note',
+      'Round one',
+    ]);
+    expect(added.status).toBe(0);
+    const { checkpoint, pdfs } = added.json.data as {
+      checkpoint: Checkpoint & { note: string };
+      pdfs: Array<{ rootTex: string; buildId?: string }>;
+    };
+    expect(checkpoint).toMatchObject({
+      checkpointId: 'CKP-001',
+      name: 'Sent to co-authors',
+      note: 'Round one',
+      kind: 'manual',
+    });
+    // Built at once (an explicit command), each from the checkpoint's own version.
+    expect(checkpoint.documents.map((doc) => [doc.rootTex, doc.pdf])).toEqual([
+      [MAIN, 'ready'],
+      [SUPP, 'ready'],
+    ]);
+    expect(pdfs.map((item) => [item.rootTex, Boolean(item.buildId)])).toEqual([
+      [MAIN, true],
+      [SUPP, true],
+    ]);
+    const suppDoc = checkpoint.documents[1]!;
+    const info = runCli(['--project', dir, 'pdf', 'info', suppDoc.buildId!]);
+    expect(info.json.data).toMatchObject({
+      build: { buildType: 'canonical', rebuiltFrom: { snapshotId: suppDoc.snapshotId } },
+      protectionReasons: expect.arrayContaining([
+        { kind: 'checkpoint', relationshipId: 'CKP-001' },
+      ]),
+    });
+
+    const versions = runCli(['--project', dir, 'versions', 'list', '--root', SUPP]);
+    expect(
+      (versions.json.data as { documents: Array<{ checkpoints: unknown[] }> }).documents[0]!
+        .checkpoints,
+    ).toEqual([
+      expect.objectContaining({ checkpointId: 'CKP-001', pdf: 'ready', buildId: suppDoc.buildId }),
+    ]);
+    // A checkpoint is a stored version: render --from-version takes its name or ID.
+    const rebuilt = runCli([
+      '--project',
+      dir,
+      'render',
+      '--from-version',
+      'Sent to co-authors',
+      '--root',
+      SUPP,
+    ]);
+    expect(rebuilt.json.data).toMatchObject({
+      ok: true,
+      version: { snapshotId: suppDoc.snapshotId },
+    });
+
+    // Agents may add one, but renaming, keeping and deleting are for people.
+    const byAgent = runCli([
+      '--project',
+      dir,
+      'checkpoint',
+      'add',
+      'Before the agent edits',
+      '--actor-kind',
+      'agent',
+      '--author',
+      'helper-agent',
+    ]);
+    expect(byAgent.status).toBe(0);
+    for (const args of [
+      ['delete', 'CKP-002'],
+      ['rename', 'CKP-002', 'Renamed'],
+      ['keep', 'CKP-002'],
+    ]) {
+      const refused = runCli(['--project', dir, 'checkpoint', ...args, '--actor-kind', 'agent']);
+      expect(refused.status).toBe(2);
+      expect(refused.json).toMatchObject({ ok: false, error: { code: 'CHECKPOINT_HUMAN_ONLY' } });
+    }
+    expect(
+      runCli(['--project', dir, 'checkpoint', 'add', 'Sent to co-authors']).json,
+    ).toMatchObject({ ok: false, error: { code: 'CHECKPOINT_NAME_TAKEN' } });
+    expect(
+      runCli(['--project', dir, 'checkpoint', 'rename', 'CKP-002', 'Checked by me']).json.data,
+    ).toMatchObject({ name: 'Checked by me' });
+    expect(runCli(['--project', dir, 'checkpoint', 'keep', 'Checked by me']).status).toBe(0);
+    expect(runCli(['--project', dir, 'checkpoint', 'delete', 'Checked by me']).status).toBe(0);
+    expect(listed(dir).map((item) => item.checkpointId)).toEqual(['CKP-001']);
+  }, 300_000);
+
+  it('checkpoint add --from-build keeps that build and pins it; only Original builds', () => {
+    const dir = twoDocProject('palimtex-checkpoints-from-build-');
+    const original = runCli(['--project', dir, 'render', '--mode', 'canonical', '--root', SUPP]);
+    const buildId = (original.json.data as { buildId: string }).buildId;
+    fs.appendFileSync(path.join(dir, SUPP), '\n% edited after the build\n');
+    const saved = runCli([
+      '--project',
+      dir,
+      'checkpoint',
+      'add',
+      'As built',
+      '--from-build',
+      buildId,
+    ]);
+    expect(saved.status).toBe(0);
+    expect(saved.json.data).toMatchObject({
+      checkpoint: {
+        fromBuildId: buildId,
+        documents: [{ rootTex: SUPP, buildId, pdf: 'ready' }],
+      },
+      pdfs: [],
+    });
+    expect(runCli(['--project', dir, 'pdf', 'info', buildId]).json.data).toMatchObject({
+      build: { pinned: true },
+    });
+    const proposed = runCli(['--project', dir, 'render', '--mode', 'proposed', '--root', SUPP]);
+    const refused = runCli([
+      '--project',
+      dir,
+      'checkpoint',
+      'add',
+      'Proposed one',
+      '--from-build',
+      (proposed.json.data as { buildId: string }).buildId,
+    ]);
+    expect(refused.json).toMatchObject({
+      ok: false,
+      error: { code: 'CHECKPOINT_BUILD_NOT_ORIGINAL' },
+    });
+  }, 300_000);
+
+  it('the first command after days away saves the text as left, says so, and builds no PDF', () => {
+    const dir = twoDocProject('palimtex-checkpoints-away-');
+    const away = new Date();
+    away.setDate(away.getDate() - 10);
+    recordDailyTextVersions(dir, { now: away });
+    const [left] = listDailyTextVersions(dir, SUPP);
+    // Edited in another editor while PalimTeX was not looking.
+    fs.appendFileSync(path.join(dir, SUPP), '\n% edited elsewhere\n');
+
+    const first = spawnSync(process.execPath, [CLI_BIN, '--project', dir, 'status'], {
+      encoding: 'utf8',
+    });
+    expect(first.status).toBe(0);
+    expect(first.stderr).toContain(
+      `PalimTeX saved your text as you left it on ${left!.date} as the checkpoint “Automatic: as left on ${left!.date} (back after 10 days)”. The text has changed since then (edited outside PalimTeX).`,
+    );
+    const status = JSON.parse(first.stdout) as {
+      data: { dailyTextVersions: Array<{ rootTex: string; outcome: string }> };
+    };
+    // Taken before today's version (which holds the edit).
+    expect(status.data.dailyTextVersions.find((v) => v.rootTex === SUPP)!.outcome).toBe('created');
+    const [automatic] = listed(dir);
+    expect(automatic).toMatchObject({ kind: 'automatic', checkpointId: 'CKP-001' });
+    expect(automatic!.documents.find((doc) => doc.rootTex === SUPP)).toMatchObject({
+      snapshotId: left!.snapshotId,
+      pdf: 'pending',
+    });
+    // An ordinary command never waits for a compile.
+    expect(runCli(['--project', dir, 'pdf', 'history']).json.data).toEqual({ builds: [] });
+
+    // Once per absence: the next command says nothing.
+    const second = spawnSync(process.execPath, [CLI_BIN, '--project', dir, 'checkpoint', 'list'], {
+      encoding: 'utf8',
+    });
+    expect(second.stderr).not.toContain('PalimTeX saved your text');
+    expect(listed(dir)).toHaveLength(1);
+
+    // The next render fills the pending PDFs, each from the version as left.
+    const rendered = runCli(['--project', dir, 'render', '--mode', 'canonical', '--root', SUPP]);
+    expect(rendered.status).toBe(0);
+    expect(
+      (
+        rendered.json.data as { checkpointPdfs: Array<{ rootTex: string; buildId?: string }> }
+      ).checkpointPdfs.map((item) => [item.rootTex, Boolean(item.buildId)]),
+    ).toEqual([
+      [MAIN, true],
+      [SUPP, true],
+    ]);
+    expect(listed(dir)[0]!.documents.map((doc) => doc.pdf)).toEqual(['ready', 'ready']);
+  }, 300_000);
+
+  it('checkpoint configure sets the automatic checkpoint; 0 days turns it off', () => {
+    const dir = twoDocProject('palimtex-checkpoints-configure-');
+    const configured = runCli([
+      '--project',
+      dir,
+      'checkpoint',
+      'configure',
+      '--automatic-after-days',
+      '0',
+      '--automatic-keep',
+      '5',
+    ]);
+    expect(configured.json.data).toEqual({ automaticAfterDays: 0, automaticKept: 5 });
+    const away = new Date();
+    away.setDate(away.getDate() - 30);
+    recordDailyTextVersions(dir, { now: away });
+    const status = spawnSync(process.execPath, [CLI_BIN, '--project', dir, 'status'], {
+      encoding: 'utf8',
+    });
+    expect(status.stderr).not.toContain('PalimTeX saved your text');
+    expect(listed(dir)).toEqual([]);
+    expect(
+      runCli(['--project', dir, 'checkpoint', 'configure', '--automatic-keep', '0']).status,
     ).toBe(2);
   });
 });

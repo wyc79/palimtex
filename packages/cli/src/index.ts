@@ -107,6 +107,22 @@ import {
   resolveTextVersion,
   resolveRedlineAgainst,
   type RedlineAgainst,
+  CheckpointError,
+  type EventActor,
+  type RenderPdfResult,
+  addCheckpoint,
+  buildCheckpointPdfs,
+  checkpointFromBuild,
+  deleteCheckpoint,
+  describeAutomaticCheckpoint,
+  getCheckpoint,
+  hasProjectConfig,
+  keepCheckpoint,
+  listCheckpoints,
+  renameCheckpoint,
+  takeAutomaticCheckpoint,
+  textChangedSince,
+  updateCheckpointSettings,
 } from '@palimtex/core';
 
 class CliError extends Error {
@@ -302,7 +318,8 @@ function mapError(err: unknown): { code: string; message: string; exitCode: Exit
     err instanceof LockError ||
     err instanceof EventLogError ||
     err instanceof BuildCopyError ||
-    err instanceof TextVersionError
+    err instanceof TextVersionError ||
+    err instanceof CheckpointError
   ) {
     return { code: err.code, message: err.message, exitCode: err.exitCode };
   }
@@ -353,6 +370,28 @@ export function createProgram(): Command {
       process.exitCode = mapped.exitCode;
     }
   };
+
+  // Back after days away: before the command changes anything, the text as the author left it
+  // is saved as an automatic checkpoint (only in a set-up project). Said on stderr, so stdout
+  // stays one JSON envelope; its PDF is built by the next render, never here.
+  program.hook('preAction', () => {
+    const start = path.resolve((program.opts().project as string | undefined) ?? process.cwd());
+    const root = findProjectRoot(start);
+    if (!root || !hasProjectConfig(root)) return;
+    try {
+      const taken = takeAutomaticCheckpoint(root);
+      if (!taken) return;
+      let changed: boolean | undefined;
+      try {
+        changed = textChangedSince(root, taken.checkpoint.documents);
+      } catch {
+        changed = undefined;
+      }
+      process.stderr.write(`${describeAutomaticCheckpoint(taken.checkpoint, changed)}\n`);
+    } catch {
+      // Never stops the command it runs before.
+    }
+  });
 
   // 1. init
   program
@@ -1394,7 +1433,7 @@ export function createProgram(): Command {
     )
     .option(
       '--from-version <dayOrId>',
-      'Rebuild a stored text version (a day YYYY-MM-DD or a snapshot ID, see "versions list") as an Original PDF',
+      'Rebuild a stored text version (a day YYYY-MM-DD, a checkpoint ID or name, or a snapshot ID; see "versions list") as an Original PDF',
     )
     .option(
       '--against <earlier>',
@@ -1414,7 +1453,7 @@ export function createProgram(): Command {
         },
         command: Command,
       ) =>
-        runAction(() => {
+        runAsyncAction(async () => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
           // The document's text version for today, when it changed (taken before the build).
           let document: string | undefined;
@@ -1490,24 +1529,144 @@ export function createProgram(): Command {
             ...(storedVersion ? { fromVersion: storedVersion } : {}),
             ...(against ? { against } : {}),
           });
-          return { ...result, ...(dailyTextVersion ? { dailyTextVersion } : {}) };
+          // Checkpoint PDFs still to be built (e.g. an automatic checkpoint's) are built now,
+          // while a compile is expected anyway.
+          const checkpointPdfs =
+            result.ok && opts.archive
+              ? await buildCheckpointPdfs(root, (options) =>
+                  renderPdf(root, {
+                    ...options,
+                    engine: opts.engine as 'auto' | LatexEngine,
+                  }),
+                )
+              : [];
+          return {
+            ...result,
+            ...(dailyTextVersion ? { dailyTextVersion } : {}),
+            ...(checkpointPdfs.length > 0 ? { checkpointPdfs } : {}),
+          };
         }),
     );
 
   // 12b. versions
   const versionsCmd = program
     .command('versions')
-    .description('Stored text versions: daily versions and build snapshots');
+    .description('Stored text versions: daily versions, build snapshots and checkpoints');
   versionsCmd
     .command('list')
     .description(
-      "List each document's daily text versions and build snapshots (day, snapshot ID, size, changed figures)",
+      "List each document's daily text versions, build snapshots and checkpoints (day, snapshot ID, size, changed figures)",
     )
     .option('--root <relPath>', 'Only this root TeX file (project-relative)')
     .action((opts: { root?: string }) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         return listTextVersions(root, opts.root ? { rootTex: opts.root } : {});
+      }),
+    );
+
+  // 12c. checkpoint
+  const checkpointCmd = program
+    .command('checkpoint')
+    .description(
+      "Named checkpoints: every document's text, figures and Original PDF, kept until deleted",
+    );
+  const actorOf = (opts: { actorKind: string; author: string }): EventActor => {
+    if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
+      throw new CliError('INVALID_ACTOR', `Invalid --actor-kind: ${opts.actorKind}`);
+    }
+    return { kind: opts.actorKind, name: opts.author };
+  };
+  checkpointCmd
+    .command('add <name>')
+    .description(
+      'Save every document as it is now (or a past Original build) as a checkpoint; builds its PDFs now',
+    )
+    .option('--note <text>', 'A note kept with the checkpoint')
+    .option('--from-build <buildId>', 'Save this Original build (its text and PDF; pins it)')
+    .option('--author <name>', 'Actor name', 'human')
+    .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
+    .action(
+      (
+        name: string,
+        opts: { note?: string; fromBuild?: string; author: string; actorKind: string },
+      ) =>
+        runAsyncAction(async () => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          const actor = actorOf(opts);
+          const added = opts.fromBuild
+            ? checkpointFromBuild(root, actor, { buildId: opts.fromBuild, name, note: opts.note })
+            : addCheckpoint(root, actor, { name, note: opts.note });
+          // An explicit command: the PDFs no kept build already holds are built now.
+          const pdfs = await buildCheckpointPdfs(
+            root,
+            (options): RenderPdfResult => renderPdf(root, options),
+            { checkpointId: added.checkpointId },
+          );
+          return { checkpoint: getCheckpoint(root, added.checkpointId), pdfs };
+        }),
+    );
+  checkpointCmd
+    .command('list')
+    .description('List checkpoints, newest first, with each document and its PDF')
+    .option('--root <relPath>', 'Only checkpoints holding this root TeX file')
+    .action((opts: { root?: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return { checkpoints: listCheckpoints(root, opts.root ? { rootTex: opts.root } : {}) };
+      }),
+    );
+  checkpointCmd
+    .command('rename <id> <name>')
+    .description('Rename a checkpoint (people only); an automatic one becomes yours')
+    .option('--author <name>', 'Actor name', 'human')
+    .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
+    .action((id: string, name: string, opts: { author: string; actorKind: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return renameCheckpoint(root, actorOf(opts), id, name);
+      }),
+    );
+  checkpointCmd
+    .command('keep <id>')
+    .description('Keep an automatic checkpoint (people only): never removed automatically')
+    .option('--author <name>', 'Actor name', 'human')
+    .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
+    .action((id: string, opts: { author: string; actorKind: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return keepCheckpoint(root, actorOf(opts), id);
+      }),
+    );
+  checkpointCmd
+    .command('delete <id>')
+    .description(
+      'Delete a checkpoint (people only); what nothing else uses goes at the next cleanup',
+    )
+    .option('--author <name>', 'Actor name', 'human')
+    .option('--actor-kind <kind>', 'Actor kind: human | agent', 'human')
+    .action((id: string, opts: { author: string; actorKind: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return deleteCheckpoint(root, actorOf(opts), id);
+      }),
+    );
+  checkpointCmd
+    .command('configure')
+    .description('Set the automatic checkpoint taken when you come back after days away')
+    .option('--automatic-after-days <count>', 'Days away before one is taken (0: never)')
+    .option('--automatic-keep <count>', 'Automatic checkpoints kept (1 or more)')
+    .action((opts: { automaticAfterDays?: string; automaticKeep?: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const count = (value: string | undefined) =>
+          value === undefined ? undefined : Number(value);
+        return updateCheckpointSettings(root, {
+          ...(opts.automaticAfterDays !== undefined
+            ? { automaticAfterDays: count(opts.automaticAfterDays) }
+            : {}),
+          ...(opts.automaticKeep !== undefined ? { automaticKept: count(opts.automaticKeep) } : {}),
+        });
       }),
     );
 

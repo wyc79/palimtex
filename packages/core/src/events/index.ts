@@ -8,6 +8,7 @@ import {
 } from '../anchors/index.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import type { PdfBuildRecord, PdfBuildReservation, PdfBuildStream } from '../pdf/builds.js';
+import type { CheckpointRecord } from '../snapshots/checkpoints.js';
 import type {
   Comment,
   CommentReply,
@@ -52,7 +53,12 @@ export type EventType =
   | 'pdf.build_artifacts_removed'
   | 'pdf.build_artifacts_restored'
   | 'pdf.build_protection_released'
-  | 'pdf.artifacts_relocated';
+  | 'pdf.artifacts_relocated'
+  | 'checkpoint.created'
+  | 'checkpoint.renamed'
+  | 'checkpoint.kept'
+  | 'checkpoint.deleted'
+  | 'checkpoint.pdf_recorded';
 
 export interface EventActor {
   kind: 'human' | 'agent' | 'system';
@@ -117,7 +123,8 @@ export interface RoundRecord {
   gitCommit?: string;
 }
 
-export type IdKind = 'round' | 'comment' | 'revision' | 'batch' | 'anchor' | 'session' | 'build';
+export type IdKind =
+  'round' | 'comment' | 'revision' | 'batch' | 'anchor' | 'session' | 'build' | 'checkpoint';
 
 export interface ProjectedCounters {
   round: number;
@@ -127,6 +134,7 @@ export interface ProjectedCounters {
   anchor: number;
   session: number;
   build: number;
+  checkpoint: number;
 }
 
 export interface ProjectedState {
@@ -143,6 +151,8 @@ export interface ProjectedState {
   pdfBuilds: Map<string, PdfBuildRecord>;
   pdfBuildReservations: Map<string, PdfBuildReservation>;
   pdfBuildStreams: Map<string, PdfBuildStream>;
+  /** Named checkpoints, deleted ones included (`deletedAt`). */
+  checkpoints: Map<string, CheckpointRecord>;
   counters: ProjectedCounters;
 }
 
@@ -634,6 +644,44 @@ const REDUCERS: Record<string, Reducer> = {
       revision.retainedBuildIds = revision.retainedBuildIds.filter((id) => id !== buildId);
     }
   },
+  'checkpoint.created': (state, event) => {
+    const raw = event.payload.checkpoint as CheckpointRecord | undefined;
+    if (!raw || typeof raw.checkpointId !== 'string' || !Array.isArray(raw.documents)) return;
+    const number = parseNumericSuffix(raw.checkpointId, 'CKP-');
+    if (number > state.counters.checkpoint) state.counters.checkpoint = number;
+    state.checkpoints.set(raw.checkpointId, {
+      ...raw,
+      documents: raw.documents.map((document) => ({ ...document })),
+    });
+  },
+  // A renamed or kept checkpoint is the person's own: never removed by the automatic cap.
+  'checkpoint.renamed': (state, event) => {
+    const checkpoint = state.checkpoints.get(String(event.payload.checkpointId));
+    if (!checkpoint || typeof event.payload.name !== 'string') return;
+    checkpoint.name = event.payload.name;
+    checkpoint.kind = 'manual';
+  },
+  'checkpoint.kept': (state, event) => {
+    const checkpoint = state.checkpoints.get(String(event.payload.checkpointId));
+    if (checkpoint) checkpoint.kind = 'manual';
+  },
+  'checkpoint.deleted': (state, event) => {
+    const checkpoint = state.checkpoints.get(String(event.payload.checkpointId));
+    if (!checkpoint || checkpoint.deletedAt) return;
+    checkpoint.deletedAt = event.at;
+    checkpoint.deletedReason = event.payload.reason === 'pruned' ? 'pruned' : 'deleted';
+  },
+  'checkpoint.pdf_recorded': (state, event) => {
+    const checkpoint = state.checkpoints.get(String(event.payload.checkpointId));
+    const document = checkpoint?.documents.find((doc) => doc.rootTex === event.payload.rootTex);
+    if (!document) return;
+    if (typeof event.payload.buildId === 'string') {
+      document.buildId = event.payload.buildId;
+      delete document.pdfError;
+    } else if (typeof event.payload.error === 'string') {
+      document.pdfError = event.payload.error;
+    }
+  },
   'round.started': (state, event) => {
     const roundId =
       typeof event.payload.roundId === 'string'
@@ -974,6 +1022,7 @@ export function createInitialState(): ProjectedState {
     pdfBuilds: new Map(),
     pdfBuildReservations: new Map(),
     pdfBuildStreams: new Map(),
+    checkpoints: new Map(),
     counters: {
       round: 0,
       comment: 0,
@@ -982,6 +1031,7 @@ export function createInitialState(): ProjectedState {
       anchor: 0,
       session: 0,
       build: 0,
+      checkpoint: 0,
     },
   };
 }
@@ -1009,6 +1059,7 @@ const ID_CONFIG: Record<IdKind, { prefix: string; width: number }> = {
   anchor: { prefix: 'ANC-', width: 4 },
   session: { prefix: 'SES-', width: 3 },
   build: { prefix: 'BLD-', width: 6 },
+  checkpoint: { prefix: 'CKP-', width: 3 },
 };
 
 /**

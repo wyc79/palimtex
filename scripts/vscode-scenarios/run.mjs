@@ -42,6 +42,8 @@ const PROJECTS = [
   { name: 'fresh-paper', fixture: 'basic-paper' },
   { name: 'basic-paper', fixture: 'basic-paper' },
   { name: 'two-doc-paper', fixture: 'two-doc-paper' },
+  // Set up only by the checkpoint scenario: its first PalimTeX use in the session is there.
+  { name: 'away-paper', fixture: 'basic-paper' },
 ];
 
 /** Settings for the throwaway profile: no restored windows, previews, updates, AI or dialogs. */

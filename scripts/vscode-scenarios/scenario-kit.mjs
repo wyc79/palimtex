@@ -19,6 +19,7 @@ const devtoolsPort = process.env.PALIMTEX_SCENARIO_DEVTOOLS_PORT;
 /** How each fixture copy is set up when a scenario needs it initialized. */
 const SETUPS = {
   'basic-paper': { rootTex: 'main.tex' },
+  'away-paper': { rootTex: 'main.tex' },
   'two-doc-paper': {
     rootTex: 'src/article.tex',
     roots: [
