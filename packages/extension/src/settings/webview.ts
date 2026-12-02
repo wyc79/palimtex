@@ -561,7 +561,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
       toggle(
         'Auto-refresh Proposed PDF',
         checkbox('autoRefreshProposedPdf', personal.autoRefreshProposedPdf),
-        'Rebuilds the Proposed PDF when suggestions change.',
+        'Rebuilds the Proposed PDF after every suggestion change. Off: PDF View says when it is outdated, and Recompile PDF rebuilds it.',
       ),
       toggle(
         'Allow shell escape',

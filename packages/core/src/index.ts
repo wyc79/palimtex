@@ -87,6 +87,7 @@ export {
   ProjectError,
   blankCommentsInText,
   buildTexGraph,
+  FileNotReadYet,
   consolidateNestedPalimtex,
   discoverRootTex,
   ensureProjectIdentity,
@@ -160,6 +161,7 @@ export {
 } from './snapshots/index.js';
 export {
   AsyncProjectFileReader,
+  type AsyncProjectFileReaderOptions,
   ProjectFileUnavailableError,
   listDailyTextVersions,
   recordDailyTextVersion,
@@ -436,7 +438,7 @@ export {
   type LatexCompileResult,
   type LatexEngineName,
 } from './verify/latex-runner.js';
-export { BuildCopyError, DEFAULT_COPY_STALL_MS } from './verify/shadow-tree.js';
+export { BuildCopyError, DEFAULT_COPY_STALL_MS, readFileWatched } from './verify/shadow-tree.js';
 export {
   redlineAgainstLabel,
   resolveRedlineAgainst,
@@ -538,8 +540,12 @@ export {
   renewViewerLease,
   restorePdfBuildArtifacts,
   resolveSourceOffsetsToPdfBoxes,
+  resolveSourceOffsetsToPdfBoxesAsync,
   runSynctexEdit,
   runSynctexView,
+  runSynctexViewAsync,
+  runSynctexEditAsync,
+  SYNCTEX_TIMEOUT_MS,
   setPdfBuildPinned,
   stripLatexWithOffsetMap,
   updatePdfArchiveSettings,

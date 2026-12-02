@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { ensureProjectIdentity } from '../project/index.js';
+import { FileNotReadYet, ensureProjectIdentity } from '../project/index.js';
 import { listProjectRoots } from '../project/roots.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { errorMessage, localDateKey } from '../util/format.js';
@@ -229,13 +229,6 @@ export function recordDailyTextVersions(
   return roots.map((rootTex) => recordDailyTextVersion(root, rootTex, { now }));
 }
 
-/** Thrown by the async reader for a file it has not read yet: read it, then try again. */
-class FileNotReadYet extends Error {
-  constructor(readonly file: string) {
-    super(`Not read yet: ${file}`);
-  }
-}
-
 /** A project file that stalled or is a cloud-only placeholder (`file` is its absolute path). */
 export class ProjectFileUnavailableError extends Error {
   constructor(
@@ -247,22 +240,37 @@ export class ProjectFileUnavailableError extends Error {
   }
 }
 
+/** What a reader does with a file that stalled or is cloud-only. */
+export interface AsyncProjectFileReaderOptions {
+  /**
+   * `throw` (default): `run` throws {@link ProjectFileUnavailableError}. `empty`: the file reads
+   * as empty (views that must show something, such as VS Code's updates); `unavailable()` names it.
+   */
+  unavailable?: 'throw' | 'empty';
+  /** A file that failed is tried again by `revalidate` after this long, or once it changes. */
+  retryFailedAfterMs?: number;
+}
+
 /**
- * Project files read without blocking (the extension host), for synchronous snapshot code that
- * reads through a {@link ProjectFileReader}: `run(fn)` gives `fn` a reader that serves files
+ * Project files read without blocking (the extension host), for synchronous code that reads
+ * through a {@link ProjectFileReader}: `run(fn)` gives `fn` a reader that serves files
  * already read and otherwise stops `fn`; the file is then read asynchronously and `fn` runs again.
  * So `fn` must write nothing before it has read everything (snapshot capture reads every file
- * first). Files read once are shared by later runs. A file that sends no data for `stallMs`
- * (default as for builds, {@link DEFAULT_COPY_STALL_MS}) or is a cloud-only placeholder makes
- * `run` throw {@link ProjectFileUnavailableError}.
+ * first). Files read once are shared by later runs: a reader can be kept (VS Code keeps one per
+ * project), and `revalidate` forgets the files changed since (size, file times or inode). A file
+ * that sends no data for `stallMs` (default as for builds, {@link DEFAULT_COPY_STALL_MS}) or is a
+ * cloud-only placeholder makes `run` throw {@link ProjectFileUnavailableError}, or reads as
+ * empty (`unavailable: 'empty'`).
  */
 export class AsyncProjectFileReader {
   private readonly data = new Map<string, { data: Buffer; stamp: string }>();
-  private readonly failures = new Map<string, Error>();
+  private readonly failures = new Map<string, { error: Error; stamp?: string; at: number }>();
+  private textReader: ((absFile: string) => string) | undefined;
 
   constructor(
     private readonly root: string,
     private readonly stallMs: number = DEFAULT_COPY_STALL_MS,
+    private readonly options: AsyncProjectFileReaderOptions = {},
   ) {}
 
   private key(file: string): string {
@@ -276,19 +284,38 @@ export class AsyncProjectFileReader {
   private readonly read: ProjectFileReader = (file) => {
     const key = this.key(file);
     const failure = this.failures.get(key);
-    if (failure) throw failure;
+    if (failure) throw failure.error;
     const read = this.data.get(key);
     if (!read) throw new FileNotReadYet(file);
     return read;
   };
 
+  /**
+   * `run`'s reader as UTF-8 text. It is the same function until `revalidate` forgets a file, so
+   * code that keeps results per reader (the include graph, {@link buildTexGraph}) reuses them.
+   */
+  get text(): (absFile: string) => string {
+    this.textReader ??= (file) => {
+      try {
+        return this.read(file).data.toString('utf8');
+      } catch (error) {
+        if (this.options.unavailable === 'empty' && error instanceof ProjectFileUnavailableError) {
+          return '';
+        }
+        throw error;
+      }
+    };
+    return this.textReader;
+  }
+
   private async load(file: string): Promise<void> {
     const key = this.key(file);
     const name = toPosix(path.relative(this.root, file));
     const seconds = Math.round(this.stallMs / 1000);
+    let stamp: string | undefined;
     try {
       // The file's state before reading: a hash of what was read is only reused for that state.
-      const stamp = fileStamp(await fs.promises.stat(file));
+      stamp = fileStamp(await fs.promises.stat(file));
       const data = await readFileWatched(
         file,
         this.stallMs,
@@ -296,18 +323,80 @@ export class AsyncProjectFileReader {
       );
       this.data.set(key, { data, stamp });
     } catch (error) {
-      this.failures.set(
-        key,
-        error instanceof ProjectFileUnavailableError
-          ? error
-          : isCloudPlaceholderError(error)
-            ? new ProjectFileUnavailableError(
-                file,
-                `${name} is a cloud-only file that could not be downloaded`,
-              )
-            : (error as Error),
-      );
+      this.failures.set(key, {
+        error:
+          error instanceof ProjectFileUnavailableError
+            ? error
+            : isCloudPlaceholderError(error)
+              ? new ProjectFileUnavailableError(
+                  file,
+                  `${name} is a cloud-only file that could not be downloaded`,
+                )
+              : (error as Error),
+        ...(stamp ? { stamp } : {}),
+        at: Date.now(),
+      });
     }
+  }
+
+  /** Read `files` ahead of a run, `concurrency` at a time (files read already are skipped). */
+  async prefetch(files: readonly string[], concurrency = 8): Promise<void> {
+    const queue = files.filter((file) => {
+      const key = this.key(file);
+      return !this.data.has(key) && !this.failures.has(key);
+    });
+    const worker = async () => {
+      for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
+        await this.load(file);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker));
+  }
+
+  /**
+   * Forget every file changed since it was read (its stamp, checked without blocking), and the
+   * failures to try again (changed, or older than `retryFailedAfterMs`, default one minute).
+   * Returns the files forgotten; the next run reads them again.
+   */
+  async revalidate(): Promise<string[]> {
+    const forgotten: string[] = [];
+    const stampOf = async (file: string) => {
+      try {
+        return fileStamp(await fs.promises.stat(file));
+      } catch {
+        return undefined;
+      }
+    };
+    await Promise.all(
+      [...this.data].map(async ([key, read]) => {
+        if ((await stampOf(key)) !== read.stamp) {
+          this.data.delete(key);
+          forgotten.push(key);
+        }
+      }),
+    );
+    const retryAfter = this.options.retryFailedAfterMs ?? 60_000;
+    await Promise.all(
+      [...this.failures].map(async ([key, failure]) => {
+        if (
+          Date.now() - failure.at >= retryAfter ||
+          (failure.stamp !== undefined && (await stampOf(key)) !== failure.stamp)
+        ) {
+          this.failures.delete(key);
+          forgotten.push(key);
+        }
+      }),
+    );
+    if (forgotten.length > 0) this.textReader = undefined;
+    return forgotten.sort();
+  }
+
+  /** The files that stalled or are cloud-only, as last tried (absolute paths). */
+  unavailable(): string[] {
+    return [...this.failures]
+      .filter(([, failure]) => failure.error instanceof ProjectFileUnavailableError)
+      .map(([key]) => key)
+      .sort();
   }
 
   async run<T>(fn: (read: ProjectFileReader) => T): Promise<T> {
@@ -316,9 +405,15 @@ export class AsyncProjectFileReader {
         return fn(this.read);
       } catch (error) {
         if (!(error instanceof FileNotReadYet)) throw error;
-        await this.load(error.file);
+        if (error.pending) await error.pending.catch(() => undefined);
+        else await this.load(error.file);
       }
     }
+  }
+
+  /** {@link run} with the files as text ({@link text}). */
+  runText<T>(fn: (readText: (absFile: string) => string) => T): Promise<T> {
+    return this.run(() => fn(this.text));
   }
 }
 

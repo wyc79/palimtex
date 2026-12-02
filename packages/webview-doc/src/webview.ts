@@ -1128,9 +1128,23 @@ export function mountDocumentWebview(container: HTMLElement): void {
   popBtnRow.append(popCommentBtn, popDictateBtn, popCloseBtn);
   // One comment box for comments and to-dos: the To-do switch saves it as a to-do.
   const popTodo = createTodoToggle();
+  let commentLabel = 'Save Comment';
   popTodo.onChange((on) => {
-    popCommentBtn.textContent = on ? 'Save To-do' : 'Save Comment';
+    commentLabel = on ? 'Save To-do' : 'Save Comment';
+    if (!savingComment) popCommentBtn.textContent = commentLabel;
   });
+  /**
+   * The save the host has not answered yet: the box says Saving… and further Save clicks do
+   * nothing until the host answers (a repeated click made a second comment, KF D8).
+   */
+  let savingComment: { requestId: string } | null = null;
+  const setCommentSaving = (saving: { requestId: string } | null) => {
+    savingComment = saving;
+    popCommentBtn.disabled = saving !== null;
+    popCommentBox.readOnly = saving !== null;
+    popCommentBtn.textContent = saving ? 'Saving…' : commentLabel;
+    popover.classList.toggle('palimtex-saving', saving !== null);
+  };
   popover.append(popPreview, popCommentBox, popTodo.element, popBtnRow);
 
   // Floating backslash command completion menu & shared parameter picker
@@ -2159,6 +2173,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
   const hidePopover = () => {
     const hadSelection = currentSelection !== null;
     popover.style.display = 'none';
+    // A save still waiting goes on; this box is closed, so its answer only clears it.
+    if (savingComment) setCommentSaving(null);
     popTodo.set(false);
     currentSelection = null;
     editorHost
@@ -2238,6 +2254,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
       currentSelection.from !== resolved.from ||
       currentSelection.to !== resolved.to;
     currentSelection = resolved;
+    if (selectionChanged && savingComment) {
+      // The box was saving another selection: its save goes on, and this box starts fresh.
+      setCommentSaving(null);
+      popCommentBox.value = '';
+      popTodo.set(false);
+    }
     if (selectionChanged && viewReady) {
       view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
     }
@@ -2473,14 +2495,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   // Popover actions
   popCommentBtn.addEventListener('click', () => {
-    if (!currentSelection) return;
+    if (!currentSelection || savingComment) return;
     const body = popCommentBox.value.trim();
     const todo = popTodo.value();
     if (popTodo.missingWords() || (!body && !todo?.type)) return;
     const action = buildCommentAction(currentSelection, body, todo);
-    vscode?.postMessage(action.message);
-    popCommentBox.value = '';
-    hidePopover();
+    // The box stays, saying Saving…, until the host answers (`comment.saved`).
+    const requestId = `comment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    setCommentSaving({ requestId });
+    vscode?.postMessage({ ...action.message, requestId });
   });
 
   /** Where the last right-click landed, for Add To-do at a spot with no selection. */
@@ -2986,6 +3009,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
         outputDirBtn.title = `Rendered PDF output folder: ${msg.outputDir} (click to change)`;
       } else if (msg.type === 'editor.command') {
         runEditorCommand(msg.command, true);
+      } else if (msg.type === 'comment.saved') {
+        // The host recorded the box's comment (or could not): the box closes, or can save again.
+        if (savingComment && savingComment.requestId === msg.requestId) {
+          setCommentSaving(null);
+          if (!msg.error) {
+            popCommentBox.value = '';
+            hidePopover();
+          }
+        }
       } else if (msg.type === 'todo.compose') {
         composeTodo(msg.todoType);
       } else if (msg.type === 'reveal.range') {

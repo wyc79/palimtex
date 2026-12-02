@@ -140,7 +140,44 @@
               sent.page === 1,
             JSON.stringify(sent),
           );
-          check(!shown(popover), 'comment box still open');
+          // Since D8 the box says it is saving until the host answers, then closes.
+          check(shown(popover) && button(popover, 'Saving…')?.disabled, 'no saving state');
+          button(popover, 'Saving…').click();
+          check(posted('pdf.createComment').length === 1, 'a second click sent it again');
+          window.postMessage({ type: 'pdf.commentSaved', requestId: sent.requestId }, '*');
+          await wait(50);
+          check(!shown(popover), 'comment box still open after the host saved it');
+        },
+      );
+
+      scenario(
+        'D8 v12: the PDF comment box says Saving… and sends once until the host answers; an error lets it save again',
+        async () => {
+          clearPosted();
+          await rightClick(1, 300, 120);
+          button(menu, 'Add Comment Here').click();
+          await wait(30);
+          popover.querySelector('textarea').value = 'Label this axis.';
+          button(popover, 'Comment').click();
+          const saving = button(popover, 'Saving…');
+          check(saving?.disabled && shown(popover), 'no Saving… while the host has not answered');
+          saving.click();
+          check(posted('pdf.createComment').length === 1, 'a second click sent it again');
+          const [sent] = posted('pdf.createComment');
+          check(typeof sent.requestId === 'string', 'no request ID');
+          window.postMessage(
+            { type: 'pdf.commentSaved', requestId: sent.requestId, error: 'busy' },
+            '*',
+          );
+          await wait(50);
+          check(shown(popover) && !button(popover, 'Comment').disabled, 'cannot save again');
+          check(popover.querySelector('textarea').value === 'Label this axis.', 'words lost');
+          button(popover, 'Comment').click();
+          const again = posted('pdf.createComment').at(-1);
+          check(again.requestId !== sent.requestId, 'the new save reused the request ID');
+          window.postMessage({ type: 'pdf.commentSaved', requestId: again.requestId }, '*');
+          await wait(50);
+          check(!shown(popover), 'still open after the host saved it');
         },
       );
 

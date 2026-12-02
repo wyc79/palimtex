@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type ProjectedState, projectState, readEvents } from '../events/index.js';
-import { buildTexGraph } from '../project/index.js';
+import { FileNotReadYet, buildTexGraph } from '../project/index.js';
 import { isProposedRevision } from '../revisions/status.js';
 import type { Revision } from '../revisions/types.js';
 import { type SourceOp, applyOps, validateOp } from '../source/ops.js';
@@ -154,6 +154,8 @@ export interface RedlineChangeOptions {
   rootTex?: string;
   state?: ProjectedState;
   unsavedOverrides?: Record<string, string>;
+  /** Reads the project's files (default: synchronously; VS Code passes its kept reader). */
+  readText?: (absFile: string) => string;
 }
 
 /**
@@ -184,17 +186,21 @@ export function hasPendingRedlineChanges(
   if (options.rootTex) {
     try {
       graphTex = new Set(
-        buildTexGraph(compileRoot, options.rootTex).files.map((file) => toPosix(file.relPath)),
+        buildTexGraph(compileRoot, options.rootTex, options.readText).files.map((file) =>
+          toPosix(file.relPath),
+        ),
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof FileNotReadYet) throw error;
       graphTex = undefined;
     }
   }
   const affectsManuscript = (rel: string) =>
     !graphTex || !rel.toLowerCase().endsWith('.tex') || graphTex.has(rel);
+  const readText = options.readText ?? ((abs: string) => fs.readFileSync(abs, 'utf8'));
   const readCanonical = (rel: string) => {
     const abs = path.join(compileRoot, ...rel.split('/'));
-    return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
+    return fs.existsSync(abs) ? readText(abs) : '';
   };
 
   const byFile = groupRevisionsByCompileFile(absRoot, compileRoot, revisions);

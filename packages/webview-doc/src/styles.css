@@ -1168,3 +1168,8 @@ html,
   background: var(--vscode-input-background, rgba(128, 128, 128, 0.14));
   color: var(--vscode-input-foreground, inherit);
 }
+
+/* The comment box while its save waits for the host (KF D8). */
+.palimtex-popover.palimtex-saving textarea {
+  opacity: 0.7;
+}

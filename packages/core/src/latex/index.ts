@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  FileNotReadYet,
   PROJECT_SKIP_DIRS,
   blankCommentsInText,
   buildTexGraph,
@@ -68,21 +69,31 @@ function walkBibFiles(projectRoot: string): string[] {
   return found.sort();
 }
 
+/** Reads a project file as text (default: synchronously; VS Code passes its kept reader). */
+type ReadText = (absFile: string) => string;
+const readFromDisk: ReadText = (absFile) => fs.readFileSync(absFile, 'utf8');
+
+/** A failed read stands for an unreadable file, unless the reader has the file to read first. */
+function unlessPending(error: unknown): void {
+  if (error instanceof FileNotReadYet) throw error;
+}
+
 function readTexFilesInGraph(
   projectRoot: string,
   explicitRootTex?: string,
+  readText: ReadText = readFromDisk,
 ): { files: Array<{ relPath: string; text: string }>; bibFiles: string[] } {
   const absRoot = path.resolve(projectRoot);
   let rootTex = explicitRootTex;
   if (!rootTex) {
     rootTex = discoverRootTex(absRoot).rootTex;
   }
-  const graph = buildTexGraph(absRoot, rootTex);
+  const graph = buildTexGraph(absRoot, rootTex, readText === readFromDisk ? undefined : readText);
   const files: Array<{ relPath: string; text: string }> = [];
   for (const f of graph.files) {
     const abs = path.resolve(absRoot, f.relPath);
     if (!fs.existsSync(abs)) continue;
-    files.push({ relPath: f.relPath, text: fs.readFileSync(abs, 'utf8') });
+    files.push({ relPath: f.relPath, text: readText(abs) });
   }
   return { files, bibFiles: graph.bibFiles };
 }
@@ -93,6 +104,7 @@ function readTexFilesInGraph(
 export function detectLatexPackages(
   projectRoot: string,
   explicitRootTex?: string,
+  readText: ReadText = readFromDisk,
 ): LatexPackageInfo {
   const packages = new Set<string>();
   let citationPackage: LatexPackageInfo['citationPackage'] = 'standard';
@@ -101,8 +113,9 @@ export function detectLatexPackages(
 
   let texFiles: Array<{ relPath: string; text: string }> = [];
   try {
-    texFiles = readTexFilesInGraph(projectRoot, explicitRootTex).files;
-  } catch {
+    texFiles = readTexFilesInGraph(projectRoot, explicitRootTex, readText).files;
+  } catch (error) {
+    unlessPending(error);
     texFiles = [];
   }
 
@@ -160,6 +173,7 @@ export function detectLatexPackages(
 export function discoverProjectBibliography(
   projectRoot: string,
   explicitRootTex?: string,
+  readText: ReadText = readFromDisk,
 ): {
   entries: BibEntry[];
   registeredBibFiles: string[];
@@ -169,8 +183,9 @@ export function discoverProjectBibliography(
   const absRoot = path.resolve(projectRoot);
   let registeredRaw: string[] = [];
   try {
-    registeredRaw = readTexFilesInGraph(absRoot, explicitRootTex).bibFiles;
-  } catch {
+    registeredRaw = readTexFilesInGraph(absRoot, explicitRootTex, readText).bibFiles;
+  } catch (error) {
+    unlessPending(error);
     registeredRaw = [];
   }
 
@@ -197,11 +212,11 @@ export function discoverProjectBibliography(
 
   const parsedEntries: BibEntry[] = [];
   for (const rel of registeredBibFiles) {
-    const text = fs.readFileSync(path.resolve(absRoot, rel), 'utf8');
+    const text = readText(path.resolve(absRoot, rel));
     parsedEntries.push(...parseBibtexEntries(text, rel, true));
   }
   for (const rel of unregisteredBibFiles) {
-    const text = fs.readFileSync(path.resolve(absRoot, rel), 'utf8');
+    const text = readText(path.resolve(absRoot, rel));
     parsedEntries.push(...parseBibtexEntries(text, rel, false));
   }
 
@@ -283,11 +298,16 @@ function extractBalancedCmdArg(raw: string, command: string): string | null {
 /**
  * Discover `\label{...}` targets across all files in the manuscript graph along with their kind and title/caption.
  */
-export function discoverProjectLabels(projectRoot: string, explicitRootTex?: string): LabelEntry[] {
+export function discoverProjectLabels(
+  projectRoot: string,
+  explicitRootTex?: string,
+  readText: ReadText = readFromDisk,
+): LabelEntry[] {
   let texFiles: Array<{ relPath: string; text: string }> = [];
   try {
-    texFiles = readTexFilesInGraph(projectRoot, explicitRootTex).files;
-  } catch {
+    texFiles = readTexFilesInGraph(projectRoot, explicitRootTex, readText).files;
+  } catch (error) {
+    unlessPending(error);
     return [];
   }
 
@@ -359,14 +379,16 @@ export function discoverProjectLabels(projectRoot: string, explicitRootTex?: str
 
 /**
  * Build the complete local LaTeX command index (bibliography + labels + packages) for a project.
+ * `readText` reads the project's files (default: synchronously; VS Code passes its kept reader).
  */
 export function buildLatexProjectIndex(
   projectRoot: string,
   explicitRootTex?: string,
+  readText: ReadText = readFromDisk,
 ): LatexProjectIndex {
-  const packages = detectLatexPackages(projectRoot, explicitRootTex);
-  const bib = discoverProjectBibliography(projectRoot, explicitRootTex);
-  const labels = discoverProjectLabels(projectRoot, explicitRootTex);
+  const packages = detectLatexPackages(projectRoot, explicitRootTex, readText);
+  const bib = discoverProjectBibliography(projectRoot, explicitRootTex, readText);
+  const labels = discoverProjectLabels(projectRoot, explicitRootTex, readText);
   return {
     bibEntries: bib.entries,
     registeredBibFiles: bib.registeredBibFiles,

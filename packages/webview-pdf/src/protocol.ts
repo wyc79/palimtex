@@ -159,6 +159,8 @@ export type PdfHostToWebviewMessage =
    * selection with the To-do switch on and this type (`custom` for the person's own words).
    */
   | { type: 'pdf.composeTodo'; todoType?: string }
+  /** The comment box's save is recorded (or failed, with `error`): the box closes or says why. */
+  | { type: 'pdf.commentSaved'; requestId: string; error?: string }
   | {
       type: 'pdf.versionState';
       /** False for standalone external PDFs and projects without a PDF archive. */
@@ -218,6 +220,11 @@ export type PdfWebviewToHostMessage =
       body: string;
       /** Saved as a to-do (the comment box's To-do switch). */
       todo?: { type?: string };
+      /**
+       * Made by the webview for this save: the host records an ID once, so Save sent again while
+       * the host was busy adds no second comment (KF D8).
+       */
+      requestId?: string;
     }
   | {
       type: 'pdf.createHighlight';

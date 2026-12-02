@@ -26,7 +26,7 @@ afterEach(() => {
 });
 
 describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
-  it('resolves source comments, pdf_only comments, and pending revisions onto PDF pages via SyncTeX', () => {
+  it('resolves source comments, pdf_only comments, and pending revisions onto PDF pages via SyncTeX', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-ov-'));
     tempDirs.push(dir);
     fs.cpSync(BASIC_PAPER, dir, { recursive: true });
@@ -82,7 +82,7 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
     expect(rendered.ok).toBe(true);
 
     const state = readCurrentState(dir);
-    const overlays = resolvePdfOverlaysForState({
+    const overlays = await resolvePdfOverlaysForState({
       projectRoot: dir,
       compileRoot: rendered.compileRoot,
       shadowDir: rendered.shadowDir,
@@ -117,7 +117,7 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
     expect(overlays.find((o) => o.id === 'C002')?.approximate).toBeUndefined();
 
     // Redline mode keeps PDF-only coordinates while never running canonical SyncTeX lookups
-    const redlineOverlays = resolvePdfOverlaysForState({
+    const redlineOverlays = await resolvePdfOverlaysForState({
       projectRoot: dir,
       pdfPath: rendered.pdfPath,
       isRedline: true,
@@ -127,7 +127,7 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
     expect(redlineOverlays.some((o) => o.id === 'C002')).toBe(true);
 
     // Once settled or resolved they are not drawn, though SyncTeX still places them (KF D10).
-    const drawnWith = (revisionStatus: string, commentStatus: string) => {
+    const drawnWith = async (revisionStatus: string, commentStatus: string) => {
       const revisions = new Map(state.revisions);
       revisions.set('REV-001', {
         ...state.revisions.get('REV-001')!,
@@ -135,17 +135,19 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
       });
       const comments = new Map(state.comments);
       comments.set('C001', { ...state.comments.get('C001')!, status: commentStatus as never });
-      return resolvePdfOverlaysForState({
-        projectRoot: dir,
-        compileRoot: rendered.compileRoot,
-        shadowDir: rendered.shadowDir,
-        pdfPath: rendered.pdfPath,
-        synctexPath: rendered.synctexPath,
-        pdfBuildHash: rendered.pdfBuildHash,
-        state: { ...state, revisions, comments },
-      }).map((o) => o.id);
+      return (
+        await resolvePdfOverlaysForState({
+          projectRoot: dir,
+          compileRoot: rendered.compileRoot,
+          shadowDir: rendered.shadowDir,
+          pdfPath: rendered.pdfPath,
+          synctexPath: rendered.synctexPath,
+          pdfBuildHash: rendered.pdfBuildHash,
+          state: { ...state, revisions, comments },
+        })
+      ).map((o) => o.id);
     };
-    expect(drawnWith('conflicting', 'reopened')).toEqual(
+    expect(await drawnWith('conflicting', 'reopened')).toEqual(
       expect.arrayContaining(['REV-001', 'C001']),
     );
     for (const [revisionStatus, commentStatus] of [
@@ -153,7 +155,7 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
       ['rejected', 'superseded'],
       ['superseded', 'resolved'],
     ]) {
-      const drawn = drawnWith(revisionStatus!, commentStatus!);
+      const drawn = await drawnWith(revisionStatus!, commentStatus!);
       expect(drawn).not.toContain('REV-001');
       expect(drawn).not.toContain('C001');
     }
@@ -161,7 +163,7 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
 });
 
 describe('to-do pins (decision 5)', () => {
-  it('a to-do pin carries its type label and done state; a tagged comment carries its suggestion', () => {
+  it('a to-do pin carries its type label and done state; a tagged comment carries its suggestion', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-ov-todo-'));
     tempDirs.push(dir);
     fs.cpSync(BASIC_PAPER, dir, { recursive: true });
@@ -198,10 +200,9 @@ describe('to-do pins (decision 5)', () => {
       },
     );
     const pins = new Map(
-      resolvePdfOverlaysForState({ projectRoot: dir, state: readCurrentState(dir) }).map((p) => [
-        p.id,
-        p,
-      ]),
+      (await resolvePdfOverlaysForState({ projectRoot: dir, state: readCurrentState(dir) })).map(
+        (p) => [p.id, p],
+      ),
     );
     expect(pins.get(todo.commentId)).toMatchObject({ todo: { label: 'Verify', done: false } });
     // A done to-do is resolved: listed in the sidebar's Resolved group, not drawn (KF D10).
@@ -246,7 +247,7 @@ describe('to-do pins (decision 5)', () => {
 });
 
 describe('resolved and settled items stay off the PDF (KF D10)', () => {
-  it('draws open comments and to-dos, not resolved or superseded comments or done to-dos', () => {
+  it('draws open comments and to-dos, not resolved or superseded comments or done to-dos', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-ov-resolved-'));
     tempDirs.push(dir);
     fs.cpSync(BASIC_PAPER, dir, { recursive: true });
@@ -272,7 +273,7 @@ describe('resolved and settled items stay off the PDF (KF D10)', () => {
 
     const state = readCurrentState(dir);
     expect(state.comments.get(older)?.status).toBe('superseded');
-    const drawn = resolvePdfOverlaysForState({ projectRoot: dir, state }).map((p) => p.id);
+    const drawn = (await resolvePdfOverlaysForState({ projectRoot: dir, state })).map((p) => p.id);
     expect(drawn.sort()).toEqual([open, openTodo, newer, reopened].sort());
   });
 });

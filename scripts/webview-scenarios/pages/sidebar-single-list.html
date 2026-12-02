@@ -424,6 +424,10 @@
           button(card, 'Delete comment').click();
           check(posted('comment.resolve')[0]?.commentId === 'C003', 'resolve not sent');
           check(posted('comment.delete')[0]?.commentId === 'C003', 'delete not sent');
+          // The host answers each request (since D8 a button waits for its answer).
+          for (const m of [...posted('comment.resolve'), ...posted('comment.delete')]) {
+            await send({ type: 'sidebar.done', requestId: m.requestId });
+          }
           await snapshot({
             openComments: openComments.filter((c) => c.commentId !== 'C003'),
             historicalComments: [
@@ -817,6 +821,48 @@
         check(editorIn(card)?.value === 'Typo fixed.', 'note editor not opened');
         check(!cardOf('pdf-note-2'), 'the project list shows the note');
       });
+
+      scenario(
+        'D8 v13: Delete, Resolve and Start Round wait for the host; clicks meanwhile send nothing',
+        async () => {
+          await snapshot();
+          await resetView();
+          clearPosted();
+          const trash = () => button(cardOf('C001'), 'Delete comment');
+          trash().click();
+          trash().click();
+          button(cardOf('C001'), 'Resolve').click();
+          button(cardOf('C001'), 'Resolve').click();
+          const start = () => button(document, 'Start Round');
+          start().click();
+          start().click();
+          check(
+            [posted('comment.delete'), posted('comment.resolve'), posted('round.start')]
+              .map((list) => list.length)
+              .join(',') === '1,1,1',
+            JSON.stringify(window.__posted),
+          );
+          check(trash().disabled && start().disabled, 'buttons not waiting');
+          // A state update while waiting keeps them waiting.
+          await snapshot();
+          check(trash().disabled && start().disabled, 'an update ended the wait');
+          const [del] = posted('comment.delete');
+          check(typeof del.requestId === 'string', 'no request ID');
+          await send({ type: 'sidebar.done', requestId: del.requestId });
+          check(!trash().disabled && start().disabled, 'the answer freed the wrong button');
+          trash().click();
+          check(posted('comment.delete').length === 2, 'Delete not sent after the answer');
+          check(
+            posted('comment.delete')[1].requestId !== del.requestId,
+            'a new click reused the request ID',
+          );
+          for (const m of [...posted('comment.delete'), ...posted('comment.resolve')]) {
+            await send({ type: 'sidebar.done', requestId: m.requestId });
+          }
+          await send({ type: 'sidebar.done', requestId: posted('round.start')[0].requestId });
+          check(!start().disabled, 'Start Round still waiting');
+        },
+      );
 
       scenario('#11 v5: without an active reader-mode PDF there is no notes group', async () => {
         await snapshot();

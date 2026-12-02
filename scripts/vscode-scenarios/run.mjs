@@ -297,6 +297,7 @@ async function main() {
       PALIMTEX_SCENARIO_PROJECTS: JSON.stringify(run.projects),
       PALIMTEX_SCENARIO_EXTENSION: extensionDir,
       PALIMTEX_SCENARIO_DEVTOOLS_PORT: String(run.devtoolsPort),
+      PALIMTEX_SCENARIO_USER_DATA: run.userDataDir,
     },
     log,
   );

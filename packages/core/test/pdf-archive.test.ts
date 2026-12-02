@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  AsyncProjectFileReader,
   acquireViewerLease,
   captureSourceSnapshot,
   cleanupPdfArchive,
@@ -16,6 +17,7 @@ import {
   initProject,
   listPdfBuildSummaries,
   listPdfBuilds,
+  makeOp,
   nextId,
   pdfBuildStreamKey,
   planPdfArchiveCleanup,
@@ -276,6 +278,55 @@ describe('PDF archive retention, protection, and availability', () => {
       matchesCurrentSource: false,
       matchesCurrentProposal: false,
     });
+  });
+
+  it('checks a Proposed build against the suggestions without copying the project, also through a reader (KF D8)', async () => {
+    const root = makeProject();
+    const mainPath = path.join(root, 'main.tex');
+    const original = fs.readFileSync(mainPath, 'utf8');
+    const at = original.indexOf('Original main.');
+    proposeRevisions(
+      root,
+      { kind: 'human', name: 'reviewer' },
+      {
+        revisions: [
+          {
+            sourceOps: [makeOp(original, 'main.tex', at, at + 8, 'Revised', 'replace')],
+            explanation: 'Wording',
+          },
+        ],
+      },
+    );
+    // What a Proposed build of this suggestion recorded: the text with it applied.
+    fs.writeFileSync(mainPath, original.replace('Original main.', 'Revised main.'));
+    const snapshot = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+    fs.writeFileSync(mainPath, original);
+    const state = projectState(readEvents(root).events);
+    const build = publishPdfBuild(root, ACTOR, {
+      rootTex: 'main.tex',
+      buildType: 'proposed',
+      compiledAt: PUBLISHED_AT,
+      publishedAt: PUBLISHED_AT,
+      sourceSnapshotId: snapshot.manifest.snapshotId,
+      sourceStateHash: snapshot.inventory.sourceStateHash,
+      compileRootRelPath: '.',
+      sourceInventoryRootTex: snapshot.inventory.rootTex,
+      sourceInputs: snapshot.inventory.inputs,
+      proposalFingerprint: computeProposalFingerprint(state.revisions.values()),
+      ...writeArtifacts(root, 'proposed-text'),
+    });
+    // A file in the project no copy can take (a pipe): the build never read it.
+    execFileSync('mkfifo', [path.join(root, 'pipe')]);
+    const throughReader = () =>
+      new AsyncProjectFileReader(root, 2000).run((readFile) =>
+        getPdfBuildStatus(root, build.buildId, { readFile }),
+      );
+    expect(getPdfBuildStatus(root, build.buildId).matchesCurrentSource).toBe(true);
+    expect((await throughReader()).matchesCurrentSource).toBe(true);
+
+    fs.writeFileSync(mainPath, `${original}\nCanonical source changed.\n`);
+    expect(getPdfBuildStatus(root, build.buildId).matchesCurrentSource).toBe(false);
+    expect((await throughReader()).matchesCurrentSource).toBe(false);
   });
 
   it('tracks recorder-specific binary inputs per build, each snapshot keeping its own figures', () => {

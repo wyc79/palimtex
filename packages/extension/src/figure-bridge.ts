@@ -7,6 +7,7 @@ import {
   type EventActor,
   type Revision,
   type RevisionBatch,
+  FileNotReadYet,
   PROJECT_SKIP_DIRS,
   ReviewError,
   acceptRevisions,
@@ -36,20 +37,26 @@ const RASTER_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif'];
  * The `\graphicspath` folders (project-relative) of the document a file belongs to, or of
  * every root document (main and supplements) when no file is given; `figures/` when none.
  */
-function getGraphicsPaths(projectRoot: string, documentFsPath?: string): string[] {
+function getGraphicsPaths(
+  projectRoot: string,
+  documentFsPath?: string,
+  readText?: (absFile: string) => string,
+): string[] {
   let rootTexs: string[] = [];
   try {
     rootTexs = documentFsPath
-      ? [findRootTexForFile(projectRoot, documentFsPath)?.relPath ?? ''].filter(Boolean)
+      ? [findRootTexForFile(projectRoot, documentFsPath, readText)?.relPath ?? ''].filter(Boolean)
       : listProjectRoots(projectRoot).map((root) => root.path);
-  } catch {
+  } catch (error) {
+    if (error instanceof FileNotReadYet) throw error;
     rootTexs = [];
   }
   const dirs = new Set<string>();
   for (const rootTex of rootTexs) {
     try {
-      for (const dir of buildTexGraph(projectRoot, rootTex).graphicsPaths) dirs.add(dir);
-    } catch {
+      for (const dir of buildTexGraph(projectRoot, rootTex, readText).graphicsPaths) dirs.add(dir);
+    } catch (error) {
+      if (error instanceof FileNotReadYet) throw error;
       // An unreadable document adds no folders.
     }
   }
@@ -207,13 +214,15 @@ export function insertFigureTransaction(
 /**
  * Resolve every `\includegraphics{target}` path in `text` to an existing browser-renderable
  * raster/SVG file on disk (handling extensionless paths, sibling previews for `.pdf`/`.eps`,
- * `\graphicspath`, `../` relative paths, and multi-folder layouts).
+ * `\graphicspath`, `../` relative paths, and multi-folder layouts). `readText` reads the
+ * documents' files (default: synchronously; Document View passes the project's kept reader).
  */
 export function resolveDocumentImageFiles(
   projectRoot: string,
   documentFsPath: string,
   text: string,
   workspaceRoots: string[] = [],
+  readText?: (absFile: string) => string,
 ): Record<string, string> {
   const targets = findIncludeGraphics(text).map((include) => include.path);
   if (targets.length === 0) return {};
@@ -228,7 +237,7 @@ export function resolveDocumentImageFiles(
 
   const graphicsSubdirs = [
     '',
-    ...getGraphicsPaths(absRoot, documentFsPath),
+    ...getGraphicsPaths(absRoot, documentFsPath, readText),
     ...parseGraphicsPaths(text),
     'figures',
     'figs',
@@ -295,18 +304,20 @@ const TABULAR_ENV_RE = /\\begin\s*\{(tabular\*?|tabularx|tabulary|longtable)\}/;
 /**
  * Resolve `\input`/`\include`/`\subfile` targets in `text` whose files define a LaTeX
  * `tabular*`/`tabularx`/`tabulary`/`longtable` environment so `table` floats that wrap an
- * external `.tex` snippet can render read-only in Document View.
+ * external `.tex` snippet can render read-only in Document View. `readText` as for
+ * {@link resolveDocumentImageFiles}.
  */
 export function resolveDocumentTableInputs(
   projectRoot: string,
   documentFsPath: string,
   text: string,
+  readText: (absFile: string) => string = (file) => fs.readFileSync(file, 'utf8'),
 ): Record<string, { relPath: string; text: string }> {
   const uncommented = stripCommentsFromText(text);
 
   const absRoot = path.resolve(projectRoot);
   const docDir = path.dirname(path.resolve(documentFsPath));
-  const resolvedRoot = findRootTexForFile(absRoot, documentFsPath);
+  const resolvedRoot = findRootTexForFile(absRoot, documentFsPath, readText);
   const searchBases = [
     ...new Set([
       ...(resolvedRoot ? [path.resolve(resolvedRoot.compileRoot)] : []),
@@ -331,14 +342,15 @@ export function resolveDocumentTableInputs(
         if (!fs.existsSync(candidate)) continue;
         const stat = fs.statSync(candidate);
         if (!stat.isFile() || stat.size > MAX_INPUT_TABLE_BYTES) continue;
-        const content = fs.readFileSync(candidate, 'utf8');
+        const content = readText(candidate);
         if (!TABULAR_ENV_RE.test(content)) continue;
         out[rawTarget] = {
           relPath: toPosix(path.relative(absRoot, candidate)),
           text: content,
         };
         break;
-      } catch {
+      } catch (error) {
+        if (error instanceof FileNotReadYet) throw error;
         // Skip unreadable candidates cleanly.
       }
     }

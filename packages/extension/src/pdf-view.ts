@@ -27,6 +27,7 @@ import {
   findProjectRoot,
   getPdfBuildStatus,
   hasProjectConfig,
+  readProjectConfig,
   hasPendingRedlineChanges,
   importExternalPdfAnnotations,
   listNativePdfNotes,
@@ -66,12 +67,18 @@ import {
   attachCheckpointPdfs,
   listCheckpoints,
   type CheckpointSummary,
+  computeProposalFingerprint,
+  readFileWatched,
+  FileNotReadYet,
+  runSynctexEditAsync,
+  type SynctexEditMatch,
 } from '@palimtex/core';
 import type {
   PdfCheckpoint,
   PdfHistoryBuild,
   PdfHostToWebviewMessage,
   PdfMode,
+  PdfOverlayPin,
   PdfVersionStatus,
   PdfWebviewToHostMessage,
 } from '@palimtex/webview-pdf';
@@ -89,6 +96,9 @@ import type { SidebarCardRef } from './sidebar/protocol.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
 import { hasRenderFolder } from './render-folder.js';
 import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
+import { type ProjectUpdate, VIEW_FILE_STALL_MS, projectFiles } from './project-updates.js';
+import { HandledRequests } from './request-ids.js';
+import { timeHandler, timeStep } from './slow-steps.js';
 
 export interface PdfViewHostCallbacks {
   ensureInitialized: (projectRoot: string) => Promise<boolean>;
@@ -96,7 +106,8 @@ export interface PdfViewHostCallbacks {
   resolveOutputDir: (projectRoot: string) => string;
   /** One-time render folder setup before compiling; false when the user chose Not Now. */
   ensureRenderFolder?: (projectRoot: string) => Promise<boolean>;
-  onStateMutated: (projectRoot: string, opts?: { resyncDocs?: boolean }) => void;
+  /** Review state changed: every view of the project is updated (resolves once they are). */
+  onStateMutated: (projectRoot: string, opts?: { resyncDocs?: boolean }) => void | Promise<void>;
   revealInDocumentView: (
     projectRoot: string,
     relPath: string,
@@ -149,6 +160,11 @@ interface ManagedPdfPanel {
   standaloneExternal?: boolean;
   /** Version history state; absent for arbitrary `.pdf` files opened as custom editors. */
   selection?: PdfBuildSelection;
+  /** Messages are built without blocking and posted in the order asked for. */
+  posting?: Promise<void>;
+  /** The version state last posted, and whether its build matched the files (not suggestions). */
+  versionMessage?: Extract<PdfHostToWebviewMessage, { type: 'pdf.versionState' }>;
+  sourceMatches?: boolean;
   resolvedSelections?: Map<
     string,
     {
@@ -198,6 +214,11 @@ const MODE_LABEL: Record<PdfMode, string> = {
 
 /** Set while the PDF View in front is in reader mode (a `when` clause in the manifest). */
 const READER_MODE_CONTEXT = 'palimtex.pdfReaderMode';
+
+/** How long one SyncTeX lookup for a pin may take before the build's pins go without them. */
+const PIN_SYNCTEX_TIMEOUT_MS = 2000;
+/** A build whose SyncTeX stalled is not asked again for this long. */
+const SYNCTEX_RETRY_MS = 60_000;
 
 function projectFile(projectRoot: string, relPath: string): string {
   return path.join(projectRoot, ...relPath.split('/'));
@@ -272,6 +293,17 @@ class PdfReadonlyDocument implements vscode.CustomDocument {
   dispose(): void {}
 }
 
+/** A file's SHA-256, read without blocking; undefined when it does not download (KF D8). */
+async function hashFileWithoutBlocking(file: string): Promise<string | undefined> {
+  try {
+    return sha256(
+      await readFileWatched(file, VIEW_FILE_STALL_MS, () => new Error(`${file} did not download`)),
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 function isInsideDir(dir: string, candidate: string): boolean {
   const rel = path.relative(path.resolve(dir), path.resolve(candidate));
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
@@ -291,6 +323,10 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   /** The custom-editor PDF View that last set `palimtex.pdfReaderMode` (the one in front). */
   private contextPanel: ManagedPdfPanel | undefined;
   private readonly overlayCache = new Map<string, ResolvedPdfTarget | null>();
+  /** Builds whose SyncTeX did not answer, and when (their pins skip SyncTeX for a while). */
+  private readonly stalledSynctex = new Map<string, number>();
+  /** A comment saved twice (Save clicked again while the host was busy) is recorded once. */
+  private readonly handled = new HandledRequests();
   readonly buildManager = new ShadowBuildManager((projectRoot, opts) => {
     syncArchiveSettings(projectRoot);
     return renderPdfAsync(projectRoot, opts);
@@ -353,55 +389,128 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   }
 
   /**
+   * On a load, older PDF comments first get their document recorded (state updates follow from
+   * that event, so they only read). Returns the state to use.
+   */
+  private recordOlderComments(entry: ManagedPdfPanel, state: ProjectedState): ProjectedState {
+    const undecided = [...state.comments.values()].some(
+      (c) => c.status !== 'deleted' && c.anchor.kind === 'pdf_only' && !pdfAnchorDocument(c.anchor),
+    );
+    if (!undecided) return state;
+    try {
+      if (recordPdfCommentDocuments(entry.projectRoot, PDF_VIEW_ACTOR) > 0) {
+        return this.readStateSafe(entry.projectRoot);
+      }
+    } catch {
+      // A busy or read-only event log leaves them for the next load.
+    }
+    return state;
+  }
+
+  /**
    * Review state with this PDF's comments picked out: its document's comments, and apart the
-   * PDF comments of no known document. On a load, older PDF comments first get their document
-   * recorded (state updates follow from that event, so they only read).
+   * PDF comments of no known document, worked out from files read through `readText`.
    */
   private readEntryState(
     entry: ManagedPdfPanel,
-    opts: { recordOlderComments: boolean },
-  ): {
-    state: ProjectedState;
-    comments: CommentsForPdf;
-  } {
-    let state = this.readStateSafe(entry.projectRoot);
-    const undecided =
-      opts.recordOlderComments &&
-      [...state.comments.values()].some(
-        (c) =>
-          c.status !== 'deleted' && c.anchor.kind === 'pdf_only' && !pdfAnchorDocument(c.anchor),
-      );
-    if (undecided) {
-      try {
-        if (recordPdfCommentDocuments(entry.projectRoot, PDF_VIEW_ACTOR) > 0) {
-          state = this.readStateSafe(entry.projectRoot);
-        }
-      } catch {
-        // A busy or read-only event log leaves them for the next load.
-      }
-    }
-    const comments = selectCommentsForPdf(entry.projectRoot, state.comments.values(), {
-      document: this.entryDocument(entry, state),
-      pdfSha256: entry.pdfBuildHash,
-    });
-    return { state, comments };
+    state: ProjectedState,
+    readText: (absFile: string) => string,
+  ): CommentsForPdf {
+    return selectCommentsForPdf(
+      entry.projectRoot,
+      state.comments.values(),
+      { document: this.entryDocument(entry, state), pdfSha256: entry.pdfBuildHash },
+      readText,
+    );
   }
 
-  private buildLoadPayload(entry: ManagedPdfPanel): PdfHostToWebviewMessage {
-    if (entry.readerMode) return this.buildReaderPayload(entry, 'pdf.load');
-    const { state, comments: forPdf } = this.readEntryState(entry, { recordOlderComments: true });
-    const isRedline = entry.mode === 'redline';
-    const overlays = resolvePdfOverlaysForState({
+  /** A source file's text for a pin, read without blocking (none when it does not download). */
+  private async sourceText(projectRoot: string, relPath: string): Promise<string | undefined> {
+    const file = path.resolve(projectRoot, relPath);
+    try {
+      return await projectFiles(projectRoot).run((read) => read(file).data.toString('utf8'));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The pins and mode buttons of a panel, worked out without blocking the host (KF D8). */
+  private async pinsAndModes(
+    entry: ManagedPdfPanel,
+    knownState: ProjectedState | undefined,
+    opts: { recordOlderComments: boolean },
+  ): Promise<{
+    overlays: PdfOverlayPin[];
+    modes: ReturnType<PalimtexPdfViewManager['modeAvailability']>;
+  }> {
+    let state = knownState ?? this.readStateSafe(entry.projectRoot);
+    if (opts.recordOlderComments) state = this.recordOlderComments(entry, state);
+    const files = projectFiles(entry.projectRoot);
+    if (!knownState) await files.revalidate();
+    const picked = await files.runText((readText) =>
+      timeStep('PDF View comments', () => ({
+        comments: this.readEntryState(entry, state, readText),
+        modes: this.modeAvailability(entry, state, readText),
+      })),
+    );
+    const build = entry.pdfBuildHash ?? entry.pdfPath ?? '';
+    const stalledAt = this.stalledSynctex.get(build);
+    if (stalledAt !== undefined && Date.now() - stalledAt > SYNCTEX_RETRY_MS) {
+      this.stalledSynctex.delete(build);
+    }
+    const overlays = await resolvePdfOverlaysForState({
       projectRoot: entry.projectRoot,
       compileRoot: entry.compileRoot,
       shadowDir: entry.shadowDir,
       pdfPath: entry.pdfPath,
       synctexPath: entry.synctexPath,
       pdfBuildHash: entry.pdfBuildHash,
-      isRedline,
+      isRedline: entry.mode === 'redline',
       state,
-      comments: forPdf.shown,
+      comments: picked.comments.shown,
       cache: this.overlayCache,
+      sourceText: (relPath) => this.sourceText(entry.projectRoot, relPath),
+      synctexTimeoutMs: PIN_SYNCTEX_TIMEOUT_MS,
+      stalledBuilds: new Set(this.stalledSynctex.keys()),
+      onSynctexStalled: (stalled) => {
+        this.stalledSynctex.set(stalled, Date.now());
+        palimtexOutputChannel().appendLine(
+          `delayed: SyncTeX for ${path.basename(entry.synctexPath ?? entry.pdfPath ?? 'the PDF')} did not answer within ${PIN_SYNCTEX_TIMEOUT_MS / 1000} s; pins that need it are left out for now.`,
+        );
+      },
+    });
+    return { overlays, modes: picked.modes };
+  }
+
+  /** Post a message built without blocking, after those asked for before it. */
+  private post(
+    entry: ManagedPdfPanel,
+    build: () => Promise<PdfHostToWebviewMessage | undefined>,
+  ): Promise<void> {
+    entry.posting = (entry.posting ?? Promise.resolve())
+      .then(build)
+      .then((msg) => {
+        if (msg) void entry.panel.webview.postMessage(msg);
+      })
+      .catch((error: unknown) => {
+        palimtexOutputChannel().appendLine(`PDF View could not update: ${errorMessage(error)}`);
+      });
+    return entry.posting;
+  }
+
+  private postLoad(entry: ManagedPdfPanel): Promise<void> {
+    return this.post(entry, () => this.buildLoadPayload(entry));
+  }
+
+  private postStateUpdate(entry: ManagedPdfPanel, state?: ProjectedState): Promise<void> {
+    return this.post(entry, () => this.buildStateUpdatePayload(entry, state));
+  }
+
+  private async buildLoadPayload(entry: ManagedPdfPanel): Promise<PdfHostToWebviewMessage> {
+    if (entry.readerMode) return this.buildReaderPayload(entry, 'pdf.load');
+    const isRedline = entry.mode === 'redline';
+    const { overlays, modes } = await this.pinsAndModes(entry, undefined, {
+      recordOlderComments: true,
     });
 
     const pdfUrl =
@@ -414,7 +523,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       ...(pdfUrl ? { pdfUrl } : {}),
       workerUrl: this.getWorkerUri(entry.panel.webview),
       mode: entry.mode,
-      ...this.modeAvailability(entry),
+      ...modes,
       ...(entry.pdfBuildHash ? { pdfBuildHash: entry.pdfBuildHash } : {}),
       title: entry.pdfPath ? path.basename(entry.pdfPath) : 'PalimTeX PDF View',
       isRedline,
@@ -426,29 +535,19 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     };
   }
 
-  private buildStateUpdatePayload(entry: ManagedPdfPanel): PdfHostToWebviewMessage {
+  private async buildStateUpdatePayload(
+    entry: ManagedPdfPanel,
+    state?: ProjectedState,
+  ): Promise<PdfHostToWebviewMessage> {
     if (entry.readerMode) return this.buildReaderPayload(entry, 'pdf.stateUpdate');
-    const { state, comments: forPdf } = this.readEntryState(entry, {
+    const { overlays, modes } = await this.pinsAndModes(entry, state, {
       recordOlderComments: false,
     });
-    const overlays = resolvePdfOverlaysForState({
-      projectRoot: entry.projectRoot,
-      compileRoot: entry.compileRoot,
-      shadowDir: entry.shadowDir,
-      pdfPath: entry.pdfPath,
-      synctexPath: entry.synctexPath,
-      pdfBuildHash: entry.pdfBuildHash,
-      isRedline: entry.mode === 'redline',
-      state,
-      comments: forPdf.shown,
-      cache: this.overlayCache,
-    });
-
     return {
       type: 'pdf.stateUpdate',
       overlays,
       mode: entry.mode,
-      ...this.modeAvailability(entry),
+      ...modes,
       ...(entry.pdfBuildHash ? { pdfBuildHash: entry.pdfBuildHash } : {}),
       ...(entry.nonFatalError ? { nonFatalError: entry.nonFatalError } : {}),
     };
@@ -545,9 +644,9 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       switch (msg.type) {
         case 'pdf.ready':
           await this.refreshReaderNotes(entry);
-          void entry.panel.webview.postMessage(this.buildLoadPayload(entry));
-          this.postVersionState(entry);
-          this.postPendingReveal(entry);
+          await this.postLoad(entry);
+          await this.postVersionState(entry);
+          await this.postPendingReveal(entry);
           return true;
         case 'pdf.createComment':
           await addNativePdfNote(
@@ -638,8 +737,12 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           return false;
       }
       await this.refreshReaderNotes(entry);
-      void entry.panel.webview.postMessage(this.buildStateUpdatePayload(entry));
+      await this.postStateUpdate(entry);
+      if (msg.type === 'pdf.createComment') this.commentSaved(entry, msg.requestId);
     } catch (error) {
+      if (msg.type === 'pdf.createComment') {
+        this.commentSaved(entry, msg.requestId, errorMessage(error));
+      }
       if (error instanceof PdfNotesError && error.code === 'PDF_CHANGED') {
         const pick = await vscode.window.showWarningMessage(
           `${error.message} Your comment was not saved.`,
@@ -647,7 +750,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         );
         if (pick === 'Reload') {
           await this.refreshReaderNotes(entry);
-          void entry.panel.webview.postMessage(this.buildLoadPayload(entry));
+          await this.postLoad(entry);
         }
       } else {
         void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
@@ -657,12 +760,16 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   }
 
   /** Mode buttons for a payload, checking pending Redline changes once. */
-  private modeAvailability(entry: ManagedPdfPanel): {
+  private modeAvailability(
+    entry: ManagedPdfPanel,
+    state: ProjectedState,
+    readText: (absFile: string) => string,
+  ): {
     availableModes: PdfMode[];
     redlineDisabledReason?: string;
   } {
     if (entry.standaloneExternal) return { availableModes: [entry.mode] };
-    return this.redlineAvailable(entry)
+    return this.redlineAvailable(entry, state, readText)
       ? { availableModes: ['canonical', 'proposed', 'redline'] }
       : {
           availableModes: ['canonical', 'proposed'],
@@ -708,7 +815,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const cfg = resolveCompileConfig(vscode.workspace);
     if (!cfg.allowed) {
       entry.nonFatalError = cfg.reason;
-      void entry.panel.webview.postMessage(this.buildStateUpdatePayload(entry));
+      void this.postStateUpdate(entry);
       void vscode.window.showWarningMessage(cfg.reason ?? 'Workspace is untrusted.');
       return;
     }
@@ -746,20 +853,26 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         status: 'error',
         message: entry.nonFatalError,
       });
-      void entry.panel.webview.postMessage(this.buildStateUpdatePayload(entry));
+      await this.postStateUpdate(entry);
       return;
     }
 
-    this.applyRenderResultToEntry(entry, result);
+    await this.applyRenderResultToEntry(entry, result);
   }
 
-  private applyRenderResultToEntry(entry: ManagedPdfPanel, result: RenderPdfResult): void {
+  /**
+   * Show a finished build in a panel: the steps after a build (PDF View loading it, its pins
+   * and version state) run without blocking the host (KF D8).
+   */
+  private async applyRenderResultToEntry(
+    entry: ManagedPdfPanel,
+    result: RenderPdfResult,
+  ): Promise<void> {
     if (result.noRedlineChanges) {
       entry.nonFatalError = NO_REDLINE_NOTICE;
-      void this.showMode(entry, 'canonical').then(() => {
-        entry.nonFatalError = NO_REDLINE_NOTICE;
-        void entry.panel.webview.postMessage(this.buildStateUpdatePayload(entry));
-      });
+      await this.showMode(entry, 'canonical');
+      entry.nonFatalError = NO_REDLINE_NOTICE;
+      await this.postStateUpdate(entry);
       return;
     }
     const alreadyDisplayed =
@@ -778,7 +891,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     if (result.ok && result.pdfPath) {
       entry.pdfPath = result.pdfPath;
       entry.synctexPath = result.synctexPath;
-      entry.pdfBuildHash = result.pdfBuildHash ?? sha256(fs.readFileSync(result.pdfPath));
+      entry.pdfBuildHash = result.pdfBuildHash ?? (await hashFileWithoutBlocking(result.pdfPath));
       entry.buildId = result.buildId;
       entry.sourceSnapshotId = result.sourceSnapshotId;
       entry.buildPublishedAt = result.buildId
@@ -788,9 +901,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       entry.panel.title = `PDF: ${path.basename(result.pdfPath)}`;
       entry.selection?.setDisplayedBuild(entry.buildId);
       // Reloading the PDF on screen resets the viewer and its scroll position.
-      void entry.panel.webview.postMessage(
-        alreadyDisplayed ? this.buildStateUpdatePayload(entry) : this.buildLoadPayload(entry),
-      );
+      await (alreadyDisplayed ? this.postStateUpdate(entry) : this.postLoad(entry));
     } else if (result.isRedline || result.nonFatal) {
       entry.nonFatalError = result.logTail?.trim() || 'latexdiff redline build failed (non-fatal).';
       void entry.panel.webview.postMessage({
@@ -799,7 +910,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         status: 'error',
         message: 'Redline failed (non-fatal)',
       });
-      void entry.panel.webview.postMessage(this.buildStateUpdatePayload(entry));
+      await this.postStateUpdate(entry);
     } else if (result.cancelled) {
       void entry.panel.webview.postMessage({
         type: 'pdf.compileStatus',
@@ -815,9 +926,9 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         status: 'error',
         message: entry.nonFatalError,
       });
-      void entry.panel.webview.postMessage(this.buildStateUpdatePayload(entry));
+      await this.postStateUpdate(entry);
     }
-    if (!result.cancelled) this.postVersionState(entry);
+    if (!result.cancelled) await this.postVersionState(entry);
   }
 
   /** Show a mode: its chosen historical build, the cached latest result, or a fresh build. */
@@ -829,41 +940,73 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       ? readCurrentState(entry.projectRoot).pdfBuilds.get(historicalId)
       : undefined;
     if (historical) {
-      this.displayArchivedBuild(entry, historical);
+      await this.displayArchivedBuild(entry, historical);
       return;
     }
     const cached = this.buildManager.getLatestResult(entry.projectRoot, mode);
     if (cached && cached.ok && cached.pdfPath && fs.existsSync(cached.pdfPath)) {
-      this.applyRenderResultToEntry(entry, cached);
+      await this.applyRenderResultToEntry(entry, cached);
     } else {
       await this.runBuildForEntry(entry, mode);
     }
   }
 
   /** Redline only exists while pending changes alter this manuscript. */
-  private redlineAvailable(entry: ManagedPdfPanel): boolean {
+  private redlineAvailable(
+    entry: ManagedPdfPanel,
+    state: ProjectedState,
+    readText: (absFile: string) => string,
+  ): boolean {
     if (entry.standaloneExternal) return false;
     return hasPendingRedlineChanges(entry.projectRoot, {
       ...(entry.compileRoot ? { compileRoot: entry.compileRoot } : {}),
       ...(entry.rootTex ? { rootTex: entry.rootTex } : {}),
+      state,
+      readText,
     });
+  }
+
+  /** {@link redlineAvailable} with the project's files read without blocking. */
+  private redlineAvailableNow(entry: ManagedPdfPanel, state?: ProjectedState): Promise<boolean> {
+    const known = state ?? this.readStateSafe(entry.projectRoot);
+    return projectFiles(entry.projectRoot).runText((readText) =>
+      this.redlineAvailable(entry, known, readText),
+    );
   }
 
   /**
    * When the last pending change is accepted or rejected, a panel following the latest Redline
-   * returns to the Original (an intentionally opened historical Redline stays).
+   * returns to the Original (an intentionally opened historical Redline stays): the Original
+   * shown this session, else its latest recorded build; only a project with neither builds one.
    */
-  private async leaveObsoleteRedline(entry: ManagedPdfPanel): Promise<void> {
+  private async leaveObsoleteRedline(
+    entry: ManagedPdfPanel,
+    state?: ProjectedState,
+  ): Promise<void> {
     if (
       entry.mode !== 'redline' ||
       !(entry.selection?.followsLatest('redline') ?? true) ||
-      this.redlineAvailable(entry)
+      (await this.redlineAvailableNow(entry, state))
     ) {
       return;
     }
-    await this.showMode(entry, 'canonical');
+    entry.mode = 'canonical';
+    const historicalId = entry.selection?.historicalBuildId('canonical');
+    const cached = this.buildManager.getLatestResult(entry.projectRoot, 'canonical');
+    const latest =
+      !historicalId && !(cached?.ok && cached.pdfPath && fs.existsSync(cached.pdfPath))
+        ? this.streamSummaries(entry).find(
+            (row) => row.isLatestForStream && row.artifactAvailability === 'available',
+          )
+        : undefined;
+    if (latest) {
+      entry.selection?.openLatest('canonical');
+      await this.displayArchivedBuild(entry, latest.build);
+    } else {
+      await this.showMode(entry, 'canonical');
+    }
     entry.nonFatalError = NO_REDLINE_NOTICE;
-    void entry.panel.webview.postMessage(this.buildStateUpdatePayload(entry));
+    await this.postStateUpdate(entry);
   }
 
   private isArchivedPdf(entry: ManagedPdfPanel): boolean {
@@ -902,13 +1045,24 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     }
   }
 
-  private readVersionStatus(
+  /**
+   * The displayed build's status. Whether it still matches the files is worked out from files
+   * read without blocking (the project's kept reader).
+   */
+  private async readVersionStatus(
     entry: ManagedPdfPanel,
     checkpoints: readonly CheckpointSummary[],
-  ): PdfVersionStatus | undefined {
-    if (!entry.buildId) return undefined;
+  ): Promise<PdfVersionStatus | undefined> {
+    const buildId = entry.buildId;
+    if (!buildId) return undefined;
     try {
-      const status = getPdfBuildStatus(entry.projectRoot, entry.buildId);
+      const status = await projectFiles(entry.projectRoot).run((readFile) =>
+        timeStep('PDF View version state', () =>
+          getPdfBuildStatus(entry.projectRoot, buildId, { readFile }),
+        ),
+      );
+      // Known to match its files only when worked out with the suggestions it was built from.
+      entry.sourceMatches = status.matchesCurrentProposal ? status.matchesCurrentSource : undefined;
       const rebuiltFrom = rebuiltLabel(status.build, checkpoints);
       return {
         buildId: status.build.buildId,
@@ -924,7 +1078,15 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     }
   }
 
-  private postVersionState(entry: ManagedPdfPanel): void {
+  /**
+   * History and the version banner: worked out when builds or checkpoints change or another
+   * build is shown, never for a comment or a suggestion (KF D8).
+   */
+  private postVersionState(entry: ManagedPdfPanel): Promise<void> {
+    return this.post(entry, () => this.buildVersionState(entry));
+  }
+
+  private async buildVersionState(entry: ManagedPdfPanel): Promise<PdfHostToWebviewMessage> {
     const disabled: PdfHostToWebviewMessage = {
       type: 'pdf.versionState',
       enabled: false,
@@ -932,19 +1094,18 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       followLatest: true,
       builds: [],
     };
-    if (!entry.selection || !hasProjectConfig(entry.projectRoot)) {
-      void entry.panel.webview.postMessage(disabled);
-      return;
-    }
-    const checkpoints = this.documentCheckpoints(entry);
+    const selection = entry.selection;
+    if (!selection || !hasProjectConfig(entry.projectRoot)) return disabled;
+    const checkpoints = timeStep('PDF View checkpoints', () => this.documentCheckpoints(entry));
     let builds: PdfHistoryBuild[];
     try {
-      builds = this.streamSummaries(entry).map((summary) => toHistoryBuild(summary, checkpoints));
+      builds = timeStep('PDF View build history', () =>
+        this.streamSummaries(entry).map((summary) => toHistoryBuild(summary, checkpoints)),
+      );
     } catch {
-      void entry.panel.webview.postMessage(disabled);
-      return;
+      return disabled;
     }
-    const status = this.readVersionStatus(entry, checkpoints);
+    const status = await this.readVersionStatus(entry, checkpoints);
     const rootTex = this.streamRootTex(entry);
     const textVersions = rootTex
       ? listDailyTextVersions(entry.projectRoot, rootTex).map(({ date, snapshotId }) => ({
@@ -952,23 +1113,46 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           snapshotId,
         }))
       : [];
-    void entry.panel.webview.postMessage({
+    const message: Extract<PdfHostToWebviewMessage, { type: 'pdf.versionState' }> = {
       type: 'pdf.versionState',
       enabled: true,
       mode: entry.mode,
-      followLatest: entry.selection.followsLatest(entry.mode),
+      followLatest: selection.followsLatest(entry.mode),
       ...(entry.buildId ? { displayedBuildId: entry.buildId } : {}),
       builds,
       ...(status ? { status } : {}),
       textVersions,
       checkpoints: rootTex ? toHistoryCheckpoints(checkpoints, rootTex) : [],
-    });
+    };
+    entry.versionMessage = message;
+    return message;
+  }
+
+  /**
+   * Suggestions changed: whether the Proposed or Redline PDF on screen still matches them, from
+   * the suggestions' fingerprint the build recorded, without working the version state out again.
+   * A change re-posts the version state, whose banner then offers to rebuild (KF D8).
+   */
+  private noteSuggestionsChanged(entry: ManagedPdfPanel, state: ProjectedState): void {
+    const message = entry.versionMessage;
+    const status = message?.status;
+    if (!message || !status || status.against || status.buildId !== entry.buildId) return;
+    const build = state.pdfBuilds.get(status.buildId);
+    if (!build || build.buildType === 'canonical') return;
+    const matches =
+      entry.sourceMatches === true &&
+      (build.proposalFingerprint ?? undefined) ===
+        computeProposalFingerprint(state.revisions.values());
+    if (matches === status.matchesCurrentSource) return;
+    const next = { ...message, status: { ...status, matchesCurrentSource: matches } };
+    entry.versionMessage = next;
+    void this.post(entry, async () => next);
   }
 
   /** Show History again in the PDF Views of `projectRoot` (its checkpoints changed). */
   refreshHistory(projectRoot: string): void {
     for (const entry of [...this.projectPanels.values(), ...this.customPanels]) {
-      if (entry.projectRoot === projectRoot && !entry.readerMode) this.postVersionState(entry);
+      if (entry.projectRoot === projectRoot && !entry.readerMode) void this.postVersionState(entry);
     }
   }
 
@@ -1024,14 +1208,14 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           result.warningsSummary ?? `compilation failed (exit ${result.exitCode})`
         }`,
       );
-      this.postVersionState(entry);
+      await this.postVersionState(entry);
       return;
     }
     // A checkpoint still without its PDF (or whose build failed) gets this one.
     if (attachCheckpointPdfs(entry.projectRoot).length > 0) {
       this.callbacks.onCheckpointsChanged?.(entry.projectRoot);
     }
-    this.openBuild(entry, result.buildId);
+    await this.openBuild(entry, result.buildId);
     const used = result.version?.currentFilesUsed ?? [];
     void vscode.window.showInformationMessage(
       `PalimTeX rebuilt the text version of ${label}.` +
@@ -1103,7 +1287,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const target = entry ?? this.projectPanels.get(projectRoot);
     if (!result.ok || !result.buildId) {
       failed(result.warningsSummary ?? `compilation failed (exit ${result.exitCode})`);
-      if (target) this.postVersionState(target);
+      if (target) await this.postVersionState(target);
       return result;
     }
     const shown = target ?? this.createProjectPanel(projectRoot, result);
@@ -1112,7 +1296,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     // Shown apart: never followed as the Redline's latest PDF, even as its stream's only build.
     const build = readCurrentState(projectRoot).pdfBuilds.get(result.buildId)!;
     shown.selection?.openHistorical(build.buildType, build.buildId);
-    this.displayArchivedBuild(shown, build);
+    await this.displayArchivedBuild(shown, build);
     const notes = result.hasWarnings && result.warningsSummary ? ` ${result.warningsSummary}` : '';
     void vscode.window.showInformationMessage(
       `PalimTeX marked every change since ${against.label}: ${path.basename(
@@ -1123,7 +1307,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   }
 
   /** Show an immutable archived build; its SyncTeX and snapshot drive anchoring and overlays. */
-  private displayArchivedBuild(entry: ManagedPdfPanel, build: PdfBuildRecord): void {
+  private async displayArchivedBuild(entry: ManagedPdfPanel, build: PdfBuildRecord): Promise<void> {
     const pdfPath = build.artifacts.pdfRelPath
       ? projectFile(entry.projectRoot, build.artifacts.pdfRelPath)
       : undefined;
@@ -1146,8 +1330,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     entry.nonFatalError = build.warnings?.join('\n') || undefined;
     entry.panel.title = `PDF: ${path.basename(build.rootTex, '.tex')} · ${build.buildId}`;
     entry.selection?.setDisplayedBuild(build.buildId);
-    void entry.panel.webview.postMessage(this.buildLoadPayload(entry));
-    this.postVersionState(entry);
+    await this.postLoad(entry);
+    await this.postVersionState(entry);
   }
 
   /** Open Latest: the newest compile of this session, else the stream's latest archived build. */
@@ -1163,17 +1347,17 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       cachedUsable &&
       (!latest || !cached.buildId || cached.buildId === latest.build.buildId)
     ) {
-      this.applyRenderResultToEntry(entry, cached);
+      await this.applyRenderResultToEntry(entry, cached);
     } else if (latest?.artifactAvailability === 'available') {
-      this.displayArchivedBuild(entry, latest.build);
+      await this.displayArchivedBuild(entry, latest.build);
     } else if (cached && cachedUsable) {
-      this.applyRenderResultToEntry(entry, cached);
+      await this.applyRenderResultToEntry(entry, cached);
     } else {
       await this.runBuildForEntry(entry, entry.mode);
     }
   }
 
-  private openBuild(entry: ManagedPdfPanel, buildId: string): void {
+  private async openBuild(entry: ManagedPdfPanel, buildId: string): Promise<void> {
     const state = readCurrentState(entry.projectRoot);
     const build = state.pdfBuilds.get(buildId);
     if (!build) throw new Error(`Unknown PDF build: ${buildId}`);
@@ -1182,7 +1366,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     } else {
       entry.selection?.openHistorical(build.buildType, buildId);
     }
-    this.displayArchivedBuild(entry, build);
+    await this.displayArchivedBuild(entry, build);
   }
 
   private async revealArchive(projectRoot: string, buildId?: string): Promise<void> {
@@ -1207,8 +1391,37 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const outcome = await cleanUpArchiveNow(entry.projectRoot, actor, 'pdf-view');
     if (!outcome) return;
     void vscode.window.showInformationMessage(outcome.notice);
-    if (outcome.cleaned) this.postVersionState(entry);
+    if (outcome.cleaned) await this.postVersionState(entry);
   }
+
+  /**
+   * `synctex edit` answers for anchoring, got without blocking (KF D8): a question not answered
+   * yet starts SyncTeX and stops the anchoring until the answer is in, then it runs again.
+   */
+  private readonly synctexEdit = (
+    pdfPath: string,
+    page: number,
+    x: number,
+    y: number,
+    synctexPath?: string,
+  ): SynctexEditMatch | null => {
+    const key = JSON.stringify([pdfPath, page, x, y, synctexPath ?? '']);
+    if (this.synctexAnswers.has(key)) return this.synctexAnswers.get(key)!;
+    let asked = this.synctexAsked.get(key);
+    if (!asked) {
+      asked = runSynctexEditAsync(pdfPath, page, x, y, synctexPath, PIN_SYNCTEX_TIMEOUT_MS).then(
+        (hit) => {
+          if (this.synctexAnswers.size > 2000) this.synctexAnswers.clear();
+          this.synctexAnswers.set(key, hit);
+          this.synctexAsked.delete(key);
+        },
+      );
+      this.synctexAsked.set(key, asked);
+    }
+    throw new FileNotReadYet(synctexPath ?? pdfPath, asked);
+  };
+  private readonly synctexAnswers = new Map<string, SynctexEditMatch | null>();
+  private readonly synctexAsked = new Map<string, Promise<void>>();
 
   /** Anchor a selection on the PDF this panel shows (its build, SyncTeX and mode). */
   private anchorSelection(
@@ -1223,21 +1436,28 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       | 'point'
       | 'nearbyText'
     >,
-  ): AnchorPdfSelectionResult {
-    return anchorPdfSelectionToSource({
-      projectRoot: entry.projectRoot,
-      compileRoot: entry.compileRoot,
-      shadowDir: entry.shadowDir,
-      pdfPath: entry.pdfPath,
-      synctexPath: entry.synctexPath,
-      ...selection,
-      pdfBuildHash: entry.pdfBuildHash,
-      buildId: entry.buildId,
-      sourceSnapshotId: entry.sourceSnapshotId,
-      buildPublishedAt: entry.buildPublishedAt,
-      isRedlinePdf: entry.mode === 'redline',
-      document: this.entryDocument(entry),
-    });
+  ): Promise<AnchorPdfSelectionResult> {
+    // Project files and SyncTeX answers come without blocking the host (KF D8).
+    return projectFiles(entry.projectRoot).runText((readText) =>
+      timeStep('PDF View anchoring', () =>
+        anchorPdfSelectionToSource({
+          projectRoot: entry.projectRoot,
+          compileRoot: entry.compileRoot,
+          shadowDir: entry.shadowDir,
+          pdfPath: entry.pdfPath,
+          synctexPath: entry.synctexPath,
+          ...selection,
+          pdfBuildHash: entry.pdfBuildHash,
+          buildId: entry.buildId,
+          sourceSnapshotId: entry.sourceSnapshotId,
+          buildPublishedAt: entry.buildPublishedAt,
+          isRedlinePdf: entry.mode === 'redline',
+          document: this.entryDocument(entry),
+          readText,
+          synctexEdit: this.synctexEdit,
+        }),
+      ),
+    );
   }
 
   private registerProjectPanel(entry: ManagedPdfPanel): void {
@@ -1256,28 +1476,54 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     entry.panel.webview.html = this.buildHtml(entry.panel.webview);
   }
 
+  /** The comment box's save is recorded (or failed): its box closes or says why. */
+  private commentSaved(
+    entry: ManagedPdfPanel,
+    requestId: string | undefined,
+    error?: string,
+  ): void {
+    if (requestId === undefined) return;
+    const msg: PdfHostToWebviewMessage = {
+      type: 'pdf.commentSaved',
+      requestId,
+      ...(error ? { error } : {}),
+    };
+    void entry.panel.webview.postMessage(msg);
+  }
+
   private attachMessageHandler(entry: ManagedPdfPanel): vscode.Disposable {
-    return entry.panel.webview.onDidReceiveMessage(async (msg: PdfWebviewToHostMessage) => {
+    return entry.panel.webview.onDidReceiveMessage((msg: PdfWebviewToHostMessage) =>
+      timeHandler(`PDF View ${msg.type}`, () => this.handleMessage(entry, msg)),
+    );
+  }
+
+  private async handleMessage(entry: ManagedPdfPanel, msg: PdfWebviewToHostMessage): Promise<void> {
+    {
       const actor = this.callbacks.resolveAuthor();
+      // Save clicked again while the host was busy: recorded once, answered again (KF D8).
+      if (msg.type === 'pdf.createComment' && !this.handled.first(msg.requestId)) {
+        this.commentSaved(entry, msg.requestId);
+        return;
+      }
       if (entry.readerMode && (await this.runReaderTurn(entry, msg))) return;
       try {
         switch (msg.type) {
           case 'pdf.ready':
-            void entry.panel.webview.postMessage(this.buildLoadPayload(entry));
-            this.postVersionState(entry);
-            this.postPendingReveal(entry);
+            await this.postLoad(entry);
+            await this.postVersionState(entry);
+            await this.postPendingReveal(entry);
             break;
           case 'pdf.switchMode':
             if (entry.standaloneExternal) break;
-            if (msg.mode === 'redline' && !this.redlineAvailable(entry)) {
-              void entry.panel.webview.postMessage(this.buildStateUpdatePayload(entry));
+            if (msg.mode === 'redline' && !(await this.redlineAvailableNow(entry))) {
+              await this.postStateUpdate(entry);
               break;
             }
             await this.showMode(entry, msg.mode);
             break;
           case 'pdf.refresh':
             if (entry.standaloneExternal) {
-              void entry.panel.webview.postMessage(this.buildLoadPayload(entry));
+              await this.postLoad(entry);
             } else {
               // An explicit recompile shows its result, even from a historical view.
               entry.selection?.openLatest(entry.mode);
@@ -1287,7 +1533,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           case 'pdf.openBuild':
             // History needs an initialized store; never create one implicitly (Q7).
             if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
-            this.openBuild(entry, msg.buildId);
+            await this.openBuild(entry, msg.buildId);
             break;
           case 'pdf.openLatest':
             if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
@@ -1296,7 +1542,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           case 'pdf.pinBuild':
             if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
             setPdfBuildPinned(entry.projectRoot, actor, msg.buildId, msg.pinned);
-            this.postVersionState(entry);
+            await this.postVersionState(entry);
             break;
           case 'pdf.openArchiveFolder':
             await this.revealArchive(entry.projectRoot, msg.buildId);
@@ -1330,11 +1576,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           case 'pdf.saveBuildAsCheckpoint':
             if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
             await this.callbacks.saveBuildAsCheckpoint?.(entry.projectRoot, msg.buildId);
-            this.postVersionState(entry);
+            await this.postVersionState(entry);
             break;
           case 'pdf.resolveSelection': {
             entry.resolvedSelections?.clear();
-            const anchored = this.anchorSelection(entry, {
+            const anchored = await this.anchorSelection(entry, {
               page: msg.page,
               rects: msg.rects,
               selectedText: msg.selectedText,
@@ -1352,10 +1598,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               to > from;
             let rawLatex: string | undefined;
             if (uniquelyAnchored && relPath && from !== undefined && to !== undefined) {
-              const absTex = path.resolve(entry.projectRoot, relPath);
-              if (fs.existsSync(absTex)) {
-                rawLatex = fs.readFileSync(absTex, 'utf8').slice(from, to);
-              }
+              rawLatex = (await this.sourceText(entry.projectRoot, relPath))?.slice(from, to);
             }
             const selectionToken =
               uniquelyAnchored &&
@@ -1447,12 +1690,12 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               ],
             });
             entry.resolvedSelections?.delete(msg.selectionToken);
-            this.callbacks.onStateMutated(entry.projectRoot);
+            await this.callbacks.onStateMutated(entry.projectRoot);
             this.scheduleProposedAutoRefresh(entry.projectRoot);
             break;
           }
           case 'pdf.reanchorComment': {
-            const anchored = this.anchorSelection(entry, {
+            const anchored = await this.anchorSelection(entry, {
               page: msg.page,
               rects: msg.rects,
               selectedText: msg.selectedText,
@@ -1462,11 +1705,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               kind: 'prebuilt',
               anchor: anchored.anchor,
             });
-            this.callbacks.onStateMutated(entry.projectRoot);
+            await this.callbacks.onStateMutated(entry.projectRoot);
             break;
           }
           case 'pdf.createComment': {
-            const anchored = this.anchorSelection(entry, {
+            const anchored = await this.anchorSelection(entry, {
               page: msg.page,
               rects: msg.rects,
               selectedText: msg.selectedText,
@@ -1475,20 +1718,26 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               point: msg.point,
               ...(msg.nearbyText ? { nearbyText: msg.nearbyText } : {}),
             });
-            createComment(entry.projectRoot, actor, {
-              body: msg.body,
-              ...(msg.todo ? { annotationKind: 'todo', todoType: msg.todo.type } : {}),
-              anchor: {
-                kind: 'prebuilt',
-                anchor: { ...anchored.anchor, anchorId: 'ANC-PENDING' },
-              },
-            });
-            this.callbacks.onStateMutated(entry.projectRoot);
+            try {
+              createComment(entry.projectRoot, actor, {
+                body: msg.body,
+                ...(msg.todo ? { annotationKind: 'todo', todoType: msg.todo.type } : {}),
+                anchor: {
+                  kind: 'prebuilt',
+                  anchor: { ...anchored.anchor, anchorId: 'ANC-PENDING' },
+                },
+              });
+            } catch (error) {
+              this.commentSaved(entry, msg.requestId, errorMessage(error));
+              throw error;
+            }
+            this.commentSaved(entry, msg.requestId);
+            await this.callbacks.onStateMutated(entry.projectRoot);
             break;
           }
           case 'pdf.makeTodo':
             makeTodo(entry.projectRoot, actor, msg.commentId, { todoType: msg.todoType });
-            this.callbacks.onStateMutated(entry.projectRoot);
+            await this.callbacks.onStateMutated(entry.projectRoot);
             break;
           case 'pdf.addCheckpoint':
             // A PDF PalimTeX did not build belongs to no project's versions.
@@ -1510,7 +1759,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             });
             break;
           case 'pdf.createHighlight': {
-            const anchored = this.anchorSelection(entry, {
+            const anchored = await this.anchorSelection(entry, {
               page: msg.page,
               rects: msg.rects,
               selectedText: msg.selectedText,
@@ -1524,7 +1773,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
                 anchor: { ...anchored.anchor, anchorId: 'ANC-PENDING' },
               },
             });
-            this.callbacks.onStateMutated(entry.projectRoot);
+            await this.callbacks.onStateMutated(entry.projectRoot);
             break;
           }
           case 'pdf.revealInDoc':
@@ -1544,17 +1793,22 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               );
               break;
             }
-            const located = entry.pdfPath
-              ? locatePdfPointInSource({
-                  projectRoot: entry.projectRoot,
-                  compileRoot: entry.compileRoot,
-                  shadowDir: entry.shadowDir,
-                  pdfPath: entry.pdfPath,
-                  synctexPath: entry.synctexPath,
-                  page: msg.page,
-                  x: msg.point.x,
-                  y: msg.point.y,
-                })
+            const pdfPath = entry.pdfPath;
+            const located = pdfPath
+              ? await projectFiles(entry.projectRoot).runText((readText) =>
+                  locatePdfPointInSource({
+                    projectRoot: entry.projectRoot,
+                    compileRoot: entry.compileRoot,
+                    shadowDir: entry.shadowDir,
+                    pdfPath,
+                    synctexPath: entry.synctexPath,
+                    page: msg.page,
+                    x: msg.point.x,
+                    y: msg.point.y,
+                    readText,
+                    synctexEdit: this.synctexEdit,
+                  }),
+                )
               : null;
             if (!located) {
               void vscode.window.showInformationMessage(
@@ -1596,7 +1850,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       } catch (err) {
         void vscode.window.showErrorMessage(`PalimTeX PDF View: ${errorMessage(err)}`);
       }
-    });
+    }
   }
 
   async openRenderedPdf(projectRoot: string, result: RenderPdfResult): Promise<void> {
@@ -1610,7 +1864,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     this.ensureResourceRoots(entry, result.pdfPath);
     entry.panel.reveal(vscode.ViewColumn.Active, false);
     entry.selection?.openLatest(result.mode);
-    this.applyRenderResultToEntry(entry, result);
+    await this.applyRenderResultToEntry(entry, result);
   }
 
   /** The project's PDF View panel, opened on a render's PDF. */
@@ -1647,6 +1901,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     return entry;
   }
 
+  /**
+   * The project's PDF View on `mode`: the PDF built this session, else the one on screen, else
+   * the latest recorded build of the project's document; a PDF is built only when there is none
+   * (showing a comment in the PDF never rebuilds it, KF D8).
+   */
   async openOrCompileProjectPdf(
     projectRoot: string,
     mode: PdfMode = 'proposed',
@@ -1657,6 +1916,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       await this.openRenderedPdf(projectRoot, cached);
       return this.projectPanels.get(projectRoot);
     }
+    if (entry && entry.mode === mode && entry.pdfPath && fs.existsSync(entry.pdfPath)) {
+      entry.panel.reveal(vscode.ViewColumn.Active, false);
+      return entry;
+    }
+    const recorded = this.latestRecordedBuild(projectRoot, mode);
     if (!entry) {
       const panel = vscode.window.createWebviewPanel(
         'palimtex.pdfPanel',
@@ -1675,8 +1939,28 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       entry.panel.reveal(vscode.ViewColumn.Active, false);
       entry.selection?.openLatest(mode);
     }
-    await this.runBuildForEntry(entry, mode);
+    if (recorded) {
+      this.ensureResourceRoots(entry, projectFile(projectRoot, recorded.artifacts.pdfRelPath!));
+      entry.selection?.openLatest(mode);
+      await this.displayArchivedBuild(entry, recorded);
+    } else {
+      await this.runBuildForEntry(entry, mode);
+    }
     return entry;
+  }
+
+  /** The latest recorded `mode` build of the project's (first) document whose PDF is there. */
+  private latestRecordedBuild(projectRoot: string, mode: PdfMode): PdfBuildRecord | undefined {
+    if (!hasProjectConfig(projectRoot)) return undefined;
+    try {
+      const rootTex = readProjectConfig(projectRoot)?.rootTex;
+      if (!rootTex) return undefined;
+      return listPdfBuildSummaries(projectRoot, { buildType: mode, rootTex }).find(
+        (row) => row.isLatestForStream && row.artifactAvailability === 'available',
+      )?.build;
+    } catch {
+      return undefined;
+    }
   }
 
   async showSourceOffsetInPdf(
@@ -1769,7 +2053,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   }
 
   /** A view opened to show a comment scrolls there once it has its PDF. */
-  private postPendingReveal(entry: ManagedPdfPanel): void {
+  private async postPendingReveal(entry: ManagedPdfPanel): Promise<void> {
     const key = entry.pdfPath ? path.resolve(entry.pdfPath) : undefined;
     const reveal = key ? this.pendingReveals.get(key) : undefined;
     if (!key || !reveal) return;
@@ -1793,41 +2077,68 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const res = await importExternalPdfAnnotations(projectRoot, actor, {
       pdfPath: pdfUri.fsPath,
     });
-    this.callbacks.onStateMutated(projectRoot);
+    await this.callbacks.onStateMutated(projectRoot);
     void vscode.window.showInformationMessage(
       `PalimTeX imported ${res.imported.length} annotation(s) from ${path.basename(res.pdfPath)} (${res.skippedDuplicates} duplicate(s) skipped; ${res.anchoredToSource} source-anchored, ${res.ambiguous} ambiguous, ${res.pdfOnly} PDF-only).`,
     );
   }
 
-  broadcastState(projectRoot: string): void {
-    if (hasRenderFolder(projectRoot)) {
+  /** Every PDF View of the project shown again, everything worked out anew. */
+  broadcastState(projectRoot: string): Promise<void> {
+    const files = projectFiles(projectRoot);
+    return this.applyUpdate({
+      projectRoot,
+      state: this.readStateSafe(projectRoot),
+      events: [],
+      full: true,
+      changes: { comments: true, revisions: true, builds: true, checkpoints: true, other: true },
+      resyncDocs: false,
+      files,
+    });
+  }
+
+  /**
+   * One update of the project's PDF Views (KF D8): pins every time; the version state only when
+   * builds or checkpoints changed (a suggestion only re-checks whether the shown PDF still
+   * matches them); the Redline copies and leaving an obsolete Redline only for suggestions.
+   */
+  async applyUpdate(update: ProjectUpdate): Promise<void> {
+    const { projectRoot, state, changes, full } = update;
+    if ((full || changes.revisions) && hasRenderFolder(projectRoot)) {
       try {
-        pruneStaleRedlineCopies(projectRoot);
+        timeStep('tidying Redline copies', () => pruneStaleRedlineCopies(projectRoot));
       } catch {
         // Tidying the render folder never blocks review updates.
       }
     }
+    const work: Promise<void>[] = [];
     for (const entry of [...this.projectPanels.values(), ...this.customPanels]) {
-      if (entry.projectRoot === projectRoot) {
-        void entry.panel.webview.postMessage(this.buildStateUpdatePayload(entry));
-        if (entry.selection) {
-          this.postVersionState(entry);
-          void this.leaveObsoleteRedline(entry);
-        }
+      if (entry.projectRoot !== projectRoot) continue;
+      work.push(this.postStateUpdate(entry, state));
+      if (!entry.selection) continue;
+      if (full || changes.builds || changes.checkpoints) {
+        work.push(this.postVersionState(entry));
+      } else if (changes.revisions) {
+        this.noteSuggestionsChanged(entry, state);
       }
+      if (full || changes.revisions) work.push(this.leaveObsoleteRedline(entry, state));
     }
+    if (update.events.length > 0) this.scheduleProposedAutoRefresh(projectRoot, update.events);
+    await Promise.all(work);
   }
 
   /**
-   * Rebuild the Proposed PDF in the background. With `events` (from the event tailer),
-   * only suggestion changes trigger a build: a build's own `pdf.*` events must not start
-   * the next one, and comments never change the PDF.
+   * Rebuild the Proposed PDF in the background, only when the owner turned this on
+   * (`palimtex.autoRefreshProposedPdf`, off by default since KF D8: otherwise the Proposed PDF
+   * is rebuilt when asked, and PDF View says when it no longer matches the suggestions). With
+   * `events` (from the event tailer), only suggestion changes trigger a build: a build's own
+   * `pdf.*` events must not start the next one, and comments never change the PDF.
    */
   scheduleProposedAutoRefresh(projectRoot: string, events?: readonly PalimtexEvent[]): void {
     if (events && !eventsChangeProposedPdf(events)) return;
     const autoRefresh = vscode.workspace
       .getConfiguration('palimtex')
-      .get<boolean>('autoRefreshProposedPdf', true);
+      .get<boolean>('autoRefreshProposedPdf', false);
     if (!autoRefresh) return;
     const entry = this.projectPanels.get(projectRoot);
     if (!entry || entry.mode !== 'proposed') return;
@@ -1861,9 +2172,9 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               entry.mode === result.mode &&
               (entry.selection?.shouldDisplayPublished(result.mode) ?? true)
             ) {
-              this.applyRenderResultToEntry(entry, result);
+              void this.applyRenderResultToEntry(entry, result);
             } else {
-              this.postVersionState(entry);
+              void this.postVersionState(entry);
             }
           },
         },
@@ -1888,7 +2199,9 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const projectRoot = found ?? wsRoot ?? path.dirname(pdfPath);
     const stem = pdfPath.replace(/\.pdf$/i, '');
     const synctexCand = [`${stem}.synctex.gz`, `${stem}.synctex`].find((p) => fs.existsSync(p));
-    const pdfBuildHash = fs.existsSync(pdfPath) ? sha256(fs.readFileSync(pdfPath)) : undefined;
+    const pdfBuildHash = fs.existsSync(pdfPath)
+      ? await hashFileWithoutBlocking(pdfPath)
+      : undefined;
     // A PDF PalimTeX does not build (no SyncTeX, no recorded build) opens in reader mode: no
     // project setup, and comments are saved into the PDF itself (#11).
     const initialized = Boolean(found && hasProjectConfig(found));

@@ -358,9 +358,23 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   // One comment box for comments and to-dos: the To-do switch saves it as a to-do.
   const popTodo = createTodoToggle();
+  let submitLabel = 'Comment';
   popTodo.onChange((on) => {
-    popSubmit.textContent = on ? 'Add To-do' : 'Comment';
+    submitLabel = on ? 'Add To-do' : 'Comment';
+    if (!savingComment) popSubmit.textContent = submitLabel;
   });
+  /**
+   * The save the host has not answered yet: the box says Saving… and further clicks do nothing
+   * until the host answers (a repeated click made a second comment, KF D8).
+   */
+  let savingComment: { requestId: string } | null = null;
+  const setCommentSaving = (saving: { requestId: string } | null) => {
+    savingComment = saving;
+    popSubmit.disabled = saving !== null;
+    popTextarea.readOnly = saving !== null;
+    popSubmit.textContent = saving ? 'Saving…' : submitLabel;
+    popover.classList.toggle('ptx-saving', saving !== null);
+  };
   popover.append(
     popHeader,
     popQuote,
@@ -933,6 +947,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   function hidePopover(): void {
     popover.style.display = 'none';
+    // A save still waiting goes on; this box is closed, so its answer only clears it.
+    if (savingComment) setCommentSaving(null);
     popTextarea.value = '';
     popTodo.set(false);
     replaceEditor.clear();
@@ -966,6 +982,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     sel: Omit<PendingSelectionState, 'requestId' | 'resolved'>,
   ): void {
     hideContextMenu();
+    // A box still saving another selection closes; its save goes on, and this box starts fresh.
+    if (savingComment) hidePopover();
     if (!sel.isPointSelection) lastSelection = { ...sel };
     pendingSelection = {
       ...sel,
@@ -1015,11 +1033,15 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   popCancel.addEventListener('click', hidePopover);
   popSubmit.addEventListener('click', () => {
-    if (!pendingSelection) return;
+    if (!pendingSelection || savingComment) return;
     const body = popTextarea.value.trim();
     const todo = popTodo.value();
     if (popTodo.missingWords() || (!body && !todo?.type)) return;
+    // The box stays, saying Saving…, until the host answers (`pdf.commentSaved`).
+    const requestId = `comment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    setCommentSaving({ requestId });
     transport.postMessage({
+      requestId,
       type: 'pdf.createComment',
       page: pendingSelection.page,
       rects: pendingSelection.rects,
@@ -1031,7 +1053,6 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       body,
       ...(todo ? { todo } : {}),
     });
-    hidePopover();
   });
 
   popReplaceBtn.addEventListener('click', submitDeterministicReplace);
@@ -1923,6 +1944,12 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     } else if (msg.type === 'pdf.versionState') {
       versionState = msg;
       renderVersionState();
+    } else if (msg.type === 'pdf.commentSaved') {
+      // The host recorded the box's comment (or could not): the box closes, or can save again.
+      if (savingComment && savingComment.requestId === msg.requestId) {
+        setCommentSaving(null);
+        if (!msg.error) hidePopover();
+      }
     } else if (msg.type === 'pdf.composeTodo') {
       // From VS Code's menu or the palette: the comment box on the last selection.
       if (!lastSelection) return;

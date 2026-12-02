@@ -23,6 +23,7 @@ import {
   suggestedTodoTypeOf,
   todoTypeLabel,
   createInitialState,
+  FileNotReadYet,
   detectOverlappingComments,
   detectRevisionConflicts,
   documentReadsFile,
@@ -44,6 +45,9 @@ import type {
   SidebarRevisionItem,
   SidebarSnapshot,
 } from './protocol.js';
+
+/** Reads a project file as text. */
+type ReadText = (absFile: string) => string;
 
 function classifyCommentSurface(comment: Comment): SidebarCommentSurface {
   if (comment.externalPdfProvenance) return 'external_pdf';
@@ -84,7 +88,11 @@ function documentLabels(
  * PDF comment (`Unknown PDF · p.14` when neither is known), `Main · file.tex · line 12` for a
  * source comment.
  */
-function originLabeller(projectRoot: string, roots: readonly ProjectRootConfig[]) {
+function originLabeller(
+  projectRoot: string,
+  roots: readonly ProjectRootConfig[],
+  readText: ReadText | undefined,
+) {
   const labelOf = documentLabels(roots);
   const texts = new Map<string, string | undefined>();
   /** Each file's root document, looked up once per snapshot. */
@@ -92,8 +100,10 @@ function originLabeller(projectRoot: string, roots: readonly ProjectRootConfig[]
   const textOf = (relPath: string) => {
     if (!texts.has(relPath)) {
       try {
-        texts.set(relPath, fs.readFileSync(fromProjectRel(projectRoot, relPath), 'utf8'));
-      } catch {
+        const file = fromProjectRel(projectRoot, relPath);
+        texts.set(relPath, readText ? readText(file) : fs.readFileSync(file, 'utf8'));
+      } catch (error) {
+        if (error instanceof FileNotReadYet) throw error;
         texts.set(relPath, undefined);
       }
     }
@@ -117,8 +127,10 @@ function originLabeller(projectRoot: string, roots: readonly ProjectRootConfig[]
         document = findRootTexForFile(
           projectRoot,
           fromProjectRel(projectRoot, source.relPath),
+          readText,
         )?.relPath;
-      } catch {
+      } catch (error) {
+        if (error instanceof FileNotReadYet) throw error;
         document = undefined;
       }
       documents.set(source.relPath, document);
@@ -235,6 +247,7 @@ function toSidebarRevision(
   projectRoot: string,
   rev: Revision,
   documentsOf: (rev: Revision) => string[],
+  readText: ReadText | undefined,
   card?: RevisionCardModel,
 ): SidebarRevisionItem {
   const firstOp = rev.sourceOps[0];
@@ -248,8 +261,9 @@ function toSidebarRevision(
     diffPreview = opsPreview();
   } else {
     try {
-      diffPreview = formatRevisionDiff(projectRoot, rev).slice(0, 700);
-    } catch {
+      diffPreview = formatRevisionDiff(projectRoot, rev, readText).slice(0, 700);
+    } catch (error) {
+      if (error instanceof FileNotReadYet) throw error;
       diffPreview = opsPreview();
     }
   }
@@ -288,10 +302,11 @@ function toSidebarRevision(
 function documentsByRevision(
   projectRoot: string,
   roots: readonly ProjectRootConfig[],
+  readText: ReadText | undefined,
 ): (rev: Revision) => string[] {
   const readers = roots.map((root) => ({
     document: root.path,
-    reads: documentReadsFile(projectRoot, root.path, roots),
+    reads: documentReadsFile(projectRoot, root.path, roots, readText),
   }));
   return (rev) => {
     const files = rev.sourceOps.map((op) => op.relPath);
@@ -348,10 +363,12 @@ function documentsByComment(
   projectRoot: string,
   roots: readonly ProjectRootConfig[],
   comments: readonly Comment[],
+  readText: ReadText | undefined,
 ): (c: Comment) => string[] {
   const listed = new Map<string, string[]>();
   for (const root of roots) {
-    for (const c of selectCommentsForPdf(projectRoot, comments, { document: root.path }).shown) {
+    const shown = selectCommentsForPdf(projectRoot, comments, { document: root.path }, readText);
+    for (const c of shown.shown) {
       listed.set(c.commentId, [...(listed.get(c.commentId) ?? []), root.path]);
     }
   }
@@ -376,19 +393,26 @@ function toPdfNotes(pdfNotes: { fileName: string; comments: readonly Comment[] }
 
 /**
  * Build a complete pure snapshot for the Unified Review Sidebar from `@palimtex/core` state.
- * `pdfNotes`: the notes of the reader-mode PDF on screen, listed as their own group.
+ * `pdfNotes`: the notes of the reader-mode PDF on screen, listed as their own group. `state`:
+ * the review state when the caller has read it; `readText`: how project files are read (VS
+ * Code passes the project's kept reader, so each document's inputs are worked out once while no
+ * file changes); `verifyReport`: a verify report kept from before, used when `includeVerify` is
+ * false.
  */
 export function buildSidebarSnapshot(
   projectRoot: string,
   opts: {
     searchQuery?: string;
     includeVerify?: boolean;
+    verifyReport?: VerifyReport | null;
     pdfNotes?: { fileName: string; comments: readonly Comment[] };
+    state?: ProjectedState;
+    readText?: ReadText;
   } = {},
 ): SidebarSnapshot {
   let state: ProjectedState;
   try {
-    state = readCurrentState(projectRoot);
+    state = opts.state ?? readCurrentState(projectRoot);
   } catch {
     state = createInitialState();
   }
@@ -403,8 +427,8 @@ export function buildSidebarSnapshot(
   const labelOf = documentLabels(roots);
   const knownDocuments = new Set(roots.map((root) => root.path));
   const placement: CardPlacement = {
-    originOf: originLabeller(projectRoot, roots),
-    documentsOf: documentsByComment(projectRoot, roots, liveComments),
+    originOf: originLabeller(projectRoot, roots, opts.readText),
+    documentsOf: documentsByComment(projectRoot, roots, liveComments, opts.readText),
     // A PDF comment whose PDF is no known document's (the From another PDF filter).
     isFromOtherPdf: (comment) => {
       const location = describeAnchorLocation(comment.anchor);
@@ -437,13 +461,15 @@ export function buildSidebarSnapshot(
     ).flatMap((card) => card.revisionIds.map((id) => [id, card] as const)),
   );
 
-  const documentsOf = documentsByRevision(projectRoot, roots);
+  const documentsOf = documentsByRevision(projectRoot, roots, opts.readText);
   const pendingBatches: SidebarBatchItem[] = [];
   for (const batch of state.batches.values()) {
     const activeRevs = batch.revisionIds
       .map((id) => state.revisions.get(id))
       .filter((r): r is Revision => isActiveRevision(r))
-      .map((r) => toSidebarRevision(projectRoot, r, documentsOf, cardOf.get(r.revisionId)));
+      .map((r) =>
+        toSidebarRevision(projectRoot, r, documentsOf, opts.readText, cardOf.get(r.revisionId)),
+      );
     if (activeRevs.length > 0) {
       pendingBatches.push({
         batchId: batch.batchId,
@@ -460,7 +486,7 @@ export function buildSidebarSnapshot(
   // Settled suggestions, accepted ones too: the sidebar's Resolved group (KF D10).
   const historicalRevisions = [...state.revisions.values()]
     .filter((r) => r.status === 'accepted' || r.status === 'rejected' || r.status === 'superseded')
-    .map((r) => toSidebarRevision(projectRoot, r, documentsOf))
+    .map((r) => toSidebarRevision(projectRoot, r, documentsOf, opts.readText))
     .reverse();
 
   const touchedFiles = [
@@ -468,7 +494,7 @@ export function buildSidebarSnapshot(
   ];
   const unsaved = checkUnsavedBuffers(projectRoot, touchedFiles);
 
-  let verifyReport: VerifyReport | null = null;
+  let verifyReport: VerifyReport | null = opts.verifyReport ?? null;
   if (opts.includeVerify !== false) {
     try {
       verifyReport = verifyProject(projectRoot, {

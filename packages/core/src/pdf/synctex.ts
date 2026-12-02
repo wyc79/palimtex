@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -11,7 +11,7 @@ import {
   findEnclosingSectionId,
   rebaseAnchor,
 } from '../anchors/index.js';
-import { PROJECT_SKIP_DIRS, buildTexGraph } from '../project/index.js';
+import { FileNotReadYet, PROJECT_SKIP_DIRS, buildTexGraph } from '../project/index.js';
 import { listProjectRoots } from '../project/roots.js';
 import { listPdfBuilds } from './builds.js';
 import { resolvePdfDocument } from './documents.js';
@@ -209,6 +209,65 @@ export function runSynctexEdit(
 }
 
 /**
+ * {@link runSynctexEdit} without blocking the caller's thread (the extension host): the same
+ * match, or none when SyncTeX fails or runs longer than `timeoutMs` (then it is stopped).
+ */
+export function runSynctexEditAsync(
+  pdfPath: string,
+  page: number,
+  xPt: number,
+  yPt: number,
+  synctexPath?: string,
+  timeoutMs = SYNCTEX_TIMEOUT_MS,
+): Promise<SynctexEditMatch | null> {
+  if (!fs.existsSync(pdfPath)) return Promise.resolve(null);
+  const { targetPdf, extraDirArgs } = resolveSynctexCommandArgs(pdfPath, synctexPath);
+  const spec = `${Math.max(1, Math.round(page))}:${xPt.toFixed(2)}:${yPt.toFixed(2)}:${targetPdf}`;
+  return runSynctexAsync(['edit', '-o', spec, ...extraDirArgs], timeoutMs).then((stdout) =>
+    stdout ? parseSynctexEditOutput(stdout) : null,
+  );
+}
+
+/** Run `synctex` with `args` without blocking: its output, or none (failed or past `timeoutMs`). */
+function runSynctexAsync(
+  args: string[],
+  timeoutMs: number,
+  onTimeout?: () => void,
+): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let settled = false;
+    const finish = (out: string | undefined) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(out);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn('synctex', args, {
+        env: buildTexProcessEnv(),
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      finish(undefined);
+      return;
+    }
+    const timer = setTimeout(() => {
+      child.kill();
+      onTimeout?.();
+      finish(undefined);
+    }, timeoutMs);
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      stdout += chunk;
+    });
+    child.on('error', () => finish(undefined));
+    child.on('close', () => finish(stdout || undefined));
+  });
+}
+
+/**
  * Run `synctex view` for a source file + 1-based line and return guarded PDF boxes.
  */
 export function runSynctexView(
@@ -229,6 +288,36 @@ export function runSynctexView(
     return [];
   }
   return parseSynctexViewOutput(res.stdout);
+}
+
+/** How long one SyncTeX run may take before VS Code gives up on it (a stalled file). */
+export const SYNCTEX_TIMEOUT_MS = 10_000;
+
+/** {@link runSynctexEdit}, under another name where a caller's runner shadows it. */
+const runSynctexEditSync = (...args: Parameters<typeof runSynctexEdit>) => runSynctexEdit(...args);
+
+/**
+ * {@link runSynctexView} without blocking the caller's thread (the extension host): the same
+ * boxes, or none when SyncTeX fails or runs longer than `timeoutMs` (then it is stopped and
+ * `onTimeout` is called).
+ */
+export function runSynctexViewAsync(
+  pdfPath: string,
+  texInputPath: string,
+  lineOneBased: number,
+  column = 0,
+  synctexPath?: string,
+  timeoutMs = SYNCTEX_TIMEOUT_MS,
+  onTimeout?: () => void,
+): Promise<SynctexViewBox[]> {
+  if (!fs.existsSync(pdfPath)) return Promise.resolve([]);
+  const { targetPdf, extraDirArgs } = resolveSynctexCommandArgs(pdfPath, synctexPath);
+  const spec = `${Math.max(1, lineOneBased)}:${Math.max(0, column)}:${texInputPath}`;
+  return runSynctexAsync(
+    ['view', '-i', spec, '-o', targetPdf, ...extraDirArgs],
+    timeoutMs,
+    onTimeout,
+  ).then((stdout) => (stdout ? parseSynctexViewOutput(stdout) : []));
 }
 
 function safeRealpath(p: string): string {
@@ -400,9 +489,18 @@ export function locatePdfPointInSource(opts: {
   page: number;
   x: number;
   y: number;
+  /** As for {@link AnchorPdfSelectionOptions}. */
+  readText?: (absFile: string) => string;
+  synctexEdit?: typeof runSynctexEdit;
 }): PdfSourceLocation | null {
   const absRoot = path.resolve(opts.projectRoot);
-  const hit = runSynctexEdit(opts.pdfPath, opts.page, opts.x, opts.y, opts.synctexPath);
+  const hit = (opts.synctexEdit ?? runSynctexEdit)(
+    opts.pdfPath,
+    opts.page,
+    opts.x,
+    opts.y,
+    opts.synctexPath,
+  );
   if (!hit) return null;
   const relPath = projectPathForSynctexHit(
     absRoot,
@@ -414,7 +512,9 @@ export function locatePdfPointInSource(opts: {
   if (!relPath) return null;
   const abs = path.join(absRoot, relPath);
   if (!fs.existsSync(abs)) return null;
-  const lines = fs.readFileSync(abs, 'utf8').split('\n');
+  const lines = (opts.readText ?? ((file: string) => fs.readFileSync(file, 'utf8')))(abs).split(
+    '\n',
+  );
   const line = Math.min(Math.max(1, hit.line), lines.length);
   let offset = 0;
   for (let i = 0; i < line - 1; i++) offset += lines[i]!.length + 1;
@@ -446,6 +546,13 @@ export interface AnchorPdfSelectionOptions {
   commentPdfPath?: string;
   /** The document (root `.tex`, project-relative) the viewer shows, when it knows. */
   document?: string;
+  /** Reads the project's files (default: synchronously; VS Code passes its kept reader). */
+  readText?: (absFile: string) => string;
+  /**
+   * Runs `synctex edit` (default: {@link runSynctexEdit}; VS Code passes answers it gets without
+   * blocking, so it may throw `FileNotReadYet` until one is in).
+   */
+  synctexEdit?: typeof runSynctexEdit;
 }
 
 export interface AnchorPdfSelectionResult {
@@ -459,6 +566,7 @@ function readSelectionSource(
   relPath: string,
   opts: AnchorPdfSelectionOptions,
 ): string | null {
+  const readText = opts.readText ?? ((file: string) => fs.readFileSync(file, 'utf8'));
   if (opts.sourceSnapshotId) {
     const build = opts.buildId
       ? listPdfBuilds(projectRoot).find((candidate) => candidate.buildId === opts.buildId)
@@ -475,18 +583,24 @@ function readSelectionSource(
     return readSnapshotSource(projectRoot, opts.sourceSnapshotId, snapshotRel);
   }
   const target = path.join(projectRoot, relPath);
-  return fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
+  return fs.existsSync(target) ? readText(target) : null;
 }
 
 /** The `.tex` files of every root document (main and supplements), else every `.tex` file. */
-function collectProjectTexFiles(projectRoot: string): string[] {
+function collectProjectTexFiles(
+  projectRoot: string,
+  readText?: (absFile: string) => string,
+): string[] {
   try {
     const files = new Set<string>();
     for (const root of listProjectRoots(projectRoot)) {
-      for (const file of buildTexGraph(projectRoot, root.path).files) files.add(file.relPath);
+      for (const file of buildTexGraph(projectRoot, root.path, readText).files) {
+        files.add(file.relPath);
+      }
     }
     return [...files];
-  } catch {
+  } catch (error) {
+    if (error instanceof FileNotReadYet) throw error;
     const found: string[] = [];
     const walk = (dir: string): void => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -532,7 +646,7 @@ function rebaseSnapshotAnchorToLive(
   opts: AnchorPdfSelectionOptions,
 ): Anchor {
   if (!opts.sourceSnapshotId || !anchor.historical.relPath) return anchor;
-  const live = readFileInsideRoot(projectRoot, anchor.historical.relPath);
+  const live = readFileInsideRoot(projectRoot, anchor.historical.relPath, opts.readText);
   return rebaseAnchor(anchor, 'text' in live ? live.text : null);
 }
 
@@ -583,6 +697,8 @@ export function anchorPdfSelectionToSource(
 ): AnchorPdfSelectionResult {
   const absRoot = path.resolve(input.projectRoot);
   const opts = withBuildAssociation(absRoot, input);
+  const runSynctexEdit = opts.synctexEdit ?? runSynctexEditSync;
+  const readText = opts.readText ?? ((file: string) => fs.readFileSync(file, 'utf8'));
   const associatedBuild = opts.buildId
     ? listPdfBuilds(absRoot).find((build) => build.buildId === opts.buildId)
     : undefined;
@@ -762,7 +878,7 @@ export function anchorPdfSelectionToSource(
     }
 
     if (blockHits.size === 0 && normalizedQuote.length >= 10) {
-      const texFiles = collectProjectTexFiles(absRoot);
+      const texFiles = collectProjectTexFiles(absRoot, opts.readText);
       const floatMatches: Array<{
         relPath: string;
         sourceText: string;
@@ -772,7 +888,7 @@ export function anchorPdfSelectionToSource(
       for (const candidateRel of texFiles) {
         const absTex = path.join(absRoot, candidateRel);
         if (!fs.existsSync(absTex)) continue;
-        const sourceText = fs.readFileSync(absTex, 'utf8');
+        const sourceText = readText(absTex);
         const aligned = alignNormalizedQuoteToSourceWindow(
           sourceText,
           undefined,
@@ -874,7 +990,7 @@ export function anchorPdfSelectionToSource(
 
   // Fallback when SyncTeX is unavailable: search across live .tex files only if unique match exists.
   if (normalizedQuote.length >= 12) {
-    const texFiles = collectProjectTexFiles(absRoot);
+    const texFiles = collectProjectTexFiles(absRoot, opts.readText);
     const matches: Array<{
       relPath: string;
       sourceText: string;
@@ -887,7 +1003,7 @@ export function anchorPdfSelectionToSource(
     for (const candidateRel of texFiles) {
       const absTex = path.join(absRoot, candidateRel);
       if (!fs.existsSync(absTex)) continue;
-      const sourceText = fs.readFileSync(absTex, 'utf8');
+      const sourceText = readText(absTex);
       const aligned = alignNormalizedQuoteToSourceWindow(
         sourceText,
         undefined,
@@ -971,16 +1087,14 @@ export function offsetToOneBasedLineCol(
 /**
  * Map a canonical `(relPath, offset)` source position to guarded PDF page boxes via `synctex view`.
  */
-export function resolveSourceOffsetsToPdfBoxes(
+/** Where SyncTeX may know a source file by (build folder, compile root, project), in order. */
+function sourceLookup(
   opts: ResolveSourceToPdfOptions,
-): ResolvedPdfTarget | null {
+  text: string,
+): { line: number; col: number; candidates: string[] } {
   const absRoot = path.resolve(opts.projectRoot);
   const absCompile = opts.compileRoot ? path.resolve(opts.compileRoot) : absRoot;
   const absSource = path.resolve(absRoot, opts.relPath);
-  const text =
-    opts.sourceText ?? (fs.existsSync(absSource) ? fs.readFileSync(absSource, 'utf8') : undefined);
-  if (text === undefined) return null;
-
   const { line, col } = offsetToOneBasedLineCol(text, opts.offset);
   const relFromCompile = toPosix(path.relative(absCompile, absSource));
   const candidates: string[] = [];
@@ -994,25 +1108,69 @@ export function resolveSourceOffsetsToPdfBoxes(
     candidates.push(`./${relFromCompile}`);
   }
   candidates.push(opts.relPath, `./${opts.relPath}`, absSource);
+  return { line, col, candidates: [...new Set(candidates)] };
+}
 
-  const tried = new Set<string>();
+/** The guarded boxes on the first page SyncTeX names. */
+function firstPageTarget(rawBoxes: SynctexViewBox[], line: number): ResolvedPdfTarget {
+  const guarded = applyMaxLineHeightGuard(rawBoxes, MAX_LINE_HEIGHT_PT);
+  const firstPage = guarded[0]!.page;
+  const samePage = guarded.filter((b) => b.page === firstPage);
+  return {
+    page: firstPage,
+    rects: samePage.map((b) => ({ x: b.x, y: b.y, w: b.w, h: b.h })),
+    oversized: samePage.some((b) => b.oversized === true),
+    line,
+  };
+}
+
+export function resolveSourceOffsetsToPdfBoxes(
+  opts: ResolveSourceToPdfOptions,
+): ResolvedPdfTarget | null {
+  const absSource = path.resolve(path.resolve(opts.projectRoot), opts.relPath);
+  const text =
+    opts.sourceText ?? (fs.existsSync(absSource) ? fs.readFileSync(absSource, 'utf8') : undefined);
+  if (text === undefined) return null;
+  const { line, col, candidates } = sourceLookup(opts, text);
   for (const inputCandidate of candidates) {
-    if (tried.has(inputCandidate)) continue;
-    tried.add(inputCandidate);
     const rawBoxes = runSynctexView(opts.pdfPath, inputCandidate, line, col, opts.synctexPath);
-    if (rawBoxes.length > 0) {
-      const guarded = applyMaxLineHeightGuard(rawBoxes, MAX_LINE_HEIGHT_PT);
-      const firstPage = guarded[0]!.page;
-      const samePage = guarded.filter((b) => b.page === firstPage);
-      return {
-        page: firstPage,
-        rects: samePage.map((b) => ({ x: b.x, y: b.y, w: b.w, h: b.h })),
-        oversized: samePage.some((b) => b.oversized === true),
-        line,
-      };
-    }
+    if (rawBoxes.length > 0) return firstPageTarget(rawBoxes, line);
   }
+  return null;
+}
 
+/**
+ * {@link resolveSourceOffsetsToPdfBoxes} without blocking (VS Code's pins): `sourceText` is the
+ * file's text (the caller reads it without blocking). A SyncTeX run past `timeoutMs` (a SyncTeX
+ * file that does not download) ends the lookup with none and calls `onTimeout`.
+ */
+export async function resolveSourceOffsetsToPdfBoxesAsync(
+  opts: ResolveSourceToPdfOptions & {
+    sourceText: string;
+    timeoutMs?: number;
+    onTimeout?: () => void;
+  },
+): Promise<ResolvedPdfTarget | null> {
+  const { line, col, candidates } = sourceLookup(opts, opts.sourceText);
+  let timedOut = false;
+  for (const inputCandidate of candidates) {
+    const rawBoxes = await runSynctexViewAsync(
+      opts.pdfPath,
+      inputCandidate,
+      line,
+      col,
+      opts.synctexPath,
+      opts.timeoutMs,
+      () => {
+        timedOut = true;
+      },
+    );
+    if (timedOut) {
+      opts.onTimeout?.();
+      return null;
+    }
+    if (rawBoxes.length > 0) return firstPageTarget(rawBoxes, line);
+  }
   return null;
 }
 
