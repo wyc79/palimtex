@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -20,6 +21,7 @@ import {
   recordDailyTextVersions,
   recordDailyTextVersionsAsync,
   renderPdf,
+  renderPdfAsync,
   resolveTextVersion,
   setProjectRoots,
   sha256,
@@ -60,6 +62,13 @@ function twoDocProject(): string {
     { path: SUPP, role: 'supplement' },
   ]);
   return dir;
+}
+
+/** A PDF's words, read with poppler's pdftotext. */
+function pdfText(pdf: string): string {
+  const res = spawnSync('pdftotext', [pdf, '-'], { encoding: 'utf8' });
+  expect(res.status, res.stderr).toBe(0);
+  return res.stdout.replace(/\s+/g, ' ');
 }
 
 const outcomes = (dir: string, now: Date) =>
@@ -355,6 +364,35 @@ describe('rebuilding a stored version (decision 4)', () => {
     expect(plan.builds.find((item) => item.buildId === rebuilt.buildId)?.reasons).toEqual([
       { kind: 'recent_retention' },
     ]);
+  }, 120_000);
+
+  it("rebuilds a build's version with the references it was built with, not today's .bib", async () => {
+    const dir = twoDocProject();
+    const built = await renderPdfAsync(dir, { mode: 'canonical', rootTex: SUPP });
+    expect(built.ok, built.logTail).toBe(true);
+    const build = readCurrentState(dir).pdfBuilds.get(built.buildId!)!;
+    expect(readSnapshotSource(dir, build.sourceSnapshotId, 'refs.bib')).toContain(
+      'Balancing Assembly Lines',
+    );
+
+    // The cited reference retitled since the build.
+    const refs = path.join(dir, 'src', 'refs.bib');
+    fs.writeFileSync(
+      refs,
+      fs
+        .readFileSync(refs, 'utf8')
+        .replace('Balancing Assembly Lines', 'Rebalanced Widget Stations'),
+    );
+    const rebuilt = await renderPdfAsync(dir, {
+      mode: 'canonical',
+      rootTex: SUPP,
+      fromVersion: { snapshotId: build.sourceSnapshotId },
+    });
+    expect(rebuilt.ok, rebuilt.logTail).toBe(true);
+    expect(rebuilt.version?.currentFilesUsed).toEqual([]);
+    const text = pdfText(rebuilt.pdfPath!);
+    expect(text).toMatch(/Balancing assembly lines/i);
+    expect(text).not.toMatch(/Rebalanced/i);
   }, 120_000);
 
   it('uses the current file for what an older snapshot did not store, and says so', () => {

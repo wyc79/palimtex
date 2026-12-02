@@ -159,6 +159,66 @@ describe('deterministic historical source snapshots', () => {
     ).toThrow(/contained/i);
   });
 
+  it('stores the .bib and local .bst BibTeX read (its .blg), which the recorder does not list', () => {
+    const root = makeProject();
+    fs.writeFileSync(path.join(root, 'styles', 'house.bst'), 'ENTRY { title } { } { label }\n');
+    const recorderPath = path.join(root, 'main.fls');
+    fs.writeFileSync(recorderPath, 'INPUT main.tex\nINPUT sections/intro.tex\n');
+    fs.writeFileSync(
+      path.join(root, 'main.blg'),
+      [
+        'This is BibTeX, Version 0.99d (TeX Live 2024)',
+        'Capacity: max_strings=200000, hash_size=200000, hash_prime=170003',
+        'The top-level auxiliary file: main.aux',
+        'The style file: styles/house.bst',
+        'Database file #1: references.bib',
+        // Not in the project (found elsewhere, or not at all): never stored.
+        'Database file #2: elsewhere.bib',
+        "I couldn't open database file elsewhere.bib",
+        "You've used 1 entry,",
+      ].join('\n'),
+    );
+
+    const capture = captureSourceSnapshot(root, { rootTex: 'main.tex', recorderPath });
+
+    expect(capture.manifest.files.map((file) => file.relPath)).toEqual([
+      'main.tex',
+      'references.bib',
+      'sections/intro.tex',
+      'styles/house.bst',
+    ]);
+    expect(capture.manifest.externalInputs).toEqual([]);
+    expect(readSnapshotSource(root, capture.manifest.snapshotId, 'references.bib')).toContain(
+      'Example',
+    );
+  });
+
+  it('stores the data sources biber was given (its .bcf)', () => {
+    const root = makeProject();
+    fs.mkdirSync(path.join(root, 'bib'));
+    fs.writeFileSync(path.join(root, 'bib', 'library.bib'), '@book{y, title={Invented}}\n');
+    const recorderPath = path.join(root, 'main.fls');
+    fs.writeFileSync(recorderPath, 'INPUT main.tex\n');
+    fs.writeFileSync(
+      path.join(root, 'main.bcf'),
+      [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<bcf:controlfile version="3.11" bltxversion="3.20">',
+        '  <bcf:bibdata section="0">',
+        '    <bcf:datasource type="file" datatype="bibtex" glob="false">bib/library.bib</bcf:datasource>',
+        '  </bcf:bibdata>',
+        '</bcf:controlfile>',
+      ].join('\n'),
+    );
+
+    const capture = captureSourceSnapshot(root, { rootTex: 'main.tex', recorderPath });
+
+    expect(capture.manifest.files.map((file) => file.relPath)).toEqual([
+      'bib/library.bib',
+      'main.tex',
+    ]);
+  });
+
   it('verifies manifests and stored source hashes before returning historical text', () => {
     const root = makeProject();
     const capture = captureSourceSnapshot(root, { rootTex: 'main.tex' });

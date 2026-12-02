@@ -231,6 +231,32 @@ function readRecorderInputs(recorderPath: string): string[] {
     .filter(Boolean);
 }
 
+/**
+ * What BibTeX or biber read, which latexmk's recorder never lists (it records TeX's reads only):
+ * BibTeX's style and database files from the build's `.blg`, and the data sources biber was
+ * given in its `.bcf`, both named like the recorder file. Only files in the compile root count:
+ * the rest are TeX Live's own (e.g. `plain.bst`), which snapshots never store.
+ */
+function readBibliographyInputs(recorderPath: string, compileRoot: string): string[] {
+  const stem = recorderPath.replace(/\.fls$/i, '');
+  const read = (file: string) => {
+    try {
+      return fs.readFileSync(file, 'utf8');
+    } catch {
+      return '';
+    }
+  };
+  const named = [
+    ...[...read(`${stem}.blg`).matchAll(/^(?:The style file|Database file #\d+): (.+)$/gm)].map(
+      (match) => match[1]!.trim(),
+    ),
+    ...[...read(`${stem}.bcf`).matchAll(/<bcf:datasource\b[^>]*>([^<]+)<\/bcf:datasource>/g)].map(
+      (match) => match[1]!.trim(),
+    ),
+  ];
+  return named.filter((name) => name && fs.existsSync(path.resolve(compileRoot, name)));
+}
+
 function isTransientInput(inputPath: string): boolean {
   const lower = inputPath.toLowerCase();
   return TRANSIENT_INPUT_SUFFIXES.some((suffix) => lower.endsWith(suffix));
@@ -568,7 +594,12 @@ function prepareSnapshotInputs(
   const recorderInputs = recorderPath ? readRecorderInputs(recorderPath) : [];
   const recorderUsed = recorderInputs.length > 0;
   const rawInputs = recorderUsed
-    ? [...recorderInputs, ...(options.synctexInputPaths ?? []), rootTex]
+    ? [
+        ...recorderInputs,
+        ...readBibliographyInputs(recorderPath!, compileRoot),
+        ...(options.synctexInputPaths ?? []),
+        rootTex,
+      ]
     : [
         ...fallbackInputs(compileRoot, rootTex, options.readFile ?? readFromDisk),
         ...(options.synctexInputPaths ?? []),
