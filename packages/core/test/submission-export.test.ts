@@ -24,6 +24,7 @@ const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper',
 const TWO_DOC_PAPER = fileURLToPath(
   new URL('../../../tests/fixtures/two-doc-paper', import.meta.url),
 );
+const MALFORMED = fileURLToPath(new URL('../../../tests/fixtures/malformed', import.meta.url));
 const tempDirs: string[] = [];
 
 afterEach(() => {
@@ -345,6 +346,29 @@ describe('palimtex export: a venue-ready copy beside the project', () => {
     expect(error).toBeInstanceOf(SubmissionError);
     expect((error as SubmissionError).code).toBe('ORIGINAL_NOT_BUILT');
     expect(fs.existsSync(path.join(root, 'submission'))).toBe(false);
+    expect(scratchLeft(root)).toEqual([]);
+  });
+});
+
+describe('an Original PDF built with LaTeX errors (Q43)', () => {
+  it('warns with its first errors and their l.<n> lines, not the tail of the log', async () => {
+    const root = copyFixture(MALFORMED);
+    initProject(root);
+
+    const report = await exportSubmission(root, { profile: 'default' });
+
+    const warning = report.warnings.find((item) => item.startsWith('The Original PDF built'));
+    expect(warning).toBe(
+      [
+        'The Original PDF built with errors. First 3 errors:',
+        './main.tex:12: Missing $ inserted.',
+        'l.12',
+        './main.tex:12: Missing } inserted.',
+        'l.12',
+        './main.tex:12: Extra }, or forgotten \\endgroup.',
+        'l.12',
+      ].join('\n'),
+    );
     expect(scratchLeft(root)).toEqual([]);
   });
 });

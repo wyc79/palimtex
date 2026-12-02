@@ -73,7 +73,7 @@ import {
 import { TextVersionError } from '../snapshots/versions.js';
 import { errorMessage, plural } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
-import { runLatexCompile, runLatexCompileSync } from './latex-runner.js';
+import { firstLatexErrors, runLatexCompile, runLatexCompileSync } from './latex-runner.js';
 import {
   bibliographyPasses,
   gitAgainstCommands,
@@ -229,6 +229,8 @@ export interface RenderPdfResult {
   durationMs: number;
   warningsSummary?: string;
   logTail: string;
+  /** A compile that exited with errors: its first LaTeX errors, each with its `l.<n>` line. */
+  latexErrors?: string[];
   cancelled?: boolean;
   nonFatal?: boolean;
   isRedline?: boolean;
@@ -2008,6 +2010,8 @@ function finalizeRenderResult(
     .filter(Boolean)
     .join('\n');
   const skipped = job.skippedDirs.length > 0 ? { skippedDirs: job.skippedDirs } : {};
+  const errors = exitCode !== 0 && !extra.cancelled ? firstLatexErrors(combinedOutput) : [];
+  const latexErrors = errors.length > 0 ? { latexErrors: errors } : {};
 
   if (hasFreshPdf) {
     onProgress?.({ step: 'saving' });
@@ -2193,6 +2197,7 @@ function finalizeRenderResult(
       durationMs,
       ...(warningsSummary ? { warningsSummary } : {}),
       logTail: `${enrichedLog}${archiveFailure ? `\n${archiveFailure}` : ''}`.slice(-1600),
+      ...latexErrors,
       ...(job.isRedline ? { isRedline: true } : {}),
       ...(job.version
         ? { version: { ...job.version, currentFilesUsed: versionCurrentFiles } }
@@ -2218,6 +2223,7 @@ function finalizeRenderResult(
     durationMs,
     ...(buildNotes ? { warningsSummary: buildNotes } : {}),
     logTail: enrichedLog.slice(-1600),
+    ...latexErrors,
     ...(extra.cancelled ? { cancelled: true } : {}),
     ...(job.isRedline ? { nonFatal: true, isRedline: true } : {}),
     ...skipped,

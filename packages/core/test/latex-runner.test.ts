@@ -3,7 +3,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { isProcessAlive } from '@palimtex/core';
-import { runLatexCompile, runLatexCompileSync } from '../src/verify/latex-runner.js';
+import {
+  firstLatexErrors,
+  runLatexCompile,
+  runLatexCompileSync,
+} from '../src/verify/latex-runner.js';
 
 const tempDirs: string[] = [];
 
@@ -211,5 +215,58 @@ describe('cross-platform LaTeX compiler runner', () => {
     } finally {
       if (isProcessAlive(enginePid)) process.kill(enginePid, 'SIGKILL');
     }
+  });
+});
+
+describe('the first LaTeX errors of a compile (Q43)', () => {
+  /** One TeX pass's output, as latexmk echoes it (invented text, the shape of a real log). */
+  const pass = [
+    'This is pdfTeX, Version 3.141592653-2.6-1.40.26 (TeX Live 2024) (preloaded format=pdflatex)',
+    '(./main.tex',
+    'LaTeX2e <2023-11-01> patch level 1',
+    "LaTeX Warning: Reference `fig:x' on page 1 undefined on input line 4.",
+    './main.tex:12: Missing $ inserted.',
+    '<inserted text> ',
+    '                $',
+    'l.12 ',
+    '     ',
+    "I've inserted a begin-math/end-math symbol since I think",
+    './main.tex:13: LaTeX Error: \\begin{document} ended by \\end{figure}.',
+    '',
+    'See the LaTeX manual or LaTeX Companion for explanation.',
+    'Type  H <return>  for immediate help.',
+    ' ...                                              ',
+    '                                                  ',
+    'l.13 \\end{figure}',
+    '! Undefined control sequence.',
+    'l.15 Some \\widgetmacro',
+    '                    {}',
+    './sections/a.tex:3: Extra }, or forgotten \\endgroup.',
+    'l.3 }',
+    '(/usr/local/texlive/2024/texmf-dist/tex/latex/base/ts1cmr.fd) [1{/usr/local/texlive/2024/texmf-var/fonts/map/pdftex/updmap/pdftex.map}{/usr/local/texlive/2024/texmf-dist/fonts/enc/dvips/cm-super/cm-super-ts1.enc}] (./main.aux) )',
+  ].join('\n');
+
+  it('takes each error line (file:line or "!") with its l.<n> line, once each, the first three', () => {
+    // latexmk runs TeX again: the same errors repeat.
+    expect(firstLatexErrors(`Latexmk: applying rule 'pdflatex'...\n${pass}\n${pass}`)).toEqual([
+      './main.tex:12: Missing $ inserted.\nl.12',
+      './main.tex:13: LaTeX Error: \\begin{document} ended by \\end{figure}.\nl.13 \\end{figure}',
+      '! Undefined control sequence.\nl.15 Some \\widgetmacro',
+    ]);
+    expect(firstLatexErrors(pass, 5)).toHaveLength(4);
+    expect(firstLatexErrors(pass, 5)[3]).toBe(
+      './sections/a.tex:3: Extra }, or forgotten \\endgroup.\nl.3 }',
+    );
+  });
+
+  it('keeps an error without its l.<n> line, and finds none in a clean or warning-only output', () => {
+    expect(
+      firstLatexErrors('! Emergency stop.\n*** (job aborted, no legal \\end found)\n'),
+    ).toEqual(['! Emergency stop.']);
+    expect(
+      firstLatexErrors(
+        "LaTeX Warning: Citation `x' undefined on input line 3.\nOutput written on main.pdf (1 page).",
+      ),
+    ).toEqual([]);
   });
 });
