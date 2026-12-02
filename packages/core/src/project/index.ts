@@ -482,14 +482,55 @@ function resolveGraphPath(
 }
 
 /**
+ * Thrown by a reader for a file it has not read yet ({@link AsyncProjectFileReader} reads it, then
+ * runs the code again), or with `pending` for other work under way (a SyncTeX answer): the code
+ * runs again once it is done. Code that treats a failed read as an unreadable file lets this
+ * through.
+ */
+export class FileNotReadYet extends Error {
+  constructor(
+    readonly file: string,
+    readonly pending?: Promise<unknown>,
+  ) {
+    super(`Not read yet: ${file}`);
+  }
+}
+
+/** Graphs built through a given reader, by folder and root (see {@link buildTexGraph}). */
+const GRAPHS_BY_READER = new WeakMap<(absFile: string) => string, Map<string, TexGraph>>();
+
+/**
  * Build the `.tex` `\input`/`\include`/`\subfile`/`\import` dependency graph starting at `rootTex`.
  * `readText` reads each file (default: synchronously from disk); daily text versions pass one
- * that serves files read beforehand without blocking.
+ * that serves files read beforehand without blocking. A reader passed in is taken to serve one
+ * unchanging state of the files: the graph built through it is kept and returned again for the
+ * same folder and root (VS Code's views share one per project until a file changes). Callers
+ * must not change the graph returned.
  */
 export function buildTexGraph(
   dir: string,
   rootTex: string,
-  readText: (absFile: string) => string = (absFile) => fs.readFileSync(absFile, 'utf8'),
+  readText?: (absFile: string) => string,
+): TexGraph {
+  if (!readText) return buildTexGraphWith(dir, rootTex, (file) => fs.readFileSync(file, 'utf8'));
+  let graphs = GRAPHS_BY_READER.get(readText);
+  if (!graphs) {
+    graphs = new Map();
+    GRAPHS_BY_READER.set(readText, graphs);
+  }
+  const key = `${path.resolve(dir)}\0${rootTex}`;
+  let graph = graphs.get(key);
+  if (!graph) {
+    graph = buildTexGraphWith(dir, rootTex, readText);
+    graphs.set(key, graph);
+  }
+  return graph;
+}
+
+function buildTexGraphWith(
+  dir: string,
+  rootTex: string,
+  readText: (absFile: string) => string,
 ): TexGraph {
   const absDir = path.resolve(dir);
   const normalizedRoot = path.posix.normalize(rootTex.replace(/\\/g, '/'));

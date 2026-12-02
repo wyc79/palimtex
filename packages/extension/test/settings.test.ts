@@ -240,7 +240,7 @@ describe('PalimTeX Settings page', () => {
       authorName: '',
       authorFallback: 'os-user',
       pdfOpenMode: 'builtin',
-      autoRefreshProposedPdf: true,
+      autoRefreshProposedPdf: false,
       allowShellEscape: false,
       historyMode: 'per-user',
     });

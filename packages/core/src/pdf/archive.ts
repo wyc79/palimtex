@@ -15,6 +15,7 @@ import {
 import {
   type ArchiveRetentionSettings,
   type PalimtexConfig,
+  FileNotReadYet,
   PROJECT_SKIP_DIRS,
   ensureProjectIdentity,
 } from '../project/index.js';
@@ -31,6 +32,7 @@ import {
   computeSourceStateHashForInputs,
   getSourceSnapshot,
   type BuildInputEntry,
+  type ProjectFileReader,
 } from '../snapshots/index.js';
 import { type BlobEntry, blobsDir, listBlobs } from '../snapshots/blobs.js';
 import { checkpointHoldings } from '../snapshots/checkpoints.js';
@@ -1131,6 +1133,114 @@ function collectNestedRetainedBuildIds(value: unknown, found: Set<string>): void
   for (const nested of Object.values(record)) collectNestedRetainedBuildIds(nested, found);
 }
 
+/**
+ * The current suggestions over the project's files, so a build can be checked against them
+ * without copying the project: `read(file)` is a file's content with the suggestions applied (or
+ * the figure a suggestion stages), undefined for a file no suggestion changes. `textOnly`: every
+ * change is to an existing file's text, so the project's own file listing still holds.
+ */
+function suggestionOverlay(
+  root: string,
+  state: ProjectedState,
+  readFile: ProjectFileReader,
+): { read: (file: string) => Buffer | undefined; textOnly: boolean } {
+  const revisions = activeProposalRevisions(state);
+  const byFile = groupRevisionsByCompileFile(root, root, revisions);
+  const staged = new Map<string, string>();
+  for (const revision of revisions) {
+    for (const assetOp of revision.assetOps) {
+      if (assetOp.kind !== 'import_new' && assetOp.kind !== 'replace_asset') continue;
+      if (!assetOp.stagedRelPath) continue;
+      const source = path.resolve(root, assetOp.stagedRelPath);
+      const target = path.resolve(root, assetOp.targetRelPath);
+      if (!isContained(root, source) || !isContained(root, target) || !fs.existsSync(source)) {
+        continue;
+      }
+      staged.set(toPosix(path.relative(root, target)), source);
+    }
+  }
+  let realRoot = root;
+  try {
+    realRoot = fs.realpathSync(root);
+  } catch {
+    // The root as given.
+  }
+  const relOf = (file: string): string | undefined => {
+    for (const base of [root, realRoot]) {
+      const rel = toPosix(path.relative(base, file));
+      if (!rel.startsWith('..') && !path.isAbsolute(rel)) return rel;
+    }
+    return undefined;
+  };
+  return {
+    textOnly:
+      staged.size === 0 &&
+      [...byFile.keys()].every((rel) => fs.existsSync(path.resolve(root, rel))),
+    read: (file) => {
+      const rel = relOf(file);
+      const stagedFile = rel ? staged.get(rel) : undefined;
+      const revs = rel ? byFile.get(rel) : undefined;
+      if (!rel || (!stagedFile && !revs)) return undefined;
+      const base = stagedFile
+        ? readFile(stagedFile).data
+        : fs.existsSync(file)
+          ? readFile(file).data
+          : Buffer.alloc(0);
+      if (!revs) return base;
+      const text = applyRevisionsToFileText(root, root, rel, base.toString('utf8'), revs);
+      return Buffer.from(text, 'utf8');
+    },
+  };
+}
+
+/**
+ * The identity of the Proposed text (the suggestions applied): in memory through the overlay when
+ * the suggestions only change existing files' text, else from a materialized copy.
+ */
+function proposalIdentity(
+  root: string,
+  compileRootRelPath: string,
+  rootTex: string,
+  state: ProjectedState,
+  readFile: ProjectFileReader,
+  sourceInventoryRootTex?: string,
+  sourceInputs?: readonly BuildInputEntry[],
+): { sourceStateHash: string; snapshotId: string } {
+  const overlay = suggestionOverlay(root, state, readFile);
+  if (!overlay.textOnly) {
+    return computeMaterializedProposalIdentity(
+      root,
+      compileRootRelPath,
+      rootTex,
+      state,
+      sourceInventoryRootTex,
+      sourceInputs,
+    );
+  }
+  const compileRoot = path.resolve(root, compileRootRelPath);
+  const withSuggestions: ProjectFileReader = (file) => {
+    const replaced = overlay.read(file);
+    return replaced ? { data: replaced } : readFile(file);
+  };
+  const identity = computeSourceSnapshotIdentity(compileRoot, {
+    rootTex,
+    readFile: withSuggestions,
+  });
+  return {
+    sourceStateHash:
+      (sourceInventoryRootTex && sourceInputs
+        ? computeSourceStateHashForInputs(
+            compileRoot,
+            sourceInventoryRootTex,
+            sourceInputs,
+            readFile,
+            overlay.read,
+          )
+        : null) ?? identity.inventory.sourceStateHash,
+    snapshotId: identity.snapshotId,
+  };
+}
+
 function computeMaterializedProposalIdentity(
   root: string,
   compileRootRelPath: string,
@@ -1866,8 +1976,19 @@ export function listPdfBuildSummaries(
   }));
 }
 
-export function getPdfBuildStatus(root: string, buildId: string): PdfBuildStatus {
+/**
+ * A build's status: whether it is its stream's latest, whether it still matches the files (and,
+ * for Proposed and Redline builds, the suggestions), its files and protections. `readFile` reads
+ * the project's files for the match (default: synchronously; VS Code passes its non-blocking
+ * reader, {@link AsyncProjectFileReader}).
+ */
+export function getPdfBuildStatus(
+  root: string,
+  buildId: string,
+  options: { readFile?: ProjectFileReader } = {},
+): PdfBuildStatus {
   const absRoot = path.resolve(root);
+  const readFile = options.readFile;
   const build = requireBuild(absRoot, buildId);
   const { events } = readEvents(absRoot);
   const state = projectState(events);
@@ -1886,6 +2007,7 @@ export function getPdfBuildStatus(root: string, buildId: string): PdfBuildStatus
     build.buildType === 'canonical' ||
     (build.proposalFingerprint ?? undefined) === currentProposalFingerprint;
   let matchesCurrentSource = false;
+  const reader: ProjectFileReader = readFile ?? ((file) => ({ data: fs.readFileSync(file) }));
   try {
     const compileRootRelPath = normalizeCompileRootRelPath(
       absRoot,
@@ -1894,7 +2016,10 @@ export function getPdfBuildStatus(root: string, buildId: string): PdfBuildStatus
     const compileRoot = path.resolve(absRoot, compileRootRelPath);
     if (build.against) {
       // A Redline against an earlier version shows the Original text it was built from.
-      const current = computeSourceSnapshotIdentity(compileRoot, { rootTex: build.rootTex });
+      const current = computeSourceSnapshotIdentity(compileRoot, {
+        rootTex: build.rootTex,
+        ...(readFile ? { readFile } : {}),
+      });
       matchesCurrentSource =
         current.snapshotId === build.proposedParentSnapshotId &&
         current.inventory.sourceStateHash === build.proposedParentSourceStateHash;
@@ -1905,15 +2030,37 @@ export function getPdfBuildStatus(root: string, buildId: string): PdfBuildStatus
               compileRoot,
               build.sourceInventoryRootTex,
               build.sourceInputs,
+              readFile,
             )
-          : computeBuildInputInventory(compileRoot, { rootTex: build.rootTex }).sourceStateHash) ===
-        build.sourceStateHash;
+          : computeBuildInputInventory(compileRoot, {
+              rootTex: build.rootTex,
+              ...(readFile ? { readFile } : {}),
+            }).sourceStateHash) === build.sourceStateHash;
+    } else if (build.buildType === 'proposed' && !matchesCurrentProposal) {
+      // Built from other suggestions than those pending now.
+      matchesCurrentSource = false;
+    } else if (
+      build.buildType === 'proposed' &&
+      build.sourceInventoryRootTex &&
+      build.sourceInputs
+    ) {
+      // The files the build read, with the suggestions applied in memory: no copy (KF D8).
+      const overlay = suggestionOverlay(absRoot, state, reader);
+      matchesCurrentSource =
+        computeSourceStateHashForInputs(
+          compileRoot,
+          build.sourceInventoryRootTex,
+          build.sourceInputs,
+          reader,
+          overlay.read,
+        ) === build.sourceStateHash;
     } else {
-      const materialized = computeMaterializedProposalIdentity(
+      const materialized = proposalIdentity(
         absRoot,
         compileRootRelPath,
         build.rootTex,
         state,
+        reader,
         build.sourceInventoryRootTex,
         build.sourceInputs,
       );
@@ -1926,6 +2073,7 @@ export function getPdfBuildStatus(root: string, buildId: string): PdfBuildStatus
               }
               const canonical = computeSourceSnapshotIdentity(compileRoot, {
                 rootTex: build.rootTex,
+                readFile: reader,
               });
               return (
                 matchesCurrentProposal &&
@@ -1936,7 +2084,8 @@ export function getPdfBuildStatus(root: string, buildId: string): PdfBuildStatus
               );
             })();
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof FileNotReadYet) throw error;
     matchesCurrentSource = false;
   }
   return {

@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import {
   type PalimtexConfig,
+  FileNotReadYet,
   PROJECT_SKIP_DIRS,
   ProjectError,
   buildTexGraph,
@@ -199,18 +200,28 @@ function isFile(absPath: string): boolean {
   }
 }
 
-function readTexOrUndefined(absFile: string): string | undefined {
+function readTexOrUndefined(
+  absFile: string,
+  readText: (absFile: string) => string = (file) => fs.readFileSync(file, 'utf8'),
+): string | undefined {
   try {
-    return isFile(absFile) ? fs.readFileSync(absFile, 'utf8') : undefined;
-  } catch {
+    return isFile(absFile) ? readText(absFile) : undefined;
+  } catch (error) {
+    if (error instanceof FileNotReadYet) throw error;
     return undefined; // cloud placeholders and unreadable files
   }
 }
 
-function graphIncludes(dir: string, rootTex: string, relTarget: string): boolean {
+function graphIncludes(
+  dir: string,
+  rootTex: string,
+  relTarget: string,
+  readText?: (absFile: string) => string,
+): boolean {
   try {
-    return buildTexGraph(dir, rootTex).files.some((file) => file.relPath === relTarget);
-  } catch {
+    return buildTexGraph(dir, rootTex, readText).files.some((file) => file.relPath === relTarget);
+  } catch (error) {
+    if (error instanceof FileNotReadYet) throw error;
     return false;
   }
 }
@@ -229,6 +240,7 @@ function graphIncludes(dir: string, rootTex: string, relTarget: string): boolean
 export function findRootTexForFile(
   projectRoot: string,
   fileFsPath: string,
+  readText?: (absFile: string) => string,
 ): FileRootDocument | null {
   const absRoot = path.resolve(projectRoot);
   const absFile = path.resolve(fileFsPath);
@@ -246,11 +258,11 @@ export function findRootTexForFile(
     } catch {
       roots = [];
     }
-    const owner = roots.find((root) => graphIncludes(absRoot, root.path, relFile));
+    const owner = roots.find((root) => graphIncludes(absRoot, root.path, relFile, readText));
     if (owner) return found(path.join(absRoot, owner.path));
   }
 
-  const text = readTexOrUndefined(absFile);
+  const text = readTexOrUndefined(absFile, readText);
   if (text !== undefined) {
     const magic = texRootMagicComment(text);
     if (magic) {
@@ -282,12 +294,12 @@ export function findRootTexForFile(
       continue;
     }
     const documents = names.filter((name) => {
-      const content = readTexOrUndefined(path.join(dir, name));
+      const content = readTexOrUndefined(path.join(dir, name), readText);
       return content !== undefined && hasDocumentClass(content);
     });
     if (documents.length === 0) continue;
     const relTarget = toPosix(path.relative(dir, absFile));
-    const owner = documents.find((name) => graphIncludes(dir, name, relTarget));
+    const owner = documents.find((name) => graphIncludes(dir, name, relTarget, readText));
     if (owner) return found(path.join(dir, owner));
     if (documents.length === 1) return found(path.join(dir, documents[0]!));
   }

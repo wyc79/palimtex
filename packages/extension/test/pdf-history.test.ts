@@ -178,7 +178,9 @@ describe('PDF View version history host (Task 5)', () => {
     });
     expect(reasons(root, p1.buildId)).toContain('viewer_lease');
 
-    // A background Proposed rebuild publishes p3 but must not replace the historical view.
+    // A background Proposed rebuild (turned on; off by default since KF D8) publishes p3 but
+    // must not replace the historical view.
+    vscodeState.settings.autoRefreshProposedPdf = true;
     manager.scheduleProposedAutoRefresh(root);
     await vi.waitFor(
       () => expect(panel.last('pdf.versionState').builds[0]?.buildId).toBe(published[0]?.buildId),
@@ -383,7 +385,7 @@ describe('PDF View version history host (Task 5)', () => {
         ],
       },
     );
-    manager.broadcastState(root);
+    await manager.broadcastState(root);
     expect(panel.last('pdf.stateUpdate').availableModes).toEqual([
       'canonical',
       'proposed',
@@ -395,7 +397,7 @@ describe('PDF View version history host (Task 5)', () => {
     expect(panel.last('pdf.load').mode).toBe('redline');
 
     rejectRevision(root, { kind: 'human', name: 'tester' }, revisions[0]!.revisionId);
-    manager.broadcastState(root);
+    await manager.broadcastState(root);
     await vi.waitFor(() => expect(panel.last('pdf.load').mode).toBe('canonical'));
     await vi.waitFor(() =>
       expect(panel.last('pdf.stateUpdate').nonFatalError).toMatch(/no pending changes/i),
@@ -409,6 +411,8 @@ describe('Proposed PDF auto-refresh (P4)', () => {
   const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   it('rebuilds once per suggestion change and never in response to its own builds or comments', async () => {
+    // Turned on by the owner (off by default since KF D8).
+    vscodeState.settings.autoRefreshProposedPdf = true;
     const root = makeProject();
     const p1 = publish(root, 'proposed', '2026-11-29T09:00:00.000Z');
     let builds = 0;

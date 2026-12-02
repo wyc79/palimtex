@@ -139,7 +139,9 @@ export type HostToWebviewMessage =
    * Add To-do (right-click menu or command palette): open the comment box on the selection, or
    * at the spot last right-clicked, with the To-do switch on and this type (`custom` for own words).
    */
-  | { type: 'todo.compose'; todoType?: string };
+  | { type: 'todo.compose'; todoType?: string }
+  /** The comment box's save is recorded (or failed, with `error`): the box closes or says why. */
+  | { type: 'comment.saved'; requestId?: string; error?: string };
 
 export type WebviewToHostMessage =
   | { type: 'ready' }
@@ -171,6 +173,11 @@ export type WebviewToHostMessage =
       body: string;
       /** Saved as a to-do (the comment box's To-do switch). */
       todo?: { type?: string };
+      /**
+       * Made by the webview for this save: the host records an ID once, so Save sent again while
+       * the host was busy adds no second comment (KF D8).
+       */
+      requestId?: string;
     }
   | { type: 'comment.reanchor'; commentId: string; relPath: string; from: number; to: number }
   | { type: 'comment.dictate' }

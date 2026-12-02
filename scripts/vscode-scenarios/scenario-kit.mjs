@@ -17,6 +17,30 @@ export const extensionDir = process.env.PALIMTEX_SCENARIO_EXTENSION ?? '';
 export const AUTHOR = 'scenario-reviewer';
 const devtoolsPort = process.env.PALIMTEX_SCENARIO_DEVTOOLS_PORT;
 
+/**
+ * What PalimTeX wrote to its output channel (the PalimTeX log) so far: VS Code keeps each output
+ * channel in a file in the profile's log folder. Undefined before it has written anything.
+ */
+export function palimtexLog() {
+  const files = [];
+  const walk = (dir) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/-PalimTeX\.log$/.test(entry.name)) files.push(full);
+    }
+  };
+  walk(path.join(process.env.PALIMTEX_SCENARIO_USER_DATA ?? '', 'logs'));
+  if (files.length === 0) return undefined;
+  return files.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
+}
+
 /** How each fixture copy is set up when a scenario needs it initialized. */
 const SETUPS = {
   'basic-paper': { rootTex: 'main.tex' },

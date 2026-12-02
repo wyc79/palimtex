@@ -5,7 +5,10 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  AsyncProjectFileReader,
+  type Comment,
   TextVersionError,
+  buildTexGraph,
   canonicalJson,
   cleanupPdfArchive,
   getSourceSnapshot,
@@ -18,11 +21,13 @@ import {
   readPdfBuildPointer,
   readSnapshotFile,
   readSnapshotSource,
+  findRootTexForFile,
   recordDailyTextVersions,
   recordDailyTextVersionsAsync,
   renderPdf,
   renderPdfAsync,
   resolveTextVersion,
+  selectCommentsForPdf,
   setProjectRoots,
   sha256,
   updatePdfArchiveSettings,
@@ -31,13 +36,24 @@ import { blobsDir } from '../src/snapshots/blobs.js';
 
 /** Every file read whole, so a test can tell whether a check read a file again. */
 const reads = vi.hoisted(() => [] as string[]);
+/** Files whose streamed reads never deliver data (a synced file that does not download). */
+const stallReads = vi.hoisted(() => new Set<string>());
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
+  const { Readable } = await import('node:stream');
   const readFileSync = ((file: fs.PathOrFileDescriptor, options?: unknown) => {
     reads.push(String(file));
     return actual.readFileSync(file, options as Parameters<typeof actual.readFileSync>[1]);
   }) as typeof actual.readFileSync;
-  return { ...actual, default: { ...actual, readFileSync }, readFileSync };
+  const createReadStream = ((file: string, options?: unknown) =>
+    stallReads.has(String(file))
+      ? new Readable({ read() {} })
+      : actual.createReadStream(
+          file,
+          options as Parameters<typeof actual.createReadStream>[1],
+        )) as typeof actual.createReadStream;
+  const patched = { readFileSync, createReadStream };
+  return { ...actual, ...patched, default: { ...actual, ...patched } };
 });
 
 /** A different, still valid PNG: readers stop at the IEND chunk, so bytes after it are ignored. */
@@ -576,3 +592,84 @@ function writeLegacySnapshot(
   fs.writeFileSync(path.join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   return { snapshotId };
 }
+
+describe('project files kept between VS Code updates (KF D8)', () => {
+  const abs = (dir: string, rel: string) => path.join(dir, ...rel.split('/'));
+  const comment = (relPath: string) =>
+    ({
+      commentId: `C-${relPath}`,
+      anchor: {
+        anchorId: 'ANC-0001',
+        kind: 'source',
+        historical: { relPath, from: 0, to: 1, quote: 'x' },
+        current: { status: 'exact', confidence: 1, relPath, from: 0, to: 1 },
+      },
+      status: 'open',
+    }) as unknown as Comment;
+
+  it('reads each file once, without blocking, until it changes', async () => {
+    const dir = twoDocProject();
+    const reader = new AsyncProjectFileReader(dir, 2000);
+    const approach = abs(dir, 'src/sections/approach.tex');
+    reads.length = 0;
+    const first = await reader.runText((readText) => buildTexGraph(dir, MAIN, readText));
+    expect(first.files.map((f) => f.relPath)).toContain('src/sections/approach.tex');
+    // Nothing was read synchronously, and the same reader serves the same graph again.
+    expect(reads.filter((file) => file.startsWith(dir))).toEqual([]);
+    const textBefore = reader.text;
+    expect(await reader.runText((readText) => buildTexGraph(dir, MAIN, readText))).toBe(first);
+    expect(await reader.revalidate()).toEqual([]);
+    expect(reader.text).toBe(textBefore);
+
+    fs.appendFileSync(approach, '\n\\input{sections/findings}\n');
+    const changed = await reader.revalidate();
+    expect(changed.map((file) => fs.realpathSync(file))).toEqual([fs.realpathSync(approach)]);
+    expect(reader.text).not.toBe(textBefore);
+    const second = await reader.runText((readText) => buildTexGraph(dir, MAIN, readText));
+    expect(second).not.toBe(first);
+    expect(second.files.find((f) => f.relPath === 'src/sections/approach.tex')!.sha256).toBe(
+      sha256(fs.readFileSync(approach, 'utf8')),
+    );
+    expect(reads.filter((file) => file.startsWith(dir) && file !== approach)).toEqual([]);
+  });
+
+  it("decides each document's comments from files read through the reader, its inputs built once", async () => {
+    const dir = twoDocProject();
+    const reader = new AsyncProjectFileReader(dir, 2000);
+    await reader.prefetch(
+      ['src/article.tex', 'src/supplement.tex', 'src/sections/findings.tex'].map((rel) =>
+        abs(dir, rel),
+      ),
+    );
+    reads.length = 0;
+    const comments = [comment('src/sections/findings.tex'), comment(SUPP)];
+    const shown = await reader.runText((readText) =>
+      [MAIN, SUPP].map((document) =>
+        selectCommentsForPdf(dir, comments, { document }, readText).shown.map((c) => c.commentId),
+      ),
+    );
+    expect(shown).toEqual([['C-src/sections/findings.tex'], ['C-src/supplement.tex']]);
+    expect(reads.filter((file) => file.startsWith(dir) && !file.includes('palimtex'))).toEqual([]);
+    expect(
+      findRootTexForFile(dir, abs(dir, 'src/sections/findings.tex'), reader.text)?.relPath,
+    ).toBe(MAIN);
+  });
+
+  it('a file that never downloads reads as empty for views, and is named, without blocking', async () => {
+    const dir = twoDocProject();
+    const stalled = abs(dir, 'src/sections/approach.tex');
+    const reader = new AsyncProjectFileReader(dir, 300, { unavailable: 'empty' });
+    stallReads.add(stalled);
+    try {
+      const started = Date.now();
+      const graph = await reader.runText((readText) => buildTexGraph(dir, MAIN, readText));
+      expect(Date.now() - started).toBeLessThan(2500);
+      expect(graph.files.map((f) => f.relPath)).toContain('src/sections/findings.tex');
+      expect(reader.unavailable().map((file) => fs.realpathSync(file))).toEqual([
+        fs.realpathSync(stalled),
+      ]);
+    } finally {
+      stallReads.delete(stalled);
+    }
+  });
+});

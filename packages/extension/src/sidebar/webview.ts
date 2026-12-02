@@ -140,6 +140,23 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   mountEl.appendChild(root);
 
   const post = (msg: SidebarWebviewToHostMessage) => vscode?.postMessage(msg);
+  /**
+   * Clicks the host has not answered yet, by what they act on (`delete:C001`, `round.start`):
+   * their buttons wait, and a click again meanwhile sends nothing (a repeated click made a second
+   * item while the host was busy, KF D8). The host answers `sidebar.done` with the request ID.
+   */
+  const waiting = new Map<string, string>();
+  const requestOnce = (
+    key: string,
+    send: (requestId: string) => SidebarWebviewToHostMessage,
+    button?: HTMLButtonElement,
+  ) => {
+    if (waiting.has(key)) return;
+    const requestId = `${key}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    waiting.set(key, requestId);
+    if (button) button.disabled = true;
+    post(send(requestId));
+  };
   /** Messages from a reader-mode note's card go to its PDF (`pdfNote`). */
   const noteScope = (pdfNote: boolean) => (pdfNote ? { pdfNote: true as const } : {});
 
@@ -426,9 +443,20 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (!isHistory) {
       // A to-do is marked done with its checkbox; a highlight has nothing to resolve.
       if (!c.isTodo && !c.isHighlight) {
-        addButton('Resolve', () =>
-          post({ type: 'comment.resolve', commentId: c.commentId, ...scope }),
+        const resolveKey = `resolve:${key}`;
+        const resolveBtn = addButton('Resolve', () =>
+          requestOnce(
+            resolveKey,
+            (requestId) => ({
+              type: 'comment.resolve',
+              commentId: c.commentId,
+              requestId,
+              ...scope,
+            }),
+            resolveBtn,
+          ),
         );
+        resolveBtn.disabled = waiting.has(resolveKey);
       }
     } else if (!c.isTodo) {
       if (c.canReopen) {
@@ -441,11 +469,16 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       }
     }
     if (c.status !== 'deleted') {
-      actions.appendChild(
-        trashButton(c.isHighlight ? 'Delete highlight' : 'Delete comment', () =>
-          post({ type: 'comment.delete', commentId: c.commentId, ...scope }),
+      const deleteKey = `delete:${key}`;
+      const trash = trashButton(c.isHighlight ? 'Delete highlight' : 'Delete comment', () =>
+        requestOnce(
+          deleteKey,
+          (requestId) => ({ type: 'comment.delete', commentId: c.commentId, requestId, ...scope }),
+          trash,
         ),
       );
+      trash.disabled = waiting.has(deleteKey);
+      actions.appendChild(trash);
     }
 
     card.appendChild(actions);
@@ -1019,11 +1052,16 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       : 'No Active Round';
     roundActionBtn.textContent = snapshot.activeRound ? 'Complete Round' : 'Start Round';
     roundActionBtn.className = snapshot.activeRound ? '' : 'primary';
+    roundActionBtn.disabled = !snapshot.activeRound && waiting.has('round.start');
     roundActionBtn.onclick = () => {
       if (snapshot?.activeRound) {
         vscode?.postMessage({ type: 'round.complete', roundId: snapshot.activeRound.roundId });
       } else {
-        vscode?.postMessage({ type: 'round.start' });
+        requestOnce(
+          'round.start',
+          (requestId) => ({ type: 'round.start', requestId }),
+          roundActionBtn,
+        );
       }
     };
 
@@ -1334,6 +1372,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       }
     } else if (msg.type === 'sidebar.reveal') {
       reveal(msg);
+    } else if (msg.type === 'sidebar.done') {
+      for (const [key, requestId] of waiting) {
+        if (requestId === msg.requestId) waiting.delete(key);
+      }
+      render();
     } else if (msg.type === 'sidebar.error') {
       alertStrip.textContent = msg.message;
       alertStrip.style.display = 'block';

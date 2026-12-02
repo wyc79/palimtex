@@ -816,3 +816,8 @@ body,
     opacity: 0;
   }
 }
+
+/* The comment box while its save waits for the host (KF D8). */
+.ptx-pdf-popover.ptx-saving textarea {
+  opacity: 0.7;
+}

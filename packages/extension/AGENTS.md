@@ -43,7 +43,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.historyMode (setting): per-user streams (default) or one shared events file
 - palimtex.renderOutputDir (setting): deprecated; only pre-fills the one-time render folder setup
 - palimtex.pdfOpenMode (setting): builtin PDF View (default) or the OS viewer
-- palimtex.autoRefreshProposedPdf (setting): rebuild the Proposed PDF when pending revisions change (default on)
+- palimtex.autoRefreshProposedPdf (setting): rebuild the Proposed PDF after every suggestion change (default off since KF D8: PDF View says it is outdated and Recompile PDF rebuilds it)
 - palimtex.pdfArchiveRecentBuilds (setting): recent builds kept per root and build type (default 10)
 - palimtex.pdfArchiveDailyCanonicalDays (setting): days keeping one canonical build per day, for builds from before daily text versions (default 30)
 - palimtex.pdfArchiveCleanup (setting): automatic (default) or manual archive cleanup

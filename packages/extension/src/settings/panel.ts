@@ -119,7 +119,7 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       authorName: cfg.get<string>('authorName', ''),
       authorFallback: deps.authorFallback(),
       pdfOpenMode: cfg.get<'builtin' | 'external'>('pdfOpenMode', 'builtin'),
-      autoRefreshProposedPdf: cfg.get<boolean>('autoRefreshProposedPdf', true),
+      autoRefreshProposedPdf: cfg.get<boolean>('autoRefreshProposedPdf', false),
       allowShellEscape: cfg.get<boolean>('allowShellEscape', false),
       historyMode: cfg.get<'per-user' | 'single'>('historyMode', 'per-user'),
     },

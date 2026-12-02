@@ -352,8 +352,8 @@
         },
         "palimtex.autoRefreshProposedPdf": {
           "type": "boolean",
-          "default": true,
-          "description": "Automatically trigger a debounced shadow Proposed PDF refresh when pending revisions change while PDF View is open."
+          "default": false,
+          "description": "Rebuild the Proposed PDF in the background after every suggestion change while PDF View shows it. Off by default: PDF View says when the Proposed PDF no longer matches the suggestions, and Recompile PDF rebuilds it once."
         },
         "palimtex.pdfArchiveRecentBuilds": {
           "type": "number",

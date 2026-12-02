@@ -16,6 +16,7 @@ import {
   createComment,
   createInitialState,
   errorMessage,
+  FileNotReadYet,
   findNestedPalimtexDirs,
   findProjectRoot,
   findRootTexForFile,
@@ -59,7 +60,9 @@ import {
 import { startDictation } from './review-prompts.js';
 import { syncArchiveSettings } from './archive-settings.js';
 import { openSettingsPanel, refreshSettingsPanel } from './settings/panel.js';
-import { EventLogTailer } from './event-watcher.js';
+import { type ProjectUpdate, ProjectUpdates, projectFiles } from './project-updates.js';
+import { HandledRequests } from './request-ids.js';
+import { timeHandler, timeStep } from './slow-steps.js';
 import {
   insertFigureTransaction,
   listProjectImages,
@@ -294,19 +297,25 @@ async function renderPdfForUri(
   }
 }
 
+/** One open Document View. */
+interface DocumentViewEntry {
+  panel: vscode.WebviewPanel;
+  document: vscode.TextDocument;
+  projectRoot: string;
+  relPath: string;
+  mode: EditorMode;
+  viewMode: ViewMode;
+  /** Figure images last sent, kept until suggestions or the text change. */
+  images?: { imageUris: Record<string, string>; pendingImageUris: Record<string, string> };
+  /** Messages are built without blocking and posted in the order asked for. */
+  posting: Promise<void>;
+}
+
 class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider {
-  private readonly webviews = new Set<{
-    panel: vscode.WebviewPanel;
-    document: vscode.TextDocument;
-    projectRoot: string;
-    relPath: string;
-    mode: EditorMode;
-    viewMode: ViewMode;
-  }>();
-  private readonly tailers = new Map<string, EventLogTailer>();
-  private stateListeners: Array<(projectRoot: string, opts?: { resyncDocs?: boolean }) => void> =
-    [];
+  private readonly webviews = new Set<DocumentViewEntry>();
   private pdfManager?: PalimtexPdfViewManager;
+  /** A comment saved twice (Save clicked again while the host was busy) is recorded once. */
+  private readonly handled = new HandledRequests();
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -314,63 +323,54 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     private readonly ensureInitialized: (projectRoot: string) => Promise<boolean>,
     /** The review sidebar is the one list: a clicked highlight or suggestion shows its card. */
     private readonly revealInSidebar: (projectRoot: string, card: SidebarCardRef) => Promise<void>,
+    /** One update of every view per change (KF D8). */
+    private readonly updates: ProjectUpdates,
   ) {}
 
   setPdfManager(pdfManager: PalimtexPdfViewManager): void {
     this.pdfManager = pdfManager;
   }
 
-  onStateBroadcast(listener: (projectRoot: string, opts?: { resyncDocs?: boolean }) => void): void {
-    this.stateListeners.push(listener);
-  }
-
-  private ensureTailer(projectRoot: string): void {
-    const existing = this.tailers.get(projectRoot);
-    if (existing) {
-      if (
-        !existing.isWatching() &&
-        fs.existsSync(path.join(projectRoot, 'palimtex', 'history', 'events.jsonl'))
-      ) {
-        existing.dispose();
-        this.tailers.delete(projectRoot);
-      } else {
-        return;
-      }
-    }
-    const tailer = new EventLogTailer(projectRoot, (newEvents, state) => {
-      this.broadcastProjectedState(projectRoot, state);
-      this.pdfManager?.broadcastState(projectRoot);
-      this.pdfManager?.scheduleProposedAutoRefresh(projectRoot, newEvents);
-      for (const listener of this.stateListeners) {
-        listener(projectRoot);
-      }
-    });
-    tailer.start();
-    this.tailers.set(projectRoot, tailer);
-  }
-
-  private broadcastProjectedState(projectRoot: string, state: ProjectedState): void {
-    const comments = [...state.comments.values()];
-    const revisions = [...state.revisions.values()];
-    for (const entry of this.webviews) {
-      if (entry.projectRoot === projectRoot) {
-        // Pending suggestions can add or replace figure images: send both maps again.
-        const { imageUris, pendingImageUris } = this.figureImageUris(
-          entry.panel.webview,
-          projectRoot,
-          entry.document,
-          revisions,
+  /** Post a message built without blocking, after those asked for before it. */
+  private post(
+    entry: DocumentViewEntry,
+    build: () => Promise<HostToWebviewMessage | undefined>,
+  ): Promise<void> {
+    entry.posting = entry.posting
+      .then(build)
+      .then((msg) => {
+        if (msg) void entry.panel.webview.postMessage(msg);
+      })
+      .catch((error: unknown) => {
+        palimtexOutputChannel().appendLine(
+          `Document View could not update ${entry.relPath}: ${errorMessage(error)}`,
         );
-        const msg: HostToWebviewMessage = {
-          type: 'state.update',
-          comments,
-          revisions,
-          imageUris,
-          pendingImageUris,
-        };
-        void entry.panel.webview.postMessage(msg);
+      });
+    return entry.posting;
+  }
+
+  /** One update of the project's Document Views: comments and suggestions, or the whole text. */
+  async applyUpdate(update: ProjectUpdate): Promise<void> {
+    const comments = [...update.state.comments.values()];
+    const revisions = [...update.state.revisions.values()];
+    const posts: Promise<void>[] = [];
+    for (const entry of this.webviews) {
+      if (entry.projectRoot !== update.projectRoot) continue;
+      if (update.resyncDocs) {
+        posts.push(this.post(entry, () => this.buildLoadMessage(entry, update.state)));
+        continue;
       }
+      posts.push(
+        this.post(entry, async () => {
+          // Pending suggestions can add or replace figure images: only they change the maps.
+          if (!entry.images || update.full || update.changes.revisions) {
+            entry.images = await this.figureImageUris(entry, revisions);
+          }
+          return { type: 'state.update', comments, revisions, ...entry.images };
+        }),
+      );
     }
+    await Promise.all(posts);
   }
 
   /**
@@ -378,110 +378,97 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
    * pending suggestions insert) and the proposed images pending suggestions add or replace.
    */
   private figureImageUris(
-    webview: vscode.Webview,
-    projectRoot: string,
-    document: vscode.TextDocument,
+    entry: DocumentViewEntry,
     revisions: readonly Revision[],
-  ): { imageUris: Record<string, string>; pendingImageUris: Record<string, string> } {
-    const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
+  ): Promise<{ imageUris: Record<string, string>; pendingImageUris: Record<string, string> }> {
+    const { panel, projectRoot, document, relPath } = entry;
     const insertedText = revisions
       .filter(isProposedRevision)
       .flatMap((rev) => rev.sourceOps.filter((op) => op.relPath === relPath))
       .map((op) => op.replacement)
       .join('\n');
     const wsRoots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
-    const resolved = resolveDocumentImageFiles(
-      projectRoot,
-      document.uri.fsPath,
-      `${document.getText()}\n${insertedText}`,
-      wsRoots,
+    const text = `${document.getText()}\n${insertedText}`;
+    return projectFiles(projectRoot).runText((readText) =>
+      timeStep('Document View figures', () => {
+        const resolved = resolveDocumentImageFiles(
+          projectRoot,
+          document.uri.fsPath,
+          text,
+          wsRoots,
+          readText,
+        );
+        const toUri = (abs: string) => panel.webview.asWebviewUri(vscode.Uri.file(abs)).toString();
+        const imageUris = Object.fromEntries(
+          Object.entries(resolved).map(([raw, abs]) => [raw, toUri(abs)]),
+        );
+        const pendingImageUris = Object.fromEntries(
+          Object.entries(resolvePendingFigureImages(projectRoot, relPath, revisions, resolved)).map(
+            ([raw, abs]) => [raw, toUri(abs)],
+          ),
+        );
+        return { imageUris, pendingImageUris };
+      }),
     );
-    const toUri = (abs: string) => webview.asWebviewUri(vscode.Uri.file(abs)).toString();
-    const imageUris = Object.fromEntries(
-      Object.entries(resolved).map(([raw, abs]) => [raw, toUri(abs)]),
-    );
-    const pendingImageUris = Object.fromEntries(
-      Object.entries(resolvePendingFigureImages(projectRoot, relPath, revisions, resolved)).map(
-        ([raw, abs]) => [raw, toUri(abs)],
-      ),
-    );
-    return { imageUris, pendingImageUris };
   }
 
-  private broadcastState(projectRoot: string, opts?: { resyncDocs?: boolean }): void {
-    let state: ProjectedState;
-    try {
-      state = readCurrentState(projectRoot);
-    } catch {
-      state = createInitialState();
-    }
-    this.ensureTailer(projectRoot);
-    this.broadcastProjectedState(projectRoot, state);
-    if (opts?.resyncDocs) {
-      for (const entry of this.webviews) {
-        if (entry.projectRoot === projectRoot) {
-          void entry.panel.webview.postMessage(
-            this.buildLoadMessage(
-              entry.panel.webview,
-              projectRoot,
-              entry.document,
-              entry.mode,
-              entry.viewMode,
-            ),
-          );
-        }
-      }
-    }
-    this.pdfManager?.broadcastState(projectRoot);
-    for (const listener of this.stateListeners) {
-      listener(projectRoot, opts);
-    }
+  /** Ask for one update of the project's views (after recording something). */
+  private requestUpdate(projectRoot: string, opts?: { resyncDocs?: boolean }): Promise<void> {
+    return this.updates.request(projectRoot, opts);
   }
 
-  private buildLoadMessage(
-    webview: vscode.Webview,
-    projectRoot: string,
-    document: vscode.TextDocument,
-    mode: EditorMode,
-    viewMode: ViewMode,
-  ): HostToWebviewMessage {
+  /** The whole text with everything it shows, read without blocking the host. */
+  private async buildLoadMessage(
+    entry: DocumentViewEntry,
+    knownState?: ProjectedState,
+  ): Promise<HostToWebviewMessage> {
+    const { projectRoot, document, mode, viewMode } = entry;
     const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
     const text = document.getText();
     let state: ProjectedState;
     try {
-      state = readCurrentState(projectRoot);
+      state = knownState ?? readCurrentState(projectRoot);
     } catch {
       state = createInitialState();
     }
     const comments = [...state.comments.values()];
     const revisions = [...state.revisions.values()];
-    let outline: ReturnType<typeof buildManuscriptOutline> = [];
-    try {
-      outline = buildManuscriptOutline(projectRoot, relPath);
-    } catch {
-      outline = [];
-    }
-    if (!outline.some((entry) => entry.relPath === relPath)) {
-      outline.unshift({ relPath, headings: [] });
-    }
-
-    const { imageUris, pendingImageUris } = this.figureImageUris(
-      webview,
-      projectRoot,
-      document,
-      revisions,
+    const files = projectFiles(projectRoot);
+    if (!knownState) await files.revalidate();
+    const read = await files.runText((readText) =>
+      timeStep('Document View load', () => {
+        let outline: ReturnType<typeof buildManuscriptOutline> = [];
+        try {
+          outline = buildManuscriptOutline(projectRoot, relPath, readText);
+        } catch (error) {
+          if (error instanceof FileNotReadYet) throw error;
+          outline = [];
+        }
+        if (!outline.some((item) => item.relPath === relPath)) {
+          outline.unshift({ relPath, headings: [] });
+        }
+        const inputContents = resolveDocumentTableInputs(
+          projectRoot,
+          document.uri.fsPath,
+          text,
+          readText,
+        );
+        let latexIndex: ReturnType<typeof buildLatexProjectIndex> | undefined;
+        try {
+          // Citations and labels come from the open file's own document (main or supplement).
+          latexIndex = buildLatexProjectIndex(
+            projectRoot,
+            rootTexForFile(projectRoot, document.uri.fsPath, readText),
+            readText,
+          );
+        } catch (error) {
+          if (error instanceof FileNotReadYet) throw error;
+          latexIndex = undefined;
+        }
+        return { outline, inputContents, latexIndex };
+      }),
     );
-    const inputContents = resolveDocumentTableInputs(projectRoot, document.uri.fsPath, text);
-    let latexIndex: ReturnType<typeof buildLatexProjectIndex> | undefined;
-    try {
-      // Citations and labels come from the open file's own document (main or supplement).
-      latexIndex = buildLatexProjectIndex(
-        projectRoot,
-        rootTexForFile(projectRoot, document.uri.fsPath),
-      );
-    } catch {
-      latexIndex = undefined;
-    }
+    entry.images = await this.figureImageUris(entry, revisions);
 
     return {
       type: 'document.load',
@@ -490,14 +477,13 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       baseSha256: sha256(text),
       mode,
       viewMode,
-      outline,
+      outline: read.outline,
       comments,
       revisions,
-      imageUris,
-      pendingImageUris,
-      ...(Object.keys(inputContents).length > 0 ? { inputContents } : {}),
+      ...entry.images,
+      ...(Object.keys(read.inputContents).length > 0 ? { inputContents: read.inputContents } : {}),
       renderOutputDir: resolveProjectRenderFolder(projectRoot),
-      ...(latexIndex ? { latexIndex } : {}),
+      ...(read.latexIndex ? { latexIndex: read.latexIndex } : {}),
     };
   }
 
@@ -541,7 +527,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       return;
     }
     const bufferRegistry = this.resolveBufferRegistry(projectRoot);
-    this.ensureTailer(projectRoot);
+    this.updates.watch(projectRoot);
     if (!document.isDirty) {
       // The file may have changed while nothing was watching (another editor, git, an agent):
       // show suggestions whose text changed as conflicting rather than pending.
@@ -565,34 +551,20 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       ],
     };
 
-    const record: {
-      panel: vscode.WebviewPanel;
-      document: vscode.TextDocument;
-      projectRoot: string;
-      relPath: string;
-      mode: EditorMode;
-      viewMode: ViewMode;
-    } = {
+    const record: DocumentViewEntry = {
       panel: webviewPanel,
       document,
       projectRoot,
       relPath,
       mode,
       viewMode,
+      posting: Promise.resolve(),
     };
     this.webviews.add(record);
 
-    const syncDocument = () => {
+    const syncDocument = (): Promise<void> => {
       lastKnownText = document.getText();
-      void webviewPanel.webview.postMessage(
-        this.buildLoadMessage(
-          webviewPanel.webview,
-          projectRoot,
-          document,
-          record.mode,
-          record.viewMode,
-        ),
-      );
+      return this.post(record, () => this.buildLoadMessage(record));
     };
 
     const changeDocSub = vscode.workspace.onDidChangeTextDocument((e) => {
@@ -619,16 +591,19 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           }
         }
         lastKnownText = nextText;
-        syncDocument();
+        void syncDocument();
       }
     });
 
-    const msgSub = webviewPanel.webview.onDidReceiveMessage(async (msg: WebviewToHostMessage) => {
+    const msgSub = webviewPanel.webview.onDidReceiveMessage((msg: WebviewToHostMessage) =>
+      timeHandler(`Document View ${msg.type}`, () => handle(msg)),
+    );
+    const handle = async (msg: WebviewToHostMessage): Promise<void> => {
       const actor = { kind: 'human' as const, name: resolveAuthorName() };
       try {
         switch (msg.type) {
           case 'ready':
-            syncDocument();
+            await syncDocument();
             break;
           case 'mode.changed':
             mode = msg.mode;
@@ -657,7 +632,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               origin: 'manual_suggesting',
               revisions: msg.revisions,
             });
-            this.broadcastState(projectRoot);
+            await this.requestUpdate(projectRoot);
             break;
           case 'suggest.supersede':
             supersedeRevision(projectRoot, actor, msg.oldRevisionId, {
@@ -665,7 +640,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               origin: 'manual_suggesting',
               revisions: msg.revisions,
             });
-            this.broadcastState(projectRoot);
+            await this.requestUpdate(projectRoot);
             break;
           case 'suggest.sync': {
             // What this sync did, for its reply: Document View plans its next sync on it (D9).
@@ -721,21 +696,40 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                   }
                 }
               }
-              this.broadcastState(projectRoot);
             } finally {
-              // Also after a failure, so Document View does not wait for it forever.
+              // After its views' update (one per change, coalesced with others: KF D8), also
+              // after a failure, so Document View does not wait for it forever.
+              await this.requestUpdate(projectRoot);
               void webviewPanel.webview.postMessage(reply);
             }
             break;
           }
-          case 'comment.create':
-            createComment(projectRoot, actor, {
-              body: msg.body,
-              ...(msg.todo ? { annotationKind: 'todo', todoType: msg.todo.type } : {}),
-              anchor: { relPath: msg.relPath, from: msg.from, to: msg.to },
-            });
-            this.broadcastState(projectRoot);
+          case 'comment.create': {
+            const saved = (error?: string): void =>
+              void webviewPanel.webview.postMessage({
+                type: 'comment.saved',
+                requestId: msg.requestId,
+                ...(error ? { error } : {}),
+              } satisfies HostToWebviewMessage);
+            // Save clicked again while the host was busy: recorded once, answered again.
+            if (!this.handled.first(msg.requestId)) {
+              saved();
+              break;
+            }
+            try {
+              createComment(projectRoot, actor, {
+                body: msg.body,
+                ...(msg.todo ? { annotationKind: 'todo', todoType: msg.todo.type } : {}),
+                anchor: { relPath: msg.relPath, from: msg.from, to: msg.to },
+              });
+            } catch (error) {
+              saved(errorMessage(error));
+              throw error;
+            }
+            saved();
+            await this.requestUpdate(projectRoot);
             break;
+          }
           case 'comment.reanchor':
             if (
               document.isDirty &&
@@ -748,7 +742,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               from: msg.from,
               to: msg.to,
             });
-            this.broadcastState(projectRoot);
+            await this.requestUpdate(projectRoot);
             break;
           case 'comment.dictate':
             await startDictation();
@@ -766,7 +760,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               explanation: msg.explanation,
               reason: msg.reason,
             });
-            this.broadcastState(projectRoot);
+            await this.requestUpdate(projectRoot);
             break;
           case 'latex.requestIndex':
             try {
@@ -861,8 +855,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               width: msg.width,
               placement: msg.placement,
             });
-            syncDocument();
-            this.broadcastState(projectRoot);
+            await syncDocument();
+            await this.requestUpdate(projectRoot);
             break;
           }
           case 'figure.dropImage': {
@@ -876,8 +870,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               width: msg.width,
               placement: msg.placement,
             });
-            syncDocument();
-            this.broadcastState(projectRoot);
+            await syncDocument();
+            await this.requestUpdate(projectRoot);
             break;
           }
           case 'figure.updateCard': {
@@ -908,7 +902,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
                 origin: 'manual_suggesting',
                 revisions: [{ sourceOps: [op], explanation: 'Update figure card properties' }],
               });
-              this.broadcastState(projectRoot);
+              await this.requestUpdate(projectRoot);
             }
             break;
           }
@@ -953,7 +947,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       } catch (err) {
         void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(err)}`);
       }
-    });
+    };
 
     webviewPanel.onDidDispose(() => {
       this.webviews.delete(record);
@@ -995,8 +989,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     return true;
   }
 
-  refreshAllForRoot(projectRoot: string, opts?: { resyncDocs?: boolean }): void {
-    this.broadcastState(projectRoot, opts);
+  /** Update every view of the project, recomputing everything (its setup or files changed). */
+  refreshAllForRoot(projectRoot: string, opts?: { resyncDocs?: boolean }): Promise<void> {
+    return this.updates.request(projectRoot, { full: true, ...opts });
   }
 
   async revealInDocumentView(
@@ -1045,10 +1040,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
   }
 
   dispose(): void {
-    for (const tailer of this.tailers.values()) {
-      tailer.dispose();
-    }
-    this.tailers.clear();
+    this.updates.dispose();
   }
 }
 
@@ -1129,11 +1121,31 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
+  // One update of every view per change: after a host action records its events, or when the
+  // event log tailer sees events others appended (KF D8).
+  const updates = new ProjectUpdates({
+    log: (line) => palimtexOutputChannel().appendLine(line),
+    apply: async (update) => {
+      const views = [
+        provider.applyUpdate(update),
+        pdfManager.applyUpdate(update),
+        sidebarProvider.applyUpdate(update),
+      ];
+      for (const result of await Promise.allSettled(views)) {
+        if (result.status === 'rejected') {
+          palimtexOutputChannel().appendLine(
+            `PalimTeX could not update a view: ${errorMessage(result.reason)}`,
+          );
+        }
+      }
+    },
+  });
   const provider = new PalimtexDocumentEditorProvider(
     context,
     resolveBufferRegistry,
     ensureInitialized,
     (root, card) => sidebarProvider.revealCard(root, card),
+    updates,
   );
   const pdfManager: PalimtexPdfViewManager = new PalimtexPdfViewManager(context, {
     ensureInitialized,
@@ -1141,9 +1153,7 @@ export function activate(context: vscode.ExtensionContext): void {
     resolveOutputDir: (root) => resolveProjectRenderFolder(root),
     ensureRenderFolder: (root) =>
       ensureRenderFolder(root, { kind: 'human', name: resolveAuthorName() }),
-    onStateMutated: (root, opts) => {
-      provider.refreshAllForRoot(root, opts);
-    },
+    onStateMutated: (root, opts) => updates.request(root, opts),
     revealInDocumentView: (root, relPath, from, to, commentId, revisionId) =>
       provider.revealInDocumentView(root, relPath, from, to, commentId, revisionId),
     jumpToSourceOffset: (root, relPath, offset) =>
@@ -1175,10 +1185,7 @@ export function activate(context: vscode.ExtensionContext): void {
     resolveProjectRoot: resolveActiveProjectRoot,
     ensureInitialized,
     resolveAuthor: () => ({ kind: 'human', name: resolveAuthorName() }),
-    onStateMutated: (root, opts) => {
-      provider.refreshAllForRoot(root, opts);
-      sidebarProvider.refresh(root);
-    },
+    onStateMutated: (root, opts) => updates.request(root, opts),
     openPdfView: async (root) => {
       await pdfManager.openOrCompileProjectPdf(root, 'proposed');
     },
@@ -1220,9 +1227,6 @@ export function activate(context: vscode.ExtensionContext): void {
         await pdfManager.revealCommentInPdf(root, target, commentId);
       }
     },
-  });
-  provider.onStateBroadcast((root) => {
-    sidebarProvider.refresh(root);
   });
 
   /** The Settings page for a project (the palette, the sidebar gear, both views' menus). */
@@ -1583,8 +1587,8 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       if (!(await ensureInitialized(targetRoot))) return;
-      const report = verifyProject(targetRoot, { shadowCompile: false });
-      sidebarProvider.refresh(targetRoot);
+      const report = timeStep('verify', () => verifyProject(targetRoot, { shadowCompile: false }));
+      sidebarProvider.showVerifyReport(targetRoot, report);
       void vscode.window.showInformationMessage(
         `PalimTeX Verify: ${report.summary.errors} error(s), ${report.summary.warnings} warning(s) across ${report.summary.filesChecked} file(s).`,
       );

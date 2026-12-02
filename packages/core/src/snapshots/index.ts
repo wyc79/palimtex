@@ -698,11 +698,18 @@ export function computeSourceSnapshotIdentity(
   };
 }
 
-/** Recompute a build-input state hash from an exact publication-time logical input set. */
+/**
+ * Recompute a build-input state hash from an exact publication-time logical input set, reading
+ * each input through `readFile` (default: synchronously from disk). `overlay` gives the content
+ * of an input as it would be in a changed copy of the files (suggestions applied, a staged
+ * figure), or undefined for the file as it is.
+ */
 export function computeSourceStateHashForInputs(
   inputRoot: string,
   inventoryRootTex: string,
   recordedInputs: readonly BuildInputEntry[],
+  readFile: ProjectFileReader = readFromDisk,
+  overlay?: (absTarget: string) => Buffer | undefined,
 ): string | null {
   const absInputRoot = path.resolve(inputRoot);
   const realInputRoot = fs.realpathSync(absInputRoot);
@@ -711,10 +718,21 @@ export function computeSourceStateHashForInputs(
     const normalized = normalizeRelativePath(input.logicalPath);
     if (!normalized) return null;
     const target = path.resolve(absInputRoot, normalized);
-    if (!isContained(absInputRoot, target) || !fs.existsSync(target)) return null;
+    if (!isContained(absInputRoot, target)) return null;
+    const replaced = overlay?.(target);
+    if (replaced) {
+      inputs.push({
+        logicalPath: input.logicalPath,
+        sha256: sha256(replaced),
+        bytes: replaced.length,
+        kind: input.kind,
+      });
+      continue;
+    }
+    if (!fs.existsSync(target)) return null;
     const realTarget = fs.realpathSync(target);
     if (!isContained(realInputRoot, realTarget) || !fs.statSync(realTarget).isFile()) return null;
-    const data = fs.readFileSync(realTarget);
+    const { data } = readFile(realTarget);
     inputs.push({
       logicalPath: input.logicalPath,
       sha256: sha256(data),

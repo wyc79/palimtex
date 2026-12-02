@@ -8,7 +8,7 @@ import {
   readEvents,
   transact,
 } from '../events/index.js';
-import { LEGACY_RENDER_DIRS, buildTexGraph } from '../project/index.js';
+import { FileNotReadYet, LEGACY_RENDER_DIRS, buildTexGraph } from '../project/index.js';
 import {
   type ProjectRootConfig,
   findRootTexForFile,
@@ -352,13 +352,15 @@ function documentInputs(
   absRoot: string,
   document: string,
   roots: readonly ProjectRootConfig[],
+  readText?: (absFile: string) => string,
 ): Set<string> {
   const inputs = new Set([document]);
   try {
-    const graph = buildTexGraph(absRoot, document);
+    const graph = buildTexGraph(absRoot, document, readText);
     for (const file of graph.files) inputs.add(file.relPath);
     for (const bib of graph.bibFiles) inputs.add(bib);
-  } catch {
+  } catch (error) {
+    if (error instanceof FileNotReadYet) throw error;
     // An unreadable document keeps just its root file.
   }
   for (const bib of roots.find((root) => root.path === document)?.bib ?? []) inputs.add(bib);
@@ -368,21 +370,23 @@ function documentInputs(
 /**
  * Whether `document` reads a file: one of its inputs (a shared file is read by both
  * documents), or a file no input lists whose own document it is. The one rule for a document's
- * source comments and suggestions; each answer is kept for the predicate's lifetime.
+ * source comments and suggestions; each answer is kept for the predicate's lifetime. `readText`
+ * reads the project's files (default: synchronously; VS Code passes its kept reader).
  */
 export function documentReadsFile(
   projectRoot: string,
   document: string,
   roots: readonly ProjectRootConfig[] = rootsOf(path.resolve(projectRoot)),
+  readText?: (absFile: string) => string,
 ): (relPath: string) => boolean {
   const absRoot = path.resolve(projectRoot);
   let inputs: Set<string> | undefined;
   const owned = new Map<string, boolean>();
   return (relPath) => {
-    inputs ??= documentInputs(absRoot, document, roots);
+    inputs ??= documentInputs(absRoot, document, roots, readText);
     if (inputs.has(relPath)) return true;
     if (!owned.has(relPath)) {
-      const owner = findRootTexForFile(absRoot, fromProjectRel(absRoot, relPath));
+      const owner = findRootTexForFile(absRoot, fromProjectRel(absRoot, relPath), readText);
       owned.set(relPath, owner?.relPath === document);
     }
     return owned.get(relPath)!;
@@ -394,12 +398,13 @@ export function documentReadsFile(
  * document whose inputs include their file (a shared file shows in both documents); PDF-only
  * comments to the document their PDF is of (or the very PDF on screen). PDF-only comments
  * with no known document go to `fromOtherPdf`; those of another document are left out.
- * Without a document every comment is shown.
+ * Without a document every comment is shown. `readText` as for {@link documentReadsFile}.
  */
 export function selectCommentsForPdf(
   projectRoot: string,
   comments: Iterable<Comment>,
   view: PdfViewDocument,
+  readText?: (absFile: string) => string,
 ): CommentsForPdf {
   const all = [...comments];
   const document = view.document;
@@ -407,7 +412,7 @@ export function selectCommentsForPdf(
   const absRoot = path.resolve(projectRoot);
   const roots = rootsOf(absRoot);
   const knownDocuments = new Set(roots.map((root) => root.path));
-  const readsFile = documentReadsFile(absRoot, document, roots);
+  const readsFile = documentReadsFile(absRoot, document, roots, readText);
 
   const result: CommentsForPdf = { shown: [], fromOtherPdf: [] };
   for (const comment of all) {

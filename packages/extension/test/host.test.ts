@@ -481,9 +481,10 @@ describe('extension host pure core helpers (T2.1)', () => {
     expect(pkg.contributes.configuration.properties['palimtex.pdfOpenMode']?.default).toBe(
       'builtin',
     );
+    // Proposed PDFs are rebuilt when asked, not after every suggestion (owner, KF D8).
     expect(
       pkg.contributes.configuration.properties['palimtex.autoRefreshProposedPdf']?.default,
-    ).toBe(true);
+    ).toBe(false);
     expect(pkg.contributes.configuration.properties['palimtex.allowShellEscape']?.default).toBe(
       false,
     );

@@ -95,7 +95,11 @@ export class EventLogTailer {
     return this.watcher !== null || this.dirWatcher !== null || this.usersWatcher !== null;
   }
 
-  poll(): PalimtexEvent[] {
+  /**
+   * Events appended since they were last seen, and the state after them, without telling the
+   * listener: the caller handles them (VS Code's one update per change). Undefined when none.
+   */
+  takeNew(): { newEvents: PalimtexEvent[]; state: ProjectedState } | undefined {
     this.attachWatchers();
     const { events } = readEvents(this.projectRoot);
     const newEvents: PalimtexEvent[] = [];
@@ -106,12 +110,15 @@ export class EventLogTailer {
         newEvents.push(ev);
       }
     }
-    if (newEvents.length === 0) {
-      return [];
-    }
-    const state = projectState(events);
-    this.listener(newEvents, state);
-    return newEvents;
+    if (newEvents.length === 0) return undefined;
+    return { newEvents, state: projectState(events) };
+  }
+
+  poll(): PalimtexEvent[] {
+    const taken = this.takeNew();
+    if (!taken) return [];
+    this.listener(taken.newEvents, taken.state);
+    return taken.newEvents;
   }
 
   dispose(): void {

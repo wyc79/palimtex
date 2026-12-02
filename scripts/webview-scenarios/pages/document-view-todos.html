@@ -175,7 +175,11 @@
               text.slice(sent.from, sent.to) === 'second layout',
             JSON.stringify(sent),
           );
-          check(!shown(popover), 'comment box still open after saving');
+          // Since D8 the box says it is saving until the host answers, then closes.
+          check(shown(popover) && button(popover, 'Saving…')?.disabled, 'no saving state');
+          window.postMessage({ type: 'comment.saved', requestId: sent.requestId }, '*');
+          await wait(50);
+          check(!shown(popover), 'comment box still open after the host saved it');
         },
       );
 
@@ -229,6 +233,43 @@
           button(popover, 'Save To-do').click();
           const sent = posted('comment.create').at(-1);
           check(sent?.todo?.type === 'ask a colleague', JSON.stringify(sent));
+        },
+      );
+
+      scenario(
+        'D8 v11: the comment box says Saving… and ignores Save clicks until the host answers; an error lets it save again',
+        async () => {
+          clearPosted();
+          await clearSelection();
+          await selectText('Error rates');
+          popover.querySelector('textarea').value = 'Which shifts?';
+          button(popover, 'Save Comment').click();
+          const saving = button(popover, 'Saving…');
+          check(saving?.disabled && shown(popover), 'no Saving… while the host has not answered');
+          // The owner clicked again while the host was busy: nothing more is sent.
+          saving.click();
+          saving.click();
+          check(posted('comment.create').length === 1, `sent ${posted('comment.create').length}`);
+          const [sent] = posted('comment.create');
+          check(typeof sent.requestId === 'string' && sent.requestId.length > 8, 'no request ID');
+          // Another request's answer changes nothing.
+          window.postMessage({ type: 'comment.saved', requestId: 'someone-else' }, '*');
+          await wait(50);
+          check(button(popover, 'Saving…'), 'an unrelated answer ended the wait');
+          // The host could not save it: the box stays with its words, and can save again.
+          window.postMessage(
+            { type: 'comment.saved', requestId: sent.requestId, error: 'The event log is busy.' },
+            '*',
+          );
+          await wait(50);
+          check(shown(popover) && !button(popover, 'Save Comment').disabled, 'cannot save again');
+          check(popover.querySelector('textarea').value === 'Which shifts?', 'the words were lost');
+          button(popover, 'Save Comment').click();
+          const again = posted('comment.create').at(-1);
+          check(again.requestId !== sent.requestId, 'a new save reused the old request ID');
+          window.postMessage({ type: 'comment.saved', requestId: again.requestId }, '*');
+          await wait(50);
+          check(!shown(popover), 'still open after the host saved it');
         },
       );
 

@@ -27,6 +27,7 @@ import {
   rejoinHyphenatedWords,
   renderPdf,
   resolveSourceOffsetsToPdfBoxes,
+  resolveSourceOffsetsToPdfBoxesAsync,
   sanitizeLatexArgs,
 } from '@palimtex/core';
 
@@ -163,7 +164,7 @@ describe('PDF text normalization, lineno filtering, and SyncTeX parsing (T3.2/T3
 });
 
 describe('Real latexmk + synctex + latexdiff integration on basic-paper (T3.1/T3.3)', () => {
-  it('resolves Source <-> PDF via real SyncTeX, flags duplicate passages ambiguous, and keeps redline non-fatal', () => {
+  it('resolves Source <-> PDF via real SyncTeX, flags duplicate passages ambiguous, and keeps redline non-fatal', async () => {
     const dir = copyBasicPaper();
     const introRel = 'sections/introduction.tex';
     const introAbs = path.join(dir, introRel);
@@ -221,6 +222,18 @@ describe('Real latexmk + synctex + latexdiff integration on basic-paper (T3.1/T3
     expect(proseBox).not.toBeNull();
     expect(proseBox!.page).toBe(1);
     expect(proseBox!.rects.length).toBeGreaterThan(0);
+    // The same boxes without blocking (VS Code places pins this way, KF D8).
+    expect(
+      await resolveSourceOffsetsToPdfBoxesAsync({
+        projectRoot: dir,
+        shadowDir: canonical.shadowDir,
+        pdfPath: canonical.pdfPath!,
+        synctexPath: canonical.synctexPath,
+        relPath: introRel,
+        offset: proseOffset,
+        sourceText: introText,
+      }),
+    ).toEqual(proseBox);
 
     // 2. Reverse SyncTeX + ±10-line alignment back to source
     const firstRect = proseBox!.rects[0]!;

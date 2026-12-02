@@ -68,6 +68,7 @@ export type InsideRootReadError = 'outside' | 'missing' | 'linked_outside';
 export function readFileInsideRoot(
   root: string,
   relPath: string,
+  readText: (absFile: string) => string = (file) => fs.readFileSync(file, 'utf8'),
 ): { text: string } | { error: InsideRootReadError } {
   const absRoot = path.resolve(root);
   const absTarget = path.resolve(absRoot, relPath);
@@ -76,7 +77,7 @@ export function readFileInsideRoot(
   if (!isContained(fs.realpathSync(absRoot), fs.realpathSync(absTarget))) {
     return { error: 'linked_outside' };
   }
-  return { text: fs.readFileSync(absTarget, 'utf8') };
+  return { text: readText(absTarget) };
 }
 
 /** The absolute path of a staged asset, or null when it is not inside palimtex/staging/assets/. */

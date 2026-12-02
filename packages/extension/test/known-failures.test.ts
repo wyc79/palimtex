@@ -70,9 +70,68 @@ vi.mock(
   '../src/dictation.js',
   async () => (await import('./support/vscode-pdf-host.js')).dictationModule,
 );
+/**
+ * SyncTeX on a build file that does not download (KF-D8): `synctex` given a `stalled-…` file
+ * never answers when run asynchronously, and a synchronous run only returns after 3 s.
+ */
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const stalled = (command: string, args: unknown) =>
+    command === 'synctex' &&
+    Array.isArray(args) &&
+    args.some((a) => String(a).includes('stalled-'));
+  const spawnSync = ((command: string, args?: readonly string[], options?: unknown) => {
+    if (!stalled(command, args)) {
+      return actual.spawnSync(
+        command,
+        args ?? [],
+        options as Parameters<typeof actual.spawnSync>[2],
+      );
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
+    return { pid: 0, output: [], stdout: '', stderr: '', status: null, signal: 'SIGTERM' };
+  }) as typeof actual.spawnSync;
+  const spawn = ((command: string, args?: readonly string[], options?: unknown) => {
+    if (!stalled(command, args)) {
+      return actual.spawn(command, args ?? [], options as Parameters<typeof actual.spawn>[2]);
+    }
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new PassThrough(),
+      kill: () => {
+        setImmediate(() => child.emit('close', null, 'SIGTERM'));
+        return true;
+      },
+    });
+    return child;
+  }) as unknown as typeof actual.spawn;
+  const patched = { spawnSync, spawn };
+  return { ...actual, ...patched, default: { ...actual, ...patched } };
+});
+/** Include graphs built (a graph served again from the same reader is not counted). */
+const graphBuilds = vi.hoisted(() => [] as string[]);
+vi.mock('../../core/src/project/index.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../core/src/project/index.js')>();
+  const seen = new WeakSet<object>();
+  return {
+    ...actual,
+    buildTexGraph: (dir: string, rootTex: string, readText?: (file: string) => string) => {
+      const graph = actual.buildTexGraph(dir, rootTex, readText);
+      if (!seen.has(graph)) {
+        seen.add(graph);
+        graphBuilds.push(rootTex);
+      }
+      return graph;
+    },
+  };
+});
 
+import { activate } from '../src/extension.js';
 import { PalimtexPdfViewManager } from '../src/pdf-view.js';
 import { ProjectInitializationGate } from '../src/project-initialization.js';
+import type { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
+import type { SidebarSnapshot } from '../src/sidebar/protocol.js';
 import { DailyTextVersionScheduler } from '../src/text-versions.js';
 import { buildSidebarSnapshot } from '../src/sidebar/model.js';
 import { openSidebar } from './support/sidebar-view.js';
@@ -84,9 +143,13 @@ const HUMAN = { kind: 'human' as const, name: 'reviewer' };
 const tempDirs: string[] = [];
 const managers: PalimtexPdfViewManager[] = [];
 const tailers: EventLogTailer[] = [];
+const contexts: Array<{ subscriptions: Array<{ dispose(): unknown }> }> = [];
 
 beforeEach(resetVscodeState);
 afterEach(() => {
+  for (const context of contexts.splice(0)) {
+    for (const item of context.subscriptions) item.dispose();
+  }
   for (const tailer of tailers.splice(0)) tailer.dispose();
   for (const panel of vscodeState.panels) panel.dispose();
   for (const manager of managers.splice(0)) manager.dispose();
@@ -205,8 +268,12 @@ function comment(dir: string, rel: string, find: string, annotationKind?: 'highl
 const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('KF-P4 "the manuscript.pdf preview keeps reloading and its scroll position jumps"', () => {
-  /** A Proposed panel wired to the event tailer exactly like the extension host. */
+  /**
+   * A Proposed panel wired to the event tailer exactly like the extension host, with automatic
+   * Proposed rebuilds turned on (off by default since KF D8).
+   */
   async function openProposed() {
+    vscodeState.settings.autoRefreshProposedPdf = true;
     const dir = project();
     const first = publish(dir, 'proposed');
     let rebuilds = 0;
@@ -1022,4 +1089,565 @@ describe('KF-D3 "palimtex/build/ held 606 MB in 48 work folders" in PDF View', (
     expect(vscodeState.infos).toEqual(['PalimTeX removed 1 leftover build folder (2 KB).']);
     expect(fs.existsSync(leftover)).toBe(false);
   });
+});
+
+describe('KF-D8 "the entire performance now is pretty slow … I click save comments, it doesn\'t show up for a while"', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const STALLED = 'src/sections/stalled-appendix.tex';
+  type Panel = (typeof vscodeState.panels)[number];
+  type Posted = { type: string; [key: string]: unknown };
+  const all = (panel: Panel, type: string) =>
+    (panel.posted as unknown as Posted[]).filter((msg) => msg.type === type);
+  const lastSnapshot = (sidebar: Panel) =>
+    (all(sidebar, 'sidebar.snapshot').at(-1) as unknown as { snapshot: SidebarSnapshot }).snapshot;
+
+  /** The main text inputs a section that never downloads (a synced file not on this computer). */
+  function withStalledInput(dir: string): void {
+    fs.writeFileSync(path.join(dir, STALLED), '\\section{Appendix}\nMore stations.\n');
+    const article = path.join(dir, MAIN);
+    fs.writeFileSync(
+      article,
+      fs
+        .readFileSync(article, 'utf8')
+        .replace(
+          '\\input{sections/findings}',
+          '\\input{sections/findings}\n\\input{sections/stalled-appendix}',
+        ),
+    );
+  }
+
+  /** The longest the host's event loop went without turning while `work` ran (ms). */
+  async function longestBlock(work: () => Promise<unknown>): Promise<number> {
+    let last = performance.now();
+    let longest = 0;
+    const ticker = setInterval(() => {
+      const now = performance.now();
+      longest = Math.max(longest, now - last);
+      last = now;
+    }, 10);
+    try {
+      await work();
+    } finally {
+      clearInterval(ticker);
+    }
+    return Math.max(longest, performance.now() - last);
+  }
+
+  /**
+   * The extension activated on the project with its three views open, as the owner had them:
+   * Document View on the findings section, PDF View on the main text's latest `mode` build, and
+   * the review sidebar.
+   */
+  async function openViews(dir: string, build: PdfBuildRecord) {
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const context = {
+      extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
+      subscriptions: [] as Array<{ dispose(): unknown }>,
+    };
+    activate(context as unknown as vscode.ExtensionContext);
+    contexts.push(context);
+    const pdfManager = vscodeState.customEditors.get('palimtex.pdfView') as PalimtexPdfViewManager;
+    let builds = 0;
+    (pdfManager.buildManager as unknown as { runner: ShadowBuildRunner }).runner = async (
+      _root,
+      opts,
+    ) => {
+      builds += 1;
+      return resultFor(dir, publish(dir, opts.mode === 'canonical' ? 'canonical' : 'proposed'));
+    };
+    const create = (
+      vscode.window as unknown as { createWebviewPanel: (...a: unknown[]) => unknown }
+    ).createWebviewPanel;
+
+    const file = path.join(dir, FINDINGS);
+    const document = {
+      uri: vscode.Uri.file(file),
+      fileName: file,
+      isDirty: false,
+      getText: () => fs.readFileSync(file, 'utf8'),
+      save: async () => true,
+    };
+    create('palimtex.documentView', 'findings.tex', {}, {});
+    const doc = vscodeState.panels.at(-1)!;
+    await (
+      vscodeState.customEditors.get('palimtex.documentView') as vscode.CustomTextEditorProvider
+    ).resolveCustomTextEditor(document as never, doc.panel as never, {} as never);
+    await doc.send({ type: 'ready' } as never);
+
+    await pdfManager.openRenderedPdf(dir, resultFor(dir, build));
+    const pdf = vscodeState.panels.at(-1)!;
+    await pdf.send({ type: 'pdf.ready' });
+
+    create('palimtex.reviewSidebar', 'Review', {}, {});
+    const sidebar = vscodeState.panels.at(-1)!;
+    (
+      vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
+    ).resolveWebviewView({
+      webview: (sidebar.panel as { webview: unknown }).webview,
+      visible: true,
+      show() {},
+      onDidDispose: () => ({ dispose() {} }),
+    } as never);
+    await sidebar.send({ type: 'sidebar.ready' } as never);
+    await vi.waitFor(() => expect(all(sidebar, 'sidebar.snapshot').length).toBeGreaterThan(0), {
+      timeout: 8000,
+    });
+    await vi.waitFor(() => expect(all(doc, 'document.load').length).toBeGreaterThan(0), {
+      timeout: 8000,
+    });
+    await vi.waitFor(() => expect(all(pdf, 'pdf.load').length).toBeGreaterThan(0), {
+      timeout: 8000,
+    });
+    return { doc, pdf, sidebar, pdfManager, builds: () => builds };
+  }
+
+  type Views = Awaited<ReturnType<typeof openViews>>;
+  const counts = (views: Views) => ({
+    docUpdates: all(views.doc, 'state.update').length,
+    snapshots: all(views.sidebar, 'sidebar.snapshot').length,
+    pdfUpdates: all(views.pdf, 'pdf.stateUpdate').length,
+    versionStates: all(views.pdf, 'pdf.versionState').length,
+  });
+
+  const spanOf = (dir: string, rel: string, words: string) => {
+    const text = fs.readFileSync(path.join(dir, rel), 'utf8');
+    const from = text.indexOf(words);
+    return { text, from, to: from + words.length };
+  };
+
+  it('v1 (original): saving a comment while an input does not download keeps the host running, and the comment reaches every view', async () => {
+    const dir = project();
+    const build = publish(dir, 'proposed');
+    withStalledInput(dir);
+    const views = await openViews(dir, build);
+    const { from, to } = spanOf(dir, FINDINGS, 'slowest station');
+    const before = counts(views);
+    const longest = await longestBlock(async () => {
+      await views.doc.send({
+        type: 'comment.create',
+        requestId: 'save-1',
+        relPath: FINDINGS,
+        from,
+        to,
+        body: 'Which station was it?',
+      } as never);
+      await vi.waitFor(
+        () =>
+          expect(lastSnapshot(views.sidebar).openComments.map((c) => c.body)).toContain(
+            'Which station was it?',
+          ),
+        { timeout: 8000 },
+      );
+      await vi.waitFor(() => expect(counts(views).pdfUpdates).toBeGreaterThan(before.pdfUpdates), {
+        timeout: 8000,
+      });
+    });
+    expect(longest).toBeLessThan(1000);
+    expect(all(views.doc, 'comment.saved')).toEqual([
+      { type: 'comment.saved', requestId: 'save-1' },
+    ]);
+    const update = all(views.doc, 'state.update').at(-1) as unknown as {
+      comments: Array<{ body: string }>;
+    };
+    expect(update.comments.map((c) => c.body)).toContain('Which station was it?');
+    // The file that did not download is named once, as delayed.
+    expect(vscodeState.outputLines.filter((line) => line.includes(STALLED))).toHaveLength(1);
+  }, 30000);
+
+  it('v2: a keystroke in Suggesting while an input does not download keeps the host running', async () => {
+    const dir = project();
+    const build = publish(dir, 'proposed');
+    withStalledInput(dir);
+    const views = await openViews(dir, build);
+    const { text, from, to } = spanOf(dir, FINDINGS, 'shortened');
+    const longest = await longestBlock(async () => {
+      await views.doc.send({
+        type: 'suggest.sync',
+        ops: [
+          {
+            action: 'propose',
+            batchName: 'Typing',
+            revisions: [
+              {
+                sourceOps: [makeOp(text, FINDINGS, from, to, 'cut', 'replace')],
+                explanation: 'Typing',
+              },
+            ],
+          },
+        ],
+      } as never);
+      await vi.waitFor(
+        () =>
+          expect(lastSnapshot(views.sidebar).pendingBatches.map((b) => b.name)).toContain('Typing'),
+        { timeout: 8000 },
+      );
+    });
+    expect(longest).toBeLessThan(1000);
+    const update = all(views.doc, 'state.update').at(-1) as unknown as {
+      revisions: Array<{ explanation: string }>;
+    };
+    expect(update.revisions.map((r) => r.explanation)).toContain('Typing');
+  }, 30000);
+
+  it('v3: deleting a comment from the sidebar while an input does not download keeps the host running', async () => {
+    const dir = project();
+    const build = publish(dir, 'proposed');
+    const id = comment(dir, FINDINGS, 'shortened');
+    withStalledInput(dir);
+    const views = await openViews(dir, build);
+    const longest = await longestBlock(async () => {
+      await views.sidebar.send({
+        type: 'comment.delete',
+        commentId: id,
+        requestId: 'del-1',
+      } as never);
+      await vi.waitFor(
+        () =>
+          expect(lastSnapshot(views.sidebar).openComments.map((c) => c.commentId)).not.toContain(
+            id,
+          ),
+        { timeout: 8000 },
+      );
+    });
+    expect(longest).toBeLessThan(1000);
+    expect(readCurrentState(dir).comments.get(id)!.status).toBe('deleted');
+    expect(all(views.sidebar, 'sidebar.done')).toContainEqual({
+      type: 'sidebar.done',
+      requestId: 'del-1',
+    });
+  }, 30000);
+
+  it('v4: PDF View showing a new build whose SyncTeX does not download keeps the host running', async () => {
+    const dir = project();
+    const first = publish(dir, 'proposed');
+    const next = publish(dir, 'proposed');
+    comment(dir, FINDINGS, 'shortened');
+    const views = await openViews(dir, first);
+    // The new build's files, just written into the synced folder, do not download yet.
+    const pdfPath = path.join(dir, 'compiled', 'stalled-latest.pdf');
+    fs.copyFileSync(path.join(dir, ...next.artifacts.pdfRelPath!.split('/')), pdfPath);
+    const synctexPath = path.join(dir, 'compiled', 'stalled-latest.synctex.gz');
+    fs.writeFileSync(synctexPath, 'SyncTeX Version:1\n');
+    const loads = all(views.pdf, 'pdf.load').length;
+    const longest = await longestBlock(async () => {
+      await views.pdfManager.openRenderedPdf(dir, {
+        ...resultFor(dir, next),
+        pdfPath,
+        synctexPath,
+      });
+      await vi.waitFor(() => expect(all(views.pdf, 'pdf.load').length).toBe(loads + 1), {
+        timeout: 8000,
+      });
+    });
+    expect(longest).toBeLessThan(1000);
+    expect(views.pdf.last('pdf.versionState')).toMatchObject({ displayedBuildId: next.buildId });
+  }, 30000);
+
+  it('v14: saving a comment in PDF View on a build whose SyncTeX does not download keeps the host running', async () => {
+    const dir = project();
+    const first = publish(dir, 'proposed');
+    const next = publish(dir, 'proposed');
+    const views = await openViews(dir, first);
+    const pdfPath = path.join(dir, 'compiled', 'stalled-latest.pdf');
+    fs.copyFileSync(path.join(dir, ...next.artifacts.pdfRelPath!.split('/')), pdfPath);
+    const synctexPath = path.join(dir, 'compiled', 'stalled-latest.synctex.gz');
+    fs.writeFileSync(synctexPath, 'SyncTeX Version:1\n');
+    await views.pdfManager.openRenderedPdf(dir, { ...resultFor(dir, next), pdfPath, synctexPath });
+    const longest = await longestBlock(async () => {
+      await views.pdf.send({
+        type: 'pdf.createComment',
+        requestId: 'on-stalled-synctex',
+        page: 1,
+        rects: [{ x: 90, y: 120, w: 200, h: 14 }],
+        selectedText: 'The second layout shortened the slowest station',
+        isRegionSelection: false,
+        body: 'By how much?',
+      } as never);
+    });
+    expect(longest).toBeLessThan(1000);
+    expect(all(views.pdf, 'pdf.commentSaved')).toEqual([
+      { type: 'pdf.commentSaved', requestId: 'on-stalled-synctex' },
+    ]);
+    expect([...readCurrentState(dir).comments.values()].map((c) => c.body)).toEqual([
+      'By how much?',
+    ]);
+  }, 30000);
+
+  it('v16: events recorded in another project do not switch the sidebar away from the project in front, so its buttons stay', async () => {
+    const front = project();
+    const other = project();
+    vscodeState.workspaceFolders = [{ uri: { fsPath: front } }, { uri: { fsPath: other } }];
+    const context = {
+      extensionUri: vscode.Uri.file(path.join(front, 'ext')),
+      subscriptions: [] as Array<{ dispose(): unknown }>,
+    };
+    activate(context as unknown as vscode.ExtensionContext);
+    contexts.push(context);
+    const create = (
+      vscode.window as unknown as { createWebviewPanel: (...a: unknown[]) => unknown }
+    ).createWebviewPanel;
+    // Document View on the other project's section: that project's event log is watched.
+    const file = path.join(other, FINDINGS);
+    create('palimtex.documentView', 'findings.tex', {}, {});
+    const doc = vscodeState.panels.at(-1)!;
+    await (
+      vscodeState.customEditors.get('palimtex.documentView') as vscode.CustomTextEditorProvider
+    ).resolveCustomTextEditor(
+      {
+        uri: vscode.Uri.file(file),
+        fileName: file,
+        isDirty: false,
+        getText: () => fs.readFileSync(file, 'utf8'),
+        save: async () => true,
+      } as never,
+      doc.panel as never,
+      {} as never,
+    );
+    await doc.send({ type: 'ready' } as never);
+    // The sidebar on the project in front, listing a batch with its Accept Batch.
+    create('palimtex.reviewSidebar', 'Review', {}, {});
+    const sidebar = vscodeState.panels.at(-1)!;
+    (
+      vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
+    ).resolveWebviewView({
+      webview: (sidebar.panel as { webview: unknown }).webview,
+      visible: true,
+      show() {},
+      onDidDispose: () => ({ dispose() {} }),
+    } as never);
+    suggest(front, FINDINGS, 'shortened', 'cut');
+    await sidebar.send({ type: 'sidebar.ready' } as never);
+    await vi.waitFor(() => expect(lastSnapshot(sidebar).pendingBatches).toHaveLength(1));
+    expect(lastSnapshot(sidebar).projectRoot).toBe(front);
+
+    // An agent (or a build) records something in the other project meanwhile.
+    suggest(other, FINDINGS, 'Error rates', 'Errors');
+    await vi.waitFor(
+      () => {
+        const update = all(doc, 'state.update').at(-1) as unknown as
+          { revisions: Array<{ explanation: string }> } | undefined;
+        expect(update?.revisions.map((r) => r.explanation)).toContain('Error rates');
+      },
+      { timeout: 8000 },
+    );
+    await settle(200);
+    expect(lastSnapshot(sidebar).projectRoot).toBe(front);
+    expect(lastSnapshot(sidebar).pendingBatches.map((b) => b.name)).toEqual(['shortened']);
+  }, 30000);
+
+  it('v15: Show in PDF for a comment, with no PDF built this session, shows the latest Proposed PDF and builds nothing', async () => {
+    const dir = project();
+    const build = publish(dir, 'proposed');
+    let builds = 0;
+    const m = manager(dir, async () => {
+      builds += 1;
+      return resultFor(dir, publish(dir, 'proposed'));
+    });
+    const { from } = spanOf(dir, FINDINGS, 'shortened');
+    await m.showSourceOffsetInPdf(dir, FINDINGS, from, comment(dir, FINDINGS, 'shortened'));
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    expect(builds).toBe(0);
+    expect(vscodeState.progress).toEqual([]);
+    expect(panel.last('pdf.load').pdfUrl).toContain(build.artifacts.pdfRelPath);
+    // The same again with the panel open: still nothing built.
+    await m.openOrCompileProjectPdf(dir, 'proposed');
+    expect(builds).toBe(0);
+  });
+
+  it('v5: opening Document View, PDF View and the sidebar while an input does not download keeps the host running', async () => {
+    const dir = project();
+    const build = publish(dir, 'proposed');
+    comment(dir, FINDINGS, 'shortened');
+    withStalledInput(dir);
+    let views: Views | undefined;
+    const longest = await longestBlock(async () => {
+      views = await openViews(dir, build);
+    });
+    expect(longest).toBeLessThan(1000);
+    expect(lastSnapshot(views!.sidebar).openComments).toHaveLength(1);
+    expect(views!.pdf.last('pdf.load').mode).toBe('proposed');
+  }, 30000);
+
+  it('v6: one comment saved is one update of each view, with nothing read or rebuilt again', async () => {
+    const dir = project();
+    // Comments already listed: each document's inputs were worked out when the views opened.
+    comment(dir, FINDINGS, 'shortened');
+    const views = await openViews(dir, publish(dir, 'proposed'));
+    await settle(300);
+    const before = counts(views);
+    graphBuilds.length = 0;
+    const { from, to } = spanOf(dir, FINDINGS, 'slowest station');
+    await views.doc.send({
+      type: 'comment.create',
+      requestId: 'once',
+      relPath: FINDINGS,
+      from,
+      to,
+      body: 'Once.',
+    } as never);
+    await vi.waitFor(
+      () => expect(lastSnapshot(views.sidebar).openComments.map((c) => c.body)).toContain('Once.'),
+      { timeout: 8000 },
+    );
+    // Long enough for the event log watcher to see the same event.
+    await settle(500);
+    const after = counts(views);
+    expect({
+      docUpdates: after.docUpdates - before.docUpdates,
+      snapshots: after.snapshots - before.snapshots,
+      pdfUpdates: after.pdfUpdates - before.pdfUpdates,
+      versionStates: after.versionStates - before.versionStates,
+    }).toEqual({ docUpdates: 1, snapshots: 1, pdfUpdates: 1, versionStates: 0 });
+    // Nothing changed on disk, so no document's inputs were worked out again.
+    expect(graphBuilds).toEqual([]);
+
+    // A changed file: each document's inputs once, however many comments and views use them.
+    for (const words of ['second layout', 'Error rates']) comment(dir, FINDINGS, words);
+    fs.appendFileSync(path.join(dir, FINDINGS), '\nOne more sentence.\n');
+    graphBuilds.length = 0;
+    const marks = counts(views);
+    await views.doc.send({
+      type: 'comment.create',
+      requestId: 'after-edit',
+      relPath: FINDINGS,
+      from,
+      to,
+      body: 'After the edit.',
+    } as never);
+    await vi.waitFor(
+      () =>
+        expect(lastSnapshot(views.sidebar).openComments.map((c) => c.body)).toContain(
+          'After the edit.',
+        ),
+      { timeout: 8000 },
+    );
+    await settle(500);
+    expect(counts(views).snapshots - marks.snapshots).toBe(1);
+    const perDocument = new Map<string, number>();
+    for (const root of graphBuilds) perDocument.set(root, (perDocument.get(root) ?? 0) + 1);
+    expect([...perDocument.values()].every((n) => n === 1)).toBe(true);
+  }, 30000);
+
+  it('v7: several suggestion changes in one message are one update', async () => {
+    const dir = project();
+    const views = await openViews(dir, publish(dir, 'proposed'));
+    await settle(300);
+    const before = counts(views);
+    const ops = (['shortened', 'Error rates', 'slowest'] as const).map((words) => {
+      const { text, from, to } = spanOf(dir, FINDINGS, words);
+      return {
+        action: 'propose',
+        batchName: words,
+        revisions: [
+          {
+            sourceOps: [makeOp(text, FINDINGS, from, to, words.toUpperCase(), 'replace')],
+            explanation: words,
+          },
+        ],
+      };
+    });
+    await views.doc.send({ type: 'suggest.sync', ops } as never);
+    await vi.waitFor(() => expect(lastSnapshot(views.sidebar).pendingBatches).toHaveLength(3), {
+      timeout: 8000,
+    });
+    await settle(500);
+    const after = counts(views);
+    expect([after.docUpdates - before.docUpdates, after.snapshots - before.snapshots]).toEqual([
+      1, 1,
+    ]);
+  }, 30000);
+
+  it('v8: with PDF View on Proposed, a suggestion builds nothing; PDF View says the PDF is outdated and one click rebuilds it once', async () => {
+    const dir = project();
+    const views = await openViews(dir, publish(dir, 'proposed'));
+    const { text, from, to } = spanOf(dir, FINDINGS, 'shortened');
+    await views.doc.send({
+      type: 'suggest.propose',
+      batchName: 'Wording',
+      revisions: [
+        { sourceOps: [makeOp(text, FINDINGS, from, to, 'cut', 'replace')], explanation: 'x' },
+      ],
+    } as never);
+    await vi.waitFor(
+      () =>
+        expect(views.pdf.last('pdf.versionState').status).toMatchObject({
+          matchesCurrentSource: false,
+        }),
+      { timeout: 8000 },
+    );
+    await settle(1500);
+    expect(views.builds()).toBe(0);
+    expect(vscodeState.progress).toEqual([]);
+
+    await views.pdf.send({ type: 'pdf.refresh' });
+    expect(views.builds()).toBe(1);
+    await settle(1500);
+    expect(views.builds()).toBe(1);
+  }, 30000);
+
+  it('v9: a repeated save, delete, resolve or Start round records one item', async () => {
+    const dir = project();
+    const views = await openViews(dir, publish(dir, 'canonical'));
+    const { from, to } = spanOf(dir, FINDINGS, 'slowest station');
+    const save = {
+      type: 'comment.create',
+      requestId: 'same',
+      relPath: FINDINGS,
+      from,
+      to,
+      body: 'Saved twice?',
+    };
+    await views.doc.send(save as never);
+    await views.doc.send(save as never);
+    const pdfSave = {
+      type: 'pdf.createComment',
+      requestId: 'same-pdf',
+      page: 1,
+      rects: [{ x: 90, y: 120, w: 200, h: 14 }],
+      isRegionSelection: true,
+      body: 'Boxed twice?',
+    };
+    await views.pdf.send(pdfSave as never);
+    await views.pdf.send(pdfSave as never);
+    const bodies = () =>
+      [...readCurrentState(dir).comments.values()].map((c) => c.body).filter(Boolean);
+    expect(bodies()).toEqual(['Saved twice?', 'Boxed twice?']);
+    expect(all(views.doc, 'comment.saved')).toHaveLength(2);
+    expect(all(views.pdf, 'pdf.commentSaved')).toHaveLength(2);
+
+    const [first, second] = [...readCurrentState(dir).comments.keys()];
+    for (const msg of [
+      { type: 'comment.resolve', commentId: first, requestId: 'resolve-1' },
+      { type: 'comment.delete', commentId: second, requestId: 'delete-1' },
+      { type: 'round.start', name: 'Round 2', requestId: 'round-1' },
+    ]) {
+      await views.sidebar.send(msg as never);
+      await views.sidebar.send(msg as never);
+    }
+    const types = readEvents(dir).events.map((e) => e.type);
+    expect(types.filter((t) => t === 'comment.status_changed')).toHaveLength(1);
+    expect(types.filter((t) => t === 'comment.deleted')).toHaveLength(1);
+    expect(types.filter((t) => t === 'round.started')).toHaveLength(1);
+    expect(all(views.sidebar, 'sidebar.done')).toHaveLength(6);
+  }, 30000);
+
+  it('v10: a host step that blocks for over a second is named in the PalimTeX log', async () => {
+    const dir = project();
+    const build = publish(dir, 'proposed');
+    withStalledInput(dir);
+    const views = await openViews(dir, build);
+    // The comment is on the file that does not download: core reads it to anchor the comment.
+    await views.doc.send({
+      type: 'comment.create',
+      requestId: 'on-stalled',
+      relPath: STALLED,
+      from: 0,
+      to: 8,
+      body: 'On the appendix.',
+    } as never);
+    expect(vscodeState.outputLines.filter((line) => line.startsWith('slow: '))).toEqual([
+      expect.stringMatching(/^slow: Document View comment\.create \d+\.\d s$/),
+    ]);
+  }, 30000);
 });

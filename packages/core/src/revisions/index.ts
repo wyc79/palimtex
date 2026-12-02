@@ -1725,7 +1725,15 @@ export function validateProposalInputs(
 /**
  * Format a unified diff (plus asset summary) for a revision using `diff.createPatch`.
  */
-export function formatRevisionDiff(root: string, revision: Revision): string {
+/**
+ * A suggestion as a unified diff against its files' current text, read through `readText`
+ * (default: synchronously from disk).
+ */
+export function formatRevisionDiff(
+  root: string,
+  revision: Revision,
+  readText: (absFile: string) => string = (file) => fs.readFileSync(file, 'utf8'),
+): string {
   const parts: string[] = [];
   const opsByFile = new Map<string, SourceOp[]>();
   for (const op of revision.sourceOps) {
@@ -1736,7 +1744,7 @@ export function formatRevisionDiff(root: string, revision: Revision): string {
 
   for (const [relPath, ops] of [...opsByFile.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     const abs = resolveInsideRoot(root, relPath);
-    const liveText = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
+    const liveText = fs.existsSync(abs) ? readText(abs) : '';
     try {
       const patched = applyOps(liveText, ops);
       parts.push(createPatch(relPath, liveText, patched, 'canonical', 'proposed').trimEnd());

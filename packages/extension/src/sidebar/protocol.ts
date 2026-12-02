@@ -153,6 +153,8 @@ export interface SidebarCardRef {
 export type SidebarHostToWebviewMessage =
   | { type: 'sidebar.snapshot'; snapshot: SidebarSnapshot }
   | { type: 'sidebar.error'; message: string }
+  /** A request with an ID is done (or was a repeat, done before): its button can be used again. */
+  | { type: 'sidebar.done'; requestId: string }
   /** Show one filter (PalimTeX: Show To-dos). */
   | { type: 'sidebar.filter'; filter: SidebarFilter }
   /** Clicking a PDF pin: show its card (switching tab or filter if needed) and flash it. */
@@ -178,10 +180,16 @@ export type SidebarPdfNoteMessage = Extract<SidebarWebviewToHostMessage, { type:
   pdfNote: true;
 };
 
+/**
+ * An ID the webview gives one click's request: the host acts on an ID once, so a click sent
+ * again while the host was busy records nothing more (KF D8).
+ */
+type RequestScope = { requestId?: string };
+
 export type SidebarWebviewToHostMessage =
   | { type: 'sidebar.ready' }
   | { type: 'sidebar.refresh'; searchQuery?: string }
-  | { type: 'round.start'; name?: string }
+  | ({ type: 'round.start'; name?: string } & RequestScope)
   | { type: 'round.complete'; roundId?: string }
   | { type: 'verify.run' }
   | { type: 'pdf.open' }
@@ -190,10 +198,10 @@ export type SidebarWebviewToHostMessage =
   | ({ type: 'comment.edit'; commentId: string; body: string } & NoteScope)
   /** Add Comment on a reading highlight: it becomes a comment with this text. */
   | ({ type: 'comment.promote'; commentId: string; body: string } & NoteScope)
-  | ({ type: 'comment.resolve'; commentId: string } & NoteScope)
+  | ({ type: 'comment.resolve'; commentId: string } & NoteScope & RequestScope)
   | ({ type: 'comment.reopen'; commentId: string } & NoteScope)
   | { type: 'comment.supersede'; commentId: string; body?: string }
-  | ({ type: 'comment.delete'; commentId: string } & NoteScope)
+  | ({ type: 'comment.delete'; commentId: string } & NoteScope & RequestScope)
   /** Make To-do (a person approving a suggestion), or change a to-do's type. */
   | ({ type: 'comment.makeTodo'; commentId: string; todoType?: string } & NoteScope)
   /** Clicking a card: open or reveal the view at its anchor. */

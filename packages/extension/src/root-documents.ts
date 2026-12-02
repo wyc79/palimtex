@@ -221,8 +221,9 @@ export async function pickProjectRoots(
 export function rootTexForFile(
   projectRoot: string,
   fsPath: string | undefined,
+  readText?: (absFile: string) => string,
 ): string | undefined {
-  return fsPath ? findRootTexForFile(projectRoot, fsPath)?.relPath : undefined;
+  return fsPath ? findRootTexForFile(projectRoot, fsPath, readText)?.relPath : undefined;
 }
 
 /** The document a command acts on: the active file's, else the only one, else ask. */

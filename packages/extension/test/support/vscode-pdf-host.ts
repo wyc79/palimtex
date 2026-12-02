@@ -1,7 +1,8 @@
 /**
  * A recording fake of the VS Code API surface the PDF View host uses: webview panels record
  * every posted message and can receive webview messages; prompts and input boxes answer from
- * queues.
+ * queues. It also carries what `activate` registers (custom editors, the sidebar view, commands,
+ * text document events), so the whole extension can run on it (`openViews`-style tests).
  * Tests register it with:
  *   vi.mock('vscode', async () => (await import('./support/vscode-pdf-host.js')).vscodeModule);
  * and mock ../src/dictation.js with dictationModule so no OS dictation runs.
@@ -37,7 +38,8 @@ export const vscodeState = {
   progress: [] as RecordedProgress[],
   /** Lines written to output channels. */
   outputLines: [] as string[],
-  settings: {} as Record<string, number>,
+  /** Settings by key (`palimtex.` left out): `get` returns them, `inspect` reports them as set. */
+  settings: {} as Record<string, unknown>,
   warningAnswers: [] as Array<string | undefined>,
   warnings: [] as string[],
   /** The `detail` text of each warning, in order ('' when there was none). */
@@ -53,6 +55,13 @@ export const vscodeState = {
   contexts: new Map<string, unknown>(),
   dictations: 0,
   workspaceFolders: undefined as Array<{ uri: { fsPath: string } }> | undefined,
+  /** What `activate` registered: custom editor and webview view providers, commands. */
+  customEditors: new Map<string, unknown>(),
+  viewProviders: new Map<string, unknown>(),
+  commands: new Map<string, (...args: unknown[]) => unknown>(),
+  /** Text document listeners (`onDidChangeTextDocument`, save, close). */
+  changeListeners: [] as Array<(event: unknown) => void>,
+  saveListeners: [] as Array<(document: unknown) => void>,
 };
 
 export function resetVscodeState(): void {
@@ -71,6 +80,11 @@ export function resetVscodeState(): void {
   vscodeState.contexts.clear();
   vscodeState.dictations = 0;
   vscodeState.workspaceFolders = undefined;
+  vscodeState.customEditors.clear();
+  vscodeState.viewProviders.clear();
+  vscodeState.commands.clear();
+  vscodeState.changeListeners.length = 0;
+  vscodeState.saveListeners.length = 0;
 }
 
 export const dictationModule = {
@@ -159,22 +173,53 @@ export const vscodeModule = (() => {
     });
     return panel;
   };
+  const disposable = () => ({ dispose() {} });
   return {
     workspace: {
       get workspaceFolders() {
         return vscodeState.workspaceFolders;
       },
+      getWorkspaceFolder: (uri: { fsPath: string }) =>
+        vscodeState.workspaceFolders?.find(
+          (folder) =>
+            uri.fsPath === folder.uri.fsPath || uri.fsPath.startsWith(`${folder.uri.fsPath}/`),
+        ),
       // No open text editors (the sidebar saves unsaved ones before accepting).
       textDocuments: [],
       isTrusted: true,
       getConfiguration: () => ({
-        get: <T>(_key: string, fallback?: T) => fallback,
+        get: <T>(key: string, fallback?: T) =>
+          key in vscodeState.settings ? (vscodeState.settings[key] as T) : fallback,
         inspect: (key: string) =>
           key in vscodeState.settings ? { globalValue: vscodeState.settings[key] } : undefined,
+        update: async () => undefined,
       }),
+      onDidChangeTextDocument: (fn: (event: unknown) => void) => {
+        vscodeState.changeListeners.push(fn);
+        return disposable();
+      },
+      onDidSaveTextDocument: (fn: (document: unknown) => void) => {
+        vscodeState.saveListeners.push(fn);
+        return disposable();
+      },
+      onDidCloseTextDocument: () => disposable(),
+      openTextDocument: async () => undefined,
+      applyEdit: async () => true,
     },
     window: {
       createWebviewPanel,
+      activeTextEditor: undefined,
+      tabGroups: { activeTabGroup: { activeTab: undefined } },
+      registerCustomEditorProvider: (viewType: string, provider: unknown) => {
+        vscodeState.customEditors.set(viewType, provider);
+        return disposable();
+      },
+      registerWebviewViewProvider: (viewType: string, provider: unknown) => {
+        vscodeState.viewProviders.set(viewType, provider);
+        return disposable();
+      },
+      showQuickPick: async () => undefined,
+      showOpenDialog: async () => undefined,
       withProgress: async <T>(
         options: { title?: string; cancellable?: boolean },
         task: (
@@ -243,6 +288,10 @@ export const vscodeModule = (() => {
       },
     },
     commands: {
+      registerCommand: (id: string, handler: (...args: unknown[]) => unknown) => {
+        vscodeState.commands.set(id, handler);
+        return disposable();
+      },
       executeCommand: async (command: string, uri?: { fsPath: string }, value?: unknown) => {
         if (command === 'setContext') {
           vscodeState.contexts.set(uri as unknown as string, value);
@@ -257,7 +306,20 @@ export const vscodeModule = (() => {
       joinPath: (base: { fsPath: string }, ...segments: string[]) =>
         fileUri([base.fsPath, ...segments].join('/')),
     },
-    ViewColumn: { Active: 1 },
+    ViewColumn: { Active: 1, Beside: -2 },
     ProgressLocation: { Notification: 15 },
+    ConfigurationTarget: { Global: 1, Workspace: 2 },
+    TabInputCustom: class {},
+    WorkspaceEdit: class {
+      replace() {}
+    },
+    Position: class {
+      constructor(
+        readonly line: number,
+        readonly character: number,
+      ) {}
+    },
+    Range: class {},
+    Selection: class {},
   };
 })();
