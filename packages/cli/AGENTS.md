@@ -27,7 +27,7 @@ Imports only @palimtex/core and commander. Used by people and agents as the pali
 
 ## Build and test
 
-`npm run build` (tsc -b); one file: npx vitest run packages/cli/test/<file>; full suite `npm run check`. The root vitest global setup builds core and CLI once, since most tests spawn the built CLI.
+`npm run build` (tsc -b); one file: npx vitest run packages/cli/test/<file>; full suite `npm run check`. The root vitest global setup builds core and CLI once, since most tests spawn the built CLI. Those spawns are synchronous: the root `../../vitest.setup.ts` lets the worker answer vitest between tests and fails a test that blocks it for over 30 s, so split or await a test that runs many renders.
 
 ## Rules when changing here
 
