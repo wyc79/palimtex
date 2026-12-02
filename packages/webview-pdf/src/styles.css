@@ -654,7 +654,7 @@ body,
 
 .ptx-pdf-history-row {
   display: grid;
-  grid-template-columns: 72px minmax(0, 1fr) auto auto;
+  grid-template-columns: 72px minmax(0, 1fr) auto auto auto;
   align-items: center;
   gap: 8px;
   padding: 5px 10px;
@@ -679,6 +679,22 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+/* A checkpoint row: its name first (no time column); opens its PDF when it has one. */
+.ptx-pdf-history-row.ptx-pdf-checkpoint {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  cursor: default;
+}
+
+.ptx-pdf-history-row.ptx-pdf-checkpoint.openable {
+  cursor: pointer;
+}
+
+.ptx-pdf-checkpoint-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ptx-pdf-history-badges {
   display: flex;
   flex-wrap: wrap;
@@ -700,7 +716,9 @@ body,
 }
 
 .ptx-pdf-history-badge.badge-pinned,
-.ptx-pdf-history-badge.badge-protected {
+.ptx-pdf-history-badge.badge-protected,
+.ptx-pdf-history-badge.badge-checkpoint,
+.ptx-pdf-history-badge.badge-automatic {
   color: var(--palimtex-fg);
 }
 

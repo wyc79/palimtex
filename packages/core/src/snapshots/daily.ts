@@ -242,26 +242,34 @@ class FileNotReadYet extends Error {
   }
 }
 
-/** Thrown by the async reader for a file that stalled or is a cloud-only placeholder. */
-class FileUnavailable extends Error {
+/** A project file that stalled or is a cloud-only placeholder (`file` is its absolute path). */
+export class ProjectFileUnavailableError extends Error {
   constructor(
     readonly file: string,
     message: string,
   ) {
     super(message);
+    this.name = 'ProjectFileUnavailableError';
   }
 }
 
 /**
- * Project files read without blocking, shared by the documents of one run. The synchronous
- * snapshot code reads through `read`, which serves a file read already and otherwise throws
- * {@link FileNotReadYet}; the caller then reads it with {@link ProjectFiles.load} and starts over.
+ * Project files read without blocking (the extension host), for synchronous snapshot code that
+ * reads through a {@link ProjectFileReader}: `run(fn)` gives `fn` a reader that serves files
+ * already read and otherwise stops `fn`; the file is then read asynchronously and `fn` runs again.
+ * So `fn` must write nothing before it has read everything (snapshot capture reads every file
+ * first). Files read once are shared by later runs. A file that sends no data for `stallMs`
+ * (default as for builds, {@link DEFAULT_COPY_STALL_MS}) or is a cloud-only placeholder makes
+ * `run` throw {@link ProjectFileUnavailableError}.
  */
-class ProjectFiles {
+export class AsyncProjectFileReader {
   private readonly data = new Map<string, { data: Buffer; stamp: string }>();
   private readonly failures = new Map<string, Error>();
 
-  constructor(private readonly stallMs: number) {}
+  constructor(
+    private readonly root: string,
+    private readonly stallMs: number = DEFAULT_COPY_STALL_MS,
+  ) {}
 
   private key(file: string): string {
     try {
@@ -271,7 +279,7 @@ class ProjectFiles {
     }
   }
 
-  readonly read: ProjectFileReader = (file) => {
+  private readonly read: ProjectFileReader = (file) => {
     const key = this.key(file);
     const failure = this.failures.get(key);
     if (failure) throw failure;
@@ -280,8 +288,9 @@ class ProjectFiles {
     return read;
   };
 
-  async load(file: string, name: string): Promise<void> {
+  private async load(file: string): Promise<void> {
     const key = this.key(file);
+    const name = toPosix(path.relative(this.root, file));
     const seconds = Math.round(this.stallMs / 1000);
     try {
       // The file's state before reading: a hash of what was read is only reused for that state.
@@ -289,18 +298,32 @@ class ProjectFiles {
       const data = await readFileWatched(
         file,
         this.stallMs,
-        () => new FileUnavailable(file, `${name} did not download within ${seconds} s`),
+        () => new ProjectFileUnavailableError(file, `${name} did not download within ${seconds} s`),
       );
       this.data.set(key, { data, stamp });
     } catch (error) {
       this.failures.set(
         key,
-        error instanceof FileUnavailable
+        error instanceof ProjectFileUnavailableError
           ? error
           : isCloudPlaceholderError(error)
-            ? new FileUnavailable(file, `${name} is a cloud-only file that could not be downloaded`)
+            ? new ProjectFileUnavailableError(
+                file,
+                `${name} is a cloud-only file that could not be downloaded`,
+              )
             : (error as Error),
       );
+    }
+  }
+
+  async run<T>(fn: (read: ProjectFileReader) => T): Promise<T> {
+    for (;;) {
+      try {
+        return fn(this.read);
+      } catch (error) {
+        if (!(error instanceof FileNotReadYet)) throw error;
+        await this.load(error.file);
+      }
     }
   }
 }
@@ -324,33 +347,24 @@ export async function recordDailyTextVersionsAsync(
   } catch (error) {
     return [{ rootTex: '', date, outcome: 'failed', error: errorMessage(error) }];
   }
-  const files = new ProjectFiles(options.stallMs ?? DEFAULT_COPY_STALL_MS);
-  const projectName = (file: string) => toPosix(path.relative(absRoot, file));
+  const files = new AsyncProjectFileReader(absRoot, options.stallMs ?? DEFAULT_COPY_STALL_MS);
   const results: DailyTextVersionResult[] = [];
   for (const rootTex of roots) {
     const relRootTex = normalizeRootTex(rootTex);
-    for (;;) {
-      try {
-        results.push(takeDailyTextVersion(absRoot, relRootTex, now, files.read));
-        break;
-      } catch (error) {
-        if (error instanceof FileNotReadYet) {
-          await files.load(error.file, projectName(error.file));
-          continue;
-        }
-        results.push(
-          error instanceof FileUnavailable
-            ? {
-                rootTex: relRootTex,
-                date,
-                outcome: 'skipped',
-                file: projectName(error.file),
-                error: error.message,
-              }
-            : { rootTex: relRootTex, date, outcome: 'failed', error: errorMessage(error) },
-        );
-        break;
-      }
+    try {
+      results.push(await files.run((read) => takeDailyTextVersion(absRoot, relRootTex, now, read)));
+    } catch (error) {
+      results.push(
+        error instanceof ProjectFileUnavailableError
+          ? {
+              rootTex: relRootTex,
+              date,
+              outcome: 'skipped',
+              file: toPosix(path.relative(absRoot, error.file)),
+              error: error.message,
+            }
+          : { rootTex: relRootTex, date, outcome: 'failed', error: errorMessage(error) },
+      );
     }
   }
   return results;

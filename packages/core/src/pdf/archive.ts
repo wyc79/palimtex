@@ -33,6 +33,7 @@ import {
   type BuildInputEntry,
 } from '../snapshots/index.js';
 import { blobsDir, listBlobs } from '../snapshots/blobs.js';
+import { checkpointHoldings } from '../snapshots/checkpoints.js';
 import {
   dailyVersionsDir,
   listDailyTextVersions,
@@ -128,7 +129,8 @@ export interface PdfBuildProtectionReason {
     | 'annotation'
     | 'revision'
     | 'review_evidence'
-    | 'viewer_lease';
+    | 'viewer_lease'
+    | 'checkpoint';
   relationshipId?: string;
 }
 
@@ -1302,6 +1304,12 @@ function buildPdfArchiveCleanupPlan(
       addReason(reasons, lease.buildId, { kind: 'viewer_lease', relationshipId: lease.leaseId });
     }
   }
+  // A checkpoint's PDFs are kept until the checkpoint is deleted, whatever else applies.
+  for (const [buildId, checkpointIds] of checkpointHoldings(state).builds) {
+    for (const checkpointId of checkpointIds) {
+      addReason(reasons, buildId, { kind: 'checkpoint', relationshipId: checkpointId });
+    }
+  }
 
   const items = builds
     .map((build) => {
@@ -1482,8 +1490,8 @@ function storedSnapshotIds(root: string): string[] {
 }
 
 /**
- * The snapshots in use: those of kept (or protected) builds and of the daily text versions
- * cleanup keeps, with the daily versions split into kept and expired.
+ * The snapshots in use: those of kept (or protected) builds, of the daily text versions cleanup
+ * keeps and of live checkpoints, with the daily versions split into kept and expired.
  */
 function snapshotsInUse(
   root: string,
@@ -1510,6 +1518,7 @@ function snapshotsInUse(
     new Date(now),
   );
   for (const version of daily.kept) needed.add(version.snapshotId);
+  for (const snapshotId of checkpointHoldings(state).snapshotIds) needed.add(snapshotId);
   return { needed, daily };
 }
 
@@ -1641,7 +1650,9 @@ export function cleanupPdfArchive(
           const item = planById.get(buildId);
           const build = state.pdfBuilds.get(buildId);
           if (!item || !build || build.artifactLifecycle !== 'retained') continue;
-          if (!item.eligible && !force.has(buildId)) {
+          // Not even forced: a checkpoint's PDF goes only once the checkpoint is deleted.
+          const ofCheckpoint = item.reasons.some((reason) => reason.kind === 'checkpoint');
+          if (!item.eligible && (!force.has(buildId) || ofCheckpoint)) {
             skippedBuilds.push(item);
             continue;
           }

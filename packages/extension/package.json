@@ -97,6 +97,10 @@
         "title": "PalimTeX: Show To-dos"
       },
       {
+        "command": "palimtex.addCheckpoint",
+        "title": "PalimTeX: Add Checkpoint…"
+      },
+      {
         "command": "palimtex.chooseRootDocuments",
         "title": "PalimTeX: Choose Main and Supplementary Documents"
       },

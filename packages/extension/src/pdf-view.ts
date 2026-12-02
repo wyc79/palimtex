@@ -68,8 +68,12 @@ import {
   sha256,
   renderPdfAsync,
   listDailyTextVersions,
+  attachCheckpointPdfs,
+  listCheckpoints,
+  type CheckpointSummary,
 } from '@palimtex/core';
 import type {
+  PdfCheckpoint,
   PdfHistoryBuild,
   PdfHostToWebviewMessage,
   PdfMode,
@@ -114,6 +118,10 @@ export interface PdfViewHostCallbacks {
   revealInSidebar?: (projectRoot: string, card: SidebarCardRef) => Promise<void>;
   /** The notes of the reader-mode PDF the sidebar lists changed, or another PDF is in front. */
   onReaderNotesChanged?: () => void;
+  /** History's Save as checkpoint on an Original build (asks for a name). */
+  saveBuildAsCheckpoint?: (projectRoot: string, buildId: string) => Promise<unknown>;
+  /** A rebuild became a checkpoint's PDF: other views showing checkpoints refresh. */
+  onCheckpointsChanged?: (projectRoot: string) => void;
 }
 
 /** Where to scroll a PDF View once it shows its PDF (a comment located from the sidebar). */
@@ -198,7 +206,10 @@ function projectFile(projectRoot: string, relPath: string): string {
   return path.join(projectRoot, ...relPath.split('/'));
 }
 
-function toHistoryBuild(summary: PdfBuildSummary): PdfHistoryBuild {
+function toHistoryBuild(
+  summary: PdfBuildSummary,
+  checkpoints: readonly CheckpointSummary[],
+): PdfHistoryBuild {
   return {
     buildId: summary.build.buildId,
     buildType: summary.build.buildType,
@@ -208,14 +219,54 @@ function toHistoryBuild(summary: PdfBuildSummary): PdfHistoryBuild {
     protectedBy: summary.protectionReasons.map((reason) => reason.kind),
     availability: summary.artifactAvailability,
     annotationCount: summary.annotationCount,
-    ...(summary.build.rebuiltFrom ? { rebuiltFrom: rebuiltLabel(summary.build) } : {}),
+    ...(summary.build.rebuiltFrom ? { rebuiltFrom: rebuiltLabel(summary.build, checkpoints) } : {}),
   };
 }
 
-/** How History names the version a build was rebuilt from: its day, else its snapshot ID. */
-function rebuiltLabel(build: PdfBuildRecord): string | undefined {
+/**
+ * How History names the version a build was rebuilt from: the checkpoint holding it, else its
+ * day, else its snapshot ID.
+ */
+function rebuiltLabel(
+  build: PdfBuildRecord,
+  checkpoints: readonly CheckpointSummary[],
+): string | undefined {
   const from = build.rebuiltFrom;
-  return from ? (from.date ?? from.snapshotId.slice(0, 12)) : undefined;
+  if (!from) return undefined;
+  const document = build.projectRootTex ?? build.rootTex;
+  const checkpoint = checkpoints.find((item) =>
+    item.documents.some(
+      (doc) =>
+        doc.rootTex === document &&
+        (doc.buildId === build.buildId || doc.snapshotId === from.snapshotId),
+    ),
+  );
+  return checkpoint
+    ? `checkpoint “${checkpoint.name}”`
+    : (from.date ?? from.snapshotId.slice(0, 12));
+}
+
+/** The document's checkpoints as History lists them (its version and PDF in each). */
+function toHistoryCheckpoints(
+  checkpoints: readonly CheckpointSummary[],
+  rootTex: string,
+): PdfCheckpoint[] {
+  return checkpoints.flatMap((checkpoint) => {
+    const doc = checkpoint.documents.find((item) => item.rootTex === rootTex);
+    if (!doc) return [];
+    return [
+      {
+        checkpointId: checkpoint.checkpointId,
+        name: checkpoint.name,
+        ...(checkpoint.note ? { note: checkpoint.note } : {}),
+        kind: checkpoint.kind,
+        createdAt: checkpoint.createdAt,
+        snapshotId: doc.snapshotId,
+        ...(doc.buildId ? { buildId: doc.buildId } : {}),
+        pdf: doc.pdf,
+      },
+    ];
+  });
 }
 
 class PdfReadonlyDocument implements vscode.CustomDocument {
@@ -841,11 +892,24 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     });
   }
 
-  private readVersionStatus(entry: ManagedPdfPanel): PdfVersionStatus | undefined {
+  /** The displayed document's checkpoints (none outside a set-up project). */
+  private documentCheckpoints(entry: ManagedPdfPanel): CheckpointSummary[] {
+    const rootTex = this.streamRootTex(entry);
+    try {
+      return rootTex ? listCheckpoints(entry.projectRoot, { rootTex }) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private readVersionStatus(
+    entry: ManagedPdfPanel,
+    checkpoints: readonly CheckpointSummary[],
+  ): PdfVersionStatus | undefined {
     if (!entry.buildId) return undefined;
     try {
       const status = getPdfBuildStatus(entry.projectRoot, entry.buildId);
-      const rebuiltFrom = rebuiltLabel(status.build);
+      const rebuiltFrom = rebuiltLabel(status.build, checkpoints);
       return {
         buildId: status.build.buildId,
         publishedAt: status.build.publishedAt,
@@ -871,14 +935,15 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       void entry.panel.webview.postMessage(disabled);
       return;
     }
+    const checkpoints = this.documentCheckpoints(entry);
     let builds: PdfHistoryBuild[];
     try {
-      builds = this.streamSummaries(entry).map(toHistoryBuild);
+      builds = this.streamSummaries(entry).map((summary) => toHistoryBuild(summary, checkpoints));
     } catch {
       void entry.panel.webview.postMessage(disabled);
       return;
     }
-    const status = this.readVersionStatus(entry);
+    const status = this.readVersionStatus(entry, checkpoints);
     const rootTex = this.streamRootTex(entry);
     const textVersions = rootTex
       ? listDailyTextVersions(entry.projectRoot, rootTex).map(({ date, snapshotId }) => ({
@@ -895,7 +960,15 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       builds,
       ...(status ? { status } : {}),
       textVersions,
+      checkpoints: rootTex ? toHistoryCheckpoints(checkpoints, rootTex) : [],
     });
+  }
+
+  /** Show History again in the PDF Views of `projectRoot` (its checkpoints changed). */
+  refreshHistory(projectRoot: string): void {
+    for (const entry of [...this.projectPanels.values(), ...this.customPanels]) {
+      if (entry.projectRoot === projectRoot && !entry.readerMode) this.postVersionState(entry);
+    }
   }
 
   /**
@@ -905,6 +978,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   private async rebuildTextVersion(
     entry: ManagedPdfPanel,
     version: { snapshotId: string; date?: string },
+    checkpointName?: string,
   ): Promise<void> {
     if (
       this.callbacks.ensureRenderFolder &&
@@ -917,7 +991,9 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       void vscode.window.showWarningMessage(cfg.reason ?? 'Workspace is untrusted.');
       return;
     }
-    const label = version.date ?? version.snapshotId.slice(0, 12);
+    const label = checkpointName
+      ? `checkpoint “${checkpointName}”`
+      : (version.date ?? version.snapshotId.slice(0, 12));
     let result: RenderPdfResult;
     try {
       result = await withRenderProgress(
@@ -949,6 +1025,10 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       );
       this.postVersionState(entry);
       return;
+    }
+    // A checkpoint still without its PDF (or whose build failed) gets this one.
+    if (attachCheckpointPdfs(entry.projectRoot).length > 0) {
+      this.callbacks.onCheckpointsChanged?.(entry.projectRoot);
     }
     this.openBuild(entry, result.buildId);
     const used = result.version?.currentFilesUsed ?? [];
@@ -1145,10 +1225,20 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             break;
           case 'pdf.rebuildVersion':
             if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
-            await this.rebuildTextVersion(entry, {
-              snapshotId: msg.snapshotId,
-              ...(msg.date ? { date: msg.date } : {}),
-            });
+            await this.rebuildTextVersion(
+              entry,
+              { snapshotId: msg.snapshotId, ...(msg.date ? { date: msg.date } : {}) },
+              msg.checkpointId
+                ? this.documentCheckpoints(entry).find(
+                    (item) => item.checkpointId === msg.checkpointId,
+                  )?.name
+                : undefined,
+            );
+            break;
+          case 'pdf.saveBuildAsCheckpoint':
+            if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
+            await this.callbacks.saveBuildAsCheckpoint?.(entry.projectRoot, msg.buildId);
+            this.postVersionState(entry);
             break;
           case 'pdf.resolveSelection': {
             entry.resolvedSelections?.clear();
