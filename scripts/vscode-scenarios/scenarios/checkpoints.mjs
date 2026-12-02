@@ -142,6 +142,19 @@ scenario(
       saved.documents.map((doc) => doc.rootTex).join(),
     );
     check(listCheckpoints(other).length === before, 'saved into the other project too');
+    // Its PDFs are built in the background: wait for them, so no build runs into later scenarios.
+    await waitFor(
+      'the checkpoint PDFs',
+      () => {
+        const docs = listCheckpoints(root).find(
+          (item) => item.checkpointId === saved.checkpointId,
+        ).documents;
+        const failed = docs.find((doc) => doc.pdf === 'failed');
+        if (failed) throw new Error(`a PDF failed: ${failed.pdfError}`);
+        return docs.every((doc) => doc.pdf === 'ready');
+      },
+      { timeout: 150000, interval: 500 },
+    );
   },
-  { timeout: 60000 },
+  { timeout: 200000 },
 );
