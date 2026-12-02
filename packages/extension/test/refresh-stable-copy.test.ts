@@ -51,21 +51,30 @@ function fakeGit(commit: string, changedFile = ''): void {
   );
 }
 
-function fakeCode(): string {
-  const argsFile = path.join(tmp, 'code-args.txt');
+/** A stand-in for VS Code's command line at `dir/name`: records its arguments, exits with `exitCode`. */
+function fakeCode(dir: string, name = 'code', exitCode = 0): string {
+  const argsFile = path.join(tmp, `${name}-args.txt`);
+  fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
-    path.join(bin, 'code'),
-    `#!/bin/sh\nfor a in "$@"; do echo "$a"; done > "${argsFile}"\n`,
+    path.join(dir, name),
+    `#!/bin/sh\nfor a in "$@"; do echo "$a"; done > "${argsFile}"\nexit ${exitCode}\n`,
     { mode: 0o755 },
   );
   return argsFile;
 }
 
-function refresh(...args: string[]) {
+function recordedArgs(argsFile: string): string[] {
+  return fs.readFileSync(argsFile, 'utf8').split('\n').filter(Boolean);
+}
+
+// HOME points into the temp folder too. The script still finds /Applications/Visual Studio Code.app
+// on a computer that has it, so a test that passes a project folder (which launches the editor) or
+// checks the printed command also provides a stand-in: on PATH, under HOME, or in PALIMTEX_CODE.
+function refresh(args: string[] = [], env: Record<string, string> = {}) {
   const result = spawnSync(
     process.execPath,
     [path.join(repo, 'packages', 'extension', 'scripts', 'refresh-stable-copy.mjs'), ...args],
-    { encoding: 'utf8', env: { ...process.env, PATH: bin } },
+    { encoding: 'utf8', env: { ...process.env, PATH: bin, HOME: path.join(tmp, 'home'), ...env } },
   );
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
@@ -81,6 +90,7 @@ function listFiles(dir: string): string[] {
 describe('refresh-stable-copy (npm run refresh:extension)', () => {
   it('copies the built extension into .worktrees/stable-extension-<commit> and prints how to open a project with it', () => {
     fakeGit('abc1234');
+    fakeCode(bin);
     const run = refresh();
     expect(run.status, run.stderr).toBe(0);
     const copy = path.join(repo, '.worktrees', 'stable-extension-abc1234');
@@ -119,24 +129,73 @@ describe('refresh-stable-copy (npm run refresh:extension)', () => {
     expect(copies[0]).toMatch(/^stable-extension-local-\d{8}-\d{6}$/);
   });
 
-  it('opens a project folder in VS Code with the new copy, or prints the command when code is missing', () => {
-    fakeGit('abc1234');
-    const project = path.join(tmp, 'My Paper');
-    fs.mkdirSync(project);
-    const copy = path.join(repo, '.worktrees', 'stable-extension-abc1234');
+  describe('with a project folder', () => {
+    let project: string;
+    let copy: string;
+    beforeEach(() => {
+      fakeGit('abc1234');
+      project = path.join(tmp, 'My Paper');
+      fs.mkdirSync(project);
+      copy = path.join(repo, '.worktrees', 'stable-extension-abc1234');
+    });
 
-    let run = refresh(project);
-    expect(run.status, run.stderr).toBe(0);
-    expect(run.stdout).toContain(`code --extensionDevelopmentPath="${copy}" "${project}"`);
-    expect(run.stdout).toMatch(/could not start/i);
+    it('opens it in VS Code with the new copy through `code` on PATH', () => {
+      const argsFile = fakeCode(bin);
+      const run = refresh([project]);
+      expect(run.status, run.stderr).toBe(0);
+      expect(recordedArgs(argsFile)).toEqual([`--extensionDevelopmentPath=${copy}`, project]);
+      expect(run.stdout).toContain(`code --extensionDevelopmentPath="${copy}" "${project}"`);
+      expect(run.stdout).toMatch(/opened/i);
+    });
 
-    const argsFile = fakeCode();
-    run = refresh(project);
-    expect(run.status, run.stderr).toBe(0);
-    expect(fs.readFileSync(argsFile, 'utf8').split('\n').filter(Boolean)).toEqual([
-      `--extensionDevelopmentPath=${copy}`,
-      project,
-    ]);
+    // The owner's Mac: VS Code installed, its `code` command never added to PATH.
+    it('uses the command line inside the VS Code app when `code` is not on PATH', () => {
+      const appCli = path.join(
+        tmp,
+        'home',
+        'Applications',
+        'Visual Studio Code.app',
+        'Contents',
+        'Resources',
+        'app',
+        'bin',
+      );
+      const argsFile = fakeCode(appCli);
+      const run = refresh([project]);
+      expect(run.status, run.stderr).toBe(0);
+      expect(recordedArgs(argsFile)).toEqual([`--extensionDevelopmentPath=${copy}`, project]);
+      // The printed command runs as it is, without `code` on PATH.
+      expect(run.stdout).toContain(
+        `"${path.join(appCli, 'code')}" --extensionDevelopmentPath="${copy}" "${project}"`,
+      );
+    });
+
+    it('uses the command line PALIMTEX_CODE names (another editor) instead of `code`', () => {
+      const pathArgs = fakeCode(bin);
+      const editorArgs = fakeCode(path.join(tmp, 'editor'), 'cursor');
+      const run = refresh([project], { PALIMTEX_CODE: path.join(tmp, 'editor', 'cursor') });
+      expect(run.status, run.stderr).toBe(0);
+      expect(recordedArgs(editorArgs)).toEqual([`--extensionDevelopmentPath=${copy}`, project]);
+      expect(fs.existsSync(pathArgs)).toBe(false);
+    });
+
+    it('says what is missing and how to install it when no command line is found', () => {
+      const missing = path.join(tmp, 'nowhere', 'code');
+      const run = refresh([project], { PALIMTEX_CODE: missing });
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stdout).toContain(missing);
+      expect(run.stdout).toContain("Shell Command: Install 'code' command in PATH");
+      expect(run.stdout).toContain(`--extensionDevelopmentPath="${copy}" "${project}"`);
+      expect(run.stdout).not.toMatch(/opened/i);
+    });
+
+    it('says so when the command line starts but fails', () => {
+      fakeCode(bin, 'code', 3);
+      const run = refresh([project]);
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stdout).toMatch(/exited with status 3/);
+      expect(run.stdout).not.toMatch(/opened/i);
+    });
   });
 
   it('refreshes the same commit again in place and names the other copies to delete', () => {

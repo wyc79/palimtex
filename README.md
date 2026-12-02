@@ -100,7 +100,7 @@ code --extensionDevelopmentPath="$PWD/packages/extension" /path/to/your-latex-pa
 npm run refresh:extension -- /path/to/your-latex-paper
 ```
 
-This builds, copies the built extension to `.worktrees/stable-extension-<commit>` (`<commit>-modified` when the checkout has uncommitted changes), and opens the paper in a new VS Code window running that copy. Without a folder it prints the `code --extensionDevelopmentPath=…` command instead. It also lists older copies; delete one once no window runs it.
+This builds, copies the built extension to `.worktrees/stable-extension-<commit>` (`<commit>-modified` when the checkout has uncommitted changes), and opens the paper in a new VS Code window running that copy. It uses `code` from your PATH, or else the copy inside the VS Code app (`/Applications/Visual Studio Code.app` or `~/Applications`), so the shell command need not be installed; set `PALIMTEX_CODE` to another editor's command line (Cursor, VSCodium) to use that instead. Without a folder it prints the launch command. It also lists older copies; delete one once no window runs it.
 
 ---
 

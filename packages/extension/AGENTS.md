@@ -13,7 +13,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - `tsconfig.json`: composite build of src into dist; references core, webview-doc, webview-pdf
 - `scripts/bundle.mjs`: esbuild bundles of the host (CJS, vscode external) and the doc, pdf, sidebar and settings webviews (KaTeX fonts inlined in the first three); copies the PDF.js worker; lists every shipped file in dist/bundle-manifest.json
 - `scripts/package-vsix.mjs`: stages the files named in dist/bundle-manifest.json plus the icon and runs vsce to make palimtex.vsix
-- `scripts/refresh-stable-copy.mjs`: copies package.json, media and the files named in dist/bundle-manifest.json into .worktrees/stable-extension-<commit> (`-modified` with uncommitted changes) so a window keeps one build; prints or runs the `code --extensionDevelopmentPath` launch and lists older copies
+- `scripts/refresh-stable-copy.mjs`: copies package.json, media and the files named in dist/bundle-manifest.json into .worktrees/stable-extension-<commit> (`-modified` with uncommitted changes) so a window keeps one build; prints and (given a folder) runs the `--extensionDevelopmentPath` launch with `code` on PATH, else the VS Code app's own command line, or PALIMTEX_CODE; lists older copies
 - `media/palimtex-icon.svg`: activity-bar icon for the PalimTeX Review container
 
 ## Contributions
