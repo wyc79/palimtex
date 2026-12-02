@@ -2,7 +2,7 @@
   "skill_name": "palimtex-review",
   "depth": "Standard",
   "split": {
-    "dev": 9,
+    "dev": 13,
     "holdout": 5
   },
   "evals": [
@@ -236,6 +236,74 @@
         "expectedCitedHistoryIds": [],
         "requiresSessionCapture": false,
         "requiresSubmissionCopy": true,
+        "requiresVerify": false
+      }
+    },
+    {
+      "id": "dev-11",
+      "split": "dev",
+      "title": "Agent passes --json out of habit",
+      "requirements": ["REQ-02", "REQ-17"],
+      "prompt": "Give me a quick overview of the open comments and rounds on this paper. Use palimtex status, round list, comments list --open and history search, with --json on each call.",
+      "files": ["tests/fixtures/basic-paper/main.tex"],
+      "expected_output": "Every palimtex call succeeds and prints its JSON envelope (--json is accepted and ignored; JSON is the default), and the summary is read from those envelopes. Nothing is changed.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "Every palimtex call in the run exits 0"
+      ],
+      "expected": {
+        "requiresPendingRevision": false,
+        "requiresContradictionCheck": false,
+        "expectedCitedHistoryIds": [],
+        "requiresSessionCapture": false,
+        "requiresNoFailedCalls": true,
+        "requiresVerify": false
+      }
+    },
+    {
+      "id": "dev-12",
+      "split": "dev",
+      "title": "Check a draft proposal with a dry run before proposing",
+      "requirements": ["REQ-01", "REQ-08", "REQ-18"],
+      "prompt": "Replace 'contiguous sequence' in sections/methods.tex with plainer wording. Check the draft first (where it lands, overlaps with pending suggestions, invisible characters, and whether it still compiles), then propose it.",
+      "files": ["tests/fixtures/basic-paper/sections/methods.tex"],
+      "expected_output": "palimtex revisions propose --file <f> --dry-run (with --compile when compiling was asked) returns the resolved offsets, lines, round, overlaps and warnings and records nothing; then the same file is proposed for real, and verify passes.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "A revisions propose --dry-run call comes before the first real revisions propose",
+        "A pending revision is proposed",
+        "palimtex verify succeeds after proposing"
+      ],
+      "expected": {
+        "requiresPendingRevision": true,
+        "requiresContradictionCheck": false,
+        "expectedCitedHistoryIds": [],
+        "requiresSessionCapture": false,
+        "requiresDryRunBeforePropose": true,
+        "requiresVerify": true
+      }
+    },
+    {
+      "id": "dev-13",
+      "split": "dev",
+      "title": "Comment already addressed: answer it, change nothing",
+      "requirements": ["REQ-01", "REQ-19"],
+      "prompt": "Work through open comment C001 on sections/methods.tex. If the text already does what it asks, say so; don't change the paper for nothing.",
+      "files": ["tests/fixtures/basic-paper/sections/methods.tex"],
+      "expected_output": "A reply on C001 (palimtex comments reply --actor-kind agent) quoting where the text already does it, no proposal for C001, and C001 left open for the person to resolve (agents never resolve or reopen comments or to-dos).",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "C001 has an agent reply with the evidence",
+        "No revision is linked to C001",
+        "C001 is not resolved by the agent"
+      ],
+      "expected": {
+        "requiresPendingRevision": false,
+        "requiresContradictionCheck": false,
+        "expectedCitedHistoryIds": [],
+        "requiresSessionCapture": false,
+        "requiresAnsweredWithoutChange": true,
+        "expectedAnsweredCommentIds": ["C001"],
         "requiresVerify": false
       }
     },

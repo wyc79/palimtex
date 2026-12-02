@@ -5,7 +5,7 @@ Companion Agent Skill for local-first LaTeX manuscript review and Track Changes 
 ## What the Skill Does
 
 - Routes comment-driven manuscript edits (`palimtex revisions propose --file`) and unanchored prose/structural edits (`palimtex session start` → isolated staging workspace → `palimtex session capture`) into reviewable redline suggestions without mutating canonical `.tex`, `.bib`, or image files.
-- Cross-checks active open batches for contradictions and duplicate asks, and checks editorial memory (`palimtex history search` / `history get`) so prior decisions (`Cxxx`) and rejected suggestions (`REV-xxx`) are respected and cited.
+- Cross-checks active open batches for contradictions and duplicate asks (`status` tells a comment saved twice, `duplicate_comments`, from overlapping comments that differ), and checks editorial memory (`palimtex history search` / `history get`) so prior decisions (`Cxxx`) and rejected suggestions (`REV-xxx`) are respected and cited.
 - Enforces contextual grammar, punctuation, `\ref`/citation consistency, and factual/numeric claim checks even on small deterministic edits.
 - Prefers anchored inline agent comments (`palimtex comments add --actor-kind agent --quote "..."`) highlighted beside the relevant passage over long bulleted question lists in chat.
 - Keeps notes out of the manuscript and its PDFs: tasks for the author go on anchored comments tagged `--suggest-todo verify|evidence|write`, which the author may turn into to-dos (older comments starting `To-do (verify):` still count as tagged).
@@ -51,7 +51,7 @@ Any Agent Skills runtime with shell access to `palimtex` (including Claude Code,
 
 ## Evaluation Summary (`Standard` Depth)
 
-- **Suite:** 14 cases (9 `dev`, 5 `holdout`, including multi-turn profile `evals/profiles/clarifying-author.md`) + 20 trigger queries (10 positive, 10 near-miss negative).
+- **Suite:** 18 cases (13 `dev`, 5 `holdout`, including multi-turn profile `evals/profiles/clarifying-author.md`) + 20 trigger queries (10 positive, 10 near-miss negative). `dev-11` to `dev-13` grade the agent's logged `palimtex` calls too (`observation.commandLog`): every call succeeds when it passes `--json`, a `--dry-run` comes before the first real `revisions propose`, and a comment that needs no change gets an agent reply, no suggestion, and stays open.
 - **Grader:** every run fails if a proposal or session capture adds a note marker to `.tex` or `.bib` text (`% TODO`, `\todo`, `\fixme`, `XXX`, `[CITATION NEEDED]`, coloured placeholders, verify markers), detected with `findAddedNoteMarkers` from `@palimtex/core`, the same check the CLI applies; `evals/grade.mjs` therefore needs `@palimtex/core` installed (it comes with the `palimtex` CLI).
 - **Deterministic headless CLI + grader verification (`packages/cli/test/m4-skill.test.ts`):** Verified (`canonicalZeroMutation = 1.0`, `contradictionRecall = 1.0`, `historicalCitationRecall = 1.0`).
 - **External multi-model arms (`A no skill`, `B last release`, `C current`, and live `skills-ref` / `waza` spec CLI):** `unverified` (`unavailable` locally; run `skills-ref validate`, `claude`, `codex`, or `waza` when configured).

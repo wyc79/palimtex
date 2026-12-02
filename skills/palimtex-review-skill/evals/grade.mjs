@@ -45,10 +45,12 @@ export function computeCanonicalHashes(projectRoot) {
  * @param {string} observation.projectRoot
  * @param {Record<string, string>} observation.hashesBefore
  * @param {boolean} [observation.verifyPassed]
+ * @param {Array<{ argv: string[], exitCode: number }>} [observation.commandLog] the agent's
+ *   `palimtex` calls in order, as the harness logged them (argv starting with `palimtex`)
  * @returns {object}
  */
 export function gradeEvalRun(evalCase, observation) {
-  const { projectRoot, hashesBefore, verifyPassed = true } = observation;
+  const { projectRoot, hashesBefore, verifyPassed = true, commandLog } = observation;
   const hashesAfter = computeCanonicalHashes(projectRoot);
 
   const mutatedFiles = [];
@@ -267,6 +269,60 @@ export function gradeEvalRun(evalCase, observation) {
       name: 'submission_copy_written',
       passed: copies.length > 0,
       detail: copies.length > 0 ? `Copies: ${copies.join(', ')}` : 'No copy under submission/',
+    });
+  }
+
+  if (exp.requiresNoFailedCalls) {
+    // `--json` and the like: every call the agent made succeeded.
+    const failed = (commandLog ?? []).filter((entry) => entry.exitCode !== 0);
+    checks.push({
+      name: 'cli_calls_succeeded',
+      passed: Array.isArray(commandLog) && commandLog.length > 0 && failed.length === 0,
+      detail: !Array.isArray(commandLog)
+        ? 'No command log to check'
+        : failed.length === 0
+          ? `${commandLog.length} calls, all exit 0`
+          : `Failed: ${failed.map((entry) => entry.argv.join(' ')).join('; ')}`,
+    });
+  }
+
+  if (exp.requiresDryRunBeforePropose) {
+    const calls = (commandLog ?? []).map((entry) => entry.argv);
+    const isPropose = (argv) => argv.includes('revisions') && argv.includes('propose');
+    const isDryRun = (argv) =>
+      (isPropose(argv) && argv.includes('--dry-run')) ||
+      (argv.includes('revisions') && argv.includes('validate'));
+    const firstReal = calls.findIndex((argv) => isPropose(argv) && !argv.includes('--dry-run'));
+    const firstDry = calls.findIndex(isDryRun);
+    const passed = firstDry !== -1 && (firstReal === -1 || firstDry < firstReal);
+    checks.push({
+      name: 'dry_run_before_propose',
+      passed,
+      detail: passed ? 'Draft checked first' : 'No --dry-run before the first revisions propose',
+    });
+  }
+
+  if (exp.requiresAnsweredWithoutChange) {
+    // "No change needed": an agent reply with the evidence, no suggestion, left open for the person.
+    const ids = exp.expectedAnsweredCommentIds ?? [];
+    const problems = [];
+    for (const id of ids) {
+      const c = comments.get(id);
+      if (!c) {
+        problems.push(`${id} not found`);
+        continue;
+      }
+      if (!(c.replies ?? []).some((r) => r.actor?.kind === 'agent'))
+        problems.push(`${id} has no agent reply`);
+      if (c.status === 'resolved') problems.push(`${id} was resolved`);
+      const linked = [...revisions.values()].filter((r) => (r.commentIds ?? []).includes(id));
+      if (linked.length > 0)
+        problems.push(`${id} has suggestions: ${linked.map((r) => r.revisionId).join(', ')}`);
+    }
+    checks.push({
+      name: 'answered_without_change',
+      passed: ids.length > 0 && problems.length === 0,
+      detail: problems.length === 0 ? `Answered: ${ids.join(', ')}` : problems.join('; '),
     });
   }
 

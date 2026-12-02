@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   type CommentStatus,
   type RevisionStatus,
+  type SourceOp,
   ReviewError,
   anchorFromLineRange,
   buildTexGraph,
@@ -18,12 +19,14 @@ import {
   detectOverlappingComments,
   detectRevisionConflicts,
   editComment,
+  findAddedInvisibleCharacters,
   getDependencyGroup,
   initProject,
   isActiveRevision,
   isClosedComment,
   isProposedRevision,
   makeOp,
+  placeProposalOp,
   proposeRevisions,
   readCurrentState,
   readEvents,
@@ -38,6 +41,7 @@ import {
   supersedeRevision,
   supersedeRevisions,
   transact,
+  validateProposalInputs,
   verifyChain,
 } from '@palimtex/core';
 import * as browser from '@palimtex/core/browser';
@@ -538,5 +542,253 @@ describe('one definition of which statuses are active, proposed and closed (merg
     expect(browser.isActiveRevision).toBe(isActiveRevision);
     expect(browser.isProposedRevision).toBe(isProposedRevision);
     expect(browser.isClosedComment).toBe(isClosedComment);
+  });
+});
+
+describe('D13: what a review agent found hard in proposals and comments', () => {
+  const human = { kind: 'human' as const, name: 'alice' };
+  const agent = { kind: 'agent' as const, name: 'codex' };
+  const introRel = 'sections/introduction.tex';
+
+  it('calls overlapping comments with the same text duplicates, and only differing ones contradictory', () => {
+    const dir = copyBasicPaper();
+    const intro = fs.readFileSync(path.join(dir, introRel), 'utf8');
+    const idx = intro.indexOf('Collaborative academic writing');
+    // The same comment saved twice, its ranges 6 characters apart.
+    const first = createComment(dir, human, {
+      body: 'Cut this sentence.',
+      anchor: { relPath: introRel, from: idx, to: idx + 30 },
+    });
+    const again = createComment(dir, human, {
+      body: '  cut THIS\n sentence. ',
+      anchor: { relPath: introRel, from: idx + 6, to: idx + 36 },
+    });
+    const other = createComment(dir, human, {
+      body: 'Expand this sentence.',
+      anchor: { relPath: introRel, from: idx + 10, to: idx + 20 },
+    });
+    const elsewhere = createComment(dir, human, {
+      body: 'Cut this sentence.',
+      anchor: { relPath: introRel, from: idx + 200, to: idx + 220 },
+    });
+    const found = detectOverlappingComments([first, again, other, elsewhere]);
+    const byPair = new Map(found.map((c) => [c.commentIds.join('+'), c]));
+    expect(byPair.get(`${first.commentId}+${again.commentId}`)).toMatchObject({
+      kind: 'duplicate_comments',
+      relPath: introRel,
+    });
+    expect(byPair.get(`${first.commentId}+${again.commentId}`)!.message).toContain('same');
+    expect(byPair.get(`${first.commentId}+${other.commentId}`)?.kind).toBe(
+      'contradictory_comments',
+    );
+    expect(byPair.get(`${again.commentId}+${other.commentId}`)?.kind).toBe(
+      'contradictory_comments',
+    );
+    expect([...byPair.keys()].some((key) => key.includes(elsewhere.commentId))).toBe(false);
+  });
+
+  it('places a proposal op from its original text: offsets and context are optional', () => {
+    const text = 'Alpha beta.\nThe 😀 gamma delta.\nAlpha beta again.\n';
+    const unique = placeProposalOp(text, {
+      relPath: 'a.tex',
+      expectedOriginal: 'gamma',
+      replacement: 'GAMMA',
+    });
+    // Offsets count UTF-16 code units of the file's text (the emoji is 2), not bytes.
+    expect(unique.from).toBe(text.indexOf('gamma'));
+    expect(unique.from).not.toBe(Buffer.byteLength(text.slice(0, text.indexOf('gamma'))));
+    expect(unique).toMatchObject({
+      to: text.indexOf('gamma') + 5,
+      expectedOriginal: 'gamma',
+      contextPrefix: text.slice(0, text.indexOf('gamma')),
+      contextSuffix: text.slice(text.indexOf('gamma') + 5),
+      kind: 'replace',
+    });
+
+    // Found twice: the error names each match's line and the fields that resolve it.
+    let ambiguous: unknown;
+    try {
+      placeProposalOp(text, { relPath: 'a.tex', expectedOriginal: 'Alpha beta', replacement: 'X' });
+    } catch (error) {
+      ambiguous = error;
+    }
+    expect(ambiguous).toBeInstanceOf(ReviewError);
+    expect((ambiguous as ReviewError).code).toBe('AMBIGUOUS_TARGET');
+    expect((ambiguous as ReviewError).message).toMatch(/line 1\b/);
+    expect((ambiguous as ReviewError).message).toMatch(/line 3\b/);
+    expect((ambiguous as ReviewError).message).toContain('contextPrefix');
+    expect((ambiguous as ReviewError).message).toContain('contextSuffix');
+    const second = placeProposalOp(text, {
+      relPath: 'a.tex',
+      expectedOriginal: 'Alpha beta',
+      replacement: 'X',
+      contextSuffix: ' again',
+    });
+    expect(second.from).toBe(text.lastIndexOf('Alpha beta'));
+
+    // An insertion is placed by the text just before (or after) it.
+    const after = placeProposalOp(text, {
+      relPath: 'a.tex',
+      expectedOriginal: '',
+      replacement: ' epsilon',
+      contextPrefix: 'gamma delta',
+    });
+    expect([after.from, after.to]).toEqual([
+      text.indexOf('gamma delta') + 11,
+      text.indexOf('gamma delta') + 11,
+    ]);
+    const before = placeProposalOp(text, {
+      relPath: 'a.tex',
+      expectedOriginal: '',
+      replacement: 'Zeta ',
+      contextSuffix: 'Alpha beta again',
+    });
+    expect(before.from).toBe(text.lastIndexOf('Alpha beta'));
+    expect(() =>
+      placeProposalOp(text, { relPath: 'a.tex', expectedOriginal: '', replacement: 'Zeta' }),
+    ).toThrowError(/contextPrefix/);
+    expect(() =>
+      placeProposalOp(text, { relPath: 'a.tex', expectedOriginal: 'omega', replacement: 'x' }),
+    ).toThrowError(ReviewError);
+
+    // Offsets given: the original text must be what is there.
+    const at = text.indexOf('delta');
+    expect(
+      placeProposalOp(text, {
+        relPath: 'a.tex',
+        from: at,
+        to: at + 5,
+        expectedOriginal: 'delta',
+        replacement: 'DELTA',
+      }).contextPrefix,
+    ).toBe(text.slice(Math.max(0, at - 40), at));
+    expect(() =>
+      placeProposalOp(text, {
+        relPath: 'a.tex',
+        from: at,
+        to: at + 5,
+        expectedOriginal: 'gamma',
+        replacement: 'DELTA',
+      }),
+    ).toThrowError(/delta/);
+
+    // A file that does not exist yet is created by an insertion.
+    expect(
+      placeProposalOp(undefined, {
+        relPath: 'new.tex',
+        expectedOriginal: '',
+        replacement: 'New file.\n',
+      }),
+    ).toMatchObject({ from: 0, to: 0, expectedOriginal: '', replacement: 'New file.\n' });
+  });
+
+  it('finds invisible characters a pending suggestion adds that its original text did not have', () => {
+    const text = 'Line one.\nThe result is here and there.\n';
+    const at = text.indexOf('is here');
+    const op = makeOp(text, 'a.tex', at, at + 7, 'is here here', 'replace');
+    const kept = makeOp(
+      text,
+      'a.tex',
+      text.indexOf('and'),
+      text.indexOf('there'),
+      'or ',
+      'replace',
+    );
+    const zwsp = makeOp(text, 'a.tex', 0, 4, 'Li​ne', 'replace');
+    const rev = (
+      revisionId: string,
+      sourceOps: SourceOp[],
+      status: RevisionStatus = 'pending',
+    ) => ({
+      revisionId,
+      status,
+      sourceOps,
+    });
+    const found = findAddedInvisibleCharacters(
+      [
+        rev('REV-011', [op]),
+        rev('REV-012', [kept]),
+        rev('REV-013', [zwsp]),
+        rev('REV-014', [op], 'rejected'),
+      ],
+      () => text,
+    );
+    expect(found.map((f) => [f.revisionId, f.codePoint, f.name])).toEqual([
+      ['REV-011', 'U+00A0', 'NO-BREAK SPACE'],
+      ['REV-013', 'U+200B', 'ZERO WIDTH SPACE'],
+    ]);
+    expect(found[0]).toMatchObject({
+      kind: 'invisible_characters',
+      relPath: 'a.tex',
+      offset: at + 2,
+      line: 2,
+    });
+    expect(found[0]!.excerpt).toContain('is⟨U+00A0⟩here');
+    expect(found[0]!.message).toContain('REV-011');
+  });
+
+  it('dry-runs a proposal: what would be recorded, its round, overlaps and warnings, and nothing written', () => {
+    const dir = copyBasicPaper();
+    const round = startRound(dir, human, { name: 'Second pass' });
+    const intro = fs.readFileSync(path.join(dir, introRel), 'utf8');
+    const idx = intro.indexOf('reconciling');
+    proposeRevisions(dir, agent, {
+      revisions: [
+        {
+          sourceOps: [makeOp(intro, introRel, idx, idx + 11, 'unifying', 'replace')],
+          explanation: 'Pending one',
+        },
+      ],
+    });
+    const eventsBefore = readEvents(dir).events.length;
+    const preview = validateProposalInputs(dir, agent, {
+      revisions: [
+        {
+          sourceOps: [
+            placeProposalOp(intro, {
+              relPath: introRel,
+              expectedOriginal: 'reconciling direct',
+              replacement: 'joining direct',
+            }),
+          ],
+          explanation: 'Overlaps the pending one',
+        },
+      ],
+    });
+    expect(readEvents(dir).events.length).toBe(eventsBefore);
+    expect(preview).toMatchObject({
+      ok: true,
+      recorded: false,
+      revisionCount: 1,
+      round: { roundId: round.roundId, name: 'Second pass', chosenBy: 'active' },
+    });
+    expect(preview.revisions[0]).toMatchObject({ revisionId: 'draft-1', status: 'pending' });
+    expect(preview.revisions[0]!.sourceOps[0]).toMatchObject({ from: idx, line: 4 });
+    expect(preview.conflicts.map((c) => c.revisionIds)).toEqual([['REV-001', 'draft-1']]);
+    expect(preview.warnings.map((w) => [w.revisionId, w.codePoint])).toEqual([
+      ['draft-1', 'U+00A0'],
+    ]);
+    // A real proposal names the round it joined.
+    const proposed = proposeRevisions(dir, agent, {
+      revisions: [
+        {
+          sourceOps: [
+            placeProposalOp(intro, {
+              relPath: introRel,
+              expectedOriginal: 'deterministic',
+              replacement: 'exact',
+            }),
+          ],
+          explanation: 'Joins the round',
+        },
+      ],
+    });
+    expect(proposed.round).toMatchObject({ roundId: round.roundId, chosenBy: 'active' });
+    completeRound(dir, human, { roundId: round.roundId });
+    expect(
+      validateProposalInputs(dir, agent, {
+        revisions: [{ sourceOps: [], explanation: 'No round left' }],
+      }).round,
+    ).toBeNull();
   });
 });

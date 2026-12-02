@@ -354,13 +354,18 @@ function sameProjectPath(root: string, left: string, right: string): boolean {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
+/**
+ * A comment's context for an agent, the passage first: the numbered lines around where the
+ * comment points now, then the comment without its anchor, then the anchor once
+ * (`rebasedAnchor`: where it was made, `historical`, and where it points now, `current`).
+ */
 export interface CommentContextBundle {
   kind: 'comment';
   dataPolicy: string;
-  comment: Comment;
-  rebasedAnchor: Anchor;
-  wrappedCommentBody: string;
   wrappedPassage: string;
+  comment: Omit<Comment, 'anchor'>;
+  wrappedCommentBody: string;
+  rebasedAnchor: Anchor;
   sameSectionHistoricalComments: Comment[];
   rejectedRevisions: Revision[];
   relatedHistoryHits: HistorySearchHit[];
@@ -791,13 +796,15 @@ export function buildContextBundle(
       (c) => c.relPath === relPath || c.commentIds.includes(comment.commentId),
     );
 
+    const withoutAnchor: Partial<Comment> = { ...comment };
+    delete withoutAnchor.anchor;
     return {
       kind: 'comment',
       dataPolicy: UNTRUSTED_DATA_POLICY,
-      comment,
-      rebasedAnchor,
-      wrappedCommentBody: wrapUntrustedData(comment.body),
       wrappedPassage: wrapUntrustedData(rawPassage),
+      comment: withoutAnchor as Omit<Comment, 'anchor'>,
+      wrappedCommentBody: wrapUntrustedData(comment.body),
+      rebasedAnchor,
       sameSectionHistoricalComments,
       rejectedRevisions,
       relatedHistoryHits,

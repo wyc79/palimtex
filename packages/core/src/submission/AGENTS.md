@@ -20,7 +20,7 @@ Compiling is `../verify/` (the Original render, latexmk runs, the Redline agains
 
 ## Depends on / used by
 
-Imports `../verify/` (renders, build steps, `bibliographyPasses`, `resolveRedlineAgainst`), `../pdf/compare.ts`, `../project/` (include graph, roots, scratch folders), `../latex/`, `../snapshots/` (`localDateKey`, `LOCAL_SUPPORT_EXTENSIONS`), `../events/` (build records: what a build read). `../project/index.ts` imports only the profile type. Used by the CLI (`export`), the extension (Export Submission Copy…, the Settings page) and the skill's eval grader (through the CLI).
+Imports `../verify/` (renders, build steps, `bibliographyPasses`, `resolveRedlineAgainst`), `../pdf/compare.ts`, `../project/` (include graph, roots, scratch folders), `../latex/`, `../snapshots/` (`LOCAL_SUPPORT_EXTENSIONS`), `../util/format.ts` (`localDateKey`), `../events/` (build records: what a build read). `../project/index.ts` imports only the profile type. Used by the CLI (`export`), the extension (Export Submission Copy…, the Settings page) and the skill's eval grader (through the CLI).
 
 ## Build and test
 

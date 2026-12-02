@@ -9,7 +9,7 @@ import { buildTexGraph, discoverRootTex } from '../project/index.js';
 import { listProjectRoots } from '../project/roots.js';
 import { createBuildJobDir, removeBuildJobDirAsync } from '../project/scratch.js';
 import { blankCommentsInText } from '../project/strip-comments.js';
-import { localDateKey } from '../snapshots/daily.js';
+import { localDateKey } from '../util/format.js';
 import { LOCAL_SUPPORT_EXTENSIONS } from '../snapshots/index.js';
 import { isContained, toPosix } from '../util/paths.js';
 import {
