@@ -7,14 +7,14 @@ import type { Revision } from './types.js';
  * reads or breaks the text, with their Unicode names.
  */
 export const INVISIBLE_CHARACTERS: Readonly<Record<string, string>> = {
-  ' ': 'NO-BREAK SPACE',
-  '​': 'ZERO WIDTH SPACE',
-  '‌': 'ZERO WIDTH NON-JOINER',
-  '‍': 'ZERO WIDTH JOINER',
-  '⁠': 'WORD JOINER',
-  '﻿': 'ZERO WIDTH NO-BREAK SPACE',
-  ' ': 'LINE SEPARATOR',
-  ' ': 'PARAGRAPH SEPARATOR',
+  '\u00a0': 'NO-BREAK SPACE',
+  '\u200b': 'ZERO WIDTH SPACE',
+  '\u200c': 'ZERO WIDTH NON-JOINER',
+  '\u200d': 'ZERO WIDTH JOINER',
+  '\u2060': 'WORD JOINER',
+  '\ufeff': 'ZERO WIDTH NO-BREAK SPACE',
+  '\u2028': 'LINE SEPARATOR',
+  '\u2029': 'PARAGRAPH SEPARATOR',
 };
 
 // An alternation, not a character class: a joiner inside a class reads as a joined sequence.

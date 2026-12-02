@@ -1487,7 +1487,7 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
 
   it('v3: pending suggestions that add a no-break or zero-width space are flagged by status, verify and revisions list; keeping the original one is not', () => {
     const dir = project({ init: true });
-    edit(dir, APPROACH, (text) => text.replace('one week', 'one week'));
+    edit(dir, APPROACH, (text) => text.replace('one week', 'one\u00a0week'));
     const nbsp = propose(dir, {
       revisions: [
         {
@@ -1496,7 +1496,7 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
             {
               relPath: FINDINGS,
               expectedOriginal: 'shortened the slowest',
-              replacement: 'shortened the slowest here here',
+              replacement: 'shortened the\u00a0slowest here here',
             },
           ],
         },
@@ -1504,8 +1504,8 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
     });
     expect(nbsp.status).toBe(0);
     for (const [original, replacement] of [
-      ['Error rates', 'Error​rates'],
-      ['one week', 'two weeks'],
+      ['Error rates', 'Error\u200brates'],
+      ['one\u00a0week', 'two\u00a0weeks'],
     ]) {
       const rel = original === 'Error rates' ? FINDINGS : APPROACH;
       expect(
@@ -1576,7 +1576,7 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
             {
               relPath: FINDINGS,
               expectedOriginal: 'the slowest station',
-              replacement: 'the slowest station',
+              replacement: 'the\u00a0slowest station',
             },
             {
               relPath: APPROACH,

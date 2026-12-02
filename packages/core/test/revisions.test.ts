@@ -683,18 +683,18 @@ describe('D13: what a review agent found hard in proposals and comments', () => 
   });
 
   it('finds invisible characters a pending suggestion adds that its original text did not have', () => {
-    const text = 'Line one.\nThe result is here and there.\n';
+    const text = 'Line one.\nThe result is here and\u00a0there.\n';
     const at = text.indexOf('is here');
-    const op = makeOp(text, 'a.tex', at, at + 7, 'is here here', 'replace');
+    const op = makeOp(text, 'a.tex', at, at + 7, 'is\u00a0here here', 'replace');
     const kept = makeOp(
       text,
       'a.tex',
       text.indexOf('and'),
       text.indexOf('there'),
-      'or ',
+      'or\u00a0',
       'replace',
     );
-    const zwsp = makeOp(text, 'a.tex', 0, 4, 'Li​ne', 'replace');
+    const zwsp = makeOp(text, 'a.tex', 0, 4, 'Li\u200bne', 'replace');
     const rev = (
       revisionId: string,
       sourceOps: SourceOp[],
@@ -748,7 +748,7 @@ describe('D13: what a review agent found hard in proposals and comments', () => 
             placeProposalOp(intro, {
               relPath: introRel,
               expectedOriginal: 'reconciling direct',
-              replacement: 'joining direct',
+              replacement: 'joining\u00a0direct',
             }),
           ],
           explanation: 'Overlaps the pending one',
