@@ -1,7 +1,7 @@
 # PalimTeX Status
 
 **Current Milestone:** M3 Complete (VS Code Extension MVP + Structured LaTeX Commands & PDF Highlight/Context UX Polish) & M4 Complete (Headless & Contract Verified) — **M5 In Progress** (Hardening, Packaging & End-to-End Demo)
-**Latest Verified Run:** macOS, VS Code harness hidden-window branch (lead re-run on the merge tree): `npm run check` exited 0 with 716 tests in 66 files passed (110 s, load average 29–36); `npm run build && npm run test:webview` passed 111 browser scenarios; `npm run test:vscode` passed 27 scenarios three times, and `npm run test:vscode -- --covered` (the test window covered and unfocused for the whole run, KF D7) passed 27 twice; a CLI run over every fixture matched main.
+**Latest Verified Run:** macOS, follow-up fixes branch (lead re-run on the merge tree): `npm run check` exited 0 with 732 tests in 66 files passed (115 s, load average 33–51); `npm run build && npm run test:webview` passed 112 browser scenarios; `npm run test:vscode` passed 27 scenarios three times; a CLI run over every fixture kept every exit code, and its output differs from main only as the fixes say: builds record the `.bib` among their inputs (so snapshot IDs and source hashes change), the archive status counts unused stored files, and the malformed fixture's render and export name its first LaTeX errors.
 
 ## Milestones & Tasks
 
