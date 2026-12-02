@@ -14,6 +14,7 @@ import {
   setProjectRoots,
   verifyProject,
 } from '@palimtex/core';
+import { listShadowTreeSync } from '../src/verify/shadow-tree.js';
 
 const tempDirs: string[] = [];
 
@@ -91,6 +92,29 @@ describe('main and supplementary documents (M1, #9, P5)', () => {
     expect(() =>
       setProjectRoots(root, [{ path: 'src/supplement.tex', role: 'supplement' }]),
     ).toThrow(/at least one main/);
+  });
+
+  it('never offers an exported submission copy as a document, and builds leave it out', () => {
+    const root = makeTwoDocProject();
+    write(root, 'submission/journal-2026-12-01/article.tex', doc('Flattened copy.'));
+    write(root, 'submission/journal-2026-12-01/supplement.tex', doc('Flattened supplement.'));
+    write(root, 'submissions/Conference-2026-11-02/supplement.tex', doc('An older copy.'));
+    const byPath = new Map(scanRootCandidates(root).map((c) => [c.path, c]));
+    for (const copy of [
+      'submission/journal-2026-12-01/article.tex',
+      'submission/journal-2026-12-01/supplement.tex',
+      'submissions/Conference-2026-11-02/supplement.tex',
+    ]) {
+      expect(byPath.get(copy)).toMatchObject({
+        suggestedRole: 'ignore',
+        reason: 'submission copy',
+      });
+    }
+    expect(byPath.get('src/article.tex')?.suggestedRole).toBe('main');
+    expect(byPath.get('src/supplement.tex')?.suggestedRole).toBe('supplement');
+    expect(listShadowTreeSync(root).skippedDirs).toEqual(
+      expect.arrayContaining(['submission', 'submissions']),
+    );
   });
 
   it('does not set a project up on a root file that does not exist (P5)', () => {

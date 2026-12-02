@@ -108,6 +108,9 @@ import {
   resolveRedlineAgainst,
   type RedlineAgainst,
   CheckpointError,
+  SubmissionError,
+  checkSubmissionCopy,
+  exportSubmission,
   type EventActor,
   type RenderPdfResult,
   addCheckpoint,
@@ -319,7 +322,8 @@ function mapError(err: unknown): { code: string; message: string; exitCode: Exit
     err instanceof EventLogError ||
     err instanceof BuildCopyError ||
     err instanceof TextVersionError ||
-    err instanceof CheckpointError
+    err instanceof CheckpointError ||
+    err instanceof SubmissionError
   ) {
     return { code: err.code, message: err.message, exitCode: err.exitCode };
   }
@@ -1545,6 +1549,66 @@ export function createProgram(): Command {
             ...(dailyTextVersion ? { dailyTextVersion } : {}),
             ...(checkpointPdfs.length > 0 ? { checkpointPdfs } : {}),
           };
+        }),
+    );
+
+  // 12a. export
+  program
+    .command('export')
+    .description(
+      "Export Submission Copy: a venue-ready copy of one document in submission/<profile>-<YYYY-MM-DD>/ (flattened, bibliography and figure names as the profile says), its figures checked against the profile, and the copy compiled and compared with the Original PDF; the project's files are only read",
+    )
+    .requiredOption('--profile <name>', 'Submission profile (Settings page; "default" until set)')
+    .option(
+      '--root <relPath>',
+      'Root TeX file path relative to project root (default: the main document)',
+    )
+    .option(
+      '--out <dir>',
+      'Write the copy here instead (a new folder: an existing one gets -2, -3, …)',
+    )
+    .option(
+      '--redline-against <earlier>',
+      'Also write the Redline against an earlier version into the copy (what render --against takes)',
+    )
+    .option(
+      '--check <folder>',
+      'Check an existing copy again (its figures and the proof), e.g. after its figures were fixed; writes nothing',
+    )
+    .action(
+      (opts: {
+        profile: string;
+        root?: string;
+        out?: string;
+        redlineAgainst?: string;
+        check?: string;
+      }) =>
+        runAsyncAction(async () => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          const actor: EventActor = { kind: 'system', name: 'palimtex-export' };
+          if (opts.check) {
+            if (opts.out || opts.redlineAgainst) {
+              throw new CliError(
+                'INVALID_OPTIONS',
+                '--check reads a copy as it is: leave out --out and --redline-against.',
+              );
+            }
+            return checkSubmissionCopy(root, {
+              profile: opts.profile,
+              ...(opts.root ? { rootTex: opts.root } : {}),
+              // A folder given on the command line is found from where the command runs.
+              folder: path.resolve(opts.check),
+              actor,
+            });
+          }
+          return exportSubmission(root, {
+            profile: opts.profile,
+            ...(opts.root ? { rootTex: opts.root } : {}),
+            ...(opts.out ? { outDir: path.resolve(opts.out) } : {}),
+            ...(opts.redlineAgainst ? { redlineAgainst: opts.redlineAgainst } : {}),
+            cwd: process.cwd(),
+            actor,
+          });
         }),
     );
 

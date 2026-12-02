@@ -15,6 +15,7 @@ Each code folder has a catalogue: an `AGENTS.md` of at most 60 lines saying what
 | `packages/core/src/` | [core/src](packages/core/src/AGENTS.md): pure TypeScript review core (`@palimtex/core`): events, source ops, anchors, revisions, transactions, sessions, history, LaTeX index, verify and render, project and roots |
 | `packages/core/src/pdf/` | [core/src/pdf](packages/core/src/pdf/AGENTS.md): PDF builds and archive, render folder, Redline/Proposed changes, SyncTeX, PDF annotations, native PDF notes |
 | `packages/core/src/snapshots/` | [core/src/snapshots](packages/core/src/snapshots/AGENTS.md): stored versions: build snapshots, the content-addressed blob store, daily text versions, finding, listing and restoring versions |
+| `packages/core/src/submission/` | [core/src/submission](packages/core/src/submission/AGENTS.md): submission profiles and Export Submission Copy: flattening, bibliography, figure checks, the proof against the Original PDF |
 | `packages/core/test/` | [core/test](packages/core/test/AGENTS.md): core tests, core known-failure scenarios, and this catalogue check |
 | `packages/cli/` | [cli](packages/cli/AGENTS.md): the `palimtex` CLI (thin JSON wrapper over core) and its tests |
 | `packages/extension/` | [extension](packages/extension/AGENTS.md): bundling, media, and every contributed command and setting |

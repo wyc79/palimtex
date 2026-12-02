@@ -1120,7 +1120,7 @@ function createNativeRedlineProject(
 }
 
 /** The project's render folder: builds never copy it (rendered PDFs are not inputs). */
-function renderOutputDirs(absProjectRoot: string): string[] {
+export function renderOutputDirs(absProjectRoot: string): string[] {
   if (!hasProjectConfig(absProjectRoot)) return [];
   try {
     return [resolveRenderDir(absProjectRoot, projectRenderDir(absProjectRoot))];
@@ -1146,7 +1146,7 @@ function freezeProposal(absProjectRoot: string): NonNullable<RenderPlan['proposa
  * File work a render does before TeX runs. The build's steps yield these, so the synchronous
  * render (CLI) and the asynchronous one (VS Code, which must not block) share one pipeline.
  */
-type RenderIoStep =
+export type RenderIoStep =
   | {
       kind: 'copyTree';
       srcRoot: string;
@@ -1169,9 +1169,9 @@ interface RunOutcome {
   error?: string;
 }
 
-type RenderSteps<T> = Generator<RenderIoStep, T, unknown>;
+export type RenderSteps<T> = Generator<RenderIoStep, T, unknown>;
 
-function* copyTreeStep(
+export function* copyTreeStep(
   srcRoot: string,
   dstRoot: string,
   options: ShadowTreeOptions,
@@ -1180,7 +1180,7 @@ function* copyTreeStep(
   return (yield { kind: 'copyTree', srcRoot, dstRoot, options, displayName }) as CopyTreeOutcome;
 }
 
-function* runStep(
+export function* runStep(
   command: string,
   args: string[],
   cwd: string,
@@ -1257,10 +1257,11 @@ function* populateShadowTree(
   };
 }
 
-function buildCompilerInvocation(
+/** The compile command for `targetTex`: a LaTeX Workshop recipe's, else latexmk's. */
+export function buildCompilerInvocation(
   engine: LatexEngine,
   targetTex: string,
-  opts: RenderPdfOptions,
+  opts: Pick<RenderPdfOptions, 'customCommand' | 'allowShellEscape'>,
 ): { command: string; args: string[] } {
   const allowShell = opts.allowShellEscape === true;
   if (opts.customCommand) {
@@ -1875,7 +1876,7 @@ function runRenderStepsSync<T>(steps: RenderSteps<T>, onProgress: ProgressListen
   return next.value;
 }
 
-interface AsyncStepContext {
+export interface AsyncStepContext {
   signal?: AbortSignal;
   onProgress: ProgressListener;
   stallMs: number;
@@ -1928,7 +1929,10 @@ async function performStepAsync(step: RenderIoStep, ctx: AsyncStepContext): Prom
 }
 
 /** {@link runRenderStepsSync} without blocking: each step can be cancelled, and a copy that stalls stops the build. */
-async function runRenderStepsAsync<T>(steps: RenderSteps<T>, ctx: AsyncStepContext): Promise<T> {
+export async function runRenderStepsAsync<T>(
+  steps: RenderSteps<T>,
+  ctx: AsyncStepContext,
+): Promise<T> {
   let next = steps.next();
   while (!next.done) {
     let outcome: unknown;
@@ -1944,7 +1948,7 @@ async function runRenderStepsAsync<T>(steps: RenderSteps<T>, ctx: AsyncStepConte
   return next.value;
 }
 
-function readBlgErrorSummary(shadowDir: string, baseName: string): string | undefined {
+export function readBlgErrorSummary(shadowDir: string, baseName: string): string | undefined {
   const blgPath = path.join(shadowDir, `${baseName}.blg`);
   if (!fs.existsSync(blgPath)) return undefined;
   try {

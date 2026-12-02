@@ -1,4 +1,7 @@
 /** Messages between the PalimTeX Settings page and the extension host. */
+import type { SubmissionProfile } from '@palimtex/core';
+
+export type { SubmissionProfile };
 
 export type DocumentRoleChoice = 'main' | 'supplement' | 'none';
 export type PdfHistoryChoice = 'archive' | 'latest-only';
@@ -54,6 +57,8 @@ export interface SettingsState {
     /** Automatic checkpoints kept. */
     automaticKept: number;
   };
+  /** Venues' requirements (`submission.profiles`); the default one until any is recorded. */
+  submission: { profiles: SubmissionProfile[]; recorded: boolean };
   /** Chosen when the project was set up. */
   fixed: { historyMode: 'per-user' | 'single'; gitPolicy: string };
   personal: {
@@ -91,6 +96,11 @@ export type SettingsWebviewToHostMessage =
   | { type: 'settings.keepCheckpoint'; checkpointId: string }
   | { type: 'settings.deleteCheckpoint'; checkpointId: string }
   | { type: 'settings.cleanUpNow' }
+  /** The whole list as edited (each change sends it). */
+  | { type: 'settings.submissionProfiles'; profiles: SubmissionProfile[] }
+  | { type: 'settings.addSubmissionProfile' }
+  /** Export Submission Copy… for this project with that profile. */
+  | { type: 'settings.exportSubmission'; profile: string }
   | { type: 'settings.changeRenderFolder' }
   | { type: 'settings.personal'; key: PersonalSettingKey; value: string | boolean }
   | { type: 'settings.openVsCodeSettings' };

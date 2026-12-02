@@ -46,7 +46,7 @@ Always start cleanly before proposing anything:
 - Summarize briefly in plain language what revision IDs/batches and anchored comments were created, without mutating canonical files.
 
 ### 4. Submission Packaging (when asked)
-- To produce a submission or resubmission copy (single `.tex`, single bibliography, figures in the venue's format, marked-up copy), package it into a separate folder and never restructure the project. For each figure, take the most native route: regenerate it from its script, export it from its vector source, or convert a raster that has no source. See [submission-packaging.md](references/submission-packaging.md).
+- To produce a submission or resubmission copy (single `.tex`, single bibliography, figures in the venue's format, marked-up copy), run `palimtex export --profile <venue>` for the mechanical part: it writes the copy into `submission/<profile>-<date>/` and never restructures the project. Read its figure report, then fix each failing figure the most native way, into the copy's folder: regenerate it from its script, export it from its vector source, or convert a raster that has no source (never upsample). Run `palimtex export --profile <venue> --check <folder>` until the checks pass. See [submission-packaging.md](references/submission-packaging.md).
 
 ## CLI & JSON Contract Reference
 - Full CLI commands, exit codes, and JSON input schemas: [cli-protocol.md](references/cli-protocol.md).

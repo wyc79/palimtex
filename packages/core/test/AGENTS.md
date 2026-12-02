@@ -15,7 +15,7 @@ CLI and extension tests live in those packages; fixture projects live in `../../
 - `smoke.test.ts`: schema version, exit codes, envelopes, `sha256Pure` matching `sha256`; sizes, counts and error text for people. `atomic-file.test.ts`: atomic writes retry Windows rename contention but not other errors
 - `events.test.ts`: event log hash chain, schema-1 replay, PDF build streams, truncated tail, stale and live locks, concurrent writers, replay timing, per-user streams
 - `project.test.ts`: config migration, comment stripping (one line, whole files, offset-keeping), root discovery and ambiguity, include graph (missing inputs, cycles), init, nested palimtex folders
-- `project-roots.test.ts`: main and supplement roots (discovery, recording, verify across documents), latest-only documents, connecting bib files, several main documents, a file's root document (`findRootTexForFile`), PDF quote fallback across the supplement
+- `project-roots.test.ts`: main and supplement roots (discovery, recording, verify across documents; submission copies never documents and left out of builds), latest-only documents, connecting bib files, several main documents, a file's root document (`findRootTexForFile`), PDF quote fallback across the supplement
 - `source.test.ts`: lossless partitioner and inline tokenizer on all fixtures, malformed input, CRLF, fast-check lossless and op properties, offset to line and character, op validation and rebase, partition timing
 - `snapshots.test.ts`: source snapshot dedupe and identity (figures included), commented-out images left out, recorder inputs, generated TeX, hash checks of schema-1 copies and blobs, traversal and junction escapes; blob store properties (byte-identical round trip, one blob per content, write-once), figures stored once, restoring a version
 - `text-versions.test.ts`: daily text versions (one per document per day, only on changes, no events, file hashes reused), cleanup of expired versions and unused blobs (also after a render), rebuilding a stored version (its own figures, current files named, latest PDF untouched), finding and listing versions. `checkpoints.test.ts`: checkpoints (events and CKP IDs, names, people-only rename, Keep and delete), a kept build of the same text reused, PDFs built, failed or attached later, protection from every cleanup, from a past build (pinned), the automatic return checkpoint (injected clock, once per absence, setting, never in a folder not set up, text changed since, the cap and what pruning frees), resolving and listing them
@@ -31,6 +31,7 @@ CLI and extension tests live in those packages; fixture projects live in `../../
 - `verify-compile-root.test.ts`: verify and render resolve graphics and class files from the root file's folder, where a suggested staged figure goes too
 - `render-cloud-placeholders.test.ts`: shadow builds over cloud-only placeholder files (simulated failing copies)
 - `render-scratch.test.ts`: where builds compile (project or system temp folder), scratch folders removed after success, failure and cancel, steps reported, kept PDF and SyncTeX of unrecorded builds, SyncTeX of removed folders still mapping, cleanup of leftover scratch folders
+- `submission.test.ts`: submission profiles (default, saving, refusals), reading figures (PNG, JPEG, TIFF headers; vector and unknown), figure checks, flattening (`\input`, `\include`, `\import`, `\subfile`, `\endinput`, cycles), the cited .bib, the PDF comparison (words per page; no `pdftotext`). `submission-export.test.ts`: Export Submission Copy with real latexmk, BibTeX, biber and pdftotext (basic-paper flattened with its `.bbl`, next free folder; the two-doc-paper supplement apart with its cited .bib, class and failing figures; biblatex; the Redline copied in; refusals writing nothing; `--check` on a fixed copy). `support/images.ts`: PNG, JPEG and TIFF figures made at test time
 
 **PDF**
 - `pdf-archive.test.ts`: archive retention and protection (the daily-PDF rule only for PDFs from before daily text versions; a rebuilt version never the latest), freshness, identical builds as one version, cleanup mode and safety, publication and its recovery
@@ -42,8 +43,7 @@ CLI and extension tests live in those packages; fixture projects live in `../../
 - `native-notes.test.ts`: notes saved inside PDFs: add, list, reply, edit, resolve, delete, bulk delete, changed or signed refusal, one backup, concurrent saves; to-dos in the PDF (keys, prefix, Completed, the one parser, agent tags, Make To-do)
 
 **Repo checks**
-- `known-failures.test.ts`: replays user-reported failures catalogued in `../../../docs/known-failures.md` (core scenarios, with variants) on the two-doc-paper fixture; a faked `node:fs` simulates placeholders and copies that stall or crawl
-- `catalogues.test.ts`: checks every folder catalogue lists its files (also header, 60-line cap, existing paths, fixture folders, root index)
+- `known-failures.test.ts`: replays user-reported failures catalogued in `../../../docs/known-failures.md` (core scenarios, with variants) on the two-doc-paper fixture; a faked `node:fs` simulates placeholders and copies that stall or crawl. `catalogues.test.ts`: checks every folder catalogue lists its files (also header, 60-line cap, existing paths, fixture folders, root index)
 
 ## Depends on / used by
 

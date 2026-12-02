@@ -11,11 +11,14 @@ import {
   keepCheckpoint,
   listCheckpoints,
   listProjectRoots,
+  newSubmissionProfile,
   planPdfArchiveCleanup,
   projectRenderDir,
   resolveHistoryMode,
   scanRootCandidates,
   setProjectRoots,
+  setSubmissionProfiles,
+  submissionProfiles,
   renameCheckpoint,
   updateCheckpointSettings,
   updatePdfArchiveSettings,
@@ -105,6 +108,10 @@ function buildState(projectRoot: string, deps: SettingsPanelDeps): SettingsState
       automaticAfterDays: config.checkpoints!.automaticAfterDays,
       automaticKept: config.checkpoints!.automaticKept,
     },
+    submission: {
+      profiles: submissionProfiles(config),
+      recorded: (config.submission?.profiles?.length ?? 0) > 0,
+    },
     fixed: { historyMode: resolveHistoryMode(projectRoot), gitPolicy: config.gitPolicy },
     personal: {
       authorName: cfg.get<string>('authorName', ''),
@@ -160,7 +167,8 @@ async function followExplicitArchiveSetting(key: ArchiveSettingKey, value: unkno
 
 /**
  * PalimTeX: Settings. One page for the project's settings (its documents, render folder, PDF
- * archive and text versions with its checkpoints, saved in palimtex/config.json and the event log)
+ * archive, text versions with its checkpoints and submission profiles, saved in
+ * palimtex/config.json and the event log)
  * and your own VS Code settings. Changes save at once.
  */
 export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps): void {
@@ -282,6 +290,21 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
         notice = `Deleted the checkpoint “${checkpoint.name}”.`;
         return;
       }
+      case 'settings.submissionProfiles':
+        setSubmissionProfiles(projectRoot, msg.profiles);
+        return;
+      case 'settings.addSubmissionProfile': {
+        const current = submissionProfiles(ensureProjectIdentity(projectRoot));
+        setSubmissionProfiles(projectRoot, [...current, newSubmissionProfile(current)]);
+        return;
+      }
+      case 'settings.exportSubmission':
+        await vscode.commands.executeCommand(
+          'palimtex.exportSubmission',
+          vscode.Uri.file(projectRoot),
+          msg.profile,
+        );
+        return;
       case 'settings.cleanUpNow':
         notice = (await cleanUpArchiveNow(projectRoot, deps.resolveAuthor(), 'settings'))?.notice;
         return;

@@ -30,6 +30,7 @@ export {
   type ViewerLease,
   type ViewerLeaseOptions,
 } from './archive.js';
+export { comparePdfText, type PdfTextComparison } from './compare.js';
 export {
   listPdfBuilds,
   pdfBuildStreamKey,

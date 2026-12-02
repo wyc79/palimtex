@@ -97,6 +97,7 @@ import { reconcileExternalTextChange, sourceOpsToLineColEdits } from './workspac
 import { DailyTextVersionScheduler } from './text-versions.js';
 import { CheckpointService } from './checkpoints.js';
 import { chooseRedlineAgainst } from './redline-against.js';
+import { exportSubmissionCopy } from './submission-export.js';
 
 /** The name used when `palimtex.authorName` is empty: the OS username. */
 function fallbackAuthorName(): string {
@@ -1587,6 +1588,37 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
         if (chosen) await pdfManager.redlineAgainst(targetRoot, chosen, chosen.against);
+      },
+    ),
+    // A venue-ready copy of one document: the document of `target` (a file of it; the project
+    // folder or nothing: the only one, else asked) and `profile` (else the only one, else asked).
+    vscode.commands.registerCommand(
+      'palimtex.exportSubmission',
+      async (target?: vscode.Uri, profile?: unknown) => {
+        const fileUri =
+          target?.scheme === 'file'
+            ? target
+            : (vscode.window.activeTextEditor?.document.uri ??
+              (vscode.window.tabGroups?.activeTabGroup.activeTab?.input as { uri?: vscode.Uri })
+                ?.uri);
+        const targetRoot =
+          fileUri?.scheme !== 'file'
+            ? resolveActiveProjectRoot()
+            : hasProjectConfig(fileUri.fsPath)
+              ? fileUri.fsPath
+              : resolveProjectRootForUri(fileUri);
+        if (!targetRoot) {
+          void vscode.window.showWarningMessage('PalimTeX: Open a LaTeX workspace first.');
+          return undefined;
+        }
+        if (!(await ensureInitialized(targetRoot))) return undefined;
+        const file =
+          fileUri?.scheme === 'file' && fileUri.fsPath !== targetRoot ? fileUri.fsPath : undefined;
+        return exportSubmissionCopy(targetRoot, {
+          ...(file ? { file } : {}),
+          ...(typeof profile === 'string' ? { profile } : {}),
+          actor: { kind: 'human', name: resolveAuthorName() },
+        });
       },
     ),
     vscode.commands.registerCommand('palimtex.importPdfAnnotations', async (uri?: vscode.Uri) => {

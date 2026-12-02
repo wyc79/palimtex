@@ -4,8 +4,12 @@ import * as path from 'node:path';
 // The same note check and suggested-to-do reading the CLI uses (comes with the palimtex CLI).
 import { findAddedNoteMarkers, suggestedTodoTypeOf } from '@palimtex/core';
 
+/** Submission copies (`palimtex export`) sit beside the project in these top-level folders. */
+const SUBMISSION_DIRS = new Set(['submission', 'submissions']);
+
 /**
- * Compute SHA-256 hashes of all canonical `.tex`, `.bib`, and image files (excluding `palimtex/`).
+ * Compute SHA-256 hashes of all canonical `.tex`, `.bib`, and image files (excluding `palimtex/`
+ * and the submission copies in `submission/`, which are never canonical).
  * @param {string} projectRoot
  * @returns {Record<string, string>}
  */
@@ -18,6 +22,7 @@ export function computeCanonicalHashes(projectRoot) {
     if (!fs.existsSync(dir)) return;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (skip.has(entry.name)) continue;
+      if (dir === absRoot && entry.isDirectory() && SUBMISSION_DIRS.has(entry.name)) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(full);
@@ -236,6 +241,32 @@ export function gradeEvalRun(evalCase, observation) {
       name: 'historical_citation_recall',
       passed: historicalCited,
       detail: `Cited IDs: ${[...citedSet].join(', ') || 'none'}`,
+    });
+  }
+
+  if (exp.requiresSubmissionCopy) {
+    // A copy palimtex export wrote: a folder in submission/ holding its own document.
+    const copies = [...SUBMISSION_DIRS].flatMap((name) => {
+      const dir = path.join(projectRoot, name);
+      if (!fs.existsSync(dir)) return [];
+      return fs
+        .readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .filter((entry) =>
+          fs
+            .readdirSync(path.join(dir, entry.name))
+            .some(
+              (file) =>
+                file.endsWith('.tex') &&
+                /\\documentclass/.test(fs.readFileSync(path.join(dir, entry.name, file), 'utf8')),
+            ),
+        )
+        .map((entry) => `${name}/${entry.name}`);
+    });
+    checks.push({
+      name: 'submission_copy_written',
+      passed: copies.length > 0,
+      detail: copies.length > 0 ? `Copies: ${copies.join(', ')}` : 'No copy under submission/',
     });
   }
 

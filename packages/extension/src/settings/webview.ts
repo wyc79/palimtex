@@ -7,6 +7,7 @@ import type {
   SettingsHostToWebviewMessage,
   SettingsState,
   SettingsWebviewToHostMessage,
+  SubmissionProfile,
 } from './protocol.js';
 
 interface VsCodeApiLike {
@@ -22,6 +23,16 @@ const ROLE_OPTIONS: Array<[DocumentRoleChoice, string]> = [
 const HISTORY_OPTIONS: Array<[PdfHistoryChoice, string]> = [
   ['archive', 'Keep versions'],
   ['latest-only', 'Latest only'],
+];
+const BIBLIOGRAPHY_OPTIONS: Array<[SubmissionProfile['bibliography'], string]> = [
+  ['bbl', 'Reference list in the .tex (.bbl)'],
+  ['bib', 'One .bib with the cited entries'],
+  ['keep', 'The .bib files as they are'],
+];
+const COLOR_OPTIONS: Array<[SubmissionProfile['figures']['color'], string]> = [
+  ['any', 'Any'],
+  ['rgb', 'RGB'],
+  ['cmyk', 'CMYK'],
 ];
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -356,6 +367,109 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     );
   };
 
+  const submissionGroup = (state: SettingsState): HTMLElement => {
+    // Edits change this copy; each one sends the whole list, which the host checks and saves.
+    const profiles: SubmissionProfile[] = state.submission.profiles.map((profile) => ({
+      ...profile,
+      figures: { ...profile.figures, types: [...profile.figures.types] },
+    }));
+    const save = () => send({ type: 'settings.submissionProfiles', profiles });
+    const card = (profile: SubmissionProfile, index: number): HTMLElement => {
+      const text = (value: string, onChange: (value: string) => void) => {
+        const input = el('input', { type: 'text', value });
+        input.addEventListener('change', () => {
+          onChange(input.value.trim());
+          save();
+        });
+        return input;
+      };
+      const single = el('input', { type: 'checkbox', checked: profile.singleTex });
+      single.addEventListener('change', () => {
+        profile.singleTex = single.checked;
+        save();
+      });
+      const dpi = el('input', {
+        type: 'number',
+        min: '0',
+        step: '1',
+        value: String(profile.figures.minDpi),
+      });
+      dpi.addEventListener('change', () => {
+        profile.figures.minDpi = Number(dpi.value);
+        save();
+      });
+      const exportButton = el('button', { type: 'button', textContent: 'Export…' });
+      exportButton.addEventListener('click', () =>
+        send({ type: 'settings.exportSubmission', profile: profile.name }),
+      );
+      const remove = el('button', { type: 'button', textContent: 'Remove' });
+      remove.disabled = profiles.length === 1;
+      remove.addEventListener('click', () => {
+        profiles.splice(index, 1);
+        save();
+      });
+      return el(
+        'div',
+        { className: 'ptx-profile' },
+        field(
+          'Name',
+          text(profile.name, (value) => (profile.name = value)),
+          'Names the folder: submission/<name>-<date>/',
+        ),
+        toggle('One .tex', single, '\\input and \\include put into one file.'),
+        field(
+          'Bibliography',
+          select(BIBLIOGRAPHY_OPTIONS, profile.bibliography, 'Bibliography', (value) => {
+            profile.bibliography = value;
+            save();
+          }),
+          'biblatex lists cannot go into the .tex: they get the one .bib instead.',
+        ),
+        field(
+          'Figure types',
+          text(profile.figures.types.join(', '), (value) => {
+            profile.figures.types = value
+              .split(',')
+              .map((type) => type.trim())
+              .filter(Boolean);
+          }),
+          'File extensions the venue accepts, e.g. tif, eps, pdf.',
+        ),
+        field('Minimum dpi', dpi, 'For raster figures; 0: none. Vector figures have no dpi.'),
+        field(
+          'Colour',
+          select(COLOR_OPTIONS, profile.figures.color, 'Colour', (value) => {
+            profile.figures.color = value;
+            save();
+          }),
+        ),
+        field(
+          'Figure names',
+          text(profile.figures.naming, (value) => (profile.figures.naming = value)),
+          '{n}: the number in order of first use; {name}: the file’s own name.',
+        ),
+        el('div', { className: 'ptx-row' }, exportButton, remove),
+      );
+    };
+    const add = el('button', { type: 'button', textContent: 'Add Profile' });
+    add.addEventListener('click', () => send({ type: 'settings.addSubmissionProfile' }));
+    return el(
+      'div',
+      {},
+      el('h3', { textContent: 'Submission Profiles' }),
+      el('p', {
+        className: 'ptx-hint',
+        textContent:
+          'What each venue asks for. Export Submission Copy writes submission/<profile>-<date>/ beside the project, checks the figures against the profile and compares the copy’s PDF with the Original. PalimTeX records and checks; it never converts figures: your agent fixes them from their source.' +
+          (state.submission.recorded
+            ? ''
+            : ' The default profile is not saved until you change it.'),
+      }),
+      ...profiles.map(card),
+      el('div', { className: 'ptx-row' }, add),
+    );
+  };
+
   const fixedGroup = (state: SettingsState): HTMLElement =>
     el(
       'div',
@@ -467,6 +581,7 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
         outputGroup(state),
         archiveGroup(state),
         textVersionsGroup(state),
+        submissionGroup(state),
         fixedGroup(state),
       ),
       userSection(state),

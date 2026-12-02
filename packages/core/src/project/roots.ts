@@ -36,7 +36,9 @@ export interface RootCandidate {
 const DOC_CLASS_RE = /\\documentclass(?:\s*\[[^\]]*\])?\s*\{([^}]*)\}/;
 const TEX_ROOT_MAGIC_RE = /^\s*%\s*!TEX\s+root\s*=\s*(.+?)\s*$/i;
 const IGNORE_DIR_RE =
-  /(^|\/)(backups?|backup_[^/]*|old|archive|archived|deprecated|tmp|trash)(\/|$)/i;
+  /(^|\/)(backups?|backup_[^/]*|old|archive|archived|deprecated|tmp|trash|submissions?)(\/|$)/i;
+/** Exported submission copies (`palimtex export`): never documents of the project. */
+const SUBMISSION_DIR_RE = /(^|\/)submissions?(\/|$)/i;
 const SUPPLEMENT_RE = /supp|supplement|appendix|(^|[_-])si([_.-]|$)/i;
 const MAIN_RE = /main|manuscript|paper|article/i;
 const ONE_OFF_RE = /tailor|one[-_ ]?off|targeted/i;
@@ -61,7 +63,7 @@ export function texRootMagicComment(text: string): string | undefined {
   return undefined;
 }
 
-/** Whether a project-relative folder looks like backups or archived copies. */
+/** Whether a project-relative folder looks like backups, archived or submission copies. */
 export function isBackupLikeDir(relDir: string): boolean {
   return IGNORE_DIR_RE.test(relDir);
 }
@@ -124,8 +126,10 @@ export function scanRootCandidates(projectRoot: string): RootCandidate[] {
     if (docClass === 'standalone') {
       return { path: rel, suggestedRole: 'ignore', reason: 'standalone figure' };
     }
-    if (IGNORE_DIR_RE.test(path.posix.dirname(rel))) {
-      return { path: rel, suggestedRole: 'ignore', reason: 'backup or archive folder' };
+    const dir = path.posix.dirname(rel);
+    if (IGNORE_DIR_RE.test(dir)) {
+      const reason = SUBMISSION_DIR_RE.test(dir) ? 'submission copy' : 'backup or archive folder';
+      return { path: rel, suggestedRole: 'ignore', reason };
     }
     if (rel === configuredMain) return { path: rel, suggestedRole: 'main', reason: 'configured' };
     const role = rootRoleFromName(base);

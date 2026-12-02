@@ -611,4 +611,20 @@ describe('daily text versions after saves (text versions A1)', () => {
       'PalimTeX: Add Checkpoint…',
     );
   });
+
+  it('PalimTeX: Export Submission Copy… is in the palette', () => {
+    const pkgPath = fileURLToPath(new URL('../package.json', import.meta.url));
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+      contributes: {
+        commands: Array<{ command: string; title: string }>;
+        menus: Record<string, Array<{ command?: string; when?: string }>>;
+      };
+    };
+    expect(
+      pkg.contributes.commands.find((c) => c.command === 'palimtex.exportSubmission')?.title,
+    ).toBe('PalimTeX: Export Submission Copy…');
+    expect(
+      pkg.contributes.menus.commandPalette?.some((m) => m.command === 'palimtex.exportSubmission'),
+    ).toBe(false);
+  });
 });

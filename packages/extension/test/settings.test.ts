@@ -17,7 +17,9 @@ import {
   listProjectRoots,
   planPdfArchiveCleanup,
   publishPdfBuild,
+  DEFAULT_SUBMISSION_PROFILE,
   readEvents,
+  readProjectConfig,
   recordDailyTextVersions,
   setProjectRoots,
   takeAutomaticCheckpoint,
@@ -35,6 +37,8 @@ const ui = vi.hoisted(() => ({
   warnings: [] as string[],
   warningAnswers: [] as Array<string | undefined>,
   executed: [] as string[],
+  /** Each command's arguments (a file or folder as its path). */
+  executedArgs: [] as unknown[][],
 }));
 
 const archive = vi.hoisted(() => ({
@@ -124,8 +128,9 @@ vi.mock('vscode', () => {
       },
     },
     commands: {
-      executeCommand: async (command: string) => {
+      executeCommand: async (command: string, ...args: unknown[]) => {
         ui.executed.push(command);
+        ui.executedArgs.push(args.map((arg) => (arg as { fsPath?: string })?.fsPath ?? arg));
       },
     },
   };
@@ -146,6 +151,7 @@ beforeEach(() => {
   ui.warnings.length = 0;
   ui.warningAnswers.length = 0;
   ui.executed.length = 0;
+  ui.executedArgs.length = 0;
 });
 afterEach(() => {
   while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
@@ -433,5 +439,57 @@ describe('Text Versions on the Settings page (text versions A2, decision 5)', ()
       )
       .map((e) => e.actor);
     expect(actors).toEqual([PERSON, PERSON, PERSON]);
+  });
+});
+
+describe('Submission profiles on the Settings page (Export Submission Copy)', () => {
+  it('shows the default profile until one is recorded, adds and saves profiles, and refuses one that cannot work', async () => {
+    const dir = project();
+    const { state, send } = await open(dir);
+    expect(state().submission).toEqual({ profiles: [DEFAULT_SUBMISSION_PROFILE], recorded: false });
+    expect(readProjectConfig(dir)?.submission).toBeUndefined();
+
+    await send({ type: 'settings.addSubmissionProfile' });
+    expect(state().submission.recorded).toBe(true);
+    expect(state().submission.profiles.map((p) => p.name)).toEqual(['default', 'venue']);
+
+    const [first, added] = state().submission.profiles;
+    await send({
+      type: 'settings.submissionProfiles',
+      profiles: [
+        first!,
+        {
+          ...added!,
+          name: 'Journal-C',
+          singleTex: false,
+          bibliography: 'bib',
+          figures: { types: ['TIFF', '.eps'], minDpi: 600, color: 'cmyk', naming: 'Fig{n}' },
+        },
+      ],
+    });
+    expect(state().error).toBeUndefined();
+    expect(readProjectConfig(dir)?.submission?.profiles?.[1]).toEqual({
+      name: 'Journal-C',
+      singleTex: false,
+      bibliography: 'bib',
+      figures: { types: ['tif', 'eps'], minDpi: 600, color: 'cmyk', naming: 'Fig{n}' },
+    });
+
+    const saved = readProjectConfig(dir)?.submission;
+    await send({
+      type: 'settings.submissionProfiles',
+      profiles: [{ ...first!, figures: { ...first!.figures, naming: 'Figure' } }],
+    });
+    expect(state().error).toMatch(/\{n\}/);
+    expect(readProjectConfig(dir)?.submission).toEqual(saved);
+    expect(state().submission.profiles.map((p) => p.name)).toEqual(['default', 'Journal-C']);
+  });
+
+  it('Export… runs PalimTeX: Export Submission Copy for this project and that profile', async () => {
+    const dir = project();
+    const { send } = await open(dir);
+    await send({ type: 'settings.exportSubmission', profile: 'default' });
+    expect(ui.executed).toEqual(['palimtex.exportSubmission']);
+    expect(ui.executedArgs).toEqual([[dir, 'default']]);
   });
 });
