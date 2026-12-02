@@ -18,7 +18,8 @@
     <script type="module">
       // PDF View to-dos (owner decisions 2026-12-01): right-click Add To-do ▸ and PalimTeX
       // Settings…, the comment box's To-do switch, to-do pins, Make To-do on a tagged pin, and
-      // the same in reader mode. Invented content only.
+      // the same in reader mode; right-click Add Checkpoint…, left out in reader mode. Invented
+      // content only.
       await wait(200);
       const buf = new Uint8Array(await (await fetch('scenario.pdf')).arrayBuffer());
       let bin = '';
@@ -247,6 +248,18 @@
       );
 
       scenario(
+        'add checkpoint v1: right-click Add Checkpoint… asks the host to add one for this PDF’s project',
+        async () => {
+          clearPosted();
+          await rightClick(1, 300, 120);
+          check(shown(button(menu, 'Add Checkpoint…')), 'no Add Checkpoint… on a project PDF');
+          button(menu, 'Add Checkpoint…').click();
+          check(posted('pdf.addCheckpoint').length === 1, JSON.stringify(window.__posted));
+          check(!shown(menu), 'the menu stayed open');
+        },
+      );
+
+      scenario(
         'todos v7: reader mode (a PDF PalimTeX did not build) has the same switch and menu',
         async () => {
           load(true);
@@ -264,6 +277,16 @@
             posted('pdf.createComment').at(-1)?.todo?.type === 'verify',
             JSON.stringify(posted('pdf.createComment')),
           );
+        },
+      );
+
+      scenario(
+        'add checkpoint v2: a PDF PalimTeX did not build (reader mode) has no Add Checkpoint…',
+        async () => {
+          // Still in reader mode from todos v7.
+          await rightClick(1, 300, 120);
+          check(shown(button(menu, 'PalimTeX Settings…')), 'no menu in reader mode');
+          check(!shown(button(menu, 'Add Checkpoint…')), 'Add Checkpoint… in reader mode');
         },
       );
 

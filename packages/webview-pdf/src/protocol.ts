@@ -49,6 +49,8 @@ export interface PdfHistoryBuild {
   annotationCount: number;
   /** A rebuilt stored text version: its day (or the start of its snapshot ID). */
   rebuiltFrom?: string;
+  /** A Redline against an earlier version: the label of what it compared with. */
+  against?: string;
 }
 
 /** Status of the build currently on screen. */
@@ -60,6 +62,8 @@ export interface PdfVersionStatus {
   artifactAvailability: PdfArtifactState;
   /** A rebuilt stored text version: its day (or the start of its snapshot ID). */
   rebuiltFrom?: string;
+  /** A Redline against an earlier version: the label of what it compared with. */
+  against?: string;
 }
 
 /** One daily text version of the displayed document, newest first, that History can rebuild. */
@@ -241,6 +245,8 @@ export type PdfWebviewToHostMessage =
   | { type: 'pdf.makeTodo'; commentId: string; todoType?: string }
   /** Right-click PalimTeX Settings…: open the Settings page. */
   | { type: 'pdf.openSettings' }
+  /** Right-click Add Checkpoint…: the host adds one for this PDF's project (not in reader mode). */
+  | { type: 'pdf.addCheckpoint' }
   | { type: 'pdf.revisionAccept'; revisionIds: string[]; reason?: string }
   | { type: 'pdf.revisionReject'; revisionId: string; reason?: string }
   | { type: 'pdf.batchAccept'; batchId: string; reason?: string }
@@ -273,4 +279,9 @@ export type PdfWebviewToHostMessage =
   /** Rebuild this version: compile a daily text version as a recorded Original PDF. */
   | { type: 'pdf.rebuildVersion'; snapshotId: string; date?: string; checkpointId?: string }
   /** Save as checkpoint: keep an Original build's text and PDF under a name. */
-  | { type: 'pdf.saveBuildAsCheckpoint'; buildId: string };
+  | { type: 'pdf.saveBuildAsCheckpoint'; buildId: string }
+  /**
+   * Redline against this version: the current Original text compared with a day's text version
+   * or a build (`against` is the day or the build ID, as `palimtex render --against` takes).
+   */
+  | { type: 'pdf.redlineAgainst'; against: string };

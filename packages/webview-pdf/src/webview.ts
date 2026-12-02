@@ -468,6 +468,11 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       ...(pin.suggestedTodoType ? { todoType: pin.suggestedTodoType } : {}),
     });
   });
+  // A PDF PalimTeX did not build belongs to no project's versions: none in reader mode.
+  addContextMenuItem('Add Checkpoint…', () => {
+    hideContextMenu();
+    transport.postMessage({ type: 'pdf.addCheckpoint' });
+  }).classList.add('ptx-source-only');
   addContextMenuItem('PalimTeX Settings…', () => {
     hideContextMenu();
     transport.postMessage({ type: 'pdf.openSettings' });
@@ -525,6 +530,19 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   shell.append(toolbar, versionBanner, banner, workspace, popover, contextMenu, historyPanel);
 
+  /** Redline against this version: the current Original text compared with `what`. */
+  function redlineAgainstButton(against: string, what: string): HTMLButtonElement {
+    const vs = document.createElement('button');
+    vs.textContent = 'Redline against';
+    vs.title = `Redline against this version: mark every change in the current text since ${what} (a Redline PDF)`;
+    vs.addEventListener('click', (event) => {
+      event.stopPropagation();
+      setHistoryOpen(false);
+      transport.postMessage({ type: 'pdf.redlineAgainst', against });
+    });
+    return vs;
+  }
+
   function setHistoryOpen(open: boolean): void {
     historyPanel.style.display = open ? 'flex' : 'none';
     historyBtn.classList.toggle('active', open);
@@ -561,7 +579,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         badges.className = 'ptx-pdf-history-badges';
         for (const label of row.badges) {
           const badge = document.createElement('span');
-          badge.className = `ptx-pdf-history-badge badge-${label.toLowerCase()}`;
+          badge.className = `ptx-pdf-history-badge badge-${label.toLowerCase().split(' ')[0]}`;
           badge.textContent = label;
           badges.appendChild(badge);
         }
@@ -594,6 +612,9 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
             transport.postMessage({ type: 'pdf.saveBuildAsCheckpoint', buildId: row.buildId });
           });
           item.append(save);
+        }
+        if (row.redlineAgainst) {
+          item.append(redlineAgainstButton(row.redlineAgainst, 'this build'));
         }
         if (row.openable) {
           item.addEventListener('click', () => {
@@ -647,7 +668,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           checkpointId: checkpoint.checkpointId,
         });
       });
-      item.append(name, badges, day, rebuild);
+      item.append(
+        name,
+        badges,
+        day,
+        rebuild,
+        redlineAgainstButton(checkpoint.redlineAgainst, `the checkpoint “${checkpoint.name}”`),
+      );
       if (checkpoint.openable && checkpoint.buildId) {
         const buildId = checkpoint.buildId;
         item.classList.add('openable');
@@ -687,7 +714,11 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           date: version.date,
         });
       });
-      item.append(day, rebuild);
+      item.append(
+        day,
+        rebuild,
+        redlineAgainstButton(version.date, `the text version of ${version.date}`),
+      );
       historyList.appendChild(item);
     }
   }

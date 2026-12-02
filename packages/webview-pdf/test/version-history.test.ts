@@ -210,3 +210,72 @@ describe('checkpoints in History (text versions A2)', () => {
     expect(group!.rows[0]).toMatchObject({ badges: ['Archived', 'Checkpoint'], checkpoint: true });
   });
 });
+
+describe('Redline against an earlier version in History (B)', () => {
+  it('offers Redline against this version on Original and Proposed builds, and names a Redline against one', () => {
+    const [group] = groupPdfBuildHistory(
+      [
+        build({ buildId: 'BLD-0010', buildType: 'redline', against: 'submitted-v1' }),
+        build({ buildId: 'BLD-0009', buildType: 'redline', isLatest: true }),
+        build({ buildId: 'BLD-0008' }),
+        build({ buildId: 'BLD-0007', buildType: 'proposed' }),
+        build({ buildId: 'BLD-0006', availability: 'removed' }),
+      ],
+      '2026-11-30T13:00:00.000Z',
+    );
+    const rows = new Map(group!.rows.map((row) => [row.buildId, row]));
+    expect(rows.get('BLD-0010')).toMatchObject({
+      badges: ['Archived', 'vs submitted-v1'],
+      protectionTitle: 'Redline of the text against submitted-v1',
+    });
+    expect([...rows.values()].map((row) => row.redlineAgainst)).toEqual([
+      undefined,
+      undefined,
+      'BLD-0008',
+      'BLD-0007',
+      undefined,
+    ]);
+
+    // On screen: what it compared with, and whether the text has changed since.
+    expect(
+      describePdfVersionStatus(
+        status({ isLatestForStream: false, against: 'submitted-v1', matchesCurrentSource: false }),
+      ),
+    ).toEqual({
+      tone: 'info',
+      message:
+        'Redline of the text against submitted-v1, built 2026-11-29 08:05 UTC. The text has changed since.',
+      action: 'openLatest',
+    });
+    expect(describePdfVersionStatus(status({ against: 'git-v1' }))).toEqual({
+      tone: 'info',
+      message: 'Redline of the text against git-v1, built 2026-11-29 08:05 UTC.',
+    });
+  });
+
+  it('offers Redline against this version on every checkpoint, by its ID', () => {
+    const rows = checkpointRows(
+      [
+        {
+          checkpointId: 'CKP-002',
+          name: 'Sent to the journal',
+          kind: 'manual',
+          createdAt: new Date(2026, 10, 30, 9, 0).toISOString(),
+          snapshotId: `SRC-${'b'.repeat(64)}`,
+          pdf: 'pending',
+        },
+        {
+          checkpointId: 'CKP-001',
+          name: 'First draft',
+          kind: 'manual',
+          createdAt: new Date(2026, 10, 29, 9, 0).toISOString(),
+          snapshotId: `SRC-${'a'.repeat(64)}`,
+          buildId: 'BLD-0001',
+          pdf: 'ready',
+        },
+      ],
+      new Date(2026, 11, 1, 12, 0),
+    );
+    expect(rows.map((row) => row.redlineAgainst)).toEqual(['CKP-002', 'CKP-001']);
+  });
+});

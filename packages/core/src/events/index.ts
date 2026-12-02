@@ -588,8 +588,9 @@ const REDUCERS: Record<string, Reducer> = {
         publishedAt: build.publishedAt ?? event.at,
       });
     }
-    // A rebuilt older version joins its stream without becoming its latest PDF.
-    if (build.rebuiltFrom && state.pdfBuildStreams.has(build.streamKey)) return;
+    // A rebuilt older version, or a Redline against one, joins its stream without becoming its
+    // latest PDF.
+    if ((build.rebuiltFrom || build.against) && state.pdfBuildStreams.has(build.streamKey)) return;
     state.pdfBuildStreams.set(build.streamKey, {
       streamKey: build.streamKey,
       rootTex: build.projectRootTex ?? build.rootTex,

@@ -24,6 +24,7 @@ import {
   groupRevisionsByCompileFile,
   hasPendingRedlineChanges,
 } from '../pdf/proposed-changes.js';
+import type { RedlineAgainst } from '../pdf/builds.js';
 import {
   projectRenderDir,
   pruneStaleRedlineCopies,
@@ -66,12 +67,19 @@ import {
   captureSourceSnapshot,
   computeBuildInputInventory,
   getSourceSnapshot,
+  isTextInputFile,
   restoreSnapshotFiles,
 } from '../snapshots/index.js';
 import { TextVersionError } from '../snapshots/versions.js';
 import { errorMessage, plural } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { runLatexCompile, runLatexCompileSync } from './latex-runner.js';
+import {
+  bibliographyPasses,
+  gitAgainstCommands,
+  locateAgainstRoot,
+  recordedAgainst,
+} from './redline-against.js';
 import {
   DEFAULT_COPY_STALL_MS,
   type ShadowTreeOptions,
@@ -178,13 +186,19 @@ export interface RenderPdfOptions {
    * Files the version did not store are taken from the project and named in the result.
    */
   fromVersion?: { snapshotId: string; date?: string };
+  /**
+   * Redline only: compare the current Original text with this earlier text (`resolveRedlineAgainst`)
+   * instead of with the Proposed text. Recorded as a Redline build carrying `against` that never
+   * becomes the Redline's latest PDF; the render folder gets `<base>_redline_vs_<label>.pdf`.
+   */
+  against?: RedlineAgainst;
 }
 
 /** A build step, as `RenderPdfOptions.onProgress` reports it. */
 export type RenderProgress =
   /** Copying the document's folder into the build's scratch folder (once per tree). */
   | { step: 'copying'; done: number; total: number }
-  /** Redline only: comparing the Original and Proposed text with latexdiff. */
+  /** Redline only: comparing the two texts with latexdiff (and making their reference lists). */
   | { step: 'comparing' }
   /** TeX runs in `workDir`; `pass` counts engine runs (unknown for the synchronous render). */
   | { step: 'compiling'; engine: string; workDir: string; pass?: number; tool?: string }
@@ -232,6 +246,10 @@ export interface RenderPdfResult {
   skippedDirs?: string[];
   /** A rebuilt stored version, and the files it did not store (the project's current ones). */
   version?: { snapshotId: string; date?: string; currentFilesUsed: string[] };
+  /** A Redline against an earlier version: what it compared with (a git ref with its commit). */
+  against?: RedlineAgainst;
+  /** A Redline against an earlier version: its copy in the render folder (`<base>_redline_vs_<label>.pdf`). */
+  renderedCopyPath?: string;
 }
 
 const IMAGE_EXTS = ['', '.png', '.pdf', '.jpg', '.jpeg', '.eps'];
@@ -981,6 +999,8 @@ interface RenderPlan {
   proposal?: { revisions: Revision[]; fingerprint?: string };
   /** A stored text version to compile instead of the files on disk (`fromVersion`). */
   version?: { snapshotId: string; date?: string };
+  /** Redline against an earlier version: the earlier text (`against`). */
+  against?: RedlineAgainst;
 }
 
 interface PreparedRenderJob extends RenderPlan {
@@ -1004,6 +1024,8 @@ interface PreparedRenderJob extends RenderPlan {
   redlineParentDirs?: { canonical: string; proposed: string };
   /** A stored version's files written over the copy, and those it could not read. */
   versionFiles?: { restored: string[]; unreadable: string[] };
+  /** Redline against an earlier version: what it compared with, as the build records it. */
+  againstRecord?: RedlineAgainst;
 }
 
 const NATIVE_REDLINE_PREAMBLE = [
@@ -1132,14 +1154,15 @@ type RenderIoStep =
       options: ShadowTreeOptions;
       displayName: (relPath: string) => string;
     }
-  | { kind: 'latexdiff'; command: string; args: string[]; cwd: string };
+  /** A program run in the scratch folder (latexdiff, git, a draft TeX pass, BibTeX). */
+  | { kind: 'run'; command: string; args: string[]; cwd: string; progress?: RenderProgress };
 
 interface CopyTreeOutcome {
   unavailable: string[];
   skippedDirs: string[];
 }
 
-interface LatexdiffOutcome {
+interface RunOutcome {
   status: number | null;
   stdout: string;
   stderr: string;
@@ -1157,12 +1180,23 @@ function* copyTreeStep(
   return (yield { kind: 'copyTree', srcRoot, dstRoot, options, displayName }) as CopyTreeOutcome;
 }
 
-function* latexdiffStep(
+function* runStep(
   command: string,
   args: string[],
   cwd: string,
-): RenderSteps<LatexdiffOutcome> {
-  return (yield { kind: 'latexdiff', command, args, cwd }) as LatexdiffOutcome;
+  progress?: RenderProgress,
+): RenderSteps<RunOutcome> {
+  return (yield {
+    kind: 'run',
+    command,
+    args,
+    cwd,
+    ...(progress ? { progress } : {}),
+  }) as RunOutcome;
+}
+
+function* latexdiffStep(command: string, args: string[], cwd: string): RenderSteps<RunOutcome> {
+  return yield* runStep(command, args, cwd, { step: 'comparing' });
 }
 
 function* populateShadowTree(
@@ -1270,13 +1304,42 @@ function checkStoredVersion(
   rootTex: string,
   absRootTex: string,
 ): void {
-  const document = toPosix(path.relative(projectRoot, absRootTex));
   if (mode !== 'canonical') {
     throw new TextVersionError(
       'VERSION_MODE',
       'A stored version is rebuilt as the Original (canonical) PDF only.',
     );
   }
+  checkVersionDocument(projectRoot, snapshotId, rootTex, absRootTex);
+}
+
+/** A Redline compares the Original text with an earlier text of the same document. */
+function checkRedlineAgainst(
+  projectRoot: string,
+  opts: RenderPdfOptions,
+  mode: RenderPdfMode,
+  rootTex: string,
+  absRootTex: string,
+): void {
+  if (mode !== 'redline' || opts.fromVersion) {
+    throw new TextVersionError(
+      'VERSION_MODE',
+      'A comparison with an earlier version is a Redline: render it in Redline mode (without a stored version to rebuild).',
+    );
+  }
+  if (opts.against?.snapshotId) {
+    checkVersionDocument(projectRoot, opts.against.snapshotId, rootTex, absRootTex);
+  }
+}
+
+/** The stored version `snapshotId` exists and is of the document `absRootTex`. */
+function checkVersionDocument(
+  projectRoot: string,
+  snapshotId: string,
+  rootTex: string,
+  absRootTex: string,
+): void {
+  const document = toPosix(path.relative(projectRoot, absRootTex));
   const manifest = getSourceSnapshot(projectRoot, snapshotId);
   if (!manifest) {
     throw new TextVersionError('VERSION_NOT_FOUND', `Stored version not found: ${snapshotId}`);
@@ -1372,10 +1435,11 @@ function planRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Render
   const publishArchive =
     opts.skipArchivePublication !== true &&
     projectInitialized &&
-    (!latestOnly || Boolean(opts.fromVersion));
+    (!latestOnly || Boolean(opts.fromVersion) || Boolean(opts.against));
   if (opts.fromVersion) {
     checkStoredVersion(absProjectRoot, opts.fromVersion.snapshotId, mode, rootTex, absRootTex);
   }
+  if (opts.against) checkRedlineAgainst(absProjectRoot, opts, mode, rootTex, absRootTex);
 
   const plan: RenderPlan = {
     projectRoot: absProjectRoot,
@@ -1399,9 +1463,11 @@ function planRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Render
           },
         }
       : {}),
+    ...(opts.against ? { against: opts.against } : {}),
   };
   if (
     mode === 'redline' &&
+    !opts.against &&
     !hasPendingRedlineChanges(absProjectRoot, {
       compileRoot,
       rootTex,
@@ -1416,7 +1482,9 @@ function planRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Render
       noRedlineChanges: true,
     };
   }
-  return mode === 'canonical' ? plan : { ...plan, proposal: freezeProposal(absProjectRoot) };
+  return mode === 'canonical' || opts.against
+    ? plan
+    : { ...plan, proposal: freezeProposal(absProjectRoot) };
 }
 
 /**
@@ -1468,15 +1536,27 @@ function* populateSingleJob(
   };
 }
 
-function* populateRedlineJob(
+/** The two texts a Redline compares, each in its own scratch folder with its root file named `plan.rootTex`. */
+interface RedlineSides {
+  /** The earlier text: the Original, or (against) the earlier version. */
+  oldDir: string;
+  /** The text shown: the Proposed text, or (against) the current Original. */
+  newDir: string;
+  unavailableFiles: string[];
+  skippedDirs: string[];
+  /** Said with the build's warnings (e.g. reference lists not compared). */
+  notes: string[];
+  againstRecord?: RedlineAgainst;
+}
+
+/** The ordinary Redline: the Original text and the Proposed text (unsaved text applied). */
+function* populateProposalSides(
   plan: RenderPlan,
   jobDir: string,
   opts: RenderPdfOptions,
-): RenderSteps<PreparedRenderJob> {
+): RenderSteps<RedlineSides> {
   const canonicalDir = path.join(jobDir, 'canonical');
   const proposedDir = path.join(jobDir, 'proposed');
-  const redlineDir = path.join(jobDir, 'redline');
-
   const canonicalTree = yield* populateShadowTree(plan, canonicalDir, 'canonical');
   const proposedTree = yield* populateShadowTree(
     plan,
@@ -1484,27 +1564,231 @@ function* populateRedlineJob(
     'proposed',
     opts.unsavedOverrides,
   );
-  const unavailableFiles = [
-    ...new Set([...canonicalTree.unavailableFiles, ...proposedTree.unavailableFiles]),
+  return {
+    oldDir: canonicalDir,
+    newDir: proposedDir,
+    unavailableFiles: [
+      ...new Set([...canonicalTree.unavailableFiles, ...proposedTree.unavailableFiles]),
+    ],
+    skippedDirs: [...new Set([...canonicalTree.skippedDirs, ...proposedTree.skippedDirs])],
+    notes: [],
+  };
+}
+
+const projectRootTexOf = (plan: RenderPlan) =>
+  toPosix(path.relative(plan.projectRoot, path.join(plan.compileRoot, plan.rootTex)));
+
+/**
+ * Redline against an earlier version: the earlier text and the current Original text (files on
+ * disk; unsaved text and suggestions are not part of it).
+ */
+function* populateAgainstSides(
+  plan: RenderPlan,
+  jobDir: string,
+  against: RedlineAgainst,
+): RenderSteps<RedlineSides> {
+  const earlierDir = path.join(jobDir, 'earlier');
+  const currentDir = path.join(jobDir, 'canonical');
+  const earlier = yield* populateEarlierText(plan, jobDir, earlierDir, against);
+  const current = yield* populateShadowTree(plan, currentDir, 'canonical');
+  return {
+    oldDir: earlierDir,
+    newDir: currentDir,
+    unavailableFiles: [...new Set([...earlier.unavailableFiles, ...current.unavailableFiles])],
+    skippedDirs: [...new Set([...earlier.skippedDirs, ...current.skippedDirs])],
+    notes: earlier.notes,
+    againstRecord: recordedAgainst(plan.projectRoot, earlier.against),
+  };
+}
+
+/**
+ * The earlier text in `earlierDir`, its root file named like the document's: a stored version
+ * or a build's snapshot written over a copy of the document's folder (as `fromVersion` rebuilds
+ * it), the TeX files of a folder or of a `.tex` file's folder, or the git ref's copy of the
+ * document's folder (read with git archive; nothing is written to the repository).
+ */
+function* populateEarlierText(
+  plan: RenderPlan,
+  jobDir: string,
+  earlierDir: string,
+  against: RedlineAgainst,
+): RenderSteps<{
+  /** Project files the storage provider could not download (stored versions and builds). */
+  unavailableFiles: string[];
+  skippedDirs: string[];
+  notes: string[];
+  against: RedlineAgainst;
+}> {
+  const document = projectRootTexOf(plan);
+  if (against.kind === 'version' || against.kind === 'build') {
+    const tree = yield* populateShadowTree(
+      { ...plan, version: { snapshotId: against.snapshotId! } },
+      earlierDir,
+      'canonical',
+    );
+    const unreadable = tree.versionFiles?.unreadable ?? [];
+    return {
+      unavailableFiles: tree.unavailableFiles,
+      skippedDirs: tree.skippedDirs,
+      notes:
+        unreadable.length > 0
+          ? [
+              `Not readable in the stored version, so the current file was compared: ${unreadable.join(', ')}.`,
+            ]
+          : [],
+      against,
+    };
+  }
+  if (against.kind === 'path') {
+    const target = against.path!;
+    const source = fs.statSync(target).isDirectory()
+      ? locateAgainstRoot(target, document)
+      : { dir: path.dirname(target), fileName: path.basename(target) };
+    const name = (rel: string) => path.join(source.dir, rel);
+    const copied = yield* copyTreeStep(
+      source.dir,
+      earlierDir,
+      { skipAbsDirs: plan.skipAbsDirs, keepFile: isTextInputFile },
+      name,
+    );
+    const rootCopy = path.join(earlierDir, source.fileName);
+    if (!fs.existsSync(rootCopy)) {
+      throw new TextVersionError('VERSION_NOT_FOUND', `Could not read ${name(source.fileName)}.`);
+    }
+    if (source.fileName !== plan.rootTex) {
+      fs.copyFileSync(rootCopy, path.join(earlierDir, plan.rootTex));
+    }
+    // Files of an earlier copy (often outside the project) are named by their full path.
+    const unavailable = formatUnavailableFilesWarning(copied.unavailable.map(name));
+    return {
+      unavailableFiles: [],
+      skippedDirs: [],
+      notes: unavailable ? [unavailable] : [],
+      against,
+    };
+  }
+  const ref = against.ref!;
+  const location = yield* runStep('git', gitAgainstCommands.location, plan.compileRoot);
+  if (location.error !== undefined || location.status !== 0) {
+    throw new TextVersionError(
+      'VERSION_NOT_FOUND',
+      location.error !== undefined
+        ? `git could not be run, so git:${ref} cannot be read: ${location.error}`
+        : `The project is not in a git repository, so there is no git:${ref} to compare with.`,
+    );
+  }
+  const [top = plan.compileRoot, prefix = ''] = location.stdout.split(/\r?\n/);
+  const resolved = yield* runStep('git', gitAgainstCommands.commit(ref), plan.compileRoot);
+  const commit = resolved.stdout.trim();
+  if (resolved.status !== 0 || !/^[0-9a-f]{40,64}$/.test(commit)) {
+    throw new TextVersionError(
+      'VERSION_NOT_FOUND',
+      `No commit, branch or tag "${ref}" in the project's git repository.`,
+    );
+  }
+  const tarFile = path.join(jobDir, 'earlier.tar');
+  const archived = yield* runStep(
+    'git',
+    gitAgainstCommands.archive(commit, prefix.trim(), tarFile),
+    top,
+  );
+  if (archived.status !== 0) {
+    throw new TextVersionError(
+      'VERSION_NOT_FOUND',
+      `git could not read the folder of ${document} at ${ref}: ${archived.stderr.trim()}`,
+    );
+  }
+  fs.mkdirSync(earlierDir, { recursive: true });
+  const unpacked = yield* runStep('tar', ['-xf', tarFile, '-C', earlierDir], jobDir);
+  if (unpacked.error !== undefined || unpacked.status !== 0) {
+    throw new Error(`Could not unpack git:${ref}: ${unpacked.error ?? unpacked.stderr.trim()}`);
+  }
+  fs.rmSync(tarFile, { force: true });
+  if (!fs.existsSync(path.join(earlierDir, plan.rootTex))) {
+    throw new TextVersionError('VERSION_NOT_FOUND', `${document} is not in git:${ref}.`);
+  }
+  return { unavailableFiles: [], skippedDirs: [], notes: [], against: { ...against, commit } };
+}
+
+/**
+ * Reference lists: `latexdiff --flatten` marks the list only when `<root>.bbl` sits next to each
+ * root file, so each side that uses BibTeX (`\bibliography{…}`) gets one draft TeX pass and
+ * BibTeX. When a side cannot make its list (or uses biblatex) neither is flattened and the build
+ * says so: the list then shows the current references, unmarked.
+ */
+function* compareReferenceLists(plan: RenderPlan, sides: RedlineSides): RenderSteps<string[]> {
+  const bbl = (dir: string) => path.join(dir, `${plan.rootTex.replace(/\.tex$/i, '')}.bbl`);
+  const outcomes: Array<{
+    side: 'earlier' | 'current';
+    dir: string;
+    outcome: 'none' | 'made' | 'failed' | 'biblatex';
+  }> = [];
+  for (const [side, dir] of [
+    ['earlier', sides.oldDir],
+    ['current', sides.newDir],
+  ] as const) {
+    const texts: string[] = [];
+    const graph = buildTexGraph(dir, plan.rootTex, (absFile) => {
+      const text = fs.readFileSync(absFile, 'utf8');
+      texts.push(stripCommentsFromText(text));
+      return text;
+    });
+    if (texts.some((text) => /\\bibliography\s*\{/.test(text))) {
+      let bibtex: RunOutcome | undefined;
+      for (const pass of bibliographyPasses(plan.engine, plan.rootTex)) {
+        bibtex = yield* runStep(pass.command, pass.args, dir, { step: 'comparing' });
+      }
+      // BibTeX writes a .bbl even when it fails (exit 2 or more), e.g. without its .bib.
+      const status = bibtex?.error === undefined ? bibtex?.status : null;
+      const made =
+        status !== null && status !== undefined && status <= 1 && fs.existsSync(bbl(dir));
+      outcomes.push({ side, dir, outcome: made ? 'made' : 'failed' });
+    } else {
+      outcomes.push({ side, dir, outcome: graph.bibFiles.length > 0 ? 'biblatex' : 'none' });
+    }
+  }
+  if (!outcomes.some(({ outcome }) => outcome === 'failed' || outcome === 'biblatex')) return [];
+  for (const { dir } of outcomes) fs.rmSync(bbl(dir), { force: true });
+  const failed = outcomes.filter(({ outcome }) => outcome === 'failed').map(({ side }) => side);
+  return [
+    failed.length > 0
+      ? `The reference lists were not compared: BibTeX could not make the ${failed.join(' and ')} text's list, so the list shows the current references, unmarked.`
+      : 'Reference lists made with biblatex are not compared (latexdiff marks BibTeX lists only): the list shows the current references, unmarked.',
   ];
-  const unavailableWarning = formatUnavailableFilesWarning(unavailableFiles);
+}
+
+function* populateRedlineJob(
+  plan: RenderPlan,
+  jobDir: string,
+  opts: RenderPdfOptions,
+): RenderSteps<PreparedRenderJob> {
+  const redlineDir = path.join(jobDir, 'redline');
+  const sides = plan.against
+    ? yield* populateAgainstSides(plan, jobDir, plan.against)
+    : yield* populateProposalSides(plan, jobDir, opts);
+  const { oldDir, newDir, unavailableFiles } = sides;
   yield* copyTreeStep(
-    proposedDir,
+    newDir,
     redlineDir,
     { skipAbsDirs: plan.skipAbsDirs, skipRootPdfName: `${plan.baseName}.pdf` },
     (rel) => toPosix(path.relative(plan.projectRoot, path.join(plan.compileRoot, rel))),
   );
+  if (plan.against) sides.notes.push(...(yield* compareReferenceLists(plan, sides)));
+  const unavailableWarning = [formatUnavailableFilesWarning(unavailableFiles), ...sides.notes]
+    .filter(Boolean)
+    .join('\n');
 
   const diffRes = yield* latexdiffStep(
     opts.latexdiffBin ?? 'latexdiff',
-    ['--flatten', path.join(canonicalDir, plan.rootTex), path.join(proposedDir, plan.rootTex)],
+    ['--flatten', path.join(oldDir, plan.rootTex), path.join(newDir, plan.rootTex)],
     redlineDir,
   );
   const diffOut = diffRes.stdout;
   const diffErr = diffRes.error ?? diffRes.stderr;
-  const finalStem = plan.timestamp
-    ? `${plan.baseName}_redline_${plan.timestamp}`
+  const redlineStem = sides.againstRecord
+    ? `${plan.baseName}_redline_vs_${sides.againstRecord.label}`
     : `${plan.baseName}_redline`;
+  const finalStem = plan.timestamp ? `${redlineStem}_${plan.timestamp}` : redlineStem;
   const invocation = buildCompilerInvocation(plan.engine, 'diff.tex', opts);
   const job: PreparedRenderJob = {
     ...plan,
@@ -1518,10 +1802,11 @@ function* populateRedlineJob(
     finalPdfPath: path.join(plan.outputDir, `${finalStem}.pdf`),
     finalSynctexPath: path.join(plan.outputDir, `${finalStem}.synctex.gz`),
     ...(unavailableFiles.length > 0 ? { unavailableFiles } : {}),
-    skippedDirs: [...new Set([...canonicalTree.skippedDirs, ...proposedTree.skippedDirs])],
+    skippedDirs: sides.skippedDirs,
     isRedline: true,
     ...(plan.proposal?.fingerprint ? { proposalFingerprint: plan.proposal.fingerprint } : {}),
-    redlineParentDirs: { canonical: canonicalDir, proposed: proposedDir },
+    redlineParentDirs: { canonical: oldDir, proposed: newDir },
+    ...(sides.againstRecord ? { againstRecord: sides.againstRecord } : {}),
   };
 
   if (diffRes.error === undefined && diffRes.status === 0 && diffOut.trim().length > 0) {
@@ -1530,7 +1815,7 @@ function* populateRedlineJob(
   }
   const reason = diffErr || `exit ${diffRes.status ?? 1}`;
   if (!opts.latexdiffBin) {
-    createNativeRedlineProject(canonicalDir, proposedDir, redlineDir, plan.rootTex);
+    createNativeRedlineProject(oldDir, newDir, redlineDir, plan.rootTex);
     return {
       ...job,
       preflightWarning: [
@@ -1559,7 +1844,7 @@ function performStepSync(step: RenderIoStep, onProgress: ProgressListener): unkn
     );
     return { unavailable, skippedDirs: listing.skippedDirs } satisfies CopyTreeOutcome;
   }
-  onProgress?.({ step: 'comparing' });
+  if (step.progress) onProgress?.(step.progress);
   const res = spawnSync(step.command, step.args, {
     cwd: step.cwd,
     encoding: 'utf8',
@@ -1571,7 +1856,7 @@ function performStepSync(step: RenderIoStep, onProgress: ProgressListener): unkn
     stdout: res.stdout ?? '',
     stderr: res.stderr ?? '',
     ...(res.error ? { error: res.error.message } : {}),
-  } satisfies LatexdiffOutcome;
+  } satisfies RunOutcome;
 }
 
 /** Carry out a build's file steps in order, on the calling thread. */
@@ -1596,10 +1881,10 @@ interface AsyncStepContext {
   stallMs: number;
 }
 
-function runLatexdiffAsync(
-  step: Extract<RenderIoStep, { kind: 'latexdiff' }>,
+function runCommandAsync(
+  step: Extract<RenderIoStep, { kind: 'run' }>,
   signal?: AbortSignal,
-): Promise<LatexdiffOutcome> {
+): Promise<RunOutcome> {
   if (signal?.aborted) return Promise.reject(buildCancelledError());
   return new Promise((resolve, reject) => {
     const child = spawn(step.command, step.args, { cwd: step.cwd, env: buildTexProcessEnv() });
@@ -1638,8 +1923,8 @@ async function performStepAsync(step: RenderIoStep, ctx: AsyncStepContext): Prom
     });
     return { unavailable, skippedDirs: listing.skippedDirs } satisfies CopyTreeOutcome;
   }
-  ctx.onProgress?.({ step: 'comparing' });
-  return runLatexdiffAsync(step, ctx.signal);
+  if (step.progress) ctx.onProgress?.(step.progress);
+  return runCommandAsync(step, ctx.signal);
 }
 
 /** {@link runRenderStepsSync} without blocking: each step can be cancelled, and a copy that stalls stops the build. */
@@ -1794,6 +2079,7 @@ function finalizeRenderResult(
           ...(hasSynctex ? { synctexPath: job.compiledSynctexPath } : {}),
           ...(warningsSummary ? { warnings: [warningsSummary] } : {}),
           ...(job.version ? { rebuiltFrom: job.version } : {}),
+          ...(job.againstRecord ? { against: job.againstRecord } : {}),
         });
         archiveRecord = {
           buildId: published.buildId,
@@ -1827,18 +2113,25 @@ function finalizeRenderResult(
     }
     let pdfPath: string | undefined = job.finalPdfPath;
     let synctexPath = hasSynctex ? job.finalSynctexPath : undefined;
+    let latestCopy: string | undefined;
     if (job.useRenderFolder) {
       // Latest copy on top of the render folder (Original/Redline only); the viewer shows the
       // immutable archived PDF when the build was recorded, else this compile's own output.
       const projectRootTex = toPosix(
         path.relative(job.projectRoot, path.resolve(job.compileRoot, job.rootTex)),
       );
-      let latestCopy: string | undefined;
       try {
-        // A rebuilt older version never replaces the latest copy.
+        // A rebuilt older version never replaces the latest copy; a Redline against an earlier
+        // version has its own (`<base>_redline_vs_<label>.pdf`).
         latestCopy = job.version
           ? undefined
-          : writeLatestRenderedCopy(job.projectRoot, projectRootTex, job.mode, job.compiledPdfPath);
+          : writeLatestRenderedCopy(
+              job.projectRoot,
+              projectRootTex,
+              job.mode,
+              job.compiledPdfPath,
+              job.againstRecord?.label,
+            );
       } catch (error) {
         const note = `Could not update the latest PDF copy: ${errorMessage(error)}`;
         warningsSummary = warningsSummary ? `${warningsSummary}\n${note}` : note;
@@ -1853,7 +2146,7 @@ function finalizeRenderResult(
           const kept = keepUnrecordedBuildOutput(
             job.projectRoot,
             projectRootTex,
-            job.version ? 'version' : job.mode,
+            job.version ? 'version' : job.againstRecord ? 'against' : job.mode,
             {
               pdfName: latestCopy ? path.basename(latestCopy) : `${job.baseName}.pdf`,
               ...(latestCopy ? {} : { pdfPath: job.compiledPdfPath }),
@@ -1896,6 +2189,8 @@ function finalizeRenderResult(
       ...(job.version
         ? { version: { ...job.version, currentFilesUsed: versionCurrentFiles } }
         : {}),
+      ...(job.againstRecord ? { against: job.againstRecord } : {}),
+      ...(job.againstRecord && latestCopy ? { renderedCopyPath: latestCopy } : {}),
       ...skipped,
     };
   }

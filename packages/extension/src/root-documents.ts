@@ -226,7 +226,7 @@ export function rootTexForFile(
 }
 
 /** The document a command acts on: the active file's, else the only one, else ask. */
-async function resolveRootDocument(
+export async function resolveRootDocument(
   projectRoot: string,
   title: string,
   fsPath?: string,

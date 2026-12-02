@@ -43,13 +43,42 @@ export interface PdfBuildRecord {
    * while the stream has another build.
    */
   rebuiltFrom?: { snapshotId: string; date?: string };
+  /**
+   * A Redline of the Original text against an earlier version (`palimtex render --against`):
+   * which earlier text it compared with. Like a rebuild, never the stream's latest PDF while the
+   * stream has another build.
+   */
+  against?: RedlineAgainst;
+}
+
+/**
+ * The earlier text a Redline against an earlier version compares the current Original text with:
+ * a stored text version (daily version, snapshot ID), a past build's snapshot, a folder or `.tex`
+ * file (an old submission copy), or a git commit or tag.
+ */
+export interface RedlineAgainst {
+  kind: 'version' | 'build' | 'path' | 'git';
+  /** Names it in the PDF's file name and in History: a day, build ID, folder or file name, git ref. */
+  label: string;
+  /** A stored version or a build: the snapshot compared with. */
+  snapshotId?: string;
+  /** A daily text version: its day. */
+  date?: string;
+  /** A checkpoint's version: the checkpoint. */
+  checkpointId?: string;
+  buildId?: string;
+  /** A folder or `.tex` file: project-relative inside the project, else absolute. */
+  path?: string;
+  /** A git ref as given, and (once read) the commit it named. */
+  ref?: string;
+  commit?: string;
 }
 
 /** The stream's latest PDF among `builds` (newest first): a rebuild only when nothing else is. */
-export function newestStreamBuild<T extends Pick<PdfBuildRecord, 'rebuiltFrom'>>(
+export function newestStreamBuild<T extends Pick<PdfBuildRecord, 'rebuiltFrom' | 'against'>>(
   newestFirst: readonly T[],
 ): T | undefined {
-  return newestFirst.find((build) => !build.rebuiltFrom) ?? newestFirst[0];
+  return newestFirst.find((build) => !build.rebuiltFrom && !build.against) ?? newestFirst[0];
 }
 
 export interface PdfBuildReservation {

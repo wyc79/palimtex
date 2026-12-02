@@ -19,6 +19,7 @@ import {
   recordDailyTextVersions,
   renderPdfAsync,
   setProjectRoots,
+  updateCheckpointSettings,
 } from '@palimtex/core';
 
 const vscodeState = vi.hoisted(() => ({
@@ -50,6 +51,9 @@ const vscodeState = vi.hoisted(() => ({
   dictations: 0,
   /** Answers to input boxes, in order (none queued: Escape). */
   inputAnswers: [] as Array<string | undefined>,
+  /** Each quick pick's items, and the labels to choose in order (none left: dismissed). */
+  quickPicks: [] as Array<Array<{ label: string; description?: string }>>,
+  quickPickChoices: [] as string[],
 }));
 
 vi.mock('../src/dictation.js', () => ({
@@ -134,6 +138,11 @@ vi.mock('vscode', () => {
       return undefined;
     },
     showInputBox: async () => vscodeState.inputAnswers.shift(),
+    showQuickPick: async (items: Array<{ label: string; description?: string }>) => {
+      vscodeState.quickPicks.push(items);
+      const choice = vscodeState.quickPickChoices.shift();
+      return items.find((item) => item.label === choice);
+    },
     showOpenDialog: async () => undefined,
     showTextDocument: async (document: { uri: { fsPath: string } }, column: unknown) => {
       const shown: (typeof vscodeState.shownDocuments)[number] = {
@@ -236,6 +245,7 @@ vi.mock('vscode', () => {
 });
 
 import { activate } from '../src/extension.js';
+import { redlineAgainstChoices } from '../src/redline-against.js';
 import { PalimtexPdfViewManager } from '../src/pdf-view.js';
 import { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
 
@@ -389,6 +399,8 @@ beforeEach(() => {
   vscodeState.outputLines.length = 0;
   vscodeState.dictations = 0;
   vscodeState.inputAnswers.length = 0;
+  vscodeState.quickPicks.length = 0;
+  vscodeState.quickPickChoices.length = 0;
 });
 
 afterEach(() => {
@@ -1112,6 +1124,35 @@ describe('checkpoints from activation and the palette (text versions A2)', () =>
     );
   });
 
+  it("right-click Add Checkpoint… saves into the project of the view right-clicked, not the workspace's", async () => {
+    const workspace = checkpointWorkspace();
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-activation-other-'));
+    tempDirs.push(other);
+    fs.cpSync(TWO_DOC_PAPER, other, { recursive: true });
+    initProject(other, { rootTex: 'src/article.tex' });
+    const context = makeContext(workspace);
+    contexts.push(context);
+    activate(context);
+    const addHere = vscodeState.commands.get('palimtex.addCheckpointHere')!;
+    // From PDF View's page menu: the host passes its PDF's project.
+    vscodeState.inputAnswers.push('Sent out', '');
+    await addHere(vscode.Uri.file(other));
+    expect(listCheckpoints(other).map((checkpoint) => checkpoint.name)).toEqual(['Sent out']);
+    // From VS Code's own menu (it passes the webview's context): the view in front.
+    vscodeState.activeTabInput = new vscode.TabInputCustom(
+      vscode.Uri.file(path.join(other, 'src', 'supplement.tex')),
+      'palimtex.documentView',
+    );
+    vscodeState.inputAnswers.push('Revised', '');
+    await addHere({ webview: 'palimtex.documentView' });
+    expect(
+      listCheckpoints(other)
+        .map((checkpoint) => checkpoint.name)
+        .sort(),
+    ).toEqual(['Revised', 'Sent out']);
+    expect(listCheckpoints(workspace)).toEqual([]);
+  });
+
   it('PalimTeX: Add Checkpoint… saves every document under the name given, as the person', async () => {
     const root = checkpointWorkspace();
     const context = makeContext(root);
@@ -1135,5 +1176,142 @@ describe('checkpoints from activation and the palette (text versions A2)', () =>
     await vi.waitFor(() =>
       expect(listCheckpoints(root)[0]!.documents.every((doc) => doc.pdf === 'failed')).toBe(true),
     );
+  });
+});
+
+describe('PalimTeX: Redline Against Earlier Version… (B)', () => {
+  it("compares a document's current text with a version picked from the list, or with the copy passed to it", async () => {
+    const root = makeWorkspace();
+    const doc = (body: string) =>
+      `\\documentclass{article}\n\\begin{document}\n${body}\n\\end{document}\n`;
+    fs.writeFileSync(path.join(root, 'main.tex'), doc('Main text.'));
+    fs.mkdirSync(path.join(root, 'supp'));
+    fs.writeFileSync(path.join(root, 'supp', 'supplement.tex'), doc('Supplement.'));
+    initProject(root, { rootTex: 'main.tex' });
+    setProjectRoots(root, [
+      { path: 'main.tex', role: 'main' },
+      { path: 'supp/supplement.tex', role: 'supplement' },
+    ]);
+    recordDailyTextVersions(root, { now: new Date(2026, 10, 20, 10, 0, 0) });
+    // (A version that old would also give an automatic return checkpoint: not this test's subject.)
+    updateCheckpointSettings(root, { automaticAfterDays: 0 });
+    const sent = path.join(root, 'as-sent');
+    fs.mkdirSync(sent);
+    fs.writeFileSync(path.join(sent, 'supplement.tex'), doc('Supplement as sent.'));
+    vscodeState.workspaceRoot = root;
+    activate(makeContext(root));
+    const redlineAgainst = vscodeState.commands.get('palimtex.redlineAgainst')!;
+    const renders = () =>
+      vi
+        .mocked(renderPdfAsync)
+        .mock.calls.filter(([, opts]) => opts?.mode === 'redline')
+        .map(([, opts]) => opts);
+
+    // From the palette with no file open: which document, then which earlier version.
+    vscodeState.quickPickChoices.push('supp/supplement.tex', '2026-11-20');
+    await redlineAgainst();
+    expect(vscodeState.quickPicks[1]!.map((item) => [item.label, item.description])).toEqual([
+      ['2026-11-20', 'Daily text version'],
+      ['Choose folder or file…', 'An earlier copy: its folder or its .tex file'],
+    ]);
+    const [supplementVersion] = listDailyTextVersions(root, 'supp/supplement.tex');
+    expect(renders()).toEqual([
+      expect.objectContaining({
+        compileRoot: path.join(root, 'supp'),
+        rootTex: 'supplement.tex',
+        against: {
+          kind: 'version',
+          label: '2026-11-20',
+          snapshotId: supplementVersion!.snapshotId,
+          date: '2026-11-20',
+        },
+      }),
+    ]);
+
+    // Dismissed: nothing is built.
+    await redlineAgainst();
+    expect(renders()).toHaveLength(1);
+
+    // With a file of the document and the earlier copy passed (no list shown).
+    const shown = vscodeState.quickPicks.length;
+    await redlineAgainst(vscode.Uri.file(path.join(root, 'supp', 'supplement.tex')), sent);
+    expect(vscodeState.quickPicks).toHaveLength(shown);
+    expect(renders()[1]).toMatchObject({
+      rootTex: 'supplement.tex',
+      against: { kind: 'path', label: 'as-sent', path: sent },
+    });
+  });
+
+  it('lists the checkpoints and stored versions, then Original and Proposed builds (no Redline), then a folder or file', () => {
+    const row = { bytes: 1, files: 1, figures: 0, figuresChanged: null };
+    const build = (
+      buildId: string,
+      buildType: 'canonical' | 'proposed' | 'redline',
+      at: string,
+    ) => ({
+      ...row,
+      buildId,
+      buildType,
+      publishedAt: at,
+      snapshotId: `SRC-${buildId}`,
+      available: true,
+    });
+    const choices = redlineAgainstChoices({
+      rootTex: 'main.tex',
+      dailyVersions: [
+        { ...row, date: '2026-11-22', savedAt: '', snapshotId: 'SRC-b', available: true },
+        { ...row, date: '2026-11-20', savedAt: '', snapshotId: 'SRC-a', available: false },
+      ],
+      builds: [
+        build('BLD-000003', 'redline', '2026-11-30T10:00:00.000Z'),
+        build('BLD-000002', 'proposed', '2026-11-29T09:30:00.000Z'),
+        build('BLD-000001', 'canonical', '2026-11-28T08:15:00.000Z'),
+        { ...build('BLD-000000', 'canonical', '2026-11-27T08:15:00.000Z'), available: false },
+      ],
+      checkpoints: [
+        {
+          ...row,
+          checkpointId: 'CKP-002',
+          name: 'Automatic: as left on 2026-11-26 (back after 8 days)',
+          kind: 'automatic',
+          createdAt: '2026-12-04T07:45:00.000Z',
+          snapshotId: 'SRC-c',
+          pdf: 'pending',
+          available: true,
+        },
+        {
+          ...row,
+          checkpointId: 'CKP-001',
+          name: 'Sent to the journal',
+          kind: 'manual',
+          createdAt: '2026-11-25T16:20:00.000Z',
+          snapshotId: 'SRC-d',
+          pdf: 'ready',
+          available: true,
+        },
+        {
+          ...row,
+          checkpointId: 'CKP-000',
+          name: 'Text no longer stored',
+          kind: 'manual',
+          createdAt: '2026-11-24T16:20:00.000Z',
+          snapshotId: 'SRC-e',
+          pdf: 'missing',
+          available: false,
+        },
+      ],
+    });
+    expect(choices.map((choice) => [choice.label, choice.description, choice.against])).toEqual([
+      [
+        'Automatic: as left on 2026-11-26 (back after 8 days)',
+        'Automatic checkpoint saved 2026-12-04 07:45 UTC',
+        'CKP-002',
+      ],
+      ['Sent to the journal', 'Checkpoint saved 2026-11-25 16:20 UTC', 'CKP-001'],
+      ['2026-11-22', 'Daily text version', '2026-11-22'],
+      ['BLD-000002', 'Proposed PDF built 2026-11-29 09:30 UTC', 'BLD-000002'],
+      ['BLD-000001', 'Original PDF built 2026-11-28 08:15 UTC', 'BLD-000001'],
+      ['Choose folder or file…', 'An earlier copy: its folder or its .tex file', undefined],
+    ]);
   });
 });

@@ -62,6 +62,7 @@ import {
   type PdfBuildReservation,
   type PdfBuildType,
   type ListPdfBuildsFilter,
+  type RedlineAgainst,
   listPdfBuilds,
   newestStreamBuild,
   pdfBuildStreamKey,
@@ -96,6 +97,8 @@ export interface PublishPdfBuildInput {
   warnings?: string[];
   /** A stored text version compiled again (see `PdfBuildRecord.rebuiltFrom`). */
   rebuiltFrom?: { snapshotId: string; date?: string };
+  /** A Redline against an earlier version (see `PdfBuildRecord.against`). */
+  against?: RedlineAgainst;
 }
 
 export interface PdfBuildPointer {
@@ -342,8 +345,11 @@ export function readPdfBuildPointer(
 export function keepUnrecordedBuildOutput(
   root: string,
   projectRootTex: string,
-  /** `version`: a rebuilt stored version, kept apart from the document's latest output. */
-  buildType: PdfBuildType | 'version',
+  /**
+   * `version`: a rebuilt stored version, `against`: a Redline against an earlier version; both
+   * kept apart from the document's latest output.
+   */
+  buildType: PdfBuildType | 'version' | 'against',
   input: { pdfName: string; pdfPath?: string; synctexPath?: string },
 ): { pdfPath?: string; synctexPath?: string } {
   const absRoot = path.resolve(root);
@@ -544,6 +550,7 @@ export function publishPdfBuild(
             renderStemForRoot(projectState(readEvents(absRoot).events), projectRootTex),
             reservation.buildType,
             publishedAt,
+            input.against?.label,
           )
         : undefined;
       const archivedPdfPath = renderedPdfRelPath
@@ -599,6 +606,7 @@ export function publishPdfBuild(
         pinned: false,
         ...(input.warnings?.length ? { warnings: [...input.warnings] } : {}),
         ...(input.rebuiltFrom ? { rebuiltFrom: { ...input.rebuiltFrom } } : {}),
+        ...(input.against ? { against: { ...input.against } } : {}),
       };
       writeJournal(absRoot, {
         schemaVersion: ARCHIVE_SCHEMA_VERSION,
@@ -1852,7 +1860,13 @@ export function getPdfBuildStatus(root: string, buildId: string): PdfBuildStatus
       build.compileRootRelPath ?? '.',
     );
     const compileRoot = path.resolve(absRoot, compileRootRelPath);
-    if (build.buildType === 'canonical') {
+    if (build.against) {
+      // A Redline against an earlier version shows the Original text it was built from.
+      const current = computeSourceSnapshotIdentity(compileRoot, { rootTex: build.rootTex });
+      matchesCurrentSource =
+        current.snapshotId === build.proposedParentSnapshotId &&
+        current.inventory.sourceStateHash === build.proposedParentSourceStateHash;
+    } else if (build.buildType === 'canonical') {
       matchesCurrentSource =
         (build.sourceInventoryRootTex && build.sourceInputs
           ? computeSourceStateHashForInputs(
