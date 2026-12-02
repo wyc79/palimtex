@@ -1,7 +1,7 @@
 # PalimTeX Status
 
 **Current Milestone:** M3 Complete (VS Code Extension MVP + Structured LaTeX Commands & PDF Highlight/Context UX Polish) & M4 Complete (Headless & Contract Verified) — **M5 In Progress** (Hardening, Packaging & End-to-End Demo)
-**Latest Verified Run:** macOS, Document View single-list branch (lead re-run on the merge tree): `npm run check` exited 0 with 682 tests in 64 files passed (112 s, load average 17–40); `npm run build && npm run test:webview` passed 109 browser scenarios; `npm run test:vscode` passed 26 scenarios in a real VS Code three times; a CLI run over every fixture matched main apart from the archive folders' date.
+**Latest Verified Run:** macOS, Export Submission Copy branch (lead re-run on the merge tree): `npm run check` exited 0 with 716 tests in 66 files passed (108 s, load average 21–35); `npm run build && npm run test:webview` passed 111 browser scenarios; `npm run test:vscode` passed 27 scenarios in a real VS Code three times, and main passed its 26 three times in the same session. The branch agent had two earlier real-VS-Code runs in which the same 8 on-screen scenarios timed out (sidebar pins, to-do comment box, checkpoint notice; none in export code) and six later passing runs; not reproduced in the lead's six runs, cause not yet found. A CLI run over every fixture matched main in every existing step; the new export steps (one copy per document, then `--check`) proved `same` against the Original PDF in every fixture that has a project.
 
 ## Milestones & Tasks
 
