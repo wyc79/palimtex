@@ -94,6 +94,14 @@ Useful if you want to test PalimTeX immediately without installing anything perm
 code --extensionDevelopmentPath="$PWD/packages/extension" /path/to/your-latex-paper
 ```
 
+**Keep a window on one build (refresh after each update):** Option C runs whatever `packages/extension/dist` holds, so the next `npm run build` changes the extension under a window that is already open. To avoid that, run a frozen copy and refresh it after each update:
+
+```bash
+npm run refresh:extension -- /path/to/your-latex-paper
+```
+
+This builds, copies the built extension to `.worktrees/stable-extension-<commit>` (`<commit>-modified` when the checkout has uncommitted changes), and opens the paper in a new VS Code window running that copy. Without a folder it prints the `code --extensionDevelopmentPath=…` command instead. It also lists older copies; delete one once no window runs it.
+
 ---
 
 ## Step 3 — Install the `palimtex` CLI (Optional, for Terminal & AI Agents)
@@ -154,8 +162,31 @@ For always-on zero-mutation paper guardrails inside a manuscript repository, app
 5. **Collaborating on Google Drive, Box, or Git:**
    - PalimTeX keeps one overarching `palimtex/` folder at the workspace root and writes per-collaborator timestamped streams under `palimtex/history/users/<actor>.jsonl` alongside human-readable Markdown diffs in `<actor>.diff.md` (with collision-free IDs such as `C-alice-001` / `REV-bob-001`). Set your name in VS Code Settings via `palimtex.authorName`.
    - If older edits created nested `palimtex/` subfolders (e.g. inside `latex_source/`), run **`PalimTeX: Consolidate Nested palimtex Folders`** (or `palimtex consolidate`) to merge them into the single workspace root store.
+   - In a Google Drive, OneDrive or Dropbox folder, make the project folder **available offline** (see [Projects in Synced Folders](#projects-in-synced-folders)).
 
 Initialization creates `palimtex/config.json`, a generated `palimtex/.gitignore`, and local `history/`, `state/`, and `staging/` directories. A newly generated, untracked store with no reviews can be discarded safely; after using PalimTeX, inspect it first because it may contain comments, revisions, sessions, or PDF history you want to keep.
+
+---
+
+## Projects in Synced Folders
+
+PalimTeX works in a folder that Google Drive, OneDrive or Dropbox syncs, but **make the project folder available offline** first:
+
+- **Google Drive for desktop:** right-click the project folder → **Offline access** → **Available offline**. Alternatively, switch Drive to **Mirror files** in its preferences, which keeps all of My Drive on the computer.
+- **OneDrive:** right-click the folder → **Always keep on this device**.
+- **Dropbox:** right-click the folder → **Make available offline**.
+
+**Why:** by default these apps *stream* files. They keep only a placeholder on disk until something opens the file, and they upload each new file soon after it is written.
+
+PalimTeX reads every source file of a document to build it and to place comments, and it writes its history and PDFs into `palimtex/`. While the sync app downloads or uploads, it can hold up that read or write for seconds, which looks like PalimTeX hanging.
+
+**What PalimTeX already handles:**
+
+- Builds of a synced project compile in the system temp folder.
+- A file that will not download is skipped and named.
+- Document View, PDF View and the sidebar wait only for the file they need.
+
+A few steps still wait for the disk: recording a comment or suggestion, saving a finished build's PDF, and accepting a suggestion. When one takes over a second, the **PalimTeX** output panel shows a line such as `slow: Document View comment.create 3.0 s`. If those lines appear often, check that the folder is still available offline.
 
 ---
 
