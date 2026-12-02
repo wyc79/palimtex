@@ -645,8 +645,13 @@ describe('extension initialization boundary', () => {
   });
 });
 
+/** VS Code's tab in front is the custom editor of `viewType` on `file`. */
+function frontTab(viewType: string, file: string): void {
+  vscodeState.activeTabInput = new vscode.TabInputCustom(vscode.Uri.file(file), viewType);
+}
+
 describe('jumping to the LaTeX source from each view', () => {
-  it('opens the file beside Document View, and in place from PDF View and the sidebar', async () => {
+  it("opens the file beside Document View, and in place from the sidebar's cards (PDF View's since D5)", async () => {
     const root = makeWorkspace();
     const mainPath = path.join(root, 'main.tex');
     fs.writeFileSync(
@@ -660,7 +665,10 @@ describe('jumping to the LaTeX source from each view', () => {
     const offset = main.text.indexOf('invented');
 
     await views.doc.send({ type: 'source.jumpToOffset', relPath: 'main.tex', offset });
-    await views.pdf.send({ type: 'pdf.jumpToSource', relPath: 'main.tex', offset });
+    // A card's Source with PDF View in front, then with nothing custom in front.
+    frontTab('palimtex.pdfView', path.join(root, 'main.pdf'));
+    await views.sidebar.send({ type: 'jump.source', relPath: 'main.tex', offset });
+    vscodeState.activeTabInput = undefined;
     await views.sidebar.send({ type: 'jump.source', relPath: 'main.tex', offset });
 
     const cursor = { line: 2, character: 'Some '.length };
@@ -672,7 +680,7 @@ describe('jumping to the LaTeX source from each view', () => {
   });
 });
 
-describe('accepting a batch from Document View, PDF View or the sidebar', () => {
+describe("accepting a batch from the sidebar's cards (PDF View's since D5, Document View's since D6)", () => {
   const MAIN = 'main.tex';
   const INTRO = 'sections/intro.tex';
 
@@ -712,9 +720,18 @@ describe('accepting a batch from Document View, PDF View or the sidebar', () => 
     const intro = textDocument(path.join(root, INTRO));
     const views = await openViews(root, main);
     const accepts = [
-      (batchId: string) => views.doc.send({ type: 'batch.accept', batchId }),
-      (batchId: string) => views.pdf.send({ type: 'pdf.batchAccept', batchId }),
-      (batchId: string) => views.sidebar.send({ type: 'batch.accept', batchId }),
+      (batchId: string) => {
+        frontTab('palimtex.documentView', path.join(root, MAIN));
+        return views.sidebar.send({ type: 'batch.accept', batchId });
+      },
+      (batchId: string) => {
+        frontTab('palimtex.pdfView', path.join(root, 'main.pdf'));
+        return views.sidebar.send({ type: 'batch.accept', batchId });
+      },
+      (batchId: string) => {
+        vscodeState.activeTabInput = undefined;
+        return views.sidebar.send({ type: 'batch.accept', batchId });
+      },
     ];
     for (const [index, accept] of accepts.entries()) {
       const n = index + 1;
@@ -744,10 +761,13 @@ describe('accepting a batch from Document View, PDF View or the sidebar', () => 
     await views.sidebar.send({ type: 'batch.accept', batchId });
     expect(vscodeState.infos).toEqual([]);
 
-    await views.doc.send({ type: 'batch.accept', batchId });
-    await views.pdf.send({ type: 'pdf.batchAccept', batchId });
+    frontTab('palimtex.documentView', path.join(root, MAIN));
     await views.sidebar.send({ type: 'batch.accept', batchId });
-    await views.pdf.send({ type: 'pdf.batchAccept', batchId: 'BATCH-404' });
+    frontTab('palimtex.pdfView', path.join(root, 'main.pdf'));
+    await views.sidebar.send({ type: 'batch.accept', batchId });
+    vscodeState.activeTabInput = undefined;
+    await views.sidebar.send({ type: 'batch.accept', batchId });
+    await views.sidebar.send({ type: 'batch.accept', batchId: 'BATCH-404' });
     expect(vscodeState.infos).toEqual([
       ...Array(3).fill(`PalimTeX: Batch ${batchId} has no pending revisions.`),
       'PalimTeX: Batch not found: BATCH-404',
@@ -789,6 +809,24 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
       id: 'C001',
       edit: true,
     });
+  });
+
+  it('a highlight or suggestion clicked in Document View shows its sidebar card, the focus staying there (KF D6)', async () => {
+    const { root, main } = sidebarProject();
+    const views = await openViews(root, main);
+    views.sidebar.posted.length = 0;
+    await views.doc.send({ type: 'sidebar.revealCard', kind: 'comment', id: 'C001' });
+    await views.doc.send({
+      type: 'sidebar.revealCard',
+      kind: 'revision',
+      id: 'REV-001',
+      edit: true,
+    });
+    expect(views.sidebarShows).toEqual([true, true]);
+    expect(views.sidebar.posted.filter((msg) => msg.type === 'sidebar.reveal')).toEqual([
+      { type: 'sidebar.reveal', kind: 'comment', id: 'C001' },
+      { type: 'sidebar.reveal', kind: 'revision', id: 'REV-001', edit: true },
+    ]);
   });
 
   it('opens the sidebar when it was never shown, and reveals the card once it is ready', async () => {
@@ -865,6 +903,81 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
     expect(
       views.sidebar.posted.filter((msg) => msg.type === 'sidebar.snapshot').length,
     ).toBeGreaterThanOrEqual(4);
+  });
+
+  it("edits a suggestion's text and explanation from its card through core (KF D6)", async () => {
+    const { root, main } = sidebarProject();
+    const views = await openViews(root, main);
+    const at = main.text.indexOf('invented');
+    const {
+      revisions: [rev],
+    } = proposeRevisions(
+      root,
+      { kind: 'agent', name: 'helper-agent' },
+      {
+        batchName: 'Wording',
+        revisions: [
+          {
+            sourceOps: [makeOp(main.text, 'main.tex', at, at + 8, 'made-up', 'replace')],
+            explanation: 'Plainer',
+          },
+        ],
+      },
+    );
+    await views.sidebar.send({
+      type: 'revision.amend',
+      revisionId: rev!.revisionId,
+      replacement: 'imagined',
+      explanation: 'Plainer still',
+    });
+    const state = readCurrentState(root);
+    expect(state.revisions.get(rev!.revisionId)!.status).toBe('superseded');
+    const amended = [...state.revisions.values()].filter((r) => r.status === 'pending');
+    expect(amended).toHaveLength(1);
+    expect(amended[0]).toMatchObject({
+      explanation: 'Plainer still',
+      sourceOps: [expect.objectContaining({ from: at, to: at + 8, replacement: 'imagined' })],
+    });
+    // Nothing was written to the file: it is still a suggestion.
+    expect(fs.readFileSync(path.join(root, 'main.tex'), 'utf8')).toContain('invented');
+    expect(views.sidebar.posted.filter((msg) => msg.type === 'sidebar.error')).toEqual([]);
+    // Document View shows the amended suggestion at once.
+    expect(views.doc.posted.at(-1)).toMatchObject({ type: 'state.update' });
+  });
+
+  it("accepting from a card or Accept all saves the suggestion's unsaved file first, as Document View's cards did (KF D6)", async () => {
+    const { root, main } = sidebarProject();
+    const views = await openViews(root, main);
+    const propose = (find: string, replacement: string) => {
+      const text = fs.readFileSync(path.join(root, 'main.tex'), 'utf8');
+      const at = text.indexOf(find);
+      return proposeRevisions(
+        root,
+        { kind: 'agent', name: 'helper-agent' },
+        {
+          batchName: find,
+          revisions: [
+            {
+              sourceOps: [makeOp(text, 'main.tex', at, at + find.length, replacement, 'replace')],
+              explanation: find,
+            },
+          ],
+        },
+      ).revisions[0]!.revisionId;
+    };
+    const one = propose('invented', 'made-up');
+    editUnsaved(main, `${fs.readFileSync(path.join(root, 'main.tex'), 'utf8')}% unsaved note 1\n`);
+    await views.sidebar.send({ type: 'revision.accept', revisionIds: [one] });
+    expect(readCurrentState(root).revisions.get(one)!.status).toBe('accepted');
+    expect(main.saves).toBe(1);
+
+    const two = propose('review', 'read');
+    editUnsaved(main, `${fs.readFileSync(path.join(root, 'main.tex'), 'utf8')}% unsaved note 2\n`);
+    vscodeState.prompts.length = 0;
+    await views.sidebar.send({ type: 'bulk', action: 'acceptSuggestions', ids: [two] });
+    expect(main.saves).toBe(2);
+    expect(fs.readFileSync(path.join(root, 'main.tex'), 'utf8')).toContain('% unsaved note 2');
+    expect(views.sidebar.posted.filter((msg) => msg.type === 'sidebar.error')).toEqual([]);
   });
 
   it('starts dictation from a reply or edit box without asking to set up the project', async () => {

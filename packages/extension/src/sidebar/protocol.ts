@@ -22,6 +22,10 @@ export interface SidebarCommentItem {
   anchorStatus: AnchorStatus;
   confidence: number;
   candidateCount?: number;
+  /** How well it is anchored to its text: `Anchored (92%)`, `Ambiguous (2+ matches)`, … */
+  anchorLabel?: string;
+  /** What that label means (the label's tooltip). */
+  anchorDetail?: string;
   body: string;
   author: string;
   relPath?: string;
@@ -78,6 +82,14 @@ export interface SidebarRevisionItem {
   decisionReason?: string;
   decisionActor?: string;
   updatedAt: string;
+  /** Why it cannot be accepted as it is (conflicting, or overlapping another suggestion). */
+  conflictReasons?: string[];
+  /** The suggestions accepted and rejected together with it (itself included), when several. */
+  group?: string[];
+  /** A suggestion making one change: the text it puts in, which its card can edit. */
+  editableText?: string;
+  /** The documents that read the files it changes (all of them for one changing no file). */
+  documents: string[];
 }
 
 export interface SidebarBatchItem {
@@ -123,11 +135,14 @@ export interface SidebarSnapshot {
 
 export type SidebarFilter = 'all' | SidebarCommentSurface | 'todos' | 'other_pdf' | 'highlights';
 
-/** A card a PDF pin points to: a comment, highlight or suggestion, or a reader-mode PDF note. */
+/**
+ * A card a PDF pin, or a highlight or suggestion clicked in Document View, points to: a comment,
+ * highlight or suggestion, or a reader-mode PDF note.
+ */
 export interface SidebarCardRef {
   kind: 'comment' | 'highlight' | 'revision';
   id: string;
-  /** Open its editor too (double-clicking a comment's pin). */
+  /** Open its editor too (double-clicking a comment's pin; a suggestion's text to edit). */
   edit?: boolean;
   /** A note stored in the reader-mode PDF (the `Notes in <file>` group). */
   pdfNote?: boolean;
@@ -187,6 +202,8 @@ export type SidebarWebviewToHostMessage =
   | { type: 'dictate' }
   | { type: 'revision.accept'; revisionIds: string[]; reason?: string }
   | { type: 'revision.reject'; revisionId: string; reason?: string }
+  /** Edit on a suggestion card: its one change now puts in `replacement`. */
+  | { type: 'revision.amend'; revisionId: string; replacement: string; explanation?: string }
   | { type: 'batch.accept'; batchId: string; reason?: string }
   | {
       type: 'reveal.doc';

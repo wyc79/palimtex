@@ -25,6 +25,7 @@ import type { ShadowBuildRunner } from '../src/compile-manager.js';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { addNativePdfNote, listNativePdfNotes, sha256 } from '@palimtex/core';
 import { EventLogTailer } from '../src/event-watcher.js';
+import { openSidebar } from './support/sidebar-view.js';
 import { resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
 
 vi.mock('vscode', async () => (await import('./support/vscode-pdf-host.js')).vscodeModule);
@@ -497,15 +498,15 @@ describe('PDF View review shortcuts (#10, #15)', () => {
     expect(vscodeState.dictations).toBe(1);
   });
 
-  it('resolves, deletes, accepts and rejects the listed items in one go', async () => {
+  it("resolves, deletes, accepts and rejects the listed items in one go (the sidebar's buttons since D5)", async () => {
     const root = makeProject();
     const p1 = publish(root, 'canonical', '2026-11-29T09:00:00.000Z');
     const manager = makeManager(root, async (_projectRoot, opts) =>
       resultFor(root, publish(root, opts.mode ?? 'proposed', new Date().toISOString())),
     );
     await manager.openRenderedPdf(root, resultFor(root, p1));
-    const panel = vscodeState.panels[0]!;
     const human = { kind: 'human' as const, name: 'tester' };
+    const panel = openSidebar(root, human);
     const text = fs.readFileSync(path.join(root, 'main.tex'), 'utf8');
     const at = text.indexOf('Text.');
     const c1 = createComment(root, human, {
@@ -517,12 +518,12 @@ describe('PDF View review shortcuts (#10, #15)', () => {
       anchor: { relPath: 'main.tex', from: at, to: at + 5 },
     });
 
-    await panel.send({ type: 'pdf.bulk', action: 'resolveComments', ids: [c1.commentId] });
+    await panel.send({ type: 'bulk', action: 'resolveComments', ids: [c1.commentId] });
     expect(readCurrentState(root).comments.get(c1.commentId)!.status).toBe('resolved');
     expect(vscodeState.warnings).toEqual([]);
 
     vscodeState.warningAnswers.push('Delete');
-    await panel.send({ type: 'pdf.bulk', action: 'deleteComments', ids: [c2.commentId] });
+    await panel.send({ type: 'bulk', action: 'deleteComments', ids: [c2.commentId] });
     expect(vscodeState.warnings[0]).toBe('Delete 1 comment?');
     expect(readCurrentState(root).comments.get(c2.commentId)!.status).toBe('deleted');
 
@@ -538,14 +539,14 @@ describe('PDF View review shortcuts (#10, #15)', () => {
     });
     vscodeState.warningAnswers.push(undefined);
     await panel.send({
-      type: 'pdf.bulk',
+      type: 'bulk',
       action: 'acceptSuggestions',
       ids: [revisions[0]!.revisionId],
     });
     expect(readCurrentState(root).revisions.get(revisions[0]!.revisionId)!.status).toBe('pending');
     vscodeState.warningAnswers.push('Accept');
     await panel.send({
-      type: 'pdf.bulk',
+      type: 'bulk',
       action: 'acceptSuggestions',
       ids: [revisions[0]!.revisionId],
     });

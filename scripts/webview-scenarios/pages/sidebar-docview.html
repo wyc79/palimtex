@@ -1,0 +1,470 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-sidebar.css" />
+    <style>
+      body {
+        width: 420px;
+        height: 700px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="webview-sidebar.js"></script>
+    <script type="module">
+      // The review sidebar as Document View's one list (known failure D6, owner 2026-12-01:
+      // "also no need for the region down since we have the side panel from extension right?
+      // now there is not much space to read"): what Document View's cards rail offered lives
+      // here, and the tests of the rail's cards moved here (#14, #15, todos v5-v6). The state
+      // mirrors the two-doc-paper shape with invented content.
+      const MAIN = 'src/article.tex';
+      const SUPP = 'src/supplement.tex';
+      const FINDINGS = 'src/sections/findings.tex';
+      const revision = (id, over = {}) => ({
+        revisionId: id,
+        batchId: 'BATCH-001',
+        status: 'pending',
+        explanation: `${id} explanation`,
+        commentIds: [],
+        citedHistoryIds: [],
+        verificationFindings: [],
+        relPath: FINDINGS,
+        from: 60,
+        to: 70,
+        diffPreview: '- shortened\n+ cut',
+        updatedAt: '2026-12-01T00:00:00Z',
+        documents: [MAIN],
+        ...over,
+      });
+      const pendingBatches = [
+        {
+          batchId: 'BATCH-001',
+          name: 'Wording',
+          origin: 'agent_structured',
+          provenance: { author: 'author', agentName: 'helper-agent', createdAt: '2026-12-01' },
+          status: 'open',
+          revisions: [
+            revision('REV-001', {
+              group: ['REV-001', 'REV-002'],
+              editableText: 'cut',
+              explanation: 'Shorter',
+            }),
+            revision('REV-002', {
+              group: ['REV-001', 'REV-002'],
+              editableText: 'a $t^2$ term',
+              from: 80,
+              to: 87,
+            }),
+            revision('REV-003', {
+              status: 'conflicting',
+              conflictReasons: ['edited on disk'],
+              editableText: 'stage',
+              from: 95,
+              to: 102,
+            }),
+          ],
+        },
+        {
+          batchId: 'BATCH-002',
+          name: 'Supplement wording',
+          origin: 'manual_suggesting',
+          provenance: { author: 'author', createdAt: '2026-12-01' },
+          status: 'open',
+          revisions: [
+            revision('REV-004', {
+              batchId: 'BATCH-002',
+              relPath: SUPP,
+              documents: [SUPP],
+              editableText: 'Errors by shift.',
+            }),
+          ],
+        },
+      ];
+      const base = {
+        projectRoot: '/invented/two-doc-paper',
+        initialized: true,
+        activeRound: null,
+        rounds: [],
+        openComments: [],
+        highlights: [],
+        pendingBatches,
+        conflicts: [],
+        unsavedDirtyPaths: [],
+        verifyReport: null,
+        historicalComments: [],
+        historicalRevisions: [],
+        searchQuery: '',
+        searchHits: [],
+        todoCounts: { open: 0, done: 0 },
+        todoTypes: [
+          { id: 'verify', label: 'Verify' },
+          { id: 'evidence', label: 'Add evidence' },
+          { id: 'write', label: 'Write more' },
+        ],
+        documents: [
+          { path: MAIN, label: 'Main' },
+          { path: SUPP, label: 'Supplement' },
+        ],
+      };
+      const send = async (msg) => {
+        window.postMessage(msg, '*');
+        await wait(40);
+      };
+      const snapshot = (over = {}) =>
+        send({ type: 'sidebar.snapshot', snapshot: { ...base, ...over } });
+      await snapshot();
+      const body = document.querySelector('.ptx-sb-body');
+      const revisionCard = (id) => body.querySelector(`.ptx-sb-card[data-revision-id="${id}"]`);
+      const amendIn = (card) => card?.querySelector('.ptx-sb-amend');
+      const inView = (el) => {
+        const r = el.getBoundingClientRect();
+        const b = body.getBoundingClientRect();
+        return r.top >= b.top - 1 && r.bottom <= b.bottom + 1;
+      };
+
+      scenario(
+        "D6 v5: a conflicting suggestion's card says why and is outlined as conflicting",
+        async () => {
+          const card = revisionCard('REV-003');
+          check(card?.classList.contains('conflict'), 'card not outlined as conflicting');
+          const reason = card.querySelector('.ptx-sb-conflict');
+          check(reason?.textContent === 'Conflict: edited on disk', reason?.textContent);
+          check(!revisionCard('REV-004').classList.contains('conflict'), 'a pending one outlined');
+          check(!revisionCard('REV-004').querySelector('.ptx-sb-conflict'), 'a pending one warns');
+        },
+      );
+
+      scenario(
+        'D6 v6: Accept group / Reject group act on every suggestion accepted together',
+        async () => {
+          clearPosted();
+          const card = revisionCard('REV-002');
+          check(!button(card, 'Accept'), 'a grouped suggestion offers a single Accept');
+          button(card, 'Accept group (2)').click();
+          button(card, 'Reject group (2)').click();
+          check(
+            JSON.stringify(posted('revision.accept')) ===
+              JSON.stringify([{ type: 'revision.accept', revisionIds: ['REV-001', 'REV-002'] }]),
+            JSON.stringify(posted('revision.accept')),
+          );
+          check(
+            posted('revision.reject')
+              .map((m) => m.revisionId)
+              .join() === 'REV-001,REV-002',
+            JSON.stringify(posted('revision.reject')),
+          );
+          clearPosted();
+          button(revisionCard('REV-004'), 'Accept').click();
+          button(revisionCard('REV-004'), 'Reject').click();
+          check(
+            JSON.stringify(window.__posted.map((m) => m.revisionIds ?? m.revisionId)) ===
+              JSON.stringify([['REV-004'], 'REV-004']),
+            JSON.stringify(window.__posted),
+          );
+        },
+      );
+
+      scenario(
+        'D6 v4: clicking a suggestion card shows it in Document View; its buttons do not',
+        async () => {
+          clearPosted();
+          revisionCard('REV-001').querySelector('.ptx-sb-diff').click();
+          check(
+            JSON.stringify(posted('reveal.doc')) ===
+              JSON.stringify([
+                {
+                  type: 'reveal.doc',
+                  relPath: FINDINGS,
+                  from: 60,
+                  to: 70,
+                  revisionId: 'REV-001',
+                },
+              ]),
+            JSON.stringify(posted('reveal.doc')),
+          );
+          check(revisionCard('REV-001').classList.contains('active'), 'card not marked active');
+          clearPosted();
+          button(revisionCard('REV-001'), 'Source').click();
+          check(posted('reveal.doc').length === 0, 'a button also showed it in Document View');
+        },
+      );
+
+      scenario(
+        'D6 v7: Edit shows the text in a rich editor with Raw LaTeX; Save Amendment sends text and explanation',
+        async () => {
+          clearPosted();
+          button(revisionCard('REV-002'), 'Edit').click();
+          await wait(30);
+          let box = amendIn(revisionCard('REV-002'));
+          check(box?.textContent.includes('Amend REV-002'), 'no Edit box');
+          const rich = box.querySelector('.ptx-doc-snippet-editor .ProseMirror');
+          check(rich?.textContent.includes('a '), 'text not in a rich editor');
+          check(rich.querySelector('.katex'), 'math not typeset in the editor');
+          check(box.contains(document.activeElement), 'the editor is not focused');
+          check(button(box, 'Save Amendment').disabled, 'Save enabled before any change');
+          button(box, 'Raw LaTeX').click();
+          const raw = box.querySelector('textarea.ptx-doc-snippet-raw');
+          check(raw?.value === 'a $t^2$ term', `raw text: ${raw?.value}`);
+          check(button(box, 'Doc View'), 'no way back to the rich editor');
+          raw.value = 'a $t^3$ term';
+          raw.dispatchEvent(new Event('input'));
+          const explanation = box.querySelector('input.ptx-sb-amend-explanation');
+          check(explanation?.value === 'REV-002 explanation', explanation?.value);
+          explanation.value = 'Cube, not square';
+          explanation.dispatchEvent(new Event('input'));
+          check(!button(box, 'Save Amendment').disabled, 'Save still disabled');
+          button(box, 'Save Amendment').click();
+          check(
+            JSON.stringify(posted('revision.amend')) ===
+              JSON.stringify([
+                {
+                  type: 'revision.amend',
+                  revisionId: 'REV-002',
+                  replacement: 'a $t^3$ term',
+                  explanation: 'Cube, not square',
+                },
+              ]),
+            JSON.stringify(posted('revision.amend')),
+          );
+          await wait(20);
+          box = amendIn(revisionCard('REV-002'));
+          check(!box, 'Edit box still open after saving');
+        },
+      );
+
+      scenario(
+        'D6 v8: an Edit box keeps its unsaved text and focus through a state update; Escape closes it, and so does the suggestion being settled',
+        async () => {
+          clearPosted();
+          button(revisionCard('REV-004'), 'Edit').click();
+          await wait(30);
+          const box = amendIn(revisionCard('REV-004'));
+          button(box, 'Raw LaTeX')?.click();
+          const raw = box.querySelector('textarea.ptx-doc-snippet-raw');
+          raw.value = 'Errors per shift.';
+          raw.dispatchEvent(new Event('input'));
+          raw.focus();
+          await snapshot();
+          const after = amendIn(revisionCard('REV-004'));
+          const rawAfter = after?.querySelector('textarea.ptx-doc-snippet-raw');
+          check(rawAfter?.value === 'Errors per shift.', `draft lost: ${rawAfter?.value}`);
+          check(document.activeElement === rawAfter, 'focus lost on update');
+          check(button(revisionCard('REV-004'), 'Close Edit'), 'Edit button not Close Edit');
+          rawAfter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          await wait(20);
+          check(!amendIn(revisionCard('REV-004')), 'Escape did not close the Edit box');
+          check(posted('revision.amend').length === 0, 'Escape sent the amendment');
+          // Settled elsewhere (accepted from another view, or by an agent): the box goes too.
+          button(revisionCard('REV-001'), 'Edit').click();
+          await wait(20);
+          check(amendIn(revisionCard('REV-001')), 'no Edit box');
+          await snapshot({
+            pendingBatches: [
+              {
+                ...pendingBatches[0],
+                revisions: pendingBatches[0].revisions.filter((r) => r.revisionId !== 'REV-001'),
+              },
+              pendingBatches[1],
+            ],
+          });
+          check(!body.querySelector('.ptx-sb-amend'), 'an Edit box is left for a settled one');
+          await snapshot();
+          check(!amendIn(revisionCard('REV-001')), 'the Edit box came back');
+        },
+      );
+
+      scenario(
+        "D6 v9: a pending citation's Raw LaTeX in Document View opens that suggestion's Edit box here",
+        async () => {
+          body.scrollTop = 0;
+          await send({ type: 'sidebar.reveal', kind: 'revision', id: 'REV-004', edit: true });
+          const card = revisionCard('REV-004');
+          check(card?.classList.contains('active'), 'card not marked active');
+          check(card.classList.contains('ptx-sb-flash'), 'card not flashing');
+          check(inView(card), 'card not scrolled into view');
+          const box = amendIn(card);
+          check(box?.textContent.includes('Amend REV-004'), 'Edit box not opened');
+          check(box.contains(document.activeElement), 'Edit box not focused');
+          button(box, 'Cancel').click();
+          await wait(20);
+          check(!amendIn(revisionCard('REV-004')), 'Cancel did not close the Edit box');
+        },
+      );
+
+      // Moved from Document View's cards rail (document-view.html, document-view-todos.html):
+      // the same checks, on the sidebar's cards.
+      const comment = (id, over = {}) => ({
+        commentId: id,
+        surface: 'doc',
+        status: 'open',
+        anchorStatus: 'valid',
+        confidence: 1,
+        body: `${id} body`,
+        author: 'reviewer',
+        replies: [],
+        linkedRevisionIds: [],
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+        canReopen: false,
+        canSupersede: true,
+        origin: `Main · ${FINDINGS} · line 2`,
+        relPath: FINDINGS,
+        from: 20,
+        to: 40,
+        fromOtherPdf: false,
+        isTodo: false,
+        documents: [MAIN],
+        ...over,
+      });
+      const cardOf = (id) => body.querySelector(`.ptx-sb-card[data-comment-id="${id}"]`);
+      const early = Array.from({ length: 10 }, (_, i) =>
+        comment(`C${String(i + 1).padStart(3, '0')}`, { body: `Early comment ${i}` }),
+      );
+      const late = comment('C099', {
+        body: 'Late comment',
+        origin: `Main · ${FINDINGS} · line 40`,
+      });
+      const inSupplement = comment('C050', { relPath: SUPP, documents: [SUPP] });
+
+      scenario(
+        '#14: a highlight clicked far down in Document View reveals its card here, scrolled into view and flashing',
+        async () => {
+          await snapshot({ openComments: [...early, late, inSupplement] });
+          body.scrollTop = 0;
+          await send({ type: 'sidebar.reveal', kind: 'comment', id: 'C099' });
+          const card = cardOf('C099');
+          check(card?.textContent.includes('Late comment'), 'wrong card');
+          check(card.classList.contains('active'), 'card not marked active');
+          check(card.classList.contains('ptx-sb-flash'), 'card not flashing');
+          check(inView(card), 'card not scrolled into view');
+        },
+      );
+
+      scenario(
+        "#15: with Document View's document chosen, Accept all / Reject all / Resolve all / Delete all send its listed items",
+        async () => {
+          await snapshot({ openComments: [...early, late, inSupplement] });
+          const select = body.querySelector('select.ptx-sb-doc-filter');
+          select.value = MAIN;
+          select.dispatchEvent(new Event('change'));
+          await wait(20);
+          clearPosted();
+          for (const label of ['Accept all', 'Reject all', 'Resolve all', 'Delete all'])
+            button(body, label).click();
+          const sent = posted('bulk').map((m) => `${m.action}:${m.ids.length}`);
+          check(
+            JSON.stringify(sent) ===
+              JSON.stringify([
+                'acceptSuggestions:3',
+                'rejectSuggestions:3',
+                'resolveComments:11',
+                'deleteComments:11',
+              ]),
+            JSON.stringify(sent),
+          );
+          select.value = '';
+          select.dispatchEvent(new Event('change'));
+          await wait(20);
+        },
+      );
+
+      const todos = [
+        comment('C201', {
+          isTodo: true,
+          done: false,
+          todoType: 'verify',
+          todoLabel: 'Verify',
+          body: 'Check against the log.',
+        }),
+        comment('C203', {
+          author: 'helper-agent',
+          suggestedTodoType: 'evidence',
+          body: 'Which figure?',
+        }),
+        // An agent's older "To-do (verify): …" prefix: the host reads it as a suggestion.
+        comment('C204', {
+          author: 'helper-agent',
+          suggestedTodoType: 'verify',
+          body: 'To-do (verify): was it after or during?',
+        }),
+        comment('C205', { body: 'Nice detail.' }),
+      ];
+      const doneTodo = comment('C202', {
+        status: 'resolved',
+        canReopen: true,
+        isTodo: true,
+        done: true,
+        todoType: 'write',
+        todoLabel: 'Write more',
+        body: 'Done already.',
+      });
+      const showTodos = async () => {
+        await snapshot({
+          openComments: todos,
+          historicalComments: [doneTodo],
+          todoCounts: { open: 1, done: 1 },
+        });
+        body.querySelector('.ptx-sb-filters button[data-filter="todos"]').click();
+        await wait(20);
+      };
+
+      scenario(
+        'todos v5: to-do cards have a checkbox; checking marks done, unchecking a done one reopens it',
+        async () => {
+          await showTodos();
+          clearPosted();
+          const open = cardOf('C201');
+          const box = open?.querySelector('.ptx-sb-todo-check');
+          check(box && !box.checked, 'open to-do card has no unchecked checkbox');
+          check(/To-do · Verify/.test(open.textContent), open?.textContent);
+          box.click();
+          check(posted('comment.resolve').at(-1)?.commentId === 'C201', 'resolve not sent');
+          const filter = body.querySelector('.ptx-sb-filters button[data-filter="todos"]');
+          check(filter.textContent === 'To-dos (1 open · 1 done)', filter.textContent);
+          const doneBox = cardOf('C202')?.querySelector('.ptx-sb-todo-check');
+          check(doneBox?.checked, 'done to-do not listed checked');
+          doneBox.click();
+          check(posted('comment.reopen').at(-1)?.commentId === 'C202', 'reopen not sent');
+        },
+      );
+
+      scenario(
+        'todos v6: Make To-do is highlighted and pre-filled on agent-tagged comments (also the older prefix)',
+        async () => {
+          await snapshot({ openComments: todos });
+          body.querySelector('.ptx-sb-filters button[data-filter="all"]').click();
+          await wait(20);
+          clearPosted();
+          const tagged = cardOf('C203');
+          const make = button(tagged, 'Make To-do');
+          check(make?.classList.contains('primary'), 'tagged Make To-do not highlighted');
+          check(tagged.querySelector('.ptx-sb-todo-type').value === 'evidence', 'not pre-filled');
+          make.click();
+          check(
+            JSON.stringify(posted('comment.makeTodo').at(-1)) ===
+              JSON.stringify({ type: 'comment.makeTodo', commentId: 'C203', todoType: 'evidence' }),
+            JSON.stringify(posted('comment.makeTodo')),
+          );
+          const legacy = cardOf('C204');
+          check(
+            legacy.querySelector('.ptx-sb-todo-type').value === 'verify' &&
+              button(legacy, 'Make To-do').classList.contains('primary'),
+            'older To-do (verify): prefix not treated as tagged',
+          );
+          const plain = button(cardOf('C205'), 'Make To-do');
+          check(plain && !plain.classList.contains('primary'), 'plain comment highlighted');
+          plain.click();
+          const sent = posted('comment.makeTodo').at(-1);
+          check(sent.commentId === 'C205' && sent.todoType === undefined, JSON.stringify(sent));
+          check(!button(cardOf('C201'), 'Make To-do'), 'a to-do offers Make To-do');
+          await snapshot();
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

@@ -3,13 +3,7 @@ import './styles.css';
 import type { Node as PMNode } from 'prosemirror-model';
 import { EditorState, Plugin, PluginKey, TextSelection } from 'prosemirror-state';
 import { DecorationSet, EditorView, type NodeView } from 'prosemirror-view';
-import type {
-  BatchConflict,
-  Comment,
-  LatexProjectIndex,
-  Revision,
-  RevisionBatch,
-} from '@palimtex/core';
+import type { Comment, LatexProjectIndex, Revision } from '@palimtex/core';
 import {
   anchorSpan,
   errorMessage,
@@ -17,13 +11,9 @@ import {
   formatCitationDisplay,
   isActionableComment,
   isActiveRevision,
-  isDoneTodo,
   isProposedRevision,
-  isTodoComment,
   makeOp,
   parseCitationCommand,
-  suggestedTodoTypeOf,
-  todoTypeLabel,
   parseReferenceCommand,
   tokenizeInline,
 } from '@palimtex/core/browser';
@@ -43,7 +33,6 @@ import {
   undo,
 } from './editing.js';
 import { createParameterPicker } from './parameter-picker.js';
-import { type DocSnippetEditor, createDocSnippetEditor } from './snippet-editor.js';
 import {
   createInlineAtomNodeViews,
   renderKatexPrepared,
@@ -52,7 +41,6 @@ import {
 import {
   type ResolvedSelectionRange,
   buildCommentAction,
-  buildRevisionCards,
   resolvePmPosToSourceOffset,
   resolveSelectionToSourceRange,
   resolveSourceRangeToPmRange,
@@ -81,7 +69,7 @@ import type {
 import { palimtexSchema } from './schema.js';
 import { type PreviewCommentRange, buildSuggestionDecorations } from './structural-decorations.js';
 import { SuggestingController } from './suggesting.js';
-import { createTodoToggle, createTodoTypePicker } from './todo-toggle.js';
+import { createTodoToggle } from './todo-toggle.js';
 import {
   applyPendingInsertRange,
   extractTrackedRuns,
@@ -1103,7 +1091,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
   figRow3.append(figInsertBtn, figCancelBtn);
   figureDialog.append(figRow1, figRow2, figRow3);
 
-  // Workspace split: Editor + Cards Rail
+  // The document takes the whole view: its comments and suggestions are listed in the review
+  // sidebar (KF D6), where clicking a highlight or suggestion reveals its card.
   const workspace = document.createElement('div');
   workspace.className = 'palimtex-workspace';
   const editorPane = document.createElement('div');
@@ -1111,10 +1100,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
   const editorHost = document.createElement('div');
   editorHost.className = 'palimtex-editor';
   editorPane.appendChild(editorHost);
-
-  const cardsRail = document.createElement('aside');
-  cardsRail.className = 'palimtex-cards-rail';
-  workspace.append(editorPane, cardsRail);
+  workspace.append(editorPane);
 
   // Floating selection popover
   const popover = document.createElement('div');
@@ -1163,8 +1149,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let currentProj: ProjectionResult = projectLatexToDoc('');
   let currentComments: Comment[] = [];
   let currentRevisions: Revision[] = [];
-  let currentBatches: RevisionBatch[] = [];
-  let currentConflicts: BatchConflict[] = [];
   let currentImageUris: Record<string, string> = {};
   let currentPendingImageUris: Record<string, string> = {};
   /**
@@ -1190,9 +1174,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
   let currentSelection: ResolvedSelectionRange | null = null;
   let activeCommentId: string | null = null;
-  let editingCommentId: string | null = null;
-  let editingRevisionId: string | null = null;
-  let activeSnippetEditor: DocSnippetEditor | null = null;
   let pendingRestoreOffset: number | null = null;
   let pendingRestoreFocus = false;
   let previewCommentRange: PreviewCommentRange | null = null;
@@ -1223,16 +1204,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
     mode: currentMode,
     packages: currentLatexIndex.packages,
   });
-  let cmdTarget:
-    | {
-        kind: 'main';
-      }
-    | {
-        kind: 'snippet';
-        snippetEditor: DocSnippetEditor;
-        snippetView: EditorView;
-      }
-    | null = null;
+  /** The editor a backslash command is being typed in (only the document's own since D6). */
+  let cmdTarget: { kind: 'main' } | null = null;
 
   const getCitationDisplayLabel = (keys: string[], raw: string): string =>
     formatCitationDisplay(keys, raw, currentLatexIndex);
@@ -1244,12 +1217,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
     cmdMenu.style.display = 'none';
     if (activeTarget?.kind === 'main' && viewReady) {
       setCommandCompositionPreedit(view, { active: false, pmFrom: 0, query: '' });
-    } else if (activeTarget?.kind === 'snippet') {
-      setCommandCompositionPreedit(activeTarget.snippetView, {
-        active: false,
-        pmFrom: 0,
-        query: '',
-      });
     }
   };
 
@@ -1284,19 +1251,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
     preservedParams?: Record<string, unknown>,
   ) => {
     cmdMenu.style.display = 'none';
-    if (target.kind === 'main' && viewReady) {
+    if (viewReady) {
       setCommandCompositionPreedit(view, { active: false, pmFrom: 0, query: '' });
-    } else if (target.kind === 'snippet') {
-      setCommandCompositionPreedit(target.snippetView, { active: false, pmFrom: 0, query: '' });
     }
 
     const commitParamOutput = (latex: string, explanation: string) => {
-      if (target.kind === 'snippet') {
-        cmdTarget = null;
-        cmdController.cancel();
-        target.snippetEditor.replaceSpanWithLatex(anchor.pmFrom, anchor.pmTo, latex);
-        return;
-      }
       const reval = cmdController.revalidateAnchor(currentSource, currentBaseSha256);
       cmdTarget = null;
       cmdController.cancel();
@@ -1310,21 +1269,12 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const handleGoBack = (draft?: Record<string, unknown>) => {
       cmdController.goBackToCommands(draft);
       renderCommandMenu(anchorRect, target);
-      if (target.kind === 'main') {
-        setCommandCompositionPreedit(view, {
-          active: true,
-          pmFrom: anchor.pmFrom,
-          query: cmdController.getState().query,
-        });
-        view.focus();
-      } else {
-        setCommandCompositionPreedit(target.snippetView, {
-          active: true,
-          pmFrom: anchor.pmFrom,
-          query: cmdController.getState().query,
-        });
-        target.snippetView.focus();
-      }
+      setCommandCompositionPreedit(view, {
+        active: true,
+        pmFrom: anchor.pmFrom,
+        query: cmdController.getState().query,
+      });
+      view.focus();
     };
 
     if (cmd.paramKind === 'citation') {
@@ -1437,18 +1387,14 @@ export function mountDocumentWebview(container: HTMLElement): void {
     if (confirmed.kind === 'commit_direct') {
       const { command, anchor } = confirmed;
       cancelCommandComposition();
-      const targetView = target.kind === 'snippet' ? target.snippetView : view;
+      const targetView = view;
       if (command.id === 'backslash') {
-        if (target.kind === 'snippet') {
-          target.snippetEditor.replaceSpanWithLatex(anchor.pmFrom, anchor.pmTo, '\\');
-        } else {
-          const reval = locateRebasedOrOriginal(anchor);
-          if (!reval.ok) {
-            showErrorBanner(reval.reason);
-            return;
-          }
-          commitSourceRangeCommand(reval.from, reval.to, '\\', 'Insert backslash');
+        const reval = locateRebasedOrOriginal(anchor);
+        if (!reval.ok) {
+          showErrorBanner(reval.reason);
+          return;
         }
+        commitSourceRangeCommand(reval.from, reval.to, '\\', 'Insert backslash');
         return;
       }
       if (command.id === 'textbf') toggleBoldCommand(targetView.state, targetView.dispatch);
@@ -1556,7 +1502,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const state = cmdController.getState();
     if (state.stage !== 'composing' || !state.anchor) return;
     const target = cmdTarget;
-    const targetView = target.kind === 'snippet' ? target.snippetView : view;
+    const targetView = view;
     const coords = targetView.coordsAtPos(state.anchor.pmFrom);
     const anchorRect = {
       left: coords.left,
@@ -1720,9 +1666,14 @@ export function mountDocumentWebview(container: HTMLElement): void {
       const targetRev = currentRevisions.find((r) => r.revisionId === pendingRevId);
       const targetOp = targetRev?.sourceOps.length === 1 ? targetRev.sourceOps[0] : undefined;
       if (targetRev && targetOp && targetOp.replacement.includes(raw)) {
+        // Raw LaTeX: the suggestion's Edit box on its card in the review sidebar.
         const openPendingFallback = () => {
-          editingRevisionId = targetRev.revisionId;
-          refreshCardsRail();
+          vscode?.postMessage({
+            type: 'sidebar.revealCard',
+            kind: 'revision',
+            id: targetRev.revisionId,
+            edit: true,
+          });
         };
         const commitPendingAtomReplacement = (newLatex: string) => {
           const nextReplacement = targetOp.replacement.replace(raw, newLatex);
@@ -2127,757 +2078,36 @@ export function mountDocumentWebview(container: HTMLElement): void {
       });
   };
 
+  /**
+   * Outline parts of the text for a moment, with boxes drawn over it: a class added to the
+   * editor's own nodes would make ProseMirror redraw them (it watches their attributes).
+   */
+  const flashInText = (elements: readonly HTMLElement[]) => {
+    const pane = editorPane.getBoundingClientRect();
+    const boxes = elements
+      .flatMap((el) => [...el.getClientRects()])
+      .filter((r) => r.width > 0 && r.height > 0)
+      .map((r) => {
+        const box = document.createElement('div');
+        box.className = 'palimtex-focus-box';
+        box.style.left = `${r.left - pane.left + editorPane.scrollLeft - 2}px`;
+        box.style.top = `${r.top - pane.top + editorPane.scrollTop - 2}px`;
+        box.style.width = `${r.width + 4}px`;
+        box.style.height = `${r.height + 4}px`;
+        editorPane.appendChild(box);
+        return box;
+      });
+    setTimeout(() => boxes.forEach((box) => box.remove()), 1500);
+  };
+
   const focusRevisionInEditor = (revisionId: string) => {
-    const matches = editorHost.querySelectorAll<HTMLElement>(
-      `[data-revision-id="${CSS.escape(revisionId)}"]`,
-    );
+    const matches = [
+      ...editorHost.querySelectorAll<HTMLElement>(`[data-revision-id="${CSS.escape(revisionId)}"]`),
+    ];
     const first = matches[0];
     if (!first) return;
     first.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    matches.forEach((node) => {
-      node.classList.add('palimtex-rev-focus');
-      setTimeout(() => node.classList.remove('palimtex-rev-focus'), 1500);
-    });
-  };
-
-  /** Rail section title with optional one-click actions over everything listed below it. */
-  const railHeader = (
-    label: string,
-    actions: Array<{ label: string; title: string; run: () => void }>,
-  ): HTMLElement => {
-    const head = document.createElement('div');
-    head.className = 'palimtex-rail-head';
-    const title = document.createElement('div');
-    title.className = 'palimtex-rail-title';
-    title.textContent = label;
-    head.appendChild(title);
-    if (actions.length > 0) {
-      const group = document.createElement('div');
-      group.className = 'palimtex-rail-head-actions';
-      for (const action of actions) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.textContent = action.label;
-        btn.title = action.title;
-        btn.addEventListener('click', action.run);
-        group.appendChild(btn);
-      }
-      head.appendChild(group);
-    }
-    return head;
-  };
-
-  /** Bring the active comment card into view and flash it (after clicking its highlight). */
-  const revealActiveCommentCard = () => {
-    const el = cardsRail.querySelector<HTMLElement>('.palimtex-card-active');
-    if (!el) return;
-    el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    el.classList.add('palimtex-card-flash');
-    setTimeout(() => el.classList.remove('palimtex-card-flash'), 1200);
-  };
-
-  const refreshCardsRail = () => {
-    if (activeSnippetEditor) {
-      activeSnippetEditor.destroy();
-      activeSnippetEditor = null;
-    }
-    cardsRail.innerHTML = '';
-    const cards = buildRevisionCards(
-      currentRevisions,
-      currentBatches,
-      currentConflicts,
-      currentRelPath || undefined,
-    );
-    const revisionIds = cards.flatMap((card) => card.revisionIds);
-    cardsRail.appendChild(
-      railHeader(
-        `Revisions (${currentViewMode === 'redline' ? 'Redline' : 'Clean Proposed'})`,
-        revisionIds.length === 0
-          ? []
-          : [
-              {
-                label: 'Accept all',
-                title: 'Accept every suggestion listed for this file (asks first)',
-                run: () =>
-                  vscode?.postMessage({
-                    type: 'review.bulk',
-                    action: 'acceptSuggestions',
-                    ids: revisionIds,
-                  }),
-              },
-              {
-                label: 'Reject all',
-                title:
-                  'Reject every suggestion listed here, with the rest of their batches (other files too); asks first',
-                run: () =>
-                  vscode?.postMessage({
-                    type: 'review.bulk',
-                    action: 'rejectSuggestions',
-                    ids: revisionIds,
-                  }),
-              },
-            ],
-      ),
-    );
-
-    if (cards.length === 0) {
-      const empty = document.createElement('div');
-      empty.style.opacity = '0.7';
-      empty.textContent = 'No active suggestions for this file.';
-      cardsRail.appendChild(empty);
-    }
-
-    for (const card of cards) {
-      const el = document.createElement('div');
-      el.className = `palimtex-card${card.status === 'conflicting' ? ' palimtex-card-conflict' : ''}`;
-
-      const head = document.createElement('div');
-      head.className = 'palimtex-card-head';
-      const title = document.createElement('strong');
-      title.textContent = card.revisionIds.join(', ');
-      const pill = document.createElement('span');
-      pill.className = 'palimtex-pill';
-      pill.textContent = card.provenance.agentName
-        ? `${card.origin} · ${card.provenance.agentName}`
-        : `${card.origin} · ${card.provenance.author}`;
-      head.append(title, pill);
-      el.appendChild(head);
-
-      const batchLine = document.createElement('div');
-      batchLine.style.fontSize = '11px';
-      batchLine.style.opacity = '0.8';
-      batchLine.textContent = `${card.batchId}: ${card.batchName}`;
-      el.appendChild(batchLine);
-
-      if (card.explanation) {
-        const exp = document.createElement('div');
-        exp.textContent = card.explanation;
-        el.appendChild(exp);
-      }
-
-      const diffBox = document.createElement('div');
-      diffBox.className = 'palimtex-card-diff';
-      let hasDiff = false;
-      for (const rev of card.revisions) {
-        for (const op of rev.sourceOps) {
-          if (op.expectedOriginal) {
-            const delSpan = document.createElement('span');
-            delSpan.className = 'palimtex-diff-del';
-            delSpan.textContent = `- ${op.expectedOriginal}`;
-            diffBox.appendChild(delSpan);
-            hasDiff = true;
-          }
-          if (op.replacement) {
-            const insSpan = document.createElement('span');
-            insSpan.className = 'palimtex-diff-ins';
-            insSpan.textContent = `+ ${op.replacement}`;
-            diffBox.appendChild(insSpan);
-            hasDiff = true;
-          }
-        }
-      }
-      if (hasDiff) {
-        el.appendChild(diffBox);
-      }
-
-      el.style.cursor = 'pointer';
-      el.addEventListener('click', (e) => {
-        if ((e.target as HTMLElement).closest('button')) return;
-        const targetId = card.revisionIds[0];
-        if (targetId) focusRevisionInEditor(targetId);
-      });
-
-      if (card.citedHistoryIds.length > 0) {
-        const cited = document.createElement('div');
-        cited.style.fontSize = '11px';
-        cited.style.opacity = '0.85';
-        cited.textContent = `Cited history: ${card.citedHistoryIds.join(', ')}`;
-        el.appendChild(cited);
-      }
-
-      if (card.conflictReasons.length > 0) {
-        const warn = document.createElement('div');
-        warn.style.color = '#f59e0b';
-        warn.style.fontSize = '11px';
-        warn.textContent = `Conflict: ${card.conflictReasons.join('; ')}`;
-        el.appendChild(warn);
-      }
-
-      const actions = document.createElement('div');
-      actions.className = 'palimtex-card-actions';
-
-      const disableCardButtons = () => {
-        actions.querySelectorAll('button').forEach((btn) => {
-          btn.disabled = true;
-        });
-      };
-
-      if (card.canAcceptSingle) {
-        const acc = document.createElement('button');
-        acc.type = 'button';
-        acc.className = 'primary';
-        acc.textContent = 'Accept';
-        acc.addEventListener('click', () => {
-          disableCardButtons();
-          flushSuggestingNow();
-          vscode?.postMessage({ type: 'revision.accept', revisionIds: card.revisionIds });
-        });
-        actions.appendChild(acc);
-      } else if (card.canAcceptGroup) {
-        const accGrp = document.createElement('button');
-        accGrp.type = 'button';
-        accGrp.className = 'primary';
-        accGrp.textContent = `Accept Group (${card.revisionIds.length})`;
-        accGrp.addEventListener('click', () => {
-          disableCardButtons();
-          flushSuggestingNow();
-          vscode?.postMessage({ type: 'revision.accept', revisionIds: card.revisionIds });
-        });
-        actions.appendChild(accGrp);
-      }
-
-      if (card.canAcceptBatch) {
-        const accBatch = document.createElement('button');
-        accBatch.type = 'button';
-        accBatch.textContent = `Accept Batch (${card.batchPendingRevisionIds.length})`;
-        accBatch.addEventListener('click', () => {
-          disableCardButtons();
-          flushSuggestingNow();
-          vscode?.postMessage({ type: 'batch.accept', batchId: card.batchId });
-        });
-        actions.appendChild(accBatch);
-      }
-
-      const rej = document.createElement('button');
-      rej.type = 'button';
-      rej.textContent = card.canAcceptGroup ? 'Reject Group' : 'Reject';
-      rej.addEventListener('click', () => {
-        if (suggestFlushTimer) {
-          clearTimeout(suggestFlushTimer);
-          suggestFlushTimer = null;
-        }
-        disableCardButtons();
-        for (const revId of card.revisionIds) {
-          vscode?.postMessage({ type: 'revision.reject', revisionId: revId });
-        }
-      });
-      actions.appendChild(rej);
-
-      if (card.revisionIds.some((id) => id.startsWith('DRAFT-'))) {
-        disableCardButtons();
-      }
-
-      const singleRev = card.revisions.length === 1 ? card.revisions[0]! : null;
-      const singleOp =
-        singleRev && singleRev.sourceOps.length === 1 ? singleRev.sourceOps[0]! : null;
-      const isEditablePending = Boolean(
-        singleRev && singleOp && !singleRev.revisionId.startsWith('DRAFT-'),
-      );
-
-      if (isEditablePending && singleRev) {
-        const editRevBtn = document.createElement('button');
-        editRevBtn.type = 'button';
-        editRevBtn.textContent = editingRevisionId === singleRev.revisionId ? 'Close Edit' : 'Edit';
-        editRevBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          editingRevisionId =
-            editingRevisionId === singleRev.revisionId ? null : singleRev.revisionId;
-          refreshCardsRail();
-        });
-        actions.appendChild(editRevBtn);
-      }
-
-      el.appendChild(actions);
-
-      if (
-        isEditablePending &&
-        singleRev &&
-        singleOp &&
-        editingRevisionId === singleRev.revisionId
-      ) {
-        const panel = document.createElement('div');
-        panel.className = 'palimtex-rev-edit-panel';
-        panel.addEventListener('click', (e) => e.stopPropagation());
-
-        const panelHead = document.createElement('div');
-        panelHead.className = 'palimtex-card-head';
-        const panelTitle = document.createElement('strong');
-        panelTitle.textContent = `Amend ${singleRev.revisionId}`;
-        const modeToggleBtn = document.createElement('button');
-        modeToggleBtn.type = 'button';
-        modeToggleBtn.textContent = 'Raw LaTeX';
-        panelHead.append(panelTitle, modeToggleBtn);
-
-        const editorWrap = document.createElement('div');
-        const expInput = document.createElement('input');
-        expInput.type = 'text';
-        expInput.className = 'palimtex-picker-input';
-        expInput.placeholder = 'Amendment explanation...';
-        expInput.value = singleRev.explanation;
-
-        const saveBtn = document.createElement('button');
-        saveBtn.type = 'button';
-        saveBtn.className = 'primary';
-        saveBtn.textContent = 'Save Amendment';
-        saveBtn.disabled = true;
-
-        const cancelEditBtn = document.createElement('button');
-        cancelEditBtn.type = 'button';
-        cancelEditBtn.textContent = 'Cancel';
-
-        const revEditorRef: { current: DocSnippetEditor | null } = { current: null };
-
-        const revCmdPlugin = createCommandCompositionPlugin({
-          getMode: () => 'suggesting',
-          isImeComposing: () => false,
-          isActive: () =>
-            cmdTarget?.kind === 'snippet' &&
-            cmdTarget.snippetEditor === revEditorRef.current &&
-            cmdController.getState().stage === 'composing',
-          onTrigger: ({ view: snippetView, from, to }) => {
-            if (!revEditorRef.current) return;
-            parameterPicker.close();
-            const snap = buildCompositionSnapshot(
-              snippetView,
-              from,
-              to,
-              null,
-              revEditorRef.current.getValue().latex,
-              singleOp.relPath,
-              '',
-            );
-            cmdController.updateContext({
-              mode: 'suggesting',
-              packages: currentLatexIndex.packages,
-              allowBlockCommands: false,
-            });
-            cmdTarget = { kind: 'snippet', snippetEditor: revEditorRef.current, snippetView };
-            cmdController.start(snap);
-            setCommandCompositionPreedit(snippetView, { active: true, pmFrom: from, query: '' });
-            const coords = snippetView.coordsAtPos(from);
-            renderCommandMenu(
-              { left: coords.left, right: coords.right, top: coords.top, bottom: coords.bottom },
-              cmdTarget,
-            );
-            vscode?.postMessage({ type: 'latex.requestIndex' });
-          },
-          onKeyCommand: handleCommandKeyEvent,
-        });
-
-        const handleRevisionAtomActivate = (
-          node: PMNode,
-          dom: HTMLElement,
-          getPos: () => number | undefined,
-        ) => {
-          const ed = revEditorRef.current;
-          if (!ed) return;
-          const atomPos = getPos();
-          if (atomPos === undefined) return;
-          const raw = String(node.attrs.raw ?? '');
-          const rect = dom.getBoundingClientRect();
-          if (node.type.name === 'citation_chip') {
-            const parsed = parseCitationCommand(raw);
-            if (!parsed) {
-              if (ed.getMode() === 'doc') {
-                const res = ed.toggleMode();
-                modeToggleBtn.textContent = res.mode === 'doc' ? 'Raw LaTeX' : 'Doc View';
-              }
-              return;
-            }
-            parameterPicker.open(
-              {
-                kind: 'citation',
-                title: `Edit Citation in ${singleRev.revisionId}`,
-                command: parsed.command,
-                starred: parsed.starred,
-                keys: parsed.keys,
-                prenote: parsed.prenote,
-                postnote: parsed.postnote,
-                rawLatex: raw,
-                confirmLabel: 'Apply to Proposal',
-                allowRawFallback: true,
-                index: currentLatexIndex,
-                onConfirm: ({ latex }) => {
-                  ed.replaceSpanWithLatex(atomPos, atomPos + node.nodeSize, latex);
-                },
-                onRawFallback: () => {
-                  if (ed.getMode() === 'doc') {
-                    const res = ed.toggleMode();
-                    modeToggleBtn.textContent = res.mode === 'doc' ? 'Raw LaTeX' : 'Doc View';
-                  }
-                },
-              },
-              rect,
-            );
-            return;
-          }
-          if (node.type.name === 'ref_chip') {
-            const parsed = parseReferenceCommand(raw);
-            if (!parsed) {
-              if (ed.getMode() === 'doc') {
-                const res = ed.toggleMode();
-                modeToggleBtn.textContent = res.mode === 'doc' ? 'Raw LaTeX' : 'Doc View';
-              }
-              return;
-            }
-            parameterPicker.open(
-              {
-                kind: 'reference',
-                title: `Edit Reference in ${singleRev.revisionId}`,
-                command: parsed.command,
-                target: parsed.target,
-                rawLatex: raw,
-                confirmLabel: 'Apply to Proposal',
-                allowRawFallback: true,
-                index: currentLatexIndex,
-                onConfirm: ({ latex }) => {
-                  ed.replaceSpanWithLatex(atomPos, atomPos + node.nodeSize, latex);
-                },
-                onRawFallback: () => {
-                  if (ed.getMode() === 'doc') {
-                    const res = ed.toggleMode();
-                    modeToggleBtn.textContent = res.mode === 'doc' ? 'Raw LaTeX' : 'Doc View';
-                  }
-                },
-              },
-              rect,
-            );
-          }
-        };
-
-        const submitAmendment = () => {
-          const ed = revEditorRef.current;
-          if (!ed) return;
-          const { latex, changed } = ed.getValue();
-          const expChanged = expInput.value.trim() !== singleRev.explanation.trim();
-          if (!changed && !expChanged) return;
-          const amendedOp = {
-            ...singleOp,
-            replacement: latex,
-          };
-          editingRevisionId = null;
-          vscode?.postMessage({
-            type: 'revision.amend',
-            revisionId: singleRev.revisionId,
-            sourceOps: [amendedOp],
-            explanation: expInput.value.trim() || singleRev.explanation,
-            reason: 'Amended pending proposal in Document View',
-          });
-        };
-
-        const snippetEditor = createDocSnippetEditor(editorWrap, {
-          extraPlugins: [revCmdPlugin],
-          getCitationLabel: getCitationDisplayLabel,
-          onAtomActivate: handleRevisionAtomActivate,
-          onChange: (_nextLatex, changed) => {
-            saveBtn.disabled = !changed && expInput.value.trim() === singleRev.explanation.trim();
-          },
-          onSubmit: submitAmendment,
-        });
-        revEditorRef.current = snippetEditor;
-        activeSnippetEditor = snippetEditor;
-        const loadState = snippetEditor.load(singleOp.replacement, singleOp.relPath);
-        modeToggleBtn.style.display = loadState.canUseDoc ? 'inline-block' : 'none';
-        modeToggleBtn.textContent = loadState.mode === 'doc' ? 'Raw LaTeX' : 'Doc View';
-
-        modeToggleBtn.addEventListener('click', () => {
-          const next = snippetEditor.toggleMode();
-          if (!next.canUseDoc) {
-            modeToggleBtn.style.display = 'none';
-            return;
-          }
-          modeToggleBtn.textContent = next.mode === 'doc' ? 'Raw LaTeX' : 'Doc View';
-          snippetEditor.focus();
-        });
-        expInput.addEventListener('input', () => {
-          const { changed } = snippetEditor.getValue();
-          saveBtn.disabled = !changed && expInput.value.trim() === singleRev.explanation.trim();
-        });
-        saveBtn.addEventListener('click', submitAmendment);
-        cancelEditBtn.addEventListener('click', () => {
-          editingRevisionId = null;
-          refreshCardsRail();
-        });
-
-        const editBtnRow = document.createElement('div');
-        editBtnRow.className = 'palimtex-card-actions';
-        editBtnRow.append(cancelEditBtn, saveBtn);
-        panel.append(panelHead, editorWrap, expInput, editBtnRow);
-        el.appendChild(panel);
-      }
-
-      cardsRail.appendChild(el);
-    }
-
-    const includedRelPaths = new Set(Object.values(currentInputContents).map((v) => v.relPath));
-    const inThisFile = (c: Comment) => {
-      const cRelPath = anchorSpan(c.anchor).relPath;
-      return (
-        !currentRelPath ||
-        cRelPath === currentRelPath ||
-        (cRelPath ? includedRelPaths.has(cRelPath) : false)
-      );
-    };
-    const fileComments = currentComments.filter((c) => inThisFile(c) && isActionableComment(c));
-    const commentIds = fileComments.map((c) => c.commentId);
-    cardsRail.appendChild(
-      railHeader(
-        `Open Comments (${fileComments.length})`,
-        commentIds.length === 0
-          ? []
-          : [
-              {
-                label: 'Resolve all',
-                title: 'Resolve every open comment listed for this file',
-                run: () =>
-                  vscode?.postMessage({
-                    type: 'review.bulk',
-                    action: 'resolveComments',
-                    ids: commentIds,
-                  }),
-              },
-              {
-                label: 'Delete all',
-                title: 'Delete every comment listed for this file (asks first)',
-                run: () =>
-                  vscode?.postMessage({
-                    type: 'review.bulk',
-                    action: 'deleteComments',
-                    ids: commentIds,
-                  }),
-              },
-            ],
-      ),
-    );
-
-    for (const cmt of fileComments) {
-      const el = document.createElement('div');
-      el.className = `palimtex-card${cmt.commentId === activeCommentId ? ' palimtex-card-active' : ''}`;
-      el.style.cursor = 'pointer';
-      el.title = 'Click to highlight & show drag handles · Double-click to edit';
-
-      const head = document.createElement('div');
-      head.className = 'palimtex-card-head';
-      const strongId = document.createElement('strong');
-      strongId.textContent = cmt.commentId;
-      const authorPill = document.createElement('span');
-      authorPill.className = 'palimtex-pill';
-      const cSpan = anchorSpan(cmt.anchor);
-      const cRelPath = cSpan.relPath;
-      const fileTag =
-        cRelPath && cRelPath !== currentRelPath ? ` · ${cRelPath.split('/').pop()}` : '';
-      const isTodo = isTodoComment(cmt);
-      authorPill.textContent = isTodo
-        ? `To-do · ${todoTypeLabel(cmt.todoType)} · ${cmt.author.name}${fileTag}`
-        : `${cmt.author.kind} · ${cmt.author.name} (${cmt.status})${fileTag}`;
-      if (isTodo) {
-        el.classList.add('palimtex-card-todo');
-        head.appendChild(todoCheckbox(cmt));
-      }
-      const delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = 'palimtex-card-close-btn';
-      delBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.2h11"/><path d="M6 4.2V2.7c0-.4.3-.7.7-.7h2.6c.4 0 .7.3.7.7v1.5"/><path d="M3.8 4.2l.7 8.4c0 .5.4.9.9.9h5.2c.5 0 .9-.4.9-.9l.7-8.4"/><path d="M6.5 6.8v4.3"/><path d="M9.5 6.8v4.3"/></svg>`;
-      delBtn.setAttribute('aria-label', 'Delete comment');
-      delBtn.title = 'Delete comment';
-      delBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (activeCommentId === cmt.commentId) activeCommentId = null;
-        if (editingCommentId === cmt.commentId) editingCommentId = null;
-        vscode?.postMessage({ type: 'comment.delete', commentId: cmt.commentId });
-      });
-      head.append(strongId, authorPill, delBtn);
-      el.appendChild(head);
-
-      const quote = cmt.anchor.historical.quote;
-      if (quote) {
-        const quoteEl = document.createElement('div');
-        quoteEl.style.fontSize = '11px';
-        quoteEl.style.opacity = '0.78';
-        quoteEl.style.fontStyle = 'italic';
-        quoteEl.textContent = `"${quote.slice(0, 120)}${quote.length > 120 ? '...' : ''}"`;
-        el.appendChild(quoteEl);
-      }
-
-      if (editingCommentId === cmt.commentId) {
-        const editBox = document.createElement('textarea');
-        editBox.className = 'palimtex-comment-edit-box';
-        editBox.value = cmt.body;
-
-        const editActions = document.createElement('div');
-        editActions.className = 'palimtex-card-actions';
-
-        const saveBtn = document.createElement('button');
-        saveBtn.type = 'button';
-        saveBtn.className = 'primary';
-        saveBtn.textContent = 'Save';
-        const dictateEditBtn = document.createElement('button');
-        dictateEditBtn.type = 'button';
-        dictateEditBtn.textContent = '🎙 Dictate';
-        dictateEditBtn.title = 'Start OS Dictation';
-        const cancelBtn = document.createElement('button');
-        cancelBtn.type = 'button';
-        cancelBtn.textContent = 'Cancel';
-
-        const commitEdit = () => {
-          const nextBody = editBox.value.trim();
-          if (!nextBody) return;
-          editingCommentId = null;
-          vscode?.postMessage({
-            type: 'comment.edit',
-            commentId: cmt.commentId,
-            body: nextBody,
-          });
-        };
-
-        saveBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          commitEdit();
-        });
-        wireDictateButton(dictateEditBtn, editBox);
-        cancelBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          editingCommentId = null;
-          refreshCardsRail();
-        });
-        editBox.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape') {
-            e.stopPropagation();
-            editingCommentId = null;
-            refreshCardsRail();
-          } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-            e.preventDefault();
-            commitEdit();
-          }
-        });
-        editActions.append(saveBtn, dictateEditBtn, cancelBtn);
-        el.append(editBox, editActions);
-        requestAnimationFrame(() => editBox.focus());
-      } else {
-        const body = document.createElement('div');
-        body.textContent = cmt.body;
-        el.appendChild(body);
-        if (!isTodo) el.appendChild(makeTodoRow(cmt));
-      }
-
-      el.addEventListener('click', (e) => {
-        if ((e.target as HTMLElement).closest('button, textarea, input, select')) return;
-        activeCommentId = cmt.commentId;
-        view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
-        refreshTableCommentHighlights();
-        refreshCardsRail();
-        const match =
-          editorHost.querySelector<HTMLElement>(
-            `[data-comment-id="${CSS.escape(cmt.commentId)}"]`,
-          ) ??
-          editorHost.querySelector<HTMLElement>(
-            '.palimtex-table-cell-commented-active, .palimtex-math-block-commented-active',
-          );
-        if (match) {
-          match.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          match.classList.add('palimtex-rev-focus');
-          setTimeout(() => match.classList.remove('palimtex-rev-focus'), 1500);
-        }
-      });
-
-      el.addEventListener('dblclick', (e) => {
-        if ((e.target as HTMLElement).closest('button, textarea, input, select')) return;
-        e.stopPropagation();
-        activeCommentId = cmt.commentId;
-        editingCommentId = cmt.commentId;
-        view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
-        refreshCardsRail();
-      });
-
-      if (cRelPath && cSpan.from !== undefined) {
-        const cardFoot = document.createElement('div');
-        cardFoot.className = 'palimtex-card-actions';
-        const pdfLocBtn = document.createElement('button');
-        pdfLocBtn.type = 'button';
-        pdfLocBtn.textContent = 'Show in PDF';
-        pdfLocBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          vscode?.postMessage({
-            type: 'pdf.showAtOffset',
-            relPath: cRelPath,
-            offset: cSpan.from ?? 0,
-            commentId: cmt.commentId,
-          });
-        });
-        cardFoot.appendChild(pdfLocBtn);
-        el.appendChild(cardFoot);
-      }
-
-      cardsRail.appendChild(el);
-    }
-
-    // Done to-dos stay listed, checked, so they can be reopened.
-    const doneTodos = currentComments.filter((c) => inThisFile(c) && isDoneTodo(c));
-    if (doneTodos.length > 0) {
-      cardsRail.appendChild(railHeader(`Done To-dos (${doneTodos.length})`, []));
-      for (const todo of doneTodos) {
-        const el = document.createElement('div');
-        el.className = 'palimtex-card palimtex-card-todo palimtex-card-todo-done';
-        const head = document.createElement('div');
-        head.className = 'palimtex-card-head';
-        const strongId = document.createElement('strong');
-        strongId.textContent = todo.commentId;
-        const pill = document.createElement('span');
-        pill.className = 'palimtex-pill';
-        pill.textContent = `To-do · ${todoTypeLabel(todo.todoType)} · done`;
-        head.append(todoCheckbox(todo), strongId, pill);
-        const body = document.createElement('div');
-        body.textContent = todo.body;
-        el.append(head, body);
-        cardsRail.appendChild(el);
-      }
-    }
-  };
-
-  /** A to-do's checkbox: checking marks it done, unchecking reopens it. */
-  const todoCheckbox = (cmt: Comment): HTMLInputElement => {
-    const box = document.createElement('input');
-    box.type = 'checkbox';
-    box.className = 'palimtex-todo-check';
-    box.checked = isDoneTodo(cmt);
-    box.title = box.checked ? 'Done: uncheck to reopen' : 'Mark done';
-    box.setAttribute('aria-label', box.title);
-    box.addEventListener('click', (e) => e.stopPropagation());
-    box.addEventListener('change', () => {
-      vscode?.postMessage({
-        type: box.checked ? 'comment.resolve' : 'comment.reopen',
-        commentId: cmt.commentId,
-      });
-    });
-    return box;
-  };
-
-  /** Make To-do on a comment card; highlighted and pre-filled when an agent suggested one. */
-  const makeTodoRow = (cmt: Comment): HTMLElement => {
-    const suggested = suggestedTodoTypeOf(cmt);
-    const row = document.createElement('div');
-    row.className = `palimtex-card-actions palimtex-make-todo${suggested ? ' suggested' : ''}`;
-    const picker = createTodoTypePicker('palimtex-make-todo-picker');
-    picker.setType(suggested);
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.textContent = 'Make To-do';
-    btn.title = suggested
-      ? `${cmt.author.name} suggests a to-do: ${todoTypeLabel(suggested)}`
-      : 'Turn this comment into a to-do';
-    if (suggested) btn.className = 'primary';
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (picker.missingWords()) return;
-      const todoType = picker.type();
-      vscode?.postMessage({
-        type: 'comment.makeTodo',
-        commentId: cmt.commentId,
-        ...(todoType ? { todoType } : {}),
-      });
-    });
-    row.append(picker.element, btn);
-    return row;
+    flashInText(matches);
   };
 
   const hidePopover = () => {
@@ -3282,16 +2512,26 @@ export function mountDocumentWebview(container: HTMLElement): void {
     view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
   });
 
+  // A highlight or suggestion clicked in the text: its card is shown in the review sidebar
+  // (opened if closed, the focus staying here), as a PDF View pin does (KF D5, D6).
   editorHost.addEventListener('click', (e: MouseEvent) => {
-    if ((e.target as HTMLElement).closest('.palimtex-comment-handle')) return;
-    const hl = (e.target as HTMLElement).closest<HTMLElement>('.palimtex-comment-highlight');
+    const target = e.target as HTMLElement;
+    if (target.closest('.palimtex-comment-handle')) return;
+    const hl = target.closest<HTMLElement>('.palimtex-comment-highlight');
     const clickedId = hl?.dataset.commentId ?? null;
     if (clickedId !== activeCommentId) {
       activeCommentId = clickedId;
       view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
-      refreshCardsRail();
+      refreshTableCommentHighlights();
     }
-    if (clickedId) revealActiveCommentCard();
+    if (clickedId) {
+      vscode?.postMessage({ type: 'sidebar.revealCard', kind: 'comment', id: clickedId });
+      return;
+    }
+    const revisionId = target.closest<HTMLElement>('[data-revision-id]')?.dataset.revisionId;
+    if (revisionId && !revisionId.startsWith('DRAFT-')) {
+      vscode?.postMessage({ type: 'sidebar.revealCard', kind: 'revision', id: revisionId });
+    }
   });
 
   window.addEventListener('pointermove', (e: PointerEvent) => {
@@ -3409,7 +2649,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
     suggestingController?.setViewMode(currentViewMode);
     vscode?.postMessage({ type: 'viewMode.changed', viewMode: currentViewMode });
     view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
-    refreshCardsRail();
   });
 
   fileSelect.addEventListener('change', () => {
@@ -3562,8 +2801,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentViewMode = msg.viewMode;
         currentComments = msg.comments;
         currentRevisions = msg.revisions;
-        currentBatches = msg.batches;
-        currentConflicts = msg.conflicts;
         setImageMaps(msg.imageUris ?? {}, msg.pendingImageUris ?? {});
         currentInputContents = msg.inputContents ?? {};
         if (msg.latexIndex) {
@@ -3608,25 +2845,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
         rebuildEditorView(restoreOffset);
         if (restoreFocus) view.focus();
         hidePopover();
-        refreshCardsRail();
       } else if (msg.type === 'state.update') {
         currentComments = msg.comments;
         currentRevisions = msg.revisions;
         setImageMaps(msg.imageUris, msg.pendingImageUris);
-        currentBatches = msg.batches;
-        currentConflicts = msg.conflicts;
         if (msg.latexIndex) {
           currentLatexIndex = msg.latexIndex;
           cmdController.updateContext({ packages: currentLatexIndex.packages });
           parameterPicker.updateIndex(currentLatexIndex);
         }
-        if (
-          editingRevisionId &&
-          !currentRevisions.some((r) => r.revisionId === editingRevisionId && isActiveRevision(r))
-        ) {
-          editingRevisionId = null;
-        }
-
         const activeRelPathIds = getActiveRelPathRevIds();
 
         if (inFlightSuggestSync) {
@@ -3703,7 +2930,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
         view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
         refreshTableCommentHighlights();
-        refreshCardsRail();
       } else if (msg.type === 'latex.index') {
         currentLatexIndex = msg.index;
         cmdController.updateContext({ packages: msg.index.packages });
@@ -3727,7 +2953,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
           currentViewMode === 'redline' ? 'View: Redline' : 'View: Clean Proposed';
         syncViewModeClass();
         view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
-        refreshCardsRail();
       } else if (msg.type === 'images.listed') {
         figImgSelect.innerHTML = '<option value="">-- Choose project image --</option>';
         for (const img of msg.images) {
@@ -3766,7 +2991,6 @@ export function mountDocumentWebview(container: HTMLElement): void {
           activeCommentId = msg.commentId;
           view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
           refreshTableCommentHighlights();
-          refreshCardsRail();
         }
         if (msg.from !== undefined && currentProj) {
           const toOffset = msg.to ?? msg.from + 1;
@@ -3791,10 +3015,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
           );
           if (match) {
             match.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            match.classList.add('palimtex-rev-focus');
-            setTimeout(() => match.classList.remove('palimtex-rev-focus'), 1500);
+            flashInText([match]);
           }
         }
+        // A suggestion card clicked in the sidebar: outline its marks in the text.
+        if (msg.revisionId) focusRevisionInEditor(msg.revisionId);
       }
     } catch (err) {
       showErrorBanner(err);

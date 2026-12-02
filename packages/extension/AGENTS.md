@@ -11,7 +11,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 ## What is where
 - `package.json`: manifest: activation events, custom editors, sidebar view, commands, keybindings, menus (the `palimtex.addTodo` submenu in both views' right-click menus), settings
 - `tsconfig.json`: composite build of src into dist; references core, webview-doc, webview-pdf
-- `scripts/bundle.mjs`: esbuild bundles of the host (CJS, vscode external) and the doc, pdf, sidebar and settings webviews; copies the PDF.js worker; lists every shipped file in dist/bundle-manifest.json
+- `scripts/bundle.mjs`: esbuild bundles of the host (CJS, vscode external) and the doc, pdf, sidebar and settings webviews (KaTeX fonts inlined in the first three); copies the PDF.js worker; lists every shipped file in dist/bundle-manifest.json
 - `scripts/package-vsix.mjs`: stages the files named in dist/bundle-manifest.json plus the icon and runs vsce to make palimtex.vsix
 - `media/palimtex-icon.svg`: activity-bar icon for the PalimTeX Review container
 
