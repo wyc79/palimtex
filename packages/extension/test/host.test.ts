@@ -491,7 +491,7 @@ describe('extension host pure core helpers (T2.1)', () => {
 
   it('both views offer Add To-do ▸ Verify / Add evidence / Write more / Custom… and PalimTeX Settings… on right-click, and the palette has them', () => {
     const pkgPath = fileURLToPath(new URL('../package.json', import.meta.url));
-    type MenuItem = { command?: string; submenu?: string; when?: string };
+    type MenuItem = { command?: string; submenu?: string; when?: string; group?: string };
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
       contributes: {
         commands: Array<{ command: string; title: string; category?: string }>;
@@ -511,12 +511,19 @@ describe('extension host pure core helpers (T2.1)', () => {
       ['Write more', 'PalimTeX: Add To-do: Write more'],
       ['Custom…', 'PalimTeX: Add To-do: Custom…'],
     ]);
-    // PDF View is also the panel Render PDF opens (palimtex.pdfPanel).
+    // PDF View is also the panel Render PDF opens (palimtex.pdfPanel). An item shows in a view
+    // when one of its `when` alternatives names that view (Add To-do ▸ names all three, D12).
+    const showsIn = (m: MenuItem, view: string) =>
+      (m.when ?? '').split('||').some((clause) => clause.trim() === `webviewId == '${view}'`);
     for (const view of ['palimtex.documentView', 'palimtex.pdfView', 'palimtex.pdfPanel']) {
-      const items = menus['webview/context']!.filter((m) => m.when === `webviewId == '${view}'`);
+      const items = menus['webview/context']!.filter((m) => showsIn(m, view));
       expect(items.some((m) => m.submenu === 'palimtex.addTodo')).toBe(true);
       expect(items.some((m) => m.command === 'palimtex.openSettingsHere')).toBe(true);
     }
+    // Still in the same place: right after Find in View in Document View's menu.
+    expect(menus['webview/context']!.find((m) => m.submenu === 'palimtex.addTodo')?.group).toBe(
+      'palimtex@2',
+    );
     expect(commands.find((c) => c.command === 'palimtex.openSettingsHere')?.title).toBe(
       'PalimTeX Settings…',
     );
@@ -530,6 +537,18 @@ describe('extension host pure core helpers (T2.1)', () => {
     );
     // One menu system: no slash menu was added to Document View's keybindings or commands.
     expect(commands.some((c) => /slash/i.test(c.command))).toBe(false);
+  });
+
+  it('contributes each submenu to a menu once: VS Code warns about a second time (KF D12)', () => {
+    const pkgPath = fileURLToPath(new URL('../package.json', import.meta.url));
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+      contributes: { menus: Record<string, Array<{ submenu?: string }>> };
+    };
+    const repeated = Object.entries(pkg.contributes.menus).flatMap(([menu, items]) => {
+      const submenus = items.flatMap((item) => (item.submenu ? [item.submenu] : []));
+      return submenus.filter((id, i) => submenus.indexOf(id) !== i).map((id) => `${id} in ${menu}`);
+    });
+    expect(repeated).toEqual([]);
   });
 });
 

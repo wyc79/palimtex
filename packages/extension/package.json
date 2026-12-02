@@ -248,7 +248,7 @@
         },
         {
           "submenu": "palimtex.addTodo",
-          "when": "webviewId == 'palimtex.documentView'",
+          "when": "webviewId == 'palimtex.documentView' || webviewId == 'palimtex.pdfView' || webviewId == 'palimtex.pdfPanel'",
           "group": "palimtex@2"
         },
         {
@@ -260,11 +260,6 @@
           "command": "palimtex.openSettingsHere",
           "when": "webviewId == 'palimtex.documentView'",
           "group": "palimtex@9"
-        },
-        {
-          "submenu": "palimtex.addTodo",
-          "when": "webviewId == 'palimtex.pdfView'",
-          "group": "palimtex@2"
         },
         {
           "command": "palimtex.addCheckpointHere",
@@ -275,11 +270,6 @@
           "command": "palimtex.openSettingsHere",
           "when": "webviewId == 'palimtex.pdfView'",
           "group": "palimtex@9"
-        },
-        {
-          "submenu": "palimtex.addTodo",
-          "when": "webviewId == 'palimtex.pdfPanel'",
-          "group": "palimtex@2"
         },
         {
           "command": "palimtex.addCheckpointHere",
