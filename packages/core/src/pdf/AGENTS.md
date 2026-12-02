@@ -20,20 +20,21 @@ Compiling (latexmk, engines, shadow worktrees) lives in `../verify/`; anchors in
 - `synctex.ts`: SyncTeX runs and parsing, PDF point to source (inputs in a build's scratch folder map by its layout, after the folder is gone or the project moved), PDF selection to anchor (with its PDF file and document), source to PDF boxes; `runSynctexEdit`, `runSynctexView`, `parseSynctexEditOutput`, `parseSynctexViewOutput`, `applyMaxLineHeightGuard`, `mapSynctexInputToProjectRelPath`, `locatePdfPointInSource`, `anchorPdfSelectionToSource`, `resolveSourceOffsetsToPdfBoxes`, `buildTexProcessEnv`
 - `text-utils.ts`: browser-safe PDF text normalization and quote-to-source alignment; `normalizePdfSelectionText`, `expandLigatures`, `rejoinHyphenatedWords`, `detectColumnBands`, `filterLinenoMarginItems`, `orderColumnAwareItems`, `stripLatexWithOffsetMap`, `alignNormalizedQuoteToSourceWindow`, `findBlockAtLine`, `MAX_LINE_HEIGHT_PT`
 - `annotations.ts`: imports annotations from externally annotated PDFs as comments with provenance and dedupe; `parseExternalPdfAnnotations`, `importExternalPdfAnnotations`, `parsePdfDate`, plus PDF object helpers used by native notes
+- `compare.ts`: a copy's PDF against the Original PDF of its document: page counts (pdf-lib), then the words on each page in content stream order through `pdftotext` when it is on PATH (else `pages-only`, said so); `comparePdfText`, `PdfTextComparison`
 - `native-notes.ts`: standard notes stored inside PDFs PalimTeX does not build, to-dos among them (Subject `To-do`, keys PalimTeXKind Todo and PalimTeXTodoType, a `TODO(type):` prefix; done is the review state Completed; an agent's tag is the key PalimTeXSuggestedTodo); `classifyNativePdfTodo` (the one to-do parser), `listNativePdfNotes`, `addNativePdfNote`, `makeNativePdfTodo`, `replyNativePdfNote`, `editNativePdfNote`, `resolveNativePdfNote`, `resolveNativePdfNotes`, `deleteNativePdfNote`, `deleteNativePdfNotes`, `nativeNotesBackupPath`, `PdfNotesError`
 
 ## Depends on / used by
 
 Imports `pdf-lib` (annotations, native notes) and core modules in `../events/`, `../project/`, `../snapshots/`, `../revisions/`, `../anchors/`, `../source/`, `../latex/` (browser-safe parsers) and `../util/`. Never imports `../verify/`.
-Used by `../verify/` (publishes builds after compiling; builds Proposed text), by `../transactions/` (`applyRevisionOps`), by events and history (build record types), by the CLI and extension through `@palimtex/core`, and by the webviews through `@palimtex/core/browser` (text utils only).
+Used by `../verify/` (publishes builds after compiling; builds Proposed text), `../submission/` (the proof of a copy), by `../transactions/` (`applyRevisionOps`), by events and history (build record types), by the CLI and extension through `@palimtex/core`, and by the webviews through `@palimtex/core/browser` (text utils only).
 
 ## Build and test
 
-Built with the core (`npm run build`). Tests: `pdf-archive`, `pdf-synctex`, `pdf-locate`, `pdf-annotations`, `pdf-comment-records`, `native-notes`, `render-folder`, `redline-changes`, `redline-against` in the core test folder; run one with `npx vitest run packages/core/test/<file>`, all with `npm run check`.
+Built with the core (`npm run build`). Tests: `pdf-archive`, `pdf-synctex`, `pdf-locate`, `pdf-annotations`, `pdf-comment-records`, `native-notes`, `render-folder`, `redline-changes`, `redline-against`, `submission` (the comparison) in the core test folder; run one with `npx vitest run packages/core/test/<file>`, all with `npm run check`.
 
 ## Rules when changing here
 
-- No VS Code, DOM or LLM dependencies; relative imports end in .js; `pdf-lib` is the only PDF library.
+- No VS Code, DOM or LLM dependencies; relative imports end in .js; `pdf-lib` is the only PDF library; an external PDF tool (`pdftotext`) is optional, found on PATH, and its absence is said.
 - Publishing, archive cleanup, leases, restores and render-folder moves run under the build-publish lock (palimtex/state/build-publish.lock via `withEventLock`); build IDs come from `nextId` inside `transact`.
 - Only Original (canonical) and Redline PDFs are copied into the render folder; Proposed builds stay internal (`isRenderedBuildType`).
 - The render folder must be inside the project and outside PalimTeX's own state, history, snapshot, build and staging folders.

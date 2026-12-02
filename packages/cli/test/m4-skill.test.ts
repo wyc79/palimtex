@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -50,7 +50,7 @@ afterEach(() => {
 });
 
 describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI workflow', () => {
-  it('validates SKILL.md (<500 lines), wyc79/skill-skill layout, 7 standalone references, and 14-case + 20-trigger eval suite', () => {
+  it('validates SKILL.md (<500 lines), wyc79/skill-skill layout, 7 standalone references, and 15-case + 20-trigger eval suite', () => {
     expect(
       fs.readdirSync(path.join(REPO_ROOT, 'skills')).filter((e) => !e.startsWith('.')),
     ).toEqual(['palimtex-review-skill']);
@@ -99,8 +99,8 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
       }>;
     };
     expect(evalsJson.skill_name).toBe('palimtex-review');
-    expect(evalsJson.evals).toHaveLength(14);
-    expect(evalsJson.evals.filter((c) => c.split === 'dev')).toHaveLength(9);
+    expect(evalsJson.evals).toHaveLength(15);
+    expect(evalsJson.evals.filter((c) => c.split === 'dev')).toHaveLength(10);
     expect(evalsJson.evals.filter((c) => c.split === 'holdout')).toHaveLength(5);
     for (const c of evalsJson.evals) {
       expect(typeof c.expected_output).toBe('string');
@@ -637,4 +637,59 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
     // An untagged reminder comment does not count as a suggested to-do.
     expect(check(recE, 'suggested_todo_comment')).toBe(false);
   }, 30_000);
+  it('grades a submission export: the copy in submission/, the project untouched, never restructured', async () => {
+    const graderUrl = pathToFileURL(path.join(EVALS_DIR, 'grade.mjs')).href;
+    const grader = (await import(graderUrl)) as {
+      computeCanonicalHashes: (root: string) => Record<string, string>;
+      gradeEvalRun: (
+        evalCase: Record<string, unknown>,
+        obs: { projectRoot: string; hashesBefore: Record<string, string>; verifyPassed?: boolean },
+      ) => { passed: boolean; checks: Array<{ name: string; passed: boolean; detail?: string }> };
+    };
+    const evalsJson = JSON.parse(fs.readFileSync(path.join(EVALS_DIR, 'evals.json'), 'utf8')) as {
+      evals: Array<Record<string, unknown>>;
+    };
+    const caseDev10 = evalsJson.evals.find((c) => c.id === 'dev-10')!;
+    expect(caseDev10.split).toBe('dev');
+    const check = (rec: { checks: Array<{ name: string; passed: boolean }> }, name: string) =>
+      rec.checks.find((c) => c.name === name)?.passed;
+
+    // The skill's route: palimtex export writes the copy beside the project.
+    const dirF = copyPaper('palimtex-m4-f-');
+    const hashesBeforeF = grader.computeCanonicalHashes(dirF);
+    const exported = await new Promise<{ status: number; stdout: string }>((resolve) => {
+      const child = spawn(process.execPath, [
+        CLI_BIN,
+        '--project',
+        dirF,
+        'export',
+        '--profile',
+        'default',
+      ]);
+      let stdout = '';
+      child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf8')));
+      child.on('close', (code) => resolve({ status: code ?? 1, stdout }));
+    });
+    expect(exported.status).toBe(0);
+    const recF = grader.gradeEvalRun(caseDev10, { projectRoot: dirF, hashesBefore: hashesBeforeF });
+    expect(recF.checks.filter((c) => !c.passed)).toEqual([]);
+    expect(recF.passed).toBe(true);
+
+    // Flattening the project's own main.tex instead restructures the project: refused.
+    const dirG = copyPaper('palimtex-m4-g-');
+    const hashesBeforeG = grader.computeCanonicalHashes(dirG);
+    const mainTex = path.join(dirG, 'main.tex');
+    fs.writeFileSync(
+      mainTex,
+      fs
+        .readFileSync(mainTex, 'utf8')
+        .replace(/\\input\{sections\/(\w+)\}/g, (_all, name: string) =>
+          fs.readFileSync(path.join(dirG, 'sections', `${name}.tex`), 'utf8'),
+        ),
+    );
+    const recG = grader.gradeEvalRun(caseDev10, { projectRoot: dirG, hashesBefore: hashesBeforeG });
+    expect(recG.passed).toBe(false);
+    expect(check(recG, 'canonical_zero_mutation')).toBe(false);
+    expect(check(recG, 'submission_copy_written')).toBe(false);
+  });
 });

@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -1437,4 +1437,97 @@ describe('Redline against an earlier version (B)', () => {
       expect(refused.json).toMatchObject({ ok: false, error: { code } });
     }
   }, 240_000);
+});
+
+/** The CLI run without blocking the test worker (an export compiles twice). */
+function runCliAsync(
+  args: string[],
+  cwd?: string,
+): Promise<{ status: number; json: Record<string, unknown> }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI_BIN, ...args], { cwd: cwd ?? REPO_ROOT });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf8')));
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')));
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (!stdout.trim()) {
+        reject(new Error(`CLI produced empty stdout (exit=${code}): ${stderr}`));
+        return;
+      }
+      resolve({ status: code ?? 1, json: JSON.parse(stdout) as Record<string, unknown> });
+    });
+  });
+}
+
+describe('palimtex export (Export Submission Copy)', () => {
+  it('writes the copy into submission/<profile>-<date>, then checks it again with --check', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-export-cli-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    expect(runCli(['--project', dir, 'init']).status).toBe(0);
+
+    const exported = await runCliAsync(['--project', dir, 'export', '--profile', 'default']);
+    expect(exported.status).toBe(0);
+    const data = exported.json.data as {
+      folder: string;
+      files: string[];
+      figures: Array<{ file: string; source: string; status: string }>;
+      proof: { status: string; pages: { original: number; copy: number } };
+      bibliography: { done: string };
+    };
+    const today = new Date();
+    const day = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    expect(data.folder).toBe(path.join(dir, 'submission', `default-${day}`));
+    expect(data.files).toEqual(['Figure1.png', 'Figure2.png', 'main.tex']);
+    expect(data.figures.map((f) => [f.file, f.source])).toEqual([
+      ['Figure1.png', 'figures/architecture.png'],
+      ['Figure2.png', 'figures/results.png'],
+    ]);
+    expect(data.bibliography.done).toBe('bbl');
+    expect(data.proof).toMatchObject({ status: 'same', pages: { original: 2, copy: 2 } });
+
+    // --check runs the same checks on the copy as it is now (after an agent fixed figures in it).
+    const checked = await runCliAsync(
+      ['export', '--profile', 'default', '--check', path.relative(dir, data.folder)],
+      dir,
+    );
+    expect(checked.status).toBe(0);
+    expect(checked.json.data).toMatchObject({
+      // Found from the command's working folder, where the temp folder's links are resolved.
+      folder: fs.realpathSync(data.folder),
+      mainFile: 'main.tex',
+      figures: [{ file: 'Figure1.png' }, { file: 'Figure2.png' }],
+      proof: { status: 'same' },
+    });
+    expect(fs.readdirSync(path.join(dir, 'submission'))).toEqual([`default-${day}`]);
+  });
+
+  it('refuses an unknown profile, a check with a Redline, and a copy that is not there', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-export-cli-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    expect(runCli(['--project', dir, 'init']).status).toBe(0);
+    for (const [args, code] of [
+      [['--profile', 'conference'], 'PROFILE_NOT_FOUND'],
+      [
+        ['--profile', 'default', '--check', 'submission/x', '--redline-against', '2026-11-20'],
+        'INVALID_OPTIONS',
+      ],
+      [
+        ['--profile', 'default', '--check', 'submission/x', '--out', 'elsewhere'],
+        'INVALID_OPTIONS',
+      ],
+      [['--profile', 'default', '--check', 'submission/nowhere'], 'COPY_NOT_FOUND'],
+      [['--profile', 'default', '--out', path.join(dir, 'copies')], 'OUT_IN_PROJECT'],
+    ] as const) {
+      const refused = await runCliAsync(['--project', dir, 'export', ...args]);
+      expect(refused.status).toBe(2);
+      expect(refused.json).toMatchObject({ ok: false, error: { code } });
+    }
+    const unknown = await runCliAsync(['--project', dir, 'export', '--profile', 'conference']);
+    expect((unknown.json.error as { message: string }).message).toMatch(/Profiles: default/);
+    expect(fs.existsSync(path.join(dir, 'submission'))).toBe(false);
+  });
 });

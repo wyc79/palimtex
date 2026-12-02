@@ -141,6 +141,10 @@
         "title": "PalimTeX: Redline Against Earlier Version…"
       },
       {
+        "command": "palimtex.exportSubmission",
+        "title": "PalimTeX: Export Submission Copy…"
+      },
+      {
         "command": "palimtex.importPdfAnnotations",
         "title": "PalimTeX: Import External PDF Annotations"
       },

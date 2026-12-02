@@ -34,7 +34,8 @@ const NAVIGABLE_EXTENSIONS = new Set([
 export function isTextInputFile(fileName: string): boolean {
   return NAVIGABLE_EXTENSIONS.has(path.extname(fileName).toLowerCase());
 }
-const LOCAL_SUPPORT_EXTENSIONS = new Set([
+/** Class, style and bibliography style files a document may keep beside its sources. */
+export const LOCAL_SUPPORT_EXTENSIONS: ReadonlySet<string> = new Set([
   '.sty',
   '.cls',
   '.bst',

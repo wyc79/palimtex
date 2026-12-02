@@ -284,15 +284,22 @@ function parseBibFields(body: string): Record<string, string> {
   return fields;
 }
 
-/**
- * Parse BibTeX entries from raw `.bib` text while preserving metadata and balanced braces.
- */
-export function parseBibtexEntries(
-  bibText: string,
-  bibRelPath: string,
-  registered = true,
-): BibEntry[] {
-  const entries: BibEntry[] = [];
+/** One `@type{…}` block of a `.bib` text, as written. */
+export interface BibtexBlock {
+  /** Lower case: an entry type, or `string`, `preamble`, `comment`. */
+  entryType: string;
+  /** Offsets of the block from `@` to its closing delimiter. */
+  from: number;
+  to: number;
+  /** The text between the delimiters. */
+  inner: string;
+  /** An entry's key (blocks other than `@string`, `@preamble` and `@comment`). */
+  key?: string;
+}
+
+/** Every balanced `@type{…}` or `@type(…)` block of a `.bib` text, in order: the one `.bib` scanner. */
+export function scanBibtexBlocks(bibText: string): BibtexBlock[] {
+  const blocks: BibtexBlock[] = [];
   let i = 0;
   while (i < bibText.length) {
     const atIdx = bibText.indexOf('@', i);
@@ -312,17 +319,32 @@ export function parseBibtexEntries(
       i = atIdx + 1;
       continue;
     }
-
     i = closeIdx + 1;
-    if (entryType === 'comment' || entryType === 'preamble' || entryType === 'string') {
-      continue;
-    }
-
-    // `@misc{key}` (no fields) is an entry too.
     const inner = bibText.slice(openIdx + 1, closeIdx);
-    const commaIdx = inner.indexOf(',');
-    const key = (commaIdx === -1 ? inner : inner.slice(0, commaIdx)).trim();
+    const block: BibtexBlock = { entryType, from: atIdx, to: closeIdx + 1, inner };
+    if (entryType !== 'comment' && entryType !== 'preamble' && entryType !== 'string') {
+      const commaIdx = inner.indexOf(',');
+      const key = (commaIdx === -1 ? inner : inner.slice(0, commaIdx)).trim();
+      if (key) block.key = key;
+    }
+    blocks.push(block);
+  }
+  return blocks;
+}
+
+/**
+ * Parse BibTeX entries from raw `.bib` text while preserving metadata and balanced braces.
+ */
+export function parseBibtexEntries(
+  bibText: string,
+  bibRelPath: string,
+  registered = true,
+): BibEntry[] {
+  const entries: BibEntry[] = [];
+  for (const { entryType, inner, key } of scanBibtexBlocks(bibText)) {
+    // `@misc{key}` (no fields) is an entry too.
     if (!key) continue;
+    const commaIdx = inner.indexOf(',');
 
     const fields: Record<string, string> =
       commaIdx === -1 ? {} : parseBibFields(inner.slice(commaIdx + 1));

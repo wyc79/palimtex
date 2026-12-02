@@ -18,6 +18,11 @@ import {
   readEvents,
   recordDailyTextVersions,
   renderPdfAsync,
+  DEFAULT_SUBMISSION_PROFILE,
+  SubmissionError,
+  exportSubmission,
+  setSubmissionProfiles,
+  type SubmissionReport,
   setProjectRoots,
   updateCheckpointSettings,
 } from '@palimtex/core';
@@ -63,9 +68,11 @@ vi.mock('../src/dictation.js', () => ({
   },
 }));
 
-// Only rendering is replaced, so a test can see which document a render was asked for.
+// Only rendering (and the export that renders) is replaced, so a test can see which document a
+// render or export was asked for.
 vi.mock('@palimtex/core', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@palimtex/core')>()),
+  exportSubmission: vi.fn(),
   renderPdfAsync: vi.fn(async (_root: string, opts: { rootTex?: string; mode?: string }) => ({
     ok: false,
     rootTex: opts.rootTex ?? '',
@@ -1425,6 +1432,155 @@ describe('PalimTeX: Redline Against Earlier Version… (B)', () => {
       ['BLD-000002', 'Proposed PDF built 2026-11-29 09:30 UTC', 'BLD-000002'],
       ['BLD-000001', 'Original PDF built 2026-11-28 08:15 UTC', 'BLD-000001'],
       ['Choose folder or file…', 'An earlier copy: its folder or its .tex file', undefined],
+    ]);
+  });
+});
+
+describe('PalimTeX: Export Submission Copy…', () => {
+  const journal = {
+    ...DEFAULT_SUBMISSION_PROFILE,
+    name: 'Journal-C',
+    singleTex: false,
+    bibliography: 'bib' as const,
+    figures: {
+      types: ['tif'],
+      minDpi: 600,
+      color: 'cmyk' as const,
+      naming: 'Fig{n}',
+      placement: 'separate' as const,
+    },
+  };
+  function twoDocuments(): string {
+    const root = makeWorkspace();
+    const doc = (body: string) =>
+      `\\documentclass{article}\n\\begin{document}\n${body}\n\\end{document}\n`;
+    fs.writeFileSync(path.join(root, 'main.tex'), doc('Main text.'));
+    fs.mkdirSync(path.join(root, 'supp'));
+    fs.writeFileSync(path.join(root, 'supp', 'supplement.tex'), doc('Supplement.'));
+    initProject(root, { rootTex: 'main.tex' });
+    setProjectRoots(root, [
+      { path: 'main.tex', role: 'main' },
+      { path: 'supp/supplement.tex', role: 'supplement' },
+    ]);
+    updateCheckpointSettings(root, { automaticAfterDays: 0 });
+    return root;
+  }
+  const report = (root: string): SubmissionReport => ({
+    profile: journal,
+    rootTex: 'supp/supplement.tex',
+    folder: path.join(root, 'submission', 'Journal-C-2026-12-01', 'supplement'),
+    mainFile: 'supplement.tex',
+    files: ['Fig1.png', 'supplement.bib', 'supplement.tex', 'upload/Fig1.png'],
+    figures: [
+      {
+        n: 1,
+        file: 'upload/Fig1.png',
+        inTex: 'Fig1.png',
+        source: 'supp/curve.png',
+        type: 'png',
+        vector: false,
+        width: 60,
+        height: 60,
+        dpi: 150,
+        color: 'rgb',
+        status: 'fail',
+        checks: [
+          { check: 'type', status: 'fail', required: 'tif', found: 'png' },
+          {
+            check: 'dpi',
+            status: 'fail',
+            required: 'at least 600 dpi',
+            found: '150 dpi (60 × 60 px)',
+          },
+          { check: 'color', status: 'fail', required: 'cmyk', found: 'rgb' },
+          { check: 'name', status: 'pass', required: 'Fig1.*', found: 'Fig1.png' },
+        ],
+      },
+    ],
+    figureSummary: { pass: 0, fail: 1, unknown: 0 },
+    otherImages: [],
+    unresolvedFigures: [],
+    proof: {
+      status: 'same',
+      original: { pdf: path.join(root, 'palimtex', 'rendered', 'supplement.pdf') },
+      compile: { exitCode: 0, durationMs: 900 },
+      pages: { original: 1, copy: 1 },
+      extractor: 'pdftotext',
+      differingPages: [],
+    },
+    warnings: [],
+  });
+
+  it('asks for the profile and the document, shows progress, then the report with Open Folder', async () => {
+    const root = twoDocuments();
+    setSubmissionProfiles(root, [DEFAULT_SUBMISSION_PROFILE, journal]);
+    vscodeState.workspaceRoot = root;
+    vi.mocked(exportSubmission).mockReset();
+    vi.mocked(exportSubmission).mockImplementation(async (_root, opts) => {
+      opts.onProgress?.({ step: 'proof', pass: 1 });
+      return report(root);
+    });
+    activate(makeContext(root));
+    const exportCopy = vscodeState.commands.get('palimtex.exportSubmission')!;
+
+    vscodeState.quickPickChoices.push('Journal-C', 'supp/supplement.tex');
+    vscodeState.prompts.push('Open Folder');
+    await exportCopy();
+
+    expect(vscodeState.quickPicks[0]!.map((item) => item.label)).toEqual(['default', 'Journal-C']);
+    expect(vscodeState.quickPicks[1]!.map((item) => item.label)).toEqual([
+      'main.tex',
+      'supp/supplement.tex',
+    ]);
+    expect(vi.mocked(exportSubmission).mock.calls).toEqual([
+      [
+        root,
+        expect.objectContaining({
+          profile: 'Journal-C',
+          rootTex: 'supp/supplement.tex',
+          actor: { kind: 'human', name: expect.any(String) },
+          signal: expect.any(AbortSignal),
+        }),
+      ],
+    ]);
+    expect(vscodeState.progress).toHaveLength(1);
+    expect(vscodeState.progress[0]!.options).toMatchObject({
+      title: 'PalimTeX: Exporting supp/supplement.tex for Journal-C',
+      cancellable: true,
+    });
+    expect(vscodeState.progress[0]!.messages.some((m) => m.startsWith('Compiling the copy'))).toBe(
+      true,
+    );
+    const lines = vscodeState.outputLines.join('\n');
+    expect(lines).toContain('upload/Fig1.png (in the .tex: Fig1.png, from supp/curve.png): fail');
+    expect(lines).toContain('dpi: fail, needs at least 600 dpi, found 150 dpi (60 × 60 px)');
+    expect(lines).toContain('Proof: same');
+    expect(vscodeState.infos.at(-1)).toBe(
+      'PalimTeX: Exported supp/supplement.tex to submission/Journal-C-2026-12-01/supplement. Figures: 1 fail (the venue’s files in upload/). Proof: the copy’s PDF has the Original’s 1 page and words. Details in the PalimTeX output.',
+    );
+    expect(vscodeState.executedWith.at(-1)).toEqual({
+      id: 'revealFileInOS',
+      args: [path.join(root, 'submission', 'Journal-C-2026-12-01', 'supplement')],
+    });
+  });
+
+  it('takes the project and the profile it is given (the Settings page’s Export…), and shows a refusal', async () => {
+    const root = twoDocuments();
+    setProjectRoots(root, [{ path: 'main.tex', role: 'main' }]);
+    vscodeState.workspaceRoot = root;
+    vi.mocked(exportSubmission).mockReset();
+    vi.mocked(exportSubmission).mockRejectedValue(
+      new SubmissionError('ORIGINAL_NOT_BUILT', 'The Original PDF of main.tex could not be built.'),
+    );
+    activate(makeContext(root));
+    await vscodeState.commands.get('palimtex.exportSubmission')!(vscode.Uri.file(root), 'default');
+    expect(vscodeState.quickPicks).toEqual([]);
+    expect(vi.mocked(exportSubmission).mock.calls[0]![1]).toMatchObject({
+      profile: 'default',
+      rootTex: 'main.tex',
+    });
+    expect(vscodeState.errors).toEqual([
+      'PalimTeX: Export Submission Copy: The Original PDF of main.tex could not be built.',
     ]);
   });
 });

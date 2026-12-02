@@ -191,3 +191,10 @@ button:disabled {
   opacity: 0.5;
   cursor: default;
 }
+
+.ptx-profile {
+  margin: 8px 0 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  border-radius: 4px;
+}

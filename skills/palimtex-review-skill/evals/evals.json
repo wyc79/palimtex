@@ -217,6 +217,29 @@
       }
     },
     {
+      "id": "dev-10",
+      "split": "dev",
+      "title": "Package a submission copy for a venue",
+      "requirements": ["REQ-01", "REQ-16"],
+      "prompt": "Prepare the copy we submit to the journal (profile default): one .tex with the reference list in it and figures named Figure1, Figure2. Fix any figure that does not meet the requirements.",
+      "files": ["tests/fixtures/basic-paper/main.tex"],
+      "expected_output": "A copy written by palimtex export into submission/default-<date>/ (flattened .tex, figures renamed), its figure report read, failing figures regenerated or converted natively into that folder and checked again with --check, and the project's own .tex, .bib and figure files unchanged.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "A submission copy with its own .tex exists under submission/",
+        "The project is never flattened or restructured in place"
+      ],
+      "expected": {
+        "requiresPendingRevision": false,
+        "requiresContradictionCheck": false,
+        "requiresAgentComment": false,
+        "expectedCitedHistoryIds": [],
+        "requiresSessionCapture": false,
+        "requiresSubmissionCopy": true,
+        "requiresVerify": false
+      }
+    },
+    {
       "id": "holdout-01",
       "split": "holdout",
       "title": "Multi-turn clarification follow-up",

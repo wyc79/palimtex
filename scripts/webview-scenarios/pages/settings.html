@@ -80,6 +80,35 @@
             },
           ],
         },
+        submission: {
+          recorded: true,
+          profiles: [
+            {
+              name: 'default',
+              singleTex: true,
+              bibliography: 'bbl',
+              figures: {
+                types: ['pdf', 'eps', 'png', 'jpg'],
+                minDpi: 300,
+                color: 'any',
+                naming: 'Figure{n}',
+                placement: 'in-tex',
+              },
+            },
+            {
+              name: 'Journal-C',
+              singleTex: false,
+              bibliography: 'bib',
+              figures: {
+                types: ['tif', 'eps'],
+                minDpi: 600,
+                color: 'cmyk',
+                naming: 'Fig{n}',
+                placement: 'separate',
+              },
+            },
+          ],
+        },
         fixed: { historyMode: 'per-user', gitPolicy: 'track-history' },
         personal: {
           authorName: '',
@@ -303,6 +332,99 @@
             .map((m) => `${m.key}=${m.value}`)
             .join(',');
           check(sent === 'automaticAfterDays=0,automaticKept=5', sent);
+        },
+      );
+
+      const profiles = () => [...app.querySelectorAll('.ptx-profile')];
+      const control = (card, label) =>
+        [...card.querySelectorAll('.ptx-field')]
+          .find((el) => el.textContent.startsWith(label))
+          ?.querySelector('input, select');
+      const lastProfiles = () => posted('settings.submissionProfiles').at(-1)?.profiles;
+
+      scenario(
+        'submission v1: each profile shows the venue’s requirements, and a change saves the whole list',
+        async () => {
+          clearPosted();
+          show(baseState());
+          const group = [...app.querySelectorAll('h3')].find(
+            (h) => h.textContent === 'Submission Profiles',
+          )?.parentElement;
+          check(group, 'no Submission Profiles group');
+          check(profiles().length === 2, `profiles: ${profiles().length}`);
+          const [, journal] = profiles();
+          check(control(journal, 'Name').value === 'Journal-C', control(journal, 'Name').value);
+          check(
+            control(journal, '.tex files').value === 'apart',
+            control(journal, '.tex files').value,
+          );
+          check(
+            control(journal, 'Bibliography').value === 'bib',
+            control(journal, 'Bibliography').value,
+          );
+          check(
+            control(journal, 'Figure types').value === 'tif, eps',
+            control(journal, 'Figure types').value,
+          );
+          check(
+            control(journal, 'Minimum dpi').value === '600',
+            control(journal, 'Minimum dpi').value,
+          );
+          check(control(journal, 'Colour').value === 'cmyk', control(journal, 'Colour').value);
+          check(
+            control(journal, 'Figure names').value === 'Fig{n}',
+            control(journal, 'Figure names').value,
+          );
+          check(
+            control(journal, 'Figure placement').value === 'separate',
+            control(journal, 'Figure placement').value,
+          );
+          check(
+            control(profiles()[0], 'Figure placement').value === 'in-tex',
+            control(profiles()[0], 'Figure placement').value,
+          );
+          check(group.textContent.includes('never converts'), 'the hint says PalimTeX only checks');
+
+          change(control(journal, 'Figure types'), 'TIF, eps,pdf');
+          let sent = lastProfiles();
+          check(sent?.length === 2 && sent[0].name === 'default', JSON.stringify(sent));
+          check(sent[1].figures.types.join('|') === 'TIF|eps|pdf', JSON.stringify(sent[1].figures));
+          change(control(journal, 'Minimum dpi'), '300');
+          check(lastProfiles()[1].figures.minDpi === 300, JSON.stringify(lastProfiles()[1]));
+          change(control(journal, '.tex files'), 'one');
+          check(lastProfiles()[1].singleTex === true, 'single .tex not sent');
+          change(control(journal, 'Bibliography'), 'keep');
+          change(control(journal, 'Colour'), 'rgb');
+          change(control(journal, 'Figure placement'), 'in-tex');
+          check(lastProfiles()[1].figures.placement === 'in-tex', 'placement not sent');
+          change(control(journal, 'Name'), '  Journal-D ');
+          sent = lastProfiles()[1];
+          check(
+            sent.bibliography === 'keep' &&
+              sent.figures.color === 'rgb' &&
+              sent.name === 'Journal-D',
+            JSON.stringify(sent),
+          );
+        },
+      );
+
+      scenario(
+        'submission v2: Add Profile, Export… and Remove ask the host; the one profile left cannot be removed',
+        async () => {
+          clearPosted();
+          show(baseState());
+          button(app, 'Add Profile').click();
+          check(posted('settings.addSubmissionProfile').length === 1, 'add');
+          button(profiles()[0], 'Export…').click();
+          check(posted('settings.exportSubmission')[0]?.profile === 'default', 'export');
+          button(profiles()[1], 'Remove').click();
+          const sent = lastProfiles();
+          check(sent?.length === 1 && sent[0].name === 'default', JSON.stringify(sent));
+          const state = baseState();
+          state.submission = { recorded: false, profiles: [state.submission.profiles[0]] };
+          show(state);
+          check(button(profiles()[0], 'Remove').disabled, 'the only profile can be removed');
+          check(button(profiles()[0], 'Export…'), 'no Export… on the default profile');
         },
       );
 

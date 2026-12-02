@@ -11,6 +11,7 @@ import { hasDocumentClass, scanRootCandidates, texRootMagicComment } from './roo
 import { parseGraphicsPaths } from '../latex/commands.js';
 import { toPosix } from '../util/paths.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
+import type { SubmissionProfile } from '../submission/profiles.js';
 
 export { blankCommentsInText, stripComments, stripCommentsFromText };
 
@@ -66,6 +67,8 @@ export interface PalimtexConfig {
   search?: HistorySearchSettings;
   context?: ReviewContextSettings;
   checkpoints?: CheckpointSettings;
+  /** Venues' submission requirements (`palimtex export --profile <name>`); absent: the default. */
+  submission?: { profiles?: SubmissionProfile[] };
   /**
    * Project-relative folder holding rendered PDFs (latest copies plus `archive/`). Absent until
    * the one-time render folder setup runs for projects created before this setting existed.
@@ -300,6 +303,80 @@ export function discoverRootTex(dir: string): RootDiscoveryResult {
   throw new ProjectError('root_not_found', `No root .tex file found in ${absDir}`);
 }
 
+/** One `\input`, `\include`, `\subfile`, `\import` or `\subimport` in a `.tex` text. */
+export interface TexInclude {
+  command: 'input' | 'include' | 'subfile' | 'import' | 'subimport';
+  /** Offsets of the whole command in the text. */
+  from: number;
+  to: number;
+  /** The file named, as the include graph reads it (`.tex` added when it has no extension). */
+  target: string;
+}
+
+const TEX_INCLUDE_RE =
+  /\\(input|include|subfile)\s*\{([^}]+)\}|\\((?:sub)?import)\*?\s*\{([^}]+)\}\s*\{([^}]+)\}/g;
+
+const unquoteTexPath = (value: string) =>
+  value
+    .trim()
+    .replace(/^"(.*)"$/, '$1')
+    .replace(/\\/g, '/');
+
+/**
+ * Every uncommented include command in a `.tex` text, in order, with its offsets: the one parser
+ * of what a document includes (the include graph, and flattening a submission copy).
+ */
+export function findTexIncludes(text: string): TexInclude[] {
+  const found: TexInclude[] = [];
+  for (const match of blankCommentsInText(text).matchAll(TEX_INCLUDE_RE)) {
+    const from = match.index;
+    const to = from + match[0].length;
+    if (match[1] && match[2]) {
+      found.push({
+        command: match[1] as TexInclude['command'],
+        from,
+        to,
+        target: normalizeTexTarget(match[2]),
+      });
+    } else if (match[3] && match[4] && match[5]) {
+      found.push({
+        command: match[3] as TexInclude['command'],
+        from,
+        to,
+        target: normalizeTexTarget(
+          path.posix.join(unquoteTexPath(match[4]), unquoteTexPath(match[5])),
+        ),
+      });
+    }
+  }
+  return found;
+}
+
+/** A `\bibliography{…}` or `\addbibresource{…}` in a `.tex` text. */
+export interface BibliographyCommand {
+  kind: 'bibliography' | 'addbibresource';
+  /** Offsets of the whole command in the text. */
+  from: number;
+  to: number;
+  /** The files named, as written (several for `\bibliography{a,b}`). */
+  targets: string[];
+}
+
+const BIBLIOGRAPHY_COMMAND_RE =
+  /\\bibliography\s*\{([^}]+)\}|\\addbibresource(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}/g;
+
+/** Every uncommented bibliography command in a `.tex` text, in order, with its offsets. */
+export function findBibliographyCommands(text: string): BibliographyCommand[] {
+  return [...blankCommentsInText(text).matchAll(BIBLIOGRAPHY_COMMAND_RE)].map((match) => ({
+    kind: match[1] !== undefined ? 'bibliography' : 'addbibresource',
+    from: match.index,
+    to: match.index + match[0].length,
+    targets: (match[1] !== undefined ? match[1].split(',') : [match[2]!])
+      .map((item) => item.trim())
+      .filter(Boolean),
+  }));
+}
+
 function normalizeTexTarget(rawTarget: string): string {
   const trimmed = rawTarget
     .trim()
@@ -343,6 +420,19 @@ function existsInGraphRoot(absDir: string, relPosix: string, expectDir = false):
   if (!fs.existsSync(absCandidate)) return false;
   const st = fs.statSync(absCandidate);
   return expectDir ? st.isDirectory() : st.isFile();
+}
+
+/**
+ * Where an included file is, relative to the graph's folder: from the root file's folder, else
+ * from the including file's folder, else from the graph's folder (the first that exists).
+ */
+export function resolveTexGraphPath(
+  absDir: string,
+  rootDirRel: string,
+  currentFileRel: string,
+  normalizedTarget: string,
+): string {
+  return resolveGraphPath(absDir, rootDirRel, currentFileRel, normalizedTarget);
 }
 
 function resolveGraphPath(
@@ -428,48 +518,21 @@ export function buildTexGraph(
     const fileSha = sha256(raw);
     const uncommented = stripCommentsFromText(raw);
 
-    const children: string[] = [];
+    // `\input`, `\include` and `\subfile` first, then `\import`s (the order children were read in).
+    const includes = findTexIncludes(raw);
+    const children = [
+      ...includes.filter((include) => !include.command.endsWith('import')),
+      ...includes.filter((include) => include.command.endsWith('import')),
+    ].map((include) => resolveTexGraphPath(absDir, rootDirRel, relPath, include.target));
 
-    const inputRegex = /\\(?:input|include|subfile)\s*\{([^}]+)\}/g;
-    let match: RegExpExecArray | null;
-    while ((match = inputRegex.exec(uncommented)) !== null) {
-      if (match[1]) {
-        const rawNorm = normalizeTexTarget(match[1]);
-        children.push(resolveGraphPath(absDir, rootDirRel, relPath, rawNorm));
-      }
-    }
-
-    const importRegex = /\\(?:sub)?import\*?\s*\{([^}]+)\}\s*\{([^}]+)\}/g;
-    while ((match = importRegex.exec(uncommented)) !== null) {
-      if (match[1] && match[2]) {
-        const dirPart = match[1]
-          .trim()
-          .replace(/^"(.*)"$/, '$1')
-          .replace(/\\/g, '/');
-        const filePart = match[2]
-          .trim()
-          .replace(/^"(.*)"$/, '$1')
-          .replace(/\\/g, '/');
-        const rawNorm = normalizeTexTarget(path.posix.join(dirPart, filePart));
-        children.push(resolveGraphPath(absDir, rootDirRel, relPath, rawNorm));
-      }
-    }
-
-    const bibRegex = /\\bibliography\s*\{([^}]+)\}/g;
-    while ((match = bibRegex.exec(uncommented)) !== null) {
-      if (match[1]) {
-        for (const item of match[1].split(',')) {
-          if (item.trim()) {
-            bibSet.add(resolveGraphPath(absDir, rootDirRel, relPath, normalizeBibTarget(item)));
-          }
-        }
-      }
-    }
-
-    const addBibRegex = /\\addbibresource(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}/g;
-    while ((match = addBibRegex.exec(uncommented)) !== null) {
-      if (match[1]) {
-        bibSet.add(resolveGraphPath(absDir, rootDirRel, relPath, normalizeBibTarget(match[1])));
+    // `\bibliography` files first, then `\addbibresource` ones.
+    const bibCommands = findBibliographyCommands(raw);
+    for (const command of [
+      ...bibCommands.filter((item) => item.kind === 'bibliography'),
+      ...bibCommands.filter((item) => item.kind === 'addbibresource'),
+    ]) {
+      for (const target of command.targets) {
+        bibSet.add(resolveGraphPath(absDir, rootDirRel, relPath, normalizeBibTarget(target)));
       }
     }
 
