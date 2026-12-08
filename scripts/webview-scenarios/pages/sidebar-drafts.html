@@ -1,0 +1,260 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-sidebar.css" />
+    <style>
+      body {
+        width: 420px;
+        height: 700px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      // The view starts as VS Code starts it again after a reload: its saved state holds an
+      // unsent reply whose box was open (KF D21 v22). The platform is switchable for the keys
+      // (KF D20 v8).
+      window.__vscodeState = {
+        sidebarDrafts: {
+          projectRoot: '/invented/draft-paper',
+          drafts: [
+            {
+              anchor: { mode: 'reply', card: 'comment:C001', commentId: 'C001', pdfNote: false },
+              body: 'Reply typed before a reload',
+              updatedAt: 1,
+              open: true,
+            },
+          ],
+        },
+      };
+      window.__platform = 'MacIntel';
+      Object.defineProperty(Navigator.prototype, 'platform', {
+        configurable: true,
+        get: () => window.__platform,
+      });
+      // Stands in for VS Code's own key listener on the webview's window.
+      window.__keysSeen = [];
+      window.addEventListener('keydown', (ev) => {
+        if (ev.metaKey || ev.ctrlKey) window.__keysSeen.push(ev.key.toLowerCase());
+      });
+    </script>
+    <script src="webview-sidebar.js"></script>
+    <script type="module">
+      // The review sidebar's reply and edit boxes: drafts kept (KF D21) and undo and redo keys
+      // (KF D20). Invented content only.
+      const item = (id, body) => ({
+        commentId: id,
+        surface: 'doc',
+        status: 'open',
+        anchorStatus: 'valid',
+        confidence: 1,
+        body,
+        author: 'author',
+        replies: [],
+        linkedRevisionIds: [],
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+        canReopen: false,
+        canSupersede: true,
+        origin: 'Main · src/findings.tex · line 2',
+        fromOtherPdf: false,
+        isTodo: false,
+        documents: ['src/article.tex'],
+        relPath: 'src/findings.tex',
+        from: 20,
+        to: 40,
+      });
+      const base = (projectRoot) => ({
+        projectRoot,
+        initialized: true,
+        activeRound: null,
+        rounds: [],
+        openComments: [item('C001', 'Tighten this sentence.'), item('C002', 'Legend is cut off.')],
+        highlights: [],
+        pendingBatches: [],
+        conflicts: [],
+        unsavedDirtyPaths: [],
+        verifyReport: null,
+        historicalComments: [],
+        historicalRevisions: [],
+        searchQuery: '',
+        searchHits: [],
+        todoCounts: { open: 0, done: 0 },
+        todoTypes: [],
+        documents: [{ path: 'src/article.tex', label: 'Main' }],
+      });
+      const send = async (msg) => {
+        window.postMessage(msg, '*');
+        await wait(40);
+      };
+      const showProject = async (projectRoot, drafts = []) => {
+        await send({ type: 'sidebar.drafts', projectRoot, drafts });
+        await send({ type: 'sidebar.snapshot', snapshot: base(projectRoot) });
+      };
+      // As the host does: the project's drafts, then its list.
+      await wait(100);
+      await showProject('/invented/draft-paper');
+      const body = document.querySelector('.ptx-sb-body');
+      const cardOf = (id) => body.querySelector(`.ptx-sb-card[data-comment-id="${id}"]`);
+      const editorIn = (card) => card?.querySelector('.ptx-sb-inline-editor textarea');
+      const promptIn = (card) => card?.querySelector('.palimtex-discard-prompt');
+      const shown = (el) => Boolean(el) && el.getClientRects().length > 0;
+      const stateDrafts = () => window.__vscodeState?.sidebarDrafts?.drafts ?? [];
+      const typeIn = (area, text) => {
+        area.focus();
+        document.execCommand('insertText', false, text);
+      };
+      const key = (target, k, mods = {}) =>
+        target.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: k,
+            bubbles: true,
+            cancelable: true,
+            metaKey: Boolean(mods.meta),
+            ctrlKey: Boolean(mods.ctrl),
+            shiftKey: Boolean(mods.shift),
+          }),
+        );
+      // What the view showed when it started with the saved state above (KF D21 v22).
+      const startupBox = editorIn(cardOf('C001'));
+      const startup = {
+        text: startupBox?.value,
+        focused: Boolean(startupBox) && document.activeElement === startupBox,
+        sent: posted('sidebar.draftsChanged').at(-1),
+      };
+      if (startupBox) {
+        startupBox.value = '';
+        startupBox.dispatchEvent(new Event('input'));
+        key(startupBox, 'Escape');
+        await wait(20);
+      }
+
+      scenario(
+        'KF-D21 v21: Escape or Cancel with typed text in a reply or edit box asks first; Keep as draft keeps it for that box; Discard drops it; an empty box closes at once',
+        async () => {
+          button(cardOf('C002'), 'Reply').click();
+          await wait(20);
+          typeIn(editorIn(cardOf('C002')), 'An unsent invented reply');
+          key(editorIn(cardOf('C002')), 'Escape');
+          await wait(20);
+          check(shown(promptIn(cardOf('C002'))), 'Escape did not ask');
+          check(editorIn(cardOf('C002'))?.value === 'An unsent invented reply', 'text gone');
+          button(promptIn(cardOf('C002')), 'Keep as draft').click();
+          await wait(20);
+          check(!editorIn(cardOf('C002')), 'box still open after Keep as draft');
+          check(
+            stateDrafts().some((d) => d.body === 'An unsent invented reply'),
+            `saved: ${JSON.stringify(stateDrafts())}`,
+          );
+          button(cardOf('C002'), 'Reply').click();
+          await wait(20);
+          check(
+            editorIn(cardOf('C002'))?.value === 'An unsent invented reply',
+            `reopened with "${editorIn(cardOf('C002'))?.value}"`,
+          );
+          button(cardOf('C002'), 'Cancel').click();
+          await wait(20);
+          check(shown(promptIn(cardOf('C002'))), 'Cancel did not ask');
+          button(promptIn(cardOf('C002')), 'Discard').click();
+          await wait(20);
+          check(!editorIn(cardOf('C002')), 'Discard left the box open');
+          check(stateDrafts().length === 0, 'draft still kept');
+          // The edit box asks only when its text was changed.
+          button(cardOf('C001'), 'Edit').click();
+          await wait(20);
+          typeIn(editorIn(cardOf('C001')), ' More words.');
+          key(editorIn(cardOf('C001')), 'Escape');
+          await wait(20);
+          check(shown(promptIn(cardOf('C001'))), 'Escape on a changed edit did not ask');
+          button(promptIn(cardOf('C001')), 'Discard').click();
+          await wait(20);
+          button(cardOf('C002'), 'Reply').click();
+          await wait(20);
+          check(editorIn(cardOf('C002'))?.value === '', 'the discarded reply came back');
+          key(editorIn(cardOf('C002')), 'Escape');
+          await wait(20);
+          check(!editorIn(cardOf('C002')), 'an empty box did not close at once');
+        },
+      );
+
+      scenario(
+        'KF-D21 v22: a reload brings back the reply box that was open, with its text; drafts go to the host per project, and another project has its own',
+        async () => {
+          check(startup.text === 'Reply typed before a reload', `box had "${startup.text}"`);
+          check(startup.focused, 'the box was not focused');
+          check(
+            startup.sent?.projectRoot === '/invented/draft-paper' &&
+              startup.sent.drafts?.[0]?.body === 'Reply typed before a reload',
+            `host given ${JSON.stringify(startup.sent)}`,
+          );
+          await showProject('/invented/other-paper', [
+            {
+              anchor: { mode: 'reply', card: 'comment:C002', commentId: 'C002', pdfNote: false },
+              body: 'The other project’s reply',
+              updatedAt: 2,
+              open: true,
+            },
+          ]);
+          check(
+            editorIn(cardOf('C002'))?.value === 'The other project’s reply',
+            `other project's box: "${editorIn(cardOf('C002'))?.value}"`,
+          );
+          check(!editorIn(cardOf('C001')), 'a box of the first project is open here');
+          clearPosted();
+          typeIn(editorIn(cardOf('C002')), ' more');
+          check(
+            posted('sidebar.draftsChanged').at(-1)?.projectRoot === '/invented/other-paper',
+            'kept under the wrong project',
+          );
+          editorIn(cardOf('C002')).value = '';
+          editorIn(cardOf('C002')).dispatchEvent(new Event('input'));
+          key(editorIn(cardOf('C002')), 'Escape');
+          await showProject('/invented/draft-paper');
+        },
+      );
+
+      scenario(
+        'KF-D20 v8: undo and redo keys in a reply box undo and redo its typing and stay out of VS Code (macOS Cmd, Windows and Linux Ctrl)',
+        async () => {
+          const platforms = [
+            ['MacIntel', { meta: true }, [{ meta: true, shift: true, k: 'z' }]],
+            [
+              'Win32',
+              { ctrl: true },
+              [
+                { ctrl: true, k: 'y' },
+                { ctrl: true, shift: true, k: 'z' },
+              ],
+            ],
+            ['Linux x86_64', { ctrl: true }, [{ ctrl: true, k: 'y' }]],
+          ];
+          for (const [platform, undoMods, redos] of platforms) {
+            window.__platform = platform;
+            button(cardOf('C002'), 'Reply').click();
+            await wait(20);
+            const area = editorIn(cardOf('C002'));
+            typeIn(area, 'Undo me');
+            window.__keysSeen.length = 0;
+            for (const redo of redos) {
+              key(area, 'z', undoMods);
+              check(area.value === '', `${platform}: undo left "${area.value}"`);
+              key(area, redo.k, redo);
+              check(area.value === 'Undo me', `${platform}: redo gave "${area.value}"`);
+            }
+            check(window.__keysSeen.length === 0, `${platform}: VS Code saw ${window.__keysSeen}`);
+            area.value = '';
+            area.dispatchEvent(new Event('input'));
+            key(area, 'Escape');
+            await wait(20);
+          }
+          window.__platform = 'MacIntel';
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

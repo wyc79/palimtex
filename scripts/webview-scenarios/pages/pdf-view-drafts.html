@@ -1,0 +1,445 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-pdf.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1200px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      // The view starts as VS Code starts it again after a reload: its saved state holds a draft
+      // whose box was open (KF D21 v12). The platform is switchable for the keys (KF D20 v7).
+      window.__vscodeState = {
+        commentDrafts: {
+          drafts: [
+            {
+              anchor: {
+                page: 1,
+                rects: [{ x: 230, y: 62, w: 110, h: 10 }],
+                selectedText: 'shortened the slowest',
+                isRegionSelection: false,
+              },
+              body: 'Typed before the view reloaded',
+              updatedAt: 1,
+              open: true,
+            },
+          ],
+        },
+      };
+      window.__platform = 'MacIntel';
+      Object.defineProperty(Navigator.prototype, 'platform', {
+        configurable: true,
+        get: () => window.__platform,
+      });
+      // Stands in for VS Code's own key listener on the webview's window (it sends Cmd+Z and
+      // Ctrl+Z to VS Code, whose undo then acts on the editor in front, not the box).
+      window.__keysSeen = [];
+      window.addEventListener('keydown', (ev) => {
+        if (ev.metaKey || ev.ctrlKey) window.__keysSeen.push(ev.key.toLowerCase());
+      });
+    </script>
+    <script type="module" src="webview-pdf.js"></script>
+    <script type="module">
+      // Comment drafts in PDF View (KF D21) and the comment box's undo, redo and copy keys
+      // (KF D20). Invented content only.
+      await wait(200);
+      const bytesOf = async (name) => {
+        const buf = new Uint8Array(await (await fetch(name)).arrayBuffer());
+        let bin = '';
+        for (const b of buf) bin += String.fromCharCode(b);
+        return btoa(bin);
+      };
+      const pdfs = { scenario: await bytesOf('scenario.pdf'), moved: await bytesOf('moved.pdf') };
+      const load = (name, hash) =>
+        window.postMessage(
+          {
+            type: 'pdf.load',
+            pdfBase64: pdfs[name],
+            workerUrl: new URL('webview-pdf.worker.mjs', location.href).href,
+            mode: 'canonical',
+            availableModes: ['canonical'],
+            title: 'scenario',
+            isRedline: false,
+            pdfBuildHash: hash,
+            overlays: [],
+          },
+          '*',
+        );
+      const wraps = () => [...document.querySelectorAll('.ptx-pdf-page-wrap')];
+      const spanWith = (page, words) =>
+        [...wraps()[page - 1].querySelectorAll('.textLayer span')].find((el) =>
+          el.textContent.includes(words),
+        );
+      const until = async (condition, what) => {
+        for (let i = 0; i < 200 && !condition(); i++) await wait(50);
+        check(condition(), `timed out waiting for ${what}`);
+      };
+      load('scenario', 'build-1');
+      await until(() => wraps().length === 2 && spanWith(2, 'shortened'), 'the pages');
+
+      const popover = document.querySelector('.ptx-pdf-popover');
+      const textarea = popover.querySelector('textarea');
+      const shown = (el) => Boolean(el) && el.getClientRects().length > 0;
+      const prompt = () => popover.querySelector('.palimtex-discard-prompt');
+      const pins = () => [...document.querySelectorAll('.ptx-pdf-draft-pin')];
+      const stateDrafts = () => window.__vscodeState?.commentDrafts?.drafts ?? [];
+      const hostDrafts = () => posted('pdf.draftsChanged').at(-1)?.drafts;
+      const at = (page, x, y) => {
+        const r = wraps()[page - 1].getBoundingClientRect();
+        const s = r.width / 612;
+        return { clientX: r.left + x * s, clientY: r.top + y * s };
+      };
+      const mouse = (target, type, point) =>
+        target.dispatchEvent(
+          new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...point }),
+        );
+      /** Select `words` on `page` with the mouse; the comment box opens on them. */
+      const selectWords = async (page, words) => {
+        wraps()[page - 1].scrollIntoView({ block: 'center' });
+        await wait(30);
+        const span = spanWith(page, words);
+        check(Boolean(span), `no "${words}" on page ${page}`);
+        const node = span.firstChild;
+        const start = node.textContent.indexOf(words);
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, start + words.length);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        const rect = range.getBoundingClientRect();
+        mouse(wraps()[page - 1], 'mousedown', { clientX: rect.left, clientY: rect.top + 2 });
+        mouse(wraps()[page - 1], 'mouseup', { clientX: rect.right, clientY: rect.top + 2 });
+        await wait(40);
+        check(shown(popover), `no comment box on "${words}"`);
+      };
+      /** A click with no drag on the page (as when coming back from another app). */
+      const clickPage = async (page, x, y) => {
+        window.getSelection().removeAllRanges();
+        const point = at(page, x, y);
+        for (const type of ['mousedown', 'mouseup', 'click']) mouse(wraps()[page - 1], type, point);
+        await wait(40);
+      };
+      const typeInBox = (text) => {
+        textarea.focus();
+        document.execCommand('insertText', false, text);
+      };
+      const key = (target, k, mods = {}) =>
+        target.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: k,
+            bubbles: true,
+            cancelable: true,
+            metaKey: Boolean(mods.meta),
+            ctrlKey: Boolean(mods.ctrl),
+            shiftKey: Boolean(mods.shift),
+          }),
+        );
+      /** Close the box and throw every draft away (between scenarios). */
+      const discardAll = async () => {
+        for (let i = 0; i < 10 && (shown(popover) || pins().length > 0); i++) {
+          if (!shown(popover)) pins()[0].click();
+          await wait(20);
+          textarea.value = '';
+          textarea.dispatchEvent(new Event('input', { bubbles: true }));
+          key(textarea, 'Escape');
+          await wait(20);
+        }
+        check(!shown(popover) && pins().length === 0, 'could not clear the drafts');
+      };
+      // What the view showed when it started with the saved state above (KF D21 v12, checked
+      // below); then the box is cleared for the other scenarios.
+      for (let i = 0; i < 40 && !shown(popover); i++) await wait(50);
+      const startup = {
+        shown: shown(popover),
+        text: textarea.value,
+        marked: Boolean(wraps()[0].querySelector('.ptx-pdf-draft-highlight')),
+        pins: pins().length,
+      };
+      try {
+        await discardAll();
+      } catch {
+        // Reported by the scenarios that need a clear view.
+      }
+
+      scenario(
+        'KF-D21 original: typed text stays after leaving the view and clicking back on the page, and the box has focus again',
+        async () => {
+          clearPosted();
+          await selectWords(1, 'shortened the slowest');
+          typeInBox('Invented note, half typed');
+          // Away to another app (copying something there), then back with a click on the page.
+          textarea.blur();
+          window.dispatchEvent(new Event('blur'));
+          await clickPage(1, 520, 740);
+          check(shown(popover), 'the box closed');
+          check(textarea.value === 'Invented note, half typed', `box has "${textarea.value}"`);
+          check(document.activeElement === textarea, 'the box does not have focus again');
+          check(
+            stateDrafts().length === 1 && stateDrafts()[0].body === 'Invented note, half typed',
+            `saved state: ${JSON.stringify(stateDrafts())}`,
+          );
+          check(hostDrafts()?.[0]?.body === 'Invented note, half typed', 'host not given it');
+        },
+      );
+
+      scenario(
+        'KF-D21 v6: Escape with typed text asks first; Keep as draft leaves a pin that opens it again; Discard throws it away',
+        async () => {
+          key(textarea, 'Escape');
+          await wait(20);
+          check(shown(prompt()), 'Escape did not ask');
+          check(shown(popover) && textarea.value === 'Invented note, half typed', 'text gone');
+          button(prompt(), 'Keep as draft').click();
+          await wait(20);
+          check(!shown(popover), 'box still open after Keep as draft');
+          check(pins().length === 1, `${pins().length} draft pins`);
+          check(pins()[0].title.includes('Invented note, half typed'), pins()[0].title);
+          check(stateDrafts().length === 1 && hostDrafts()?.length === 1, 'draft not kept');
+          pins()[0].click();
+          await wait(30);
+          check(shown(popover), 'the pin did not open the box');
+          check(textarea.value === 'Invented note, half typed', `box has "${textarea.value}"`);
+          key(textarea, 'Escape');
+          await wait(20);
+          button(prompt(), 'Discard').click();
+          await wait(20);
+          check(!shown(popover) && pins().length === 0, 'Discard left the box or a pin');
+          check(stateDrafts().length === 0 && hostDrafts()?.length === 0, 'draft still kept');
+        },
+      );
+
+      scenario('KF-D21 v7: Escape on an empty box closes it without asking', async () => {
+        await selectWords(1, 'shortened the slowest');
+        key(textarea, 'Escape');
+        await wait(20);
+        check(!shown(popover), 'the box stayed open');
+        check(!shown(prompt()), 'it asked');
+        check(pins().length === 0, 'an empty box left a pin');
+      });
+
+      scenario(
+        'KF-D21 v8: Cancel with typed text asks first; Escape on the question goes back to typing',
+        async () => {
+          await selectWords(1, 'shortened the slowest');
+          typeInBox('Second invented note');
+          button(popover, 'Cancel').click();
+          await wait(20);
+          check(shown(prompt()), 'Cancel did not ask');
+          key(document.activeElement, 'Escape');
+          await wait(20);
+          check(!shown(prompt()), 'the question stayed');
+          check(shown(popover) && textarea.value === 'Second invented note', 'text gone');
+          check(document.activeElement === textarea, 'not back to typing');
+          await discardAll();
+        },
+      );
+
+      scenario(
+        'KF-D21 v9: a new selection elsewhere opens an empty box and keeps the first draft as a pin; selecting the same words again or the pin brings each back',
+        async () => {
+          await selectWords(1, 'shortened the slowest');
+          typeInBox('First invented draft');
+          await selectWords(1, 'Assembly time');
+          check(textarea.value === '', `the new box has "${textarea.value}"`);
+          check(pins().length === 1, `${pins().length} draft pins`);
+          check(pins()[0].title.includes('First invented draft'), pins()[0].title);
+          typeInBox('Second invented draft');
+          await selectWords(1, 'shortened the slowest');
+          check(textarea.value === 'First invented draft', `same words gave "${textarea.value}"`);
+          check(pins().length === 1, `${pins().length} draft pins`);
+          check(pins()[0].title.includes('Second invented draft'), pins()[0].title);
+          pins()[0].click();
+          await wait(30);
+          check(textarea.value === 'Second invented draft', `the pin gave "${textarea.value}"`);
+          check(stateDrafts().length === 2, `${stateDrafts().length} drafts saved`);
+          await discardAll();
+        },
+      );
+
+      scenario(
+        'KF-D21 v10: a new build keeps the drafts, placed again by their words; an open box keeps its text',
+        async () => {
+          await selectWords(1, 'shortened the slowest');
+          typeInBox('Draft across builds');
+          key(textarea, 'Escape');
+          await wait(20);
+          button(prompt(), 'Keep as draft').click();
+          await wait(20);
+          const pageTop = () => wraps()[0].getBoundingClientRect().top;
+          const pinY = () => pins()[0].getBoundingClientRect().top - pageTop();
+          const before = pinY();
+          const s = wraps()[0].getBoundingClientRect().width / 612;
+          load('moved', 'build-2');
+          await until(() => spanWith(1, 'An added line'), 'the new build');
+          await wait(100);
+          check(pins().length === 1, `${pins().length} draft pins after the build`);
+          const moved = pinY() - before;
+          check(Math.abs(moved - 70 * s) < 6, `pin moved ${moved}px, not ${70 * s}px`);
+          pins()[0].click();
+          await wait(30);
+          check(textarea.value === 'Draft across builds', `box has "${textarea.value}"`);
+          load('scenario', 'build-3');
+          await until(() => !spanWith(1, 'An added line'), 'the build after');
+          await wait(100);
+          check(shown(popover), 'the new build closed the open box');
+          check(textarea.value === 'Draft across builds', `box has "${textarea.value}"`);
+          const mark = wraps()[0].querySelector('.ptx-pdf-draft-highlight');
+          check(Boolean(mark), 'its words not marked');
+          const markY = mark.getBoundingClientRect().top - pageTop();
+          check(Math.abs(markY - 62 * s) < 6 * s, `marked at ${markY}px, not ${62 * s}px`);
+          await discardAll();
+        },
+      );
+
+      scenario(
+        'KF-D21 v11: saving clears the draft once the host has the comment; a failed save keeps it',
+        async () => {
+          clearPosted();
+          await selectWords(1, 'shortened the slowest');
+          typeInBox('Invented comment to save');
+          button(popover, 'Comment').click();
+          const first = posted('pdf.createComment').at(-1);
+          check(first?.body === 'Invented comment to save', 'nothing sent');
+          window.postMessage(
+            { type: 'pdf.commentSaved', requestId: first.requestId, error: 'invented failure' },
+            '*',
+          );
+          await wait(30);
+          check(shown(popover) && textarea.value === 'Invented comment to save', 'text lost');
+          check(stateDrafts().length === 1, 'a failed save dropped the draft');
+          button(popover, 'Comment').click();
+          const second = posted('pdf.createComment').at(-1);
+          window.postMessage({ type: 'pdf.commentSaved', requestId: second.requestId }, '*');
+          await wait(30);
+          check(!shown(popover), 'the box stayed open');
+          check(pins().length === 0, 'a saved comment left a draft pin');
+          check(stateDrafts().length === 0 && hostDrafts()?.length === 0, 'draft still kept');
+        },
+      );
+
+      scenario(
+        'KF-D21 v12: a view started again (a reload) opens the box that was open, with its text',
+        async () => {
+          check(startup.shown, 'no box when the view started');
+          check(startup.text === 'Typed before the view reloaded', `box had "${startup.text}"`);
+          check(startup.marked, 'its words not marked');
+          check(startup.pins === 0, 'the open draft was also drawn as a pin');
+        },
+      );
+
+      scenario(
+        'KF-D21 v13: drafts the host kept for this PDF are shown; drafts for another PDF replace them',
+        async () => {
+          const draft = (body, y) => ({
+            anchor: {
+              page: 2,
+              rects: [{ x: 230, y, w: 110, h: 10 }],
+              selectedText: 'shortened the slowest',
+              isRegionSelection: false,
+            },
+            body,
+            updatedAt: 5,
+          });
+          window.postMessage(
+            {
+              type: 'pdf.drafts',
+              scope: 'pdf:invented-a',
+              drafts: [draft('Kept by the host', 62)],
+            },
+            '*',
+          );
+          await wait(30);
+          check(pins().length === 1 && pins()[0].title.includes('Kept by the host'), 'not shown');
+          window.postMessage(
+            { type: 'pdf.drafts', scope: 'pdf:invented-b', drafts: [draft('Other PDF', 62)] },
+            '*',
+          );
+          await wait(30);
+          check(pins().length === 1 && pins()[0].title.includes('Other PDF'), 'not replaced');
+          clearPosted();
+          pins()[0].click();
+          await wait(30);
+          typeInBox(' more');
+          check(posted('pdf.draftsChanged').at(-1)?.scope === 'pdf:invented-b', 'wrong scope');
+          await discardAll();
+        },
+      );
+
+      scenario(
+        'KF-D20 v7: undo and redo keys undo and redo typing in the comment box and stay out of VS Code (macOS Cmd, Windows and Linux Ctrl)',
+        async () => {
+          const platforms = [
+            ['MacIntel', { meta: true }, [{ meta: true, shift: true, k: 'z' }]],
+            [
+              'Win32',
+              { ctrl: true },
+              [
+                { ctrl: true, k: 'y' },
+                { ctrl: true, shift: true, k: 'z' },
+              ],
+            ],
+            ['Linux x86_64', { ctrl: true }, [{ ctrl: true, k: 'y' }]],
+          ];
+          for (const [platform, undoMods, redos] of platforms) {
+            window.__platform = platform;
+            await selectWords(1, 'shortened the slowest');
+            typeInBox('Undo me');
+            window.__keysSeen.length = 0;
+            for (const redo of redos) {
+              key(textarea, 'z', undoMods);
+              check(textarea.value === '', `${platform}: undo left "${textarea.value}"`);
+              key(textarea, redo.k, redo);
+              check(textarea.value === 'Undo me', `${platform}: redo gave "${textarea.value}"`);
+            }
+            check(window.__keysSeen.length === 0, `${platform}: VS Code saw ${window.__keysSeen}`);
+            await discardAll();
+          }
+          window.__platform = 'MacIntel';
+        },
+      );
+
+      scenario(
+        'KF-D20 v10: copying right after selecting words copies them (the box has focus, nothing selected in it)',
+        async () => {
+          await selectWords(1, 'shortened the slowest');
+          check(document.activeElement === textarea, 'the box does not have focus');
+          const before = new ClipboardEvent('beforecopy', { bubbles: true, cancelable: true });
+          textarea.dispatchEvent(before);
+          check(before.defaultPrevented, 'copy is not offered (beforecopy not taken)');
+          const data = new DataTransfer();
+          const copy = new ClipboardEvent('copy', {
+            bubbles: true,
+            cancelable: true,
+            clipboardData: data,
+          });
+          textarea.dispatchEvent(copy);
+          check(copy.defaultPrevented, 'copy not taken');
+          const copied = data.getData('text/plain');
+          check(copied === 'shortened the slowest', `copied "${copied}"`);
+          // Text selected in the box is copied as usual.
+          typeInBox('Box words');
+          textarea.select();
+          const own = new ClipboardEvent('copy', {
+            bubbles: true,
+            cancelable: true,
+            clipboardData: new DataTransfer(),
+          });
+          textarea.dispatchEvent(own);
+          check(!own.defaultPrevented, 'copying the box’s own text was taken over');
+          await discardAll();
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

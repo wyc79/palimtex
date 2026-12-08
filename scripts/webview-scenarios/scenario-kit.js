@@ -1,14 +1,17 @@
 /**
  * Shared helpers for webview scenario pages. Each page calls `scenario(name, fn)` for every
  * case, then `finish()`; the runner reads window.__results. The webview's acquireVsCodeApi is
- * replaced by a recorder (window.__posted).
+ * replaced by a recorder (window.__posted); its saved state is window.__vscodeState (a page
+ * sets it before the bundle loads to start the view as VS Code would after a reload).
  */
 window.__posted = [];
 window.__results = [];
 window.acquireVsCodeApi = () => ({
   postMessage: (m) => window.__posted.push(m),
-  getState: () => undefined,
-  setState: () => {},
+  getState: () => window.__vscodeState,
+  setState: (state) => {
+    window.__vscodeState = state;
+  },
 });
 const queue = [];
 window.scenario = (name, fn) => queue.push({ name, fn });

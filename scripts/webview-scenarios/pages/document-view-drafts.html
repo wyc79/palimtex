@@ -1,0 +1,343 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      // The view starts as VS Code starts it again after a reload: its saved state holds a draft
+      // whose box was open (KF D21 v19). The platform is switchable for the keys (KF D20 v9).
+      window.__docText = [
+        'The second layout shortened the slowest station by four minutes.',
+        '',
+        'Error rates by shift are reported in the supplement.',
+        '',
+        'Station seven was rebuilt after the trial ended.',
+        '',
+      ].join('\n');
+      const at = window.__docText.indexOf('slowest station');
+      window.__vscodeState = {
+        commentDrafts: [
+          {
+            anchor: { relPath: 'main.tex', from: at, to: at + 15, exactText: 'slowest station' },
+            body: 'Typed before the view reloaded',
+            updatedAt: 1,
+            open: true,
+          },
+        ],
+      };
+      window.__platform = 'MacIntel';
+      Object.defineProperty(Navigator.prototype, 'platform', {
+        configurable: true,
+        get: () => window.__platform,
+      });
+      // Stands in for VS Code's own key listener on the webview's window.
+      window.__keysSeen = [];
+      window.addEventListener('keydown', (ev) => {
+        if (ev.metaKey || ev.ctrlKey) window.__keysSeen.push(ev.key.toLowerCase());
+      });
+    </script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      // Comment drafts in Document View's comment box (KF D21) and its undo and redo keys
+      // (KF D20). Invented content only.
+      await wait(300);
+      const load = (text) =>
+        window.postMessage(
+          {
+            type: 'document.load',
+            relPath: 'main.tex',
+            text,
+            baseSha256: 'x',
+            mode: 'suggesting',
+            viewMode: 'redline',
+            outline: [],
+            comments: [],
+            revisions: [],
+            batches: [],
+            conflicts: [],
+          },
+          '*',
+        );
+      load(window.__docText);
+      await wait(600);
+      const editor = document.querySelector('.ProseMirror');
+      const popover = document.querySelector('.palimtex-popover');
+      const textarea = popover.querySelector('textarea');
+      const shown = (el) => Boolean(el) && getComputedStyle(el).display !== 'none';
+      const prompt = () => popover.querySelector('.palimtex-discard-prompt');
+      const pins = () => [...document.querySelectorAll('.palimtex-draft-pin')];
+      const marks = () => [...document.querySelectorAll('.palimtex-draft-mark')];
+      const stateDrafts = () => window.__vscodeState?.commentDrafts ?? [];
+      const hostDrafts = () => posted('drafts.changed').at(-1)?.drafts;
+
+      /** Select `find` in the editor as a person would (DOM selection while focused). */
+      const selectText = async (find) => {
+        editor.focus();
+        // From a caret first: the same words selected again are a new selection too.
+        const caret = document.createRange();
+        caret.setStart(editor.firstChild, 0);
+        window.getSelection().removeAllRanges();
+        window.getSelection().addRange(caret);
+        await wait(60);
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+          const at = node.textContent.indexOf(find);
+          if (at >= 0) {
+            const r = document.createRange();
+            r.setStart(node, at);
+            r.setEnd(node, at + find.length);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(r);
+            await wait(150);
+            check(shown(popover), `no comment box on "${find}"`);
+            return;
+          }
+        }
+        throw new Error(`text not found: ${find}`);
+      };
+      const typeInBox = (text) => {
+        textarea.focus();
+        document.execCommand('insertText', false, text);
+      };
+      const key = (target, k, mods = {}) =>
+        target.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: k,
+            bubbles: true,
+            cancelable: true,
+            metaKey: Boolean(mods.meta),
+            ctrlKey: Boolean(mods.ctrl),
+            shiftKey: Boolean(mods.shift),
+          }),
+        );
+      /** Close the box and throw every draft away (between scenarios). */
+      const discardAll = async () => {
+        for (let i = 0; i < 10 && (shown(popover) || pins().length > 0); i++) {
+          if (!shown(popover)) pins()[0].click();
+          await wait(80);
+          textarea.value = '';
+          textarea.dispatchEvent(new Event('input', { bubbles: true }));
+          key(textarea, 'Escape');
+          await wait(80);
+        }
+        check(!shown(popover) && pins().length === 0, 'could not clear the drafts');
+      };
+      // What the view showed when it started with the saved state above (KF D21 v19, checked
+      // below); then the box is cleared for the other scenarios.
+      for (let i = 0; i < 40 && !shown(popover); i++) await wait(50);
+      const startup = { shown: shown(popover), text: textarea.value, pins: pins().length };
+      try {
+        await discardAll();
+      } catch {
+        // Reported by the scenarios that need a clear view.
+      }
+
+      scenario(
+        'KF-D21 v14: Close with typed text asks first; Keep as draft marks its words with a pin that opens it again; Discard throws it away',
+        async () => {
+          clearPosted();
+          await selectText('rebuilt after the trial');
+          typeInBox('Invented doc draft');
+          check(hostDrafts()?.[0]?.body === 'Invented doc draft', 'host not given the draft');
+          button(popover, 'Close').click();
+          await wait(30);
+          check(shown(prompt()), 'Close did not ask');
+          check(shown(popover) && textarea.value === 'Invented doc draft', 'text gone');
+          button(prompt(), 'Keep as draft').click();
+          await wait(80);
+          check(!shown(popover), 'box still open after Keep as draft');
+          check(pins().length === 1, `${pins().length} draft pins`);
+          check(pins()[0].title.includes('Invented doc draft'), pins()[0].title);
+          check(
+            marks()
+              .map((m) => m.textContent)
+              .join('') === 'rebuilt after the trial',
+            `marked "${marks()
+              .map((m) => m.textContent)
+              .join('')}"`,
+          );
+          check(stateDrafts().length === 1, `${stateDrafts().length} drafts saved`);
+          pins()[0].click();
+          await wait(120);
+          check(shown(popover), 'the pin did not open the box');
+          check(textarea.value === 'Invented doc draft', `box has "${textarea.value}"`);
+          key(textarea, 'Escape');
+          await wait(30);
+          check(shown(prompt()), 'Escape did not ask');
+          button(prompt(), 'Discard').click();
+          await wait(80);
+          check(!shown(popover) && pins().length === 0, 'Discard left the box or a pin');
+          check(stateDrafts().length === 0 && hostDrafts()?.length === 0, 'draft still kept');
+        },
+      );
+
+      scenario('KF-D21 v15: Escape on an empty box closes it without asking', async () => {
+        await selectText('rebuilt after the trial');
+        textarea.focus();
+        key(textarea, 'Escape');
+        await wait(30);
+        check(!shown(popover), 'the box stayed open');
+        check(!shown(prompt()), 'it asked');
+        check(pins().length === 0, 'an empty box left a pin');
+      });
+
+      scenario(
+        'KF-D21 v16: a new selection opens an empty box (no text carried over) and keeps the first as a draft; the same words selected again bring it back',
+        async () => {
+          await selectText('slowest station');
+          typeInBox('First doc draft');
+          await selectText('Error rates');
+          check(textarea.value === '', `the new box has "${textarea.value}"`);
+          check(pins().length === 1, `${pins().length} draft pins`);
+          check(pins()[0].title.includes('First doc draft'), pins()[0].title);
+          await selectText('slowest station');
+          check(textarea.value === 'First doc draft', `same words gave "${textarea.value}"`);
+          await discardAll();
+        },
+      );
+
+      scenario('KF-D21 v17: clicking in the text keeps a box with typed words open', async () => {
+        await selectText('Station seven');
+        typeInBox('Kept while clicking');
+        editor.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1 }),
+        );
+        editor.focus();
+        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+        const node = walker.nextNode();
+        const caret = document.createRange();
+        caret.setStart(node, 3);
+        window.getSelection().removeAllRanges();
+        window.getSelection().addRange(caret);
+        window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }));
+        await wait(200);
+        check(shown(popover), 'the click closed the box');
+        check(textarea.value === 'Kept while clicking', `box has "${textarea.value}"`);
+        await discardAll();
+      });
+
+      scenario(
+        'KF-D21 v18: saving clears the draft once the host has the comment; a failed save keeps it',
+        async () => {
+          clearPosted();
+          await selectText('reported in the supplement');
+          typeInBox('Doc comment to save');
+          button(popover, 'Save Comment').click();
+          const first = posted('comment.create').at(-1);
+          check(first?.body === 'Doc comment to save', 'nothing sent');
+          window.postMessage(
+            { type: 'comment.saved', requestId: first.requestId, error: 'invented failure' },
+            '*',
+          );
+          await wait(50);
+          check(shown(popover) && textarea.value === 'Doc comment to save', 'text lost');
+          check(stateDrafts().length === 1, 'a failed save dropped the draft');
+          button(popover, 'Save Comment').click();
+          const second = posted('comment.create').at(-1);
+          window.postMessage({ type: 'comment.saved', requestId: second.requestId }, '*');
+          await wait(80);
+          check(!shown(popover), 'the box stayed open');
+          check(pins().length === 0, 'a saved comment left a draft pin');
+          check(stateDrafts().length === 0 && hostDrafts()?.length === 0, 'draft still kept');
+        },
+      );
+
+      scenario(
+        'KF-D21 v19: a view started again (a reload) opens the box that was open, with its text',
+        async () => {
+          check(startup.shown, 'no box when the view started');
+          check(startup.text === 'Typed before the view reloaded', `box had "${startup.text}"`);
+          check(startup.pins === 0, 'the open draft was also drawn as a pin');
+        },
+      );
+
+      scenario(
+        'KF-D21 v20: the text changed meanwhile: a draft follows its words; drafts the host kept are shown',
+        async () => {
+          await selectText('rebuilt after the trial');
+          typeInBox('Follows its words');
+          key(textarea, 'Escape');
+          await wait(30);
+          button(prompt(), 'Keep as draft').click();
+          await wait(80);
+          load(`An invented line added above.\n\n${window.__docText}`);
+          await wait(600);
+          check(pins().length === 1, `${pins().length} draft pins after the change`);
+          const marked = marks()
+            .map((m) => m.textContent)
+            .join('');
+          check(marked === 'rebuilt after the trial', `marked "${marked}"`);
+          await discardAll();
+          const text = `An invented line added above.\n\n${window.__docText}`;
+          const from = text.indexOf('Error rates');
+          window.postMessage(
+            {
+              type: 'drafts.load',
+              drafts: [
+                {
+                  anchor: { relPath: 'main.tex', from, to: from + 11, exactText: 'Error rates' },
+                  body: 'Kept by the host',
+                  updatedAt: 3,
+                },
+              ],
+            },
+            '*',
+          );
+          await wait(120);
+          check(pins().length === 1 && pins()[0].title.includes('Kept by the host'), 'not shown');
+          await discardAll();
+        },
+      );
+
+      scenario(
+        'KF-D20 v9: undo and redo keys in the comment box undo and redo its typing, not the document, and stay out of VS Code (macOS Cmd, Windows and Linux Ctrl)',
+        async () => {
+          const platforms = [
+            ['MacIntel', { meta: true }, [{ meta: true, shift: true, k: 'z' }]],
+            [
+              'Win32',
+              { ctrl: true },
+              [
+                { ctrl: true, k: 'y' },
+                { ctrl: true, shift: true, k: 'z' },
+              ],
+            ],
+            ['Linux x86_64', { ctrl: true }, [{ ctrl: true, k: 'y' }]],
+          ];
+          const textBefore = editor.textContent;
+          for (const [platform, undoMods, redos] of platforms) {
+            window.__platform = platform;
+            await selectText('Station seven');
+            typeInBox('Undo me');
+            window.__keysSeen.length = 0;
+            for (const redo of redos) {
+              key(textarea, 'z', undoMods);
+              check(textarea.value === '', `${platform}: undo left "${textarea.value}"`);
+              key(textarea, redo.k, redo);
+              check(textarea.value === 'Undo me', `${platform}: redo gave "${textarea.value}"`);
+            }
+            check(window.__keysSeen.length === 0, `${platform}: VS Code saw ${window.__keysSeen}`);
+            check(editor.textContent === textBefore, `${platform}: the document changed`);
+            await discardAll();
+          }
+          window.__platform = 'MacIntel';
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>
