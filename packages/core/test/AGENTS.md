@@ -43,7 +43,7 @@ CLI and extension tests live in those packages; fixture projects live in `../../
 - `native-notes.test.ts`: notes saved inside PDFs: add, list, reply, edit, resolve, delete, bulk delete, changed or signed refusal, one backup, concurrent saves; to-dos in the PDF (keys, prefix, Completed, the one parser, agent tags, Make To-do)
 
 **Repo checks**
-- `known-failures.test.ts`: replays user-reported failures catalogued in `../../../docs/known-failures.md` (core scenarios, with variants) on the two-doc-paper fixture; a faked `node:fs` simulates placeholders and copies that stall or crawl. `catalogues.test.ts`: checks every folder catalogue lists its files (also header, 60-line cap, existing paths, fixture folders, root index)
+- `known-failures.test.ts`: replays user-reported failures catalogued in `../../../docs/known-failures.md` (core scenarios, with variants) on the two-doc-paper fixture, and the engine resolver on xelatex-preamble (D15, D16); a faked `node:fs` simulates placeholders and copies that stall or crawl. `catalogues.test.ts`: checks every folder catalogue lists its files (also header, 60-line cap, existing paths, fixture folders, root index)
 
 ## Depends on / used by
 

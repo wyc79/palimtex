@@ -49,6 +49,14 @@ export interface PdfBuildRecord {
    * stream has another build.
    */
   against?: RedlineAgainst;
+  /** The TeX engine that built it (absent in records from before engines were recorded). */
+  engine?: 'pdflatex' | 'xelatex' | 'lualatex';
+  /** How that engine was chosen (see `EngineSource` in verify/engine.ts). */
+  engineSource?: string;
+  /** The compile command and its arguments. */
+  command?: string[];
+  /** A pdflatex build a package refused, built again with the engine it asked for. */
+  engineRetry?: { from: string; to: string; reason: string };
 }
 
 /**

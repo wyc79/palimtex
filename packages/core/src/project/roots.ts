@@ -24,6 +24,11 @@ export interface ProjectRootConfig {
   history?: 'archive' | 'latest-only';
   /** Extra `.bib` files (project-relative) PalimTeX treats as this document's bibliography. */
   bib?: string[];
+  /**
+   * The TeX engine every build of this document runs (`auto`, the default when absent: the
+   * engine resolver decides from the document; see `resolveLatexEngine`).
+   */
+  engine?: 'auto' | 'pdflatex' | 'xelatex' | 'lualatex';
 }
 
 export interface RootCandidate {
@@ -363,7 +368,7 @@ export function setProjectRoots(
 export function updateProjectRoot(
   projectRoot: string,
   rootTex: string,
-  patch: Partial<Pick<ProjectRootConfig, 'history' | 'bib'>>,
+  patch: Partial<Pick<ProjectRootConfig, 'history' | 'bib' | 'engine'>>,
 ): ProjectRootConfig {
   const roots = listProjectRoots(projectRoot);
   const wanted = toPosix(rootTex);
@@ -376,6 +381,7 @@ export function updateProjectRoot(
   const updated: ProjectRootConfig = { ...roots[index]!, ...patch };
   if (updated.history === 'archive') delete updated.history;
   if (updated.bib && updated.bib.length === 0) delete updated.bib;
+  if (updated.engine === 'auto') delete updated.engine;
   roots[index] = updated;
   setProjectRoots(projectRoot, roots);
   return updated;

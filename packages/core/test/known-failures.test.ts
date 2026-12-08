@@ -10,7 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type RenderProgress,
+  buildCompilerInvocation,
+  engineRetryFor,
   hasPendingRedlineChanges,
+  resolveLatexEngine,
   initProject,
   listPdfBuilds,
   makeOp,
@@ -18,6 +21,7 @@ import {
   renderPdf,
   renderPdfAsync,
   setProjectRoots,
+  updateProjectRoot,
   verifyProject,
 } from '@palimtex/core';
 
@@ -388,4 +392,244 @@ describe('KF-D4 "Rendering canonical PDF (…)… stuck" (a copy into a synced f
     expect(result.hasWarnings).toBe(true);
     expect(result.warningsSummary).toContain('The build looked for files in src/archive');
   }, 120000);
+});
+
+const XELATEX_FIXTURE = fileURLToPath(
+  new URL('../../../tests/fixtures/xelatex-preamble', import.meta.url),
+);
+
+/** A copy of the xelatex-preamble project, changed before it is set up. */
+function xelatexProject(files: Record<string, string> = {}, setUp = true): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-engine-'));
+  tempDirs.push(dir);
+  fs.cpSync(XELATEX_FIXTURE, dir, { recursive: true });
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  }
+  if (setUp) initProject(dir, { rootTex: 'main.tex' });
+  return dir;
+}
+const PREAMBLE = () => fs.readFileSync(path.join(XELATEX_FIXTURE, 'preamble.tex'), 'utf8');
+const engineOf = (dir: string, extra: Partial<Parameters<typeof resolveLatexEngine>[0]> = {}) =>
+  resolveLatexEngine({ compileDir: dir, rootTex: 'main.tex', ...extra });
+const mainWith = (preambleLine: string, body = '\\input{sections/overview}') =>
+  `\\documentclass{article}\n${preambleLine}\n\\begin{document}\n${body}\n\\end{document}\n`;
+
+describe('KF-D15 "Engine detection misses fontspec loaded through \\input" (the engine resolver)', () => {
+  it('original: fontspec in a preamble the root \\input-s builds with xelatex, naming file and line', async () => {
+    const dir = xelatexProject();
+    expect(engineOf(dir)).toEqual({
+      engine: 'xelatex',
+      source: 'packages',
+      reason: 'XeTeX or LuaTeX package fontspec in preamble.tex, line 1',
+    });
+    const result = await renderPdfAsync(dir, { mode: 'canonical' });
+    expect(result).toMatchObject({ ok: true, engine: 'xelatex', engineSource: 'packages' });
+    expect(listPdfBuilds(dir)[0]).toMatchObject({ engine: 'xelatex', engineSource: 'packages' });
+  });
+
+  it('v7: \\include, \\subfile, \\import and \\subimport are followed up to \\begin{document}', () => {
+    for (const [line, file] of [
+      ['\\include{setup}', 'setup.tex'],
+      ['\\subfile{setup}', 'setup.tex'],
+      ['\\import{settings/}{fonts}', 'settings/fonts.tex'],
+      ['\\subimport{settings/}{fonts.tex}', 'settings/fonts.tex'],
+    ] as const) {
+      const dir = xelatexProject({ 'main.tex': mainWith(line), [file]: PREAMBLE() }, false);
+      expect(engineOf(dir), line).toMatchObject({ engine: 'xelatex', source: 'packages' });
+      expect(engineOf(dir).reason, line).toContain(file);
+    }
+  });
+
+  it('v8: \\input without braces or .tex, nested two levels, builds with xelatex', async () => {
+    const dir = xelatexProject({
+      'main.tex': mainWith('\\input setup/all'),
+      'setup/all.tex': '\\input{setup/fonts}\n',
+      'setup/fonts.tex': PREAMBLE(),
+    });
+    expect(engineOf(dir)).toMatchObject({ engine: 'xelatex', source: 'packages' });
+    expect(engineOf(dir).reason).toContain('setup/fonts.tex');
+    const result = await renderPdfAsync(dir, { mode: 'canonical' });
+    expect(result).toMatchObject({ ok: true, engine: 'xelatex' });
+  });
+
+  it('v9: an \\input cycle ends instead of looping, and what it loads still counts', () => {
+    const dir = xelatexProject(
+      {
+        'main.tex': mainWith('\\input{a}'),
+        'a.tex': '\\input{b}\n',
+        'b.tex': `\\input{a}\n${PREAMBLE()}`,
+      },
+      false,
+    );
+    expect(engineOf(dir)).toMatchObject({ engine: 'xelatex', source: 'packages' });
+    expect(engineOf(dir).reason).toContain('b.tex');
+  });
+
+  it('v10: fontspec only after \\begin{document}, or commented out, does not count', async () => {
+    const commented = xelatexProject({
+      'preamble.tex': PREAMBLE().replace(/^/gm, '% '),
+    });
+    expect(engineOf(commented)).toMatchObject({ engine: 'pdflatex', source: 'default' });
+    const built = await renderPdfAsync(commented, { mode: 'canonical' });
+    expect(built).toMatchObject({ ok: true, engine: 'pdflatex', engineSource: 'default' });
+    const late = xelatexProject(
+      {
+        'main.tex': mainWith('\\usepackage{amsmath}', '\\input{body}'),
+        'body.tex': '\\usepackage{fontspec}\n',
+      },
+      false,
+    );
+    expect(engineOf(late)).toMatchObject({ engine: 'pdflatex', source: 'default' });
+    // Loaded only under an engine test, it is not needed for pdfLaTeX.
+    const guarded = xelatexProject(
+      {
+        'preamble.tex': `\\usepackage{iftex}\n\\ifxetex\n${PREAMBLE()}\\else\n  \\usepackage[T1]{fontenc}\n\\fi\n`,
+      },
+      false,
+    );
+    expect(engineOf(guarded)).toMatchObject({ engine: 'pdflatex', source: 'default' });
+  });
+
+  it('v11: magic comments and latexmkrc modes 5, 4 and 1 decide before packages', () => {
+    const dir = xelatexProject({}, false);
+    const main = fs.readFileSync(path.join(dir, 'main.tex'), 'utf8');
+    for (const [comment, engine] of [
+      ['% !TEX program = lualatex', 'lualatex'],
+      ['%!TEX TS-program = xelatex', 'xelatex'],
+      ['% !TEX program = pdflatex', 'pdflatex'],
+    ] as const) {
+      fs.writeFileSync(path.join(dir, 'main.tex'), `${comment}\n${main}`);
+      expect(engineOf(dir), comment).toEqual({
+        engine,
+        source: 'magic-comment',
+        reason: `${comment} in main.tex, line 1`,
+      });
+    }
+    fs.writeFileSync(path.join(dir, 'main.tex'), main);
+    for (const [name, text, engine] of [
+      ['.latexmkrc', '$pdf_mode = 4;  # lualatex\n', 'lualatex'],
+      ['.latexmkrc', '$pdf_mode = 1;\n$pdf_mode = 5;\n', 'xelatex'],
+      ['latexmkrc', '$pdf_mode = 1;\n', 'pdflatex'],
+    ] as const) {
+      fs.rmSync(path.join(dir, '.latexmkrc'), { force: true });
+      fs.rmSync(path.join(dir, 'latexmkrc'), { force: true });
+      fs.writeFileSync(path.join(dir, name), text);
+      expect(engineOf(dir), text).toMatchObject({ engine, source: 'latexmkrc' });
+      expect(engineOf(dir).reason).toContain(name);
+    }
+  });
+
+  it('v12: the config and an explicit option win; a recipe counts only when the document says nothing', () => {
+    const dir = xelatexProject();
+    const recipe = { command: 'latexmk', args: ['-pdf', '-outdir=%OUTDIR%', '%DOC%'] };
+    const project = { root: dir, rootTex: 'main.tex' };
+    expect(engineOf(dir, { project, recipe })).toMatchObject({
+      engine: 'xelatex',
+      source: 'packages',
+    });
+    updateProjectRoot(dir, 'main.tex', { engine: 'lualatex' });
+    expect(engineOf(dir, { project, recipe })).toEqual({
+      engine: 'lualatex',
+      source: 'config',
+      reason: 'palimtex/config.json sets engine lualatex for main.tex',
+    });
+    expect(engineOf(dir, { project, option: 'pdflatex' })).toMatchObject({
+      engine: 'pdflatex',
+      source: 'option',
+    });
+    updateProjectRoot(dir, 'main.tex', { engine: 'auto' });
+    expect(engineOf(dir, { project })).toMatchObject({ source: 'packages' });
+    const plain = xelatexProject({ 'preamble.tex': '\\usepackage{amsmath}\n' }, false);
+    expect(
+      engineOf(plain, { recipe: { command: 'latexmk', args: ['-xelatex', '%DOC%'] } }),
+    ).toMatchObject({ engine: 'xelatex', source: 'recipe' });
+    expect(engineOf(plain, { recipe })).toMatchObject({ engine: 'pdflatex', source: 'recipe' });
+    // A default -pdf recipe meeting a fontspec document runs latexmk -xelatex, its folders the
+    // scratch folder; a direct pdflatex recipe is swapped for xelatex.
+    const choice = engineOf(dir, { recipe });
+    expect(buildCompilerInvocation(choice, 'main.tex', { customCommand: recipe })).toEqual({
+      command: 'latexmk',
+      args: ['-xelatex', '-outdir=.', 'main'],
+    });
+    expect(
+      buildCompilerInvocation(choice, 'main.tex', {
+        customCommand: { command: 'pdflatex', args: ['-synctex=1', '%DOC_EXT%'] },
+      }),
+    ).toEqual({ command: 'xelatex', args: ['-synctex=1', 'main.tex'] });
+    // The recipe's own engine is kept when nothing in the document chose one.
+    const plainChoice = engineOf(plain, { recipe });
+    expect(
+      buildCompilerInvocation(plainChoice, 'main.tex', { customCommand: recipe }).args,
+    ).toEqual(['-pdf', '-outdir=.', 'main']);
+  });
+
+  it('v13: LuaLaTeX-only packages choose lualatex, also beside fontspec; a local .sty is followed', () => {
+    for (const pkg of ['luacode', 'luatexja-fontspec']) {
+      const dir = xelatexProject({ 'preamble.tex': `${PREAMBLE()}\\usepackage{${pkg}}\n` }, false);
+      expect(engineOf(dir), pkg).toMatchObject({ engine: 'lualatex', source: 'packages' });
+    }
+    const styled = xelatexProject(
+      {
+        'preamble.tex': '\\usepackage{readingroom}\n',
+        'readingroom.sty': `\\ProvidesPackage{readingroom}\n${PREAMBLE().replace('\\usepackage{fontspec}', '\\RequirePackage{fontspec}')}`,
+      },
+      false,
+    );
+    expect(engineOf(styled)).toMatchObject({ engine: 'xelatex', source: 'packages' });
+    expect(engineOf(styled).reason).toContain('readingroom.sty');
+  });
+
+  it('v14: the errors of packages that need XeTeX or LuaTeX ask for a retry; other errors do not', () => {
+    const wrapped =
+      './preamble.tex:1: Fatal Package fontspec Error: The fontspec package requires eithe\nr XeTeX or\n(fontspec) LuaTeX.\nl.95 \\msg_fatal:nn {fontspec} {cannot-use-pdftex}';
+    expect(engineRetryFor('pdflatex', wrapped)).toEqual({
+      from: 'pdflatex',
+      to: 'xelatex',
+      reason:
+        './preamble.tex:1: Fatal Package fontspec Error: The fontspec package requires either XeTeX or',
+    });
+    expect(
+      engineRetryFor('pdflatex', '! Package unicode-math Error: Cannot be run with pdftex!'),
+    ).toMatchObject({ to: 'xelatex' });
+    expect(
+      engineRetryFor('pdflatex', '! Package luacode Error: LuaTeX is required for this package.'),
+    ).toMatchObject({ to: 'lualatex' });
+    expect(engineRetryFor('xelatex', wrapped)).toBeUndefined();
+    expect(engineRetryFor('pdflatex', '! Undefined control sequence.')).toBeUndefined();
+  });
+});
+
+describe('KF-D16 "The three build paths choose the engine differently" (in-process)', () => {
+  it('v3: unsaved text that adds fontspec is what a Proposed preview reads', async () => {
+    const dir = xelatexProject({ 'preamble.tex': '\\usepackage[T1]{fontenc}\n' });
+    const result = await renderPdfAsync(dir, {
+      mode: 'proposed',
+      unsavedOverrides: { 'preamble.tex': PREAMBLE() },
+    });
+    expect(result).toMatchObject({ ok: true, engine: 'xelatex', engineSource: 'packages' });
+  });
+
+  it('v4: verify --compile and a Proposed render agree on the engine for a pending suggestion', async () => {
+    const dir = xelatexProject({ 'preamble.tex': '\\usepackage[T1]{fontenc}\n' });
+    const text = fs.readFileSync(path.join(dir, 'preamble.tex'), 'utf8');
+    const proposed = proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'review-agent' },
+      {
+        revisions: [
+          {
+            explanation: 'Fonts',
+            sourceOps: [makeOp(text, 'preamble.tex', 0, text.length, PREAMBLE(), 'replace')],
+          },
+        ],
+      },
+    );
+    const verify = verifyProject(dir, { batchId: proposed.batch.batchId, shadowCompile: true });
+    const preview = await renderPdfAsync(dir, { mode: 'proposed' });
+    expect(verify.summary.shadowCompile).toMatchObject({ ok: true, engine: 'xelatex' });
+    expect(preview).toMatchObject({ ok: true, engine: 'xelatex' });
+    expect(preview.engineReason).toBe(verify.summary.shadowCompile?.engineReason);
+  });
 });

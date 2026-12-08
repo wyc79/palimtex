@@ -412,6 +412,7 @@ export {
   type SearchHistoryOptions,
 } from './history/index.js';
 export {
+  buildCompilerInvocation,
   detectLatexEngine,
   renderPdf,
   renderPdfAsync,
@@ -427,7 +428,22 @@ export {
   type VerificationSeverity,
   type VerifyOptions,
   type VerifyReport,
+  type BuildEngineReport,
 } from './verify/index.js';
+export {
+  LATEX_ENGINES,
+  configuredEngine,
+  engineOfCommand,
+  engineRetryFor,
+  expandRecipePlaceholders,
+  isEngineOption,
+  resolveLatexEngine,
+  type EngineChoice,
+  type EngineOption,
+  type EngineRetry,
+  type EngineSource,
+  type ResolveEngineInput,
+} from './verify/engine.js';
 export {
   firstLatexErrors,
   runLatexCompile,

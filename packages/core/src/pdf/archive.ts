@@ -101,6 +101,11 @@ export interface PublishPdfBuildInput {
   rebuiltFrom?: { snapshotId: string; date?: string };
   /** A Redline against an earlier version (see `PdfBuildRecord.against`). */
   against?: RedlineAgainst;
+  /** The engine, how it was chosen, the command and a retry (see `PdfBuildRecord`). */
+  engine?: PdfBuildRecord['engine'];
+  engineSource?: string;
+  command?: string[];
+  engineRetry?: PdfBuildRecord['engineRetry'];
 }
 
 export interface PdfBuildPointer {
@@ -351,10 +356,10 @@ export function keepUnrecordedBuildOutput(
   root: string,
   projectRootTex: string,
   /**
-   * `version`: a rebuilt stored version, `against`: a Redline against an earlier version; both
-   * kept apart from the document's latest output.
+   * `version`: a rebuilt stored version, `against`: a Redline against an earlier version,
+   * `scoped`: a build of some suggestions only; each kept apart from the document's latest output.
    */
-  buildType: PdfBuildType | 'version' | 'against',
+  buildType: PdfBuildType | 'version' | 'against' | 'scoped',
   input: { pdfName: string; pdfPath?: string; synctexPath?: string },
 ): { pdfPath?: string; synctexPath?: string } {
   const absRoot = path.resolve(root);
@@ -612,6 +617,10 @@ export function publishPdfBuild(
         ...(input.warnings?.length ? { warnings: [...input.warnings] } : {}),
         ...(input.rebuiltFrom ? { rebuiltFrom: { ...input.rebuiltFrom } } : {}),
         ...(input.against ? { against: { ...input.against } } : {}),
+        ...(input.engine ? { engine: input.engine } : {}),
+        ...(input.engineSource ? { engineSource: input.engineSource } : {}),
+        ...(input.command ? { command: [...input.command] } : {}),
+        ...(input.engineRetry ? { engineRetry: { ...input.engineRetry } } : {}),
       };
       writeJournal(absRoot, {
         schemaVersion: ARCHIVE_SCHEMA_VERSION,

@@ -26,7 +26,7 @@ import {
   runRenderStepsAsync,
   runStep,
 } from '../verify/index.js';
-import { runLatexCompile } from '../verify/latex-runner.js';
+import { type EngineChoice, type EngineOption, compileWithEngine } from '../verify/engine.js';
 import { bibliographyPasses, resolveRedlineAgainst } from '../verify/redline-against.js';
 import { DEFAULT_COPY_STALL_MS, isBuildCancelled } from '../verify/shadow-tree.js';
 import { citedBibliography, citedKeysFromAux, citedKeysFromBcf } from './bibliography.js';
@@ -71,6 +71,8 @@ interface SubmissionRunOptions {
   /** What compiles: a LaTeX Workshop recipe and shell escape, as for renders. */
   customCommand?: { command: string; args: string[] };
   allowShellEscape?: boolean;
+  /** An explicit engine for the Original and the Redline (`auto`: the engine resolver's). */
+  engine?: EngineOption;
   signal?: AbortSignal;
   onProgress?: (progress: SubmissionProgress) => void;
   /** Another text extractor than `pdftotext` (tests). */
@@ -231,6 +233,11 @@ interface OriginalPdf {
   compileRoot: string;
   rootTex: string;
   engine: LatexEngine;
+  /**
+   * The engine the copy's proof compiles with: the Original's (a recipe made to run it, as the
+   * Original's was), the retry's when the Original needed one.
+   */
+  proofEngine: EngineChoice;
   /** What the build read (compile-root-relative), when it was recorded. */
   recorded?: Set<string>;
   warning?: string;
@@ -251,6 +258,7 @@ async function buildOriginal(
     ...(opts.signal ? { signal: opts.signal } : {}),
     ...(opts.customCommand ? { customCommand: opts.customCommand } : {}),
     ...(opts.allowShellEscape ? { allowShellEscape: true } : {}),
+    ...(opts.engine ? { engine: opts.engine } : {}),
     onProgress: (render) => progress({ step: 'original', render }),
   });
   if (result.cancelled || opts.signal?.aborted) throw cancelled();
@@ -269,6 +277,13 @@ async function buildOriginal(
     compileRoot: result.compileRoot,
     rootTex: result.rootTex,
     engine: result.engine,
+    proofEngine: result.engineRetry
+      ? { engine: result.engine, source: 'option', reason: result.engineRetry.reason }
+      : {
+          engine: result.engine,
+          source: result.engineSource ?? 'option',
+          reason: result.engineReason ?? `${result.engine} built the Original PDF`,
+        },
     ...(inputs ? { recorded: new Set(inputs.map((input) => input.logicalPath)) } : {}),
     ...(result.exitCode !== 0
       ? {
@@ -725,17 +740,17 @@ async function checkCopy(ctx: {
     copyTreeStep(folder, proofDir, {}, (rel) => rel),
     ctx.stepContext,
   );
-  const invocation = buildCompilerInvocation(original.engine, mainFile, {
-    ...(opts.customCommand ? { customCommand: opts.customCommand } : {}),
-    ...(opts.allowShellEscape ? { allowShellEscape: true } : {}),
-  });
   const started = performance.now();
-  const compiled = await runLatexCompile({
+  const { result: compiled } = await compileWithEngine({
     cwd: proofDir,
     targetTex: mainFile,
     baseName: base,
-    engine: original.engine,
-    primary: invocation,
+    choice: original.proofEngine,
+    invocation: (choice) =>
+      buildCompilerInvocation(choice, mainFile, {
+        ...(opts.customCommand ? { customCommand: opts.customCommand } : {}),
+        ...(opts.allowShellEscape ? { allowShellEscape: true } : {}),
+      }),
     allowEngineFallback: !opts.customCommand,
     env: buildTexProcessEnv(),
     ...(opts.signal ? { signal: opts.signal } : {}),
@@ -850,6 +865,7 @@ export async function exportSubmission(
         ...(opts.signal ? { signal: opts.signal } : {}),
         ...(opts.customCommand ? { customCommand: opts.customCommand } : {}),
         ...(opts.allowShellEscape ? { allowShellEscape: true } : {}),
+        ...(opts.engine ? { engine: opts.engine } : {}),
         onProgress: (render) => progress({ step: 'redline', render }),
       });
       if (result.cancelled || opts.signal?.aborted) throw cancelled();
