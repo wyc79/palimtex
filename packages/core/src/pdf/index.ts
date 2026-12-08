@@ -30,6 +30,13 @@ export {
   type ViewerLease,
   type ViewerLeaseOptions,
 } from './archive.js';
+export {
+  chooseCommentAnchorCandidate,
+  listCommentAnchorCandidates,
+  needsAnchorChoice,
+  type AnchorCandidate,
+  type AnchorCandidateChoice,
+} from './anchor-candidates.js';
 export { comparePdfText, type PdfTextComparison } from './compare.js';
 export {
   listPdfBuilds,
@@ -69,10 +76,12 @@ export {
   ANCHOR_CONFIDENCE_THRESHOLD,
   MAX_LINE_HEIGHT_PT,
   alignNormalizedQuoteToSourceWindow,
+  alignQuoteWithinLines,
   detectColumnBands,
   expandLigatures,
   filterLinenoMarginItems,
   findBlockAtLine,
+  findQuotePassages,
   normalizePdfSelectionText,
   orderColumnAwareItems,
   rejoinHyphenatedWords,
@@ -80,6 +89,7 @@ export {
   type ColumnBand,
   type PdfTextItem,
   type QuoteAlignmentResult,
+  type QuoteSpan,
 } from './text-utils.js';
 export {
   anchorPdfSelectionToSource,

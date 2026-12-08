@@ -2,11 +2,22 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import {
   MAX_LINE_HEIGHT_PT,
+  type PdfRect,
   type PdfTextItem,
+  type RenderPdfResult,
+  alignNormalizedQuoteToSourceWindow,
+  alignQuoteWithinLines,
   anchorPdfSelectionToSource,
+  chooseCommentAnchorCandidate,
+  listCommentAnchorCandidates,
+  readCurrentState,
+  readEvents,
+  renderPdfAsync,
+  runSynctexView,
+  setProjectRoots,
   applyMaxLineHeightGuard,
   createComment,
   detectColumnBands,
@@ -32,6 +43,9 @@ import {
 } from '@palimtex/core';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
+const TWO_DOC_PAPER = fileURLToPath(
+  new URL('../../../tests/fixtures/two-doc-paper', import.meta.url),
+);
 const tempDirs: string[] = [];
 
 function copyBasicPaper(): string {
@@ -404,4 +418,257 @@ describe('Real latexmk + synctex + latexdiff integration on basic-paper (T3.1/T3
     expect(reanchoredContext.rebasedAnchor.current.relPath).toBe(introRel);
     expect(['valid', 'rebased']).toContain(reanchoredContext.rebasedAnchor.current.status);
   }, 60_000);
+});
+
+describe('KF-D27 quotes across line breaks and font commands (text alignment)', () => {
+  const at = (source: string, quote: string) => {
+    const aligned = alignNormalizedQuoteToSourceWindow(source, undefined, quote);
+    return aligned.status === 'valid' ? source.slice(aligned.from, aligned.to) : aligned.status;
+  };
+
+  it('a quote crossing \\\\[2pt], \\\\* or \\newline{} matches the words on both sides', () => {
+    expect(at('{\\LARGE Copper\\\\[2pt]Valley\\par}\n', 'Copper Valley')).toBe(
+      'Copper\\\\[2pt]Valley',
+    );
+    expect(at('Copper\\\\*[4pt] Valley\n', 'Copper Valley')).toBe('Copper\\\\*[4pt] Valley');
+    expect(at('Copper\\newline{}Valley\n', 'Copper Valley')).toBe('Copper\\newline{}Valley');
+  });
+
+  it('font size, colour and spacing commands between the words are not words', () => {
+    expect(at('Amber\\\\\\color{gray}Ridge\n', 'Amber Ridge')).toBe('Amber\\\\\\color{gray}Ridge');
+    expect(at('Amber\\\\{\\fontsize{40}{44}\\selectfont Ridge}\n', 'Amber Ridge')).toBe(
+      'Amber\\\\{\\fontsize{40}{44}\\selectfont Ridge',
+    );
+    expect(at('Amber \\textcolor[rgb]{0,0,1}{Ridge}\n', 'Amber Ridge')).toBe(
+      'Amber \\textcolor[rgb]{0,0,1}{Ridge',
+    );
+    expect(at('Amber\\\\\\vspace{4pt}Ridge\n', 'Amber Ridge')).toBe('Amber\\\\\\vspace{4pt}Ridge');
+  });
+
+  it('a quote is aligned within the lines SyncTeX names, ambiguous only when there twice', () => {
+    const source = [
+      '\\newcommand{\\runningtitle}{Lantern Harbor}',
+      '{\\fontsize{60}{66}\\selectfont Lantern\\\\Harbor\\par}',
+      'Lantern Harbor and Lantern Harbor.',
+    ].join('\n');
+    // ±10 lines around line 2 hold it three times.
+    expect(alignNormalizedQuoteToSourceWindow(source, 2, 'Lantern Harbor').status).toBe(
+      'ambiguous',
+    );
+    const within = alignQuoteWithinLines(source, 2, 2, 'Lantern Harbor');
+    expect(within).toMatchObject({ status: 'valid', confidence: 1 });
+    expect(source.slice(within.from, within.to)).toBe('Lantern\\\\Harbor');
+    expect(alignQuoteWithinLines(source, 3, 3, 'Lantern Harbor')).toMatchObject({
+      status: 'ambiguous',
+      candidateCount: 2,
+    });
+    expect(alignQuoteWithinLines(source, 1, 1, 'Quiet Meadow').status).toBe('unmapped');
+  });
+
+  it('ligatures and hyphenated line ends still align as before', () => {
+    const source = 'The final figure offers efficient schedules for each shift.\n';
+    const aligned = alignNormalizedQuoteToSourceWindow(
+      source,
+      1,
+      'The \uFB01nal \uFB01gure o\uFB00ers ef\uFB01-\ncient schedules',
+    );
+    expect(aligned).toMatchObject({ status: 'valid', confidence: 1 });
+    expect(source.slice(aligned.from, aligned.to)).toBe(
+      'The final figure offers efficient schedules',
+    );
+  });
+});
+
+describe('KF-D27 "a comment on a two-line 60pt title was stored pdf_only, confidence 0, 2 candidates"', () => {
+  const MAIN = 'src/article.tex';
+  /** A title page of two-line titles set in large type; some words are named again nearby. */
+  const TITLE_PAGE = [
+    '\\begin{titlepage}',
+    '\\centering',
+    '{\\fontsize{60}{66}\\selectfont Lantern\\\\Harbor\\par}',
+    '\\vspace{1em}',
+    '{\\Huge\\booktitle\\par}',
+    '\\vspace{1em}',
+    '{\\Huge\\bfseries\\textbf{Quiet}\\\\\\textbf{Meadow}\\par}',
+    '\\vspace{1em}',
+    '{\\LARGE Copper\\\\[2pt]Valley\\par}',
+    '\\vspace{1em}',
+    '{\\Large\\textsc{Amber}\\\\\\color{gray}Ridge\\par}',
+    '\\end{titlepage}',
+    'Silver Bay and Quiet Meadow are named again here.',
+    'The final figure offers efficient schedules for each shift.',
+    '',
+  ].join('\n');
+  let built: Promise<{ dir: string; render: RenderPdfResult }> | undefined;
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** The project, compiled once with SyncTeX (shared: anchoring only reads it). */
+  function compiled(): Promise<{ dir: string; render: RenderPdfResult }> {
+    built ??= (async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-d27-'));
+      dirs.push(dir);
+      fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+      const file = path.join(dir, MAIN);
+      const text = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(
+        file,
+        text
+          .replace(
+            '\\usepackage{amsmath}\n',
+            '\\usepackage{amsmath}\n\\usepackage{xcolor}\n\\newcommand{\\runningtitle}{Lantern Harbor}\n\\newcommand{\\booktitle}{Silver Bay}\n',
+          )
+          .replace('\\maketitle\n', `${TITLE_PAGE}\\maketitle\n`),
+      );
+      initProject(dir, { rootTex: MAIN });
+      setProjectRoots(dir, [{ path: MAIN, role: 'main' }]);
+      const render = await renderPdfAsync(dir, {
+        mode: 'canonical',
+        timestamp: false,
+        persistShadowDir: true,
+      });
+      expect(render.ok).toBe(true);
+      return { dir, render };
+    })();
+    return built;
+  }
+
+  const lineOf = (text: string, find: string) =>
+    text.slice(0, text.indexOf(find)).split('\n').length;
+
+  /** Where SyncTeX puts a source line (each line of a tall title too): a selection's page and rects. */
+  function boxesOf(
+    dir: string,
+    render: RenderPdfResult,
+    find: string,
+  ): { page: number; rects: PdfRect[] } {
+    const text = fs.readFileSync(path.join(dir, MAIN), 'utf8');
+    const line = lineOf(text, find);
+    for (const input of [
+      path.join(render.shadowDir ?? '', 'article.tex'),
+      'article.tex',
+      './article.tex',
+      path.join(dir, MAIN),
+    ]) {
+      const boxes = runSynctexView(render.pdfPath!, input, line, 0, render.synctexPath);
+      if (boxes.length > 0) {
+        const page = boxes[0]!.page;
+        return {
+          page,
+          rects: boxes.filter((b) => b.page === page).map(({ x, y, w, h }) => ({ x, y, w, h })),
+        };
+      }
+    }
+    throw new Error(`no SyncTeX boxes for line ${line}`);
+  }
+
+  /** Comment on the selection as PDF View does: the selected words, their boxes and the build. */
+  function select(
+    dir: string,
+    render: RenderPdfResult,
+    selection: { page: number; rects: PdfRect[] },
+    selectedText: string,
+  ) {
+    return anchorPdfSelectionToSource({
+      projectRoot: dir,
+      compileRoot: render.compileRoot,
+      shadowDir: render.shadowDir,
+      pdfPath: render.pdfPath!,
+      synctexPath: render.synctexPath,
+      ...selection,
+      selectedText,
+      pdfBuildHash: render.pdfBuildHash,
+      buildId: render.buildId,
+      sourceSnapshotId: render.sourceSnapshotId,
+    });
+  }
+  const quoted = (dir: string, anchor: { current: { from?: number; to?: number } }) =>
+    fs.readFileSync(path.join(dir, MAIN), 'utf8').slice(anchor.current.from, anchor.current.to);
+
+  it('original: the two-line 60pt title (also a running title nearby) maps to its line at 1.0', async () => {
+    const { dir, render } = await compiled();
+    const title = boxesOf(dir, render, 'Lantern\\\\Harbor');
+    expect(title).toMatchObject({ page: 1, rects: [{}, {}] });
+    const { anchor } = select(dir, render, title, 'Lantern\nHarbor');
+    expect(anchor.kind).toBe('pdf_region');
+    expect(anchor.current).toMatchObject({ status: 'valid', confidence: 1, relPath: MAIN });
+    expect(quoted(dir, anchor)).toBe('Lantern\\\\Harbor');
+  }, 120_000);
+
+  it('v1: a title in \\textbf with \\\\ (its words named again in the text) maps to the title', async () => {
+    const { dir, render } = await compiled();
+    const { anchor } = select(dir, render, boxesOf(dir, render, '\\textbf{Quiet}'), 'Quiet Meadow');
+    expect(anchor.current).toMatchObject({ status: 'valid', confidence: 1 });
+    expect(quoted(dir, anchor)).toBe('Quiet}\\\\\\textbf{Meadow');
+  }, 120_000);
+
+  it('v2: a quote crossing \\\\[2pt], and one crossing \\\\ and \\color, map at 1.0', async () => {
+    const { dir, render } = await compiled();
+    const copper = select(dir, render, boxesOf(dir, render, 'Copper'), 'Copper Valley').anchor;
+    expect(copper.current).toMatchObject({ status: 'valid', confidence: 1 });
+    expect(quoted(dir, copper)).toBe('Copper\\\\[2pt]Valley');
+    const amber = select(
+      dir,
+      render,
+      boxesOf(dir, render, '\\textsc{Amber}'),
+      'Amber Ridge',
+    ).anchor;
+    expect(amber.current).toMatchObject({ status: 'valid', confidence: 1 });
+    expect(quoted(dir, amber)).toBe('Amber}\\\\\\color{gray}Ridge');
+  }, 120_000);
+
+  it('v3: words a macro typesets, also in the text: stays ambiguous, then choosing one anchors it', async () => {
+    const { dir, render } = await compiled();
+    const { anchor } = select(dir, render, boxesOf(dir, render, '\\booktitle\\par'), 'Silver Bay');
+    expect(anchor.kind).toBe('pdf_only');
+    expect(anchor.current).toMatchObject({ status: 'ambiguous', confidence: 0, candidateCount: 2 });
+    expect(anchor.current.from).toBeUndefined();
+
+    const person = { kind: 'human' as const, name: 'author' };
+    const made = createComment(dir, person, {
+      body: 'Is this the title?',
+      anchor: { kind: 'prebuilt', anchor: { ...anchor, anchorId: 'ANC-PENDING' } },
+    });
+    const candidates = listCommentAnchorCandidates(dir, made);
+    expect(candidates.map((c) => [c.candidate, c.relPath, c.line])).toEqual([
+      [1, MAIN, 5],
+      [2, MAIN, lineOf(fs.readFileSync(path.join(dir, MAIN), 'utf8'), 'Silver Bay and')],
+    ]);
+    expect(candidates[0]!.context).toBe('\\newcommand{\\booktitle}{Silver Bay}');
+
+    const { comment } = chooseCommentAnchorCandidate(dir, person, made.commentId, {
+      candidate: 1,
+      expected: { relPath: MAIN, from: candidates[0]!.from },
+    });
+    expect(comment.anchor.kind).toBe('pdf_region');
+    expect(comment.anchor.current).toMatchObject({ status: 'valid', confidence: 1, relPath: MAIN });
+    expect(quoted(dir, comment.anchor)).toBe('Silver Bay');
+    // Its PDF place and its history are as made; the choice is recorded with who made it.
+    expect(comment.anchor.current.pdf?.rects).toEqual(anchor.current.pdf?.rects);
+    expect(comment.anchor.historical).toEqual(made.anchor.historical);
+    const event = readEvents(dir).events.at(-1)!;
+    expect(event).toMatchObject({
+      type: 'comment.reanchored',
+      actor: person,
+      payload: {
+        commentId: made.commentId,
+        chosen: { candidate: 1, of: 2, relPath: MAIN, line: 5 },
+      },
+    });
+    expect(readCurrentState(dir).comments.get(made.commentId)!.anchor.current.status).toBe('valid');
+  }, 120_000);
+
+  it('v4: ligatures and a hyphenated line end in the selected words still map at 1.0', async () => {
+    const { dir, render } = await compiled();
+    const { anchor } = select(
+      dir,
+      render,
+      boxesOf(dir, render, 'The final figure'),
+      'The \uFB01nal \uFB01gure o\uFB00ers ef\uFB01-\ncient schedules',
+    );
+    expect(anchor.current).toMatchObject({ status: 'valid', confidence: 1 });
+    expect(quoted(dir, anchor)).toBe('The final figure offers efficient schedules');
+  }, 120_000);
 });
