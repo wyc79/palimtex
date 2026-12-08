@@ -107,7 +107,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   const savedView = (vscode?.getState() ?? {}) as {
     sidebarDrafts?: { projectRoot?: unknown; drafts?: unknown };
   };
-  const savedProject =
+  /** The drafts the view was saved with: used once, for the first project shown. */
+  let savedProject =
     typeof savedView.sidebarDrafts?.projectRoot === 'string'
       ? savedView.sidebarDrafts.projectRoot
       : null;
@@ -300,6 +301,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       draftBoxes.clear();
       openEditor = null;
       mine = projectRoot === savedProject ? savedDrafts : [];
+      // Later the host holds them: drafts thrown away since must not come back from here.
+      savedProject = null;
       draftsProject = projectRoot;
     }
     useDrafts(mergeDrafts(mine, theirs, sameBox));

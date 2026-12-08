@@ -91,10 +91,10 @@
         await wait(40);
       };
       const showProject = async (projectRoot, drafts = []) => {
-        await send({ type: 'sidebar.drafts', projectRoot, drafts });
+        if (drafts.length > 0) await send({ type: 'sidebar.drafts', projectRoot, drafts });
         await send({ type: 'sidebar.snapshot', snapshot: base(projectRoot) });
       };
-      // As the host does: the project's drafts, then its list.
+      // As the host does: the project's drafts when it keeps any, then its list.
       await wait(100);
       await showProject('/invented/draft-paper');
       const body = document.querySelector('.ptx-sb-body');
@@ -212,7 +212,14 @@
           editorIn(cardOf('C002')).value = '';
           editorIn(cardOf('C002')).dispatchEvent(new Event('input'));
           key(editorIn(cardOf('C002')), 'Escape');
+          // Back on the first project, whose reply was emptied and closed before the switch: it
+          // stays gone (the state the view started with is not used again).
           await showProject('/invented/draft-paper');
+          check(
+            !editorIn(cardOf('C001')),
+            `back on the first project, C001's box has "${editorIn(cardOf('C001'))?.value}"`,
+          );
+          check(stateDrafts().length === 0, `kept: ${JSON.stringify(stateDrafts())}`);
         },
       );
 

@@ -234,15 +234,19 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     );
     const msg: SidebarHostToWebviewMessage = { type: 'sidebar.snapshot', snapshot };
     this.shownRoot = root;
-    // A project's drafts go just before its first list (KF D21).
+    // A project's drafts, when it has any, go just before its first list (KF D21); a list for
+    // another project with none sent starts the view's drafts empty.
     if (this.draftsRoot !== root) {
       this.draftsRoot = root;
-      const drafts: SidebarHostToWebviewMessage = {
-        type: 'sidebar.drafts',
-        projectRoot: root,
-        drafts: this.commentDrafts.get(`sidebar:${root}`) as SidebarDraftsMessage['drafts'],
-      };
-      void this.view?.webview.postMessage(drafts);
+      const kept = this.commentDrafts.get(`sidebar:${root}`) as SidebarDraftsMessage['drafts'];
+      if (kept.length > 0) {
+        const drafts: SidebarHostToWebviewMessage = {
+          type: 'sidebar.drafts',
+          projectRoot: root,
+          drafts: kept,
+        };
+        void this.view?.webview.postMessage(drafts);
+      }
     }
     void this.view?.webview.postMessage(msg);
   }

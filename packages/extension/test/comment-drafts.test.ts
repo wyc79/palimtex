@@ -229,16 +229,8 @@ describe('comment drafts kept by the host (KF D21)', () => {
 
     const first = await startWindow();
     expect(lastOf(first.doc, 'drafts.load')).toEqual({ type: 'drafts.load', drafts: [] });
-    expect(lastOf(first.sidebar, 'sidebar.drafts')).toEqual({
-      type: 'sidebar.drafts',
-      projectRoot: dir,
-      drafts: [],
-    });
-    // The sidebar's drafts go before its first list, so a box open before a reload opens on it.
-    const sidebarTypes = first.sidebar.posted.map((msg) => msg.type as string);
-    expect(sidebarTypes.indexOf('sidebar.drafts')).toBeLessThan(
-      sidebarTypes.indexOf('sidebar.snapshot'),
-    );
+    // A project with no drafts kept: the sidebar gets only its list, as before drafts.
+    expect(first.sidebar.posted.map((msg) => msg.type as string)).toEqual(['sidebar.snapshot']);
     await first.doc.send({ type: 'drafts.changed', drafts: [docDraft] } as never);
     await first.sidebar.send({
       type: 'sidebar.draftsChanged',
@@ -250,7 +242,16 @@ describe('comment drafts kept by the host (KF D21)', () => {
 
     const again = await startWindow();
     expect(lastOf(again.doc, 'drafts.load')?.drafts).toEqual([docDraft]);
-    expect(lastOf(again.sidebar, 'sidebar.drafts')?.drafts).toEqual([replyDraft]);
+    // The sidebar's drafts go before its first list, so a box open before a reload opens on it.
+    expect(again.sidebar.posted.map((msg) => msg.type as string)).toEqual([
+      'sidebar.drafts',
+      'sidebar.snapshot',
+    ]);
+    expect(lastOf(again.sidebar, 'sidebar.drafts')).toEqual({
+      type: 'sidebar.drafts',
+      projectRoot: dir,
+      drafts: [replyDraft],
+    });
     // Drafts are never review state: nothing about them in the project's files.
     expect(projectStateText(dir)).not.toMatch(/half typed/);
   });
