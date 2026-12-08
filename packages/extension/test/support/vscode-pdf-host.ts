@@ -23,6 +23,8 @@ export interface RecordingPanel {
   setActive(active: boolean): void;
   /** The fake panel object, for APIs that take a WebviewPanel (custom editors). */
   panel: unknown;
+  /** Where it was opened: `createWebviewPanel`'s column and focus options. */
+  shownWith: unknown;
 }
 
 /** One `withProgress` notification: what it showed, and its Cancel button. */
@@ -41,6 +43,8 @@ export const vscodeState = {
   /** Settings by key (`palimtex.` left out): `get` returns them, `inspect` reports them as set. */
   settings: {} as Record<string, unknown>,
   warningAnswers: [] as Array<string | undefined>,
+  /** Answers to information messages with buttons, in order (undefined: closed). */
+  infoAnswers: [] as Array<string | undefined>,
   warnings: [] as string[],
   /** The `detail` text of each warning, in order ('' when there was none). */
   warningDetails: [] as string[],
@@ -51,6 +55,9 @@ export const vscodeState = {
   /** Each input box shown: its options, and what its validation said about the answer. */
   inputBoxes: [] as Array<{ title?: string; prompt?: string; value?: string; problem?: string }>,
   executed: [] as Array<{ command: string; fsPath?: string }>,
+  /** Files opened in a text editor (`showTextDocument`), and how often an output was shown. */
+  shownDocuments: [] as string[],
+  outputShown: 0,
   /** Context keys set with `setContext` (for `when` clauses), by name. */
   contexts: new Map<string, unknown>(),
   dictations: 0,
@@ -70,6 +77,9 @@ export function resetVscodeState(): void {
   vscodeState.outputLines.length = 0;
   vscodeState.settings = {};
   vscodeState.warningAnswers.length = 0;
+  vscodeState.infoAnswers.length = 0;
+  vscodeState.shownDocuments.length = 0;
+  vscodeState.outputShown = 0;
   vscodeState.warnings.length = 0;
   vscodeState.warningDetails.length = 0;
   vscodeState.infos.length = 0;
@@ -109,7 +119,7 @@ export const vscodeModule = (() => {
   const createWebviewPanel = (
     _viewType: string,
     _title: string,
-    _show: unknown,
+    show: unknown,
     initialOptions: unknown = {},
   ) => {
     let handler: ((msg: unknown) => Promise<void>) | undefined;
@@ -170,6 +180,7 @@ export const vscodeModule = (() => {
         for (const listener of viewStateListeners) listener({ webviewPanel: panel });
       },
       panel,
+      shownWith: show,
     });
     return panel;
   };
@@ -253,17 +264,23 @@ export const vscodeModule = (() => {
       },
       createOutputChannel: () => ({
         appendLine: (line: string) => vscodeState.outputLines.push(line),
-        show() {},
+        show() {
+          vscodeState.outputShown += 1;
+        },
         dispose() {},
       }),
+      showTextDocument: async (uri: { fsPath: string }) => {
+        vscodeState.shownDocuments.push(uri.fsPath);
+        return undefined;
+      },
       showWarningMessage: async (message: string, options?: unknown) => {
         vscodeState.warnings.push(message);
         vscodeState.warningDetails.push((options as { detail?: string } | undefined)?.detail ?? '');
         return vscodeState.warningAnswers.shift();
       },
-      showInformationMessage: async (message: string) => {
+      showInformationMessage: async (message: string, ...buttons: unknown[]) => {
         vscodeState.infos.push(message);
-        return undefined;
+        return buttons.length > 0 ? vscodeState.infoAnswers.shift() : undefined;
       },
       showErrorMessage: async (message: string) => {
         vscodeState.errors.push(message);

@@ -174,7 +174,8 @@ export type PdfHostToWebviewMessage =
       textVersions?: PdfTextVersion[];
       /** The document's checkpoints, newest first. */
       checkpoints?: PdfCheckpoint[];
-    };
+    }
+  | PdfBuildAndChangesHostMessage;
 
 export type PdfWebviewToHostMessage =
   | { type: 'pdf.ready' }
@@ -287,4 +288,39 @@ export type PdfWebviewToHostMessage =
    * Redline against this version: the current Original text compared with a day's text version
    * or a build (`against` is the day or the build ID, as `palimtex render --against` takes).
    */
-  | { type: 'pdf.redlineAgainst'; against: string };
+  | { type: 'pdf.redlineAgainst'; against: string }
+  | PdfBuildAndChangesWebviewMessage;
+
+/* Failed builds (KF D17): the banner of a failed build and its actions. */
+
+/** A failed build of the document on screen: what PDF View's banner says (KF D17). */
+export interface PdfBuildFailure {
+  /** The build that failed. */
+  mode: PdfMode;
+  /** The engine it ran, how that was chosen and why (when the build says). */
+  engine?: string;
+  engineSource?: string;
+  engineReason?: string;
+  /** The build already retried with another engine by itself. */
+  engineRetry?: { from: string; to: string; reason?: string };
+  /** Its first LaTeX error, with file and line when TeX gave them. */
+  error?: { message: string; file?: string; line?: number };
+  /** Why it stopped before TeX ran (a copy that stalled). */
+  stoppedBeforeTex?: string;
+  /** The PDF still on screen: its build type and when it was built (ISO 8601). */
+  shown?: { mode: PdfMode; publishedAt?: string };
+  /** Retry with XeLaTeX is offered (the build ran pdfLaTeX). */
+  canRetryXelatex: boolean;
+  /** Open log opens the failed build's own log (else the PalimTeX output). */
+  hasLog: boolean;
+}
+
+export type PdfBuildAndChangesHostMessage =
+  /** A build failed (or, without `failure`, the banner goes: a build was shown). */
+  { type: 'pdf.buildFailure'; failure?: PdfBuildFailure };
+
+export type PdfBuildAndChangesWebviewMessage =
+  /** The failed build again, with XeLaTeX (the banner's Retry with XeLaTeX). */
+  | { type: 'pdf.retryBuild'; mode: PdfMode; engine: 'xelatex' }
+  /** The failed build's log (the banner's Open log). */
+  | { type: 'pdf.openBuildLog' };

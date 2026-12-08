@@ -8,8 +8,10 @@ import {
   createDocSnippetEditor,
   createTodoToggle,
 } from '@palimtex/webview-doc';
+import { describeBuildFailure } from './build-failure.js';
 import { groupOverlaysByPage, pinPreview } from './overlays.js';
 import type {
+  PdfBuildFailure,
   PdfHostToWebviewMessage,
   PdfMode,
   PdfOverlayPin,
@@ -259,6 +261,58 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   const versionBannerText = document.createElement('span');
   const versionBannerAction = document.createElement('button');
   versionBanner.append(versionBannerText, versionBannerAction);
+
+  // A failed build (KF D17): which one failed and why, the PDF still shown, Retry with XeLaTeX, Open log.
+  const failureBanner = document.createElement('div');
+  failureBanner.className = 'ptx-pdf-failure';
+  failureBanner.setAttribute('role', 'alert');
+  failureBanner.style.display = 'none';
+  function showBuildFailure(failure: PdfBuildFailure | undefined): void {
+    failureBanner.replaceChildren();
+    failureBanner.style.display = failure ? 'flex' : 'none';
+    shell.classList.toggle('ptx-pdf-stale', Boolean(failure?.shown));
+    if (!failure) return;
+    const described = describeBuildFailure(failure);
+    const text = document.createElement('div');
+    text.className = 'ptx-pdf-failure-text';
+    const heading = document.createElement('strong');
+    heading.className = 'ptx-pdf-failure-title';
+    heading.textContent = described.stale ?? described.title;
+    text.append(heading);
+    for (const line of described.lines) {
+      const row = document.createElement('div');
+      row.className = 'ptx-pdf-failure-line';
+      row.textContent = line;
+      text.append(row);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'ptx-pdf-failure-actions';
+    for (const action of described.actions) {
+      const button = document.createElement('button');
+      button.dataset.action = action;
+      if (action === 'retryXelatex') {
+        button.textContent = 'Retry with XeLaTeX';
+        button.title = 'Build this PDF again with XeLaTeX';
+        button.addEventListener('click', () => {
+          transport.postMessage({ type: 'pdf.retryBuild', mode: failure.mode, engine: 'xelatex' });
+        });
+      } else {
+        button.textContent = 'Open log';
+        button.title = failure.hasLog
+          ? 'Open the failed build’s LaTeX log'
+          : 'Show the PalimTeX output';
+        button.addEventListener('click', () => transport.postMessage({ type: 'pdf.openBuildLog' }));
+      }
+      actions.append(button);
+    }
+    const dismiss = document.createElement('button');
+    dismiss.textContent = 'Dismiss';
+    dismiss.addEventListener('click', () => {
+      failureBanner.style.display = 'none';
+    });
+    actions.append(dismiss);
+    failureBanner.append(text, actions);
+  }
 
   // Version history dropdown, grouped by UTC date.
   const historyPanel = document.createElement('div');
@@ -559,6 +613,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   viewport.addEventListener('pointerdown', clearRevealBox);
 
   shell.append(toolbar, versionBanner, banner, workspace, popover, contextMenu, historyPanel);
+  versionBanner.after(failureBanner);
 
   /** Redline against this version: the current Original text compared with `what`. */
   function redlineAgainstButton(against: string, what: string): HTMLButtonElement {
@@ -1944,6 +1999,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     } else if (msg.type === 'pdf.versionState') {
       versionState = msg;
       renderVersionState();
+    } else if (msg.type === 'pdf.buildFailure') {
+      showBuildFailure(msg.failure);
     } else if (msg.type === 'pdf.commentSaved') {
       // The host recorded the box's comment (or could not): the box closes, or can save again.
       if (savingComment && savingComment.requestId === msg.requestId) {

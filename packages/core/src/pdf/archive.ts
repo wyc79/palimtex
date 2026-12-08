@@ -390,6 +390,41 @@ export function keepUnrecordedBuildOutput(
   return kept;
 }
 
+/**
+ * Keep the log of a build that failed once its scratch folder is removed, so it can be opened
+ * (PDF View's Open log, KF D17): TeX's own log when the build wrote one, else the compile output,
+ * as `failed-build.log` beside the document's kept output for that build type in
+ * `palimtex/build/latest/` (replacing the last one; the next unrecorded build's output clears it).
+ * Returns where it is, or undefined when it could not be written.
+ */
+export function keepFailedBuildLog(
+  root: string,
+  projectRootTex: string,
+  buildType: PdfBuildType | 'version' | 'against',
+  input: { texLogPath?: string; output: string },
+): string | undefined {
+  const dir = path.join(
+    path.resolve(root),
+    'palimtex',
+    'build',
+    'latest',
+    rootStorageKey(projectRootTex),
+    buildType,
+  );
+  const target = path.join(dir, 'failed-build.log');
+  try {
+    const texLog =
+      input.texLogPath && fs.existsSync(input.texLogPath)
+        ? fs.readFileSync(input.texLogPath)
+        : undefined;
+    fs.mkdirSync(dir, { recursive: true });
+    writeFileAtomicSync(target, texLog ?? Buffer.from(input.output, 'utf8'));
+    return target;
+  } catch {
+    return undefined;
+  }
+}
+
 function writeJournal(root: string, journal: PublicationJournal): void {
   writeFileAtomicSync(journalPath(root), `${JSON.stringify(journal, null, 2)}\n`);
 }

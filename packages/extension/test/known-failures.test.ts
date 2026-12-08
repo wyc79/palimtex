@@ -30,6 +30,7 @@ import {
   sha256,
   transact,
 } from '@palimtex/core';
+import { describeBuildFailure, localTimeLabel } from '@palimtex/webview-pdf';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
 import { EventLogTailer } from '../src/event-watcher.js';
 import { resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
@@ -1650,4 +1651,200 @@ describe('KF-D8 "the entire performance now is pretty slow … I click save comm
       expect.stringMatching(/^slow: Document View comment\.create \d+\.\d s$/),
     ]);
   }, 30000);
+});
+
+describe('KF-D17 "When the Proposed build failed, PDF View kept showing the last good Original PDF with only \'compilation failed\'"', () => {
+  /** A failed build as core reports it: pdfLaTeX, its first LaTeX error, its kept log. */
+  function failedBuild(
+    dir: string,
+    mode: 'canonical' | 'proposed' | 'redline',
+    extra: Partial<RenderPdfResult> = {},
+  ): RenderPdfResult {
+    const logPath = path.join(
+      dir,
+      'palimtex',
+      'build',
+      'latest',
+      `article-${mode}`,
+      'failed-build.log',
+    );
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    fs.writeFileSync(logPath, 'This is pdfTeX\n! Fatal Package fontspec Error\n');
+    return {
+      ok: false,
+      hasWarnings: true,
+      compileRoot: path.join(dir, 'src'),
+      rootTex: 'article.tex',
+      mode,
+      engine: 'pdflatex',
+      outputDir: '',
+      outDir: '',
+      exitCode: 12,
+      durationMs: 5,
+      logTail: 'Latexmk: Errors, so I did not complete making targets',
+      latexErrors: [
+        './sections/setup.tex:3: Fatal Package fontspec Error: The fontspec package requires either XeTeX or LuaTeX.\nl.3 \\usepackage{fontspec}',
+      ],
+      logPath,
+      ...(mode === 'redline' ? { isRedline: true, nonFatal: true } : {}),
+      ...extra,
+    };
+  }
+
+  /** PDF View on the main text's Original, its builds answered by `runner`. */
+  async function onOriginal(runner: ShadowBuildRunner) {
+    const dir = project();
+    const original = publish(dir, 'canonical');
+    const calls: Array<Parameters<ShadowBuildRunner>[1]> = [];
+    const m = manager(dir, async (root, opts) => {
+      calls.push(opts);
+      return runner(root, opts);
+    });
+    await m.openRenderedPdf(dir, resultFor(dir, original));
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    return { dir, original, m, panel, calls };
+  }
+
+  it('v1 (original): a Proposed build fails with the Original on screen: the banner names the build, engine, error and the Original shown', async () => {
+    const { original, panel } = await onOriginal(async (root, opts) =>
+      failedBuild(root, opts.mode ?? 'proposed'),
+    );
+    await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
+    const { failure } = panel.last('pdf.buildFailure');
+    expect(failure).toMatchObject({
+      mode: 'proposed',
+      engine: 'pdflatex',
+      error: { file: 'sections/setup.tex', line: 3, message: expect.stringContaining('fontspec') },
+      shown: { mode: 'canonical', publishedAt: original.publishedAt },
+      canRetryXelatex: true,
+      hasLog: true,
+    });
+    expect(describeBuildFailure(failure!).stale).toBe(
+      `Showing Original from ${localTimeLabel(original.publishedAt)} — Proposed build failed`,
+    );
+    // The toolbar names the PDF on screen, not the build that failed.
+    expect(panel.last('pdf.stateUpdate').mode).toBe('canonical');
+    expect(panel.last('pdf.compileStatus')).toMatchObject({
+      status: 'error',
+      message: 'Proposed build failed',
+    });
+  });
+
+  it('v2: a Redline build fails: the banner names the Redline', async () => {
+    const { dir, panel } = await onOriginal(async (root, opts) =>
+      failedBuild(root, opts.mode ?? 'proposed'),
+    );
+    suggest(dir, 'src/sections/findings.tex', 'shortened', 'cut');
+    await panel.send({ type: 'pdf.switchMode', mode: 'redline' });
+    expect(panel.last('pdf.buildFailure').failure).toMatchObject({
+      mode: 'redline',
+      shown: { mode: 'canonical' },
+      error: { file: 'sections/setup.tex', line: 3 },
+    });
+    expect(panel.last('pdf.stateUpdate').mode).toBe('canonical');
+  });
+
+  it('v3: an Original build fails with an older Original on screen: labelled with its time', async () => {
+    const { original, panel } = await onOriginal(async (root, opts) =>
+      failedBuild(root, opts.mode ?? 'proposed'),
+    );
+    await panel.send({ type: 'pdf.refresh' });
+    const { failure } = panel.last('pdf.buildFailure');
+    expect(failure).toMatchObject({
+      mode: 'canonical',
+      shown: { mode: 'canonical', publishedAt: original.publishedAt },
+    });
+    expect(describeBuildFailure(failure!).stale).toBe(
+      `Showing Original from ${localTimeLabel(original.publishedAt)} — Original build failed`,
+    );
+  });
+
+  it('v4: Retry with XeLaTeX builds that mode with XeLaTeX (not the LaTeX Workshop recipe), and the banner clears', async () => {
+    vscodeState.settings.recipes = [{ name: 'latexmk', tools: ['latexmk'] }];
+    vscodeState.settings.tools = [
+      { name: 'latexmk', command: 'latexmk', args: ['-pdf', '-synctex=1', '%DOC%'] },
+    ];
+    const { dir, panel, calls } = await onOriginal(async (root, opts) =>
+      opts.engine === 'xelatex'
+        ? resultFor(root, publish(root, 'proposed'))
+        : failedBuild(root, opts.mode ?? 'proposed'),
+    );
+    await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
+    expect(calls.at(-1)?.customCommand).toBeDefined();
+    expect(panel.last('pdf.buildFailure').failure).toBeDefined();
+
+    await panel.send({ type: 'pdf.retryBuild', mode: 'proposed', engine: 'xelatex' });
+    expect(calls.at(-1)).toMatchObject({ mode: 'proposed', engine: 'xelatex' });
+    expect(calls.at(-1)?.customCommand).toBeUndefined();
+    expect(panel.last('pdf.buildFailure').failure).toBeUndefined();
+    expect(panel.last('pdf.load')).toMatchObject({ mode: 'proposed' });
+    expect(panel.last('pdf.load').nonFatalError).toMatch(/Retried with XeLaTeX/);
+    // The next build of this document keeps XeLaTeX.
+    await panel.send({ type: 'pdf.refresh' });
+    expect(calls.at(-1)).toMatchObject({ engine: 'xelatex' });
+    expect(fs.existsSync(dir)).toBe(true);
+  });
+
+  it('v5: a build stopped before TeX ran (a copy that stalled) still names the build that failed', async () => {
+    const { panel } = await onOriginal(async () => {
+      throw new Error('Copying src/figures/main/diagram.png into the build folder stalled');
+    });
+    await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
+    expect(panel.last('pdf.buildFailure').failure).toMatchObject({
+      mode: 'proposed',
+      stoppedBeforeTex: expect.stringContaining('src/figures/main/diagram.png'),
+      shown: { mode: 'canonical' },
+      hasLog: false,
+    });
+    expect(panel.last('pdf.stateUpdate').mode).toBe('canonical');
+  });
+
+  it('v6: a build that already retried with XeLaTeX by itself says so, failed or not', async () => {
+    const retry = { from: 'pdflatex', to: 'xelatex', reason: 'fontspec needs XeTeX or LuaTeX' };
+    let succeed = false;
+    const { panel } = await onOriginal(async (root, opts) =>
+      succeed
+        ? ({
+            ...resultFor(root, publish(root, 'proposed')),
+            engine: 'xelatex',
+            engineRetry: retry,
+          } as RenderPdfResult)
+        : failedBuild(root, opts.mode ?? 'proposed', {
+            engine: 'xelatex',
+            engineRetry: retry,
+          } as Partial<RenderPdfResult>),
+    );
+    await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
+    const { failure } = panel.last('pdf.buildFailure');
+    expect(failure).toMatchObject({
+      engine: 'xelatex',
+      engineRetry: retry,
+      canRetryXelatex: false,
+    });
+    expect(describeBuildFailure(failure!).lines[0]).toContain('Retried with XeLaTeX');
+
+    succeed = true;
+    await panel.send({ type: 'pdf.refresh' });
+    expect(panel.last('pdf.load').nonFatalError).toMatch(/Retried with XeLaTeX/);
+  });
+
+  it('v7: Open log opens the failed build’s kept log; without one, the PalimTeX output', async () => {
+    let fail: () => RenderPdfResult = () => {
+      throw new Error('unset');
+    };
+    const { dir, panel } = await onOriginal(async () => fail());
+    fail = () => failedBuild(dir, 'proposed');
+    await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
+    await panel.send({ type: 'pdf.openBuildLog' });
+    expect(vscodeState.shownDocuments).toEqual([failedBuild(dir, 'proposed').logPath]);
+    // The PalimTeX output carries the failure too, not only a toast.
+    expect(vscodeState.outputLines.join('\n')).toMatch(/Proposed build failed/);
+
+    fail = () => failedBuild(dir, 'proposed', { logPath: undefined });
+    await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
+    await panel.send({ type: 'pdf.openBuildLog' });
+    expect(vscodeState.shownDocuments).toHaveLength(1);
+    expect(vscodeState.outputShown).toBe(1);
+  });
 });

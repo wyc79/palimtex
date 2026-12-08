@@ -73,14 +73,16 @@ import {
   runSynctexEditAsync,
   type SynctexEditMatch,
 } from '@palimtex/core';
-import type {
-  PdfCheckpoint,
-  PdfHistoryBuild,
-  PdfHostToWebviewMessage,
-  PdfMode,
-  PdfOverlayPin,
-  PdfVersionStatus,
-  PdfWebviewToHostMessage,
+import {
+  type PdfBuildFailure,
+  type PdfCheckpoint,
+  type PdfHistoryBuild,
+  type PdfHostToWebviewMessage,
+  type PdfMode,
+  type PdfOverlayPin,
+  type PdfVersionStatus,
+  type PdfWebviewToHostMessage,
+  firstLatexError,
 } from '@palimtex/webview-pdf';
 import {
   PdfBuildSelection,
@@ -157,6 +159,10 @@ interface ManagedPdfPanel {
   sourceSnapshotId?: string;
   buildPublishedAt?: string;
   nonFatalError?: string;
+  /** The build type of the PDF on screen: a failed build leaves that PDF there (KF D17). */
+  shownMode?: PdfMode;
+  /** The last build that failed while another PDF stayed on screen, and its kept log (KF D17). */
+  buildFailure?: { failure: PdfBuildFailure; logPath?: string };
   standaloneExternal?: boolean;
   /** Version history state; absent for arbitrary `.pdf` files opened as custom editors. */
   selection?: PdfBuildSelection;
@@ -210,6 +216,22 @@ const MODE_LABEL: Record<PdfMode, string> = {
   canonical: 'Original',
   proposed: 'Proposed',
   redline: 'Redline',
+};
+
+/**
+ * What a build result may say about its engine besides `engine`: how it was chosen and a retry
+ * with another engine (read when present; core's render reports them).
+ */
+type EngineDetails = {
+  engineSource?: string;
+  engineReason?: string;
+  engineRetry?: { from: string; to: string; reason?: string };
+};
+
+const ENGINE_NAME: Record<string, string> = {
+  pdflatex: 'pdfLaTeX',
+  xelatex: 'XeLaTeX',
+  lualatex: 'LuaLaTeX',
 };
 
 /** Set while the PDF View in front is in reader mode (a `when` clause in the manifest). */
@@ -327,6 +349,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   private readonly stalledSynctex = new Map<string, number>();
   /** A comment saved twice (Save clicked again while the host was busy) is recorded once. */
   private readonly handled = new HandledRequests();
+  /** Documents that built with XeLaTeX after Retry with XeLaTeX keep it this session (KF D17). */
+  private readonly engineChoices = new Map<string, 'xelatex'>();
   readonly buildManager = new ShadowBuildManager((projectRoot, opts) => {
     syncArchiveSettings(projectRoot);
     return renderPdfAsync(projectRoot, opts);
@@ -805,7 +829,30 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     };
   }
 
-  private async runBuildForEntry(entry: ManagedPdfPanel, mode: RenderPdfMode): Promise<void> {
+  /** Which document's builds a panel runs (its root file), for its engine choice. */
+  private engineKey(entry: ManagedPdfPanel): string {
+    return `${entry.projectRoot}::${this.streamRootTex(entry) ?? ''}`;
+  }
+
+  /**
+   * The engine options of a build: an engine asked for (Retry with XeLaTeX) or chosen for the
+   * document this session runs that engine through latexmk, not the LaTeX Workshop recipe.
+   */
+  private engineOptions(
+    entry: ManagedPdfPanel,
+    cfg: ReturnType<typeof resolveCompileConfig>,
+    engine?: 'xelatex',
+  ): { engine?: 'xelatex'; customCommand?: { command: string; args: string[] } } {
+    const chosen = engine ?? this.engineChoices.get(this.engineKey(entry));
+    if (chosen) return { engine: chosen };
+    return cfg.customCommand ? { customCommand: cfg.customCommand } : {};
+  }
+
+  private async runBuildForEntry(
+    entry: ManagedPdfPanel,
+    mode: RenderPdfMode,
+    opts: { engine?: 'xelatex' } = {},
+  ): Promise<void> {
     if (
       this.callbacks.ensureRenderFolder &&
       !(await this.callbacks.ensureRenderFolder(entry.projectRoot))
@@ -838,26 +885,103 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             compileRoot: entry.compileRoot,
             rootTex: entry.rootTex,
             allowShellEscape: cfg.allowShellEscape,
-            ...(cfg.customCommand ? { customCommand: cfg.customCommand } : {}),
+            ...this.engineOptions(entry, cfg, opts.engine),
             signal,
             onProgress,
           }),
       );
     } catch (error) {
       // The build stopped before TeX ran (e.g. a file whose copy stalled).
-      entry.nonFatalError = `Build stopped: ${errorMessage(error)}`;
-      palimtexOutputChannel().appendLine(entry.nonFatalError);
-      void entry.panel.webview.postMessage({
-        type: 'pdf.compileStatus',
-        mode,
-        status: 'error',
-        message: entry.nonFatalError,
-      });
-      await this.postStateUpdate(entry);
+      await this.showBuildFailure(entry, mode, { stopped: errorMessage(error) });
       return;
     }
 
-    await this.applyRenderResultToEntry(entry, result);
+    // XeLaTeX asked for and it built: this document's builds keep it this session.
+    const retried = Boolean(opts.engine && result.ok && result.pdfPath);
+    if (retried) this.engineChoices.set(this.engineKey(entry), opts.engine!);
+    await this.applyRenderResultToEntry(
+      entry,
+      result,
+      retried
+        ? `Retried with ${ENGINE_NAME[opts.engine!]}: it built. PDF View builds this document with ${ENGINE_NAME[opts.engine!]} until VS Code restarts.`
+        : undefined,
+    );
+  }
+
+  /**
+   * A build failed (KF D17): the PDF on screen stays, with its mode, and the banner says which
+   * build failed, the engine and how it was chosen, the first LaTeX error with its file and line
+   * (or why it stopped before TeX ran) and which PDF is still shown; the PalimTeX output says it
+   * too. Retry with XeLaTeX is offered after pdfLaTeX, Open log opens the build's kept log.
+   */
+  private async showBuildFailure(
+    entry: ManagedPdfPanel,
+    mode: PdfMode,
+    from: { result?: RenderPdfResult; stopped?: string },
+  ): Promise<void> {
+    const result = from.result as (RenderPdfResult & EngineDetails) | undefined;
+    const shown =
+      entry.pdfPath && entry.shownMode
+        ? {
+            mode: entry.shownMode,
+            ...(entry.buildPublishedAt ? { publishedAt: entry.buildPublishedAt } : {}),
+          }
+        : undefined;
+    if (shown) entry.mode = shown.mode;
+    const error = firstLatexError(result?.latexErrors);
+    const failure: PdfBuildFailure = {
+      mode,
+      ...(result?.engine ? { engine: result.engine } : {}),
+      ...(result?.engineSource ? { engineSource: result.engineSource } : {}),
+      ...(result?.engineReason ? { engineReason: result.engineReason } : {}),
+      ...(result?.engineRetry ? { engineRetry: result.engineRetry } : {}),
+      ...(error ? { error } : {}),
+      ...(from.stopped ? { stoppedBeforeTex: from.stopped } : {}),
+      ...(shown ? { shown } : {}),
+      canRetryXelatex: result?.engine === 'pdflatex',
+      hasLog: Boolean(result?.logPath),
+    };
+    entry.buildFailure = { failure, ...(result?.logPath ? { logPath: result.logPath } : {}) };
+    entry.nonFatalError = undefined;
+    const out = palimtexOutputChannel();
+    if (from.stopped) out.appendLine(`Build stopped: ${from.stopped}`);
+    out.appendLine(
+      `${MODE_LABEL[mode]} build failed${result ? ` (${ENGINE_NAME[result.engine] ?? result.engine}, exit ${result.exitCode})` : ''}${
+        error
+          ? `: ${error.file ? `${error.file}:` : ''}${error.line ? `${error.line}: ` : ''}${error.message}`
+          : ''
+      }`,
+    );
+    if (result?.logPath) out.appendLine(`  log: ${result.logPath}`);
+    else if (result?.logTail) out.appendLine(result.logTail);
+    void entry.panel.webview.postMessage({
+      type: 'pdf.compileStatus',
+      mode,
+      status: 'error',
+      message: from.stopped ? `Build stopped: ${from.stopped}` : `${MODE_LABEL[mode]} build failed`,
+    });
+    void this.post(entry, async () => ({ type: 'pdf.buildFailure', failure }));
+    await this.postStateUpdate(entry);
+  }
+
+  /** Another PDF is shown: the failed-build banner goes. */
+  private clearBuildFailure(entry: ManagedPdfPanel): void {
+    if (!entry.buildFailure) return;
+    entry.buildFailure = undefined;
+    void this.post(entry, async () => ({ type: 'pdf.buildFailure' }));
+  }
+
+  /** Open log: the failed build's kept log beside PDF View, else the PalimTeX output. */
+  private async openBuildLog(entry: ManagedPdfPanel): Promise<void> {
+    const logPath = entry.buildFailure?.logPath;
+    if (logPath && fs.existsSync(logPath)) {
+      await vscode.window.showTextDocument(vscode.Uri.file(logPath), {
+        preview: true,
+        viewColumn: vscode.ViewColumn.Beside,
+      });
+      return;
+    }
+    palimtexOutputChannel().show(true);
   }
 
   /**
@@ -867,6 +991,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   private async applyRenderResultToEntry(
     entry: ManagedPdfPanel,
     result: RenderPdfResult,
+    note?: string,
   ): Promise<void> {
     if (result.noRedlineChanges) {
       entry.nonFatalError = NO_REDLINE_NOTICE;
@@ -897,20 +1022,23 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       entry.buildPublishedAt = result.buildId
         ? readCurrentState(entry.projectRoot).pdfBuilds.get(result.buildId)?.publishedAt
         : undefined;
-      entry.nonFatalError = result.hasWarnings ? result.warningsSummary : undefined;
+      entry.shownMode = result.mode;
+      const retry = (result as RenderPdfResult & EngineDetails).engineRetry;
+      entry.nonFatalError =
+        [
+          note,
+          retry
+            ? `Retried with ${ENGINE_NAME[retry.to] ?? retry.to}: ${ENGINE_NAME[retry.from] ?? retry.from} could not build it${retry.reason ? ` (${retry.reason})` : ''}.`
+            : undefined,
+          result.hasWarnings ? result.warningsSummary : undefined,
+        ]
+          .filter(Boolean)
+          .join('\n') || undefined;
       entry.panel.title = `PDF: ${path.basename(result.pdfPath)}`;
       entry.selection?.setDisplayedBuild(entry.buildId);
+      this.clearBuildFailure(entry);
       // Reloading the PDF on screen resets the viewer and its scroll position.
       await (alreadyDisplayed ? this.postStateUpdate(entry) : this.postLoad(entry));
-    } else if (result.isRedline || result.nonFatal) {
-      entry.nonFatalError = result.logTail?.trim() || 'latexdiff redline build failed (non-fatal).';
-      void entry.panel.webview.postMessage({
-        type: 'pdf.compileStatus',
-        mode: result.mode,
-        status: 'error',
-        message: 'Redline failed (non-fatal)',
-      });
-      await this.postStateUpdate(entry);
     } else if (result.cancelled) {
       void entry.panel.webview.postMessage({
         type: 'pdf.compileStatus',
@@ -919,14 +1047,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         message: 'Build cancelled',
       });
     } else {
-      entry.nonFatalError = `Compilation failed (exit ${result.exitCode}).`;
-      void entry.panel.webview.postMessage({
-        type: 'pdf.compileStatus',
-        mode: result.mode,
-        status: 'error',
-        message: entry.nonFatalError,
-      });
-      await this.postStateUpdate(entry);
+      // Redline (latexdiff or TeX) or any other build that made no PDF (KF D17).
+      await this.showBuildFailure(entry, result.mode, { result });
     }
     if (!result.cancelled) await this.postVersionState(entry);
   }
@@ -1327,9 +1449,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     entry.buildId = build.buildId;
     entry.sourceSnapshotId = build.sourceSnapshotId;
     entry.buildPublishedAt = build.publishedAt;
+    entry.shownMode = build.buildType;
     entry.nonFatalError = build.warnings?.join('\n') || undefined;
     entry.panel.title = `PDF: ${path.basename(build.rootTex, '.tex')} · ${build.buildId}`;
     entry.selection?.setDisplayedBuild(build.buildId);
+    this.clearBuildFailure(entry);
     await this.postLoad(entry);
     await this.postVersionState(entry);
   }
@@ -1529,6 +1653,15 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               entry.selection?.openLatest(entry.mode);
               await this.runBuildForEntry(entry, entry.mode);
             }
+            break;
+          case 'pdf.retryBuild':
+            if (entry.standaloneExternal) break;
+            entry.selection?.openLatest(msg.mode);
+            entry.mode = msg.mode;
+            await this.runBuildForEntry(entry, msg.mode, { engine: msg.engine });
+            break;
+          case 'pdf.openBuildLog':
+            await this.openBuildLog(entry);
             break;
           case 'pdf.openBuild':
             // History needs an initialized store; never create one implicitly (Q7).
@@ -1896,6 +2029,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         ? readCurrentState(projectRoot).pdfBuilds.get(result.buildId)?.publishedAt
         : undefined,
       nonFatalError: result.hasWarnings ? result.warningsSummary : undefined,
+      ...(result.pdfPath ? { shownMode: result.mode } : {}),
     };
     this.registerProjectPanel(entry);
     return entry;
@@ -2156,7 +2290,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           compileRoot: entry.compileRoot,
           rootTex: entry.rootTex,
           allowShellEscape: cfg.allowShellEscape,
-          ...(cfg.customCommand ? { customCommand: cfg.customCommand } : {}),
+          ...this.engineOptions(entry, cfg),
         },
         {
           onStart: () => {
@@ -2238,6 +2372,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       pdfPath,
       synctexPath: synctexCand,
       pdfBuildHash,
+      shownMode: 'canonical',
       standaloneExternal: !synctexCand,
       ...(readerMode ? { readerMode: true, readerRoot: wsRoot ?? path.dirname(pdfPath) } : {}),
     };

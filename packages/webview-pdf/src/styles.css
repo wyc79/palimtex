@@ -95,6 +95,52 @@ body,
   border-bottom: 1px solid var(--palimtex-warn-border);
 }
 
+/* A failed build (KF D17): what failed, why, and the PDF still on screen. */
+.ptx-pdf-failure {
+  display: none;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  font-size: 12px;
+  background: var(--vscode-inputValidation-errorBackground, rgba(220, 38, 38, 0.18));
+  border-bottom: 1px solid var(--vscode-inputValidation-errorBorder, #dc2626);
+}
+
+.ptx-pdf-failure-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ptx-pdf-failure-line {
+  overflow-wrap: anywhere;
+}
+
+.ptx-pdf-failure-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ptx-pdf-failure button {
+  font: inherit;
+  color: var(--palimtex-input-fg);
+  background: var(--palimtex-input-bg);
+  border: 1px solid var(--palimtex-border);
+  border-radius: 4px;
+  padding: 3px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* The PDF on screen is not the build that failed. */
+.ptx-pdf-stale .ptx-pdf-viewport {
+  outline: 2px dashed var(--vscode-inputValidation-errorBorder, #dc2626);
+  outline-offset: -2px;
+}
+
 .ptx-pdf-workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
