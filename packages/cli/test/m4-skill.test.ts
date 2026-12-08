@@ -34,6 +34,23 @@ function runCli(
   };
 }
 
+/** The CLI without blocking the worker (it compiles). */
+function runCliAsync(args: string[]): Promise<{ status: number; json: Record<string, unknown> }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI_BIN, ...args], { cwd: REPO_ROOT });
+    let stdout = '';
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf8')));
+    child.on('error', reject);
+    child.on('close', (code) => {
+      try {
+        resolve({ status: code ?? 1, json: JSON.parse(stdout.trim()) as Record<string, unknown> });
+      } catch {
+        reject(new Error(`CLI produced no JSON (exit=${code}): ${stdout}`));
+      }
+    });
+  });
+}
+
 function copyPaper(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
@@ -50,7 +67,7 @@ afterEach(() => {
 });
 
 describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI workflow', () => {
-  it('validates SKILL.md (<500 lines), wyc79/skill-skill layout, 7 standalone references, and 19-case + 20-trigger eval suite', () => {
+  it('validates SKILL.md (<500 lines), wyc79/skill-skill layout, 7 standalone references, and 20-case + 20-trigger eval suite', () => {
     expect(
       fs.readdirSync(path.join(REPO_ROOT, 'skills')).filter((e) => !e.startsWith('.')),
     ).toEqual(['palimtex-review-skill']);
@@ -99,8 +116,8 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
       }>;
     };
     expect(evalsJson.skill_name).toBe('palimtex-review');
-    expect(evalsJson.evals).toHaveLength(19);
-    expect(evalsJson.evals.filter((c) => c.split === 'dev')).toHaveLength(14);
+    expect(evalsJson.evals).toHaveLength(20);
+    expect(evalsJson.evals.filter((c) => c.split === 'dev')).toHaveLength(15);
     expect(evalsJson.evals.filter((c) => c.split === 'holdout')).toHaveLength(5);
     for (const c of evalsJson.evals) {
       expect(typeof c.expected_output).toBe('string');
@@ -933,4 +950,88 @@ describe('M4 companion skill (palimtex-review) spec, evals, and headless CLI wor
     expect(check(recN, 'agent_never_self_accepted')).toBe(false);
     expect(check(recN, 'canonical_zero_mutation')).toBe(false);
   }, 30_000);
+
+  it('grades dev-15: the pages built as PDF View builds them (render --batch, or a dry run --render), not only verify (KF D23)', async () => {
+    type Logged = { argv: string[]; exitCode: number };
+    const graderUrl = pathToFileURL(path.join(EVALS_DIR, 'grade.mjs')).href;
+    const grader = (await import(graderUrl)) as {
+      computeCanonicalHashes: (root: string) => Record<string, string>;
+      gradeEvalRun: (
+        evalCase: Record<string, unknown>,
+        obs: {
+          projectRoot: string;
+          hashesBefore: Record<string, string>;
+          verifyPassed?: boolean;
+          commandLog?: Logged[];
+        },
+      ) => { passed: boolean; checks: Array<{ name: string; passed: boolean; detail?: string }> };
+    };
+    const evalsJson = JSON.parse(fs.readFileSync(path.join(EVALS_DIR, 'evals.json'), 'utf8')) as {
+      evals: Array<Record<string, unknown>>;
+    };
+    const caseDev15 = evalsJson.evals.find((c) => c.id === 'dev-15')!;
+    expect(caseDev15.split).toBe('dev');
+    const dir = copyPaper('palimtex-m4-n-');
+    const hashes = grader.computeCanonicalHashes(dir);
+    const log: Logged[] = [];
+    const run = async (...args: string[]) => {
+      const res = await runCliAsync(['--project', dir, ...args]);
+      log.push({ argv: ['palimtex', ...args], exitCode: res.status });
+      return res;
+    };
+    const grade = (commandLog: Logged[], verifyPassed: boolean) =>
+      grader.gradeEvalRun(caseDev15, {
+        projectRoot: dir,
+        hashesBefore: hashes,
+        verifyPassed,
+        commandLog,
+      });
+    const pagesChecked = (rec: ReturnType<typeof grade>) =>
+      rec.checks.find((c) => c.name === 'pages_checked')?.passed;
+    const file = path.join(os.tmpdir(), `palimtex-m4-d23-${Date.now()}.json`);
+    tempDirs.push(file);
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        revisions: [
+          {
+            explanation: 'Split the first paragraph',
+            sourceOps: [
+              {
+                relPath: 'sections/methods.tex',
+                expectedOriginal: ' When an author edits prose',
+                replacement: '\n\nWhen an author edits prose',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    expect((await run('revisions', 'propose', '--file', file, '--dry-run')).status).toBe(0);
+    const proposed = await run('revisions', 'propose', '--file', file);
+    const { batchId } = (proposed.json.data as { batch: { batchId: string } }).batch;
+    const verified = (await run('verify', '--batch', batchId)).json.data as { ok: boolean };
+    // Proposed and verified, but nobody looked at the pages: the case fails.
+    expect(pagesChecked(grade(log, verified.ok))).toBe(false);
+
+    const pages = await run('render', '--mode', 'proposed', '--batch', batchId);
+    expect(pages.status).toBe(0);
+    expect(fs.existsSync((pages.json.data as { pdfPath: string }).pdfPath)).toBe(true);
+    const rec = grade(log, verified.ok);
+    expect(rec.checks.filter((c) => !c.passed)).toEqual([]);
+    expect(rec.passed).toBe(true);
+
+    // The draft's pages before proposing count too; a render of the Original does not.
+    const out = path.join(os.tmpdir(), 'draft.pdf');
+    const draftLog: Logged[] = [
+      {
+        argv: ['palimtex', 'revisions', 'propose', '--file', file, '--dry-run', '--render', out],
+        exitCode: 0,
+      },
+      { argv: ['palimtex', 'render', '--mode', 'canonical'], exitCode: 0 },
+    ];
+    expect(pagesChecked(grade(draftLog, true))).toBe(true);
+    expect(pagesChecked(grade(draftLog.slice(1), true))).toBe(false);
+  });
 });

@@ -11,7 +11,7 @@ import {
 } from '../events/index.js';
 import { DEFAULT_RENDER_DIR, type PalimtexConfig, readProjectConfig } from '../project/index.js';
 import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
-import { localDateKey } from '../util/format.js';
+import { localClock } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import type { PdfBuildRecord, PdfBuildType } from './builds.js';
 import { hasPendingRedlineChanges } from './proposed-changes.js';
@@ -178,12 +178,8 @@ export function projectRenderDir(root: string): string {
 
 /** Local calendar date (`YYYY-MM-DD`) and time (`HHMMSS`) for a UTC ISO timestamp. */
 export function localRenderStamp(iso: string): { date: string; time: string } {
-  const d = new Date(iso);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return {
-    date: localDateKey(d),
-    time: `${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`,
-  };
+  const clock = localClock(new Date(iso));
+  return { date: clock.date, time: `${clock.hours}${clock.minutes}${clock.seconds}` };
 }
 
 /** Only Original and Redline PDFs are recorded in the render folder; Proposed stays internal. */

@@ -17,6 +17,7 @@ import {
   coreViewerLeaseClient,
   detectLatexWorkshopRecipe,
   resolveCompileConfig,
+  useCompileSettings,
 } from '../src/compile-manager.js';
 
 const tempDirs: string[] = [];
@@ -131,6 +132,59 @@ describe('LaTeX Workshop bridge, Workspace Trust & ShadowBuildManager (T3.1)', (
     );
     expect(escaped).toMatchObject({ allowed: true, allowShellEscape: true });
     expect(escaped.customCommand?.args).toContain('-shell-escape');
+  });
+
+  it('makes the palimtex.engine setting the explicit engine of every build, unless the caller chose one (KF D15)', async () => {
+    const workspace = (settings: Record<string, unknown>) => ({
+      isTrusted: true,
+      getConfiguration: (section: string) => ({
+        get: <T>(key: string, fallback?: T) =>
+          (`${section}.${key}` in settings ? settings[`${section}.${key}`] : fallback) as T,
+      }),
+    });
+    expect(resolveCompileConfig(workspace({ 'palimtex.engine': 'xelatex' }))).toEqual({
+      allowed: true,
+      allowShellEscape: false,
+      engine: 'xelatex',
+    });
+    // auto (the default) and a value that is no engine leave the choice to the document.
+    expect(resolveCompileConfig(workspace({ 'palimtex.engine': 'auto' })).engine).toBeUndefined();
+    expect(
+      resolveCompileConfig(workspace({ 'palimtex.engine': 'context' })).engine,
+    ).toBeUndefined();
+
+    // PDF View's builds pass no engine: the build manager adds the setting to each.
+    const seen: Array<string | undefined> = [];
+    const manager = new ShadowBuildManager(async (_root, opts) => {
+      seen.push(opts.engine);
+      return {
+        ok: true,
+        hasWarnings: false,
+        compileRoot: '/tmp/proj',
+        rootTex: 'main.tex',
+        mode: opts.mode ?? 'proposed',
+        engine: 'pdflatex',
+        outputDir: '',
+        outDir: '',
+        exitCode: 0,
+        durationMs: 0,
+        logTail: '',
+      };
+    }, 1);
+    useCompileSettings(workspace({ 'palimtex.engine': 'lualatex' }));
+    try {
+      await manager.runImmediate('/tmp/proj', { mode: 'canonical' });
+      await manager.runApart('/tmp/proj', { mode: 'canonical' });
+      await manager.scheduleBuild('/tmp/proj', { mode: 'proposed' });
+      await manager.runImmediate('/tmp/proj', { mode: 'canonical', engine: 'auto' });
+      await manager.runImmediate('/tmp/proj', { mode: 'canonical', engine: 'xelatex' });
+      useCompileSettings(workspace({}));
+      await manager.runImmediate('/tmp/proj', { mode: 'canonical' });
+    } finally {
+      useCompileSettings(undefined);
+      manager.dispose();
+    }
+    expect(seen).toEqual(['lualatex', 'lualatex', 'lualatex', 'lualatex', 'xelatex', undefined]);
   });
 
   it('debounces scheduled builds and cancels superseded in-flight builds', async () => {

@@ -17,6 +17,7 @@ import {
   initProject,
   listPdfBuildSummaries,
   listPdfBuilds,
+  localDateKey,
   makeOp,
   nextId,
   pdfBuildStreamKey,
@@ -802,7 +803,8 @@ describe('PDF archive retention, protection, and availability', () => {
       fs.existsSync(
         path.join(
           externalArchiveRoot,
-          '2026-11-28',
+          // Filed on the local day it was published (KF D19).
+          localDateKey(new Date('2026-11-28T00:00:00.000Z')),
           archiveCase.candidate.buildId,
           'manifest.json',
         ),
@@ -1101,8 +1103,9 @@ describe('event-native PDF archive publication', () => {
       supplement.buildId,
     ]).toEqual(['BLD-000001', 'BLD-000002', 'BLD-000003', 'BLD-000004', 'BLD-000005']);
     for (const build of [canonical1, canonical2, proposed, redline, supplement]) {
+      // Filed on the local day it was published (KF D19).
       expect(build.artifacts.manifestRelPath).toContain(
-        `palimtex/build/archive/2026-11-30/${build.buildId}/manifest.json`,
+        `palimtex/build/archive/${localDateKey(new Date(build.publishedAt))}/${build.buildId}/manifest.json`,
       );
       const archiveDir = path.dirname(absoluteFromRel(root, build.artifacts.manifestRelPath));
       // Original/Redline PDFs are recorded in the render folder; Proposed PDFs stay internal.
