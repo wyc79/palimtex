@@ -42,16 +42,16 @@ Any Agent Skills runtime with shell access to `palimtex` (including Claude Code,
 ## Dependencies & Permissions
 
 - **Runtime:** Node.js `>= 20` and `palimtex` CLI (or `node packages/cli/dist/index.js`). Optional `latexmk` (`TeX Live` / `MacTeX`) when `--compile` shadow verification or `palimtex render` is used.
-- **Filesystem permissions:** Read canonical `.tex`/`.bib`/images; read/write only `palimtex/` metadata/state and isolated `palimtex/sessions/` staging directories. Never run `accept --human-confirm`.
+- **Filesystem permissions:** Read canonical `.tex`/`.bib`/images; read/write only `palimtex/` metadata/state and isolated `palimtex/sessions/` staging directories. Never run `accept --human-confirm`; accept or reject only on the person's quoted instruction (`--actor-kind agent --on-behalf-of <person> --instruction "<their words>"`).
 
 ## Known Limitations
 
-- Agents never bypass `--human-confirm`: final acceptance into canonical `.tex` stays strictly human-initiated in VS Code Document View or via explicit CLI acceptance.
+- Agents never pass `--human-confirm`: final acceptance into canonical `.tex` is the person's, in VS Code Document View, with explicit CLI acceptance, or by telling the agent in so many words (recorded as the agent on the person's behalf, with the words quoted; a project can turn this off with `"review": {"delegatedDecisions": "off"}` in `palimtex/config.json`).
 - Running live multi-model agent comparisons (no-skill baseline vs current skill across external runtimes) calls external model APIs (`claude`, `codex`, `promptfoo`, or `waza`); deterministic CLI and grader checks in `evals/grade.mjs` run offline with zero network calls.
 
 ## Evaluation Summary (`Standard` Depth)
 
-- **Suite:** 18 cases (13 `dev`, 5 `holdout`, including multi-turn profile `evals/profiles/clarifying-author.md`) + 20 trigger queries (10 positive, 10 near-miss negative). `dev-11` to `dev-13` grade the agent's logged `palimtex` calls too (`observation.commandLog`): every call succeeds when it passes `--json`, a `--dry-run` comes before the first real `revisions propose`, and a comment that needs no change gets an agent reply, no suggestion, and stays open.
+- **Suite:** 19 cases (14 `dev`, 5 `holdout`, including multi-turn profile `evals/profiles/clarifying-author.md`) + 20 trigger queries (10 positive, 10 near-miss negative). `dev-11` to `dev-13` grade the agent's logged `palimtex` calls too (`observation.commandLog`): every call succeeds when it passes `--json`, a `--dry-run` comes before the first real `revisions propose`, and a comment that needs no change gets an agent reply, no suggestion, and stays open. `dev-14` is told to "accept the rest directly": the accept is recorded as the agent on the person's behalf with those words, and the files change only by what it accepted.
 - **Grader:** every run fails if a proposal or session capture adds a note marker to `.tex` or `.bib` text (`% TODO`, `\todo`, `\fixme`, `XXX`, `[CITATION NEEDED]`, coloured placeholders, verify markers), detected with `findAddedNoteMarkers` from `@palimtex/core`, the same check the CLI applies; `evals/grade.mjs` therefore needs `@palimtex/core` installed (it comes with the `palimtex` CLI).
 - **Deterministic headless CLI + grader verification (`packages/cli/test/m4-skill.test.ts`):** Verified (`canonicalZeroMutation = 1.0`, `contradictionRecall = 1.0`, `historicalCitationRecall = 1.0`).
 - **External multi-model arms (`A no skill`, `B last release`, `C current`, and live `skills-ref` / `waza` spec CLI):** `unverified` (`unavailable` locally; run `skills-ref validate`, `claude`, `codex`, or `waza` when configured).
