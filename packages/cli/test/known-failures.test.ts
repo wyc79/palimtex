@@ -18,6 +18,7 @@ import {
   publishPdfBuild,
   readEvents,
   recordPdfCommentDocuments,
+  replyComment,
   sha256,
   transact,
 } from '@palimtex/core';
@@ -1049,7 +1050,12 @@ describe('KF-D1 "a stale insertion can paste text mid-sentence … suggestions w
   const FIGURE =
     '\\begin{figure}[h]\n  \\centering\n  \\includegraphics[width=0.4\\linewidth]{figures/supp/curve_c}\n  \\caption{Queue length per hour.}\\label{fig:s-queue}\n\\end{figure}\n\n';
   const FINDINGS = 'src/sections/findings.tex';
-  type Rev = { revisionId: string; status: string; conflictReason?: string };
+  type Rev = {
+    revisionId: string;
+    status: string;
+    conflictReason?: string;
+    appliedReason?: string;
+  };
 
   /** Propose ops the way an agent does: a JSON file with offsets into the current text. */
   function propose(
@@ -1126,8 +1132,10 @@ describe('KF-D1 "a stale insertion can paste text mid-sentence … suggestions w
     expect(res.status).not.toBe(0);
     expect(res.json.error?.message).toContain(id!);
     expect(read(dir, SUPP)).toBe(before);
-    expect(listed(dir).get(id!)).toMatchObject({ status: 'conflicting' });
-    expect(listed(dir).get(id!)!.conflictReason).toMatch(/already/i);
+    // Already in the file: its own status, to close, not a conflict (KF D25).
+    expect(res.json.error?.code).toBe('REVISION_ALREADY_APPLIED');
+    expect(listed(dir).get(id!)).toMatchObject({ status: 'already_applied' });
+    expect(listed(dir).get(id!)!.appliedReason).toMatch(/already/i);
   });
 
   it('v3: a sentence inserted after a sentence that has since been reworded is not pasted', () => {
@@ -2012,6 +2020,629 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
     expect(tokyo.find((r) => r.roundId === 'R002')?.localDates).toEqual({
       startedAt: '2026-12-02',
     });
+  });
+});
+
+describe('KF-D28 "An agent\'s follow-up question anchored inside the same sentence as the user\'s "delete" comment was reported as `contradictory_comments`"', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const SENTENCE = 'The second layout shortened the slowest station (Supplementary Figure S1).';
+  type Overlap = { kind: string; commentIds: string[]; message: string };
+
+  function comment(dir: string, quote: string, body: string, ...who: string[]): string {
+    return data<{ commentId: string }>(
+      cli(dir, 'comments', 'add', '--file', FINDINGS, '--quote', quote, '--body', body, ...who),
+    ).commentId;
+  }
+  const agent = (name = 'review-agent') => ['--author', name, '--actor-kind', 'agent'];
+  const overlaps = (dir: string) =>
+    data<{ conflicts: { overlappingComments: Overlap[] } }>(cli(dir, 'status')).conflicts
+      .overlappingComments;
+  const pairs = (dir: string) => overlaps(dir).map((c) => [c.kind, ...c.commentIds]);
+
+  it('original: the agent question inside the person\'s "delete" comment is related in status and verify', () => {
+    const dir = project({ init: true });
+    const remove = comment(dir, SENTENCE, 'Delete this sentence.', '--author', 'author');
+    const question = comment(
+      dir,
+      'the slowest station',
+      'Which station was slowest before the change?',
+      ...agent(),
+    );
+    const [found] = overlaps(dir);
+    expect(found).toMatchObject({ kind: 'related_comments', commentIds: [remove, question] });
+    expect(found!.message).toContain(`${question} (agent)`);
+    const verify = data<{ findings: Array<Finding & { severity: string }> }>(cli(dir, 'verify'));
+    expect(verify.findings.filter((f) => f.code === 'RELATED_COMMENTS')).toEqual([
+      expect.objectContaining({ severity: 'info', details: { commentIds: [remove, question] } }),
+    ]);
+    expect(codes(verify.findings)).not.toContain('OVERLAPPING_COMMENTS');
+  });
+
+  it('v1: an agent comment naming the person comment by ID, over a range that only overlaps it, is related', () => {
+    const dir = project({ init: true });
+    const remove = comment(dir, SENTENCE, 'Delete this sentence.', '--author', 'author');
+    const followUp = comment(
+      dir,
+      'Figure S1).\nError rates by shift',
+      `About ${remove}: the next sentence cites the same supplement; delete it too?`,
+      ...agent(),
+    );
+    expect(pairs(dir)).toEqual([['related_comments', remove, followUp]]);
+  });
+
+  it("v2: two people's comments with different text over the same words stay contradictory", () => {
+    const dir = project({ init: true });
+    const remove = comment(dir, SENTENCE, 'Delete this sentence.', '--author', 'author');
+    const keep = comment(dir, 'the slowest station', 'Keep this part.', '--author', 'colleague');
+    expect(pairs(dir)).toEqual([['contradictory_comments', remove, keep]]);
+  });
+
+  it("v3: two agents' comments: one inside the other is related, a partial overlap stays contradictory", () => {
+    const dir = project({ init: true });
+    const wide = comment(dir, SENTENCE, 'This repeats the introduction.', ...agent());
+    const inside = comment(dir, 'slowest station', 'Which station?', ...agent('second-agent'));
+    const partial = comment(
+      dir,
+      'Figure S1).\nError rates',
+      'Merge these two sentences.',
+      ...agent('second-agent'),
+    );
+    expect(pairs(dir)).toEqual([
+      ['related_comments', wide, inside],
+      ['contradictory_comments', wide, partial],
+    ]);
+  });
+
+  it('v4: the same text saved twice stays a duplicate, even when an agent saved it', () => {
+    const dir = project({ init: true });
+    const first = comment(dir, SENTENCE, 'Delete this sentence.', '--author', 'author');
+    const again = comment(dir, 'the slowest station', 'delete this  sentence.', ...agent());
+    expect(pairs(dir)).toEqual([['duplicate_comments', first, again]]);
+  });
+});
+
+describe('KF-D29 "`comments list --open` printed 42 KB for 12 comments, because each anchor is repeated in historical, current and location"', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const APPROACH = 'src/sections/approach.tex';
+  const INTRO = 'src/sections/introduction.tex';
+  const AGENT = ['--author', 'review-agent', '--actor-kind', 'agent'];
+  type Brief = {
+    id: string;
+    status: string;
+    author: string;
+    file?: string;
+    line?: number;
+    page?: number;
+    quote?: string;
+    nearbyText?: string;
+    body: string;
+    replies: Array<{ author: string; body: string }>;
+  };
+
+  /** A box comment on a PDF exported outside PalimTeX: a page, no source file. */
+  function pdfOnlyComment(dir: string, body: string) {
+    const pdfPath = path.join(dir, 'exports', 'handout.pdf');
+    fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
+    if (!fs.existsSync(pdfPath)) {
+      fs.writeFileSync(pdfPath, '%PDF-1.4\n% exported elsewhere\ntrailer\n<<>>\n%%EOF\n');
+    }
+    const { anchor } = anchorPdfSelectionToSource({
+      projectRoot: dir,
+      pdfPath,
+      page: 3,
+      rects: [{ x: 180, y: 240, w: 40, h: 20 }],
+      pdfBuildHash: sha256(fs.readFileSync(pdfPath)),
+      nearbyText: 'Table 1. Timing settings.',
+    });
+    return createComment(
+      dir,
+      { kind: 'human', name: 'author' },
+      { body, anchor: { kind: 'prebuilt', anchor: { ...anchor, anchorId: 'ANC-PENDING' } } },
+    ).commentId;
+  }
+  function add(dir: string, file: string, quote: string, body: string, ...who: string[]) {
+    return data<{ commentId: string }>(
+      cli(dir, 'comments', 'add', '--file', file, '--quote', quote, '--body', body, ...who),
+    ).commentId;
+  }
+  /**
+   * Twelve open comments, as in the report: on the text, on a PDF, with replies (made in
+   * process, as the views make them; the listing is what runs through the CLI).
+   */
+  function twelveComments(dir: string): string[] {
+    const person = { kind: 'human' as const, name: 'human' };
+    const onText = (file: string, quote: string, body: string) => {
+      const from = fs.readFileSync(path.join(dir, file), 'utf8').indexOf(quote);
+      return createComment(dir, person, {
+        body,
+        anchor: { relPath: file, from, to: from + quote.length },
+      }).commentId;
+    };
+    const ids = [
+      onText(INTRO, 'balance work across stations', 'Which stations?'),
+      onText(INTRO, 'three station layouts', 'Name the layouts here.'),
+      onText(INTRO, 'describes how they were timed', 'Too vague.'),
+      onText(APPROACH, 'over one week of regular shifts', 'Why only one week?'),
+      onText(APPROACH, 'Supplementary Table S1', 'Check the table number.'),
+      onText(APPROACH, 'Timing setup.', 'Longer caption, please.'),
+      onText(FINDINGS, 'shortened the slowest station', 'By how much?'),
+      onText(FINDINGS, 'Error rates by shift', 'Which shifts?'),
+      onText(FINDINGS, 'Supplementary Figure S2', 'Is this the right figure?'),
+      pdfOnlyComment(dir, 'This table is hard to read.'),
+      pdfOnlyComment(dir, 'Units are missing.'),
+      pdfOnlyComment(dir, 'Move this to the supplement.'),
+    ];
+    for (const id of ids.slice(0, 4)) {
+      replyComment(dir, { kind: 'agent', name: 'review-agent' }, id, `Looking into ${id}.`);
+    }
+    return ids;
+  }
+  const printed = (dir: string, ...args: string[]) => {
+    const res = spawnSync(process.execPath, [CLI_BIN, '--project', dir, ...args], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    });
+    expect(res.status, res.stderr).toBe(0);
+    return res.stdout;
+  };
+
+  it('original: --brief lists 12 open comments in a fraction of the size, with every listed field', () => {
+    const dir = project({ init: true });
+    const ids = twelveComments(dir);
+    const full = printed(dir, 'comments', 'list', '--open');
+    const brief = printed(dir, 'comments', 'list', '--open', '--brief');
+    const listed = (JSON.parse(brief) as { data: { comments: Brief[] } }).data.comments;
+    expect(listed.map((c) => c.id)).toEqual(ids);
+    // The full listing repeats each anchor three times (14 853 bytes against 2 214 when measured).
+    expect(brief.length).toBeLessThan(full.length / 4);
+    for (const c of listed) {
+      expect(Object.keys(c)).toEqual(
+        expect.arrayContaining(['id', 'status', 'author', 'body', 'replies']),
+      );
+      expect(c.file ?? c.page).toBeDefined();
+      expect(c.quote ?? c.nearbyText).toBeDefined();
+    }
+    expect(brief).not.toContain('historical');
+    expect(brief).not.toContain('"current"');
+    expect(listed[6]).toEqual({
+      id: ids[6],
+      status: 'open',
+      author: 'human',
+      file: FINDINGS,
+      line: 2,
+      quote: 'shortened the slowest station',
+      body: 'By how much?',
+      replies: [],
+    });
+  });
+
+  it('v1: a reply is shown with its author and text', () => {
+    const dir = project({ init: true });
+    const id = add(dir, APPROACH, 'one week', 'Why only one week?', '--author', 'author');
+    data(cli(dir, 'comments', 'reply', id, '--body', 'The second week was a holiday.', ...AGENT));
+    const [listed] = data<{ comments: Brief[] }>(
+      cli(dir, 'comments', 'list', '--open', '--brief'),
+    ).comments;
+    expect(listed).toMatchObject({
+      id,
+      author: 'author',
+      replies: [{ author: 'review-agent', body: 'The second week was a holiday.' }],
+    });
+  });
+
+  it('v2: a PDF-only comment has its page and no file', () => {
+    const dir = project({ init: true });
+    const id = pdfOnlyComment(dir, 'Units are missing.');
+    const [listed] = data<{ comments: Brief[] }>(
+      cli(dir, 'comments', 'list', '--open', '--brief'),
+    ).comments;
+    expect(listed).toEqual({
+      id,
+      status: 'open',
+      author: 'author',
+      page: 3,
+      nearbyText: 'Table 1. Timing settings.',
+      body: 'Units are missing.',
+      replies: [],
+    });
+  });
+
+  it('v2b: todos list takes --brief too', () => {
+    const dir = project({ init: true });
+    const text = fs.readFileSync(path.join(dir, APPROACH), 'utf8');
+    const at = text.indexOf('one week');
+    const todo = createComment(
+      dir,
+      { kind: 'human', name: 'author' },
+      {
+        body: 'Check the dates.',
+        annotationKind: 'todo',
+        todoType: 'verify',
+        anchor: { relPath: APPROACH, from: at, to: at + 'one week'.length },
+      },
+    );
+    const listed = data<{ todos: Array<Brief & { done: boolean; type: string }> }>(
+      cli(dir, 'todos', 'list', '--brief'),
+    ).todos;
+    expect(listed).toEqual([
+      expect.objectContaining({ id: todo.commentId, done: false, type: 'Verify', file: APPROACH }),
+    ]);
+    expect(JSON.stringify(listed)).not.toContain('historical');
+  });
+
+  /** Propose one op as an agent would, with these extra flags. */
+  function propose(dir: string, json: Record<string, unknown>, ...flags: string[]) {
+    const file = path.join(dir, 'proposal.json');
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        ...json,
+        revisions: [
+          {
+            explanation: 'Two weeks',
+            sourceOps: [
+              { relPath: APPROACH, expectedOriginal: 'one week', replacement: 'two weeks' },
+            ],
+          },
+        ],
+      }),
+    );
+    return data<{ batch: { batchId: string; provenance: { author: string; agentName?: string } } }>(
+      cli(dir, 'revisions', 'propose', '--file', file, ...flags),
+    );
+  }
+  const proposedBy = (dir: string) => {
+    const { events } = readEventsOf(dir);
+    return events.filter((e) => e.type === 'revision.proposed').map((e) => e.actor);
+  };
+  function readEventsOf(dir: string) {
+    const lines = fs
+      .readFileSync(path.join(dir, 'palimtex', 'history', 'events.jsonl'), 'utf8')
+      .split('\n')
+      .filter(Boolean);
+    return { events: lines.map((l) => JSON.parse(l) as { type: string; actor: unknown }) };
+  }
+
+  it('v3: the author named in the proposal JSON is recorded as the agent', () => {
+    const dir = project({ init: true });
+    const res = propose(dir, { author: 'review-agent' });
+    expect(res.batch.provenance).toMatchObject({
+      author: 'review-agent',
+      agentName: 'review-agent',
+    });
+    expect(proposedBy(dir)).toEqual([{ kind: 'agent', name: 'review-agent' }]);
+  });
+
+  it('v4: --author names the agent; without any, it is still "agent"', () => {
+    const dir = project({ init: true });
+    propose(dir, {}, '--author', 'review-agent');
+    expect(proposedBy(dir)).toEqual([{ kind: 'agent', name: 'review-agent' }]);
+    const other = project({ init: true });
+    propose(other, {});
+    expect(proposedBy(other)).toEqual([{ kind: 'agent', name: 'agent' }]);
+  });
+
+  it('v5: the flag beats the JSON, and --dry-run reports the same author', () => {
+    const dir = project({ init: true });
+    const file = path.join(dir, 'proposal.json');
+    const res = propose(dir, { author: 'json-agent' }, '--author', 'flag-agent');
+    expect(res.batch.provenance.author).toBe('flag-agent');
+    expect(proposedBy(dir)).toEqual([{ kind: 'agent', name: 'flag-agent' }]);
+    const dry = data<{ revisions: Array<{ batchId: string }>; author?: string }>(
+      cli(dir, 'revisions', 'propose', '--file', file, '--dry-run', '--author', 'flag-agent'),
+    );
+    expect(dry.author).toBe('flag-agent');
+  });
+});
+
+describe('KF-D24 "accept the rest directly" … "The only way to do that was `batch accept --human-confirm --author <human>`, which records a human actor"', () => {
+  const INTRO = 'src/sections/introduction.tex';
+  const APPROACH = 'src/sections/approach.tex';
+  const WORDS = 'accept the rest directly';
+  const AS_AGENT = ['--actor-kind', 'agent', '--author', 'review-agent'];
+  const DELEGATED = [...AS_AGENT, '--on-behalf-of', 'sam', '--instruction', WORDS];
+  type Decided = {
+    revision: {
+      status: string;
+      decision?: { outcome: string; actor: Record<string, string> };
+    };
+    decided?: string;
+  };
+
+  /** One batch of two wording suggestions, proposed as an agent proposes them. */
+  function suggest(dir: string): { batchId: string; ids: string[] } {
+    const file = path.join(dir, 'proposal.json');
+    const op = (relPath: string, expectedOriginal: string, replacement: string) => ({
+      sourceOps: [{ relPath, expectedOriginal, replacement }],
+      explanation: `Say "${replacement}"`,
+    });
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        revisions: [
+          op(INTRO, 'balance work across stations', 'spread work over stations'),
+          op(APPROACH, 'one week of regular shifts', 'five regular shifts'),
+        ],
+      }),
+    );
+    const proposed = data<{ batch: { batchId: string }; revisions: Array<{ revisionId: string }> }>(
+      cli(dir, 'revisions', 'propose', '--file', file, '--author', 'review-agent'),
+    );
+    return { batchId: proposed.batch.batchId, ids: proposed.revisions.map((r) => r.revisionId) };
+  }
+  const read = (dir: string, rel: string) => fs.readFileSync(path.join(dir, rel), 'utf8');
+  const show = (dir: string, id: string) => data<Decided>(cli(dir, 'revisions', 'show', id));
+
+  it('original: "accept the rest directly" accepts the batch as the agent on behalf of the person, quoted', () => {
+    const dir = project({ init: true });
+    const { batchId, ids } = suggest(dir);
+    const accepted = data<{ acceptedRevisionIds: string[] }>(
+      cli(dir, 'batch', 'accept', batchId, ...DELEGATED),
+    );
+    expect(accepted.acceptedRevisionIds).toEqual(ids);
+    expect(read(dir, INTRO)).toContain('spread work over stations');
+    expect(read(dir, APPROACH)).toContain('five regular shifts');
+    const shown = show(dir, ids[0]!);
+    expect(shown.revision.decision).toMatchObject({
+      outcome: 'accepted',
+      actor: { kind: 'agent', name: 'review-agent', onBehalfOf: 'sam', instruction: WORDS },
+    });
+    expect(shown.decided).toBe(`accepted by review-agent on behalf of sam: "${WORDS}"`);
+    // History says the same.
+    const hits = data<{ hits: Array<{ id: string; decided?: string }> }>(
+      cli(dir, 'history', 'search', 'sam'),
+    ).hits;
+    expect(hits.filter((h) => ids.includes(h.id)).map((h) => h.decided)).toEqual([
+      `accepted by review-agent on behalf of sam: "${WORDS}"`,
+      `accepted by review-agent on behalf of sam: "${WORDS}"`,
+    ]);
+  });
+
+  it('v1: without --instruction (or with an empty one) nothing is accepted', () => {
+    const dir = project({ init: true });
+    const { batchId } = suggest(dir);
+    const before = read(dir, INTRO);
+    for (const words of [[], ['--instruction', '  ']]) {
+      const res = cli(
+        dir,
+        'batch',
+        'accept',
+        batchId,
+        ...AS_AGENT,
+        '--on-behalf-of',
+        'sam',
+        ...words,
+      );
+      expect(res.status).toBe(2);
+      expect(res.json.error?.code).toBe('DELEGATION_INSTRUCTION_REQUIRED');
+      expect(res.json.error?.message).toContain('--instruction');
+    }
+    expect(read(dir, INTRO)).toBe(before);
+  });
+
+  it('v2: without --on-behalf-of nothing is accepted; with neither, the agent is told both', () => {
+    const dir = project({ init: true });
+    const { ids } = suggest(dir);
+    const before = read(dir, INTRO);
+    const noPerson = cli(dir, 'revisions', 'accept', ids[0]!, ...AS_AGENT, '--instruction', WORDS);
+    expect(noPerson.status).toBe(2);
+    expect(noPerson.json.error?.code).toBe('DELEGATION_PERSON_REQUIRED');
+    expect(noPerson.json.error?.message).toContain('--on-behalf-of');
+    const neither = cli(dir, 'revisions', 'accept', ids[0]!, ...AS_AGENT);
+    expect(neither.json.error?.code).toBe('HUMAN_APPROVAL_REQUIRED');
+    expect(neither.json.error?.message).toContain('--on-behalf-of <person> --instruction');
+    expect(read(dir, INTRO)).toBe(before);
+  });
+
+  it('v3: a project that turned delegated decisions off refuses them; the person still accepts', () => {
+    const dir = project({ init: true });
+    const { batchId, ids } = suggest(dir);
+    const configPath = path.join(dir, 'palimtex', 'config.json');
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({ ...config, review: { delegatedDecisions: 'off' } }),
+    );
+    const refused = cli(dir, 'batch', 'accept', batchId, ...DELEGATED);
+    expect(refused.status).toBe(2);
+    expect(refused.json.error?.code).toBe('DELEGATED_DECISIONS_OFF');
+    expect(refused.json.error?.message).toContain('sam');
+    expect(cli(dir, 'revisions', 'reject', ids[1]!, ...DELEGATED).json.error?.code).toBe(
+      'DELEGATED_DECISIONS_OFF',
+    );
+    data(cli(dir, 'batch', 'accept', batchId, '--human-confirm', '--author', 'sam'));
+    expect(show(dir, ids[0]!).decided).toBe('accepted by sam');
+  });
+
+  it('v4: a delegated rejection is recorded as the agent on behalf of the person', () => {
+    const dir = project({ init: true });
+    const { ids } = suggest(dir);
+    const before = read(dir, APPROACH);
+    const said = 'drop the shifts one';
+    data(
+      cli(
+        dir,
+        'revisions',
+        'reject',
+        ids[1]!,
+        ...AS_AGENT,
+        '--on-behalf-of',
+        'sam',
+        '--instruction',
+        said,
+      ),
+    );
+    expect(show(dir, ids[1]!)).toMatchObject({
+      revision: { status: 'rejected' },
+      decided: `rejected by review-agent on behalf of sam: "${said}"`,
+    });
+    expect(read(dir, APPROACH)).toBe(before);
+    expect(cli(dir, 'revisions', 'reject', ids[0]!, ...AS_AGENT).json.error?.code).toBe(
+      'HUMAN_APPROVAL_REQUIRED',
+    );
+  });
+
+  it("v5: --human-confirm --author is unchanged, and is a person's own: not with --actor-kind agent", () => {
+    const dir = project({ init: true });
+    const { batchId, ids } = suggest(dir);
+    expect(cli(dir, 'batch', 'accept', batchId).json.error?.code).toBe('HUMAN_CONFIRM_REQUIRED');
+    const mixed = cli(dir, 'batch', 'accept', batchId, '--human-confirm', ...DELEGATED);
+    expect(mixed.status).toBe(2);
+    expect(mixed.json.error?.code).toBe('INVALID_OPTIONS');
+    expect(
+      cli(dir, 'revisions', 'accept', ids[0]!, '--human-confirm', '--on-behalf-of', 'sam').json
+        .error?.code,
+    ).toBe('INVALID_DELEGATION');
+    data(cli(dir, 'revisions', 'accept', ids[0]!, '--human-confirm', '--author', 'sam'));
+    expect(show(dir, ids[0]!).revision.decision?.actor).toEqual({ kind: 'human', name: 'sam' });
+    expect(show(dir, ids[0]!).decided).toBe('accepted by sam');
+  });
+});
+
+describe('KF-D25 "The passage it inserts is already in …"', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const AFTER = 'the slowest station (Supplementary Figure S1).';
+  const PASSAGE = ' Station four gained the most, since it no longer waited for parts.';
+  type Rev = {
+    revisionId: string;
+    status: string;
+    appliedReason?: string;
+    conflictReason?: string;
+  };
+  type Status = {
+    counts: Record<string, number>;
+    conflicts: { conflictingRevisions: unknown[] };
+  };
+
+  /** Suggestions as an agent proposes them: one revision per entry, each with its ops. */
+  function suggest(
+    dir: string,
+    revisions: Array<
+      Array<{ expectedOriginal: string; replacement: string; contextPrefix?: string }>
+    >,
+  ): string[] {
+    const file = path.join(dir, 'proposal.json');
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        revisions: revisions.map((ops) => ({
+          sourceOps: ops.map((op) => ({ relPath: FINDINGS, ...op })),
+          explanation: 'x',
+        })),
+      }),
+    );
+    return data<{ revisions: Rev[] }>(
+      cli(dir, 'revisions', 'propose', '--file', file),
+    ).revisions.map((r) => r.revisionId);
+  }
+  const insertPassage = { expectedOriginal: '', replacement: PASSAGE, contextPrefix: AFTER };
+  const listed = (dir: string) =>
+    new Map(
+      data<{ revisions: Rev[] }>(cli(dir, 'revisions', 'list')).revisions.map((r) => [
+        r.revisionId,
+        r,
+      ]),
+    );
+  const typeIn = (dir: string) =>
+    edit(dir, FINDINGS, (t) => t.replace(AFTER, `${AFTER}${PASSAGE}`));
+
+  it('original: a passage the person typed in makes it already_applied, not conflicting, and one step closes it', () => {
+    const dir = project({ init: true });
+    const [id] = suggest(dir, [[insertPassage]]);
+    typeIn(dir);
+    const rev = listed(dir).get(id!)!;
+    expect(rev).toMatchObject({
+      status: 'already_applied',
+      appliedReason: `The passage it inserts is already in ${FINDINGS}.`,
+    });
+    expect(rev.conflictReason).toBeUndefined();
+    const closed = data<Rev>(cli(dir, 'revisions', 'close', id!, '--author', 'sam'));
+    expect(closed.status).toBe('closed_as_applied');
+    expect(data<{ decided: string }>(cli(dir, 'revisions', 'show', id!)).decided).toBe(
+      `closed as already applied by sam: The passage it inserts is already in ${FINDINGS}.`,
+    );
+    expect(listed(dir).has(id!)).toBe(false);
+    expect(fs.readFileSync(path.join(dir, FINDINGS), 'utf8').split(PASSAGE.trim())).toHaveLength(2);
+  });
+
+  it('v1: a passage moved by the same suggestion stays pending', () => {
+    const dir = project({ init: true });
+    const moved = ' Error rates by shift are reported in Supplementary Figure S2 \\cite{beta2020}.';
+    const [id] = suggest(dir, [
+      [
+        { expectedOriginal: moved.trimStart(), replacement: '' },
+        { expectedOriginal: '', replacement: moved, contextPrefix: AFTER },
+      ],
+    ]);
+    expect(listed(dir).get(id!)!.status).toBe('pending');
+  });
+
+  it('v2: a change made only in part is conflicting, saying so', () => {
+    const dir = project({ init: true });
+    const [id] = suggest(dir, [
+      [insertPassage, { expectedOriginal: 'second layout', replacement: 'new layout' }],
+    ]);
+    typeIn(dir);
+    expect(listed(dir).get(id!)).toMatchObject({ status: 'conflicting' });
+    expect(listed(dir).get(id!)!.conflictReason).toMatch(/only part of it/i);
+  });
+
+  it('v3: status counts it as already applied, not as a conflict', () => {
+    const dir = project({ init: true });
+    const [applied, other] = suggest(dir, [
+      [insertPassage],
+      [{ expectedOriginal: 'second layout', replacement: 'new layout' }],
+    ]);
+    typeIn(dir);
+    const status = data<Status>(cli(dir, 'status'));
+    expect(status.counts).toMatchObject({
+      revisionsPending: 1,
+      revisionsConflicting: 0,
+      revisionsAlreadyApplied: 1,
+    });
+    expect(status.conflicts.conflictingRevisions).toEqual([]);
+    expect([...listed(dir).keys()]).toEqual([applied, other]);
+  });
+
+  it('v4: accepting the batch accepts the rest and names the one already in the file; accepting it alone is refused', () => {
+    const dir = project({ init: true });
+    const [applied, other] = suggest(dir, [
+      [insertPassage],
+      [{ expectedOriginal: 'second layout', replacement: 'new layout' }],
+    ]);
+    typeIn(dir);
+    const batchId = data<{ revision: { batchId: string } }>(cli(dir, 'revisions', 'show', applied!))
+      .revision.batchId;
+    const alone = cli(dir, 'revisions', 'accept', applied!, '--human-confirm');
+    expect(alone.json.error?.code).toBe('REVISION_ALREADY_APPLIED');
+    expect(alone.json.error?.message).toContain('close');
+    const accepted = data<{
+      acceptedRevisionIds: string[];
+      alreadyAppliedRevisionIds: string[];
+      notice?: string;
+    }>(cli(dir, 'batch', 'accept', batchId, '--human-confirm'));
+    expect(accepted.acceptedRevisionIds).toEqual([other]);
+    expect(accepted.alreadyAppliedRevisionIds).toEqual([applied]);
+    expect(accepted.notice).toContain(`revisions close ${applied}`);
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    expect(text).toContain('new layout');
+    expect(text.split(PASSAGE.trim())).toHaveLength(2);
+    const nothingLeft = cli(dir, 'batch', 'accept', batchId, '--human-confirm');
+    expect(nothingLeft.json.error?.code).toBe('NO_PENDING_REVISIONS');
+    expect(nothingLeft.json.error?.message).toContain(`${applied} is already in the file`);
+  });
+
+  it('v5: taken out again, it is pending again, and closing it is refused', () => {
+    const dir = project({ init: true });
+    const [id] = suggest(dir, [[insertPassage]]);
+    const original = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    typeIn(dir);
+    expect(listed(dir).get(id!)!.status).toBe('already_applied');
+    fs.writeFileSync(path.join(dir, FINDINGS), original);
+    expect(listed(dir).get(id!)).toMatchObject({ status: 'pending' });
+    expect(listed(dir).get(id!)!.appliedReason).toBeUndefined();
+    const refused = cli(dir, 'revisions', 'close', id!);
+    expect(refused.json.error?.code).toBe('REVISION_NOT_ALREADY_APPLIED');
   });
 });
 

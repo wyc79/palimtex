@@ -11,6 +11,7 @@ import {
   acceptRevisions,
   checkUnsavedBuffers,
   createComment,
+  describeDecision,
   initProject,
   makeOp,
   proposeRevisions,
@@ -18,8 +19,10 @@ import {
   recoverIncompleteTransaction,
   referenceExistingAsset,
   rejectRevision,
+  reviewSettings,
   sha256,
   stageAsset,
+  updateReviewSettings,
 } from '@palimtex/core';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
@@ -328,5 +331,122 @@ describe('asset staging, WAL transactions, and crash recovery (T1.6)', () => {
       2,
     ]);
     expect(refusal('BATCH-404')).toEqual(['BATCH_NOT_FOUND', 'Batch not found: BATCH-404', 2]);
+  });
+});
+
+describe("D24: an agent accepts or rejects on the person's instruction, recorded as that", () => {
+  const person = { kind: 'human' as const, name: 'alice' };
+  const plainAgent = { kind: 'agent' as const, name: 'claude' };
+  const words = 'accept the rest directly';
+  const delegated = { ...plainAgent, onBehalfOf: 'alice', instruction: words };
+  const introRel = 'sections/introduction.tex';
+
+  function suggest(dir: string) {
+    const intro = fs.readFileSync(path.join(dir, introRel), 'utf8');
+    const replace = (find: string, by: string) => {
+      const at = intro.indexOf(find);
+      return {
+        sourceOps: [makeOp(intro, introRel, at, at + find.length, by, 'replace')],
+        explanation: `Say ${by}`,
+      };
+    };
+    return proposeRevisions(dir, plainAgent, {
+      batchName: 'Wording',
+      revisions: [
+        replace('explicit human approval', 'direct human approval'),
+        replace('deterministic source preservation', 'exact source preservation'),
+      ],
+    });
+  }
+  const refusal = (run: () => unknown) => {
+    try {
+      run();
+    } catch (error) {
+      return error instanceof ReviewError ? error.code : String(error);
+    }
+    return 'done';
+  };
+  const decisionEvents = (dir: string) =>
+    fs
+      .readFileSync(path.join(dir, 'palimtex', 'history', 'events.jsonl'), 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { type: string; actor: Record<string, unknown> })
+      .filter((event) => event.type === 'revision.accepted' || event.type === 'revision.rejected');
+
+  it('original: "accept the rest directly" accepts the batch as an agent on behalf of the person', () => {
+    const dir = copyBasicPaper();
+    const { batch, revisions } = suggest(dir);
+    const result = acceptBatch(dir, delegated, batch.batchId);
+    expect(result.acceptedRevisionIds).toEqual(revisions.map((r) => r.revisionId));
+    expect(fs.readFileSync(path.join(dir, introRel), 'utf8')).toContain('direct human approval');
+    expect(decisionEvents(dir).map((e) => e.actor)).toEqual([
+      { kind: 'agent', name: 'claude', onBehalfOf: 'alice', instruction: words },
+      { kind: 'agent', name: 'claude', onBehalfOf: 'alice', instruction: words },
+    ]);
+    const decided = readCurrentState(dir).revisions.get(revisions[0]!.revisionId)!;
+    expect(decided.decision?.actor).toEqual(delegated);
+    expect(describeDecision(decided.decision!)).toBe(
+      `accepted by claude on behalf of alice: "${words}"`,
+    );
+  });
+
+  it('v1: without the quoted instruction, or without the person, nothing is accepted', () => {
+    const dir = copyBasicPaper();
+    const { batch, revisions } = suggest(dir);
+    const before = fs.readFileSync(path.join(dir, introRel), 'utf8');
+    const ids = [revisions[0]!.revisionId];
+    expect(refusal(() => acceptRevisions(dir, { ...delegated, instruction: '  ' }, ids))).toBe(
+      'DELEGATION_INSTRUCTION_REQUIRED',
+    );
+    expect(
+      refusal(() => acceptBatch(dir, { ...plainAgent, instruction: words }, batch.batchId)),
+    ).toBe('DELEGATION_PERSON_REQUIRED');
+    expect(refusal(() => acceptRevisions(dir, plainAgent, ids))).toBe('HUMAN_APPROVAL_REQUIRED');
+    expect(refusal(() => acceptRevisions(dir, { kind: 'system', name: 'palimtex' }, ids))).toBe(
+      'HUMAN_APPROVAL_REQUIRED',
+    );
+    // A person decides for themselves: delegation fields do not go with a human actor.
+    expect(refusal(() => acceptRevisions(dir, { ...person, onBehalfOf: 'bob' }, ids))).toBe(
+      'INVALID_DELEGATION',
+    );
+    expect(fs.readFileSync(path.join(dir, introRel), 'utf8')).toBe(before);
+    expect(decisionEvents(dir)).toEqual([]);
+  });
+
+  it('v2: a project that turned delegated decisions off refuses them, and people still accept', () => {
+    const dir = copyBasicPaper();
+    const { revisions } = suggest(dir);
+    expect(reviewSettings(dir)).toEqual({ delegatedDecisions: 'allowed' });
+    updateReviewSettings(dir, { delegatedDecisions: 'off' });
+    expect(reviewSettings(dir)).toEqual({ delegatedDecisions: 'off' });
+    const ids = [revisions[0]!.revisionId];
+    expect(refusal(() => acceptRevisions(dir, delegated, ids))).toBe('DELEGATED_DECISIONS_OFF');
+    expect(refusal(() => rejectRevision(dir, delegated, revisions[1]!.revisionId))).toBe(
+      'DELEGATED_DECISIONS_OFF',
+    );
+    expect(acceptRevisions(dir, person, ids).acceptedRevisionIds).toEqual(ids);
+    expect(decisionEvents(dir).map((e) => e.actor)).toEqual([person]);
+  });
+
+  it('v3: a delegated rejection is recorded as the agent on behalf of the person; a plain agent cannot reject', () => {
+    const dir = copyBasicPaper();
+    const { revisions } = suggest(dir);
+    const [first, second] = revisions.map((r) => r.revisionId);
+    expect(refusal(() => rejectRevision(dir, plainAgent, first!))).toBe('HUMAN_APPROVAL_REQUIRED');
+    const rejected = rejectRevision(
+      dir,
+      { ...plainAgent, onBehalfOf: 'alice', instruction: 'drop the first one' },
+      first!,
+    );
+    expect(rejected.status).toBe('rejected');
+    expect(describeDecision(rejected.decision!)).toBe(
+      'rejected by claude on behalf of alice: "drop the first one"',
+    );
+    // People reject as before.
+    expect(rejectRevision(dir, person, second!, 'Keep it').decision?.actor).toEqual(person);
+    expect(describeDecision(readCurrentState(dir).revisions.get(second!)!.decision!)).toBe(
+      'rejected by alice: Keep it',
+    );
   });
 });

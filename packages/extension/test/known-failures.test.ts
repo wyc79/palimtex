@@ -14,6 +14,7 @@ import {
   type Comment,
   type PdfBuildRecord,
   type RenderPdfResult,
+  acceptBatch,
   anchorPdfSelectionToSource,
   anchorSpan,
   captureSourceSnapshot,
@@ -1653,6 +1654,147 @@ describe('KF-D8 "the entire performance now is pretty slow … I click save comm
       expect.stringMatching(/^slow: Document View comment\.create \d+\.\d s$/),
     ]);
   }, 30000);
+});
+
+describe('KF-D24 "accept the rest directly" … "The only way to do that was `batch accept --human-confirm --author <human>`, which records a human actor" (the review sidebar)', () => {
+  const INTRO = 'src/sections/introduction.tex';
+  const WORDS = 'accept the rest directly';
+
+  it("v6: the Resolved card of a suggestion an agent accepted on the person's instruction says so, quoted", () => {
+    const dir = project();
+    const text = fs.readFileSync(path.join(dir, INTRO), 'utf8');
+    const find = 'balance work across stations';
+    const at = text.indexOf(find);
+    const agent = { kind: 'agent' as const, name: 'review-agent' };
+    const { batch, revisions } = proposeRevisions(dir, agent, {
+      batchName: 'Wording',
+      origin: 'agent_structured',
+      revisions: [
+        {
+          sourceOps: [
+            makeOp(text, INTRO, at, at + find.length, 'spread work over stations', 'replace'),
+          ],
+          explanation: 'Shorter',
+        },
+      ],
+    });
+    acceptBatch(dir, { ...agent, onBehalfOf: 'reviewer', instruction: WORDS }, batch.batchId);
+    const card = buildSidebarSnapshot(dir, { includeVerify: false }).historicalRevisions.find(
+      (r) => r.revisionId === revisions[0]!.revisionId,
+    );
+    expect(card).toMatchObject({
+      status: 'accepted',
+      decisionActor: 'review-agent',
+      decided: `accepted by review-agent on behalf of reviewer: "${WORDS}"`,
+    });
+  });
+});
+
+describe('KF-D25 "The passage it inserts is already in …" (the review sidebar)', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const AFTER = 'the slowest station (Supplementary Figure S1).';
+  const PASSAGE = ' Station four gained the most, since it no longer waited for parts.';
+  const agent = { kind: 'agent' as const, name: 'review-agent' };
+
+  /** A batch: the passage inserted after AFTER, and optionally one wording change. */
+  function suggest(dir: string, withWording = false) {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf(AFTER) + AFTER.length;
+    const word = text.indexOf('second layout');
+    const { revisions } = proposeRevisions(dir, agent, {
+      batchName: 'Findings',
+      origin: 'agent_structured',
+      revisions: [
+        { sourceOps: [makeOp(text, FINDINGS, at, at, PASSAGE, 'insert')], explanation: 'Say why' },
+        ...(withWording
+          ? [
+              {
+                sourceOps: [makeOp(text, FINDINGS, word, word + 13, 'new layout', 'replace')],
+                explanation: 'Name it',
+              },
+            ]
+          : []),
+      ],
+    });
+    return revisions.map((r) => r.revisionId);
+  }
+  /** The person types the passage in and saves, as in the editor. */
+  function typeInAndSave(dir: string) {
+    const abs = path.join(dir, FINDINGS);
+    const typed = fs.readFileSync(abs, 'utf8').replace(AFTER, `${AFTER}${PASSAGE}`);
+    fs.writeFileSync(abs, typed);
+    for (const listener of vscodeState.saveListeners) {
+      listener({ uri: vscode.Uri.file(abs), getText: () => typed });
+    }
+  }
+  function activated(dir: string) {
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const context = {
+      extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
+      subscriptions: [] as Array<{ dispose(): unknown }>,
+    };
+    activate(context as unknown as vscode.ExtensionContext);
+    contexts.push(context);
+  }
+  const cardOf = (dir: string, id: string) =>
+    buildSidebarSnapshot(dir, { includeVerify: false })
+      .pendingBatches.flatMap((b) => b.revisions)
+      .find((r) => r.revisionId === id);
+
+  it('original: typed in and saved, the sidebar lists it as already in the file, not a conflict, and Close closes it', async () => {
+    const dir = project();
+    activated(dir);
+    const sidebar = openSidebar(dir, HUMAN);
+    const [id] = suggest(dir);
+    typeInAndSave(dir);
+    const snap = buildSidebarSnapshot(dir, { includeVerify: false });
+    expect(snap.conflicts).toEqual([]);
+    expect(cardOf(dir, id!)).toMatchObject({
+      status: 'already_applied',
+      appliedReason: `The passage it inserts is already in ${FINDINGS}.`,
+    });
+    expect(cardOf(dir, id!)!.conflictReasons).toBeUndefined();
+    await sidebar.send({ type: 'revision.close', revisionId: id! });
+    expect(readCurrentState(dir).revisions.get(id!)!.status).toBe('closed_as_applied');
+    expect(
+      buildSidebarSnapshot(dir, { includeVerify: false }).historicalRevisions.find(
+        (r) => r.revisionId === id,
+      ),
+    ).toMatchObject({
+      status: 'closed_as_applied',
+      decided: `closed as already applied by reviewer: The passage it inserts is already in ${FINDINGS}.`,
+    });
+    expect(fs.readFileSync(path.join(dir, FINDINGS), 'utf8').split(PASSAGE.trim())).toHaveLength(2);
+  });
+
+  it('v1: Accept all accepts the rest and says the one already in the file is skipped', async () => {
+    const dir = project();
+    activated(dir);
+    const sidebar = openSidebar(dir, HUMAN);
+    const [applied, wording] = suggest(dir, true);
+    typeInAndSave(dir);
+    vscodeState.warningAnswers.push('Accept');
+    await sidebar.send({ type: 'bulk', action: 'acceptSuggestions', ids: [applied!, wording!] });
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    expect(vscodeState.warningDetails[0]).toContain('1 suggestion already in the file is skipped');
+    const state = readCurrentState(dir);
+    expect(state.revisions.get(wording!)!.status).toBe('accepted');
+    expect(state.revisions.get(applied!)!.status).toBe('already_applied');
+    expect(fs.readFileSync(path.join(dir, FINDINGS), 'utf8').split(PASSAGE.trim())).toHaveLength(2);
+  });
+
+  it('v2: accepting the batch from the sidebar names the one already in the file', async () => {
+    const dir = project();
+    activated(dir);
+    const sidebar = openSidebar(dir, HUMAN);
+    const [applied] = suggest(dir, true);
+    typeInAndSave(dir);
+    const batchId = readCurrentState(dir).revisions.get(applied!)!.batchId;
+    await sidebar.send({ type: 'batch.accept', batchId });
+    expect(vscodeState.infos).toContain(
+      `PalimTeX: ${applied} is already in the file and was not accepted: close it on its card.`,
+    );
+  });
 });
 
 describe('KF-D27 "when it\'s still ambiguous, let the user choose between the candidates" (the review sidebar)', () => {

@@ -23,9 +23,13 @@ import { EXIT_CODES, type ExitCode } from '../index.js';
 import {
   isActionableComment,
   isActiveRevision,
+  isAlreadyApplied,
+  isChangingRevision,
   isClosedComment,
   isProposedRevision,
 } from './status.js';
+import { type DecisionAction, decisionActorProblem, isDelegatedActor } from './decisions.js';
+import { reviewSettings } from '../project/index.js';
 import {
   NOTE_MARKER_HINT,
   findAddedNoteMarkers,
@@ -66,14 +70,26 @@ const resolveInsideRoot = (root: string, relPath: string) =>
 
 export {
   ACTIVE_REVISION_STATUSES,
+  CHANGING_REVISION_STATUSES,
   CLOSED_COMMENT_STATUSES,
   PROPOSED_REVISION_STATUSES,
+  SETTLED_REVISION_STATUSES,
   isActionableComment,
   isActiveRevision,
+  isAlreadyApplied,
+  isChangingRevision,
   isClosedComment,
   isHighlightComment,
   isProposedRevision,
+  isSettledRevision,
 } from './status.js';
+export {
+  type DecisionAction,
+  decisionActorProblem,
+  describeActor,
+  describeDecision,
+  isDelegatedActor,
+} from './decisions.js';
 export {
   NOTE_MARKER_HINT,
   TODO_TYPES,
@@ -971,67 +987,104 @@ function createsFile(op: SourceOp): boolean {
 }
 
 /**
- * Why an insertion should not be applied to `text` because its passage is already there (the
- * same figure or paragraph added by hand or by another suggestion), unless the same revision
- * removes it elsewhere, as a move does.
+ * Whether an insertion's passage is already in `text` (the same figure or paragraph added by hand
+ * or by another suggestion), unless the same revision removes it elsewhere, as a move does.
  */
 function insertedPassageAlreadyPresent(
   text: string,
   op: SourceOp,
   siblings: readonly SourceOp[],
-): string | undefined {
+): boolean {
   const passage = op.replacement.trim();
-  if (op.expectedOriginal !== '' || passage.length < 40 || !text.includes(passage))
-    return undefined;
-  const moved = siblings.some(
+  if (op.expectedOriginal !== '' || passage.length < 40 || !text.includes(passage)) return false;
+  return !siblings.some(
     (other) => other.relPath === op.relPath && other.expectedOriginal.includes(passage),
   );
-  return moved ? undefined : `The passage it inserts is already in ${op.relPath}.`;
+}
+
+/** The least stored context (both sides together) that places a change already made. */
+const APPLIED_CONTEXT = 16;
+
+/**
+ * Whether the op's change already stands where it was suggested: its replacement (nothing, for a
+ * deletion) between the exact text it had on both sides when suggested, found once (KF D25). The
+ * stored context (40 characters a side) must add up to `APPLIED_CONTEXT` at least, so a short
+ * phrase common in the file is not taken for it.
+ */
+function changeAlreadyThere(text: string, op: SourceOp): boolean {
+  if (op.replacement === op.expectedOriginal) return false;
+  if (op.contextPrefix.length + op.contextSuffix.length < APPLIED_CONTEXT) return false;
+  return (
+    findAllOccurrences(text, op.contextPrefix + op.replacement + op.contextSuffix).length === 1
+  );
+}
+
+/** One op against its file's text: where it goes now, already made there, or why neither. */
+type OpFit = { op: SourceOp; moved: boolean } | { applied: string } | { reason: string };
+
+function fitOp(text: string | undefined, op: SourceOp, siblings: readonly SourceOp[]): OpFit {
+  if (text === undefined) {
+    return createsFile(op) ? { op, moved: false } : { reason: `${op.relPath} no longer exists.` };
+  }
+  if (createsFile(op) && text.length > 0) {
+    return text === op.replacement
+      ? { applied: `${op.relPath}, which it creates, already has its text.` }
+      : { reason: `${op.relPath}, which it creates, already exists.` };
+  }
+  if (insertedPassageAlreadyPresent(text, op, siblings)) {
+    return { applied: `The passage it inserts is already in ${op.relPath}.` };
+  }
+  const rebased = rebaseOp(text, op);
+  // In place, or found again with all its context: it still applies.
+  if (rebased.status === 'valid' || (rebased.status === 'rebased' && rebased.confidence >= 0.95)) {
+    return { op: rebased.op!, moved: rebased.status === 'rebased' };
+  }
+  // Its new text already stands between its old surroundings, also when it extends the old text
+  // (which would otherwise be found inside it, and applied twice).
+  if (changeAlreadyThere(text, op)) {
+    return {
+      applied:
+        op.expectedOriginal === ''
+          ? `Its insertion is already in ${op.relPath}.`
+          : `Its change is already in ${op.relPath}.`,
+    };
+  }
+  if (rebased.status === 'rebased') return { op: rebased.op!, moved: true };
+  if (op.expectedOriginal === '') {
+    return {
+      reason: `The text around its insertion point in ${op.relPath} changed after it was suggested.`,
+    };
+  }
+  return {
+    reason:
+      rebased.status === 'ambiguous'
+        ? `The text it changes now appears more than once in ${op.relPath}.`
+        : `The text it changes in ${op.relPath} was changed after it was suggested.`,
+  };
 }
 
 /**
  * Fit a revision's ops to the current text of their files: unchanged, moved to where their text
- * now is, or a reason they no longer fit (what they change, or the text around an insertion,
- * was edited; the passage is already there; the file is gone).
+ * now is, already applied (every change it makes is already there, KF D25), or a reason they no
+ * longer fit (what they change, or the text around an insertion, was edited; only part of it is
+ * there; the file is gone).
  */
 export function fitRevisionOps(
   ops: readonly SourceOp[],
   textOf: (relPath: string) => string | undefined,
-): { ops: SourceOp[]; moved: boolean } | { reason: string } {
-  const fitted: SourceOp[] = [];
-  let moved = false;
-  for (const op of ops) {
-    const text = textOf(op.relPath);
-    if (text === undefined) {
-      if (createsFile(op)) {
-        fitted.push(op);
-        continue;
-      }
-      return { reason: `${op.relPath} no longer exists.` };
-    }
-    if (createsFile(op) && text.length > 0) {
-      return { reason: `${op.relPath}, which it creates, already exists.` };
-    }
-    const duplicate = insertedPassageAlreadyPresent(text, op, ops);
-    if (duplicate) return { reason: duplicate };
-    const rebased = rebaseOp(text, op);
-    if (rebased.status === 'valid' || rebased.status === 'rebased') {
-      fitted.push(rebased.op!);
-      moved ||= rebased.status === 'rebased';
-      continue;
-    }
-    if (op.expectedOriginal === '') {
-      return {
-        reason: `The text around its insertion point in ${op.relPath} changed after it was suggested.`,
-      };
-    }
+): { ops: SourceOp[]; moved: boolean } | { applied: string } | { reason: string } {
+  const fits = ops.map((op) => fitOp(textOf(op.relPath), op, ops));
+  const conflict = fits.find((fit): fit is { reason: string } => 'reason' in fit);
+  if (conflict) return conflict;
+  const applied = fits.filter((fit): fit is { applied: string } => 'applied' in fit);
+  if (applied.length === fits.length && applied.length > 0) return applied[0]!;
+  if (applied.length > 0) {
+    const relPath = ops[fits.findIndex((fit) => 'applied' in fit)]!.relPath;
     return {
-      reason:
-        rebased.status === 'ambiguous'
-          ? `The text it changes now appears more than once in ${op.relPath}.`
-          : `The text it changes in ${op.relPath} was changed after it was suggested.`,
+      reason: `Only part of it is already in ${relPath}; the rest is not. Apply the rest by hand, or suggest it again.`,
     };
   }
+  const fitted = fits.map((fit) => (fit as { op: SourceOp }).op);
   const files = [...new Set(fitted.map((op) => op.relPath))];
   for (const relPath of files) {
     try {
@@ -1043,7 +1096,7 @@ export function fitRevisionOps(
       return { reason: `Its changes to ${relPath} no longer fit together.` };
     }
   }
-  return { ops: fitted, moved };
+  return { ops: fitted, moved: fits.some((fit) => 'moved' in fit && fit.moved) };
 }
 
 export interface RevisionDiskCheck {
@@ -1051,7 +1104,18 @@ export interface RevisionDiskCheck {
   rebasedRevisionIds: string[];
   /** Revisions that no longer fit their files, now `conflicting`, and why. */
   conflicted: Array<{ revisionId: string; reason: string }>;
+  /** Revisions whose change is already in their files, now `already_applied`, and why. */
+  alreadyApplied: Array<{ revisionId: string; reason: string }>;
+  /** Already applied revisions whose change was taken out of the file again: pending again. */
+  reactivatedRevisionIds: string[];
 }
+
+const noDiskChanges = (): RevisionDiskCheck => ({
+  rebasedRevisionIds: [],
+  conflicted: [],
+  alreadyApplied: [],
+  reactivatedRevisionIds: [],
+});
 
 export interface RevisionDiskCheckOptions {
   /** Check only suggestions on these project-relative files. */
@@ -1089,22 +1153,51 @@ function planDiskCheck(
     return live !== undefined && live !== savedText(relPath);
   };
   const drafts: EventDraft[] = [];
-  const result: RevisionDiskCheck = { rebasedRevisionIds: [], conflicted: [] };
+  const result = noDiskChanges();
   for (const rev of state.revisions.values()) {
-    if (!isProposedRevision(rev)) continue;
+    // Already applied ones are checked again: taken out of the file, they are pending again.
+    // Conflicting ones only for their change being in the file (typed in by hand, KF D25).
+    const wasApplied = isAlreadyApplied(rev);
+    const wasConflicting = rev.status === 'conflicting';
+    if (!isProposedRevision(rev) && !wasApplied && !wasConflicting) continue;
     if (wanted && !rev.sourceOps.some((op) => wanted.has(toPosix(op.relPath)))) continue;
     // Ops of a revision that builds on another active one are written against the text after
-    // it, not the file on disk; they are checked once what they depend on is accepted.
-    if (rev.dependsOnRevisionIds.some((id) => isActiveRevision(state.revisions.get(id)))) {
+    // it, not the file on disk; they are checked once what they depend on is accepted (or is
+    // already in the file).
+    if (rev.dependsOnRevisionIds.some((id) => isChangingRevision(state.revisions.get(id)))) {
       continue;
     }
-    const fit = fitRevisionOps(rev.sourceOps, textOf);
-    if ('reason' in fit) {
+    let fit = fitRevisionOps(rev.sourceOps, textOf);
+    // Its text is there, but not a figure it brings: closing would leave the figure out.
+    if ('applied' in fit && rev.assetOps.some((aop) => aop.kind !== 'reference_existing')) {
+      fit = {
+        reason: `${fit.applied.replace(/\.$/, '')}, but not the figure it brings. Reject it, or suggest the change again.`,
+      };
+    }
+    if ('applied' in fit) {
+      // Judged from saved files only, as closing it is: typing it in is not yet saving it.
+      if (wasApplied || rev.sourceOps.some((op) => isUnsaved(op.relPath))) continue;
+      drafts.push({
+        type: 'revision.already_applied',
+        payload: { revisionId: rev.revisionId, reason: fit.applied },
+      });
+      result.alreadyApplied.push({ revisionId: rev.revisionId, reason: fit.applied });
+    } else if (wasConflicting) {
+      continue;
+    } else if ('reason' in fit) {
       drafts.push({
         type: 'revision.conflicted',
         payload: { revisionId: rev.revisionId, reason: fit.reason },
       });
       result.conflicted.push({ revisionId: rev.revisionId, reason: fit.reason });
+    } else if (wasApplied) {
+      // Only from saved files, whose offsets renders and acceptance read.
+      if (rev.sourceOps.some((op) => isUnsaved(op.relPath))) continue;
+      drafts.push({
+        type: 'revision.reactivated',
+        payload: { revisionId: rev.revisionId, sourceOps: fit.ops },
+      });
+      result.reactivatedRevisionIds.push(rev.revisionId);
     } else if (fit.moved && !rev.sourceOps.some((op) => isUnsaved(op.relPath))) {
       drafts.push({
         type: 'revision.rebased',
@@ -1121,9 +1214,11 @@ const SYSTEM_ACTOR: EventActor = { kind: 'system', name: 'palimtex' };
 /**
  * Check active suggestions against their files as they are now, so none is applied to the wrong
  * place or left looking `pending` after its text changed: one whose text only moved follows it
- * (`revision.rebased`); one that no longer fits is marked `conflicting` with the reason. Used on
- * opening, before accepting and on live editor edits (with `unsavedTexts`). Writes nothing when
- * every suggestion still fits. `relPaths` limits the check to those files.
+ * (`revision.rebased`); one whose change is already there is `already_applied`, and pending again
+ * once it is taken out (`revision.reactivated`); one that no longer fits is marked `conflicting`
+ * with the reason. Used on opening, before accepting and on live editor edits (with
+ * `unsavedTexts`). Writes nothing when every suggestion still fits. `relPaths` limits the check
+ * to those files.
  */
 export function checkRevisionsAgainstDisk(
   root: string,
@@ -1131,9 +1226,9 @@ export function checkRevisionsAgainstDisk(
 ): RevisionDiskCheck {
   const absRoot = path.resolve(root);
   if (planDiskCheck(absRoot, readCurrentState(absRoot), opts).drafts.length === 0) {
-    return { rebasedRevisionIds: [], conflicted: [] };
+    return noDiskChanges();
   }
-  let result: RevisionDiskCheck = { rebasedRevisionIds: [], conflicted: [] };
+  let result = noDiskChanges();
   transact(absRoot, opts.actor ?? SYSTEM_ACTOR, (state) => {
     const plan = planDiskCheck(absRoot, state, opts);
     result = plan.result;
@@ -1285,12 +1380,29 @@ export function proposeRevisions(
   return result!;
 }
 
+/**
+ * Refuse a decision (accept, reject, close) by `actor` unless it is a person deciding for
+ * themselves, or an agent naming the person who asked and quoting the request, in a project that
+ * allows that (`review.delegatedDecisions`, default allowed; KF D24).
+ */
+export function assertMayDecide(root: string, actor: EventActor, action: DecisionAction): void {
+  const problem = decisionActorProblem(actor, action);
+  if (problem) throw new ReviewError(problem.code, problem.message);
+  if (isDelegatedActor(actor) && reviewSettings(root).delegatedDecisions === 'off') {
+    throw new ReviewError(
+      'DELEGATED_DECISIONS_OFF',
+      `This project has turned off decisions agents make on a person's behalf (review.delegatedDecisions is "off" in palimtex/config.json): ${actor.onBehalfOf!.trim()} decides in the review sidebar, or with --human-confirm.`,
+    );
+  }
+}
+
 export function rejectRevision(
   root: string,
   actor: EventActor,
   revisionId: string,
   reason?: string,
 ): Revision {
+  assertMayDecide(root, actor, 'reject');
   const candidateStagedPaths: string[] = [];
 
   transact(root, actor, (state) => {
@@ -1343,6 +1455,39 @@ export function rejectRevision(
     }
   }
 
+  return readCurrentState(root).revisions.get(revisionId)!;
+}
+
+/**
+ * Close a suggestion whose change is already in its file (`already_applied`, KF D25): it becomes
+ * `closed_as_applied`, a decision like accepting that changes no file (its comments are
+ * addressed, its batch settles when nothing else is open). Checks the files first, so one whose
+ * change was taken out again is pending again and refused (`REVISION_NOT_ALREADY_APPLIED`).
+ * The reason defaults to why it was found applied. People, or agents on a person's instruction.
+ */
+export function closeAppliedRevision(
+  root: string,
+  actor: EventActor,
+  revisionId: string,
+  reason?: string,
+): Revision {
+  assertMayDecide(root, actor, 'close');
+  const found = readCurrentState(root).revisions.get(revisionId);
+  if (!found) throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${revisionId}`);
+  checkRevisionsAgainstDisk(root, {
+    relPaths: [...new Set(found.sourceOps.map((op) => toPosix(op.relPath)))],
+  });
+  transact(root, actor, (state) => {
+    const rev = state.revisions.get(revisionId)!;
+    if (!isAlreadyApplied(rev)) {
+      throw new ReviewError(
+        'REVISION_NOT_ALREADY_APPLIED',
+        `${revisionId} is ${rev.status}: only a suggestion whose change is already in its file can be closed. ${isChangingRevision(rev) ? 'Accept or reject it instead.' : 'It is already decided.'}`,
+      );
+    }
+    const why = reason?.trim() || rev.appliedReason;
+    return [{ type: 'revision.closed', payload: { revisionId, ...(why ? { reason: why } : {}) } }];
+  });
   return readCurrentState(root).revisions.get(revisionId)!;
 }
 
@@ -1498,8 +1643,9 @@ export function amendPendingRevision(
   return result!;
 }
 
+/** Overlaps between suggestions whose change is not in the file yet (not already applied ones). */
 export function detectRevisionConflicts(revisions: Revision[]): BatchConflict[] {
-  const active = revisions.filter(isActiveRevision);
+  const active = revisions.filter(isChangingRevision);
   const conflicts: BatchConflict[] = [];
 
   for (let i = 0; i < active.length; i++) {
@@ -1540,9 +1686,30 @@ function sameCommentText(a: string, b: string): boolean {
   return normal(a) === normal(b);
 }
 
+/** Whether `body` names the comment ID `id` as a whole word (`C001`, not `C0012`). */
+function namesComment(body: string, id: string): boolean {
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![A-Za-z0-9-])${escaped}(?![A-Za-z0-9-])`).test(body);
+}
+
+/**
+ * Why agent comment `follow` is about comment `about` (anyone's): it sits inside its range, or
+ * names its ID. A follow-up question, not a conflicting request. People's comments are never
+ * related this way: two people over the same words may disagree.
+ */
+function relatedBecause(follow: Comment, about: Comment): string | undefined {
+  if (follow.author.kind !== 'agent') return undefined;
+  if (namesComment(follow.body, about.commentId)) return `it names ${about.commentId}`;
+  const f = follow.anchor.current;
+  const a = about.anchor.current;
+  if (f.from! >= a.from! && f.to! <= a.to!) return `it sits inside ${about.commentId}'s range`;
+  return undefined;
+}
+
 /**
  * Pairs of open comments on overlapping text: `duplicate_comments` when their texts are the same
- * (see `sameCommentText`), else `contradictory_comments`.
+ * (see `sameCommentText`); `related_comments` when one is an agent's comment about the other
+ * (`relatedBecause`, KF D28); else `contradictory_comments`.
  */
 export function detectOverlappingComments(comments: Comment[]): BatchConflict[] {
   const active = comments.filter(
@@ -1569,14 +1736,23 @@ export function detectOverlappingComments(comments: Comment[]): BatchConflict[] 
         rangesOverlap(ac.from, ac.to, bc.from, bc.to)
       ) {
         const duplicate = sameCommentText(a.body, b.body);
+        const bAboutA = duplicate ? undefined : relatedBecause(b, a);
+        const aAboutB = duplicate || bAboutA ? undefined : relatedBecause(a, b);
+        const [follow, about, why] = bAboutA ? [b, a, bAboutA] : [a, b, aAboutB];
         conflicts.push({
-          kind: duplicate ? 'duplicate_comments' : 'contradictory_comments',
+          kind: duplicate
+            ? 'duplicate_comments'
+            : why
+              ? 'related_comments'
+              : 'contradictory_comments',
           relPath: ac.relPath,
           revisionIds: [...new Set([...a.linkedRevisionIds, ...b.linkedRevisionIds])],
           commentIds: [a.commentId, b.commentId],
           message: duplicate
             ? `Comments ${a.commentId} and ${b.commentId} on ${ac.relPath} have the same text over overlapping ranges: the same comment saved twice, one answer covers both`
-            : `Overlapping comments ${a.commentId} and ${b.commentId} on ${ac.relPath}`,
+            : why
+              ? `Comment ${follow.commentId} (agent) on ${ac.relPath} is about ${about.commentId}: ${why}. A follow-up, answered with it`
+              : `Overlapping comments ${a.commentId} and ${b.commentId} on ${ac.relPath}`,
         });
       }
     }
@@ -1629,7 +1805,7 @@ export function getDependencyGroup(state: ProjectedState, revisionId: string): R
           `Dependency revision not found: ${depId} (referenced by ${id})`,
         );
       }
-      if (isActiveRevision(dep) && !groupMembers.has(depId)) {
+      if (isChangingRevision(dep) && !groupMembers.has(depId)) {
         groupMembers.add(depId);
         queue.push(depId);
       }
@@ -1677,6 +1853,8 @@ export interface ProposalPreview {
   revisionCount: number;
   /** The round it would join, and why; null: none. */
   round: ProposalRound | null;
+  /** Who it would be recorded as (the actor's name, KF D29). */
+  author: string;
   /** The revisions as they would be recorded, named `draft-1`, `draft-2`, … (batch `draft`). */
   revisions: DraftRevision[];
   /** Overlaps of the draft with active suggestions or with itself. */
@@ -1723,6 +1901,7 @@ export function validateProposalInputs(
     recorded: false,
     revisionCount: revisions.length,
     round: proposalRound(state, input.roundId),
+    author: actor.name,
     revisions,
     conflicts: detectRevisionConflicts([...state.revisions.values(), ...revisions]).filter(
       (conflict) => conflict.revisionIds.some((id) => drafts.has(id)),

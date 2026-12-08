@@ -12,10 +12,13 @@ import {
   type AssetOp,
   type Revision,
   ReviewError,
+  assertMayDecide,
   checkRevisionsAgainstDisk,
   fitRevisionOps,
   getDependencyGroup,
   isActiveRevision,
+  isAlreadyApplied,
+  isChangingRevision,
   isProposedRevision,
   readCurrentState,
 } from '../revisions/index.js';
@@ -97,6 +100,8 @@ export interface AcceptRevisionsOptions {
 export interface AcceptRevisionsResult {
   txId: string;
   acceptedRevisionIds: string[];
+  /** Asked for (or in the group) but already in the file: skipped, to be closed (KF D25). */
+  alreadyAppliedRevisionIds: string[];
   modifiedFiles: string[];
   copiedAssets: string[];
 }
@@ -262,8 +267,9 @@ function computePatchedSources(
 
 /**
  * After an accept, carry every other active revision on the changed files to its place in the
- * new text, so suggestions can be accepted one at a time. One whose text (or insertion point)
- * the accepted change touched, or whose passage the accept already added, becomes conflicting.
+ * new text, so suggestions can be accepted one at a time. One whose change the accept already
+ * made (the same passage) becomes `already_applied`; one whose text (or insertion point) the
+ * accepted change touched becomes conflicting.
  */
 function carryOtherRevisions(
   root: string,
@@ -292,9 +298,18 @@ function carryOtherRevisions(
     // Written against the text after another active revision; checked once that is accepted.
     if (
       rev.dependsOnRevisionIds.some(
-        (id) => !acceptedIds.has(id) && isActiveRevision(state.revisions.get(id)),
+        (id) => !acceptedIds.has(id) && isChangingRevision(state.revisions.get(id)),
       )
     ) {
+      continue;
+    }
+    // The accepted change made this one too (the same passage, say): close it (KF D25).
+    const before = fitRevisionOps(rev.sourceOps, textOf);
+    if ('applied' in before) {
+      drafts.push({
+        type: 'revision.already_applied',
+        payload: { revisionId: rev.revisionId, reason: before.applied },
+      });
       continue;
     }
     let reason: string | undefined;
@@ -313,7 +328,12 @@ function carryOtherRevisions(
     }
     if (!reason) {
       const fit = fitRevisionOps(carried, textOf);
-      if ('reason' in fit) {
+      if ('applied' in fit) {
+        drafts.push({
+          type: 'revision.already_applied',
+          payload: { revisionId: rev.revisionId, reason: fit.applied },
+        });
+      } else if ('reason' in fit) {
         reason = fit.reason;
       } else {
         drafts.push({
@@ -363,8 +383,9 @@ function cleanupCommittedStagedAssets(
 }
 
 /**
- * Accept pending revision(s) and their atomic dependency closure using a WAL journal.
- * Strictly requires `actor.kind === 'human'`.
+ * Accept pending revision(s) and their atomic dependency closure using a WAL journal. Decided by
+ * a person, or an agent on a person's quoted instruction (`assertMayDecide`, KF D24). Ones whose
+ * change is already in the file are skipped and named (`alreadyAppliedRevisionIds`, KF D25).
  */
 export function acceptRevisions(
   root: string,
@@ -372,12 +393,7 @@ export function acceptRevisions(
   revisionIds: string[],
   opts: AcceptRevisionsOptions = {},
 ): AcceptRevisionsResult {
-  if (actor.kind !== 'human') {
-    throw new ReviewError(
-      'HUMAN_APPROVAL_REQUIRED',
-      'Only a human actor can accept revisions and mutate canonical files.',
-    );
-  }
+  assertMayDecide(root, actor, 'accept');
   if (revisionIds.length === 0) {
     throw new TransactionError('EMPTY_ACCEPT_LIST', 'At least one revisionId is required.');
   }
@@ -404,7 +420,15 @@ export function acceptRevisions(
   checkRevisionsAgainstDisk(root, {
     relPaths: [...new Set(expand().flatMap((r) => r.sourceOps.map((op) => toPosix(op.relPath))))],
   });
-  const expandedRevisions = expand();
+  const asked = expand();
+  const alreadyApplied = asked.filter(isAlreadyApplied);
+  const expandedRevisions = asked.filter((rev) => !isAlreadyApplied(rev));
+  if (expandedRevisions.length === 0) {
+    throw new ReviewError(
+      'REVISION_ALREADY_APPLIED',
+      `${alreadyApplied.map((rev) => `${rev.revisionId} is already in the file (${rev.appliedReason ?? 'its change is there'})`).join('; ')}. Nothing was changed; close ${alreadyApplied.length === 1 ? 'it' : 'them'} instead.`,
+    );
+  }
   for (const rev of expandedRevisions) {
     if (rev.status === 'conflicting') {
       throw new TransactionError(
@@ -617,6 +641,7 @@ export function acceptRevisions(
   return {
     txId,
     acceptedRevisionIds: expandedIds,
+    alreadyAppliedRevisionIds: alreadyApplied.map((rev) => rev.revisionId),
     modifiedFiles,
     copiedAssets: assetTargets.map((a) => a.targetRelPath),
   };
@@ -634,7 +659,8 @@ export function batchPendingRevisions(state: ProjectedState, batchId: string): R
 /**
  * Accept every pending suggestion of a batch through `acceptRevisions` (which takes along what
  * they depend on). Refuses an unknown batch (`BATCH_NOT_FOUND`) and one with nothing pending
- * (`NO_PENDING_REVISIONS`), so the CLI and the views say the same thing.
+ * (`NO_PENDING_REVISIONS`, naming any already in the file, to close), so the CLI and the views
+ * say the same thing. Ones already in the file are skipped and named (KF D25).
  */
 export function acceptBatch(
   root: string,
@@ -642,16 +668,30 @@ export function acceptBatch(
   batchId: string,
   opts: AcceptRevisionsOptions = {},
 ): AcceptRevisionsResult {
-  const pending = batchPendingRevisions(readCurrentState(root), batchId);
+  assertMayDecide(root, actor, 'accept');
+  const state = readCurrentState(root);
+  const pending = batchPendingRevisions(state, batchId);
+  const applied = state.batches
+    .get(batchId)!
+    .revisionIds.filter((id) => isAlreadyApplied(state.revisions.get(id)));
   if (pending.length === 0) {
-    throw new ReviewError('NO_PENDING_REVISIONS', `Batch ${batchId} has no pending revisions.`);
+    throw new ReviewError(
+      'NO_PENDING_REVISIONS',
+      applied.length === 0
+        ? `Batch ${batchId} has no pending revisions.`
+        : `Batch ${batchId} has no pending revisions; ${applied.join(', ')} ${applied.length === 1 ? 'is' : 'are'} already in the file: close ${applied.length === 1 ? 'it' : 'them'}.`,
+    );
   }
-  return acceptRevisions(
+  const result = acceptRevisions(
     root,
     actor,
     pending.map((revision) => revision.revisionId),
     opts,
   );
+  return {
+    ...result,
+    alreadyAppliedRevisionIds: [...new Set([...applied, ...result.alreadyAppliedRevisionIds])],
+  };
 }
 
 /**

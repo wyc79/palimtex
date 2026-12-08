@@ -854,3 +854,48 @@ describe('duplicate comments are shown apart from conflicts (KF D13)', () => {
     expect(card?.conflictReasons).toBeUndefined();
   });
 });
+
+describe("an agent's follow-up comment is named related, not counted as a conflict (KF D28)", () => {
+  it('lists the pair as related, and a suggestion answering the person is not conflicting', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-related-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const human = { kind: 'human' as const, name: 'alice' };
+    const agent = { kind: 'agent' as const, name: 'review-agent' };
+    const introRel = 'sections/introduction.tex';
+    const text = fs.readFileSync(path.join(dir, introRel), 'utf8');
+    const words = 'separates editorial proposals from canonical source files';
+    const at = text.indexOf(words);
+    const remove = createComment(dir, human, {
+      body: 'Delete this clause.',
+      anchor: { relPath: introRel, from: at, to: at + words.length },
+    });
+    const question = createComment(dir, agent, {
+      body: 'Should the sentence after it go too?',
+      anchor: { relPath: introRel, from: at + 10, to: at + 30 },
+    });
+    const answer = proposeRevisions(dir, agent, {
+      batchName: 'Delete the clause',
+      origin: 'agent_structured',
+      revisions: [
+        {
+          sourceOps: [
+            makeOp(text, introRel, at, at + words.length, 'keeps proposals apart', 'replace'),
+          ],
+          explanation: 'Shorter',
+          commentIds: [remove.commentId],
+        },
+      ],
+    }).revisions[0]!;
+
+    const snap = buildSidebarSnapshot(dir, { includeVerify: false });
+    expect(snap.conflicts.map((c) => [c.kind, ...c.commentIds])).toEqual([
+      ['related_comments', remove.commentId, question.commentId],
+    ]);
+    const card = snap.pendingBatches
+      .flatMap((b) => b.revisions)
+      .find((r) => r.revisionId === answer.revisionId);
+    expect(card?.conflictReasons).toBeUndefined();
+  });
+});

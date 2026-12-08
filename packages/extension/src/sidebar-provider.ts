@@ -8,6 +8,7 @@ import {
   amendPendingRevision,
   anchorSpan,
   chooseCommentAnchorCandidate,
+  closeAppliedRevision,
   completeRound,
   createComment,
   deleteComment,
@@ -447,6 +448,11 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
               break;
             case 'revision.reject':
               rejectRevision(root, actor, msg.revisionId, msg.reason);
+              await this.callbacks.onStateMutated(root);
+              break;
+            case 'revision.close':
+              // Already in the file (KF D25): recorded as closed, no file changes.
+              closeAppliedRevision(root, actor, msg.revisionId);
               await this.callbacks.onStateMutated(root);
               break;
             case 'revision.amend': {

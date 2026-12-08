@@ -6,6 +6,7 @@ import {
   deleteComment,
   isActionableComment,
   isActiveRevision,
+  isAlreadyApplied,
   plural,
   readCurrentState,
   rejectRevision,
@@ -92,11 +93,16 @@ export async function runBulkReview(
     const targets = ids.filter((id) => fresh.revisions.get(id)?.status === 'pending');
     if (targets.length === 0) return 0;
     const skipped = ids.filter((id) => fresh.revisions.get(id)?.status === 'conflicting').length;
+    // Already in the file (KF D25): nothing to write; closed on their cards instead.
+    const applied = ids.filter((id) => isAlreadyApplied(fresh.revisions.get(id))).length;
     const ok = await confirm(
       `Accept ${plural(targets.length, 'suggestion')}?`,
       'This writes the changes into your .tex files (suggestions they depend on are accepted too).' +
         (skipped > 0
           ? ` ${plural(skipped, 'conflicting suggestion')} ${skipped === 1 ? 'is' : 'are'} skipped: reject ${skipped === 1 ? 'it' : 'them'} or suggest the change again.`
+          : '') +
+        (applied > 0
+          ? ` ${plural(applied, 'suggestion')} already in the file ${applied === 1 ? 'is' : 'are'} skipped: close ${applied === 1 ? 'it' : 'them'} on ${applied === 1 ? 'its card' : 'their cards'}.`
           : ''),
       'Accept',
     );

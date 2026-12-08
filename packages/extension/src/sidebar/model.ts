@@ -30,10 +30,13 @@ import {
   detectOverlappingComments,
   detectRevisionConflicts,
   documentReadsFile,
+  describeDecision,
   formatRevisionDiff,
   isActiveRevision,
+  isChangingRevision,
   isClosedComment,
   isHighlightComment,
+  isSettledRevision,
   readCurrentState,
   searchHistory,
   selectCommentsForPdf,
@@ -283,7 +286,8 @@ function toSidebarRevision(
       .join('\n')
       .slice(0, 700);
   let diffPreview = '';
-  if (!isActiveRevision(rev)) {
+  // Settled, or already in the file (KF D25): its change as stored, the file not read.
+  if (!isChangingRevision(rev)) {
     diffPreview = opsPreview();
   } else {
     try {
@@ -293,8 +297,8 @@ function toSidebarRevision(
       diffPreview = opsPreview();
     }
   }
-  const to =
-    firstOp && rev.status === 'accepted' ? firstOp.from + firstOp.replacement.length : firstOp?.to;
+  const inText = rev.status === 'accepted' || rev.status === 'closed_as_applied';
+  const to = firstOp && inText ? firstOp.from + firstOp.replacement.length : firstOp?.to;
   return {
     revisionId: rev.revisionId,
     batchId: rev.batchId,
@@ -312,6 +316,8 @@ function toSidebarRevision(
       : {}),
     ...(rev.decision?.reason ? { decisionReason: rev.decision.reason } : {}),
     ...(rev.decision?.actor ? { decisionActor: rev.decision.actor.name } : {}),
+    ...(rev.decision ? { decided: describeDecision(rev.decision) } : {}),
+    ...(rev.appliedReason ? { appliedReason: rev.appliedReason } : {}),
     updatedAt: rev.updatedAt,
     ...(card?.conflictReasons.length ? { conflictReasons: card.conflictReasons } : {}),
     ...(card && card.revisionIds.length > 1 ? { group: card.revisionIds } : {}),
@@ -479,12 +485,13 @@ export function buildSidebarSnapshot(
     ...detectRevisionConflicts(allRevs),
   ];
   // The cards Document View's rail drew: suggestions linked by group or dependency share one.
-  // A suggestion answering the same comment saved twice does not conflict (KF D13).
+  // A suggestion answering the same comment saved twice (KF D13), or a comment an agent's
+  // follow-up is about (KF D28), does not conflict.
   const cardOf = new Map(
     buildRevisionCards(
       allRevs,
       [...state.batches.values()],
-      conflicts.filter((c) => c.kind !== 'duplicate_comments'),
+      conflicts.filter((c) => c.kind !== 'duplicate_comments' && c.kind !== 'related_comments'),
     ).flatMap((card) => card.revisionIds.map((id) => [id, card] as const)),
   );
 
@@ -512,7 +519,7 @@ export function buildSidebarSnapshot(
 
   // Settled suggestions, accepted ones too: the sidebar's Resolved group (KF D10).
   const historicalRevisions = [...state.revisions.values()]
-    .filter((r) => r.status === 'accepted' || r.status === 'rejected' || r.status === 'superseded')
+    .filter(isSettledRevision)
     .map((r) => toSidebarRevision(projectRoot, r, documentsOf, opts.readText))
     .reverse();
 
