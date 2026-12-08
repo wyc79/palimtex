@@ -10,6 +10,7 @@ import {
   type ExitCode,
   type EngineOption,
   type HistoryMode,
+  type ProjectedState,
   isEngineOption,
   LockError,
   OpError,
@@ -324,9 +325,10 @@ function withLocation(c: Comment) {
 
 /**
  * A comment as `--brief` lists it (KF D29): who wrote it, where (file and line, page), the
- * words it is on, its text and replies, and its status; each anchor once, as words.
+ * words it is on, its text and replies, and its status; each anchor once, as words. The
+ * suggestions that answer it, with their batch and status (KF D32), when it has any.
  */
-function briefComment(root: string, c: Comment) {
+function briefComment(root: string, c: Comment, revisions: ProjectedState['revisions']) {
   const { source, pdf } = describeAnchorLocation(c.anchor);
   const text = source?.from !== undefined ? readProjectText(root, source.relPath) : undefined;
   const quote = source?.quote ?? pdf?.quote;
@@ -340,6 +342,14 @@ function briefComment(root: string, c: Comment) {
     ...(quote ? { quote } : pdf?.nearbyText ? { nearbyText: pdf.nearbyText } : {}),
     body: c.body,
     replies: c.replies.map((reply) => ({ author: reply.actor.name, body: reply.body })),
+    ...(c.linkedRevisionIds.length > 0
+      ? {
+          linkedRevisions: c.linkedRevisionIds.map((id) => {
+            const rev = revisions.get(id);
+            return { id, batch: rev?.batchId, status: rev?.status };
+          }),
+        }
+      : {}),
   };
 }
 
@@ -784,7 +794,7 @@ export function createProgram(): Command {
     .option('--page <n>', 'Filter PDF comments by page number')
     .option(
       '--brief',
-      'Short entries for agents: id, status, author, file and line, page, quote, body, replies',
+      'Short entries for agents: id, status, author, file and line, page, quote, body, replies, and the suggestions answering it (linkedRevisions: id, batch, status)',
     )
     .action(
       (opts: {
@@ -823,7 +833,9 @@ export function createProgram(): Command {
             const page = Number(opts.page);
             located = located.filter((c) => c.location.pdf?.page === page);
           }
-          if (opts.brief) return { comments: located.map((c) => briefComment(root, c)) };
+          if (opts.brief) {
+            return { comments: located.map((c) => briefComment(root, c, state.revisions)) };
+          }
           return { comments: located };
         }),
     );
@@ -1074,6 +1086,7 @@ export function createProgram(): Command {
         const wanted = (done: boolean) => (opts.open ? !done : opts.done ? done : true);
 
         let todos: Comment[] = [];
+        let revisions: ProjectedState['revisions'] = new Map();
         let pdfSha256: string | undefined;
         const pdfPath = opts.pdf ? path.resolve(root ?? process.cwd(), opts.pdf) : undefined;
         if (pdfPath && !fs.existsSync(pdfPath)) {
@@ -1081,7 +1094,9 @@ export function createProgram(): Command {
         }
         if (pdfPath) pdfSha256 = sha256(fs.readFileSync(pdfPath));
         if (root) {
-          todos = [...readCurrentState(root).comments.values()].filter(
+          const state = readCurrentState(root);
+          revisions = state.revisions;
+          todos = [...state.comments.values()].filter(
             (c) => isTodoComment(c) && c.status !== 'deleted',
           );
           if (pdfPath) {
@@ -1096,7 +1111,11 @@ export function createProgram(): Command {
         const listed = todos
           .map((c) =>
             opts.brief && root
-              ? { ...briefComment(root, c), done: isDoneTodo(c), type: todoTypeLabel(c.todoType) }
+              ? {
+                  ...briefComment(root, c, revisions),
+                  done: isDoneTodo(c),
+                  type: todoTypeLabel(c.todoType),
+                }
               : { ...withLocation(c), done: isDoneTodo(c), typeLabel: todoTypeLabel(c.todoType) },
           )
           .filter((t) => wanted(t.done));

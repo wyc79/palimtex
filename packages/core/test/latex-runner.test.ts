@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { isProcessAlive } from '@palimtex/core';
 import {
   firstLatexErrors,
+  pageCountFromTexOutput,
   runLatexCompile,
   runLatexCompileSync,
 } from '../src/verify/latex-runner.js';
@@ -268,5 +269,27 @@ describe('the first LaTeX errors of a compile (Q43)', () => {
         "LaTeX Warning: Citation `x' undefined on input line 3.\nOutput written on main.pdf (1 page).",
       ),
     ).toEqual([]);
+  });
+});
+
+describe('pageCountFromTexOutput (KF D34)', () => {
+  it('reads the last pass of a latexmk run, one page or many, across TeX’s wrapped lines', () => {
+    const output = [
+      "Latexmk: applying rule 'pdflatex'...",
+      'Output written on main.pdf (3 pages, 81234 bytes).',
+      "Latexmk: applying rule 'pdflatex'...",
+      // TeX wraps its lines at 79 characters, so a long name can split the sentence.
+      'Output written on a-rather-long-document-name-for-a-very-long-build-folder/m',
+      'ain.pdf (4 pages, 91234 bytes).',
+      'Latexmk: All targets (main.pdf) are up-to-date',
+    ].join('\n');
+    expect(pageCountFromTexOutput(output)).toBe(4);
+    expect(pageCountFromTexOutput('Output written on main.pdf (1 page, 1024 bytes).')).toBe(1);
+    expect(pageCountFromTexOutput('Output written on\r\n main.pdf (12 pages).')).toBe(12);
+  });
+
+  it('is undefined when TeX wrote no output', () => {
+    expect(pageCountFromTexOutput('No pages of output.')).toBeUndefined();
+    expect(pageCountFromTexOutput('')).toBeUndefined();
   });
 });

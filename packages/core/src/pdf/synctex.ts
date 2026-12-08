@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import {
   type Anchor,
   type AnchorHistoricalPdf,
@@ -109,6 +110,23 @@ export function parseSynctexViewOutput(stdout: string): SynctexViewBox[] {
     }
   }
   return boxes;
+}
+
+/**
+ * How many pages a build has, read from its SyncTeX file (`.synctex` or `.synctex.gz`): TeX
+ * writes a `{<page>` line as each page starts. Undefined when the file cannot be read.
+ */
+export function pageCountFromSynctex(file: string): number | undefined {
+  let text: string;
+  try {
+    const bytes = fs.readFileSync(file);
+    text = (file.endsWith('.gz') ? gunzipSync(bytes) : bytes).toString('latin1');
+  } catch {
+    return undefined;
+  }
+  let pages = 0;
+  for (const match of text.matchAll(/^\{(\d+)$/gm)) pages = Math.max(pages, Number(match[1]));
+  return pages > 0 ? pages : undefined;
 }
 
 /**

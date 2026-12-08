@@ -57,6 +57,11 @@ export interface PdfBuildRecord {
   command?: string[];
   /** A pdflatex build a package refused, built again with the engine it asked for. */
   engineRetry?: { from: string; to: string; reason: string };
+  /**
+   * Its pages, as TeX reported them (absent in records from before page counts were kept:
+   * `pdfBuildPageCount` reads those from the build's SyncTeX, KF D34).
+   */
+  pageCount?: number;
 }
 
 /**

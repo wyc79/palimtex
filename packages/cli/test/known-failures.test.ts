@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PDFDocument } from 'pdf-lib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type Anchor,
@@ -3574,4 +3575,202 @@ describe('KF-D27 "when it\'s still ambiguous, let the user choose between the ca
     );
     expect(chosen.location.source.quote).toBe('Lantern Harbor Survey');
   });
+});
+
+describe('KF-D32 "`comments list` is hard to read … the agent piped the JSON through Python just to see the id, status and body"', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  type Brief = {
+    id: string;
+    status: string;
+    replies: unknown[];
+    linkedRevisions?: Array<{ id: string; batch: string; status: string }>;
+  };
+  const brief = (dir: string) =>
+    data<{ comments: Brief[] }>(cli(dir, 'comments', 'list', '--brief')).comments;
+  /** An agent's proposal answering `commentId`, as the skill makes one. */
+  function answer(dir: string, commentId: string, from: string, to: string) {
+    return data<{ batch: { batchId: string }; revisions: Array<{ revisionId: string }> }>(
+      cli(
+        dir,
+        'revisions',
+        'propose',
+        '--file',
+        proposalJson({
+          batchName: `Answer to ${commentId}`,
+          revisions: [
+            {
+              explanation: `Answers ${commentId}`,
+              commentIds: [commentId],
+              sourceOps: [{ relPath: FINDINGS, expectedOriginal: from, replacement: to }],
+            },
+          ],
+        }),
+        '--author',
+        'review-agent',
+      ),
+    );
+  }
+  const add = (dir: string, quote: string, body: string) =>
+    data<{ commentId: string }>(
+      cli(
+        dir,
+        'comments',
+        'add',
+        '--file',
+        FINDINGS,
+        '--quote',
+        quote,
+        '--body',
+        body,
+        '--author',
+        'author',
+      ),
+    ).commentId;
+
+  it('original: --brief names the suggestions that answer a comment, with their batch and status', () => {
+    const dir = project({ init: true });
+    const id = add(dir, 'shortened the slowest station', 'By how much?');
+    const proposed = answer(
+      dir,
+      id,
+      'shortened the slowest station',
+      'cut the slowest station by a fifth',
+    );
+    const revisionId = proposed.revisions[0]!.revisionId;
+    expect(brief(dir)).toEqual([
+      expect.objectContaining({
+        id,
+        status: 'proposed',
+        linkedRevisions: [{ id: revisionId, batch: proposed.batch.batchId, status: 'pending' }],
+      }),
+    ]);
+  });
+
+  it('v1: after the person accepts, the brief entry says accepted, and the comment stays addressed', () => {
+    const dir = project({ init: true });
+    const id = add(dir, 'Error rates by shift', 'Which shifts?');
+    const proposed = answer(dir, id, 'Error rates by shift', 'Error rates by night and day shift');
+    data(
+      cli(dir, 'batch', 'accept', proposed.batch.batchId, '--human-confirm', '--author', 'author'),
+    );
+    const [entry] = brief(dir);
+    expect(entry).toMatchObject({
+      id,
+      status: 'addressed',
+      linkedRevisions: [{ id: proposed.revisions[0]!.revisionId, status: 'accepted' }],
+    });
+  });
+
+  it('v2 (guard): a comment no suggestion answers has no linkedRevisions field', () => {
+    const dir = project({ init: true });
+    const id = add(dir, 'Error rates by shift', 'Which shifts?');
+    expect(Object.keys(brief(dir).find((c) => c.id === id)!)).not.toContain('linkedRevisions');
+  });
+});
+
+describe('KF-D34 "A compile dry run doesn\'t report a page count … the agent had to regex-parse latexmk\'s stderrTail"', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  type PreviousBuild = { buildId: string; buildType: string; pageCount?: number };
+  type Compile = { ok: boolean; pageCount?: number; previousBuild?: PreviousBuild };
+  const pagesOf = async (file: string) =>
+    (await PDFDocument.load(fs.readFileSync(file), { updateMetadata: false })).getPageCount();
+  /** `revisions propose --dry-run --compile` on the main text, replacing a findings sentence. */
+  async function dryRun(dir: string, replacement: string): Promise<Compile> {
+    const preview = data<{ verify?: { summary: { shadowCompile?: Compile } } }>(
+      await cliBuild(
+        dir,
+        'revisions',
+        'propose',
+        '--file',
+        proposalJson({
+          revisions: [
+            {
+              explanation: 'Reword',
+              sourceOps: [
+                { relPath: FINDINGS, expectedOriginal: 'Error rates by shift', replacement },
+              ],
+            },
+          ],
+        }),
+        '--dry-run',
+        '--compile',
+        '--root',
+        MAIN,
+      ),
+    );
+    return preview.verify!.summary.shadowCompile!;
+  }
+  async function original(dir: string) {
+    const built = data<{ ok: boolean; pdfPath: string; buildId: string; pageCount?: number }>(
+      await cliBuild(dir, 'render', '--mode', 'canonical', '--root', MAIN),
+    );
+    expect(built.ok).toBe(true);
+    return { ...built, pages: await pagesOf(built.pdfPath) };
+  }
+  const PAGE_BREAK = 'Error rates by shift\\clearpage\nThis sentence starts a page of its own.';
+
+  it("original: the dry run reports the draft's pages and the latest Original build's", async () => {
+    const dir = project({ init: true });
+    const built = await original(dir);
+    expect(await dryRun(dir, 'Error rates by work shift')).toMatchObject({
+      ok: true,
+      pageCount: built.pages,
+      previousBuild: { buildId: built.buildId, buildType: 'canonical', pageCount: built.pages },
+    });
+  }, 120_000);
+
+  it('v1: an edit that pushes text onto a new page counts one page more than the Original', async () => {
+    const dir = project({ init: true });
+    const built = await original(dir);
+    const compile = await dryRun(dir, PAGE_BREAK);
+    expect(compile.pageCount).toBe(built.pages + 1);
+    expect(compile.previousBuild?.pageCount).toBe(built.pages);
+  }, 120_000);
+
+  it('v2: with no Original built yet, the draft has its pages and there is no previous build', async () => {
+    const dir = project({ init: true });
+    const compile = await dryRun(dir, 'Error rates by work shift');
+    expect(compile.pageCount).toBeGreaterThan(0);
+    expect(compile.previousBuild).toBeUndefined();
+  }, 120_000);
+
+  it('v3: a render returns its pages, pdf info records them, and verify --compile reports both', async () => {
+    const dir = project({ init: true });
+    const built = await original(dir);
+    expect(built.pageCount).toBe(built.pages);
+    expect(
+      data<{ build: { pageCount?: number } }>(cli(dir, 'pdf', 'info', built.buildId)).build
+        .pageCount,
+    ).toBe(built.pages);
+    const verify = data<{ summary: { shadowCompile?: Compile } }>(
+      await cliBuild(dir, 'verify', '--compile', '--root', MAIN),
+    );
+    expect(verify.summary.shadowCompile).toMatchObject({
+      pageCount: built.pages,
+      previousBuild: { buildId: built.buildId, pageCount: built.pages },
+    });
+  }, 120_000);
+
+  it('v4: an Original recorded before page counts were kept has its pages read from its SyncTeX', async () => {
+    const dir = project({ init: true });
+    const built = await original(dir);
+    // The build as an older PalimTeX recorded it: no pageCount.
+    const log = path.join(dir, 'palimtex', 'history', 'events.jsonl');
+    const lines = fs.readFileSync(log, 'utf8').split('\n');
+    const older = lines.map((line) => {
+      if (!line.includes('"pdf.build_published"')) return line;
+      const event = JSON.parse(line) as { payload: { build: Record<string, unknown> } };
+      delete event.payload.build.pageCount;
+      return JSON.stringify(event);
+    });
+    expect(older).not.toEqual(lines);
+    fs.writeFileSync(log, older.join('\n'));
+    expect(
+      data<{ build: { pageCount?: number } }>(cli(dir, 'pdf', 'info', built.buildId)).build
+        .pageCount,
+    ).toBe(undefined);
+    const compile = await dryRun(dir, PAGE_BREAK);
+    expect(compile.previousBuild).toMatchObject({ buildId: built.buildId, pageCount: built.pages });
+    expect(compile.pageCount).toBe(built.pages + 1);
+  }, 120_000);
 });
