@@ -2013,3 +2013,139 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
     });
   });
 });
+
+describe('KF-D26 "verify reports 17–19 MALFORMED_BLOCK errors in preamble.tex on a document that compiles"', () => {
+  const PREAMBLE = 'src/preamble.tex';
+  /** Definitions whose begin code opens an environment and whose end code closes it. */
+  const DEFINITIONS = [
+    '\\newenvironment{panel}{\\begin{minipage}{0.9\\linewidth}}{\\end{minipage}}',
+    '',
+    '\\newenvironment{factsheet}[1][Facts]{%',
+    '  % tabularx in an environment: its command form, opened here {',
+    '  \\par\\noindent',
+    '  \\tabularx{\\linewidth}{@{}lX@{}}%',
+    '  \\multicolumn{2}{l}{{\\scshape #1}}\\\\[2pt]',
+    '}{%',
+    '  % and closed here }',
+    '  \\endtabularx',
+    '  \\par',
+    '}',
+    '\\newenvironment{ledger}{\\begin{tabularx}{\\linewidth}{lX}}{\\end{tabularx}}',
+    '\\newcommand{\\cardstart}[1]{%',
+    '  \\begin{minipage}[t]{#1\\linewidth}%',
+    '  \\raggedright',
+    '}',
+    '\\newcommand{\\cardend}{\\end{minipage}}',
+    '\\renewenvironment{quote}',
+    '  {\\begin{center}\\itshape}',
+    '  {\\end{center}}',
+    '\\NewDocumentEnvironment{sidenote}{O{Note}}{%',
+    '  \\begin{minipage}{0.3\\linewidth}\\textbf{#1}: }',
+    '  {\\end{minipage}}',
+    '',
+  ].join('\n');
+
+  /** The main text with its preamble in a file of its own, pulled in by `\input`. */
+  function withPreamble(definitions: string): string {
+    const dir = project();
+    fs.writeFileSync(
+      path.join(dir, PREAMBLE),
+      `% Layout helpers\n\\usepackage{tabularx}\n\n${definitions}`,
+    );
+    edit(dir, MAIN, (text) => text.replace('\\usepackage{amsmath}\n', '\\input{preamble}\n'));
+    data(cli(dir, 'init', '--root', MAIN, '--supplement', SUPP));
+    return dir;
+  }
+  type Report = { findings: Array<Finding & { severity: string; message: string }> };
+  const malformed = (report: Report, severity = 'error') =>
+    report.findings.filter((f) => f.code === 'MALFORMED_BLOCK' && f.severity === severity);
+
+  it('original: definitions in an \\input preamble that open and close environments are not malformed', () => {
+    const dir = withPreamble(DEFINITIONS);
+    const report = data<Report>(cli(dir, 'verify'));
+    expect(malformed(report)).toEqual([]);
+    expect(report.findings.filter((f) => f.relPath === PREAMBLE)).toEqual([]);
+  });
+
+  it('v1: a definition spanning lines, with % comments holding braces and nested groups, is one block', () => {
+    const dir = withPreamble(
+      [
+        '\\newcommand{\\boxedrow}[2]{% two cells {',
+        '  {\\bfseries #1}%',
+        '  % a comment line in the middle }',
+        '  \\begin{minipage}{0.5\\linewidth}{\\itshape #2}',
+        '  \\end{minipage}',
+        '',
+        '  \\par',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(malformed(data<Report>(cli(dir, 'verify')))).toEqual([]);
+  });
+
+  it('v2: \\def, \\gdef and \\edef with parameter text are read as definitions', () => {
+    const dir = withPreamble(
+      [
+        '\\def\\twocell#1#2{%',
+        '  \\begin{tabular}{@{}ll@{}}',
+        '  #1 & #2',
+        '  \\end{tabular}}',
+        '\\long\\gdef\\pair(#1,#2){%',
+        '  \\begin{center}#1 and #2',
+        '}',
+        '\\def\\closepair{\\end{center}}',
+        '\\edef\\stamp{\\noexpand\\begin{flushright}}',
+        '',
+      ].join('\n'),
+    );
+    expect(malformed(data<Report>(cli(dir, 'verify')))).toEqual([]);
+  });
+
+  it('v3: the same definitions in the main file before \\begin{document} are not reported', () => {
+    const dir = project();
+    edit(dir, MAIN, (text) =>
+      text.replace('\\usepackage{amsmath}\n', `\\usepackage{amsmath}\n${DEFINITIONS}`),
+    );
+    data(cli(dir, 'init', '--root', MAIN, '--supplement', SUPP));
+    expect(malformed(data<Report>(cli(dir, 'verify')))).toEqual([]);
+  });
+
+  it('v4: a real unclosed environment in the body is still an error, beside a clean preamble', () => {
+    const dir = withPreamble(DEFINITIONS);
+    edit(dir, 'src/sections/approach.tex', (text) => `${text}\n\\begin{itemize}\n  \\item Open.\n`);
+    const errors = malformed(data<Report>(cli(dir, 'verify')));
+    expect(errors.map((f) => [f.relPath, f.details?.envName])).toEqual([
+      ['src/sections/approach.tex', 'itemize'],
+    ]);
+  });
+
+  it('v5: a real unbalanced brace is still an error, in the body and in an unclosed definition', () => {
+    const dir = withPreamble(`${DEFINITIONS}\\newcommand{\\broken}{\\textbf{unclosed}\n`);
+    edit(dir, 'src/sections/introduction.tex', (text) => `${text}\nA stray { brace here.\n`);
+    const errors = malformed(data<Report>(cli(dir, 'verify')));
+    expect(errors.map((f) => f.relPath).sort()).toEqual([
+      PREAMBLE,
+      'src/sections/introduction.tex',
+    ]);
+    expect(errors.find((f) => f.relPath === PREAMBLE)?.message).toContain('line 28');
+  });
+
+  it('v6: a command argument around a table (braces that balance across blocks) is info, not an error', () => {
+    const dir = withPreamble(DEFINITIONS);
+    edit(
+      dir,
+      'src/sections/findings.tex',
+      (text) =>
+        `${text}\n\\resizebox{\\linewidth}{!}{%\n\\begin{tabular}{ll}\nA & B\\\\\n\\end{tabular}%\n}\n`,
+    );
+    const report = data<Report>(cli(dir, 'verify'));
+    expect(malformed(report)).toEqual([]);
+    const infos = malformed(report, 'info');
+    expect(infos.map((f) => f.relPath)).toEqual([
+      'src/sections/findings.tex',
+      'src/sections/findings.tex',
+    ]);
+    expect(infos[0]!.message).toMatch(/balance/);
+  });
+});
