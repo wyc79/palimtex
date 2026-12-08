@@ -21,7 +21,9 @@ import { partition } from '../source/partition.js';
 import { sha256 } from '../util/hash.js';
 import {
   MAX_LINE_HEIGHT_PT,
+  type QuoteAlignmentResult,
   alignNormalizedQuoteToSourceWindow,
+  alignQuoteWithinLines,
   findBlockAtLine,
   normalizePdfSelectionText,
 } from './text-utils.js';
@@ -587,7 +589,7 @@ function readSelectionSource(
 }
 
 /** The `.tex` files of every root document (main and supplements), else every `.tex` file. */
-function collectProjectTexFiles(
+export function collectProjectTexFiles(
   projectRoot: string,
   readText?: (absFile: string) => string,
 ): string[] {
@@ -935,18 +937,47 @@ export function anchorPdfSelectionToSource(
     };
   }
 
-  // Text selection with SyncTeX hit: ±10 line normalized alignment
+  // Text selection with SyncTeX hit: the quote within the lines SyncTeX names for the
+  // selection's first and last boxes (a two-line title, KF D27), then ±10 lines around.
   if (relPath && synMatch) {
     const sourceText = readSelectionSource(absRoot, relPath, opts);
     if (sourceText === null) {
       return { anchor: createPdfOnlyAnchor('ANC-PENDING', pdfMeta) };
     }
-    const aligned = alignNormalizedQuoteToSourceWindow(
-      sourceText,
-      synMatch.line,
-      normalizedQuote,
-      10,
-    );
+    let lastLine = synMatch.line;
+    const lastRect = rects[rects.length - 1]!;
+    if (rects.length > 1 && opts.pdfPath) {
+      const lastHit = runSynctexEdit(
+        opts.pdfPath,
+        pdfMeta.page,
+        lastRect.x + lastRect.w / 2,
+        lastRect.y + lastRect.h / 2,
+        opts.synctexPath,
+      );
+      const lastRel =
+        lastHit &&
+        projectPathForSynctexHit(
+          absRoot,
+          effectiveCompileRoot,
+          opts.shadowDir,
+          opts.pdfPath,
+          lastHit,
+        );
+      if (lastHit && lastRel === relPath) lastLine = lastHit.line;
+    }
+    let aligned: QuoteAlignmentResult = { status: 'unmapped', confidence: 0, candidateCount: 0 };
+    for (const margin of [0, 1]) {
+      aligned = alignQuoteWithinLines(
+        sourceText,
+        Math.min(synMatch.line, lastLine) - margin,
+        Math.max(synMatch.line, lastLine) + margin,
+        normalizedQuote,
+      );
+      if (aligned.status !== 'unmapped') break;
+    }
+    if (aligned.status === 'unmapped') {
+      aligned = alignNormalizedQuoteToSourceWindow(sourceText, synMatch.line, normalizedQuote, 10);
+    }
 
     if (aligned.status === 'ambiguous') {
       return {

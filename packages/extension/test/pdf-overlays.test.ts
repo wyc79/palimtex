@@ -154,6 +154,9 @@ describe('Extension PDF overlay resolution (T3.3/T3.4)', () => {
       ['accepted', 'resolved'],
       ['rejected', 'superseded'],
       ['superseded', 'resolved'],
+      // Already in the file, or closed so: nothing left to mark (KF D25).
+      ['already_applied', 'resolved'],
+      ['closed_as_applied', 'resolved'],
     ]) {
       const drawn = await drawnWith(revisionStatus!, commentStatus!);
       expect(drawn).not.toContain('REV-001');

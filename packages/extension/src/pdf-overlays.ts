@@ -8,7 +8,7 @@ import {
   type ResolvedPdfTarget,
   type Revision,
   anchorSpan,
-  isActiveRevision,
+  isChangingRevision,
   isClosedComment,
   isDoneTodo,
   isHighlightComment,
@@ -97,7 +97,8 @@ export async function resolvePdfOverlaysForState(
   const comments = [...(opts.comments ?? opts.state.comments.values())].filter(
     (comment) => comment.status !== 'deleted' && !isClosedComment(comment),
   );
-  const revisions = [...opts.state.revisions.values()].filter(isActiveRevision);
+  // Not one already in the file (KF D25): nothing left to mark.
+  const revisions = [...opts.state.revisions.values()].filter(isChangingRevision);
 
   // The source positions to look up: those not found before on this build.
   const wanted = new Map<string, Lookup>();

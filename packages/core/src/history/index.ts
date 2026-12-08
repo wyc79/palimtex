@@ -8,6 +8,7 @@ import {
   type Revision,
   type RevisionBatch,
   ReviewError,
+  describeDecision,
   detectOverlappingComments,
   detectRevisionConflicts,
   isActiveRevision,
@@ -91,6 +92,8 @@ export interface HistorySearchHit {
   relPath?: string;
   score: number;
   snippet: string;
+  /** A settled revision's decision as people read it (`accepted by claude on behalf of alice: "…"`). */
+  decided?: string;
 }
 
 export interface SearchHistoryOptions {
@@ -195,6 +198,8 @@ export function searchHistory(
       rev.revisionId,
       rev.explanation,
       rev.decision?.reason ?? '',
+      rev.decision?.actor.onBehalfOf ?? '',
+      rev.decision?.actor.instruction ?? '',
       ...rev.sourceOps.flatMap((o) => [o.expectedOriginal, o.replacement]),
     ].join(' ');
     let score = scoreMatch(rev.revisionId, corpus, queryLower, queryKeywords);
@@ -215,6 +220,7 @@ export function searchHistory(
             ? `${rev.explanation} (decision: ${rev.decision.reason})`
             : rev.explanation,
         ),
+        ...(rev.decision ? { decided: describeDecision(rev.decision) } : {}),
       });
     }
   }
