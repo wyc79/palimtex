@@ -19,6 +19,7 @@ import {
   describeAutomaticCheckpoint,
   errorMessage,
   hasProjectConfig,
+  localClock,
   pendingCheckpointPdfs,
   readCurrentState,
   takeAutomaticCheckpoint,
@@ -48,11 +49,10 @@ function listed(items: readonly string[]): string {
     : `${items.slice(0, -1).join(', ')} and ${items.at(-1)!}`;
 }
 
-/** `YYYY-MM-DD HH:MM` in local time. */
+/** `YYYY-MM-DD HH:MM` in local time (core's, which holds when the host's zone is unknown). */
 function localStamp(iso: string): string {
-  const at = new Date(iso);
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  const clock = localClock(new Date(iso));
+  return `${clock.date} ${clock.hours}:${clock.minutes}`;
 }
 
 /**

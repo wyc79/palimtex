@@ -9,8 +9,25 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  type PdfArchiveManifest,
+  type PdfBuildRecord,
   type RenderProgress,
   buildCompilerInvocation,
+  captureSourceSnapshot,
+  cleanupPdfArchive,
+  ensureProjectIdentity,
+  listDailyTextVersions,
+  localDateKey,
+  nextId,
+  partitionDailyTextVersions,
+  pdfBuildStreamKey,
+  publishPdfBuild,
+  recordDailyTextVersion,
+  recoverPdfPublications,
+  sha256,
+  systemTimeZone,
+  transact,
+  withLocalDates,
   engineRetryFor,
   hasPendingRedlineChanges,
   resolveLatexEngine,
@@ -631,5 +648,185 @@ describe('KF-D16 "The three build paths choose the engine differently" (in-proce
     expect(verify.summary.shadowCompile).toMatchObject({ ok: true, engine: 'xelatex' });
     expect(preview).toMatchObject({ ok: true, engine: 'xelatex' });
     expect(preview.engineReason).toBe(verify.summary.shadowCompile?.engineReason);
+  });
+});
+
+describe('KF-D19 "Archive dates mix UTC and local time"', () => {
+  /** `fn` with the process time zone set to `tz` (`''`: set but empty, as a host may start Node). */
+  function inZone<T>(tz: string, fn: () => T): T {
+    const previous = process.env.TZ;
+    process.env.TZ = tz;
+    try {
+      return fn();
+    } finally {
+      if (previous === undefined) delete process.env.TZ;
+      else process.env.TZ = previous;
+    }
+  }
+  /** A recorded Original build of the main text, published at `at`. */
+  function publishAt(dir: string, at: string): PdfBuildRecord {
+    const snapshot = captureSourceSnapshot(dir, { rootTex: MAIN });
+    const pdf = path.join(dir, 'compiled', 'article.pdf');
+    fs.mkdirSync(path.dirname(pdf), { recursive: true });
+    fs.writeFileSync(pdf, `%PDF-1.4\n% built ${at}\ntrailer\n<<>>\n%%EOF\n`);
+    return publishPdfBuild(dir, ACTOR, {
+      rootTex: MAIN,
+      buildType: 'canonical',
+      compiledAt: at,
+      publishedAt: at,
+      sourceSnapshotId: snapshot.manifest.snapshotId,
+      sourceStateHash: snapshot.inventory.sourceStateHash,
+      pdfPath: pdf,
+    });
+  }
+  /** 22:30:05 on 7 December in Los Angeles; 06:30:05 on 8 December in UTC. */
+  const LATE = '2026-12-08T06:30:05.000Z';
+  /** The day (`YYYY-MM-DD`) and time (`HHMMSS`) of `at` in `zone`. */
+  function clockIn(zone: string, at: string): { day: string; time: string } {
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: zone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+      })
+        .formatToParts(new Date(at))
+        .map((part) => [part.type, part.value]),
+    );
+    return {
+      day: `${parts.year}-${parts.month}-${parts.day}`,
+      time: `${parts.hour}${parts.minute}${parts.second}`,
+    };
+  }
+
+  it("v3: the computer's zone is read from /etc/localtime's zoneinfo target (absolute, relative, posix/), else /etc/timezone", () => {
+    const etc = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-etc-'));
+    tempDirs.push(etc);
+    const zoneOf = (target: string | undefined, timezoneFile?: string) => {
+      const localtimePath = path.join(etc, `localtime-${Math.random().toString(36).slice(2)}`);
+      if (target !== undefined) fs.symlinkSync(target, localtimePath);
+      const timezonePath = path.join(etc, `timezone-${Math.random().toString(36).slice(2)}`);
+      if (timezoneFile !== undefined) fs.writeFileSync(timezonePath, timezoneFile);
+      return systemTimeZone({ localtimePath, timezonePath });
+    };
+    expect(zoneOf('/var/db/timezone/zoneinfo/America/Los_Angeles')).toBe('America/Los_Angeles');
+    expect(zoneOf('/usr/share/zoneinfo/Asia/Tokyo')).toBe('Asia/Tokyo');
+    expect(zoneOf('../usr/share/zoneinfo/Europe/Berlin')).toBe('Europe/Berlin');
+    expect(zoneOf('/usr/share/zoneinfo/posix/America/Denver')).toBe('America/Denver');
+    // A copied file (no link to follow): the zone named in /etc/timezone.
+    expect(zoneOf(undefined, 'Asia/Kolkata\n')).toBe('Asia/Kolkata');
+    // Nothing that names a zone: unknown, so Node's own default stands.
+    expect(zoneOf('/usr/share/zoneinfo/Not/AZone')).toBeUndefined();
+    expect(zoneOf(undefined)).toBeUndefined();
+  });
+
+  it('v4: 22:30 local is 06:30 UTC the next day: the build archive and the render folder both file the build on the local day', () => {
+    const dir = project();
+    const build = inZone('America/Los_Angeles', () => publishAt(dir, LATE));
+    expect(build.artifacts.manifestRelPath).toContain('palimtex/build/archive/2026-12-07/');
+    expect(build.artifacts.pdfRelPath).toMatch(/\/archive\/2026-12-07\/article_223005\.pdf$/);
+    expect(fs.existsSync(path.join(dir, build.artifacts.pdfRelPath!))).toBe(true);
+  });
+
+  it('v5: a zone set on purpose is kept: with TZ=UTC the build is filed on the UTC day and time', () => {
+    const dir = project();
+    const build = inZone('UTC', () => publishAt(dir, LATE));
+    expect(build.artifacts.manifestRelPath).toContain('palimtex/build/archive/2026-12-08/');
+    expect(build.artifacts.pdfRelPath).toMatch(/\/archive\/2026-12-08\/article_063005\.pdf$/);
+  });
+
+  it("v6: with TZ set but empty (Node's zone unknown), archive folders, file times, daily text versions and localDates use the computer's zone", () => {
+    const dir = project();
+    const zone = systemTimeZone();
+    // Where no zone can be read, Node's UTC stands.
+    const { day, time } = zone ? clockIn(zone, LATE) : { day: '2026-12-08', time: '063005' };
+    inZone('', () => {
+      const build = publishAt(dir, LATE);
+      expect(build.artifacts.manifestRelPath).toContain(`palimtex/build/archive/${day}/`);
+      expect(build.artifacts.pdfRelPath).toMatch(
+        new RegExp(`/archive/${day}/article_${time}\\.pdf$`),
+      );
+      expect(localDateKey(new Date(LATE))).toBe(day);
+      expect(withLocalDates({ publishedAt: LATE })).toEqual({
+        publishedAt: LATE,
+        localDates: { publishedAt: day },
+      });
+      expect(recordDailyTextVersion(dir, MAIN, { now: new Date(LATE) })).toMatchObject({
+        date: day,
+      });
+      // Kept for one day: the version of the local day is kept.
+      const versions = listDailyTextVersions(dir, MAIN);
+      expect(partitionDailyTextVersions(versions, 1, new Date(LATE)).kept).toEqual(versions);
+    });
+  });
+
+  it('v7: a publication an older version left in its UTC day folder is still recovered, as is one in the local day folder', () => {
+    const dir = project();
+    const config = ensureProjectIdentity(dir);
+    const snapshot = captureSourceSnapshot(dir, { rootTex: MAIN });
+    /** A reservation whose archive was written in `day`'s folder before the publish finished. */
+    const reserveIn = (day: string): string => {
+      let buildId = '';
+      let record!: PdfBuildRecord;
+      transact(dir, ACTOR, (state) => {
+        buildId = nextId(state, 'build');
+        const reservation = {
+          buildId,
+          projectId: config.projectId!,
+          rootTex: MAIN,
+          buildType: 'redline' as const,
+          streamKey: pdfBuildStreamKey(MAIN, 'redline'),
+          reservedAt: LATE,
+        };
+        record = {
+          ...reservation,
+          compiledAt: LATE,
+          publishedAt: LATE,
+          sourceSnapshotId: snapshot.manifest.snapshotId,
+          sourceStateHash: snapshot.inventory.sourceStateHash,
+          pdfSha256: '',
+          artifacts: {
+            pdfRelPath: `palimtex/build/archive/${day}/${buildId}/manuscript.pdf`,
+            manifestRelPath: `palimtex/build/archive/${day}/${buildId}/manifest.json`,
+          },
+          artifactLifecycle: 'retained',
+          pinned: false,
+        };
+        return [{ type: 'pdf.build_reserved', payload: { reservation }, at: LATE }];
+      });
+      const pdf = path.join(dir, record.artifacts.pdfRelPath!);
+      fs.mkdirSync(path.dirname(pdf), { recursive: true });
+      fs.writeFileSync(pdf, '%PDF-1.4\ntrailer\n<<>>\n%%EOF\n');
+      record.pdfSha256 = sha256(fs.readFileSync(pdf));
+      const manifest: PdfArchiveManifest = { schemaVersion: 1, build: record };
+      fs.writeFileSync(
+        path.join(dir, record.artifacts.manifestRelPath),
+        `${JSON.stringify(manifest, null, 2)}\n`,
+      );
+      return buildId;
+    };
+    const utcFolder = reserveIn('2026-12-08');
+    const localFolder = reserveIn('2026-12-07');
+    const recovered = inZone('America/Los_Angeles', () => recoverPdfPublications(dir, ACTOR));
+    expect(recovered.recoveredBuildIds.sort()).toEqual([utcFolder, localFolder].sort());
+    expect(recovered.abortedBuildIds).toEqual([]);
+  });
+
+  it('v8: a build an older version filed in its UTC day folder is still found by cleanup', () => {
+    const dir = project();
+    const old = inZone('UTC', () => publishAt(dir, LATE));
+    const newer = inZone('America/Los_Angeles', () => publishAt(dir, '2026-12-08T18:00:00.000Z'));
+    expect(old.artifacts.manifestRelPath).toContain('/2026-12-08/');
+    const archiveDir = path.dirname(path.join(dir, old.artifacts.manifestRelPath));
+    const result = inZone('America/Los_Angeles', () =>
+      cleanupPdfArchive(dir, ACTOR, { forceBuildIds: [old.buildId] }),
+    );
+    expect(result.removedBuildIds).toContain(old.buildId);
+    expect(result.removedBuildIds).not.toContain(newer.buildId);
+    expect(fs.existsSync(archiveDir)).toBe(false);
   });
 });

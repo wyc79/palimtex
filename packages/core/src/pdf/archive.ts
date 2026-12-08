@@ -56,7 +56,7 @@ import {
   projectRenderDir,
   renderStemForRoot,
 } from './render-folder.js';
-import { errorMessage } from '../util/format.js';
+import { errorMessage, localDateKey, shiftDateKey } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
 import {
@@ -545,7 +545,8 @@ export function publishPdfBuild(
         projectRootTex,
         publishedAt,
       );
-      const date = publishedAt.slice(0, 10);
+      // The local day, as the render folder's archive (older versions used the UTC day).
+      const date = localDateKey(new Date(publishedAt));
       const archiveDir = path.join(archiveRoot(absRoot), date, reservation.buildId);
       const tempDir = path.join(
         path.dirname(archiveDir),
@@ -699,10 +700,40 @@ interface ScannedArchive {
   buildId: string;
 }
 
-function isValidUtcDateDirectory(value: string): boolean {
+/** A day folder's name: a real calendar day, `YYYY-MM-DD` (local, or UTC from older versions). */
+function isDateDirectory(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const timestamp = Date.parse(`${value}T00:00:00.000Z`);
   return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === value;
+}
+
+/**
+ * The archive a reserved publication wrote: in the folder of the local day it was published,
+ * else of its UTC day (where older versions, or a process whose zone was unknown, wrote it), else
+ * of the day on either side (published under another zone).
+ */
+function reservationArchive(
+  root: string,
+  scanned: readonly ScannedArchive[],
+  buildId: string,
+  reservedAt: string,
+): ScannedArchive | undefined {
+  const utcDay = reservedAt.slice(0, 10);
+  const days = [
+    localDateKey(new Date(reservedAt)),
+    utcDay,
+    shiftDateKey(utcDay, -1),
+    shiftDateKey(utcDay, 1),
+  ];
+  for (const day of days) {
+    const expectedDir = path.resolve(archiveRoot(root), day, buildId);
+    const archive = scanned.find(
+      (candidate) =>
+        candidate.buildId === buildId && path.resolve(candidate.archiveDir) === expectedDir,
+    );
+    if (archive) return archive;
+  }
+  return undefined;
 }
 
 function scanArchives(root: string, result: PublicationRecoveryResult): ScannedArchive[] {
@@ -710,7 +741,7 @@ function scanArchives(root: string, result: PublicationRecoveryResult): ScannedA
   if (!fs.existsSync(rootDir)) return [];
   const archives: ScannedArchive[] = [];
   for (const dateEntry of fs.readdirSync(rootDir, { withFileTypes: true })) {
-    if (!dateEntry.isDirectory() || !isValidUtcDateDirectory(dateEntry.name)) continue;
+    if (!dateEntry.isDirectory() || !isDateDirectory(dateEntry.name)) continue;
     const dateDir = path.join(rootDir, dateEntry.name);
     for (const entry of fs.readdirSync(dateDir, { withFileTypes: true })) {
       const entryPath = path.join(dateDir, entry.name);
@@ -826,15 +857,11 @@ export function recoverPdfPublications(root: string, actor: EventActor): Publica
 
       for (const reservation of state.pdfBuildReservations.values()) {
         if (reservation.status !== 'reserved') continue;
-        const expectedDate = assertValidTimestamp(reservation.reservedAt, 'reservedAt').slice(
-          0,
-          10,
-        );
-        const expectedDir = path.resolve(archiveRoot(absRoot), expectedDate, reservation.buildId);
-        const archive = scanned.find(
-          (candidate) =>
-            candidate.buildId === reservation.buildId &&
-            path.resolve(candidate.archiveDir) === expectedDir,
+        const archive = reservationArchive(
+          absRoot,
+          scanned,
+          reservation.buildId,
+          assertValidTimestamp(reservation.reservedAt, 'reservedAt'),
         );
         const manifest = archive ? validateArchive(absRoot, archive.archiveDir) : null;
         if (manifest && archiveMatchesReservation(absRoot, reservation, manifest)) {
@@ -1520,7 +1547,7 @@ function managedArchiveDir(root: string, build: PdfBuildRecord): string | null {
   if (
     !isContained(managedRoot, archiveDir) ||
     parts.length !== 2 ||
-    !isValidUtcDateDirectory(parts[0]!) ||
+    !isDateDirectory(parts[0]!) ||
     parts[1] !== build.buildId
   ) {
     return null;

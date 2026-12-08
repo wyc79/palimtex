@@ -73,7 +73,7 @@ import {
   restoreSnapshotFiles,
 } from '../snapshots/index.js';
 import { TextVersionError } from '../snapshots/versions.js';
-import { errorMessage, plural } from '../util/format.js';
+import { errorMessage, localClock, plural } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import {
   type EngineChoice,
@@ -1150,9 +1150,10 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
   };
 }
 
+/** `YYYYMMDD-HHMMSS` in local time (a timestamped render's file name). */
 function formatLocalTimestamp(d = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const clock = localClock(d);
+  return `${clock.date.replace(/-/g, '')}-${clock.hours}${clock.minutes}${clock.seconds}`;
 }
 
 /** What a render settles before touching any file: document, mode, engine and where output goes. */
