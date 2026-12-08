@@ -175,6 +175,7 @@ export class CheckpointService {
               ...options,
               allowShellEscape: cfg.allowShellEscape,
               ...(cfg.customCommand ? { customCommand: cfg.customCommand } : {}),
+              ...(cfg.engine ? { engine: cfg.engine } : {}),
               signal,
               onProgress,
             }),

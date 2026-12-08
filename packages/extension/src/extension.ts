@@ -49,7 +49,7 @@ import {
   makeUpdateFigureOp,
 } from '@palimtex/webview-doc';
 import { EditorBufferRegistry } from './buffer-sync.js';
-import { resolveCompileConfig } from './compile-manager.js';
+import { resolveCompileConfig, useCompileSettings } from './compile-manager.js';
 import {
   chooseRootDocuments,
   connectBibliography,
@@ -193,6 +193,7 @@ async function renderPdfForUri(
           mode,
           allowShellEscape: compile.allowShellEscape,
           ...(compile.customCommand ? { customCommand: compile.customCommand } : {}),
+          ...(compile.engine ? { engine: compile.engine } : {}),
           ...(unsavedOverrides ? { unsavedOverrides } : {}),
           signal,
           onProgress,
@@ -1045,6 +1046,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  // PDF View's builds read the palimtex.engine setting through the build manager.
+  useCompileSettings(vscode.workspace);
   const workspaceFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   const projectRoot = workspaceFolder
     ? (findProjectRoot(workspaceFolder, workspaceFolder) ?? workspaceFolder)
@@ -1683,6 +1686,7 @@ export function activate(context: vscode.ExtensionContext): void {
 let textVersions: DailyTextVersionScheduler | undefined;
 
 export function deactivate(): Promise<void> | undefined {
+  useCompileSettings(undefined);
   // Subscriptions are disposed by VS Code; pending text versions finish first.
   return textVersions?.flush();
 }
