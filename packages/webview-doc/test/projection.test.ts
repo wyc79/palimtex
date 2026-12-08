@@ -38,6 +38,7 @@ const GRAMMAR_FRAGMENTS = [
   '\\begin{equation}\nE = mc^2\n\\end{equation}\n',
   '% comment line\n',
   '\\label{sec:test}\n',
+  '\\newenvironment{panel}{%\n  \\begin{minipage}{0.9\\linewidth}%\n}{\\end{minipage}}\n',
   '\n',
 ];
 
@@ -90,6 +91,35 @@ describe('ProseMirror schema and lossless LaTeX projection (T2.2)', () => {
       }
     });
     expect(malformedCount).toBeGreaterThanOrEqual(2);
+  });
+
+  it('shows an \\input preamble of definitions as raw LaTeX blocks, none malformed (KF-D26)', () => {
+    const source = [
+      '% Layout helpers',
+      '\\usepackage{tabularx}',
+      '',
+      '\\newenvironment{factsheet}[1][Facts]{%',
+      '  % opened here {',
+      '  \\begin{tabularx}{\\linewidth}{lX}',
+      '}{%',
+      '  \\end{tabularx}%',
+      '}',
+      '\\newcommand{\\cardstart}[1]{%',
+      '  \\begin{minipage}[t]{#1\\linewidth}%',
+      '}',
+      '\\def\\twocell#1#2{%',
+      '  \\begin{tabular}{ll}#1 & #2\\end{tabular}}',
+      '',
+    ].join('\n');
+    const proj = projectLatexToDoc(source);
+    expect(diffProjectedBlocksToSourceOps(source, 'preamble.tex', proj, proj.doc)).toEqual([]);
+    const nodes: Array<[string, unknown, unknown]> = [];
+    proj.doc.forEach((n) => nodes.push([n.type.name, n.attrs.latexCmd, n.attrs.malformed]));
+    expect(nodes).toEqual([
+      ['raw_latex_block', null, false],
+      ['paragraph', undefined, undefined],
+      ['raw_latex_block', 'newenvironment', false],
+    ]);
   });
 
   it('shows a figure card only for the one image a figure really includes', () => {

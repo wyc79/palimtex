@@ -700,16 +700,28 @@ function verifyRootDocument(
 
     for (const block of blocks) {
       if (block.meta.malformed) {
+        // Braces another block balances (a command's argument around a table) are info: the
+        // compile, not this scan, says whether that grouping is right (KF D26).
+        const spans = Boolean(block.meta.groupSpansBlocks);
+        const line = content.slice(0, block.from).split('\n').length;
+        const name =
+          block.meta.envName ??
+          (block.kind === 'command' && block.meta.latexCmd ? `\\${block.meta.latexCmd}` : '');
+        const what = `${block.kind} block${name ? ` (${name})` : ''}`;
         findings.push({
-          severity: 'error',
+          severity: spans ? 'info' : 'error',
           code: 'MALFORMED_BLOCK',
           relPath,
-          message: `Malformed ${block.kind} block${block.meta.envName ? ` (${block.meta.envName})` : ''} at offsets ${block.from}..${block.to}.`,
+          message: spans
+            ? `Unbalanced braces in the ${what} at line ${line} (offsets ${block.from}..${block.to}) balance with another block, so they are not an error; the compile checks that grouping.`
+            : `Malformed ${what} at line ${line} (offsets ${block.from}..${block.to}).`,
           details: {
             kind: block.kind,
             from: block.from,
             to: block.to,
+            line,
             envName: block.meta.envName,
+            ...(spans ? { groupSpansBlocks: true } : {}),
           },
         });
       }

@@ -708,7 +708,12 @@ export function deleteComment(
 
 export type ReanchorCommentInput =
   | { relPath: string; from: number; to: number }
-  | { kind: 'prebuilt'; anchor: Omit<Anchor, 'anchorId'> };
+  | {
+      kind: 'prebuilt';
+      anchor: Omit<Anchor, 'anchorId'>;
+      /** Which of the passages its quote matches someone chose (recorded with the event). */
+      chosen?: { candidate: number; of: number; relPath: string; line: number };
+    };
 
 /**
  * Update the source or PDF anchor of an existing non-deleted comment (e.g. via drag handles).
@@ -776,7 +781,11 @@ export function reanchorComment(
       {
         type: 'comment.reanchored',
         at,
-        payload: { commentId, anchor },
+        payload: {
+          commentId,
+          anchor,
+          ...('chosen' in input && input.chosen ? { chosen: input.chosen } : {}),
+        },
       },
     ];
   });

@@ -1,4 +1,5 @@
-import { stripComments } from '../project/strip-comments.js';
+import { blankCommentsInText, stripComments } from '../project/strip-comments.js';
+import { matchDefinitionStart, scanDefinition } from './definitions.js';
 
 export type BlockKind =
   | 'preamble'
@@ -18,6 +19,11 @@ export interface BlockMeta {
   latexCmd?: string;
   starred?: boolean;
   malformed?: boolean;
+  /**
+   * A malformed block whose braces close in another block of the file (`\resizebox{…}{` on one
+   * line, a table, then `}`): not an unbalanced brace, but its grouping cannot be checked here.
+   */
+  groupSpansBlocks?: boolean;
 }
 
 export interface Block {
@@ -321,6 +327,99 @@ function isStandaloneEndEnv(raw: string, envName: string): boolean {
   return new RegExp(`^\\\\end\\s*\\{${escaped}\\}$`).test(cleaned);
 }
 
+/** The index of the line holding `offset`, searching forward from `fromIdx`. */
+function lineIndexAt(lines: LineSpan[], offset: number, fromIdx: number, toIdx: number): number {
+  let idx = fromIdx;
+  while (idx < toIdx && lines[idx]!.to <= offset) idx += 1;
+  return idx;
+}
+
+/**
+ * A definition (`\newcommand`, `\newenvironment`, `\def`, … KF D26) starting at line `startIdx`,
+ * read as one unit up to its last closing brace, with any definitions that follow on the same
+ * or the next lines. Its body is never searched for paragraphs, headings or environments.
+ * Malformed when a group never closes (then it runs to the next blank line) or the rest of its
+ * last line has unbalanced braces. Null when the line starts no definition PalimTeX can read.
+ */
+function scanDefinitionLines(
+  blanked: string,
+  lines: LineSpan[],
+  startIdx: number,
+  bodyEndIdx: number,
+): { endIdx: number; command: string; malformed: boolean } | null {
+  const limit = lines[bodyEndIdx]!.to;
+  const first = scanDefinition(blanked, lines[startIdx]!.from, limit);
+  if (!first) return null;
+  if (first.end === -1) {
+    let endIdx = startIdx;
+    while (endIdx + 1 <= bodyEndIdx && !isBlankLine(lines[endIdx + 1]!.raw)) endIdx += 1;
+    return { endIdx, command: first.command, malformed: true };
+  }
+
+  /** Where the definitions from `end` on that line stop, and whether the rest balances. */
+  const finishLine = (end: number): { endIdx: number; balanced: boolean } => {
+    let at = end;
+    const lineIdx = lineIndexAt(lines, at - 1, startIdx, bodyEndIdx);
+    for (;;) {
+      const line = lines[lineIndexAt(lines, at, lineIdx, bodyEndIdx)]!;
+      const rest = blanked.slice(at, line.to);
+      const next = /^[ \t]*\\/.test(rest) && matchDefinitionStart(rest) !== null;
+      const scan = next ? scanDefinition(blanked, at, limit) : null;
+      if (!scan || scan.end === -1) {
+        const { delta, minDelta } = findEscapedAwareBalanceDelta(rest);
+        return {
+          endIdx: lineIndexAt(lines, at, lineIdx, bodyEndIdx),
+          balanced: delta === 0 && minDelta === 0,
+        };
+      }
+      at = scan.end;
+    }
+  };
+
+  const firstLine = finishLine(first.end);
+  let endIdx = firstLine.endIdx;
+  if (!firstLine.balanced) return { endIdx, command: first.command, malformed: true };
+  // Definitions on the lines right after it join the same block.
+  while (endIdx + 1 <= bodyEndIdx) {
+    const next = lines[endIdx + 1]!;
+    if (matchDefinitionStart(stripComments(next.raw)) === null) break;
+    const scan = scanDefinition(blanked, next.from, limit);
+    if (!scan || scan.end === -1) break;
+    const after = finishLine(scan.end);
+    if (!after.balanced) break;
+    endIdx = after.endIdx;
+  }
+  return { endIdx, command: first.command, malformed: false };
+}
+
+/**
+ * Offsets of braces no other brace in the file closes or opens (comments blanked; verbatim-like
+ * environments, the preamble and the postamble left out), in order.
+ */
+function unmatchedBraceOffsets(blanked: string, blocks: readonly Block[]): number[] {
+  const open: number[] = [];
+  const unmatched: number[] = [];
+  for (const block of blocks) {
+    if (block.kind === 'preamble' || block.kind === 'postamble') continue;
+    if (block.meta.envName && LITERAL_ENVS.has(block.meta.envName)) continue;
+    let i = block.from;
+    while (i < block.to) {
+      const ch = blanked[i]!;
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === '{') open.push(i);
+      else if (ch === '}') {
+        if (open.length > 0) open.pop();
+        else unmatched.push(i);
+      }
+      i += 1;
+    }
+  }
+  return [...unmatched, ...open].sort((a, b) => a - b);
+}
+
 function makeBlock(
   source: string,
   lines: LineSpan[],
@@ -342,6 +441,7 @@ function makeBlock(
 
 function partitionLineRange(
   source: string,
+  blanked: string,
   lines: LineSpan[],
   startIdx: number,
   endIdx: number,
@@ -375,6 +475,18 @@ function partitionLineRange(
       continue;
     }
 
+    const definition =
+      matchDefinitionStart(stripComments(raw)) !== null
+        ? scanDefinitionLines(blanked, lines, i, endIdx)
+        : null;
+    if (definition) {
+      const meta: BlockMeta = { latexCmd: definition.command };
+      if (definition.malformed) meta.malformed = true;
+      blocks.push(makeBlock(source, lines, i, definition.endIdx, 'command', meta));
+      i = definition.endIdx + 1;
+      continue;
+    }
+
     const heading = matchHeading(raw);
     if (heading) {
       const { endIdx: hEnd, malformed } = scanHeadingEnd(lines, i, endIdx);
@@ -401,7 +513,7 @@ function partitionLineRange(
       ) {
         blocks.push(makeBlock(source, lines, i, i, 'command', { latexCmd: 'begin', envName }));
         if (i + 1 <= envEnd - 1) {
-          partitionLineRange(source, lines, i + 1, envEnd - 1, blocks);
+          partitionLineRange(source, blanked, lines, i + 1, envEnd - 1, blocks);
         }
         blocks.push(
           makeBlock(source, lines, envEnd, envEnd, 'command', { latexCmd: 'end', envName }),
@@ -441,19 +553,25 @@ function partitionLineRange(
       continue;
     }
 
-    // Rule 8: paragraph
+    // Rule 8: paragraph. A definition on the next line starts its own block, unless it sits
+    // inside a group this paragraph opened.
     let j = i;
-    while (j + 1 <= endIdx && !isNonParagraphTrigger(lines[j + 1]!.raw)) {
-      j += 1;
-    }
     let balance = 0;
     let malformed = false;
-    for (let k = i; k <= j; k++) {
+    const countBraces = (k: number) => {
       const { delta, minDelta } = findEscapedAwareBalanceDelta(stripComments(lines[k]!.raw));
       if (balance + minDelta < 0) {
         malformed = true;
       }
       balance += delta;
+    };
+    countBraces(i);
+    while (j + 1 <= endIdx) {
+      const next = lines[j + 1]!.raw;
+      if (isNonParagraphTrigger(next)) break;
+      if (balance <= 0 && matchDefinitionStart(stripComments(next)) !== null) break;
+      j += 1;
+      countBraces(j);
     }
     if (balance !== 0) {
       malformed = true;
@@ -473,6 +591,7 @@ export function partition(source: string): Block[] {
   }
 
   const lines = splitLinesWithOffsets(source);
+  const blanked = blankCommentsInText(source);
   const blocks: Block[] = [];
 
   const beginDocIdx = lines.findIndex((l) => /\\begin\s*\{document\}/.test(stripComments(l.raw)));
@@ -491,10 +610,23 @@ export function partition(source: string): Block[] {
     }
   }
 
-  partitionLineRange(source, lines, bodyStart, bodyEnd, blocks);
+  partitionLineRange(source, blanked, lines, bodyStart, bodyEnd, blocks);
 
   if (beginDocIdx !== -1 && bodyEnd < lines.length - 1) {
     blocks.push(makeBlock(source, lines, bodyEnd + 1, lines.length - 1, 'postamble'));
+  }
+
+  // Unbalanced braces of a paragraph or definition that another block of the file balances.
+  const unbalanced = blocks.filter(
+    (b) => b.meta.malformed && (b.kind === 'paragraph' || b.kind === 'command'),
+  );
+  if (unbalanced.length > 0) {
+    const unmatched = unmatchedBraceOffsets(blanked, blocks);
+    for (const block of unbalanced) {
+      if (!unmatched.some((offset) => offset >= block.from && offset < block.to)) {
+        block.meta.groupSpansBlocks = true;
+      }
+    }
   }
 
   return blocks;
