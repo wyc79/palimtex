@@ -152,8 +152,9 @@ describe('render folder configuration and publication layout', () => {
     expect(redline.artifacts.pdfRelPath).toBe(
       `palimtex/rendered/archive/${date}/main_redline_${time}.pdf`,
     );
+    // The build archive is filed on the local day too (KF D19).
     expect(proposed.artifacts.pdfRelPath).toBe(
-      `palimtex/build/archive/2026-11-30/${proposed.buildId}/manuscript.pdf`,
+      `palimtex/build/archive/${date}/${proposed.buildId}/manuscript.pdf`,
     );
     for (const build of [canonical1, canonical2, redline]) {
       const archiveDir = path.dirname(abs(root, build.artifacts.manifestRelPath));

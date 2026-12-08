@@ -849,6 +849,64 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
     return { relPath: 'main.tex', from: at, to: at + words.length };
   };
 
+  it("a source comment's card opens Document View at it once the view has loaded, however long that takes", async () => {
+    const { root, main } = sidebarProject();
+    const context = makeContext(root);
+    contexts.push(context);
+    activate(context);
+    const sidebar = interactivePanel();
+    (
+      vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
+    ).resolveWebviewView({
+      webview: sidebar.panel.webview,
+      visible: true,
+      show: () => undefined,
+      onDidDispose: () => ({ dispose() {} }),
+    } as never);
+    const comment = createComment(root, human, {
+      body: 'Shown from its card.',
+      anchor: span(root, 'invented text'),
+    });
+    const reveals = (posted: Array<{ type: string }>) =>
+      posted.filter((msg) => msg.type === 'reveal.range');
+
+    // The click opens Document View, whose page then takes a while to load (a busy machine).
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await sidebar.send({ type: 'comment.locate', commentId: comment.commentId });
+      await vi.advanceTimersByTimeAsync(5000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(vscodeState.executedWith).toContainEqual({
+      id: 'vscode.openWith',
+      args: [main.uri.fsPath, 'palimtex.documentView', { viewColumn: vscode.ViewColumn.Active }],
+    });
+    const doc = interactivePanel();
+    const docProvider = vscodeState.customEditors.get(
+      'palimtex.documentView',
+    ) as vscode.CustomTextEditorProvider;
+    await docProvider.resolveCustomTextEditor(main as never, doc.panel as never, {} as never);
+    // Before its page has the document, a reveal would be dropped: it waits.
+    expect(reveals(doc.posted)).toEqual([]);
+    await doc.send({ type: 'ready' });
+    await vi.waitFor(() => expect(reveals(doc.posted)).toHaveLength(1));
+    const types = doc.posted.map((msg) => msg.type);
+    expect(types.indexOf('reveal.range')).toBeGreaterThan(types.indexOf('document.load'));
+    expect(reveals(doc.posted)).toEqual([
+      { type: 'reveal.range', ...span(root, 'invented text'), commentId: comment.commentId },
+    ]);
+
+    // Clicked again with the view loaded: shown at once, and no second view opened.
+    doc.posted.length = 0;
+    const opened = vscodeState.executedWith.filter((call) => call.id === 'vscode.openWith').length;
+    await sidebar.send({ type: 'comment.locate', commentId: comment.commentId });
+    await vi.waitFor(() => expect(reveals(doc.posted)).toHaveLength(1));
+    expect(vscodeState.executedWith.filter((call) => call.id === 'vscode.openWith')).toHaveLength(
+      opened,
+    );
+  });
+
   it('a pin click shows the sidebar without taking focus and reveals its card there', async () => {
     const { root, main } = sidebarProject();
     const views = await openViews(root, main);

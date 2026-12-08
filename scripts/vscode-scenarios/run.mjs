@@ -134,7 +134,11 @@ function followResults(resultsFile) {
       }
       results.push(entry);
       const seconds = (entry.ms / 1000).toFixed(1);
-      const detail = entry.pass ? '' : `\n    ${entry.detail.replace(/\n/g, '\n    ')}`;
+      const detail = entry.pass
+        ? entry.note
+          ? `\n    ${entry.note}`
+          : ''
+        : `\n    ${entry.detail.replace(/\n/g, '\n    ')}`;
       console.log(`${entry.pass ? '✓' : '✗'} ${entry.name} (${seconds} s)${detail}`);
     }
     printed = lines.length;

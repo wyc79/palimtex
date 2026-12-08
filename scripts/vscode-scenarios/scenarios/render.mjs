@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { listPdfBuilds } from '@palimtex/core';
+import { listPdfBuilds, systemTimeZone } from '@palimtex/core';
 import {
   check,
   customEditorTab,
@@ -120,6 +120,50 @@ scenario(
     await waitForPdfPages();
   },
   { timeout: 180000 },
+);
+
+/** The day (`YYYY-MM-DD`) and time (`HHMMSS`) of `at` in `zone`. */
+function clockIn(zone, at) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: zone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    })
+      .formatToParts(new Date(at))
+      .map((part) => [part.type, part.value]),
+  );
+  return {
+    day: `${parts.year}-${parts.month}-${parts.day}`,
+    time: `${parts.hour}${parts.minute}${parts.second}`,
+  };
+}
+
+scenario(
+  "render: the extension host files its builds by the computer's local day and time (KF D19)",
+  async () => {
+    const root = setUpProject('two-doc-paper');
+    const [build] = listPdfBuilds(root).filter((candidate) => candidate.buildType === 'canonical');
+    check(build, 'no Original build recorded: run the PDF View build scenario first');
+    const computer = systemTimeZone();
+    const { day, time } = clockIn(computer ?? 'UTC', build.publishedAt);
+    check(
+      build.artifacts.manifestRelPath.includes(`palimtex/build/archive/${day}/`),
+      `the build is archived in ${build.artifacts.manifestRelPath}, not on ${day}`,
+    );
+    check(
+      new RegExp(`/archive/${day}/supplement_${time}\\.pdf$`).test(build.artifacts.pdfRelPath),
+      `the rendered copy is ${build.artifacts.pdfRelPath}, not archive/${day}/supplement_${time}.pdf`,
+    );
+    const tz = process.env.TZ === undefined ? 'unset' : JSON.stringify(process.env.TZ);
+    const own = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return `extension host: TZ ${tz}, Node's zone ${own}, the computer's zone ${computer ?? 'unknown'}`;
+  },
 );
 
 scenario(

@@ -4,6 +4,8 @@ import {
   type RenderPdfOptions,
   type RenderPdfResult,
   acquireViewerLease,
+  engineOfCommand,
+  isEngineOption,
   releaseViewerLease,
   renderPdfAsync,
   renewViewerLease,
@@ -77,15 +79,8 @@ export function detectLatexWorkshopRecipe(
           : [];
         const sanitized = sanitizeLatexArgs(rawArgs, allowShellEscape);
         const strippedShellEscape = sanitized.length !== rawArgs.length;
-
-        let engine: LatexEngine | undefined;
-        if (/xelatex/i.test(cmd) || sanitized.some((a) => a === '-xelatex')) {
-          engine = 'xelatex';
-        } else if (/lualatex/i.test(cmd) || sanitized.some((a) => a === '-lualatex')) {
-          engine = 'lualatex';
-        } else if (/pdflatex/i.test(cmd) || sanitized.some((a) => a === '-pdf')) {
-          engine = 'pdflatex';
-        }
+        // Core's reading of a command's engine: the one the engine resolver gives a recipe.
+        const engine = engineOfCommand(cmd, sanitized);
 
         // Ensure synctex & nonstopmode are present for dual-surface sync.
         const args = [...sanitized];
@@ -154,12 +149,42 @@ export interface CompileConfig {
   reason?: string;
   allowShellEscape: boolean;
   customCommand?: { command: string; args: string[] };
+  /**
+   * The `palimtex.engine` setting when it names an engine (absent for `auto`): the explicit
+   * engine of every build. The engine resolver otherwise decides from the document, and a
+   * recipe is made to run the engine chosen (core's `buildCompilerInvocation`).
+   */
+  engine?: LatexEngine;
+}
+
+/** The `palimtex.engine` setting as a build's explicit engine; undefined for `auto` (or unset). */
+export function engineSetting(workspace: CompileSettingsSource): LatexEngine | undefined {
+  const value = workspace.getConfiguration('palimtex').get<string>('engine', 'auto');
+  return isEngineOption(value) && value !== 'auto' ? value : undefined;
+}
+
+/**
+ * The settings builds read when their caller passed no engine (PDF View's builds run through
+ * {@link ShadowBuildManager}); activation points this at VS Code's workspace settings.
+ */
+let buildSettings: CompileSettingsSource | undefined;
+
+export function useCompileSettings(source: CompileSettingsSource | undefined): void {
+  buildSettings = source;
+}
+
+/** `opts` with the `palimtex.engine` setting as its engine, unless the caller chose one. */
+export function withEngineSetting(opts: RenderPdfOptions): RenderPdfOptions {
+  if (opts.engine && opts.engine !== 'auto') return opts;
+  const engine = buildSettings ? engineSetting(buildSettings) : undefined;
+  return engine ? { ...opts, engine } : opts;
 }
 
 /**
  * Settle a compile before it runs: Workspace Trust and the allowShellEscape setting
  * (`checkCompileTrust`), then the LaTeX Workshop recipe, if any, as the command to run
- * (`detectLatexWorkshopRecipe`). Render PDF and PDF View builds both call this.
+ * (`detectLatexWorkshopRecipe`), and the `palimtex.engine` setting. Render PDF and PDF View
+ * builds both call this.
  */
 export function resolveCompileConfig(workspace: CompileSettingsSource): CompileConfig {
   const allowShellSetting = workspace
@@ -177,12 +202,14 @@ export function resolveCompileConfig(workspace: CompileSettingsSource): CompileC
     },
     trust.allowShellEscape,
   );
+  const engine = engineSetting(workspace);
   return {
     allowed: true,
     allowShellEscape: trust.allowShellEscape,
     ...(detected.source === 'latex-workshop'
       ? { customCommand: { command: detected.command, args: detected.args } }
       : {}),
+    ...(engine ? { engine } : {}),
   };
 }
 
@@ -261,7 +288,11 @@ export class ShadowBuildManager {
     listener?.onStart?.({ projectRoot, mode });
 
     try {
-      const res = await this.runner(projectRoot, { ...opts, mode, signal: ctrl.signal });
+      const res = await this.runner(projectRoot, {
+        ...withEngineSetting(opts),
+        mode,
+        signal: ctrl.signal,
+      });
       if (this.controllers.get(k) === ctrl) {
         this.controllers.delete(k);
       }
@@ -284,7 +315,7 @@ export class ShadowBuildManager {
    * mode's latest result (a rebuilt stored version is not the latest PDF).
    */
   runApart(projectRoot: string, opts: RenderPdfOptions): Promise<RenderPdfResult> {
-    return this.runner(projectRoot, opts);
+    return this.runner(projectRoot, withEngineSetting(opts));
   }
 
   scheduleBuild(

@@ -384,6 +384,23 @@
           "type": "boolean",
           "default": false,
           "description": "Allow -shell-escape / -enable-write18 flags from LaTeX Workshop recipes in trusted workspaces. Disabled by default for safety."
+        },
+        "palimtex.engine": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "pdflatex",
+            "xelatex",
+            "lualatex"
+          ],
+          "enumDescriptions": [
+            "Decided from each document: its engine in palimtex/config.json, a % !TEX program comment, a latexmkrc, then the packages its preamble loads (fontspec, unicode-math or polyglossia: XeLaTeX), then the LaTeX Workshop recipe.",
+            "Every build runs pdfLaTeX.",
+            "Every build runs XeLaTeX.",
+            "Every build runs LuaLaTeX."
+          ],
+          "default": "auto",
+          "markdownDescription": "The TeX engine of every PalimTeX build (Render PDF, PDF View's Original, Proposed and Redline, rebuilt versions, checkpoints, Export Submission Copy). `auto` decides from the document, so a document that loads `fontspec` builds with XeLaTeX even when the LaTeX Workshop recipe says `-pdf`; a LaTeX Workshop recipe is made to run the engine chosen. A pdfLaTeX build stopped by fontspec's error is retried once with XeLaTeX, and the build says so."
         }
       }
     }
