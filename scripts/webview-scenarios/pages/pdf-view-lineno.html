@@ -20,7 +20,8 @@
       // docs/known-failures.md): the highlight and its start and end handles sit at the first
       // and last selected characters, never at a line number or the row's edge. The runner
       // generates lineno.pdf (invented text): left numbers follow their line in the text
-      // layer, right numbers precede it.
+      // layer, right numbers precede it. Below them, D33: a comment's handles moved by a slip
+      // of the pointer, or not at all, leave the comment on its words.
       await wait(200);
       const buf = new Uint8Array(await (await fetch('lineno.pdf')).arrayBuffer());
       let bin = '';
@@ -190,6 +191,154 @@
           `end handle at ${handle('end').right}`,
         );
       });
+
+      // D33: a saved comment's handles. A press with no drag, or a pixel's slip, must leave the
+      // comment where it is: not take in the comma, full stop or bracket next to its word.
+      const B = [
+        'Night shifts, by contrast, had fewer stops.',
+        "The timer's re-checked count (weekly) held.",
+      ];
+      /** Where characters [from, to) of a line are, in PDF points, as the webview measures them
+       * (an item's characters share its width evenly). */
+      const ptRect = (str, from, to) => {
+        const span = node(str).parentElement.getBoundingClientRect();
+        const page = wrap().getBoundingClientRect();
+        const s = page.width / 612;
+        const charW = span.width / str.length;
+        return {
+          x: (span.left + charW * from - page.left) / s,
+          y: (span.top - page.top) / s,
+          w: (charW * (to - from)) / s,
+          h: span.height / s,
+        };
+      };
+      /** Screen pixels from character `from` to character `to` of a line. */
+      const pxBetween = (str, from, to) =>
+        (node(str).parentElement.getBoundingClientRect().width / str.length) * (to - from);
+      /** A saved comment on `word`, clicked so its handles show. */
+      const pinOn = async (id, str, word) => {
+        hide();
+        const from = str.indexOf(word);
+        window.postMessage(
+          {
+            type: 'pdf.stateUpdate',
+            overlays: [
+              {
+                id,
+                kind: 'comment',
+                page: 1,
+                rects: [ptRect(str, from, from + word.length)],
+                status: 'open',
+                anchorStatus: 'valid',
+                label: word,
+                quote: word,
+              },
+            ],
+          },
+          '*',
+        );
+        await wait(60);
+        const box = wrap().querySelector(`.ptx-pdf-pin-box[data-pin-id="${id}"]`);
+        check(box, `no pin for ${id}`);
+        box.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+        await wait(40);
+        check(wrap().querySelector('.ptx-pdf-handle-end'), `no handles on ${id}`);
+        clearPosted();
+      };
+      /** Press a handle where it is drawn, move the pointer through `moves` (px), let go. */
+      const dragHandle = async (side, moves) => {
+        const el = wrap().querySelector(`.ptx-pdf-handle-${side}`);
+        const r = el.getBoundingClientRect();
+        const x = r.left + r.width / 2;
+        const y = r.top + r.height / 2;
+        const at = (dx) => ({ bubbles: true, pointerId: 1, clientX: x + dx, clientY: y });
+        el.dispatchEvent(new PointerEvent('pointerdown', { ...at(0), button: 0 }));
+        for (const dx of moves) window.dispatchEvent(new PointerEvent('pointermove', at(dx)));
+        window.dispatchEvent(new PointerEvent('pointerup', at(moves.at(-1) ?? 0)));
+        await wait(60);
+      };
+      const reanchored = () => posted('pdf.reanchorComment');
+
+      scenario(
+        'D33 (original): a pixel’s slip on a comment’s end handle leaves it on its word, not on the comma after it',
+        async () => {
+          await pinOn('C033', B[0], 'shifts');
+          await dragHandle('end', [1]);
+          check(reanchored().length === 0, `re-anchored: ${JSON.stringify(reanchored())}`);
+        },
+      );
+
+      scenario('D33 v1: pressing an end handle and letting go re-anchors nothing', async () => {
+        await pinOn('C033', B[0], 'shifts');
+        await dragHandle('end', []);
+        check(reanchored().length === 0, `re-anchored: ${JSON.stringify(reanchored())}`);
+      });
+
+      scenario(
+        'D33 v2: a slip on the start handle of a word after a bracket leaves the bracket out',
+        async () => {
+          await pinOn('C034', B[1], 'weekly');
+          await dragHandle('start', [-1]);
+          check(reanchored().length === 0, `re-anchored: ${JSON.stringify(reanchored())}`);
+        },
+      );
+
+      scenario(
+        'D33 v3: dragging the end handle to a word before a comma ends the comment at that word',
+        async () => {
+          await pinOn('C033', B[0], 'shifts');
+          const end = B[0].indexOf('shifts') + 'shifts'.length;
+          const dx = pxBetween(B[0], end, B[0].indexOf(', had'));
+          await dragHandle('end', [dx / 2, dx]);
+          check(
+            reanchored()[0]?.selectedText === 'shifts, by contrast',
+            `re-anchored: ${JSON.stringify(reanchored())}`,
+          );
+        },
+      );
+
+      scenario(
+        'D33 v4 (guard): dragging the end handle across the comma takes the comma',
+        async () => {
+          await pinOn('C033', B[0], 'shifts');
+          const end = B[0].indexOf('shifts') + 'shifts'.length;
+          await dragHandle('end', [pxBetween(B[0], end, end + 1)]);
+          check(
+            reanchored()[0]?.selectedText === 'shifts,',
+            `re-anchored: ${JSON.stringify(reanchored())}`,
+          );
+        },
+      );
+
+      scenario(
+        'D33 v5 (guard): a handle let go inside a word with a hyphen or an apostrophe takes the whole word',
+        async () => {
+          await pinOn('C035', B[1], 'The');
+          const dx = pxBetween(B[1], 3, B[1].indexOf('checked'));
+          await dragHandle('end', [dx / 2, dx]);
+          check(
+            reanchored()[0]?.selectedText === "The timer's re-checked",
+            `re-anchored: ${JSON.stringify(reanchored())}`,
+          );
+        },
+      );
+
+      scenario(
+        'D33 v6: a pixel’s slip on a new selection’s end handle keeps its words',
+        async () => {
+          window.postMessage({ type: 'pdf.stateUpdate', overlays: [] }, '*');
+          await wait(60);
+          const from = B[0].indexOf('shifts');
+          await select(node(B[0]), from, node(B[0]), from + 'shifts'.length);
+          check(
+            wrap().querySelectorAll('.ptx-pdf-handle-end').length === 1,
+            'the new selection is not the only one with handles',
+          );
+          await dragHandle('end', [1]);
+          const quote = document.querySelector('.ptx-pdf-popover-quote')?.textContent;
+          check(quote === '"shifts"', `the comment box quotes ${quote}`);
+        },
+      );
 
       await finish();
     </script>

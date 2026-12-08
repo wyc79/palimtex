@@ -64,7 +64,8 @@ async function makeScenarioPdf({ moved = false } = {}) {
 /**
  * A two-column page with `lineno`-style numbers in both outer margins, 10 pt from the text
  * (D11). Left numbers come after their line in the text layer, right ones before it: both
- * orders put a number inside a selection that spans lines.
+ * orders put a number inside a selection that spans lines. Below them, two unnumbered lines
+ * with words next to commas, brackets, a hyphen and an apostrophe (D33's comment handles).
  */
 const LINENO_LINES = {
   left: [
@@ -76,6 +77,10 @@ const LINENO_LINES = {
     'Error rates by shift are in tables.',
     'Night shifts saw the fewest stops.',
     'Day shifts had the longest queues.',
+  ],
+  below: [
+    'Night shifts, by contrast, had fewer stops.',
+    "The timer's re-checked count (weekly) held.",
   ],
 };
 async function makeLinenoPdf() {
@@ -94,6 +99,9 @@ async function makeLinenoPdf() {
     const y = top - i * 14;
     page.drawText(String(i + 4), { x: 552, y, size, font });
     page.drawText(line, { x: 542 - font.widthOfTextAtSize(line, size), y, size, font });
+  });
+  LINENO_LINES.below.forEach((line, i) => {
+    page.drawText(line, { x: 72, y: top - 100 - i * 14, size, font });
   });
   return Buffer.from(await doc.save());
 }
