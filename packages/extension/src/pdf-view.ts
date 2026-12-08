@@ -85,6 +85,7 @@ import {
 import {
   type PdfBuildFailure,
   type PdfCheckpoint,
+  type PdfCommentDraft,
   type PdfHistoryBuild,
   type PdfHostToWebviewMessage,
   type PdfMode,
@@ -109,6 +110,7 @@ import { hasRenderFolder } from './render-folder.js';
 import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
 import { type ProjectUpdate, VIEW_FILE_STALL_MS, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
+import { CommentDraftStore } from './comment-drafts.js';
 import { timeHandler, timeStep } from './slow-steps.js';
 
 export interface PdfViewHostCallbacks {
@@ -173,6 +175,8 @@ interface ManagedPdfPanel {
    * folder's, or an older output folder's): that document, whose new Original builds it shows.
    */
   followDocument?: string;
+  /** The PDF file opened from the Explorer, whichever build or mode is shown now (KF D21). */
+  openedPdfPath?: string;
   /** The mode PDF View is building itself: its result is shown when the build ends. */
   ownBuild?: PdfMode;
   /** The build type of the PDF on screen: a failed build leaves that PDF there (KF D17). */
@@ -184,6 +188,8 @@ interface ManagedPdfPanel {
   selection?: PdfBuildSelection;
   /** Messages are built without blocking and posted in the order asked for. */
   posting?: Promise<void>;
+  /** The comment drafts' scope last given to the view (KF D21). */
+  draftScope?: string;
   /** The version state last posted, and whether its build matched the files (not suggestions). */
   versionMessage?: Extract<PdfHostToWebviewMessage, { type: 'pdf.versionState' }>;
   sourceMatches?: boolean;
@@ -381,10 +387,39 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     return renderPdfAsync(projectRoot, opts);
   });
 
+  private readonly commentDrafts: CommentDraftStore;
+
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly callbacks: PdfViewHostCallbacks,
-  ) {}
+  ) {
+    this.commentDrafts = new CommentDraftStore(context.workspaceState);
+  }
+
+  // Comment drafts (KF D21): kept per PDF file for a PDF opened as one (from the Explorer), and
+  // per document for the project's PDF View (whichever build or mode either shows: a copy that
+  // follows its document's builds, or shows its Proposed PDF, keeps the file's drafts).
+  private draftScope(entry: ManagedPdfPanel): string {
+    return this.customPanels.has(entry)
+      ? `pdf:${entry.openedPdfPath ?? entry.pdfPath ?? ''}`
+      : `doc:${entry.projectRoot}:${this.streamRootTex(entry) ?? ''}`;
+  }
+
+  /** Give the view its drafts when it starts (`always`) or when it shows another document. */
+  private postDrafts(entry: ManagedPdfPanel, always = false): void {
+    const scope = this.draftScope(entry);
+    if (!always && entry.draftScope === scope) return;
+    entry.draftScope = scope;
+    const drafts = this.commentDrafts.get(scope) as PdfCommentDraft[];
+    const saved = this.commentDrafts.saved();
+    const msg: PdfHostToWebviewMessage = {
+      type: 'pdf.drafts',
+      scope,
+      drafts,
+      ...(saved.length > 0 ? { saved } : {}),
+    };
+    void entry.panel.webview.postMessage(msg);
+  }
 
   private buildHtml(webview: vscode.Webview): string {
     const nonce = randomUUID().replace(/-/g, '');
@@ -570,6 +605,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   }
 
   private postLoad(entry: ManagedPdfPanel): Promise<void> {
+    this.postDrafts(entry);
     return this.post(entry, () => this.buildLoadPayload(entry));
   }
 
@@ -807,6 +843,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         default:
           return false;
       }
+      if (msg.type === 'pdf.createComment') this.commentRecorded(entry, msg.requestId);
       await this.refreshReaderNotes(entry);
       await this.postStateUpdate(entry);
       if (msg.type === 'pdf.createComment') this.commentSaved(entry, msg.requestId);
@@ -1664,6 +1701,14 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     entry.panel.webview.html = this.buildHtml(entry.panel.webview);
   }
 
+  /**
+   * The comment box's comment is recorded: the draft it was typed in goes, also if the view
+   * closes before it hears back (KF D21).
+   */
+  private commentRecorded(entry: ManagedPdfPanel, requestId: string | undefined): void {
+    this.commentDrafts.recorded(this.draftScope(entry), requestId);
+  }
+
   /** The comment box's save is recorded (or failed): its box closes or says why. */
   private commentSaved(
     entry: ManagedPdfPanel,
@@ -1693,6 +1738,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         this.commentSaved(entry, msg.requestId);
         return;
       }
+      if (msg.type === 'pdf.draftsChanged') {
+        this.commentDrafts.set(msg.scope ?? this.draftScope(entry), msg.drafts);
+        return;
+      }
+      if (msg.type === 'pdf.ready') this.postDrafts(entry, true);
       if (entry.readerMode && (await this.runReaderTurn(entry, msg))) return;
       try {
         switch (msg.type) {
@@ -1948,6 +1998,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               this.commentSaved(entry, msg.requestId, errorMessage(error));
               throw error;
             }
+            this.commentRecorded(entry, msg.requestId);
             this.commentSaved(entry, msg.requestId);
             await this.callbacks.onStateMutated(entry.projectRoot);
             break;
@@ -2714,6 +2765,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       projectRoot,
       mode: 'canonical',
       pdfPath,
+      openedPdfPath: pdfPath,
       synctexPath: synctexCand,
       pdfBuildHash,
       shownMode: 'canonical',

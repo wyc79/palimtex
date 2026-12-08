@@ -1,7 +1,7 @@
 ---
 name: webview-pdf
 description: The PDF View webview (@palimtex/webview-pdf), with PDF.js rendering, text and region selection, comment/highlight/revision pins (their cards are in the review sidebar), version history, zoom and reader mode; look here for anything shown or clicked inside PDF View.
-depends: @palimtex/core (type imports only), @palimtex/core/browser, @palimtex/webview-doc (snippet editor), pdfjs-dist
+depends: @palimtex/core (type imports only), @palimtex/core/browser, @palimtex/webview-doc (snippet editor, comment box helpers), pdfjs-dist
 ---
 
 ## Owns / does not own
@@ -13,8 +13,8 @@ Does not own the lists of comments, to-dos and suggestions (the review sidebar, 
 
 - `src/webview.ts`: browser entry bundled as the PDF View; renders pages with PDF.js and a text layer (full width: no lists beside them), mode toolbar, selection popover (with the To-do switch; Saving… until the host answers, D8), page right-click menu (Add To-do ▸, Make To-do on a pin, Add Checkpoint… outside reader mode, PalimTeX Settings…), comment/highlight/revision pins (hover preview; click reveals the card in the sidebar, and on a suggestion's change mark also opens its small card with Accept and Reject, D22; double-click edits it there; an item with no pin, resolved or settled, outlined for a moment when shown, D10), to-do pins, version history (with the document's checkpoints and daily text versions, Rebuild this version and Save as checkpoint; Redline against this version on versions and Original or Proposed builds), zoom, reader mode; `mountPdfWebview`
 - `src/index.ts`: package entry re-exporting every module below except the browser entry
-- `src/protocol.ts`: host/webview message and view-model types (pins only, a pin's to-do marker and suggested type, `pdf.revealCard`; comment messages only for a reader-mode PDF's notes; `pdf.commentSaved` answers a comment box's save; a failed build's `pdf.buildFailure`, `pdf.retryBuild` and `pdf.openBuildLog`, a pin's `change` and `pdf.reviewSuggestion` for change marks, grouped at the end); `PdfHostToWebviewMessage`, `PdfWebviewToHostMessage`, `PdfOverlayPin`, `PdfMode`, `PdfHistoryBuild`, `PdfCheckpoint`, `PdfVersionStatus`, `BulkReviewAction`
-- `src/transport.ts`: thin message transport for VS Code webviews and browser tests; `createHostTransport`
+- `src/protocol.ts`: host/webview message and view-model types (pins only, a pin's to-do marker and suggested type, `pdf.revealCard`; comment messages only for a reader-mode PDF's notes; `pdf.commentSaved` answers a comment box's save; a failed build's `pdf.buildFailure`, `pdf.retryBuild` and `pdf.openBuildLog`, a pin's `change` and `pdf.reviewSuggestion` for change marks, grouped at the end; `pdf.drafts` and `pdf.draftsChanged` carry the comment box's drafts); `PdfHostToWebviewMessage`, `PdfWebviewToHostMessage`, `PdfOverlayPin`, `PdfMode`, `PdfHistoryBuild`, `PdfCheckpoint`, `PdfVersionStatus`, `BulkReviewAction`
+- `src/transport.ts`: thin message transport and saved view state for VS Code webviews and browser tests; `createHostTransport`
 - `src/selection.ts`: PDF-point/viewport geometry and selections (column-aware text, mid-line ranges, boxes cut to the selected words without line numbers (D11), region boxes, nearby text, right-click target, quote-narrowed boxes); `extractSelectedPdfRegion`, `computePdfTextRangeFromPoints`, `clampRegionRect`, `findNearbyPdfText`, `pickRightClickSelection`, `narrowRectsToQuote`
 - `src/overlays.ts`: overlay pins by page and a pin's hover preview (author and first line; a change mark's says what changed); `groupOverlaysByPage`, `pinPreview`
 - `src/version-history.ts`: build history grouped by date (rebuilt versions, checkpoint PDFs and Redlines against an earlier version marked, which builds and checkpoints can be compared with), checkpoints and daily text versions by local day, and the one version banner; `groupPdfBuildHistory`, `checkpointRows`, `textVersionRows`, `describePdfVersionStatus`
@@ -22,6 +22,7 @@ Does not own the lists of comments, to-dos and suggestions (the review sidebar, 
 - `src/change-marks.ts`: a suggestion's change mark on the Proposed PDF (KF D22): its card (REV id, what was inserted, replaced or deleted, the comments it answers) and hover preview; `describeChangeMark`, `changePreview`
 - `src/zoom.ts`: zoom limits and step, wheel, fit and scroll-target math; `clampZoom`, `stepZoom`, `wheelZoom`, `fitZoom`, `zoomScrollTarget`
 - `src/scroll-anchor.ts`: reading position as page plus offset, kept across reloads and zoom (P4); `captureScrollAnchor`, `scrollTopForAnchor`
+- `src/drafts.ts`: the comment box's drafts (D21; the shared list and question come from webview-doc's comment-box): where one is (selected words, a box or a point), the same place selected again, and found again by its words in a new build; `pdfDraftAnchor`, `samePdfDraftAnchor`, `parsePdfDraftAnchor`, `relocatePdfDraftAnchor`. The browser entry keeps them in its state and on the host, shows each as a Draft pin, asks before throwing typed text away, and keeps undo, redo and copy in the box (D20)
 - `src/styles.css`: PDF View styles on VS Code theme variables
 - `src/css.d.ts`: type declaration for CSS imports
 - `test/selection-overlays.test.ts`: selection extraction, pins by page and their hover preview (T3.2/T3.4, D5)
@@ -32,6 +33,7 @@ Does not own the lists of comments, to-dos and suggestions (the review sidebar, 
 - `test/zoom.test.ts`: PDF View zoom (#12)
 - `test/build-failure.test.ts`: a failed build's first error and banner (D17)
 - `test/change-marks.test.ts`: a change mark's card and hover preview (D22)
+- `test/drafts.test.ts`: a draft's place: kept from a selection, matched when selected again, read back, found again in a new build (D21)
 - `test/version-history.test.ts`: version history grouping and banners, daily text versions, rebuilt versions, checkpoints, Redline against an earlier version
 
 ## Depends on / used by
@@ -52,5 +54,5 @@ Browser behaviour: `npm run build && npm run test:webview -- pdf` (needs Chrome)
 - Rects are top-left PDF points; convert to screen pixels only with the selection helpers at the current scale, so boxes survive zoom.
 - Keep logic pure in the small modules so it can be unit-tested; the browser entry only wires DOM and messages.
 - A comment keeps its selected text (a point keeps nearby text), not just coordinates (P13).
-- Known failures #2, #4, #5, #6, #10 to #14, P4, P12, D2, D5, D10, D11, D17 and D22 are replayed in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.
+- Known failures #2, #4, #5, #6, #10 to #14, P4, P12, D2, D5, D10, D11, D17, D20, D21 and D22 are replayed in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.
 - No lists beside the pages (D5): comments, to-dos and suggestions are listed in the review sidebar; a pin points to its card there.

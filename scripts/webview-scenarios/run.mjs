@@ -35,15 +35,22 @@ function findChrome() {
   return candidates.find((candidate) => fs.existsSync(candidate));
 }
 
-/** A two-page PDF: body text, a figure area with no text inside, a caption, and a far paragraph. */
-async function makeScenarioPdf() {
+/**
+ * A two-page PDF: body text, a figure area with no text inside, a caption, and a far paragraph.
+ * `moved`: a later build of it, with a line added above page 1's first sentence (served as
+ * moved.pdf; KF D21, a draft placed again by its words).
+ */
+async function makeScenarioPdf({ moved = false } = {}) {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   for (let n = 1; n <= 2; n += 1) {
     const page = doc.addPage([612, 792]);
+    const pushed = moved && n === 1;
+    if (pushed)
+      page.drawText('An added line now opens this page.', { x: 72, y: 720, size: 10, font });
     page.drawText(`Page ${n}. The second layout shortened the slowest station.`, {
       x: 72,
-      y: 720,
+      y: pushed ? 650 : 720,
       size: 10,
       font,
     });
@@ -121,7 +128,11 @@ async function main() {
       return 1;
     }
   }
-  const pdfs = { 'scenario.pdf': await makeScenarioPdf(), 'lineno.pdf': await makeLinenoPdf() };
+  const pdfs = {
+    'scenario.pdf': await makeScenarioPdf(),
+    'moved.pdf': await makeScenarioPdf({ moved: true }),
+    'lineno.pdf': await makeLinenoPdf(),
+  };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const name = path.basename(url.pathname);

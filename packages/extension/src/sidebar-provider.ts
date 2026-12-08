@@ -34,10 +34,12 @@ import {
 } from './review-prompts.js';
 import { type ProjectUpdate, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
+import { CommentDraftStore } from './comment-drafts.js';
 import { timeHandler, timeStep } from './slow-steps.js';
 import { buildSidebarSnapshot } from './sidebar/model.js';
 import type {
   SidebarCardRef,
+  SidebarDraftsToWebviewMessage as SidebarDraftsMessage,
   SidebarFilter,
   SidebarHostToWebviewMessage,
   SidebarPdfNoteMessage,
@@ -96,11 +98,16 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   private building: Promise<void> = Promise.resolve();
   /** The project whose list the sidebar shows. */
   private shownRoot: string | undefined;
+  /** Unsent reply and edit text per project (KF D21), and the project last given to the view. */
+  private readonly commentDrafts: CommentDraftStore;
+  private draftsRoot: string | undefined;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly callbacks: SidebarHostCallbacks,
-  ) {}
+  ) {
+    this.commentDrafts = new CommentDraftStore(context.workspaceState);
+  }
 
   private buildHtml(webview: vscode.Webview): string {
     const nonce = randomUUID().replace(/-/g, '');
@@ -227,6 +234,20 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     );
     const msg: SidebarHostToWebviewMessage = { type: 'sidebar.snapshot', snapshot };
     this.shownRoot = root;
+    // A project's drafts, when it has any, go just before its first list (KF D21); a list for
+    // another project with none sent starts the view's drafts empty.
+    if (this.draftsRoot !== root) {
+      this.draftsRoot = root;
+      const kept = this.commentDrafts.get(`sidebar:${root}`) as SidebarDraftsMessage['drafts'];
+      if (kept.length > 0) {
+        const drafts: SidebarHostToWebviewMessage = {
+          type: 'sidebar.drafts',
+          projectRoot: root,
+          drafts: kept,
+        };
+        void this.view?.webview.postMessage(drafts);
+      }
+    }
     void this.view?.webview.postMessage(msg);
   }
 
@@ -249,6 +270,10 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
         // Dictation and a reader-mode PDF's notes (they live in that PDF) need no project setup.
         if (msg.type === 'dictate') {
           await startDictation();
+          return;
+        }
+        if (msg.type === 'sidebar.draftsChanged') {
+          this.commentDrafts.set(`sidebar:${msg.projectRoot}`, msg.drafts);
           return;
         }
         const requestId = 'requestId' in msg ? msg.requestId : undefined;
@@ -291,6 +316,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           switch (msg.type) {
             case 'sidebar.ready':
             case 'sidebar.refresh': {
+              // A view started (again): it gets its project's drafts with the first list.
+              if (msg.type === 'sidebar.ready') this.draftsRoot = undefined;
               if (msg.type === 'sidebar.refresh' && msg.searchQuery !== undefined) {
                 this.currentSearchQuery = msg.searchQuery;
               }

@@ -11,7 +11,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 
 ## What is where
 
-- `src/webview.ts`: browser entry bundled as the Document View; builds the editor over the whole view (no cards list: a clicked highlight or suggestion asks the review sidebar for its card), toolbar, outline, raw-block/figure/table cards, and handles host messages (Add To-do opens the comment box; the box says Saving… until the host answers, D8; a resolved or settled item's sidebar card outlines where it was for a moment, D10); `mountDocumentWebview`
+- `src/webview.ts`: browser entry bundled as the Document View; builds the editor over the whole view (no cards list: a clicked highlight or suggestion asks the review sidebar for its card), toolbar, outline, raw-block/figure/table cards, and handles host messages (Add To-do opens the comment box; the box says Saving… until the host answers, D8; a resolved or settled item's sidebar card outlines where it was for a moment, D10; typed text is kept as a draft per selection, its words marked with a pin, asked about before it is thrown away, and back after a reload, D21); `mountDocumentWebview`
 - `src/index.ts`: package entry re-exporting the pure modules below for the extension host, the PDF webview and tests (not the browser entry)
 - `src/protocol.ts`: host/webview message and mode types (a `suggest.sync` and its `suggest.synced` reply share an id, as a `comment.create` and its `comment.saved`); `HostToWebviewMessage`, `WebviewToHostMessage`, `EditorMode`, `ViewMode`, `SuggestSyncAction`, `SuggestSyncReply`, `OutlineFile`
 - `src/schema.ts`: ProseMirror schema (paragraph, heading, lists, figure/caption/raw LaTeX blocks, math and cite/ref/label chips, comment and pending insert/delete marks); `palimtexSchema`
@@ -28,7 +28,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 - `src/command-catalog.ts`: catalogue of insertable LaTeX commands and context filtering; `LATEX_COMMAND_CATALOG`, `filterLatexCommands`
 - `src/command-composition.ts`: backslash command pre-edit state machine and ProseMirror plugin (no doc change until confirmed); `CommandCompositionController`, `createCommandCompositionPlugin`
 - `src/parameter-picker.ts`: shared citation/reference parameter picker popup; `createParameterPicker`
-- `src/todo-toggle.ts`: the comment box's To-do switch and the to-do type picker (also used by PDF View and Make To-do); `createTodoToggle`, `createTodoTypePicker`
+- `src/todo-toggle.ts`: the comment box's To-do switch and the to-do type picker (also used by PDF View and Make To-do); `createTodoToggle`, `createTodoTypePicker`; `src/comment-box.ts`: what every comment, reply and edit box shares (also PDF View's and the sidebar's): drafts kept per anchor and found again by their words, a sent draft marked with its save until the host has recorded it (D21), undo and redo kept inside text fields (D20), the Discard / Keep as draft question; `putDraft`, `findDraft`, `mergeDrafts`, `markSaving`, `settleSaving`, `forgetSaved`, `relocateSourceAnchor`, `keepEditHistoryInTextFields`, `createDiscardPrompt`
 - `src/styles.css`, `src/css.d.ts`: Document View styles on VS Code theme variables; the CSS import type
 - `test/projection.test.ts`: schema and lossless projection, an `\input` preamble's definitions as raw blocks (D26), figure cards only for one live unstarred image, fast-check zero-edit zero-op property, LaTeX tie (#3); reads basic-paper and malformed fixtures
 - `test/editing.test.ts`: Native Editing (atomic macros, byte-exact undo, CJK/emoji IME, input rules, underline, Enter, typed spaces D9); reads basic-paper and cjk-paper
@@ -36,13 +36,13 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 - `test/popover.test.ts`: selection popover mapping, comment and to-do actions, and revision cards (grouped by all linked suggestions, unlike core's accept closure); reads basic-paper
 - `test/preview.test.ts`: math, figure and table preview helpers; reads basic-paper
 - `test/figures-docview.test.ts`: pending figure insertions as cards (P2) and comments on a figure (#1)
-- `test/snippet-editor.test.ts`: snippet editor helpers for the single-region PDF replace
-- `test/command-composition.test.ts`: backslash command composition, filtering by packages and mode, Enter confirm
+- `test/snippet-editor.test.ts`: snippet editor helpers for the single-region PDF replace; `test/command-composition.test.ts`: backslash command composition, filtering by packages and mode, Enter confirm
+- `test/comment-box.test.ts`: comment box drafts (one per anchor, merged, read back, following their words, a save's mark kept while the text is the same and settled by the answer) and which keys undo or redo on each platform (D20, D21)
 
 ## Depends on / used by
 
 Imports core types from @palimtex/core and runtime code from @palimtex/core/browser, plus prosemirror-* and katex. Never imports vscode or the extension.
-Used by packages/extension (bundles the browser entry; the host imports the protocol types, figure op helpers and revision cards; the sidebar the snippet editor), packages/webview-pdf (snippet editor) and the Document View pages in scripts/webview-scenarios.
+Used by packages/extension (bundles the browser entry; the host imports the protocol types, figure op helpers and revision cards; the sidebar the snippet editor and comment box helpers), packages/webview-pdf (snippet editor, comment box helpers) and the Document View pages in scripts/webview-scenarios.
 
 ## Build and test
 
@@ -57,4 +57,4 @@ Browser behaviour: `npm run build && npm run test:webview -- document-view` (nee
 - Keep projection lossless: core partition and inline tokens rejoin to the exact source, and an unedited doc diffs to zero ops (fast-check guarded).
 - Never write canonical files: Editing sends ops, Suggesting sends revision proposals, Reviewing is read-only, and creating a comment never starts an agent.
 - Atomic inline nodes (math, cite, ref, macros) are selected before deletion and never merged into raw LaTeX or figure blocks.
-- Known failures #1, #3, #14, P1, P2, D6 (no list beside the text; the review sidebar holds the cards) and D9 are covered here and in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.
+- Known failures #1, #3, #14, P1, P2, D6 (no list beside the text; the review sidebar holds the cards), D9, D20 and D21 are covered here and in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.

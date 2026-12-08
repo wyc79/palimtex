@@ -38,6 +38,7 @@ import {
   verifyProject,
 } from '@palimtex/core';
 import {
+  type PdfCommentDraft,
   type PdfHostToWebviewMessage,
   type PdfOverlayPin,
   describeBuildFailure,
@@ -2217,6 +2218,42 @@ describe('KF-D18 "the CLI rendered a new Original, but PDF View kept showing the
     await panel.send({ type: 'pdf.refresh' });
     await update();
     expect(loads(panel)).toHaveLength(before + 1);
+  });
+
+  it('v7: a comment draft on an Explorer-opened copy stays through the next CLI render and the Proposed toggle (D21)', async () => {
+    const dir = project();
+    const old = publish(dir, 'canonical');
+    const copy = path.join(dir, 'rendered_pdfs', 'article.pdf');
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.copyFileSync(path.join(dir, ...old.artifacts.pdfRelPath!.split('/')), copy);
+    // Its SyncTeX beside it: the copy can show the Proposed PDF too.
+    fs.writeFileSync(path.join(dir, 'rendered_pdfs', 'article.synctex.gz'), '');
+    const m = manager(dir, async (root) => resultFor(root, publish(root, 'proposed')));
+    const panel = await openCopy(dir, m, copy);
+    const { scope } = panel.last('pdf.drafts');
+    const typed: PdfCommentDraft = {
+      anchor: {
+        page: 1,
+        rects: [{ x: 72, y: 80, w: 120, h: 10 }],
+        selectedText: 'the slowest station',
+        isRegionSelection: false,
+      },
+      body: 'Say which station.',
+      updatedAt: 1,
+    };
+    await panel.send({ type: 'pdf.draftsChanged', scope, drafts: [typed] });
+    const mark = panel.posted.length;
+    const update = tailEvents(dir, m);
+    const cli = publish(dir, 'canonical');
+    await update();
+    expect(panel.last('pdf.load').pdfBuildHash).toBe(cli.pdfSha256);
+    await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
+    expect(panel.last('pdf.load').mode).toBe('proposed');
+    // The view is never handed another list in place of the drafts it has.
+    expect(panel.posted.slice(mark).filter((msg) => msg.type === 'pdf.drafts')).toEqual([]);
+    // Opened again from the Explorer, the copy gets its draft back.
+    const again = await openCopy(dir, m, copy);
+    expect(again.last('pdf.drafts')).toMatchObject({ scope, drafts: [typed] });
   });
 });
 

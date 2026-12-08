@@ -5,11 +5,33 @@ import type { AnchorStatus, PdfRect } from '@palimtex/core';
 import { todoTypeLabel, type PdfTextItem } from '@palimtex/core/browser';
 import {
   computeMinimalSnippetDiff,
+  createDiscardPrompt,
   createDocSnippetEditor,
   createTodoToggle,
+  draftPreview,
+  dropDraft,
+  findDraft,
+  forgetSaved,
+  hasDraftText,
+  keepEditHistoryInTextFields,
+  markOpenDraft,
+  markSaving,
+  mergeDrafts,
+  parseDrafts,
+  putDraft,
+  settleSaving,
 } from '@palimtex/webview-doc';
 import { describeBuildFailure } from './build-failure.js';
 import { describeChangeMark } from './change-marks.js';
+import {
+  type PdfCommentDraft,
+  type PdfDraftAnchor,
+  type PdfDraftPage,
+  parsePdfDraftAnchor,
+  pdfDraftAnchor,
+  relocatePdfDraftAnchor,
+  samePdfDraftAnchor,
+} from './drafts.js';
 import { groupOverlaysByPage, pinPreview } from './overlays.js';
 import type {
   PdfBuildFailure,
@@ -444,6 +466,233 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     popCommentActions,
     popReplaceSection,
   );
+
+  // Comment drafts (KF D21): text typed in the box is never thrown away without asking. It is
+  // kept per selection in the view's saved state and by the host (`pdf.draftsChanged`), drawn
+  // as a pin at its place while its box is closed, and back in the box from the pin, the same
+  // selection made again, or after the view reloads.
+  const savedView = (transport.getState() ?? {}) as {
+    commentDrafts?: { scope?: string; drafts?: unknown };
+  };
+  let draftScope = savedView.commentDrafts?.scope;
+  let drafts: PdfCommentDraft[] = parseDrafts(savedView.commentDrafts?.drafts, parsePdfDraftAnchor);
+  /** Where the open box's text is kept: its selection when last typed in. */
+  let boxAnchor: PdfDraftAnchor | null = null;
+  /**
+   * Saves this view sent and has not heard back about. Their drafts carry the save's request ID
+   * (`saving`): the host forgets them once it records the comment, even if this view closes first.
+   */
+  const sentSaves = new Set<string>();
+  const discardPrompt = createDiscardPrompt();
+  popCommentActions.after(discardPrompt.element);
+  const boxShown = () => popover.style.display === 'flex';
+
+  function storeDrafts(): void {
+    const commentDrafts = { ...(draftScope ? { scope: draftScope } : {}), drafts };
+    transport.setState({ ...((transport.getState() as object | undefined) ?? {}), commentDrafts });
+    transport.postMessage({ type: 'pdf.draftsChanged', ...commentDrafts });
+  }
+
+  /** The open box's text kept as its selection's draft (an empty box keeps none). */
+  function keepBoxDraft(): void {
+    if (!pendingSelection || !boxShown()) return;
+    const anchor = pdfDraftAnchor(pendingSelection);
+    const todo = popTodo.value();
+    const others = boxAnchor ? dropDraft(drafts, boxAnchor, samePdfDraftAnchor) : drafts;
+    drafts = putDraft(
+      others,
+      {
+        anchor,
+        body: popTextarea.value,
+        ...(todo ? { todo } : {}),
+        updatedAt: Date.now(),
+        open: true,
+      },
+      samePdfDraftAnchor,
+    );
+    boxAnchor = anchor;
+    storeDrafts();
+  }
+  popTextarea.addEventListener('input', keepBoxDraft);
+  popTodo.onChange(() => keepBoxDraft());
+
+  /** A box opening on `anchor` holds that place's draft, or nothing: never another's text. */
+  function fillBoxFromDraft(anchor: PdfDraftAnchor): void {
+    const draft = findDraft(drafts, anchor, samePdfDraftAnchor);
+    boxAnchor = draft?.anchor ?? null;
+    popTextarea.value = draft?.body ?? '';
+    popTodo.set(Boolean(draft?.todo), draft?.todo?.type);
+    drafts = markOpenDraft(drafts, boxAnchor, samePdfDraftAnchor);
+    storeDrafts();
+  }
+
+  /** Discard: the box's text and its draft are thrown away, and the box closes. */
+  function discardBox(): void {
+    if (pendingSelection) {
+      drafts = dropDraft(drafts, pdfDraftAnchor(pendingSelection), samePdfDraftAnchor);
+    }
+    if (boxAnchor) drafts = dropDraft(drafts, boxAnchor, samePdfDraftAnchor);
+    boxAnchor = null;
+    popTextarea.value = '';
+    storeDrafts();
+    hidePopover();
+  }
+
+  /** Cancel or Escape: an empty box closes; typed text is not thrown away without asking. */
+  function cancelBox(): void {
+    if (discardPrompt.isOpen()) {
+      discardPrompt.close();
+      popTextarea.focus();
+    } else if (savingComment || !hasDraftText(popTextarea.value)) {
+      hidePopover();
+    } else {
+      discardPrompt.ask(discardBox, hidePopover, popTextarea);
+    }
+  }
+
+  /**
+   * The host answered a save: recorded, its draft goes (unless typed on since) and its box
+   * closes; failed, the draft stays as typed.
+   */
+  function settleDraftSave(requestId: string, saved: boolean): void {
+    sentSaves.delete(requestId);
+    if (saved && savingComment?.requestId === requestId) {
+      // The box was read-only while saving: its text is the comment just recorded.
+      popTextarea.value = '';
+      boxAnchor = null;
+    }
+    const next = settleSaving(drafts, requestId, saved);
+    if (next === drafts) return;
+    drafts = [...next];
+    storeDrafts();
+    renderPageOverlays();
+  }
+
+  /**
+   * The host's drafts for the PDF shown: added to the view's own, or another PDF's instead.
+   * Drafts sent with a save the host has recorded (`saved`) go, also those kept in the view's
+   * state from before a reload.
+   */
+  function takeHostDrafts(scope: string, stored: unknown, saved?: readonly string[]): void {
+    if (draftScope !== undefined && scope !== draftScope) {
+      if (pendingSelection) hidePopover();
+      drafts = [];
+    }
+    draftScope = scope;
+    drafts = forgetSaved(
+      mergeDrafts(drafts, parseDrafts(stored, parsePdfDraftAnchor), samePdfDraftAnchor),
+      saved,
+    );
+    storeDrafts();
+    renderPageOverlays();
+    reopenOpenDraft();
+  }
+
+  /** After a reload (or reopening the view), the box that was open opens again. */
+  function reopenOpenDraft(): void {
+    const open = drafts.find((draft) => draft.open);
+    const pState = open && renderedPages.get(open.anchor.page);
+    if (!open || !pState || boxShown()) return;
+    const first = pdfPtRectToViewportPx(open.anchor.rects[0]!, pState.scale);
+    const area = viewport.getBoundingClientRect();
+    const wrapTop = pState.wrapEl.getBoundingClientRect().top;
+    viewport.scrollTop += wrapTop + first.y - area.top - viewport.clientHeight / 3;
+    const wrapBox = pState.wrapEl.getBoundingClientRect();
+    showPopover(wrapBox.left + first.x, wrapBox.top + first.y + first.h, open.anchor);
+  }
+
+  /** A new build on screen: each draft placed again by its words (KF D21). */
+  function placeDraftsOnPages(): void {
+    if (renderedPages.size === 0) return;
+    const pages = new Map<number, PdfDraftPage>();
+    for (const [pageNo, p] of renderedPages) {
+      pages.set(pageNo, { items: p.textItems, width: p.pageWidthPt, height: p.pageHeightPt });
+    }
+    let moved = false;
+    drafts = drafts.map((draft) => {
+      const anchor = relocatePdfDraftAnchor(draft.anchor, pages);
+      if (anchor === draft.anchor) return draft;
+      moved = true;
+      if (boxAnchor === draft.anchor) boxAnchor = anchor;
+      return { ...draft, anchor };
+    });
+    if (pendingSelection && boxShown()) {
+      const current = pdfDraftAnchor(pendingSelection);
+      const placed = relocatePdfDraftAnchor(current, pages);
+      if (placed !== current) {
+        pendingSelection.page = placed.page;
+        pendingSelection.rects = placed.rects;
+        requestResolveForPending();
+      }
+    }
+    if (moved) storeDrafts();
+    renderPageOverlays();
+    reopenOpenDraft();
+  }
+
+  /** A draft whose comment this view sent and is on its way (it goes when the host has it). */
+  const beingSaved = (draft: PdfCommentDraft) =>
+    draft.saving !== undefined && sentSaves.has(draft.saving);
+
+  /** Drafts whose box is closed, as pins at their places: a click opens the box again. */
+  function drawDraftPins(pState: RenderedPageState): void {
+    for (const draft of drafts) {
+      if (draft.anchor.page !== pState.pageNumber || (draft.open && boxShown())) continue;
+      if (beingSaved(draft)) continue;
+      const first = draft.anchor.rects[0]!;
+      const at = pdfPtPointToViewportPx(draft.anchor.point ?? first, pState.scale);
+      const pin = document.createElement('button');
+      pin.type = 'button';
+      pin.className = 'ptx-pdf-draft-pin';
+      pin.textContent = '✎ Draft';
+      pin.title = `Unsent comment (click to go on): ${draftPreview(draft.body)}`;
+      pin.style.left = `${at.x}px`;
+      pin.style.top = `${at.y}px`;
+      for (const type of ['mousedown', 'mouseup', 'dblclick'] as const) {
+        pin.addEventListener(type, (ev) => ev.stopPropagation());
+      }
+      pin.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const box = pin.getBoundingClientRect();
+        showPopover(box.left, box.bottom, draft.anchor);
+      });
+      pState.overlayEl.appendChild(pin);
+    }
+  }
+
+  // Back from another app with a click on the page: the box with text is still open, and
+  // typing or pasting goes on in it.
+  let boxAtPress: PendingSelectionState | null = null;
+  viewport.addEventListener(
+    'mousedown',
+    () => {
+      boxAtPress = boxShown() ? pendingSelection : null;
+    },
+    true,
+  );
+  window.addEventListener('mouseup', () => {
+    const box = boxAtPress;
+    boxAtPress = null;
+    if (box && box === pendingSelection && boxShown() && window.getSelection()?.isCollapsed) {
+      popTextarea.focus({ preventScroll: true });
+    }
+  });
+
+  // Cmd/Ctrl+C right after selecting words (KF D20): the box took the focus, and with it the
+  // page's selection, so nothing is selected; the selected words are copied.
+  const copiesSelectedWords = () =>
+    popTextarea.selectionStart === popTextarea.selectionEnd &&
+    Boolean(pendingSelection?.selectedText);
+  popTextarea.addEventListener('beforecopy', (ev) => {
+    if (copiesSelectedWords()) ev.preventDefault();
+  });
+  popTextarea.addEventListener('copy', (ev) => {
+    if (!copiesSelectedWords() || !ev.clipboardData) return;
+    ev.clipboardData.setData('text/plain', pendingSelection!.selectedText!);
+    ev.preventDefault();
+  });
+  // Undo and redo keys in the box (and other text fields) act there, not on VS Code's editor.
+  keepEditHistoryInTextFields(shell);
 
   // PDF context menu (the native webview menu is replaced on pages)
   const contextMenu = document.createElement('div');
@@ -1012,8 +1261,16 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     });
   }
 
+  /** Close the box; what is typed in it stays as its selection's draft (KF D21). */
   function hidePopover(): void {
+    keepBoxDraft();
     popover.style.display = 'none';
+    discardPrompt.close();
+    if (boxAnchor || drafts.some((draft) => draft.open)) {
+      drafts = markOpenDraft(drafts, null, samePdfDraftAnchor);
+      boxAnchor = null;
+      storeDrafts();
+    }
     // A save still waiting goes on; this box is closed, so its answer only clears it.
     if (savingComment) setCommentSaving(null);
     popTextarea.value = '';
@@ -1049,13 +1306,15 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     sel: Omit<PendingSelectionState, 'requestId' | 'resolved'>,
   ): void {
     hideContextMenu();
-    // A box still saving another selection closes; its save goes on, and this box starts fresh.
-    if (savingComment) hidePopover();
+    // An open box closes first: its text stays as a draft (a pin at its place) and a save still
+    // waiting goes on. This box holds its own selection's draft, or nothing (KF D21).
+    if (pendingSelection) hidePopover();
     if (!sel.isPointSelection) lastSelection = { ...sel };
     pendingSelection = {
       ...sel,
       requestId: '',
     };
+    fillBoxFromDraft(pdfDraftAnchor(sel));
     popHeader.textContent = sel.isPointSelection
       ? `Point Comment (p.${sel.page})`
       : sel.isRegionSelection
@@ -1098,7 +1357,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     hidePopover();
   });
 
-  popCancel.addEventListener('click', hidePopover);
+  popCancel.addEventListener('click', cancelBox);
   popSubmit.addEventListener('click', () => {
     if (!pendingSelection || savingComment) return;
     const body = popTextarea.value.trim();
@@ -1106,6 +1365,11 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     if (popTodo.missingWords() || (!body && !todo?.type)) return;
     // The box stays, saying Saving…, until the host answers (`pdf.commentSaved`).
     const requestId = `comment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    keepBoxDraft();
+    // The draft goes to the host marked with the save before the save itself (KF D21).
+    drafts = markSaving(drafts, pdfDraftAnchor(pendingSelection), samePdfDraftAnchor, requestId);
+    sentSaves.add(requestId);
+    storeDrafts();
     setCommentSaving({ requestId });
     transport.postMessage({
       requestId,
@@ -1131,7 +1395,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       } else if (pendingContextTarget) {
         hideContextMenu();
       } else if (pendingSelection) {
-        hidePopover();
+        cancelBox();
       }
     }
   });
@@ -1286,6 +1550,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           pState.overlayEl.appendChild(outline);
         }
       }
+
+      drawDraftPins(pState);
 
       // 2. Persistent draft selection highlight + start/end handles while typing (text, region, or point)
       if (pendingSelection && pendingSelection.page === pState.pageNumber) {
@@ -1652,8 +1918,9 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         if (target?.closest('.ptx-pdf-handle') || target?.closest('.ptx-pdf-pin-box')) {
           return;
         }
-        // Hide any previous popover/draft highlight while user starts a new selection
-        if (pendingSelection) {
+        // A new selection starts: an empty or saving box closes; one with text stays until
+        // another box opens (its text is then kept as a draft, KF D21).
+        if (pendingSelection && (savingComment || !hasDraftText(popTextarea.value))) {
           hidePopover();
         }
         isPointerSelecting = true;
@@ -2040,6 +2307,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     preciseRectCache.clear();
     // Keep the reader's place whenever something was already on screen (P4).
     await renderPdfPages(Boolean(previousDoc));
+    placeDraftsOnPages();
     if (previousDoc) await previousDoc.destroy();
   }
 
@@ -2066,6 +2334,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     } else if (msg.type === 'pdf.buildFailure') {
       showBuildFailure(msg.failure);
     } else if (msg.type === 'pdf.commentSaved') {
+      settleDraftSave(msg.requestId, !msg.error);
       // The host recorded the box's comment (or could not): the box closes, or can save again.
       if (savingComment && savingComment.requestId === msg.requestId) {
         setCommentSaving(null);
@@ -2089,6 +2358,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         statusSpan.textContent =
           msg.status === 'building' ? 'Compiling...' : (msg.message ?? msg.status);
       }
+    } else if (msg.type === 'pdf.drafts') {
+      takeHostDrafts(msg.scope, msg.drafts, msg.saved);
     } else if (msg.type === 'pdf.selectionResolved') {
       if (pendingSelection && pendingSelection.requestId === msg.requestId) {
         pendingSelection.resolved = {

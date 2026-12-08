@@ -9,6 +9,7 @@ import type {
   RoundRecord,
   VerifyReport,
 } from '@palimtex/core';
+import type { CommentDraft } from '@palimtex/webview-doc';
 import type { BulkReviewAction } from '../bulk-review.js';
 
 export type { BulkReviewAction };
@@ -164,6 +165,7 @@ export interface SidebarCardRef {
 }
 
 export type SidebarHostToWebviewMessage =
+  | SidebarDraftsToWebviewMessage
   | { type: 'sidebar.snapshot'; snapshot: SidebarSnapshot }
   | { type: 'sidebar.error'; message: string }
   /** A request with an ID is done (or was a repeat, done before): its button can be used again. */
@@ -201,6 +203,7 @@ type RequestScope = { requestId?: string };
 
 export type SidebarWebviewToHostMessage =
   | { type: 'sidebar.ready' }
+  | SidebarDraftsToHostMessage
   | { type: 'sidebar.refresh'; searchQuery?: string }
   | ({ type: 'round.start'; name?: string } & RequestScope)
   | { type: 'round.complete'; roundId?: string }
@@ -259,3 +262,30 @@ export type SidebarWebviewToHostMessage =
     }
   | { type: 'jump.source'; relPath: string; offset?: number }
   | { type: 'history.search'; query: string };
+
+// Reply and edit drafts (KF D21): text typed in a card's reply, edit or Add Comment box and not
+// sent yet, kept per project and box. The host stores the list per project and gives it back
+// when the view starts or shows another project; it never reads the drafts.
+
+/** The box a draft was typed in: its kind and its card. */
+export interface SidebarDraftBox {
+  mode: 'reply' | 'edit' | 'promote';
+  /** `comment:<id>`, `revision:<id>` or `note:<id>`. */
+  card: string;
+  commentId: string;
+  pdfNote: boolean;
+}
+
+/** The drafts the host kept for the project whose list comes next. */
+export interface SidebarDraftsToWebviewMessage {
+  type: 'sidebar.drafts';
+  projectRoot: string;
+  drafts: CommentDraft<SidebarDraftBox>[];
+}
+
+/** The view's drafts for `projectRoot` changed (the whole list). */
+export interface SidebarDraftsToHostMessage {
+  type: 'sidebar.draftsChanged';
+  projectRoot: string;
+  drafts: CommentDraft<SidebarDraftBox>[];
+}

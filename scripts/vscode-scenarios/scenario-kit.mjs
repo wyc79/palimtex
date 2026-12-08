@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as vscode from 'vscode';
 import { hasProjectConfig, initProject, setProjectRoots } from '@palimtex/core';
-import { evaluateInTarget } from './devtools.mjs';
+import { callInTarget, evaluateInTarget } from './devtools.mjs';
 
 /** Temporary fixture copies, one per workspace folder, keyed by folder name (see run.mjs). */
 export const projects = JSON.parse(process.env.PALIMTEX_SCENARIO_PROJECTS ?? '{}');
@@ -243,6 +243,122 @@ export async function inWorkbench(fn, arg = null) {
     }
   }
   return undefined;
+}
+
+/**
+ * Send mouse and key events to VS Code's window as the operating system does for a person's
+ * mouse and keyboard (DevTools `Input` domain on the workbench page): a click focuses what is
+ * under it, inside a webview too, and a key goes to the focused element and through VS Code's
+ * keybindings as a real key press does. `calls` are `Input.*` calls, e.g. from `keyPress`.
+ */
+export async function inputInWindow(calls) {
+  const targets = await (await fetch(`http://127.0.0.1:${devtoolsPort}/json/list`)).json();
+  const target = targets.find((t) => t.type === 'page' && t.url.includes('workbench'));
+  check(target, 'VS Code window not found over DevTools');
+  return callInTarget(target.webSocketDebuggerUrl, calls);
+}
+
+/** Key codes of the letters and named keys `keyPress` sends. */
+const KEY_CODES = { Escape: 27, Enter: 13, Backspace: 8, End: 35, Home: 36, Tab: 9 };
+
+/**
+ * `Input` calls pressing `key` ('c', 'Escape') with modifiers held: `meta` (Cmd on macOS),
+ * `ctrl`, `shift`, `alt`. A letter's key code is its upper-case character code.
+ */
+export function keyPress(key, { meta = false, ctrl = false, shift = false, alt = false } = {}) {
+  const modifiers = (alt ? 1 : 0) | (ctrl ? 2 : 0) | (meta ? 4 : 0) | (shift ? 8 : 0);
+  const letter = key.length === 1;
+  const code = letter ? `Key${key.toUpperCase()}` : key;
+  const keyCode = letter ? key.toUpperCase().charCodeAt(0) : KEY_CODES[key];
+  const event = { modifiers, key, code, windowsVirtualKeyCode: keyCode };
+  return [
+    { method: 'Input.dispatchKeyEvent', params: { type: 'rawKeyDown', ...event } },
+    { method: 'Input.dispatchKeyEvent', params: { type: 'keyUp', ...event } },
+  ];
+}
+
+/** `Input` calls typing `text` one character at a time, as a keyboard does. */
+export function typeKeys(text) {
+  return [...text].flatMap((char) => [
+    {
+      method: 'Input.dispatchKeyEvent',
+      params: { type: 'keyDown', key: char, text: char, unmodifiedText: char },
+    },
+    { method: 'Input.dispatchKeyEvent', params: { type: 'keyUp', key: char } },
+  ]);
+}
+
+/** `Input` calls pressing the left mouse button at `from` and letting go at `to` (a click if same). */
+export function mouseDrag(from, to = from) {
+  const mouse = (type, { x, y }, extra = {}) => ({
+    method: 'Input.dispatchMouseEvent',
+    params: { type, x, y, button: 'left', clickCount: 1, ...extra },
+  });
+  const steps = [mouse('mouseMoved', from, { button: 'none' }), mouse('mousePressed', from)];
+  for (let i = 1; i <= 5; i += 1) {
+    const at = { x: from.x + ((to.x - from.x) * i) / 5, y: from.y + ((to.y - from.y) * i) / 5 };
+    steps.push(mouse('mouseMoved', at, { buttons: 1 }));
+  }
+  steps.push(mouse('mouseReleased', to));
+  return steps;
+}
+
+/**
+ * Where a point of webview `title` is in VS Code's window, for `inputInWindow`: `fn(document,
+ * arg)` runs in the webview's page (as in `inWebview`) and returns a point in that page, or null;
+ * undefined while the webview or the point is not there.
+ */
+export async function webviewPointInWindow(title, fn, arg = null) {
+  const targets = await (await fetch(`http://127.0.0.1:${devtoolsPort}/json/list`)).json();
+  const expression = `(() => {
+    const frame = document.getElementById('active-frame');
+    const doc = frame?.contentDocument;
+    if (!doc || doc.readyState === 'loading' || doc.title !== ${JSON.stringify(title)}) return null;
+    const point = (${fn.toString()})(doc, ${JSON.stringify(arg)});
+    if (!point) return null;
+    const box = frame.getBoundingClientRect();
+    return { x: box.left + point.x, y: box.top + point.y };
+  })()`;
+  for (const target of targets) {
+    if (target.type !== 'iframe' || !target.url.startsWith('vscode-webview://')) continue;
+    let inFrame;
+    try {
+      inFrame = await evaluateInTarget(target.webSocketDebuggerUrl, expression);
+    } catch {
+      continue; // The frame went away while it was asked.
+    }
+    if (!inFrame) continue;
+    // The webview's own frame in VS Code's window is the one loading this target's page.
+    const frameBox = await inWorkbench((doc, url) => {
+      const frame = [...doc.querySelectorAll('iframe')].find((f) => f.src === url);
+      const box = frame?.getBoundingClientRect();
+      return box ? { x: box.left, y: box.top } : null;
+    }, target.url);
+    if (!frameBox) continue;
+    return { x: frameBox.x + inFrame.x, y: frameBox.y + inFrame.y };
+  }
+  return undefined;
+}
+
+/**
+ * Click with the mouse, as a person does, at the point `fn(document, arg)` returns in webview
+ * `title` (see `webviewPointInWindow`), once it is there and has stopped moving (the editor area
+ * settles after a view opens). Returns the point clicked in VS Code's window.
+ */
+export async function clickInWebview(title, fn, arg = null) {
+  let last;
+  const at = await waitFor(
+    `a still point to click in ${title}`,
+    async () => {
+      const point = await webviewPointInWindow(title, fn, arg);
+      const still = point && last && point.x === last.x && point.y === last.y;
+      last = point;
+      return still ? point : undefined;
+    },
+    { interval: 200 },
+  );
+  await inputInWindow(mouseDrag(at));
+  return at;
 }
 
 /** Wait until webview `title` shows `text` in its page. */
