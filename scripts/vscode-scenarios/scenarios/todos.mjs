@@ -279,9 +279,12 @@ scenario(
     const pdfFile = await reviewCopyPdf(root);
     await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(pdfFile), PDF_VIEW);
     await waitFor('the PDF View tab', () => customEditorTab(PDF_VIEW, pdfFile));
+    // The click opens the Settings page in PDF View's group, which hides PDF View and drops its
+    // page, and the answer to the click can be lost with it: the Settings tab says it was clicked.
     await waitFor(
       'PalimTeX Settings… in the page menu, clicked',
       () =>
+        webviewPanelTab('palimtex.settings', 'basic-paper') ||
         inWebview('PalimTeX PDF View', (page) => {
           const wrap = page.querySelector('.ptx-pdf-page-wrap');
           if (!wrap || !wrap.querySelector('canvas')?.width) return false;
