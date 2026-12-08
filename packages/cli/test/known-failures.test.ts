@@ -2385,7 +2385,12 @@ describe('KF-D23 "Give agents the same view"', () => {
   type Rendered = EngineReport & {
     pdfPath: string;
     synctexPath?: string;
-    proposalScope?: { batchId?: string; revisionIds: string[]; draft?: boolean };
+    proposalScope?: {
+      batchId?: string;
+      revisionIds: string[];
+      draft?: boolean;
+      alreadyAppliedRevisionIds?: string[];
+    };
   };
 
   it('original: revisions propose --dry-run --render <out.pdf> builds the draft as PDF View would, writes its PDF and SyncTeX there, and changes nothing in the project', async () => {
@@ -2587,6 +2592,49 @@ describe('KF-D23 "Give agents the same view"', () => {
       engineSource: 'option',
     });
     expect(preview.render).toMatchObject({ ok: true, engine: 'lualatex', engineSource: 'option' });
+  });
+
+  it('v6: a suggestion of the batch already in the file is left out of its build and named; named alone, the build is refused with how to close it', async () => {
+    const dir = xelatexProject();
+    const both = data<{ batch: { batchId: string }; revisions: Array<{ revisionId: string }> }>(
+      cli(
+        dir,
+        'revisions',
+        'propose',
+        '--file',
+        proposalJson({
+          revisions: [
+            ...change(SPRING, 'The reading room opened on a wet April morning.').revisions,
+            ...change(WEEKEND, 'Weekend loans doubled over the summer.').revisions,
+          ],
+        }),
+      ),
+    );
+    const [april, doubled] = both.revisions.map((r) => r.revisionId);
+    // The author types the second change in by hand; the next listing finds it in the file.
+    edit(dir, SECTION, (t) => t.replace(WEEKEND, 'Weekend loans doubled over the summer.'));
+    const listed = data<{ revisions: Array<{ revisionId: string; status: string }> }>(
+      cli(dir, 'revisions', 'list'),
+    ).revisions;
+    expect(listed.find((r) => r.revisionId === doubled)?.status).toBe('already_applied');
+
+    const scoped = data<Rendered>(
+      await cliBuild(dir, 'render', '--mode', 'proposed', '--batch', both.batch.batchId),
+    );
+    expect(scoped.proposalScope).toEqual({
+      batchId: both.batch.batchId,
+      revisionIds: [april],
+      alreadyAppliedRevisionIds: [doubled],
+    });
+    const words = pdfWords(scoped.pdfPath);
+    expect(words).toContain('opened on a wet April morning');
+    // In once, as typed: the build did not put it in again.
+    expect(words.split('doubled over the summer')).toHaveLength(2);
+
+    const alone = cli(dir, 'render', '--mode', 'redline', '--revisions', doubled!);
+    expect(alone.status).not.toBe(0);
+    expect(alone.json.error?.code).toBe('NO_PENDING_SUGGESTIONS');
+    expect(alone.json.error?.message).toContain(`${doubled} is already in the file`);
   });
 });
 

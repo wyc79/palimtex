@@ -61,6 +61,8 @@ import {
   detectRevisionConflicts,
   findAddedInvisibleCharacters,
   getDependencyGroup,
+  isAlreadyApplied,
+  isProposedRevision,
 } from '../revisions/index.js';
 import { tokenizeInline } from '../source/inline.js';
 import { partition } from '../source/partition.js';
@@ -331,7 +333,13 @@ export interface RenderPdfResult extends Partial<BuildEngineReport> {
   /** A Redline against an earlier version: its copy in the render folder (`<base>_redline_vs_<label>.pdf`). */
   renderedCopyPath?: string;
   /** A build of some suggestions only (`revisionScope`, `draftRevisions`): which; never recorded. */
-  proposalScope?: { batchId?: string; revisionIds: string[]; draft?: boolean };
+  proposalScope?: {
+    batchId?: string;
+    revisionIds: string[];
+    draft?: boolean;
+    /** Suggestions in the scope whose change is already in the file: left out (KF D25). */
+    alreadyAppliedRevisionIds?: string[];
+  };
 }
 
 const IMAGE_EXTS = ['', '.png', '.pdf', '.jpg', '.jpeg', '.eps'];
@@ -343,15 +351,21 @@ function collectScopedRevisions(
   return [...collectRecordedRevisions(state, opts), ...(opts.draftRevisions ?? [])];
 }
 
+/**
+ * The recorded suggestions a round, batch or named suggestions (each with its dependencies) bring
+ * in, kept by `keep`: by default those in the Proposed text (pending), so never one already in
+ * the file, conflicting or decided.
+ */
 function collectRecordedRevisions(
   state: ReturnType<typeof projectState>,
   opts: VerifyOptions,
+  keep: (rev: Revision) => boolean = isProposedRevision,
 ): Revision[] {
   const map = new Map<string, Revision>();
   if (opts.revisionIds && opts.revisionIds.length > 0) {
     for (const id of opts.revisionIds) {
       for (const rev of getDependencyGroup(state, id)) {
-        if (rev.status === 'pending' && !map.has(rev.revisionId)) {
+        if (keep(rev) && !map.has(rev.revisionId)) {
           map.set(rev.revisionId, rev);
         }
       }
@@ -363,7 +377,7 @@ function collectRecordedRevisions(
     if (batch) {
       for (const revId of batch.revisionIds) {
         const rev = state.revisions.get(revId);
-        if (rev && rev.status === 'pending') {
+        if (rev && keep(rev)) {
           map.set(rev.revisionId, rev);
         }
       }
@@ -372,7 +386,7 @@ function collectRecordedRevisions(
   }
   if (opts.roundId) {
     for (const rev of state.revisions.values()) {
-      if (rev.roundId === opts.roundId && rev.status === 'pending') {
+      if (rev.roundId === opts.roundId && keep(rev)) {
         map.set(rev.revisionId, rev);
       }
     }
@@ -1683,9 +1697,10 @@ function engineInput(
 
 /**
  * The suggestions a scoped build applies (`revisionScope`: a batch's or the named ones with what
- * they depend on, pending only; `draftRevisions`: unrecorded ones), or undefined for an ordinary
- * build. Refused for the Original, a stored version or a Redline against an earlier version, and
- * when the scope names no pending suggestion.
+ * they depend on, those in the Proposed text only, never one already in the file;
+ * `draftRevisions`: unrecorded ones), or undefined for an ordinary build. Refused for the
+ * Original, a stored version or a Redline against an earlier version, and when the scope names no
+ * pending suggestion.
  */
 function scopedProposal(
   projectRoot: string,
@@ -1710,23 +1725,31 @@ function scopedProposal(
       throw new ReviewError('REVISION_NOT_FOUND', `Suggestion not found: ${id}`);
     }
   }
-  // A batch and named suggestions together build both (each named one with its dependencies).
-  const recorded = new Map<string, Revision>();
-  if (scope?.batchId) {
-    for (const rev of collectRecordedRevisions(state, { batchId: scope.batchId })) {
-      recorded.set(rev.revisionId, rev);
+  // A batch and named suggestions together build both (each named one with its dependencies),
+  // the ones in the Proposed text only: one whose change is already in the file is left out.
+  const inScope = (keep: (rev: Revision) => boolean) => {
+    const found = new Map<string, Revision>();
+    if (scope?.batchId) {
+      for (const rev of collectRecordedRevisions(state, { batchId: scope.batchId }, keep)) {
+        found.set(rev.revisionId, rev);
+      }
     }
-  }
-  if (scope?.revisionIds?.length) {
-    for (const rev of collectRecordedRevisions(state, { revisionIds: scope.revisionIds })) {
-      recorded.set(rev.revisionId, rev);
+    if (scope?.revisionIds?.length) {
+      for (const rev of collectRecordedRevisions(state, { revisionIds: scope.revisionIds }, keep)) {
+        found.set(rev.revisionId, rev);
+      }
     }
-  }
-  const revisions = [...recorded.values(), ...(opts.draftRevisions ?? [])];
+    return [...found.values()];
+  };
+  const revisions = [...inScope(isProposedRevision), ...(opts.draftRevisions ?? [])];
+  const applied = inScope(isAlreadyApplied).map((rev) => rev.revisionId);
   if (revisions.length === 0) {
+    const close = applied.length
+      ? ` ${applied.join(', ')} ${applied.length === 1 ? 'is' : 'are'} already in the file: close ${applied.length === 1 ? 'it' : 'them'} with palimtex revisions close.`
+      : '';
     throw new ReviewError(
       'NO_PENDING_SUGGESTIONS',
-      `${scope?.batchId ?? scope?.revisionIds?.join(', ') ?? 'The draft'} has no pending suggestion to build.`,
+      `${scope?.batchId ?? scope?.revisionIds?.join(', ') ?? 'The draft'} has no pending suggestion to build.${close}`,
     );
   }
   return {
@@ -1735,6 +1758,7 @@ function scopedProposal(
       ...(scope?.batchId ? { batchId: scope.batchId } : {}),
       revisionIds: revisions.map((revision) => revision.revisionId),
       ...(opts.draftRevisions ? { draft: true } : {}),
+      ...(applied.length ? { alreadyAppliedRevisionIds: applied } : {}),
     },
   };
 }
