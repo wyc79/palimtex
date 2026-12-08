@@ -17,6 +17,7 @@ import {
   initProject,
   publishPdfBuild,
   recordPdfCommentDocuments,
+  replyComment,
   sha256,
   transact,
 } from '@palimtex/core';
@@ -2089,5 +2090,239 @@ describe('KF-D28 "an agent\'s follow-up question inside the person\'s delete com
     const first = comment(dir, SENTENCE, 'Delete this sentence.', '--author', 'author');
     const again = comment(dir, 'the slowest station', 'delete this  sentence.', ...agent());
     expect(pairs(dir)).toEqual([['duplicate_comments', first, again]]);
+  });
+});
+
+describe('KF-D29 "comments list --open printed 42 KB for 12 comments … revisions propose records the actor as agent"', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const APPROACH = 'src/sections/approach.tex';
+  const INTRO = 'src/sections/introduction.tex';
+  const AGENT = ['--author', 'review-agent', '--actor-kind', 'agent'];
+  type Brief = {
+    id: string;
+    status: string;
+    author: string;
+    file?: string;
+    line?: number;
+    page?: number;
+    quote?: string;
+    nearbyText?: string;
+    body: string;
+    replies: Array<{ author: string; body: string }>;
+  };
+
+  /** A box comment on a PDF exported outside PalimTeX: a page, no source file. */
+  function pdfOnlyComment(dir: string, body: string) {
+    const pdfPath = path.join(dir, 'exports', 'handout.pdf');
+    fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
+    if (!fs.existsSync(pdfPath)) {
+      fs.writeFileSync(pdfPath, '%PDF-1.4\n% exported elsewhere\ntrailer\n<<>>\n%%EOF\n');
+    }
+    const { anchor } = anchorPdfSelectionToSource({
+      projectRoot: dir,
+      pdfPath,
+      page: 3,
+      rects: [{ x: 180, y: 240, w: 40, h: 20 }],
+      pdfBuildHash: sha256(fs.readFileSync(pdfPath)),
+      nearbyText: 'Table 1. Timing settings.',
+    });
+    return createComment(
+      dir,
+      { kind: 'human', name: 'author' },
+      { body, anchor: { kind: 'prebuilt', anchor: { ...anchor, anchorId: 'ANC-PENDING' } } },
+    ).commentId;
+  }
+  function add(dir: string, file: string, quote: string, body: string, ...who: string[]) {
+    return data<{ commentId: string }>(
+      cli(dir, 'comments', 'add', '--file', file, '--quote', quote, '--body', body, ...who),
+    ).commentId;
+  }
+  /**
+   * Twelve open comments, as in the report: on the text, on a PDF, with replies (made in
+   * process, as the views make them; the listing is what runs through the CLI).
+   */
+  function twelveComments(dir: string): string[] {
+    const person = { kind: 'human' as const, name: 'human' };
+    const onText = (file: string, quote: string, body: string) => {
+      const from = fs.readFileSync(path.join(dir, file), 'utf8').indexOf(quote);
+      return createComment(dir, person, {
+        body,
+        anchor: { relPath: file, from, to: from + quote.length },
+      }).commentId;
+    };
+    const ids = [
+      onText(INTRO, 'balance work across stations', 'Which stations?'),
+      onText(INTRO, 'three station layouts', 'Name the layouts here.'),
+      onText(INTRO, 'describes how they were timed', 'Too vague.'),
+      onText(APPROACH, 'over one week of regular shifts', 'Why only one week?'),
+      onText(APPROACH, 'Supplementary Table S1', 'Check the table number.'),
+      onText(APPROACH, 'Timing setup.', 'Longer caption, please.'),
+      onText(FINDINGS, 'shortened the slowest station', 'By how much?'),
+      onText(FINDINGS, 'Error rates by shift', 'Which shifts?'),
+      onText(FINDINGS, 'Supplementary Figure S2', 'Is this the right figure?'),
+      pdfOnlyComment(dir, 'This table is hard to read.'),
+      pdfOnlyComment(dir, 'Units are missing.'),
+      pdfOnlyComment(dir, 'Move this to the supplement.'),
+    ];
+    for (const id of ids.slice(0, 4)) {
+      replyComment(dir, { kind: 'agent', name: 'review-agent' }, id, `Looking into ${id}.`);
+    }
+    return ids;
+  }
+  const printed = (dir: string, ...args: string[]) => {
+    const res = spawnSync(process.execPath, [CLI_BIN, '--project', dir, ...args], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    });
+    expect(res.status, res.stderr).toBe(0);
+    return res.stdout;
+  };
+
+  it('original: --brief lists 12 open comments in a fraction of the size, with every listed field', () => {
+    const dir = project({ init: true });
+    const ids = twelveComments(dir);
+    const full = printed(dir, 'comments', 'list', '--open');
+    const brief = printed(dir, 'comments', 'list', '--open', '--brief');
+    const listed = (JSON.parse(brief) as { data: { comments: Brief[] } }).data.comments;
+    expect(listed.map((c) => c.id)).toEqual(ids);
+    // The full listing repeats each anchor three times (14 853 bytes against 2 214 when measured).
+    expect(brief.length).toBeLessThan(full.length / 4);
+    for (const c of listed) {
+      expect(Object.keys(c)).toEqual(
+        expect.arrayContaining(['id', 'status', 'author', 'body', 'replies']),
+      );
+      expect(c.file ?? c.page).toBeDefined();
+      expect(c.quote ?? c.nearbyText).toBeDefined();
+    }
+    expect(brief).not.toContain('historical');
+    expect(brief).not.toContain('"current"');
+    expect(listed[6]).toEqual({
+      id: ids[6],
+      status: 'open',
+      author: 'human',
+      file: FINDINGS,
+      line: 2,
+      quote: 'shortened the slowest station',
+      body: 'By how much?',
+      replies: [],
+    });
+  });
+
+  it('v1: a reply is shown with its author and text', () => {
+    const dir = project({ init: true });
+    const id = add(dir, APPROACH, 'one week', 'Why only one week?', '--author', 'author');
+    data(cli(dir, 'comments', 'reply', id, '--body', 'The second week was a holiday.', ...AGENT));
+    const [listed] = data<{ comments: Brief[] }>(
+      cli(dir, 'comments', 'list', '--open', '--brief'),
+    ).comments;
+    expect(listed).toMatchObject({
+      id,
+      author: 'author',
+      replies: [{ author: 'review-agent', body: 'The second week was a holiday.' }],
+    });
+  });
+
+  it('v2: a PDF-only comment has its page and no file', () => {
+    const dir = project({ init: true });
+    const id = pdfOnlyComment(dir, 'Units are missing.');
+    const [listed] = data<{ comments: Brief[] }>(
+      cli(dir, 'comments', 'list', '--open', '--brief'),
+    ).comments;
+    expect(listed).toEqual({
+      id,
+      status: 'open',
+      author: 'author',
+      page: 3,
+      nearbyText: 'Table 1. Timing settings.',
+      body: 'Units are missing.',
+      replies: [],
+    });
+  });
+
+  it('v2b: todos list takes --brief too', () => {
+    const dir = project({ init: true });
+    const text = fs.readFileSync(path.join(dir, APPROACH), 'utf8');
+    const at = text.indexOf('one week');
+    const todo = createComment(
+      dir,
+      { kind: 'human', name: 'author' },
+      {
+        body: 'Check the dates.',
+        annotationKind: 'todo',
+        todoType: 'verify',
+        anchor: { relPath: APPROACH, from: at, to: at + 'one week'.length },
+      },
+    );
+    const listed = data<{ todos: Array<Brief & { done: boolean; type: string }> }>(
+      cli(dir, 'todos', 'list', '--brief'),
+    ).todos;
+    expect(listed).toEqual([
+      expect.objectContaining({ id: todo.commentId, done: false, type: 'Verify', file: APPROACH }),
+    ]);
+    expect(JSON.stringify(listed)).not.toContain('historical');
+  });
+
+  /** Propose one op as an agent would, with these extra flags. */
+  function propose(dir: string, json: Record<string, unknown>, ...flags: string[]) {
+    const file = path.join(dir, 'proposal.json');
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        ...json,
+        revisions: [
+          {
+            explanation: 'Two weeks',
+            sourceOps: [
+              { relPath: APPROACH, expectedOriginal: 'one week', replacement: 'two weeks' },
+            ],
+          },
+        ],
+      }),
+    );
+    return data<{ batch: { batchId: string; provenance: { author: string; agentName?: string } } }>(
+      cli(dir, 'revisions', 'propose', '--file', file, ...flags),
+    );
+  }
+  const proposedBy = (dir: string) => {
+    const { events } = readEventsOf(dir);
+    return events.filter((e) => e.type === 'revision.proposed').map((e) => e.actor);
+  };
+  function readEventsOf(dir: string) {
+    const lines = fs
+      .readFileSync(path.join(dir, 'palimtex', 'history', 'events.jsonl'), 'utf8')
+      .split('\n')
+      .filter(Boolean);
+    return { events: lines.map((l) => JSON.parse(l) as { type: string; actor: unknown }) };
+  }
+
+  it('v3: the author named in the proposal JSON is recorded as the agent', () => {
+    const dir = project({ init: true });
+    const res = propose(dir, { author: 'review-agent' });
+    expect(res.batch.provenance).toMatchObject({
+      author: 'review-agent',
+      agentName: 'review-agent',
+    });
+    expect(proposedBy(dir)).toEqual([{ kind: 'agent', name: 'review-agent' }]);
+  });
+
+  it('v4: --author names the agent; without any, it is still "agent"', () => {
+    const dir = project({ init: true });
+    propose(dir, {}, '--author', 'review-agent');
+    expect(proposedBy(dir)).toEqual([{ kind: 'agent', name: 'review-agent' }]);
+    const other = project({ init: true });
+    propose(other, {});
+    expect(proposedBy(other)).toEqual([{ kind: 'agent', name: 'agent' }]);
+  });
+
+  it('v5: the flag beats the JSON, and --dry-run reports the same author', () => {
+    const dir = project({ init: true });
+    const file = path.join(dir, 'proposal.json');
+    const res = propose(dir, { author: 'json-agent' }, '--author', 'flag-agent');
+    expect(res.batch.provenance.author).toBe('flag-agent');
+    expect(proposedBy(dir)).toEqual([{ kind: 'agent', name: 'flag-agent' }]);
+    const dry = data<{ revisions: Array<{ batchId: string }>; author?: string }>(
+      cli(dir, 'revisions', 'propose', '--file', file, '--dry-run', '--author', 'flag-agent'),
+    );
+    expect(dry.author).toBe('flag-agent');
   });
 });

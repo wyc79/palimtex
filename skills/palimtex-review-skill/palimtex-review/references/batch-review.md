@@ -2,7 +2,7 @@
 
 ## Step 1: Audit All Open Comments Together
 Before generating revisions:
-1. Run `palimtex comments list --open` to read all active comments together rather than in isolation.
+1. Run `palimtex comments list --open --brief` to read all active comments together rather than in isolation (each anchor once; `comments get <id>` for one comment's full location).
 2. Check for:
    - **Contradictions:** e.g. `C001` asks to move content/detail to an appendix while `C002` asks to expand it in Section 3. Do NOT silently pick one side. Record replies on both (`palimtex comments reply C001 --body "Conflicts with C002..." --needs-clarification --actor-kind agent --author <agent>`) and highlight any disputed passage directly.
    - **Duplicates:** Propose one shared revision linked to both comment IDs instead of duplicate patches.

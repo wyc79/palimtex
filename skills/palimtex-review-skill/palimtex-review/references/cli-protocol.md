@@ -21,6 +21,7 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
   - **Which round:** a comment, proposal or capture that names no round joins `activeRoundId`, the round started most recently, while it is still active. Once that round is completed it joins none (`roundId` absent), even when older rounds are still active. `revisions propose` returns `round`: `{ roundId, name, status, startedAt, chosenBy: "named" | "active" }`, or `null` for none.
 - **Comments (Read + Agent-Anchored Commenting):**
   - `palimtex comments list --open` (filter PDF comments with `--pdf <path> [--page <n>]`)
+  - `palimtex comments list --open --brief`: one short entry per comment, each anchor once: `id`, `status`, `author`, `file` and `line` (source comments), `page` (PDF comments; a PDF-only one has no `file`), `quote` (or `nearbyText` for a box with no text), `body`, `replies` (`author`, `body`). Use it to read the batch; `comments get <id>` gives one comment's full `location`. `todos list --brief` gives the same entries with `done` and `type`.
   - `palimtex comments get <commentId>`
   - Every listed or fetched comment carries a computed `location`: `reliability` (`exact`, `mapped`, `rebased`, `ambiguous`, `pdf_only`, `orphaned`, `deleted`), `confidence` (of the source mapping), `source` (`relPath`, `from`, `to`, `quote`) when mapped, and `pdf` (`relPath` of the commented PDF, `document` = the root `.tex` of the document whose PDF it is, such as the main text or the supplement, `page`, `kind` = `text`/`region`/`point`, `quote`, `nearbyText` such as a figure's legend, `buildId`, `buildAssociation` = `exact`/`hash_unique`/`untracked`/`legacy_unknown`, `rects`). Use `location.pdf.relPath` to open the right PDF and `location.pdf.document` to know which document the comment is about; `untracked` means a PDF PalimTeX did not build. Older PDF comments get `document` (and `relPath` when the PDF is found) once PDF View works them out; one without `document` was made on a PDF no longer known to be either document's.
   - `palimtex comments add --file <relPath> --quote "<unique quote>" --body "..." --author <agent> --actor-kind agent [--suggest-todo verify|evidence|write]`
@@ -78,11 +79,13 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
   - Text found more than once: `AMBIGUOUS_TARGET` names each match's line and offset (`line 2 (from 75), line 3 (from 152)`); add `contextPrefix` or `contextSuffix` to pick one, or give `from`/`to`. Not found: `TARGET_NOT_FOUND`.
   - An insertion: `"expectedOriginal": ""` with `contextPrefix` (the text just before the insertion point) and/or `contextSuffix` (just after), together found once; or `from` = `to`. Without either: `INSERTION_NEEDS_PLACE`. A file that does not exist yet is created by an insertion with no context.
   - **Dry run:** `palimtex revisions propose --file <proposal.json> --dry-run [--compile [--root <tex>]]` (the same as `revisions validate`) runs every check `propose` runs and returns what would be recorded, recording nothing (no events, no IDs, no files left in the project): `recorded: false`, `round`, `revisions` named `draft-1`, `draft-2`, … with each op's resolved `from`, `to`, `line` (1-based), `contextPrefix` and `contextSuffix`, `conflicts` (overlaps with pending suggestions, e.g. `revisionIds: ["REV-004", "draft-1"]`) and `warnings` (invisible characters). `--compile` adds `verify`, the report `palimtex verify --compile` gives for the files with the draft applied, compiled in a scratch build folder removed afterwards (in the system temp folder for a cloud-synced project), each document unless `--root` names one: `verify.summary.shadowCompile.latexErrors` lists the first LaTeX errors with their `l.<n>` lines.
+  - **Who it is recorded as:** the agent named by `--author <agent>`, else the file's `"author"` field (older files: `"agentName"`), else `agent`. A flag beats the file, as `--batch-name` and `--round` do; `--agent` is the older name of `--author`. Use the name you give `comments add --author`. The dry run returns it as `author`.
   - The result of a real proposal is `{ batch, revisions, round }`.
   ```json
   {
     "batchName": "Address C001 & nearby consistency",
     "roundId": "R002",
+    "author": "claude-code",
     "instruction": "...",
     "revisions": [
       {

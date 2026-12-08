@@ -27,7 +27,7 @@ For always-on repository rules inside a manuscript repo, copy [palimtex-review/a
 ```zsh
 palimtex status
 palimtex round list
-palimtex comments list --open
+palimtex comments list --open --brief
 palimtex history search "ablation"
 palimtex comments add --file sections/results.tex --quote "improved accuracy by 3.1%" \
   --body "Introduction reports +2.8% on the same split; confirm final figure?" \

@@ -1698,6 +1698,8 @@ export interface ProposalPreview {
   revisionCount: number;
   /** The round it would join, and why; null: none. */
   round: ProposalRound | null;
+  /** Who it would be recorded as (the actor's name, KF D29). */
+  author: string;
   /** The revisions as they would be recorded, named `draft-1`, `draft-2`, … (batch `draft`). */
   revisions: DraftRevision[];
   /** Overlaps of the draft with active suggestions or with itself. */
@@ -1744,6 +1746,7 @@ export function validateProposalInputs(
     recorded: false,
     revisionCount: revisions.length,
     round: proposalRound(state, input.roundId),
+    author: actor.name,
     revisions,
     conflicts: detectRevisionConflicts([...state.revisions.values(), ...revisions]).filter(
       (conflict) => conflict.revisionIds.some((id) => drafts.has(id)),

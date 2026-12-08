@@ -149,6 +149,8 @@ class CliError extends Error {
 interface ProposalFileJson {
   batchName?: string;
   roundId?: string;
+  /** The agent the proposal is recorded as (`--author` beats it); `agentName` is its older name. */
+  author?: string;
   agentName?: string;
   instruction?: string;
   revisions: Array<{
@@ -166,7 +168,8 @@ interface ProposalFileJson {
 
 interface ProposalCommandOptions {
   file: string;
-  agent: string;
+  author?: string;
+  agent?: string;
   batchName?: string;
   round?: string;
   compile: boolean;
@@ -188,6 +191,8 @@ Optional:
 An insertion: expectedOriginal "" with contextPrefix and/or contextSuffix found together
 once (or from = to). Text found more than once is refused with each match's line.
 The result names the round the batch joined (round: null when none).
+The proposal is recorded as the agent named by --author, else the file's "author"
+field, else "agent".
 `;
 
 /** Commander collector for repeatable options. */
@@ -215,6 +220,27 @@ function withLocation(c: Comment) {
     ...c,
     ...(suggestedTodoType ? { suggestedTodoType } : {}),
     location: describeAnchorLocation(c.anchor),
+  };
+}
+
+/**
+ * A comment as `--brief` lists it (KF D29): who wrote it, where (file and line, page), the
+ * words it is on, its text and replies, and its status; each anchor once, as words.
+ */
+function briefComment(root: string, c: Comment) {
+  const { source, pdf } = describeAnchorLocation(c.anchor);
+  const text = source?.from !== undefined ? readProjectText(root, source.relPath) : undefined;
+  const quote = source?.quote ?? pdf?.quote;
+  return {
+    id: c.commentId,
+    status: c.status,
+    author: c.author.name,
+    ...(source ? { file: source.relPath } : {}),
+    ...(text !== undefined ? { line: offsetToLineCol(text, source!.from!).line + 1 } : {}),
+    ...(pdf ? { page: pdf.page } : {}),
+    ...(quote ? { quote } : pdf?.nearbyText ? { nearbyText: pdf.nearbyText } : {}),
+    body: c.body,
+    replies: c.replies.map((reply) => ({ author: reply.actor.name, body: reply.body })),
   };
 }
 
@@ -252,8 +278,8 @@ function findUniqueSubstringOffset(haystack: string, needle: string, relPath: st
 function normalizeProposalFile(
   root: string,
   filePath: string,
-  cliOpts: { batchName?: string; roundId?: string; agent?: string },
-): ProposeRevisionsInput {
+  cliOpts: { batchName?: string; roundId?: string; author?: string; agent?: string },
+): ProposeRevisionsInput & { agentName: string } {
   const absFile = path.resolve(filePath);
   if (!fs.existsSync(absFile)) {
     throw new CliError('PROPOSAL_FILE_NOT_FOUND', `Proposal file not found: ${filePath}`);
@@ -293,7 +319,11 @@ function normalizeProposalFile(
     batchName: cliOpts.batchName ?? parsed.batchName,
     roundId: cliOpts.roundId ?? parsed.roundId,
     origin: 'agent_structured',
-    agentName: cliOpts.agent ?? parsed.agentName,
+    // Who it is recorded as (KF D29): a flag beats the file, as --batch-name and --round do.
+    agentName:
+      [cliOpts.author, cliOpts.agent, parsed.author, parsed.agentName]
+        .map((name) => (typeof name === 'string' ? name.trim() : ''))
+        .find(Boolean) ?? 'agent',
     instruction: parsed.instruction,
     revisions,
   };
@@ -652,6 +682,10 @@ export function createProgram(): Command {
     .option('--file <path>', 'Filter by project-relative file path')
     .option('--pdf <path>', 'Filter PDF comments by the PDF they were made on')
     .option('--page <n>', 'Filter PDF comments by page number')
+    .option(
+      '--brief',
+      'Short entries for agents: id, status, author, file and line, page, quote, body, replies',
+    )
     .action(
       (opts: {
         open?: boolean;
@@ -661,6 +695,7 @@ export function createProgram(): Command {
         file?: string;
         pdf?: string;
         page?: string;
+        brief?: boolean;
       }) =>
         runAction(() => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
@@ -688,6 +723,7 @@ export function createProgram(): Command {
             const page = Number(opts.page);
             located = located.filter((c) => c.location.pdf?.page === page);
           }
+          if (opts.brief) return { comments: located.map((c) => briefComment(root, c)) };
           return { comments: located };
         }),
     );
@@ -868,7 +904,8 @@ export function createProgram(): Command {
     .option('--open', 'Only open to-dos')
     .option('--done', 'Only done to-dos')
     .option('--pdf <file>', "Only the to-dos of this PDF's document, plus to-dos saved in the PDF")
-    .action((opts: { open?: boolean; done?: boolean; pdf?: string }) =>
+    .option('--brief', 'Short entries, as comments list --brief, with done and type')
+    .action((opts: { open?: boolean; done?: boolean; pdf?: string; brief?: boolean }) =>
       runAsyncAction(async () => {
         const projectOpt = program.opts().project as string | undefined;
         const root = findProjectRoot(path.resolve(projectOpt ?? process.cwd()));
@@ -896,11 +933,11 @@ export function createProgram(): Command {
           }
         }
         const listed = todos
-          .map((c) => ({
-            ...withLocation(c),
-            done: isDoneTodo(c),
-            typeLabel: todoTypeLabel(c.todoType),
-          }))
+          .map((c) =>
+            opts.brief && root
+              ? { ...briefComment(root, c), done: isDoneTodo(c), type: todoTypeLabel(c.todoType) }
+              : { ...withLocation(c), done: isDoneTodo(c), typeLabel: todoTypeLabel(c.todoType) },
+          )
           .filter((t) => wanted(t.done));
         // To-dos saved inside the PDF (reader mode); a PDF that cannot be read has none.
         let pdfTodos: NativePdfNote[] = [];
@@ -986,9 +1023,10 @@ export function createProgram(): Command {
     const input = normalizeProposalFile(root, opts.file, {
       batchName: opts.batchName,
       roundId: opts.round,
+      author: opts.author,
       agent: opts.agent,
     });
-    const preview = validateProposalInputs(root, { kind: 'agent', name: opts.agent }, input);
+    const preview = validateProposalInputs(root, { kind: 'agent', name: input.agentName }, input);
     if (!opts.compile) return preview;
     // Compiled as verify --compile compiles: in its scratch build folder, removed afterwards.
     const verify = verifyProject(root, {
@@ -1001,7 +1039,11 @@ export function createProgram(): Command {
   const proposalOptions = (command: Command): Command =>
     command
       .requiredOption('--file <proposal.json>', 'Path to proposal JSON file')
-      .option('--agent <name>', 'Agent name', 'agent')
+      .option(
+        '--author <name>',
+        'The agent it is recorded as, as comments add --author (beats the file\'s "author"; default: the file\'s, else "agent")',
+      )
+      .option('--agent <name>', 'Older name for --author')
       .option('--batch-name <name>', 'Override batch name')
       .option('--round <id>', 'Target round ID (default: the active round, see status)')
       .option(
@@ -1049,9 +1091,10 @@ export function createProgram(): Command {
       const input = normalizeProposalFile(root, opts.file, {
         batchName: opts.batchName,
         roundId: opts.round,
+        author: opts.author,
         agent: opts.agent,
       });
-      return proposeRevisions(root, { kind: 'agent', name: opts.agent }, input);
+      return proposeRevisions(root, { kind: 'agent', name: input.agentName }, input);
     }),
   );
 
