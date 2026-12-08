@@ -81,22 +81,31 @@ export function check(condition, detail) {
  */
 export async function waitFor(what, probe, { timeout = 15000, interval = 50 } = {}) {
   const deadline = Date.now() + timeout;
+  const step = { what, since: Date.now() };
+  waiting.push(step);
   let lastError;
-  for (;;) {
-    try {
-      const value = await probe();
-      if (value) return value;
-    } catch (error) {
-      lastError = error;
+  try {
+    for (;;) {
+      try {
+        const value = await probe();
+        if (value) return value;
+      } catch (error) {
+        lastError = error;
+      }
+      if (Date.now() > deadline) {
+        throw new Error(
+          `timed out after ${timeout} ms waiting for ${what}${lastError ? ` (${lastError.message})` : ''}`,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, interval));
     }
-    if (Date.now() > deadline) {
-      throw new Error(
-        `timed out after ${timeout} ms waiting for ${what}${lastError ? ` (${lastError.message})` : ''}`,
-      );
-    }
-    await new Promise((resolve) => setTimeout(resolve, interval));
+  } finally {
+    waiting.splice(waiting.indexOf(step), 1);
   }
 }
+
+/** The `waitFor` steps in progress, so a scenario that runs out of time says where it was. */
+const waiting = [];
 
 /** The PalimTeX extension as VS Code loaded it from the development path. */
 export function palimtexExtension() {
@@ -375,9 +384,40 @@ function withTimeout(promise, ms, name) {
   return Promise.race([
     promise,
     new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${name}: did not finish within ${ms} ms`)), ms);
+      timer = setTimeout(async () => {
+        // Say where it was: the steps it was waiting on and the webview pages open then.
+        const steps = waiting.map(
+          (s) => `${s.what} (${Math.round((Date.now() - s.since) / 100) / 10} s)`,
+        );
+        const pages = await webviewTitles().catch((error) => `unknown (${error.message})`);
+        reject(
+          new Error(
+            `${name}: did not finish within ${ms} ms; waiting for: ${steps.join(', ') || 'no waitFor step'}; webview pages: ${pages}`,
+          ),
+        );
+      }, ms);
     }),
   ]).finally(() => clearTimeout(timer));
+}
+
+/** The titles of the webview pages VS Code has open now, with how many have each. */
+async function webviewTitles() {
+  const targets = await (await fetch(`http://127.0.0.1:${devtoolsPort}/json/list`)).json();
+  const counts = new Map();
+  for (const target of targets) {
+    if (target.type !== 'iframe' || !target.url.startsWith('vscode-webview://')) continue;
+    let title;
+    try {
+      title = await evaluateInTarget(
+        target.webSocketDebuggerUrl,
+        `document.getElementById('active-frame')?.contentDocument?.title ?? '(no page)'`,
+      );
+    } catch {
+      title = '(went away)';
+    }
+    counts.set(title, (counts.get(title) ?? 0) + 1);
+  }
+  return [...counts].map(([title, n]) => (n > 1 ? `${title} ×${n}` : title)).join(', ') || 'none';
 }
 
 export async function finish() {
