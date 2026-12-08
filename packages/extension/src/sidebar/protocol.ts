@@ -1,4 +1,5 @@
 import type {
+  AnchorCandidate,
   AnchorStatus,
   BatchConflict,
   BatchOrigin,
@@ -26,6 +27,11 @@ export interface SidebarCommentItem {
   anchorLabel?: string;
   /** What that label means (the label's tooltip). */
   anchorDetail?: string;
+  /**
+   * An open PDF comment whose place in the source is undecided: the passages its quote matches,
+   * for the person to choose one (core's `listCommentAnchorCandidates`, KF D27).
+   */
+  anchorCandidates?: AnchorCandidate[];
   body: string;
   author: string;
   relPath?: string;
@@ -204,6 +210,17 @@ export type SidebarWebviewToHostMessage =
   | ({ type: 'comment.delete'; commentId: string } & NoteScope & RequestScope)
   /** Make To-do (a person approving a suggestion), or change a to-do's type. */
   | ({ type: 'comment.makeTodo'; commentId: string; todoType?: string } & NoteScope)
+  /**
+   * Choose on one of an undecided comment's passages: it is anchored there. `relPath` and `from`
+   * say where that candidate was listed, so a list the text has since changed is refused.
+   */
+  | ({
+      type: 'comment.chooseAnchor';
+      commentId: string;
+      candidate: number;
+      relPath: string;
+      from: number;
+    } & RequestScope)
   /** Clicking a card: open or reveal the view at its anchor. */
   | ({ type: 'comment.locate'; commentId: string } & NoteScope)
   /** Resolve all / Delete all / Accept all / Reject all over the cards listed. */

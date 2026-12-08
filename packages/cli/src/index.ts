@@ -32,6 +32,7 @@ import {
   captureSession,
   checkRevisionsAgainstDisk,
   checkUnsavedBuffers,
+  chooseCommentAnchorCandidate,
   completeRound,
   PdfNotesError,
   addNativePdfNote,
@@ -70,6 +71,7 @@ import {
   isHighlightComment,
   isOpenTodo,
   isTodoComment,
+  listCommentAnchorCandidates,
   listPdfBuilds,
   resolvePdfDocument,
   selectCommentsForPdf,
@@ -827,6 +829,67 @@ export function createProgram(): Command {
           return replyComment(root, { kind: opts.actorKind, name: opts.author }, id, opts.body, {
             markNeedsClarification: opts.needsClarification,
           });
+        }),
+    );
+
+  commentsCmd
+    .command('anchor <id>')
+    .description(
+      'Where a PDF comment is in the source when PDF View could not tell (ambiguous, or PDF-only with candidates): without an option, list the passages its quoted text matches (number, file, line, context); with --candidate <n> or --at <file>:<line>, anchor it on that one (recorded as comment.reanchored with the choice). Never guess: when unsure, list them in a reply for the person',
+    )
+    .option('--candidate <n>', 'Anchor on the candidate with this number, from the list')
+    .option(
+      '--at <file:line>',
+      'Anchor on the candidate at this project-relative file and 1-based line',
+    )
+    .option('--actor-kind <kind>', 'Actor kind: human or agent', 'human')
+    .option('--author <name>', 'Actor name', 'human')
+    .action(
+      (id: string, opts: { candidate?: string; at?: string; actorKind: string; author: string }) =>
+        runAction(() => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
+            throw new CliError('INVALID_ACTOR', `Invalid --actor-kind: ${opts.actorKind}`);
+          }
+          const comment = readCurrentState(root).comments.get(id);
+          if (!comment || comment.status === 'deleted') {
+            throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${id}`);
+          }
+          if (opts.candidate === undefined && opts.at === undefined) {
+            return {
+              commentId: id,
+              anchor: describeAnchorLocation(comment.anchor),
+              quote: comment.anchor.historical.pdf?.selectedText ?? null,
+              candidates: listCommentAnchorCandidates(root, comment),
+            };
+          }
+          if (opts.candidate !== undefined && opts.at !== undefined) {
+            throw new CliError('INVALID_ANCHOR_CHOICE', 'Give --candidate or --at, not both.');
+          }
+          let choice: { candidate: number } | { relPath: string; line: number };
+          if (opts.candidate !== undefined) {
+            const candidate = Number.parseInt(opts.candidate, 10);
+            if (!Number.isInteger(candidate) || candidate < 1) {
+              throw new CliError('INVALID_ANCHOR_CHOICE', `Invalid --candidate: ${opts.candidate}`);
+            }
+            choice = { candidate };
+          } else {
+            const match = /^(.+):(\d+)$/.exec(opts.at!);
+            if (!match) {
+              throw new CliError(
+                'INVALID_ANCHOR_CHOICE',
+                `--at takes <file>:<line>, got ${opts.at}`,
+              );
+            }
+            choice = { relPath: normalizeProjectPath(root, match[1]!), line: Number(match[2]) };
+          }
+          const chosen = chooseCommentAnchorCandidate(
+            root,
+            { kind: opts.actorKind, name: opts.author },
+            id,
+            choice,
+          );
+          return { ...withLocation(chosen.comment), chosen: chosen.chosen };
         }),
     );
 

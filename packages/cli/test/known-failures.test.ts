@@ -16,6 +16,7 @@ import {
   createComment,
   initProject,
   publishPdfBuild,
+  readEvents,
   recordPdfCommentDocuments,
   sha256,
   transact,
@@ -2011,5 +2012,246 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
     expect(tokyo.find((r) => r.roundId === 'R002')?.localDates).toEqual({
       startedAt: '2026-12-02',
     });
+  });
+});
+
+describe('KF-D26 "verify reports 17–19 MALFORMED_BLOCK errors in preamble.tex on a document that compiles"', () => {
+  const PREAMBLE = 'src/preamble.tex';
+  /** Definitions whose begin code opens an environment and whose end code closes it. */
+  const DEFINITIONS = [
+    '\\newenvironment{panel}{\\begin{minipage}{0.9\\linewidth}}{\\end{minipage}}',
+    '',
+    '\\newenvironment{factsheet}[1][Facts]{%',
+    '  % tabularx in an environment: its command form, opened here {',
+    '  \\par\\noindent',
+    '  \\tabularx{\\linewidth}{@{}lX@{}}%',
+    '  \\multicolumn{2}{l}{{\\scshape #1}}\\\\[2pt]',
+    '}{%',
+    '  % and closed here }',
+    '  \\endtabularx',
+    '  \\par',
+    '}',
+    '\\newenvironment{ledger}{\\begin{tabularx}{\\linewidth}{lX}}{\\end{tabularx}}',
+    '\\newcommand{\\cardstart}[1]{%',
+    '  \\begin{minipage}[t]{#1\\linewidth}%',
+    '  \\raggedright',
+    '}',
+    '\\newcommand{\\cardend}{\\end{minipage}}',
+    '\\renewenvironment{quote}',
+    '  {\\begin{center}\\itshape}',
+    '  {\\end{center}}',
+    '\\NewDocumentEnvironment{sidenote}{O{Note}}{%',
+    '  \\begin{minipage}{0.3\\linewidth}\\textbf{#1}: }',
+    '  {\\end{minipage}}',
+    '',
+  ].join('\n');
+
+  /** The main text with its preamble in a file of its own, pulled in by `\input`. */
+  function withPreamble(definitions: string): string {
+    const dir = project();
+    fs.writeFileSync(
+      path.join(dir, PREAMBLE),
+      `% Layout helpers\n\\usepackage{tabularx}\n\n${definitions}`,
+    );
+    edit(dir, MAIN, (text) => text.replace('\\usepackage{amsmath}\n', '\\input{preamble}\n'));
+    data(cli(dir, 'init', '--root', MAIN, '--supplement', SUPP));
+    return dir;
+  }
+  type Report = { findings: Array<Finding & { severity: string; message: string }> };
+  const malformed = (report: Report, severity = 'error') =>
+    report.findings.filter((f) => f.code === 'MALFORMED_BLOCK' && f.severity === severity);
+
+  it('original: definitions in an \\input preamble that open and close environments are not malformed', () => {
+    const dir = withPreamble(DEFINITIONS);
+    const report = data<Report>(cli(dir, 'verify'));
+    expect(malformed(report)).toEqual([]);
+    expect(report.findings.filter((f) => f.relPath === PREAMBLE)).toEqual([]);
+  });
+
+  it('v1: a definition spanning lines, with % comments holding braces and nested groups, is one block', () => {
+    const dir = withPreamble(
+      [
+        '\\newcommand{\\boxedrow}[2]{% two cells {',
+        '  {\\bfseries #1}%',
+        '  % a comment line in the middle }',
+        '  \\begin{minipage}{0.5\\linewidth}{\\itshape #2}',
+        '  \\end{minipage}',
+        '',
+        '  \\par',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(malformed(data<Report>(cli(dir, 'verify')))).toEqual([]);
+  });
+
+  it('v2: \\def, \\gdef and \\edef with parameter text are read as definitions', () => {
+    const dir = withPreamble(
+      [
+        '\\def\\twocell#1#2{%',
+        '  \\begin{tabular}{@{}ll@{}}',
+        '  #1 & #2',
+        '  \\end{tabular}}',
+        '\\long\\gdef\\pair(#1,#2){%',
+        '  \\begin{center}#1 and #2',
+        '}',
+        '\\def\\closepair{\\end{center}}',
+        '\\edef\\stamp{\\noexpand\\begin{flushright}}',
+        '',
+      ].join('\n'),
+    );
+    expect(malformed(data<Report>(cli(dir, 'verify')))).toEqual([]);
+  });
+
+  it('v3: the same definitions in the main file before \\begin{document} are not reported', () => {
+    const dir = project();
+    edit(dir, MAIN, (text) =>
+      text.replace('\\usepackage{amsmath}\n', `\\usepackage{amsmath}\n${DEFINITIONS}`),
+    );
+    data(cli(dir, 'init', '--root', MAIN, '--supplement', SUPP));
+    expect(malformed(data<Report>(cli(dir, 'verify')))).toEqual([]);
+  });
+
+  it('v4: a real unclosed environment in the body is still an error, beside a clean preamble', () => {
+    const dir = withPreamble(DEFINITIONS);
+    edit(dir, 'src/sections/approach.tex', (text) => `${text}\n\\begin{itemize}\n  \\item Open.\n`);
+    const errors = malformed(data<Report>(cli(dir, 'verify')));
+    expect(errors.map((f) => [f.relPath, f.details?.envName])).toEqual([
+      ['src/sections/approach.tex', 'itemize'],
+    ]);
+  });
+
+  it('v5: a real unbalanced brace is still an error, in the body and in an unclosed definition', () => {
+    const dir = withPreamble(`${DEFINITIONS}\\newcommand{\\broken}{\\textbf{unclosed}\n`);
+    edit(dir, 'src/sections/introduction.tex', (text) => `${text}\nA stray { brace here.\n`);
+    const errors = malformed(data<Report>(cli(dir, 'verify')));
+    expect(errors.map((f) => f.relPath).sort()).toEqual([
+      PREAMBLE,
+      'src/sections/introduction.tex',
+    ]);
+    expect(errors.find((f) => f.relPath === PREAMBLE)?.message).toContain('line 28');
+  });
+
+  it('v6: a command argument around a table (braces that balance across blocks) is info, not an error', () => {
+    const dir = withPreamble(DEFINITIONS);
+    edit(
+      dir,
+      'src/sections/findings.tex',
+      (text) =>
+        `${text}\n\\resizebox{\\linewidth}{!}{%\n\\begin{tabular}{ll}\nA & B\\\\\n\\end{tabular}%\n}\n`,
+    );
+    const report = data<Report>(cli(dir, 'verify'));
+    expect(malformed(report)).toEqual([]);
+    const infos = malformed(report, 'info');
+    expect(infos.map((f) => f.relPath)).toEqual([
+      'src/sections/findings.tex',
+      'src/sections/findings.tex',
+    ]);
+    expect(infos[0]!.message).toMatch(/balance/);
+  });
+});
+
+describe('KF-D27 "when it\'s still ambiguous, let the user choose between the candidates" (agents through `comments anchor`)', () => {
+  const PERSON = { kind: 'human' as const, name: 'author' };
+  /** A PDF comment on a title whose words are in the source twice, made as PDF View makes it. */
+  function ambiguousComment(dir: string): string {
+    edit(dir, MAIN, (text) =>
+      text.replace(
+        '\\maketitle\n',
+        '\\maketitle\n{\\Huge Lantern\\\\[2pt]Harbor Survey\\par}\nThe Lantern Harbor Survey counts boats.\n',
+      ),
+    );
+    const { anchor } = anchorPdfSelectionToSource({
+      projectRoot: dir,
+      page: 1,
+      rects: [
+        { x: 200, y: 120, w: 160, h: 30 },
+        { x: 180, y: 152, w: 200, h: 30 },
+      ],
+      selectedText: 'Lantern\nHarbor Survey',
+      document: MAIN,
+    });
+    expect(anchor.current).toMatchObject({ status: 'ambiguous', candidateCount: 2 });
+    return createComment(dir, PERSON, {
+      body: 'Make the title one line.',
+      anchor: { kind: 'prebuilt', anchor: { ...anchor, anchorId: 'ANC-PENDING' } },
+    }).commentId;
+  }
+  type Listed = {
+    quote: string;
+    anchor: { reliability: string };
+    candidates: Array<{ candidate: number; relPath: string; line: number; context: string }>;
+  };
+  const AGENT = ['--actor-kind', 'agent', '--author', 'review-agent'];
+  const lineOf = (dir: string, find: string) =>
+    fs
+      .readFileSync(path.join(dir, MAIN), 'utf8')
+      .split('\n')
+      .findIndex((l) => l.includes(find)) + 1;
+
+  it('v5: an agent lists the passages with file, line and context, and --candidate anchors the comment', () => {
+    const dir = project({ init: true });
+    const id = ambiguousComment(dir);
+    const listed = data<Listed>(cli(dir, 'comments', 'anchor', id));
+    expect(listed.quote).toBe('Lantern Harbor Survey');
+    expect(listed.anchor.reliability).toBe('ambiguous');
+    expect(listed.candidates).toEqual([
+      {
+        candidate: 1,
+        relPath: MAIN,
+        line: lineOf(dir, '{\\Huge Lantern'),
+        from: expect.any(Number),
+        to: expect.any(Number),
+        context: '{\\Huge Lantern\\\\[2pt]Harbor Survey\\par}',
+      },
+      {
+        candidate: 2,
+        relPath: MAIN,
+        line: lineOf(dir, 'The Lantern'),
+        from: expect.any(Number),
+        to: expect.any(Number),
+        context: 'The Lantern Harbor Survey counts boats.',
+      },
+    ]);
+
+    const chosen = data<{
+      anchor: { kind: string; current: { status: string; confidence: number } };
+      location: { reliability: string; source: { quote: string } };
+      chosen: { candidate: number };
+    }>(cli(dir, 'comments', 'anchor', id, '--candidate', '1', ...AGENT));
+    expect(chosen.anchor.kind).toBe('pdf_region');
+    expect(chosen.location).toMatchObject({
+      reliability: 'exact',
+      source: { quote: 'Lantern\\\\[2pt]Harbor Survey' },
+    });
+    expect(chosen.chosen.candidate).toBe(1);
+    const event = readEvents(dir).events.at(-1)!;
+    expect(event).toMatchObject({
+      type: 'comment.reanchored',
+      actor: { kind: 'agent', name: 'review-agent' },
+      payload: { chosen: { candidate: 1, of: 2, relPath: MAIN } },
+    });
+  });
+
+  it('v6: --at <file>:<line> chooses the same way; a choice that names no candidate is refused and records nothing', () => {
+    const dir = project({ init: true });
+    const id = ambiguousComment(dir);
+    const before = readEvents(dir).events.length;
+    for (const args of [
+      ['--candidate', '3'],
+      ['--at', `${MAIN}:1`],
+    ]) {
+      const refused = cli(dir, 'comments', 'anchor', id, ...args, ...AGENT);
+      expect(refused.status).not.toBe(0);
+      expect(refused.json.error).toMatchObject({ code: 'INVALID_ANCHOR_CANDIDATE' });
+      expect(refused.json.error?.message).toContain(`2: ${MAIN}:${lineOf(dir, 'The Lantern')}`);
+    }
+    expect(readEvents(dir).events).toHaveLength(before);
+
+    const line = lineOf(dir, 'The Lantern');
+    const chosen = data<{ location: { source: { quote: string } } }>(
+      cli(dir, 'comments', 'anchor', id, '--at', `${MAIN}:${line}`, ...AGENT),
+    );
+    expect(chosen.location.source.quote).toBe('Lantern Harbor Survey');
   });
 });

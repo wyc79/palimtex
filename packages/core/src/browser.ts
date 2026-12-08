@@ -9,10 +9,12 @@ export {
   ANCHOR_CONFIDENCE_THRESHOLD,
   MAX_LINE_HEIGHT_PT,
   alignNormalizedQuoteToSourceWindow,
+  alignQuoteWithinLines,
   detectColumnBands,
   expandLigatures,
   filterLinenoMarginItems,
   findBlockAtLine,
+  findQuotePassages,
   normalizePdfSelectionText,
   orderColumnAwareItems,
   rejoinHyphenatedWords,
@@ -20,6 +22,7 @@ export {
   type ColumnBand,
   type PdfTextItem,
   type QuoteAlignmentResult,
+  type QuoteSpan,
 } from './pdf/text-utils.js';
 export {
   OpError,
