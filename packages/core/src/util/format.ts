@@ -16,12 +16,93 @@ export function errorMessage(error: unknown): string {
 }
 
 /**
- * The local calendar day of `at` (`YYYY-MM-DD`, this computer's time zone): the day of a daily
- * text version, of an archive folder (`archive/<date>/`) and of a submission copy's folder.
+ * Where local days and times take their time zone from: undefined means the process's own
+ * (`Date`'s getters). Core's Node entry sets it to the computer's zone for when Node's is
+ * unknown (TZ set but empty, as VS Code may start its extension host); a browser keeps its own.
  */
-export function localDateKey(at: Date): string {
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+let localTimeZoneSource: () => string | undefined = () => undefined;
+
+/** Set where local days and times take their zone from (core's Node entry does, once). */
+export function setLocalTimeZoneSource(source: () => string | undefined): void {
+  localTimeZoneSource = source;
+}
+
+/** The time zone of local days and times (an IANA name), or undefined for the process's own. */
+export function localTimeZone(): string | undefined {
+  return localTimeZoneSource();
+}
+
+/** A local calendar day (`date`, `YYYY-MM-DD`) and clock time (two digits each). */
+export interface LocalClock {
+  date: string;
+  hours: string;
+  minutes: string;
+  seconds: string;
+}
+
+const pad2 = (value: number) => String(value).padStart(2, '0');
+const zoneFormats = new Map<string, Intl.DateTimeFormat | null>();
+
+function zoneFormat(timeZone: string): Intl.DateTimeFormat | null {
+  let format = zoneFormats.get(timeZone);
+  if (format === undefined) {
+    try {
+      format = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+      });
+    } catch {
+      format = null; // not a zone this runtime knows: the process's own stands
+    }
+    zoneFormats.set(timeZone, format);
+  }
+  return format;
+}
+
+/**
+ * The one reading of a local day and time: `at` in `timeZone` (default {@link localTimeZone}),
+ * else in the process's own zone. Every local day and time PalimTeX writes or reports comes from
+ * here: archive folders and file times, daily text versions, submission folders, `localDates`.
+ */
+export function localClock(at: Date, timeZone: string | undefined = localTimeZone()): LocalClock {
+  const format = timeZone ? zoneFormat(timeZone) : null;
+  if (!format) {
+    return {
+      date: `${at.getFullYear()}-${pad2(at.getMonth() + 1)}-${pad2(at.getDate())}`,
+      hours: pad2(at.getHours()),
+      minutes: pad2(at.getMinutes()),
+      seconds: pad2(at.getSeconds()),
+    };
+  }
+  const parts: Record<string, string> = {};
+  for (const part of format.formatToParts(at)) parts[part.type] = part.value;
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    hours: parts.hour!,
+    minutes: parts.minute!,
+    seconds: parts.second!,
+  };
+}
+
+/**
+ * The local calendar day of `at` (`YYYY-MM-DD`, this computer's time zone, see
+ * {@link localClock}): the day of a daily text version, of an archive folder
+ * (`archive/<date>/`) and of a submission copy's folder.
+ */
+export function localDateKey(at: Date, timeZone: string | undefined = localTimeZone()): string {
+  return localClock(at, timeZone).date;
+}
+
+/** The calendar day `days` after (or, negative, before) a `YYYY-MM-DD` day. */
+export function shiftDateKey(day: string, days: number): string {
+  const [year, month, date] = day.split('-').map(Number) as [number, number, number];
+  return new Date(Date.UTC(year, month - 1, date + days)).toISOString().slice(0, 10);
 }
 
 /** A stored UTC time as PalimTeX writes it (`Date.toISOString()`). */

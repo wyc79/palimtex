@@ -35,6 +35,7 @@ import {
   setProjectRoots,
   sha256,
   transact,
+  verifyProject,
 } from '@palimtex/core';
 import {
   type PdfHostToWebviewMessage,
@@ -1665,6 +1666,149 @@ describe('KF-D8 "the entire performance now is pretty slow … I click save comm
   }, 30000);
 });
 
+/**
+ * The fontspec project (tests/fixtures/xelatex-preamble: fontspec only in a preamble the root
+ * `\input`s) opened in the activated extension, with the given settings (LaTeX Workshop's and
+ * PalimTeX's). PDF View's builds are real: latexmk in a scratch folder, recorded in the copy.
+ */
+const XELATEX_FIXTURE = fileURLToPath(
+  new URL('../../../tests/fixtures/xelatex-preamble', import.meta.url),
+);
+const FONTSPEC_LINES =
+  '\\usepackage{fontspec}\n\\setmainfont{texgyretermes-regular.otf}[\n  BoldFont = texgyretermes-bold.otf,\n  ItalicFont = texgyretermes-italic.otf,\n  BoldItalicFont = texgyretermes-bolditalic.otf]\n';
+/** LaTeX Workshop's own default tool: latexmk with `-pdf`, which makes latexmk run pdflatex. */
+const LATEX_WORKSHOP_DEFAULT = {
+  recipes: [{ name: 'latexmk', tools: ['latexmk'] }],
+  tools: [
+    {
+      name: 'latexmk',
+      command: 'latexmk',
+      args: [
+        '-synctex=1',
+        '-interaction=nonstopmode',
+        '-file-line-error',
+        '-pdf',
+        '-outdir=%OUTDIR%',
+        '%DOC%',
+      ],
+    },
+  ],
+};
+
+function fontspecProjectInExtension(settings: Record<string, unknown>) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-ext-'));
+  tempDirs.push(dir);
+  fs.cpSync(XELATEX_FIXTURE, dir, { recursive: true });
+  initProject(dir, { rootTex: 'main.tex' });
+  Object.assign(vscodeState.settings, settings);
+  vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+  const context = {
+    extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
+    subscriptions: [] as Array<{ dispose(): unknown }>,
+  };
+  activate(context as unknown as vscode.ExtensionContext);
+  contexts.push(context);
+  const pdfView = vscodeState.customEditors.get('palimtex.pdfView') as PalimtexPdfViewManager;
+  /** PDF View's build of `mode` (built when there is none yet) and the panel showing it. */
+  const build = async (mode: 'canonical' | 'proposed') => {
+    await pdfView.openOrCompileProjectPdf(dir, mode);
+    return {
+      result: pdfView.buildManager.getLatestResult(dir, mode)!,
+      panel: vscodeState.panels.at(-1)!,
+    };
+  };
+  return { dir, build };
+}
+
+describe('KF-D15 "Engine detection misses fontspec loaded through \\input" in PDF View', () => {
+  it("v15: LaTeX Workshop's default recipe (latexmk -pdf -outdir=%OUTDIR% %DOC%) meets a fontspec preamble: PDF View builds the Original with xelatex", async () => {
+    const { build } = fontspecProjectInExtension(LATEX_WORKSHOP_DEFAULT);
+    const { result, panel } = await build('canonical');
+    expect(result).toMatchObject({
+      ok: true,
+      engine: 'xelatex',
+      engineSource: 'packages',
+      engineReason: 'XeTeX or LuaTeX package fontspec in preamble.tex, line 1',
+    });
+    expect(result.engineRetry).toBeUndefined();
+    // The recipe runs (with latexmk's -f, which PalimTeX adds), made to run xelatex, with its
+    // placeholders filled in.
+    expect(result.command).toEqual([
+      'latexmk',
+      '-xelatex',
+      '-f',
+      '-synctex=1',
+      '-interaction=nonstopmode',
+      '-file-line-error',
+      '-outdir=.',
+      'main',
+    ]);
+    expect(fs.existsSync(result.pdfPath!)).toBe(true);
+    expect(panel.last('pdf.load')).toMatchObject({ title: path.basename(result.pdfPath!) });
+    expect(panel.last('pdf.load')?.nonFatalError).toBeUndefined();
+  });
+
+  it("v16: the palimtex.engine setting is the engine of PDF View's builds, over a recipe that runs pdflatex", async () => {
+    const { build } = fontspecProjectInExtension({
+      engine: 'xelatex',
+      recipes: [{ name: 'pdflatex', tools: ['pdflatex'] }],
+      tools: [
+        {
+          name: 'pdflatex',
+          command: 'pdflatex',
+          args: ['-synctex=1', '-interaction=nonstopmode', '%DOC%'],
+        },
+      ],
+    });
+    const { result } = await build('canonical');
+    expect(result).toMatchObject({
+      ok: true,
+      engine: 'xelatex',
+      engineSource: 'option',
+      command: ['xelatex', '-synctex=1', '-interaction=nonstopmode', 'main'],
+    });
+  });
+
+  it('v17: palimtex.engine set to pdflatex on the fontspec document: the build is retried with xelatex and PDF View says so', async () => {
+    const { build } = fontspecProjectInExtension({ ...LATEX_WORKSHOP_DEFAULT, engine: 'pdflatex' });
+    const { result, panel } = await build('canonical');
+    expect(result).toMatchObject({
+      ok: true,
+      engine: 'xelatex',
+      engineSource: 'option',
+      engineRetry: { from: 'pdflatex', to: 'xelatex' },
+    });
+    expect(result.engineRetry?.reason).toMatch(/fontspec/);
+    expect(panel.last('pdf.load')?.nonFatalError).toMatch(
+      /pdflatex stopped \(.*fontspec.*\), so the build was retried with xelatex/s,
+    );
+  });
+});
+
+describe('KF-D16 "The three build paths choose the engine differently" in PDF View', () => {
+  it("v5: a suggestion that removes fontspec: PDF View's Proposed and verify both choose pdflatex, the Original stays xelatex", async () => {
+    const { dir, build } = fontspecProjectInExtension(LATEX_WORKSHOP_DEFAULT);
+    const revisionId = suggest(dir, 'preamble.tex', FONTSPEC_LINES, '\\usepackage[T1]{fontenc}\n');
+    const proposed = (await build('proposed')).result;
+    // Nothing in the Proposed text asks for another engine, so LaTeX Workshop's recipe decides.
+    expect(proposed).toMatchObject({
+      ok: true,
+      engine: 'pdflatex',
+      engineSource: 'recipe',
+      engineReason: 'the LaTeX Workshop recipe runs pdflatex',
+    });
+    expect(proposed.command).toContain('-pdf');
+    const verify = verifyProject(dir, { revisionIds: [revisionId], shadowCompile: true });
+    expect(verify.summary.shadowCompile).toMatchObject({
+      ok: true,
+      engine: 'pdflatex',
+      engineSource: 'default',
+    });
+    const original = (await build('canonical')).result;
+    expect(original).toMatchObject({ ok: true, engine: 'xelatex', engineSource: 'packages' });
+  });
+});
+
 describe('KF-D17 "When the Proposed build failed, PDF View kept showing the last good Original PDF with only \'compilation failed\'"', () => {
   /** A failed build as core reports it: pdfLaTeX, its first LaTeX error, its kept log. */
   function failedBuild(
@@ -1772,7 +1916,7 @@ describe('KF-D17 "When the Proposed build failed, PDF View kept showing the last
     );
   });
 
-  it('v4: Retry with XeLaTeX builds that mode with XeLaTeX (not the LaTeX Workshop recipe), and the banner clears', async () => {
+  it('v4: Retry with XeLaTeX builds that mode with XeLaTeX as the palimtex.engine setting would (the recipe made to run it), for that build only, and the banner clears', async () => {
     vscodeState.settings.recipes = [{ name: 'latexmk', tools: ['latexmk'] }];
     vscodeState.settings.tools = [
       { name: 'latexmk', command: 'latexmk', args: ['-pdf', '-synctex=1', '%DOC%'] },
@@ -1782,19 +1926,28 @@ describe('KF-D17 "When the Proposed build failed, PDF View kept showing the last
         ? resultFor(root, publish(root, 'proposed'))
         : failedBuild(root, opts.mode ?? 'proposed'),
     );
+    /** A build's options without its cancel signal and progress callback. */
+    const asked = (opts: (typeof calls)[number] | undefined) =>
+      Object.fromEntries(
+        Object.entries(opts ?? {}).filter(([key]) => key !== 'signal' && key !== 'onProgress'),
+      );
     await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
-    expect(calls.at(-1)?.customCommand).toBeDefined();
+    const failed = asked(calls.at(-1));
+    expect(failed.customCommand).toBeDefined();
+    expect(failed.engine).toBeUndefined();
     expect(panel.last('pdf.buildFailure').failure).toBeDefined();
 
+    // The same build with an explicit engine, the option the palimtex.engine setting gives.
     await panel.send({ type: 'pdf.retryBuild', mode: 'proposed', engine: 'xelatex' });
-    expect(calls.at(-1)).toMatchObject({ mode: 'proposed', engine: 'xelatex' });
-    expect(calls.at(-1)?.customCommand).toBeUndefined();
+    expect(asked(calls.at(-1))).toEqual({ ...failed, engine: 'xelatex' });
     expect(panel.last('pdf.buildFailure').failure).toBeUndefined();
     expect(panel.last('pdf.load')).toMatchObject({ mode: 'proposed' });
-    expect(panel.last('pdf.load').nonFatalError).toMatch(/Retried with XeLaTeX/);
-    // The next build of this document keeps XeLaTeX.
+    expect(panel.last('pdf.load').nonFatalError).toMatch(
+      /Built with XeLaTeX, as asked for this build\. To build with it every time, set palimtex\.engine to xelatex\./,
+    );
+    // The next build is the document's own choice again (or the setting's).
     await panel.send({ type: 'pdf.refresh' });
-    expect(calls.at(-1)).toMatchObject({ engine: 'xelatex' });
+    expect(asked(calls.at(-1)).engine).toBeUndefined();
     expect(fs.existsSync(dir)).toBe(true);
   });
 

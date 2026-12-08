@@ -47,7 +47,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.pdfArchiveRecentBuilds (setting): recent builds kept per root and build type (default 10)
 - palimtex.pdfArchiveDailyCanonicalDays (setting): days keeping one canonical build per day, for builds from before daily text versions (default 30)
 - palimtex.pdfArchiveCleanup (setting): automatic (default) or manual archive cleanup
-- palimtex.allowShellEscape (setting): allow shell-escape flags from LaTeX Workshop recipes (default off)
+- palimtex.allowShellEscape, palimtex.engine (settings): allow shell-escape flags from LaTeX Workshop recipes (default off); the engine of every build: auto (default: the document, then the recipe, decides; KF D15), pdflatex, xelatex or lualatex
 
 ## Depends on / used by
 Bundles pull core, webview-doc and webview-pdf in from their src via an exact-match alias; VS Code loads the bundled host from dist. The root scripts bundle:extension, package:vsix and refresh:extension (after a build) run the three scripts.

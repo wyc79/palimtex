@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { FileNotReadYet, ensureProjectIdentity } from '../project/index.js';
 import { listProjectRoots } from '../project/roots.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
-import { errorMessage, localDateKey } from '../util/format.js';
+import { errorMessage, localDateKey, shiftDateKey } from '../util/format.js';
 import { isContained, rootStorageKey, toPosix } from '../util/paths.js';
 import { withEventLock } from '../events/index.js';
 import {
@@ -469,8 +469,7 @@ export function partitionDailyTextVersions(
   now: Date,
 ): { kept: DailyTextVersion[]; expired: DailyTextVersion[] } {
   if (days <= 0) return { kept: [], expired: [...versions] };
-  const cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1));
-  const firstKeptDay = localDateKey(cutoff);
+  const firstKeptDay = shiftDateKey(localDateKey(now), -(days - 1));
   const newest = new Map<string, string>();
   for (const version of versions) {
     if ((newest.get(version.rootTex) ?? '') < version.date) {

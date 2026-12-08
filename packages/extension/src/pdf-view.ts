@@ -234,16 +234,6 @@ const MODE_LABEL: Record<PdfMode, string> = {
   redline: 'Redline',
 };
 
-/**
- * What a build result may say about its engine besides `engine`: how it was chosen and a retry
- * with another engine (read when present; core's render reports them).
- */
-type EngineDetails = {
-  engineSource?: string;
-  engineReason?: string;
-  engineRetry?: { from: string; to: string; reason?: string };
-};
-
 const ENGINE_NAME: Record<string, string> = {
   pdflatex: 'pdfLaTeX',
   xelatex: 'XeLaTeX',
@@ -386,8 +376,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     { ids: Set<string>; agents: Set<string>; timer?: ReturnType<typeof setTimeout> }
   >();
   private agentSettleMs = AGENT_SETTLE_MS;
-  /** Documents that built with XeLaTeX after Retry with XeLaTeX keep it this session (KF D17). */
-  private readonly engineChoices = new Map<string, 'xelatex'>();
   readonly buildManager = new ShadowBuildManager((projectRoot, opts) => {
     syncArchiveSettings(projectRoot);
     return renderPdfAsync(projectRoot, opts);
@@ -888,25 +876,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     };
   }
 
-  /** Which document's builds a panel runs (its root file), for its engine choice. */
-  private engineKey(entry: ManagedPdfPanel): string {
-    return `${entry.projectRoot}::${this.streamRootTex(entry) ?? ''}`;
-  }
-
-  /**
-   * The engine options of a build: an engine asked for (Retry with XeLaTeX) or chosen for the
-   * document this session runs that engine through latexmk, not the LaTeX Workshop recipe.
-   */
-  private engineOptions(
-    entry: ManagedPdfPanel,
-    cfg: ReturnType<typeof resolveCompileConfig>,
-    engine?: 'xelatex',
-  ): { engine?: 'xelatex'; customCommand?: { command: string; args: string[] } } {
-    const chosen = engine ?? this.engineChoices.get(this.engineKey(entry));
-    if (chosen) return { engine: chosen };
-    return cfg.customCommand ? { customCommand: cfg.customCommand } : {};
-  }
-
   private async runBuildForEntry(
     entry: ManagedPdfPanel,
     mode: RenderPdfMode,
@@ -945,7 +914,9 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             compileRoot: entry.compileRoot,
             rootTex: entry.rootTex,
             allowShellEscape: cfg.allowShellEscape,
-            ...this.engineOptions(entry, cfg, opts.engine),
+            ...(cfg.customCommand ? { customCommand: cfg.customCommand } : {}),
+            // Retry with XeLaTeX: the explicit engine the palimtex.engine setting gives a build.
+            ...(opts.engine ? { engine: opts.engine } : {}),
             signal,
             onProgress,
           }),
@@ -958,14 +929,13 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       if (entry.ownBuild === mode) entry.ownBuild = undefined;
     }
 
-    // XeLaTeX asked for and it built: this document's builds keep it this session.
+    // An engine asked for this one build: say how to keep it.
     const retried = Boolean(opts.engine && result.ok && result.pdfPath);
-    if (retried) this.engineChoices.set(this.engineKey(entry), opts.engine!);
     await this.applyRenderResultToEntry(
       entry,
       result,
       retried
-        ? `Retried with ${ENGINE_NAME[opts.engine!]}: it built. PDF View builds this document with ${ENGINE_NAME[opts.engine!]} until VS Code restarts.`
+        ? `Built with ${ENGINE_NAME[opts.engine!]}, as asked for this build. To build with it every time, set palimtex.engine to ${opts.engine}.`
         : undefined,
     );
   }
@@ -981,7 +951,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     mode: PdfMode,
     from: { result?: RenderPdfResult; stopped?: string },
   ): Promise<void> {
-    const result = from.result as (RenderPdfResult & EngineDetails) | undefined;
+    const result = from.result;
     const shown =
       entry.pdfPath && entry.shownMode
         ? {
@@ -1085,7 +1055,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         ? readCurrentState(entry.projectRoot).pdfBuilds.get(result.buildId)?.publishedAt
         : undefined;
       entry.shownMode = result.mode;
-      const retry = (result as RenderPdfResult & EngineDetails).engineRetry;
+      const retry = result.engineRetry;
       entry.nonFatalError =
         [
           note,
@@ -2661,7 +2631,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           compileRoot: entry.compileRoot,
           rootTex: entry.rootTex,
           allowShellEscape: cfg.allowShellEscape,
-          ...this.engineOptions(entry, cfg),
+          ...(cfg.customCommand ? { customCommand: cfg.customCommand } : {}),
         },
         {
           onStart: () => {

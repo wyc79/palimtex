@@ -273,8 +273,9 @@ export async function finish() {
     const started = Date.now();
     let result;
     try {
-      await withTimeout(Promise.resolve().then(fn), timeout, name);
-      result = { name, pass: true };
+      // A scenario may resolve to a note for the report (what it saw, e.g. the host's zone).
+      const note = await withTimeout(Promise.resolve().then(fn), timeout, name);
+      result = { name, pass: true, ...(typeof note === 'string' ? { note } : {}) };
     } catch (error) {
       failures += 1;
       result = { name, pass: false, detail: String((error && error.message) || error) };

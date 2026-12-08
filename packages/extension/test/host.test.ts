@@ -488,6 +488,8 @@ describe('extension host pure core helpers (T2.1)', () => {
     expect(pkg.contributes.configuration.properties['palimtex.allowShellEscape']?.default).toBe(
       false,
     );
+    // The document decides the engine unless the person sets one (KF D15).
+    expect(pkg.contributes.configuration.properties['palimtex.engine']?.default).toBe('auto');
     // An agent's suggestions open the marked Proposed PDF beside the editor (owner, KF D22).
     expect(pkg.contributes.configuration.properties['palimtex.showAgentChanges']?.default).toBe(
       'open',

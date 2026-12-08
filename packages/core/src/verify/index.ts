@@ -56,11 +56,14 @@ import { findBalanced, findIncludeGraphics, parseBibtexEntries } from '../latex/
 import { buildTexProcessEnv } from '../pdf/synctex.js';
 import {
   type Revision,
+  ReviewError,
   computeProposalFingerprint,
   detectOverlappingComments,
   detectRevisionConflicts,
   findAddedInvisibleCharacters,
   getDependencyGroup,
+  isAlreadyApplied,
+  isProposedRevision,
 } from '../revisions/index.js';
 import { tokenizeInline } from '../source/inline.js';
 import { partition } from '../source/partition.js';
@@ -73,9 +76,22 @@ import {
   restoreSnapshotFiles,
 } from '../snapshots/index.js';
 import { TextVersionError } from '../snapshots/versions.js';
-import { errorMessage, plural } from '../util/format.js';
+import { errorMessage, localClock, plural } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
-import { firstLatexErrors, runLatexCompile, runLatexCompileSync } from './latex-runner.js';
+import {
+  type EngineChoice,
+  type EngineOption,
+  type EngineRetry,
+  type EngineSource,
+  type LatexEngine,
+  buildCompilerInvocation,
+  compileWithEngine,
+  compileWithEngineSync,
+  engineRetryWarning,
+  latexmkEngineFlag,
+  resolveLatexEngine,
+} from './engine.js';
+import { firstLatexErrors } from './latex-runner.js';
 import {
   bibliographyPasses,
   gitAgainstCommands,
@@ -93,6 +109,17 @@ import {
   listShadowTreeSync,
 } from './shadow-tree.js';
 import { toPosix } from '../util/paths.js';
+
+export {
+  buildCompilerInvocation,
+  detectLatexEngine,
+  sanitizeLatexArgs,
+  type EngineChoice,
+  type EngineOption,
+  type EngineRetry,
+  type EngineSource,
+  type LatexEngine,
+} from './engine.js';
 
 export type VerificationSeverity = 'error' | 'warning' | 'info';
 
@@ -118,6 +145,22 @@ export interface VerifyOptions {
   draftRevisions?: Revision[];
   /** TeX Live's file lookup (default `kpsewhich` on PATH); tests name one that is not there. */
   kpsewhichBin?: string;
+  /** The shadow compile's engine: explicit, or `auto` (default) for the engine resolver's. */
+  engine?: EngineOption;
+}
+
+/** Which engine a build ran and why, and the command it ran (render results, shadow compiles). */
+export interface BuildEngineReport {
+  /** The engine that ran last (after a retry, the retry's). */
+  engine: LatexEngine;
+  /** How the first engine was chosen (see `EngineSource`). */
+  engineSource: EngineSource;
+  /** For people: what chose it (file and package or line). */
+  engineReason: string;
+  /** The command and its arguments, as run last. */
+  command: string[];
+  /** A pdflatex build a package refused, built once more with the engine it asked for. */
+  engineRetry?: EngineRetry;
 }
 
 export interface ShadowCompileResult {
@@ -128,6 +171,11 @@ export interface ShadowCompileResult {
   stderrTail?: string;
   /** A failed compile's first LaTeX errors, each with its `l.<n>` line (as a render's). */
   latexErrors?: string[];
+  engine?: LatexEngine;
+  engineSource?: EngineSource;
+  engineReason?: string;
+  command?: string[];
+  engineRetry?: EngineRetry;
 }
 
 export interface VerifyReport {
@@ -153,7 +201,6 @@ export interface VerifyReport {
   };
 }
 
-export type LatexEngine = 'pdflatex' | 'xelatex' | 'lualatex';
 export type RenderPdfMode = 'canonical' | 'proposed' | 'redline';
 
 export interface RenderPdfOptions {
@@ -161,7 +208,11 @@ export interface RenderPdfOptions {
   rootTex?: string;
   currentFileFsPath?: string;
   mode?: RenderPdfMode;
-  engine?: 'auto' | LatexEngine;
+  /**
+   * An explicit engine (CLI `--engine`, the `palimtex.engine` setting, a retry asked for); `auto`
+   * or absent: the engine resolver reads the build's own copy of the document.
+   */
+  engine?: EngineOption;
   /** Destination directory for final timestamped PDF (defaults to `<projectRoot>/rendered_pdfs`). */
   outputDir?: string;
   /** Backward-compatible alias for `outputDir`. */
@@ -203,6 +254,20 @@ export interface RenderPdfOptions {
    * becomes the Redline's latest PDF; the render folder gets `<base>_redline_vs_<label>.pdf`.
    */
   against?: RedlineAgainst;
+  /**
+   * Proposed and Redline only: build just these pending suggestions on top of the Original text
+   * (a batch's, or the named ones with the suggestions they depend on). Never recorded and never
+   * a stream's latest PDF: written to `outputPdfPath`, else kept in
+   * `palimtex/build/latest/<document>/scoped/`.
+   */
+  revisionScope?: { batchId?: string; revisionIds?: string[] };
+  /**
+   * Proposed and Redline only: suggestions not recorded (a proposal's dry run) built on top of
+   * the Original text; like `revisionScope`, never recorded.
+   */
+  draftRevisions?: Revision[];
+  /** Write the PDF here (its SyncTeX beside it, `<name>.synctex.gz`) and record nothing. */
+  outputPdfPath?: string;
 }
 
 /** A build step, as `RenderPdfOptions.onProgress` reports it. */
@@ -216,13 +281,18 @@ export type RenderProgress =
   /** Recording the build and copying its PDF to where it is kept. */
   | { step: 'saving' };
 
-export interface RenderPdfResult {
+/**
+ * A build's result. Every build run reports how its engine was chosen and its command
+ * (`BuildEngineReport`); they are optional here only so a stand-in result (a test's) may leave
+ * them out.
+ */
+export interface RenderPdfResult extends Partial<BuildEngineReport> {
+  engine: LatexEngine;
   ok: boolean;
   hasWarnings: boolean;
   compileRoot: string;
   rootTex: string;
   mode: RenderPdfMode;
-  engine: LatexEngine;
   outputDir: string;
   /** Alias of `outputDir` for backward compatibility. */
   outDir: string;
@@ -265,6 +335,14 @@ export interface RenderPdfResult {
   against?: RedlineAgainst;
   /** A Redline against an earlier version: its copy in the render folder (`<base>_redline_vs_<label>.pdf`). */
   renderedCopyPath?: string;
+  /** A build of some suggestions only (`revisionScope`, `draftRevisions`): which; never recorded. */
+  proposalScope?: {
+    batchId?: string;
+    revisionIds: string[];
+    draft?: boolean;
+    /** Suggestions in the scope whose change is already in the file: left out (KF D25). */
+    alreadyAppliedRevisionIds?: string[];
+  };
 }
 
 const IMAGE_EXTS = ['', '.png', '.pdf', '.jpg', '.jpeg', '.eps'];
@@ -276,15 +354,21 @@ function collectScopedRevisions(
   return [...collectRecordedRevisions(state, opts), ...(opts.draftRevisions ?? [])];
 }
 
+/**
+ * The recorded suggestions a round, batch or named suggestions (each with its dependencies) bring
+ * in, kept by `keep`: by default those in the Proposed text (pending), so never one already in
+ * the file, conflicting or decided.
+ */
 function collectRecordedRevisions(
   state: ReturnType<typeof projectState>,
   opts: VerifyOptions,
+  keep: (rev: Revision) => boolean = isProposedRevision,
 ): Revision[] {
   const map = new Map<string, Revision>();
   if (opts.revisionIds && opts.revisionIds.length > 0) {
     for (const id of opts.revisionIds) {
       for (const rev of getDependencyGroup(state, id)) {
-        if (rev.status === 'pending' && !map.has(rev.revisionId)) {
+        if (keep(rev) && !map.has(rev.revisionId)) {
           map.set(rev.revisionId, rev);
         }
       }
@@ -296,7 +380,7 @@ function collectRecordedRevisions(
     if (batch) {
       for (const revId of batch.revisionIds) {
         const rev = state.revisions.get(revId);
-        if (rev && rev.status === 'pending') {
+        if (rev && keep(rev)) {
           map.set(rev.revisionId, rev);
         }
       }
@@ -305,7 +389,7 @@ function collectRecordedRevisions(
   }
   if (opts.roundId) {
     for (const rev of state.revisions.values()) {
-      if (rev.roundId === opts.roundId && rev.status === 'pending') {
+      if (rev.roundId === opts.roundId && keep(rev)) {
         map.set(rev.revisionId, rev);
       }
     }
@@ -817,19 +901,32 @@ function verifyRootDocument(
       copyStagedAssets(absRoot, compileRoot, shadowDir, scopedRevs);
       const t0 = performance.now();
       const targetTex = path.posix.basename(toPosix(rootTex));
-      const engine = detectLatexEngine(fs.readFileSync(path.join(shadowDir, targetTex), 'utf8'));
-      const res = runLatexCompileSync({
+      // The engine resolver reads this copy: the text with the suggestions applied, as a
+      // Proposed render's copy is read.
+      const choice = resolveLatexEngine({
+        compileDir: shadowDir,
+        rootTex: targetTex,
+        ...(opts.engine ? { option: opts.engine } : {}),
+        project: { root: absRoot, rootTex: toPosix(rootTex) },
+      });
+      const compiled = compileWithEngineSync({
         cwd: shadowDir,
         targetTex,
         baseName: targetTex.replace(/\.tex$/i, ''),
-        engine,
-        primary: {
+        choice,
+        invocation: (chosen) => ({
           command: 'latexmk',
-          args: ['-pdf', '-synctex=1', '-interaction=nonstopmode', targetTex],
-        },
+          args: [
+            latexmkEngineFlag(chosen.engine),
+            '-synctex=1',
+            '-interaction=nonstopmode',
+            targetTex,
+          ],
+        }),
         allowEngineFallback: true,
         env: buildTexProcessEnv(),
       });
+      const res = compiled.result;
       const durationMs = Math.round(performance.now() - t0);
       const exitCode = res.exitCode;
       const ok = exitCode === 0;
@@ -842,7 +939,20 @@ function verifyRootDocument(
         durationMs,
         stderrTail,
         ...(latexErrors.length > 0 ? { latexErrors } : {}),
+        engine: compiled.engine,
+        engineSource: choice.source,
+        engineReason: choice.reason,
+        command: compiled.command,
+        ...(compiled.engineRetry ? { engineRetry: compiled.engineRetry } : {}),
       };
+      if (compiled.engineRetry) {
+        findings.push({
+          severity: 'warning',
+          code: 'ENGINE_RETRIED',
+          message: engineRetryWarning(compiled.engineRetry),
+          details: { ...compiled.engineRetry },
+        });
+      }
       if (!ok) {
         findings.push({
           severity: 'error',
@@ -866,6 +976,16 @@ function verifyRootDocument(
     texFiles: graph.files.map((file) => file.relPath).filter((relPath) => virtualText.has(relPath)),
     virtualText,
     ...(shadowCompile ? { shadowCompile } : {}),
+  };
+}
+
+function engineFieldsOf(compile: ShadowCompileResult): Partial<ShadowCompileResult> {
+  return {
+    ...(compile.engine ? { engine: compile.engine } : {}),
+    ...(compile.engineSource ? { engineSource: compile.engineSource } : {}),
+    ...(compile.engineReason ? { engineReason: compile.engineReason } : {}),
+    ...(compile.command ? { command: compile.command } : {}),
+    ...(compile.engineRetry ? { engineRetry: compile.engineRetry } : {}),
   };
 }
 
@@ -1029,6 +1149,9 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
             exitCode: failedCompile?.exitCode ?? 0,
             durationMs: compiles.reduce((sum, compile) => sum + compile.durationMs, 0),
             ...(failedCompile?.stderrTail ? { stderrTail: failedCompile.stderrTail } : {}),
+            ...(failedCompile?.latexErrors ? { latexErrors: failedCompile.latexErrors } : {}),
+            // Each document's engine is in `documents`; this names the failed one's, else the first's.
+            ...engineFieldsOf(failedCompile ?? compiles[0]!),
           };
 
   return {
@@ -1062,33 +1185,10 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
   };
 }
 
-/**
- * Inspect comment-stripped root `.tex` preamble to choose `pdflatex`, `xelatex`, or `lualatex`.
- */
-export function detectLatexEngine(rootTexContent: string): LatexEngine {
-  const cleaned = stripCommentsFromText(rootTexContent);
-  if (/\\usepackage(?:\s*\[[^\]]*\])?\s*\{[^}]*\b(xeCJK|fontspec)\b[^}]*\}/.test(cleaned)) {
-    return 'xelatex';
-  }
-  if (/\\usepackage(?:\s*\[[^\]]*\])?\s*\{[^}]*\b(luacode|luatex)\b[^}]*\}/.test(cleaned)) {
-    return 'lualatex';
-  }
-  return 'pdflatex';
-}
-
+/** `YYYYMMDD-HHMMSS` in local time (a timestamped render's file name). */
 function formatLocalTimestamp(d = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-}
-
-const SHELL_ESCAPE_ARG_RE = /^--?(?:shell-escape|enable-write18)(?:=.*)?$/i;
-
-/**
- * Strip `-shell-escape` / `-enable-write18` arguments unless explicitly authorized in a trusted workspace.
- */
-export function sanitizeLatexArgs(args: readonly string[], allowShellEscape = false): string[] {
-  if (allowShellEscape) return [...args];
-  return args.filter((arg) => !SHELL_ESCAPE_ARG_RE.test(arg.trim()));
+  const clock = localClock(d);
+  return `${clock.date.replace(/-/g, '')}-${clock.hours}${clock.minutes}${clock.seconds}`;
 }
 
 /** What a render settles before touching any file: document, mode, engine and where output goes. */
@@ -1098,13 +1198,18 @@ interface RenderPlan {
   rootTex: string;
   baseName: string;
   mode: RenderPdfMode;
-  engine: LatexEngine;
+  /** The engine of the files on disk; a build's own copy may say another (`PreparedRenderJob`). */
+  engineChoice: EngineChoice;
   outputDir: string;
   timestamp?: string;
   actor: EventActor;
   publishArchive: boolean;
   /** Write the latest copy into the project's render folder instead of a one-off output copy. */
   useRenderFolder: boolean;
+  /** The PDF goes to this file (SyncTeX beside it) and nothing is recorded. */
+  outputPdfPath?: string;
+  /** A build of some suggestions only (never recorded, never a stream's latest PDF). */
+  scope?: NonNullable<RenderPdfResult['proposalScope']>;
   /** Redline requested without pending changes: nothing is compiled or recorded. */
   noRedlineChanges?: boolean;
   requireZeroExit: boolean;
@@ -1372,46 +1477,6 @@ function* populateShadowTree(
   };
 }
 
-/** The compile command for `targetTex`: a LaTeX Workshop recipe's, else latexmk's. */
-export function buildCompilerInvocation(
-  engine: LatexEngine,
-  targetTex: string,
-  opts: Pick<RenderPdfOptions, 'customCommand' | 'allowShellEscape'>,
-): { command: string; args: string[] } {
-  const allowShell = opts.allowShellEscape === true;
-  if (opts.customCommand) {
-    const stem = targetTex.replace(/\.tex$/i, '');
-    const expandedArgs = opts.customCommand.args.map((arg) =>
-      arg
-        .replace(/%DOCFILE%/g, stem)
-        .replace(/%DOC_EXT%/g, targetTex)
-        .replace(/%DOC%/g, stem)
-        .replace(/%TEX%/g, targetTex),
-    );
-    return {
-      command: opts.customCommand.command,
-      args: sanitizeLatexArgs(expandedArgs, allowShell),
-    };
-  }
-  const engineFlag =
-    engine === 'xelatex' ? '-xelatex' : engine === 'lualatex' ? '-lualatex' : '-pdf';
-  return {
-    command: 'latexmk',
-    args: sanitizeLatexArgs(
-      [
-        engineFlag,
-        '-f',
-        '-recorder',
-        '-synctex=1',
-        '-interaction=nonstopmode',
-        '-file-line-error',
-        targetTex,
-      ],
-      allowShell,
-    ),
-  };
-}
-
 /** A stored version can be rebuilt only as the Original PDF of the document it is a version of. */
 function checkStoredVersion(
   projectRoot: string,
@@ -1518,14 +1583,19 @@ function planRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Render
   }
 
   const mode: RenderPdfMode = opts.mode ?? 'proposed';
-  const rootContent = fs.readFileSync(absRootTex, 'utf8');
-  const engine: LatexEngine =
-    !opts.engine || opts.engine === 'auto' ? detectLatexEngine(rootContent) : opts.engine;
+  // The engine of the files on disk: what a build that compiles nothing reports. A build that
+  // compiles resolves it again from its own copy (`resolveJobEngine`).
+  const engineChoice = resolveLatexEngine(
+    engineInput({ projectRoot: absProjectRoot, compileRoot, rootTex }, compileRoot, opts),
+  );
+  const scope = scopedProposal(absProjectRoot, opts, mode);
 
   const baseName = rootTex.replace(/\.tex$/i, '');
-  const useTimestamp = opts.timestamp ?? true;
+  const useTimestamp = (opts.timestamp ?? true) && !opts.outputPdfPath;
   const timestamp = useTimestamp ? formatLocalTimestamp() : undefined;
-  const requestedOut = opts.outputDir ?? opts.outDir;
+  const requestedOut = opts.outputPdfPath
+    ? path.dirname(path.resolve(opts.outputPdfPath))
+    : (opts.outputDir ?? opts.outDir);
   const projectInitialized = hasProjectConfig(absProjectRoot);
   // Initialized projects render into their render folder (latest copies + archive/); an explicit
   // output folder keeps the one-off copy behavior, and uninitialized projects keep rendered_pdfs.
@@ -1547,10 +1617,13 @@ function planRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Render
       latestOnly = false;
     }
   }
-  // A rebuilt version is always recorded: it is how the person gets at it.
+  // A rebuilt version is always recorded: it is how the person gets at it. A build of some
+  // suggestions only, or one written to a given file, is never recorded.
   const publishArchive =
     opts.skipArchivePublication !== true &&
     projectInitialized &&
+    !scope &&
+    !opts.outputPdfPath &&
     (!latestOnly || Boolean(opts.fromVersion) || Boolean(opts.against));
   if (opts.fromVersion) {
     checkStoredVersion(absProjectRoot, opts.fromVersion.snapshotId, mode, rootTex, absRootTex);
@@ -1563,12 +1636,14 @@ function planRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Render
     rootTex,
     baseName,
     mode,
-    engine,
+    engineChoice,
     outputDir,
     ...(timestamp ? { timestamp } : {}),
     actor,
     publishArchive,
     useRenderFolder,
+    ...(opts.outputPdfPath ? { outputPdfPath: path.resolve(opts.outputPdfPath) } : {}),
+    ...(scope ? { scope: scope.record } : {}),
     requireZeroExit: Boolean(opts.customCommand),
     skipAbsDirs: [outputDir, ...renderOutputDirs(absProjectRoot)],
     ...(opts.fromVersion
@@ -1584,6 +1659,7 @@ function planRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Render
   if (
     mode === 'redline' &&
     !opts.against &&
+    !scope &&
     !hasPendingRedlineChanges(absProjectRoot, {
       compileRoot,
       rootTex,
@@ -1598,9 +1674,96 @@ function planRenderJob(projectRoot: string, opts: RenderPdfOptions = {}): Render
       noRedlineChanges: true,
     };
   }
+  if (scope) return { ...plan, proposal: { revisions: scope.revisions } };
   return mode === 'canonical' || opts.against
     ? plan
     : { ...plan, proposal: freezeProposal(absProjectRoot) };
+}
+
+/**
+ * What the engine resolver reads for a document compiled in `compileDir` (its folder, or a
+ * build's copy of it): the option, the document's config entry, a recipe.
+ */
+function engineInput(
+  plan: Pick<RenderPlan, 'projectRoot' | 'compileRoot' | 'rootTex'>,
+  compileDir: string,
+  opts: Pick<RenderPdfOptions, 'engine' | 'customCommand'>,
+): Parameters<typeof resolveLatexEngine>[0] {
+  return {
+    compileDir,
+    rootTex: plan.rootTex,
+    ...(opts.engine ? { option: opts.engine } : {}),
+    project: { root: plan.projectRoot, rootTex: projectRootTexOf(plan) },
+    ...(opts.customCommand ? { recipe: opts.customCommand } : {}),
+  };
+}
+
+/**
+ * The suggestions a scoped build applies (`revisionScope`: a batch's or the named ones with what
+ * they depend on, those in the Proposed text only, never one already in the file;
+ * `draftRevisions`: unrecorded ones), or undefined for an ordinary build. Refused for the
+ * Original, a stored version or a Redline against an earlier version, and when the scope names no
+ * pending suggestion.
+ */
+function scopedProposal(
+  projectRoot: string,
+  opts: RenderPdfOptions,
+  mode: RenderPdfMode,
+): { revisions: Revision[]; record: NonNullable<RenderPdfResult['proposalScope']> } | undefined {
+  const scope = opts.revisionScope;
+  const named = Boolean(scope?.batchId) || (scope?.revisionIds?.length ?? 0) > 0;
+  if (!named && !opts.draftRevisions) return undefined;
+  if (mode === 'canonical' || opts.fromVersion || opts.against) {
+    throw new ReviewError(
+      'INVALID_SCOPE',
+      'Building some suggestions only is a Proposed or Redline build of the current text: use mode proposed or redline, without a stored version or an earlier version.',
+    );
+  }
+  const state = projectState(readEvents(projectRoot).events);
+  if (scope?.batchId && !state.batches.has(scope.batchId)) {
+    throw new ReviewError('BATCH_NOT_FOUND', `Batch not found: ${scope.batchId}`);
+  }
+  for (const id of scope?.revisionIds ?? []) {
+    if (!state.revisions.has(id)) {
+      throw new ReviewError('REVISION_NOT_FOUND', `Suggestion not found: ${id}`);
+    }
+  }
+  // A batch and named suggestions together build both (each named one with its dependencies),
+  // the ones in the Proposed text only: one whose change is already in the file is left out.
+  const inScope = (keep: (rev: Revision) => boolean) => {
+    const found = new Map<string, Revision>();
+    if (scope?.batchId) {
+      for (const rev of collectRecordedRevisions(state, { batchId: scope.batchId }, keep)) {
+        found.set(rev.revisionId, rev);
+      }
+    }
+    if (scope?.revisionIds?.length) {
+      for (const rev of collectRecordedRevisions(state, { revisionIds: scope.revisionIds }, keep)) {
+        found.set(rev.revisionId, rev);
+      }
+    }
+    return [...found.values()];
+  };
+  const revisions = [...inScope(isProposedRevision), ...(opts.draftRevisions ?? [])];
+  const applied = inScope(isAlreadyApplied).map((rev) => rev.revisionId);
+  if (revisions.length === 0) {
+    const close = applied.length
+      ? ` ${applied.join(', ')} ${applied.length === 1 ? 'is' : 'are'} already in the file: close ${applied.length === 1 ? 'it' : 'them'} with palimtex revisions close.`
+      : '';
+    throw new ReviewError(
+      'NO_PENDING_SUGGESTIONS',
+      `${scope?.batchId ?? scope?.revisionIds?.join(', ') ?? 'The draft'} has no pending suggestion to build.${close}`,
+    );
+  }
+  return {
+    revisions,
+    record: {
+      ...(scope?.batchId ? { batchId: scope.batchId } : {}),
+      revisionIds: revisions.map((revision) => revision.revisionId),
+      ...(opts.draftRevisions ? { draft: true } : {}),
+      ...(applied.length ? { alreadyAppliedRevisionIds: applied } : {}),
+    },
+  };
 }
 
 /**
@@ -1623,6 +1786,23 @@ function* populateRenderJob(
   }
 }
 
+/** Where the finished PDF and SyncTeX go: the given file, else `<stem>.pdf` in the output folder. */
+function finalPaths(
+  plan: RenderPlan,
+  finalStem: string,
+): { finalPdfPath: string; finalSynctexPath: string } {
+  if (plan.outputPdfPath) {
+    return {
+      finalPdfPath: plan.outputPdfPath,
+      finalSynctexPath: plan.outputPdfPath.replace(/(\.pdf)?$/i, '.synctex.gz'),
+    };
+  }
+  return {
+    finalPdfPath: path.join(plan.outputDir, `${finalStem}.pdf`),
+    finalSynctexPath: path.join(plan.outputDir, `${finalStem}.synctex.gz`),
+  };
+}
+
 function* populateSingleJob(
   plan: RenderPlan,
   jobDir: string,
@@ -1633,17 +1813,19 @@ function* populateSingleJob(
   const tree = yield* populateShadowTree(plan, shadowDir, mode, opts.unsavedOverrides);
   const unavailableWarning = formatUnavailableFilesWarning(tree.unavailableFiles);
   const finalStem = plan.timestamp ? `${plan.baseName}_${plan.timestamp}` : plan.baseName;
-  const invocation = buildCompilerInvocation(plan.engine, plan.rootTex, opts);
+  // The engine of what is compiled: this copy (suggestions, unsaved text or a stored version in).
+  const engineChoice = resolveLatexEngine(engineInput(plan, shadowDir, opts));
+  const invocation = buildCompilerInvocation(engineChoice, plan.rootTex, opts);
   return {
     ...plan,
+    engineChoice,
     jobDir,
     shadowDir,
     command: invocation.command,
     args: invocation.args,
     compiledPdfPath: path.join(shadowDir, `${plan.baseName}.pdf`),
     compiledSynctexPath: path.join(shadowDir, `${plan.baseName}.synctex.gz`),
-    finalPdfPath: path.join(plan.outputDir, `${finalStem}.pdf`),
-    finalSynctexPath: path.join(plan.outputDir, `${finalStem}.synctex.gz`),
+    ...finalPaths(plan, finalStem),
     ...(unavailableWarning ? { preflightWarning: unavailableWarning } : {}),
     ...(tree.unavailableFiles.length > 0 ? { unavailableFiles: tree.unavailableFiles } : {}),
     skippedDirs: tree.skippedDirs,
@@ -1694,7 +1876,7 @@ function* populateProposalSides(
   };
 }
 
-const projectRootTexOf = (plan: RenderPlan) =>
+const projectRootTexOf = (plan: Pick<RenderPlan, 'projectRoot' | 'compileRoot' | 'rootTex'>) =>
   toPosix(path.relative(plan.projectRoot, path.join(plan.compileRoot, plan.rootTex)));
 
 /**
@@ -1836,7 +2018,11 @@ function* populateEarlierText(
  * TeX pass and BibTeX. When a side cannot make its list (or uses biblatex) neither is flattened
  * and the build says so: the list then shows the current references, unmarked.
  */
-function* compareReferenceLists(plan: RenderPlan, sides: RedlineSides): RenderSteps<string[]> {
+function* compareReferenceLists(
+  plan: RenderPlan,
+  sides: RedlineSides,
+  opts: RenderPdfOptions,
+): RenderSteps<string[]> {
   const bbl = (dir: string) => path.join(dir, `${plan.rootTex.replace(/\.tex$/i, '')}.bbl`);
   const outcomes: Array<{
     side: string;
@@ -1855,7 +2041,9 @@ function* compareReferenceLists(plan: RenderPlan, sides: RedlineSides): RenderSt
     });
     if (texts.some((text) => /\\bibliography\s*\{/.test(text))) {
       let bibtex: RunOutcome | undefined;
-      for (const pass of bibliographyPasses(plan.engine, plan.rootTex)) {
+      // Each text's draft pass runs its own engine (a suggestion may add or remove fontspec).
+      const sideEngine = resolveLatexEngine(engineInput(plan, dir, opts));
+      for (const pass of bibliographyPasses(sideEngine.engine, plan.rootTex)) {
         bibtex = yield* runStep(pass.command, pass.args, dir, { step: 'comparing' });
       }
       // BibTeX writes a .bbl even when it fails (exit 2 or more), e.g. without its .bib.
@@ -1893,7 +2081,7 @@ function* populateRedlineJob(
     { skipAbsDirs: plan.skipAbsDirs, skipRootPdfName: `${plan.baseName}.pdf` },
     (rel) => toPosix(path.relative(plan.projectRoot, path.join(plan.compileRoot, rel))),
   );
-  sides.notes.push(...(yield* compareReferenceLists(plan, sides)));
+  sides.notes.push(...(yield* compareReferenceLists(plan, sides, opts)));
   const unavailableWarning = [formatUnavailableFilesWarning(unavailableFiles), ...sides.notes]
     .filter(Boolean)
     .join('\n');
@@ -1909,9 +2097,12 @@ function* populateRedlineJob(
     ? `${plan.baseName}_redline_vs_${sides.againstRecord.label}`
     : `${plan.baseName}_redline`;
   const finalStem = plan.timestamp ? `${redlineStem}_${plan.timestamp}` : redlineStem;
-  const invocation = buildCompilerInvocation(plan.engine, 'diff.tex', opts);
+  // diff.tex takes the newer text's preamble, so that text's engine compiles it.
+  const engineChoice = resolveLatexEngine(engineInput(plan, newDir, opts));
+  const invocation = buildCompilerInvocation(engineChoice, 'diff.tex', opts);
   const job: PreparedRenderJob = {
     ...plan,
+    engineChoice,
     baseName: 'diff',
     jobDir,
     shadowDir: redlineDir,
@@ -1919,8 +2110,7 @@ function* populateRedlineJob(
     args: invocation.args,
     compiledPdfPath: path.join(redlineDir, 'diff.pdf'),
     compiledSynctexPath: path.join(redlineDir, 'diff.synctex.gz'),
-    finalPdfPath: path.join(plan.outputDir, `${finalStem}.pdf`),
-    finalSynctexPath: path.join(plan.outputDir, `${finalStem}.synctex.gz`),
+    ...finalPaths(plan, finalStem),
     ...(unavailableFiles.length > 0 ? { unavailableFiles } : {}),
     skippedDirs: sides.skippedDirs,
     isRedline: true,
@@ -2082,14 +2272,47 @@ export function readBlgErrorSummary(shadowDir: string, baseName: string): string
   }
 }
 
+/** What a compile ran: the engine (a retry's, after one), the command and the retry. */
+interface CompiledWith {
+  engine: LatexEngine;
+  command: string[];
+  engineRetry?: EngineRetry;
+}
+
+/** A result's engine fields: how the build's engine was chosen and what ran. */
+function engineReport(job: PreparedRenderJob, compiled?: CompiledWith): BuildEngineReport {
+  return {
+    engine: compiled?.engine ?? job.engineChoice.engine,
+    engineSource: job.engineChoice.source,
+    engineReason: job.engineChoice.reason,
+    command: compiled?.command ?? [job.command, ...job.args],
+    ...(compiled?.engineRetry ? { engineRetry: compiled.engineRetry } : {}),
+  };
+}
+
+/** The engine fields of a result that compiled nothing: the engine of the files on disk. */
+function planEngineReport(plan: RenderPlan): BuildEngineReport {
+  return {
+    engine: plan.engineChoice.engine,
+    engineSource: plan.engineChoice.source,
+    engineReason: plan.engineChoice.reason,
+    command: [],
+  };
+}
+
 function finalizeRenderResult(
   job: PreparedRenderJob,
   exitCode: number,
   durationMs: number,
   combinedOutput: string,
-  extra: { cancelled?: boolean } = {},
+  extra: { cancelled?: boolean; compiled?: CompiledWith } = {},
   onProgress?: ProgressListener,
 ): RenderPdfResult {
+  const engineFields = engineReport(job, extra.compiled);
+  const retryNote = engineFields.engineRetry
+    ? engineRetryWarning(engineFields.engineRetry)
+    : undefined;
+  const scoped = job.scope ? { proposalScope: job.scope } : {};
   const hasFreshPdf =
     !extra.cancelled &&
     (!job.requireZeroExit || exitCode === 0) &&
@@ -2119,7 +2342,14 @@ function finalizeRenderResult(
     versionCurrentFiles.length > 0
       ? `Not stored in this version, so the current file was used: ${versionCurrentFiles.join(', ')}.`
       : undefined;
-  const buildNotes = [versionNote, neededNote, skippedNote, job.preflightWarning, blgSummary]
+  const buildNotes = [
+    retryNote,
+    versionNote,
+    neededNote,
+    skippedNote,
+    job.preflightWarning,
+    blgSummary,
+  ]
     .filter(Boolean)
     .join('\n');
   const skipped = job.skippedDirs.length > 0 ? { skippedDirs: job.skippedDirs } : {};
@@ -2139,7 +2369,8 @@ function finalizeRenderResult(
       exitCode !== 0 ||
       Boolean(job.preflightWarning) ||
       Boolean(skippedNote) ||
-      Boolean(versionNote);
+      Boolean(versionNote) ||
+      Boolean(retryNote);
     let warningsSummary = hasWarnings ? buildNotes || enrichedLog.slice(-600).trim() : undefined;
     let archiveRecord:
       | {
@@ -2205,6 +2436,10 @@ function finalizeRenderResult(
           ...(warningsSummary ? { warnings: [warningsSummary] } : {}),
           ...(job.version ? { rebuiltFrom: job.version } : {}),
           ...(job.againstRecord ? { against: job.againstRecord } : {}),
+          engine: engineFields.engine,
+          engineSource: engineFields.engineSource,
+          command: engineFields.command,
+          ...(engineFields.engineRetry ? { engineRetry: engineFields.engineRetry } : {}),
         });
         archiveRecord = {
           buildId: published.buildId,
@@ -2246,17 +2481,19 @@ function finalizeRenderResult(
         path.relative(job.projectRoot, path.resolve(job.compileRoot, job.rootTex)),
       );
       try {
-        // A rebuilt older version never replaces the latest copy; a Redline against an earlier
-        // version has its own (`<base>_redline_vs_<label>.pdf`).
-        latestCopy = job.version
-          ? undefined
-          : writeLatestRenderedCopy(
-              job.projectRoot,
-              projectRootTex,
-              job.mode,
-              job.compiledPdfPath,
-              job.againstRecord?.label,
-            );
+        // A rebuilt older version never replaces the latest copy, nor does a build of some
+        // suggestions only; a Redline against an earlier version has its own
+        // (`<base>_redline_vs_<label>.pdf`).
+        latestCopy =
+          job.version || job.scope
+            ? undefined
+            : writeLatestRenderedCopy(
+                job.projectRoot,
+                projectRootTex,
+                job.mode,
+                job.compiledPdfPath,
+                job.againstRecord?.label,
+              );
       } catch (error) {
         const note = `Could not update the latest PDF copy: ${errorMessage(error)}`;
         warningsSummary = warningsSummary ? `${warningsSummary}\n${note}` : note;
@@ -2271,7 +2508,13 @@ function finalizeRenderResult(
           const kept = keepUnrecordedBuildOutput(
             job.projectRoot,
             projectRootTex,
-            job.version ? 'version' : job.againstRecord ? 'against' : job.mode,
+            job.version
+              ? 'version'
+              : job.againstRecord
+                ? 'against'
+                : job.scope
+                  ? 'scoped'
+                  : job.mode,
             {
               pdfName: latestCopy ? path.basename(latestCopy) : `${job.baseName}.pdf`,
               ...(latestCopy ? {} : { pdfPath: job.compiledPdfPath }),
@@ -2297,7 +2540,7 @@ function finalizeRenderResult(
       compileRoot: job.compileRoot,
       rootTex: job.rootTex,
       mode: job.mode,
-      engine: job.engine,
+      ...engineFields,
       outputDir: job.outputDir,
       outDir: job.outputDir,
       shadowDir: job.shadowDir,
@@ -2317,6 +2560,7 @@ function finalizeRenderResult(
         : {}),
       ...(job.againstRecord ? { against: job.againstRecord } : {}),
       ...(job.againstRecord && latestCopy ? { renderedCopyPath: latestCopy } : {}),
+      ...scoped,
       ...skipped,
     };
   }
@@ -2337,11 +2581,12 @@ function finalizeRenderResult(
     compileRoot: job.compileRoot,
     rootTex: job.rootTex,
     mode: job.mode,
-    engine: job.engine,
+    ...engineFields,
     outputDir: job.outputDir,
     outDir: job.outputDir,
     shadowDir: job.shadowDir,
     ...(job.timestamp ? { timestamp: job.timestamp } : {}),
+    ...scoped,
     exitCode,
     durationMs,
     ...(buildNotes ? { warningsSummary: buildNotes } : {}),
@@ -2388,7 +2633,7 @@ function noRedlineChangesResult(plan: RenderPlan): RenderPdfResult {
     compileRoot: plan.compileRoot,
     rootTex: plan.rootTex,
     mode: plan.mode,
-    engine: plan.engine,
+    ...planEngineReport(plan),
     outputDir: plan.outputDir,
     outDir: plan.outputDir,
     exitCode: 0,
@@ -2408,7 +2653,7 @@ function cancelledRenderResult(plan: RenderPlan): RenderPdfResult {
     compileRoot: plan.compileRoot,
     rootTex: plan.rootTex,
     mode: plan.mode,
-    engine: plan.engine,
+    ...planEngineReport(plan),
     outputDir: plan.outputDir,
     outDir: plan.outputDir,
     exitCode: 1,
@@ -2462,19 +2707,35 @@ export function renderPdf(projectRoot: string, opts: RenderPdfOptions = {}): Ren
     if (job.nonFatalError) {
       return finalizeRenderResult(job, 1, 0, job.nonFatalError);
     }
-    opts.onProgress?.({ step: 'compiling', engine: job.engine, workDir: job.shadowDir });
+    opts.onProgress?.({
+      step: 'compiling',
+      engine: job.engineChoice.engine,
+      workDir: job.shadowDir,
+    });
     const t0 = performance.now();
-    const res = runLatexCompileSync({
+    const targetTex = job.isRedline ? 'diff.tex' : job.rootTex;
+    const compiled = compileWithEngineSync({
       cwd: job.shadowDir,
-      targetTex: job.isRedline ? 'diff.tex' : job.rootTex,
+      targetTex,
       baseName: job.baseName,
-      engine: job.engine,
-      primary: { command: job.command, args: job.args },
+      choice: job.engineChoice,
+      invocation: (choice) =>
+        choice === job.engineChoice
+          ? { command: job.command, args: job.args }
+          : buildCompilerInvocation(choice, targetTex, opts),
       allowEngineFallback: !opts.customCommand,
       env: buildTexProcessEnv(),
     });
+    const res = compiled.result;
     const durationMs = Math.round(performance.now() - t0);
-    return finalizeRenderResult(job, res.exitCode, durationMs, res.output, {}, opts.onProgress);
+    return finalizeRenderResult(
+      job,
+      res.exitCode,
+      durationMs,
+      res.output,
+      { compiled },
+      opts.onProgress,
+    );
   } finally {
     removeBuildJobDir(job.jobDir);
   }
@@ -2511,22 +2772,29 @@ export async function renderPdfAsync(
       return finalizeRenderResult(job, 1, 0, 'Build cancelled', { cancelled: true });
     }
     let pass: number | undefined;
+    let engine = job.engineChoice.engine;
     const progress = (tool?: string) =>
       opts.onProgress?.({
         step: 'compiling',
-        engine: job.engine,
+        engine,
         workDir: job.shadowDir,
         ...(pass !== undefined ? { pass } : {}),
         ...(tool ? { tool } : {}),
       });
     progress();
     const t0 = performance.now();
-    const result = await runLatexCompile({
+    const targetTex = job.isRedline ? 'diff.tex' : job.rootTex;
+    const compiled = await compileWithEngine({
       cwd: job.shadowDir,
-      targetTex: job.isRedline ? 'diff.tex' : job.rootTex,
+      targetTex,
       baseName: job.baseName,
-      engine: job.engine,
-      primary: { command: job.command, args: job.args },
+      choice: job.engineChoice,
+      invocation: (choice) => {
+        engine = choice.engine;
+        return choice === job.engineChoice
+          ? { command: job.command, args: job.args }
+          : buildCompilerInvocation(choice, targetTex, opts);
+      },
       allowEngineFallback: !opts.customCommand,
       signal: opts.signal,
       env: buildTexProcessEnv(),
@@ -2541,13 +2809,14 @@ export async function renderPdfAsync(
       },
     });
     // A cancel that arrives as TeX finishes still records nothing.
+    const result = compiled.result;
     const cancelled = result.cancelled === true || opts.signal?.aborted === true;
     return finalizeRenderResult(
       job,
       result.exitCode,
       Math.round(performance.now() - t0),
       result.output,
-      cancelled ? { cancelled: true } : {},
+      { compiled, ...(cancelled ? { cancelled: true } : {}) },
       opts.onProgress,
     );
   } finally {

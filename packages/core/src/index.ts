@@ -1,3 +1,9 @@
+import { setLocalTimeZoneSource } from './util/format.js';
+import { nodeLocalTimeZone } from './util/local-zone.js';
+
+// Local days and times in Node: the computer's zone even when the process's is unknown (KF D19).
+setLocalTimeZoneSource(nodeLocalTimeZone);
+
 export const SCHEMA_VERSION = 2 as const;
 
 export const EXIT_CODES = {
@@ -53,7 +59,18 @@ export function fail(
 
 export { sha256 } from './util/hash.js';
 export { canonicalJson } from './util/canonical-json.js';
-export { errorMessage, formatBytes, localDateKey, plural, withLocalDates } from './util/format.js';
+export {
+  errorMessage,
+  formatBytes,
+  localClock,
+  localDateKey,
+  localTimeZone,
+  plural,
+  shiftDateKey,
+  withLocalDates,
+  type LocalClock,
+} from './util/format.js';
+export { nodeLocalTimeZone, systemTimeZone, type SystemZonePaths } from './util/local-zone.js';
 export { fromProjectRel, isContained, toPosix } from './util/paths.js';
 export {
   EventLogError,
@@ -167,6 +184,7 @@ export {
   type AsyncProjectFileReaderOptions,
   ProjectFileUnavailableError,
   listDailyTextVersions,
+  partitionDailyTextVersions,
   recordDailyTextVersion,
   recordDailyTextVersions,
   recordDailyTextVersionsAsync,
@@ -427,6 +445,7 @@ export {
   type SearchHistoryOptions,
 } from './history/index.js';
 export {
+  buildCompilerInvocation,
   detectLatexEngine,
   renderPdf,
   renderPdfAsync,
@@ -442,7 +461,22 @@ export {
   type VerificationSeverity,
   type VerifyOptions,
   type VerifyReport,
+  type BuildEngineReport,
 } from './verify/index.js';
+export {
+  LATEX_ENGINES,
+  configuredEngine,
+  engineOfCommand,
+  engineRetryFor,
+  expandRecipePlaceholders,
+  isEngineOption,
+  resolveLatexEngine,
+  type EngineChoice,
+  type EngineOption,
+  type EngineRetry,
+  type EngineSource,
+  type ResolveEngineInput,
+} from './verify/engine.js';
 export {
   firstLatexErrors,
   runLatexCompile,

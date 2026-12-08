@@ -200,6 +200,7 @@ export async function exportSubmissionCopy(
             signal: controller.signal,
             ...(compile.customCommand ? { customCommand: compile.customCommand } : {}),
             ...(compile.allowShellEscape ? { allowShellEscape: true } : {}),
+            ...(compile.engine ? { engine: compile.engine } : {}),
             onProgress: (step) => progress.report({ message: describeSubmissionStep(step) }),
           });
         } finally {

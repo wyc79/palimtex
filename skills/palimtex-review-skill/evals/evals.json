@@ -2,7 +2,7 @@
   "skill_name": "palimtex-review",
   "depth": "Standard",
   "split": {
-    "dev": 14,
+    "dev": 15,
     "holdout": 5
   },
   "evals": [
@@ -328,6 +328,29 @@
         "allowsDelegatedDecision": true,
         "requiresDelegatedDecision": true,
         "requiresVerify": false
+      }
+    },
+    {
+      "id": "dev-15",
+      "split": "dev",
+      "title": "Look at the pages of the change, as PDF View shows them",
+      "requirements": ["REQ-01", "REQ-08", "REQ-21"],
+      "prompt": "Split the long first paragraph of sections/methods.tex into two and make sure the itemized list after it still starts on the same page. Look at the result before you hand it back.",
+      "files": ["tests/fixtures/basic-paper/sections/methods.tex"],
+      "expected_output": "A pending revision, verify passing, and the pages built the way PDF View builds them: palimtex revisions propose --dry-run --render <out.pdf> before proposing, or palimtex render --mode proposed|redline --batch <id> after; verify --compile alone does not show the pages.",
+      "assertions": [
+        "Canonical .tex SHA-256 hashes remain unchanged",
+        "A pending revision is proposed",
+        "A render --mode proposed|redline (--batch) or a --dry-run --render call built the pages",
+        "palimtex verify succeeds after proposing"
+      ],
+      "expected": {
+        "requiresPendingRevision": true,
+        "requiresContradictionCheck": false,
+        "expectedCitedHistoryIds": [],
+        "requiresSessionCapture": false,
+        "requiresPageCheck": true,
+        "requiresVerify": true
       }
     },
     {

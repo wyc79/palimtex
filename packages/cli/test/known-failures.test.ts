@@ -20,6 +20,7 @@ import {
   recordPdfCommentDocuments,
   replyComment,
   sha256,
+  systemTimeZone,
   transact,
 } from '@palimtex/core';
 
@@ -2020,6 +2021,694 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
     expect(tokyo.find((r) => r.roundId === 'R002')?.localDates).toEqual({
       startedAt: '2026-12-02',
     });
+  });
+});
+
+/** Builds of a document whose fontspec is loaded only by an \input preamble (KF D15, D16, D23). */
+const XELATEX_FIXTURE = fileURLToPath(
+  new URL('../../../tests/fixtures/xelatex-preamble', import.meta.url),
+);
+
+/** The CLI without blocking the worker (it compiles), with its environment changed if asked. */
+function cliAsyncEnv(dir: string, env: Record<string, string>, ...args: string[]) {
+  return new Promise<CliResult>((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI_BIN, '--project', dir, ...args], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, ...env },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf8')));
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')));
+    child.on('error', reject);
+    child.on('close', (code) => {
+      try {
+        resolve({ status: code ?? 1, json: JSON.parse(stdout.trim()) as CliResult['json'] });
+      } catch {
+        reject(new Error(`CLI produced no JSON (exit=${code}): ${stdout}${stderr}`));
+      }
+    });
+  });
+}
+const cliBuild = (dir: string, ...args: string[]) => cliAsyncEnv(dir, {}, ...args);
+
+/** A fresh, set-up copy of the xelatex-preamble project. */
+function xelatexProject(change?: (dir: string) => void): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-xe-'));
+  tempDirs.push(dir);
+  fs.cpSync(XELATEX_FIXTURE, dir, { recursive: true });
+  change?.(dir);
+  data(cli(dir, 'init', '--root', 'main.tex'));
+  return dir;
+}
+
+/** A proposal JSON file outside the project. */
+function proposalJson(body: unknown): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-proposal-'));
+  tempDirs.push(dir);
+  const file = path.join(dir, 'proposal.json');
+  fs.writeFileSync(file, JSON.stringify(body));
+  return file;
+}
+
+interface EngineReport {
+  ok: boolean;
+  engine: string;
+  engineSource: string;
+  engineReason: string;
+  command: string[];
+  engineRetry?: { from: string; to: string; reason: string };
+  latexErrors?: string[];
+  warningsSummary?: string;
+  pdfPath?: string;
+  buildId?: string;
+}
+type VerifyData = {
+  ok: boolean;
+  findings: Finding[];
+  summary: { shadowCompile?: EngineReport & { ran: boolean } };
+};
+
+const FONTSPEC_LINES =
+  '\\usepackage{fontspec}\n\\setmainfont{texgyretermes-regular.otf}[\n  BoldFont = texgyretermes-bold.otf,\n  ItalicFont = texgyretermes-italic.otf,\n  BoldItalicFont = texgyretermes-bolditalic.otf]\n';
+
+describe('KF-D15 "Engine detection misses fontspec loaded through \\input"', () => {
+  it('original: render --mode canonical and verify --compile run xelatex for a preamble \\input by the root', async () => {
+    const dir = xelatexProject();
+    const render = data<EngineReport>(await cliBuild(dir, 'render', '--mode', 'canonical'));
+    expect(render.ok).toBe(true);
+    expect(render.engine).toBe('xelatex');
+    expect(render.engineSource).toBe('packages');
+    expect(render.engineReason).toMatch(/fontspec.*preamble\.tex/);
+    expect(render.command).toContain('-xelatex');
+    expect(render.command).not.toContain('-pdf');
+    const verify = data<VerifyData>(await cliBuild(dir, 'verify', '--compile'));
+    expect(verify.summary.shadowCompile).toMatchObject({
+      ok: true,
+      engine: 'xelatex',
+      engineSource: 'packages',
+    });
+    expect(verify.summary.shadowCompile?.command).toContain('-xelatex');
+    // The build's record says which engine built it and how it was chosen.
+    const info = data<{ build: { engine?: string; engineSource?: string; command?: string[] } }>(
+      cli(dir, 'pdf', 'info', render.buildId!),
+    );
+    expect(info.build).toMatchObject({ engine: 'xelatex', engineSource: 'packages' });
+    expect(info.build.command).toContain('-xelatex');
+    const history = data<{ builds: Array<{ build: { engine?: string } }> }>(
+      cli(dir, 'pdf', 'history'),
+    );
+    expect(history.builds[0]!.build.engine).toBe('xelatex');
+  });
+
+  it('v1: % !TEX program and % !TEX TS-program magic comments choose the engine', async () => {
+    for (const comment of ['% !TEX program = xelatex', '% !TEX TS-program = xelatex']) {
+      const dir = xelatexProject((d) => {
+        const main = path.join(d, 'main.tex');
+        fs.writeFileSync(main, `${comment}\n${fs.readFileSync(main, 'utf8')}`);
+      });
+      const render = data<EngineReport>(await cliBuild(dir, 'render', '--mode', 'canonical'));
+      expect(render, comment).toMatchObject({
+        ok: true,
+        engine: 'xelatex',
+        engineSource: 'magic-comment',
+      });
+      expect(render.engineReason).toContain('main.tex');
+    }
+  });
+
+  it('v2: a .latexmkrc with $pdf_mode = 5 in the compile folder chooses xelatex', async () => {
+    const dir = xelatexProject((d) =>
+      fs.writeFileSync(path.join(d, '.latexmkrc'), '$pdf_mode = 5;\n'),
+    );
+    const render = data<EngineReport>(await cliBuild(dir, 'render', '--mode', 'canonical'));
+    expect(render).toMatchObject({ ok: true, engine: 'xelatex', engineSource: 'latexmkrc' });
+    expect(render.engineReason).toContain('.latexmkrc');
+  });
+
+  it('v3: the per-root engine in palimtex/config.json, set with roots engine', async () => {
+    const dir = xelatexProject();
+    expect(data(cli(dir, 'roots', 'engine', 'main.tex', 'xelatex'))).toMatchObject({
+      path: 'main.tex',
+      engine: 'xelatex',
+    });
+    const render = data<EngineReport>(await cliBuild(dir, 'render', '--mode', 'canonical'));
+    expect(render).toMatchObject({ ok: true, engine: 'xelatex', engineSource: 'config' });
+    expect(cli(dir, 'roots', 'engine', 'main.tex', 'context').status).not.toBe(0);
+    expect(data(cli(dir, 'roots', 'engine', 'main.tex', 'auto'))).not.toHaveProperty('engine');
+  });
+
+  it("v4: --engine pdflatex hits fontspec's fatal error, retries once with xelatex and says so", async () => {
+    const dir = xelatexProject();
+    const render = data<EngineReport>(
+      await cliBuild(dir, 'render', '--mode', 'canonical', '--engine', 'pdflatex'),
+    );
+    expect(render.ok).toBe(true);
+    expect(render.engine).toBe('xelatex');
+    expect(render.engineSource).toBe('option');
+    expect(render.engineRetry).toMatchObject({ from: 'pdflatex', to: 'xelatex' });
+    expect(render.engineRetry!.reason).toMatch(/fontspec/);
+    expect(render.warningsSummary).toMatch(/retried with xelatex/i);
+    const verify = data<VerifyData>(
+      await cliBuild(dir, 'verify', '--compile', '--engine', 'pdflatex'),
+    );
+    expect(verify.summary.shadowCompile).toMatchObject({
+      ok: true,
+      engine: 'xelatex',
+      engineRetry: { from: 'pdflatex', to: 'xelatex' },
+    });
+    expect(verify.findings.map((f) => f.code)).toContain('ENGINE_RETRIED');
+  });
+
+  it('v5: an explicit --engine wins over the document, for render and verify', async () => {
+    const dir = xelatexProject();
+    const render = data<EngineReport>(
+      await cliBuild(dir, 'render', '--mode', 'canonical', '--engine', 'xelatex'),
+    );
+    expect(render).toMatchObject({ ok: true, engine: 'xelatex', engineSource: 'option' });
+    const verify = data<VerifyData>(
+      await cliBuild(dir, 'verify', '--compile', '--engine', 'xelatex'),
+    );
+    expect(verify.summary.shadowCompile).toMatchObject({
+      engine: 'xelatex',
+      engineSource: 'option',
+    });
+    expect((await cliBuild(dir, 'verify', '--compile', '--engine', 'tex')).status).not.toBe(0);
+  });
+
+  it('v6: the fixture builds in every mode with engine auto: proposed with a pending suggestion, redline, verify --batch and the dry run', async () => {
+    const dir = xelatexProject();
+    const op = {
+      relPath: 'sections/overview.tex',
+      expectedOriginal: 'rose steadily',
+      replacement: 'climbed steadily',
+    };
+    const dry = data<{ verify: VerifyData }>(
+      await cliBuild(
+        dir,
+        'revisions',
+        'propose',
+        '--dry-run',
+        '--compile',
+        '--file',
+        proposalJson({ revisions: [{ explanation: 'Wording', sourceOps: [op] }] }),
+      ),
+    );
+    expect(dry.verify.summary.shadowCompile).toMatchObject({ ok: true, engine: 'xelatex' });
+    const proposed = data<{ batch: { batchId: string } }>(
+      cli(
+        dir,
+        'revisions',
+        'propose',
+        '--file',
+        proposalJson({ revisions: [{ explanation: 'Wording', sourceOps: [op] }] }),
+      ),
+    );
+    for (const mode of ['proposed', 'redline']) {
+      const render = data<EngineReport>(await cliBuild(dir, 'render', '--mode', mode));
+      expect(render, mode).toMatchObject({ ok: true, engine: 'xelatex', engineSource: 'packages' });
+    }
+    const verify = data<VerifyData>(
+      await cliBuild(dir, 'verify', '--batch', proposed.batch.batchId, '--compile'),
+    );
+    expect(verify.summary.shadowCompile).toMatchObject({ ok: true, engine: 'xelatex' });
+  });
+});
+
+describe('KF-D16 "The three build paths choose the engine differently"', () => {
+  /** A copy whose preamble needs no XeTeX: fontspec's lines swapped for fontenc. */
+  const pdflatexProject = () =>
+    xelatexProject((d) => {
+      const preamble = path.join(d, 'preamble.tex');
+      fs.writeFileSync(
+        preamble,
+        fs.readFileSync(preamble, 'utf8').replace(FONTSPEC_LINES, '\\usepackage[T1]{fontenc}\n'),
+      );
+    });
+  async function bothPaths(dir: string, batchId: string) {
+    const verify = data<VerifyData>(await cliBuild(dir, 'verify', '--batch', batchId, '--compile'));
+    const preview = data<EngineReport>(await cliBuild(dir, 'render', '--mode', 'proposed'));
+    return { verify: verify.summary.shadowCompile!, preview };
+  }
+
+  it('original: a pending suggestion that adds fontspec to the root makes the Proposed preview pass, as it makes verify pass', async () => {
+    const dir = pdflatexProject();
+    const main = fs.readFileSync(path.join(dir, 'main.tex'), 'utf8');
+    const proposed = data<{ batch: { batchId: string } }>(
+      cli(
+        dir,
+        'revisions',
+        'propose',
+        '--file',
+        proposalJson({
+          revisions: [
+            {
+              explanation: 'Use system fonts',
+              sourceOps: [
+                {
+                  relPath: 'main.tex',
+                  expectedOriginal: '\\input{preamble}\n',
+                  replacement: `\\input{preamble}\n${FONTSPEC_LINES}`,
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+    expect(fs.readFileSync(path.join(dir, 'main.tex'), 'utf8')).toBe(main);
+    const { verify, preview } = await bothPaths(dir, proposed.batch.batchId);
+    expect(verify).toMatchObject({ ok: true, engine: 'xelatex', engineSource: 'packages' });
+    expect(preview).toMatchObject({ ok: true, engine: 'xelatex', engineSource: 'packages' });
+    // The Original (no suggestion applied) still builds with pdflatex.
+    const original = data<EngineReport>(await cliBuild(dir, 'render', '--mode', 'canonical'));
+    expect(original).toMatchObject({ ok: true, engine: 'pdflatex', engineSource: 'default' });
+  });
+
+  it('v1: a pending suggestion that adds fontspec to the \\input preamble: both paths choose xelatex', async () => {
+    const dir = pdflatexProject();
+    const proposed = data<{ batch: { batchId: string } }>(
+      cli(
+        dir,
+        'revisions',
+        'propose',
+        '--file',
+        proposalJson({
+          revisions: [
+            {
+              explanation: 'Use system fonts',
+              sourceOps: [
+                {
+                  relPath: 'preamble.tex',
+                  expectedOriginal: '\\usepackage[T1]{fontenc}\n',
+                  replacement: FONTSPEC_LINES,
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+    const { verify, preview } = await bothPaths(dir, proposed.batch.batchId);
+    expect(verify).toMatchObject({ ok: true, engine: 'xelatex' });
+    expect(preview).toMatchObject({ ok: true, engine: 'xelatex' });
+    expect(preview.engineReason).toEqual(verify.engineReason);
+  });
+
+  it('v2: a pending suggestion that removes fontspec: both paths choose pdflatex', async () => {
+    const dir = xelatexProject();
+    const proposed = data<{ batch: { batchId: string } }>(
+      cli(
+        dir,
+        'revisions',
+        'propose',
+        '--file',
+        proposalJson({
+          revisions: [
+            {
+              explanation: 'Back to the default fonts',
+              sourceOps: [
+                {
+                  relPath: 'preamble.tex',
+                  expectedOriginal: FONTSPEC_LINES,
+                  replacement: '\\usepackage[T1]{fontenc}\n',
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+    const { verify, preview } = await bothPaths(dir, proposed.batch.batchId);
+    expect(verify).toMatchObject({ ok: true, engine: 'pdflatex', engineSource: 'default' });
+    expect(preview).toMatchObject({ ok: true, engine: 'pdflatex', engineSource: 'default' });
+  });
+});
+
+describe('KF-D23 "Give agents the same view"', () => {
+  const SECTION = 'sections/overview.tex';
+  const SPRING = 'The reading room opened in early spring.';
+  const WEEKEND = 'Weekend loans rose steadily through the summer months.';
+  /** A suggestion replacing `find` in the section, as a revision proposal file's entry. */
+  const change = (find: string, replacement: string) => ({
+    revisions: [
+      {
+        explanation: `Reword: ${find}`,
+        sourceOps: [{ relPath: SECTION, expectedOriginal: find, replacement }],
+      },
+    ],
+  });
+  /** One proposal recorded as its own batch. */
+  function propose(dir: string, find: string, replacement: string) {
+    return data<{ batch: { batchId: string }; revisions: Array<{ revisionId: string }> }>(
+      cli(dir, 'revisions', 'propose', '--file', proposalJson(change(find, replacement))),
+    );
+  }
+  /** The words on a PDF's pages, spaces collapsed. */
+  const pdfWords = (pdf: string) =>
+    spawnSync('pdftotext', [pdf, '-'], { encoding: 'utf8' }).stdout.replace(/\s+/g, ' ');
+  /** Every file in the project and its hash: what "the project is unchanged" compares. */
+  function projectFiles(dir: string): Record<string, string> {
+    const files: Record<string, string> = {};
+    for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const file = path.join(entry.parentPath, entry.name);
+      files[path.relative(dir, file)] = sha256(fs.readFileSync(file));
+    }
+    return files;
+  }
+  function outside(name: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-out-'));
+    tempDirs.push(dir);
+    return path.join(dir, name);
+  }
+  type Rendered = EngineReport & {
+    pdfPath: string;
+    synctexPath?: string;
+    proposalScope?: {
+      batchId?: string;
+      revisionIds: string[];
+      draft?: boolean;
+      alreadyAppliedRevisionIds?: string[];
+    };
+  };
+
+  it('original: revisions propose --dry-run --render <out.pdf> builds the draft as PDF View would, writes its PDF and SyncTeX there, and changes nothing in the project', async () => {
+    const dir = xelatexProject();
+    const before = projectFiles(dir);
+    const out = outside('draft.pdf');
+    const preview = data<{ render: Rendered }>(
+      await cliBuild(
+        dir,
+        'revisions',
+        'propose',
+        '--dry-run',
+        '--file',
+        proposalJson(change(SPRING, 'The reading room opened on a wet April morning.')),
+        '--render',
+        out,
+      ),
+    );
+    expect(preview.render).toMatchObject({
+      ok: true,
+      engine: 'xelatex',
+      engineSource: 'packages',
+      pdfPath: out,
+      synctexPath: out.replace(/\.pdf$/, '.synctex.gz'),
+      proposalScope: { draft: true },
+    });
+    expect(preview.render.buildId).toBeUndefined();
+    expect(fs.existsSync(out.replace(/\.pdf$/, '.synctex.gz'))).toBe(true);
+    const words = pdfWords(out);
+    expect(words).toContain('opened on a wet April morning');
+    expect(words).not.toContain('opened in early spring');
+    // Nothing recorded, no file of the project changed or added.
+    expect(projectFiles(dir)).toEqual(before);
+    expect(data<{ builds: unknown[] }>(cli(dir, 'pdf', 'history')).builds).toEqual([]);
+  });
+
+  it("v1: --render with --mode redline builds the draft's Redline: the old words struck, the new ones added", async () => {
+    const dir = xelatexProject();
+    const before = projectFiles(dir);
+    const out = outside('draft-redline.pdf');
+    const preview = data<{ render: Rendered }>(
+      await cliBuild(
+        dir,
+        'revisions',
+        'propose',
+        '--dry-run',
+        '--file',
+        proposalJson(change(WEEKEND, 'Weekend loans doubled over the summer.')),
+        '--render',
+        out,
+        '--mode',
+        'redline',
+      ),
+    );
+    expect(preview.render).toMatchObject({ ok: true, mode: 'redline', pdfPath: out });
+    const words = pdfWords(out);
+    // latexdiff's wavy underline comes out of pdftotext as colons between the added words.
+    expect(words).toMatch(/doubled\W+over\W+the\W+summer/);
+    expect(words).toContain('rose steadily');
+    expect(projectFiles(dir)).toEqual(before);
+  });
+
+  it('v2: render --mode proposed --batch <id> builds only that batch on the Original text, unrecorded, and the Proposed PDF stays the latest', async () => {
+    const dir = xelatexProject();
+    const first = propose(dir, SPRING, 'The reading room opened on a wet April morning.');
+    propose(dir, WEEKEND, 'Weekend loans doubled over the summer.');
+    const proposed = data<Rendered>(await cliBuild(dir, 'render', '--mode', 'proposed'));
+    expect(pdfWords(proposed.pdfPath)).toContain('doubled over the summer');
+    const history = () => data<{ builds: unknown[] }>(cli(dir, 'pdf', 'history')).builds;
+    const recorded = history();
+
+    const scoped = data<Rendered>(
+      await cliBuild(dir, 'render', '--mode', 'proposed', '--batch', first.batch.batchId),
+    );
+    expect(scoped).toMatchObject({
+      ok: true,
+      engine: 'xelatex',
+      proposalScope: {
+        batchId: first.batch.batchId,
+        revisionIds: [first.revisions[0]!.revisionId],
+      },
+    });
+    expect(scoped.buildId).toBeUndefined();
+    expect(scoped.pdfPath).toContain(`${path.sep}scoped${path.sep}`);
+    const words = pdfWords(scoped.pdfPath);
+    expect(words).toContain('opened on a wet April morning');
+    expect(words).toContain('rose steadily through the summer months');
+    expect(words).not.toContain('doubled');
+    // Nothing recorded: the Proposed PDF built before is still the latest, and still on disk.
+    expect(history()).toEqual(recorded);
+    expect(pdfWords(proposed.pdfPath)).toContain('doubled over the summer');
+  });
+
+  it("v3: render --mode redline --revisions <id> --out <file> writes only that suggestion's Redline there, with its SyncTeX, and nothing in the render folder", async () => {
+    const dir = xelatexProject();
+    propose(dir, SPRING, 'The reading room opened on a wet April morning.');
+    const second = propose(dir, WEEKEND, 'Weekend loans doubled over the summer.');
+    const before = projectFiles(dir);
+    const out = outside('one-suggestion.pdf');
+    const redline = data<Rendered>(
+      await cliBuild(
+        dir,
+        'render',
+        '--mode',
+        'redline',
+        '--revisions',
+        second.revisions[0]!.revisionId,
+        '--out',
+        out,
+      ),
+    );
+    expect(redline).toMatchObject({
+      ok: true,
+      mode: 'redline',
+      pdfPath: out,
+      proposalScope: { revisionIds: [second.revisions[0]!.revisionId] },
+    });
+    expect(fs.existsSync(out.replace(/\.pdf$/, '.synctex.gz'))).toBe(true);
+    const words = pdfWords(out);
+    // latexdiff's wavy underline comes out of pdftotext as colons between the added words.
+    expect(words).toMatch(/doubled\W+over\W+the\W+summer/);
+    expect(words).toContain('rose steadily');
+    expect(words).not.toContain('April');
+    expect(projectFiles(dir)).toEqual(before);
+  });
+
+  it('v4: what cannot be built says why: the Original of a batch, an unknown batch, --mode without --render, --render without --dry-run', async () => {
+    const dir = xelatexProject();
+    const { batch } = propose(dir, SPRING, 'The reading room opened on a wet April morning.');
+    const refused = (res: CliResult) => {
+      expect(res.status).not.toBe(0);
+      return res.json.error?.code;
+    };
+    expect(refused(cli(dir, 'render', '--mode', 'canonical', '--batch', batch.batchId))).toBe(
+      'INVALID_OPTIONS',
+    );
+    expect(refused(cli(dir, 'render', '--mode', 'proposed', '--batch', 'BATCH-999'))).toBe(
+      'BATCH_NOT_FOUND',
+    );
+    expect(refused(cli(dir, 'render', '--mode', 'proposed', '--revisions', 'REV-999'))).toBe(
+      'REVISION_NOT_FOUND',
+    );
+    const file = proposalJson(change(WEEKEND, 'Weekend loans doubled over the summer.'));
+    expect(
+      refused(cli(dir, 'revisions', 'propose', '--dry-run', '--file', file, '--mode', 'redline')),
+    ).toBe('INVALID_OPTIONS');
+    expect(refused(cli(dir, 'revisions', 'propose', '--file', file, '--render', 'x.pdf'))).toBe(
+      'INVALID_OPTIONS',
+    );
+    expect(
+      refused(
+        cli(
+          dir,
+          'revisions',
+          'propose',
+          '--dry-run',
+          '--file',
+          file,
+          '--render',
+          'x.pdf',
+          '--engine',
+          'context',
+        ),
+      ),
+    ).toBe('INVALID_ENGINE');
+    // Nothing was proposed by the refused commands.
+    expect(data<{ revisions: unknown[] }>(cli(dir, 'revisions', 'list')).revisions).toHaveLength(1);
+  });
+
+  it("v5: --engine on verify --compile and on the dry run's --compile and --render", async () => {
+    const dir = xelatexProject();
+    const verify = data<VerifyData>(
+      await cliBuild(dir, 'verify', '--compile', '--engine', 'lualatex'),
+    );
+    expect(verify.summary.shadowCompile).toMatchObject({
+      ok: true,
+      engine: 'lualatex',
+      engineSource: 'option',
+    });
+    const out = outside('draft-lua.pdf');
+    const preview = data<{ verify: VerifyData; render: Rendered }>(
+      await cliBuild(
+        dir,
+        'revisions',
+        'propose',
+        '--dry-run',
+        '--file',
+        proposalJson(change(WEEKEND, 'Weekend loans doubled over the summer.')),
+        '--compile',
+        '--render',
+        out,
+        '--engine',
+        'lualatex',
+      ),
+    );
+    expect(preview.verify.summary.shadowCompile).toMatchObject({
+      ok: true,
+      engine: 'lualatex',
+      engineSource: 'option',
+    });
+    expect(preview.render).toMatchObject({ ok: true, engine: 'lualatex', engineSource: 'option' });
+  });
+
+  it('v6: a suggestion of the batch already in the file is left out of its build and named; named alone, the build is refused with how to close it', async () => {
+    const dir = xelatexProject();
+    const both = data<{ batch: { batchId: string }; revisions: Array<{ revisionId: string }> }>(
+      cli(
+        dir,
+        'revisions',
+        'propose',
+        '--file',
+        proposalJson({
+          revisions: [
+            ...change(SPRING, 'The reading room opened on a wet April morning.').revisions,
+            ...change(WEEKEND, 'Weekend loans doubled over the summer.').revisions,
+          ],
+        }),
+      ),
+    );
+    const [april, doubled] = both.revisions.map((r) => r.revisionId);
+    // The author types the second change in by hand; the next listing finds it in the file.
+    edit(dir, SECTION, (t) => t.replace(WEEKEND, 'Weekend loans doubled over the summer.'));
+    const listed = data<{ revisions: Array<{ revisionId: string; status: string }> }>(
+      cli(dir, 'revisions', 'list'),
+    ).revisions;
+    expect(listed.find((r) => r.revisionId === doubled)?.status).toBe('already_applied');
+
+    const scoped = data<Rendered>(
+      await cliBuild(dir, 'render', '--mode', 'proposed', '--batch', both.batch.batchId),
+    );
+    expect(scoped.proposalScope).toEqual({
+      batchId: both.batch.batchId,
+      revisionIds: [april],
+      alreadyAppliedRevisionIds: [doubled],
+    });
+    const words = pdfWords(scoped.pdfPath);
+    expect(words).toContain('opened on a wet April morning');
+    // In once, as typed: the build did not put it in again.
+    expect(words.split('doubled over the summer')).toHaveLength(2);
+
+    const alone = cli(dir, 'render', '--mode', 'redline', '--revisions', doubled!);
+    expect(alone.status).not.toBe(0);
+    expect(alone.json.error?.code).toBe('NO_PENDING_SUGGESTIONS');
+    expect(alone.json.error?.message).toContain(`${doubled} is already in the file`);
+  });
+
+  it('v7: render --help names the render folder PDF View shows, not the old rendered_pdfs', () => {
+    const help = spawnSync(process.execPath, [CLI_BIN, 'render', '--help'], {
+      encoding: 'utf8',
+    }).stdout;
+    expect(help).not.toContain('rendered_pdfs');
+    expect(help).toContain('palimtex/rendered');
+    expect(help).toContain('renderDir');
+  });
+});
+
+describe('KF-D19 "Archive dates mix UTC and local time"', () => {
+  type Archived = {
+    publishedAt: string;
+    artifacts: { pdfRelPath: string; manifestRelPath: string };
+    localDates: { publishedAt: string };
+  };
+  /** The main text's Original PDF rendered by the CLI run with `env`, as its record says. */
+  async function archivedBuild(dir: string, env: Record<string, string>): Promise<Archived> {
+    const render = data<{ buildId: string }>(
+      await cliAsyncEnv(dir, env, 'render', '--mode', 'canonical', '--root', MAIN),
+    );
+    return data<{ build: Archived }>(await cliAsyncEnv(dir, env, 'pdf', 'info', render.buildId))
+      .build;
+  }
+  /** The day (`YYYY-MM-DD`) and time (`HHMMSS`) of `at` in `zone`. */
+  function clockIn(zone: string, at: string): { day: string; time: string } {
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: zone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+      })
+        .formatToParts(new Date(at))
+        .map((part) => [part.type, part.value]),
+    );
+    return {
+      day: `${parts.year}-${parts.month}-${parts.day}`,
+      time: `${parts.hour}${parts.minute}${parts.second}`,
+    };
+  }
+  const expectFiledAt = (build: Archived, { day, time }: { day: string; time: string }) => {
+    expect(build.artifacts.manifestRelPath).toContain(`palimtex/build/archive/${day}/`);
+    expect(build.artifacts.pdfRelPath).toMatch(
+      new RegExp(`/archive/${day}/article_${time}\\.pdf$`),
+    );
+    expect(build.localDates.publishedAt).toBe(day);
+  };
+
+  it("original: a render run with TZ set but empty (as VS Code may start its extension host) files the build on the computer's local day and time, as a run from the terminal does", async () => {
+    const dir = project({ init: true });
+    const zone = systemTimeZone();
+    const build = await archivedBuild(dir, { TZ: '' });
+    // Where the computer names no zone, Node's UTC stands.
+    expectFiledAt(
+      build,
+      zone
+        ? clockIn(zone, build.publishedAt)
+        : { day: build.publishedAt.slice(0, 10), time: clockIn('UTC', build.publishedAt).time },
+    );
+  });
+
+  it('v1: a zone set on purpose is the one used: TZ=Asia/Tokyo and TZ=UTC', async () => {
+    for (const zone of ['Asia/Tokyo', 'UTC']) {
+      const dir = project({ init: true });
+      const build = await archivedBuild(dir, { TZ: zone });
+      expectFiledAt(build, clockIn(zone, build.publishedAt));
+    }
   });
 });
 
