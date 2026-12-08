@@ -18,6 +18,7 @@ import {
   publishPdfBuild,
   recordPdfCommentDocuments,
   sha256,
+  systemTimeZone,
   transact,
 } from '@palimtex/core';
 
@@ -2577,5 +2578,70 @@ describe('KF-D23 "Give agents the same view"', () => {
       engineSource: 'option',
     });
     expect(preview.render).toMatchObject({ ok: true, engine: 'lualatex', engineSource: 'option' });
+  });
+});
+
+describe('KF-D19 "Archive dates mix UTC and local time"', () => {
+  type Archived = {
+    publishedAt: string;
+    artifacts: { pdfRelPath: string; manifestRelPath: string };
+    localDates: { publishedAt: string };
+  };
+  /** The main text's Original PDF rendered by the CLI run with `env`, as its record says. */
+  async function archivedBuild(dir: string, env: Record<string, string>): Promise<Archived> {
+    const render = data<{ buildId: string }>(
+      await cliAsyncEnv(dir, env, 'render', '--mode', 'canonical', '--root', MAIN),
+    );
+    return data<{ build: Archived }>(await cliAsyncEnv(dir, env, 'pdf', 'info', render.buildId))
+      .build;
+  }
+  /** The day (`YYYY-MM-DD`) and time (`HHMMSS`) of `at` in `zone`. */
+  function clockIn(zone: string, at: string): { day: string; time: string } {
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: zone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+      })
+        .formatToParts(new Date(at))
+        .map((part) => [part.type, part.value]),
+    );
+    return {
+      day: `${parts.year}-${parts.month}-${parts.day}`,
+      time: `${parts.hour}${parts.minute}${parts.second}`,
+    };
+  }
+  const expectFiledAt = (build: Archived, { day, time }: { day: string; time: string }) => {
+    expect(build.artifacts.manifestRelPath).toContain(`palimtex/build/archive/${day}/`);
+    expect(build.artifacts.pdfRelPath).toMatch(
+      new RegExp(`/archive/${day}/article_${time}\\.pdf$`),
+    );
+    expect(build.localDates.publishedAt).toBe(day);
+  };
+
+  it("original: a render run with TZ set but empty (as VS Code may start its extension host) files the build on the computer's local day and time, as a run from the terminal does", async () => {
+    const dir = project({ init: true });
+    const zone = systemTimeZone();
+    const build = await archivedBuild(dir, { TZ: '' });
+    // Where the computer names no zone, Node's UTC stands.
+    expectFiledAt(
+      build,
+      zone
+        ? clockIn(zone, build.publishedAt)
+        : { day: build.publishedAt.slice(0, 10), time: clockIn('UTC', build.publishedAt).time },
+    );
+  });
+
+  it('v1: a zone set on purpose is the one used: TZ=Asia/Tokyo and TZ=UTC', async () => {
+    for (const zone of ['Asia/Tokyo', 'UTC']) {
+      const dir = project({ init: true });
+      const build = await archivedBuild(dir, { TZ: zone });
+      expectFiledAt(build, clockIn(zone, build.publishedAt));
+    }
   });
 });
