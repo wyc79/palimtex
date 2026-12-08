@@ -1,3 +1,4 @@
+import { changePreview } from './change-marks.js';
 import type { PdfOverlayPin } from './protocol.js';
 
 /**
@@ -20,9 +21,11 @@ const PREVIEW_LENGTH = 120;
 /**
  * A pin's hover preview, so reading needs no click: who wrote it and its first line
  * (`reviewer: Axis labels are too small`), a suggestion's explanation, or a reading
- * highlight; then its id and what clicking does (the card is in the review sidebar).
+ * highlight; then its id and what clicking does (the card is in the review sidebar). A
+ * suggestion's mark in the Proposed PDF says what it changes instead (KF D22).
  */
 export function pinPreview(pin: PdfOverlayPin): string {
+  if (pin.change) return changePreview(pin);
   const first =
     pin.label
       .split('\n')

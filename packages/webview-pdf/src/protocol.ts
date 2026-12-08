@@ -31,6 +31,8 @@ export interface PdfOverlayPin {
   todo?: { label: string; done: boolean };
   /** An agent suggested this comment become a to-do (right-click offers Make To-do). */
   suggestedTodoType?: string;
+  /** A suggestion's mark: what it changes and the comments it answers (KF D22). */
+  change?: PdfChangeMark;
 }
 
 export type PdfArtifactState = 'available' | 'missing' | 'corrupt' | 'removed';
@@ -291,7 +293,10 @@ export type PdfWebviewToHostMessage =
   | { type: 'pdf.redlineAgainst'; against: string }
   | PdfBuildAndChangesWebviewMessage;
 
-/* Failed builds (KF D17): the banner of a failed build and its actions. */
+/*
+ * Failed builds (KF D17) and what an agent changed (KF D22): the banner of a failed build and its
+ * actions, and the marks of pending suggestions in the Proposed PDF with Accept and Reject.
+ */
 
 /** A failed build of the document on screen: what PDF View's banner says (KF D17). */
 export interface PdfBuildFailure {
@@ -315,6 +320,18 @@ export interface PdfBuildFailure {
   hasLog: boolean;
 }
 
+/** What a pending suggestion changes, on its mark in the Proposed PDF (KF D22). */
+export interface PdfChangeMark {
+  /** `delete`: nothing inserted; the mark sits in the margin where the text used to be. */
+  kind: 'insert' | 'replace' | 'delete';
+  inserted?: string;
+  deleted?: string;
+  /** The comments the suggestion answers: ID, author and text. */
+  answers?: Array<{ commentId: string; author?: string; body: string }>;
+  /** Pages of the Original PDF the changed text is on, when its SyncTeX says. */
+  originalPages?: number[];
+}
+
 export type PdfBuildAndChangesHostMessage =
   /** A build failed (or, without `failure`, the banner goes: a build was shown). */
   { type: 'pdf.buildFailure'; failure?: PdfBuildFailure };
@@ -323,4 +340,6 @@ export type PdfBuildAndChangesWebviewMessage =
   /** The failed build again, with XeLaTeX (the banner's Retry with XeLaTeX). */
   | { type: 'pdf.retryBuild'; mode: PdfMode; engine: 'xelatex' }
   /** The failed build's log (the banner's Open log). */
-  | { type: 'pdf.openBuildLog' };
+  | { type: 'pdf.openBuildLog' }
+  /** Accept or Reject on a suggestion's mark: the sidebar's own actions. */
+  | { type: 'pdf.reviewSuggestion'; revisionId: string; action: 'accept' | 'reject' };

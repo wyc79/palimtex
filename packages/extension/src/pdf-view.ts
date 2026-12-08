@@ -12,6 +12,8 @@ import {
   type HistoricalReplacementRefusal,
   type PalimtexEvent,
   type PdfBuildRecord,
+  type ProposedChanges,
+  type Revision,
   type PdfBuildSummary,
   type PdfRect,
   type ProjectedState,
@@ -74,6 +76,11 @@ import {
   type SynctexEditMatch,
   latestCopyDocument,
   pdfBuildStreamKey,
+  activeProposalRevisions,
+  findRootTexForFile,
+  isProposedRevision,
+  proposedChanges,
+  rejectRevision,
 } from '@palimtex/core';
 import {
   type PdfBuildFailure,
@@ -94,7 +101,7 @@ import {
 } from './compile-manager.js';
 import { resolvePdfOverlaysForState } from './pdf-overlays.js';
 import { notesToComments, notesToOverlays } from './pdf-reader-mode.js';
-import { confirmBulkReview, startDictation } from './review-prompts.js';
+import { acceptRevisionsFromView, confirmBulkReview, startDictation } from './review-prompts.js';
 import { cleanUpArchiveNow, syncArchiveSettings } from './archive-settings.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
@@ -243,6 +250,21 @@ const ENGINE_NAME: Record<string, string> = {
   lualatex: 'LuaLaTeX',
 };
 
+/** `palimtex.showAgentChanges`: what PDF View does when an agent's suggestions land (KF D22). */
+type ShowAgentChanges = 'open' | 'notify' | 'off';
+
+/** The button that shows an agent's changes in PDF View (`notify`). */
+const SHOW_IN_PDF = 'Show in PDF';
+
+/** Where an agent's changes open: beside the editor, which keeps the focus. */
+const AGENT_CHANGES_SHOWN = { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true };
+
+/**
+ * How long after an agent's last suggestion its changes are shown: more of its batch, or its own
+ * Proposed render, may follow (KF D22, D23).
+ */
+const AGENT_SETTLE_MS = 2000;
+
 /** Set while the PDF View in front is in reader mode (a `when` clause in the manifest). */
 const READER_MODE_CONTEXT = 'palimtex.pdfReaderMode';
 
@@ -358,6 +380,12 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   private readonly stalledSynctex = new Map<string, number>();
   /** A comment saved twice (Save clicked again while the host was busy) is recorded once. */
   private readonly handled = new HandledRequests();
+  /** Agent suggestions seen and not shown yet, by project, with their wait (KF D22). */
+  private readonly agentChanges = new Map<
+    string,
+    { ids: Set<string>; agents: Set<string>; timer?: ReturnType<typeof setTimeout> }
+  >();
+  private agentSettleMs = AGENT_SETTLE_MS;
   /** Documents that built with XeLaTeX after Retry with XeLaTeX keep it this session (KF D17). */
   private readonly engineChoices = new Map<string, 'xelatex'>();
   readonly buildManager = new ShadowBuildManager((projectRoot, opts) => {
@@ -486,6 +514,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         modes: this.modeAvailability(entry, state, readText),
       })),
     );
+    const proposed =
+      entry.mode === 'proposed' ? await this.proposedChangesOf(entry, state) : undefined;
     const build = entry.pdfBuildHash ?? entry.pdfPath ?? '';
     const stalledAt = this.stalledSynctex.get(build);
     if (stalledAt !== undefined && Date.now() - stalledAt > SYNCTEX_RETRY_MS) {
@@ -503,6 +533,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       comments: picked.comments.shown,
       cache: this.overlayCache,
       sourceText: (relPath) => this.sourceText(entry.projectRoot, relPath),
+      ...(proposed ? { proposed } : {}),
       synctexTimeoutMs: PIN_SYNCTEX_TIMEOUT_MS,
       stalledBuilds: new Set(this.stalledSynctex.keys()),
       onSynctexStalled: (stalled) => {
@@ -513,6 +544,25 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       },
     });
     return { overlays, modes: picked.modes };
+  }
+
+  /**
+   * The suggestions' changes in the Proposed text a Proposed PDF compiles, so its marks sit on
+   * what changed (KF D22): the suggestions a Proposed build applies, read without blocking.
+   */
+  private async proposedChangesOf(
+    entry: ManagedPdfPanel,
+    state: ProjectedState,
+  ): Promise<ProposedChanges | undefined> {
+    if (!entry.compileRoot) return undefined;
+    const revisions = activeProposalRevisions(state);
+    const texts = new Map<string, string | undefined>();
+    for (const relPath of new Set(revisions.flatMap((r) => r.sourceOps.map((op) => op.relPath)))) {
+      texts.set(relPath, await this.sourceText(entry.projectRoot, relPath));
+    }
+    return proposedChanges(entry.projectRoot, entry.compileRoot, revisions, (relPath) =>
+      texts.get(relPath),
+    );
   }
 
   /** Post a message built without blocking, after those asked for before it. */
@@ -1707,6 +1757,26 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           case 'pdf.openBuildLog':
             await this.openBuildLog(entry);
             break;
+          case 'pdf.reviewSuggestion':
+            // A mark's Accept and Reject: the sidebar's own actions, this suggestion only.
+            if (msg.action === 'accept') {
+              await acceptRevisionsFromView(
+                entry.projectRoot,
+                actor,
+                [msg.revisionId],
+                'Accepted on its mark in PDF View',
+              );
+              await this.callbacks.onStateMutated(entry.projectRoot, { resyncDocs: true });
+            } else {
+              rejectRevision(
+                entry.projectRoot,
+                actor,
+                msg.revisionId,
+                'Rejected on its mark in PDF View',
+              );
+              await this.callbacks.onStateMutated(entry.projectRoot);
+            }
+            break;
           case 'pdf.openBuild':
             // History needs an initialized store; never create one implicitly (Q7).
             if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
@@ -2045,11 +2115,18 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   }
 
   /** The project's PDF View panel, opened on a render's PDF. */
-  private createProjectPanel(projectRoot: string, result: RenderPdfResult): ManagedPdfPanel {
+  private createProjectPanel(
+    projectRoot: string,
+    result: RenderPdfResult,
+    show: { viewColumn: vscode.ViewColumn; preserveFocus: boolean } = {
+      viewColumn: vscode.ViewColumn.Active,
+      preserveFocus: false,
+    },
+  ): ManagedPdfPanel {
     const panel = vscode.window.createWebviewPanel(
       'palimtex.pdfPanel',
       result.pdfPath ? `PDF: ${path.basename(result.pdfPath)}` : 'PalimTeX PDF View',
-      { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
+      show,
       {
         enableScripts: true,
         enableFindWidget: true,
@@ -2075,6 +2152,27 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       nonFatalError: result.hasWarnings ? result.warningsSummary : undefined,
       ...(result.pdfPath ? { shownMode: result.mode } : {}),
     };
+    this.registerProjectPanel(entry);
+    return entry;
+  }
+
+  /** The project's PDF View panel, opened on a recorded build. */
+  private createProjectPanelOnBuild(
+    projectRoot: string,
+    build: PdfBuildRecord,
+    show: { viewColumn: vscode.ViewColumn; preserveFocus: boolean },
+  ): ManagedPdfPanel {
+    const pdfPath = build.artifacts.pdfRelPath
+      ? projectFile(projectRoot, build.artifacts.pdfRelPath)
+      : undefined;
+    const panel = vscode.window.createWebviewPanel('palimtex.pdfPanel', 'PalimTeX PDF View', show, {
+      enableScripts: true,
+      enableFindWidget: true,
+      retainContextWhenHidden: true,
+      localResourceRoots: this.getWebviewResourceRoots(projectRoot, pdfPath),
+    });
+    const entry: ManagedPdfPanel = { panel, projectRoot, mode: build.buildType };
+    this.setArchivedBuild(entry, build);
     this.registerProjectPanel(entry);
     return entry;
   }
@@ -2308,8 +2406,188 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       }
       if (full || changes.revisions) work.push(this.leaveObsoleteRedline(entry, state));
     }
-    if (update.events.length > 0) this.scheduleProposedAutoRefresh(projectRoot, update.events);
+    if (update.events.length > 0) {
+      this.scheduleProposedAutoRefresh(projectRoot, update.events);
+      this.noteAgentChanges(projectRoot, update.events);
+    }
     await Promise.all(work);
+  }
+
+  private showAgentChangesSetting(): ShowAgentChanges {
+    const value = vscode.workspace
+      .getConfiguration('palimtex')
+      .get<string>('showAgentChanges', 'open');
+    return value === 'notify' || value === 'off' ? value : 'open';
+  }
+
+  /**
+   * An agent's suggestions landed (KF D22): once it has gone quiet for a moment, PDF View shows
+   * the Proposed PDF with each change marked (`palimtex.showAgentChanges`: open, the default;
+   * notify; off). Only agents' suggestions count: a person's own Suggesting edits never build.
+   */
+  private noteAgentChanges(projectRoot: string, events: readonly PalimtexEvent[]): void {
+    const proposed = events.filter(
+      (event) => event.type === 'revision.proposed' && event.actor.kind === 'agent',
+    );
+    if (proposed.length === 0 || this.showAgentChangesSetting() === 'off') return;
+    const waiting = this.agentChanges.get(projectRoot) ?? { ids: new Set(), agents: new Set() };
+    for (const event of proposed) {
+      const id = (event.payload.revision as { revisionId?: unknown } | undefined)?.revisionId;
+      if (typeof id === 'string') waiting.ids.add(id);
+      waiting.agents.add(event.actor.name);
+    }
+    clearTimeout(waiting.timer);
+    waiting.timer = setTimeout(() => {
+      this.agentChanges.delete(projectRoot);
+      void this.showAgentChanges(projectRoot, waiting.ids, waiting.agents).catch(
+        (error: unknown) => {
+          palimtexOutputChannel().appendLine(
+            `PalimTeX could not show the agent's changes: ${errorMessage(error)}`,
+          );
+        },
+      );
+    }, this.agentSettleMs);
+    this.agentChanges.set(projectRoot, waiting);
+  }
+
+  /** The agent's suggestions still pending: shown in PDF View, or offered first (`notify`). */
+  private async showAgentChanges(
+    projectRoot: string,
+    ids: ReadonlySet<string>,
+    agents: ReadonlySet<string>,
+  ): Promise<void> {
+    const state = this.readStateSafe(projectRoot);
+    const pending = [...ids]
+      .map((id) => state.revisions.get(id))
+      .filter((revision): revision is Revision => isProposedRevision(revision));
+    const document = this.agentChangesDocument(projectRoot, pending);
+    if (!document) return;
+    const setting = this.showAgentChangesSetting();
+    if (setting === 'off') return;
+    if (setting === 'notify') {
+      const answer = await vscode.window.showInformationMessage(
+        `PalimTeX: ${[...agents].join(', ')} proposed ${plural(pending.length, 'change')} to ${document.relPath}.`,
+        SHOW_IN_PDF,
+      );
+      if (answer !== SHOW_IN_PDF) return;
+    }
+    await this.openAgentChanges(projectRoot, document);
+  }
+
+  /** The document the changes are shown in: the one PDF View shows, else the first one changed. */
+  private agentChangesDocument(
+    projectRoot: string,
+    revisions: readonly Revision[],
+  ): { compileRoot: string; rootTex: string; relPath: string } | undefined {
+    const documents = [];
+    for (const relPath of new Set(revisions.flatMap((r) => r.sourceOps.map((op) => op.relPath)))) {
+      const found = findRootTexForFile(projectRoot, path.resolve(projectRoot, relPath));
+      if (found) documents.push(found);
+    }
+    const entry = this.projectPanels.get(projectRoot);
+    const shown = entry ? this.streamRootTex(entry) : undefined;
+    return documents.find((doc) => doc.relPath === shown) ?? documents[0];
+  }
+
+  /**
+   * The Proposed PDF of `document` beside the editor, without taking focus, with every change
+   * marked (KF D22): a recorded Proposed build that matches the suggestions and files now (the
+   * agent's own render, KF D23), else one build. Never prompts: without a render folder set up
+   * or with an untrusted workspace it says so in the PalimTeX output.
+   */
+  private async openAgentChanges(
+    projectRoot: string,
+    document: { compileRoot: string; rootTex: string; relPath: string },
+  ): Promise<void> {
+    if (!hasProjectConfig(projectRoot) || !hasRenderFolder(projectRoot)) {
+      palimtexOutputChannel().appendLine(
+        `An agent proposed changes to ${document.relPath}; set up the render folder (Render PDF) to see them in PDF View.`,
+      );
+      return;
+    }
+    const cfg = resolveCompileConfig(vscode.workspace);
+    if (!cfg.allowed) {
+      palimtexOutputChannel().appendLine(
+        `An agent proposed changes to ${document.relPath}; PDF View does not build them: ${cfg.reason ?? 'the workspace is not trusted'}.`,
+      );
+      return;
+    }
+    const ready = await this.matchingProposedBuild(projectRoot, document.relPath);
+    const entry = this.projectPanels.get(projectRoot);
+    if (entry) {
+      entry.panel.reveal(undefined, true);
+      entry.selection?.openLatest('proposed');
+      if (ready) {
+        await this.displayArchivedBuild(entry, ready);
+        return;
+      }
+      entry.mode = 'proposed';
+      entry.compileRoot = document.compileRoot;
+      entry.rootTex = document.rootTex;
+      await this.runBuildForEntry(entry, 'proposed');
+      return;
+    }
+    if (ready) {
+      this.createProjectPanelOnBuild(projectRoot, ready, AGENT_CHANGES_SHOWN);
+      return;
+    }
+    let result: RenderPdfResult;
+    try {
+      result = await withRenderProgress(
+        `PalimTeX: Building the Proposed PDF of ${document.relPath} to show the agent's changes...`,
+        ({ signal, onProgress }) =>
+          this.buildManager.runImmediate(projectRoot, {
+            mode: 'proposed',
+            compileRoot: document.compileRoot,
+            rootTex: document.rootTex,
+            allowShellEscape: cfg.allowShellEscape,
+            ...(cfg.customCommand ? { customCommand: cfg.customCommand } : {}),
+            signal,
+            onProgress,
+          }),
+      );
+    } catch (error) {
+      void vscode.window.showErrorMessage(
+        `PalimTeX could not build the Proposed PDF of ${document.relPath}: ${errorMessage(error)}`,
+      );
+      return;
+    }
+    if (result.cancelled) return;
+    if (!result.ok || !result.pdfPath) {
+      const error = firstLatexError(result.latexErrors);
+      const where = error?.file ? `${error.file}${error.line ? `:${error.line}` : ''}: ` : '';
+      const answer = await vscode.window.showErrorMessage(
+        `PalimTeX could not build the Proposed PDF of ${document.relPath} to show the agent's changes${error ? `: ${where}${error.message}` : '.'}`,
+        'Open Log',
+      );
+      if (answer === 'Open Log') palimtexOutputChannel().show(true);
+      return;
+    }
+    this.createProjectPanel(projectRoot, result, AGENT_CHANGES_SHOWN);
+  }
+
+  /** The latest recorded Proposed build of `document` when it matches the suggestions and files now. */
+  private async matchingProposedBuild(
+    projectRoot: string,
+    document: string,
+  ): Promise<PdfBuildRecord | undefined> {
+    const state = this.readStateSafe(projectRoot);
+    const latestId = state.pdfBuildStreams.get(
+      pdfBuildStreamKey(document, 'proposed'),
+    )?.latestBuildId;
+    if (!latestId) return undefined;
+    try {
+      const status = await projectFiles(projectRoot).run((readFile) =>
+        getPdfBuildStatus(projectRoot, latestId, { readFile }),
+      );
+      return status.matchesCurrentProposal &&
+        status.matchesCurrentSource &&
+        status.artifactAvailability === 'available'
+        ? status.build
+        : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /**

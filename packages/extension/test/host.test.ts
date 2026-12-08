@@ -488,6 +488,10 @@ describe('extension host pure core helpers (T2.1)', () => {
     expect(pkg.contributes.configuration.properties['palimtex.allowShellEscape']?.default).toBe(
       false,
     );
+    // An agent's suggestions open the marked Proposed PDF beside the editor (owner, KF D22).
+    expect(pkg.contributes.configuration.properties['palimtex.showAgentChanges']?.default).toBe(
+      'open',
+    );
   });
 
   it('both views offer Add To-do ▸ Verify / Add evidence / Write more / Custom… and PalimTeX Settings… on right-click, and the palette has them', () => {

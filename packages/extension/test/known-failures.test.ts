@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as vscode from 'vscode';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type PdfBuildRecord,
   type RenderPdfResult,
@@ -24,13 +24,19 @@ import {
   listDailyTextVersions,
   readEvents,
   rejectRevision,
+  renderPdfAsync,
   resolveComment,
   setPdfBuildPinned,
   setProjectRoots,
   sha256,
   transact,
 } from '@palimtex/core';
-import { describeBuildFailure, localTimeLabel } from '@palimtex/webview-pdf';
+import {
+  type PdfHostToWebviewMessage,
+  type PdfOverlayPin,
+  describeBuildFailure,
+  localTimeLabel,
+} from '@palimtex/webview-pdf';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
 import { EventLogTailer } from '../src/event-watcher.js';
 import { describeChanges, projectFiles } from '../src/project-updates.js';
@@ -2054,4 +2060,347 @@ describe('KF-D18 "the CLI rendered a new Original, but PDF View kept showing the
     await update();
     expect(loads(panel)).toHaveLength(before + 1);
   });
+});
+
+describe('KF-D22 "the agent changed the paper, and PDF View did not show what it changed"', () => {
+  const AGENT = { kind: 'agent' as const, name: 'review-agent' };
+  const FINDINGS = 'src/sections/findings.tex';
+  const APPROACH = 'src/sections/approach.tex';
+  const SENTENCE = 'shortened the slowest station';
+  const LOG_LINES = Array.from(
+    { length: 110 },
+    (_, i) => `Shift ${i + 1} logged a cycle time of ${40 + (i % 7)} seconds at the press station.`,
+  );
+  const kept: string[] = [];
+  afterAll(() => {
+    for (const dir of kept) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** The two-doc paper with invented additions: a TikZ diagram, and a quoted log that runs over pages. */
+  function markedProject(keep = false): string {
+    const dir = keep ? fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-marks-')) : copyFixture();
+    if (keep) {
+      kept.push(dir);
+      fs.cpSync(FIXTURE, dir, { recursive: true });
+    }
+    const edit = (rel: string, change: (text: string) => string) => {
+      const file = path.join(dir, rel);
+      fs.writeFileSync(file, change(fs.readFileSync(file, 'utf8')));
+    };
+    edit(MAIN, (text) =>
+      text.replace('\\usepackage{amsmath}\n', '\\usepackage{amsmath}\n\\usepackage{tikz}\n'),
+    );
+    edit(
+      APPROACH,
+      (text) =>
+        `${text}\n\\begin{center}\n\\begin{tikzpicture}\n\\node (a) at (0,0) {Station A};\n\\node (b) at (5,0) {Station B};\n\\draw[->] (a) -- (b);\n\\end{tikzpicture}\n\\end{center}\n`,
+    );
+    edit(FINDINGS, (text) => `${text}\n\\begin{quote}\n${LOG_LINES.join('\n')}\n\\end{quote}\n`);
+    initProject(dir, { rootTex: MAIN });
+    setProjectRoots(dir, [
+      { path: MAIN, role: 'main' },
+      { path: SUPP, role: 'supplement' },
+    ]);
+    return dir;
+  }
+
+  const span = (dir: string, rel: string, from: string, to?: string) => {
+    const text = fs.readFileSync(path.join(dir, rel), 'utf8');
+    const at = text.indexOf(from);
+    const end = to === undefined ? at + from.length : text.indexOf(to, at) + to.length;
+    return { text, at, end };
+  };
+
+  /** One agent batch: a sentence, the title's size, the quoted log removed, a diagram label. */
+  function agentBatch(dir: string) {
+    const commentId = comment(dir, FINDINGS, SENTENCE);
+    const sentence = span(dir, FINDINGS, SENTENCE);
+    const title = span(dir, MAIN, '\\title{');
+    const log = span(dir, FINDINGS, '\\begin{quote}', '\\end{quote}\n');
+    const label = span(dir, APPROACH, 'Station B');
+    const out = proposeRevisions(dir, AGENT, {
+      batchName: 'Answers to the second round',
+      origin: 'agent_structured',
+      revisions: [
+        {
+          sourceOps: [
+            makeOp(
+              sentence.text,
+              FINDINGS,
+              sentence.at,
+              sentence.end,
+              'cut the slowest station by a fifth',
+              'replace',
+            ),
+          ],
+          explanation: 'Say by how much',
+          commentIds: [commentId],
+        },
+        {
+          sourceOps: [makeOp(title.text, MAIN, title.end, title.end, '\\LARGE ', 'insert')],
+          explanation: 'A larger title',
+        },
+        {
+          sourceOps: [makeOp(log.text, FINDINGS, log.at, log.end, '', 'delete')],
+          explanation: 'Drop the shift log',
+        },
+        {
+          sourceOps: [makeOp(label.text, APPROACH, label.at, label.end, 'Station C', 'replace')],
+          explanation: 'Name the second station',
+        },
+      ],
+    });
+    const [sentenceId, titleId, logId, labelId] = out.revisions.map((r) => r.revisionId);
+    return {
+      commentId,
+      sentenceId: sentenceId!,
+      titleId: titleId!,
+      logId: logId!,
+      labelId: labelId!,
+    };
+  }
+
+  /** A manager whose agent-change wait is over at once, counting the builds it runs. */
+  function counted(dir: string, runner: ShadowBuildRunner) {
+    const runs: Array<Parameters<ShadowBuildRunner>[1]> = [];
+    const m = manager(dir, async (root, opts) => {
+      runs.push(opts);
+      return runner(root, opts);
+    });
+    (m as unknown as { agentSettleMs: number }).agentSettleMs = 0;
+    return { m, runs };
+  }
+  const realBuild: ShadowBuildRunner = (root, opts) => renderPdfAsync(root, opts);
+  const standIn =
+    (dir: string): ShadowBuildRunner =>
+    async (_root, opts) =>
+      resultFor(dir, publish(dir, opts.mode === 'canonical' ? 'canonical' : 'proposed'));
+  const opened = async (count = 1) => {
+    await vi.waitFor(() => expect(vscodeState.panels).toHaveLength(count), {
+      timeout: 90_000,
+      interval: 50,
+    });
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    return panel;
+  };
+  const pinsOf = (overlays: PdfOverlayPin[], id: string) =>
+    overlays.filter((pin) => pin.id === id && pin.kind === 'revision');
+
+  /** Real builds: the Original as Render PDF left it, then one agent batch seen by the tailer. */
+  let shared:
+    | Promise<{
+        batch: ReturnType<typeof agentBatch>;
+        shownWith: unknown;
+        proposed: Extract<PdfHostToWebviewMessage, { type: 'pdf.load' }>;
+        original: Extract<PdfHostToWebviewMessage, { type: 'pdf.load' }>;
+        runs: number;
+      }>
+    | undefined;
+  function agentChangesShown() {
+    shared ??= (async () => {
+      const dir = markedProject(true);
+      const built = await renderPdfAsync(dir, {
+        mode: 'canonical',
+        compileRoot: path.join(dir, 'src'),
+        rootTex: 'article.tex',
+      });
+      expect(built.ok, built.logTail).toBe(true);
+      const { m, runs } = counted(dir, realBuild);
+      const update = tailEvents(dir, m);
+      const batch = agentBatch(dir);
+      await update();
+      const panel = await opened();
+      const proposed = panel.last('pdf.load');
+      const proposedRuns = runs.length;
+      await panel.send({ type: 'pdf.switchMode', mode: 'canonical' });
+      const original = panel.last('pdf.load');
+      return { batch, shownWith: panel.shownWith, proposed, original, runs: proposedRuns };
+    })();
+    return shared;
+  }
+
+  it('v1 (original): an agent batch replacing a sentence: PDF View opens beside, without focus, on the Proposed PDF with the change marked', async () => {
+    const { batch, shownWith, proposed, runs } = await agentChangesShown();
+    expect(shownWith).toMatchObject({ viewColumn: vscode.ViewColumn.Beside, preserveFocus: true });
+    expect(runs).toBe(1);
+    expect(proposed.mode).toBe('proposed');
+    const [mark] = pinsOf(proposed.overlays, batch.sentenceId);
+    expect(mark?.rects.length).toBeGreaterThan(0);
+    expect(mark?.change).toMatchObject({
+      kind: 'replace',
+      inserted: 'cut the slowest station by a fifth',
+      deleted: SENTENCE,
+      answers: [{ commentId: batch.commentId, author: HUMAN.name, body: `About: ${SENTENCE}` }],
+    });
+  }, 120_000);
+
+  it('v2: a title font size change is marked at the title on the first page', async () => {
+    const { batch, proposed } = await agentChangesShown();
+    const [mark] = pinsOf(proposed.overlays, batch.titleId);
+    expect(mark).toMatchObject({ page: 1, change: { kind: 'insert', inserted: '\\LARGE ' } });
+    expect(mark!.rects[0]!.y).toBeLessThan(250);
+  }, 120_000);
+
+  it('v3: a removed environment spanning pages: a margin mark where it was, and a mark on each Original page it covered', async () => {
+    const { batch, proposed, original } = await agentChangesShown();
+    const [mark] = pinsOf(proposed.overlays, batch.logId);
+    expect(mark?.change?.kind).toBe('delete');
+    expect(mark?.change?.deleted).toContain(LOG_LINES[0]);
+    expect(mark!.rects).toHaveLength(1);
+    expect(mark!.rects[0]!.w).toBeLessThanOrEqual(10);
+    const pages = new Set(pinsOf(original.overlays, batch.logId).map((pin) => pin.page));
+    expect(pages.size).toBeGreaterThanOrEqual(2);
+  }, 120_000);
+
+  it('v4: a TikZ label change is marked in the diagram', async () => {
+    const { batch, proposed } = await agentChangesShown();
+    const [mark] = pinsOf(proposed.overlays, batch.labelId);
+    expect(mark?.change).toMatchObject({
+      kind: 'replace',
+      inserted: 'Station C',
+      deleted: 'Station B',
+    });
+    expect(mark!.rects.length).toBeGreaterThan(0);
+  }, 120_000);
+
+  it('v5: a human Suggesting edit builds nothing and opens nothing', async () => {
+    const dir = project();
+    const { m, runs } = counted(dir, standIn(dir));
+    const update = tailEvents(dir, m);
+    suggest(dir, FINDINGS, 'shortened', 'cut');
+    await update();
+    await settle(100);
+    expect(runs).toHaveLength(0);
+    expect(vscodeState.panels).toHaveLength(0);
+    expect(vscodeState.infos).toEqual([]);
+  });
+
+  it('v6: with showAgentChanges "notify", it says what the agent changed and builds only on Show in PDF', async () => {
+    vscodeState.settings.showAgentChanges = 'notify';
+    const dir = project();
+    const { m, runs } = counted(dir, standIn(dir));
+    const update = tailEvents(dir, m);
+    agentSuggestion(dir);
+    await update();
+    await vi.waitFor(() => expect(vscodeState.infos).toHaveLength(1));
+    expect(vscodeState.infos[0]).toMatch(/review-agent proposed 1 change to src\/article\.tex/);
+    expect(runs).toHaveLength(0);
+    expect(vscodeState.panels).toHaveLength(0);
+
+    vscodeState.infoAnswers.push('Show in PDF');
+    agentSuggestion(dir, 'Error rates', 'Error counts');
+    await update();
+    const panel = await opened();
+    expect(runs).toHaveLength(1);
+    expect(panel.last('pdf.load').mode).toBe('proposed');
+  });
+
+  it('v7: with showAgentChanges "off", nothing is built, opened or said', async () => {
+    vscodeState.settings.showAgentChanges = 'off';
+    const dir = project();
+    const { m, runs } = counted(dir, standIn(dir));
+    const update = tailEvents(dir, m);
+    agentSuggestion(dir);
+    await update();
+    await settle(100);
+    expect(runs).toHaveLength(0);
+    expect(vscodeState.panels).toHaveLength(0);
+    expect(vscodeState.infos).toEqual([]);
+  });
+
+  it('v8: Accept on a mark accepts only that suggestion; Reject rejects only its own', async () => {
+    const dir = project();
+    const { m } = counted(dir, standIn(dir));
+    const update = tailEvents(dir, m);
+    const first = agentSuggestion(dir);
+    const second = agentSuggestion(dir, 'Error rates', 'Error counts');
+    await update();
+    const panel = await opened();
+    await panel.send({ type: 'pdf.reviewSuggestion', revisionId: first, action: 'accept' });
+    let state = readCurrentState(dir);
+    expect(state.revisions.get(first)?.status).toBe('accepted');
+    expect(state.revisions.get(second)?.status).toBe('pending');
+    expect(fs.readFileSync(path.join(dir, FINDINGS), 'utf8')).toContain('cut the slowest station');
+    await panel.send({ type: 'pdf.reviewSuggestion', revisionId: second, action: 'reject' });
+    state = readCurrentState(dir);
+    expect(state.revisions.get(second)?.status).toBe('rejected');
+  });
+
+  it('v9: with PDF View already open on the Original, it turns to the marked Proposed PDF there, without focus', async () => {
+    const dir = project();
+    const original = publish(dir, 'canonical');
+    const { m, runs } = counted(dir, standIn(dir));
+    await m.openRenderedPdf(dir, resultFor(dir, original));
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    const update = tailEvents(dir, m);
+    agentSuggestion(dir);
+    await update();
+    await vi.waitFor(() => expect(panel.last('pdf.load').mode).toBe('proposed'));
+    expect(runs).toHaveLength(1);
+    expect(vscodeState.panels).toHaveLength(1);
+    expect(panel.reveals.at(-1)).toMatchObject({ preserveFocus: true });
+  });
+
+  /** One agent suggestion on the findings, alone in its batch. */
+  function agentSuggestion(dir: string, find = SENTENCE, replacement = 'cut the slowest station') {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf(find);
+    return proposeRevisions(dir, AGENT, {
+      batchName: find,
+      origin: 'agent_structured',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace')],
+          explanation: find,
+        },
+      ],
+    }).revisions[0]!.revisionId;
+  }
+});
+
+describe('KF-D23 "the agent had already built the Proposed PDF, and PDF View built it again"', () => {
+  it('v1 (original): the Proposed PDF the agent rendered after its batch is shown, not built again', async () => {
+    const dir = project();
+    const runs: unknown[] = [];
+    const m = manager(dir, async () => {
+      runs.push(1);
+      throw new Error('no compile expected');
+    });
+    (m as unknown as { agentSettleMs: number }).agentSettleMs = 0;
+    const update = tailEvents(dir, m);
+    const text = fs.readFileSync(path.join(dir, 'src/sections/findings.tex'), 'utf8');
+    const at = text.indexOf('shortened');
+    proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'review-agent' },
+      {
+        batchName: 'One change',
+        origin: 'agent_structured',
+        revisions: [
+          {
+            sourceOps: [makeOp(text, 'src/sections/findings.tex', at, at + 9, 'cut', 'replace')],
+            explanation: 'Shorter',
+          },
+        ],
+      },
+    );
+    const cli = await renderPdfAsync(dir, {
+      mode: 'proposed',
+      compileRoot: path.join(dir, 'src'),
+      rootTex: 'article.tex',
+      actor: { kind: 'agent', name: 'review-agent' },
+    });
+    expect(cli.ok, cli.logTail).toBe(true);
+    await update();
+    await vi.waitFor(() => expect(vscodeState.panels).toHaveLength(1), { timeout: 30_000 });
+    const panel = vscodeState.panels[0]!;
+    await panel.send({ type: 'pdf.ready' });
+    expect(panel.last('pdf.load')).toMatchObject({
+      mode: 'proposed',
+      pdfBuildHash: cli.pdfBuildHash,
+    });
+    expect(runs).toHaveLength(0);
+  }, 60_000);
 });

@@ -25,6 +25,8 @@ export interface RecordingPanel {
   panel: unknown;
   /** Where it was opened: `createWebviewPanel`'s column and focus options. */
   shownWith: unknown;
+  /** Each `reveal(column, preserveFocus)` the host made. */
+  reveals: Array<{ viewColumn?: unknown; preserveFocus?: boolean }>;
 }
 
 /** One `withProgress` notification: what it showed, and its Cancel button. */
@@ -128,6 +130,7 @@ export const vscodeModule = (() => {
     const posted: PdfHostToWebviewMessage[] = [];
     let options: unknown = initialOptions;
     let optionAssignments = 0;
+    const reveals: RecordingPanel['reveals'] = [];
     const panel = {
       title: '',
       webview: {
@@ -160,7 +163,9 @@ export const vscodeModule = (() => {
         viewStateListeners.push(fn);
         return { dispose() {} };
       },
-      reveal() {},
+      reveal(viewColumn?: unknown, preserveFocus?: boolean) {
+        reveals.push({ viewColumn, preserveFocus });
+      },
     };
     vscodeState.panels.push({
       posted,
@@ -181,6 +186,7 @@ export const vscodeModule = (() => {
       },
       panel,
       shownWith: show,
+      reveals,
     });
     return panel;
   };
