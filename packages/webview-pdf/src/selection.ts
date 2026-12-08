@@ -212,6 +212,27 @@ function findNearestItemIndex(items: readonly PdfTextItem[], pt: { x: number; y:
   return bestIdx;
 }
 
+const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
+const WORD_JOINER = /['\u2019\u2010-]/;
+
+/** A letter, digit or mark, or a hyphen or apostrophe between two of them ("re-checked"). */
+function isWordChar(str: string, i: number): boolean {
+  const ch = str[i];
+  if (ch === undefined) return false;
+  if (WORD_CHAR.test(ch)) return true;
+  return (
+    WORD_JOINER.test(ch) && WORD_CHAR.test(str[i - 1] ?? '') && WORD_CHAR.test(str[i + 1] ?? '')
+  );
+}
+
+/**
+ * Whether the position before character `i` falls inside a word: a handle there extends to the
+ * whole word, but never across the comma, stop or bracket beside it (KF D33).
+ */
+function insideWord(str: string, i: number): boolean {
+  return isWordChar(str, i - 1) && isWordChar(str, i);
+}
+
 /**
  * Recompute a column-aware text selection between two PDF-point handle positions.
  */
@@ -240,17 +261,9 @@ export function computePdfTextRangeFromPoints(
   b.char = charAt(ordered[b.item]!, endPt.x);
   if (a.item > b.item || (a.item === b.item && a.char > b.char)) [a, b] = [b, a];
   const startStr = ordered[a.item]!.str;
-  while (a.char > 0 && /\S/.test(startStr[a.char - 1]!) && /\S/.test(startStr[a.char] ?? ' ')) {
-    a.char -= 1;
-  }
+  while (a.char > 0 && insideWord(startStr, a.char)) a.char -= 1;
   const endStr = ordered[b.item]!.str;
-  while (
-    b.char < endStr.length &&
-    /\S/.test(endStr[b.char]!) &&
-    /\S/.test(endStr[b.char - 1] ?? ' ')
-  ) {
-    b.char += 1;
-  }
+  while (b.char < endStr.length && insideWord(endStr, b.char)) b.char += 1;
 
   const pieces: string[] = [];
   const itemRects: PdfRect[] = [];

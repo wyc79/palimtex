@@ -77,6 +77,68 @@ describe('PDF selections that start or end mid-line (#5)', () => {
   });
 });
 
+describe('handles snap to whole words, never across the punctuation beside them (D33)', () => {
+  // 6 pt per character, as above.
+  const lines = [
+    line('Night shifts, by contrast, had fewer stops.', 100),
+    line("The timer's re-checked count (weekly) held.", 112),
+  ];
+  const at = (i: number, index: number) => ({ x: 72 + index * 6, y: 105 + i * 12 });
+  const end = (i: number, word: string) => lines[i]!.str.indexOf(word) + word.length;
+  const start = (i: number, word: string) => lines[i]!.str.indexOf(word);
+
+  it('an end handle at the end of a word stops before the comma after it', () => {
+    const range = computePdfTextRangeFromPoints(
+      lines,
+      PAGE_WIDTH,
+      at(0, start(0, 'shifts')),
+      at(0, end(0, 'shifts')),
+    );
+    expect(range.text).toBe('shifts');
+    expect(range.rects[0]!.w).toBeCloseTo('shifts'.length * 6, 1);
+  });
+
+  it('a start handle at the start of a word stays after the bracket before it', () => {
+    const range = computePdfTextRangeFromPoints(
+      lines,
+      PAGE_WIDTH,
+      at(1, start(1, 'weekly')),
+      at(1, end(1, 'weekly')),
+    );
+    expect(range.text).toBe('weekly');
+  });
+
+  it('a handle inside a word still takes the whole word, up to its punctuation', () => {
+    const range = computePdfTextRangeFromPoints(
+      lines,
+      PAGE_WIDTH,
+      at(0, start(0, 'by') + 1),
+      at(0, start(0, 'contrast') + 3),
+    );
+    expect(range.text).toBe('by contrast');
+  });
+
+  it('a handle across the comma takes it: the person moved past it', () => {
+    const range = computePdfTextRangeFromPoints(
+      lines,
+      PAGE_WIDTH,
+      at(0, start(0, 'shifts')),
+      at(0, end(0, 'shifts') + 1),
+    );
+    expect(range.text).toBe('shifts,');
+  });
+
+  it('words with an apostrophe or a hyphen stay whole (guard)', () => {
+    const range = computePdfTextRangeFromPoints(
+      lines,
+      PAGE_WIDTH,
+      at(1, start(1, "timer's") + 2),
+      at(1, start(1, 're-checked') + 1),
+    );
+    expect(range.text).toBe("timer's re-checked");
+  });
+});
+
 describe('selection boxes start and end at the selected words, not at line numbers (D11)', () => {
   // A two-column page with `lineno` numbers in both outer margins, 10 pt from the text.
   const leftLines = [

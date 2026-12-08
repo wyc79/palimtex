@@ -107,10 +107,21 @@ interface DraggingHandleState {
   side: 'start' | 'end';
   isRegionSelection: boolean;
   fixedEdgePt: { x: number; y: number };
+  /**
+   * The edge the handle stands on (a box's corner): it moves by the distance the pointer moves
+   * from `downAt`, not to the pointer, which is on the handle's knob a little past the edge.
+   */
+  movingEdgePt: { x: number; y: number };
+  downAt: { x: number; y: number };
+  /** Set once the pointer has moved more than a slip; until then nothing changes (KF D33). */
+  moved: boolean;
   origRect?: PdfRect;
   previewRects: PdfRect[];
   previewText?: string;
 }
+
+/** Pointer travel (CSS px) below which a press on a handle is a click or a slip, not a drag. */
+const HANDLE_SLIP_PX = 3;
 
 function decodeBase64ToUint8Array(base64: string): Uint8Array {
   const bin = atob(base64);
@@ -1416,6 +1427,49 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     return h;
   }
 
+  /** A press on a comment's or a new selection's start or end handle. */
+  function startHandleDrag(
+    ev: PointerEvent,
+    grabbed: {
+      target: 'draft' | 'comment';
+      commentId?: string;
+      page: number;
+      side: 'start' | 'end';
+      isRegionSelection: boolean;
+      rects: PdfRect[];
+      text?: string;
+    },
+  ): void {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const first = grabbed.rects[0]!;
+    const last = grabbed.rects[grabbed.rects.length - 1]!;
+    const isStart = grabbed.side === 'start';
+    const movingEdgePt = grabbed.isRegionSelection
+      ? isStart
+        ? { x: first.x, y: first.y }
+        : { x: first.x + first.w, y: first.y + first.h }
+      : isStart
+        ? { x: first.x, y: first.y + first.h / 2 }
+        : { x: last.x + last.w, y: last.y + last.h / 2 };
+    draggingHandle = {
+      target: grabbed.target,
+      ...(grabbed.commentId ? { commentId: grabbed.commentId } : {}),
+      page: grabbed.page,
+      side: grabbed.side,
+      isRegionSelection: grabbed.isRegionSelection,
+      fixedEdgePt: isStart
+        ? { x: last.x + last.w, y: last.y + last.h / 2 }
+        : { x: first.x, y: first.y + first.h / 2 },
+      movingEdgePt,
+      downAt: { x: ev.clientX, y: ev.clientY },
+      moved: false,
+      origRect: first,
+      previewRects: [...grabbed.rects],
+      ...(grabbed.text ? { previewText: grabbed.text } : {}),
+    };
+  }
+
   function renderPageOverlays(pageNum?: number): void {
     const grouped = groupOverlaysByPage(currentOverlays);
     const pages =
@@ -1502,37 +1556,18 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
         // Draggable start & end handles on active comment
         if (pin.kind === 'comment' && activeFocusId === pin.id && pxRects.length > 0) {
-          const firstPt = rects[0]!;
-          const lastPt = rects[rects.length - 1]!;
           const isRegion = Boolean(pin.anchorStatus === 'pdf_only' && rects.length === 1);
-          const startHandle = createHandleElement('start', pxRects[0]!, (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            draggingHandle = {
+          const grab = (side: 'start' | 'end') => (ev: PointerEvent) =>
+            startHandleDrag(ev, {
               target: 'comment',
               commentId: pin.id,
               page: pState.pageNumber,
-              side: 'start',
+              side,
               isRegionSelection: isRegion,
-              fixedEdgePt: { x: lastPt.x + lastPt.w, y: lastPt.y + lastPt.h / 2 },
-              origRect: firstPt,
-              previewRects: [...rects],
-            };
-          });
-          const endHandle = createHandleElement('end', pxRects[pxRects.length - 1]!, (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            draggingHandle = {
-              target: 'comment',
-              commentId: pin.id,
-              page: pState.pageNumber,
-              side: 'end',
-              isRegionSelection: isRegion,
-              fixedEdgePt: { x: firstPt.x, y: firstPt.y + firstPt.h / 2 },
-              origRect: firstPt,
-              previewRects: [...rects],
-            };
-          });
+              rects,
+            });
+          const startHandle = createHandleElement('start', pxRects[0]!, grab('start'));
+          const endHandle = createHandleElement('end', pxRects[pxRects.length - 1]!, grab('end'));
           pState.overlayEl.append(startHandle, endHandle);
         }
       }
@@ -1576,37 +1611,18 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           pState.overlayEl.appendChild(hl);
         }
         if (pxRects.length > 0) {
-          const firstPt = draftRects[0]!;
-          const lastPt = draftRects[draftRects.length - 1]!;
           const isRegion = pendingSelection.isRegionSelection;
-          const startHandle = createHandleElement('start', pxRects[0]!, (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            draggingHandle = {
+          const grab = (side: 'start' | 'end') => (ev: PointerEvent) =>
+            startHandleDrag(ev, {
               target: 'draft',
               page: pState.pageNumber,
-              side: 'start',
+              side,
               isRegionSelection: isRegion,
-              fixedEdgePt: { x: lastPt.x + lastPt.w, y: lastPt.y + lastPt.h / 2 },
-              origRect: firstPt,
-              previewRects: [...draftRects],
-              previewText: pendingSelection?.selectedText,
-            };
-          });
-          const endHandle = createHandleElement('end', pxRects[pxRects.length - 1]!, (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            draggingHandle = {
-              target: 'draft',
-              page: pState.pageNumber,
-              side: 'end',
-              isRegionSelection: isRegion,
-              fixedEdgePt: { x: firstPt.x, y: firstPt.y + firstPt.h / 2 },
-              origRect: firstPt,
-              previewRects: [...draftRects],
-              previewText: pendingSelection?.selectedText,
-            };
-          });
+              rects: draftRects,
+              ...(pendingSelection?.selectedText ? { text: pendingSelection.selectedText } : {}),
+            });
+          const startHandle = createHandleElement('start', pxRects[0]!, grab('start'));
+          const endHandle = createHandleElement('end', pxRects[pxRects.length - 1]!, grab('end'));
           pState.overlayEl.append(startHandle, endHandle);
         }
       }
@@ -1617,10 +1633,14 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     if (!draggingHandle) return;
     const pState = renderedPages.get(draggingHandle.page);
     if (!pState) return;
-    const wrapRect = pState.wrapEl.getBoundingClientRect();
+    const dx = ev.clientX - draggingHandle.downAt.x;
+    const dy = ev.clientY - draggingHandle.downAt.y;
+    if (!draggingHandle.moved && Math.hypot(dx, dy) < HANDLE_SLIP_PX) return;
+    draggingHandle.moved = true;
+    const edge = draggingHandle.movingEdgePt;
     const pointerPt = {
-      x: Math.max(0, Math.min(pState.pageWidthPt, (ev.clientX - wrapRect.left) / pState.scale)),
-      y: Math.max(0, Math.min(pState.pageHeightPt, (ev.clientY - wrapRect.top) / pState.scale)),
+      x: Math.max(0, Math.min(pState.pageWidthPt, edge.x + dx / pState.scale)),
+      y: Math.max(0, Math.min(pState.pageHeightPt, edge.y + dy / pState.scale)),
     };
 
     if (draggingHandle.isRegionSelection && draggingHandle.origRect) {
@@ -1663,6 +1683,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     if (!draggingHandle) return;
     const finished = draggingHandle;
     draggingHandle = null;
+    // A click or a slip on a handle changes nothing (KF D33).
+    if (!finished.moved) return;
 
     if (finished.target === 'draft' && pendingSelection) {
       pendingSelection.rects = finished.previewRects;
