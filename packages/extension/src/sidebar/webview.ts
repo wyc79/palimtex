@@ -1,11 +1,21 @@
 import 'katex/dist/katex.min.css';
 import './styles.css';
-import { type DocSnippetEditor, createDocSnippetEditor } from '@palimtex/webview-doc';
+import {
+  type CommentDraft,
+  type DocSnippetEditor,
+  createDiscardPrompt,
+  createDocSnippetEditor,
+  hasDraftText,
+  keepEditHistoryInTextFields,
+  mergeDrafts,
+  parseDrafts,
+} from '@palimtex/webview-doc';
 import type {
   BulkReviewAction,
   SidebarCardRef,
   SidebarCommentItem,
   SidebarCommentSurface,
+  SidebarDraftBox,
   SidebarFilter,
   SidebarHostToWebviewMessage,
   SidebarRevisionItem,
@@ -15,6 +25,8 @@ import type {
 
 interface VsCodeApiLike {
   postMessage(msg: SidebarWebviewToHostMessage): void;
+  getState(): unknown;
+  setState(state: unknown): void;
 }
 declare function acquireVsCodeApi(): VsCodeApiLike;
 
@@ -49,6 +61,18 @@ interface OpenEditor {
   pdfNote: boolean;
 }
 const editorKey = (e: Pick<OpenEditor, 'mode' | 'card'>) => `${e.mode}:${e.card}`;
+const sameBox = (a: SidebarDraftBox, b: SidebarDraftBox) =>
+  editorKey(a as OpenEditor) === editorKey(b as OpenEditor);
+
+/** A stored draft's box read back, or undefined when malformed. */
+function parseDraftBox(raw: unknown): OpenEditor | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const { mode, card, commentId, pdfNote } = raw as Record<string, unknown>;
+  if (mode !== 'reply' && mode !== 'edit' && mode !== 'promote') return undefined;
+  if (typeof card !== 'string' || !/^(comment|revision|note):./.test(card)) return undefined;
+  if (typeof commentId !== 'string') return undefined;
+  return { mode, card: card as CardKey, commentId, pdfNote: pdfNote === true };
+}
 
 /**
  * The open Edit box on a suggestion card (Document View's rail had it): a rich editor of the text
@@ -74,6 +98,20 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   let openEditor: OpenEditor | null = null;
   /** Unsent reply and edit text, kept across re-renders (every state update rebuilds the list). */
   const drafts = new Map<string, string>();
+  // Reply and edit drafts outlive the view too (KF D21): kept per project in the view's saved
+  // state and by the host (`sidebar.draftsChanged`), with the box that was open opened again.
+  /** The box each draft was typed in, and when. */
+  const draftBoxes = new Map<string, { box: OpenEditor; updatedAt: number }>();
+  /** The project the drafts are for (the list's project). */
+  let draftsProject: string | null = null;
+  const savedView = (vscode?.getState() ?? {}) as {
+    sidebarDrafts?: { projectRoot?: unknown; drafts?: unknown };
+  };
+  const savedProject =
+    typeof savedView.sidebarDrafts?.projectRoot === 'string'
+      ? savedView.sidebarDrafts.projectRoot
+      : null;
+  const savedDrafts = parseDrafts(savedView.sidebarDrafts?.drafts, parseDraftBox);
   /** The editor to focus once it is on screen (just opened). */
   let focusEditorKey: string | null = null;
   /** A reveal that arrived before the first snapshot. */
@@ -86,6 +124,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
 
   const root = document.createElement('div');
   root.className = 'ptx-sb';
+  // Undo and redo keys in a reply or edit box act there, not on VS Code's editor in front (KF D20).
+  keepEditHistoryInTextFields(root);
 
   const header = document.createElement('div');
   header.className = 'ptx-sb-header';
@@ -216,9 +256,71 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     return row;
   }
 
+  /** The drafts with words, as stored (the open box's marked). */
+  function draftList(): CommentDraft<OpenEditor>[] {
+    const list: CommentDraft<OpenEditor>[] = [];
+    for (const [key, body] of drafts) {
+      const kept = draftBoxes.get(key);
+      if (!kept || !hasDraftText(body)) continue;
+      const open = openEditor !== null && editorKey(openEditor) === key;
+      list.push({ anchor: kept.box, body, updatedAt: kept.updatedAt, ...(open ? { open } : {}) });
+    }
+    return list;
+  }
+
+  function storeDrafts(): void {
+    if (!draftsProject) return;
+    const sidebarDrafts = { projectRoot: draftsProject, drafts: draftList() };
+    vscode?.setState({ ...((vscode.getState() as object | undefined) ?? {}), sidebarDrafts });
+    vscode?.postMessage({ type: 'sidebar.draftsChanged', ...sidebarDrafts });
+  }
+
+  /** `list` as the drafts, its open box opened (focused once on screen). */
+  function useDrafts(list: readonly CommentDraft<OpenEditor>[]): void {
+    for (const draft of list) {
+      const key = editorKey(draft.anchor);
+      drafts.set(key, draft.body);
+      draftBoxes.set(key, { box: draft.anchor, updatedAt: draft.updatedAt });
+      if (draft.open && !openEditor) {
+        openEditor = draft.anchor;
+        focusEditorKey = key;
+      }
+    }
+  }
+
+  /**
+   * The host's drafts for the project whose list comes next: added to the view's own, or (for
+   * another project) in their place, with those saved before a reload.
+   */
+  function takeHostDrafts(projectRoot: string, stored: unknown): void {
+    const theirs = parseDrafts(stored, parseDraftBox);
+    let mine = draftList();
+    if (projectRoot !== draftsProject) {
+      drafts.clear();
+      draftBoxes.clear();
+      openEditor = null;
+      mine = projectRoot === savedProject ? savedDrafts : [];
+      draftsProject = projectRoot;
+    }
+    useDrafts(mergeDrafts(mine, theirs, sameBox));
+    storeDrafts();
+    render();
+  }
+
   function closeEditor(): void {
-    if (openEditor) drafts.delete(editorKey(openEditor));
+    if (openEditor) {
+      drafts.delete(editorKey(openEditor));
+      draftBoxes.delete(editorKey(openEditor));
+    }
     openEditor = null;
+    storeDrafts();
+    render();
+  }
+
+  /** Close the box; its text stays as a draft (the same box opened again shows it). */
+  function parkEditor(): void {
+    openEditor = null;
+    storeDrafts();
     render();
   }
 
@@ -242,7 +344,23 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const textarea = document.createElement('textarea');
     textarea.placeholder = labels.placeholder;
     textarea.value = drafts.get(key) ?? initial;
-    textarea.addEventListener('input', () => drafts.set(key, textarea.value));
+    textarea.addEventListener('input', () => {
+      drafts.set(key, textarea.value);
+      draftBoxes.set(key, { box: editor, updatedAt: Date.now() });
+      storeDrafts();
+    });
+    // Escape or Cancel with typed words asks first (KF D21).
+    const prompt = createDiscardPrompt();
+    const cancel = () => {
+      if (prompt.isOpen()) {
+        prompt.close();
+        textarea.focus();
+      } else if (hasDraftText(textarea.value) && textarea.value !== initial) {
+        prompt.ask(closeEditor, parkEditor, textarea);
+      } else {
+        closeEditor();
+      }
+    };
     const submit = () => {
       const text = textarea.value.trim();
       if (!text) return;
@@ -261,7 +379,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         submit();
       } else if (ev.key === 'Escape') {
         ev.stopPropagation();
-        closeEditor();
+        cancel();
       }
     });
     const actions = document.createElement('div');
@@ -279,9 +397,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     });
     const cancelBtn = document.createElement('button');
     cancelBtn.textContent = 'Cancel';
-    cancelBtn.addEventListener('click', closeEditor);
+    cancelBtn.addEventListener('click', cancel);
     actions.append(submitBtn, dictateBtn, cancelBtn);
-    box.append(textarea, actions);
+    box.append(textarea, actions, prompt.element);
     return box;
   }
 
@@ -1362,8 +1480,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   window.addEventListener('message', (ev: MessageEvent) => {
     const msg = ev.data as SidebarHostToWebviewMessage | undefined;
     if (!msg) return;
-    if (msg.type === 'sidebar.snapshot') {
+    if (msg.type === 'sidebar.drafts') {
+      takeHostDrafts(msg.projectRoot, msg.drafts);
+    } else if (msg.type === 'sidebar.snapshot') {
       snapshot = msg.snapshot;
+      // Another project's list with no drafts sent for it: its drafts start empty.
+      if (snapshot.projectRoot && snapshot.projectRoot !== draftsProject) {
+        takeHostDrafts(snapshot.projectRoot, []);
+      }
       render();
       if (pendingReveal) {
         const ref = pendingReveal;
