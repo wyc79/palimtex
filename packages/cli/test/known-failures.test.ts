@@ -16,6 +16,7 @@ import {
   createComment,
   initProject,
   publishPdfBuild,
+  readEvents,
   recordPdfCommentDocuments,
   sha256,
   transact,
@@ -2147,5 +2148,110 @@ describe('KF-D26 "verify reports 17–19 MALFORMED_BLOCK errors in preamble.tex 
       'src/sections/findings.tex',
     ]);
     expect(infos[0]!.message).toMatch(/balance/);
+  });
+});
+
+describe('KF-D27 "when it\'s still ambiguous, let the user choose between the candidates" (agents through `comments anchor`)', () => {
+  const PERSON = { kind: 'human' as const, name: 'author' };
+  /** A PDF comment on a title whose words are in the source twice, made as PDF View makes it. */
+  function ambiguousComment(dir: string): string {
+    edit(dir, MAIN, (text) =>
+      text.replace(
+        '\\maketitle\n',
+        '\\maketitle\n{\\Huge Lantern\\\\[2pt]Harbor Survey\\par}\nThe Lantern Harbor Survey counts boats.\n',
+      ),
+    );
+    const { anchor } = anchorPdfSelectionToSource({
+      projectRoot: dir,
+      page: 1,
+      rects: [
+        { x: 200, y: 120, w: 160, h: 30 },
+        { x: 180, y: 152, w: 200, h: 30 },
+      ],
+      selectedText: 'Lantern\nHarbor Survey',
+      document: MAIN,
+    });
+    expect(anchor.current).toMatchObject({ status: 'ambiguous', candidateCount: 2 });
+    return createComment(dir, PERSON, {
+      body: 'Make the title one line.',
+      anchor: { kind: 'prebuilt', anchor: { ...anchor, anchorId: 'ANC-PENDING' } },
+    }).commentId;
+  }
+  type Listed = {
+    quote: string;
+    anchor: { reliability: string };
+    candidates: Array<{ candidate: number; relPath: string; line: number; context: string }>;
+  };
+  const AGENT = ['--actor-kind', 'agent', '--author', 'review-agent'];
+  const lineOf = (dir: string, find: string) =>
+    fs
+      .readFileSync(path.join(dir, MAIN), 'utf8')
+      .split('\n')
+      .findIndex((l) => l.includes(find)) + 1;
+
+  it('v5: an agent lists the passages with file, line and context, and --candidate anchors the comment', () => {
+    const dir = project({ init: true });
+    const id = ambiguousComment(dir);
+    const listed = data<Listed>(cli(dir, 'comments', 'anchor', id));
+    expect(listed.quote).toBe('Lantern Harbor Survey');
+    expect(listed.anchor.reliability).toBe('ambiguous');
+    expect(listed.candidates).toEqual([
+      {
+        candidate: 1,
+        relPath: MAIN,
+        line: lineOf(dir, '{\\Huge Lantern'),
+        from: expect.any(Number),
+        to: expect.any(Number),
+        context: '{\\Huge Lantern\\\\[2pt]Harbor Survey\\par}',
+      },
+      {
+        candidate: 2,
+        relPath: MAIN,
+        line: lineOf(dir, 'The Lantern'),
+        from: expect.any(Number),
+        to: expect.any(Number),
+        context: 'The Lantern Harbor Survey counts boats.',
+      },
+    ]);
+
+    const chosen = data<{
+      anchor: { kind: string; current: { status: string; confidence: number } };
+      location: { reliability: string; source: { quote: string } };
+      chosen: { candidate: number };
+    }>(cli(dir, 'comments', 'anchor', id, '--candidate', '1', ...AGENT));
+    expect(chosen.anchor.kind).toBe('pdf_region');
+    expect(chosen.location).toMatchObject({
+      reliability: 'exact',
+      source: { quote: 'Lantern\\\\[2pt]Harbor Survey' },
+    });
+    expect(chosen.chosen.candidate).toBe(1);
+    const event = readEvents(dir).events.at(-1)!;
+    expect(event).toMatchObject({
+      type: 'comment.reanchored',
+      actor: { kind: 'agent', name: 'review-agent' },
+      payload: { chosen: { candidate: 1, of: 2, relPath: MAIN } },
+    });
+  });
+
+  it('v6: --at <file>:<line> chooses the same way; a choice that names no candidate is refused and records nothing', () => {
+    const dir = project({ init: true });
+    const id = ambiguousComment(dir);
+    const before = readEvents(dir).events.length;
+    for (const args of [
+      ['--candidate', '3'],
+      ['--at', `${MAIN}:1`],
+    ]) {
+      const refused = cli(dir, 'comments', 'anchor', id, ...args, ...AGENT);
+      expect(refused.status).not.toBe(0);
+      expect(refused.json.error).toMatchObject({ code: 'INVALID_ANCHOR_CANDIDATE' });
+      expect(refused.json.error?.message).toContain(`2: ${MAIN}:${lineOf(dir, 'The Lantern')}`);
+    }
+    expect(readEvents(dir).events).toHaveLength(before);
+
+    const line = lineOf(dir, 'The Lantern');
+    const chosen = data<{ location: { source: { quote: string } } }>(
+      cli(dir, 'comments', 'anchor', id, '--at', `${MAIN}:${line}`, ...AGENT),
+    );
+    expect(chosen.location.source.quote).toBe('Lantern Harbor Survey');
   });
 });
