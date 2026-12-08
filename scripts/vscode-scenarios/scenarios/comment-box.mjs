@@ -43,6 +43,11 @@ const INTRO_WORDS = 'deterministic source preservation';
 /** Other words of the same file, so each draft scenario has its own place. */
 const RELOAD_WORDS = 'separates editorial proposals';
 const TAB_WORDS = 'canonical source files';
+/**
+ * Methods words no earlier scenario touches (document-view.mjs suggests a change to "contiguous
+ * sequence", so in a full run Document View shows those words as a redline).
+ */
+const METHODS_WORDS = 'binary assets';
 const person = { kind: 'human', name: 'co-author' };
 
 /** A one-page PDF in basic-paper's output folder (project mode, no build needed). */
@@ -352,10 +357,10 @@ scenario(
     const root = setUpProject('basic-paper');
     const rel = 'sections/methods.tex';
     const file = path.join(root, rel);
-    const comment = commentOn(root, rel, 'contiguous sequence', 'An invented question to answer.');
+    const comment = commentOn(root, rel, METHODS_WORDS, 'An invented question to answer.');
     const editor = await openTextEditor(file);
     await editor.edit((edit) => edit.insert(new vscode.Position(0, 0), '% invented edit\n'));
-    await openDocumentView(file, 'contiguous sequence');
+    await openDocumentView(file, METHODS_WORDS);
     await sidebarBox(comment.commentId, 'An invented question to answer.', 'Reply');
     await checkEditKeys(SIDEBAR, SIDEBAR_BOX);
     const text = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === file)?.getText();
