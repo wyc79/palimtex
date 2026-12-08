@@ -2944,3 +2944,304 @@ describe('KF-D27 "when it\'s still ambiguous, let the user choose between the ca
     );
   });
 });
+
+describe('KF-D30 "clicking a comment in the sidebar always opens the source text" (the review sidebar)', () => {
+  type Panel = (typeof vscodeState.panels)[number];
+  type Posted = { type: string; [key: string]: unknown };
+  const FINDINGS = 'src/sections/findings.tex';
+  const WORDS = 'shortened the slowest station';
+  const kept: string[] = [];
+  afterAll(() => {
+    for (const dir of kept) fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const all = (panel: Panel, type: string) =>
+    (panel.posted as unknown as Posted[]).filter((msg) => msg.type === type);
+
+  /** The two-doc paper with its Original built once by real latexmk (PDF and SyncTeX). */
+  let shared: Promise<{ dir: string; pdfPath: string }> | undefined;
+  function builtProject() {
+    shared ??= (async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-front-'));
+      kept.push(dir);
+      fs.cpSync(FIXTURE, dir, { recursive: true });
+      initProject(dir, { rootTex: MAIN });
+      setProjectRoots(dir, [
+        { path: MAIN, role: 'main' },
+        { path: SUPP, role: 'supplement' },
+      ]);
+      const built = await renderPdfAsync(dir, {
+        mode: 'canonical',
+        compileRoot: path.join(dir, 'src'),
+        rootTex: 'article.tex',
+      });
+      expect(built.ok, built.logTail).toBe(true);
+      return { dir, pdfPath: built.pdfPath! };
+    })();
+    return shared;
+  }
+
+  /**
+   * The extension activated on the project with Document View on the findings section and PDF
+   * View on the built Original side by side (Document View in the first group, PDF View in the
+   * second), and the review sidebar; nothing is in front until a test says so. PDF View is the
+   * project's (Open PDF View), or `fromExplorer`: the render folder's latest copy opened there.
+   */
+  async function splitPanes(dir: string, { fromExplorer = false } = {}) {
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const context = {
+      extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
+      subscriptions: [] as Array<{ dispose(): unknown }>,
+    };
+    activate(context as unknown as vscode.ExtensionContext);
+    contexts.push(context);
+    const create = (
+      vscode.window as unknown as { createWebviewPanel: (...a: unknown[]) => unknown }
+    ).createWebviewPanel;
+    const file = path.join(dir, FINDINGS);
+    create('palimtex.documentView', 'findings.tex', {}, {});
+    const doc = vscodeState.panels.at(-1)!;
+    await (
+      vscodeState.customEditors.get('palimtex.documentView') as vscode.CustomTextEditorProvider
+    ).resolveCustomTextEditor(
+      {
+        uri: vscode.Uri.file(file),
+        fileName: file,
+        isDirty: false,
+        getText: () => fs.readFileSync(file, 'utf8'),
+        save: async () => true,
+      } as never,
+      doc.panel as never,
+      {} as never,
+    );
+    await doc.send({ type: 'ready' } as never);
+    const pdfManager = vscodeState.customEditors.get('palimtex.pdfView') as PalimtexPdfViewManager;
+    if (fromExplorer) {
+      create('palimtex.pdfView', 'article.pdf', {}, {});
+      const copy = path.join(dir, 'palimtex', 'rendered', 'article.pdf');
+      await pdfManager.resolveCustomEditor(
+        pdfManager.openCustomDocument(vscode.Uri.file(copy)),
+        vscodeState.panels.at(-1)!.panel as never,
+      );
+    } else {
+      // The latest recorded Original, shown without building.
+      await pdfManager.openOrCompileProjectPdf(dir, 'canonical');
+    }
+    const pdf = vscodeState.panels.at(-1)!;
+    await pdf.send({ type: 'pdf.ready' });
+    create('palimtex.reviewSidebar', 'Review', {}, {});
+    const sidebar = vscodeState.panels.at(-1)!;
+    (
+      vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
+    ).resolveWebviewView({
+      webview: (sidebar.panel as { webview: unknown }).webview,
+      visible: true,
+      show() {},
+      onDidDispose: () => ({ dispose() {} }),
+    } as never);
+    await sidebar.send({ type: 'sidebar.ready' } as never);
+    await vi.waitFor(() => expect(all(doc, 'document.load').length).toBeGreaterThan(0));
+    // Side by side: Document View in the first group, PDF View in the second.
+    Object.assign(doc.panel as object, { viewColumn: 2 });
+    Object.assign(pdf.panel as object, { viewColumn: 3 });
+    const front = (view: 'pdf' | 'doc' | 'text' | 'none') => {
+      doc.setActive(view === 'doc');
+      pdf.setActive(view === 'pdf');
+      vscodeState.activeTextEditor =
+        view === 'text' ? { document: { uri: vscode.Uri.file(file) } } : undefined;
+    };
+    front('none');
+    /** The pin PDF View draws for a comment, once its overlays have it. */
+    const pinOf = async (id: string) => {
+      await pdf.send({ type: 'pdf.ready' });
+      await vi.waitFor(() =>
+        expect(pdf.last('pdf.load').overlays.some((pin) => pin.id === id)).toBe(true),
+      );
+      return pdf.last('pdf.load').overlays.find((pin) => pin.id === id)!;
+    };
+    /** Click a card, and what each view did about it. */
+    const click = async (commentId: string) => {
+      for (const panel of [doc, pdf]) panel.posted.length = 0;
+      doc.reveals.length = 0;
+      pdf.reveals.length = 0;
+      vscodeState.cursors.length = 0;
+      vscodeState.executed.length = 0;
+      await sidebar.send({ type: 'comment.locate', commentId } as never);
+      return {
+        inPdf: all(pdf, 'pdf.scrollTo'),
+        inDoc: all(doc, 'reveal.range'),
+        cursors: [...vscodeState.cursors],
+        opened: vscodeState.executed.filter((run) => run.command === 'vscode.openWith'),
+      };
+    };
+    return { doc, pdf, sidebar, front, pinOf, click, file };
+  }
+
+  const lineCol = (dir: string, rel: string, words: string) => {
+    const text = fs.readFileSync(path.join(dir, rel), 'utf8');
+    const before = text.slice(0, text.indexOf(words)).split('\n');
+    return { line: before.length - 1, character: before.at(-1)!.length };
+  };
+
+  /** A comment made in PDF View on the words of `pin`, as its comment box saves it. */
+  async function pdfComment(dir: string, pdf: Panel, pin: PdfOverlayPin, body: string) {
+    await pdf.send({
+      type: 'pdf.createComment',
+      page: pin.page,
+      rects: pin.rects,
+      selectedText: WORDS,
+      isRegionSelection: false,
+      body,
+    });
+    const made = [...readCurrentState(dir).comments.values()].at(-1)!;
+    expect(made.body).toBe(body);
+    expect(made.anchor.historical.pdf).toBeDefined();
+    expect(anchorSpan(made.anchor).relPath).toBe(FINDINGS);
+    return made.commentId;
+  }
+
+  it('original: with PDF View in front (Document View open beside it), a source comment is shown in PDF View at its pin', async () => {
+    const { dir } = await builtProject();
+    const id = comment(dir, FINDINGS, WORDS);
+    const views = await splitPanes(dir);
+    const pin = await views.pinOf(id);
+    views.front('pdf');
+    const shown = await views.click(id);
+    expect(shown.inPdf).toEqual([
+      { type: 'pdf.scrollTo', page: pin.page, rects: pin.rects, commentId: id },
+    ]);
+    expect(shown.inDoc).toEqual([]);
+    expect(shown.cursors).toEqual([]);
+    expect(shown.opened).toEqual([]);
+  }, 120_000);
+
+  it('v1: with Document View in front, a comment made in PDF View is shown in Document View at its words', async () => {
+    const { dir } = await builtProject();
+    const views = await splitPanes(dir);
+    const pin = await views.pinOf(comment(dir, FINDINGS, WORDS));
+    const id = await pdfComment(dir, views.pdf, pin, 'Made on the page (v1).');
+    views.front('doc');
+    const shown = await views.click(id);
+    const text = fs.readFileSync(views.file, 'utf8');
+    expect(shown.inDoc).toEqual([
+      {
+        type: 'reveal.range',
+        relPath: FINDINGS,
+        from: text.indexOf(WORDS),
+        to: text.indexOf(WORDS) + WORDS.length,
+        commentId: id,
+      },
+    ]);
+    expect(shown.inPdf).toEqual([]);
+    expect(shown.opened).toEqual([]);
+  }, 120_000);
+
+  it('v2: with the text editor in front, a source comment and a PDF View comment both put the cursor at their words there', async () => {
+    const { dir } = await builtProject();
+    const views = await splitPanes(dir);
+    const sourceId = comment(dir, FINDINGS, WORDS);
+    const pdfId = await pdfComment(
+      dir,
+      views.pdf,
+      await views.pinOf(sourceId),
+      'On the page (v2).',
+    );
+    views.front('text');
+    const at = { fsPath: views.file, ...lineCol(dir, FINDINGS, WORDS) };
+    for (const id of [sourceId, pdfId]) {
+      const shown = await views.click(id);
+      expect(shown.cursors).toEqual([at]);
+      expect(shown.inDoc).toEqual([]);
+      expect(shown.inPdf).toEqual([]);
+    }
+  }, 120_000);
+
+  it('v3: with PDF View in front, a comment it has no pin for is shown at its source, in Document View in its own group', async () => {
+    const { dir } = await builtProject();
+    const views = await splitPanes(dir);
+    // Resolved: PDF View draws no pin for it.
+    const resolved = comment(dir, FINDINGS, 'Error rates by shift');
+    resolveComment(dir, HUMAN, resolved);
+    views.front('pdf');
+    const shown = await views.click(resolved);
+    expect(shown.inPdf).toEqual([]);
+    expect(shown.inDoc).toHaveLength(1);
+    expect(shown.inDoc[0]).toMatchObject({ relPath: FINDINGS, commentId: resolved });
+    // Document View is shown where it is, not moved into PDF View's group.
+    expect(views.doc.reveals).toEqual([{ viewColumn: 2, preserveFocus: false }]);
+
+    // On the supplement, which the main text's PDF does not include: its own Document View.
+    const supplementOnly = comment(dir, SUPP, '\\begin{document}');
+    const elsewhere = await views.click(supplementOnly);
+    expect(elsewhere.inPdf).toEqual([]);
+    expect(elsewhere.opened).toEqual([
+      { command: 'vscode.openWith', fsPath: path.join(dir, SUPP) },
+    ]);
+  }, 120_000);
+
+  it('v4: with the text editor in front, a comment with no source text is shown on its PDF', async () => {
+    const { dir, pdfPath } = await builtProject();
+    const views = await splitPanes(dir);
+    const rects = [{ x: 90, y: 600, w: 120, h: 40 }];
+    const id = createComment(dir, HUMAN, {
+      body: 'A box drawn in the margin (v4).',
+      anchor: {
+        kind: 'pdf_only',
+        pdf: { page: 1, rects, pdfRelPath: path.relative(dir, pdfPath).split(path.sep).join('/') },
+      },
+    }).commentId;
+    views.front('text');
+    const shown = await views.click(id);
+    expect(shown.inPdf).toEqual([{ type: 'pdf.scrollTo', page: 1, rects, commentId: id }]);
+    expect(shown.cursors).toEqual([]);
+    expect(shown.inDoc).toEqual([]);
+  }, 120_000);
+
+  it('v5: side by side, the view focused last shows it: PDF View, then the text editor, then PDF View again', async () => {
+    const { dir } = await builtProject();
+    const views = await splitPanes(dir);
+    const id = comment(dir, FINDINGS, WORDS);
+    const pin = await views.pinOf(id);
+    views.front('pdf');
+    expect((await views.click(id)).inPdf).toHaveLength(1);
+    views.front('text');
+    expect(await views.click(id)).toMatchObject({
+      inPdf: [],
+      cursors: [{ fsPath: views.file, ...lineCol(dir, FINDINGS, WORDS) }],
+    });
+    views.front('pdf');
+    expect((await views.click(id)).inPdf).toEqual([
+      { type: 'pdf.scrollTo', page: pin.page, rects: pin.rects, commentId: id },
+    ]);
+  }, 120_000);
+
+  it("v7: PDF View opened from the Explorer on the render folder's latest copy (no SyncTeX beside it) shows a source comment at its pin", async () => {
+    const { dir } = await builtProject();
+    const id = comment(dir, FINDINGS, WORDS);
+    const views = await splitPanes(dir, { fromExplorer: true });
+    const pin = await views.pinOf(id);
+    expect(pin.approximate).toBe(true);
+    views.front('pdf');
+    const shown = await views.click(id);
+    expect(shown.inPdf).toEqual([
+      { type: 'pdf.scrollTo', page: pin.page, rects: pin.rects, commentId: id },
+    ]);
+    expect(shown.inDoc).toEqual([]);
+  }, 120_000);
+
+  it('v6 (guard): with no editor in front, a card still goes where its comment was made', async () => {
+    const { dir } = await builtProject();
+    const views = await splitPanes(dir);
+    const sourceId = comment(dir, FINDINGS, WORDS);
+    const pdfId = await pdfComment(
+      dir,
+      views.pdf,
+      await views.pinOf(sourceId),
+      'Made on the page (v6).',
+    );
+    views.front('none');
+    expect((await views.click(sourceId)).inDoc).toHaveLength(1);
+    const onPage = await views.click(pdfId);
+    expect(onPage.inPdf).toHaveLength(1);
+    expect(onPage.inDoc).toEqual([]);
+  }, 120_000);
+});

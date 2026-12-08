@@ -7,6 +7,7 @@
  *   vi.mock('vscode', async () => (await import('./support/vscode-pdf-host.js')).vscodeModule);
  * and mock ../src/dictation.js with dictationModule so no OS dictation runs.
  */
+import { readFileSync } from 'node:fs';
 import type { PdfHostToWebviewMessage, PdfWebviewToHostMessage } from '@palimtex/webview-pdf';
 
 export interface RecordingPanel {
@@ -59,6 +60,10 @@ export const vscodeState = {
   executed: [] as Array<{ command: string; fsPath?: string }>,
   /** Files opened in a text editor (`showTextDocument`), and how often an output was shown. */
   shownDocuments: [] as string[],
+  /** Each cursor the host set in a text editor it showed: the file, line and character. */
+  cursors: [] as Array<{ fsPath: string; line: number; character: number }>,
+  /** The text editor in front (`window.activeTextEditor`); undefined when none is. */
+  activeTextEditor: undefined as { document: { uri: { fsPath: string } } } | undefined,
   outputShown: 0,
   /** Context keys set with `setContext` (for `when` clauses), by name. */
   contexts: new Map<string, unknown>(),
@@ -81,6 +86,8 @@ export function resetVscodeState(): void {
   vscodeState.warningAnswers.length = 0;
   vscodeState.infoAnswers.length = 0;
   vscodeState.shownDocuments.length = 0;
+  vscodeState.cursors.length = 0;
+  vscodeState.activeTextEditor = undefined;
   vscodeState.outputShown = 0;
   vscodeState.warnings.length = 0;
   vscodeState.warningDetails.length = 0;
@@ -220,12 +227,23 @@ export const vscodeModule = (() => {
         return disposable();
       },
       onDidCloseTextDocument: () => disposable(),
-      openTextDocument: async () => undefined,
+      // A project file opens as a document of its text on disk.
+      openTextDocument: async (uri?: { fsPath: string }) =>
+        uri
+          ? {
+              uri: fileUri(uri.fsPath),
+              fileName: uri.fsPath,
+              isDirty: false,
+              getText: () => readFileSync(uri.fsPath, 'utf8'),
+            }
+          : undefined,
       applyEdit: async () => true,
     },
     window: {
       createWebviewPanel,
-      activeTextEditor: undefined,
+      get activeTextEditor() {
+        return vscodeState.activeTextEditor;
+      },
       tabGroups: { activeTabGroup: { activeTab: undefined } },
       registerCustomEditorProvider: (viewType: string, provider: unknown) => {
         vscodeState.customEditors.set(viewType, provider);
@@ -275,9 +293,16 @@ export const vscodeModule = (() => {
         },
         dispose() {},
       }),
-      showTextDocument: async (uri: { fsPath: string }) => {
-        vscodeState.shownDocuments.push(uri.fsPath);
-        return undefined;
+      // Given a file or a document; the editor shown records the cursor the host sets.
+      showTextDocument: async (target: { fsPath?: string; uri?: { fsPath: string } }) => {
+        const fsPath = target.uri?.fsPath ?? target.fsPath ?? '';
+        vscodeState.shownDocuments.push(fsPath);
+        return {
+          set selection(value: { active: { line: number; character: number } }) {
+            vscodeState.cursors.push({ fsPath, ...value.active });
+          },
+          revealRange() {},
+        };
       },
       showWarningMessage: async (message: string, options?: unknown) => {
         vscodeState.warnings.push(message);
@@ -343,6 +368,11 @@ export const vscodeModule = (() => {
       ) {}
     },
     Range: class {},
-    Selection: class {},
+    Selection: class {
+      constructor(
+        readonly anchor: unknown,
+        readonly active: unknown,
+      ) {}
+    },
   };
 })();

@@ -88,7 +88,7 @@ import {
   obviousProjectRoots,
 } from './project-initialization.js';
 import { PalimtexSidebarProvider } from './sidebar-provider.js';
-import { commentLocateTarget } from './sidebar/model.js';
+import { type FrontView, commentLocateTarget } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { reconcileExternalTextChange, sourceOpsToLineColEdits } from './workspace-bridge.js';
 import { DailyTextVersionScheduler } from './text-versions.js';
@@ -1054,7 +1054,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     const existing = [...this.webviews].find(
       (entry) => entry.projectRoot === projectRoot && entry.relPath === relPath,
     );
-    if (existing) existing.panel.reveal(vscode.ViewColumn.Active, false);
+    // Shown in its own editor group, not moved into the one in front (KF D30 v3).
+    if (existing)
+      existing.panel.reveal(existing.panel.viewColumn ?? vscode.ViewColumn.Active, false);
     if (existing?.loaded) {
       // After any text still being sent, so the webview has the passage when it looks.
       void this.post(existing, async () => reveal);
@@ -1074,6 +1076,14 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       this.pendingReveals.delete(key);
       throw err;
     }
+  }
+
+  /** Whether one of the project's Document Views is VS Code's active editor (KF D30). */
+  isInFront(projectRoot: string): boolean {
+    const root = path.resolve(projectRoot);
+    return [...this.webviews].some(
+      (entry) => entry.panel.active && path.resolve(entry.projectRoot) === root,
+    );
   }
 
   dispose(): void {
@@ -1220,6 +1230,17 @@ export function activate(context: vscode.ExtensionContext): void {
     return projectRoot ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null;
   };
 
+  /**
+   * Which of the project's views is in front (KF D30): VS Code's active editor, the one in the
+   * editor group focused last. Clicking the sidebar does not change it, so with PDF View and the
+   * text side by side it is whichever of them was clicked in last.
+   */
+  const frontView = (root: string): FrontView | undefined => {
+    if (pdfManager.isInFront(root)) return 'pdf';
+    if (provider.isInFront(root)) return 'doc';
+    return vscode.window.activeTextEditor ? 'text' : undefined;
+  };
+
   const sidebarProvider: PalimtexSidebarProvider = new PalimtexSidebarProvider(context, {
     resolveProjectRoot: resolveActiveProjectRoot,
     ensureInitialized,
@@ -1251,9 +1272,14 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       await pdfManager.runReaderNoteAction(readerMessageFor(msg));
     },
+    // Clicking a card shows the comment in the view in front (KF D30): PDF View at its pin there,
+    // Document View or the text editor at its words; else where it was made.
     locateComment: async (root, commentId) => {
       const comment = readCurrentState(root).comments.get(commentId);
-      const target = comment ? commentLocateTarget(root, comment) : undefined;
+      if (!comment) return;
+      const front = frontView(root);
+      if (front === 'pdf' && (await pdfManager.revealCommentInFront(root, commentId))) return;
+      const target = commentLocateTarget(root, comment, front);
       if (target?.view === 'doc') {
         await provider.revealInDocumentView(
           root,
@@ -1262,6 +1288,8 @@ export function activate(context: vscode.ExtensionContext): void {
           target.to,
           commentId,
         );
+      } else if (target?.view === 'text') {
+        await jumpToSourceOffset(root, target.relPath, target.from ?? 0, vscode.ViewColumn.Active);
       } else if (target) {
         await pdfManager.revealCommentInPdf(root, target, commentId);
       }
