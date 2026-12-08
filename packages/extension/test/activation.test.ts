@@ -47,6 +47,8 @@ const vscodeState = vi.hoisted(() => ({
   errors: [] as string[],
   /** Each command run with its arguments (file arguments as their path). */
   executedWith: [] as Array<{ id: string; args: unknown[] }>,
+  /** What `vscode.openWith` does besides being recorded (VS Code opening the custom editor). */
+  onOpenWith: undefined as ((args: unknown[]) => Promise<void>) | undefined,
   /** The editor tab in front, as `window.tabGroups` reports it. */
   activeTabInput: undefined as unknown,
   /** Each progress notification: its options, the messages it showed, and its Cancel. */
@@ -222,6 +224,7 @@ vi.mock('vscode', () => {
           id,
           args: args.map((arg) => (arg as { fsPath?: string })?.fsPath ?? arg),
         });
+        if (id === 'vscode.openWith') await vscodeState.onOpenWith?.(args);
         return undefined;
       },
     },
@@ -401,6 +404,7 @@ beforeEach(() => {
   vscodeState.infos.length = 0;
   vscodeState.errors.length = 0;
   vscodeState.executedWith.length = 0;
+  vscodeState.onOpenWith = undefined;
   vscodeState.activeTabInput = undefined;
   vscodeState.progress.length = 0;
   vscodeState.outputLines.length = 0;
@@ -680,6 +684,58 @@ describe('jumping to the LaTeX source from each view', () => {
   });
 });
 
+describe('a card that opens Document View shows its comment there', () => {
+  it('keeps the comment to show until the new Document View has loaded its text, however long it takes', async () => {
+    const root = makeWorkspace();
+    const mainPath = path.join(root, 'main.tex');
+    fs.writeFileSync(
+      mainPath,
+      '\\documentclass{article}\n\\begin{document}\nSome invented text.\n\\end{document}\n',
+    );
+    initProject(root, { rootTex: 'main.tex' });
+    vscodeState.workspaceRoot = root;
+    const main = textDocument(mainPath);
+    const context = makeContext(root);
+    contexts.push(context);
+    activate(context);
+    const provider = vscodeState.customEditors.get('palimtex.documentView') as unknown as {
+      resolveCustomTextEditor(document: never, panel: never, token: never): Promise<void>;
+      revealInDocumentView(
+        root: string,
+        relPath: string,
+        from?: number,
+        to?: number,
+        commentId?: string,
+      ): Promise<void>;
+    };
+    // VS Code opens the custom editor; its webview starts, slowly, and says ready later.
+    const view = interactivePanel();
+    vscodeState.onOpenWith = () =>
+      provider.resolveCustomTextEditor(main as never, view.panel as never, {} as never);
+    const from = main.text.indexOf('invented');
+
+    await provider.revealInDocumentView(root, 'main.tex', from, from + 8, 'C001');
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    // A webview drops a reveal that comes before its text (the todos scenario's timeout).
+    expect(view.posted.filter((msg) => msg.type === 'reveal.range')).toEqual([]);
+
+    await view.send({ type: 'ready' });
+    await vi.waitFor(() =>
+      expect(view.posted.some((msg) => msg.type === 'reveal.range')).toBe(true),
+    );
+    const types = view.posted.map((msg) => msg.type);
+    expect(types.indexOf('document.load')).toBeGreaterThanOrEqual(0);
+    expect(types.indexOf('reveal.range')).toBeGreaterThan(types.indexOf('document.load'));
+    expect(view.posted.find((msg) => msg.type === 'reveal.range')).toEqual({
+      type: 'reveal.range',
+      relPath: 'main.tex',
+      from,
+      to: from + 8,
+      commentId: 'C001',
+    });
+  });
+});
+
 describe("accepting a batch from the sidebar's cards (PDF View's since D5, Document View's since D6)", () => {
   const MAIN = 'main.tex';
   const INTRO = 'sections/intro.tex';
@@ -834,6 +890,7 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
     // Before its page has the document, a reveal would be dropped: it waits.
     expect(reveals(doc.posted)).toEqual([]);
     await doc.send({ type: 'ready' });
+    await vi.waitFor(() => expect(reveals(doc.posted)).toHaveLength(1));
     const types = doc.posted.map((msg) => msg.type);
     expect(types.indexOf('reveal.range')).toBeGreaterThan(types.indexOf('document.load'));
     expect(reveals(doc.posted)).toEqual([
@@ -844,7 +901,7 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
     doc.posted.length = 0;
     const opened = vscodeState.executedWith.filter((call) => call.id === 'vscode.openWith').length;
     await sidebar.send({ type: 'comment.locate', commentId: comment.commentId });
-    expect(reveals(doc.posted)).toHaveLength(1);
+    await vi.waitFor(() => expect(reveals(doc.posted)).toHaveLength(1));
     expect(vscodeState.executedWith.filter((call) => call.id === 'vscode.openWith')).toHaveLength(
       opened,
     );

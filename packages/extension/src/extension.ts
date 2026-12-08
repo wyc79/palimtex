@@ -310,22 +310,20 @@ interface DocumentViewEntry {
   images?: { imageUris: Record<string, string>; pendingImageUris: Record<string, string> };
   /** Messages are built without blocking and posted in the order asked for. */
   posting: Promise<void>;
-  /** Its page said `ready` and was sent the document: a reveal posted now finds its text. */
+  /** The webview said ready and its text was sent: it can act on a reveal. */
   loaded?: boolean;
 }
 
-type RevealRangeMessage = Extract<HostToWebviewMessage, { type: 'reveal.range' }>;
-
 class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider {
   private readonly webviews = new Set<DocumentViewEntry>();
+  /**
+   * What to show in a Document View that is still starting, by project and file: a webview
+   * drops a reveal that arrives before its text, so it is sent after the view's first load.
+   */
+  private readonly pendingReveals = new Map<string, HostToWebviewMessage>();
   private pdfManager?: PalimtexPdfViewManager;
   /** A comment saved twice (Save clicked again while the host was busy) is recorded once. */
   private readonly handled = new HandledRequests();
-  /**
-   * What to show in a Document View still opening, by project and file: posted after the
-   * document it loads, as the page drops a reveal that comes before (its file is not known yet).
-   */
-  private readonly pendingReveals = new Map<string, RevealRangeMessage>();
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -561,7 +559,6 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       ],
     };
 
-    const revealKey = `${projectRoot}\n${relPath}`;
     const record: DocumentViewEntry = {
       panel: webviewPanel,
       document,
@@ -616,10 +613,11 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           case 'ready': {
             await syncDocument();
             record.loaded = true;
-            const reveal = this.pendingReveals.get(revealKey);
+            const key = this.revealKey(projectRoot, relPath);
+            const reveal = this.pendingReveals.get(key);
             if (reveal) {
-              this.pendingReveals.delete(revealKey);
-              await this.post(record, async () => reveal);
+              this.pendingReveals.delete(key);
+              void this.post(record, async () => reveal);
             }
             break;
           }
@@ -969,8 +967,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
 
     webviewPanel.onDidDispose(() => {
       this.webviews.delete(record);
-      // Closed before it loaded: what it was opened to show is not shown in a later one.
-      if (!record.loaded) this.pendingReveals.delete(revealKey);
+      // Closed before it loaded: what it was opened to show is not shown next time.
+      if (!record.loaded) this.pendingReveals.delete(this.revealKey(projectRoot, relPath));
       changeDocSub.dispose();
       msgSub.dispose();
     });
@@ -1014,6 +1012,10 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     return this.updates.request(projectRoot, { full: true, ...opts });
   }
 
+  private revealKey(projectRoot: string, relPath: string): string {
+    return `${projectRoot}\u0000${relPath}`;
+  }
+
   async revealInDocumentView(
     projectRoot: string,
     relPath: string,
@@ -1022,7 +1024,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     commentId?: string,
     revisionId?: string,
   ): Promise<void> {
-    const reveal: RevealRangeMessage = {
+    const reveal: HostToWebviewMessage = {
       type: 'reveal.range',
       relPath,
       ...(from !== undefined ? { from } : {}),
@@ -1033,27 +1035,25 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     const existing = [...this.webviews].find(
       (entry) => entry.projectRoot === projectRoot && entry.relPath === relPath,
     );
+    if (existing) existing.panel.reveal(vscode.ViewColumn.Active, false);
     if (existing?.loaded) {
-      existing.panel.reveal(vscode.ViewColumn.Active, false);
-      await this.post(existing, async () => reveal);
+      // After any text still being sent, so the webview has the passage when it looks.
+      void this.post(existing, async () => reveal);
       return;
     }
-    // Not open, or its page still loading: shown once it has loaded the document, however long
-    // that takes (a fixed wait lost the reveal on a busy machine).
-    const key = `${projectRoot}\n${relPath}`;
+    // A view still starting (or not open yet) shows it once its text is in: it says ready
+    // when its page has loaded, which can take seconds on a busy computer.
+    const key = this.revealKey(projectRoot, relPath);
     this.pendingReveals.set(key, reveal);
-    if (existing) {
-      existing.panel.reveal(vscode.ViewColumn.Active, false);
-      return;
-    }
+    if (existing) return;
     const targetUri = vscode.Uri.file(path.resolve(projectRoot, relPath));
     try {
       await vscode.commands.executeCommand('vscode.openWith', targetUri, 'palimtex.documentView', {
         viewColumn: vscode.ViewColumn.Active,
       });
-    } catch (error) {
+    } catch (err) {
       this.pendingReveals.delete(key);
-      throw error;
+      throw err;
     }
   }
 
