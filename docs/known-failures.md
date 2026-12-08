@@ -92,7 +92,7 @@ The browser scenarios need Chrome, or `CHROME_PATH` set to one. Without it they 
 
 ## Fixed: 2026-12-07 report (a review session with an agent)
 
-One report from a person who reviewed an 11-page XeLaTeX document with PDF View comments and then had an agent answer them: fifteen problems, D15–D29 (the report's item N is D(N+14)). Rows are added as each fix lands.
+One report from a person who reviewed an 11-page XeLaTeX document with PDF View comments and then had an agent answer them: fifteen problems, D15–D29 (the report's item N is D(N+14)). All fifteen are fixed; each row names its tests.
 
 | ID | Report | Variants | Tests |
 |---|---|---|---|
