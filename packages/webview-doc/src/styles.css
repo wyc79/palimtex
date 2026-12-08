@@ -1173,3 +1173,30 @@ html,
 .palimtex-popover.palimtex-saving textarea {
   opacity: 0.7;
 }
+
+/* A comment draft whose box is closed (KF D21): its words underlined, a pin before them. */
+.palimtex-draft-mark {
+  text-decoration: underline dashed rgba(59, 130, 246, 0.95);
+  text-underline-offset: 3px;
+}
+
+.palimtex-draft-pin {
+  display: inline-block;
+  margin-right: 3px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px dashed rgba(59, 130, 246, 0.95);
+  background: rgba(30, 41, 59, 0.92);
+  color: #dbeafe;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  vertical-align: text-top;
+  cursor: pointer;
+}
+
+.palimtex-draft-pin:hover {
+  background: rgba(59, 130, 246, 0.9);
+  color: #fff;
+}

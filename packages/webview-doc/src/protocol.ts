@@ -6,6 +6,7 @@ import type {
   Revision,
   SourceOp,
 } from '@palimtex/core';
+import type { CommentDraft, SourceDraftAnchor } from './comment-box.js';
 
 export type EditorMode = 'editing' | 'suggesting' | 'reviewing';
 export type ViewMode = 'redline' | 'clean_proposed';
@@ -141,10 +142,12 @@ export type HostToWebviewMessage =
    */
   | { type: 'todo.compose'; todoType?: string }
   /** The comment box's save is recorded (or failed, with `error`): the box closes or says why. */
-  | { type: 'comment.saved'; requestId?: string; error?: string };
+  | { type: 'comment.saved'; requestId?: string; error?: string }
+  | DocDraftsToWebviewMessage;
 
 export type WebviewToHostMessage =
   | { type: 'ready' }
+  | DocDraftsToHostMessage
   | { type: 'mode.changed'; mode: EditorMode }
   | { type: 'viewMode.changed'; viewMode: ViewMode }
   | { type: 'edit.applyOps'; ops: SourceOp[] }
@@ -246,3 +249,21 @@ export type WebviewToHostMessage =
     }
   | { type: 'undo.request' }
   | { type: 'redo.request' };
+
+// Comment drafts (KF D21): text typed in the comment box and not sent yet, kept per selection.
+// The host stores the list for this view's document and gives it back when the view starts; it
+// never reads the drafts.
+
+/** The drafts the host kept for this view's document. */
+export interface DocDraftsToWebviewMessage {
+  type: 'drafts.load';
+  drafts: CommentDraft<SourceDraftAnchor>[];
+  /** Saves the host has recorded (request IDs): drafts sent with them go from the view too. */
+  saved?: string[];
+}
+
+/** The view's drafts changed (the whole list). */
+export interface DocDraftsToHostMessage {
+  type: 'drafts.changed';
+  drafts: CommentDraft<SourceDraftAnchor>[];
+}

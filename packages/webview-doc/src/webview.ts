@@ -2,7 +2,7 @@ import 'katex/dist/katex.min.css';
 import './styles.css';
 import type { Node as PMNode } from 'prosemirror-model';
 import { EditorState, Plugin, PluginKey, TextSelection } from 'prosemirror-state';
-import { DecorationSet, EditorView, type NodeView } from 'prosemirror-view';
+import { Decoration, DecorationSet, EditorView, type NodeView } from 'prosemirror-view';
 import type { Comment, LatexProjectIndex, Revision } from '@palimtex/core';
 import {
   anchorSpan,
@@ -18,6 +18,26 @@ import {
   tokenizeInline,
 } from '@palimtex/core/browser';
 import type { LatexCommandDef } from './command-catalog.js';
+import {
+  type CommentDraft,
+  type SourceDraftAnchor,
+  createDiscardPrompt,
+  draftPreview,
+  dropDraft,
+  findDraft,
+  forgetSaved,
+  hasDraftText,
+  keepEditHistoryInTextFields,
+  markOpenDraft,
+  markSaving,
+  mergeDrafts,
+  parseDrafts,
+  parseSourceAnchor,
+  putDraft,
+  relocateSourceAnchor,
+  sameSourceAnchor,
+  settleSaving,
+} from './comment-box.js';
 import {
   CommandCompositionController,
   createCommandCompositionPlugin,
@@ -85,6 +105,8 @@ import {
 
 interface VsCodeWebviewApi {
   postMessage(message: WebviewToHostMessage): void;
+  getState(): unknown;
+  setState(state: unknown): void;
 }
 
 declare function acquireVsCodeApi(): VsCodeWebviewApi;
@@ -1194,6 +1216,211 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let draggingHandle: { commentId: string; fixedEdge: number } | null = null;
   let isPointerDraggingInEditor = false;
   let viewReady = false;
+
+  // Comment drafts (KF D21): text typed in the comment box is never thrown away without asking.
+  // It is kept per selection in the view's saved state and by the host (`drafts.changed`),
+  // marked in the text while its box is closed, and back in the box from the mark, the same
+  // selection made again, or after the view (or its text) reloads.
+  const savedView = (vscode?.getState() ?? {}) as { commentDrafts?: unknown };
+  let docDrafts: CommentDraft<SourceDraftAnchor>[] = parseDrafts(
+    savedView.commentDrafts,
+    parseSourceAnchor,
+  );
+  /** Where the open box's text is kept: its selection when last typed in. */
+  let docBoxAnchor: SourceDraftAnchor | null = null;
+  /** The draft whose box opens once the text is on screen (it was open before a reload). */
+  let reopenDraft: SourceDraftAnchor | null = docDrafts.find((d) => d.open)?.anchor ?? null;
+  /** The draft a selection made to reopen it stands for (its offsets may differ slightly). */
+  let reopening: SourceDraftAnchor | null = null;
+  /**
+   * Saves this view sent and has not heard back about. Their drafts carry the save's request ID
+   * (`saving`): the host forgets them once it records the comment, even if this view closes first.
+   */
+  const sentDocSaves = new Set<string>();
+  const docDiscardPrompt = createDiscardPrompt();
+  popBtnRow.after(docDiscardPrompt.element);
+  keepEditHistoryInTextFields(popover);
+  const docBoxShown = () => popover.style.display === 'flex';
+  /** A box with typed words stays open when the text is clicked or the selection is cleared. */
+  const keepsTypedBox = () => docBoxShown() && !savingComment && hasDraftText(popCommentBox.value);
+  const selectionAnchor = (sel: ResolvedSelectionRange): SourceDraftAnchor => ({
+    relPath: sel.relPath,
+    from: sel.from,
+    to: sel.to,
+    exactText: sel.exactText,
+  });
+  const draftMarksKey = new PluginKey('palimtex-comment-drafts');
+  let draftMarksQueued = false;
+
+  function storeDocDrafts(): void {
+    const state = (vscode?.getState() as object | undefined) ?? {};
+    vscode?.setState({ ...state, commentDrafts: docDrafts });
+    vscode?.postMessage({ type: 'drafts.changed', drafts: docDrafts });
+    if (draftMarksQueued) return;
+    draftMarksQueued = true;
+    queueMicrotask(() => {
+      draftMarksQueued = false;
+      if (viewReady) view.dispatch(view.state.tr.setMeta(draftMarksKey, true));
+    });
+  }
+
+  /** The open box's text kept as its selection's draft (an empty box keeps none). */
+  function keepDocBoxDraft(): void {
+    if (!currentSelection || !docBoxShown()) return;
+    const anchor = selectionAnchor(currentSelection);
+    const todo = popTodo.value();
+    const others = docBoxAnchor ? dropDraft(docDrafts, docBoxAnchor, sameSourceAnchor) : docDrafts;
+    docDrafts = putDraft(
+      others,
+      {
+        anchor,
+        body: popCommentBox.value,
+        ...(todo ? { todo } : {}),
+        updatedAt: Date.now(),
+        open: true,
+      },
+      sameSourceAnchor,
+    );
+    docBoxAnchor = anchor;
+    storeDocDrafts();
+  }
+  popCommentBox.addEventListener('input', keepDocBoxDraft);
+  popTodo.onChange(() => keepDocBoxDraft());
+
+  /** A box opening on `sel` holds that place's draft, or nothing: never another's text. */
+  function fillDocBox(sel: ResolvedSelectionRange): void {
+    const draft =
+      findDraft(docDrafts, selectionAnchor(sel), sameSourceAnchor) ??
+      (reopening ? findDraft(docDrafts, reopening, sameSourceAnchor) : undefined);
+    docBoxAnchor = draft?.anchor ?? null;
+    popCommentBox.value = draft?.body ?? '';
+    popTodo.set(Boolean(draft?.todo), draft?.todo?.type);
+    docDrafts = markOpenDraft(docDrafts, docBoxAnchor, sameSourceAnchor);
+    storeDocDrafts();
+  }
+
+  /** Discard: the box's text and its draft are thrown away, and the box closes. */
+  function discardDocBox(): void {
+    if (currentSelection) {
+      docDrafts = dropDraft(docDrafts, selectionAnchor(currentSelection), sameSourceAnchor);
+    }
+    if (docBoxAnchor) docDrafts = dropDraft(docDrafts, docBoxAnchor, sameSourceAnchor);
+    docBoxAnchor = null;
+    popCommentBox.value = '';
+    storeDocDrafts();
+    hidePopover();
+  }
+
+  /** Close or Escape: an empty box closes; typed text is not thrown away without asking. */
+  function cancelDocBox(): void {
+    if (docDiscardPrompt.isOpen()) {
+      docDiscardPrompt.close();
+      popCommentBox.focus();
+    } else if (savingComment || !hasDraftText(popCommentBox.value)) {
+      hidePopover();
+    } else {
+      docDiscardPrompt.ask(discardDocBox, hidePopover, popCommentBox);
+    }
+  }
+  popover.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+    ev.preventDefault();
+    cancelDocBox();
+  });
+
+  /** The host answered a save: recorded, its draft goes (unless typed on since); failed, it stays. */
+  function settleDocDraftSave(requestId: string | undefined, saved: boolean): void {
+    if (requestId === undefined) return;
+    sentDocSaves.delete(requestId);
+    // The box was read-only while saving: its text is the comment just recorded.
+    if (saved && savingComment?.requestId === requestId) docBoxAnchor = null;
+    const next = settleSaving(docDrafts, requestId, saved);
+    if (next === docDrafts) return;
+    docDrafts = [...next];
+    storeDocDrafts();
+  }
+
+  /** A draft whose comment this view sent and is on its way (it goes when the host has it). */
+  const beingSavedDoc = (draft: CommentDraft<SourceDraftAnchor>) =>
+    draft.saving !== undefined && sentDocSaves.has(draft.saving);
+
+  /** Select a draft's words again: its box opens with its text, ready to go on typing. */
+  function openDocDraft(anchor: SourceDraftAnchor): void {
+    if (anchor.relPath !== currentRelPath || !viewReady) return;
+    const mapped = resolveSourceRangeToPmRange(currentProj, anchor.from, anchor.to, view.state.doc);
+    if (!mapped || mapped.to <= mapped.from) return;
+    reopening = anchor;
+    try {
+      view.dispatch(
+        view.state.tr
+          .setSelection(TextSelection.create(view.state.doc, mapped.from, mapped.to))
+          .scrollIntoView(),
+      );
+    } finally {
+      reopening = null;
+    }
+    if (docBoxShown()) popCommentBox.focus();
+  }
+
+  /** The text (re)loaded: drafts follow their words; a box open before opens again. */
+  function placeDocDrafts(openBefore: SourceDraftAnchor | null): void {
+    let reopen = openBefore ?? reopenDraft;
+    reopenDraft = null;
+    let moved = false;
+    docDrafts = docDrafts.map((draft) => {
+      if (draft.anchor.relPath !== currentRelPath) return draft;
+      const anchor = relocateSourceAnchor(draft.anchor, currentSource);
+      if (!anchor || anchor === draft.anchor) return draft;
+      moved = true;
+      if (reopen && sameSourceAnchor(reopen, draft.anchor)) reopen = anchor;
+      return { ...draft, anchor };
+    });
+    if (moved) storeDocDrafts();
+    if (reopen && findDraft(docDrafts, reopen, sameSourceAnchor)) openDocDraft(reopen);
+  }
+
+  /** A closed draft's mark in the text: a click opens its box again. */
+  function draftPinElement(draft: CommentDraft<SourceDraftAnchor>): HTMLElement {
+    const pin = document.createElement('button');
+    pin.type = 'button';
+    pin.className = 'palimtex-draft-pin';
+    pin.contentEditable = 'false';
+    pin.textContent = '✎ Draft';
+    pin.title = `Unsent comment (click to go on): ${draftPreview(draft.body)}`;
+    pin.addEventListener('mousedown', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+    pin.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openDocDraft(draft.anchor);
+    });
+    return pin;
+  }
+
+  /** Drafts of this file whose box is closed: their words underlined, with a Draft pin. */
+  function draftMarkDecorations(doc: PMNode): DecorationSet {
+    const decorations: Decoration[] = [];
+    for (const draft of docDrafts) {
+      const { relPath, from, to } = draft.anchor;
+      if (relPath !== currentRelPath || (draft.open && docBoxShown()) || beingSavedDoc(draft)) {
+        continue;
+      }
+      const mapped = resolveSourceRangeToPmRange(currentProj, from, to, doc);
+      if (!mapped || mapped.to <= mapped.from) continue;
+      decorations.push(
+        Decoration.inline(mapped.from, mapped.to, { class: 'palimtex-draft-mark' }),
+        Decoration.widget(mapped.from, () => draftPinElement(draft), {
+          side: -1,
+          key: `draft-${from}-${to}-${draft.updatedAt}`,
+          stopEvent: () => true,
+          ignoreSelection: true,
+        }),
+      );
+    }
+    return DecorationSet.create(doc, decorations);
+  }
   let suggestingController: SuggestingController | null = null;
   let suggestFlushTimer: ReturnType<typeof setTimeout> | null = null;
   let hydratedRevisionIds = new Set<string>();
@@ -1838,6 +2065,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
   });
 
   const createPlugins = () => [
+    new Plugin({
+      key: draftMarksKey,
+      props: { decorations: (state) => draftMarkDecorations(state.doc) },
+    }),
     createCommandCompositionPlugin({
       getMode: () => currentMode,
       isImeComposing: () => ime.composing,
@@ -2170,9 +2401,17 @@ export function mountDocumentWebview(container: HTMLElement): void {
     flashRects([...span.getClientRects()]);
   };
 
+  /** Close the box; what is typed in it stays as its selection's draft (KF D21). */
   const hidePopover = () => {
+    keepDocBoxDraft();
     const hadSelection = currentSelection !== null;
     popover.style.display = 'none';
+    docDiscardPrompt.close();
+    if (docBoxAnchor || docDrafts.some((draft) => draft.open)) {
+      docDrafts = markOpenDraft(docDrafts, null, sameSourceAnchor);
+      docBoxAnchor = null;
+      storeDocDrafts();
+    }
     // A save still waiting goes on; this box is closed, so its answer only clears it.
     if (savingComment) setCommentSaving(null);
     popTodo.set(false);
@@ -2212,6 +2451,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
   const openSubSelectionPopover = (range: SubSelectionRange) => {
     const targetRel = range.relPath ?? currentRelPath;
     if (!targetRel) return;
+    // An open box closes first: its text stays as a draft at its place (KF D21).
+    if (docBoxShown()) hidePopover();
     currentSelection = {
       relPath: targetRel,
       from: range.from,
@@ -2222,6 +2463,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
     if (viewReady) {
       view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
     }
+    fillDocBox(currentSelection);
     if (range.previewLabel) {
       popPreview.textContent = range.previewLabel;
     } else {
@@ -2234,7 +2476,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
   const updatePopoverFromSelection = (editorView: EditorView) => {
     const sel = editorView.state.selection;
     if (sel.empty || ime.composing || editorView.composing || !currentRelPath) {
-      hidePopover();
+      if (!keepsTypedBox()) hidePopover();
       return;
     }
     const resolved = resolveSelectionToSourceRange(
@@ -2246,13 +2488,17 @@ export function mountDocumentWebview(container: HTMLElement): void {
       editorView.state.doc,
     );
     if (!resolved || resolved.to <= resolved.from) {
-      hidePopover();
+      if (!keepsTypedBox()) hidePopover();
       return;
     }
     const selectionChanged =
       !currentSelection ||
       currentSelection.from !== resolved.from ||
       currentSelection.to !== resolved.to;
+    // Another selection: the open box's text stays as a draft at its place, and this box holds
+    // its own selection's draft or nothing (KF D21).
+    const opening = selectionChanged || !docBoxShown();
+    if (opening && docBoxShown()) hidePopover();
     currentSelection = resolved;
     if (selectionChanged && savingComment) {
       // The box was saving another selection: its save goes on, and this box starts fresh.
@@ -2260,6 +2506,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       popCommentBox.value = '';
       popTodo.set(false);
     }
+    if (opening) fillDocBox(resolved);
     if (selectionChanged && viewReady) {
       view.dispatch(view.state.tr.setMeta(suggestionPluginKey, true));
     }
@@ -2502,6 +2749,16 @@ export function mountDocumentWebview(container: HTMLElement): void {
     const action = buildCommentAction(currentSelection, body, todo);
     // The box stays, saying Saving…, until the host answers (`comment.saved`).
     const requestId = `comment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    keepDocBoxDraft();
+    // The draft goes to the host marked with the save before the save itself (KF D21).
+    docDrafts = markSaving(
+      docDrafts,
+      selectionAnchor(currentSelection),
+      sameSourceAnchor,
+      requestId,
+    );
+    sentDocSaves.add(requestId);
+    storeDocDrafts();
     setCommentSaving({ requestId });
     vscode?.postMessage({ ...action.message, requestId });
   });
@@ -2544,7 +2801,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   wireDictateButton(popDictateBtn, popCommentBox);
 
-  popCloseBtn.addEventListener('click', hidePopover);
+  popCloseBtn.addEventListener('click', cancelDocBox);
 
   // Comment highlight selection + draggable range handle listeners
   editorHost.addEventListener('pointerdown', (e: PointerEvent) => {
@@ -2558,7 +2815,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
         )
       ) {
         isPointerDraggingInEditor = true;
-        hidePopover();
+        // A box with typed words stays open (KF D21); another selection parks it as a draft.
+        if (!keepsTypedBox()) hidePopover();
       }
       return;
     }
@@ -2862,6 +3120,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
       const msg = event.data;
       if (!msg) return;
       if (msg.type === 'document.load') {
+        const openBefore =
+          keepsTypedBox() && currentSelection ? selectionAnchor(currentSelection) : null;
         const externalTextChanged = currentSource !== '' && msg.text !== currentSource;
         currentRelPath = msg.relPath;
         currentSource = msg.text;
@@ -2911,6 +3171,19 @@ export function mountDocumentWebview(container: HTMLElement): void {
         rebuildEditorView(restoreOffset);
         if (restoreFocus) view.focus();
         hidePopover();
+        placeDocDrafts(openBefore);
+      } else if (msg.type === 'drafts.load') {
+        // Drafts sent with saves the host has recorded go, also those this view kept in its
+        // state from before a reload (KF D21).
+        docDrafts = forgetSaved(
+          mergeDrafts(docDrafts, parseDrafts(msg.drafts, parseSourceAnchor), sameSourceAnchor),
+          msg.saved,
+        );
+        storeDocDrafts();
+        if (!docBoxShown()) {
+          reopenDraft ??= docDrafts.find((draft) => draft.open)?.anchor ?? null;
+          if (currentRelPath) placeDocDrafts(null);
+        }
       } else if (msg.type === 'state.update') {
         currentComments = msg.comments;
         // A state older than a sync reply already in keeps that reply's suggestions (D9).
@@ -3010,6 +3283,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
       } else if (msg.type === 'editor.command') {
         runEditorCommand(msg.command, true);
       } else if (msg.type === 'comment.saved') {
+        settleDocDraftSave(msg.requestId, !msg.error);
         // The host recorded the box's comment (or could not): the box closes, or can save again.
         if (savingComment && savingComment.requestId === msg.requestId) {
           setCommentSaving(null);

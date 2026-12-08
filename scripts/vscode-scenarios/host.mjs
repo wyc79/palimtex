@@ -15,6 +15,7 @@ import './scenarios/export.mjs';
 import './scenarios/todos.mjs';
 import './scenarios/sidebar.mjs';
 import './scenarios/setup.mjs';
+import './scenarios/comment-box.mjs';
 
 export async function run() {
   await finish();

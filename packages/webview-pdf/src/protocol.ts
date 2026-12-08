@@ -1,4 +1,5 @@
 import type { AnchorStatus, PdfRect } from '@palimtex/core';
+import type { PdfCommentDraft } from './drafts.js';
 
 export type PdfMode = 'canonical' | 'proposed' | 'redline';
 export type PdfSelectionTool = 'text' | 'region';
@@ -161,6 +162,7 @@ export type PdfHostToWebviewMessage =
   | { type: 'pdf.composeTodo'; todoType?: string }
   /** The comment box's save is recorded (or failed, with `error`): the box closes or says why. */
   | { type: 'pdf.commentSaved'; requestId: string; error?: string }
+  | PdfDraftsToWebviewMessage
   | {
       type: 'pdf.versionState';
       /** False for standalone external PDFs and projects without a PDF archive. */
@@ -178,6 +180,7 @@ export type PdfHostToWebviewMessage =
 
 export type PdfWebviewToHostMessage =
   | { type: 'pdf.ready' }
+  | PdfDraftsToHostMessage
   | { type: 'pdf.switchMode'; mode: PdfMode }
   | { type: 'pdf.refresh' }
   | {
@@ -288,3 +291,23 @@ export type PdfWebviewToHostMessage =
    * or a build (`against` is the day or the build ID, as `palimtex render --against` takes).
    */
   | { type: 'pdf.redlineAgainst'; against: string };
+
+// Comment drafts (KF D21): text typed in the comment box and not sent yet, kept per selection.
+// The host stores the list per `scope` (one PDF file, or one document's builds) and gives it
+// back when the view starts or shows another document; it never reads the drafts.
+
+/** The drafts the host kept for the PDF this view now shows (its list replaces another scope's). */
+export interface PdfDraftsToWebviewMessage {
+  type: 'pdf.drafts';
+  scope: string;
+  drafts: PdfCommentDraft[];
+  /** Saves the host has recorded (request IDs): drafts sent with them go from the view too. */
+  saved?: string[];
+}
+
+/** The view's drafts changed: kept for `scope` (the one the host last gave), else the view's. */
+export interface PdfDraftsToHostMessage {
+  type: 'pdf.draftsChanged';
+  scope?: string;
+  drafts: PdfCommentDraft[];
+}
