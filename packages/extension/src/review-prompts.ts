@@ -93,7 +93,15 @@ export async function acceptBatchFromView(
       ),
     );
     await saveUnsavedFiles(projectRoot, files);
-    acceptBatch(projectRoot, actor, batchId, { reason });
+    const { alreadyAppliedRevisionIds: applied } = acceptBatch(projectRoot, actor, batchId, {
+      reason,
+    });
+    if (applied.length > 0) {
+      // Not accepted: their change is already in the file (KF D25).
+      void vscode.window.showInformationMessage(
+        `PalimTeX: ${applied.join(', ')} ${applied.length === 1 ? 'is' : 'are'} already in the file and ${applied.length === 1 ? 'was' : 'were'} not accepted: close ${applied.length === 1 ? 'it' : 'them'} on ${applied.length === 1 ? 'its card' : 'their cards'}.`,
+      );
+    }
   } catch (error) {
     if (
       error instanceof ReviewError &&

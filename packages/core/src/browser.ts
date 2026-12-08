@@ -9,10 +9,12 @@ export {
   ANCHOR_CONFIDENCE_THRESHOLD,
   MAX_LINE_HEIGHT_PT,
   alignNormalizedQuoteToSourceWindow,
+  alignQuoteWithinLines,
   detectColumnBands,
   expandLigatures,
   filterLinenoMarginItems,
   findBlockAtLine,
+  findQuotePassages,
   normalizePdfSelectionText,
   orderColumnAwareItems,
   rejoinHyphenatedWords,
@@ -20,6 +22,7 @@ export {
   type ColumnBand,
   type PdfTextItem,
   type QuoteAlignmentResult,
+  type QuoteSpan,
 } from './pdf/text-utils.js';
 export {
   OpError,
@@ -50,14 +53,26 @@ export {
 export type { CommentAnnotationKind } from './revisions/types.js';
 export {
   ACTIVE_REVISION_STATUSES,
+  CHANGING_REVISION_STATUSES,
   CLOSED_COMMENT_STATUSES,
   PROPOSED_REVISION_STATUSES,
+  SETTLED_REVISION_STATUSES,
   isActionableComment,
   isActiveRevision,
+  isAlreadyApplied,
+  isChangingRevision,
   isClosedComment,
   isHighlightComment,
   isProposedRevision,
+  isSettledRevision,
 } from './revisions/status.js';
+export {
+  type DecisionAction,
+  decisionActorProblem,
+  describeActor,
+  describeDecision,
+  isDelegatedActor,
+} from './revisions/decisions.js';
 export {
   TODO_TYPES,
   TODO_TYPE_LABELS,

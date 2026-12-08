@@ -5,7 +5,7 @@ import {
   anchorSpan,
   findIncludeGraphics,
   isActionableComment,
-  isActiveRevision,
+  isChangingRevision,
   isProposedRevision,
   isTodoComment,
   todoTypeLabel,
@@ -230,9 +230,10 @@ export function buildSuggestionDecorations(
   const decorations: Decoration[] = [];
   const structuralBadges: StructuralBadgeSpec[] = [];
 
-  // The clean Proposed view shows what the Proposed PDF compiles; Redline also marks conflicts.
+  // The clean Proposed view shows what the Proposed PDF compiles; Redline also marks conflicts,
+  // not ones already in the file (KF D25).
   const pending = revisions.filter(
-    viewMode === 'clean_proposed' ? isProposedRevision : isActiveRevision,
+    viewMode === 'clean_proposed' ? isProposedRevision : isChangingRevision,
   );
   const openComments = comments.filter((c) => isActionableComment(c));
   const hasDraftSelection = Boolean(

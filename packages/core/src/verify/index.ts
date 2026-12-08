@@ -770,16 +770,28 @@ function verifyRootDocument(
 
     for (const block of blocks) {
       if (block.meta.malformed) {
+        // Braces another block balances (a command's argument around a table) are info: the
+        // compile, not this scan, says whether that grouping is right (KF D26).
+        const spans = Boolean(block.meta.groupSpansBlocks);
+        const line = content.slice(0, block.from).split('\n').length;
+        const name =
+          block.meta.envName ??
+          (block.kind === 'command' && block.meta.latexCmd ? `\\${block.meta.latexCmd}` : '');
+        const what = `${block.kind} block${name ? ` (${name})` : ''}`;
         findings.push({
-          severity: 'error',
+          severity: spans ? 'info' : 'error',
           code: 'MALFORMED_BLOCK',
           relPath,
-          message: `Malformed ${block.kind} block${block.meta.envName ? ` (${block.meta.envName})` : ''} at offsets ${block.from}..${block.to}.`,
+          message: spans
+            ? `Unbalanced braces in the ${what} at line ${line} (offsets ${block.from}..${block.to}) balance with another block, so they are not an error; the compile checks that grouping.`
+            : `Malformed ${what} at line ${line} (offsets ${block.from}..${block.to}).`,
           details: {
             kind: block.kind,
             from: block.from,
             to: block.to,
+            line,
             envName: block.meta.envName,
+            ...(spans ? { groupSpansBlocks: true } : {}),
           },
         });
       }
@@ -1038,10 +1050,16 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
   if (multi) findings.push(...checkSupplementReferences(results, roots));
 
   // 6. Active conflicts, invisible characters & unsaved buffers (warnings)
+  // An agent's follow-up on a comment is named, not warned about (KF D28).
   for (const conflict of detectOverlappingComments([...state.comments.values()])) {
+    const related = conflict.kind === 'related_comments';
     findings.push({
-      severity: 'warning',
-      code: conflict.kind === 'duplicate_comments' ? 'DUPLICATE_COMMENTS' : 'OVERLAPPING_COMMENTS',
+      severity: related ? 'info' : 'warning',
+      code: related
+        ? 'RELATED_COMMENTS'
+        : conflict.kind === 'duplicate_comments'
+          ? 'DUPLICATE_COMMENTS'
+          : 'OVERLAPPING_COMMENTS',
       relPath: conflict.relPath,
       message: conflict.message,
       details: { commentIds: conflict.commentIds },

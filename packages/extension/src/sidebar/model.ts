@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  type AnchorCandidate,
   type AnchorCurrent,
   type Comment,
   type PdfRect,
@@ -18,7 +19,9 @@ import {
   isDoneTodo,
   isOpenTodo,
   isTodoComment,
+  listCommentAnchorCandidates,
   listProjectRoots,
+  needsAnchorChoice,
   offsetToLineCol,
   suggestedTodoTypeOf,
   todoTypeLabel,
@@ -27,10 +30,13 @@ import {
   detectOverlappingComments,
   detectRevisionConflicts,
   documentReadsFile,
+  describeDecision,
   formatRevisionDiff,
   isActiveRevision,
+  isChangingRevision,
   isClosedComment,
   isHighlightComment,
+  isSettledRevision,
   readCurrentState,
   searchHistory,
   selectCommentsForPdf,
@@ -148,6 +154,27 @@ interface CardPlacement {
   originOf: (c: Comment, surface: SidebarCommentSurface) => string;
   documentsOf: (c: Comment) => string[];
   isFromOtherPdf: (c: Comment) => boolean;
+  /** The passages an undecided comment's quote matches, for the person to choose (KF D27). */
+  candidatesOf?: (c: Comment) => AnchorCandidate[];
+}
+
+/**
+ * The passages each open PDF comment whose source place is undecided (ambiguous, or PDF-only
+ * with candidates) matches, as the CLI's `comments anchor` lists them; none for the others.
+ */
+function anchorCandidatesOf(
+  projectRoot: string,
+  readText: ReadText | undefined,
+): (c: Comment) => AnchorCandidate[] {
+  return (c) => {
+    if (isClosedComment(c) || !needsAnchorChoice(c)) return [];
+    try {
+      return listCommentAnchorCandidates(projectRoot, c, readText ? { readText } : {});
+    } catch (error) {
+      if (error instanceof FileNotReadYet) throw error;
+      return [];
+    }
+  };
 }
 
 /**
@@ -189,6 +216,7 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
   const page = c.anchor.current.pdf?.page ?? c.anchor.historical.pdf?.page;
   const surface = classifyCommentSurface(c);
   const suggestedTodoType = suggestedTodoTypeOf(c);
+  const anchorCandidates = placement.candidatesOf?.(c) ?? [];
   return {
     commentId: c.commentId,
     roundId: c.roundId,
@@ -198,6 +226,7 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
     confidence: c.anchor.current.confidence,
     candidateCount: c.anchor.current.candidateCount,
     ...anchorBadge(c.anchor.current),
+    ...(anchorCandidates.length > 0 ? { anchorCandidates } : {}),
     body: c.body,
     author: c.externalPdfProvenance?.externalAuthor ?? c.author.name,
     ...(relPath ? { relPath } : {}),
@@ -257,7 +286,8 @@ function toSidebarRevision(
       .join('\n')
       .slice(0, 700);
   let diffPreview = '';
-  if (!isActiveRevision(rev)) {
+  // Settled, or already in the file (KF D25): its change as stored, the file not read.
+  if (!isChangingRevision(rev)) {
     diffPreview = opsPreview();
   } else {
     try {
@@ -267,8 +297,8 @@ function toSidebarRevision(
       diffPreview = opsPreview();
     }
   }
-  const to =
-    firstOp && rev.status === 'accepted' ? firstOp.from + firstOp.replacement.length : firstOp?.to;
+  const inText = rev.status === 'accepted' || rev.status === 'closed_as_applied';
+  const to = firstOp && inText ? firstOp.from + firstOp.replacement.length : firstOp?.to;
   return {
     revisionId: rev.revisionId,
     batchId: rev.batchId,
@@ -286,6 +316,8 @@ function toSidebarRevision(
       : {}),
     ...(rev.decision?.reason ? { decisionReason: rev.decision.reason } : {}),
     ...(rev.decision?.actor ? { decisionActor: rev.decision.actor.name } : {}),
+    ...(rev.decision ? { decided: describeDecision(rev.decision) } : {}),
+    ...(rev.appliedReason ? { appliedReason: rev.appliedReason } : {}),
     updatedAt: rev.updatedAt,
     ...(card?.conflictReasons.length ? { conflictReasons: card.conflictReasons } : {}),
     ...(card && card.revisionIds.length > 1 ? { group: card.revisionIds } : {}),
@@ -438,6 +470,7 @@ export function buildSidebarSnapshot(
         !knownDocuments.has(location.pdf?.document ?? '')
       );
     },
+    candidatesOf: anchorCandidatesOf(projectRoot, opts.readText),
   };
   const toItem = (c: Comment) => toSidebarComment(c, placement);
   const openComments = allComments.filter((c) => !isClosedComment(c)).map(toItem);
@@ -452,12 +485,13 @@ export function buildSidebarSnapshot(
     ...detectRevisionConflicts(allRevs),
   ];
   // The cards Document View's rail drew: suggestions linked by group or dependency share one.
-  // A suggestion answering the same comment saved twice does not conflict (KF D13).
+  // A suggestion answering the same comment saved twice (KF D13), or a comment an agent's
+  // follow-up is about (KF D28), does not conflict.
   const cardOf = new Map(
     buildRevisionCards(
       allRevs,
       [...state.batches.values()],
-      conflicts.filter((c) => c.kind !== 'duplicate_comments'),
+      conflicts.filter((c) => c.kind !== 'duplicate_comments' && c.kind !== 'related_comments'),
     ).flatMap((card) => card.revisionIds.map((id) => [id, card] as const)),
   );
 
@@ -485,7 +519,7 @@ export function buildSidebarSnapshot(
 
   // Settled suggestions, accepted ones too: the sidebar's Resolved group (KF D10).
   const historicalRevisions = [...state.revisions.values()]
-    .filter((r) => r.status === 'accepted' || r.status === 'rejected' || r.status === 'superseded')
+    .filter(isSettledRevision)
     .map((r) => toSidebarRevision(projectRoot, r, documentsOf, opts.readText))
     .reverse();
 

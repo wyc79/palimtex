@@ -1313,6 +1313,16 @@ export function activate(context: vscode.ExtensionContext): void {
       const root = resolveProjectRootForUri(doc.uri);
       if (!hasProjectConfig(root)) return;
       resolveBufferRegistry(root).markClean(doc.uri.fsPath, doc.getText());
+      // Its suggestions judged against the saved text: one whose change was typed in is already
+      // applied, one taken out again is pending again (KF D25).
+      try {
+        checkRevisionsAgainstDisk(root, {
+          relPaths: [toPosix(path.relative(root, doc.uri.fsPath))],
+          actor: { kind: 'system', name: 'vscode-extension' },
+        });
+      } catch {
+        // Saving never depends on this check.
+      }
       // The text as left is saved first, before this save's daily version.
       checkpoints.touch(root);
       versionScheduler.saved(root);

@@ -69,11 +69,23 @@ export interface AssetOp {
   bytes: number;
 }
 
+/**
+ * `already_applied`: its change is already in the file (put in by hand or by another suggestion),
+ * waiting to be closed (KF D25); `closed_as_applied`: closed so, a decision like accepting.
+ */
 export type RevisionStatus =
-  'draft' | 'pending' | 'conflicting' | 'accepted' | 'rejected' | 'superseded';
+  | 'draft'
+  | 'pending'
+  | 'conflicting'
+  | 'already_applied'
+  | 'accepted'
+  | 'rejected'
+  | 'superseded'
+  | 'closed_as_applied';
 
 export interface RevisionDecision {
-  outcome: 'accepted' | 'rejected' | 'superseded';
+  outcome: 'accepted' | 'rejected' | 'superseded' | 'closed_as_applied';
+  /** Who decided: a person, or an agent on a person's instruction (`onBehalfOf`, KF D24). */
   actor: EventActor;
   reason?: string;
   at: string;
@@ -98,6 +110,8 @@ export interface Revision {
   decision?: RevisionDecision;
   /** Why the revision is `conflicting` (e.g. its text was changed on disk). */
   conflictReason?: string;
+  /** Why the revision is `already_applied` (e.g. the passage it inserts is already there). */
+  appliedReason?: string;
 }
 
 export type BatchOrigin =
@@ -145,13 +159,16 @@ export interface SessionRecord {
 
 /**
  * `duplicate_comments`: overlapping comments with the same text (whitespace and case aside), such
- * as one saved twice; `contradictory_comments`: overlapping comments whose texts differ.
+ * as one saved twice; `related_comments`: an agent's comment about another one (inside its range,
+ * or naming its ID), a follow-up rather than a conflict; `contradictory_comments`: other
+ * overlapping comments whose texts differ.
  */
 export type BatchConflictKind =
   | 'internal_op_overlap'
   | 'pending_op_overlap'
   | 'contradictory_comments'
   | 'duplicate_comments'
+  | 'related_comments'
   | 'unsaved_buffer';
 
 export interface BatchConflict {
