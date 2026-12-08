@@ -55,7 +55,7 @@ describe('the failed-build banner (KF D17)', () => {
       engine: 'pdflatex',
       engineSource: 'default',
       engineReason: 'nothing in the document asks for another engine',
-      error: { file: 'preamble.tex', line: 4, message: 'Fatal Package fontspec Error' },
+      error: { file: 'setup.tex', line: 4, message: 'Fatal Package fontspec Error' },
       shown: { mode: 'canonical', publishedAt: at },
       canRetryXelatex: true,
       hasLog: true,
@@ -63,7 +63,7 @@ describe('the failed-build banner (KF D17)', () => {
     expect(banner.title).toBe('Proposed build failed');
     expect(banner.lines).toEqual([
       'Engine: pdfLaTeX (default: nothing in the document asks for another engine)',
-      'preamble.tex:4: Fatal Package fontspec Error',
+      'setup.tex:4: Fatal Package fontspec Error',
     ]);
     expect(banner.stale).toBe(`Showing Original from ${time} — Proposed build failed`);
     expect(banner.actions).toEqual(['retryXelatex', 'openLog']);
