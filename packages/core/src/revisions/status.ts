@@ -4,8 +4,23 @@
  */
 import type { CommentAnnotationKind, CommentStatus, RevisionStatus } from './types.js';
 
-/** Suggestions still waiting for a decision: shown, counted and checked (pending, draft, conflicting). */
+/**
+ * Suggestions still waiting for a decision: shown, counted and checked (pending, draft,
+ * conflicting, and already applied, which waits to be closed).
+ */
 export const ACTIVE_REVISION_STATUSES: ReadonlySet<RevisionStatus> = new Set([
+  'pending',
+  'draft',
+  'conflicting',
+  'already_applied',
+]);
+
+/**
+ * Active suggestions whose change is not in the file yet (pending, draft, conflicting): marked in
+ * the text, checked for overlaps with each other, and holding back what depends on them. One
+ * already applied is none of these (KF D25).
+ */
+export const CHANGING_REVISION_STATUSES: ReadonlySet<RevisionStatus> = new Set([
   'pending',
   'draft',
   'conflicting',
@@ -15,6 +30,14 @@ export const ACTIVE_REVISION_STATUSES: ReadonlySet<RevisionStatus> = new Set([
 export const PROPOSED_REVISION_STATUSES: ReadonlySet<RevisionStatus> = new Set([
   'pending',
   'draft',
+]);
+
+/** Suggestions settled by a decision (accepted, rejected, superseded, closed as applied). */
+export const SETTLED_REVISION_STATUSES: ReadonlySet<RevisionStatus> = new Set([
+  'accepted',
+  'rejected',
+  'superseded',
+  'closed_as_applied',
 ]);
 
 /** Comments closed by a decision, which can be reopened (resolved, superseded). */
@@ -29,6 +52,19 @@ export function isActiveRevision(revision: { status: string } | undefined): bool
 
 export function isProposedRevision(revision: { status: string } | undefined): boolean {
   return PROPOSED_REVISION_STATUSES.has(revision?.status as RevisionStatus);
+}
+
+export function isChangingRevision(revision: { status: string } | undefined): boolean {
+  return CHANGING_REVISION_STATUSES.has(revision?.status as RevisionStatus);
+}
+
+export function isSettledRevision(revision: { status: string } | undefined): boolean {
+  return SETTLED_REVISION_STATUSES.has(revision?.status as RevisionStatus);
+}
+
+/** Its change is already in the file: not a conflict, not in the Proposed text; close it. */
+export function isAlreadyApplied(revision: { status: string } | undefined): boolean {
+  return revision?.status === 'already_applied';
 }
 
 export function isClosedComment(comment: { status: string } | undefined): boolean {

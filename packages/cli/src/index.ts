@@ -25,6 +25,8 @@ import {
   TransactionError,
   acceptBatch,
   acceptRevisions,
+  closeAppliedRevision,
+  describeDecision,
   cleanupPdfArchive,
   anchorFromLineRange,
   buildContextBundle,
@@ -94,6 +96,7 @@ import {
   recoverRenderFolderMove,
   getPendingRenderFolderMove,
   rejectRevision,
+  type AcceptRevisionsResult,
   renderPdf,
   reopenComment,
   replyComment,
@@ -194,6 +197,82 @@ The result names the round the batch joined (round: null when none).
 The proposal is recorded as the agent named by --author, else the file's "author"
 field, else "agent".
 `;
+
+const DECISION_HELP = `
+Who decides:
+  A person:   --author <name> (accept also needs --human-confirm, the person's own
+              confirmation).
+  An agent the person asked to, in so many words:
+              --actor-kind agent --author <agent> --on-behalf-of <person>
+              --instruction "<what they asked, quoted exactly>"
+              Recorded as the agent on behalf of the person, with the quote. Refused
+              without both, and when the project's palimtex/config.json has
+              "review": {"delegatedDecisions": "off"}.
+`;
+
+interface DecisionCommandOptions {
+  humanConfirm?: boolean;
+  author?: string;
+  actorKind: string;
+  onBehalfOf?: string;
+  instruction?: string;
+  reason?: string;
+}
+
+/** The options every decision command (accept, reject, close) takes. */
+function decisionOptions(command: Command): Command {
+  return command
+    .option(
+      '--author <name>',
+      'Who decides (default: human); with --actor-kind agent, the agent (default: agent)',
+    )
+    .option(
+      '--actor-kind <kind>',
+      'human (default), or agent with --on-behalf-of and --instruction',
+      'human',
+    )
+    .option('--on-behalf-of <person>', 'With --actor-kind agent: the person who asked')
+    .option('--instruction <words>', 'With --actor-kind agent: what they asked, quoted exactly')
+    .addHelpText('after', DECISION_HELP);
+}
+
+/**
+ * The actor a decision command records (KF D24): a person (`--human-confirm` when the command
+ * changes files, `needsConfirm` saying why), or an agent with the person and their words, which
+ * core checks (`assertMayDecide`).
+ */
+function decisionActor(opts: DecisionCommandOptions, needsConfirm?: string): EventActor {
+  if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
+    throw new CliError('INVALID_ACTOR', `Invalid --actor-kind: ${opts.actorKind}`);
+  }
+  const delegation = {
+    ...(opts.onBehalfOf !== undefined ? { onBehalfOf: opts.onBehalfOf.trim() } : {}),
+    ...(opts.instruction !== undefined ? { instruction: opts.instruction.trim() } : {}),
+  };
+  if (opts.actorKind === 'agent') {
+    if (opts.humanConfirm) {
+      throw new CliError(
+        'INVALID_OPTIONS',
+        '--human-confirm is the person\'s own confirmation; an agent the person asked passes --on-behalf-of <person> --instruction "<their words>" instead.',
+      );
+    }
+    return { kind: 'agent', name: opts.author ?? 'agent', ...delegation };
+  }
+  if (needsConfirm && !opts.humanConfirm) {
+    throw new CliError('HUMAN_CONFIRM_REQUIRED', needsConfirm, EXIT_CODES.VALIDATION);
+  }
+  return { kind: 'human', name: opts.author ?? 'human', ...delegation };
+}
+
+/** An accept's result, saying which asked-for suggestions were already in the file (KF D25). */
+function withAppliedNotice(result: AcceptRevisionsResult) {
+  const skipped = result.alreadyAppliedRevisionIds;
+  if (skipped.length === 0) return result;
+  return {
+    ...result,
+    notice: `${skipped.join(', ')} ${skipped.length === 1 ? 'is' : 'are'} already in the file and ${skipped.length === 1 ? 'was' : 'were'} not accepted; close ${skipped.length === 1 ? 'it' : 'them'}: ${skipped.map((id) => `palimtex revisions close ${id}`).join('; ')}`,
+  };
+}
 
 /** Commander collector for repeatable options. */
 function collectValues(value: string, previous: string[]): string[] {
@@ -610,6 +689,7 @@ export function createProgram(): Command {
             batchesOpen: batches.filter((b) => b.status !== 'settled').length,
             revisionsPending: revisions.filter((r) => r.status === 'pending').length,
             revisionsConflicting: revisions.filter((r) => r.status === 'conflicting').length,
+            revisionsAlreadyApplied: revisions.filter((r) => r.status === 'already_applied').length,
             sessionsActive: sessions.filter((s) => s.status === 'active').length,
             todosOpen: comments.filter(isOpenTodo).length,
             todosDone: comments.filter(isDoneTodo).length,
@@ -967,7 +1047,7 @@ export function createProgram(): Command {
   revCmd
     .command('list')
     .description(
-      'List revisions awaiting a decision (pending and conflicting), after checking them against the files',
+      'List revisions awaiting a decision (pending, conflicting, and already applied ones to close), after checking them against the files',
     )
     .option('--pending', 'Show only pending revisions')
     .option('--all', 'Show all revisions')
@@ -1011,7 +1091,11 @@ export function createProgram(): Command {
         if (!revision) {
           throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${id}`);
         }
-        return opts.diff ? { revision, diff: formatRevisionDiff(root, revision) } : { revision };
+        // Who decided, as people read it: `accepted by claude on behalf of alice: "…"` (KF D24).
+        const decided = revision.decision ? { decided: describeDecision(revision.decision) } : {};
+        return opts.diff
+          ? { revision, ...decided, diff: formatRevisionDiff(root, revision) }
+          : { revision, ...decided };
       }),
     );
 
@@ -1098,39 +1182,52 @@ export function createProgram(): Command {
     }),
   );
 
-  revCmd
-    .command('accept <ids...>')
-    .description('Accept pending revision(s) into canonical files (requires --human-confirm)')
-    .option('--human-confirm', 'Explicit human approval confirmation flag', false)
-    .option('--reason <text>', 'Optional acceptance note')
-    .option('--author <name>', 'Human actor name', 'human')
-    .action((ids: string[], opts: { humanConfirm: boolean; reason?: string; author: string }) =>
-      runAction(() => {
-        if (!opts.humanConfirm) {
-          throw new CliError(
-            'HUMAN_CONFIRM_REQUIRED',
-            'Refusing unguarded revision acceptance: pass --human-confirm to mutate canonical files.',
-            EXIT_CODES.VALIDATION,
-          );
-        }
-        const root = resolveProjectRoot(program.opts().project as string | undefined);
-        return acceptRevisions(root, { kind: 'human', name: opts.author }, ids, {
-          reason: opts.reason,
-        });
-      }),
-    );
+  decisionOptions(
+    revCmd
+      .command('accept <ids...>')
+      .description(
+        "Accept pending revision(s) into canonical files: a person's (--human-confirm), or an agent's on the person's quoted instruction",
+      )
+      .option('--human-confirm', "The person's own confirmation", false)
+      .option('--reason <text>', 'Optional acceptance note'),
+  ).action((ids: string[], opts: DecisionCommandOptions) =>
+    runAction(() => {
+      const actor = decisionActor(
+        opts,
+        'Refusing unguarded revision acceptance: pass --human-confirm to mutate canonical files (a person), or, for an agent the person asked, --actor-kind agent --on-behalf-of <person> --instruction "<their words>".',
+      );
+      const root = resolveProjectRoot(program.opts().project as string | undefined);
+      return withAppliedNotice(acceptRevisions(root, actor, ids, { reason: opts.reason }));
+    }),
+  );
 
-  revCmd
-    .command('reject <id>')
-    .description('Reject a pending revision and preserve it in history')
-    .option('--reason <text>', 'Rejection reason')
-    .option('--author <name>', 'Human actor name', 'human')
-    .action((id: string, opts: { reason?: string; author: string }) =>
-      runAction(() => {
-        const root = resolveProjectRoot(program.opts().project as string | undefined);
-        return rejectRevision(root, { kind: 'human', name: opts.author }, id, opts.reason);
-      }),
-    );
+  decisionOptions(
+    revCmd
+      .command('reject <id>')
+      .description('Reject a pending revision and preserve it in history')
+      .option('--reason <text>', 'Rejection reason'),
+  ).action((id: string, opts: DecisionCommandOptions) =>
+    runAction(() => {
+      const actor = decisionActor(opts);
+      const root = resolveProjectRoot(program.opts().project as string | undefined);
+      return rejectRevision(root, actor, id, opts.reason);
+    }),
+  );
+
+  decisionOptions(
+    revCmd
+      .command('close <id>')
+      .description(
+        'Close a revision whose change is already in the file (status already_applied): recorded as closed_as_applied, a decision like accepting that changes no file',
+      )
+      .option('--reason <text>', 'Why (default: why it was found already applied)'),
+  ).action((id: string, opts: DecisionCommandOptions) =>
+    runAction(() => {
+      const actor = decisionActor(opts);
+      const root = resolveProjectRoot(program.opts().project as string | undefined);
+      return closeAppliedRevision(root, actor, id, opts.reason);
+    }),
+  );
 
   // 6. batch
   const batchCmd = program.command('batch').description('Inspect or accept revision batches');
@@ -1179,27 +1276,24 @@ export function createProgram(): Command {
       }),
     );
 
-  batchCmd
-    .command('accept <id>')
-    .description('Accept all pending revisions in a batch (requires --human-confirm)')
-    .option('--human-confirm', 'Explicit human approval confirmation flag', false)
-    .option('--reason <text>', 'Optional acceptance note')
-    .option('--author <name>', 'Human actor name', 'human')
-    .action((id: string, opts: { humanConfirm: boolean; reason?: string; author: string }) =>
-      runAction(() => {
-        if (!opts.humanConfirm) {
-          throw new CliError(
-            'HUMAN_CONFIRM_REQUIRED',
-            'Refusing unguarded batch acceptance: pass --human-confirm to mutate canonical files.',
-            EXIT_CODES.VALIDATION,
-          );
-        }
-        const root = resolveProjectRoot(program.opts().project as string | undefined);
-        return acceptBatch(root, { kind: 'human', name: opts.author }, id, {
-          reason: opts.reason,
-        });
-      }),
-    );
+  decisionOptions(
+    batchCmd
+      .command('accept <id>')
+      .description(
+        "Accept all pending revisions in a batch (ones already in the file are skipped and named): a person's (--human-confirm), or an agent's on the person's quoted instruction",
+      )
+      .option('--human-confirm', "The person's own confirmation", false)
+      .option('--reason <text>', 'Optional acceptance note'),
+  ).action((id: string, opts: DecisionCommandOptions) =>
+    runAction(() => {
+      const actor = decisionActor(
+        opts,
+        'Refusing unguarded batch acceptance: pass --human-confirm to mutate canonical files (a person), or, for an agent the person asked, --actor-kind agent --on-behalf-of <person> --instruction "<their words>".',
+      );
+      const root = resolveProjectRoot(program.opts().project as string | undefined);
+      return withAppliedNotice(acceptBatch(root, actor, id, { reason: opts.reason }));
+    }),
+  );
 
   // 7. session
   const sessionCmd = program.command('session').description('Manage isolated staging sessions');

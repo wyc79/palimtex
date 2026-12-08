@@ -1049,7 +1049,12 @@ describe('KF-D1 "a stale insertion can paste text mid-sentence … suggestions w
   const FIGURE =
     '\\begin{figure}[h]\n  \\centering\n  \\includegraphics[width=0.4\\linewidth]{figures/supp/curve_c}\n  \\caption{Queue length per hour.}\\label{fig:s-queue}\n\\end{figure}\n\n';
   const FINDINGS = 'src/sections/findings.tex';
-  type Rev = { revisionId: string; status: string; conflictReason?: string };
+  type Rev = {
+    revisionId: string;
+    status: string;
+    conflictReason?: string;
+    appliedReason?: string;
+  };
 
   /** Propose ops the way an agent does: a JSON file with offsets into the current text. */
   function propose(
@@ -1126,8 +1131,10 @@ describe('KF-D1 "a stale insertion can paste text mid-sentence … suggestions w
     expect(res.status).not.toBe(0);
     expect(res.json.error?.message).toContain(id!);
     expect(read(dir, SUPP)).toBe(before);
-    expect(listed(dir).get(id!)).toMatchObject({ status: 'conflicting' });
-    expect(listed(dir).get(id!)!.conflictReason).toMatch(/already/i);
+    // Already in the file: its own status, to close, not a conflict (KF D25).
+    expect(res.json.error?.code).toBe('REVISION_ALREADY_APPLIED');
+    expect(listed(dir).get(id!)).toMatchObject({ status: 'already_applied' });
+    expect(listed(dir).get(id!)!.appliedReason).toMatch(/already/i);
   });
 
   it('v3: a sentence inserted after a sentence that has since been reworded is not pasted', () => {
@@ -2324,5 +2331,316 @@ describe('KF-D29 "comments list --open printed 42 KB for 12 comments … revisio
       cli(dir, 'revisions', 'propose', '--file', file, '--dry-run', '--author', 'flag-agent'),
     );
     expect(dry.author).toBe('flag-agent');
+  });
+});
+
+describe('KF-D24 "told to accept the rest directly, the agent could not: accept needs --human-confirm, which says a person did it"', () => {
+  const INTRO = 'src/sections/introduction.tex';
+  const APPROACH = 'src/sections/approach.tex';
+  const WORDS = 'accept the rest directly';
+  const AS_AGENT = ['--actor-kind', 'agent', '--author', 'review-agent'];
+  const DELEGATED = [...AS_AGENT, '--on-behalf-of', 'sam', '--instruction', WORDS];
+  type Decided = {
+    revision: {
+      status: string;
+      decision?: { outcome: string; actor: Record<string, string> };
+    };
+    decided?: string;
+  };
+
+  /** One batch of two wording suggestions, proposed as an agent proposes them. */
+  function suggest(dir: string): { batchId: string; ids: string[] } {
+    const file = path.join(dir, 'proposal.json');
+    const op = (relPath: string, expectedOriginal: string, replacement: string) => ({
+      sourceOps: [{ relPath, expectedOriginal, replacement }],
+      explanation: `Say "${replacement}"`,
+    });
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        revisions: [
+          op(INTRO, 'balance work across stations', 'spread work over stations'),
+          op(APPROACH, 'one week of regular shifts', 'five regular shifts'),
+        ],
+      }),
+    );
+    const proposed = data<{ batch: { batchId: string }; revisions: Array<{ revisionId: string }> }>(
+      cli(dir, 'revisions', 'propose', '--file', file, '--author', 'review-agent'),
+    );
+    return { batchId: proposed.batch.batchId, ids: proposed.revisions.map((r) => r.revisionId) };
+  }
+  const read = (dir: string, rel: string) => fs.readFileSync(path.join(dir, rel), 'utf8');
+  const show = (dir: string, id: string) => data<Decided>(cli(dir, 'revisions', 'show', id));
+
+  it('original: "accept the rest directly" accepts the batch as the agent on behalf of the person, quoted', () => {
+    const dir = project({ init: true });
+    const { batchId, ids } = suggest(dir);
+    const accepted = data<{ acceptedRevisionIds: string[] }>(
+      cli(dir, 'batch', 'accept', batchId, ...DELEGATED),
+    );
+    expect(accepted.acceptedRevisionIds).toEqual(ids);
+    expect(read(dir, INTRO)).toContain('spread work over stations');
+    expect(read(dir, APPROACH)).toContain('five regular shifts');
+    const shown = show(dir, ids[0]!);
+    expect(shown.revision.decision).toMatchObject({
+      outcome: 'accepted',
+      actor: { kind: 'agent', name: 'review-agent', onBehalfOf: 'sam', instruction: WORDS },
+    });
+    expect(shown.decided).toBe(`accepted by review-agent on behalf of sam: "${WORDS}"`);
+    // History says the same.
+    const hits = data<{ hits: Array<{ id: string; decided?: string }> }>(
+      cli(dir, 'history', 'search', 'sam'),
+    ).hits;
+    expect(hits.filter((h) => ids.includes(h.id)).map((h) => h.decided)).toEqual([
+      `accepted by review-agent on behalf of sam: "${WORDS}"`,
+      `accepted by review-agent on behalf of sam: "${WORDS}"`,
+    ]);
+  });
+
+  it('v1: without --instruction (or with an empty one) nothing is accepted', () => {
+    const dir = project({ init: true });
+    const { batchId } = suggest(dir);
+    const before = read(dir, INTRO);
+    for (const words of [[], ['--instruction', '  ']]) {
+      const res = cli(
+        dir,
+        'batch',
+        'accept',
+        batchId,
+        ...AS_AGENT,
+        '--on-behalf-of',
+        'sam',
+        ...words,
+      );
+      expect(res.status).toBe(2);
+      expect(res.json.error?.code).toBe('DELEGATION_INSTRUCTION_REQUIRED');
+      expect(res.json.error?.message).toContain('--instruction');
+    }
+    expect(read(dir, INTRO)).toBe(before);
+  });
+
+  it('v2: without --on-behalf-of nothing is accepted; with neither, the agent is told both', () => {
+    const dir = project({ init: true });
+    const { ids } = suggest(dir);
+    const before = read(dir, INTRO);
+    const noPerson = cli(dir, 'revisions', 'accept', ids[0]!, ...AS_AGENT, '--instruction', WORDS);
+    expect(noPerson.status).toBe(2);
+    expect(noPerson.json.error?.code).toBe('DELEGATION_PERSON_REQUIRED');
+    expect(noPerson.json.error?.message).toContain('--on-behalf-of');
+    const neither = cli(dir, 'revisions', 'accept', ids[0]!, ...AS_AGENT);
+    expect(neither.json.error?.code).toBe('HUMAN_APPROVAL_REQUIRED');
+    expect(neither.json.error?.message).toContain('--on-behalf-of <person> --instruction');
+    expect(read(dir, INTRO)).toBe(before);
+  });
+
+  it('v3: a project that turned delegated decisions off refuses them; the person still accepts', () => {
+    const dir = project({ init: true });
+    const { batchId, ids } = suggest(dir);
+    const configPath = path.join(dir, 'palimtex', 'config.json');
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({ ...config, review: { delegatedDecisions: 'off' } }),
+    );
+    const refused = cli(dir, 'batch', 'accept', batchId, ...DELEGATED);
+    expect(refused.status).toBe(2);
+    expect(refused.json.error?.code).toBe('DELEGATED_DECISIONS_OFF');
+    expect(refused.json.error?.message).toContain('sam');
+    expect(cli(dir, 'revisions', 'reject', ids[1]!, ...DELEGATED).json.error?.code).toBe(
+      'DELEGATED_DECISIONS_OFF',
+    );
+    data(cli(dir, 'batch', 'accept', batchId, '--human-confirm', '--author', 'sam'));
+    expect(show(dir, ids[0]!).decided).toBe('accepted by sam');
+  });
+
+  it('v4: a delegated rejection is recorded as the agent on behalf of the person', () => {
+    const dir = project({ init: true });
+    const { ids } = suggest(dir);
+    const before = read(dir, APPROACH);
+    const said = 'drop the shifts one';
+    data(
+      cli(
+        dir,
+        'revisions',
+        'reject',
+        ids[1]!,
+        ...AS_AGENT,
+        '--on-behalf-of',
+        'sam',
+        '--instruction',
+        said,
+      ),
+    );
+    expect(show(dir, ids[1]!)).toMatchObject({
+      revision: { status: 'rejected' },
+      decided: `rejected by review-agent on behalf of sam: "${said}"`,
+    });
+    expect(read(dir, APPROACH)).toBe(before);
+    expect(cli(dir, 'revisions', 'reject', ids[0]!, ...AS_AGENT).json.error?.code).toBe(
+      'HUMAN_APPROVAL_REQUIRED',
+    );
+  });
+
+  it("v5: --human-confirm --author is unchanged, and is a person's own: not with --actor-kind agent", () => {
+    const dir = project({ init: true });
+    const { batchId, ids } = suggest(dir);
+    expect(cli(dir, 'batch', 'accept', batchId).json.error?.code).toBe('HUMAN_CONFIRM_REQUIRED');
+    const mixed = cli(dir, 'batch', 'accept', batchId, '--human-confirm', ...DELEGATED);
+    expect(mixed.status).toBe(2);
+    expect(mixed.json.error?.code).toBe('INVALID_OPTIONS');
+    expect(
+      cli(dir, 'revisions', 'accept', ids[0]!, '--human-confirm', '--on-behalf-of', 'sam').json
+        .error?.code,
+    ).toBe('INVALID_DELEGATION');
+    data(cli(dir, 'revisions', 'accept', ids[0]!, '--human-confirm', '--author', 'sam'));
+    expect(show(dir, ids[0]!).revision.decision?.actor).toEqual({ kind: 'human', name: 'sam' });
+    expect(show(dir, ids[0]!).decided).toBe('accepted by sam');
+  });
+});
+
+describe('KF-D25 "it flags as conflicting for a passage that\'s already in the file"', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const AFTER = 'the slowest station (Supplementary Figure S1).';
+  const PASSAGE = ' Station four gained the most, since it no longer waited for parts.';
+  type Rev = {
+    revisionId: string;
+    status: string;
+    appliedReason?: string;
+    conflictReason?: string;
+  };
+  type Status = {
+    counts: Record<string, number>;
+    conflicts: { conflictingRevisions: unknown[] };
+  };
+
+  /** Suggestions as an agent proposes them: one revision per entry, each with its ops. */
+  function suggest(
+    dir: string,
+    revisions: Array<
+      Array<{ expectedOriginal: string; replacement: string; contextPrefix?: string }>
+    >,
+  ): string[] {
+    const file = path.join(dir, 'proposal.json');
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        revisions: revisions.map((ops) => ({
+          sourceOps: ops.map((op) => ({ relPath: FINDINGS, ...op })),
+          explanation: 'x',
+        })),
+      }),
+    );
+    return data<{ revisions: Rev[] }>(
+      cli(dir, 'revisions', 'propose', '--file', file),
+    ).revisions.map((r) => r.revisionId);
+  }
+  const insertPassage = { expectedOriginal: '', replacement: PASSAGE, contextPrefix: AFTER };
+  const listed = (dir: string) =>
+    new Map(
+      data<{ revisions: Rev[] }>(cli(dir, 'revisions', 'list')).revisions.map((r) => [
+        r.revisionId,
+        r,
+      ]),
+    );
+  const typeIn = (dir: string) =>
+    edit(dir, FINDINGS, (t) => t.replace(AFTER, `${AFTER}${PASSAGE}`));
+
+  it('original: a passage the person typed in makes it already_applied, not conflicting, and one step closes it', () => {
+    const dir = project({ init: true });
+    const [id] = suggest(dir, [[insertPassage]]);
+    typeIn(dir);
+    const rev = listed(dir).get(id!)!;
+    expect(rev).toMatchObject({
+      status: 'already_applied',
+      appliedReason: `The passage it inserts is already in ${FINDINGS}.`,
+    });
+    expect(rev.conflictReason).toBeUndefined();
+    const closed = data<Rev>(cli(dir, 'revisions', 'close', id!, '--author', 'sam'));
+    expect(closed.status).toBe('closed_as_applied');
+    expect(data<{ decided: string }>(cli(dir, 'revisions', 'show', id!)).decided).toBe(
+      `closed as already applied by sam: The passage it inserts is already in ${FINDINGS}.`,
+    );
+    expect(listed(dir).has(id!)).toBe(false);
+    expect(fs.readFileSync(path.join(dir, FINDINGS), 'utf8').split(PASSAGE.trim())).toHaveLength(2);
+  });
+
+  it('v1: a passage moved by the same suggestion stays pending', () => {
+    const dir = project({ init: true });
+    const moved = ' Error rates by shift are reported in Supplementary Figure S2 \\cite{beta2020}.';
+    const [id] = suggest(dir, [
+      [
+        { expectedOriginal: moved.trimStart(), replacement: '' },
+        { expectedOriginal: '', replacement: moved, contextPrefix: AFTER },
+      ],
+    ]);
+    expect(listed(dir).get(id!)!.status).toBe('pending');
+  });
+
+  it('v2: a change made only in part is conflicting, saying so', () => {
+    const dir = project({ init: true });
+    const [id] = suggest(dir, [
+      [insertPassage, { expectedOriginal: 'second layout', replacement: 'new layout' }],
+    ]);
+    typeIn(dir);
+    expect(listed(dir).get(id!)).toMatchObject({ status: 'conflicting' });
+    expect(listed(dir).get(id!)!.conflictReason).toMatch(/only part of it/i);
+  });
+
+  it('v3: status counts it as already applied, not as a conflict', () => {
+    const dir = project({ init: true });
+    const [applied, other] = suggest(dir, [
+      [insertPassage],
+      [{ expectedOriginal: 'second layout', replacement: 'new layout' }],
+    ]);
+    typeIn(dir);
+    const status = data<Status>(cli(dir, 'status'));
+    expect(status.counts).toMatchObject({
+      revisionsPending: 1,
+      revisionsConflicting: 0,
+      revisionsAlreadyApplied: 1,
+    });
+    expect(status.conflicts.conflictingRevisions).toEqual([]);
+    expect([...listed(dir).keys()]).toEqual([applied, other]);
+  });
+
+  it('v4: accepting the batch accepts the rest and names the one already in the file; accepting it alone is refused', () => {
+    const dir = project({ init: true });
+    const [applied, other] = suggest(dir, [
+      [insertPassage],
+      [{ expectedOriginal: 'second layout', replacement: 'new layout' }],
+    ]);
+    typeIn(dir);
+    const batchId = data<{ revision: { batchId: string } }>(cli(dir, 'revisions', 'show', applied!))
+      .revision.batchId;
+    const alone = cli(dir, 'revisions', 'accept', applied!, '--human-confirm');
+    expect(alone.json.error?.code).toBe('REVISION_ALREADY_APPLIED');
+    expect(alone.json.error?.message).toContain('close');
+    const accepted = data<{
+      acceptedRevisionIds: string[];
+      alreadyAppliedRevisionIds: string[];
+      notice?: string;
+    }>(cli(dir, 'batch', 'accept', batchId, '--human-confirm'));
+    expect(accepted.acceptedRevisionIds).toEqual([other]);
+    expect(accepted.alreadyAppliedRevisionIds).toEqual([applied]);
+    expect(accepted.notice).toContain(`revisions close ${applied}`);
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    expect(text).toContain('new layout');
+    expect(text.split(PASSAGE.trim())).toHaveLength(2);
+    const nothingLeft = cli(dir, 'batch', 'accept', batchId, '--human-confirm');
+    expect(nothingLeft.json.error?.code).toBe('NO_PENDING_REVISIONS');
+    expect(nothingLeft.json.error?.message).toContain(`${applied} is already in the file`);
+  });
+
+  it('v5: taken out again, it is pending again, and closing it is refused', () => {
+    const dir = project({ init: true });
+    const [id] = suggest(dir, [[insertPassage]]);
+    const original = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    typeIn(dir);
+    expect(listed(dir).get(id!)!.status).toBe('already_applied');
+    fs.writeFileSync(path.join(dir, FINDINGS), original);
+    expect(listed(dir).get(id!)).toMatchObject({ status: 'pending' });
+    expect(listed(dir).get(id!)!.appliedReason).toBeUndefined();
+    const refused = cli(dir, 'revisions', 'close', id!);
+    expect(refused.json.error?.code).toBe('REVISION_NOT_ALREADY_APPLIED');
   });
 });

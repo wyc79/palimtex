@@ -50,14 +50,26 @@ export {
 export type { CommentAnnotationKind } from './revisions/types.js';
 export {
   ACTIVE_REVISION_STATUSES,
+  CHANGING_REVISION_STATUSES,
   CLOSED_COMMENT_STATUSES,
   PROPOSED_REVISION_STATUSES,
+  SETTLED_REVISION_STATUSES,
   isActionableComment,
   isActiveRevision,
+  isAlreadyApplied,
+  isChangingRevision,
   isClosedComment,
   isHighlightComment,
   isProposedRevision,
+  isSettledRevision,
 } from './revisions/status.js';
+export {
+  type DecisionAction,
+  decisionActorProblem,
+  describeActor,
+  describeDecision,
+  isDelegatedActor,
+} from './revisions/decisions.js';
 export {
   TODO_TYPES,
   TODO_TYPE_LABELS,

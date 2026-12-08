@@ -636,6 +636,21 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     }
     const rActs = document.createElement('div');
     rActs.className = 'ptx-sb-actions';
+    if (rev.status === 'already_applied') {
+      // Its change is already in the file (KF D25): nothing to accept; one click closes it.
+      const note = document.createElement('div');
+      note.className = 'ptx-sb-meta';
+      note.textContent = `Already in the file: ${rev.appliedReason ?? 'its change is there.'}`;
+      rBox.insertBefore(note, rBox.querySelector('pre.ptx-sb-diff'));
+      const close = document.createElement('button');
+      close.className = 'primary';
+      close.textContent = 'Close';
+      close.title = 'Its change is already in the file: close it, changing nothing';
+      close.addEventListener('click', () => {
+        post({ type: 'revision.close', revisionId: rev.revisionId });
+      });
+      rActs.appendChild(close);
+    }
     const group = rev.group ?? [rev.revisionId];
     const acc = document.createElement('button');
     acc.className = 'primary';
@@ -648,7 +663,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     rej.addEventListener('click', () => {
       for (const revisionId of group) post({ type: 'revision.reject', revisionId });
     });
-    rActs.append(acc, rej);
+    if (rev.status !== 'already_applied') rActs.append(acc, rej);
     const editing = amendBox?.revisionId === rev.revisionId;
     if (rev.editableText !== undefined) {
       const editB = document.createElement('button');
@@ -733,7 +748,13 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const explanation = document.createElement('div');
     explanation.textContent = rev.explanation;
     card.append(head, explanation);
-    if (rev.decisionReason) {
+    if (rev.decided) {
+      // Who decided, an agent on a person's behalf too, and why (KF D24).
+      const decided = document.createElement('div');
+      decided.className = 'ptx-sb-meta ptx-sb-decided';
+      decided.textContent = rev.decided.charAt(0).toUpperCase() + rev.decided.slice(1);
+      card.appendChild(decided);
+    } else if (rev.decisionReason) {
       const reason = document.createElement('div');
       reason.className = 'ptx-sb-meta';
       reason.textContent = `Reason: ${rev.decisionReason}`;

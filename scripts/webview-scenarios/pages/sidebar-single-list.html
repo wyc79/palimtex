@@ -754,6 +754,75 @@
         },
       );
 
+      scenario(
+        'D25 (sidebar): a suggestion already in the file says so, is no conflict, and one click closes it',
+        async () => {
+          const applied = revision('REV-020', {
+            status: 'already_applied',
+            appliedReason: 'The passage it inserts is already in src/sections/findings.tex.',
+            diffPreview: '- \n+  Station four gained the most.',
+          });
+          const [wording] = pendingBatches;
+          await snapshot({
+            pendingBatches: [{ ...wording, revisions: [...wording.revisions, applied] }],
+          });
+          await resetView();
+          const card = revisionCard('REV-020');
+          check(
+            card?.textContent.includes(
+              'Already in the file: The passage it inserts is already in src/sections/findings.tex.',
+            ),
+            card?.textContent,
+          );
+          check(!card.classList.contains('conflict'), 'shown as a conflict');
+          check(
+            !button(card, 'Accept') && !button(card, 'Reject') && !button(card, 'Edit'),
+            'it offers what a pending suggestion does',
+          );
+          clearPosted();
+          button(card, 'Close').click();
+          check(
+            JSON.stringify(window.__posted) ===
+              JSON.stringify([{ type: 'revision.close', revisionId: 'REV-020' }]),
+            JSON.stringify(window.__posted),
+          );
+          check(button(revisionCard('REV-001'), 'Accept'), 'a pending card lost Accept');
+          await snapshot();
+        },
+      );
+
+      scenario(
+        "D24 (sidebar): a Resolved card says who decided, an agent on the person's instruction quoted",
+        async () => {
+          await snapshot({
+            historicalRevisions: [
+              revision('REV-013', {
+                status: 'accepted',
+                decisionActor: 'review-agent',
+                decided: 'accepted by review-agent on behalf of author: "accept the rest directly"',
+                updatedAt: '2026-12-01T12:00:00Z',
+              }),
+              ...historicalRevisions,
+            ],
+          });
+          await resetView();
+          await setResolvedOpen(true);
+          const card = revisionCard('REV-013');
+          check(
+            card?.textContent.includes(
+              'Accepted by review-agent on behalf of author: "accept the rest directly"',
+            ),
+            card?.textContent,
+          );
+          check(
+            revisionCard('REV-011').textContent.includes('Keep the original'),
+            'no reason on the rejected card',
+          );
+          await setResolvedOpen(false);
+          await snapshot();
+        },
+      );
+
       const notes = [
         item('pdf-note-1', {
           surface: 'pdf_only',

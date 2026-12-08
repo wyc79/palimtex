@@ -81,6 +81,13 @@ export interface SidebarRevisionItem {
   assetFiles?: Array<{ relPath: string; kind: string }>;
   decisionReason?: string;
   decisionActor?: string;
+  /**
+   * A settled one's decision as people read it: `accepted by alice`, or `accepted by claude on
+   * behalf of alice: "accept the rest"` (KF D24).
+   */
+  decided?: string;
+  /** Why its change is already in the file (status `already_applied`, closed in one click: D25). */
+  appliedReason?: string;
   updatedAt: string;
   /** Why it cannot be accepted as it is (conflicting, or overlapping another suggestion). */
   conflictReasons?: string[];
@@ -212,6 +219,8 @@ export type SidebarWebviewToHostMessage =
   | { type: 'dictate' }
   | { type: 'revision.accept'; revisionIds: string[]; reason?: string }
   | { type: 'revision.reject'; revisionId: string; reason?: string }
+  /** Close one whose change is already in the file: no file changes (KF D25). */
+  | { type: 'revision.close'; revisionId: string }
   /** Edit on a suggestion card: its one change now puts in `replacement`. */
   | { type: 'revision.amend'; revisionId: string; replacement: string; explanation?: string }
   | { type: 'batch.accept'; batchId: string; reason?: string }

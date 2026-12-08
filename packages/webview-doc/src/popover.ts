@@ -7,7 +7,7 @@ import type {
   SourceOp,
   SourceOpKind,
 } from '@palimtex/core';
-import { isActiveRevision, makeOp } from '@palimtex/core/browser';
+import { isChangingRevision, makeOp } from '@palimtex/core/browser';
 import type { Mark, Node as PMNode } from 'prosemirror-model';
 import {
   type ProjectionResult,
@@ -633,7 +633,8 @@ export function buildRevisionCards(
   conflicts: BatchConflict[],
   relPath?: string,
 ): RevisionCardModel[] {
-  const active = revisions.filter(isActiveRevision);
+  // One already in the file has no mark to card (KF D25); the sidebar lists it to close.
+  const active = revisions.filter(isChangingRevision);
   if (active.length === 0) return [];
 
   const activeById = new Map(active.map((r) => [r.revisionId, r]));

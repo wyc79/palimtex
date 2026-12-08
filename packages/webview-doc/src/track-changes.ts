@@ -3,7 +3,7 @@ import { EditorState, TextSelection, type Transaction } from 'prosemirror-state'
 import { ReplaceStep } from 'prosemirror-transform';
 import type { Revision, SourceOp, SourceOpKind } from '@palimtex/core';
 import {
-  isActiveRevision,
+  isChangingRevision,
   isProposedRevision,
   makeOp,
   rangesOverlap,
@@ -868,8 +868,9 @@ export function planSuggestingSync(
   sessionTrackedRevisionIds?: ReadonlySet<string>,
 ): SuggestingSyncPlan {
   const extractedRuns = extractTrackedRuns(source, relPath, canonicalProj, liveDoc);
+  // Already in the file (KF D25): no mark to match, and not rejected for having none.
   const candidateRevs = currentRevisions.filter((r) => {
-    if (!isActiveRevision(r)) return false;
+    if (!isChangingRevision(r)) return false;
     if (hydratedRevisionIds.has(r.revisionId) || sessionTrackedRevisionIds?.has(r.revisionId)) {
       return true;
     }
@@ -949,7 +950,7 @@ export function planSuggestingSync(
   for (const revId of revertableIds) {
     if (matchedRevIds.has(revId)) continue;
     const rev = currentRevisions.find((r) => r.revisionId === revId);
-    if (rev && isActiveRevision(rev)) {
+    if (rev && isChangingRevision(rev)) {
       syncOps.push({
         action: 'reject',
         revisionId: revId,
@@ -1009,7 +1010,7 @@ export function patchRevisionIdsOnMarks(
   revisions: Revision[],
 ): Transaction | null {
   const activeRevs = revisions.filter(
-    (r) => isActiveRevision(r) && r.sourceOps.some((op) => op.relPath === relPath),
+    (r) => isChangingRevision(r) && r.sourceOps.some((op) => op.relPath === relPath),
   );
   if (activeRevs.length === 0) return null;
 

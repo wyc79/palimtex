@@ -1,7 +1,13 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { type EventDraft, type HistoryMode, readEvents, transact } from '../events/index.js';
+import {
+  type EventDraft,
+  type HistoryMode,
+  readEvents,
+  transact,
+  withEventLock,
+} from '../events/index.js';
 import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import { errorMessage } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
@@ -67,6 +73,8 @@ export interface PalimtexConfig {
   search?: HistorySearchSettings;
   context?: ReviewContextSettings;
   checkpoints?: CheckpointSettings;
+  /** Who besides people may settle suggestions (absent: the defaults, `reviewSettings`). */
+  review?: Partial<ReviewSettings>;
   /** Venues' submission requirements (`palimtex export --profile <name>`); absent: the default. */
   submission?: { profiles?: SubmissionProfile[] };
   /**
@@ -144,6 +152,57 @@ const DEFAULT_CHECKPOINTS: CheckpointSettings = {
   automaticAfterDays: 7,
   automaticKept: 3,
 };
+
+/** Who may settle suggestions besides people (KF D24). */
+export interface ReviewSettings {
+  /**
+   * `allowed` (the default): an agent may accept, reject or close suggestions when the person
+   * asked it to, naming them and quoting their request, recorded as that; `off`: only people.
+   */
+  delegatedDecisions: 'allowed' | 'off';
+}
+
+const DEFAULT_REVIEW: ReviewSettings = { delegatedDecisions: 'allowed' };
+
+/** A project's review settings, defaults filled in, without writing the config. */
+export function reviewSettings(root: string): ReviewSettings {
+  let config: PalimtexConfig | undefined;
+  try {
+    config = readProjectConfig(root);
+  } catch {
+    config = undefined; // An unreadable config keeps the defaults; other commands report it.
+  }
+  return { ...DEFAULT_REVIEW, ...config?.review };
+}
+
+/** Change a project's review settings (people do, on the Settings page or in the config). */
+export function updateReviewSettings(
+  root: string,
+  settings: Partial<ReviewSettings>,
+): ReviewSettings {
+  const absRoot = path.resolve(root);
+  return withEventLock(
+    absRoot,
+    () => {
+      const config = ensureProjectIdentity(absRoot);
+      const next: ReviewSettings = { ...DEFAULT_REVIEW, ...config.review, ...settings };
+      if (next.delegatedDecisions !== 'allowed' && next.delegatedDecisions !== 'off') {
+        throw new ProjectError(
+          'invalid_config',
+          'review.delegatedDecisions must be "allowed" or "off"',
+          [],
+          EXIT_CODES.VALIDATION,
+        );
+      }
+      writeConfigAtomic(path.join(absRoot, 'palimtex', 'config.json'), {
+        ...config,
+        review: next,
+      });
+      return next;
+    },
+    { lockName: 'build-publish.lock', timeoutMs: 10_000 },
+  );
+}
 
 /** A project's checkpoint settings, defaults filled in, without writing the config. */
 export function checkpointSettings(config: PalimtexConfig | undefined): CheckpointSettings {

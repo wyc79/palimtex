@@ -8,14 +8,17 @@ import {
   type RevisionStatus,
   type SourceOp,
   ReviewError,
+  acceptRevisions,
   anchorFromLineRange,
   buildTexGraph,
   checkRevisionsAgainstDisk,
+  closeAppliedRevision,
   completeRound,
   createComment,
   createPdfOnlyAnchor,
   createSourceAnchor,
   deleteComment,
+  describeDecision,
   detectOverlappingComments,
   detectRevisionConflicts,
   editComment,
@@ -23,8 +26,10 @@ import {
   getDependencyGroup,
   initProject,
   isActiveRevision,
+  isAlreadyApplied,
   isClosedComment,
   isProposedRevision,
+  isSettledRevision,
   makeOp,
   placeProposalOp,
   proposeRevisions,
@@ -467,7 +472,12 @@ describe('one check of suggestions against their files, saved or live (merged du
       relPaths: [rel],
       unsavedTexts: { [rel]: note + text },
     });
-    expect(moved).toEqual({ rebasedRevisionIds: [], conflicted: [] });
+    expect(moved).toEqual({
+      rebasedRevisionIds: [],
+      conflicted: [],
+      alreadyApplied: [],
+      reactivatedRevisionIds: [],
+    });
     expect(readEvents(dir).events).toHaveLength(eventsBefore);
     expect(readCurrentState(dir).revisions.get(revision.revisionId)?.sourceOps).toEqual(
       revision.sourceOps,
@@ -491,7 +501,12 @@ describe('one check of suggestions against their files, saved or live (merged du
       relPaths: [rel],
       unsavedTexts: { [rel]: note + text },
     });
-    expect(result).toEqual({ rebasedRevisionIds: [revision.revisionId], conflicted: [] });
+    expect(result).toEqual({
+      rebasedRevisionIds: [revision.revisionId],
+      conflicted: [],
+      alreadyApplied: [],
+      reactivatedRevisionIds: [],
+    });
     const op = readCurrentState(dir).revisions.get(revision.revisionId)!.sourceOps[0]!;
     expect((note + text).slice(op.from, op.to)).toBe(find);
   });
@@ -503,17 +518,34 @@ describe('one definition of which statuses are active, proposed and closed (merg
       'draft',
       'pending',
       'conflicting',
+      'already_applied',
       'accepted',
       'rejected',
       'superseded',
+      'closed_as_applied',
     ];
     const of = (status: string) => ({ status });
     expect(revisionStatuses.filter((s) => isActiveRevision(of(s)))).toEqual([
       'draft',
       'pending',
       'conflicting',
+      'already_applied',
     ]);
     expect(revisionStatuses.filter((s) => isProposedRevision(of(s)))).toEqual(['draft', 'pending']);
+    expect(revisionStatuses.filter((s) => browser.isChangingRevision(of(s)))).toEqual([
+      'draft',
+      'pending',
+      'conflicting',
+    ]);
+    expect(revisionStatuses.filter((s) => isSettledRevision(of(s)))).toEqual([
+      'accepted',
+      'rejected',
+      'superseded',
+      'closed_as_applied',
+    ]);
+    expect(revisionStatuses.filter((s) => browser.isAlreadyApplied(of(s)))).toEqual([
+      'already_applied',
+    ]);
     expect(isActiveRevision(undefined)).toBe(false);
 
     const commentStatuses: CommentStatus[] = [
@@ -541,6 +573,8 @@ describe('one definition of which statuses are active, proposed and closed (merg
     ]);
     expect(browser.isActiveRevision).toBe(isActiveRevision);
     expect(browser.isProposedRevision).toBe(isProposedRevision);
+    expect(browser.isSettledRevision).toBe(isSettledRevision);
+    expect(browser.isAlreadyApplied).toBe(isAlreadyApplied);
     expect(browser.isClosedComment).toBe(isClosedComment);
   });
 });
@@ -912,5 +946,191 @@ describe('D28: an agent comment about a person comment is related, not contradic
     expect(kindOf(detectOverlappingComments([first, again]))).toEqual([
       ['duplicate_comments', first.commentId, again.commentId],
     ]);
+  });
+});
+
+describe('D25: a suggestion whose change is already in the file is already_applied, not conflicting', () => {
+  const person = { kind: 'human' as const, name: 'alice' };
+  const agent = { kind: 'agent' as const, name: 'review-agent' };
+  const introRel = 'sections/introduction.tex';
+  const AFTER = 'until explicit human approval.';
+  const PASSAGE = ' Every proposal stays a suggestion until a person decides on it.';
+  const intro = (dir: string) => fs.readFileSync(path.join(dir, introRel), 'utf8');
+  const write = (dir: string, text: string) => fs.writeFileSync(path.join(dir, introRel), text);
+  const statusOf = (dir: string, id: string) => readCurrentState(dir).revisions.get(id)!;
+
+  /** One suggestion made of these ops, each an insertion after `after` or a replacement. */
+  function suggest(
+    dir: string,
+    ops: Array<{ after: string; insert: string } | { find: string; by: string }>,
+  ) {
+    const text = intro(dir);
+    const sourceOps = ops.map((op) => {
+      if ('after' in op) {
+        const at = text.indexOf(op.after) + op.after.length;
+        return makeOp(text, introRel, at, at, op.insert, 'insert');
+      }
+      const at = text.indexOf(op.find);
+      return makeOp(text, introRel, at, at + op.find.length, op.by, 'replace');
+    });
+    return proposeRevisions(dir, agent, {
+      batchName: 'Suggestion',
+      revisions: [{ sourceOps, explanation: 'x' }],
+    }).revisions[0]!.revisionId;
+  }
+
+  it('original: a passage the person put in by hand makes it already_applied, closed in one step', () => {
+    const dir = copyBasicPaper();
+    const asked = createComment(dir, person, {
+      body: 'Say who decides.',
+      anchor: { relPath: introRel, from: 10, to: 20 },
+    });
+    const text = intro(dir);
+    const at = text.indexOf(AFTER) + AFTER.length;
+    const id = proposeRevisions(dir, agent, {
+      batchName: 'Who decides',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, introRel, at, at, PASSAGE, 'insert')],
+          explanation: 'Say who decides',
+          commentIds: [asked.commentId],
+        },
+      ],
+    }).revisions[0]!.revisionId;
+    write(dir, text.replace(AFTER, `${AFTER}${PASSAGE}`));
+
+    const check = checkRevisionsAgainstDisk(dir);
+    expect(check).toEqual({
+      rebasedRevisionIds: [],
+      conflicted: [],
+      alreadyApplied: [
+        { revisionId: id, reason: `The passage it inserts is already in ${introRel}.` },
+      ],
+      reactivatedRevisionIds: [],
+    });
+    const rev = statusOf(dir, id);
+    expect(rev).toMatchObject({ status: 'already_applied' });
+    expect(rev.appliedReason).toContain('already in');
+    expect(rev.conflictReason).toBeUndefined();
+    expect(isActiveRevision(rev)).toBe(true);
+    expect(isProposedRevision(rev)).toBe(false);
+    expect(isAlreadyApplied(rev)).toBe(true);
+    // Not a conflict, and not in the Proposed text.
+    expect(detectRevisionConflicts([...readCurrentState(dir).revisions.values()])).toEqual([]);
+
+    const closed = closeAppliedRevision(dir, person, id);
+    expect(closed).toMatchObject({ status: 'closed_as_applied' });
+    expect(closed.decision).toMatchObject({ outcome: 'closed_as_applied', actor: person });
+    expect(isSettledRevision(closed)).toBe(true);
+    expect(describeDecision(closed.decision!)).toBe(
+      `closed as already applied by alice: The passage it inserts is already in ${introRel}.`,
+    );
+    // The comment it answers is addressed, as after accepting.
+    expect(readCurrentState(dir).comments.get(asked.commentId)?.status).toBe('addressed');
+    expect(intro(dir)).toBe(text.replace(AFTER, `${AFTER}${PASSAGE}`));
+  });
+
+  it('v1: a replacement whose new words stand where its old ones were is already applied, also when they extend them', () => {
+    const dir = copyBasicPaper();
+    const swap = suggest(dir, [{ find: 'explicit human approval', by: 'a person approves it' }]);
+    const extend = suggest(dir, [
+      {
+        find: 'deterministic source preservation',
+        by: 'deterministic source preservation and review',
+      },
+    ]);
+    write(
+      dir,
+      intro(dir)
+        .replace('explicit human approval', 'a person approves it')
+        .replace(
+          'deterministic source preservation',
+          'deterministic source preservation and review',
+        ),
+    );
+    checkRevisionsAgainstDisk(dir);
+    expect(statusOf(dir, swap).status).toBe('already_applied');
+    expect(statusOf(dir, swap).appliedReason).toBe(`Its change is already in ${introRel}.`);
+    expect(statusOf(dir, extend).status).toBe('already_applied');
+  });
+
+  it('v2: a passage moved by the same suggestion is not already applied', () => {
+    const dir = copyBasicPaper();
+    const sentence = ' In this paper, we present \\textbf{\\method{}}, an architecture';
+    const id = suggest(dir, [
+      { find: sentence, by: '' },
+      { after: 'document length \\cite{vaswani2017attention}.', insert: sentence },
+    ]);
+    checkRevisionsAgainstDisk(dir);
+    expect(statusOf(dir, id).status).toBe('pending');
+  });
+
+  it('v3: a change made only in part by hand is conflicting', () => {
+    const dir = copyBasicPaper();
+    const id = suggest(dir, [{ find: 'explicit human approval', by: 'a person approves it' }]);
+    const both = suggest(dir, [
+      { after: AFTER, insert: PASSAGE },
+      { find: 'deterministic source preservation', by: 'exact source preservation' },
+    ]);
+    write(
+      dir,
+      intro(dir)
+        .replace(AFTER, `${AFTER}${PASSAGE}`)
+        .replace('explicit human approval', 'a person approves'),
+    );
+    checkRevisionsAgainstDisk(dir);
+    expect(statusOf(dir, id).status).toBe('conflicting');
+    expect(statusOf(dir, both).status).toBe('conflicting');
+    expect(statusOf(dir, both).conflictReason).toMatch(/only part of it/i);
+  });
+
+  it('v4: removing the passage again makes it pending again', () => {
+    const dir = copyBasicPaper();
+    const id = suggest(dir, [{ after: AFTER, insert: PASSAGE }]);
+    const text = intro(dir);
+    write(dir, text.replace(AFTER, `${AFTER}${PASSAGE}`));
+    checkRevisionsAgainstDisk(dir);
+    expect(statusOf(dir, id).status).toBe('already_applied');
+    // Closing it then is refused: it is no longer in the file.
+    write(dir, text);
+    expect(() => closeAppliedRevision(dir, person, id)).toThrowError(
+      expect.objectContaining({ code: 'REVISION_NOT_ALREADY_APPLIED' }),
+    );
+    expect(statusOf(dir, id).status).toBe('pending');
+    expect(statusOf(dir, id).appliedReason).toBeUndefined();
+    expect(checkRevisionsAgainstDisk(dir)).toMatchObject({ reactivatedRevisionIds: [] });
+  });
+
+  it('v5: typed in by hand in the editor, conflicting while typed, already applied once saved', () => {
+    const dir = copyBasicPaper();
+    const id = suggest(dir, [{ after: AFTER, insert: PASSAGE }]);
+    const text = intro(dir);
+    const typing = text.replace(AFTER, `${AFTER}${PASSAGE.slice(0, 12)}`);
+    const typed = text.replace(AFTER, `${AFTER}${PASSAGE}`);
+    const live = (now: string) =>
+      checkRevisionsAgainstDisk(dir, { relPaths: [introRel], unsavedTexts: { [introRel]: now } });
+    expect(live(typing).conflicted.map((c) => c.revisionId)).toEqual([id]);
+    // Typed in full but not saved: not yet in the file.
+    expect(live(typed)).toEqual({
+      rebasedRevisionIds: [],
+      conflicted: [],
+      alreadyApplied: [],
+      reactivatedRevisionIds: [],
+    });
+    expect(statusOf(dir, id).status).toBe('conflicting');
+    write(dir, typed);
+    expect(checkRevisionsAgainstDisk(dir, { relPaths: [introRel] }).alreadyApplied).toEqual([
+      { revisionId: id, reason: `The passage it inserts is already in ${introRel}.` },
+    ]);
+    expect(statusOf(dir, id)).toMatchObject({ status: 'already_applied' });
+    expect(statusOf(dir, id).conflictReason).toBeUndefined();
+  });
+
+  it('v6: the same passage accepted from another suggestion makes this one already applied', () => {
+    const dir = copyBasicPaper();
+    const first = suggest(dir, [{ after: AFTER, insert: PASSAGE }]);
+    const second = suggest(dir, [{ after: AFTER, insert: PASSAGE }]);
+    acceptRevisions(dir, person, [first]);
+    expect(statusOf(dir, second).status).toBe('already_applied');
   });
 });
