@@ -1,4 +1,6 @@
 export {
+  type DocDraftsToHostMessage,
+  type DocDraftsToWebviewMessage,
   type EditorCommandName,
   type EditorMode,
   type HostToWebviewMessage,
@@ -139,3 +141,24 @@ export {
   type ParameterPickerController,
   type ParameterPickerRequest,
 } from './parameter-picker.js';
+export {
+  createDiscardPrompt,
+  draftPreview,
+  dropDraft,
+  editHistoryCommand,
+  findDraft,
+  hasDraftText,
+  keepEditHistoryInTextFields,
+  markOpenDraft,
+  mergeDrafts,
+  parseDrafts,
+  parseSourceAnchor,
+  putDraft,
+  relocateSourceAnchor,
+  sameSourceAnchor,
+  type CommentDraft,
+  type DiscardPrompt,
+  type KeyPressLike,
+  type SameAnchor,
+  type SourceDraftAnchor,
+} from './comment-box.js';

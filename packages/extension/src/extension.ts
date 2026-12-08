@@ -41,6 +41,7 @@ import {
   toPosix,
 } from '@palimtex/core';
 import {
+  type DocDraftsToWebviewMessage as DocDraftsMessage,
   type EditorCommandName,
   type EditorMode,
   type HostToWebviewMessage,
@@ -62,6 +63,7 @@ import { syncArchiveSettings } from './archive-settings.js';
 import { openSettingsPanel, refreshSettingsPanel } from './settings/panel.js';
 import { type ProjectUpdate, ProjectUpdates, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
+import { CommentDraftStore } from './comment-drafts.js';
 import { timeHandler, timeStep } from './slow-steps.js';
 import {
   insertFigureTransaction,
@@ -316,6 +318,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
   private pdfManager?: PalimtexPdfViewManager;
   /** A comment saved twice (Save clicked again while the host was busy) is recorded once. */
   private readonly handled = new HandledRequests();
+  /** Comment drafts typed and not saved yet, per document (KF D21). */
+  private readonly commentDrafts: CommentDraftStore;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -325,7 +329,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     private readonly revealInSidebar: (projectRoot: string, card: SidebarCardRef) => Promise<void>,
     /** One update of every view per change (KF D8). */
     private readonly updates: ProjectUpdates,
-  ) {}
+  ) {
+    this.commentDrafts = new CommentDraftStore(context.workspaceState);
+  }
 
   setPdfManager(pdfManager: PalimtexPdfViewManager): void {
     this.pdfManager = pdfManager;
@@ -598,12 +604,22 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     const msgSub = webviewPanel.webview.onDidReceiveMessage((msg: WebviewToHostMessage) =>
       timeHandler(`Document View ${msg.type}`, () => handle(msg)),
     );
+    const draftScope = `docview:${document.uri.fsPath}`;
     const handle = async (msg: WebviewToHostMessage): Promise<void> => {
       const actor = { kind: 'human' as const, name: resolveAuthorName() };
       try {
         switch (msg.type) {
-          case 'ready':
+          case 'ready': {
+            const drafts = this.commentDrafts.get(draftScope) as DocDraftsMessage['drafts'];
+            void webviewPanel.webview.postMessage({
+              type: 'drafts.load',
+              drafts,
+            } satisfies DocDraftsMessage);
             await syncDocument();
+            break;
+          }
+          case 'drafts.changed':
+            this.commentDrafts.set(draftScope, msg.drafts);
             break;
           case 'mode.changed':
             mode = msg.mode;

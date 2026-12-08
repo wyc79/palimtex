@@ -1,0 +1,131 @@
+import { describe, expect, it } from 'vitest';
+import {
+  type CommentDraft,
+  type SourceDraftAnchor,
+  draftPreview,
+  dropDraft,
+  editHistoryCommand,
+  findDraft,
+  markOpenDraft,
+  mergeDrafts,
+  parseDrafts,
+  parseSourceAnchor,
+  putDraft,
+  relocateSourceAnchor,
+  sameSourceAnchor,
+} from '../src/index.js';
+
+const at = (from: number, to: number, exactText = 'invented words'): SourceDraftAnchor => ({
+  relPath: 'sections/notes.tex',
+  from,
+  to,
+  exactText,
+});
+const draft = (
+  anchor: SourceDraftAnchor,
+  body: string,
+  updatedAt = 1,
+): CommentDraft<SourceDraftAnchor> => ({ anchor, body, updatedAt });
+
+describe('comment box drafts (KF D21)', () => {
+  it('keeps one draft per anchor, drops one without words, and finds it again', () => {
+    let drafts = putDraft([], draft(at(10, 24), 'First words'), sameSourceAnchor);
+    drafts = putDraft(drafts, draft(at(40, 54), 'Other place'), sameSourceAnchor);
+    drafts = putDraft(drafts, draft(at(10, 24), 'First words, more', 2), sameSourceAnchor);
+    expect(drafts.map((d) => d.body)).toEqual(['Other place', 'First words, more']);
+    expect(findDraft(drafts, at(10, 24), sameSourceAnchor)?.body).toBe('First words, more');
+    expect(findDraft(drafts, at(11, 24), sameSourceAnchor)).toBeUndefined();
+    // Emptying the box removes its draft; whitespace is not words.
+    expect(putDraft(drafts, draft(at(40, 54), '  \n'), sameSourceAnchor)).toHaveLength(1);
+    expect(dropDraft(drafts, at(10, 24), sameSourceAnchor).map((d) => d.body)).toEqual([
+      'Other place',
+    ]);
+  });
+
+  it('merges the view’s copy with the stored one, keeping the newer per anchor', () => {
+    const mine = [draft(at(10, 24), 'typed later', 5), draft(at(60, 70), 'only here', 1)];
+    const stored = [draft(at(10, 24), 'typed earlier', 3), draft(at(80, 90), 'only stored', 2)];
+    const merged = mergeDrafts(mine, stored, sameSourceAnchor);
+    expect(merged.map((d) => d.body).sort()).toEqual(['only here', 'only stored', 'typed later']);
+    const newerStored = mergeDrafts(mine, [draft(at(10, 24), 'typed last', 9)], sameSourceAnchor);
+    expect(findDraft(newerStored, at(10, 24), sameSourceAnchor)?.body).toBe('typed last');
+  });
+
+  it('marks only the draft whose box is open', () => {
+    const drafts = [
+      { ...draft(at(10, 24), 'a'), open: true },
+      draft(at(40, 54), 'b'),
+    ] satisfies CommentDraft<SourceDraftAnchor>[];
+    const marked = markOpenDraft(drafts, at(40, 54), sameSourceAnchor);
+    expect(marked.map((d) => Boolean(d.open))).toEqual([false, true]);
+    expect(markOpenDraft(marked, null, sameSourceAnchor).some((d) => d.open)).toBe(false);
+  });
+
+  it('reads stored drafts back, skipping malformed ones', () => {
+    const parsed = parseDrafts(
+      [
+        { anchor: at(1, 5), body: 'kept', updatedAt: 7, todo: { type: 'verify' }, open: true },
+        { anchor: at(1, 5), body: '   ' },
+        { anchor: { relPath: 'x.tex', from: 9, to: 2, exactText: '' }, body: 'bad range' },
+        { body: 'no anchor' },
+        'text',
+        null,
+      ],
+      parseSourceAnchor,
+    );
+    expect(parsed).toEqual([
+      { anchor: at(1, 5), body: 'kept', updatedAt: 7, todo: { type: 'verify' }, open: true },
+    ]);
+    expect(parseDrafts({ not: 'a list' }, parseSourceAnchor)).toEqual([]);
+  });
+
+  it('follows its words through edits made meanwhile, to the nearest copy', () => {
+    const source = 'Intro text. invented words here. Later, invented words again.';
+    const first = source.indexOf('invented words');
+    const second = source.lastIndexOf('invented words');
+    expect(relocateSourceAnchor(at(first, first + 14), source)).toEqual(at(first, first + 14));
+    const shifted = `Added. ${source}`;
+    expect(relocateSourceAnchor(at(first, first + 14), shifted)).toEqual(at(first + 7, first + 21));
+    expect(relocateSourceAnchor(at(second - 3, second + 11), shifted)?.from).toBe(second + 7);
+    expect(relocateSourceAnchor(at(first, first + 14), 'Rewritten entirely.')).toBeUndefined();
+  });
+
+  it('previews a draft by its first line', () => {
+    expect(draftPreview('  First line\nsecond line')).toBe('First line');
+    expect(draftPreview('x'.repeat(100), 10)).toBe(`${'x'.repeat(9)}…`);
+  });
+});
+
+describe('undo and redo keys in a comment box (KF D20)', () => {
+  const key = (k: string, mods: Partial<Record<'meta' | 'ctrl' | 'shift' | 'alt', boolean>>) => ({
+    key: k,
+    metaKey: Boolean(mods.meta),
+    ctrlKey: Boolean(mods.ctrl),
+    shiftKey: Boolean(mods.shift),
+    altKey: Boolean(mods.alt),
+  });
+
+  it('reads Cmd+Z and Cmd+Shift+Z on macOS', () => {
+    expect(editHistoryCommand(key('z', { meta: true }), true)).toBe('undo');
+    expect(editHistoryCommand(key('Z', { meta: true, shift: true }), true)).toBe('redo');
+    expect(editHistoryCommand(key('z', { ctrl: true }), true)).toBeNull();
+    expect(editHistoryCommand(key('y', { meta: true }), true)).toBeNull();
+  });
+
+  it('reads Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z on Windows and Linux', () => {
+    expect(editHistoryCommand(key('z', { ctrl: true }), false)).toBe('undo');
+    expect(editHistoryCommand(key('y', { ctrl: true }), false)).toBe('redo');
+    expect(editHistoryCommand(key('Z', { ctrl: true, shift: true }), false)).toBe('redo');
+    expect(editHistoryCommand(key('z', { meta: true }), false)).toBeNull();
+  });
+
+  it('leaves other keys alone', () => {
+    for (const isMac of [true, false]) {
+      const mod = isMac ? { meta: true } : { ctrl: true };
+      expect(editHistoryCommand(key('c', mod), isMac)).toBeNull();
+      expect(editHistoryCommand(key('v', mod), isMac)).toBeNull();
+      expect(editHistoryCommand(key('z', {}), isMac)).toBeNull();
+      expect(editHistoryCommand(key('z', { ...mod, alt: true }), isMac)).toBeNull();
+    }
+  });
+});
