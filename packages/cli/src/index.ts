@@ -8,8 +8,9 @@ import {
   EXIT_CODES,
   EventLogError,
   type ExitCode,
+  type EngineOption,
   type HistoryMode,
-  type LatexEngine,
+  isEngineOption,
   LockError,
   OpError,
   ProjectError,
@@ -171,6 +172,23 @@ interface ProposalCommandOptions {
   round?: string;
   compile: boolean;
   root?: string;
+  engine: string;
+  render?: string;
+  mode?: string;
+}
+
+const ENGINE_HELP =
+  "TeX engine: auto (default) | pdflatex | xelatex | lualatex; auto takes the document's configured engine (roots engine), a % !TEX program comment, a latexmkrc, then the packages its preamble loads (fontspec: xelatex)";
+
+/** An `--engine` value, refused unless it is one PalimTeX runs. */
+function parseEngine(value: string): EngineOption {
+  if (!isEngineOption(value)) {
+    throw new ReviewError(
+      'INVALID_ENGINE',
+      `Invalid engine: ${value} (use auto, pdflatex, xelatex or lualatex).`,
+    );
+  }
+  return value;
 }
 
 const PROPOSAL_HELP = `
@@ -978,25 +996,52 @@ export function createProgram(): Command {
       }),
     );
 
-  /** A proposal checked as `propose` checks it and nothing recorded (`--dry-run`, `validate`). */
+  /**
+   * A proposal checked as `propose` checks it and nothing recorded (`--dry-run`, `validate`);
+   * `--compile` compiles the draft as verify does, `--render` builds its Proposed or Redline PDF
+   * (the draft on top of the Original text) into the given file, unrecorded.
+   */
   const previewProposal = (
     root: string,
     opts: ProposalCommandOptions,
-  ): ProposalPreview & { verify?: VerifyReport } => {
+  ): ProposalPreview & { verify?: VerifyReport; render?: RenderPdfResult } => {
+    const engine = parseEngine(opts.engine);
+    const mode = opts.mode ?? 'proposed';
+    if (opts.mode && !opts.render) {
+      throw new CliError('INVALID_OPTIONS', '--mode goes with --render <out.pdf>.');
+    }
+    if (mode !== 'proposed' && mode !== 'redline') {
+      throw new CliError(
+        'INVALID_MODE',
+        `A draft renders as its Proposed or Redline PDF: --mode proposed or redline, not ${mode}.`,
+      );
+    }
     const input = normalizeProposalFile(root, opts.file, {
       batchName: opts.batchName,
       roundId: opts.round,
       agent: opts.agent,
     });
     const preview = validateProposalInputs(root, { kind: 'agent', name: opts.agent }, input);
-    if (!opts.compile) return preview;
     // Compiled as verify --compile compiles: in its scratch build folder, removed afterwards.
-    const verify = verifyProject(root, {
-      draftRevisions: preview.revisions,
-      shadowCompile: true,
-      ...(opts.root ? { rootTex: opts.root } : {}),
-    });
-    return { ...preview, verify };
+    const verify = opts.compile
+      ? verifyProject(root, {
+          draftRevisions: preview.revisions,
+          shadowCompile: true,
+          engine,
+          ...(opts.root ? { rootTex: opts.root } : {}),
+        })
+      : undefined;
+    // The PDF View's own build of the draft (Proposed or Redline), written where asked.
+    const render = opts.render
+      ? renderPdf(root, {
+          mode,
+          draftRevisions: preview.revisions,
+          outputPdfPath: path.resolve(process.cwd(), opts.render),
+          engine,
+          ...(opts.root ? { rootTex: opts.root } : {}),
+        })
+      : undefined;
+    return { ...preview, ...(verify ? { verify } : {}), ...(render ? { render } : {}) };
   };
   const proposalOptions = (command: Command): Command =>
     command
@@ -1009,7 +1054,13 @@ export function createProgram(): Command {
         'With --dry-run (or validate): also compile the proposed text in a scratch folder, as verify --compile does',
         false,
       )
-      .option('--root <tex>', 'With --compile: compile only this root document');
+      .option('--root <tex>', 'With --compile or --render: only this root document')
+      .option('--engine <engine>', `With --compile or --render: ${ENGINE_HELP}`, 'auto')
+      .option(
+        '--render <out.pdf>',
+        'With --dry-run (or validate): build the draft on top of the Original text as PDF View builds it, unrecorded, writing the PDF and its SyncTeX (<out>.synctex.gz) to this file; look at its pages',
+      )
+      .option('--mode <mode>', 'With --render: proposed (default) or redline');
 
   proposalOptions(
     revCmd
@@ -1040,10 +1091,10 @@ export function createProgram(): Command {
     runAction(() => {
       const root = resolveProjectRoot(program.opts().project as string | undefined);
       if (opts.dryRun) return previewProposal(root, opts);
-      if (opts.compile) {
+      if (opts.compile || opts.render) {
         throw new CliError(
           'INVALID_OPTIONS',
-          '--compile goes with --dry-run; after proposing, run verify --batch <id> --compile.',
+          '--compile and --render go with --dry-run; after proposing, run verify --batch <id> --compile and render --mode proposed --batch <id>.',
         );
       }
       const input = normalizeProposalFile(root, opts.file, {
@@ -1339,16 +1390,20 @@ export function createProgram(): Command {
       false,
     )
     .option('--root <tex>', 'Check only this root document (default: every root document)')
-    .action((opts: { round?: string; batch?: string; compile: boolean; root?: string }) =>
-      runAction(() => {
-        const root = resolveProjectRoot(program.opts().project as string | undefined);
-        return verifyProject(root, {
-          roundId: opts.round,
-          batchId: opts.batch,
-          shadowCompile: opts.compile,
-          ...(opts.root ? { rootTex: opts.root } : {}),
-        });
-      }),
+    .option('--engine <engine>', `With --compile: ${ENGINE_HELP}`, 'auto')
+    .action(
+      (opts: { round?: string; batch?: string; compile: boolean; root?: string; engine: string }) =>
+        runAction(() => {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          const engine = parseEngine(opts.engine);
+          return verifyProject(root, {
+            roundId: opts.round,
+            batchId: opts.batch,
+            shadowCompile: opts.compile,
+            engine,
+            ...(opts.root ? { rootTex: opts.root } : {}),
+          });
+        }),
     );
 
   // Root documents (main text and separate supplements)
@@ -1389,6 +1444,7 @@ export function createProgram(): Command {
           return {
             ...(existing?.history ? { history: existing.history } : {}),
             ...(existing?.bib ? { bib: existing.bib } : {}),
+            ...(existing?.engine ? { engine: existing.engine } : {}),
           };
         };
         if (opts.main.length === 0) {
@@ -1418,6 +1474,18 @@ export function createProgram(): Command {
         }
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         return updateProjectRoot(root, tex, { history: mode });
+      }),
+    );
+
+  rootsCmd
+    .command('engine <tex> <engine>')
+    .description(
+      'The TeX engine every build of a document runs (Original, Proposed, Redline, verify, exports): pdflatex, xelatex or lualatex; auto (the default) decides from the document',
+    )
+    .action((tex: string, engine: string) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return updateProjectRoot(root, tex, { engine: parseEngine(engine) });
       }),
     );
 
@@ -1475,7 +1543,19 @@ export function createProgram(): Command {
     .description('Render canonical, proposed, or redline shadow manuscript to PDF + SyncTeX')
     .option('--mode <mode>', 'Render mode: proposed | canonical | redline', 'proposed')
     .option('--root <relPath>', 'Root TeX file path relative to project root')
-    .option('--engine <engine>', 'LaTeX engine: auto | pdflatex | xelatex | lualatex', 'auto')
+    .option('--engine <engine>', ENGINE_HELP, 'auto')
+    .option(
+      '--batch <id>',
+      "Proposed or Redline: build only this batch's pending suggestions on top of the Original text, as PDF View shows them; not recorded (see --out)",
+    )
+    .option(
+      '--revisions <ids...>',
+      'Proposed or Redline: build only these pending suggestions (with those they depend on) on top of the Original text; not recorded (see --out)',
+    )
+    .option(
+      '--out <file.pdf>',
+      'Write the PDF to this file (its SyncTeX beside it, <out>.synctex.gz) and record nothing; without it a --batch or --revisions build is kept in palimtex/build/latest/<document>/scoped/',
+    )
     .option(
       '--out-dir <dir>',
       'Output directory for rendered PDF (defaults to <project>/rendered_pdfs)',
@@ -1504,6 +1584,9 @@ export function createProgram(): Command {
           archive: boolean;
           fromVersion?: string;
           against?: string;
+          batch?: string;
+          revisions?: string[];
+          out?: string;
         },
         command: Command,
       ) =>
@@ -1516,9 +1599,13 @@ export function createProgram(): Command {
           } catch {
             document = undefined;
           }
-          const dailyTextVersion = document
-            ? recordDailyTextVersions(root, { rootTex: document })[0]
-            : undefined;
+          // A build of some suggestions only, or one written to --out, records nothing.
+          const scoped = Boolean(opts.batch) || (opts.revisions?.length ?? 0) > 0;
+          const unrecorded = scoped || Boolean(opts.out);
+          const dailyTextVersion =
+            document && !unrecorded
+              ? recordDailyTextVersions(root, { rootTex: document })[0]
+              : undefined;
           let against: RedlineAgainst | undefined;
           if (opts.against) {
             if (opts.fromVersion || !opts.archive) {
@@ -1565,33 +1652,44 @@ export function createProgram(): Command {
           if (opts.mode !== 'proposed' && opts.mode !== 'canonical' && opts.mode !== 'redline') {
             throw new ReviewError('INVALID_MODE', `Invalid render mode: ${opts.mode}`);
           }
-          if (
-            opts.engine !== 'auto' &&
-            opts.engine !== 'pdflatex' &&
-            opts.engine !== 'xelatex' &&
-            opts.engine !== 'lualatex'
-          ) {
-            throw new ReviewError('INVALID_ENGINE', `Invalid engine: ${opts.engine}`);
+          const engine = parseEngine(opts.engine);
+          if (scoped && (opts.mode === 'canonical' || storedVersion || against)) {
+            throw new CliError(
+              'INVALID_OPTIONS',
+              '--batch and --revisions build suggestions on top of the Original text: use --mode proposed or redline, without --from-version or --against.',
+            );
+          }
+          if (opts.out && (storedVersion || against)) {
+            throw new CliError(
+              'INVALID_OPTIONS',
+              'A rebuilt version and a Redline against an earlier version are always recorded; leave out --out.',
+            );
           }
           const result = renderPdf(root, {
             mode: storedVersion ? 'canonical' : against ? 'redline' : opts.mode,
             ...(opts.root || against ? { rootTex: document } : {}),
-            engine: opts.engine as 'auto' | LatexEngine,
+            engine,
             ...(opts.outDir ? { outputDir: opts.outDir } : {}),
+            ...(opts.out ? { outputPdfPath: path.resolve(process.cwd(), opts.out) } : {}),
             timestamp: opts.timestamp,
             ...(opts.archive ? {} : { skipArchivePublication: true }),
             ...(storedVersion ? { fromVersion: storedVersion } : {}),
             ...(against ? { against } : {}),
+            ...(scoped
+              ? {
+                  revisionScope: {
+                    ...(opts.batch ? { batchId: opts.batch } : {}),
+                    ...(opts.revisions?.length ? { revisionIds: opts.revisions } : {}),
+                  },
+                }
+              : {}),
           });
           // Checkpoint PDFs still to be built (e.g. an automatic checkpoint's) are built now,
-          // while a compile is expected anyway.
+          // while a compile is expected anyway (not for a build that records nothing).
           const checkpointPdfs =
-            result.ok && opts.archive
+            result.ok && opts.archive && !unrecorded
               ? await buildCheckpointPdfs(root, (options) =>
-                  renderPdf(root, {
-                    ...options,
-                    engine: opts.engine as 'auto' | LatexEngine,
-                  }),
+                  renderPdf(root, { ...options, engine }),
                 )
               : [];
           return {
