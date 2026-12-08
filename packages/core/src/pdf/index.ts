@@ -45,6 +45,7 @@ export {
 export {
   buildDocument,
   findPdfByHash,
+  latestCopyDocument,
   matchPdfToRootDocument,
   pdfAnchorDocument,
   recordPdfCommentDocuments,

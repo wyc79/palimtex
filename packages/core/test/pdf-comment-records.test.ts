@@ -16,6 +16,7 @@ import {
   createComment,
   describeAnchorLocation,
   initProject,
+  latestCopyDocument,
   matchPdfToRootDocument,
   publishPdfBuild,
   readCurrentState,
@@ -558,5 +559,55 @@ describe('Which document a PDF comment belongs to (D2)', () => {
     const unknown = selectCommentsForPdf(root, comments, {});
     expect(unknown.shown).toHaveLength(comments.length);
     expect(unknown.fromOtherPdf).toEqual([]);
+  });
+});
+
+describe('Which document a latest PDF copy follows (KF D18)', () => {
+  it("the render folder's top copy and a legacy folder's copy follow their document's Original", () => {
+    const root = twoDocProject();
+    publishBuild(root, MAIN);
+    publishBuild(root, SUPP);
+    const at = (rel: string) => path.join(root, ...rel.split('/'));
+    // The render folder (palimtex/rendered until set up): `<stem>.pdf` at its top.
+    expect(latestCopyDocument(root, at('palimtex/rendered/article.pdf'))).toBe(MAIN);
+    expect(latestCopyDocument(root, at('palimtex/rendered/supplement.pdf'))).toBe(SUPP);
+    // Older output folders, in the project or beside the documents.
+    expect(latestCopyDocument(root, at('rendered_pdfs/article.pdf'))).toBe(MAIN);
+    expect(latestCopyDocument(root, at('src/rendered_supplementary/supplement.pdf'))).toBe(SUPP);
+    // Project-relative paths too.
+    expect(latestCopyDocument(root, 'rendered_pdfs/supplement.pdf')).toBe(SUPP);
+  });
+
+  it('archived, timestamped, Redline and unrelated PDFs follow nothing', () => {
+    const root = twoDocProject();
+    publishBuild(root, MAIN);
+    const at = (rel: string) => path.join(root, ...rel.split('/'));
+    for (const rel of [
+      'palimtex/rendered/archive/2026-11-30/article_090100.pdf',
+      'palimtex/rendered/article_redline.pdf',
+      'rendered_pdfs/article_20261130-090100.pdf',
+      'rendered_pdfs/article_redline.pdf',
+      'rendered_pdfs/notes.pdf',
+      'src/article.pdf',
+      'palimtex/build/latest/article/canonical/article.pdf',
+    ]) {
+      expect(latestCopyDocument(root, at(rel)), rel).toBeUndefined();
+    }
+    expect(latestCopyDocument(root, path.join(os.tmpdir(), 'article.pdf'))).toBeUndefined();
+  });
+
+  it('a render folder chosen in setup is where the top copy is', () => {
+    const root = twoDocProject();
+    fs.writeFileSync(
+      path.join(root, 'palimtex', 'config.json'),
+      JSON.stringify({
+        ...JSON.parse(fs.readFileSync(path.join(root, 'palimtex', 'config.json'), 'utf8')),
+        renderDir: 'pdfs',
+      }),
+    );
+    expect(latestCopyDocument(root, path.join(root, 'pdfs', 'article.pdf'))).toBe(MAIN);
+    expect(
+      latestCopyDocument(root, path.join(root, 'palimtex', 'rendered', 'article.pdf')),
+    ).toBeUndefined();
   });
 });

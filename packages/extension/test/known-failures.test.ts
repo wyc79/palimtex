@@ -33,6 +33,7 @@ import {
 import { describeBuildFailure, localTimeLabel } from '@palimtex/webview-pdf';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
 import { EventLogTailer } from '../src/event-watcher.js';
+import { describeChanges, projectFiles } from '../src/project-updates.js';
 import { resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
 
 vi.mock('vscode', async () => (await import('./support/vscode-pdf-host.js')).vscodeModule);
@@ -1846,5 +1847,211 @@ describe('KF-D17 "When the Proposed build failed, PDF View kept showing the last
     await panel.send({ type: 'pdf.openBuildLog' });
     expect(vscodeState.shownDocuments).toHaveLength(1);
     expect(vscodeState.outputShown).toBe(1);
+  });
+});
+
+/**
+ * The event log tailer as the extension wires it: what others appended (the CLI, an agent)
+ * reaches every PDF View of the project as one update not asked for by a host action.
+ */
+function tailEvents(dir: string, m: PalimtexPdfViewManager) {
+  const seen: Array<{ events: Parameters<PalimtexPdfViewManager['applyUpdate']>[0]['events'] }> =
+    [];
+  const tailer = new EventLogTailer(dir, (events) => seen.push({ events }));
+  tailer.start();
+  tailers.push(tailer);
+  return async () => {
+    tailer.poll();
+    const events = seen.splice(0).flatMap((batch) => batch.events);
+    if (events.length === 0) return;
+    await m.applyUpdate({
+      projectRoot: dir,
+      state: readCurrentState(dir),
+      events,
+      full: false,
+      changes: describeChanges(events),
+      resyncDocs: false,
+      requested: false,
+      files: projectFiles(dir),
+    });
+  };
+}
+
+describe('KF-D18 "the CLI rendered a new Original, but PDF View kept showing the old one"', () => {
+  const loads = (panel: (typeof vscodeState.panels)[number]) =>
+    panel.posted.filter((msg) => msg.type === 'pdf.load');
+  const noCompile = async (): Promise<RenderPdfResult> => {
+    throw new Error('no compile expected');
+  };
+
+  /** The managed PDF View on the main text's Original, with the event tailer. */
+  async function onOriginal() {
+    const dir = project();
+    const original = publish(dir, 'canonical');
+    const m = manager(dir, noCompile);
+    await m.openRenderedPdf(dir, resultFor(dir, original));
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    return { dir, original, m, panel, update: tailEvents(dir, m) };
+  }
+
+  it('v1 (original): a CLI render with PDF View open on the Original: the view loads the new build', async () => {
+    const { dir, panel, update } = await onOriginal();
+    const before = loads(panel).length;
+    const cli = publish(dir, 'canonical');
+    await update();
+    expect(loads(panel)).toHaveLength(before + 1);
+    expect(panel.last('pdf.load')).toMatchObject({
+      mode: 'canonical',
+      pdfBuildHash: cli.pdfSha256,
+    });
+    expect(panel.last('pdf.versionState')).toMatchObject({
+      followLatest: true,
+      displayedBuildId: cli.buildId,
+    });
+  });
+
+  it('v2: an Explorer-opened copy in an older output folder (rendered_pdfs/) follows the next CLI render', async () => {
+    const dir = project();
+    const old = publish(dir, 'canonical');
+    const copy = path.join(dir, 'rendered_pdfs', 'article.pdf');
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.copyFileSync(path.join(dir, ...old.artifacts.pdfRelPath!.split('/')), copy);
+    const m = manager(dir, noCompile);
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const opened = (
+      vscode.window as unknown as {
+        createWebviewPanel: (...args: unknown[]) => vscode.WebviewPanel;
+      }
+    ).createWebviewPanel('palimtex.pdfView', 'article.pdf', {}, {});
+    await m.resolveCustomEditor(m.openCustomDocument(vscode.Uri.file(copy)), opened);
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    const update = tailEvents(dir, m);
+    const cli = publish(dir, 'canonical');
+    await update();
+    expect(panel.last('pdf.load')).toMatchObject({
+      mode: 'canonical',
+      pdfBuildHash: cli.pdfSha256,
+    });
+  });
+
+  /** A PDF opened from the Explorer, as VS Code opens it in PDF View. */
+  async function openCopy(dir: string, m: PalimtexPdfViewManager, file: string) {
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const opened = (
+      vscode.window as unknown as {
+        createWebviewPanel: (...args: unknown[]) => vscode.WebviewPanel;
+      }
+    ).createWebviewPanel('palimtex.pdfView', path.basename(file), {}, {});
+    await m.resolveCustomEditor(m.openCustomDocument(vscode.Uri.file(file)), opened);
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    return panel;
+  }
+
+  it('v2c: an older-folder copy left behind by a later build opens on that build, and says so', async () => {
+    const dir = project();
+    const old = publish(dir, 'canonical');
+    const copy = path.join(dir, 'rendered_pdfs', 'article.pdf');
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.copyFileSync(path.join(dir, ...old.artifacts.pdfRelPath!.split('/')), copy);
+    const written = new Date(Date.now() - 60_000);
+    fs.utimesSync(copy, written, written);
+    const cli = publish(dir, 'canonical');
+    const panel = await openCopy(dir, manager(dir, noCompile), copy);
+    expect(loads(panel)).toHaveLength(1);
+    expect(panel.last('pdf.load').pdfBuildHash).toBe(cli.pdfSha256);
+    expect(panel.last('pdf.load').nonFatalError).toMatch(
+      /rendered_pdfs\/article\.pdf is an older copy: showing the latest Original/,
+    );
+  });
+
+  it('v2d: a copy written after the latest build (another tool built it) opens as it is', async () => {
+    const dir = project();
+    publish(dir, 'canonical');
+    const copy = path.join(dir, 'rendered_pdfs', 'article.pdf');
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.writeFileSync(copy, '%PDF-1.4\n% built by another tool\ntrailer\n<<>>\n%%EOF\n');
+    const panel = await openCopy(dir, manager(dir, noCompile), copy);
+    expect(panel.last('pdf.load').pdfBuildHash).toBe(sha256(fs.readFileSync(copy)));
+  });
+
+  it("v2b: the render folder's top copy opened from the Explorer follows too", async () => {
+    const dir = project();
+    const old = publish(dir, 'canonical');
+    const copy = path.join(dir, 'palimtex', 'rendered', 'article.pdf');
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.copyFileSync(path.join(dir, ...old.artifacts.pdfRelPath!.split('/')), copy);
+    const m = manager(dir, noCompile);
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const opened = (
+      vscode.window as unknown as {
+        createWebviewPanel: (...args: unknown[]) => vscode.WebviewPanel;
+      }
+    ).createWebviewPanel('palimtex.pdfView', 'article.pdf', {}, {});
+    await m.resolveCustomEditor(m.openCustomDocument(vscode.Uri.file(copy)), opened);
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    const update = tailEvents(dir, m);
+    const cli = publish(dir, 'canonical');
+    await update();
+    expect(panel.last('pdf.load')).toMatchObject({ pdfBuildHash: cli.pdfSha256 });
+    // A supplement build later leaves the main text's copy alone.
+    const before = loads(panel).length;
+    publish(dir, 'canonical', SUPP);
+    await update();
+    expect(loads(panel)).toHaveLength(before);
+  });
+
+  it('v3: an older build opened from History stays on screen when a new one is published', async () => {
+    const { dir, original, panel, update } = await onOriginal();
+    publish(dir, 'canonical');
+    await update();
+    await panel.send({ type: 'pdf.openBuild', buildId: original.buildId });
+    expect(panel.last('pdf.load').pdfBuildHash).toBe(original.pdfSha256);
+    const before = loads(panel).length;
+    publish(dir, 'canonical');
+    await update();
+    expect(loads(panel)).toHaveLength(before);
+    expect(panel.last('pdf.versionState')).toMatchObject({
+      followLatest: false,
+      displayedBuildId: original.buildId,
+    });
+  });
+
+  it('v4: a CLI Proposed render does not replace the Original on screen', async () => {
+    const { dir, original, panel, update } = await onOriginal();
+    const before = loads(panel).length;
+    publish(dir, 'proposed');
+    await update();
+    expect(loads(panel)).toHaveLength(before);
+    expect(panel.last('pdf.load')).toMatchObject({
+      mode: 'canonical',
+      pdfBuildHash: original.pdfSha256,
+    });
+  });
+
+  it("v5: the supplement's build does not replace the main text's Original", async () => {
+    const { dir, original, panel, update } = await onOriginal();
+    const before = loads(panel).length;
+    publish(dir, 'canonical', SUPP);
+    await update();
+    expect(loads(panel)).toHaveLength(before);
+    expect(panel.last('pdf.load').pdfBuildHash).toBe(original.pdfSha256);
+  });
+
+  it("v6: PDF View's own build is loaded once, not again when its event comes back", async () => {
+    const dir = project();
+    const original = publish(dir, 'canonical');
+    const m = manager(dir, async () => resultFor(dir, publish(dir, 'canonical')));
+    await m.openRenderedPdf(dir, resultFor(dir, original));
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    const update = tailEvents(dir, m);
+    const before = loads(panel).length;
+    await panel.send({ type: 'pdf.refresh' });
+    await update();
+    expect(loads(panel)).toHaveLength(before + 1);
   });
 });

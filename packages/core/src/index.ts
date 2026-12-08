@@ -497,6 +497,7 @@ export {
   buildDocument,
   comparePdfText,
   findPdfByHash,
+  latestCopyDocument,
   matchPdfToRootDocument,
   pdfAnchorDocument,
   recordPdfCommentDocuments,

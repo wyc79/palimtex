@@ -72,6 +72,8 @@ import {
   FileNotReadYet,
   runSynctexEditAsync,
   type SynctexEditMatch,
+  latestCopyDocument,
+  pdfBuildStreamKey,
 } from '@palimtex/core';
 import {
   type PdfBuildFailure,
@@ -159,6 +161,13 @@ interface ManagedPdfPanel {
   sourceSnapshotId?: string;
   buildPublishedAt?: string;
   nonFatalError?: string;
+  /**
+   * A PDF opened from the Explorer that is a document's latest Original copy (the render
+   * folder's, or an older output folder's): that document, whose new Original builds it shows.
+   */
+  followDocument?: string;
+  /** The mode PDF View is building itself: its result is shown when the build ends. */
+  ownBuild?: PdfMode;
   /** The build type of the PDF on screen: a failed build leaves that PDF there (KF D17). */
   shownMode?: PdfMode;
   /** The last build that failed while another PDF stayed on screen, and its kept log (KF D17). */
@@ -876,6 +885,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
 
     // The same notification, steps, timings and Cancel as Render PDF.
     let result: RenderPdfResult;
+    entry.ownBuild = mode;
     try {
       result = await withRenderProgress(
         `PalimTeX: Compiling the ${MODE_LABEL[mode]} PDF...`,
@@ -894,6 +904,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       // The build stopped before TeX ran (e.g. a file whose copy stalled).
       await this.showBuildFailure(entry, mode, { stopped: errorMessage(error) });
       return;
+    } finally {
+      if (entry.ownBuild === mode) entry.ownBuild = undefined;
     }
 
     // XeLaTeX asked for and it built: this document's builds keep it this session.
@@ -1430,6 +1442,14 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
 
   /** Show an immutable archived build; its SyncTeX and snapshot drive anchoring and overlays. */
   private async displayArchivedBuild(entry: ManagedPdfPanel, build: PdfBuildRecord): Promise<void> {
+    this.setArchivedBuild(entry, build);
+    this.clearBuildFailure(entry);
+    await this.postLoad(entry);
+    await this.postVersionState(entry);
+  }
+
+  /** Point a panel at an archived build (its PDF, SyncTeX and snapshot) without posting. */
+  private setArchivedBuild(entry: ManagedPdfPanel, build: PdfBuildRecord): void {
     const pdfPath = build.artifacts.pdfRelPath
       ? projectFile(entry.projectRoot, build.artifacts.pdfRelPath)
       : undefined;
@@ -1453,9 +1473,33 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     entry.nonFatalError = build.warnings?.join('\n') || undefined;
     entry.panel.title = `PDF: ${path.basename(build.rootTex, '.tex')} · ${build.buildId}`;
     entry.selection?.setDisplayedBuild(build.buildId);
-    this.clearBuildFailure(entry);
-    await this.postLoad(entry);
-    await this.postVersionState(entry);
+  }
+
+  /**
+   * A document's latest Original copy written before that document's latest build was published
+   * (an older output folder nothing updates now): the panel opens on that build, and says so
+   * (KF D18). A copy written after it (another tool built it) opens as it is.
+   */
+  private openOnLatestBuild(entry: ManagedPdfPanel, document: string): void {
+    try {
+      const state = readCurrentState(entry.projectRoot);
+      const latestId = state.pdfBuildStreams.get(
+        pdfBuildStreamKey(document, 'canonical'),
+      )?.latestBuildId;
+      const build = latestId ? state.pdfBuilds.get(latestId) : undefined;
+      if (!build || !entry.pdfPath || build.pdfSha256 === entry.pdfBuildHash) return;
+      if (fs.statSync(entry.pdfPath).mtimeMs >= Date.parse(build.publishedAt)) return;
+      const copy = toPosix(path.relative(entry.projectRoot, entry.pdfPath));
+      this.setArchivedBuild(entry, build);
+      entry.nonFatalError = [
+        `${copy} is an older copy: showing the latest Original (${build.buildId}).`,
+        entry.nonFatalError,
+      ]
+        .filter(Boolean)
+        .join('\n');
+    } catch {
+      // The copy as it is.
+    }
   }
 
   /** Open Latest: the newest compile of this session, else the stream's latest archived build. */
@@ -2249,6 +2293,12 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const work: Promise<void>[] = [];
     for (const entry of [...this.projectPanels.values(), ...this.customPanels]) {
       if (entry.projectRoot !== projectRoot) continue;
+      // A new build of the document on screen, from anywhere (the CLI, an agent): shown (KF D18).
+      const published = this.publishedBuildToFollow(entry, state, update.events);
+      if (published) {
+        work.push(this.followPublishedBuild(entry, published));
+        continue;
+      }
       work.push(this.postStateUpdate(entry, state));
       if (!entry.selection) continue;
       if (full || changes.builds || changes.checkpoints) {
@@ -2260,6 +2310,49 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     }
     if (update.events.length > 0) this.scheduleProposedAutoRefresh(projectRoot, update.events);
     await Promise.all(work);
+  }
+
+  /**
+   * The newly published build a panel should show instead of its PDF (KF D18): the latest build of
+   * the document and mode on screen, when the panel follows the latest (no older build opened from
+   * History), the events published a build of that stream, and PDF View is not building it itself
+   * (its own build is shown when it ends). A PDF opened from the Explorer follows only when it is
+   * a document's latest Original copy (`followDocument`); a reader-mode PDF never does.
+   */
+  private publishedBuildToFollow(
+    entry: ManagedPdfPanel,
+    state: ProjectedState,
+    events: readonly PalimtexEvent[],
+  ): PdfBuildRecord | undefined {
+    if (entry.readerMode || entry.ownBuild === entry.mode) return undefined;
+    if (!(entry.selection?.followsLatest(entry.mode) ?? true)) return undefined;
+    const document = entry.selection ? this.streamRootTex(entry) : entry.followDocument;
+    if (!document) return undefined;
+    const streamKey = pdfBuildStreamKey(document, entry.mode);
+    const published = events.some(
+      (event) =>
+        event.type === 'pdf.build_published' &&
+        (event.payload.build as { streamKey?: unknown } | undefined)?.streamKey === streamKey,
+    );
+    if (!published) return undefined;
+    const latestId = state.pdfBuildStreams.get(streamKey)?.latestBuildId;
+    if (!latestId || latestId === entry.buildId) return undefined;
+    const build = state.pdfBuilds.get(latestId);
+    return build && build.artifactLifecycle !== 'removed' && build.artifacts.pdfRelPath
+      ? build
+      : undefined;
+  }
+
+  /** Show a newly published build where the reader is (the webview keeps the page, P4). */
+  private async followPublishedBuild(entry: ManagedPdfPanel, build: PdfBuildRecord): Promise<void> {
+    try {
+      await this.displayArchivedBuild(entry, build);
+    } catch (error) {
+      palimtexOutputChannel().appendLine(
+        `PDF View could not show ${build.buildId}: ${errorMessage(error)}`,
+      );
+      await this.postStateUpdate(entry);
+    }
   }
 
   /**
@@ -2354,6 +2447,9 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         path.join(found!, 'rendered_pdfs'),
       ].some((dir) => isInsideDir(dir, pdfPath));
     const readerMode = !synctexCand && !knownBuild && !inPalimtexOutput;
+    // A document's latest Original copy shows that document's new builds as they come (KF D18).
+    const followDocument =
+      initialized && !readerMode ? latestCopyDocument(found!, pdfPath) : undefined;
     if (!readerMode && !(await this.callbacks.ensureInitialized(projectRoot))) {
       webviewPanel.webview.options = { enableScripts: false };
       webviewPanel.webview.html = buildProjectSetupRequiredHtml(projectRoot);
@@ -2374,8 +2470,10 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       pdfBuildHash,
       shownMode: 'canonical',
       standaloneExternal: !synctexCand,
+      ...(followDocument ? { followDocument } : {}),
       ...(readerMode ? { readerMode: true, readerRoot: wsRoot ?? path.dirname(pdfPath) } : {}),
     };
+    if (followDocument) this.openOnLatestBuild(entry, followDocument);
     this.customPanels.add(entry);
     const msgDisp = this.attachMessageHandler(entry);
     // The sidebar lists a reader-mode PDF's own notes while that PDF is in front.
