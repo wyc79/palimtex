@@ -129,5 +129,5 @@ Each needs scenarios with variants when its fix lands. Workstream letters refer 
 
 | ID | Report | Workstream |
 |---|---|---|
-| D31 | "The user typed \"agree with the two proposed changes\" in a separate chat … the agent had to guess that this meant the edits it had suggested in its own comments, and the user's agreement is recorded nowhere in PalimTeX." | 2026-12-08 requests 2–3: comment threads and Send to agent (design to confirm) |
-| D35 | "After a linked revision is accepted, its comment stays \"addressed\" until the person resolves it. Keep that rule, but give the person a one-click Resolve on the accepted entry in the thread." | 2026-12-08 problem e, with request 2 |
+| D31 | "The user typed \"agree with the two proposed changes\" in a separate chat … the agent had to guess that this meant the edits it had suggested in its own comments, and the user's agreement is recorded nowhere in PalimTeX." | 2026-12-08 requests 2–3 ([design](plans/2026-12-08-review-loop-design.md)). Core and CLI landed: CLI KF-D31 original, v1–v3 (4; 3 failed on the old CLI, v2 a guard). Pending: VS Code's Send to Agent |
+| D35 | "After a linked revision is accepted, its comment stays \"addressed\" until the person resolves it. Keep that rule, but give the person a one-click Resolve on the accepted entry in the thread." | 2026-12-08 problem e, with request 2. The thread's data landed: CLI KF-D35 original (failed on the old CLI). Pending: Resolve on the sidebar's accepted entry |

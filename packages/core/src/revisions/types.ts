@@ -58,6 +58,27 @@ export interface Comment {
   updatedAt: string;
 }
 
+/** One item of a Send to Agent request: a comment, or one reply on it. */
+export interface AgentRequestItem {
+  commentId: string;
+  replyId?: string;
+}
+
+/** A Send to Agent request (`agent.requested`), and the agent's answer once it has one. */
+export interface AgentRequestRecord {
+  requestId: string;
+  items: AgentRequestItem[];
+  /** The person's message to the agent. */
+  note?: string;
+  /** The document it was gathered for (its root `.tex`); absent for the whole project. */
+  document?: string;
+  requestedAt: string;
+  requestedBy: EventActor;
+  answeredAt?: string;
+  answeredBy?: EventActor;
+  answerNote?: string;
+}
+
 export type AssetOpKind = 'import_new' | 'reference_existing' | 'replace_asset';
 
 export interface AssetOp {

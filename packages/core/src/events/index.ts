@@ -10,6 +10,8 @@ import { EXIT_CODES, SCHEMA_VERSION, type ExitCode } from '../index.js';
 import type { PdfBuildRecord, PdfBuildReservation, PdfBuildStream } from '../pdf/builds.js';
 import type { CheckpointRecord } from '../snapshots/checkpoints.js';
 import type {
+  AgentRequestItem,
+  AgentRequestRecord,
   Comment,
   CommentReply,
   CommentStatus,
@@ -61,7 +63,9 @@ export type EventType =
   | 'checkpoint.renamed'
   | 'checkpoint.kept'
   | 'checkpoint.deleted'
-  | 'checkpoint.pdf_recorded';
+  | 'checkpoint.pdf_recorded'
+  | 'agent.requested'
+  | 'agent.request_answered';
 
 export interface EventActor {
   kind: 'human' | 'agent' | 'system';
@@ -133,7 +137,15 @@ export interface RoundRecord {
 }
 
 export type IdKind =
-  'round' | 'comment' | 'revision' | 'batch' | 'anchor' | 'session' | 'build' | 'checkpoint';
+  | 'round'
+  | 'comment'
+  | 'revision'
+  | 'batch'
+  | 'anchor'
+  | 'session'
+  | 'build'
+  | 'checkpoint'
+  | 'request';
 
 export interface ProjectedCounters {
   round: number;
@@ -144,6 +156,7 @@ export interface ProjectedCounters {
   session: number;
   build: number;
   checkpoint: number;
+  request: number;
 }
 
 export interface ProjectedState {
@@ -162,6 +175,8 @@ export interface ProjectedState {
   pdfBuildStreams: Map<string, PdfBuildStream>;
   /** Named checkpoints, deleted ones included (`deletedAt`). */
   checkpoints: Map<string, CheckpointRecord>;
+  /** Send to Agent requests (`SEND-001`), answered ones included. */
+  agentRequests: Map<string, AgentRequestRecord>;
   counters: ProjectedCounters;
 }
 
@@ -656,6 +671,33 @@ const REDUCERS: Record<string, Reducer> = {
       revision.retainedBuildIds = revision.retainedBuildIds.filter((id) => id !== buildId);
     }
   },
+  // A person sent comments and replies to an agent (Send to Agent, KF D31).
+  'agent.requested': (state, event) => {
+    const requestId = event.payload.requestId;
+    const items = event.payload.items;
+    if (typeof requestId !== 'string' || !Array.isArray(items)) return;
+    const number = parseNumericSuffix(requestId, 'SEND-');
+    if (number > state.counters.request) state.counters.request = number;
+    const note = event.payload.note;
+    const document = event.payload.document;
+    state.agentRequests.set(requestId, {
+      requestId,
+      items: (items as AgentRequestItem[]).map((item) => ({ ...item })),
+      ...(typeof note === 'string' && note ? { note } : {}),
+      ...(typeof document === 'string' ? { document } : {}),
+      requestedAt: event.at,
+      requestedBy: event.actor,
+    });
+  },
+  // The agent said it has finished a request.
+  'agent.request_answered': (state, event) => {
+    const request = state.agentRequests.get(String(event.payload.requestId));
+    if (!request) return;
+    const note = event.payload.note;
+    request.answeredAt = event.at;
+    request.answeredBy = event.actor;
+    if (typeof note === 'string' && note) request.answerNote = note;
+  },
   'checkpoint.created': (state, event) => {
     const raw = event.payload.checkpoint as CheckpointRecord | undefined;
     if (!raw || typeof raw.checkpointId !== 'string' || !Array.isArray(raw.documents)) return;
@@ -1081,6 +1123,7 @@ export function createInitialState(): ProjectedState {
     pdfBuildReservations: new Map(),
     pdfBuildStreams: new Map(),
     checkpoints: new Map(),
+    agentRequests: new Map(),
     counters: {
       round: 0,
       comment: 0,
@@ -1090,6 +1133,7 @@ export function createInitialState(): ProjectedState {
       session: 0,
       build: 0,
       checkpoint: 0,
+      request: 0,
     },
   };
 }
@@ -1118,6 +1162,7 @@ const ID_CONFIG: Record<IdKind, { prefix: string; width: number }> = {
   session: { prefix: 'SES-', width: 3 },
   build: { prefix: 'BLD-', width: 6 },
   checkpoint: { prefix: 'CKP-', width: 3 },
+  request: { prefix: 'SEND-', width: 3 },
 };
 
 /**

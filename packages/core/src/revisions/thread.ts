@@ -1,0 +1,221 @@
+import { anchorSpan } from '../anchors/index.js';
+import {
+  type EventActor,
+  type PalimtexEvent,
+  type ProjectedState,
+  projectState,
+  readEvents,
+} from '../events/index.js';
+import type {
+  AgentRequestItem,
+  Comment,
+  CommentReply,
+  CommentStatus,
+  Revision,
+  RevisionBatch,
+  RevisionStatus,
+} from './types.js';
+
+/** What a suggestion changes in one place: the text it takes out and the text it puts in. */
+export interface ThreadChange {
+  relPath: string;
+  removed: string;
+  inserted: string;
+}
+
+interface ThreadEntryBase {
+  /** The event it comes from (with the comment, for an event naming several). */
+  entryId: string;
+  at: string;
+  actor: EventActor;
+}
+
+/**
+ * One step of a comment's thread (KF D31, D35): built from the event log, nothing stored for it.
+ * `sent` and `answered` come from Send to Agent's requests (`agent.requested`,
+ * `agent.request_answered`).
+ */
+export type ThreadEntry =
+  | (ThreadEntryBase & { kind: 'comment'; body: string; quote?: string })
+  | (ThreadEntryBase & { kind: 'reply'; replyId: string; body: string })
+  | (ThreadEntryBase & { kind: 'edited'; body: string })
+  | (ThreadEntryBase & {
+      kind: 'proposed';
+      revisionId: string;
+      batchId: string;
+      batchName?: string;
+      explanation: string;
+      changes: ThreadChange[];
+      /** The suggestion's status now. */
+      status: RevisionStatus;
+    })
+  | (ThreadEntryBase & {
+      kind: 'decided';
+      revisionId: string;
+      decision: 'accepted' | 'rejected' | 'closed';
+      reason?: string;
+    })
+  | (ThreadEntryBase & {
+      kind: 'status';
+      status: CommentStatus;
+      reason?: string;
+      supersededByCommentId?: string;
+    })
+  | (ThreadEntryBase & { kind: 'sent'; requestId: string; replyId?: string })
+  | (ThreadEntryBase & { kind: 'answered'; requestId: string; note?: string });
+
+const DECISIONS: Record<string, 'accepted' | 'rejected' | 'closed'> = {
+  'revision.accepted': 'accepted',
+  'revision.rejected': 'rejected',
+  'revision.closed': 'closed',
+};
+const STATUS_EVENTS = new Set(['comment.status_changed', 'comment.reopened', 'comment.superseded']);
+
+function changesOf(revision: Revision): ThreadChange[] {
+  return revision.sourceOps.map((op) => ({
+    relPath: op.relPath,
+    removed: op.expectedOriginal,
+    inserted: op.replacement,
+  }));
+}
+
+/**
+ * Every comment's thread, in the order its events were recorded: the comment, replies, edits,
+ * the suggestions that answer it with what they change and how they were decided, its status
+ * changes, and when it (or a reply on it) was sent to an agent and the agent answered. `state`
+ * is the projection of `events` (a suggestion's status now, batch names).
+ */
+export function buildCommentThreads(
+  events: readonly PalimtexEvent[],
+  state: Pick<ProjectedState, 'comments' | 'revisions' | 'batches'>,
+): Map<string, ThreadEntry[]> {
+  const threads = new Map<string, ThreadEntry[]>();
+  const push = (commentId: string, entry: ThreadEntry) => {
+    if (!state.comments.has(commentId)) return;
+    let thread = threads.get(commentId);
+    if (!thread) threads.set(commentId, (thread = []));
+    thread.push(entry);
+  };
+  const revisionComments = new Map<string, string[]>();
+  const requestComments = new Map<string, string[]>();
+  for (const event of events) {
+    const base = { at: event.at, actor: event.actor };
+    const p = event.payload;
+    if (event.type === 'comment.created') {
+      const comment = p.comment as Comment | undefined;
+      if (!comment) continue;
+      const quote = comment.anchor ? anchorSpan(comment.anchor).quote : undefined;
+      push(comment.commentId, {
+        ...base,
+        entryId: event.eventId,
+        kind: 'comment',
+        body: comment.body,
+        ...(quote ? { quote } : {}),
+      });
+    } else if (event.type === 'comment.replied') {
+      const reply = p.reply as CommentReply | undefined;
+      if (typeof p.commentId !== 'string' || !reply) continue;
+      push(p.commentId, {
+        ...base,
+        entryId: event.eventId,
+        kind: 'reply',
+        replyId: reply.replyId,
+        body: reply.body,
+      });
+    } else if (event.type === 'comment.edited') {
+      if (typeof p.commentId !== 'string' || typeof p.body !== 'string') continue;
+      push(p.commentId, { ...base, entryId: event.eventId, kind: 'edited', body: p.body });
+    } else if (STATUS_EVENTS.has(event.type)) {
+      if (typeof p.commentId !== 'string') continue;
+      const status: CommentStatus | undefined =
+        event.type === 'comment.reopened'
+          ? 'reopened'
+          : event.type === 'comment.superseded'
+            ? 'superseded'
+            : (p.status as CommentStatus | undefined);
+      if (!status) continue;
+      push(p.commentId, {
+        ...base,
+        entryId: event.eventId,
+        kind: 'status',
+        status,
+        ...(typeof p.reason === 'string' ? { reason: p.reason } : {}),
+        ...(typeof p.supersededByCommentId === 'string'
+          ? { supersededByCommentId: p.supersededByCommentId }
+          : {}),
+      });
+    } else if (event.type === 'revision.proposed') {
+      const raw = p.revision as Revision | undefined;
+      if (!raw) continue;
+      const revision = state.revisions.get(raw.revisionId) ?? raw;
+      const batch: RevisionBatch | undefined = state.batches.get(raw.batchId);
+      revisionComments.set(raw.revisionId, raw.commentIds ?? []);
+      for (const commentId of raw.commentIds ?? []) {
+        push(commentId, {
+          ...base,
+          entryId: `${event.eventId}:${commentId}`,
+          kind: 'proposed',
+          revisionId: raw.revisionId,
+          batchId: raw.batchId,
+          ...(batch ? { batchName: batch.name } : {}),
+          explanation: raw.explanation,
+          changes: changesOf(raw),
+          status: revision.status,
+        });
+      }
+    } else if (DECISIONS[event.type]) {
+      if (typeof p.revisionId !== 'string') continue;
+      for (const commentId of revisionComments.get(p.revisionId) ?? []) {
+        push(commentId, {
+          ...base,
+          entryId: `${event.eventId}:${commentId}`,
+          kind: 'decided',
+          revisionId: p.revisionId,
+          decision: DECISIONS[event.type]!,
+          ...(typeof p.reason === 'string' ? { reason: p.reason } : {}),
+        });
+      }
+    } else if (event.type === 'agent.requested') {
+      const items = (p.items as AgentRequestItem[] | undefined) ?? [];
+      if (typeof p.requestId !== 'string') continue;
+      requestComments.set(p.requestId, [...new Set(items.map((item) => item.commentId))]);
+      for (const item of items) {
+        push(item.commentId, {
+          ...base,
+          entryId: `${event.eventId}:${item.commentId}:${item.replyId ?? ''}`,
+          kind: 'sent',
+          requestId: p.requestId,
+          ...(item.replyId ? { replyId: item.replyId } : {}),
+        });
+      }
+    } else if (event.type === 'agent.request_answered') {
+      if (typeof p.requestId !== 'string') continue;
+      for (const commentId of requestComments.get(p.requestId) ?? []) {
+        push(commentId, {
+          ...base,
+          entryId: `${event.eventId}:${commentId}`,
+          kind: 'answered',
+          requestId: p.requestId,
+          ...(typeof p.note === 'string' && p.note ? { note: p.note } : {}),
+        });
+      }
+    }
+  }
+  return threads;
+}
+
+/** Every comment's thread, read from the project's event log. */
+export function readCommentThreads(projectRoot: string): {
+  state: ProjectedState;
+  threads: Map<string, ThreadEntry[]>;
+} {
+  const { events } = readEvents(projectRoot);
+  const state = projectState(events);
+  return { state, threads: buildCommentThreads(events, state) };
+}
+
+/** One comment's thread (`palimtex comments thread`); undefined for an unknown comment. */
+export function commentThread(projectRoot: string, commentId: string): ThreadEntry[] | undefined {
+  const { state, threads } = readCommentThreads(projectRoot);
+  return state.comments.has(commentId) ? (threads.get(commentId) ?? []) : undefined;
+}
