@@ -4,7 +4,13 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: ['**/dist/**', 'tests/fixtures/**', 'node_modules/**', '.vscode-test/**'],
+    ignores: [
+      '**/dist/**',
+      'tests/fixtures/**',
+      'node_modules/**',
+      '.vscode-test/**',
+      '.worktrees/**',
+    ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
