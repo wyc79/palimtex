@@ -224,6 +224,30 @@
       );
 
       scenario(
+        'KF-D21 v27: a reply sent takes its draft with it: the host hears the reply, then the drafts without it, with no answer to wait for',
+        async () => {
+          button(cardOf('C002'), 'Reply').click();
+          await wait(20);
+          typeIn(editorIn(cardOf('C002')), 'A reply sent at once');
+          clearPosted();
+          button(cardOf('C002'), 'Send').click();
+          await wait(20);
+          const sent = [...window.__posted];
+          const reply = sent.findIndex((m) => m.type === 'comment.reply');
+          check(sent[reply]?.body === 'A reply sent at once', 'no reply sent');
+          const after = sent
+            .slice(reply + 1)
+            .filter((m) => m.type === 'sidebar.draftsChanged')
+            .at(-1);
+          check(
+            Boolean(after) && !after.drafts.some((d) => d.body === 'A reply sent at once'),
+            `after the reply the host had ${JSON.stringify(after?.drafts)}`,
+          );
+          check(stateDrafts().length === 0, 'still kept in the view');
+        },
+      );
+
+      scenario(
         'KF-D20 v8: undo and redo keys in a reply box undo and redo its typing and stay out of VS Code (macOS Cmd, Windows and Linux Ctrl)',
         async () => {
           const platforms = [

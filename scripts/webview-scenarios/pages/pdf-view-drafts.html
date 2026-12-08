@@ -375,6 +375,64 @@
       );
 
       scenario(
+        'KF-D21 v25: a comment’s draft goes to the host marked with its save before the save; the view forgets it once the host says that save was recorded (as after a reload), not before',
+        async () => {
+          clearPosted();
+          await selectWords(1, 'shortened the slowest');
+          typeInBox('Saved just before a reload');
+          button(popover, 'Comment').click();
+          const sent = [...window.__posted];
+          const at = sent.findIndex((m) => m.type === 'pdf.createComment');
+          check(at >= 0, 'nothing sent');
+          const save = sent[at];
+          let finished = false;
+          try {
+            const before = sent
+              .slice(0, at)
+              .filter((m) => m.type === 'pdf.draftsChanged')
+              .at(-1);
+            const marked = before?.drafts?.find((d) => d.body === 'Saved just before a reload');
+            check(
+              marked?.saving === save.requestId,
+              `before the save the host had ${JSON.stringify(before?.drafts)}`,
+            );
+            const ours = () => stateDrafts().filter((d) => d.body === 'Saved just before a reload');
+            // The host names other saves it recorded: this draft stays.
+            window.postMessage(
+              { type: 'pdf.drafts', scope: before.scope, drafts: [], saved: ['comment-other'] },
+              '*',
+            );
+            await wait(30);
+            check(ours().length === 1, 'dropped before the host recorded its save');
+            // The host recorded this one: the view's own copy goes too.
+            window.postMessage(
+              { type: 'pdf.drafts', scope: before.scope, drafts: [], saved: [save.requestId] },
+              '*',
+            );
+            await wait(30);
+            check(ours().length === 0, `still kept: ${JSON.stringify(ours())}`);
+            check(
+              !hostDrafts()?.some((d) => d.body === 'Saved just before a reload'),
+              'given back to the host',
+            );
+            // Its answer arrives after all: the box closes and nothing comes back.
+            window.postMessage({ type: 'pdf.commentSaved', requestId: save.requestId }, '*');
+            await wait(30);
+            check(!shown(popover), 'the box stayed open');
+            check(stateDrafts().length === 0 && pins().length === 0, 'a draft came back');
+            finished = true;
+          } finally {
+            // A failed check leaves no box saving for the scenarios after it.
+            if (!finished) {
+              window.postMessage({ type: 'pdf.commentSaved', requestId: save.requestId }, '*');
+              await wait(30);
+              await discardAll();
+            }
+          }
+        },
+      );
+
+      scenario(
         'KF-D20 v7: undo and redo keys undo and redo typing in the comment box and stay out of VS Code (macOS Cmd, Windows and Linux Ctrl)',
         async () => {
           const platforms = [

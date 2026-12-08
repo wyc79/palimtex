@@ -11,12 +11,15 @@ import {
   draftPreview,
   dropDraft,
   findDraft,
+  forgetSaved,
   hasDraftText,
   keepEditHistoryInTextFields,
   markOpenDraft,
+  markSaving,
   mergeDrafts,
   parseDrafts,
   putDraft,
+  settleSaving,
 } from '@palimtex/webview-doc';
 import {
   type PdfCommentDraft,
@@ -414,8 +417,11 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   let drafts: PdfCommentDraft[] = parseDrafts(savedView.commentDrafts?.drafts, parsePdfDraftAnchor);
   /** Where the open box's text is kept: its selection when last typed in. */
   let boxAnchor: PdfDraftAnchor | null = null;
-  /** Comments sent and not answered yet: each draft goes once the host has its comment. */
-  const savingDrafts = new Map<string, { anchor: PdfDraftAnchor; body: string }>();
+  /**
+   * Saves this view sent and has not heard back about. Their drafts carry the save's request ID
+   * (`saving`): the host forgets them once it records the comment, even if this view closes first.
+   */
+  const sentSaves = new Set<string>();
   const discardPrompt = createDiscardPrompt();
   popCommentActions.after(discardPrompt.element);
   const boxShown = () => popover.style.display === 'flex';
@@ -483,30 +489,39 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     }
   }
 
-  /** The host has the comment: its draft goes (unless typed on since), and its box closes. */
+  /**
+   * The host answered a save: recorded, its draft goes (unless typed on since) and its box
+   * closes; failed, the draft stays as typed.
+   */
   function settleDraftSave(requestId: string, saved: boolean): void {
-    const sent = savingDrafts.get(requestId);
-    savingDrafts.delete(requestId);
-    if (!sent || !saved) return;
-    const kept = findDraft(drafts, sent.anchor, samePdfDraftAnchor);
-    if (kept && kept.body.trim() !== sent.body) return;
-    drafts = dropDraft(drafts, sent.anchor, samePdfDraftAnchor);
-    if (savingComment?.requestId === requestId) {
+    sentSaves.delete(requestId);
+    if (saved && savingComment?.requestId === requestId) {
+      // The box was read-only while saving: its text is the comment just recorded.
       popTextarea.value = '';
       boxAnchor = null;
     }
+    const next = settleSaving(drafts, requestId, saved);
+    if (next === drafts) return;
+    drafts = [...next];
     storeDrafts();
     renderPageOverlays();
   }
 
-  /** The host's drafts for the PDF shown: added to the view's own, or another PDF's instead. */
-  function takeHostDrafts(scope: string, stored: unknown): void {
+  /**
+   * The host's drafts for the PDF shown: added to the view's own, or another PDF's instead.
+   * Drafts sent with a save the host has recorded (`saved`) go, also those kept in the view's
+   * state from before a reload.
+   */
+  function takeHostDrafts(scope: string, stored: unknown, saved?: readonly string[]): void {
     if (draftScope !== undefined && scope !== draftScope) {
       if (pendingSelection) hidePopover();
       drafts = [];
     }
     draftScope = scope;
-    drafts = mergeDrafts(drafts, parseDrafts(stored, parsePdfDraftAnchor), samePdfDraftAnchor);
+    drafts = forgetSaved(
+      mergeDrafts(drafts, parseDrafts(stored, parsePdfDraftAnchor), samePdfDraftAnchor),
+      saved,
+    );
     storeDrafts();
     renderPageOverlays();
     reopenOpenDraft();
@@ -554,11 +569,9 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     reopenOpenDraft();
   }
 
-  /** A draft whose comment is on its way to the host (it goes when the host has it). */
+  /** A draft whose comment this view sent and is on its way (it goes when the host has it). */
   const beingSaved = (draft: PdfCommentDraft) =>
-    [...savingDrafts.values()].some(
-      (sent) => sent.body === draft.body.trim() && samePdfDraftAnchor(sent.anchor, draft.anchor),
-    );
+    draft.saving !== undefined && sentSaves.has(draft.saving);
 
   /** Drafts whose box is closed, as pins at their places: a click opens the box again. */
   function drawDraftPins(pState: RenderedPageState): void {
@@ -1286,7 +1299,10 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     // The box stays, saying Saving…, until the host answers (`pdf.commentSaved`).
     const requestId = `comment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     keepBoxDraft();
-    savingDrafts.set(requestId, { anchor: pdfDraftAnchor(pendingSelection), body });
+    // The draft goes to the host marked with the save before the save itself (KF D21).
+    drafts = markSaving(drafts, pdfDraftAnchor(pendingSelection), samePdfDraftAnchor, requestId);
+    sentSaves.add(requestId);
+    storeDrafts();
     setCommentSaving({ requestId });
     transport.postMessage({
       requestId,
@@ -2222,7 +2238,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           msg.status === 'building' ? 'Compiling...' : (msg.message ?? msg.status);
       }
     } else if (msg.type === 'pdf.drafts') {
-      takeHostDrafts(msg.scope, msg.drafts);
+      takeHostDrafts(msg.scope, msg.drafts, msg.saved);
     } else if (msg.type === 'pdf.selectionResolved') {
       if (pendingSelection && pendingSelection.requestId === msg.requestId) {
         pendingSelection.resolved = {

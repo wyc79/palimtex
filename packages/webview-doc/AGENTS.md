@@ -28,7 +28,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 - `src/command-catalog.ts`: catalogue of insertable LaTeX commands and context filtering; `LATEX_COMMAND_CATALOG`, `filterLatexCommands`
 - `src/command-composition.ts`: backslash command pre-edit state machine and ProseMirror plugin (no doc change until confirmed); `CommandCompositionController`, `createCommandCompositionPlugin`
 - `src/parameter-picker.ts`: shared citation/reference parameter picker popup; `createParameterPicker`
-- `src/todo-toggle.ts`: the comment box's To-do switch and the to-do type picker (also used by PDF View and Make To-do); `createTodoToggle`, `createTodoTypePicker`; `src/comment-box.ts`: what every comment, reply and edit box shares (also PDF View's and the sidebar's): drafts kept per anchor and found again by their words (D21), undo and redo kept inside text fields (D20), the Discard / Keep as draft question; `putDraft`, `findDraft`, `mergeDrafts`, `relocateSourceAnchor`, `keepEditHistoryInTextFields`, `createDiscardPrompt`
+- `src/todo-toggle.ts`: the comment box's To-do switch and the to-do type picker (also used by PDF View and Make To-do); `createTodoToggle`, `createTodoTypePicker`; `src/comment-box.ts`: what every comment, reply and edit box shares (also PDF View's and the sidebar's): drafts kept per anchor and found again by their words, a sent draft marked with its save until the host has recorded it (D21), undo and redo kept inside text fields (D20), the Discard / Keep as draft question; `putDraft`, `findDraft`, `mergeDrafts`, `markSaving`, `settleSaving`, `forgetSaved`, `relocateSourceAnchor`, `keepEditHistoryInTextFields`, `createDiscardPrompt`
 - `src/styles.css`, `src/css.d.ts`: Document View styles on VS Code theme variables; the CSS import type
 - `test/projection.test.ts`: schema and lossless projection, an `\input` preamble's definitions as raw blocks (D26), figure cards only for one live unstarred image, fast-check zero-edit zero-op property, LaTeX tie (#3); reads basic-paper and malformed fixtures
 - `test/editing.test.ts`: Native Editing (atomic macros, byte-exact undo, CJK/emoji IME, input rules, underline, Enter, typed spaces D9); reads basic-paper and cjk-paper
@@ -37,7 +37,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 - `test/preview.test.ts`: math, figure and table preview helpers; reads basic-paper
 - `test/figures-docview.test.ts`: pending figure insertions as cards (P2) and comments on a figure (#1)
 - `test/snippet-editor.test.ts`: snippet editor helpers for the single-region PDF replace; `test/command-composition.test.ts`: backslash command composition, filtering by packages and mode, Enter confirm
-- `test/comment-box.test.ts`: comment box drafts (one per anchor, merged, read back, following their words) and which keys undo or redo on each platform (D20, D21)
+- `test/comment-box.test.ts`: comment box drafts (one per anchor, merged, read back, following their words, a save's mark kept while the text is the same and settled by the answer) and which keys undo or redo on each platform (D20, D21)
 
 ## Depends on / used by
 

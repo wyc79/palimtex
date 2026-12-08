@@ -15,6 +15,11 @@ export interface CommentDraft<A> {
   updatedAt: number;
   /** Its box was open: it opens again after the view reloads. */
   open?: boolean;
+  /**
+   * The request ID of the save sent with exactly this text. The host forgets the draft once it
+   * has recorded that save, whether or not the view hears back (it may close first).
+   */
+  saving?: string;
 }
 
 /** Whether two anchors are the same place (each view decides what that means). */
@@ -31,14 +36,67 @@ export function findDraft<A>(
   return drafts.find((draft) => same(draft.anchor, anchor));
 }
 
-/** `drafts` with `draft` in place of any at its anchor; one without words is dropped. */
+const sameText = <A>(a: CommentDraft<A>, b: CommentDraft<A>): boolean =>
+  a.body === b.body && Boolean(a.todo) === Boolean(b.todo) && a.todo?.type === b.todo?.type;
+
+/**
+ * `drafts` with `draft` in place of any at its anchor; one without words is dropped. While its
+ * text stays the same it keeps the mark of a save sent with that text.
+ */
 export function putDraft<A>(
   drafts: readonly CommentDraft<A>[],
   draft: CommentDraft<A>,
   same: SameAnchor<A>,
 ): CommentDraft<A>[] {
+  const before = findDraft(drafts, draft.anchor, same);
   const others = drafts.filter((other) => !same(other.anchor, draft.anchor));
-  return hasDraftText(draft.body) ? [...others, draft] : others;
+  if (!hasDraftText(draft.body)) return others;
+  const kept =
+    draft.saving === undefined && before?.saving !== undefined && sameText(before, draft)
+      ? { ...draft, saving: before.saving }
+      : draft;
+  return [...others, kept];
+}
+
+/** The draft at `anchor` marked as sent with the save `requestId`. */
+export function markSaving<A>(
+  drafts: readonly CommentDraft<A>[],
+  anchor: A,
+  same: SameAnchor<A>,
+  requestId: string,
+): CommentDraft<A>[] {
+  return drafts.map((draft) =>
+    same(draft.anchor, anchor) ? { ...draft, saving: requestId } : draft,
+  );
+}
+
+/**
+ * The host answered the save `requestId`: recorded, its draft goes; failed, the draft stays as
+ * typed, no longer marked. The same list back when no draft was sent with it.
+ */
+export function settleSaving<A>(
+  drafts: readonly CommentDraft<A>[],
+  requestId: string,
+  recorded: boolean,
+): readonly CommentDraft<A>[] {
+  if (!drafts.some((draft) => draft.saving === requestId)) return drafts;
+  if (recorded) return drafts.filter((draft) => draft.saving !== requestId);
+  return drafts.map((draft) => {
+    if (draft.saving !== requestId) return draft;
+    const next = { ...draft };
+    delete next.saving;
+    return next;
+  });
+}
+
+/** Without the drafts whose saves the host has recorded (`saved`: their request IDs). */
+export function forgetSaved<A>(
+  drafts: readonly CommentDraft<A>[],
+  saved: readonly string[] | undefined,
+): CommentDraft<A>[] {
+  if (!saved || saved.length === 0) return [...drafts];
+  const recorded = new Set(saved);
+  return drafts.filter((draft) => draft.saving === undefined || !recorded.has(draft.saving));
 }
 
 export function dropDraft<A>(
@@ -107,6 +165,7 @@ export function parseDrafts<A>(
           }
         : {}),
       ...(entry.open === true ? { open: true } : {}),
+      ...(typeof entry.saving === 'string' && entry.saving ? { saving: entry.saving } : {}),
     });
   }
   return drafts;

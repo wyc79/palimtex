@@ -25,15 +25,18 @@ import {
   draftPreview,
   dropDraft,
   findDraft,
+  forgetSaved,
   hasDraftText,
   keepEditHistoryInTextFields,
   markOpenDraft,
+  markSaving,
   mergeDrafts,
   parseDrafts,
   parseSourceAnchor,
   putDraft,
   relocateSourceAnchor,
   sameSourceAnchor,
+  settleSaving,
 } from './comment-box.js';
 import {
   CommandCompositionController,
@@ -1229,8 +1232,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let reopenDraft: SourceDraftAnchor | null = docDrafts.find((d) => d.open)?.anchor ?? null;
   /** The draft a selection made to reopen it stands for (its offsets may differ slightly). */
   let reopening: SourceDraftAnchor | null = null;
-  /** Comments sent and not answered yet: each draft goes once the host has its comment. */
-  const savingDocDrafts = new Map<string, { anchor: SourceDraftAnchor; body: string }>();
+  /**
+   * Saves this view sent and has not heard back about. Their drafts carry the save's request ID
+   * (`saving`): the host forgets them once it records the comment, even if this view closes first.
+   */
+  const sentDocSaves = new Set<string>();
   const docDiscardPrompt = createDiscardPrompt();
   popBtnRow.after(docDiscardPrompt.element);
   keepEditHistoryInTextFields(popover);
@@ -1322,23 +1328,21 @@ export function mountDocumentWebview(container: HTMLElement): void {
     cancelDocBox();
   });
 
-  /** The host has the comment: its draft goes (unless typed on since). */
+  /** The host answered a save: recorded, its draft goes (unless typed on since); failed, it stays. */
   function settleDocDraftSave(requestId: string | undefined, saved: boolean): void {
-    const sent = requestId === undefined ? undefined : savingDocDrafts.get(requestId);
-    if (!sent) return;
-    savingDocDrafts.delete(requestId!);
-    if (!saved) return;
-    const kept = findDraft(docDrafts, sent.anchor, sameSourceAnchor);
-    if (kept && kept.body.trim() !== sent.body) return;
-    docDrafts = dropDraft(docDrafts, sent.anchor, sameSourceAnchor);
-    if (savingComment?.requestId === requestId) docBoxAnchor = null;
+    if (requestId === undefined) return;
+    sentDocSaves.delete(requestId);
+    // The box was read-only while saving: its text is the comment just recorded.
+    if (saved && savingComment?.requestId === requestId) docBoxAnchor = null;
+    const next = settleSaving(docDrafts, requestId, saved);
+    if (next === docDrafts) return;
+    docDrafts = [...next];
     storeDocDrafts();
   }
 
+  /** A draft whose comment this view sent and is on its way (it goes when the host has it). */
   const beingSavedDoc = (draft: CommentDraft<SourceDraftAnchor>) =>
-    [...savingDocDrafts.values()].some(
-      (sent) => sent.body === draft.body.trim() && sameSourceAnchor(sent.anchor, draft.anchor),
-    );
+    draft.saving !== undefined && sentDocSaves.has(draft.saving);
 
   /** Select a draft's words again: its box opens with its text, ready to go on typing. */
   function openDocDraft(anchor: SourceDraftAnchor): void {
@@ -2746,7 +2750,15 @@ export function mountDocumentWebview(container: HTMLElement): void {
     // The box stays, saying Saving…, until the host answers (`comment.saved`).
     const requestId = `comment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     keepDocBoxDraft();
-    savingDocDrafts.set(requestId, { anchor: selectionAnchor(currentSelection), body });
+    // The draft goes to the host marked with the save before the save itself (KF D21).
+    docDrafts = markSaving(
+      docDrafts,
+      selectionAnchor(currentSelection),
+      sameSourceAnchor,
+      requestId,
+    );
+    sentDocSaves.add(requestId);
+    storeDocDrafts();
     setCommentSaving({ requestId });
     vscode?.postMessage({ ...action.message, requestId });
   });
@@ -3161,10 +3173,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
         hidePopover();
         placeDocDrafts(openBefore);
       } else if (msg.type === 'drafts.load') {
-        docDrafts = mergeDrafts(
-          docDrafts,
-          parseDrafts(msg.drafts, parseSourceAnchor),
-          sameSourceAnchor,
+        // Drafts sent with saves the host has recorded go, also those this view kept in its
+        // state from before a reload (KF D21).
+        docDrafts = forgetSaved(
+          mergeDrafts(docDrafts, parseDrafts(msg.drafts, parseSourceAnchor), sameSourceAnchor),
+          msg.saved,
         );
         storeDocDrafts();
         if (!docBoxShown()) {

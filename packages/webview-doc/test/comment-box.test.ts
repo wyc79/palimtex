@@ -6,13 +6,16 @@ import {
   dropDraft,
   editHistoryCommand,
   findDraft,
+  forgetSaved,
   markOpenDraft,
+  markSaving,
   mergeDrafts,
   parseDrafts,
   parseSourceAnchor,
   putDraft,
   relocateSourceAnchor,
   sameSourceAnchor,
+  settleSaving,
 } from '../src/index.js';
 
 const at = (from: number, to: number, exactText = 'invented words'): SourceDraftAnchor => ({
@@ -88,6 +91,41 @@ describe('comment box drafts (KF D21)', () => {
     expect(relocateSourceAnchor(at(first, first + 14), shifted)).toEqual(at(first + 7, first + 21));
     expect(relocateSourceAnchor(at(second - 3, second + 11), shifted)?.from).toBe(second + 7);
     expect(relocateSourceAnchor(at(first, first + 14), 'Rewritten entirely.')).toBeUndefined();
+  });
+
+  it('marks the draft sent with a save until its text changes, and settles it by the answer (v23–v26)', () => {
+    const sent = markSaving(
+      [draft(at(10, 24), 'Sent words'), draft(at(40, 54), 'Not sent')],
+      at(10, 24),
+      sameSourceAnchor,
+      'comment-1',
+    );
+    expect(sent.map((d) => d.saving)).toEqual(['comment-1', undefined]);
+    // Kept again with the same text (the box closed while saving): still that save's.
+    const same = putDraft(sent, draft(at(10, 24), 'Sent words', 3), sameSourceAnchor);
+    expect(findDraft(same, at(10, 24), sameSourceAnchor)?.saving).toBe('comment-1');
+    // Typed on, or the To-do switch changed: no longer what was sent.
+    const typed = putDraft(sent, draft(at(10, 24), 'Sent words, more', 3), sameSourceAnchor);
+    expect(findDraft(typed, at(10, 24), sameSourceAnchor)?.saving).toBeUndefined();
+    const todo = putDraft(
+      sent,
+      { ...draft(at(10, 24), 'Sent words', 3), todo: { type: 'verify' } },
+      sameSourceAnchor,
+    );
+    expect(findDraft(todo, at(10, 24), sameSourceAnchor)?.saving).toBeUndefined();
+    // Recorded: the draft goes; failed: it stays as typed, unmarked; another save: no change.
+    expect(settleSaving(same, 'comment-1', true).map((d) => d.body)).toEqual(['Not sent']);
+    expect(settleSaving(same, 'comment-1', false).map((d) => [d.body, d.saving])).toEqual([
+      ['Not sent', undefined],
+      ['Sent words', undefined],
+    ]);
+    expect(settleSaving(same, 'comment-2', true)).toBe(same);
+    // The host's word wins over the view's own copy (kept from before a reload).
+    expect(forgetSaved(same, ['comment-1']).map((d) => d.body)).toEqual(['Not sent']);
+    expect(forgetSaved(same, ['comment-9'])).toEqual(same);
+    expect(forgetSaved(same, undefined)).toEqual(same);
+    // The mark is kept in stored state.
+    expect(parseDrafts(same, parseSourceAnchor)).toEqual(same);
   });
 
   it('previews a draft by its first line', () => {

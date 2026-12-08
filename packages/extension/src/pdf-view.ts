@@ -359,7 +359,13 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     if (!always && entry.draftScope === scope) return;
     entry.draftScope = scope;
     const drafts = this.commentDrafts.get(scope) as PdfCommentDraft[];
-    const msg: PdfHostToWebviewMessage = { type: 'pdf.drafts', scope, drafts };
+    const saved = this.commentDrafts.saved();
+    const msg: PdfHostToWebviewMessage = {
+      type: 'pdf.drafts',
+      scope,
+      drafts,
+      ...(saved.length > 0 ? { saved } : {}),
+    };
     void entry.panel.webview.postMessage(msg);
   }
 
@@ -763,6 +769,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         default:
           return false;
       }
+      if (msg.type === 'pdf.createComment') this.commentRecorded(entry, msg.requestId);
       await this.refreshReaderNotes(entry);
       await this.postStateUpdate(entry);
       if (msg.type === 'pdf.createComment') this.commentSaved(entry, msg.requestId);
@@ -1503,6 +1510,14 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     entry.panel.webview.html = this.buildHtml(entry.panel.webview);
   }
 
+  /**
+   * The comment box's comment is recorded: the draft it was typed in goes, also if the view
+   * closes before it hears back (KF D21).
+   */
+  private commentRecorded(entry: ManagedPdfPanel, requestId: string | undefined): void {
+    this.commentDrafts.recorded(this.draftScope(entry), requestId);
+  }
+
   /** The comment box's save is recorded (or failed): its box closes or says why. */
   private commentSaved(
     entry: ManagedPdfPanel,
@@ -1763,6 +1778,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
               this.commentSaved(entry, msg.requestId, errorMessage(error));
               throw error;
             }
+            this.commentRecorded(entry, msg.requestId);
             this.commentSaved(entry, msg.requestId);
             await this.callbacks.onStateMutated(entry.projectRoot);
             break;

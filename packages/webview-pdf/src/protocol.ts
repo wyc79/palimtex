@@ -301,6 +301,8 @@ export interface PdfDraftsToWebviewMessage {
   type: 'pdf.drafts';
   scope: string;
   drafts: PdfCommentDraft[];
+  /** Saves the host has recorded (request IDs): drafts sent with them go from the view too. */
+  saved?: string[];
 }
 
 /** The view's drafts changed: kept for `scope` (the one the host last gave), else the view's. */

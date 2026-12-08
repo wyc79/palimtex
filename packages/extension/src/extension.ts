@@ -619,9 +619,11 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
         switch (msg.type) {
           case 'ready': {
             const drafts = this.commentDrafts.get(draftScope) as DocDraftsMessage['drafts'];
+            const saved = this.commentDrafts.saved();
             void webviewPanel.webview.postMessage({
               type: 'drafts.load',
               drafts,
+              ...(saved.length > 0 ? { saved } : {}),
             } satisfies DocDraftsMessage);
             await syncDocument();
             record.loaded = true;
@@ -757,6 +759,8 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               saved(errorMessage(error));
               throw error;
             }
+            // Recorded: its draft goes, also if the view closes before it hears back (KF D21).
+            this.commentDrafts.recorded(draftScope, msg.requestId);
             saved();
             await this.requestUpdate(projectRoot);
             break;

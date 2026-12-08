@@ -258,6 +258,8 @@ export type WebviewToHostMessage =
 export interface DocDraftsToWebviewMessage {
   type: 'drafts.load';
   drafts: CommentDraft<SourceDraftAnchor>[];
+  /** Saves the host has recorded (request IDs): drafts sent with them go from the view too. */
+  saved?: string[];
 }
 
 /** The view's drafts changed (the whole list). */
