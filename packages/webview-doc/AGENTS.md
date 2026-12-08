@@ -30,7 +30,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 - `src/parameter-picker.ts`: shared citation/reference parameter picker popup; `createParameterPicker`
 - `src/todo-toggle.ts`: the comment box's To-do switch and the to-do type picker (also used by PDF View and Make To-do); `createTodoToggle`, `createTodoTypePicker`
 - `src/styles.css`, `src/css.d.ts`: Document View styles on VS Code theme variables; the CSS import type
-- `test/projection.test.ts`: schema and lossless projection, figure cards only for one live unstarred image, fast-check zero-edit zero-op property, LaTeX tie (#3); reads basic-paper and malformed fixtures
+- `test/projection.test.ts`: schema and lossless projection, an `\input` preamble's definitions as raw blocks (D26), figure cards only for one live unstarred image, fast-check zero-edit zero-op property, LaTeX tie (#3); reads basic-paper and malformed fixtures
 - `test/editing.test.ts`: Native Editing (atomic macros, byte-exact undo, CJK/emoji IME, input rules, underline, Enter, typed spaces D9); reads basic-paper and cjk-paper
 - `test/suggesting.test.ts`: Suggesting coalescing, in-place revision editing, Track Changes, clean view without conflicting suggestions, one suggestion per typed word however the host answers (D9); uses a temp copy of basic-paper
 - `test/popover.test.ts`: selection popover mapping, comment and to-do actions, and revision cards (grouped by all linked suggestions, unlike core's accept closure); reads basic-paper
