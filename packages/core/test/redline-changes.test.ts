@@ -18,6 +18,7 @@ import {
   organizeRenderFolder,
   planRenderFolderOrganize,
   proposeRevisions,
+  proposedChanges,
   pruneStaleRedlineCopies,
   publishPdfBuild,
   readCurrentState,
@@ -270,6 +271,91 @@ describe('eventsChangeProposedPdf', () => {
     ]) {
       expect(eventsChangeProposedPdf(of('pdf.build_published', type))).toBe(true);
     }
+  });
+});
+
+describe('proposedChanges: where each suggestion sits in the Proposed text (KF D22)', () => {
+  const text = 'Alpha beta gamma delta.\nSecond line here.\n';
+  const op = (base: string, find: string, replacement: string, kind: SourceOp['kind']) => {
+    const from = base.indexOf(find);
+    return makeOp(base, 'sec/a.tex', from, from + find.length, replacement, kind);
+  };
+  const rev = (revisionId: string, ...ops: SourceOp[]) =>
+    ({ revisionId, sourceOps: ops, assetOps: [] }) as unknown as Revision;
+  const read = (files: Record<string, string>) => (rel: string) => files[rel];
+  const at = (proposed: string, span: { from: number; to: number }) =>
+    proposed.slice(span.from, span.to);
+
+  it('marks inserted and replacing text, and the place of a deletion, in the text the build compiles', () => {
+    const insert = makeOp(
+      text,
+      'sec/a.tex',
+      text.indexOf('Second'),
+      text.indexOf('Second'),
+      'New ',
+      'insert',
+    );
+    const out = proposedChanges(
+      '/p',
+      '/p',
+      [
+        rev('R1', op(text, 'beta', 'theta theta', 'replace')),
+        rev('R2', op(text, ' gamma', '', 'delete')),
+        rev('R3', insert),
+      ],
+      read({ 'sec/a.tex': text }),
+    );
+    const proposed = out.proposedText.get('sec/a.tex')!;
+    expect(proposed).toBe('Alpha theta theta delta.\nNew Second line here.\n');
+    const byId = new Map(out.spans.map((span) => [span.revisionId, span]));
+    expect(byId.get('R1')).toMatchObject({
+      kind: 'replace',
+      inserted: 'theta theta',
+      deleted: 'beta',
+      relPath: 'sec/a.tex',
+    });
+    expect(at(proposed, byId.get('R1')!)).toBe('theta theta');
+    expect(byId.get('R2')).toMatchObject({ kind: 'delete', inserted: '', deleted: ' gamma' });
+    expect(byId.get('R2')!.from).toBe(proposed.indexOf(' delta'));
+    expect(byId.get('R2')!.to).toBe(byId.get('R2')!.from);
+    expect(byId.get('R3')).toMatchObject({ kind: 'insert', inserted: 'New ', deleted: '' });
+    expect(at(proposed, byId.get('R3')!)).toBe('New ');
+  });
+
+  it('follows a suggestion written on the text after another, and later steps move earlier marks', () => {
+    const first = rev('R1', op(text, 'Second', 'Next', 'replace'));
+    const between = text.replace('Second', 'Next');
+    const second = rev('R2', op(between, 'Alpha', 'A much longer opening', 'replace'));
+    const out = proposedChanges('/p', '/p', [first, second], read({ 'sec/a.tex': text }));
+    const proposed = out.proposedText.get('sec/a.tex')!;
+    expect(proposed).toBe('A much longer opening beta gamma delta.\nNext line here.\n');
+    const byId = new Map(out.spans.map((span) => [span.revisionId, span]));
+    expect(at(proposed, byId.get('R1')!)).toBe('Next');
+    expect(at(proposed, byId.get('R2')!)).toBe('A much longer opening');
+  });
+
+  it('leaves out a suggestion the build leaves out, files outside the compile root, and unread files', () => {
+    const stale = rev('R1', op('Alpha zeta.\n', 'zeta', 'eta', 'replace'));
+    const fits = rev('R2', op(text, 'delta', 'epsilon', 'replace'));
+    const outside = rev('R3', { ...op(text, 'beta', 'b', 'replace'), relPath: '../elsewhere.tex' });
+    const unread = rev('R4', { ...op(text, 'beta', 'b', 'replace'), relPath: 'sec/b.tex' });
+    const out = proposedChanges('/p', '/p/sec', [stale, fits, outside, unread], (rel) =>
+      rel === 'sec/a.tex' ? text : undefined,
+    );
+    expect(out.spans.map((span) => span.revisionId)).toEqual(['R2']);
+    expect(out.spans[0]!.relPath).toBe('sec/a.tex');
+    expect([...out.proposedText.keys()]).toEqual(['sec/a.tex']);
+  });
+
+  it('two ops of one suggestion give two marks', () => {
+    const out = proposedChanges(
+      '/p',
+      '/p',
+      [rev('R1', op(text, 'Alpha', 'Omega', 'replace'), op(text, 'here', 'there', 'replace'))],
+      read({ 'sec/a.tex': text }),
+    );
+    const proposed = out.proposedText.get('sec/a.tex')!;
+    expect(out.spans.map((span) => at(proposed, span))).toEqual(['Omega', 'there']);
   });
 });
 

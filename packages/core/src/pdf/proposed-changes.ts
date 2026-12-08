@@ -115,11 +115,122 @@ export function applyRevisionsToFileText(
   text: string,
   revisions: readonly Revision[],
 ): string {
-  return applyRevisionOps(text, revisions, (revision) =>
+  return applyRevisionOps(text, revisions, compileFileOps(projectRoot, compileRoot, relPath)).text;
+}
+
+/** A suggestion's ops on one compile-root file, with that compile-root-relative path. */
+function compileFileOps(projectRoot: string, compileRoot: string, relPath: string) {
+  return (revision: Revision): SourceOp[] =>
     revision.sourceOps
       .filter((op) => compileRelPath(projectRoot, compileRoot, op.relPath) === relPath)
-      .map((op) => ({ ...op, relPath })),
-  ).text;
+      .map((op) => ({ ...op, relPath }));
+}
+
+/** Where one suggestion's change sits in its file's Proposed text (KF D22). */
+export interface ProposedChangeSpan {
+  revisionId: string;
+  /** Project-relative file. */
+  relPath: string;
+  /** The inserted text's range in the Proposed text; empty (`from === to`) where text was deleted. */
+  from: number;
+  to: number;
+  inserted: string;
+  deleted: string;
+  kind: 'insert' | 'replace' | 'delete';
+}
+
+export interface ProposedChanges {
+  spans: ProposedChangeSpan[];
+  /** Each changed file's Proposed text, by project-relative path. */
+  proposedText: Map<string, string>;
+}
+
+/**
+ * A position in a text mapped through ops applied to it together (sorted, in its coordinates):
+ * text inserted at the position goes before it (`side: 'after'`) or after it (`'before'`).
+ */
+function mapThroughOps(position: number, ops: readonly SourceOp[], side: 'before' | 'after') {
+  let shift = 0;
+  for (const op of ops) {
+    const before =
+      op.to < position || (op.to === position && (side === 'after' || op.from < op.to));
+    if (before) {
+      shift += op.replacement.length - (op.to - op.from);
+    } else if (op.from < position) {
+      // Inside a later change: its edge on the same side.
+      return op.from + shift + (side === 'after' ? op.replacement.length : 0);
+    } else {
+      break;
+    }
+  }
+  return position + shift;
+}
+
+/**
+ * Each pending suggestion's change in the Proposed text a Proposed build compiles (KF D22): the
+ * suggestions applied as the build applies them (`groupRevisionsByCompileFile`, then
+ * `applyRevisionOps` per file, in the order given), each op's inserted text found in the result
+ * (an empty range where text was deleted), so the build's SyncTeX can place it. A suggestion the
+ * build leaves out, a file outside the compile root and a file `readText` cannot read give none.
+ */
+export function proposedChanges(
+  projectRoot: string,
+  compileRoot: string,
+  revisions: readonly Revision[],
+  /** A file's canonical text, by project-relative path. */
+  readText: (relPath: string) => string | undefined,
+): ProposedChanges {
+  const absRoot = path.resolve(projectRoot);
+  const absCompile = path.resolve(compileRoot);
+  const spans: ProposedChangeSpan[] = [];
+  const proposedText = new Map<string, string>();
+  for (const [compileRel, fileRevisions] of groupRevisionsByCompileFile(
+    absRoot,
+    absCompile,
+    revisions,
+  )) {
+    const relPath = toPosix(path.relative(absRoot, path.resolve(absCompile, compileRel)));
+    const text = readText(relPath);
+    if (text === undefined) continue;
+    const owners = new Map<SourceOp, Revision>();
+    const opsFor = compileFileOps(absRoot, absCompile, compileRel);
+    const applied = applyRevisionOps(text, fileRevisions, (revision) => {
+      const ops = opsFor(revision);
+      for (const op of ops) owners.set(op, revision);
+      return ops;
+    });
+    const placed: Array<{ op: SourceOp; from: number; to: number }> = [];
+    for (const step of applied.steps) {
+      const ops = [...step.ops].sort((a, b) => a.from - b.from || a.to - b.to);
+      for (const mark of placed) {
+        mark.from = mapThroughOps(mark.from, ops, 'after');
+        mark.to = Math.max(mark.from, mapThroughOps(mark.to, ops, 'before'));
+      }
+      let shift = 0;
+      for (const op of ops) {
+        const from = op.from + shift;
+        placed.push({ op, from, to: from + op.replacement.length });
+        shift += op.replacement.length - (op.to - op.from);
+      }
+    }
+    for (const { op, from, to } of placed) {
+      const revision = owners.get(op);
+      if (!revision) continue;
+      const inserted = op.replacement;
+      const deleted = op.expectedOriginal;
+      spans.push({
+        revisionId: revision.revisionId,
+        relPath,
+        from,
+        to,
+        inserted,
+        deleted,
+        kind: !inserted ? 'delete' : !deleted ? 'insert' : 'replace',
+      });
+    }
+    proposedText.set(relPath, applied.text);
+  }
+  return { spans, proposedText };
 }
 
 /**

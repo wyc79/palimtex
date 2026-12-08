@@ -139,6 +139,9 @@ export {
   applyRevisionOps,
   eventsChangeProposedPdf,
   hasPendingRedlineChanges,
+  proposedChanges,
   type AppliedRevisionOps,
+  type ProposedChangeSpan,
+  type ProposedChanges,
   type RedlineChangeOptions,
 } from './proposed-changes.js';
