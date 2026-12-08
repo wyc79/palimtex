@@ -1656,7 +1656,7 @@ describe('KF-D8 "the entire performance now is pretty slow … I click save comm
   }, 30000);
 });
 
-describe('KF-D24 "told to accept the rest directly, the agent could not: the sidebar should show who decided"', () => {
+describe('KF-D24 "accept the rest directly" … "The only way to do that was `batch accept --human-confirm --author <human>`, which records a human actor" (the review sidebar)', () => {
   const INTRO = 'src/sections/introduction.tex';
   const WORDS = 'accept the rest directly';
 
@@ -1690,7 +1690,7 @@ describe('KF-D24 "told to accept the rest directly, the agent could not: the sid
   });
 });
 
-describe('KF-D25 "it flags as conflicting for a passage that\'s already in the file"', () => {
+describe('KF-D25 "The passage it inserts is already in …" (the review sidebar)', () => {
   const FINDINGS = 'src/sections/findings.tex';
   const AFTER = 'the slowest station (Supplementary Figure S1).';
   const PASSAGE = ' Station four gained the most, since it no longer waited for parts.';

@@ -2023,7 +2023,7 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
   });
 });
 
-describe('KF-D28 "an agent\'s follow-up question inside the person\'s delete comment was reported as contradictory_comments"', () => {
+describe('KF-D28 "An agent\'s follow-up question anchored inside the same sentence as the user\'s "delete" comment was reported as `contradictory_comments`"', () => {
   const FINDINGS = 'src/sections/findings.tex';
   const SENTENCE = 'The second layout shortened the slowest station (Supplementary Figure S1).';
   type Overlap = { kind: string; commentIds: string[]; message: string };
@@ -2101,7 +2101,7 @@ describe('KF-D28 "an agent\'s follow-up question inside the person\'s delete com
   });
 });
 
-describe('KF-D29 "comments list --open printed 42 KB for 12 comments … revisions propose records the actor as agent"', () => {
+describe('KF-D29 "`comments list --open` printed 42 KB for 12 comments, because each anchor is repeated in historical, current and location"', () => {
   const FINDINGS = 'src/sections/findings.tex';
   const APPROACH = 'src/sections/approach.tex';
   const INTRO = 'src/sections/introduction.tex';
@@ -2335,7 +2335,7 @@ describe('KF-D29 "comments list --open printed 42 KB for 12 comments … revisio
   });
 });
 
-describe('KF-D24 "told to accept the rest directly, the agent could not: accept needs --human-confirm, which says a person did it"', () => {
+describe('KF-D24 "accept the rest directly" … "The only way to do that was `batch accept --human-confirm --author <human>`, which records a human actor"', () => {
   const INTRO = 'src/sections/introduction.tex';
   const APPROACH = 'src/sections/approach.tex';
   const WORDS = 'accept the rest directly';
@@ -2499,7 +2499,7 @@ describe('KF-D24 "told to accept the rest directly, the agent could not: accept 
   });
 });
 
-describe('KF-D25 "it flags as conflicting for a passage that\'s already in the file"', () => {
+describe('KF-D25 "The passage it inserts is already in …"', () => {
   const FINDINGS = 'src/sections/findings.tex';
   const AFTER = 'the slowest station (Supplementary Figure S1).';
   const PASSAGE = ' Station four gained the most, since it no longer waited for parts.';
