@@ -1,8 +1,9 @@
 /**
  * To-dos in the real VS Code (owner decisions 2026-12-01): Add To-do: Verify from the palette
  * opens Document View's comment box with the To-do switch on; Make To-do and the checkbox in the
- * real sidebar; clicking a sidebar card opens the view at the comment (Document View for a source
- * comment, PDF View at the page for a PDF comment); PalimTeX Settings… from PDF View's right-click
+ * real sidebar; clicking a sidebar card shows the comment in the view in front (the text editor,
+ * then Document View, for a source comment, KF D30), and a PDF-only comment's PDF at its page;
+ * PalimTeX Settings… from PDF View's right-click
  * menu and from Document View's; PalimTeX: Show To-dos. The native webview context menu itself
  * cannot be opened from a test, so its items are run as the commands it calls.
  */
@@ -210,36 +211,59 @@ scenario(
   },
 );
 
-scenario('todos: clicking a source comment’s sidebar card opens Document View at it', async () => {
-  const root = setUpProject('basic-paper');
-  const rel = 'sections/results.tex';
-  const file = path.join(root, rel);
-  const text = fs.readFileSync(file, 'utf8');
-  const quote = 'summarizes the measured latency';
-  const comment = createComment(root, person, {
-    body: 'Located from the sidebar.',
-    anchor: spanOf(root, rel, quote),
-  });
-  await showSidebar(file, 'Located from the sidebar.');
-  check(
-    (await inWebview(
-      SIDEBAR,
-      (doc, id) =>
-        doc.querySelector(`.ptx-sb-card[data-comment-id="${id}"] .ptx-sb-origin`)?.textContent,
-      comment.commentId,
-    )) === `Main · ${rel} · line ${text.slice(0, text.indexOf(quote)).split('\n').length}`,
-    'the card does not say where it is from',
-  );
-  check(await clickInCard(comment.commentId, { selector: '.ptx-sb-origin' }), 'no card to click');
-  await waitFor('the Document View tab', () => customEditorTab(DOCUMENT_VIEW, file));
-  await waitFor('Document View to show the comment active', () =>
-    inWebview(
-      'PalimTeX Document View',
-      (doc, id) => Boolean(doc.querySelector(`.palimtex-comment-active[data-comment-id="${id}"]`)),
-      comment.commentId,
-    ),
-  );
-});
+scenario(
+  'todos: clicking a source comment’s sidebar card shows it in the view in front: the text editor, then Document View (KF D30)',
+  async () => {
+    const root = setUpProject('basic-paper');
+    const rel = 'sections/results.tex';
+    const file = path.join(root, rel);
+    const text = fs.readFileSync(file, 'utf8');
+    const quote = 'summarizes the measured latency';
+    const comment = createComment(root, person, {
+      body: 'Located from the sidebar.',
+      anchor: spanOf(root, rel, quote),
+    });
+    // The sidebar shown from the file's text editor, which stays in front.
+    await showSidebar(file, 'Located from the sidebar.');
+    const before = text.slice(0, text.indexOf(quote)).split('\n');
+    check(
+      (await inWebview(
+        SIDEBAR,
+        (doc, id) =>
+          doc.querySelector(`.ptx-sb-card[data-comment-id="${id}"] .ptx-sb-origin`)?.textContent,
+        comment.commentId,
+      )) === `Main · ${rel} · line ${before.length}`,
+      'the card does not say where it is from',
+    );
+    check(await clickInCard(comment.commentId, { selector: '.ptx-sb-origin' }), 'no card to click');
+    await waitFor('the text editor’s cursor at the comment', () => {
+      const editor = vscode.window.activeTextEditor;
+      const at = editor?.selection.active;
+      return (
+        editor?.document.uri.fsPath === file &&
+        at?.line === before.length - 1 &&
+        at.character === before.at(-1).length
+      );
+    });
+    check(
+      !customEditorTab(DOCUMENT_VIEW, file),
+      'Document View opened with the text editor in front',
+    );
+
+    // With Document View in front, the card shows the comment there.
+    await openDocumentView(file, quote);
+    check(await clickInCard(comment.commentId, { selector: '.ptx-sb-origin' }), 'no card to click');
+    await waitFor('the Document View tab', () => customEditorTab(DOCUMENT_VIEW, file));
+    await waitFor('Document View to show the comment active', () =>
+      inWebview(
+        'PalimTeX Document View',
+        (doc, id) =>
+          Boolean(doc.querySelector(`.palimtex-comment-active[data-comment-id="${id}"]`)),
+        comment.commentId,
+      ),
+    );
+  },
+);
 
 scenario(
   'todos: clicking a PDF comment’s sidebar card opens its PDF in PDF View at its page',

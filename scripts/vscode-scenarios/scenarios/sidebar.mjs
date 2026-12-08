@@ -15,6 +15,7 @@ import {
   addNativePdfNote,
   createComment,
   listNativePdfNotes,
+  listPdfBuilds,
   makeOp,
   proposeRevisions,
   resolveComment,
@@ -22,12 +23,15 @@ import {
 } from '@palimtex/core';
 import {
   check,
+  clickInWebview,
   customEditorTab,
   inWebview,
   inWorkbench,
+  runDismissing,
   scenario,
   setUpProject,
   waitFor,
+  waitForWebviewText,
 } from '../scenario-kit.mjs';
 
 const PDF_VIEW = 'palimtex.pdfView';
@@ -310,4 +314,124 @@ scenario(
     );
   },
   { timeout: 60000 },
+);
+
+scenario(
+  'sidebar: with Document View and PDF View side by side, clicking a card shows the comment in the one clicked last (KF D30)',
+  async () => {
+    const root = setUpProject('basic-paper');
+    const rel = 'sections/discussion.tex';
+    const file = path.join(root, rel);
+    const words = 'round-trip fidelity rate';
+    const from = fs.readFileSync(file, 'utf8').indexOf(words);
+    check(from >= 0, `no "${words}" in ${rel}`);
+    const { commentId } = createComment(root, person, {
+      body: 'Shown in the view in front.',
+      anchor: { relPath: rel, from, to: from + words.length },
+    });
+    // A build of the document (real latexmk), opened as a file in the first group.
+    await runDismissing('palimtex.renderPdf', [vscode.Uri.file(path.join(root, 'main.tex'))], {
+      timeout: 150000,
+    });
+    const build = listPdfBuilds(root)
+      .filter((candidate) => candidate.artifacts.pdfRelPath)
+      .sort((a, b) => a.publishedAt.localeCompare(b.publishedAt))
+      .at(-1);
+    check(build, 'no build recorded');
+    const pdfFile = path.join(root, ...build.artifacts.pdfRelPath.split('/'));
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(pdfFile), PDF_VIEW, {
+      viewColumn: vscode.ViewColumn.One,
+    });
+    await waitFor('the PDF View tab', () => customEditorTab(PDF_VIEW, pdfFile));
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(file), DOCUMENT_VIEW, {
+      viewColumn: vscode.ViewColumn.Two,
+    });
+    await waitFor('the Document View tab', () => customEditorTab(DOCUMENT_VIEW, file));
+    await waitForWebviewText('PalimTeX Document View', 'round-trip fidelity');
+    await waitFor(
+      'the comment’s pin in PDF View',
+      () =>
+        inWebview(
+          'PalimTeX PDF View',
+          (doc, id) => Boolean(doc.querySelector(`.ptx-pdf-pin-box[data-pin-id="${id}"]`)),
+          commentId,
+        ),
+      { timeout: 30000 },
+    );
+    await vscode.commands.executeCommand('workbench.view.extension.palimtex');
+    await waitFor(
+      'the sidebar to list the card',
+      () =>
+        inWebview(
+          SIDEBAR,
+          (doc, id) => {
+            if (doc.querySelector(`.ptx-sb-card[data-comment-id="${id}"]`)) return true;
+            [...doc.querySelectorAll('button')].find((b) => b.textContent === '↻')?.click();
+            return false;
+          },
+          commentId,
+        ),
+      { interval: 250 },
+    );
+    /** A real mouse click on the card, which takes the focus into the sidebar as a person's does. */
+    const clickCard = () =>
+      clickInWebview(
+        SIDEBAR,
+        (doc, id) => {
+          const origin = doc.querySelector(`.ptx-sb-card[data-comment-id="${id}"] .ptx-sb-origin`);
+          if (!origin) return null;
+          origin.scrollIntoView({ block: 'center' });
+          const box = origin.getBoundingClientRect();
+          return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+        },
+        commentId,
+      );
+    const inGroup = (tab) => tab?.group.viewColumn;
+    const docShowsIt = () =>
+      inWebview(
+        'PalimTeX Document View',
+        (doc, id) =>
+          Boolean(doc.querySelector(`.palimtex-comment-active[data-comment-id="${id}"]`)),
+        commentId,
+      );
+
+    // PDF View clicked last: the card shows the comment at its pin there.
+    await vscode.commands.executeCommand('workbench.action.focusFirstEditorGroup');
+    await waitFor('PDF View in front', () => customEditorTab(PDF_VIEW, pdfFile)?.group.isActive);
+    await clickCard();
+    await waitFor('PDF View to show the comment at its pin', () =>
+      inWebview(
+        'PalimTeX PDF View',
+        (doc, id) =>
+          Boolean(doc.querySelector(`.ptx-pdf-pin-box.pulse[data-pin-id="${id}"]`)) &&
+          Boolean(doc.querySelector('.ptx-pdf-handle')),
+        commentId,
+      ),
+    );
+    const pdfTab = customEditorTab(PDF_VIEW, pdfFile);
+    check(pdfTab?.isActive && inGroup(pdfTab) === vscode.ViewColumn.One, 'PDF View left the front');
+    check(
+      inGroup(customEditorTab(DOCUMENT_VIEW, file)) === vscode.ViewColumn.Two,
+      'Document View moved out of its group',
+    );
+    check((await docShowsIt()) === false, 'Document View showed the comment too');
+
+    // Document View clicked last: the card shows the comment there.
+    await vscode.commands.executeCommand('workbench.action.focusSecondEditorGroup');
+    await waitFor(
+      'Document View in front',
+      () => customEditorTab(DOCUMENT_VIEW, file)?.group.isActive,
+    );
+    await clickCard();
+    await waitFor(
+      'Document View to show the comment active',
+      async () => (await docShowsIt()) === true,
+    );
+    check(
+      inGroup(customEditorTab(PDF_VIEW, pdfFile)) === vscode.ViewColumn.One,
+      'PDF View moved out of its group',
+    );
+  },
+  { timeout: 240000 },
 );

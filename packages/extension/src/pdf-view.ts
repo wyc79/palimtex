@@ -2305,6 +2305,40 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   }
 
   /**
+   * The project's PDF View that is VS Code's active editor (the editor group focused last; a
+   * click in the sidebar leaves it so), not a reader-mode PDF, whose notes are not the project's.
+   */
+  private panelInFront(projectRoot: string): ManagedPdfPanel | undefined {
+    const root = path.resolve(projectRoot);
+    return [...this.customPanels, ...this.projectPanels.values()].find(
+      (entry) =>
+        entry.panel.active && !entry.readerMode && path.resolve(entry.projectRoot) === root,
+    );
+  }
+
+  /** Whether one of the project's PDF Views is in front (KF D30). */
+  isInFront(projectRoot: string): boolean {
+    return Boolean(this.panelInFront(projectRoot));
+  }
+
+  /**
+   * Show a comment in the PDF View in front, at the pin that view draws for it (clicking its
+   * sidebar card, KF D30). False when no PDF View of the project is in front or it draws no pin
+   * for the comment (resolved, not in that document, or not placed on that build).
+   */
+  async revealCommentInFront(projectRoot: string, commentId: string): Promise<boolean> {
+    const entry = this.panelInFront(projectRoot);
+    if (!entry) return false;
+    const { overlays } = await this.pinsAndModes(entry, undefined, { recordOlderComments: false });
+    const pin = overlays.find(
+      (candidate) => candidate.id === commentId && candidate.kind !== 'revision',
+    );
+    if (!pin) return false;
+    this.postReveal(entry, { page: pin.page, rects: pin.rects, commentId });
+    return true;
+  }
+
+  /**
    * Show a PDF comment where it was made (clicking its sidebar card): its own PDF at its page
    * and box when that file is there, else the project PDF (by its source span, or its page).
    */
@@ -2732,10 +2766,18 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     // A PDF PalimTeX does not build (no SyncTeX, no recorded build) opens in reader mode: no
     // project setup, and comments are saved into the PDF itself (#11).
     const initialized = Boolean(found && hasProjectConfig(found));
-    const knownBuild =
-      initialized &&
-      Boolean(pdfBuildHash) &&
-      listPdfBuilds(found!).some((build) => build.pdfSha256 === pdfBuildHash);
+    const sameBuild =
+      initialized && pdfBuildHash
+        ? listPdfBuilds(found!).find((build) => build.pdfSha256 === pdfBuildHash)
+        : undefined;
+    const knownBuild = Boolean(sameBuild);
+    // A copy of a recorded build (the render folder's latest copy has no SyncTeX beside it):
+    // that build's SyncTeX places the pins of comments made on the source (KF D30 v7).
+    const buildSynctex =
+      !synctexCand && sameBuild?.artifacts.synctexRelPath
+        ? projectFile(found!, sameBuild.artifacts.synctexRelPath)
+        : undefined;
+    const sameBuildSynctex = buildSynctex && fs.existsSync(buildSynctex) ? buildSynctex : undefined;
     // PalimTeX's own output folders hold builds even without a record (a latest-only copy,
     // or a build that finished with errors); comments there must not go into the file.
     const inPalimtexOutput =
@@ -2766,7 +2808,10 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       mode: 'canonical',
       pdfPath,
       openedPdfPath: pdfPath,
-      synctexPath: synctexCand,
+      synctexPath: synctexCand ?? sameBuildSynctex,
+      ...(sameBuildSynctex
+        ? { compileRoot: path.resolve(projectRoot, sameBuild!.compileRootRelPath ?? '.') }
+        : {}),
       pdfBuildHash,
       shownMode: 'canonical',
       standaloneExternal: !synctexCand,

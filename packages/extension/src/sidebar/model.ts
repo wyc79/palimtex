@@ -347,9 +347,16 @@ function documentsByRevision(
   };
 }
 
-/** Where clicking a card goes: Document View at a source span, or PDF View at a page. */
+/**
+ * The view in front when a card is clicked (KF D30): VS Code's active editor, the one in the
+ * editor group focused last (a click in the sidebar leaves it so).
+ */
+export type FrontView = 'pdf' | 'doc' | 'text';
+
+/** Where clicking a card goes: Document View or the text editor at a source span, or PDF View at a page. */
 export type CommentLocateTarget =
   | { view: 'doc'; relPath: string; from?: number; to?: number }
+  | { view: 'text'; relPath: string; from?: number; to?: number }
   | {
       view: 'pdf';
       /** The PDF the comment was made on, absolute (it may since have been removed). */
@@ -362,15 +369,22 @@ export type CommentLocateTarget =
     };
 
 /**
- * Where a comment is shown: a comment made on a PDF opens that PDF at its page and box; a
- * comment made in the source opens Document View at its words.
+ * Where a comment is shown (KF D30): with Document View or the text editor in front, there at
+ * its words, wherever it was made. Otherwise (PDF View in front with no pin for it, or no editor
+ * in front) where it was made: a comment made on a PDF opens that PDF at its page and box; a
+ * comment made in the source opens Document View at its words. A comment without source text
+ * always opens its PDF. PDF View in front showing its pin is the caller's first try.
  */
 export function commentLocateTarget(
   projectRoot: string,
   comment: Comment,
+  front?: FrontView,
 ): CommentLocateTarget | undefined {
   const location = describeAnchorLocation(comment.anchor);
   const source = location.source;
+  if (source && (front === 'doc' || front === 'text')) {
+    return { view: front, relPath: source.relPath, from: source.from, to: source.to };
+  }
   if (classifyCommentSurface(comment) !== 'doc' && location.pdf) {
     const pdf = location.pdf;
     return {
