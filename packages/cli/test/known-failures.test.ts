@@ -2636,6 +2636,15 @@ describe('KF-D23 "Give agents the same view"', () => {
     expect(alone.json.error?.code).toBe('NO_PENDING_SUGGESTIONS');
     expect(alone.json.error?.message).toContain(`${doubled} is already in the file`);
   });
+
+  it('v7: render --help names the render folder PDF View shows, not the old rendered_pdfs', () => {
+    const help = spawnSync(process.execPath, [CLI_BIN, 'render', '--help'], {
+      encoding: 'utf8',
+    }).stdout;
+    expect(help).not.toContain('rendered_pdfs');
+    expect(help).toContain('palimtex/rendered');
+    expect(help).toContain('renderDir');
+  });
 });
 
 describe('KF-D19 "Archive dates mix UTC and local time"', () => {

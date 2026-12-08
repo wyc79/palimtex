@@ -1758,7 +1758,7 @@ export function createProgram(): Command {
     )
     .option(
       '--out-dir <dir>',
-      'Output directory for rendered PDF (defaults to <project>/rendered_pdfs)',
+      'Output directory for rendered PDF (defaults to the render folder: renderDir in palimtex/config.json, else palimtex/rendered)',
     )
     .option('--no-timestamp', 'Omit _YYYYMMDD-HHmmss timestamp suffix from output filename')
     .option(
