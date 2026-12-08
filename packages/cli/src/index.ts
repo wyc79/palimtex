@@ -11,6 +11,10 @@ import {
   type EngineOption,
   type HistoryMode,
   type ProjectedState,
+  type ThreadEntry,
+  answerAgentRequest,
+  listAgentRequests,
+  readCommentThreads,
   isEngineOption,
   LockError,
   OpError,
@@ -351,6 +355,29 @@ function briefComment(root: string, c: Comment, revisions: ProjectedState['revis
         }
       : {}),
   };
+}
+
+/** A thread for agents: each entry with who wrote it (`by`, `byKind`) instead of the actor. */
+function threadForCli(
+  thread: readonly ThreadEntry[],
+  newReplies?: ReadonlySet<string>,
+  newComment?: boolean,
+) {
+  return thread.map((original) => {
+    const { actor, ...entry } = original;
+    const isNew =
+      (original.kind === 'comment' && newComment) ||
+      (original.kind === 'reply' && newReplies?.has(original.replyId));
+    const out: Record<string, unknown> = {
+      ...entry,
+      by: actor.name,
+      byKind: actor.kind,
+      ...(actor.onBehalfOf ? { onBehalfOf: actor.onBehalfOf, instruction: actor.instruction } : {}),
+      ...(isNew ? { new: true } : {}),
+    };
+    delete out.entryId;
+    return out;
+  });
 }
 
 function resolveProjectRoot(projectOpt?: string): string {
@@ -852,6 +879,126 @@ export function createProgram(): Command {
           throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${id}`);
         }
         return withLocation(comment);
+      }),
+    );
+
+  commentsCmd
+    .command('thread <id>')
+    .description(
+      "A comment's thread in time order: the comment, replies, edits, the suggestions answering it (explanation, change, status now), their decisions, status changes, and when it was sent to an agent and answered",
+    )
+    .action((id: string) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const { state, threads } = readCommentThreads(root);
+        const comment = state.comments.get(id);
+        if (!comment) {
+          throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${id}`);
+        }
+        return {
+          commentId: id,
+          status: comment.status,
+          thread: threadForCli(threads.get(id) ?? []),
+        };
+      }),
+    );
+
+  const requestsCmd = program
+    .command('requests')
+    .description(
+      'Requests from the person (Send to Agent in VS Code): the comments and replies they sent, with each thread; answer in each thread, then mark the request done',
+    );
+  requestsCmd
+    .command('list')
+    .description('List requests, oldest first')
+    .option('--open', 'Only requests no agent has marked done')
+    .action((opts: { open?: boolean }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const state = readCurrentState(root);
+        return {
+          requests: listAgentRequests(state, { open: opts.open }).map((request) => ({
+            requestId: request.requestId,
+            requestedAt: request.requestedAt,
+            requestedBy: request.requestedBy.name,
+            ...(request.document ? { document: request.document } : {}),
+            ...(request.note ? { note: request.note } : {}),
+            comments: [...new Set(request.items.map((item) => item.commentId))],
+            items: request.items.length,
+            ...(request.answeredAt
+              ? {
+                  answeredAt: request.answeredAt,
+                  answeredBy: request.answeredBy?.name,
+                  ...(request.answerNote ? { answerNote: request.answerNote } : {}),
+                }
+              : {}),
+          })),
+        };
+      }),
+    );
+  requestsCmd
+    .command('show <id>')
+    .description(
+      'One request as one batch: the note, and per comment where it is (file and line or page, quote), its status, and its whole thread with the entries sent in this request marked `new`',
+    )
+    .action((id: string) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const { state, threads } = readCommentThreads(root);
+        const request = state.agentRequests.get(id);
+        if (!request) {
+          throw new ReviewError('REQUEST_NOT_FOUND', `Request not found: ${id}`);
+        }
+        const commentIds = [...new Set(request.items.map((item) => item.commentId))];
+        return {
+          requestId: request.requestId,
+          requestedAt: request.requestedAt,
+          requestedBy: request.requestedBy.name,
+          ...(request.document ? { document: request.document } : {}),
+          ...(request.note ? { note: request.note } : {}),
+          ...(request.answeredAt
+            ? { answeredAt: request.answeredAt, answerNote: request.answerNote }
+            : {}),
+          comments: commentIds.map((commentId) => {
+            const comment = state.comments.get(commentId)!;
+            const items = request.items.filter((item) => item.commentId === commentId);
+            const newReplies = new Set(
+              items.flatMap((item) => (item.replyId ? [item.replyId] : [])),
+            );
+            const brief: Partial<ReturnType<typeof briefComment>> = briefComment(
+              root,
+              withLocation(comment),
+              state.revisions,
+            );
+            // The thread has the replies, in order with everything else.
+            delete brief.replies;
+            return {
+              ...brief,
+              thread: threadForCli(
+                threads.get(commentId) ?? [],
+                newReplies,
+                items.some((item) => !item.replyId),
+              ),
+            };
+          }),
+        };
+      }),
+    );
+  requestsCmd
+    .command('done <id>')
+    .description(
+      "Say the request is finished (after answering in each comment's thread: replies, or suggestions with commentIds); each thread shows it",
+    )
+    .option('--note <text>', 'What you did, for the person')
+    .option('--author <name>', 'Actor name', 'agent')
+    .option('--actor-kind <kind>', 'Actor kind: agent or human', 'agent')
+    .action((id: string, opts: { note?: string; author: string; actorKind: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
+          throw new CliError('INVALID_ACTOR', `Invalid --actor-kind: ${opts.actorKind}`);
+        }
+        return answerAgentRequest(root, { kind: opts.actorKind, name: opts.author }, id, opts.note);
       }),
     );
 

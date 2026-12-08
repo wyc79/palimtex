@@ -387,6 +387,23 @@ export {
   type SessionStatus,
 } from './revisions/index.js';
 export {
+  buildCommentThreads,
+  commentThread,
+  readCommentThreads,
+  type ThreadChange,
+  type ThreadEntry,
+} from './revisions/thread.js';
+export {
+  agentRequestPrompt,
+  answerAgentRequest,
+  listAgentRequests,
+  readUnsentAgentItems,
+  requestAgent,
+  unsentAgentItems,
+  type UnsentAgentItem,
+} from './revisions/requests.js';
+export type { AgentRequestItem, AgentRequestRecord } from './revisions/types.js';
+export {
   SimulatedCrashError,
   TransactionError,
   acceptBatch,

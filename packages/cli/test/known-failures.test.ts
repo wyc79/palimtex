@@ -20,6 +20,7 @@ import {
   readEvents,
   recordPdfCommentDocuments,
   replyComment,
+  requestAgent,
   sha256,
   systemTimeZone,
   transact,
@@ -3773,4 +3774,250 @@ describe('KF-D34 "A compile dry run doesn\'t report a page count … the agent h
     expect(compile.previousBuild).toMatchObject({ buildId: built.buildId, pageCount: built.pages });
     expect(compile.pageCount).toBe(built.pages + 1);
   }, 120_000);
+});
+
+describe('KF-D31 "agree with the two proposed changes" … the agent had to guess what it meant, and the agreement is recorded nowhere', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const person = { kind: 'human' as const, name: 'author' };
+  type Entry = { kind: string; by: string; byKind: string; new?: boolean; body?: string } & Record<
+    string,
+    unknown
+  >;
+  type Shown = {
+    requestId: string;
+    note?: string;
+    comments: Array<{
+      id: string;
+      status: string;
+      file: string;
+      line: number;
+      quote: string;
+      thread: Entry[];
+    }>;
+  };
+  const add = (dir: string, quote: string, body: string) =>
+    data<{ commentId: string }>(
+      cli(
+        dir,
+        'comments',
+        'add',
+        '--file',
+        FINDINGS,
+        '--quote',
+        quote,
+        '--body',
+        body,
+        '--author',
+        'author',
+      ),
+    ).commentId;
+  /** The agent answers a comment with a suggestion, as the skill does. */
+  const suggest = (dir: string, commentId: string, from: string, to: string) =>
+    data<{ revisions: Array<{ revisionId: string }> }>(
+      cli(
+        dir,
+        'revisions',
+        'propose',
+        '--file',
+        proposalJson({
+          batchName: `Answer to ${commentId}`,
+          revisions: [
+            {
+              explanation: `Answers ${commentId}`,
+              commentIds: [commentId],
+              sourceOps: [{ relPath: FINDINGS, expectedOriginal: from, replacement: to }],
+            },
+          ],
+        }),
+        '--author',
+        'review-agent',
+      ),
+    ).revisions[0]!.revisionId;
+  /** Two comments the agent answered with suggestions, and the person's "agreed" on each, sent. */
+  function agreedOnBoth(dir: string) {
+    const c1 = add(dir, 'shortened the slowest station', 'By how much?');
+    const c2 = add(dir, 'Error rates by shift', 'Which shifts?');
+    const r1 = suggest(
+      dir,
+      c1,
+      'shortened the slowest station',
+      'shortened the slowest station by a third',
+    );
+    const r2 = suggest(dir, c2, 'Error rates by shift', 'Error rates by night and day shift');
+    const reply1 = replyComment(dir, person, c1, 'Agreed with this change.').replies.at(-1)!;
+    const reply2 = replyComment(dir, person, c2, 'Agreed with this change.').replies.at(-1)!;
+    const request = requestAgent(dir, person, {
+      items: [
+        { commentId: c1, replyId: reply1.replyId },
+        { commentId: c2, replyId: reply2.replyId },
+      ],
+      note: 'Agree with the two proposed changes.',
+    });
+    return { c1, c2, r1, r2, requestId: request.requestId };
+  }
+
+  it("original: the agreement is a reply on each suggestion's thread, and the request shows the agent which", () => {
+    const dir = project({ init: true });
+    const { c1, c2, r1, r2, requestId } = agreedOnBoth(dir);
+    expect(requestId).toBe('SEND-001');
+    const shown = data<Shown>(cli(dir, 'requests', 'show', requestId));
+    expect(shown.note).toBe('Agree with the two proposed changes.');
+    expect(shown.comments.map((c) => c.id)).toEqual([c1, c2]);
+    for (const [comment, revisionId] of [
+      [shown.comments[0]!, r1],
+      [shown.comments[1]!, r2],
+    ] as const) {
+      expect(comment).toMatchObject({ file: FINDINGS, status: 'proposed' });
+      expect(comment.thread.map((e) => e.kind)).toEqual(['comment', 'proposed', 'reply', 'sent']);
+      // The person's reply follows the very suggestion it agrees with, and it is what is new.
+      expect(comment.thread[1]).toMatchObject({
+        revisionId,
+        by: 'review-agent',
+        status: 'pending',
+      });
+      expect(comment.thread[2]).toMatchObject({
+        body: 'Agreed with this change.',
+        by: 'author',
+        byKind: 'human',
+        new: true,
+      });
+      expect(comment.thread[0]!.new).toBeUndefined();
+    }
+  });
+
+  it('v1: the agent answers in each thread and marks the request done; the open list then has none', () => {
+    const dir = project({ init: true });
+    const { c1, requestId } = agreedOnBoth(dir);
+    expect(data<{ requests: unknown[] }>(cli(dir, 'requests', 'list', '--open')).requests).toEqual([
+      expect.objectContaining({ requestId, items: 2, requestedBy: 'author' }),
+    ]);
+    data(
+      cli(
+        dir,
+        'comments',
+        'reply',
+        c1,
+        '--body',
+        'Thanks: over to you to accept.',
+        '--actor-kind',
+        'agent',
+        '--author',
+        'review-agent',
+      ),
+    );
+    const done = data<{ answeredAt?: string }>(
+      cli(
+        dir,
+        'requests',
+        'done',
+        requestId,
+        '--note',
+        'Both are ready for you to accept.',
+        '--author',
+        'review-agent',
+      ),
+    );
+    expect(done.answeredAt).toBeTruthy();
+    expect(data<{ requests: unknown[] }>(cli(dir, 'requests', 'list', '--open')).requests).toEqual(
+      [],
+    );
+    const thread = data<{ thread: Entry[] }>(cli(dir, 'comments', 'thread', c1)).thread;
+    expect(thread.map((e) => e.kind)).toEqual([
+      'comment',
+      'proposed',
+      'reply',
+      'sent',
+      'reply',
+      'answered',
+    ]);
+    expect(thread.at(-1)).toMatchObject({
+      requestId,
+      note: 'Both are ready for you to accept.',
+      by: 'review-agent',
+      byKind: 'agent',
+    });
+  });
+
+  it('v2: the rules stay: the agent still cannot accept the agreed suggestion on its own', () => {
+    const dir = project({ init: true });
+    const { r1 } = agreedOnBoth(dir);
+    const refused = cli(
+      dir,
+      'revisions',
+      'accept',
+      r1,
+      '--actor-kind',
+      'agent',
+      '--author',
+      'review-agent',
+    );
+    expect(refused.json.ok).toBe(false);
+    expect(refused.json.error?.code).toBeTruthy();
+  });
+
+  it('v3: an unknown request is refused, and a request is done once', () => {
+    const dir = project({ init: true });
+    const { requestId } = agreedOnBoth(dir);
+    expect(cli(dir, 'requests', 'show', 'SEND-999').json.error?.code).toBe('REQUEST_NOT_FOUND');
+    data(cli(dir, 'requests', 'done', requestId));
+    expect(cli(dir, 'requests', 'done', requestId).json.error?.code).toBe(
+      'REQUEST_ALREADY_ANSWERED',
+    );
+  });
+});
+
+describe('KF-D35 "after a linked revision is accepted, its comment stays addressed until the person resolves it"', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  it('original: the thread shows the accepted suggestion with who accepted it; the comment stays addressed', () => {
+    const dir = project({ init: true });
+    const id = data<{ commentId: string }>(
+      cli(
+        dir,
+        'comments',
+        'add',
+        '--file',
+        FINDINGS,
+        '--quote',
+        'Error rates by shift',
+        '--body',
+        'Which shifts?',
+        '--author',
+        'author',
+      ),
+    ).commentId;
+    const batch = data<{ batch: { batchId: string } }>(
+      cli(
+        dir,
+        'revisions',
+        'propose',
+        '--file',
+        proposalJson({
+          revisions: [
+            {
+              explanation: 'Name the shifts',
+              commentIds: [id],
+              sourceOps: [
+                {
+                  relPath: FINDINGS,
+                  expectedOriginal: 'Error rates by shift',
+                  replacement: 'Error rates by night and day shift',
+                },
+              ],
+            },
+          ],
+        }),
+        '--author',
+        'review-agent',
+      ),
+    ).batch.batchId;
+    data(cli(dir, 'batch', 'accept', batch, '--human-confirm', '--author', 'author'));
+    const shown = data<{
+      status: string;
+      thread: Array<{ kind: string; by: string; decision?: string; status?: string }>;
+    }>(cli(dir, 'comments', 'thread', id));
+    expect(shown.status).toBe('addressed');
+    expect(shown.thread.map((e) => e.kind)).toEqual(['comment', 'proposed', 'decided']);
+    expect(shown.thread[1]).toMatchObject({ status: 'accepted' });
+    expect(shown.thread[2]).toMatchObject({ decision: 'accepted', by: 'author' });
+  });
 });

@@ -1,0 +1,384 @@
+// The review loop between a person and an agent (KF D31, D35; docs/plans/2026-12-08-review-loop-design.md):
+// each comment's thread built from the event log, and Send to Agent's requests.
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import fc from 'fast-check';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  ReviewError,
+  acceptRevisions,
+  answerAgentRequest,
+  buildCommentThreads,
+  commentThread,
+  createComment,
+  initProject,
+  listAgentRequests,
+  makeOp,
+  projectState,
+  proposeRevisions,
+  readCurrentState,
+  readEvents,
+  readUnsentAgentItems,
+  rejectRevision,
+  replyComment,
+  requestAgent,
+  resolveComment,
+  type EventActor,
+  type PalimtexEvent,
+  type ThreadEntry,
+} from '@palimtex/core';
+
+const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
+const INTRO = 'sections/introduction.tex';
+const person: EventActor = { kind: 'human', name: 'alice' };
+const agent: EventActor = { kind: 'agent', name: 'claude' };
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+function project(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-loop-'));
+  tempDirs.push(dir);
+  fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+  initProject(dir);
+  return dir;
+}
+
+const read = (dir: string, rel: string) => fs.readFileSync(path.join(dir, rel), 'utf8');
+
+function comment(dir: string, quote: string, body: string, actor = person) {
+  const at = read(dir, INTRO).indexOf(quote);
+  expect(at).toBeGreaterThanOrEqual(0);
+  return createComment(dir, actor, {
+    body,
+    anchor: { relPath: INTRO, from: at, to: at + quote.length },
+  }).commentId;
+}
+
+function propose(dir: string, commentId: string, find: string, replacement: string) {
+  const text = read(dir, INTRO);
+  const at = text.indexOf(find);
+  return proposeRevisions(dir, agent, {
+    batchName: `Answer to ${commentId}`,
+    revisions: [
+      {
+        commentIds: [commentId],
+        explanation: 'Shorter wording',
+        sourceOps: [makeOp(text, INTRO, at, at + find.length, replacement, 'replace')],
+      },
+    ],
+  });
+}
+
+function expectReviewError(run: () => unknown, code: string): void {
+  try {
+    run();
+  } catch (error) {
+    expect(error).toBeInstanceOf(ReviewError);
+    expect((error as ReviewError).code).toBe(code);
+    return;
+  }
+  throw new Error(`expected ${code}, nothing was thrown`);
+}
+
+const kinds = (thread: readonly ThreadEntry[] | undefined) => (thread ?? []).map((e) => e.kind);
+const unsentKeys = (dir: string) =>
+  readUnsentAgentItems(dir).map((item) => `${item.commentId}${item.replyId ? '/reply' : ''}`);
+
+describe("a comment's thread, built from the event log", () => {
+  it('lists the comment, the agent’s reply, its suggestion with the change, the decision and the status in order', () => {
+    const dir = project();
+    const c = comment(dir, 'Collaborative academic', 'Too long a start.');
+    replyComment(dir, agent, c, 'I can shorten it.');
+    const { batch, revisions } = propose(dir, c, 'Collaborative academic', 'Shared academic');
+    acceptRevisions(dir, person, [revisions[0]!.revisionId]);
+    expect(readCurrentState(dir).comments.get(c)!.status).toBe('addressed');
+    resolveComment(dir, person, c);
+
+    const thread = commentThread(dir, c)!;
+    expect(kinds(thread)).toEqual(['comment', 'reply', 'proposed', 'decided', 'status']);
+    expect(thread[0]).toMatchObject({ body: 'Too long a start.', quote: 'Collaborative academic' });
+    expect(thread[1]).toMatchObject({ actor: agent, body: 'I can shorten it.' });
+    expect(thread[2]).toMatchObject({
+      actor: agent,
+      revisionId: revisions[0]!.revisionId,
+      batchId: batch.batchId,
+      batchName: `Answer to ${c}`,
+      explanation: 'Shorter wording',
+      changes: [{ relPath: INTRO, removed: 'Collaborative academic', inserted: 'Shared academic' }],
+      status: 'accepted',
+    });
+    expect(thread[3]).toMatchObject({ actor: person, decision: 'accepted' });
+    expect(thread[4]).toMatchObject({ actor: person, status: 'resolved' });
+  });
+
+  it('a rejected suggestion says who rejected it and why; an unknown comment has no thread', () => {
+    const dir = project();
+    const c = comment(dir, 'Collaborative academic', 'Reword?');
+    const { revisions } = propose(dir, c, 'Collaborative academic', 'Joint academic');
+    rejectRevision(dir, person, revisions[0]!.revisionId, 'keep the original');
+    const thread = commentThread(dir, c)!;
+    expect(thread.at(-1)).toMatchObject({
+      kind: 'decided',
+      decision: 'rejected',
+      reason: 'keep the original',
+      actor: person,
+    });
+    expect(thread.find((e) => e.kind === 'proposed')).toMatchObject({ status: 'rejected' });
+    expect(commentThread(dir, 'C999')).toBeUndefined();
+  });
+});
+
+describe('Send to Agent: requests and what has not been sent (KF D31)', () => {
+  it("a person's comments and replies are unsent until a request names them, then their threads say so", () => {
+    const dir = project();
+    const c1 = comment(dir, 'Collaborative academic', 'Too long a start.');
+    const c2 = comment(dir, 'deterministic source preservation', 'Define this.');
+    comment(dir, 'round-trip fidelity', 'An agent’s own note.', agent);
+    createComment(dir, person, {
+      body: '',
+      annotationKind: 'highlight',
+      anchor: { relPath: INTRO, from: 0, to: 5 },
+    });
+    expect(unsentKeys(dir)).toEqual([c1, c2]);
+
+    const first = requestAgent(dir, person, { items: [{ commentId: c1 }], note: 'Start here.' });
+    expect(first).toMatchObject({
+      requestId: 'SEND-001',
+      note: 'Start here.',
+      requestedBy: person,
+    });
+    expect(unsentKeys(dir)).toEqual([c2]);
+
+    const reply = replyComment(dir, person, c1, 'Agreed, go ahead.').replies.at(-1)!;
+    expect(unsentKeys(dir)).toEqual([`${c1}/reply`, c2]);
+    const second = requestAgent(dir, person, {
+      items: [{ commentId: c1, replyId: reply.replyId }, { commentId: c2 }],
+      document: 'main.tex',
+    });
+    expect(second.requestId).toBe('SEND-002');
+    expect(second.document).toBe('main.tex');
+    expect(unsentKeys(dir)).toEqual([]);
+    expect(kinds(commentThread(dir, c1))).toEqual(['comment', 'sent', 'reply', 'sent']);
+    expect(commentThread(dir, c1)!.at(-1)).toMatchObject({
+      kind: 'sent',
+      requestId: 'SEND-002',
+      replyId: reply.replyId,
+    });
+
+    answerAgentRequest(dir, agent, 'SEND-002', 'Proposed a definition.');
+    expect(commentThread(dir, c2)!.at(-1)).toMatchObject({
+      kind: 'answered',
+      requestId: 'SEND-002',
+      note: 'Proposed a definition.',
+      actor: agent,
+    });
+    expect(kinds(commentThread(dir, c1)).filter((k) => k === 'answered')).toHaveLength(1);
+    const state = readCurrentState(dir);
+    expect(listAgentRequests(state, { open: true }).map((r) => r.requestId)).toEqual(['SEND-001']);
+    expect(listAgentRequests(state).map((r) => r.requestId)).toEqual(['SEND-001', 'SEND-002']);
+  });
+
+  it('an agent’s reply or suggestion after a comment answers it; a person’s reply after that is new', () => {
+    const dir = project();
+    const c1 = comment(dir, 'Collaborative academic', 'Too long a start.');
+    const c2 = comment(dir, 'deterministic source preservation', 'Define this.');
+    replyComment(dir, agent, c1, 'Shortened in my suggestion.');
+    propose(dir, c2, 'deterministic source preservation', 'exact source preservation');
+    expect(unsentKeys(dir)).toEqual([]);
+    replyComment(dir, person, c2, 'No, keep the original.');
+    expect(unsentKeys(dir)).toEqual([`${c2}/reply`]);
+    resolveComment(dir, person, c2);
+    expect(unsentKeys(dir)).toEqual([]);
+  });
+
+  it('refuses an agent sending, nothing to send, unknown comments and replies, and answering twice, recording nothing', () => {
+    const dir = project();
+    const c = comment(dir, 'Collaborative academic', 'Too long a start.');
+    const before = readEvents(dir).events.length;
+    expectReviewError(
+      () => requestAgent(dir, agent, { items: [{ commentId: c }] }),
+      'AGENT_CANNOT_REQUEST',
+    );
+    expectReviewError(() => requestAgent(dir, person, { items: [] }), 'EMPTY_REQUEST');
+    expectReviewError(
+      () => requestAgent(dir, person, { items: [{ commentId: 'C999' }] }),
+      'COMMENT_NOT_FOUND',
+    );
+    expectReviewError(
+      () => requestAgent(dir, person, { items: [{ commentId: c, replyId: 'REP-none' }] }),
+      'REPLY_NOT_FOUND',
+    );
+    expectReviewError(() => answerAgentRequest(dir, agent, 'SEND-001'), 'REQUEST_NOT_FOUND');
+    expect(readEvents(dir).events.length).toBe(before);
+
+    // The same item twice is sent once.
+    const request = requestAgent(dir, person, { items: [{ commentId: c }, { commentId: c }] });
+    expect(request.items).toEqual([{ commentId: c }]);
+    answerAgentRequest(dir, agent, request.requestId);
+    expectReviewError(
+      () => answerAgentRequest(dir, agent, request.requestId),
+      'REQUEST_ALREADY_ANSWERED',
+    );
+  });
+});
+
+describe('threads from any event log (property)', () => {
+  const actors: EventActor[] = [person, agent];
+  const COMMENTS = ['C001', 'C002', 'C003'];
+  type Step =
+    | { kind: 'reply' | 'edit'; c: number; actor: number }
+    | { kind: 'status'; c: number; status: 'resolved' | 'reopened' | 'superseded' }
+    | { kind: 'propose'; cs: number[] }
+    | { kind: 'decide'; rev: number; decision: 'accepted' | 'rejected' | 'closed' }
+    | { kind: 'request'; items: Array<[number, boolean]> }
+    | { kind: 'answer'; request: number }
+    | { kind: 'noise' };
+  const step: fc.Arbitrary<Step> = fc.oneof(
+    fc.record({
+      kind: fc.constantFrom('reply' as const, 'edit' as const),
+      c: fc.nat(2),
+      actor: fc.nat(1),
+    }),
+    fc.record({
+      kind: fc.constant('status' as const),
+      c: fc.nat(2),
+      status: fc.constantFrom('resolved' as const, 'reopened' as const, 'superseded' as const),
+    }),
+    fc.record({
+      kind: fc.constant('propose' as const),
+      cs: fc.uniqueArray(fc.nat(2), { minLength: 1, maxLength: 3 }),
+    }),
+    fc.record({
+      kind: fc.constant('decide' as const),
+      rev: fc.nat(5),
+      decision: fc.constantFrom('accepted' as const, 'rejected' as const, 'closed' as const),
+    }),
+    fc.record({
+      kind: fc.constant('request' as const),
+      items: fc.array(fc.tuple(fc.nat(2), fc.boolean()), { minLength: 1, maxLength: 3 }),
+    }),
+    fc.record({ kind: fc.constant('answer' as const), request: fc.nat(3) }),
+    fc.constant({ kind: 'noise' as const }),
+  );
+
+  /** A log of the three comments, then the steps, each event one second after the last. */
+  function buildLog(steps: Step[]) {
+    const events: PalimtexEvent[] = [];
+    const expected = new Map<string, number>();
+    const revisionComments: string[][] = [];
+    const requestComments: string[][] = [];
+    const replies = new Map<string, string[]>();
+    const add = (
+      type: string,
+      actor: EventActor,
+      payload: Record<string, unknown>,
+      entries: number,
+    ) => {
+      const seq = events.length + 1;
+      const eventId = `EVT-${String(seq).padStart(6, '0')}`;
+      events.push({
+        schemaVersion: 1,
+        seq,
+        eventId,
+        type,
+        at: new Date(Date.UTC(2026, 0, 1, 0, 0, seq)).toISOString(),
+        actor,
+        payload,
+        prevHash: '',
+        hash: '',
+      });
+      expected.set(eventId, entries);
+    };
+    for (const commentId of COMMENTS) {
+      const anchor = {
+        anchorId: `ANC-${commentId}`,
+        kind: 'source_range',
+        historical: { relPath: 'a.tex', from: 0, to: 1, quote: 'x' },
+        current: { relPath: 'a.tex', from: 0, to: 1, status: 'valid', confidence: 1, quote: 'x' },
+      };
+      const record = { commentId, anchor, body: 'b', author: person, status: 'open', replies: [] };
+      add('comment.created', person, { comment: record }, 1);
+    }
+    steps.forEach((s, i) => {
+      if (s.kind === 'reply') {
+        const replyId = `REP-${i}`;
+        replies.set(COMMENTS[s.c]!, [...(replies.get(COMMENTS[s.c]!) ?? []), replyId]);
+        const reply = { replyId, actor: actors[s.actor]!, body: 'r', at: '' };
+        add('comment.replied', actors[s.actor]!, { commentId: COMMENTS[s.c], reply }, 1);
+      } else if (s.kind === 'edit') {
+        add('comment.edited', actors[s.actor]!, { commentId: COMMENTS[s.c], body: 'e' }, 1);
+      } else if (s.kind === 'status') {
+        const type =
+          s.status === 'resolved'
+            ? 'comment.status_changed'
+            : s.status === 'reopened'
+              ? 'comment.reopened'
+              : 'comment.superseded';
+        add(type, person, { commentId: COMMENTS[s.c], status: s.status }, 1);
+      } else if (s.kind === 'propose') {
+        const commentIds = s.cs.map((c) => COMMENTS[c]!);
+        const revisionId = `REV-${String(revisionComments.length + 1).padStart(3, '0')}`;
+        revisionComments.push(commentIds);
+        const revision = {
+          revisionId,
+          batchId: 'BATCH-001',
+          commentIds,
+          sourceOps: [],
+          explanation: 'x',
+          status: 'pending',
+        };
+        add('revision.proposed', agent, { revision }, commentIds.length);
+      } else if (s.kind === 'decide') {
+        const commentIds = revisionComments[s.rev];
+        const revisionId = `REV-${String(s.rev + 1).padStart(3, '0')}`;
+        add(`revision.${s.decision}`, person, { revisionId }, commentIds?.length ?? 0);
+      } else if (s.kind === 'request') {
+        const items = s.items.map(([c, withReply]) => {
+          const replyId = withReply ? replies.get(COMMENTS[c]!)?.[0] : undefined;
+          return { commentId: COMMENTS[c]!, ...(replyId ? { replyId } : {}) };
+        });
+        const requestId = `SEND-${String(requestComments.length + 1).padStart(3, '0')}`;
+        requestComments.push([...new Set(items.map((item) => item.commentId))]);
+        add('agent.requested', person, { requestId, items }, items.length);
+      } else if (s.kind === 'answer') {
+        const commentIds = requestComments[s.request];
+        const requestId = `SEND-${String(s.request + 1).padStart(3, '0')}`;
+        add('agent.request_answered', agent, { requestId }, commentIds?.length ?? 0);
+      } else {
+        add('pdf.build_pin_changed', person, { buildId: 'BLD-1' }, 0);
+      }
+    });
+    return { events, expected };
+  }
+
+  it('every event appears in the threads once per comment it concerns, each thread in log order', () => {
+    fc.assert(
+      fc.property(fc.array(step, { maxLength: 40 }), (steps) => {
+        const { events, expected } = buildLog(steps);
+        const threads = buildCommentThreads(events, projectState(events));
+        const counted = new Map<string, number>();
+        for (const thread of threads.values()) {
+          const order = thread.map((entry) =>
+            events.findIndex((e) => entry.entryId.startsWith(e.eventId)),
+          );
+          expect(order.every((index, i) => index >= 0 && (i === 0 || index >= order[i - 1]!))).toBe(
+            true,
+          );
+          for (const entry of thread) {
+            const eventId = entry.entryId.split(':')[0]!;
+            counted.set(eventId, (counted.get(eventId) ?? 0) + 1);
+          }
+        }
+        for (const [eventId, entries] of expected) {
+          expect(counted.get(eventId) ?? 0).toBe(entries);
+        }
+      }),
+      { numRuns: 200 },
+    );
+  });
+});

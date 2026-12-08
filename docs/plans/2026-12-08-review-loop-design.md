@@ -43,7 +43,7 @@ Design for the 2026-12-08 requests 2–4 and problem e ([KF D31, D35](../known-f
 - `note`: the person's optional message to the agent.
 - The document it was sent from.
 
-`agent.request_answered` (agent: `SEND-001`, note) closes it. An item is **unsent** when a person wrote it (actor kind human) and no `agent.requested` lists it. Each sent item's thread says when it was sent, so the next send picks up only what is new, and the person sees what the agent has and has not received.
+`agent.request_answered` (agent: `SEND-001`, note) closes it. An item is **unsent** when a person wrote it (actor kind human) on an open comment (not a highlight), no `agent.requested` lists it, and no agent has replied or proposed on that comment since (Q77: work an agent did before Send to Agent existed, or straight from the CLI, is not sent again). Each sent item's thread says when it was sent, so the next send picks up only what is new, and the person sees what the agent has and has not received.
 
 **UI.**
 
