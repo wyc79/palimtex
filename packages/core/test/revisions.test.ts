@@ -792,3 +792,125 @@ describe('D13: what a review agent found hard in proposals and comments', () => 
     ).toBeNull();
   });
 });
+
+describe('D28: an agent comment about a person comment is related, not contradictory', () => {
+  const person = { kind: 'human' as const, name: 'alice' };
+  const otherPerson = { kind: 'human' as const, name: 'bob' };
+  const agent = { kind: 'agent' as const, name: 'review-agent' };
+  const otherAgent = { kind: 'agent' as const, name: 'second-agent' };
+  const introRel = 'sections/introduction.tex';
+  const sentence =
+    'Collaborative academic writing in \\LaTeX{} requires reconciling direct prose authoring with deterministic source preservation';
+
+  function setUp() {
+    const dir = copyBasicPaper();
+    const intro = fs.readFileSync(path.join(dir, introRel), 'utf8');
+    const at = intro.indexOf(sentence);
+    const span = (words: string) => {
+      const from = intro.indexOf(words, at);
+      return { relPath: introRel, from, to: from + words.length };
+    };
+    const kindOf = (found: ReturnType<typeof detectOverlappingComments>) =>
+      found.map((c) => [c.kind, ...c.commentIds]);
+    return { dir, sentenceSpan: span(sentence), span, kindOf };
+  }
+
+  it("original: an agent's follow-up question inside the person's delete comment is related", () => {
+    const { dir, sentenceSpan, span, kindOf } = setUp();
+    const remove = createComment(dir, person, {
+      body: 'Delete this sentence.',
+      anchor: sentenceSpan,
+    });
+    const question = createComment(dir, agent, {
+      body: 'Should the citation after it go too?',
+      anchor: span('deterministic source preservation'),
+    });
+    const found = detectOverlappingComments([remove, question]);
+    expect(kindOf(found)).toEqual([['related_comments', remove.commentId, question.commentId]]);
+    expect(found[0]!.message).toContain(`${question.commentId} (agent)`);
+    expect(found[0]!.message).toContain(remove.commentId);
+    expect(found[0]!.message).not.toMatch(/contradict|conflict/i);
+  });
+
+  it('v1: an agent comment naming the person comment by ID is related, over a range that only overlaps it', () => {
+    const { dir, span, kindOf } = setUp();
+    const remove = createComment(dir, person, {
+      body: 'Delete this clause.',
+      anchor: span('requires reconciling direct prose authoring'),
+    });
+    const followUp = createComment(dir, agent, {
+      body: `About ${remove.commentId}: the next clause depends on it; delete both?`,
+      anchor: span('prose authoring with deterministic'),
+    });
+    const unnamed = createComment(dir, agent, {
+      body: 'Is the clause after this one still needed?',
+      anchor: span('authoring with deterministic source'),
+    });
+    expect(kindOf(detectOverlappingComments([remove, followUp]))).toEqual([
+      ['related_comments', remove.commentId, followUp.commentId],
+    ]);
+    // Only overlapping, and naming nothing: still read as a possible contradiction.
+    expect(kindOf(detectOverlappingComments([remove, unnamed]))).toEqual([
+      ['contradictory_comments', remove.commentId, unnamed.commentId],
+    ]);
+  });
+
+  it("v2: two people's comments with different text over the same words stay contradictory", () => {
+    const { dir, sentenceSpan, span, kindOf } = setUp();
+    const remove = createComment(dir, person, {
+      body: 'Delete this sentence.',
+      anchor: sentenceSpan,
+    });
+    const keep = createComment(dir, otherPerson, {
+      body: `Keep this, despite ${remove.commentId}.`,
+      anchor: span('deterministic source preservation'),
+    });
+    expect(kindOf(detectOverlappingComments([remove, keep]))).toEqual([
+      ['contradictory_comments', remove.commentId, keep.commentId],
+    ]);
+  });
+
+  it("v3: two agents' comments: inside or naming the other is related, a mere overlap stays contradictory", () => {
+    const { dir, sentenceSpan, span, kindOf } = setUp();
+    const wide = createComment(dir, agent, {
+      body: 'This sentence repeats the abstract.',
+      anchor: sentenceSpan,
+    });
+    const inside = createComment(dir, otherAgent, {
+      body: 'Which source does this name?',
+      anchor: span('deterministic source'),
+    });
+    const left = createComment(dir, otherAgent, {
+      body: 'Shorten the opening.',
+      anchor: { relPath: introRel, from: sentenceSpan.from, to: sentenceSpan.from + 20 },
+    });
+    const partial = createComment(dir, otherAgent, {
+      body: 'Name the paper here.',
+      anchor: { relPath: introRel, from: sentenceSpan.to - 5, to: sentenceSpan.to + 30 },
+    });
+    expect(kindOf(detectOverlappingComments([wide, inside]))).toEqual([
+      ['related_comments', wide.commentId, inside.commentId],
+    ]);
+    expect(kindOf(detectOverlappingComments([wide, left]))).toEqual([
+      ['related_comments', wide.commentId, left.commentId],
+    ]);
+    expect(kindOf(detectOverlappingComments([wide, partial]))).toEqual([
+      ['contradictory_comments', wide.commentId, partial.commentId],
+    ]);
+  });
+
+  it('v4: the same text saved twice stays a duplicate, whoever wrote it', () => {
+    const { dir, sentenceSpan, span, kindOf } = setUp();
+    const first = createComment(dir, person, {
+      body: 'Delete this sentence.',
+      anchor: sentenceSpan,
+    });
+    const again = createComment(dir, agent, {
+      body: 'delete this  sentence.',
+      anchor: span('reconciling direct prose'),
+    });
+    expect(kindOf(detectOverlappingComments([first, again]))).toEqual([
+      ['duplicate_comments', first.commentId, again.commentId],
+    ]);
+  });
+});

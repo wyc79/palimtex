@@ -723,6 +723,37 @@
         },
       );
 
+      scenario(
+        "D28 (sidebar): an agent's follow-up inside a person's comment is named related, not a conflict",
+        async () => {
+          const alert = () => document.querySelector('.ptx-sb-alert');
+          const related = {
+            kind: 'related_comments',
+            relPath: 'src/sections/findings.tex',
+            commentIds: ['C001', 'C010'],
+            revisionIds: [],
+            message: "Comment C010 (agent) is about C001: it sits inside C001's range",
+          };
+          await snapshot({ conflicts: [related] });
+          check(
+            alert().textContent === 'Attention: 1 related comment (C001 and C010)',
+            alert().textContent,
+          );
+          const contradictory = {
+            ...related,
+            kind: 'contradictory_comments',
+            commentIds: ['C001', 'C009'],
+            message: 'Overlapping comments C001 and C009',
+          };
+          await snapshot({ conflicts: [related, contradictory] });
+          check(
+            alert().textContent === 'Attention: 1 conflict(s) · 1 related comment (C001 and C010)',
+            alert().textContent,
+          );
+          await snapshot();
+        },
+      );
+
       const notes = [
         item('pdf-note-1', {
           surface: 'pdf_only',

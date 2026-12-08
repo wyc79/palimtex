@@ -1531,9 +1531,30 @@ function sameCommentText(a: string, b: string): boolean {
   return normal(a) === normal(b);
 }
 
+/** Whether `body` names the comment ID `id` as a whole word (`C001`, not `C0012`). */
+function namesComment(body: string, id: string): boolean {
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![A-Za-z0-9-])${escaped}(?![A-Za-z0-9-])`).test(body);
+}
+
+/**
+ * Why agent comment `follow` is about comment `about` (anyone's): it sits inside its range, or
+ * names its ID. A follow-up question, not a conflicting request. People's comments are never
+ * related this way: two people over the same words may disagree.
+ */
+function relatedBecause(follow: Comment, about: Comment): string | undefined {
+  if (follow.author.kind !== 'agent') return undefined;
+  if (namesComment(follow.body, about.commentId)) return `it names ${about.commentId}`;
+  const f = follow.anchor.current;
+  const a = about.anchor.current;
+  if (f.from! >= a.from! && f.to! <= a.to!) return `it sits inside ${about.commentId}'s range`;
+  return undefined;
+}
+
 /**
  * Pairs of open comments on overlapping text: `duplicate_comments` when their texts are the same
- * (see `sameCommentText`), else `contradictory_comments`.
+ * (see `sameCommentText`); `related_comments` when one is an agent's comment about the other
+ * (`relatedBecause`, KF D28); else `contradictory_comments`.
  */
 export function detectOverlappingComments(comments: Comment[]): BatchConflict[] {
   const active = comments.filter(
@@ -1560,14 +1581,23 @@ export function detectOverlappingComments(comments: Comment[]): BatchConflict[] 
         rangesOverlap(ac.from, ac.to, bc.from, bc.to)
       ) {
         const duplicate = sameCommentText(a.body, b.body);
+        const bAboutA = duplicate ? undefined : relatedBecause(b, a);
+        const aAboutB = duplicate || bAboutA ? undefined : relatedBecause(a, b);
+        const [follow, about, why] = bAboutA ? [b, a, bAboutA] : [a, b, aAboutB];
         conflicts.push({
-          kind: duplicate ? 'duplicate_comments' : 'contradictory_comments',
+          kind: duplicate
+            ? 'duplicate_comments'
+            : why
+              ? 'related_comments'
+              : 'contradictory_comments',
           relPath: ac.relPath,
           revisionIds: [...new Set([...a.linkedRevisionIds, ...b.linkedRevisionIds])],
           commentIds: [a.commentId, b.commentId],
           message: duplicate
             ? `Comments ${a.commentId} and ${b.commentId} on ${ac.relPath} have the same text over overlapping ranges: the same comment saved twice, one answer covers both`
-            : `Overlapping comments ${a.commentId} and ${b.commentId} on ${ac.relPath}`,
+            : why
+              ? `Comment ${follow.commentId} (agent) on ${ac.relPath} is about ${about.commentId}: ${why}. A follow-up, answered with it`
+              : `Overlapping comments ${a.commentId} and ${b.commentId} on ${ac.relPath}`,
         });
       }
     }

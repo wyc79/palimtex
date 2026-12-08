@@ -932,10 +932,16 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
   if (multi) findings.push(...checkSupplementReferences(results, roots));
 
   // 6. Active conflicts, invisible characters & unsaved buffers (warnings)
+  // An agent's follow-up on a comment is named, not warned about (KF D28).
   for (const conflict of detectOverlappingComments([...state.comments.values()])) {
+    const related = conflict.kind === 'related_comments';
     findings.push({
-      severity: 'warning',
-      code: conflict.kind === 'duplicate_comments' ? 'DUPLICATE_COMMENTS' : 'OVERLAPPING_COMMENTS',
+      severity: related ? 'info' : 'warning',
+      code: related
+        ? 'RELATED_COMMENTS'
+        : conflict.kind === 'duplicate_comments'
+          ? 'DUPLICATE_COMMENTS'
+          : 'OVERLAPPING_COMMENTS',
       relPath: conflict.relPath,
       message: conflict.message,
       details: { commentIds: conflict.commentIds },

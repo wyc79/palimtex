@@ -12,7 +12,7 @@ Before completing any `palimtex-review` workflow:
    - `MISSING_CITE_KEY`: `\cite{...}` referencing keys absent from `.bib`
    - `BROKEN_REF`: `\ref{...}` / `\eqref{...}` / `\cref{...}` missing matching `\label{...}`
    - `MISSING_ASSET`: `\includegraphics{...}` not backed by project files or staged assets
-   - `CONFLICTING_REVISIONS` / `OVERLAPPING_COMMENTS` / `DUPLICATE_COMMENTS` / `UNSAVED_BUFFERS`
+   - `CONFLICTING_REVISIONS` / `OVERLAPPING_COMMENTS` / `DUPLICATE_COMMENTS` / `UNSAVED_BUFFERS` (`RELATED_COMMENTS`, an agent's follow-up on a comment, is an info finding: no action needed)
    - `INVISIBLE_CHARACTERS`: a pending suggestion adds a no-break, zero-width or other invisible character (`details.excerpt` shows it as `⟨U+00A0⟩`); propose your text again with ordinary spaces unless it is wanted
 2. **Before proposing, check the draft:** `palimtex revisions propose --file <proposal.json> --dry-run --compile` runs every check and compiles the draft in a scratch folder without recording anything (`verify.summary.shadowCompile.latexErrors` names the first LaTeX errors).
 3. **Shadow compilation check (recommended when structural/math/figure edits were proposed):**

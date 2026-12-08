@@ -10,7 +10,7 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
 - **Project & Round Inspection:**
   - `palimtex status` (includes `roots`; `counts.revisionsConflicting` counts suggestions that no longer fit their files; `counts.todosOpen` and `counts.todosDone` count to-dos)
     - `activeRounds`: every active round, oldest first, with `roundId`, `name` (absent when unnamed), `startedAt`, `comments`, `batches` and `revisions` (how many it holds) and `current` (true for `activeRoundId`).
-    - `conflicts.overlappingComments`: pairs of open comments on overlapping text. `kind` is `duplicate_comments` when their texts are the same apart from spacing and case (one comment saved twice: answer once, naming both `commentIds`), else `contradictory_comments`.
+    - `conflicts.overlappingComments`: pairs of open comments on overlapping text. `kind` is `duplicate_comments` when their texts are the same apart from spacing and case (one comment saved twice: answer once, naming both `commentIds`); `related_comments` when one is an agent's comment inside the other's range or naming its ID (a follow-up, not a conflict; two people's comments never are); else `contradictory_comments`.
     - `revisionWarnings`: invisible characters pending suggestions would add (see below).
   - `palimtex roots list` / `palimtex roots set --main <tex> [--main <tex>]... [--supplement <tex>]...` / `palimtex roots history <tex> archive|latest-only` (see [multi-document.md](multi-document.md))
   - `palimtex init --root <tex> [--root <tex>]... [--supplement <tex>]... [--latest-only <tex>]...` (several `--root` for independent documents; without `--root`, a single document in a subfolder is found, and several are listed with suggestions)
@@ -121,5 +121,5 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
   - `palimtex session discard <sessionId>`
 - **Verification & Shadow Render:**
   - `palimtex verify --batch <batchId> [--compile] [--root <tex>]` (default: every root document; findings carry `details.rootTex`)
-    - Warnings include `DUPLICATE_COMMENTS` (the same comment saved twice), `OVERLAPPING_COMMENTS` (overlapping comments with different texts), `CONFLICTING_REVISIONS` and `INVISIBLE_CHARACTERS`. A failed compile gives `SHADOW_COMPILE_FAILED` with `details.latexErrors`.
+    - Warnings include `DUPLICATE_COMMENTS` (the same comment saved twice), `OVERLAPPING_COMMENTS` (overlapping comments with different texts, not related), `CONFLICTING_REVISIONS` and `INVISIBLE_CHARACTERS`. An agent's follow-up on a comment is `RELATED_COMMENTS`, an info finding, not a warning. A failed compile gives `SHADOW_COMPILE_FAILED` with `details.latexErrors`.
   - `palimtex render --mode proposed [--root <tex>] [--no-archive]` (`--no-archive` keeps only the latest PDF for this render)

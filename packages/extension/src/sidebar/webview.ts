@@ -1066,9 +1066,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     };
 
     const alerts: string[] = [];
-    // The same comment saved twice is a duplicate to tidy up, not a conflict (KF D13).
+    // The same comment saved twice is a duplicate to tidy up, not a conflict (KF D13); an
+    // agent's follow-up on a comment is related to it, not a conflict either (KF D28).
     const duplicates = snapshot.conflicts.filter((c) => c.kind === 'duplicate_comments');
-    const conflictCount = snapshot.conflicts.length - duplicates.length;
+    const related = snapshot.conflicts.filter((c) => c.kind === 'related_comments');
+    const conflictCount = snapshot.conflicts.length - duplicates.length - related.length;
     if (conflictCount > 0) {
       alerts.push(`${conflictCount} conflict(s)`);
     }
@@ -1077,6 +1079,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       alerts.push(
         `${duplicates.length} duplicate comment${duplicates.length === 1 ? '' : 's'} (${pairs})`,
       );
+    }
+    if (related.length > 0) {
+      const pairs = related.map((c) => c.commentIds.join(' and ')).join(', ');
+      alerts.push(`${related.length} related comment${related.length === 1 ? '' : 's'} (${pairs})`);
     }
     if (snapshot.unsavedDirtyPaths.length > 0) {
       alerts.push(`${snapshot.unsavedDirtyPaths.length} unsaved buffer(s)`);

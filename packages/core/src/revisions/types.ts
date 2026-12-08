@@ -145,13 +145,16 @@ export interface SessionRecord {
 
 /**
  * `duplicate_comments`: overlapping comments with the same text (whitespace and case aside), such
- * as one saved twice; `contradictory_comments`: overlapping comments whose texts differ.
+ * as one saved twice; `related_comments`: an agent's comment about another one (inside its range,
+ * or naming its ID), a follow-up rather than a conflict; `contradictory_comments`: other
+ * overlapping comments whose texts differ.
  */
 export type BatchConflictKind =
   | 'internal_op_overlap'
   | 'pending_op_overlap'
   | 'contradictory_comments'
   | 'duplicate_comments'
+  | 'related_comments'
   | 'unsaved_buffer';
 
 export interface BatchConflict {

@@ -2013,3 +2013,81 @@ describe('KF-D13 "a review agent\'s mock pass over the open comments: what it fo
     });
   });
 });
+
+describe('KF-D28 "an agent\'s follow-up question inside the person\'s delete comment was reported as contradictory_comments"', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const SENTENCE = 'The second layout shortened the slowest station (Supplementary Figure S1).';
+  type Overlap = { kind: string; commentIds: string[]; message: string };
+
+  function comment(dir: string, quote: string, body: string, ...who: string[]): string {
+    return data<{ commentId: string }>(
+      cli(dir, 'comments', 'add', '--file', FINDINGS, '--quote', quote, '--body', body, ...who),
+    ).commentId;
+  }
+  const agent = (name = 'review-agent') => ['--author', name, '--actor-kind', 'agent'];
+  const overlaps = (dir: string) =>
+    data<{ conflicts: { overlappingComments: Overlap[] } }>(cli(dir, 'status')).conflicts
+      .overlappingComments;
+  const pairs = (dir: string) => overlaps(dir).map((c) => [c.kind, ...c.commentIds]);
+
+  it('original: the agent question inside the person\'s "delete" comment is related in status and verify', () => {
+    const dir = project({ init: true });
+    const remove = comment(dir, SENTENCE, 'Delete this sentence.', '--author', 'author');
+    const question = comment(
+      dir,
+      'the slowest station',
+      'Which station was slowest before the change?',
+      ...agent(),
+    );
+    const [found] = overlaps(dir);
+    expect(found).toMatchObject({ kind: 'related_comments', commentIds: [remove, question] });
+    expect(found!.message).toContain(`${question} (agent)`);
+    const verify = data<{ findings: Array<Finding & { severity: string }> }>(cli(dir, 'verify'));
+    expect(verify.findings.filter((f) => f.code === 'RELATED_COMMENTS')).toEqual([
+      expect.objectContaining({ severity: 'info', details: { commentIds: [remove, question] } }),
+    ]);
+    expect(codes(verify.findings)).not.toContain('OVERLAPPING_COMMENTS');
+  });
+
+  it('v1: an agent comment naming the person comment by ID, over a range that only overlaps it, is related', () => {
+    const dir = project({ init: true });
+    const remove = comment(dir, SENTENCE, 'Delete this sentence.', '--author', 'author');
+    const followUp = comment(
+      dir,
+      'Figure S1).\nError rates by shift',
+      `About ${remove}: the next sentence cites the same supplement; delete it too?`,
+      ...agent(),
+    );
+    expect(pairs(dir)).toEqual([['related_comments', remove, followUp]]);
+  });
+
+  it("v2: two people's comments with different text over the same words stay contradictory", () => {
+    const dir = project({ init: true });
+    const remove = comment(dir, SENTENCE, 'Delete this sentence.', '--author', 'author');
+    const keep = comment(dir, 'the slowest station', 'Keep this part.', '--author', 'colleague');
+    expect(pairs(dir)).toEqual([['contradictory_comments', remove, keep]]);
+  });
+
+  it("v3: two agents' comments: one inside the other is related, a partial overlap stays contradictory", () => {
+    const dir = project({ init: true });
+    const wide = comment(dir, SENTENCE, 'This repeats the introduction.', ...agent());
+    const inside = comment(dir, 'slowest station', 'Which station?', ...agent('second-agent'));
+    const partial = comment(
+      dir,
+      'Figure S1).\nError rates',
+      'Merge these two sentences.',
+      ...agent('second-agent'),
+    );
+    expect(pairs(dir)).toEqual([
+      ['related_comments', wide, inside],
+      ['contradictory_comments', wide, partial],
+    ]);
+  });
+
+  it('v4: the same text saved twice stays a duplicate, even when an agent saved it', () => {
+    const dir = project({ init: true });
+    const first = comment(dir, SENTENCE, 'Delete this sentence.', '--author', 'author');
+    const again = comment(dir, 'the slowest station', 'delete this  sentence.', ...agent());
+    expect(pairs(dir)).toEqual([['duplicate_comments', first, again]]);
+  });
+});

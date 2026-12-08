@@ -452,12 +452,13 @@ export function buildSidebarSnapshot(
     ...detectRevisionConflicts(allRevs),
   ];
   // The cards Document View's rail drew: suggestions linked by group or dependency share one.
-  // A suggestion answering the same comment saved twice does not conflict (KF D13).
+  // A suggestion answering the same comment saved twice (KF D13), or a comment an agent's
+  // follow-up is about (KF D28), does not conflict.
   const cardOf = new Map(
     buildRevisionCards(
       allRevs,
       [...state.batches.values()],
-      conflicts.filter((c) => c.kind !== 'duplicate_comments'),
+      conflicts.filter((c) => c.kind !== 'duplicate_comments' && c.kind !== 'related_comments'),
     ).flatMap((card) => card.revisionIds.map((id) => [id, card] as const)),
   );
 
