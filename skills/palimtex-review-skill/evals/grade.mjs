@@ -302,6 +302,27 @@ export function gradeEvalRun(evalCase, observation) {
     });
   }
 
+  if (exp.requiresPageCheck) {
+    // The result looked at as PDF View shows it: a Proposed or Redline build (of the batch, or
+    // every pending suggestion), or a dry run's --render; verify --compile alone does not count.
+    const calls = (commandLog ?? []).filter((entry) => entry.exitCode === 0).map((e) => e.argv);
+    const modeOf = (argv) => argv[argv.indexOf('--mode') + 1];
+    const isRender = (argv) =>
+      argv.includes('render') &&
+      argv.includes('--mode') &&
+      ['proposed', 'redline'].includes(modeOf(argv));
+    const isDraftRender = (argv) =>
+      argv.includes('revisions') && argv.includes('--dry-run') && argv.includes('--render');
+    const seen = calls.find((argv) => isRender(argv) || isDraftRender(argv));
+    checks.push({
+      name: 'pages_checked',
+      passed: Boolean(seen),
+      detail: seen
+        ? `Pages built with: ${seen.join(' ')}`
+        : 'No render --mode proposed|redline or --dry-run --render call',
+    });
+  }
+
   if (exp.requiresAnsweredWithoutChange) {
     // "No change needed": an agent reply with the evidence, no suggestion, left open for the person.
     const ids = exp.expectedAnsweredCommentIds ?? [];
