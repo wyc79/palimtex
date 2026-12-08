@@ -106,6 +106,8 @@ export interface PublishPdfBuildInput {
   engineSource?: string;
   command?: string[];
   engineRetry?: PdfBuildRecord['engineRetry'];
+  /** Its pages, as TeX reported them (KF D34). */
+  pageCount?: number;
 }
 
 export interface PdfBuildPointer {
@@ -657,6 +659,7 @@ export function publishPdfBuild(
         ...(input.engineSource ? { engineSource: input.engineSource } : {}),
         ...(input.command ? { command: [...input.command] } : {}),
         ...(input.engineRetry ? { engineRetry: { ...input.engineRetry } } : {}),
+        ...(input.pageCount ? { pageCount: input.pageCount } : {}),
       };
       writeJournal(absRoot, {
         schemaVersion: ARCHIVE_SCHEMA_VERSION,

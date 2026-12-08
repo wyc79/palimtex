@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as zlib from 'node:zlib';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import {
   MAX_LINE_HEIGHT_PT,
@@ -28,6 +29,7 @@ import {
   initProject,
   listPdfBuilds,
   makeOp,
+  pageCountFromSynctex,
   mapSynctexInputToProjectRelPath,
   normalizePdfSelectionText,
   orderColumnAwareItems,
@@ -174,6 +176,41 @@ describe('PDF text normalization, lineno filtering, and SyncTeX parsing (T3.2/T3
     const raw = ['-pdf', '-shell-escape', '-synctex=1', '--enable-write18', 'main.tex'];
     expect(sanitizeLatexArgs(raw, false)).toEqual(['-pdf', '-synctex=1', 'main.tex']);
     expect(sanitizeLatexArgs(raw, true)).toEqual(raw);
+  });
+});
+
+describe('pageCountFromSynctex (KF D34)', () => {
+  const sheet = [
+    'SyncTeX Version:1',
+    'Input:1:./main.tex',
+    'Content:',
+    '{1',
+    '[1,10:4736286,1:0,0,0',
+    '}1',
+    '{2',
+    '}2',
+    '{3',
+    '[1,40:4736286,1:0,0,0',
+    '}3',
+    'Postamble:',
+    'Count:12',
+  ].join('\n');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptx-synctex-pages-'));
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('counts the pages of a plain or gzipped SyncTeX file by its page-start lines', () => {
+    fs.writeFileSync(path.join(dir, 'main.synctex'), sheet);
+    fs.writeFileSync(path.join(dir, 'main.synctex.gz'), zlib.gzipSync(sheet));
+    expect(pageCountFromSynctex(path.join(dir, 'main.synctex'))).toBe(3);
+    expect(pageCountFromSynctex(path.join(dir, 'main.synctex.gz'))).toBe(3);
+  });
+
+  it('is undefined for a missing, unreadable or empty file', () => {
+    expect(pageCountFromSynctex(path.join(dir, 'missing.synctex.gz'))).toBeUndefined();
+    fs.writeFileSync(path.join(dir, 'broken.synctex.gz'), 'not gzip');
+    expect(pageCountFromSynctex(path.join(dir, 'broken.synctex.gz'))).toBeUndefined();
+    fs.writeFileSync(path.join(dir, 'empty.synctex'), 'SyncTeX Version:1\nContent:\n');
+    expect(pageCountFromSynctex(path.join(dir, 'empty.synctex'))).toBeUndefined();
   });
 });
 

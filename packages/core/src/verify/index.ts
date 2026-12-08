@@ -25,7 +25,7 @@ import {
   groupRevisionsByCompileFile,
   hasPendingRedlineChanges,
 } from '../pdf/proposed-changes.js';
-import type { RedlineAgainst } from '../pdf/builds.js';
+import { type RedlineAgainst, pdfBuildStreamKey } from '../pdf/builds.js';
 import {
   projectRenderDir,
   pruneStaleRedlineCopies,
@@ -53,7 +53,7 @@ import {
   removeBuildJobDirAsync,
 } from '../project/scratch.js';
 import { findBalanced, findIncludeGraphics, parseBibtexEntries } from '../latex/commands.js';
-import { buildTexProcessEnv } from '../pdf/synctex.js';
+import { buildTexProcessEnv, pageCountFromSynctex } from '../pdf/synctex.js';
 import {
   type Revision,
   ReviewError,
@@ -91,7 +91,7 @@ import {
   latexmkEngineFlag,
   resolveLatexEngine,
 } from './engine.js';
-import { firstLatexErrors } from './latex-runner.js';
+import { firstLatexErrors, pageCountFromTexOutput } from './latex-runner.js';
 import {
   bibliographyPasses,
   gitAgainstCommands,
@@ -108,7 +108,7 @@ import {
   listShadowTree,
   listShadowTreeSync,
 } from './shadow-tree.js';
-import { toPosix } from '../util/paths.js';
+import { fromProjectRel, toPosix } from '../util/paths.js';
 
 export {
   buildCompilerInvocation,
@@ -176,6 +176,35 @@ export interface ShadowCompileResult {
   engineReason?: string;
   command?: string[];
   engineRetry?: EngineRetry;
+  /** How many pages the compiled draft has (when TeX reported them). */
+  pageCount?: number;
+  /** The document's latest Original PDF, to compare the draft's length with. */
+  previousBuild?: PreviousBuildPages;
+}
+
+export interface PreviousBuildPages {
+  buildId: string;
+  buildType: 'canonical';
+  /** Recorded with the build, or read from its kept SyncTeX file; absent when neither has it. */
+  pageCount?: number;
+}
+
+/** The latest Original PDF of `rootTex` and its page count, if the document has one. */
+function previousCanonicalBuild(
+  absRoot: string,
+  rootTex: string,
+  state: ProjectedState,
+): PreviousBuildPages | undefined {
+  const buildId = state.pdfBuildStreams.get(
+    pdfBuildStreamKey(toPosix(rootTex), 'canonical'),
+  )?.latestBuildId;
+  const build = buildId ? state.pdfBuilds.get(buildId) : undefined;
+  if (!build) return undefined;
+  const synctexRelPath = build.artifacts.synctexRelPath;
+  const pageCount =
+    build.pageCount ??
+    (synctexRelPath ? pageCountFromSynctex(fromProjectRel(absRoot, synctexRelPath)) : undefined);
+  return { buildId: build.buildId, buildType: 'canonical', ...(pageCount ? { pageCount } : {}) };
 }
 
 export interface VerifyReport {
@@ -301,6 +330,8 @@ export interface RenderPdfResult extends Partial<BuildEngineReport> {
   pdfPath?: string;
   synctexPath?: string;
   pdfBuildHash?: string;
+  /** How many pages the PDF has, as TeX reported them. */
+  pageCount?: number;
   buildId?: string;
   sourceSnapshotId?: string;
   sourceStateHash?: string;
@@ -932,6 +963,8 @@ function verifyRootDocument(
       const ok = exitCode === 0;
       const stderrTail = res.output ? res.output.slice(-500) : undefined;
       const latexErrors = ok ? [] : firstLatexErrors(res.output ?? '');
+      const pageCount = ok ? compiledPageCount(res.output, shadowDir, targetTex) : undefined;
+      const previousBuild = previousCanonicalBuild(absRoot, rootTex, state);
       shadowCompile = {
         ran: true,
         ok,
@@ -944,6 +977,8 @@ function verifyRootDocument(
         engineReason: choice.reason,
         command: compiled.command,
         ...(compiled.engineRetry ? { engineRetry: compiled.engineRetry } : {}),
+        ...(pageCount ? { pageCount } : {}),
+        ...(previousBuild ? { previousBuild } : {}),
       };
       if (compiled.engineRetry) {
         findings.push({
@@ -977,6 +1012,25 @@ function verifyRootDocument(
     virtualText,
     ...(shadowCompile ? { shadowCompile } : {}),
   };
+}
+
+/**
+ * The page count TeX reported for a finished compile in `compileDir`: from its own output, else
+ * from the root document's log.
+ */
+function compiledPageCount(
+  output: string | undefined,
+  compileDir: string,
+  targetTex: string,
+): number | undefined {
+  const fromOutput = output ? pageCountFromTexOutput(output) : undefined;
+  if (fromOutput) return fromOutput;
+  const log = path.join(compileDir, targetTex.replace(/\.tex$/i, '') + '.log');
+  try {
+    return pageCountFromTexOutput(fs.readFileSync(log, 'latin1'));
+  } catch {
+    return undefined;
+  }
 }
 
 function engineFieldsOf(compile: ShadowCompileResult): Partial<ShadowCompileResult> {
@@ -2365,6 +2419,7 @@ function finalizeRenderResult(
       if (hasSynctex) fs.copyFileSync(job.compiledSynctexPath, job.finalSynctexPath);
     }
     const pdfBuildHash = sha256(fs.readFileSync(job.compiledPdfPath));
+    const pageCount = compiledPageCount(combinedOutput, job.shadowDir, `${job.baseName}.tex`);
     const hasWarnings =
       exitCode !== 0 ||
       Boolean(job.preflightWarning) ||
@@ -2440,6 +2495,7 @@ function finalizeRenderResult(
           engineSource: engineFields.engineSource,
           command: engineFields.command,
           ...(engineFields.engineRetry ? { engineRetry: engineFields.engineRetry } : {}),
+          ...(pageCount ? { pageCount } : {}),
         });
         archiveRecord = {
           buildId: published.buildId,
@@ -2548,6 +2604,7 @@ function finalizeRenderResult(
       ...(pdfPath ? { pdfPath } : {}),
       ...(synctexPath ? { synctexPath } : {}),
       pdfBuildHash,
+      ...(pageCount ? { pageCount } : {}),
       ...(archiveRecord ?? {}),
       exitCode: archiveFailure ? 1 : exitCode,
       durationMs,

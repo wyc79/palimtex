@@ -456,6 +456,7 @@ export {
   type RenderPdfOptions,
   type RenderPdfResult,
   type RenderProgress,
+  type PreviousBuildPages,
   type ShadowCompileResult,
   type VerificationFinding,
   type VerificationSeverity,
@@ -479,6 +480,7 @@ export {
 } from './verify/engine.js';
 export {
   firstLatexErrors,
+  pageCountFromTexOutput,
   runLatexCompile,
   runLatexCompileSync,
   type DirectLatexCommandSpec,
@@ -587,6 +589,7 @@ export {
   parseExternalPdfAnnotations,
   parsePdfDate,
   parseSynctexEditOutput,
+  pageCountFromSynctex,
   parseSynctexViewOutput,
   planPdfArchiveCleanup,
   pdfBuildStreamKey,

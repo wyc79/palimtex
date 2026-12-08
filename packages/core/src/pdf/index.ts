@@ -101,6 +101,7 @@ export {
   buildTexProcessEnv,
   mapSynctexInputToProjectRelPath,
   offsetToOneBasedLineCol,
+  pageCountFromSynctex,
   parseSynctexEditOutput,
   parseSynctexViewOutput,
   resolveSourceOffsetsToPdfBoxes,

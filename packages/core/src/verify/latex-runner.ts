@@ -94,6 +94,19 @@ export function firstLatexErrors(output: string, max = 3): string[] {
   return errors;
 }
 
+/**
+ * The pages of the PDF a compile wrote, from TeX's last `Output written on <file> (<n> pages`
+ * line (latexmk echoes each pass: the last one is the PDF left behind; a line TeX wrapped is
+ * joined first). Undefined when the output has none (KF D34).
+ */
+export function pageCountFromTexOutput(output: string): number | undefined {
+  const at = output.lastIndexOf('Output written on');
+  if (at < 0) return undefined;
+  const sentence = output.slice(at, at + 400).replace(/\r?\n/g, '');
+  const match = /\((\d+) pages?\b/.exec(sentence);
+  return match ? Number(match[1]) : undefined;
+}
+
 export function runLatexCompileSync(options: LatexCompileOptions): LatexCompileResult {
   const primary = runCommand(options.cwd, options.primary, options.env);
   const pdfPath = path.join(options.cwd, `${options.baseName}.pdf`);
