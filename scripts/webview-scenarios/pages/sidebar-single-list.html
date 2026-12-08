@@ -558,6 +558,94 @@
       );
 
       scenario(
+        'D27 v8: an ambiguous card lists the passages its quote matches, and Choose sends that one once',
+        async () => {
+          await resetView();
+          clearPosted();
+          const ambiguous = item('C110', {
+            surface: 'pdf_only',
+            anchorStatus: 'ambiguous',
+            confidence: 0,
+            candidateCount: 2,
+            anchorLabel: 'Ambiguous (2+ matches)',
+            page: 1,
+            quote: 'Lantern Harbor Survey',
+            origin: 'Main · p.1',
+            anchorCandidates: [
+              {
+                candidate: 1,
+                relPath: MAIN,
+                line: 9,
+                from: 300,
+                to: 330,
+                context: '{\\Huge Lantern\\\\[2pt]Harbor Survey\\par}',
+              },
+              {
+                candidate: 2,
+                relPath: MAIN,
+                line: 10,
+                from: 340,
+                to: 361,
+                context: 'The Lantern Harbor Survey counts boats.',
+              },
+            ],
+          });
+          await snapshot({ openComments: [ambiguous] });
+          const list = cardOf('C110')?.querySelector('.ptx-sb-candidates');
+          check(list, 'no list of the matching passages');
+          check(/2 places match/.test(list.textContent), list.textContent);
+          const rows = [...list.querySelectorAll('.ptx-sb-candidate')];
+          check(rows.length === 2, `${rows.length} rows`);
+          check(rows[0].textContent.includes(`${MAIN} · line 9`), rows[0].textContent);
+          check(
+            rows[1].textContent.includes('The Lantern Harbor Survey counts boats.'),
+            rows[1].textContent,
+          );
+          button(rows[1], 'Choose').click();
+          await wait(20);
+          const sent = posted('comment.chooseAnchor');
+          check(
+            sent.length === 1 &&
+              sent[0].commentId === 'C110' &&
+              sent[0].candidate === 2 &&
+              sent[0].relPath === MAIN &&
+              sent[0].from === 340 &&
+              typeof sent[0].requestId === 'string',
+            JSON.stringify(sent),
+          );
+          check(posted('comment.locate').length === 0, 'choosing also located the card');
+          // Clicked again while the host is busy: nothing more is sent.
+          for (const row of cardOf('C110').querySelectorAll('.ptx-sb-candidate')) {
+            button(row, 'Choose').click();
+          }
+          await wait(20);
+          check(posted('comment.chooseAnchor').length === 1, 'sent again while waiting');
+          await send({ type: 'sidebar.done', requestId: sent[0].requestId });
+          // The host anchored it: the badge says so and the list is gone.
+          await snapshot({
+            openComments: [
+              {
+                ...ambiguous,
+                surface: 'pdf',
+                anchorStatus: 'valid',
+                confidence: 1,
+                candidateCount: undefined,
+                anchorLabel: 'Anchored',
+                anchorCandidates: undefined,
+                relPath: MAIN,
+                from: 340,
+                to: 361,
+              },
+            ],
+          });
+          const badge = cardOf('C110')?.querySelector('.ptx-sb-anchor');
+          check(badge?.textContent === 'Anchored', badge?.textContent);
+          check(!cardOf('C110').querySelector('.ptx-sb-candidates'), 'the list stayed');
+          await snapshot();
+        },
+      );
+
+      scenario(
         'D6 v10: with a document chosen, its suggestions are listed and Accept all / Reject all cover only them',
         async () => {
           await resetView();

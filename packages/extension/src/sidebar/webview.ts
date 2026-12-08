@@ -296,6 +296,57 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   }
 
   /**
+   * The passages an undecided comment's quote matches (KF D27): each with its file, line and
+   * the words around it, and Choose, which anchors the comment there (sent once until the host
+   * answers).
+   */
+  function renderAnchorCandidates(
+    c: SidebarCommentItem,
+    candidates: NonNullable<SidebarCommentItem['anchorCandidates']>,
+  ): HTMLElement {
+    const box = document.createElement('div');
+    box.className = 'ptx-sb-candidates';
+    const intro = document.createElement('div');
+    intro.className = 'ptx-sb-candidates-intro';
+    intro.textContent = `${candidates.length} places match its text. Choose the one it is on:`;
+    box.appendChild(intro);
+    const chooseKey = `anchor:${c.commentId}`;
+    const buttons: HTMLButtonElement[] = [];
+    for (const candidate of candidates) {
+      const row = document.createElement('div');
+      row.className = 'ptx-sb-candidate';
+      const text = document.createElement('div');
+      text.className = 'ptx-sb-candidate-text';
+      const where = document.createElement('div');
+      where.className = 'ptx-sb-candidate-where';
+      where.textContent = `${candidate.relPath} · line ${candidate.line}`;
+      const context = document.createElement('div');
+      context.className = 'ptx-sb-candidate-context';
+      context.textContent = candidate.context;
+      text.append(where, context);
+      const choose = document.createElement('button');
+      choose.textContent = 'Choose';
+      choose.title = `Anchor ${c.commentId} at ${candidate.relPath}, line ${candidate.line}`;
+      choose.disabled = waiting.has(chooseKey);
+      choose.addEventListener('click', () => {
+        for (const button of buttons) button.disabled = true;
+        requestOnce(chooseKey, (requestId) => ({
+          type: 'comment.chooseAnchor',
+          commentId: c.commentId,
+          candidate: candidate.candidate,
+          relPath: candidate.relPath,
+          from: candidate.from,
+          requestId,
+        }));
+      });
+      buttons.push(choose);
+      row.append(text, choose);
+      box.appendChild(row);
+    }
+    return box;
+  }
+
+  /**
    * A comment, to-do or highlight card. `pdfNote`: a note stored in the reader-mode PDF on
    * screen, whose actions go to that PDF and which has no source to show.
    */
@@ -372,6 +423,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       q.className = 'ptx-sb-quote';
       q.textContent = `${c.quote ? '' : 'near '}"${text.slice(0, 110)}${text.length > 110 ? '...' : ''}"`;
       card.appendChild(q);
+    }
+    if (!pdfNote && !isHistory && c.anchorCandidates && c.anchorCandidates.length > 0) {
+      card.appendChild(renderAnchorCandidates(c, c.anchorCandidates));
     }
 
     const editing = openEditor?.card === key ? openEditor : null;

@@ -11,8 +11,11 @@ import { fileURLToPath } from 'node:url';
 import * as vscode from 'vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  type Comment,
   type PdfBuildRecord,
   type RenderPdfResult,
+  anchorPdfSelectionToSource,
+  anchorSpan,
   captureSourceSnapshot,
   createComment,
   initProject,
@@ -1650,4 +1653,178 @@ describe('KF-D8 "the entire performance now is pretty slow … I click save comm
       expect.stringMatching(/^slow: Document View comment\.create \d+\.\d s$/),
     ]);
   }, 30000);
+});
+
+describe('KF-D27 "when it\'s still ambiguous, let the user choose between the candidates" (the review sidebar)', () => {
+  type Panel = (typeof vscodeState.panels)[number];
+  type Posted = { type: string; [key: string]: unknown };
+  const all = (panel: Panel, type: string) =>
+    (panel.posted as unknown as Posted[]).filter((msg) => msg.type === type);
+  const lastSnapshot = (sidebar: Panel) =>
+    (all(sidebar, 'sidebar.snapshot').at(-1) as unknown as { snapshot: SidebarSnapshot }).snapshot;
+
+  /** A PDF comment on a title whose words are in the source twice, made as PDF View makes it. */
+  function ambiguousComment(dir: string): string {
+    const article = path.join(dir, MAIN);
+    fs.writeFileSync(
+      article,
+      fs
+        .readFileSync(article, 'utf8')
+        .replace(
+          '\\maketitle\n',
+          '\\maketitle\n{\\Huge Lantern\\\\[2pt]Harbor Survey\\par}\nThe Lantern Harbor Survey counts boats.\n',
+        ),
+    );
+    const { anchor } = anchorPdfSelectionToSource({
+      projectRoot: dir,
+      page: 1,
+      rects: [
+        { x: 200, y: 120, w: 160, h: 30 },
+        { x: 180, y: 152, w: 200, h: 30 },
+      ],
+      selectedText: 'Lantern\nHarbor Survey',
+      document: MAIN,
+    });
+    expect(anchor.current).toMatchObject({ status: 'ambiguous', candidateCount: 2 });
+    return createComment(dir, HUMAN, {
+      body: 'Make the title one line.',
+      anchor: { kind: 'prebuilt', anchor: { ...anchor, anchorId: 'ANC-PENDING' } },
+    }).commentId;
+  }
+
+  /** The extension activated on the project, with Document View on the main text and the sidebar. */
+  async function openViews(dir: string): Promise<{ doc: Panel; sidebar: Panel }> {
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const context = {
+      extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
+      subscriptions: [] as Array<{ dispose(): unknown }>,
+    };
+    activate(context as unknown as vscode.ExtensionContext);
+    contexts.push(context);
+    const create = (
+      vscode.window as unknown as { createWebviewPanel: (...a: unknown[]) => unknown }
+    ).createWebviewPanel;
+    const file = path.join(dir, MAIN);
+    create('palimtex.documentView', 'article.tex', {}, {});
+    const doc = vscodeState.panels.at(-1)!;
+    await (
+      vscodeState.customEditors.get('palimtex.documentView') as vscode.CustomTextEditorProvider
+    ).resolveCustomTextEditor(
+      {
+        uri: vscode.Uri.file(file),
+        fileName: file,
+        isDirty: false,
+        getText: () => fs.readFileSync(file, 'utf8'),
+        save: async () => true,
+      } as never,
+      doc.panel as never,
+      {} as never,
+    );
+    await doc.send({ type: 'ready' } as never);
+    create('palimtex.reviewSidebar', 'Review', {}, {});
+    const sidebar = vscodeState.panels.at(-1)!;
+    (
+      vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
+    ).resolveWebviewView({
+      webview: (sidebar.panel as { webview: unknown }).webview,
+      visible: true,
+      show() {},
+      onDidDispose: () => ({ dispose() {} }),
+    } as never);
+    await sidebar.send({ type: 'sidebar.ready' } as never);
+    await vi.waitFor(() => expect(all(sidebar, 'sidebar.snapshot').length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(all(doc, 'document.load').length).toBeGreaterThan(0));
+    return { doc, sidebar };
+  }
+
+  it('v7: the card lists the passages; choosing one in the sidebar re-anchors the comment, its badge says Anchored and Document View highlights the passage', async () => {
+    const dir = project();
+    const id = ambiguousComment(dir);
+    const { doc, sidebar } = await openViews(dir);
+    const card = () => lastSnapshot(sidebar).openComments.find((c) => c.commentId === id)!;
+    const lineOf = (find: string) =>
+      fs
+        .readFileSync(path.join(dir, MAIN), 'utf8')
+        .split('\n')
+        .findIndex((l) => l.includes(find)) + 1;
+    expect(card().anchorLabel).toBe('Ambiguous (2+ matches)');
+    expect(card().anchorCandidates).toEqual([
+      {
+        candidate: 1,
+        relPath: MAIN,
+        line: lineOf('{\\Huge Lantern'),
+        from: expect.any(Number),
+        to: expect.any(Number),
+        context: '{\\Huge Lantern\\\\[2pt]Harbor Survey\\par}',
+      },
+      {
+        candidate: 2,
+        relPath: MAIN,
+        line: lineOf('The Lantern'),
+        from: expect.any(Number),
+        to: expect.any(Number),
+        context: 'The Lantern Harbor Survey counts boats.',
+      },
+    ]);
+    // Before a choice Document View has no passage to highlight.
+    const docComment = () =>
+      (all(doc, 'state.update').at(-1)?.comments as Comment[] | undefined)?.find(
+        (c) => c.commentId === id,
+      );
+    expect(anchorSpan(readCurrentState(dir).comments.get(id)!.anchor).relPath).toBeUndefined();
+
+    // A choice made on a list the text has since changed under is refused; nothing is recorded.
+    const title = card().anchorCandidates![0]!;
+    const before = readEvents(dir).events.length;
+    await sidebar.send({
+      type: 'comment.chooseAnchor',
+      commentId: id,
+      candidate: 1,
+      relPath: MAIN,
+      from: title.from + 1,
+      requestId: 'choose-stale',
+    } as never);
+    expect(all(sidebar, 'sidebar.error').map((m) => m.message)).toEqual([
+      expect.stringMatching(/changed since the candidates were listed/),
+    ]);
+    expect(readEvents(dir).events).toHaveLength(before);
+
+    await sidebar.send({
+      type: 'comment.chooseAnchor',
+      commentId: id,
+      candidate: 1,
+      relPath: title.relPath,
+      from: title.from,
+      requestId: 'choose-title',
+    } as never);
+    expect(all(sidebar, 'sidebar.done').map((m) => m.requestId)).toEqual([
+      'choose-stale',
+      'choose-title',
+    ]);
+    expect(readEvents(dir).events.at(-1)).toMatchObject({
+      type: 'comment.reanchored',
+      // The person using VS Code (the extension's configured author).
+      actor: { kind: 'human' },
+      payload: {
+        commentId: id,
+        chosen: { candidate: 1, of: 2, relPath: MAIN, line: title.line },
+      },
+    });
+    await vi.waitFor(() => expect(card().anchorLabel).toBe('Anchored'));
+    expect(card().anchorCandidates).toBeUndefined();
+    expect(card()).toMatchObject({
+      surface: 'pdf',
+      anchorStatus: 'valid',
+      relPath: MAIN,
+      from: title.from,
+      to: title.to,
+    });
+    await vi.waitFor(() =>
+      expect(anchorSpan(docComment()!.anchor)).toMatchObject({
+        relPath: MAIN,
+        from: title.from,
+        to: title.to,
+      }),
+    );
+  });
 });

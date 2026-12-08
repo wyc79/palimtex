@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  type AnchorCandidate,
   type AnchorCurrent,
   type Comment,
   type PdfRect,
@@ -18,7 +19,9 @@ import {
   isDoneTodo,
   isOpenTodo,
   isTodoComment,
+  listCommentAnchorCandidates,
   listProjectRoots,
+  needsAnchorChoice,
   offsetToLineCol,
   suggestedTodoTypeOf,
   todoTypeLabel,
@@ -148,6 +151,27 @@ interface CardPlacement {
   originOf: (c: Comment, surface: SidebarCommentSurface) => string;
   documentsOf: (c: Comment) => string[];
   isFromOtherPdf: (c: Comment) => boolean;
+  /** The passages an undecided comment's quote matches, for the person to choose (KF D27). */
+  candidatesOf?: (c: Comment) => AnchorCandidate[];
+}
+
+/**
+ * The passages each open PDF comment whose source place is undecided (ambiguous, or PDF-only
+ * with candidates) matches, as the CLI's `comments anchor` lists them; none for the others.
+ */
+function anchorCandidatesOf(
+  projectRoot: string,
+  readText: ReadText | undefined,
+): (c: Comment) => AnchorCandidate[] {
+  return (c) => {
+    if (isClosedComment(c) || !needsAnchorChoice(c)) return [];
+    try {
+      return listCommentAnchorCandidates(projectRoot, c, readText ? { readText } : {});
+    } catch (error) {
+      if (error instanceof FileNotReadYet) throw error;
+      return [];
+    }
+  };
 }
 
 /**
@@ -189,6 +213,7 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
   const page = c.anchor.current.pdf?.page ?? c.anchor.historical.pdf?.page;
   const surface = classifyCommentSurface(c);
   const suggestedTodoType = suggestedTodoTypeOf(c);
+  const anchorCandidates = placement.candidatesOf?.(c) ?? [];
   return {
     commentId: c.commentId,
     roundId: c.roundId,
@@ -198,6 +223,7 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
     confidence: c.anchor.current.confidence,
     candidateCount: c.anchor.current.candidateCount,
     ...anchorBadge(c.anchor.current),
+    ...(anchorCandidates.length > 0 ? { anchorCandidates } : {}),
     body: c.body,
     author: c.externalPdfProvenance?.externalAuthor ?? c.author.name,
     ...(relPath ? { relPath } : {}),
@@ -438,6 +464,7 @@ export function buildSidebarSnapshot(
         !knownDocuments.has(location.pdf?.document ?? '')
       );
     },
+    candidatesOf: anchorCandidatesOf(projectRoot, opts.readText),
   };
   const toItem = (c: Comment) => toSidebarComment(c, placement);
   const openComments = allComments.filter((c) => !isClosedComment(c)).map(toItem);

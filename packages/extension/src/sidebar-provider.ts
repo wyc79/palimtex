@@ -7,6 +7,7 @@ import {
   type VerifyReport,
   amendPendingRevision,
   anchorSpan,
+  chooseCommentAnchorCandidate,
   completeRound,
   createComment,
   deleteComment,
@@ -412,6 +413,31 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
               makeTodo(root, actor, msg.commentId, { todoType: msg.todoType });
               await this.callbacks.onStateMutated(root);
               break;
+            case 'comment.chooseAnchor': {
+              // Anchored on the passage chosen, if it is still where it was listed (KF D27).
+              const files = projectFiles(root);
+              await files.revalidate();
+              try {
+                await files.runText((readText) =>
+                  chooseCommentAnchorCandidate(
+                    root,
+                    actor,
+                    msg.commentId,
+                    {
+                      candidate: msg.candidate,
+                      expected: { relPath: msg.relPath, from: msg.from },
+                    },
+                    { readText },
+                  ),
+                );
+              } catch (error) {
+                this.refresh(root); // The list as the text is now, to choose again.
+                throw error;
+              }
+              this.done(webviewView.webview, requestId);
+              await this.callbacks.onStateMutated(root);
+              break;
+            }
             case 'comment.locate':
               await this.callbacks.locateComment(root, msg.commentId);
               break;
