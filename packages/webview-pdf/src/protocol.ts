@@ -32,6 +32,8 @@ export interface PdfOverlayPin {
   todo?: { label: string; done: boolean };
   /** An agent suggested this comment become a to-do (right-click offers Make To-do). */
   suggestedTodoType?: string;
+  /** A suggestion's mark: what it changes and the comments it answers (KF D22). */
+  change?: PdfChangeMark;
 }
 
 export type PdfArtifactState = 'available' | 'missing' | 'corrupt' | 'removed';
@@ -176,7 +178,8 @@ export type PdfHostToWebviewMessage =
       textVersions?: PdfTextVersion[];
       /** The document's checkpoints, newest first. */
       checkpoints?: PdfCheckpoint[];
-    };
+    }
+  | PdfBuildAndChangesHostMessage;
 
 export type PdfWebviewToHostMessage =
   | { type: 'pdf.ready' }
@@ -290,7 +293,59 @@ export type PdfWebviewToHostMessage =
    * Redline against this version: the current Original text compared with a day's text version
    * or a build (`against` is the day or the build ID, as `palimtex render --against` takes).
    */
-  | { type: 'pdf.redlineAgainst'; against: string };
+  | { type: 'pdf.redlineAgainst'; against: string }
+  | PdfBuildAndChangesWebviewMessage;
+
+/*
+ * Failed builds (KF D17) and what an agent changed (KF D22): the banner of a failed build and its
+ * actions, and the marks of pending suggestions in the Proposed PDF with Accept and Reject.
+ */
+
+/** A failed build of the document on screen: what PDF View's banner says (KF D17). */
+export interface PdfBuildFailure {
+  /** The build that failed. */
+  mode: PdfMode;
+  /** The engine it ran, how that was chosen and why (when the build says). */
+  engine?: string;
+  engineSource?: string;
+  engineReason?: string;
+  /** The build already retried with another engine by itself. */
+  engineRetry?: { from: string; to: string; reason?: string };
+  /** Its first LaTeX error, with file and line when TeX gave them. */
+  error?: { message: string; file?: string; line?: number };
+  /** Why it stopped before TeX ran (a copy that stalled). */
+  stoppedBeforeTex?: string;
+  /** The PDF still on screen: its build type and when it was built (ISO 8601). */
+  shown?: { mode: PdfMode; publishedAt?: string };
+  /** Retry with XeLaTeX is offered (the build ran pdfLaTeX). */
+  canRetryXelatex: boolean;
+  /** Open log opens the failed build's own log (else the PalimTeX output). */
+  hasLog: boolean;
+}
+
+/** What a pending suggestion changes, on its mark in the Proposed PDF (KF D22). */
+export interface PdfChangeMark {
+  /** `delete`: nothing inserted; the mark sits in the margin where the text used to be. */
+  kind: 'insert' | 'replace' | 'delete';
+  inserted?: string;
+  deleted?: string;
+  /** The comments the suggestion answers: ID, author and text. */
+  answers?: Array<{ commentId: string; author?: string; body: string }>;
+  /** Pages of the Original PDF the changed text is on, when its SyncTeX says. */
+  originalPages?: number[];
+}
+
+export type PdfBuildAndChangesHostMessage =
+  /** A build failed (or, without `failure`, the banner goes: a build was shown). */
+  { type: 'pdf.buildFailure'; failure?: PdfBuildFailure };
+
+export type PdfBuildAndChangesWebviewMessage =
+  /** The failed build again, with XeLaTeX (the banner's Retry with XeLaTeX). */
+  | { type: 'pdf.retryBuild'; mode: PdfMode; engine: 'xelatex' }
+  /** The failed build's log (the banner's Open log). */
+  | { type: 'pdf.openBuildLog' }
+  /** Accept or Reject on a suggestion's mark: the sidebar's own actions. */
+  | { type: 'pdf.reviewSuggestion'; revisionId: string; action: 'accept' | 'reject' };
 
 // Comment drafts (KF D21): text typed in the comment box and not sent yet, kept per selection.
 // The host stores the list per `scope` (one PDF file, or one document's builds) and gives it

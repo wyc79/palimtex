@@ -1,0 +1,202 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-pdf.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1200px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-pdf.js"></script>
+    <script type="module">
+      // PDF View scenarios for known failure D17 (docs/known-failures.md): a failed build says
+      // which build failed, the engine, the first LaTeX error with its file and line, and which
+      // PDF is still on screen, with Retry with XeLaTeX and Open log; a later good build clears it.
+      await wait(200);
+      const buf = new Uint8Array(await (await fetch('scenario.pdf')).arrayBuffer());
+      let bin = '';
+      for (const b of buf) bin += String.fromCharCode(b);
+      window.postMessage(
+        {
+          type: 'pdf.load',
+          pdfBase64: btoa(bin),
+          pdfBuildHash: 'b'.repeat(64),
+          workerUrl: new URL('webview-pdf.worker.mjs', location.href).href,
+          mode: 'canonical',
+          availableModes: ['canonical', 'proposed', 'redline'],
+          title: 'article.pdf',
+          isRedline: false,
+          overlays: [],
+        },
+        '*',
+      );
+      for (
+        let i = 0;
+        i < 100 && document.querySelectorAll('.ptx-pdf-page-wrap .textLayer span').length < 2;
+        i++
+      )
+        await wait(100);
+
+      const builtAt = '2026-11-03T21:30:00.000Z';
+      const at = new Date(builtAt);
+      const hhmm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+      const failure = (extra) => ({
+        mode: 'proposed',
+        engine: 'pdflatex',
+        engineSource: 'default',
+        engineReason: 'nothing in the document asks for another engine',
+        error: { file: 'sections/setup.tex', line: 3, message: 'Fatal Package fontspec Error' },
+        shown: { mode: 'canonical', publishedAt: builtAt },
+        canRetryXelatex: true,
+        hasLog: true,
+        ...extra,
+      });
+      const banner = () => document.querySelector('.ptx-pdf-failure');
+      const visible = (el) => Boolean(el) && getComputedStyle(el).display !== 'none';
+      const fail = async (f) => {
+        window.postMessage({ type: 'pdf.buildFailure', failure: f }, '*');
+        await wait(50);
+      };
+
+      scenario(
+        'KF-D17 v1: the Proposed build failed with the Original on screen: the banner says which failed, the engine, the error at its file and line, and that the Original is still shown',
+        async () => {
+          const canvas = document.querySelector('.ptx-pdf-page-wrap canvas');
+          await fail(failure());
+          check(visible(banner()), 'no failure banner');
+          const text = banner().innerText;
+          check(
+            text.includes(`Showing Original from ${hhmm} — Proposed build failed`),
+            `the PDF on screen is not labelled: ${text}`,
+          );
+          check(
+            text.includes(
+              'Engine: pdfLaTeX (default: nothing in the document asks for another engine)',
+            ),
+            `no engine: ${text}`,
+          );
+          check(
+            text.includes('sections/setup.tex:3: Fatal Package fontspec Error'),
+            `no error with its file and line: ${text}`,
+          );
+          check(button(banner(), 'Retry with XeLaTeX'), 'no Retry with XeLaTeX');
+          check(button(banner(), 'Open log'), 'no Open log');
+          check(
+            document.querySelector('.ptx-pdf-page-wrap canvas') === canvas,
+            'the Original was taken off the screen',
+          );
+          check(
+            document.querySelector('.ptx-pdf-stale .ptx-pdf-viewport'),
+            'the stale PDF is not marked',
+          );
+        },
+      );
+
+      scenario(
+        'KF-D17 v1b: the banner stays through a state update (the toast is not the only signal)',
+        async () => {
+          window.postMessage({ type: 'pdf.stateUpdate', overlays: [] }, '*');
+          await wait(50);
+          check(visible(banner()), 'the banner went away on a state update');
+        },
+      );
+
+      scenario(
+        'KF-D17 v4: Retry with XeLaTeX asks the host to build the failed mode again with XeLaTeX',
+        async () => {
+          clearPosted();
+          button(banner(), 'Retry with XeLaTeX').click();
+          const asked = posted('pdf.retryBuild');
+          check(asked.length === 1, `asked ${asked.length} times`);
+          check(
+            asked[0].mode === 'proposed' && asked[0].engine === 'xelatex',
+            JSON.stringify(asked[0]),
+          );
+        },
+      );
+
+      scenario('KF-D17 v7: Open log asks the host for the failed build’s log', async () => {
+        clearPosted();
+        button(banner(), 'Open log').click();
+        check(posted('pdf.openBuildLog').length === 1, 'Open log asked nothing');
+      });
+
+      scenario(
+        'KF-D17 v4b: a good build afterwards clears the banner and the stale mark',
+        async () => {
+          window.postMessage({ type: 'pdf.buildFailure' }, '*');
+          await wait(50);
+          check(!visible(banner()), 'the banner stayed');
+          check(!document.querySelector('.ptx-pdf-stale'), 'the PDF is still marked stale');
+        },
+      );
+
+      scenario(
+        'KF-D17 v2: a Redline build that failed under XeLaTeX offers Open log but no XeLaTeX retry',
+        async () => {
+          await fail(
+            failure({
+              mode: 'redline',
+              engine: 'xelatex',
+              engineSource: undefined,
+              engineReason: undefined,
+              canRetryXelatex: false,
+            }),
+          );
+          const text = banner().innerText;
+          check(text.includes('Redline build failed'), text);
+          check(!button(banner(), 'Retry with XeLaTeX'), 'offers XeLaTeX after XeLaTeX failed');
+          check(button(banner(), 'Open log'), 'no Open log');
+        },
+      );
+
+      scenario(
+        'KF-D17 v3: the Original build failed with an older Original on screen, and says so',
+        async () => {
+          await fail(failure({ mode: 'canonical' }));
+          check(
+            banner().innerText.includes(`Showing Original from ${hhmm} — Original build failed`),
+            banner().innerText,
+          );
+        },
+      );
+
+      scenario(
+        'KF-D17 v5: a build that stopped before TeX ran says why, and Open log still answers',
+        async () => {
+          await fail({
+            mode: 'proposed',
+            stoppedBeforeTex: 'Copying figures/plot.pdf into the build folder stalled',
+            shown: { mode: 'canonical', publishedAt: builtAt },
+            canRetryXelatex: false,
+            hasLog: false,
+          });
+          const text = banner().innerText;
+          check(
+            text.includes(
+              'Stopped before TeX ran: Copying figures/plot.pdf into the build folder stalled',
+            ),
+            text,
+          );
+          clearPosted();
+          button(banner(), 'Open log').click();
+          check(posted('pdf.openBuildLog').length === 1, 'Open log asked nothing');
+        },
+      );
+
+      scenario('KF-D17 v6: Dismiss hides the banner', async () => {
+        button(banner(), 'Dismiss').click();
+        check(!visible(banner()), 'still shown');
+      });
+
+      await finish();
+    </script>
+  </body>
+</html>

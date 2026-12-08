@@ -11,6 +11,7 @@ import {
 } from '../events/index.js';
 import {
   cleanupPdfArchive,
+  keepFailedBuildLog,
   keepUnrecordedBuildOutput,
   planPdfArchiveCleanup,
   publishPdfBuild,
@@ -311,6 +312,8 @@ export interface RenderPdfResult extends Partial<BuildEngineReport> {
   logTail: string;
   /** A compile that exited with errors: its first LaTeX errors, each with its `l.<n>` line. */
   latexErrors?: string[];
+  /** A failed build's log, kept after its scratch folder is removed (KF D17). */
+  logPath?: string;
   cancelled?: boolean;
   nonFatal?: boolean;
   isRedline?: boolean;
@@ -2562,6 +2565,16 @@ function finalizeRenderResult(
     };
   }
 
+  // Its log outlives the scratch folder, for PDF View's Open log (KF D17).
+  const logPath =
+    job.useRenderFolder && !extra.cancelled
+      ? keepFailedBuildLog(
+          job.projectRoot,
+          toPosix(path.relative(job.projectRoot, path.resolve(job.compileRoot, job.rootTex))),
+          job.version ? 'version' : job.againstRecord ? 'against' : job.mode,
+          { texLogPath: path.join(job.shadowDir, `${job.baseName}.log`), output: enrichedLog },
+        )
+      : undefined;
   return {
     ok: false,
     hasWarnings: true,
@@ -2579,6 +2592,7 @@ function finalizeRenderResult(
     ...(buildNotes ? { warningsSummary: buildNotes } : {}),
     logTail: enrichedLog.slice(-1600),
     ...latexErrors,
+    ...(logPath ? { logPath } : {}),
     ...(extra.cancelled ? { cancelled: true } : {}),
     ...(job.isRedline ? { nonFatal: true, isRedline: true } : {}),
     ...skipped,

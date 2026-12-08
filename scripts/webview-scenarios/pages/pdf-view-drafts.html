@@ -497,6 +497,68 @@
         },
       );
 
+      scenario(
+        'KF-D17 v8: a failed build’s banner and stale label leave the open comment box, its text and the draft pins as they were',
+        async () => {
+          await selectWords(1, 'shortened the slowest');
+          typeInBox('Kept as a pin while it builds');
+          await selectWords(1, 'Assembly time');
+          typeInBox('Typed while it builds');
+          check(pins().length === 1, `${pins().length} draft pins`);
+          // What the host sends when the Proposed build fails with the Original on screen.
+          window.postMessage(
+            {
+              type: 'pdf.compileStatus',
+              mode: 'proposed',
+              status: 'error',
+              message: 'Proposed build failed',
+            },
+            '*',
+          );
+          window.postMessage(
+            {
+              type: 'pdf.buildFailure',
+              failure: {
+                mode: 'proposed',
+                engine: 'pdflatex',
+                error: { file: 'sections/setup.tex', line: 3, message: 'Invented LaTeX error' },
+                shown: { mode: 'canonical', publishedAt: '2026-11-03T21:30:00.000Z' },
+                canRetryXelatex: true,
+                hasLog: true,
+              },
+            },
+            '*',
+          );
+          window.postMessage({ type: 'pdf.stateUpdate', mode: 'canonical', overlays: [] }, '*');
+          await wait(100);
+          check(shown(document.querySelector('.ptx-pdf-failure')), 'no failed-build banner');
+          check(Boolean(document.querySelector('.ptx-pdf-stale')), 'the PDF is not marked stale');
+          check(shown(popover), 'the banner closed the comment box');
+          check(textarea.value === 'Typed while it builds', `box has "${textarea.value}"`);
+          // Nothing lies over the box: each corner and its middle are the box's own.
+          const r = popover.getBoundingClientRect();
+          for (const [x, y] of [
+            [r.left + 4, r.top + 4],
+            [r.right - 4, r.top + 4],
+            [r.left + 4, r.bottom - 4],
+            [r.right - 4, r.bottom - 4],
+            [(r.left + r.right) / 2, (r.top + r.bottom) / 2],
+          ]) {
+            const top = document.elementFromPoint(x, y);
+            check(popover.contains(top), `${top?.className} covers the box at ${x},${y}`);
+          }
+          check(pins().length === 1, `${pins().length} draft pins with the banner`);
+          check(pins()[0].title.includes('Kept as a pin while it builds'), pins()[0].title);
+          typeInBox(', and after');
+          check(textarea.value === 'Typed while it builds, and after', textarea.value);
+          check(stateDrafts().length === 2, `${stateDrafts().length} drafts saved`);
+          window.postMessage({ type: 'pdf.buildFailure' }, '*');
+          await wait(50);
+          check(shown(popover) && pins().length === 1, 'clearing the banner changed the drafts');
+          await discardAll();
+        },
+      );
+
       await finish();
     </script>
   </body>

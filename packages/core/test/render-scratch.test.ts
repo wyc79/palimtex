@@ -206,6 +206,41 @@ describe('D3 "palimtex/build/ held 606 MB in 48 work folders": builds leave noth
     expect(workJobs(dir)).toEqual([]);
   }, 120000);
 
+  it('D17: a failed build keeps its TeX log in palimtex/build/latest, so PDF View can open it', async () => {
+    const dir = localProject();
+    const conclusion = fs.readFileSync(path.join(dir, 'sections', 'conclusion.tex'), 'utf8');
+    const failed = await renderPdfAsync(dir, {
+      mode: 'proposed',
+      unsavedOverrides: {
+        'main.tex': fs
+          .readFileSync(path.join(dir, 'main.tex'), 'utf8')
+          .replace('\\begin{document}', '\\usepackage{nosuchpackagexyz}\n\\begin{document}'),
+        'sections/conclusion.tex': conclusion,
+      },
+    });
+    expect(failed.ok).toBe(false);
+    expect(failed.logPath).toBeDefined();
+    expect(isContained(path.join(dir, 'palimtex', 'build', 'latest'), failed.logPath!)).toBe(true);
+    expect(path.basename(path.dirname(failed.logPath!))).toBe('proposed');
+    // TeX's own log: the whole run, not only the tail the result carries.
+    const log = fs.readFileSync(failed.logPath!, 'utf8');
+    expect(log).toContain('nosuchpackagexyz.sty');
+    expect(log).toMatch(/^This is pdfTeX/m);
+    expect(workJobs(dir)).toEqual([]);
+
+    // A cancelled build keeps none.
+    const controller = new AbortController();
+    const cancelled = await renderPdfAsync(dir, {
+      mode: 'canonical',
+      customCommand: { command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'] },
+      signal: controller.signal,
+      onProgress: (p) => {
+        if (p.step === 'compiling') controller.abort();
+      },
+    });
+    expect(cancelled.logPath).toBeUndefined();
+  }, 120000);
+
   it('v5: a document that keeps only its latest PDF keeps the SyncTeX next to that PDF', () => {
     const dir = localProject();
     setProjectRoots(dir, [{ path: 'main.tex', role: 'main', history: 'latest-only' }]);

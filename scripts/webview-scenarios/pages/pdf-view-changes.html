@@ -1,0 +1,227 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-pdf.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 900px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-pdf.js"></script>
+    <script type="module">
+      // PDF View scenarios for known failure D22 (docs/known-failures.md): the Proposed PDF after
+      // an agent's batch marks each change (new text highlighted, a margin mark where text was
+      // deleted, its hover saying what), a click on a mark shows its card (REV id, the change,
+      // the comment it answers, Accept, Reject) with no list beside the pages, and switching
+      // between Original, Proposed and Redline keeps the page.
+      await wait(200);
+      const buf = new Uint8Array(await (await fetch('scenario.pdf')).arrayBuffer());
+      let bin = '';
+      for (const b of buf) bin += String.fromCharCode(b);
+      const pdfBase64 = btoa(bin);
+      const replaced = {
+        id: 'REV-001',
+        kind: 'revision',
+        page: 1,
+        rects: [{ x: 72, y: 62, w: 330, h: 14 }],
+        status: 'pending',
+        label: 'Say by how much',
+        approximate: true,
+        change: {
+          kind: 'replace',
+          inserted: 'cut the slowest station by a fifth',
+          deleted: 'shortened the slowest station',
+          answers: [{ commentId: 'C002', author: 'reviewer', body: 'Say by how much.' }],
+        },
+      };
+      const deleted = {
+        id: 'REV-002',
+        kind: 'revision',
+        page: 1,
+        rects: [{ x: 58, y: 120, w: 6, h: 12 }],
+        status: 'pending',
+        label: 'Drop the shift log',
+        approximate: true,
+        change: {
+          kind: 'delete',
+          deleted:
+            '\\begin{quote}\nShift 1 logged a cycle time of 40 seconds at the press station.\n\\end{quote}\n',
+          answers: [],
+        },
+      };
+      const load = (mode, hash, overlays) =>
+        window.postMessage(
+          {
+            type: 'pdf.load',
+            pdfBase64,
+            pdfBuildHash: hash,
+            workerUrl: new URL('webview-pdf.worker.mjs', location.href).href,
+            mode,
+            availableModes: ['canonical', 'proposed', 'redline'],
+            title: 'article.pdf',
+            isRedline: mode === 'redline',
+            overlays,
+          },
+          '*',
+        );
+      const wraps = () => document.querySelectorAll('.ptx-pdf-page-wrap');
+      const viewport = document.querySelector('.ptx-pdf-viewport');
+      load('proposed', 'p'.repeat(64), [replaced, deleted]);
+      for (
+        let i = 0;
+        i < 100 && document.querySelectorAll('.ptx-pdf-page-wrap .textLayer span').length < 2;
+        i++
+      )
+        await wait(100);
+
+      const marks = (id) => [
+        ...document.querySelectorAll(`.ptx-pdf-viewport [data-pin-id="${id}"]`),
+      ];
+      const card = () => document.querySelector('.ptx-pdf-change-card');
+      const shown = (el) => Boolean(el) && getComputedStyle(el).display !== 'none';
+      const click = (el) => {
+        const r = el.getBoundingClientRect();
+        el.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, clientX: r.left + 2, clientY: r.top + 2 }),
+        );
+        el.dispatchEvent(
+          new MouseEvent('click', {
+            bubbles: true,
+            detail: 1,
+            clientX: r.left + 2,
+            clientY: r.top + 2,
+          }),
+        );
+      };
+
+      scenario(
+        'KF-D22 v1: the Proposed PDF marks a replaced sentence as new text, and a deletion in the margin',
+        async () => {
+          const [replace] = marks('REV-001');
+          const [gap] = marks('REV-002');
+          check(
+            replace?.classList.contains('change-replace'),
+            'the replacement is not marked as one',
+          );
+          check(gap?.classList.contains('change-delete'), 'the deletion has no margin mark');
+          check(
+            gap.getBoundingClientRect().width <= 14,
+            `the margin mark is ${gap.getBoundingClientRect().width}px wide`,
+          );
+        },
+      );
+
+      scenario('KF-D22 v3: hovering a deletion’s mark shows the deleted text', async () => {
+        const [gap] = marks('REV-002');
+        check(
+          /Deleted “\\begin\{quote\} Shift 1 logged a cycle time/.test(gap.title),
+          `hover: ${gap.title}`,
+        );
+      });
+
+      scenario(
+        'KF-D22 v1b: clicking a mark shows its card (REV id, the change, the comment it answers) and asks the sidebar for its card, with no list beside the pages',
+        async () => {
+          clearPosted();
+          click(marks('REV-001')[0]);
+          await wait(30);
+          check(shown(card()), 'no card');
+          const text = card().innerText;
+          check(text.includes('REV-001 · Say by how much'), text);
+          check(
+            text.includes(
+              'Replaced “shortened the slowest station” with “cut the slowest station by a fifth”',
+            ),
+            text,
+          );
+          check(text.includes('Answers C002 · reviewer: Say by how much.'), text);
+          check(
+            posted('pdf.revealCard').some((m) => m.id === 'REV-001'),
+            'the sidebar was not asked',
+          );
+          check(!document.querySelector('.ptx-pdf-rail, .ptx-pdf-card'), 'a list beside the pages');
+        },
+      );
+
+      scenario('KF-D22 v8: Accept on the mark accepts only that suggestion', async () => {
+        clearPosted();
+        button(card(), 'Accept').click();
+        const sent = posted('pdf.reviewSuggestion');
+        check(sent.length === 1, `${sent.length} requests`);
+        check(
+          sent[0].revisionId === 'REV-001' && sent[0].action === 'accept',
+          JSON.stringify(sent[0]),
+        );
+        check(!shown(card()), 'the card stayed open');
+      });
+
+      scenario('KF-D22 v8b: Reject on another mark rejects only that one', async () => {
+        clearPosted();
+        click(marks('REV-002')[0]);
+        await wait(30);
+        button(card(), 'Reject').click();
+        const sent = posted('pdf.reviewSuggestion');
+        check(
+          sent.length === 1 && sent[0].revisionId === 'REV-002' && sent[0].action === 'reject',
+          JSON.stringify(sent),
+        );
+      });
+
+      scenario(
+        'KF-D22 v8c: a mark that goes (accepted elsewhere) takes its open card with it',
+        async () => {
+          click(marks('REV-002')[0]);
+          await wait(30);
+          check(shown(card()), 'no card');
+          window.postMessage({ type: 'pdf.stateUpdate', overlays: [replaced] }, '*');
+          await wait(30);
+          check(!shown(card()), 'the card of a mark that is gone stayed open');
+          check(marks('REV-002').length === 0, 'the mark stayed');
+        },
+      );
+
+      scenario(
+        'KF-D22 v9: switching from the marked Proposed PDF to the Original and to Redline keeps the page',
+        async () => {
+          wraps()[1].scrollIntoView({ block: 'start' });
+          viewport.scrollTop += 120;
+          await wait(50);
+          const before = viewport.scrollTop;
+          clearPosted();
+          button(document.querySelector('.ptx-pdf-toolbar'), 'Original').click();
+          check(posted('pdf.switchMode')[0]?.mode === 'canonical', 'Original not asked for');
+          load('canonical', 'o'.repeat(64), []);
+          await wait(1500);
+          check(
+            Math.abs(viewport.scrollTop - before) < 4,
+            `Original: scroll moved from ${before} to ${viewport.scrollTop}`,
+          );
+          button(document.querySelector('.ptx-pdf-toolbar'), 'Redline').click();
+          load('redline', 'r'.repeat(64), []);
+          await wait(1500);
+          check(
+            Math.abs(viewport.scrollTop - before) < 4,
+            `Redline: scroll moved from ${before} to ${viewport.scrollTop}`,
+          );
+          button(document.querySelector('.ptx-pdf-toolbar'), 'Proposed').click();
+          load('proposed', 'q'.repeat(64), [replaced, deleted]);
+          await wait(1500);
+          check(
+            Math.abs(viewport.scrollTop - before) < 4,
+            `Proposed: scroll moved from ${before} to ${viewport.scrollTop}`,
+          );
+          check(marks('REV-002').length === 1, 'the marks were not drawn again');
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

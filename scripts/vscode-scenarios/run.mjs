@@ -66,6 +66,8 @@ const USER_SETTINGS = {
   'files.autoSave': 'off',
   'files.hotExit': 'off',
   'palimtex.authorName': 'scenario-reviewer',
+  // An agent's suggestions open nothing, except in the scenario about that (agent-changes.mjs).
+  'palimtex.showAgentChanges': 'off',
 };
 
 function missingBuild() {

@@ -2,19 +2,23 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   type Comment,
+  type PdfRect,
   type ProjectedState,
+  type ProposedChanges,
   type ResolvedPdfTarget,
+  type Revision,
   anchorSpan,
   isChangingRevision,
   isClosedComment,
   isDoneTodo,
   isHighlightComment,
   isTodoComment,
+  offsetToOneBasedLineCol,
   resolveSourceOffsetsToPdfBoxesAsync,
   suggestedTodoTypeOf,
   todoTypeLabel,
 } from '@palimtex/core';
-import type { PdfOverlayPin } from '@palimtex/webview-pdf';
+import type { PdfChangeMark, PdfOverlayPin } from '@palimtex/webview-pdf';
 
 /** A pin's to-do marker (type label, done) or an agent's suggested to-do type. */
 export function todoPinFields(
@@ -51,6 +55,19 @@ export interface ResolveOverlaysOptions {
   onSynctexStalled?: (build: string) => void;
   /** Builds whose SyncTeX stalled lately: none of their positions are looked up. */
   stalledBuilds?: ReadonlySet<string>;
+  /**
+   * The Proposed PDF on screen: each suggestion's change in the text it compiled (core's
+   * `proposedChanges`), so its marks sit on the inserted text, or in the margin where text was
+   * deleted (KF D22). Without it, suggestions are marked on the Original text they change.
+   */
+  proposed?: ProposedChanges;
+}
+
+/** A source position to look up: in a file's own text, or in a given text (the Proposed one). */
+interface Lookup {
+  relPath: string;
+  offset: number;
+  text?: string;
 }
 
 /** SyncTeX lookups run this many at a time. */
@@ -70,7 +87,11 @@ export async function resolvePdfOverlaysForState(
   const hasPdf = Boolean(opts.pdfPath && fs.existsSync(opts.pdfPath));
   const boxCache = opts.cache ?? new Map<string, ResolvedPdfTarget | null>();
   const build = opts.pdfBuildHash ?? opts.pdfPath ?? '';
-  const keyOf = (relPath: string, offset: number) => `${build}::${relPath}::${offset}`;
+  const keyOf = (relPath: string, offset: number, text?: string) => {
+    if (text === undefined) return `${build}::${relPath}::${offset}`;
+    const { line, col } = offsetToOneBasedLineCol(text, offset);
+    return `${build}::proposed::${relPath}::${line}:${col}`;
+  };
   const canLookUp = hasPdf && !opts.isRedline && Boolean(opts.pdfPath);
 
   const comments = [...(opts.comments ?? opts.state.comments.values())].filter(
@@ -80,29 +101,40 @@ export async function resolvePdfOverlaysForState(
   const revisions = [...opts.state.revisions.values()].filter(isChangingRevision);
 
   // The source positions to look up: those not found before on this build.
-  const wanted = new Map<string, { relPath: string; offset: number }>();
+  const wanted = new Map<string, Lookup>();
+  const wantAt = (at: Lookup) => {
+    const key = keyOf(at.relPath, at.offset, at.text);
+    if (!boxCache.has(key)) wanted.set(key, at);
+  };
   const want = (relPath: string, from: number, to: number | undefined) => {
     for (const offset of to === undefined || to <= from ? [from] : [from, Math.max(from, to - 1)]) {
-      const key = keyOf(relPath, offset);
-      if (!boxCache.has(key)) wanted.set(key, { relPath, offset });
+      wantAt({ relPath, offset });
     }
   };
-  if (canLookUp && !opts.stalledBuilds?.has(build)) {
+  const changes = canLookUp ? await suggestionChanges(revisions, opts) : [];
+  const lookingUp = canLookUp && !opts.stalledBuilds?.has(build);
+  if (lookingUp) {
     for (const comment of comments) {
       const { relPath, from, to } = anchorSpan(comment.anchor);
       if (relPath && from !== undefined && needsLookup(comment, opts.pdfBuildHash)) {
         want(relPath, from, to);
       }
     }
-    for (const rev of revisions) {
-      const op = rev.sourceOps[0];
-      if (op) want(op.relPath, op.from, op.to);
-    }
+    for (const change of changes) for (const at of change.first()) wantAt(at);
   }
   await lookUp([...wanted], opts, boxCache, build);
+  if (lookingUp) {
+    // Changes SyncTeX did not place, and those running over pages: their nearby lines.
+    wanted.clear();
+    const found = (at: Lookup) => boxCache.get(keyOf(at.relPath, at.offset, at.text)) ?? null;
+    for (const change of changes) for (const at of change.then(found)) wantAt(at);
+    await lookUp([...wanted], opts, boxCache, build);
+  }
 
   const lookupSourceBox = (relPath: string, offset: number): ResolvedPdfTarget | null =>
     canLookUp ? (boxCache.get(keyOf(relPath, offset)) ?? null) : null;
+  const boxAt = (at: Lookup): ResolvedPdfTarget | null =>
+    canLookUp ? (boxCache.get(keyOf(at.relPath, at.offset, at.text)) ?? null) : null;
 
   /** Line boxes from the start line through the end line (same page), for multi-line spans. */
   const lookupSourceSpan = (
@@ -185,30 +217,262 @@ export async function resolvePdfOverlaysForState(
     });
   }
 
-  for (const rev of revisions) {
-    const op = rev.sourceOps[0];
-    if (!op) continue;
-    const box = lookupSourceSpan(op.relPath, op.from, op.to);
-    if (!box) continue;
-
-    pins.push({
-      id: rev.revisionId,
-      kind: 'revision',
-      page: box.page,
-      rects: box.rects,
-      status: rev.status,
-      label: rev.explanation || op.replacement || rev.revisionId,
-      relPath: op.relPath,
-      from: op.from,
-      to: op.to,
-      batchId: rev.batchId,
-      oversized: box.oversized,
-      approximate: true,
-      ...(op.expectedOriginal.trim() ? { quote: op.expectedOriginal } : {}),
-    });
+  for (const change of changes) {
+    const { revision: rev, op, mark } = change;
+    for (const placed of change.place(boxAt)) {
+      pins.push({
+        id: rev.revisionId,
+        kind: 'revision',
+        page: placed.page,
+        rects: placed.rects,
+        status: rev.status,
+        label: rev.explanation || op.replacement || rev.revisionId,
+        relPath: op.relPath,
+        from: op.from,
+        to: op.to,
+        batchId: rev.batchId,
+        oversized: placed.oversized,
+        approximate: true,
+        ...(!placed.margin && change.shownText.trim() ? { quote: change.shownText } : {}),
+        change: mark,
+      });
+    }
   }
 
   return pins;
+}
+
+/** Lines tried around a change SyncTeX has no box for (TikZ, a line it never set), each way. */
+const NEARBY_LINES = 6;
+/** At most this many lines between a change's first and last page are looked up for its pages. */
+const PAGE_SAMPLES = 10;
+
+/** Where one suggestion's change is drawn on a page: its text's line boxes, or a margin mark. */
+interface PlacedChange {
+  page: number;
+  rects: PdfRect[];
+  oversized: boolean;
+  margin: boolean;
+}
+
+/** One change of a suggestion and how to find it on the PDF on screen. */
+interface SuggestionChange {
+  revision: Revision;
+  /** The suggestion's own op (where Document View shows it). */
+  op: Revision['sourceOps'][number];
+  mark: PdfChangeMark;
+  /** The text the PDF shows for it: the inserted text (Proposed), the changed text (Original). */
+  shownText: string;
+  /** Positions looked up first: the start and end of the text shown, or the place of a gap. */
+  first(): Lookup[];
+  /** After those: nearby lines when the start has no box, lines between when pages differ. */
+  then(found: (at: Lookup) => ResolvedPdfTarget | null): Lookup[];
+  place(found: (at: Lookup) => ResolvedPdfTarget | null): PlacedChange[];
+}
+
+/**
+ * Line starts in `text` near `offset`: its own line's (when `offset` is inside it), the lines
+ * before it, nearest first, then the lines after; blank lines left out.
+ */
+function nearbyLineStarts(text: string, offset: number): number[] {
+  const before: number[] = [];
+  const own = text.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
+  if (own < offset) before.push(own);
+  let at = own - 1;
+  while (at > 0 && before.length < NEARBY_LINES) {
+    const start = text.lastIndexOf('\n', at - 1) + 1;
+    if (text.slice(start, at).trim()) before.push(start);
+    at = start - 1;
+  }
+  const after: number[] = [];
+  at = text.indexOf('\n', offset);
+  while (at !== -1 && at + 1 < text.length && after.length < NEARBY_LINES) {
+    const start = at + 1;
+    const end = text.indexOf('\n', start);
+    if (text.slice(start, end === -1 ? undefined : end).trim()) after.push(start);
+    at = end;
+  }
+  return [...before, ...after];
+}
+
+/**
+ * Where a preamble change shows: `\maketitle` (the title, author and date are set there), else the
+ * first line of the document body. Undefined when `offset` is in the body.
+ */
+function preambleShownAt(text: string, offset: number): number | undefined {
+  const body = text.indexOf('\\begin{document}');
+  if (body === -1 || offset >= body) return undefined;
+  const title = text.indexOf('\\maketitle', body);
+  if (title !== -1) return title;
+  const next = text.indexOf('\n', body);
+  return next === -1 ? undefined : next + 1;
+}
+
+/** Line starts evenly spread between two offsets, for the pages a long change runs over. */
+function linesBetween(text: string, from: number, to: number): number[] {
+  const starts: number[] = [];
+  for (
+    let at = text.indexOf('\n', from);
+    at !== -1 && at + 1 < to;
+    at = text.indexOf('\n', at + 1)
+  ) {
+    starts.push(at + 1);
+  }
+  if (starts.length <= PAGE_SAMPLES) return starts;
+  const step = starts.length / PAGE_SAMPLES;
+  return Array.from({ length: PAGE_SAMPLES }, (_, i) => starts[Math.floor(i * step)]!);
+}
+
+/** Line boxes without the 1-point specks SyncTeX gives for vertical material (all, if only those). */
+function withoutSpecks(rects: PdfRect[]): PdfRect[] {
+  const real = rects.filter((rect) => rect.w > 1 && rect.h > 1);
+  return real.length > 0 ? real : rects;
+}
+
+/** A margin mark beside a line's boxes, where text was deleted (or will be inserted). */
+function marginMark(rects: readonly PdfRect[]): PdfRect[] {
+  const left = rects.reduce((best, rect) => (rect.x < best.x ? rect : best), rects[0]!);
+  return [{ x: Math.max(2, left.x - 14), y: left.y, w: 6, h: Math.max(8, left.h) }];
+}
+
+/**
+ * Each pending suggestion's changes on the PDF on screen (KF D22): on a Proposed PDF, the inserted
+ * text in the text it compiled (a margin mark where text was deleted); on any other, the Original
+ * text it changes (a margin mark where text is to be inserted). Each carries what it changes and
+ * the comments it answers.
+ */
+async function suggestionChanges(
+  revisions: readonly Revision[],
+  opts: ResolveOverlaysOptions,
+): Promise<SuggestionChange[]> {
+  const answers = (revision: Revision) =>
+    revision.commentIds
+      .map((id) => opts.state.comments.get(id))
+      .filter(
+        (comment): comment is Comment => comment !== undefined && comment.status !== 'deleted',
+      )
+      .map((comment) => ({
+        commentId: comment.commentId,
+        author: comment.author.name,
+        body: comment.body,
+      }));
+  const kindOf = (inserted: string, deleted: string): PdfChangeMark['kind'] =>
+    !inserted ? 'delete' : !deleted ? 'insert' : 'replace';
+  const byId = new Map(revisions.map((revision) => [revision.revisionId, revision]));
+  const out: SuggestionChange[] = [];
+  if (opts.proposed) {
+    for (const span of opts.proposed.spans) {
+      const revision = byId.get(span.revisionId);
+      const text = opts.proposed.proposedText.get(span.relPath);
+      const op =
+        revision?.sourceOps.find((candidate) => candidate.relPath === span.relPath) ??
+        revision?.sourceOps[0];
+      if (!revision || !op || text === undefined) continue;
+      const mark: PdfChangeMark = {
+        kind: span.kind,
+        ...(span.inserted ? { inserted: span.inserted } : {}),
+        ...(span.deleted ? { deleted: span.deleted } : {}),
+        answers: answers(revision),
+      };
+      out.push(
+        changeOn(revision, op, mark, { relPath: span.relPath, from: span.from, to: span.to, text }),
+      );
+    }
+    return out;
+  }
+  const texts = new Map<string, Promise<string | undefined>>();
+  for (const revision of revisions) {
+    for (const op of revision.sourceOps) {
+      if (!texts.has(op.relPath)) {
+        texts.set(
+          op.relPath,
+          opts.sourceText
+            ? opts.sourceText(op.relPath)
+            : Promise.resolve(readSource(opts.projectRoot, op.relPath)),
+        );
+      }
+      const text = await texts.get(op.relPath)!;
+      if (text === undefined) continue;
+      const mark: PdfChangeMark = {
+        kind: kindOf(op.replacement, op.expectedOriginal),
+        ...(op.replacement ? { inserted: op.replacement } : {}),
+        ...(op.expectedOriginal ? { deleted: op.expectedOriginal } : {}),
+        answers: answers(revision),
+      };
+      out.push(
+        changeOn(revision, op, mark, {
+          relPath: op.relPath,
+          from: op.from,
+          to: op.to,
+          text,
+          own: true,
+        }),
+      );
+    }
+  }
+  return out;
+}
+
+/** A change shown at `[from, to)` of `text` (its own file's text when `own`, else given). */
+function changeOn(
+  revision: Revision,
+  op: Revision['sourceOps'][number],
+  mark: PdfChangeMark,
+  at: { relPath: string; from: number; to: number; text: string; own?: boolean },
+): SuggestionChange {
+  const { relPath, from, to, text } = at;
+  const lookup = (offset: number): Lookup =>
+    at.own ? { relPath, offset } : { relPath, offset, text };
+  const gap = to <= from;
+  // A change over several lines: its lines between too (some up to PAGE_SAMPLES), for its pages.
+  const between = gap ? [] : linesBetween(text, from, to);
+  const start = lookup(from);
+  const end = lookup(Math.max(from, to - 1));
+  const fallbacks = () => {
+    const shown = preambleShownAt(text, from);
+    return (shown !== undefined ? [shown] : nearbyLineStarts(text, from)).map(lookup);
+  };
+  const startBox = (found: (at: Lookup) => ResolvedPdfTarget | null) =>
+    found(start) ??
+    fallbacks()
+      .map(found)
+      .find((box): box is ResolvedPdfTarget => box !== null) ??
+    null;
+  return {
+    revision,
+    op,
+    mark,
+    shownText: gap ? '' : text.slice(from, to),
+    first: () => (gap ? [start] : [start, end]),
+    then: (found) => [...(found(start) ? [] : fallbacks()), ...between.map(lookup)],
+    place: (found) => {
+      const first = startBox(found);
+      if (!first) return [];
+      if (gap) {
+        return [
+          { page: first.page, rects: marginMark(first.rects), oversized: false, margin: true },
+        ];
+      }
+      // Each page the changed text is on (its start, its lines between, its end), its lines' boxes.
+      const byPage = new Map<number, { rects: PdfRect[]; oversized: boolean }>();
+      for (const box of [first, ...between.map((offset) => found(lookup(offset))), found(end)]) {
+        if (!box) continue;
+        const page = byPage.get(box.page) ?? { rects: [], oversized: false };
+        const seen = new Set(page.rects.map((r) => `${r.x}:${r.y}:${r.w}`));
+        page.rects.push(...box.rects.filter((r) => !seen.has(`${r.x}:${r.y}:${r.w}`)));
+        page.oversized ||= box.oversized;
+        byPage.set(box.page, page);
+      }
+      return [...byPage]
+        .sort(([a], [b]) => a - b)
+        .map(([page, { rects, oversized }]) => ({
+          page,
+          rects: withoutSpecks(rects),
+          oversized,
+          margin: false,
+        }));
+    },
+  };
 }
 
 /** Whether a comment's pin needs a SyncTeX position: no stored box on this PDF. */
@@ -222,7 +486,7 @@ function needsLookup(comment: Comment, pdfBuildHash: string | undefined): boolea
 
 /** Look positions up with SyncTeX, a few at a time; a build whose SyncTeX stalls is left. */
 async function lookUp(
-  wanted: Array<[string, { relPath: string; offset: number }]>,
+  wanted: Array<[string, Lookup]>,
   opts: ResolveOverlaysOptions,
   cache: Map<string, ResolvedPdfTarget | null>,
   build: string,
@@ -242,8 +506,8 @@ async function lookUp(
   const queue = [...wanted];
   const worker = async () => {
     for (let item = queue.shift(); item && !stalled; item = queue.shift()) {
-      const [key, { relPath, offset }] = item;
-      const sourceText = await textOf(relPath);
+      const [key, { relPath, offset, text }] = item;
+      const sourceText = text ?? (await textOf(relPath));
       if (sourceText === undefined) {
         cache.set(key, null);
         continue;

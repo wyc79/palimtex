@@ -21,6 +21,8 @@ import {
   putDraft,
   settleSaving,
 } from '@palimtex/webview-doc';
+import { describeBuildFailure } from './build-failure.js';
+import { describeChangeMark } from './change-marks.js';
 import {
   type PdfCommentDraft,
   type PdfDraftAnchor,
@@ -32,6 +34,7 @@ import {
 } from './drafts.js';
 import { groupOverlaysByPage, pinPreview } from './overlays.js';
 import type {
+  PdfBuildFailure,
   PdfHostToWebviewMessage,
   PdfMode,
   PdfOverlayPin,
@@ -281,6 +284,64 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   const versionBannerText = document.createElement('span');
   const versionBannerAction = document.createElement('button');
   versionBanner.append(versionBannerText, versionBannerAction);
+
+  // A suggestion mark's card (KF D22), shown by a click on the mark: no list beside the pages (D5).
+  const changeCard = document.createElement('div');
+  changeCard.className = 'ptx-pdf-change-card';
+  changeCard.style.display = 'none';
+  let changeCardFor: string | undefined;
+
+  // A failed build (KF D17): which one failed and why, the PDF still shown, Retry with XeLaTeX, Open log.
+  const failureBanner = document.createElement('div');
+  failureBanner.className = 'ptx-pdf-failure';
+  failureBanner.setAttribute('role', 'alert');
+  failureBanner.style.display = 'none';
+  function showBuildFailure(failure: PdfBuildFailure | undefined): void {
+    failureBanner.replaceChildren();
+    failureBanner.style.display = failure ? 'flex' : 'none';
+    shell.classList.toggle('ptx-pdf-stale', Boolean(failure?.shown));
+    if (!failure) return;
+    const described = describeBuildFailure(failure);
+    const text = document.createElement('div');
+    text.className = 'ptx-pdf-failure-text';
+    const heading = document.createElement('strong');
+    heading.className = 'ptx-pdf-failure-title';
+    heading.textContent = described.stale ?? described.title;
+    text.append(heading);
+    for (const line of described.lines) {
+      const row = document.createElement('div');
+      row.className = 'ptx-pdf-failure-line';
+      row.textContent = line;
+      text.append(row);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'ptx-pdf-failure-actions';
+    for (const action of described.actions) {
+      const button = document.createElement('button');
+      button.dataset.action = action;
+      if (action === 'retryXelatex') {
+        button.textContent = 'Retry with XeLaTeX';
+        button.title = 'Build this PDF again with XeLaTeX';
+        button.addEventListener('click', () => {
+          transport.postMessage({ type: 'pdf.retryBuild', mode: failure.mode, engine: 'xelatex' });
+        });
+      } else {
+        button.textContent = 'Open log';
+        button.title = failure.hasLog
+          ? 'Open the failed build’s LaTeX log'
+          : 'Show the PalimTeX output';
+        button.addEventListener('click', () => transport.postMessage({ type: 'pdf.openBuildLog' }));
+      }
+      actions.append(button);
+    }
+    const dismiss = document.createElement('button');
+    dismiss.textContent = 'Dismiss';
+    dismiss.addEventListener('click', () => {
+      failureBanner.style.display = 'none';
+    });
+    actions.append(dismiss);
+    failureBanner.append(text, actions);
+  }
 
   // Version history dropdown, grouped by UTC date.
   const historyPanel = document.createElement('div');
@@ -808,6 +869,12 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   viewport.addEventListener('pointerdown', clearRevealBox);
 
   shell.append(toolbar, versionBanner, banner, workspace, popover, contextMenu, historyPanel);
+  versionBanner.after(failureBanner);
+  shell.append(changeCard);
+  // A click elsewhere closes a mark's card; a mark gone from the PDF (accepted, rejected) too.
+  viewport.addEventListener('pointerdown', (ev) => {
+    if (!changeCard.contains(ev.target as Node)) hideChangeCard();
+  });
 
   /** Redline against this version: the current Original text compared with `what`. */
   function redlineAgainstButton(against: string, what: string): HTMLButtonElement {
@@ -1396,7 +1463,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
         pxRects.forEach((px, idx) => {
           const box = document.createElement('div');
-          box.className = `ptx-pdf-pin-box ${pin.kind} ${pin.anchorStatus ?? ''}${todoPinClass(pin)}`;
+          box.className = `ptx-pdf-pin-box ${pin.kind} ${pin.anchorStatus ?? ''}${todoPinClass(pin)}${pin.change ? ` change-${pin.change.kind}` : ''}`;
           if (activeFocusId === pin.id) {
             box.classList.add('pulse');
           }
@@ -1666,6 +1733,55 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     renderPageOverlays();
     if (ev.detail > 1) return;
     transport.postMessage({ type: 'pdf.revealCard', id: pin.id, kind: pin.kind });
+    if (pin.change) showChangeCard(pin, ev);
+  }
+
+  /** A suggestion mark's card (KF D22): what it changes, the comments it answers, Accept, Reject. */
+  function showChangeCard(pin: PdfOverlayPin, ev: MouseEvent): void {
+    const card = describeChangeMark(pin);
+    if (!card) return;
+    changeCardFor = pin.id;
+    changeCard.replaceChildren();
+    const title = document.createElement('strong');
+    title.textContent = card.title;
+    changeCard.append(title);
+    for (const line of card.lines) {
+      const row = document.createElement('div');
+      row.className = 'ptx-pdf-change-line';
+      row.textContent = line;
+      changeCard.append(row);
+    }
+    for (const answer of card.answers) {
+      const row = document.createElement('div');
+      row.className = 'ptx-pdf-change-answer';
+      row.textContent = `Answers ${answer}`;
+      changeCard.append(row);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'ptx-pdf-change-actions';
+    for (const [label, action] of [
+      ['Accept', 'accept'],
+      ['Reject', 'reject'],
+    ] as const) {
+      const button = document.createElement('button');
+      button.textContent = label;
+      button.addEventListener('click', () => {
+        transport.postMessage({ type: 'pdf.reviewSuggestion', revisionId: pin.id, action });
+        hideChangeCard();
+      });
+      actions.append(button);
+    }
+    changeCard.append(actions);
+    changeCard.style.display = 'flex';
+    const left = Math.min(ev.clientX + 8, window.innerWidth - changeCard.offsetWidth - 8);
+    const top = Math.min(ev.clientY + 8, window.innerHeight - changeCard.offsetHeight - 8);
+    changeCard.style.left = `${Math.max(8, left)}px`;
+    changeCard.style.top = `${Math.max(8, top)}px`;
+  }
+
+  function hideChangeCard(): void {
+    changeCardFor = undefined;
+    changeCard.style.display = 'none';
   }
 
   /** Double-clicking a comment's pin opens its editor on its card in the review sidebar. */
@@ -2200,6 +2316,9 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       void loadPdfMessage(msg);
     } else if (msg.type === 'pdf.stateUpdate') {
       currentOverlays = msg.overlays;
+      if (changeCardFor && !currentOverlays.some((pin) => pin.id === changeCardFor)) {
+        hideChangeCard();
+      }
       if (msg.mode) currentMode = msg.mode;
       if (msg.availableModes) applyModeAvailability(msg.availableModes, msg.redlineDisabledReason);
       if (msg.compileStatus !== undefined) statusSpan.textContent = msg.compileStatus;
@@ -2212,6 +2331,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     } else if (msg.type === 'pdf.versionState') {
       versionState = msg;
       renderVersionState();
+    } else if (msg.type === 'pdf.buildFailure') {
+      showBuildFailure(msg.failure);
     } else if (msg.type === 'pdf.commentSaved') {
       settleDraftSave(msg.requestId, !msg.error);
       // The host recorded the box's comment (or could not): the box closes, or can save again.

@@ -3,6 +3,7 @@ export {
   cleanupPdfArchive,
   getPdfArchiveStats,
   getPdfBuildStatus,
+  keepFailedBuildLog,
   keepUnrecordedBuildOutput,
   listPdfBuildSummaries,
   planPdfArchiveCleanup,
@@ -51,6 +52,7 @@ export {
 export {
   buildDocument,
   findPdfByHash,
+  latestCopyDocument,
   matchPdfToRootDocument,
   pdfAnchorDocument,
   recordPdfCommentDocuments,
@@ -147,6 +149,9 @@ export {
   applyRevisionOps,
   eventsChangeProposedPdf,
   hasPendingRedlineChanges,
+  proposedChanges,
   type AppliedRevisionOps,
+  type ProposedChangeSpan,
+  type ProposedChanges,
   type RedlineChangeOptions,
 } from './proposed-changes.js';

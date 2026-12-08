@@ -95,6 +95,52 @@ body,
   border-bottom: 1px solid var(--palimtex-warn-border);
 }
 
+/* A failed build (KF D17): what failed, why, and the PDF still on screen. */
+.ptx-pdf-failure {
+  display: none;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  font-size: 12px;
+  background: var(--vscode-inputValidation-errorBackground, rgba(220, 38, 38, 0.18));
+  border-bottom: 1px solid var(--vscode-inputValidation-errorBorder, #dc2626);
+}
+
+.ptx-pdf-failure-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ptx-pdf-failure-line {
+  overflow-wrap: anywhere;
+}
+
+.ptx-pdf-failure-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ptx-pdf-failure button {
+  font: inherit;
+  color: var(--palimtex-input-fg);
+  background: var(--palimtex-input-bg);
+  border: 1px solid var(--palimtex-border);
+  border-radius: 4px;
+  padding: 3px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* The PDF on screen is not the build that failed. */
+.ptx-pdf-stale .ptx-pdf-viewport {
+  outline: 2px dashed var(--vscode-inputValidation-errorBorder, #dc2626);
+  outline-offset: -2px;
+}
+
 .ptx-pdf-workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -191,6 +237,65 @@ body,
 .ptx-pdf-pin-box.revision {
   background: rgba(34, 197, 94, 0.18);
   border: 1.5px solid rgba(34, 197, 94, 0.85);
+}
+
+/* A suggestion's mark in the Proposed PDF (KF D22): new text, and where text was deleted. */
+.ptx-pdf-pin-box.revision.change-insert,
+.ptx-pdf-pin-box.revision.change-replace {
+  background: rgba(34, 197, 94, 0.28);
+  border: 1.5px solid rgba(22, 163, 74, 0.9);
+}
+
+.ptx-pdf-pin-box.revision.change-delete {
+  background: rgba(220, 38, 38, 0.85);
+  border: none;
+  border-radius: 1px;
+}
+
+.ptx-pdf-change-card {
+  position: fixed;
+  z-index: 30;
+  width: 340px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  padding: 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: var(--vscode-editorWidget-background, #252526);
+  border: 1px solid var(--palimtex-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ptx-pdf-change-line,
+.ptx-pdf-change-answer {
+  overflow-wrap: anywhere;
+}
+
+.ptx-pdf-change-answer {
+  opacity: 0.85;
+}
+
+.ptx-pdf-change-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.ptx-pdf-change-actions button {
+  font: inherit;
+  color: var(--palimtex-input-fg);
+  background: var(--palimtex-input-bg);
+  border: 1px solid var(--palimtex-border);
+  border-radius: 4px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+
+.ptx-pdf-change-actions button:first-child {
+  background: var(--palimtex-accent);
+  color: var(--palimtex-accent-fg);
+  border-color: transparent;
 }
 
 .ptx-pdf-pin-box.highlight {

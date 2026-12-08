@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as vscode from 'vscode';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type Comment,
   type PdfBuildRecord,
@@ -18,6 +18,7 @@ import {
   anchorPdfSelectionToSource,
   anchorSpan,
   captureSourceSnapshot,
+  checkRevisionsAgainstDisk,
   createComment,
   initProject,
   listNativePdfNotes,
@@ -28,6 +29,7 @@ import {
   listDailyTextVersions,
   readEvents,
   rejectRevision,
+  renderPdfAsync,
   resolveComment,
   setPdfBuildPinned,
   setProjectRoots,
@@ -35,8 +37,16 @@ import {
   transact,
   verifyProject,
 } from '@palimtex/core';
+import {
+  type PdfCommentDraft,
+  type PdfHostToWebviewMessage,
+  type PdfOverlayPin,
+  describeBuildFailure,
+  localTimeLabel,
+} from '@palimtex/webview-pdf';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
 import { EventLogTailer } from '../src/event-watcher.js';
+import { describeChanges, projectFiles } from '../src/project-updates.js';
 import { resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
 
 vi.mock('vscode', async () => (await import('./support/vscode-pdf-host.js')).vscodeModule);
@@ -1798,6 +1808,826 @@ describe('KF-D16 "The three build paths choose the engine differently" in PDF Vi
     const original = (await build('canonical')).result;
     expect(original).toMatchObject({ ok: true, engine: 'xelatex', engineSource: 'packages' });
   });
+});
+
+describe('KF-D17 "When the Proposed build failed, PDF View kept showing the last good Original PDF with only \'compilation failed\'"', () => {
+  /** A failed build as core reports it: pdfLaTeX, its first LaTeX error, its kept log. */
+  function failedBuild(
+    dir: string,
+    mode: 'canonical' | 'proposed' | 'redline',
+    extra: Partial<RenderPdfResult> = {},
+  ): RenderPdfResult {
+    const logPath = path.join(
+      dir,
+      'palimtex',
+      'build',
+      'latest',
+      `article-${mode}`,
+      'failed-build.log',
+    );
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    fs.writeFileSync(logPath, 'This is pdfTeX\n! Fatal Package fontspec Error\n');
+    return {
+      ok: false,
+      hasWarnings: true,
+      compileRoot: path.join(dir, 'src'),
+      rootTex: 'article.tex',
+      mode,
+      engine: 'pdflatex',
+      outputDir: '',
+      outDir: '',
+      exitCode: 12,
+      durationMs: 5,
+      logTail: 'Latexmk: Errors, so I did not complete making targets',
+      latexErrors: [
+        './sections/setup.tex:3: Fatal Package fontspec Error: The fontspec package requires either XeTeX or LuaTeX.\nl.3 \\usepackage{fontspec}',
+      ],
+      logPath,
+      ...(mode === 'redline' ? { isRedline: true, nonFatal: true } : {}),
+      ...extra,
+    };
+  }
+
+  /** PDF View on the main text's Original, its builds answered by `runner`. */
+  async function onOriginal(runner: ShadowBuildRunner) {
+    const dir = project();
+    const original = publish(dir, 'canonical');
+    const calls: Array<Parameters<ShadowBuildRunner>[1]> = [];
+    const m = manager(dir, async (root, opts) => {
+      calls.push(opts);
+      return runner(root, opts);
+    });
+    await m.openRenderedPdf(dir, resultFor(dir, original));
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    return { dir, original, m, panel, calls };
+  }
+
+  it('v1 (original): a Proposed build fails with the Original on screen: the banner names the build, engine, error and the Original shown', async () => {
+    const { original, panel } = await onOriginal(async (root, opts) =>
+      failedBuild(root, opts.mode ?? 'proposed'),
+    );
+    await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
+    const { failure } = panel.last('pdf.buildFailure');
+    expect(failure).toMatchObject({
+      mode: 'proposed',
+      engine: 'pdflatex',
+      error: { file: 'sections/setup.tex', line: 3, message: expect.stringContaining('fontspec') },
+      shown: { mode: 'canonical', publishedAt: original.publishedAt },
+      canRetryXelatex: true,
+      hasLog: true,
+    });
+    expect(describeBuildFailure(failure!).stale).toBe(
+      `Showing Original from ${localTimeLabel(original.publishedAt)} — Proposed build failed`,
+    );
+    // The toolbar names the PDF on screen, not the build that failed.
+    expect(panel.last('pdf.stateUpdate').mode).toBe('canonical');
+    expect(panel.last('pdf.compileStatus')).toMatchObject({
+      status: 'error',
+      message: 'Proposed build failed',
+    });
+  });
+
+  it('v2: a Redline build fails: the banner names the Redline', async () => {
+    const { dir, panel } = await onOriginal(async (root, opts) =>
+      failedBuild(root, opts.mode ?? 'proposed'),
+    );
+    suggest(dir, 'src/sections/findings.tex', 'shortened', 'cut');
+    await panel.send({ type: 'pdf.switchMode', mode: 'redline' });
+    expect(panel.last('pdf.buildFailure').failure).toMatchObject({
+      mode: 'redline',
+      shown: { mode: 'canonical' },
+      error: { file: 'sections/setup.tex', line: 3 },
+    });
+    expect(panel.last('pdf.stateUpdate').mode).toBe('canonical');
+  });
+
+  it('v3: an Original build fails with an older Original on screen: labelled with its time', async () => {
+    const { original, panel } = await onOriginal(async (root, opts) =>
+      failedBuild(root, opts.mode ?? 'proposed'),
+    );
+    await panel.send({ type: 'pdf.refresh' });
+    const { failure } = panel.last('pdf.buildFailure');
+    expect(failure).toMatchObject({
+      mode: 'canonical',
+      shown: { mode: 'canonical', publishedAt: original.publishedAt },
+    });
+    expect(describeBuildFailure(failure!).stale).toBe(
+      `Showing Original from ${localTimeLabel(original.publishedAt)} — Original build failed`,
+    );
+  });
+
+  it('v4: Retry with XeLaTeX builds that mode with XeLaTeX as the palimtex.engine setting would (the recipe made to run it), for that build only, and the banner clears', async () => {
+    vscodeState.settings.recipes = [{ name: 'latexmk', tools: ['latexmk'] }];
+    vscodeState.settings.tools = [
+      { name: 'latexmk', command: 'latexmk', args: ['-pdf', '-synctex=1', '%DOC%'] },
+    ];
+    const { dir, panel, calls } = await onOriginal(async (root, opts) =>
+      opts.engine === 'xelatex'
+        ? resultFor(root, publish(root, 'proposed'))
+        : failedBuild(root, opts.mode ?? 'proposed'),
+    );
+    /** A build's options without its cancel signal and progress callback. */
+    const asked = (opts: (typeof calls)[number] | undefined) =>
+      Object.fromEntries(
+        Object.entries(opts ?? {}).filter(([key]) => key !== 'signal' && key !== 'onProgress'),
+      );
+    await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
+    const failed = asked(calls.at(-1));
+    expect(failed.customCommand).toBeDefined();
+    expect(failed.engine).toBeUndefined();
+    expect(panel.last('pdf.buildFailure').failure).toBeDefined();
+
+    // The same build with an explicit engine, the option the palimtex.engine setting gives.
+    await panel.send({ type: 'pdf.retryBuild', mode: 'proposed', engine: 'xelatex' });
+    expect(asked(calls.at(-1))).toEqual({ ...failed, engine: 'xelatex' });
+    expect(panel.last('pdf.buildFailure').failure).toBeUndefined();
+    expect(panel.last('pdf.load')).toMatchObject({ mode: 'proposed' });
+    expect(panel.last('pdf.load').nonFatalError).toMatch(
+      /Built with XeLaTeX, as asked for this build\. To build with it every time, set palimtex\.engine to xelatex\./,
+    );
+    // The next build is the document's own choice again (or the setting's).
+    await panel.send({ type: 'pdf.refresh' });
+    expect(asked(calls.at(-1)).engine).toBeUndefined();
+    expect(fs.existsSync(dir)).toBe(true);
+  });
+
+  it('v5: a build stopped before TeX ran (a copy that stalled) still names the build that failed', async () => {
+    const { panel } = await onOriginal(async () => {
+      throw new Error('Copying src/figures/main/diagram.png into the build folder stalled');
+    });
+    await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
+    expect(panel.last('pdf.buildFailure').failure).toMatchObject({
+      mode: 'proposed',
+      stoppedBeforeTex: expect.stringContaining('src/figures/main/diagram.png'),
+      shown: { mode: 'canonical' },
+      hasLog: false,
+    });
+    expect(panel.last('pdf.stateUpdate').mode).toBe('canonical');
+  });
+
+  it('v6: a build that already retried with XeLaTeX by itself says so, failed or not', async () => {
+    const retry = { from: 'pdflatex', to: 'xelatex', reason: 'fontspec needs XeTeX or LuaTeX' };
+    let succeed = false;
+    const { panel } = await onOriginal(async (root, opts) =>
+      succeed
+        ? ({
+            ...resultFor(root, publish(root, 'proposed')),
+            engine: 'xelatex',
+            engineRetry: retry,
+          } as RenderPdfResult)
+        : failedBuild(root, opts.mode ?? 'proposed', {
+            engine: 'xelatex',
+            engineRetry: retry,
+          } as Partial<RenderPdfResult>),
+    );
+    await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
+    const { failure } = panel.last('pdf.buildFailure');
+    expect(failure).toMatchObject({
+      engine: 'xelatex',
+      engineRetry: retry,
+      canRetryXelatex: false,
+    });
+    expect(describeBuildFailure(failure!).lines[0]).toContain('Retried with XeLaTeX');
+
+    succeed = true;
+    await panel.send({ type: 'pdf.refresh' });
+    expect(panel.last('pdf.load').nonFatalError).toMatch(/Retried with XeLaTeX/);
+  });
+
+  it('v7: Open log opens the failed build’s kept log; without one, the PalimTeX output', async () => {
+    let fail: () => RenderPdfResult = () => {
+      throw new Error('unset');
+    };
+    const { dir, panel } = await onOriginal(async () => fail());
+    fail = () => failedBuild(dir, 'proposed');
+    await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
+    await panel.send({ type: 'pdf.openBuildLog' });
+    expect(vscodeState.shownDocuments).toEqual([failedBuild(dir, 'proposed').logPath]);
+    // The PalimTeX output carries the failure too, not only a toast.
+    expect(vscodeState.outputLines.join('\n')).toMatch(/Proposed build failed/);
+
+    fail = () => failedBuild(dir, 'proposed', { logPath: undefined });
+    await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
+    await panel.send({ type: 'pdf.openBuildLog' });
+    expect(vscodeState.shownDocuments).toHaveLength(1);
+    expect(vscodeState.outputShown).toBe(1);
+  });
+});
+
+/**
+ * The event log tailer as the extension wires it: what others appended (the CLI, an agent)
+ * reaches every PDF View of the project as one update not asked for by a host action.
+ */
+function tailEvents(dir: string, m: PalimtexPdfViewManager) {
+  const seen: Array<{ events: Parameters<PalimtexPdfViewManager['applyUpdate']>[0]['events'] }> =
+    [];
+  const tailer = new EventLogTailer(dir, (events) => seen.push({ events }));
+  tailer.start();
+  tailers.push(tailer);
+  return async () => {
+    tailer.poll();
+    const events = seen.splice(0).flatMap((batch) => batch.events);
+    if (events.length === 0) return;
+    await m.applyUpdate({
+      projectRoot: dir,
+      state: readCurrentState(dir),
+      events,
+      full: false,
+      changes: describeChanges(events),
+      resyncDocs: false,
+      requested: false,
+      files: projectFiles(dir),
+    });
+  };
+}
+
+describe('KF-D18 "the CLI rendered a new Original, but PDF View kept showing the old one"', () => {
+  const loads = (panel: (typeof vscodeState.panels)[number]) =>
+    panel.posted.filter((msg) => msg.type === 'pdf.load');
+  const noCompile = async (): Promise<RenderPdfResult> => {
+    throw new Error('no compile expected');
+  };
+
+  /** The managed PDF View on the main text's Original, with the event tailer. */
+  async function onOriginal() {
+    const dir = project();
+    const original = publish(dir, 'canonical');
+    const m = manager(dir, noCompile);
+    await m.openRenderedPdf(dir, resultFor(dir, original));
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    return { dir, original, m, panel, update: tailEvents(dir, m) };
+  }
+
+  it('v1 (original): a CLI render with PDF View open on the Original: the view loads the new build', async () => {
+    const { dir, panel, update } = await onOriginal();
+    const before = loads(panel).length;
+    const cli = publish(dir, 'canonical');
+    await update();
+    expect(loads(panel)).toHaveLength(before + 1);
+    expect(panel.last('pdf.load')).toMatchObject({
+      mode: 'canonical',
+      pdfBuildHash: cli.pdfSha256,
+    });
+    expect(panel.last('pdf.versionState')).toMatchObject({
+      followLatest: true,
+      displayedBuildId: cli.buildId,
+    });
+  });
+
+  it('v2: an Explorer-opened copy in an older output folder (rendered_pdfs/) follows the next CLI render', async () => {
+    const dir = project();
+    const old = publish(dir, 'canonical');
+    const copy = path.join(dir, 'rendered_pdfs', 'article.pdf');
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.copyFileSync(path.join(dir, ...old.artifacts.pdfRelPath!.split('/')), copy);
+    const m = manager(dir, noCompile);
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const opened = (
+      vscode.window as unknown as {
+        createWebviewPanel: (...args: unknown[]) => vscode.WebviewPanel;
+      }
+    ).createWebviewPanel('palimtex.pdfView', 'article.pdf', {}, {});
+    await m.resolveCustomEditor(m.openCustomDocument(vscode.Uri.file(copy)), opened);
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    const update = tailEvents(dir, m);
+    const cli = publish(dir, 'canonical');
+    await update();
+    expect(panel.last('pdf.load')).toMatchObject({
+      mode: 'canonical',
+      pdfBuildHash: cli.pdfSha256,
+    });
+  });
+
+  /** A PDF opened from the Explorer, as VS Code opens it in PDF View. */
+  async function openCopy(dir: string, m: PalimtexPdfViewManager, file: string) {
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const opened = (
+      vscode.window as unknown as {
+        createWebviewPanel: (...args: unknown[]) => vscode.WebviewPanel;
+      }
+    ).createWebviewPanel('palimtex.pdfView', path.basename(file), {}, {});
+    await m.resolveCustomEditor(m.openCustomDocument(vscode.Uri.file(file)), opened);
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    return panel;
+  }
+
+  it('v2c: an older-folder copy left behind by a later build opens on that build, and says so', async () => {
+    const dir = project();
+    const old = publish(dir, 'canonical');
+    const copy = path.join(dir, 'rendered_pdfs', 'article.pdf');
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.copyFileSync(path.join(dir, ...old.artifacts.pdfRelPath!.split('/')), copy);
+    const written = new Date(Date.now() - 60_000);
+    fs.utimesSync(copy, written, written);
+    const cli = publish(dir, 'canonical');
+    const panel = await openCopy(dir, manager(dir, noCompile), copy);
+    expect(loads(panel)).toHaveLength(1);
+    expect(panel.last('pdf.load').pdfBuildHash).toBe(cli.pdfSha256);
+    expect(panel.last('pdf.load').nonFatalError).toMatch(
+      /rendered_pdfs\/article\.pdf is an older copy: showing the latest Original/,
+    );
+  });
+
+  it('v2d: a copy written after the latest build (another tool built it) opens as it is', async () => {
+    const dir = project();
+    publish(dir, 'canonical');
+    const copy = path.join(dir, 'rendered_pdfs', 'article.pdf');
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.writeFileSync(copy, '%PDF-1.4\n% built by another tool\ntrailer\n<<>>\n%%EOF\n');
+    const panel = await openCopy(dir, manager(dir, noCompile), copy);
+    expect(panel.last('pdf.load').pdfBuildHash).toBe(sha256(fs.readFileSync(copy)));
+  });
+
+  it("v2b: the render folder's top copy opened from the Explorer follows too", async () => {
+    const dir = project();
+    const old = publish(dir, 'canonical');
+    const copy = path.join(dir, 'palimtex', 'rendered', 'article.pdf');
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.copyFileSync(path.join(dir, ...old.artifacts.pdfRelPath!.split('/')), copy);
+    const m = manager(dir, noCompile);
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const opened = (
+      vscode.window as unknown as {
+        createWebviewPanel: (...args: unknown[]) => vscode.WebviewPanel;
+      }
+    ).createWebviewPanel('palimtex.pdfView', 'article.pdf', {}, {});
+    await m.resolveCustomEditor(m.openCustomDocument(vscode.Uri.file(copy)), opened);
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    const update = tailEvents(dir, m);
+    const cli = publish(dir, 'canonical');
+    await update();
+    expect(panel.last('pdf.load')).toMatchObject({ pdfBuildHash: cli.pdfSha256 });
+    // A supplement build later leaves the main text's copy alone.
+    const before = loads(panel).length;
+    publish(dir, 'canonical', SUPP);
+    await update();
+    expect(loads(panel)).toHaveLength(before);
+  });
+
+  it('v3: an older build opened from History stays on screen when a new one is published', async () => {
+    const { dir, original, panel, update } = await onOriginal();
+    publish(dir, 'canonical');
+    await update();
+    await panel.send({ type: 'pdf.openBuild', buildId: original.buildId });
+    expect(panel.last('pdf.load').pdfBuildHash).toBe(original.pdfSha256);
+    const before = loads(panel).length;
+    publish(dir, 'canonical');
+    await update();
+    expect(loads(panel)).toHaveLength(before);
+    expect(panel.last('pdf.versionState')).toMatchObject({
+      followLatest: false,
+      displayedBuildId: original.buildId,
+    });
+  });
+
+  it('v4: a CLI Proposed render does not replace the Original on screen', async () => {
+    const { dir, original, panel, update } = await onOriginal();
+    const before = loads(panel).length;
+    publish(dir, 'proposed');
+    await update();
+    expect(loads(panel)).toHaveLength(before);
+    expect(panel.last('pdf.load')).toMatchObject({
+      mode: 'canonical',
+      pdfBuildHash: original.pdfSha256,
+    });
+  });
+
+  it("v5: the supplement's build does not replace the main text's Original", async () => {
+    const { dir, original, panel, update } = await onOriginal();
+    const before = loads(panel).length;
+    publish(dir, 'canonical', SUPP);
+    await update();
+    expect(loads(panel)).toHaveLength(before);
+    expect(panel.last('pdf.load').pdfBuildHash).toBe(original.pdfSha256);
+  });
+
+  it("v6: PDF View's own build is loaded once, not again when its event comes back", async () => {
+    const dir = project();
+    const original = publish(dir, 'canonical');
+    const m = manager(dir, async () => resultFor(dir, publish(dir, 'canonical')));
+    await m.openRenderedPdf(dir, resultFor(dir, original));
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    const update = tailEvents(dir, m);
+    const before = loads(panel).length;
+    await panel.send({ type: 'pdf.refresh' });
+    await update();
+    expect(loads(panel)).toHaveLength(before + 1);
+  });
+
+  it('v7: a comment draft on an Explorer-opened copy stays through the next CLI render and the Proposed toggle (D21)', async () => {
+    const dir = project();
+    const old = publish(dir, 'canonical');
+    const copy = path.join(dir, 'rendered_pdfs', 'article.pdf');
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.copyFileSync(path.join(dir, ...old.artifacts.pdfRelPath!.split('/')), copy);
+    // Its SyncTeX beside it: the copy can show the Proposed PDF too.
+    fs.writeFileSync(path.join(dir, 'rendered_pdfs', 'article.synctex.gz'), '');
+    const m = manager(dir, async (root) => resultFor(root, publish(root, 'proposed')));
+    const panel = await openCopy(dir, m, copy);
+    const { scope } = panel.last('pdf.drafts');
+    const typed: PdfCommentDraft = {
+      anchor: {
+        page: 1,
+        rects: [{ x: 72, y: 80, w: 120, h: 10 }],
+        selectedText: 'the slowest station',
+        isRegionSelection: false,
+      },
+      body: 'Say which station.',
+      updatedAt: 1,
+    };
+    await panel.send({ type: 'pdf.draftsChanged', scope, drafts: [typed] });
+    const mark = panel.posted.length;
+    const update = tailEvents(dir, m);
+    const cli = publish(dir, 'canonical');
+    await update();
+    expect(panel.last('pdf.load').pdfBuildHash).toBe(cli.pdfSha256);
+    await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
+    expect(panel.last('pdf.load').mode).toBe('proposed');
+    // The view is never handed another list in place of the drafts it has.
+    expect(panel.posted.slice(mark).filter((msg) => msg.type === 'pdf.drafts')).toEqual([]);
+    // Opened again from the Explorer, the copy gets its draft back.
+    const again = await openCopy(dir, m, copy);
+    expect(again.last('pdf.drafts')).toMatchObject({ scope, drafts: [typed] });
+  });
+});
+
+describe('KF-D22 "the agent changed the paper, and PDF View did not show what it changed"', () => {
+  const AGENT = { kind: 'agent' as const, name: 'review-agent' };
+  const FINDINGS = 'src/sections/findings.tex';
+  const APPROACH = 'src/sections/approach.tex';
+  const SENTENCE = 'shortened the slowest station';
+  const LOG_LINES = Array.from(
+    { length: 110 },
+    (_, i) => `Shift ${i + 1} logged a cycle time of ${40 + (i % 7)} seconds at the press station.`,
+  );
+  const kept: string[] = [];
+  afterAll(() => {
+    for (const dir of kept) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** The two-doc paper with invented additions: a TikZ diagram, and a quoted log that runs over pages. */
+  function markedProject(keep = false): string {
+    const dir = keep ? fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-marks-')) : copyFixture();
+    if (keep) {
+      kept.push(dir);
+      fs.cpSync(FIXTURE, dir, { recursive: true });
+    }
+    const edit = (rel: string, change: (text: string) => string) => {
+      const file = path.join(dir, rel);
+      fs.writeFileSync(file, change(fs.readFileSync(file, 'utf8')));
+    };
+    edit(MAIN, (text) =>
+      text.replace('\\usepackage{amsmath}\n', '\\usepackage{amsmath}\n\\usepackage{tikz}\n'),
+    );
+    edit(
+      APPROACH,
+      (text) =>
+        `${text}\n\\begin{center}\n\\begin{tikzpicture}\n\\node (a) at (0,0) {Station A};\n\\node (b) at (5,0) {Station B};\n\\draw[->] (a) -- (b);\n\\end{tikzpicture}\n\\end{center}\n`,
+    );
+    edit(FINDINGS, (text) => `${text}\n\\begin{quote}\n${LOG_LINES.join('\n')}\n\\end{quote}\n`);
+    initProject(dir, { rootTex: MAIN });
+    setProjectRoots(dir, [
+      { path: MAIN, role: 'main' },
+      { path: SUPP, role: 'supplement' },
+    ]);
+    return dir;
+  }
+
+  const span = (dir: string, rel: string, from: string, to?: string) => {
+    const text = fs.readFileSync(path.join(dir, rel), 'utf8');
+    const at = text.indexOf(from);
+    const end = to === undefined ? at + from.length : text.indexOf(to, at) + to.length;
+    return { text, at, end };
+  };
+
+  /** One agent batch: a sentence, the title's size, the quoted log removed, a diagram label. */
+  function agentBatch(dir: string) {
+    const commentId = comment(dir, FINDINGS, SENTENCE);
+    const sentence = span(dir, FINDINGS, SENTENCE);
+    const title = span(dir, MAIN, '\\title{');
+    const log = span(dir, FINDINGS, '\\begin{quote}', '\\end{quote}\n');
+    const label = span(dir, APPROACH, 'Station B');
+    const out = proposeRevisions(dir, AGENT, {
+      batchName: 'Answers to the second round',
+      origin: 'agent_structured',
+      revisions: [
+        {
+          sourceOps: [
+            makeOp(
+              sentence.text,
+              FINDINGS,
+              sentence.at,
+              sentence.end,
+              'cut the slowest station by a fifth',
+              'replace',
+            ),
+          ],
+          explanation: 'Say by how much',
+          commentIds: [commentId],
+        },
+        {
+          sourceOps: [makeOp(title.text, MAIN, title.end, title.end, '\\LARGE ', 'insert')],
+          explanation: 'A larger title',
+        },
+        {
+          sourceOps: [makeOp(log.text, FINDINGS, log.at, log.end, '', 'delete')],
+          explanation: 'Drop the shift log',
+        },
+        {
+          sourceOps: [makeOp(label.text, APPROACH, label.at, label.end, 'Station C', 'replace')],
+          explanation: 'Name the second station',
+        },
+      ],
+    });
+    const [sentenceId, titleId, logId, labelId] = out.revisions.map((r) => r.revisionId);
+    return {
+      commentId,
+      sentenceId: sentenceId!,
+      titleId: titleId!,
+      logId: logId!,
+      labelId: labelId!,
+    };
+  }
+
+  /** A manager whose agent-change wait is over at once, counting the builds it runs. */
+  function counted(dir: string, runner: ShadowBuildRunner) {
+    const runs: Array<Parameters<ShadowBuildRunner>[1]> = [];
+    const m = manager(dir, async (root, opts) => {
+      runs.push(opts);
+      return runner(root, opts);
+    });
+    (m as unknown as { agentSettleMs: number }).agentSettleMs = 0;
+    return { m, runs };
+  }
+  const realBuild: ShadowBuildRunner = (root, opts) => renderPdfAsync(root, opts);
+  const standIn =
+    (dir: string): ShadowBuildRunner =>
+    async (_root, opts) =>
+      resultFor(dir, publish(dir, opts.mode === 'canonical' ? 'canonical' : 'proposed'));
+  const opened = async (count = 1) => {
+    await vi.waitFor(() => expect(vscodeState.panels).toHaveLength(count), {
+      timeout: 90_000,
+      interval: 50,
+    });
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    return panel;
+  };
+  const pinsOf = (overlays: PdfOverlayPin[], id: string) =>
+    overlays.filter((pin) => pin.id === id && pin.kind === 'revision');
+
+  /** Real builds: the Original as Render PDF left it, then one agent batch seen by the tailer. */
+  let shared:
+    | Promise<{
+        batch: ReturnType<typeof agentBatch>;
+        shownWith: unknown;
+        proposed: Extract<PdfHostToWebviewMessage, { type: 'pdf.load' }>;
+        original: Extract<PdfHostToWebviewMessage, { type: 'pdf.load' }>;
+        runs: number;
+      }>
+    | undefined;
+  function agentChangesShown() {
+    shared ??= (async () => {
+      const dir = markedProject(true);
+      const built = await renderPdfAsync(dir, {
+        mode: 'canonical',
+        compileRoot: path.join(dir, 'src'),
+        rootTex: 'article.tex',
+      });
+      expect(built.ok, built.logTail).toBe(true);
+      const { m, runs } = counted(dir, realBuild);
+      const update = tailEvents(dir, m);
+      const batch = agentBatch(dir);
+      await update();
+      const panel = await opened();
+      const proposed = panel.last('pdf.load');
+      const proposedRuns = runs.length;
+      await panel.send({ type: 'pdf.switchMode', mode: 'canonical' });
+      const original = panel.last('pdf.load');
+      return { batch, shownWith: panel.shownWith, proposed, original, runs: proposedRuns };
+    })();
+    return shared;
+  }
+
+  it('v1 (original): an agent batch replacing a sentence: PDF View opens beside, without focus, on the Proposed PDF with the change marked', async () => {
+    const { batch, shownWith, proposed, runs } = await agentChangesShown();
+    expect(shownWith).toMatchObject({ viewColumn: vscode.ViewColumn.Beside, preserveFocus: true });
+    expect(runs).toBe(1);
+    expect(proposed.mode).toBe('proposed');
+    const [mark] = pinsOf(proposed.overlays, batch.sentenceId);
+    expect(mark?.rects.length).toBeGreaterThan(0);
+    expect(mark?.change).toMatchObject({
+      kind: 'replace',
+      inserted: 'cut the slowest station by a fifth',
+      deleted: SENTENCE,
+      answers: [{ commentId: batch.commentId, author: HUMAN.name, body: `About: ${SENTENCE}` }],
+    });
+  }, 120_000);
+
+  it('v2: a title font size change is marked at the title on the first page', async () => {
+    const { batch, proposed } = await agentChangesShown();
+    const [mark] = pinsOf(proposed.overlays, batch.titleId);
+    expect(mark).toMatchObject({ page: 1, change: { kind: 'insert', inserted: '\\LARGE ' } });
+    expect(mark!.rects[0]!.y).toBeLessThan(250);
+  }, 120_000);
+
+  it('v3: a removed environment spanning pages: a margin mark where it was, and a mark on each Original page it covered', async () => {
+    const { batch, proposed, original } = await agentChangesShown();
+    const [mark] = pinsOf(proposed.overlays, batch.logId);
+    expect(mark?.change?.kind).toBe('delete');
+    expect(mark?.change?.deleted).toContain(LOG_LINES[0]);
+    expect(mark!.rects).toHaveLength(1);
+    expect(mark!.rects[0]!.w).toBeLessThanOrEqual(10);
+    const pages = new Set(pinsOf(original.overlays, batch.logId).map((pin) => pin.page));
+    expect(pages.size).toBeGreaterThanOrEqual(2);
+  }, 120_000);
+
+  it('v4: a TikZ label change is marked in the diagram', async () => {
+    const { batch, proposed } = await agentChangesShown();
+    const [mark] = pinsOf(proposed.overlays, batch.labelId);
+    expect(mark?.change).toMatchObject({
+      kind: 'replace',
+      inserted: 'Station C',
+      deleted: 'Station B',
+    });
+    expect(mark!.rects.length).toBeGreaterThan(0);
+  }, 120_000);
+
+  it('v5: a human Suggesting edit builds nothing and opens nothing', async () => {
+    const dir = project();
+    const { m, runs } = counted(dir, standIn(dir));
+    const update = tailEvents(dir, m);
+    suggest(dir, FINDINGS, 'shortened', 'cut');
+    await update();
+    await settle(100);
+    expect(runs).toHaveLength(0);
+    expect(vscodeState.panels).toHaveLength(0);
+    expect(vscodeState.infos).toEqual([]);
+  });
+
+  it('v6: with showAgentChanges "notify", it says what the agent changed and builds only on Show in PDF', async () => {
+    vscodeState.settings.showAgentChanges = 'notify';
+    const dir = project();
+    const { m, runs } = counted(dir, standIn(dir));
+    const update = tailEvents(dir, m);
+    agentSuggestion(dir);
+    await update();
+    await vi.waitFor(() => expect(vscodeState.infos).toHaveLength(1));
+    expect(vscodeState.infos[0]).toMatch(/review-agent proposed 1 change to src\/article\.tex/);
+    expect(runs).toHaveLength(0);
+    expect(vscodeState.panels).toHaveLength(0);
+
+    vscodeState.infoAnswers.push('Show in PDF');
+    agentSuggestion(dir, 'Error rates', 'Error counts');
+    await update();
+    const panel = await opened();
+    expect(runs).toHaveLength(1);
+    expect(panel.last('pdf.load').mode).toBe('proposed');
+  });
+
+  it('v7: with showAgentChanges "off", nothing is built, opened or said', async () => {
+    vscodeState.settings.showAgentChanges = 'off';
+    const dir = project();
+    const { m, runs } = counted(dir, standIn(dir));
+    const update = tailEvents(dir, m);
+    agentSuggestion(dir);
+    await update();
+    await settle(100);
+    expect(runs).toHaveLength(0);
+    expect(vscodeState.panels).toHaveLength(0);
+    expect(vscodeState.infos).toEqual([]);
+  });
+
+  it('v8: Accept on a mark accepts only that suggestion; Reject rejects only its own', async () => {
+    const dir = project();
+    const { m } = counted(dir, standIn(dir));
+    const update = tailEvents(dir, m);
+    const first = agentSuggestion(dir);
+    const second = agentSuggestion(dir, 'Error rates', 'Error counts');
+    await update();
+    const panel = await opened();
+    await panel.send({ type: 'pdf.reviewSuggestion', revisionId: first, action: 'accept' });
+    let state = readCurrentState(dir);
+    expect(state.revisions.get(first)?.status).toBe('accepted');
+    expect(state.revisions.get(second)?.status).toBe('pending');
+    expect(fs.readFileSync(path.join(dir, FINDINGS), 'utf8')).toContain('cut the slowest station');
+    await panel.send({ type: 'pdf.reviewSuggestion', revisionId: second, action: 'reject' });
+    state = readCurrentState(dir);
+    expect(state.revisions.get(second)?.status).toBe('rejected');
+  });
+
+  it('v9: with PDF View already open on the Original, it turns to the marked Proposed PDF there, without focus', async () => {
+    const dir = project();
+    const original = publish(dir, 'canonical');
+    const { m, runs } = counted(dir, standIn(dir));
+    await m.openRenderedPdf(dir, resultFor(dir, original));
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    const update = tailEvents(dir, m);
+    agentSuggestion(dir);
+    await update();
+    await vi.waitFor(() => expect(panel.last('pdf.load').mode).toBe('proposed'));
+    expect(runs).toHaveLength(1);
+    expect(vscodeState.panels).toHaveLength(1);
+    expect(panel.reveals.at(-1)).toMatchObject({ preserveFocus: true });
+  });
+
+  it('v10: a suggestion the person already typed in (D25) gets no mark and no Accept; a stale Accept on it is refused', async () => {
+    const dir = project();
+    const { m } = counted(dir, realBuild);
+    const update = tailEvents(dir, m);
+    const typed = agentSuggestion(dir);
+    const other = agentSuggestion(dir, 'Error rates', 'Error counts');
+    const file = path.join(dir, FINDINGS);
+    fs.writeFileSync(
+      file,
+      fs.readFileSync(file, 'utf8').replace(SENTENCE, 'cut the slowest station'),
+    );
+    checkRevisionsAgainstDisk(dir);
+    expect(readCurrentState(dir).revisions.get(typed)?.status).toBe('already_applied');
+    await update();
+    const panel = await opened();
+    const proposed = panel.last('pdf.load');
+    expect(proposed.mode).toBe('proposed');
+    expect(pinsOf(proposed.overlays, typed)).toEqual([]);
+    const [mark] = pinsOf(proposed.overlays, other);
+    expect(mark?.change).toMatchObject({ kind: 'replace', inserted: 'Error counts' });
+    expect(mark?.rects.length).toBeGreaterThan(0);
+
+    // A card left open from before the change: its Accept is refused, nothing is accepted.
+    await panel.send({ type: 'pdf.reviewSuggestion', revisionId: typed, action: 'accept' });
+    expect(vscodeState.errors.join('\n')).toMatch(/already/i);
+    const state = readCurrentState(dir);
+    expect(state.revisions.get(typed)?.status).toBe('already_applied');
+    expect(state.revisions.get(other)?.status).toBe('pending');
+  }, 60_000);
+
+  /** One agent suggestion on the findings, alone in its batch. */
+  function agentSuggestion(dir: string, find = SENTENCE, replacement = 'cut the slowest station') {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf(find);
+    return proposeRevisions(dir, AGENT, {
+      batchName: find,
+      origin: 'agent_structured',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace')],
+          explanation: find,
+        },
+      ],
+    }).revisions[0]!.revisionId;
+  }
+});
+
+describe('KF-D23 "the agent had already built the Proposed PDF, and PDF View built it again"', () => {
+  it('v1 (original): the Proposed PDF the agent rendered after its batch is shown, not built again', async () => {
+    const dir = project();
+    const runs: unknown[] = [];
+    const m = manager(dir, async () => {
+      runs.push(1);
+      throw new Error('no compile expected');
+    });
+    (m as unknown as { agentSettleMs: number }).agentSettleMs = 0;
+    const update = tailEvents(dir, m);
+    const text = fs.readFileSync(path.join(dir, 'src/sections/findings.tex'), 'utf8');
+    const at = text.indexOf('shortened');
+    proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'review-agent' },
+      {
+        batchName: 'One change',
+        origin: 'agent_structured',
+        revisions: [
+          {
+            sourceOps: [makeOp(text, 'src/sections/findings.tex', at, at + 9, 'cut', 'replace')],
+            explanation: 'Shorter',
+          },
+        ],
+      },
+    );
+    const cli = await renderPdfAsync(dir, {
+      mode: 'proposed',
+      compileRoot: path.join(dir, 'src'),
+      rootTex: 'article.tex',
+      actor: { kind: 'agent', name: 'review-agent' },
+    });
+    expect(cli.ok, cli.logTail).toBe(true);
+    await update();
+    await vi.waitFor(() => expect(vscodeState.panels).toHaveLength(1), { timeout: 30_000 });
+    const panel = vscodeState.panels[0]!;
+    await panel.send({ type: 'pdf.ready' });
+    expect(panel.last('pdf.load')).toMatchObject({
+      mode: 'proposed',
+      pdfBuildHash: cli.pdfBuildHash,
+    });
+    expect(runs).toHaveLength(0);
+  }, 60_000);
 });
 
 describe('KF-D24 "accept the rest directly" … "The only way to do that was `batch accept --human-confirm --author <human>`, which records a human actor" (the review sidebar)', () => {

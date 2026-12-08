@@ -355,6 +355,21 @@
           "default": false,
           "description": "Rebuild the Proposed PDF in the background after every suggestion change while PDF View shows it. Off by default: PDF View says when the Proposed PDF no longer matches the suggestions, and Recompile PDF rebuilds it once."
         },
+        "palimtex.showAgentChanges": {
+          "type": "string",
+          "enum": [
+            "open",
+            "notify",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Build the Proposed PDF once and open PDF View beside the editor, without taking focus, with every change marked.",
+            "Say which agent proposed how many changes, with a Show in PDF button that does the same.",
+            "Do nothing; the review sidebar still lists the suggestions."
+          ],
+          "default": "open",
+          "description": "When an agent's suggestions land (seen in the project's history, e.g. from the palimtex CLI), show them in PDF View: the Proposed PDF with each change marked (its comment and Accept/Reject on the mark). Uses a Proposed PDF the agent already built when it matches; your own Suggesting edits never start a build."
+        },
         "palimtex.pdfArchiveRecentBuilds": {
           "type": "number",
           "default": 10,

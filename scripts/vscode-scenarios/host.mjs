@@ -9,6 +9,7 @@ import './scenarios/render.mjs';
 import './scenarios/performance.mjs';
 import './scenarios/review.mjs';
 import './scenarios/text-versions.mjs';
+import './scenarios/agent-changes.mjs';
 import './scenarios/checkpoints.mjs';
 import './scenarios/redline-against.mjs';
 import './scenarios/export.mjs';

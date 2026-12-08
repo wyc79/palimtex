@@ -19,7 +19,7 @@ import type { Comment } from '../revisions/types.js';
 import { sha256 } from '../util/hash.js';
 import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
 import { type PdfBuildRecord, selectPdfBuilds } from './builds.js';
-import { projectRenderDir, resolveRenderDir } from './render-folder.js';
+import { projectRenderDir, renderStemForRoot, resolveRenderDir } from './render-folder.js';
 
 /** How the document of a PDF was decided. */
 export type PdfDocumentSource = 'build' | 'view' | 'file_name' | 'folder' | 'only_document';
@@ -153,6 +153,52 @@ export function matchPdfToRootDocument(
     }
   }
   return undefined;
+}
+
+const samePath = (a: string, b: string) => path.relative(a, b) === '';
+
+/**
+ * The document whose latest Original copy a PDF file is (KF D18), which a PDF View on it follows:
+ * `<stem>.pdf` at the top of the render folder (`renderStemForRoot`), or `<document name>.pdf`
+ * directly in an older output folder (`rendered_pdfs/`, …) of the project or a document's folder.
+ * Archived, timestamped, Redline and Proposed PDFs, and PDFs anywhere else, follow nothing.
+ */
+export function latestCopyDocument(
+  projectRoot: string,
+  pdfPath: string,
+  state?: ProjectedState,
+): string | undefined {
+  const absRoot = path.resolve(projectRoot);
+  const abs = path.resolve(absRoot, pdfPath);
+  if (!isContained(absRoot, abs) || !/\.pdf$/i.test(abs)) return undefined;
+  const roots = rootsOf(absRoot);
+  const dir = path.dirname(abs);
+  const name = path.basename(abs).replace(/\.pdf$/i, '');
+  let renderDir: string | undefined;
+  try {
+    renderDir = resolveRenderDir(absRoot, projectRenderDir(absRoot));
+  } catch {
+    // An unusable render folder setting leaves the older output folders.
+  }
+  if (renderDir && samePath(dir, renderDir)) {
+    let projected = state;
+    try {
+      projected ??= projectState(readEvents(absRoot).events);
+    } catch {
+      return undefined;
+    }
+    return roots.find((root) => renderStemForRoot(projected, root.path) === name)?.path;
+  }
+  const bases = new Set([
+    absRoot,
+    ...roots.map((root) => path.dirname(fromProjectRel(absRoot, root.path))),
+  ]);
+  const inOlderFolder = [...bases].some((base) =>
+    LEGACY_RENDER_DIRS.some((legacy) => samePath(dir, path.join(base, legacy))),
+  );
+  if (!inOlderFolder) return undefined;
+  const named = roots.filter((root) => stemOf(root) === name.toLowerCase());
+  return named.length === 1 ? named[0]!.path : undefined;
 }
 
 /** SHA-256 of each PDF read, kept while its size and modification time stay the same. */
