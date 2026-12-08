@@ -6,7 +6,8 @@
  * rejects only that suggestion. Known failure D18: PDF View opened on a document's older copy in
  * rendered_pdfs reloads when the CLI renders the document again. The runner's profile sets
  * palimtex.showAgentChanges to off, so other scenarios' agent suggestions open nothing; the
- * first scenario here turns it back to open (the default) and off again.
+ * first scenario here turns it back to open (the default) and off again. Runs after the text
+ * versions scenario: `palimtex render` takes the document's text version for today.
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
