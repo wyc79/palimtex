@@ -18,6 +18,7 @@ import {
   anchorPdfSelectionToSource,
   anchorSpan,
   captureSourceSnapshot,
+  checkRevisionsAgainstDisk,
   createComment,
   initProject,
   listNativePdfNotes,
@@ -2346,6 +2347,36 @@ describe('KF-D22 "the agent changed the paper, and PDF View did not show what it
     expect(vscodeState.panels).toHaveLength(1);
     expect(panel.reveals.at(-1)).toMatchObject({ preserveFocus: true });
   });
+
+  it('v10: a suggestion the person already typed in (D25) gets no mark and no Accept; a stale Accept on it is refused', async () => {
+    const dir = project();
+    const { m } = counted(dir, realBuild);
+    const update = tailEvents(dir, m);
+    const typed = agentSuggestion(dir);
+    const other = agentSuggestion(dir, 'Error rates', 'Error counts');
+    const file = path.join(dir, FINDINGS);
+    fs.writeFileSync(
+      file,
+      fs.readFileSync(file, 'utf8').replace(SENTENCE, 'cut the slowest station'),
+    );
+    checkRevisionsAgainstDisk(dir);
+    expect(readCurrentState(dir).revisions.get(typed)?.status).toBe('already_applied');
+    await update();
+    const panel = await opened();
+    const proposed = panel.last('pdf.load');
+    expect(proposed.mode).toBe('proposed');
+    expect(pinsOf(proposed.overlays, typed)).toEqual([]);
+    const [mark] = pinsOf(proposed.overlays, other);
+    expect(mark?.change).toMatchObject({ kind: 'replace', inserted: 'Error counts' });
+    expect(mark?.rects.length).toBeGreaterThan(0);
+
+    // A card left open from before the change: its Accept is refused, nothing is accepted.
+    await panel.send({ type: 'pdf.reviewSuggestion', revisionId: typed, action: 'accept' });
+    expect(vscodeState.errors.join('\n')).toMatch(/already/i);
+    const state = readCurrentState(dir);
+    expect(state.revisions.get(typed)?.status).toBe('already_applied');
+    expect(state.revisions.get(other)?.status).toBe('pending');
+  }, 60_000);
 
   /** One agent suggestion on the findings, alone in its batch. */
   function agentSuggestion(dir: string, find = SENTENCE, replacement = 'cut the slowest station') {
