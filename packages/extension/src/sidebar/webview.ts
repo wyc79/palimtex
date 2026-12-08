@@ -414,6 +414,57 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   }
 
   /**
+   * The passages an undecided comment's quote matches (KF D27): each with its file, line and
+   * the words around it, and Choose, which anchors the comment there (sent once until the host
+   * answers).
+   */
+  function renderAnchorCandidates(
+    c: SidebarCommentItem,
+    candidates: NonNullable<SidebarCommentItem['anchorCandidates']>,
+  ): HTMLElement {
+    const box = document.createElement('div');
+    box.className = 'ptx-sb-candidates';
+    const intro = document.createElement('div');
+    intro.className = 'ptx-sb-candidates-intro';
+    intro.textContent = `${candidates.length} places match its text. Choose the one it is on:`;
+    box.appendChild(intro);
+    const chooseKey = `anchor:${c.commentId}`;
+    const buttons: HTMLButtonElement[] = [];
+    for (const candidate of candidates) {
+      const row = document.createElement('div');
+      row.className = 'ptx-sb-candidate';
+      const text = document.createElement('div');
+      text.className = 'ptx-sb-candidate-text';
+      const where = document.createElement('div');
+      where.className = 'ptx-sb-candidate-where';
+      where.textContent = `${candidate.relPath} · line ${candidate.line}`;
+      const context = document.createElement('div');
+      context.className = 'ptx-sb-candidate-context';
+      context.textContent = candidate.context;
+      text.append(where, context);
+      const choose = document.createElement('button');
+      choose.textContent = 'Choose';
+      choose.title = `Anchor ${c.commentId} at ${candidate.relPath}, line ${candidate.line}`;
+      choose.disabled = waiting.has(chooseKey);
+      choose.addEventListener('click', () => {
+        for (const button of buttons) button.disabled = true;
+        requestOnce(chooseKey, (requestId) => ({
+          type: 'comment.chooseAnchor',
+          commentId: c.commentId,
+          candidate: candidate.candidate,
+          relPath: candidate.relPath,
+          from: candidate.from,
+          requestId,
+        }));
+      });
+      buttons.push(choose);
+      row.append(text, choose);
+      box.appendChild(row);
+    }
+    return box;
+  }
+
+  /**
    * A comment, to-do or highlight card. `pdfNote`: a note stored in the reader-mode PDF on
    * screen, whose actions go to that PDF and which has no source to show.
    */
@@ -490,6 +541,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       q.className = 'ptx-sb-quote';
       q.textContent = `${c.quote ? '' : 'near '}"${text.slice(0, 110)}${text.length > 110 ? '...' : ''}"`;
       card.appendChild(q);
+    }
+    if (!pdfNote && !isHistory && c.anchorCandidates && c.anchorCandidates.length > 0) {
+      card.appendChild(renderAnchorCandidates(c, c.anchorCandidates));
     }
 
     const editing = openEditor?.card === key ? openEditor : null;
@@ -754,6 +808,21 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     }
     const rActs = document.createElement('div');
     rActs.className = 'ptx-sb-actions';
+    if (rev.status === 'already_applied') {
+      // Its change is already in the file (KF D25): nothing to accept; one click closes it.
+      const note = document.createElement('div');
+      note.className = 'ptx-sb-meta';
+      note.textContent = `Already in the file: ${rev.appliedReason ?? 'its change is there.'}`;
+      rBox.insertBefore(note, rBox.querySelector('pre.ptx-sb-diff'));
+      const close = document.createElement('button');
+      close.className = 'primary';
+      close.textContent = 'Close';
+      close.title = 'Its change is already in the file: close it, changing nothing';
+      close.addEventListener('click', () => {
+        post({ type: 'revision.close', revisionId: rev.revisionId });
+      });
+      rActs.appendChild(close);
+    }
     const group = rev.group ?? [rev.revisionId];
     const acc = document.createElement('button');
     acc.className = 'primary';
@@ -766,7 +835,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     rej.addEventListener('click', () => {
       for (const revisionId of group) post({ type: 'revision.reject', revisionId });
     });
-    rActs.append(acc, rej);
+    if (rev.status !== 'already_applied') rActs.append(acc, rej);
     const editing = amendBox?.revisionId === rev.revisionId;
     if (rev.editableText !== undefined) {
       const editB = document.createElement('button');
@@ -851,7 +920,13 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const explanation = document.createElement('div');
     explanation.textContent = rev.explanation;
     card.append(head, explanation);
-    if (rev.decisionReason) {
+    if (rev.decided) {
+      // Who decided, an agent on a person's behalf too, and why (KF D24).
+      const decided = document.createElement('div');
+      decided.className = 'ptx-sb-meta ptx-sb-decided';
+      decided.textContent = rev.decided.charAt(0).toUpperCase() + rev.decided.slice(1);
+      card.appendChild(decided);
+    } else if (rev.decisionReason) {
       const reason = document.createElement('div');
       reason.className = 'ptx-sb-meta';
       reason.textContent = `Reason: ${rev.decisionReason}`;
@@ -1184,9 +1259,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     };
 
     const alerts: string[] = [];
-    // The same comment saved twice is a duplicate to tidy up, not a conflict (KF D13).
+    // The same comment saved twice is a duplicate to tidy up, not a conflict (KF D13); an
+    // agent's follow-up on a comment is related to it, not a conflict either (KF D28).
     const duplicates = snapshot.conflicts.filter((c) => c.kind === 'duplicate_comments');
-    const conflictCount = snapshot.conflicts.length - duplicates.length;
+    const related = snapshot.conflicts.filter((c) => c.kind === 'related_comments');
+    const conflictCount = snapshot.conflicts.length - duplicates.length - related.length;
     if (conflictCount > 0) {
       alerts.push(`${conflictCount} conflict(s)`);
     }
@@ -1195,6 +1272,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       alerts.push(
         `${duplicates.length} duplicate comment${duplicates.length === 1 ? '' : 's'} (${pairs})`,
       );
+    }
+    if (related.length > 0) {
+      const pairs = related.map((c) => c.commentIds.join(' and ')).join(', ');
+      alerts.push(`${related.length} related comment${related.length === 1 ? '' : 's'} (${pairs})`);
     }
     if (snapshot.unsavedDirtyPaths.length > 0) {
       alerts.push(`${snapshot.unsavedDirtyPaths.length} unsaved buffer(s)`);

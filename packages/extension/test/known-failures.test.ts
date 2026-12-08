@@ -11,8 +11,12 @@ import { fileURLToPath } from 'node:url';
 import * as vscode from 'vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  type Comment,
   type PdfBuildRecord,
   type RenderPdfResult,
+  acceptBatch,
+  anchorPdfSelectionToSource,
+  anchorSpan,
   captureSourceSnapshot,
   createComment,
   initProject,
@@ -1650,4 +1654,319 @@ describe('KF-D8 "the entire performance now is pretty slow … I click save comm
       expect.stringMatching(/^slow: Document View comment\.create \d+\.\d s$/),
     ]);
   }, 30000);
+});
+
+describe('KF-D24 "accept the rest directly" … "The only way to do that was `batch accept --human-confirm --author <human>`, which records a human actor" (the review sidebar)', () => {
+  const INTRO = 'src/sections/introduction.tex';
+  const WORDS = 'accept the rest directly';
+
+  it("v6: the Resolved card of a suggestion an agent accepted on the person's instruction says so, quoted", () => {
+    const dir = project();
+    const text = fs.readFileSync(path.join(dir, INTRO), 'utf8');
+    const find = 'balance work across stations';
+    const at = text.indexOf(find);
+    const agent = { kind: 'agent' as const, name: 'review-agent' };
+    const { batch, revisions } = proposeRevisions(dir, agent, {
+      batchName: 'Wording',
+      origin: 'agent_structured',
+      revisions: [
+        {
+          sourceOps: [
+            makeOp(text, INTRO, at, at + find.length, 'spread work over stations', 'replace'),
+          ],
+          explanation: 'Shorter',
+        },
+      ],
+    });
+    acceptBatch(dir, { ...agent, onBehalfOf: 'reviewer', instruction: WORDS }, batch.batchId);
+    const card = buildSidebarSnapshot(dir, { includeVerify: false }).historicalRevisions.find(
+      (r) => r.revisionId === revisions[0]!.revisionId,
+    );
+    expect(card).toMatchObject({
+      status: 'accepted',
+      decisionActor: 'review-agent',
+      decided: `accepted by review-agent on behalf of reviewer: "${WORDS}"`,
+    });
+  });
+});
+
+describe('KF-D25 "The passage it inserts is already in …" (the review sidebar)', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const AFTER = 'the slowest station (Supplementary Figure S1).';
+  const PASSAGE = ' Station four gained the most, since it no longer waited for parts.';
+  const agent = { kind: 'agent' as const, name: 'review-agent' };
+
+  /** A batch: the passage inserted after AFTER, and optionally one wording change. */
+  function suggest(dir: string, withWording = false) {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf(AFTER) + AFTER.length;
+    const word = text.indexOf('second layout');
+    const { revisions } = proposeRevisions(dir, agent, {
+      batchName: 'Findings',
+      origin: 'agent_structured',
+      revisions: [
+        { sourceOps: [makeOp(text, FINDINGS, at, at, PASSAGE, 'insert')], explanation: 'Say why' },
+        ...(withWording
+          ? [
+              {
+                sourceOps: [makeOp(text, FINDINGS, word, word + 13, 'new layout', 'replace')],
+                explanation: 'Name it',
+              },
+            ]
+          : []),
+      ],
+    });
+    return revisions.map((r) => r.revisionId);
+  }
+  /** The person types the passage in and saves, as in the editor. */
+  function typeInAndSave(dir: string) {
+    const abs = path.join(dir, FINDINGS);
+    const typed = fs.readFileSync(abs, 'utf8').replace(AFTER, `${AFTER}${PASSAGE}`);
+    fs.writeFileSync(abs, typed);
+    for (const listener of vscodeState.saveListeners) {
+      listener({ uri: vscode.Uri.file(abs), getText: () => typed });
+    }
+  }
+  function activated(dir: string) {
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const context = {
+      extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
+      subscriptions: [] as Array<{ dispose(): unknown }>,
+    };
+    activate(context as unknown as vscode.ExtensionContext);
+    contexts.push(context);
+  }
+  const cardOf = (dir: string, id: string) =>
+    buildSidebarSnapshot(dir, { includeVerify: false })
+      .pendingBatches.flatMap((b) => b.revisions)
+      .find((r) => r.revisionId === id);
+
+  it('original: typed in and saved, the sidebar lists it as already in the file, not a conflict, and Close closes it', async () => {
+    const dir = project();
+    activated(dir);
+    const sidebar = openSidebar(dir, HUMAN);
+    const [id] = suggest(dir);
+    typeInAndSave(dir);
+    const snap = buildSidebarSnapshot(dir, { includeVerify: false });
+    expect(snap.conflicts).toEqual([]);
+    expect(cardOf(dir, id!)).toMatchObject({
+      status: 'already_applied',
+      appliedReason: `The passage it inserts is already in ${FINDINGS}.`,
+    });
+    expect(cardOf(dir, id!)!.conflictReasons).toBeUndefined();
+    await sidebar.send({ type: 'revision.close', revisionId: id! });
+    expect(readCurrentState(dir).revisions.get(id!)!.status).toBe('closed_as_applied');
+    expect(
+      buildSidebarSnapshot(dir, { includeVerify: false }).historicalRevisions.find(
+        (r) => r.revisionId === id,
+      ),
+    ).toMatchObject({
+      status: 'closed_as_applied',
+      decided: `closed as already applied by reviewer: The passage it inserts is already in ${FINDINGS}.`,
+    });
+    expect(fs.readFileSync(path.join(dir, FINDINGS), 'utf8').split(PASSAGE.trim())).toHaveLength(2);
+  });
+
+  it('v1: Accept all accepts the rest and says the one already in the file is skipped', async () => {
+    const dir = project();
+    activated(dir);
+    const sidebar = openSidebar(dir, HUMAN);
+    const [applied, wording] = suggest(dir, true);
+    typeInAndSave(dir);
+    vscodeState.warningAnswers.push('Accept');
+    await sidebar.send({ type: 'bulk', action: 'acceptSuggestions', ids: [applied!, wording!] });
+    expect(vscodeState.warnings).toEqual(['Accept 1 suggestion?']);
+    expect(vscodeState.warningDetails[0]).toContain('1 suggestion already in the file is skipped');
+    const state = readCurrentState(dir);
+    expect(state.revisions.get(wording!)!.status).toBe('accepted');
+    expect(state.revisions.get(applied!)!.status).toBe('already_applied');
+    expect(fs.readFileSync(path.join(dir, FINDINGS), 'utf8').split(PASSAGE.trim())).toHaveLength(2);
+  });
+
+  it('v2: accepting the batch from the sidebar names the one already in the file', async () => {
+    const dir = project();
+    activated(dir);
+    const sidebar = openSidebar(dir, HUMAN);
+    const [applied] = suggest(dir, true);
+    typeInAndSave(dir);
+    const batchId = readCurrentState(dir).revisions.get(applied!)!.batchId;
+    await sidebar.send({ type: 'batch.accept', batchId });
+    expect(vscodeState.infos).toContain(
+      `PalimTeX: ${applied} is already in the file and was not accepted: close it on its card.`,
+    );
+  });
+});
+
+describe('KF-D27 "when it\'s still ambiguous, let the user choose between the candidates" (the review sidebar)', () => {
+  type Panel = (typeof vscodeState.panels)[number];
+  type Posted = { type: string; [key: string]: unknown };
+  const all = (panel: Panel, type: string) =>
+    (panel.posted as unknown as Posted[]).filter((msg) => msg.type === type);
+  const lastSnapshot = (sidebar: Panel) =>
+    (all(sidebar, 'sidebar.snapshot').at(-1) as unknown as { snapshot: SidebarSnapshot }).snapshot;
+
+  /** A PDF comment on a title whose words are in the source twice, made as PDF View makes it. */
+  function ambiguousComment(dir: string): string {
+    const article = path.join(dir, MAIN);
+    fs.writeFileSync(
+      article,
+      fs
+        .readFileSync(article, 'utf8')
+        .replace(
+          '\\maketitle\n',
+          '\\maketitle\n{\\Huge Lantern\\\\[2pt]Harbor Survey\\par}\nThe Lantern Harbor Survey counts boats.\n',
+        ),
+    );
+    const { anchor } = anchorPdfSelectionToSource({
+      projectRoot: dir,
+      page: 1,
+      rects: [
+        { x: 200, y: 120, w: 160, h: 30 },
+        { x: 180, y: 152, w: 200, h: 30 },
+      ],
+      selectedText: 'Lantern\nHarbor Survey',
+      document: MAIN,
+    });
+    expect(anchor.current).toMatchObject({ status: 'ambiguous', candidateCount: 2 });
+    return createComment(dir, HUMAN, {
+      body: 'Make the title one line.',
+      anchor: { kind: 'prebuilt', anchor: { ...anchor, anchorId: 'ANC-PENDING' } },
+    }).commentId;
+  }
+
+  /** The extension activated on the project, with Document View on the main text and the sidebar. */
+  async function openViews(dir: string): Promise<{ doc: Panel; sidebar: Panel }> {
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const context = {
+      extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
+      subscriptions: [] as Array<{ dispose(): unknown }>,
+    };
+    activate(context as unknown as vscode.ExtensionContext);
+    contexts.push(context);
+    const create = (
+      vscode.window as unknown as { createWebviewPanel: (...a: unknown[]) => unknown }
+    ).createWebviewPanel;
+    const file = path.join(dir, MAIN);
+    create('palimtex.documentView', 'article.tex', {}, {});
+    const doc = vscodeState.panels.at(-1)!;
+    await (
+      vscodeState.customEditors.get('palimtex.documentView') as vscode.CustomTextEditorProvider
+    ).resolveCustomTextEditor(
+      {
+        uri: vscode.Uri.file(file),
+        fileName: file,
+        isDirty: false,
+        getText: () => fs.readFileSync(file, 'utf8'),
+        save: async () => true,
+      } as never,
+      doc.panel as never,
+      {} as never,
+    );
+    await doc.send({ type: 'ready' } as never);
+    create('palimtex.reviewSidebar', 'Review', {}, {});
+    const sidebar = vscodeState.panels.at(-1)!;
+    (
+      vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
+    ).resolveWebviewView({
+      webview: (sidebar.panel as { webview: unknown }).webview,
+      visible: true,
+      show() {},
+      onDidDispose: () => ({ dispose() {} }),
+    } as never);
+    await sidebar.send({ type: 'sidebar.ready' } as never);
+    await vi.waitFor(() => expect(all(sidebar, 'sidebar.snapshot').length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(all(doc, 'document.load').length).toBeGreaterThan(0));
+    return { doc, sidebar };
+  }
+
+  it('v7: the card lists the passages; choosing one in the sidebar re-anchors the comment, its badge says Anchored and Document View highlights the passage', async () => {
+    const dir = project();
+    const id = ambiguousComment(dir);
+    const { doc, sidebar } = await openViews(dir);
+    const card = () => lastSnapshot(sidebar).openComments.find((c) => c.commentId === id)!;
+    const lineOf = (find: string) =>
+      fs
+        .readFileSync(path.join(dir, MAIN), 'utf8')
+        .split('\n')
+        .findIndex((l) => l.includes(find)) + 1;
+    expect(card().anchorLabel).toBe('Ambiguous (2+ matches)');
+    expect(card().anchorCandidates).toEqual([
+      {
+        candidate: 1,
+        relPath: MAIN,
+        line: lineOf('{\\Huge Lantern'),
+        from: expect.any(Number),
+        to: expect.any(Number),
+        context: '{\\Huge Lantern\\\\[2pt]Harbor Survey\\par}',
+      },
+      {
+        candidate: 2,
+        relPath: MAIN,
+        line: lineOf('The Lantern'),
+        from: expect.any(Number),
+        to: expect.any(Number),
+        context: 'The Lantern Harbor Survey counts boats.',
+      },
+    ]);
+    // Before a choice Document View has no passage to highlight.
+    const docComment = () =>
+      (all(doc, 'state.update').at(-1)?.comments as Comment[] | undefined)?.find(
+        (c) => c.commentId === id,
+      );
+    expect(anchorSpan(readCurrentState(dir).comments.get(id)!.anchor).relPath).toBeUndefined();
+
+    // A choice made on a list the text has since changed under is refused; nothing is recorded.
+    const title = card().anchorCandidates![0]!;
+    const before = readEvents(dir).events.length;
+    await sidebar.send({
+      type: 'comment.chooseAnchor',
+      commentId: id,
+      candidate: 1,
+      relPath: MAIN,
+      from: title.from + 1,
+      requestId: 'choose-stale',
+    } as never);
+    expect(all(sidebar, 'sidebar.error').map((m) => m.message)).toEqual([
+      expect.stringMatching(/changed since the candidates were listed/),
+    ]);
+    expect(readEvents(dir).events).toHaveLength(before);
+
+    await sidebar.send({
+      type: 'comment.chooseAnchor',
+      commentId: id,
+      candidate: 1,
+      relPath: title.relPath,
+      from: title.from,
+      requestId: 'choose-title',
+    } as never);
+    expect(all(sidebar, 'sidebar.done').map((m) => m.requestId)).toEqual([
+      'choose-stale',
+      'choose-title',
+    ]);
+    expect(readEvents(dir).events.at(-1)).toMatchObject({
+      type: 'comment.reanchored',
+      // The person using VS Code (the extension's configured author).
+      actor: { kind: 'human' },
+      payload: {
+        commentId: id,
+        chosen: { candidate: 1, of: 2, relPath: MAIN, line: title.line },
+      },
+    });
+    await vi.waitFor(() => expect(card().anchorLabel).toBe('Anchored'));
+    expect(card().anchorCandidates).toBeUndefined();
+    expect(card()).toMatchObject({
+      surface: 'pdf',
+      anchorStatus: 'valid',
+      relPath: MAIN,
+      from: title.from,
+      to: title.to,
+    });
+    await vi.waitFor(() =>
+      expect(anchorSpan(docComment()!.anchor)).toMatchObject({
+        relPath: MAIN,
+        from: title.from,
+        to: title.to,
+      }),
+    );
+  });
 });

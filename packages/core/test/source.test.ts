@@ -90,6 +90,11 @@ const LATEX_FRAGMENTS = [
   '\\input sections/methods.tex % a comment after it\n',
   '\\inputencoding{utf8}\n',
   'Unbalanced { brace line.\n',
+  // Definitions whose bodies open and close environments (KF-D26).
+  '\\newenvironment{panel}{\\begin{minipage}{0.9\\linewidth}}{\\end{minipage}}\n',
+  '\\newcommand{\\cardstart}[1]{% opens {\n  \\begin{minipage}{#1\\linewidth}%\n}\n',
+  '\\def\\pair#1#2{%\n  #1 and #2}\n',
+  '\\newcommand{\\broken}{unclosed\n',
   '\n',
   '\r\n',
 ];
@@ -355,6 +360,97 @@ describe('LaTeX block partitioner, inline tokenizer, and SourceOp', () => {
       `[perf] partition ~250KB median=${median.toFixed(2)}ms (runs=${times.map((t) => t.toFixed(2)).join(', ')})`,
     );
     expect(median).toBeLessThan(50);
+  });
+});
+
+describe('definitions read as one block, never searched for structure (KF-D26)', () => {
+  const kinds = (source: string) =>
+    assertPartitionInvariants(source)
+      .filter((b) => b.kind !== 'blank')
+      .map((b) => [b.kind, b.meta.latexCmd ?? b.meta.envName ?? '', Boolean(b.meta.malformed)]);
+
+  it('a definition whose begin code opens an environment and end code closes it is one block', () => {
+    const source = [
+      '\\newenvironment{factsheet}[1][Facts]{%',
+      '  % opened here {',
+      '  \\begin{tabularx}{\\linewidth}{lX}',
+      '  \\section*{#1}',
+      '}{%',
+      '  \\end{tabularx}% closed here }',
+      '}',
+      '\\renewenvironment{quote}',
+      '  {\\begin{center}\\itshape}',
+      '',
+      '  {\\end{center}}',
+      'Text after.',
+      '',
+    ].join('\n');
+    expect(kinds(source)).toEqual([
+      ['command', 'newenvironment', false],
+      ['paragraph', '', false],
+    ]);
+  });
+
+  it('reads \\def parameter text, prefixes, starred and xparse forms, and same-line chains', () => {
+    const source = [
+      '\\long\\gdef\\pair(#1,#2){\\begin{center}#1}',
+      '\\def~{\\nobreakspace{}}\\edef\\b{%',
+      '  \\end{center}}',
+      '\\newcommand*\\card[2][x]{\\begin{minipage}{#1}#2}',
+      '\\NewDocumentCommand{\\note}{O{a}m}{\\end{minipage}}',
+      '',
+      '\\definecolor{sea}{rgb}{0,0,1}',
+      '',
+    ].join('\n');
+    expect(kinds(source)).toEqual([
+      ['command', 'gdef', false],
+      ['paragraph', '', false],
+    ]);
+  });
+
+  it('a paragraph ends before a definition, unless the definition is inside a group it opened', () => {
+    expect(kinds('Some text.\n\\newcommand{\\a}{x}\n')).toEqual([
+      ['paragraph', '', false],
+      ['command', 'newcommand', false],
+    ]);
+    expect(kinds('\\AtBeginDocument{%\n  \\renewcommand{\\a}{x}%\n}\n')).toEqual([
+      ['paragraph', '', false],
+    ]);
+  });
+
+  it('an unclosed definition is malformed up to the next blank line', () => {
+    expect(kinds('\\newcommand{\\broken}{\\textbf{x}\nmore\n\nAfter.\n')).toEqual([
+      ['command', 'newcommand', true],
+      ['paragraph', '', false],
+    ]);
+  });
+
+  it('braces another block balances are marked as such; a brace nothing balances is not', () => {
+    const blocks = assertPartitionInvariants(
+      [
+        '\\resizebox{\\linewidth}{!}{%',
+        '\\begin{tabular}{ll}',
+        'A & B',
+        '\\end{tabular}%',
+        '}',
+        '',
+        'A stray { brace.',
+        '',
+        '\\begin{verbatim}',
+        '}',
+        '\\end{verbatim}',
+        '',
+      ].join('\n'),
+    );
+    expect(
+      blocks
+        .filter((b) => b.meta.malformed)
+        .map((b) => [b.raw.trim(), Boolean(b.meta.groupSpansBlocks)]),
+    ).toEqual([
+      ['\\resizebox{\\linewidth}{!}{%', true],
+      ['}', true],
+      ['A stray { brace.', false],
+    ]);
   });
 });
 

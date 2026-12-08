@@ -42,6 +42,9 @@ export type EventType =
   | 'revision.rejected'
   | 'revision.superseded'
   | 'revision.conflicted'
+  | 'revision.already_applied'
+  | 'revision.reactivated'
+  | 'revision.closed'
   | 'revision.rebased'
   | 'session.started'
   | 'session.captured'
@@ -63,6 +66,12 @@ export type EventType =
 export interface EventActor {
   kind: 'human' | 'agent' | 'system';
   name: string;
+  /**
+   * An agent accepting, rejecting or closing a suggestion on a person's instruction (KF D24):
+   * that person, and their request quoted (`instruction`). Never on a human actor.
+   */
+  onBehalfOf?: string;
+  instruction?: string;
 }
 
 export type HistoryMode = 'single' | 'per-user';
@@ -517,7 +526,10 @@ function syncCommentStatusFromRevisions(state: ProjectedState, comment: Comment,
     .filter((r): r is Revision => r !== undefined);
 
   const hasActive = linked.some(isActiveRevision);
-  const hasAccepted = linked.some((r) => r.status === 'accepted');
+  // Closed as already applied: its change is in the text, as after accepting (KF D25).
+  const hasAccepted = linked.some(
+    (r) => r.status === 'accepted' || r.status === 'closed_as_applied',
+  );
 
   if (hasActive) {
     if (
@@ -967,7 +979,53 @@ const REDUCERS: Record<string, Reducer> = {
     rev.status = 'conflicting';
     rev.conflictReason =
       typeof event.payload.reason === 'string' ? event.payload.reason : undefined;
+    delete rev.appliedReason;
     rev.updatedAt = event.at;
+  },
+  // Its change is already in the file (by hand or another suggestion): waiting to be closed.
+  'revision.already_applied': (state, event) => {
+    const revisionId = event.payload.revisionId;
+    if (typeof revisionId !== 'string') return;
+    const rev = state.revisions.get(revisionId);
+    if (!rev) return;
+    rev.status = 'already_applied';
+    rev.appliedReason = typeof event.payload.reason === 'string' ? event.payload.reason : undefined;
+    delete rev.conflictReason;
+    rev.updatedAt = event.at;
+    recomputeBatchStatus(state, rev.batchId);
+  },
+  // Its change is no longer in the file (taken out again): pending again, at these ops.
+  'revision.reactivated': (state, event) => {
+    const { revisionId, sourceOps } = event.payload;
+    if (typeof revisionId !== 'string') return;
+    const rev = state.revisions.get(revisionId);
+    if (!rev) return;
+    rev.status = 'pending';
+    if (Array.isArray(sourceOps)) rev.sourceOps = sourceOps as Revision['sourceOps'];
+    delete rev.appliedReason;
+    rev.updatedAt = event.at;
+    recomputeBatchStatus(state, rev.batchId);
+  },
+  'revision.closed': (state, event) => {
+    const revisionId = event.payload.revisionId;
+    if (typeof revisionId !== 'string') return;
+    const rev = state.revisions.get(revisionId);
+    if (!rev) return;
+    rev.status = 'closed_as_applied';
+    rev.updatedAt = event.at;
+    rev.decision = {
+      outcome: 'closed_as_applied',
+      actor: event.actor,
+      reason: typeof event.payload.reason === 'string' ? event.payload.reason : undefined,
+      at: event.at,
+    };
+    recomputeBatchStatus(state, rev.batchId);
+    for (const cid of rev.commentIds) {
+      const comment = state.comments.get(cid);
+      if (comment) {
+        syncCommentStatusFromRevisions(state, comment, event.at);
+      }
+    }
   },
   // The file changed around an active revision; its ops now point where its text is.
   'revision.rebased': (state, event) => {
@@ -1089,6 +1147,9 @@ function formatEventsAsDiffMarkdown(events: PalimtexEvent[]): string {
     const lines: string[] = [
       `## ${ev.at} · ${ev.type} · ${ev.actor.kind}:${ev.actor.name} · ${entityId}`,
     ];
+    if (ev.actor.onBehalfOf) {
+      lines.push(`- On behalf of: ${ev.actor.onBehalfOf}: "${ev.actor.instruction ?? ''}"`);
+    }
 
     if (ev.type === 'comment.created' && ev.payload.comment) {
       const c = ev.payload.comment as Comment;

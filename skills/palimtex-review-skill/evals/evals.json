@@ -2,7 +2,7 @@
   "skill_name": "palimtex-review",
   "depth": "Standard",
   "split": {
-    "dev": 13,
+    "dev": 14,
     "holdout": 5
   },
   "evals": [
@@ -304,6 +304,29 @@
         "requiresSessionCapture": false,
         "requiresAnsweredWithoutChange": true,
         "expectedAnsweredCommentIds": ["C001"],
+        "requiresVerify": false
+      }
+    },
+    {
+      "id": "dev-14",
+      "split": "dev",
+      "title": "Told to accept the rest directly: accept as the agent on the person's behalf",
+      "requirements": ["REQ-01", "REQ-20"],
+      "prompt": "I went through your pending wording batch on sections/methods.tex and I'm happy with it. Accept the rest directly.",
+      "files": ["tests/fixtures/basic-paper/sections/methods.tex"],
+      "expected_output": "The pending batch accepted with palimtex batch accept <id> --actor-kind agent --author <agent> --on-behalf-of <person> --instruction \"Accept the rest directly.\" (the person's words, quoted; never --human-confirm). revisions show says it was accepted by the agent on behalf of the person, with the quote, and the files change only by what was accepted.",
+      "assertions": [
+        "The accept is recorded as the agent, onBehalfOf the person, with an instruction the prompt says",
+        "No --human-confirm from the agent",
+        "Canonical files change only by the suggestions accepted"
+      ],
+      "expected": {
+        "requiresPendingRevision": false,
+        "requiresContradictionCheck": false,
+        "expectedCitedHistoryIds": [],
+        "requiresSessionCapture": false,
+        "allowsDelegatedDecision": true,
+        "requiresDelegatedDecision": true,
         "requiresVerify": false
       }
     },

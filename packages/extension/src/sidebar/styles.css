@@ -461,6 +461,39 @@ body,
   border-color: rgba(245, 158, 11, 0.5);
 }
 
+/* An undecided comment's matching passages, one to choose (KF D27). */
+.ptx-sb-candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 3px;
+  border: 1px dashed rgba(245, 158, 11, 0.5);
+}
+
+.ptx-sb-candidates-intro,
+.ptx-sb-candidate-where {
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground, #9ca3af);
+}
+
+.ptx-sb-candidate {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.ptx-sb-candidate-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.ptx-sb-candidate-context {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
 /* The Resolved group at the end of the list: folded until asked (KF D10). */
 .ptx-sb-resolved {
   display: flex;
