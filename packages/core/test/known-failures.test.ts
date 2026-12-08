@@ -703,7 +703,7 @@ describe('KF-D19 "Archive dates mix UTC and local time"', () => {
     };
   }
 
-  it("v3: the computer's zone is read from /etc/localtime's zoneinfo target (absolute, relative, posix/), else /etc/timezone", () => {
+  it("v2: the computer's zone is read from /etc/localtime's zoneinfo target (absolute, relative, posix/), else /etc/timezone", () => {
     const etc = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-etc-'));
     tempDirs.push(etc);
     const zoneOf = (target: string | undefined, timezoneFile?: string) => {
@@ -724,7 +724,7 @@ describe('KF-D19 "Archive dates mix UTC and local time"', () => {
     expect(zoneOf(undefined)).toBeUndefined();
   });
 
-  it('v4: 22:30 local is 06:30 UTC the next day: the build archive and the render folder both file the build on the local day', () => {
+  it('v3: 22:30 local is 06:30 UTC the next day: the build archive and the render folder both file the build on the local day', () => {
     const dir = project();
     const build = inZone('America/Los_Angeles', () => publishAt(dir, LATE));
     expect(build.artifacts.manifestRelPath).toContain('palimtex/build/archive/2026-12-07/');
@@ -732,14 +732,14 @@ describe('KF-D19 "Archive dates mix UTC and local time"', () => {
     expect(fs.existsSync(path.join(dir, build.artifacts.pdfRelPath!))).toBe(true);
   });
 
-  it('v5: a zone set on purpose is kept: with TZ=UTC the build is filed on the UTC day and time', () => {
+  it('v4: a zone set on purpose is kept: with TZ=UTC the build is filed on the UTC day and time', () => {
     const dir = project();
     const build = inZone('UTC', () => publishAt(dir, LATE));
     expect(build.artifacts.manifestRelPath).toContain('palimtex/build/archive/2026-12-08/');
     expect(build.artifacts.pdfRelPath).toMatch(/\/archive\/2026-12-08\/article_063005\.pdf$/);
   });
 
-  it("v6: with TZ set but empty (Node's zone unknown), archive folders, file times, daily text versions and localDates use the computer's zone", () => {
+  it("v5: with TZ set but empty (Node's zone unknown), archive folders, file times, daily text versions and localDates use the computer's zone", () => {
     const dir = project();
     const zone = systemTimeZone();
     // Where no zone can be read, Node's UTC stands.
@@ -764,7 +764,7 @@ describe('KF-D19 "Archive dates mix UTC and local time"', () => {
     });
   });
 
-  it('v7: a publication an older version left in its UTC day folder is still recovered, as is one in the local day folder', () => {
+  it('v6: a publication an older version left in its UTC day folder is still recovered, as is one in the local day folder', () => {
     const dir = project();
     const config = ensureProjectIdentity(dir);
     const snapshot = captureSourceSnapshot(dir, { rootTex: MAIN });
@@ -816,7 +816,7 @@ describe('KF-D19 "Archive dates mix UTC and local time"', () => {
     expect(recovered.abortedBuildIds).toEqual([]);
   });
 
-  it('v8: a build an older version filed in its UTC day folder is still found by cleanup', () => {
+  it('v7: a build an older version filed in its UTC day folder is still found by cleanup', () => {
     const dir = project();
     const old = inZone('UTC', () => publishAt(dir, LATE));
     const newer = inZone('America/Los_Angeles', () => publishAt(dir, '2026-12-08T18:00:00.000Z'));
