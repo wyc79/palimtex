@@ -78,8 +78,11 @@ import {
   pdfBuildStreamKey,
   activeProposalRevisions,
   findRootTexForFile,
+  checkMakeOriginal,
   isProposedRevision,
+  makeProposedPdfOriginal,
   proposedChanges,
+  proposedPdfSuggestions,
   rejectRevision,
 } from '@palimtex/core';
 import {
@@ -102,7 +105,12 @@ import {
 } from './compile-manager.js';
 import { resolvePdfOverlaysForState } from './pdf-overlays.js';
 import { notesToComments, notesToOverlays } from './pdf-reader-mode.js';
-import { acceptRevisionsFromView, confirmBulkReview, startDictation } from './review-prompts.js';
+import {
+  acceptRevisionsFromView,
+  confirmBulkReview,
+  saveFilesOfSuggestions,
+  startDictation,
+} from './review-prompts.js';
 import { cleanUpArchiveNow, syncArchiveSettings } from './archive-settings.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
@@ -121,6 +129,11 @@ export interface PdfViewHostCallbacks {
   ensureRenderFolder?: (projectRoot: string) => Promise<boolean>;
   /** Review state changed: every view of the project is updated (resolves once they are). */
   onStateMutated: (projectRoot: string, opts?: { resyncDocs?: boolean }) => void | Promise<void>;
+  /**
+   * Follow the project's event log, as Document View does, so events others append (the CLI, an
+   * agent) update this view even when nothing was done in VS Code yet.
+   */
+  watchProject?: (projectRoot: string) => void;
   revealInDocumentView: (
     projectRoot: string,
     relPath: string,
@@ -290,6 +303,22 @@ function toHistoryBuild(
     ...(summary.build.against ? { against: summary.build.against.label } : {}),
   };
 }
+
+/**
+ * A document's Proposed build: how many suggestions it shows, what Make Original… accepts (none
+ * for other builds, or when they cannot be listed).
+ */
+function proposedSuggestionCount(projectRoot: string, build: PdfBuildRecord): number | undefined {
+  if (build.buildType !== 'proposed' || build.rebuiltFrom || build.against) return undefined;
+  try {
+    return proposedPdfSuggestions(projectRoot, build.buildId).length;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Make Original…'s confirming button. */
+const MAKE_ORIGINAL = 'Accept and make Original';
 
 /**
  * How History names the version a build was rebuilt from: the checkpoint holding it, else its
@@ -1255,6 +1284,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       // Known to match its files only when worked out with the suggestions it was built from.
       entry.sourceMatches = status.matchesCurrentProposal ? status.matchesCurrentSource : undefined;
       const rebuiltFrom = rebuiltLabel(status.build, checkpoints);
+      const suggestions = proposedSuggestionCount(entry.projectRoot, status.build);
       return {
         buildId: status.build.buildId,
         publishedAt: status.build.publishedAt,
@@ -1263,6 +1293,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         artifactAvailability: status.artifactAvailability,
         ...(rebuiltFrom ? { rebuiltFrom } : {}),
         ...(status.build.against ? { against: status.build.against.label } : {}),
+        ...(suggestions !== undefined ? { suggestions } : {}),
       };
     } catch {
       return undefined;
@@ -1747,6 +1778,9 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       try {
         switch (msg.type) {
           case 'pdf.ready':
+            if (!entry.standaloneExternal && hasProjectConfig(entry.projectRoot)) {
+              this.callbacks.watchProject?.(entry.projectRoot);
+            }
             await this.postLoad(entry);
             await this.postVersionState(entry);
             await this.postPendingReveal(entry);
@@ -1844,6 +1878,15 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
             await this.callbacks.saveBuildAsCheckpoint?.(entry.projectRoot, msg.buildId);
             await this.postVersionState(entry);
+            break;
+          case 'pdf.makeOriginal':
+            if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
+            try {
+              await this.makeOriginal(entry, msg.buildId, actor);
+            } finally {
+              // The button waits for this, done, cancelled or refused.
+              await this.postVersionState(entry);
+            }
             break;
           case 'pdf.resolveSelection': {
             entry.resolvedSelections?.clear();
@@ -2133,6 +2176,95 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     entry.panel.reveal(vscode.ViewColumn.Active, false);
     entry.selection?.openLatest(result.mode);
     await this.applyRenderResultToEntry(entry, result);
+  }
+
+  /**
+   * PalimTeX: Make the Proposed PDF the Original, on the project's PDF View in front. False when
+   * none is in front or it does not show a Proposed PDF PalimTeX recorded (said to the person).
+   */
+  async makeOriginalInFront(projectRoot: string): Promise<boolean> {
+    const entry = this.panelInFront(projectRoot);
+    if (!entry || entry.mode !== 'proposed' || !entry.buildId) {
+      void vscode.window.showInformationMessage(
+        'PalimTeX: show a Proposed PDF in PDF View first: Make Original accepts the suggestions it shows and makes it the Original.',
+      );
+      return false;
+    }
+    try {
+      await this.makeOriginal(entry, entry.buildId, this.callbacks.resolveAuthor());
+    } catch (err) {
+      void vscode.window.showErrorMessage(`PalimTeX PDF View: ${errorMessage(err)}`);
+    } finally {
+      await this.postVersionState(entry);
+    }
+    return true;
+  }
+
+  /**
+   * Make Original… on the Proposed PDF on screen: ask first, naming the suggestions it shows; save
+   * their unsaved files; then core accepts them and records that same PDF as the document's newest
+   * Original, shown here as a compile's result would be. When the files it read are no longer what
+   * it was built from, the Original is compiled instead, saying why. Refusals (out of date, no
+   * suggestion, an agent) come from core, with nothing accepted.
+   */
+  private async makeOriginal(
+    entry: ManagedPdfPanel,
+    buildId: string,
+    actor: EventActor,
+  ): Promise<void> {
+    // Another build came on screen since the click.
+    if (entry.buildId !== buildId || entry.mode !== 'proposed') return;
+    const root = entry.projectRoot;
+    // Refused before asking (out of date, no suggestion, gone): core says why.
+    const suggestions = await projectFiles(root).run((readFile) =>
+      checkMakeOriginal(root, buildId, { readFile }),
+    );
+    const document = this.entryDocument(entry) ?? path.basename(entry.rootTex ?? 'the document');
+    const list = suggestions
+      .map(
+        (revision) =>
+          `${revision.revisionId}: ${[...new Set(revision.sourceOps.map((op) => toPosix(op.relPath)))].join(', ')}`,
+      )
+      .join('\n');
+    const choice = await vscode.window.showWarningMessage(
+      `Accept the ${plural(suggestions.length, 'suggestion')} in this Proposed PDF of ${document}?`,
+      {
+        modal: true,
+        detail: `Your .tex files change to match it, and this PDF becomes the newest Original. Comments stay as they are.\n\n${list}`,
+      },
+      MAKE_ORIGINAL,
+    );
+    if (choice !== MAKE_ORIGINAL) return;
+    const ids = suggestions.map((revision) => revision.revisionId);
+    await saveFilesOfSuggestions(root, ids);
+    // The check before accepting reads what PDF View's banner reads; it may wait for a file, and
+    // nothing is accepted before it is done.
+    const result = await projectFiles(root).run((readFile) =>
+      makeProposedPdfOriginal(root, actor, buildId, { readFile }),
+    );
+    await this.callbacks.onStateMutated(root, { resyncDocs: true });
+    const accepted = plural(result.acceptedRevisionIds.length, 'suggestion');
+    const applied = result.alreadyAppliedRevisionIds;
+    const appliedNote =
+      applied.length > 0
+        ? ` ${applied.join(', ')} ${applied.length === 1 ? 'was' : 'were'} already in the file and not accepted: close ${applied.length === 1 ? 'it' : 'them'} on ${applied.length === 1 ? 'its card' : 'their cards'}.`
+        : '';
+    if (result.render) {
+      this.buildManager.setLatestResult(result.render, root);
+      this.ensureResourceRoots(entry, result.render.pdfPath);
+      entry.selection?.openLatest('canonical');
+      await this.applyRenderResultToEntry(entry, result.render);
+      void vscode.window.showInformationMessage(
+        `PalimTeX: accepted ${accepted}. This PDF is now the Original of ${document} (${result.render.buildId}); nothing was compiled.${appliedNote}`,
+      );
+      return;
+    }
+    void vscode.window.showWarningMessage(
+      `PalimTeX: accepted ${accepted}, but ${result.compileNeeded ?? 'the files are not what the Proposed PDF was built from.'} Compiling the Original instead.${appliedNote}`,
+    );
+    entry.selection?.openLatest('canonical');
+    entry.mode = 'canonical';
+    await this.runBuildForEntry(entry, 'canonical');
   }
 
   /** The project's PDF View panel, opened on a render's PDF. */

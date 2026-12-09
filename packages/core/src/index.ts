@@ -174,6 +174,7 @@ export {
   type CaptureSourceSnapshotOptions,
   type ExternalSnapshotInput,
   type GeneratedSourceInput,
+  type ProjectFileReader,
   type SourceSnapshotCapture,
   type SourceSnapshotFile,
   type SourceSnapshotIdentity,
@@ -507,6 +508,13 @@ export {
   type LatexEngineName,
 } from './verify/latex-runner.js';
 export { BuildCopyError, DEFAULT_COPY_STALL_MS, readFileWatched } from './verify/shadow-tree.js';
+export {
+  checkMakeOriginal,
+  makeProposedPdfOriginal,
+  proposedPdfSuggestions,
+  type MakeOriginalOptions,
+  type MakeOriginalResult,
+} from './verify/make-original.js';
 export {
   redlineAgainstLabel,
   resolveRedlineAgainst,

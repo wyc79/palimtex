@@ -49,6 +49,11 @@ export interface PdfBuildRecord {
    * stream has another build.
    */
   against?: RedlineAgainst;
+  /**
+   * An Original that is a Proposed PDF made the Original (`makeProposedPdfOriginal`): its
+   * suggestions accepted, then that build's PDF and SyncTeX recorded again, not compiled.
+   */
+  fromProposed?: { buildId: string };
   /** The TeX engine that built it (absent in records from before engines were recorded). */
   engine?: 'pdflatex' | 'xelatex' | 'lualatex';
   /** How that engine was chosen (see `EngineSource` in verify/engine.ts). */

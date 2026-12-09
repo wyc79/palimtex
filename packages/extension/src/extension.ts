@@ -1208,6 +1208,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ensureRenderFolder: (root) =>
       ensureRenderFolder(root, { kind: 'human', name: resolveAuthorName() }),
     onStateMutated: (root, opts) => updates.request(root, opts),
+    watchProject: (root) => void updates.watch(root),
     revealInDocumentView: (root, relPath, from, to, commentId, revisionId) =>
       provider.revealInDocumentView(root, relPath, from, to, commentId, revisionId),
     jumpToSourceOffset: (root, relPath, offset) =>
@@ -1529,6 +1530,11 @@ export function activate(context: vscode.ExtensionContext): void {
       const targetRoot = resolveActiveProjectRoot();
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
       await sidebarProvider.openThreadsPage(targetRoot);
+    }),
+    vscode.commands.registerCommand('palimtex.makeProposedOriginal', async () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+      await pdfManager.makeOriginalInFront(targetRoot);
     }),
     vscode.commands.registerCommand('palimtex.chooseRootDocuments', async () => {
       const targetRoot = resolveActiveProjectRoot();

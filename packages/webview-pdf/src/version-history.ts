@@ -2,6 +2,7 @@ import { plural } from '@palimtex/core/browser';
 import type {
   PdfCheckpoint,
   PdfHistoryBuild,
+  PdfMode,
   PdfTextVersion,
   PdfVersionStatus,
 } from './protocol.js';
@@ -256,4 +257,62 @@ export function describePdfVersionStatus(status: PdfVersionStatus): PdfVersionBa
     };
   }
   return { tone: 'none', message: '' };
+}
+
+/** Make Original… in the toolbar: whether it is shown, whether it can be clicked, and why. */
+export interface MakeOriginalButton {
+  shown: boolean;
+  enabled: boolean;
+  title: string;
+  /** The Proposed build it acts on. */
+  buildId?: string;
+}
+
+/**
+ * Make Original… is shown on a document's Proposed PDF (not an earlier version's), and can be
+ * clicked only while that PDF shows the files and suggestions as they are (else it would not show
+ * what is accepted), has a suggestion in it, and its file is there.
+ */
+export function describeMakeOriginal(
+  state: {
+    enabled: boolean;
+    mode: PdfMode;
+    displayedBuildId?: string;
+    status?: PdfVersionStatus;
+  } | null,
+): MakeOriginalButton {
+  const status = state?.status;
+  if (
+    !state?.enabled ||
+    state.mode !== 'proposed' ||
+    !status ||
+    status.buildId !== state.displayedBuildId ||
+    status.against ||
+    status.rebuiltFrom
+  ) {
+    return { shown: false, enabled: false, title: '' };
+  }
+  const off = (title: string): MakeOriginalButton => ({
+    shown: true,
+    enabled: false,
+    title,
+    buildId: status.buildId,
+  });
+  if (status.artifactAvailability !== 'available') {
+    return off('The file of this Proposed PDF is gone: recompile it first.');
+  }
+  if (!status.matchesCurrentSource) {
+    return off(
+      'This Proposed PDF no longer shows the files and suggestions as they are: recompile it first, so it shows what would be accepted.',
+    );
+  }
+  if (status.suggestions === 0) {
+    return off('This Proposed PDF has no suggestion in it: it is the same as the Original.');
+  }
+  return {
+    shown: true,
+    enabled: true,
+    title: `Accept ${status.suggestions === undefined ? 'the suggestions' : `the ${plural(status.suggestions, 'suggestion')}`} in this PDF and make it the newest Original: your .tex files change to match it. Asks first.`,
+    buildId: status.buildId,
+  };
 }

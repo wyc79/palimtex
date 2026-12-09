@@ -101,6 +101,8 @@ export interface PublishPdfBuildInput {
   rebuiltFrom?: { snapshotId: string; date?: string };
   /** A Redline against an earlier version (see `PdfBuildRecord.against`). */
   against?: RedlineAgainst;
+  /** A Proposed PDF made the Original (see `PdfBuildRecord.fromProposed`). */
+  fromProposed?: { buildId: string };
   /** The engine, how it was chosen, the command and a retry (see `PdfBuildRecord`). */
   engine?: PdfBuildRecord['engine'];
   engineSource?: string;
@@ -655,6 +657,7 @@ export function publishPdfBuild(
         ...(input.warnings?.length ? { warnings: [...input.warnings] } : {}),
         ...(input.rebuiltFrom ? { rebuiltFrom: { ...input.rebuiltFrom } } : {}),
         ...(input.against ? { against: { ...input.against } } : {}),
+        ...(input.fromProposed ? { fromProposed: { buildId: input.fromProposed.buildId } } : {}),
         ...(input.engine ? { engine: input.engine } : {}),
         ...(input.engineSource ? { engineSource: input.engineSource } : {}),
         ...(input.command ? { command: [...input.command] } : {}),

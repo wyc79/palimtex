@@ -67,6 +67,8 @@ export interface PdfVersionStatus {
   rebuiltFrom?: string;
   /** A Redline against an earlier version: the label of what it compared with. */
   against?: string;
+  /** A Proposed PDF: how many pending suggestions it shows (what Make Original… accepts). */
+  suggestions?: number;
 }
 
 /** One daily text version of the displayed document, newest first, that History can rebuild. */
@@ -289,6 +291,11 @@ export type PdfWebviewToHostMessage =
   | { type: 'pdf.rebuildVersion'; snapshotId: string; date?: string; checkpointId?: string }
   /** Save as checkpoint: keep an Original build's text and PDF under a name. */
   | { type: 'pdf.saveBuildAsCheckpoint'; buildId: string }
+  /**
+   * Make Original… on the Proposed PDF on screen: accept the suggestions it shows and make it the
+   * document's newest Original (the host asks first).
+   */
+  | { type: 'pdf.makeOriginal'; buildId: string }
   /**
    * Redline against this version: the current Original text compared with a day's text version
    * or a build (`against` is the day or the build ID, as `palimtex render --against` takes).

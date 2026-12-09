@@ -107,6 +107,10 @@
         "icon": "$(comment-discussion)"
       },
       {
+        "command": "palimtex.makeProposedOriginal",
+        "title": "PalimTeX: Make the Proposed PDF the Original"
+      },
+      {
         "command": "palimtex.addCheckpoint",
         "title": "PalimTeX: Add Checkpoint…"
       },
