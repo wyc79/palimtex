@@ -60,6 +60,7 @@ import { type PageBox, captureScrollAnchor, scrollTopForAnchor } from './scroll-
 import { createHostTransport } from './transport.js';
 import { DEFAULT_ZOOM, clampZoom, fitZoom, stepZoom, wheelZoom, zoomScrollTarget } from './zoom.js';
 import {
+  describeMakeOriginal,
   describePdfVersionStatus,
   checkpointRows,
   groupPdfBuildHistory,
@@ -266,9 +267,23 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   historyBtn.title = 'Archived PDF builds for this mode';
   historyBtn.style.display = 'none';
 
+  // On a Proposed PDF: accept its suggestions and make it the newest Original (the host asks).
+  const makeOriginalBtn = document.createElement('button');
+  makeOriginalBtn.className = 'ptx-pdf-make-original';
+  makeOriginalBtn.textContent = 'Make Original…';
+  makeOriginalBtn.style.display = 'none';
+  makeOriginalBtn.addEventListener('click', () => {
+    const make = describeMakeOriginal(versionState);
+    if (!make.enabled || !make.buildId) return;
+    // Waits for the host: it posts the version state again when done or cancelled.
+    makeOriginalBtn.disabled = true;
+    transport.postMessage({ type: 'pdf.makeOriginal', buildId: make.buildId });
+  });
+
   toolbar.append(
     modeGroup,
     historyBtn,
+    makeOriginalBtn,
     toolGroup,
     zoomGroup,
     pageInfo,
@@ -1083,6 +1098,10 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   function renderVersionState(): void {
     const enabled = versionState?.enabled === true;
     historyBtn.style.display = enabled ? '' : 'none';
+    const make = describeMakeOriginal(versionState);
+    makeOriginalBtn.style.display = make.shown ? '' : 'none';
+    makeOriginalBtn.disabled = !make.enabled;
+    makeOriginalBtn.title = make.title;
     if (!enabled || !versionState) {
       setHistoryOpen(false);
       versionBanner.style.display = 'none';

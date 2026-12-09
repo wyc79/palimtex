@@ -4,6 +4,7 @@ import {
   type PdfHistoryBuild,
   type PdfVersionStatus,
   checkpointRows,
+  describeMakeOriginal,
   describePdfVersionStatus,
   groupPdfBuildHistory,
   textVersionRows,
@@ -277,5 +278,44 @@ describe('Redline against an earlier version in History (B)', () => {
       new Date(2026, 11, 1, 12, 0),
     );
     expect(rows.map((row) => row.redlineAgainst)).toEqual(['CKP-002', 'CKP-001']);
+  });
+});
+
+describe('Make Original… on a Proposed PDF', () => {
+  const proposed = (overrides: Partial<PdfVersionStatus> = {}) => ({
+    enabled: true,
+    mode: 'proposed' as const,
+    displayedBuildId: 'BLD-004',
+    status: status({ buildId: 'BLD-004', suggestions: 2, ...overrides }),
+  });
+
+  it('is offered on the Proposed PDF on screen, naming how many suggestions it accepts', () => {
+    const make = describeMakeOriginal(proposed());
+    expect(make).toMatchObject({ shown: true, enabled: true, buildId: 'BLD-004' });
+    expect(make.title).toContain('the 2 suggestions');
+    expect(make.title).toContain('.tex files change');
+  });
+
+  it('is not shown on an Original or Redline PDF, an earlier version, or without History', () => {
+    expect(describeMakeOriginal({ ...proposed(), mode: 'canonical' }).shown).toBe(false);
+    expect(describeMakeOriginal({ ...proposed(), mode: 'redline' }).shown).toBe(false);
+    expect(describeMakeOriginal(proposed({ rebuiltFrom: '2026-12-01' })).shown).toBe(false);
+    expect(describeMakeOriginal(proposed({ against: 'CKP-001' })).shown).toBe(false);
+    expect(describeMakeOriginal({ ...proposed(), enabled: false }).shown).toBe(false);
+    expect(describeMakeOriginal(null).shown).toBe(false);
+    // The status of a build no longer on screen.
+    expect(describeMakeOriginal({ ...proposed(), displayedBuildId: 'BLD-005' }).shown).toBe(false);
+  });
+
+  it('is shown but cannot be clicked when the PDF is out of date, has no suggestion, or is gone', () => {
+    const outdated = describeMakeOriginal(proposed({ matchesCurrentSource: false }));
+    expect(outdated).toMatchObject({ shown: true, enabled: false });
+    expect(outdated.title).toContain('recompile it first');
+    const empty = describeMakeOriginal(proposed({ suggestions: 0 }));
+    expect(empty).toMatchObject({ shown: true, enabled: false });
+    expect(empty.title).toContain('no suggestion');
+    const gone = describeMakeOriginal(proposed({ artifactAvailability: 'missing' }));
+    expect(gone).toMatchObject({ shown: true, enabled: false });
+    expect(gone.title).toContain('gone');
   });
 });

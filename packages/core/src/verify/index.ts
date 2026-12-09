@@ -2725,7 +2725,7 @@ function cancelledRenderResult(plan: RenderPlan): RenderPdfResult {
  * In automatic cleanup mode, remove archived PDFs the keep rules no longer protect (e.g. older
  * identical copies) and scratch folders builds left behind. Returns what was removed, if anything.
  */
-function cleanUpArchiveAfterRender(
+export function cleanUpArchiveAfterRender(
   projectRoot: string,
   actor: EventActor,
 ): RenderPdfResult['archiveCleanup'] {

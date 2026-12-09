@@ -602,6 +602,24 @@ describe('extension host pure core helpers (T2.1)', () => {
     });
     expect(configuration.properties['palimtex.agentCommand']?.default).toBe('claude');
   });
+
+  it('Make the Proposed PDF the Original is a palette command', () => {
+    const pkgPath = fileURLToPath(new URL('../package.json', import.meta.url));
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+      contributes: {
+        commands: Array<{ command: string; title: string }>;
+        menus: Record<string, Array<{ command?: string }>>;
+      };
+    };
+    expect(
+      pkg.contributes.commands.find((c) => c.command === 'palimtex.makeProposedOriginal'),
+    ).toMatchObject({ title: 'PalimTeX: Make the Proposed PDF the Original' });
+    expect(
+      (pkg.contributes.menus.commandPalette ?? []).filter(
+        (m) => m.command === 'palimtex.makeProposedOriginal',
+      ),
+    ).toEqual([]);
+  });
 });
 
 describe('daily text versions after saves (text versions A1)', () => {

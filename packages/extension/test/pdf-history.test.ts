@@ -21,6 +21,7 @@ import {
   readCurrentState,
   recordDailyTextVersions,
   rejectRevision,
+  renderPdfAsync,
   updatePdfArchiveSettings,
   type RenderPdfOptions,
 } from '@palimtex/core';
@@ -1318,5 +1319,147 @@ describe('Redline against this version in PDF View History (B)', () => {
         },
       }),
     ]);
+  });
+});
+
+describe('Make Original… on the Proposed PDF', () => {
+  const PERSON = { kind: 'human' as const, name: 'tester' };
+
+  function suggest(root: string, find: string, replacement: string): string {
+    const text = fs.readFileSync(path.join(root, 'main.tex'), 'utf8');
+    const at = text.indexOf(find);
+    expect(at).toBeGreaterThanOrEqual(0);
+    const batch = proposeRevisions(root, PERSON, {
+      batchName: 'Edit main.tex',
+      origin: 'manual_suggesting',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, 'main.tex', at, at + find.length, replacement, 'replace')],
+          explanation: 'test suggestion',
+        },
+      ],
+    });
+    return batch.revisions[0]!.revisionId;
+  }
+
+  /** A one-line paper with one suggestion, and its Proposed PDF really built. */
+  async function proposedPaper() {
+    const root = makeProject();
+    const revisionId = suggest(root, 'Text.', 'New text.');
+    const result = await renderPdfAsync(root, { mode: 'proposed', rootTex: 'main.tex' });
+    expect(result.ok, result.logTail).toBe(true);
+    return { root, revisionId, result };
+  }
+
+  const versionStates = (panel: (typeof vscodeState.panels)[number]) =>
+    panel.posted.filter((message) => message.type === 'pdf.versionState').length;
+
+  it('asks first, then accepts its suggestions and shows that same PDF as the Original, compiling nothing', async () => {
+    const { root, revisionId, result } = await proposedPaper();
+    const mutated: string[] = [];
+    const manager = makeManager(
+      root,
+      async () => {
+        throw new Error('no compile expected');
+      },
+      { onStateMutated: (projectRoot) => void mutated.push(projectRoot) },
+    );
+    await manager.openRenderedPdf(root, result);
+    const panel = vscodeState.panels[0]!;
+    await panel.send({ type: 'pdf.ready' });
+    expect(panel.last('pdf.versionState').status).toMatchObject({
+      buildId: result.buildId,
+      matchesCurrentSource: true,
+      suggestions: 1,
+    });
+
+    // Cancelled: nothing changes, and the button gets its state back.
+    const before = versionStates(panel);
+    vscodeState.warningAnswers.push(undefined);
+    await panel.send({ type: 'pdf.makeOriginal', buildId: result.buildId! });
+    expect(vscodeState.warnings).toEqual([
+      'Accept the 1 suggestion in this Proposed PDF of main.tex?',
+    ]);
+    expect(vscodeState.warningDetails[0]).toContain('Your .tex files change to match it');
+    expect(vscodeState.warningDetails[0]).toContain(`${revisionId}: main.tex`);
+    expect(readCurrentState(root).revisions.get(revisionId)?.status).toBe('pending');
+    expect(versionStates(panel)).toBeGreaterThan(before);
+
+    vscodeState.warningAnswers.push('Accept and make Original');
+    await panel.send({ type: 'pdf.makeOriginal', buildId: result.buildId! });
+    const state = readCurrentState(root);
+    expect(state.revisions.get(revisionId)?.status).toBe('accepted');
+    expect(fs.readFileSync(path.join(root, 'main.tex'), 'utf8')).toContain('New text.');
+    const original = [...state.pdfBuilds.values()].find(
+      (build) => build.fromProposed?.buildId === result.buildId,
+    )!;
+    expect(original.buildType).toBe('canonical');
+    expect(original.pdfSha256).toBe(result.pdfBuildHash);
+    expect(panel.last('pdf.load').mode).toBe('canonical');
+    expect(panel.last('pdf.versionState')).toMatchObject({
+      mode: 'canonical',
+      displayedBuildId: original.buildId,
+      status: { buildId: original.buildId, matchesCurrentSource: true },
+    });
+    expect(vscodeState.infos.at(-1)).toContain(
+      `This PDF is now the Original of main.tex (${original.buildId}); nothing was compiled.`,
+    );
+    expect(mutated).toContain(root);
+
+    // Back from the Proposed PDF, the Original shown is that one, still without a compile.
+    await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
+    await panel.send({ type: 'pdf.switchMode', mode: 'canonical' });
+    expect(panel.last('pdf.versionState').displayedBuildId).toBe(original.buildId);
+    expect(vscodeState.errors).toEqual([]);
+  });
+
+  it("PDF View follows its project's event log, so suggestions an agent makes elsewhere disable Make Original…", async () => {
+    const root = makeProject();
+    const p1 = publish(root, 'proposed', '2026-12-08T09:00:00.000Z');
+    const watched: string[] = [];
+    const manager = makeManager(
+      root,
+      async () => {
+        throw new Error('no compile expected');
+      },
+      { watchProject: (projectRoot) => void watched.push(projectRoot) },
+    );
+    await manager.openRenderedPdf(root, resultFor(root, p1));
+    await vscodeState.panels[0]!.send({ type: 'pdf.ready' });
+    expect(watched).toContain(root);
+  });
+
+  it('the palette command acts on the Proposed PDF in front; an out-of-date one is refused before asking', async () => {
+    const { root, revisionId, result } = await proposedPaper();
+    const manager = makeManager(root, async () => {
+      throw new Error('no compile expected');
+    });
+    await manager.openRenderedPdf(root, result);
+    const panel = vscodeState.panels[0]!;
+    await panel.send({ type: 'pdf.ready' });
+
+    // No PDF View in front.
+    panel.setActive(false);
+    expect(await manager.makeOriginalInFront(root)).toBe(false);
+    expect(vscodeState.infos.at(-1)).toContain('show a Proposed PDF in PDF View first');
+    expect(vscodeState.warnings).toEqual([]);
+
+    // In front: it asks (cancelled here).
+    panel.setActive(true);
+    vscodeState.warningAnswers.push(undefined);
+    expect(await manager.makeOriginalInFront(root)).toBe(true);
+    expect(vscodeState.warnings).toEqual([
+      'Accept the 1 suggestion in this Proposed PDF of main.tex?',
+    ]);
+
+    // A suggestion made since it was built: it does not show what would be accepted.
+    const later = suggest(root, 'document}\nText.', 'document}\nFirst text.');
+    await panel.send({ type: 'pdf.makeOriginal', buildId: result.buildId! });
+    expect(vscodeState.warnings).toHaveLength(1);
+    expect(vscodeState.errors.at(-1)).toContain('recompile the Proposed PDF first');
+    const state = readCurrentState(root);
+    expect(state.revisions.get(revisionId)?.status).toBe('pending');
+    expect(state.revisions.get(later)?.status).toBe('pending');
+    expect(fs.readFileSync(path.join(root, 'main.tex'), 'utf8')).toContain('\nText.\n');
   });
 });

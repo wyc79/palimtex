@@ -366,6 +366,91 @@
         },
       );
 
+      // Make Original… on a Proposed PDF: accept what it shows and make it the newest Original.
+      const proposedState = (status = {}) => ({
+        type: 'pdf.versionState',
+        enabled: true,
+        mode: 'proposed',
+        followLatest: true,
+        displayedBuildId: 'BLD-0007',
+        builds: [
+          build('BLD-0007', '2026-12-08T10:00:00.000Z', { buildType: 'proposed', isLatest: true }),
+        ],
+        status: {
+          buildId: 'BLD-0007',
+          publishedAt: '2026-12-08T10:00:00.000Z',
+          isLatestForStream: true,
+          matchesCurrentSource: true,
+          artifactAvailability: 'available',
+          suggestions: 3,
+          ...status,
+        },
+        textVersions: [],
+      });
+      const makeOriginal = () => document.querySelector('.ptx-pdf-make-original');
+      const shown = (el) => Boolean(el) && el.style.display !== 'none';
+
+      scenario(
+        'make original v1: on a Proposed PDF, Make Original… says what it accepts and asks the host for that build, once',
+        async () => {
+          clearPosted();
+          window.postMessage(proposedState(), '*');
+          await wait(50);
+          check(shown(makeOriginal()), 'no Make Original… on the Proposed PDF');
+          check(!makeOriginal().disabled, 'Make Original… cannot be clicked');
+          check(
+            makeOriginal().title.includes('the 3 suggestions') &&
+              makeOriginal().title.includes('.tex files change'),
+            makeOriginal().title,
+          );
+          makeOriginal().click();
+          const sent = posted('pdf.makeOriginal');
+          check(sent.length === 1 && sent[0].buildId === 'BLD-0007', JSON.stringify(sent));
+          // It waits for the host: a second click sends nothing.
+          check(makeOriginal().disabled, 'not waiting for the host');
+          makeOriginal().click();
+          check(posted('pdf.makeOriginal').length === 1, 'sent twice');
+          // The host answers with the version state (here: the person cancelled).
+          window.postMessage(proposedState(), '*');
+          await wait(50);
+          check(!makeOriginal().disabled, 'still waiting after the host answered');
+        },
+      );
+
+      scenario(
+        'make original v2: an out-of-date Proposed PDF, or one with no suggestion, cannot be made the Original, and says why',
+        async () => {
+          clearPosted();
+          window.postMessage(proposedState({ matchesCurrentSource: false }), '*');
+          await wait(50);
+          check(
+            shown(makeOriginal()) && makeOriginal().disabled,
+            'an out-of-date Proposed PDF can be made the Original',
+          );
+          check(makeOriginal().title.includes('recompile it first'), makeOriginal().title);
+          makeOriginal().click();
+          check(posted('pdf.makeOriginal').length === 0, 'sent for an out-of-date PDF');
+          window.postMessage(proposedState({ suggestions: 0 }), '*');
+          await wait(50);
+          check(
+            makeOriginal().disabled && makeOriginal().title.includes('no suggestion'),
+            makeOriginal().title,
+          );
+        },
+      );
+
+      scenario(
+        'make original v3: not offered on the Original PDF, nor on an earlier version of the Proposed text',
+        async () => {
+          window.postMessage(versionState('BLD-0003'), '*');
+          await wait(50);
+          check(!shown(makeOriginal()), 'Make Original… on the Original');
+          window.postMessage(proposedState({ rebuiltFrom: '2026-11-20' }), '*');
+          await wait(50);
+          check(!shown(makeOriginal()), 'Make Original… on an earlier version');
+        },
+      );
+
       await finish();
     </script>
   </body>
