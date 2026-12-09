@@ -47,7 +47,8 @@ All current `palimtex` commands emit `{ "schemaVersion": 2, "ok": true, "data": 
   - Answer with `palimtex pdf notes <file.pdf> --reply <id> --body "..." --author <agent>`.
   - Other actions: `--add --page <n> --rect x,y,w,h [--kind highlight|note] [--quote "..."] [--suggest-todo verify|evidence|write] --body "..."`, `--edit <id> --body`, `--resolve <id>`, `--reopen <id>`, `--delete <id>`. Do not resolve or reopen to-dos: that is the reader's call.
   - Pass `--expect-sha <sha256>` from your last listing so a file changed by another app is never overwritten (`PDF_CHANGED`). Signed PDFs are refused (`PDF_SIGNED`).
-  - Each save keeps one backup of the previous file.
+  - Each save keeps the file as it was before. Inside a project: one backup in `palimtex/state/pdf-backups/`. Outside any project: an earlier version (the last 10) in the PDF's record on this computer, never in the person's folders.
+  - Outside any project, the listing names that record as `machineRecord`: `recordId`, `seen` (`new`, `same`, `changed` by another app, `moved` or `copied`, both with `from`: where it was, or what it is a copy of), `versions` and `folder`. PalimTeX finds the record again after the PDF is moved or renamed; tell the person when it says `moved` or `copied`.
 - **PDF archive:**
   - `palimtex pdf history [--root <tex>] [--type canonical|proposed|redline]` lists the recorded builds, newest first, each with `builtBy`: who recorded it (`system:palimtex-vscode` for VS Code's own builds, `system:palimtex-render` for the CLI's). `palimtex pdf info <BLD-…>` gives one build's status; `palimtex pdf context <BLD-…>` the source text it was built from.
   - `palimtex pdf pin <BLD-…>` / `palimtex pdf unpin <BLD-…>` keep a build from cleanup, or let it go: the person's choice, only when they ask.

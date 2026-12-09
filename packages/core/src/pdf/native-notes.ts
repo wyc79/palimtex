@@ -12,15 +12,21 @@ import {
   PDFString,
 } from 'pdf-lib';
 import type { PdfRect } from '../anchors/index.js';
-import { findProjectRoot, hasProjectConfig } from '../project/index.js';
 import {
   TODO_TYPE_LABELS,
   normalizeTodoType,
   parseSuggestedTodoType,
   type SuggestedTodoType,
 } from '../revisions/todos.js';
+import { NOTES_BACKUPS_DIR } from '../project/layout.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import { sha256 } from '../util/hash.js';
+import {
+  keepUntrackedPdfVersion,
+  projectOfPdf,
+  untrackedPdfRecordOf,
+  untrackedPdfVersionPath,
+} from './untracked-pdfs.js';
 import {
   decodePdfTextObject,
   parsePdfDate,
@@ -167,7 +173,10 @@ export class PdfNotesError extends Error {
 export interface NativeNotesWriteOptions {
   /** The PDF's hash when it was read; a different file on disk is refused (PDF_CHANGED). */
   expectedSha256?: string;
-  /** Folder that counts as the root for PDFs outside a PalimTeX project (for the backup). */
+  /**
+   * Folder searched up to for a PalimTeX project, and where an older version's
+   * `.palimtex-pdf-backups/` may be (taken into the PDF's record on this computer).
+   */
   workspaceRoot?: string;
 }
 
@@ -183,21 +192,25 @@ const KINDS: Record<string, NativePdfNote['kind']> = {
 };
 
 /**
- * The single backup kept for a PDF before each save: inside a PalimTeX project under
- * `palimtex/state/pdf-backups/`, otherwise in `.palimtex-pdf-backups/` at the workspace
- * root (or next to the PDF). Each save replaces it.
+ * Where the file as it was before the latest save of notes is. Inside a PalimTeX project: its one
+ * backup under `palimtex/state/pdf-backups/`, replaced by each save. Otherwise: the newest of its
+ * earlier versions in its record on this computer (KF D47), undefined before any save.
  */
 export function nativeNotesBackupPath(
   pdfPath: string,
   opts: { workspaceRoot?: string } = {},
-): string {
+): string | undefined {
   const abs = path.resolve(pdfPath);
+  const project = projectOfPdf(abs, opts.workspaceRoot);
+  if (project) return projectBackupPath(project, abs);
+  const record = untrackedPdfRecordOf(abs);
+  const newest = record?.versions.at(-1);
+  return record && newest ? untrackedPdfVersionPath(record, newest) : undefined;
+}
+
+function projectBackupPath(project: string, abs: string): string {
   const name = `${sha256(abs).slice(0, 12)}-${path.basename(abs)}`;
-  const project = findProjectRoot(path.dirname(abs), opts.workspaceRoot ?? path.parse(abs).root);
-  if (project && hasProjectConfig(project)) {
-    return path.join(project, 'palimtex', 'state', 'pdf-backups', name);
-  }
-  return path.join(opts.workspaceRoot ?? path.dirname(abs), '.palimtex-pdf-backups', name);
+  return path.join(project, ...NOTES_BACKUPS_DIR.split('/'), name);
 }
 
 function pdfDate(date = new Date()): string {
@@ -342,7 +355,10 @@ function withPdfLock<T>(pdfPath: string, run: () => Promise<T>): Promise<T> {
   return next;
 }
 
-/** Load, change, back up the previous file, then write atomically. */
+/**
+ * Load, change, keep the previous file (the project's backup, or an earlier version in the PDF's
+ * record on this computer), then write atomically.
+ */
 function mutatePdf<T>(
   pdfPath: string,
   opts: NativeNotesWriteOptions,
@@ -379,9 +395,16 @@ async function mutatePdfNow<T>(
       `${path.basename(pdfPath)} changed on disk while saving; reload it before commenting.`,
     );
   }
-  const backup = nativeNotesBackupPath(pdfPath, opts);
-  fs.mkdirSync(path.dirname(backup), { recursive: true });
-  fs.writeFileSync(backup, bytes);
+  const project = projectOfPdf(pdfPath, opts.workspaceRoot);
+  if (project) {
+    const backup = projectBackupPath(project, path.resolve(pdfPath));
+    fs.mkdirSync(path.dirname(backup), { recursive: true });
+    fs.writeFileSync(backup, bytes);
+  } else {
+    keepUntrackedPdfVersion(pdfPath, bytes, sha256(Buffer.from(out)), {
+      ...(opts.workspaceRoot ? { workspaceRoot: opts.workspaceRoot } : {}),
+    });
+  }
   writeFileAtomicSync(pdfPath, out);
   return { ...result, sha256: sha256(Buffer.from(out)) };
 }

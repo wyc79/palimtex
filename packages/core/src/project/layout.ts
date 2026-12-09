@@ -14,6 +14,16 @@ export const OLDER_DEFAULT_RENDER_DIR = 'palimtex/rendered';
 /** Where tidying puts files PalimTeX wrote that no build record keeps (never deleted). */
 export const LEGACY_FILES_DIR = 'palimtex/build/legacy';
 
+/** Where a project keeps the one backup of a PDF in it from before each save of notes. */
+export const NOTES_BACKUPS_DIR = 'palimtex/state/pdf-backups';
+
+/**
+ * The folder versions before 2026-12-08 kept those backups in for PDFs outside a project (at the
+ * workspace root or beside the PDF). Now such a PDF's versions are in its record on this computer
+ * (`../pdf/untracked-pdfs.ts`), and tidying moves one found in a project to `NOTES_BACKUPS_DIR`.
+ */
+export const OLDER_NOTES_BACKUPS_FOLDER = '.palimtex-pdf-backups';
+
 export interface LayoutEntry {
   /** Project-relative; folders end in `/`; `<doc>` is a document's name, `<day>` a local day. */
   path: string;

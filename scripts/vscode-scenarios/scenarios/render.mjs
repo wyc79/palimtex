@@ -2,13 +2,14 @@
  * Render PDF and PDF View, with real latexmk: Render PDF on a supplement-only file builds the
  * supplement (not the main text), shows it and leaves no scratch folder in the project; PDF View
  * opens that build; a build started in PDF View is recorded and leaves no scratch folder either; a
- * PDF PalimTeX did not build opens in reader mode without setting the project up. Runs in order:
+ * PDF PalimTeX did not build opens in reader mode without setting the project up, and renamed
+ * from the Explorer, opened again, says where PalimTeX saw it before (KF D48). Runs in order:
  * later scenarios here open the PDF the first one builds (filter with "render" to run them together).
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { listPdfBuilds, systemTimeZone } from '@palimtex/core';
+import { listPdfBuilds, systemTimeZone, untrackedPdfRecordOf } from '@palimtex/core';
 import {
   check,
   customEditorTab,
@@ -181,6 +182,31 @@ scenario(
     await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(copy), PDF_VIEW);
     await waitFor('the PDF View tab', () => customEditorTab(PDF_VIEW, copy));
     await waitForPdfPages();
+    check(!fs.existsSync(path.join(fresh, 'palimtex')), 'opening the PDF set up a palimtex folder');
+  },
+);
+
+scenario(
+  'render: a PDF PalimTeX does not track, renamed in the Explorer and opened again, says where it was before (KF D48)',
+  async () => {
+    const fresh = projects['fresh-paper'];
+    const before = path.join(fresh, 'shared-draft.pdf');
+    const recorded = untrackedPdfRecordOf(before);
+    check(recorded, 'the reader-mode scenario above left no record of shared-draft.pdf');
+    const after = path.join(fresh, 'renamed-draft.pdf');
+    await vscode.workspace.fs.rename(vscode.Uri.file(before), vscode.Uri.file(after));
+    await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(after), PDF_VIEW);
+    await waitFor('the PDF View tab', () => customEditorTab(PDF_VIEW, after));
+    await waitForWebviewText(
+      'PalimTeX PDF View',
+      // Shown from the first workspace folder, fresh-paper.
+      'PalimTeX saw this PDF before at shared-draft.pdf: it was moved or renamed since.',
+    );
+    const record = untrackedPdfRecordOf(after);
+    check(
+      record?.recordId === recorded.recordId,
+      `record ${record?.recordId}, was ${recorded.recordId}`,
+    );
     check(!fs.existsSync(path.join(fresh, 'palimtex')), 'opening the PDF set up a palimtex folder');
   },
 );

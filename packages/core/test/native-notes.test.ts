@@ -2,9 +2,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFString, StandardFonts } from 'pdf-lib';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  MACHINE_DIR_ENV,
   PdfNotesError,
+  UNTRACKED_PDF_VERSIONS_KEPT,
   addNativePdfNote,
   classifyNativePdfTodo,
   deleteNativePdfNote,
@@ -12,11 +14,14 @@ import {
   editNativePdfNote,
   initProject,
   listNativePdfNotes,
+  machineDataDir,
   makeNativePdfTodo,
   nativeNotesBackupPath,
+  recordUntrackedPdfOpened,
   replyNativePdfNote,
   resolveNativePdfNote,
   sha256,
+  untrackedPdfRecordOf,
 } from '@palimtex/core';
 
 const tempDirs: string[] = [];
@@ -138,7 +143,7 @@ describe('comments saved in the PDF itself (#11)', () => {
     expect(fs.readFileSync(signed).equals(signedBytes)).toBe(true);
   });
 
-  it('keeps one backup per PDF, replaced on each save, in the right place', async () => {
+  it('keeps the version from before each save: on this computer outside a project, one backup in palimtex/ inside one (KF D47)', async () => {
     const loose = tempDir();
     const pdf = await makePdf(loose);
     const original = fs.readFileSync(pdf);
@@ -153,8 +158,8 @@ describe('comments saved in the PDF itself (#11)', () => {
       },
       { workspaceRoot: loose },
     );
-    const backup = nativeNotesBackupPath(pdf, { workspaceRoot: loose });
-    expect(path.dirname(backup)).toBe(path.join(loose, '.palimtex-pdf-backups'));
+    const backup = nativeNotesBackupPath(pdf, { workspaceRoot: loose })!;
+    expect(isInside(machineDataDir(), backup)).toBe(true);
     expect(fs.readFileSync(backup).equals(original)).toBe(true);
     const afterFirst = fs.readFileSync(pdf);
     await addNativePdfNote(
@@ -168,8 +173,10 @@ describe('comments saved in the PDF itself (#11)', () => {
       },
       { workspaceRoot: loose },
     );
-    expect(fs.readFileSync(backup).equals(afterFirst)).toBe(true);
-    expect(fs.readdirSync(path.dirname(backup))).toHaveLength(1);
+    const newest = nativeNotesBackupPath(pdf, { workspaceRoot: loose })!;
+    expect(fs.readFileSync(newest).equals(afterFirst)).toBe(true);
+    expect(fs.readFileSync(backup).equals(original)).toBe(true);
+    expect(fs.existsSync(path.join(loose, '.palimtex-pdf-backups'))).toBe(false);
 
     // Inside a PalimTeX project the backup lives in the project's palimtex/ storage instead.
     const project = tempDir();
@@ -181,7 +188,7 @@ describe('comments saved in the PDF itself (#11)', () => {
     fs.mkdirSync(path.join(project, 'reading'));
     const inProject = await makePdf(path.join(project, 'reading'));
     expect(
-      nativeNotesBackupPath(inProject, { workspaceRoot: project }).startsWith(
+      nativeNotesBackupPath(inProject, { workspaceRoot: project })!.startsWith(
         path.join(project, 'palimtex', 'state', 'pdf-backups'),
       ),
     ).toBe(true);
@@ -433,5 +440,261 @@ describe('to-dos saved in the PDF itself (decision 7)', () => {
     await makeNativePdfTodo(pdf, id, { type: 'verify' });
     const [dict] = await rawAnnotations(pdf);
     expect(textOf(dict!, 'Contents')).toBe('TODO(verify): is the year 2019?');
+  });
+});
+
+/** True when `file` is inside `dir`. */
+function isInside(dir: string, file: string): boolean {
+  const rel = path.relative(dir, file);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+/** A PDF as LaTeX writes one: a file identifier (/ID) in its trailer, and its own words. */
+async function pdfWithId(dir: string, name: string, id: string, words: string): Promise<string> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  doc.addPage([612, 792]).drawText(words, { x: 72, y: 700, size: 10, font });
+  doc.context.trailerInfo.ID = doc.context.obj([PDFHexString.of(id), PDFHexString.of(id)]);
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, await doc.save({ useObjectStreams: false }));
+  return file;
+}
+
+const NOTE = { page: 1, rects: [{ x: 1, y: 1, w: 12, h: 12 }], kind: 'note' as const, author: 'r' };
+
+describe('KF D47 "If a PDF is not tracked in palimtex, then its versions are in machine location"', () => {
+  let machine: string;
+  let before: string | undefined;
+  beforeEach(() => {
+    before = process.env[MACHINE_DIR_ENV];
+    machine = tempDir();
+    process.env[MACHINE_DIR_ENV] = machine;
+  });
+  afterEach(() => {
+    if (before === undefined) delete process.env[MACHINE_DIR_ENV];
+    else process.env[MACHINE_DIR_ENV] = before;
+  });
+
+  it("original: a note saved in a PDF outside any project keeps the version from before in its record on this computer, nothing in the person's folder", async () => {
+    const folder = tempDir();
+    const pdf = await pdfWithId(folder, 'reading.pdf', 'C0FFEE0000000001', 'A paper being read.');
+    const original = fs.readFileSync(pdf);
+    await addNativePdfNote(pdf, { ...NOTE, contents: 'Check this.' }, { workspaceRoot: folder });
+
+    expect(fs.readdirSync(folder)).toEqual(['reading.pdf']);
+    const record = untrackedPdfRecordOf(pdf)!;
+    expect(record).toMatchObject({ path: pdf, fileId: 'C0FFEE0000000001' });
+    expect(record.versions.map((v) => v.sha256)).toEqual([sha256(original)]);
+    const kept = path.join(machine, 'pdfs', record.recordId, 'versions', record.versions[0]!.file);
+    expect(fs.readFileSync(kept).equals(original)).toBe(true);
+    expect(record.contents.at(-1)).toMatchObject({
+      sha256: sha256(fs.readFileSync(pdf)),
+      how: 'notes-saved',
+    });
+  });
+
+  it('v1: each save keeps the version from before it, oldest first', async () => {
+    const folder = tempDir();
+    const pdf = await pdfWithId(folder, 'reading.pdf', 'C0FFEE0000000002', 'A paper being read.');
+    const states = [sha256(fs.readFileSync(pdf))];
+    for (const words of ['one', 'two', 'three']) {
+      await addNativePdfNote(pdf, { ...NOTE, contents: words });
+      states.push(sha256(fs.readFileSync(pdf)));
+    }
+    expect(untrackedPdfRecordOf(pdf)!.versions.map((v) => v.sha256)).toEqual(states.slice(0, 3));
+  });
+
+  it(`v2: at most ${UNTRACKED_PDF_VERSIONS_KEPT} versions are kept; the oldest goes, with its file`, async () => {
+    const folder = tempDir();
+    const pdf = await pdfWithId(folder, 'reading.pdf', 'C0FFEE0000000003', 'A paper being read.');
+    const first = sha256(fs.readFileSync(pdf));
+    for (let i = 0; i <= UNTRACKED_PDF_VERSIONS_KEPT; i++) {
+      await addNativePdfNote(pdf, { ...NOTE, contents: `note ${i}` });
+    }
+    const record = untrackedPdfRecordOf(pdf)!;
+    expect(record.versions).toHaveLength(UNTRACKED_PDF_VERSIONS_KEPT);
+    expect(record.versions.map((v) => v.sha256)).not.toContain(first);
+    const versionsDir = path.join(machine, 'pdfs', record.recordId, 'versions');
+    expect(fs.readdirSync(versionsDir).sort()).toEqual(record.versions.map((v) => v.file).sort());
+  });
+
+  it("v3: inside a PalimTeX project nothing goes to this computer's folder; the project keeps its backup (guard)", async () => {
+    const project = tempDir();
+    fs.writeFileSync(
+      path.join(project, 'main.tex'),
+      '\\documentclass{article}\n\\begin{document}x\\end{document}\n',
+    );
+    initProject(project, { rootTex: 'main.tex' });
+    fs.mkdirSync(path.join(project, 'reading'));
+    const pdf = await pdfWithId(
+      path.join(project, 'reading'),
+      'paper.pdf',
+      'C0FFEE0000000004',
+      'Read inside a project.',
+    );
+    await addNativePdfNote(pdf, { ...NOTE, contents: 'x' }, { workspaceRoot: project });
+    expect(recordUntrackedPdfOpened(pdf, { workspaceRoot: project })).toBeUndefined();
+    expect(untrackedPdfRecordOf(pdf)).toBeUndefined();
+    expect(fs.existsSync(path.join(machine, 'pdfs'))).toBe(false);
+    expect(fs.readdirSync(path.join(project, 'palimtex', 'state', 'pdf-backups'))).toHaveLength(1);
+  });
+
+  it('v4: an older backup in .palimtex-pdf-backups/ joins the record as an earlier version, and the folder goes once empty', async () => {
+    const folder = tempDir();
+    const pdf = await pdfWithId(folder, 'reading.pdf', 'C0FFEE0000000005', 'A paper being read.');
+    // What an older version wrote before its save of a note.
+    const older = Buffer.from(fs.readFileSync(pdf));
+    older.write('%older\n', older.length - 8, 'latin1');
+    const backups = path.join(folder, '.palimtex-pdf-backups');
+    fs.mkdirSync(backups);
+    const name = `${sha256(path.resolve(pdf)).slice(0, 12)}-reading.pdf`;
+    fs.writeFileSync(path.join(backups, name), older);
+
+    const seen = recordUntrackedPdfOpened(pdf, { workspaceRoot: folder })!;
+    expect(seen.seen).toBe('new');
+    expect(seen.record.versions.map((v) => v.sha256)).toEqual([sha256(older)]);
+    expect(fs.existsSync(backups)).toBe(false);
+
+    // A file there that is not this PDF's backup stays, and so does the folder.
+    fs.mkdirSync(backups);
+    fs.writeFileSync(path.join(backups, 'someone-else.pdf'), 'x');
+    await addNativePdfNote(pdf, { ...NOTE, contents: 'y' }, { workspaceRoot: folder });
+    expect(fs.readdirSync(backups)).toEqual(['someone-else.pdf']);
+  });
+
+  it("v5: the folder is the user's data folder of each system, or PALIMTEX_MACHINE_DIR", () => {
+    const home = '/home/reader';
+    expect(machineDataDir({ env: {}, platform: 'darwin', home })).toBe(
+      path.join(home, 'Library', 'Application Support', 'PalimTeX'),
+    );
+    expect(
+      machineDataDir({
+        env: { APPDATA: 'C:\\Users\\r\\AppData\\Roaming' },
+        platform: 'win32',
+        home,
+      }),
+    ).toBe('C:\\Users\\r\\AppData\\Roaming\\PalimTeX');
+    expect(machineDataDir({ env: {}, platform: 'linux', home })).toBe(
+      path.join(home, '.local', 'share', 'palimtex'),
+    );
+    expect(machineDataDir({ env: { XDG_DATA_HOME: '/data' }, platform: 'linux', home })).toBe(
+      path.join('/data', 'palimtex'),
+    );
+    expect(
+      machineDataDir({ env: { [MACHINE_DIR_ENV]: '/elsewhere' }, platform: 'darwin', home }),
+    ).toBe(path.resolve('/elsewhere'));
+  });
+});
+
+describe('KF D48 "once we use a palimtex to open a PDF that is not tracked, start reserving the pointer to the PDF … compare it to previous record in case the file was just moved"', () => {
+  let machine: string;
+  let before: string | undefined;
+  beforeEach(() => {
+    before = process.env[MACHINE_DIR_ENV];
+    machine = tempDir();
+    process.env[MACHINE_DIR_ENV] = machine;
+  });
+  afterEach(() => {
+    if (before === undefined) delete process.env[MACHINE_DIR_ENV];
+    else process.env[MACHINE_DIR_ENV] = before;
+  });
+
+  it('original: opened once it is recorded; moved and opened again it is the same record, with where it was before and its versions', async () => {
+    const folder = tempDir();
+    const pdf = await pdfWithId(folder, 'draft.pdf', 'AB00000000000001', 'A paper to keep.');
+    const first = recordUntrackedPdfOpened(pdf)!;
+    expect(first.seen).toBe('new');
+    expect(first.record).toMatchObject({ path: pdf, fileId: 'AB00000000000001', earlierPaths: [] });
+    await addNativePdfNote(pdf, { ...NOTE, contents: 'kept' });
+
+    fs.mkdirSync(path.join(folder, 'sorted'));
+    const moved = path.join(folder, 'sorted', 'renamed.pdf');
+    fs.renameSync(pdf, moved);
+    const again = recordUntrackedPdfOpened(moved)!;
+    expect(again).toMatchObject({ seen: 'moved', from: pdf });
+    expect(again.record.recordId).toBe(first.record.recordId);
+    expect(again.record.path).toBe(moved);
+    expect(again.record.earlierPaths.map((p) => p.path)).toEqual([pdf]);
+    expect(again.record.versions).toHaveLength(1);
+    expect(untrackedPdfRecordOf(pdf)).toBeUndefined();
+    expect(fs.readdirSync(path.join(machine, 'pdfs'))).toHaveLength(1);
+  });
+
+  it('v1: opened again unchanged, nothing is written', async () => {
+    const folder = tempDir();
+    const pdf = await pdfWithId(folder, 'draft.pdf', 'AB00000000000002', 'A paper to keep.');
+    const first = recordUntrackedPdfOpened(pdf)!;
+    const file = path.join(machine, 'pdfs', first.record.recordId, 'record.json');
+    const written = fs.readFileSync(file, 'utf8');
+    expect(recordUntrackedPdfOpened(pdf)!.seen).toBe('same');
+    expect(fs.readFileSync(file, 'utf8')).toBe(written);
+  });
+
+  it('v2: changed by another app at the same path: the same record, with the new contents noted', async () => {
+    const folder = tempDir();
+    const pdf = await pdfWithId(folder, 'draft.pdf', 'AB00000000000003', 'First words.');
+    const first = recordUntrackedPdfOpened(pdf)!;
+    await pdfWithId(folder, 'draft.pdf', 'AB00000000000033', 'Rendered again elsewhere.');
+    const again = recordUntrackedPdfOpened(pdf)!;
+    expect(again.seen).toBe('changed');
+    expect(again.record.recordId).toBe(first.record.recordId);
+    expect(again.record.contents.map((c) => c.how)).toEqual(['opened', 'changed-elsewhere']);
+    expect(again.record.fileId).toBe('AB00000000000033');
+  });
+
+  it('v3: copied (the first one still there): a record of its own, saying what it was copied from', async () => {
+    const folder = tempDir();
+    const pdf = await pdfWithId(folder, 'draft.pdf', 'AB00000000000004', 'A paper to keep.');
+    const first = recordUntrackedPdfOpened(pdf)!;
+    const copy = path.join(folder, 'draft copy.pdf');
+    fs.copyFileSync(pdf, copy);
+    const seen = recordUntrackedPdfOpened(copy)!;
+    expect(seen).toMatchObject({ seen: 'copied', from: pdf });
+    expect(seen.record.recordId).not.toBe(first.record.recordId);
+    expect(seen.record.copiedFrom).toEqual({ recordId: first.record.recordId, path: pdf });
+    expect(untrackedPdfRecordOf(pdf)!.recordId).toBe(first.record.recordId);
+  });
+
+  it('v4: moved and annotated in another app (new contents, same file identifier): found by its identifier', async () => {
+    const folder = tempDir();
+    const pdf = await pdfWithId(folder, 'draft.pdf', 'AB00000000000005', 'A paper to keep.');
+    const first = recordUntrackedPdfOpened(pdf)!;
+    const moved = path.join(folder, 'elsewhere.pdf');
+    fs.renameSync(pdf, moved);
+    const doc = await PDFDocument.load(fs.readFileSync(moved));
+    doc.addPage([612, 792]);
+    fs.writeFileSync(moved, await doc.save({ useObjectStreams: false }));
+    const seen = recordUntrackedPdfOpened(moved)!;
+    expect(seen).toMatchObject({ seen: 'moved', from: pdf });
+    expect(seen.record.recordId).toBe(first.record.recordId);
+    expect(seen.record.contents.at(-1)).toMatchObject({ how: 'changed-elsewhere' });
+  });
+
+  it('v5: a different PDF, sharing nothing, gets a new record (guard)', async () => {
+    const folder = tempDir();
+    const pdf = await pdfWithId(folder, 'draft.pdf', 'AB00000000000006', 'A paper to keep.');
+    recordUntrackedPdfOpened(pdf);
+    fs.rmSync(pdf);
+    const other = await pdfWithId(folder, 'other.pdf', 'AB00000000000066', 'Another paper.');
+    expect(recordUntrackedPdfOpened(other)!.seen).toBe('new');
+    expect(fs.readdirSync(path.join(machine, 'pdfs'))).toHaveLength(2);
+  });
+
+  it('v6: the same identifier but other contents while the first file is still there is another PDF, not a copy (guard)', async () => {
+    const folder = tempDir();
+    const pdf = await pdfWithId(folder, 'a.pdf', 'AB00000000000007', 'One paper.');
+    recordUntrackedPdfOpened(pdf);
+    const other = await pdfWithId(folder, 'b.pdf', 'AB00000000000007', 'A different paper.');
+    const seen = recordUntrackedPdfOpened(other)!;
+    expect(seen.seen).toBe('new');
+    expect(seen.record.copiedFrom).toBeUndefined();
+  });
+
+  it('v7: after PalimTeX saves a note, the next opening is the same PDF, not a change made elsewhere (guard)', async () => {
+    const folder = tempDir();
+    const pdf = await pdfWithId(folder, 'draft.pdf', 'AB00000000000008', 'A paper to keep.');
+    recordUntrackedPdfOpened(pdf);
+    await addNativePdfNote(pdf, { ...NOTE, contents: 'mine' });
+    expect(recordUntrackedPdfOpened(pdf)!.seen).toBe('same');
   });
 });

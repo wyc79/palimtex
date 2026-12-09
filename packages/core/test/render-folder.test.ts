@@ -681,6 +681,65 @@ describe('tidying a project into the one shape (layout check and apply)', () => 
     expect(fs.existsSync(empty)).toBe(false);
   });
 
+  it('moves notes backups an older version kept in .palimtex-pdf-backups/ into palimtex/state/pdf-backups/ (KF D47 v6)', () => {
+    const root = makeProject();
+    applyProjectLayout(root, ACTOR);
+    // Notes saved in PDFs here before the folder was a project, by an older version.
+    const backups = path.join(root, '.palimtex-pdf-backups');
+    fs.mkdirSync(backups);
+    fs.writeFileSync(path.join(backups, '0a1b2c3d4e5f-paper.pdf'), '%PDF-1.4\nbefore a note\n');
+    fs.writeFileSync(path.join(backups, '0a1b2c3d4e5f-other.pdf'), '%PDF-1.4\nolder\n');
+    fs.mkdirSync(path.join(root, 'reading', '.palimtex-pdf-backups'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'reading', '.palimtex-pdf-backups', '9f8e7d6c5b4a-read.pdf'),
+      '%PDF-1.4\nreading\n',
+    );
+    // The project already keeps a different backup under one of those names.
+    const kept = path.join(root, 'palimtex', 'state', 'pdf-backups');
+    fs.mkdirSync(kept, { recursive: true });
+    fs.writeFileSync(path.join(kept, '0a1b2c3d4e5f-other.pdf'), '%PDF-1.4\nnewer\n');
+
+    const plan = planProjectLayout(root);
+    expect(plan.matches).toBe(false);
+    expect(plan.changes.map((change) => [change.kind, change.path, change.to]).sort()).toEqual(
+      [
+        [
+          'record-moved',
+          '.palimtex-pdf-backups/0a1b2c3d4e5f-paper.pdf',
+          'palimtex/state/pdf-backups/0a1b2c3d4e5f-paper.pdf',
+        ],
+        [
+          'record-moved',
+          'reading/.palimtex-pdf-backups/9f8e7d6c5b4a-read.pdf',
+          'palimtex/state/pdf-backups/9f8e7d6c5b4a-read.pdf',
+        ],
+        [
+          'set-aside',
+          '.palimtex-pdf-backups/0a1b2c3d4e5f-other.pdf',
+          expect.stringMatching(
+            /^palimtex\/build\/legacy\/\d{4}-\d{2}-\d{2}\/0a1b2c3d4e5f-other\.pdf$/,
+          ),
+        ],
+      ].sort(),
+    );
+
+    applyProjectLayout(root, ACTOR);
+
+    expect(fs.existsSync(backups)).toBe(false);
+    expect(fs.existsSync(path.join(root, 'reading', '.palimtex-pdf-backups'))).toBe(false);
+    expect(fs.readdirSync(path.join(root, 'reading'))).toEqual([]);
+    expect(listFiles(kept)).toEqual([
+      '0a1b2c3d4e5f-other.pdf',
+      '0a1b2c3d4e5f-paper.pdf',
+      '9f8e7d6c5b4a-read.pdf',
+    ]);
+    expect(fs.readFileSync(path.join(kept, '0a1b2c3d4e5f-other.pdf'), 'utf8')).toContain('newer');
+    expect(listFiles(path.join(root, 'palimtex', 'build', 'legacy'))).toEqual([
+      expect.stringMatching(/^\d{4}-\d{2}-\d{2}\/0a1b2c3d4e5f-other\.pdf$/),
+    ]);
+    expect(planProjectLayout(root).matches).toBe(true);
+  });
+
   it('waits for a pending render folder move, and says so', () => {
     const root = makeProject((c) => {
       c.renderDir = 'palimtex/rendered';

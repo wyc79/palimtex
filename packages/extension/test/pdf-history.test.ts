@@ -22,6 +22,7 @@ import {
   recordDailyTextVersions,
   rejectRevision,
   renderPdfAsync,
+  untrackedPdfRecordOf,
   updatePdfArchiveSettings,
   type RenderPdfOptions,
 } from '@palimtex/core';
@@ -659,6 +660,20 @@ describe('PDF click-to-locate (#4)', () => {
 });
 
 describe('reader mode for PDFs PalimTeX does not build (#11)', () => {
+  // Each test's own records on this computer: identical PDFs made by earlier tests, whose folders
+  // are gone, would otherwise be taken for this one moved (KF D48).
+  let machineBefore: string | undefined;
+  beforeEach(() => {
+    machineBefore = process.env.PALIMTEX_MACHINE_DIR;
+    const machine = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-reader-machine-'));
+    tempDirs.push(machine);
+    process.env.PALIMTEX_MACHINE_DIR = machine;
+  });
+  afterEach(() => {
+    if (machineBefore === undefined) delete process.env.PALIMTEX_MACHINE_DIR;
+    else process.env.PALIMTEX_MACHINE_DIR = machineBefore;
+  });
+
   async function paperPdf(dir: string, name = 'paper.pdf'): Promise<string> {
     const doc = await PDFDocument.create();
     const font = await doc.embedFont(StandardFonts.Helvetica);
@@ -845,7 +860,9 @@ describe('reader mode for PDFs PalimTeX does not build (#11)', () => {
     await panel.send({ type: 'pdf.commentResolve', commentId: notes[0]!.id });
     ({ notes } = await listNativePdfNotes(pdf));
     expect(notes[0]).toMatchObject({ resolved: true, replies: [{ contents: 'Checked.' }] });
-    expect(fs.readdirSync(path.join(dir, '.palimtex-pdf-backups'))).toHaveLength(1);
+    // The PDF as it was before each save is kept in its record on this computer (KF D47).
+    expect(untrackedPdfRecordOf(pdf)!.versions).toHaveLength(3);
+    expect(fs.existsSync(path.join(dir, '.palimtex-pdf-backups'))).toBe(false);
     expect(fs.existsSync(path.join(dir, 'palimtex'))).toBe(false);
   });
 

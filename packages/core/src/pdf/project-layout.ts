@@ -10,6 +10,7 @@ import {
 } from '../events/index.js';
 import {
   LEGACY_RENDER_DIRS,
+  PROJECT_SKIP_DIRS,
   consolidateNestedPalimtex,
   findNestedPalimtexDirs,
   readProjectConfig,
@@ -17,7 +18,9 @@ import {
 import {
   DEFAULT_RENDER_DIR,
   LEGACY_FILES_DIR,
+  NOTES_BACKUPS_DIR,
   OLDER_DEFAULT_RENDER_DIR,
+  OLDER_NOTES_BACKUPS_FOLDER,
   type LayoutTidy,
   isRenderDirInsideStore,
   layoutTidySetting,
@@ -178,6 +181,31 @@ function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+/** Every `.palimtex-pdf-backups/` folder in the project (project-relative), outside `palimtex/`. */
+function olderNotesBackupDirs(absRoot: string): string[] {
+  const found: string[] = [];
+  const walk = (rel: string, depth: number) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(rel ? fromProjectRel(absRoot, rel) : absRoot, {
+        withFileTypes: true,
+      });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const next = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.name === OLDER_NOTES_BACKUPS_FOLDER) found.push(next);
+      else if (depth < 8 && !PROJECT_SKIP_DIRS.has(entry.name) && !entry.name.startsWith('.')) {
+        walk(next, depth + 1);
+      }
+    }
+  };
+  walk('', 0);
+  return found.sort();
+}
+
 function planLayout(absRoot: string): LayoutWork {
   const config = readProjectConfig(absRoot);
   if (!config) throw new Error(`No PalimTeX config in ${absRoot}`);
@@ -336,6 +364,45 @@ function planLayout(absRoot: string): LayoutWork {
     }
   }
 
+  // Notes backups an older version kept in `.palimtex-pdf-backups/` (notes saved before the folder
+  // was a project): the project keeps them in palimtex/state/pdf-backups/ (KF D47). One whose
+  // name the project already uses for another backup is set aside, never deleted.
+  const backupDirs = olderNotesBackupDirs(absRoot);
+  for (const dir of backupDirs) {
+    for (const rel of listFilesRel(absRoot, dir)) {
+      const name = path.posix.basename(rel);
+      if (name === '.DS_Store') continue;
+      if (path.posix.dirname(rel) !== dir || !name.toLowerCase().endsWith('.pdf')) {
+        keptFiles.push(rel);
+        continue;
+      }
+      const hash = hashFile(fromProjectRel(absRoot, rel));
+      const home = `${NOTES_BACKUPS_DIR}/${name}`;
+      const free =
+        !taken.has(home) &&
+        (!exists(absRoot, home) || hashFile(fromProjectRel(absRoot, home)) === hash);
+      const to = free ? home : legacyFileTarget(absRoot, rel, fileDay(absRoot, rel), taken, hash);
+      taken.add(to);
+      files.push(describeFile(absRoot, rel, to));
+      changes.push(
+        free
+          ? {
+              kind: 'record-moved',
+              path: rel,
+              to,
+              detail: `a PDF as it was before notes were saved in it: kept in ${NOTES_BACKUPS_DIR}/`,
+            }
+          : {
+              kind: 'set-aside',
+              path: rel,
+              to,
+              detail:
+                'an older notes backup under a name the project already uses: set aside, not deleted',
+            },
+      );
+    }
+  }
+
   const buildDir = fromProjectRel(absRoot, 'palimtex/build');
   const staleDirs = fs.existsSync(buildDir)
     ? fs
@@ -396,7 +463,7 @@ function planLayout(absRoot: string): LayoutWork {
     }
   }
 
-  const pruneRoots = [...olderDirs].sort();
+  const pruneRoots = [...olderDirs, ...backupDirs].sort();
   for (const dir of pruneRoots) {
     if (isEmptyDir(fromProjectRel(absRoot, dir))) {
       changes.push({ kind: 'empty-folder-removed', path: dir, detail: 'an empty older folder' });

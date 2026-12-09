@@ -28,6 +28,7 @@ import {
   sha256,
   systemTimeZone,
   transact,
+  untrackedPdfRecordOf,
 } from '@palimtex/core';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
@@ -843,8 +844,9 @@ describe('KF-#11 "comment on any pdf and save comment natively to pdf … and th
     expect(fs.readFileSync(pdf).equals(before)).toBe(true);
   });
 
-  it('v5: one backup per PDF: next to it outside a project, in palimtex/ storage inside one', async () => {
+  it('v5: the version before each save: on this computer outside a project (KF D47), one backup in palimtex/ storage inside one', async () => {
     const dir = looseDir();
+    const machine = process.env.PALIMTEX_MACHINE_DIR!;
     const pdf = await readingPdf(dir);
     for (const body of ['one', 'two']) {
       data(
@@ -863,7 +865,12 @@ describe('KF-#11 "comment on any pdf and save comment natively to pdf … and th
         ),
       );
     }
-    expect(fs.readdirSync(path.join(dir, '.palimtex-pdf-backups'))).toHaveLength(1);
+    expect(fs.readdirSync(dir)).toEqual([path.basename(pdf)]);
+    const record = untrackedPdfRecordOf(pdf)!;
+    expect(record.versions).toHaveLength(2);
+    expect(fs.readdirSync(path.join(machine, 'pdfs', record.recordId, 'versions')).sort()).toEqual(
+      record.versions.map((version) => version.file).sort(),
+    );
 
     const proj = project({ init: true });
     fs.mkdirSync(path.join(proj, 'reading'));
@@ -885,6 +892,7 @@ describe('KF-#11 "comment on any pdf and save comment natively to pdf … and th
     );
     expect(fs.readdirSync(path.join(proj, 'palimtex', 'state', 'pdf-backups'))).toHaveLength(1);
     expect(fs.existsSync(path.join(proj, 'reading', '.palimtex-pdf-backups'))).toBe(false);
+    expect(untrackedPdfRecordOf(inProject)).toBeUndefined();
   });
 });
 
@@ -4661,5 +4669,114 @@ describe('KF-D45 "then user make comments on the proposed PDF, and the previous 
     );
     expect(accepted.placedCommentIds).toEqual([commentId]);
     expect(brief()).toMatchObject({ file: 'src/sections/findings.tex', line: 3, quote: words });
+  });
+});
+
+describe('KF-D47, D48 (CLI) "If a PDF is not tracked in palimtex, then its versions are in machine location … compare it to previous record in case the file was just moved"', () => {
+  /** A PDF as LaTeX writes one, with a file identifier, in a folder of its own. */
+  async function loosePdf(name: string): Promise<{ dir: string; pdf: string }> {
+    const { PDFDocument, PDFHexString, StandardFonts } = await import('pdf-lib');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-loose-'));
+    tempDirs.push(dir);
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    doc.addPage([612, 792]).drawText('A paper kept outside any project.', {
+      x: 72,
+      y: 700,
+      size: 10,
+      font,
+    });
+    const id = PDFHexString.of('5EED000000000001');
+    doc.context.trailerInfo.ID = doc.context.obj([id, id]);
+    const pdf = path.join(dir, name);
+    fs.writeFileSync(pdf, await doc.save({ useObjectStreams: false }));
+    return { dir, pdf };
+  }
+  type Machine = {
+    machineRecord?: {
+      recordId: string;
+      seen: string;
+      from?: string;
+      versions: number;
+      folder: string;
+    };
+  };
+  const notesIn = async (machine: string, dir: string, ...args: string[]) => {
+    const res = await cliAsyncEnv(dir, { PALIMTEX_MACHINE_DIR: machine }, 'pdf', 'notes', ...args);
+    return data<Machine>(res);
+  };
+  const freshMachine = () => {
+    const machine = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-machine-'));
+    tempDirs.push(machine);
+    return machine;
+  };
+
+  it('original: pdf notes records a PDF it does not track, keeps the version before a saved note on this computer, and knows it again after a move', async () => {
+    const machine = freshMachine();
+    const { dir, pdf } = await loosePdf('reading.pdf');
+    const first = await notesIn(machine, dir, pdf);
+    expect(first.machineRecord).toMatchObject({ seen: 'new', versions: 0 });
+    expect(first.machineRecord!.folder).toBe(
+      path.join(machine, 'pdfs', first.machineRecord!.recordId),
+    );
+
+    const added = await notesIn(
+      machine,
+      dir,
+      pdf,
+      '--add',
+      '--page',
+      '1',
+      '--rect',
+      '1,1,12,12',
+      '--body',
+      'Check the claim.',
+    );
+    expect(added.machineRecord).toMatchObject({ seen: 'same', versions: 1 });
+    expect(fs.readdirSync(dir)).toEqual(['reading.pdf']);
+
+    const moved = path.join(dir, 'renamed.pdf');
+    fs.renameSync(pdf, moved);
+    const again = await notesIn(machine, dir, moved);
+    expect(again.machineRecord).toMatchObject({
+      recordId: first.machineRecord!.recordId,
+      seen: 'moved',
+      from: pdf,
+      versions: 1,
+    });
+  });
+
+  it('v1: a copy beside it gets a record of its own, saying what it was copied from', async () => {
+    const machine = freshMachine();
+    const { dir, pdf } = await loosePdf('reading.pdf');
+    await notesIn(machine, dir, pdf);
+    const copy = path.join(dir, 'reading copy.pdf');
+    fs.copyFileSync(pdf, copy);
+    expect((await notesIn(machine, dir, copy)).machineRecord).toMatchObject({
+      seen: 'copied',
+      from: pdf,
+    });
+  });
+
+  it('v3: when the record cannot be made (the folder is a file), the notes are still listed and the reason is said', async () => {
+    const blocked = path.join(freshMachine(), 'not-a-folder');
+    fs.writeFileSync(blocked, 'x');
+    const { dir, pdf } = await loosePdf('reading.pdf');
+    const res = await cliAsyncEnv(dir, { PALIMTEX_MACHINE_DIR: blocked }, 'pdf', 'notes', pdf);
+    const listed = data<Machine & { notes: unknown[]; machineRecordError?: string }>(res);
+    expect(listed.notes).toEqual([]);
+    expect(listed.machineRecord).toBeUndefined();
+    expect(listed.machineRecordError).toMatch(/not-a-folder/);
+  });
+
+  it('v2: a PDF inside a project is not recorded on this computer (guard)', async () => {
+    const machine = freshMachine();
+    const proj = project({ init: true });
+    fs.mkdirSync(path.join(proj, 'reading'));
+    const { pdf } = await loosePdf('inside.pdf');
+    const inside = path.join(proj, 'reading', 'inside.pdf');
+    fs.copyFileSync(pdf, inside);
+    expect((await notesIn(machine, proj, inside)).machineRecord).toBeUndefined();
+    expect(fs.existsSync(path.join(machine, 'pdfs'))).toBe(false);
   });
 });

@@ -86,6 +86,7 @@ export {
   transact,
   verifyChain,
   withEventLock,
+  withLockFile,
   type EventActor,
   type EventDraft,
   type EventType,
@@ -269,6 +270,17 @@ export {
   type NativeTodoFields,
   type PdfNotesErrorCode,
 } from './pdf/native-notes.js';
+export {
+  MACHINE_DIR_ENV,
+  UNTRACKED_PDF_VERSIONS_KEPT,
+  machineDataDir,
+  recordUntrackedPdfOpened,
+  untrackedPdfRecordDir,
+  untrackedPdfRecordOf,
+  untrackedPdfVersionPath,
+  type UntrackedPdfRecord,
+  type UntrackedPdfSeen,
+} from './pdf/untracked-pdfs.js';
 export {
   findRootTexForFile,
   getProjectRootConfig,

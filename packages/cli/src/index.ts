@@ -50,6 +50,9 @@ import {
   listNativePdfNotes,
   replyNativePdfNote,
   resolveNativePdfNote,
+  recordUntrackedPdfOpened,
+  untrackedPdfRecordDir,
+  untrackedPdfRecordOf,
   consolidateNestedPalimtex,
   applyProjectLayout,
   formatProjectLayout,
@@ -2354,7 +2357,10 @@ export function createProgram(): Command {
     )
     .option('--author <name>', 'Author name', 'agent')
     .option('--expect-sha <hash>', 'Refuse to write unless the PDF still has this SHA-256')
-    .option('--backup-root <dir>', 'Root folder for the backup when the PDF is not in a project')
+    .option(
+      '--backup-root <dir>',
+      "Folder searched up to for a PalimTeX project, and for an older version's .palimtex-pdf-backups/ (taken into the PDF's record on this computer)",
+    )
     .action(
       (
         pdf: string,
@@ -2379,6 +2385,18 @@ export function createProgram(): Command {
         runAsyncAction(async () => {
           const pdfPath = path.resolve(pdf);
           if (!fs.existsSync(pdfPath)) throw new CliError('PDF_NOT_FOUND', `PDF not found: ${pdf}`);
+          // A PDF outside any project: its record on this computer, found again after a move
+          // (KF D48); the versions before each save of notes are kept there (KF D47).
+          // A record that cannot be made never stops the notes from being read; it is said.
+          let seen: ReturnType<typeof recordUntrackedPdfOpened>;
+          let machineRecordError: string | undefined;
+          try {
+            seen = recordUntrackedPdfOpened(pdfPath, {
+              ...(opts.backupRoot ? { workspaceRoot: path.resolve(opts.backupRoot) } : {}),
+            });
+          } catch (error) {
+            machineRecordError = error instanceof Error ? error.message : String(error);
+          }
           const write = {
             ...(opts.expectSha ? { expectedSha256: opts.expectSha } : {}),
             ...(opts.backupRoot ? { workspaceRoot: path.resolve(opts.backupRoot) } : {}),
@@ -2442,9 +2460,22 @@ export function createProgram(): Command {
           }
           const listed = await listNativePdfNotes(pdfPath);
           const todos = listed.notes.flatMap((note) => (note.todo ? [note.todo] : []));
+          const record = seen ? (untrackedPdfRecordOf(pdfPath) ?? seen.record) : undefined;
           return {
             pdf: pdfPath,
             ...(changed ? { changed } : {}),
+            ...(seen && record
+              ? {
+                  machineRecord: {
+                    recordId: record.recordId,
+                    seen: seen.seen,
+                    ...(seen.from ? { from: seen.from } : {}),
+                    versions: record.versions.length,
+                    folder: untrackedPdfRecordDir(record),
+                  },
+                }
+              : {}),
+            ...(machineRecordError ? { machineRecordError } : {}),
             ...listed,
             todoCounts: {
               open: todos.filter((todo) => !todo.done).length,
