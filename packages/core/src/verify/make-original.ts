@@ -4,11 +4,7 @@ import type { EventActor, ProjectedState } from '../events/index.js';
 import { getPdfBuildStatus, publishPdfBuild } from '../pdf/archive.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
 import { activeProposalRevisions, compileRelPath } from '../pdf/proposed-changes.js';
-import {
-  projectRenderDir,
-  resolveRenderDir,
-  writeLatestRenderedCopy,
-} from '../pdf/render-folder.js';
+import { writeLatestRenderedCopy } from '../pdf/render-folder.js';
 import { ReviewError, readCurrentState } from '../revisions/index.js';
 import type { Revision } from '../revisions/types.js';
 import { type ProjectFileReader, computeSourceStateHashForInputs } from '../snapshots/index.js';
@@ -231,8 +227,9 @@ export function makeProposedPdfOriginal(
   const archivedSynctexPath = published.artifacts.synctexRelPath
     ? fromProjectRel(absRoot, published.artifacts.synctexRelPath)
     : undefined;
+  let renderedCopyPath: string | undefined;
   try {
-    writeLatestRenderedCopy(
+    renderedCopyPath = writeLatestRenderedCopy(
       absRoot,
       published.projectRootTex ??
         toPosix(path.relative(absRoot, path.resolve(compileRoot, build.rootTex))),
@@ -248,7 +245,7 @@ export function makeProposedPdfOriginal(
   } catch (error) {
     notes.push(`Archive cleanup skipped: ${errorMessage(error)}`);
   }
-  const outputDir = resolveRenderDir(absRoot, projectRenderDir(absRoot));
+  const outputDir = path.dirname(archivedPdfPath);
   const warningsSummary = notes.join('\n');
   return {
     ...decided,
@@ -262,7 +259,9 @@ export function makeProposedPdfOriginal(
       engine: build.engine ?? 'pdflatex',
       outputDir,
       outDir: outputDir,
+      recorded: true,
       pdfPath: archivedPdfPath,
+      ...(renderedCopyPath ? { renderedCopyPath } : {}),
       ...(archivedSynctexPath ? { synctexPath: archivedSynctexPath } : {}),
       pdfBuildHash: published.pdfSha256,
       ...(published.pageCount ? { pageCount: published.pageCount } : {}),

@@ -188,7 +188,12 @@ interface ProposalCommandOptions {
   engine: string;
   render?: string;
   mode?: string;
+  includeInfo?: boolean;
 }
+
+/** `--include-info` on verify and a compiled dry run (KF D42). */
+const INCLUDE_INFO_HELP =
+  'Also list notices (severity info: not problems, e.g. braces that balance across blocks); by default they are only counted (summary.infos, summary.unlistedInfos)';
 
 const ENGINE_HELP =
   "TeX engine: auto (default) | pdflatex | xelatex | lualatex; auto takes the document's configured engine (roots engine), a % !TEX program comment, a latexmkrc, then the packages its preamble loads (fontspec: xelatex)";
@@ -1379,6 +1384,7 @@ export function createProgram(): Command {
           draftRevisions: preview.revisions,
           shadowCompile: true,
           engine,
+          listInfos: opts.includeInfo === true,
           ...(opts.root ? { rootTex: opts.root } : {}),
         })
       : undefined;
@@ -1411,6 +1417,7 @@ export function createProgram(): Command {
       )
       .option('--root <tex>', 'With --compile or --render: only this root document')
       .option('--engine <engine>', `With --compile or --render: ${ENGINE_HELP}`, 'auto')
+      .option('--include-info', `With --compile: ${INCLUDE_INFO_HELP}`)
       .option(
         '--render <out.pdf>',
         'With --dry-run (or validate): build the draft on top of the Original text as PDF View builds it, unrecorded, writing the PDF and its SyncTeX (<out>.synctex.gz) to this file; look at its pages',
@@ -1757,8 +1764,16 @@ export function createProgram(): Command {
     )
     .option('--root <tex>', 'Check only this root document (default: every root document)')
     .option('--engine <engine>', `With --compile: ${ENGINE_HELP}`, 'auto')
+    .option('--include-info', INCLUDE_INFO_HELP, false)
     .action(
-      (opts: { round?: string; batch?: string; compile: boolean; root?: string; engine: string }) =>
+      (opts: {
+        round?: string;
+        batch?: string;
+        compile: boolean;
+        root?: string;
+        engine: string;
+        includeInfo: boolean;
+      }) =>
         runAction(() => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
           const engine = parseEngine(opts.engine);
@@ -1767,6 +1782,7 @@ export function createProgram(): Command {
             batchId: opts.batch,
             shadowCompile: opts.compile,
             engine,
+            listInfos: opts.includeInfo,
             ...(opts.root ? { rootTex: opts.root } : {}),
           });
         }),
@@ -1906,8 +1922,14 @@ export function createProgram(): Command {
   // 12. render
   program
     .command('render')
-    .description('Render canonical, proposed, or redline shadow manuscript to PDF + SyncTeX')
-    .option('--mode <mode>', 'Render mode: proposed | canonical | redline', 'proposed')
+    .description(
+      'Build a PDF and its SyncTeX: the Original (the text as it is), the Proposed PDF (with the pending suggestions) or the Redline (the changes marked)',
+    )
+    .option(
+      '--mode <mode>',
+      'canonical (the Original) | proposed | redline; with --batch or --revisions the default is proposed, with --against redline',
+      'canonical',
+    )
     .option('--root <relPath>', 'Root TeX file path relative to project root')
     .option('--engine <engine>', ENGINE_HELP, 'auto')
     .option(
@@ -1929,7 +1951,7 @@ export function createProgram(): Command {
     .option('--no-timestamp', 'Omit _YYYYMMDD-HHmmss timestamp suffix from output filename')
     .option(
       '--no-archive',
-      'Keep only the latest PDF for this render (no archived version or build record)',
+      "Record nothing: no build ID and no archived copy (the result says recorded: false and where the PDF is; the day's text version is still stored)",
     )
     .option(
       '--from-version <dayOrId>',
@@ -2019,7 +2041,10 @@ export function createProgram(): Command {
             throw new ReviewError('INVALID_MODE', `Invalid render mode: ${opts.mode}`);
           }
           const engine = parseEngine(opts.engine);
-          if (scoped && (opts.mode === 'canonical' || storedVersion || against)) {
+          // A build of some suggestions is a Proposed PDF unless --mode says Redline (KF D41).
+          const mode =
+            scoped && command.getOptionValueSource('mode') !== 'cli' ? 'proposed' : opts.mode;
+          if (scoped && (mode === 'canonical' || storedVersion || against)) {
             throw new CliError(
               'INVALID_OPTIONS',
               '--batch and --revisions build suggestions on top of the Original text: use --mode proposed or redline, without --from-version or --against.',
@@ -2032,7 +2057,7 @@ export function createProgram(): Command {
             );
           }
           const result = renderPdf(root, {
-            mode: storedVersion ? 'canonical' : against ? 'redline' : opts.mode,
+            mode: storedVersion ? 'canonical' : against ? 'redline' : mode,
             ...(opts.root || against ? { rootTex: document } : {}),
             engine,
             ...(opts.outDir ? { outputDir: opts.outDir } : {}),

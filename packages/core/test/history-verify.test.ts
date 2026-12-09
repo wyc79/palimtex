@@ -741,7 +741,8 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
     });
     expect(renderRes.ok).toBe(true);
     expect(renderRes.hasWarnings).toBe(false);
-    expect(renderRes.outputDir).toBe(path.join(dir, 'palimtex', 'rendered'));
+    // The folder its PDF is in (KF D40): a recorded Proposed PDF's is its build's archive folder.
+    expect(renderRes.outputDir).toBe(path.dirname(renderRes.pdfPath!));
     // Proposed PDFs stay internal: no top-level copy; the viewer gets the archived build.
     expect(renderRes.pdfPath).toBe(renderRes.archivedPdfPath);
     expect(renderRes.pdfPath).toMatch(/palimtex[\\/]build[\\/]archive[\\/].+manuscript\.pdf$/);

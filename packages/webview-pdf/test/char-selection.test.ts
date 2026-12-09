@@ -139,6 +139,70 @@ describe('handles snap to whole words, never across the punctuation beside them 
   });
 });
 
+describe('a drag over several words takes a word cut at either end whole (D38)', () => {
+  // 6 pt per character, as above.
+  const lines = [
+    line('Timing summary for the station layouts', 100),
+    line("Night shifts, by contrast, had the timer's re-checked count.", 112),
+  ];
+  const span = (i: number, from: number, to: number) => ({
+    x: 72 + from * 6,
+    y: lines[i]!.y,
+    w: (to - from) * 6,
+    h: 10,
+  });
+  /** The browser's selection of characters [from, to) of line i, as a drag leaves it. */
+  const drag = (i: number, from: number, to: number) =>
+    extractSelectedPdfRegion(lines, PAGE_WIDTH, [span(i, from, to)], lines[i]!.str.slice(from, to));
+  const at = (i: number, word: string) => lines[i]!.str.indexOf(word);
+
+  it('a drag that stops one letter short of the end of a word quotes the whole word (original)', () => {
+    const extracted = drag(0, 0, 'Timing summar'.length);
+    expect(extracted.text).toBe('Timing summary');
+    expect(extracted.rects).toEqual([span(0, 0, 'Timing summary'.length)]);
+  });
+
+  it('v1: a drag that starts inside a word takes the start of that word', () => {
+    const extracted = drag(0, 2, 'Timing summary'.length);
+    expect(extracted.text).toBe('Timing summary');
+    expect(extracted.rects).toEqual([span(0, 0, 'Timing summary'.length)]);
+  });
+
+  it('v2: a word is taken whole but not the comma after it', () => {
+    const extracted = drag(1, at(1, 'shifts'), at(1, 'contrast') + 3);
+    expect(extracted.text).toBe('shifts, by contrast');
+    expect(extracted.rects).toEqual([span(1, at(1, 'shifts'), at(1, ', had'))]);
+  });
+
+  it('v3: a drag across lines takes the cut word at its end on the next line', () => {
+    const extracted = extractSelectedPdfRegion(
+      lines,
+      PAGE_WIDTH,
+      [span(0, at(0, 'station'), lines[0]!.str.length), span(1, 0, 'Night shi'.length)],
+      'station layouts\nNight shi',
+    );
+    expect(extracted.text).toBe('station layouts Night shifts');
+    expect(extracted.rects.at(-1)).toEqual(span(1, 0, 'Night shifts'.length));
+  });
+
+  it('v4: words with a hyphen or an apostrophe are taken whole, as handles take them (D33)', () => {
+    const extracted = drag(1, at(1, 'timer') + 2, at(1, 're-checked') + 4);
+    expect(extracted.text).toBe("timer's re-checked");
+  });
+
+  it('v5 (guard): part of one word stays exactly what was selected', () => {
+    const extracted = drag(0, at(0, 'summary'), at(0, 'summary') + 4);
+    expect(extracted.text).toBe('summ');
+    expect(extracted.rects).toEqual([span(0, at(0, 'summary'), at(0, 'summary') + 4)]);
+  });
+
+  it('v6 (guard): a drag that ends at a word’s end is left as it is', () => {
+    const extracted = drag(1, at(1, 'by'), at(1, ', had'));
+    expect(extracted.text).toBe('by contrast');
+    expect(extracted.rects).toEqual([span(1, at(1, 'by'), at(1, ', had'))]);
+  });
+});
+
 describe('selection boxes start and end at the selected words, not at line numbers (D11)', () => {
   // A two-column page with `lineno` numbers in both outer margins, 10 pt from the text.
   const leftLines = [
@@ -211,12 +275,13 @@ describe('selection boxes start and end at the selected words, not at line numbe
   });
 
   it('a box from the row’s left edge is cut to the first selected character', () => {
+    // Whole words: a cut word at the end would be widened (D38).
     const extracted = extractSelectedPdfRegion(
       page,
       PAGE_WIDTH,
-      [{ x: 0, y: left[2]!.y, w: 72 + 40, h: 10 }],
-      'Other lay',
+      [{ x: 0, y: left[2]!.y, w: 72 + 65, h: 10 }],
+      'Other layouts',
     );
-    expect(extracted.rects).toEqual([{ x: 72, y: left[2]!.y, w: 40, h: 10 }]);
+    expect(extracted.rects).toEqual([{ x: 72, y: left[2]!.y, w: 65, h: 10 }]);
   });
 });

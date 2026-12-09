@@ -185,12 +185,76 @@ export function extractSelectedPdfRegion(
     : fallbackText
       ? normalizePdfSelectionText(fallbackText)
       : '';
+  const whole = wholeWordsAtEnds(normalized, exactSelectionText(normalized, fallbackText));
 
   return {
-    text: exactSelectionText(normalized, fallbackText),
-    rects: mergeLineRects(clipRectsToText(selectionRects, pageItems, pageWidth)),
+    text: whole.text,
+    rects: mergeLineRects(
+      clipRectsToText(widenEnds(selectionRects, pageItems, whole), pageItems, pageWidth),
+    ),
     filteredLinenoCount: filteredCount,
   };
+}
+
+/**
+ * A drag over more than one word that starts or ends inside a word takes that word whole, as
+ * word processors do (KF D38): a drag let go a letter short of a title's last word left that
+ * word without its last letter, which a comment then quoted. Part of one word stays as it was
+ * selected. `before` and `after` count the characters added at each end.
+ */
+function wholeWordsAtEnds(
+  itemsText: string,
+  text: string,
+): { text: string; before: number; after: number } {
+  const at = /\s/.test(text) ? itemsText.indexOf(text) : -1;
+  if (at < 0) return { text, before: 0, after: 0 };
+  let start = at;
+  let end = at + text.length;
+  while (start > 0 && insideWord(itemsText, start)) start--;
+  while (end < itemsText.length && insideWord(itemsText, end)) end++;
+  return {
+    text: itemsText.slice(start, end),
+    before: at - start,
+    after: end - at - text.length,
+  };
+}
+
+/**
+ * Widen the selection's first box to the left and its last to the right by the characters
+ * `wholeWordsAtEnds` added, each at the width of a character of the text item under that edge.
+ */
+function widenEnds(
+  selectionRects: readonly PdfRect[],
+  pageItems: readonly PdfTextItem[],
+  added: { before: number; after: number },
+): PdfRect[] {
+  const rects = selectionRects.map((r) => ({ ...r }));
+  const itemAt = (rect: PdfRect, x: number) =>
+    pageItems.find(
+      (it) =>
+        it.str.length > 0 &&
+        x >= it.x - 0.5 &&
+        x <= it.x + it.w + 0.5 &&
+        rect.y < it.y + Math.max(1, it.h) &&
+        it.y < rect.y + rect.h,
+    );
+  const first = rects[0];
+  const startItem = first && added.before > 0 ? itemAt(first, first.x + 0.5) : undefined;
+  if (first && startItem) {
+    const x = Math.max(startItem.x, first.x - (added.before * startItem.w) / startItem.str.length);
+    first.w = Number((first.x + first.w - x).toFixed(2));
+    first.x = Number(x.toFixed(2));
+  }
+  const last = rects[rects.length - 1];
+  const endItem = last && added.after > 0 ? itemAt(last, last.x + last.w - 0.5) : undefined;
+  if (last && endItem) {
+    const right = Math.min(
+      endItem.x + endItem.w,
+      last.x + last.w + (added.after * endItem.w) / endItem.str.length,
+    );
+    last.w = Number((right - last.x).toFixed(2));
+  }
+  return rects;
 }
 
 function findNearestItemIndex(items: readonly PdfTextItem[], pt: { x: number; y: number }): number {

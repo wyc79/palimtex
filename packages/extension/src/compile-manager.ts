@@ -1,4 +1,5 @@
 import {
+  type EventActor,
   type LatexEngine,
   type RenderPdfMode,
   type RenderPdfOptions,
@@ -173,6 +174,17 @@ export function useCompileSettings(source: CompileSettingsSource | undefined): v
   buildSettings = source;
 }
 
+/**
+ * Who VS Code's own builds are recorded as (PDF View, Render PDF), so a build history tells them
+ * from the CLI's `system:palimtex-render` (KF D39: an agent took PDF View's build for its own).
+ */
+export const VSCODE_BUILD_ACTOR: EventActor = { kind: 'system', name: 'palimtex-vscode' };
+
+/** A build VS Code runs: recorded as `VSCODE_BUILD_ACTOR` unless the caller names someone. */
+export function asVscodeBuild(opts: RenderPdfOptions): RenderPdfOptions {
+  return { actor: VSCODE_BUILD_ACTOR, ...withEngineSetting(opts) };
+}
+
 /** `opts` with the `palimtex.engine` setting as its engine, unless the caller chose one. */
 export function withEngineSetting(opts: RenderPdfOptions): RenderPdfOptions {
   if (opts.engine && opts.engine !== 'auto') return opts;
@@ -289,7 +301,7 @@ export class ShadowBuildManager {
 
     try {
       const res = await this.runner(projectRoot, {
-        ...withEngineSetting(opts),
+        ...asVscodeBuild(opts),
         mode,
         signal: ctrl.signal,
       });
@@ -315,7 +327,7 @@ export class ShadowBuildManager {
    * mode's latest result (a rebuilt stored version is not the latest PDF).
    */
   runApart(projectRoot: string, opts: RenderPdfOptions): Promise<RenderPdfResult> {
-    return this.runner(projectRoot, withEngineSetting(opts));
+    return this.runner(projectRoot, asVscodeBuild(opts));
   }
 
   scheduleBuild(

@@ -34,11 +34,13 @@ What was found in the project (read-only):
 | ID | Report | Fix |
 |---|---|---|
 | D37 | The skill never mentions `requests show` or `requests done`, so the agent would have left the request open. | The skill's workflow starts with pending requests and ends with `requests done`. A test fails when a CLI command family is missing from the skill's protocol doc. |
-| D38 | A quote taken from a PDF selection was stored as "Reading guid" (the last letter lost) with mapping confidence 1. | Find where the letter is lost and keep whole words. The skill says an edit's expected original comes from the source text (`context`), never from a comment's `quote`. |
+| D38 | A quote taken from a PDF selection was stored with the last letter of its last word lost with mapping confidence 1. | Find where the letter is lost and keep whole words. The skill says an edit's expected original comes from the source text (`context`), never from a comment's `quote`. |
 | D39 | `render --mode proposed --no-archive` recorded a build and archived it, against its help. | It records nothing and archives nothing; the PDF is kept where an unrecorded build's is, and the result says where. |
 | D40 | A Proposed render's JSON named the render folder as its output, but the PDF was elsewhere. | The result names the PDF file itself (after Track 2, the visible `<doc>_proposed.pdf`). |
 | D41 | A bare `palimtex render` built the Proposed PDF. | It builds the Original. Help and skill say so. |
 | D42 | Every `verify` run listed the same 12 MALFORMED_BLOCK notices, which say they are not errors. | Notices (severity info) are counted, not listed; `--include-info` lists them. |
+
+**As built (Track 1):** what the replays found changed two fixes. D37: the repository's skill already had the requests commands; the agent read a copy installed a week earlier, so `npm run install:skill` now installs the current skill, and the test covers every subcommand, not only families. D39: `--no-archive` already recorded nothing; the build the agent saw was VS Code's (D22), recorded under the CLI's name. VS Code's builds now record `system:palimtex-vscode`, `pdf history` shows `builtBy`, and a render says `recorded`. D40 makes `outputDir` the PDF's own folder and `renderedCopyPath` the render-folder copy; Track 2 moves these copies to `rendered_pdfs/`. Details in [known failures](../known-failures.md) and status Q84.
 
 ## Track 2: one project shape
 

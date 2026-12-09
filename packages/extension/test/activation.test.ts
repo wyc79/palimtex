@@ -572,6 +572,29 @@ describe('extension initialization boundary', () => {
     );
   });
 
+  it("KF-D39 v4: Render PDF records its build as VS Code's, not as the CLI's", async () => {
+    const root = makeWorkspace();
+    const texPath = path.join(root, 'main.tex');
+    fs.writeFileSync(texPath, '\\documentclass{article}\n\\begin{document}\nA.\n\\end{document}\n');
+    initProject(root, { rootTex: 'main.tex' });
+    const uri = vscode.Uri.file(texPath);
+    vscodeState.openableDocuments.set(texPath, {
+      uri,
+      fileName: texPath,
+      isDirty: false,
+      getText: () => fs.readFileSync(texPath, 'utf8'),
+    });
+    vscodeState.workspaceRoot = root;
+    activate(makeContext(root));
+
+    await vscodeState.commands.get('palimtex.renderPdf')!(uri);
+
+    expect(vi.mocked(renderPdfAsync)).toHaveBeenCalledWith(
+      root,
+      expect.objectContaining({ actor: { kind: 'system', name: 'palimtex-vscode' } }),
+    );
+  });
+
   it('tracks nested-project dirty buffers in the nested initialized store', () => {
     const root = makeWorkspace();
     const nested = path.join(root, 'paper');
