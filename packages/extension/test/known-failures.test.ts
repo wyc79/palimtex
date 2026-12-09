@@ -23,6 +23,7 @@ import {
   captureSourceSnapshot,
   checkRevisionsAgainstDisk,
   createComment,
+  getPdfBuildStatus,
   initProject,
   listNativePdfNotes,
   makeOp,
@@ -3718,4 +3719,54 @@ describe('KF-D36 "why don\'t I see a button? I don\'t see like make it new origi
     expect(readCurrentState(dir).revisions.get(revisionId)?.status).toBe('pending');
     expect(button(panel)).toMatchObject({ shown: true, enabled: true });
   }, 60000);
+});
+
+describe('KF-D39 "--no-archive did the opposite of its help text … produced palimtex/build/archive/…/BLD-…/" (the build was PDF View\'s)', () => {
+  const INTRO = 'src/sections/introduction.tex';
+  it("v3: the Proposed PDF PDF View builds when an agent's suggestions land is recorded as VS Code's", async () => {
+    const dir = project();
+    const original = await renderPdfAsync(dir, {
+      mode: 'canonical',
+      compileRoot: path.join(dir, 'src'),
+      rootTex: 'article.tex',
+    });
+    expect(original.ok, original.logTail).toBe(true);
+    const m = manager(dir, renderPdfAsync);
+    (m as unknown as { agentSettleMs: number }).agentSettleMs = 0;
+    const update = tailEvents(dir, m);
+    const text = fs.readFileSync(path.join(dir, INTRO), 'utf8');
+    const at = text.indexOf('three station layouts');
+    proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'review-agent' },
+      {
+        batchName: 'Count the layouts',
+        origin: 'agent_structured',
+        revisions: [
+          {
+            sourceOps: [makeOp(text, INTRO, at, at + 5, 'four', 'replace')],
+            explanation: 'Four layouts were timed',
+          },
+        ],
+      },
+    );
+    await update();
+    await vi.waitFor(() => expect(vscodeState.panels).toHaveLength(1), {
+      timeout: 90_000,
+      interval: 50,
+    });
+    const proposed = [...readCurrentState(dir).pdfBuilds.values()].filter(
+      (build) => build.buildType === 'proposed',
+    );
+    expect(proposed).toHaveLength(1);
+    expect(getPdfBuildStatus(dir, proposed[0]!.buildId).builtBy).toEqual({
+      kind: 'system',
+      name: 'palimtex-vscode',
+    });
+    // The Original built outside VS Code keeps the CLI's name (guard).
+    expect(getPdfBuildStatus(dir, original.buildId!).builtBy).toEqual({
+      kind: 'system',
+      name: 'palimtex-render',
+    });
+  }, 120_000);
 });

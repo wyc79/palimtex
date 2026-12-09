@@ -340,6 +340,43 @@
         },
       );
 
+      // D38: a drag let go a letter short of a word's end quoted the word cut short. A drag over
+      // more than one word takes a word cut at either end whole; part of one word stays as is.
+      const quoted = () => document.querySelector('.ptx-pdf-popover-quote')?.textContent;
+      const contrastEnd = B[0].indexOf(', had');
+
+      scenario(
+        'D38 (original): a drag one letter short of a word’s end quotes the whole word',
+        async () => {
+          window.postMessage({ type: 'pdf.stateUpdate', overlays: [] }, '*');
+          await wait(60);
+          await select(node(B[0]), B[0].indexOf('shifts'), node(B[0]), contrastEnd - 1);
+          check(quoted() === '"shifts, by contrast"', `the comment box quotes ${quoted()}`);
+          const right = Math.max(...boxes().map((b) => b.right));
+          check(
+            near(right, charBox(B[0], contrastEnd - 1).right),
+            `the highlight ends at ${right}, "contrast" ends at ${charBox(B[0], contrastEnd - 1).right}`,
+          );
+        },
+      );
+
+      scenario(
+        'D38 v1: a drag that starts inside a word takes the start of that word',
+        async () => {
+          await select(node(B[0]), B[0].indexOf('shifts') + 2, node(B[0]), contrastEnd);
+          check(quoted() === '"shifts, by contrast"', `the comment box quotes ${quoted()}`);
+          const left = Math.min(...boxes().map((b) => b.left));
+          const shifts = charBox(B[0], B[0].indexOf('shifts')).left;
+          check(near(left, shifts), `the highlight starts at ${left}, "shifts" at ${shifts}`);
+        },
+      );
+
+      scenario('D38 v2 (guard): part of one word stays as it was selected', async () => {
+        const from = B[0].indexOf('contrast');
+        await select(node(B[0]), from, node(B[0]), from + 5);
+        check(quoted() === '"contr"', `the comment box quotes ${quoted()}`);
+      });
+
       await finish();
     </script>
   </body>

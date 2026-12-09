@@ -150,6 +150,11 @@ export interface PdfBuildProtectionReason {
 
 export interface PdfBuildStatus {
   build: PdfBuildRecord;
+  /**
+   * Who recorded it: `system:palimtex-vscode` for VS Code's own builds (PDF View, Render PDF),
+   * `system:palimtex-render` for the CLI's, or the person or agent named (KF D39).
+   */
+  builtBy?: EventActor;
   isLatestForStream: boolean;
   matchesCurrentSource: boolean;
   matchesCurrentProposal: boolean;
@@ -2165,8 +2170,14 @@ export function getPdfBuildStatus(
     if (error instanceof FileNotReadYet) throw error;
     matchesCurrentSource = false;
   }
+  const builtBy = events.find(
+    (event) =>
+      event.type === 'pdf.build_published' &&
+      (event.payload.build as PdfBuildRecord | undefined)?.buildId === buildId,
+  )?.actor;
   return {
     build,
+    ...(builtBy ? { builtBy } : {}),
     isLatestForStream: state.pdfBuildStreams.get(build.streamKey)?.latestBuildId === buildId,
     matchesCurrentSource,
     matchesCurrentProposal,

@@ -16,9 +16,12 @@ Companion Agent Skill for local-first LaTeX manuscript review and Track Changes 
 # Option A: Agent Skills installer
 npx skills add <owner>/palimtex --skill palimtex-review
 
-# Option B: Local copy into an agent's skills directory
-cp -R skills/palimtex-review-skill/palimtex-review ~/.agents/skills/palimtex-review
+# Option B: From this repository: copy it into ~/.claude/skills, ~/.agents/skills and
+# ~/.codex/skills (those that exist), or the skills folders named
+npm run install:skill [-- <skills folder>...]
 ```
+
+Run Option B again after the skill changes: an agent reads the copy in its skills folder, not this repository.
 
 For always-on repository rules inside a manuscript repo, copy [palimtex-review/assets/AGENTS-template.md](palimtex-review/assets/AGENTS-template.md) into the paper's `AGENTS.md`.
 

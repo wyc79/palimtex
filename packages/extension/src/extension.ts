@@ -50,7 +50,7 @@ import {
   makeUpdateFigureOp,
 } from '@palimtex/webview-doc';
 import { EditorBufferRegistry } from './buffer-sync.js';
-import { resolveCompileConfig, useCompileSettings } from './compile-manager.js';
+import { VSCODE_BUILD_ACTOR, resolveCompileConfig, useCompileSettings } from './compile-manager.js';
 import {
   chooseRootDocuments,
   connectBibliography,
@@ -193,6 +193,7 @@ async function renderPdfForUri(
           ...(rootTex ? { rootTex } : {}),
           currentFileFsPath: docUri.fsPath,
           mode,
+          actor: VSCODE_BUILD_ACTOR,
           allowShellEscape: compile.allowShellEscape,
           ...(compile.customCommand ? { customCommand: compile.customCommand } : {}),
           ...(compile.engine ? { engine: compile.engine } : {}),

@@ -147,6 +147,11 @@ export interface VerifyOptions {
   kpsewhichBin?: string;
   /** The shadow compile's engine: explicit, or `auto` (default) for the engine resolver's. */
   engine?: EngineOption;
+  /**
+   * List notices (severity `info`, not problems) with the findings (default). `false` counts them
+   * only, in `summary.infos` and `summary.unlistedInfos` (the CLI's default, KF D42).
+   */
+  listInfos?: boolean;
 }
 
 /** Which engine a build ran and why, and the command it ran (render results, shadow compiles). */
@@ -214,6 +219,8 @@ export interface VerifyReport {
     errors: number;
     warnings: number;
     infos: number;
+    /** Notices counted in `infos` but left out of `findings` (`listInfos: false`), when any. */
+    unlistedInfos?: number;
     filesChecked: number;
     labelCount: number;
     citationCount: number;
@@ -322,9 +329,12 @@ export interface RenderPdfResult extends Partial<BuildEngineReport> {
   compileRoot: string;
   rootTex: string;
   mode: RenderPdfMode;
+  /** The folder the PDF is in (`pdfPath`'s), or would have gone to when no PDF was made (KF D40). */
   outputDir: string;
   /** Alias of `outputDir` for backward compatibility. */
   outDir: string;
+  /** Whether this build was recorded (a build ID, an archived copy, in `pdf history`) (KF D39). */
+  recorded?: boolean;
   shadowDir?: string;
   timestamp?: string;
   pdfPath?: string;
@@ -364,7 +374,10 @@ export interface RenderPdfResult extends Partial<BuildEngineReport> {
   version?: { snapshotId: string; date?: string; currentFilesUsed: string[] };
   /** A Redline against an earlier version: what it compared with (a git ref with its commit). */
   against?: RedlineAgainst;
-  /** A Redline against an earlier version: its copy in the render folder (`<base>_redline_vs_<label>.pdf`). */
+  /**
+   * Its copy in the render folder: the latest Original or Redline (`<base>.pdf`, `<base>_redline.pdf`),
+   * or a Redline against an earlier version's `<base>_redline_vs_<label>.pdf`.
+   */
   renderedCopyPath?: string;
   /** A build of some suggestions only (`revisionScope`, `draftRevisions`): which; never recorded. */
   proposalScope?: {
@@ -1208,13 +1221,15 @@ export function verifyProject(root: string, opts: VerifyOptions = {}): VerifyRep
             ...engineFieldsOf(failedCompile ?? compiles[0]!),
           };
 
+  const unlisted = opts.listInfos === false ? infos : 0;
   return {
     ok: errors === 0,
-    findings,
+    findings: unlisted > 0 ? findings.filter((f) => f.severity !== 'info') : findings,
     summary: {
       errors,
       warnings,
       infos,
+      ...(unlisted > 0 ? { unlistedInfos: unlisted } : {}),
       filesChecked: results.reduce((sum, result) => sum + result.filesChecked, 0),
       labelCount: results.reduce((sum, result) => sum + result.labels.size, 0),
       citationCount: results.reduce((sum, result) => sum + result.citationCount, 0),
@@ -2597,8 +2612,9 @@ function finalizeRenderResult(
       rootTex: job.rootTex,
       mode: job.mode,
       ...engineFields,
-      outputDir: job.outputDir,
-      outDir: job.outputDir,
+      outputDir: pdfPath ? path.dirname(pdfPath) : job.outputDir,
+      outDir: pdfPath ? path.dirname(pdfPath) : job.outputDir,
+      recorded: archiveRecord !== undefined,
       shadowDir: job.shadowDir,
       ...(job.timestamp ? { timestamp: job.timestamp } : {}),
       ...(pdfPath ? { pdfPath } : {}),
@@ -2616,7 +2632,7 @@ function finalizeRenderResult(
         ? { version: { ...job.version, currentFilesUsed: versionCurrentFiles } }
         : {}),
       ...(job.againstRecord ? { against: job.againstRecord } : {}),
-      ...(job.againstRecord && latestCopy ? { renderedCopyPath: latestCopy } : {}),
+      ...(latestCopy ? { renderedCopyPath: latestCopy } : {}),
       ...scoped,
       ...skipped,
     };
@@ -2641,6 +2657,7 @@ function finalizeRenderResult(
     ...engineFields,
     outputDir: job.outputDir,
     outDir: job.outputDir,
+    recorded: false,
     shadowDir: job.shadowDir,
     ...(job.timestamp ? { timestamp: job.timestamp } : {}),
     ...scoped,
@@ -2693,6 +2710,7 @@ function noRedlineChangesResult(plan: RenderPlan): RenderPdfResult {
     ...planEngineReport(plan),
     outputDir: plan.outputDir,
     outDir: plan.outputDir,
+    recorded: false,
     exitCode: 0,
     durationMs: 0,
     logTail: note,
@@ -2713,6 +2731,7 @@ function cancelledRenderResult(plan: RenderPlan): RenderPdfResult {
     ...planEngineReport(plan),
     outputDir: plan.outputDir,
     outDir: plan.outputDir,
+    recorded: false,
     exitCode: 1,
     durationMs: 0,
     logTail: 'Build cancelled.',

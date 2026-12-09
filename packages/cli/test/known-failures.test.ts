@@ -7,7 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PDFDocument } from 'pdf-lib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -19,6 +19,7 @@ import {
   publishPdfBuild,
   readEvents,
   recordPdfCommentDocuments,
+  renderPdfAsync,
   replyComment,
   requestAgent,
   sha256,
@@ -2742,7 +2743,9 @@ describe('KF-D28 "An agent\'s follow-up question anchored inside the same senten
     const [found] = overlaps(dir);
     expect(found).toMatchObject({ kind: 'related_comments', commentIds: [remove, question] });
     expect(found!.message).toContain(`${question} (agent)`);
-    const verify = data<{ findings: Array<Finding & { severity: string }> }>(cli(dir, 'verify'));
+    const verify = data<{ findings: Array<Finding & { severity: string }> }>(
+      cli(dir, 'verify', '--include-info'),
+    );
     expect(verify.findings.filter((f) => f.code === 'RELATED_COMMENTS')).toEqual([
       expect.objectContaining({ severity: 'info', details: { commentIds: [remove, question] } }),
     ]);
@@ -3385,7 +3388,8 @@ describe('KF-D26 "verify reports 17–19 MALFORMED_BLOCK errors in preamble.tex 
 
   it('original: definitions in an \\input preamble that open and close environments are not malformed', () => {
     const dir = withPreamble(DEFINITIONS);
-    const report = data<Report>(cli(dir, 'verify'));
+    // Notices too: none in the preamble (they are listed only when asked, KF D42).
+    const report = data<Report>(cli(dir, 'verify', '--include-info'));
     expect(malformed(report)).toEqual([]);
     expect(report.findings.filter((f) => f.relPath === PREAMBLE)).toEqual([]);
   });
@@ -3462,7 +3466,7 @@ describe('KF-D26 "verify reports 17–19 MALFORMED_BLOCK errors in preamble.tex 
       (text) =>
         `${text}\n\\resizebox{\\linewidth}{!}{%\n\\begin{tabular}{ll}\nA & B\\\\\n\\end{tabular}%\n}\n`,
     );
-    const report = data<Report>(cli(dir, 'verify'));
+    const report = data<Report>(cli(dir, 'verify', '--include-info'));
     expect(malformed(report)).toEqual([]);
     const infos = malformed(report, 'info');
     expect(infos.map((f) => f.relPath)).toEqual([
@@ -4019,5 +4023,302 @@ describe('KF-D35 "after a linked revision is accepted, its comment stays address
     expect(shown.thread.map((e) => e.kind)).toEqual(['comment', 'proposed', 'decided']);
     expect(shown.thread[1]).toMatchObject({ status: 'accepted' });
     expect(shown.thread[2]).toMatchObject({ decision: 'accepted', by: 'author' });
+  });
+});
+
+/** The words on a PDF's pages, spaces collapsed (poppler's pdftotext). */
+const wordsOf = (pdf: string) =>
+  spawnSync('pdftotext', [pdf, '-'], { encoding: 'utf8' }).stdout.replace(/\s+/g, ' ');
+
+/** One suggestion pending on the main text: "Error rates by shift" → "… per night and day shift". */
+function suggestOnMain(dir: string): { batchId: string; revisionId: string } {
+  const proposed = data<{ batch: { batchId: string }; revisions: Array<{ revisionId: string }> }>(
+    cli(
+      dir,
+      'revisions',
+      'propose',
+      '--file',
+      proposalJson({
+        revisions: [
+          {
+            explanation: 'Name both shifts',
+            sourceOps: [
+              {
+                relPath: 'src/sections/findings.tex',
+                expectedOriginal: 'Error rates by shift',
+                replacement: 'Error rates per night and day shift',
+              },
+            ],
+          },
+        ],
+      }),
+      '--author',
+      'review-agent',
+    ),
+  );
+  return { batchId: proposed.batch.batchId, revisionId: proposed.revisions[0]!.revisionId };
+}
+
+type RenderData = {
+  ok: boolean;
+  mode: string;
+  pdfPath: string;
+  outputDir: string;
+  outDir: string;
+  recorded?: boolean;
+  buildId?: string;
+  pdfBuildHash: string;
+  renderedCopyPath?: string;
+  proposalScope?: { batchId?: string };
+};
+
+const SKILL_DIR = path.join(REPO_ROOT, 'skills', 'palimtex-review-skill', 'palimtex-review');
+const skillText = (rel: string) => fs.readFileSync(path.join(SKILL_DIR, rel), 'utf8');
+
+describe('KF-D37 "The requests family is absent from the skill … I\'d have finished the task with SEND-001 still open"', () => {
+  // Cause: the agent read a copy of the skill installed on Dec 1; the requests commands were
+  // added to the repository's skill on Dec 8. These keep the skill's own text complete.
+  /** One numbered workflow step of SKILL.md, up to the next heading. */
+  const step = (n: number) => {
+    const text = skillText('SKILL.md');
+    const from = text.indexOf(`### ${n}.`);
+    const to = text.indexOf('\n#', from + 4);
+    return text.slice(from, to < 0 ? undefined : to);
+  };
+
+  it('original: the workflow starts with the open requests and hands back with requests done', () => {
+    expect(step(1)).toContain('palimtex requests list --open');
+    expect(step(1)).toContain('palimtex requests show');
+    expect(step(3)).toContain('palimtex requests done');
+  });
+
+  it("v1: every command and subcommand of the CLI is in the skill's CLI reference", async () => {
+    const { createProgram } = (await import(pathToFileURL(CLI_BIN).href)) as {
+      createProgram: () => {
+        commands: Array<{ name(): string; commands: Array<{ name(): string }> }>;
+      };
+    };
+    const docs = skillText('SKILL.md') + skillText('references/cli-protocol.md');
+    const names = createProgram().commands.flatMap((command) =>
+      command.commands.length > 0
+        ? command.commands.map((sub) => `${command.name()} ${sub.name()}`)
+        : [command.name()],
+    );
+    expect(names.length).toBeGreaterThan(40);
+    expect(names.filter((name) => !new RegExp(`\\b${name}\\b`).test(docs))).toEqual([]);
+  });
+
+  it("v2: install:skill replaces an agent's older copy with the repository's skill", () => {
+    const skills = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-skills-'));
+    tempDirs.push(skills);
+    // An older copy, with a reference file the skill no longer has.
+    fs.mkdirSync(path.join(skills, 'palimtex-review', 'references'), { recursive: true });
+    fs.writeFileSync(path.join(skills, 'palimtex-review', 'SKILL.md'), 'An older skill.\n');
+    fs.writeFileSync(path.join(skills, 'palimtex-review', 'references', 'gone.md'), 'Old.\n');
+    const installer = path.join(REPO_ROOT, 'skills', 'palimtex-review-skill', 'install.mjs');
+    const run = spawnSync(process.execPath, [installer, skills], { encoding: 'utf8' });
+    expect(run.status, run.stderr).toBe(0);
+    const files = (dir: string) =>
+      fs
+        .readdirSync(dir, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)))
+        .sort();
+    const installed = path.join(skills, 'palimtex-review');
+    expect(files(installed)).toEqual(files(SKILL_DIR));
+    for (const file of files(SKILL_DIR)) {
+      expect(fs.readFileSync(path.join(installed, file), 'utf8')).toBe(skillText(file));
+    }
+  });
+});
+
+describe('KF-D41 "Bare palimtex render defaults to --mode proposed … defaulting to the speculative build is surprising"', () => {
+  it('original: a bare render builds the Original, not the pending suggestion', async () => {
+    const dir = project({ init: true });
+    suggestOnMain(dir);
+    const built = data<RenderData>(await cliBuild(dir, 'render', '--root', MAIN));
+    expect(built).toMatchObject({ ok: true, mode: 'canonical' });
+    expect(wordsOf(built.pdfPath)).toContain('Error rates by shift');
+    expect(wordsOf(built.pdfPath)).not.toContain('night and day');
+  });
+
+  it("v1: --batch without --mode still builds that batch's Proposed PDF", async () => {
+    const dir = project({ init: true });
+    const { batchId } = suggestOnMain(dir);
+    const built = data<RenderData>(
+      await cliBuild(dir, 'render', '--root', MAIN, '--batch', batchId),
+    );
+    expect(built).toMatchObject({ ok: true, mode: 'proposed', proposalScope: { batchId } });
+    expect(wordsOf(built.pdfPath)).toContain('night and day');
+  });
+
+  it('v2: render --help lists the Original first and names it the default', () => {
+    const help = spawnSync(process.execPath, [CLI_BIN, 'render', '--help'], {
+      encoding: 'utf8',
+    }).stdout.replace(/\s+/g, ' ');
+    expect(help).toMatch(/--mode <mode> canonical \(the Original\) \| proposed \| redline/);
+    expect(help).toContain('(default: "canonical")');
+  });
+});
+
+describe('KF-D39 "--no-archive did the opposite of its help text … produced palimtex/build/archive/…/BLD-…/"', () => {
+  // Cause: not this render. VS Code built and recorded the Proposed PDF when the agent's
+  // suggestions landed (D22), as the same builder name the CLI records. Now a render says
+  // whether it was recorded, and the history says who built each build.
+  const builds = (dir: string) =>
+    data<{ builds: Array<{ build: { buildId: string }; builtBy?: unknown }> }>(
+      cli(dir, 'pdf', 'history'),
+    ).builds;
+
+  it('original: render --mode proposed --no-archive records nothing, archives nothing, and says so', async () => {
+    const dir = project({ init: true });
+    suggestOnMain(dir);
+    const built = data<RenderData>(
+      await cliBuild(dir, 'render', '--mode', 'proposed', '--no-archive', '--root', MAIN),
+    );
+    expect(built).toMatchObject({ ok: true, recorded: false });
+    expect(built.buildId).toBeUndefined();
+    expect(wordsOf(built.pdfPath)).toContain('night and day');
+    expect(builds(dir)).toEqual([]);
+    const archive = path.join(dir, 'palimtex', 'build', 'archive');
+    const kept = fs.existsSync(archive) ? fs.readdirSync(archive, { recursive: true }) : [];
+    expect(kept.filter((entry) => String(entry).includes('BLD-'))).toEqual([]);
+  });
+
+  it('v1: a recorded render says so, with its build', async () => {
+    const dir = project({ init: true });
+    suggestOnMain(dir);
+    const built = data<RenderData>(
+      await cliBuild(dir, 'render', '--mode', 'proposed', '--root', MAIN),
+    );
+    expect(built).toMatchObject({
+      ok: true,
+      recorded: true,
+      buildId: expect.stringMatching(/^BLD-/),
+    });
+  });
+
+  it("v2: pdf history says who built each build, so VS Code's build is told apart from the CLI's", async () => {
+    const dir = project({ init: true });
+    suggestOnMain(dir);
+    // What PDF View does when an agent's suggestions land (D22).
+    const vscodeBuild = await renderPdfAsync(dir, {
+      mode: 'proposed',
+      rootTex: MAIN,
+      actor: { kind: 'system', name: 'palimtex-vscode' },
+    });
+    expect(vscodeBuild.ok, vscodeBuild.logTail).toBe(true);
+    const cliBuilt = data<RenderData>(await cliBuild(dir, 'render', '--root', MAIN));
+    const byId = new Map(builds(dir).map((entry) => [entry.build.buildId, entry.builtBy]));
+    expect(byId.get(vscodeBuild.buildId!)).toEqual({ kind: 'system', name: 'palimtex-vscode' });
+    expect(byId.get(cliBuilt.buildId!)).toEqual({ kind: 'system', name: 'palimtex-render' });
+  });
+});
+
+describe('KF-D40 "The proposed render doesn\'t say where it put the PDF … outputDir and outDir as palimtex/rendered, but the file wasn\'t there"', () => {
+  /** The result's folder holds its PDF. */
+  const honest = (built: RenderData) => {
+    expect(built.outputDir).toBe(path.dirname(built.pdfPath));
+    expect(built.outDir).toBe(built.outputDir);
+    expect(fs.existsSync(built.pdfPath)).toBe(true);
+  };
+
+  it('original: an unrecorded Proposed render names the folder its PDF is in', async () => {
+    const dir = project({ init: true });
+    suggestOnMain(dir);
+    honest(
+      data<RenderData>(
+        await cliBuild(dir, 'render', '--mode', 'proposed', '--no-archive', '--root', MAIN),
+      ),
+    );
+  });
+
+  it('v1: a recorded Proposed render names the folder of its recorded PDF', async () => {
+    const dir = project({ init: true });
+    suggestOnMain(dir);
+    honest(data<RenderData>(await cliBuild(dir, 'render', '--mode', 'proposed', '--root', MAIN)));
+  });
+
+  it('v2: an Original render names its recorded PDF and its copy in the render folder', async () => {
+    const dir = project({ init: true });
+    const built = data<RenderData>(await cliBuild(dir, 'render', '--root', MAIN));
+    honest(built);
+    expect(built.renderedCopyPath).toBe(path.join(dir, 'palimtex', 'rendered', 'article.pdf'));
+    expect(sha256(fs.readFileSync(built.renderedCopyPath!))).toBe(built.pdfBuildHash);
+  });
+});
+
+describe('KF-D42 "verify findings are 100% noise here. Every run returns the same 12 MALFORMED_BLOCK infos whose own message says they are not errors"', () => {
+  type Report = {
+    findings: Array<Finding & { severity: string }>;
+    summary: { errors: number; warnings: number; infos: number; unlistedInfos?: number };
+  };
+  /** A command argument around a table: braces that balance across blocks, a notice (D26 v6). */
+  function withNotices(): string {
+    const dir = project({ init: true });
+    edit(
+      dir,
+      'src/sections/findings.tex',
+      (text) =>
+        `${text}\n\\resizebox{\\linewidth}{!}{%\n\\begin{tabular}{ll}\nA & B\\\\\n\\end{tabular}%\n}\n`,
+    );
+    return dir;
+  }
+  const severities = (report: Report) => [...new Set(report.findings.map((f) => f.severity))];
+
+  it('original: verify counts the notices but does not list them, and says how many it left out', () => {
+    const report = data<Report>(cli(withNotices(), 'verify'));
+    expect(report.findings.filter((f) => f.severity === 'info')).toEqual([]);
+    expect(report.summary).toMatchObject({ infos: 2, unlistedInfos: 2 });
+  });
+
+  it('v1: --include-info lists them', () => {
+    const report = data<Report>(cli(withNotices(), 'verify', '--include-info'));
+    expect(report.findings.filter((f) => f.severity === 'info').map((f) => f.code)).toEqual([
+      'MALFORMED_BLOCK',
+      'MALFORMED_BLOCK',
+    ]);
+    expect(report.summary.unlistedInfos).toBeUndefined();
+  });
+
+  it('v2: errors and warnings are still listed; the notices beside them are not', () => {
+    const dir = withNotices();
+    edit(dir, 'src/sections/findings.tex', (text) => `${text}\nSee \\ref{fig:nowhere}.\n`);
+    const report = data<Report>(cli(dir, 'verify'));
+    expect(report.summary.warnings + report.summary.errors).toBeGreaterThan(0);
+    expect(severities(report)).not.toContain('info');
+    expect(report.findings.length).toBe(report.summary.errors + report.summary.warnings);
+  });
+
+  it("v3: a draft's dry run with --compile leaves its notices out the same way", async () => {
+    const dir = withNotices();
+    const preview = data<{ verify: Report }>(
+      await cliBuild(
+        dir,
+        'revisions',
+        'propose',
+        '--file',
+        proposalJson({
+          revisions: [
+            {
+              explanation: 'Reword',
+              sourceOps: [
+                {
+                  relPath: 'src/sections/findings.tex',
+                  expectedOriginal: 'Error rates by shift',
+                  replacement: 'Error rates per shift',
+                },
+              ],
+            },
+          ],
+        }),
+        '--dry-run',
+        '--compile',
+        '--root',
+        MAIN,
+      ),
+    );
+    expect(severities(preview.verify)).not.toContain('info');
+    expect(preview.verify.summary).toMatchObject({ infos: 2, unlistedInfos: 2 });
   });
 });
