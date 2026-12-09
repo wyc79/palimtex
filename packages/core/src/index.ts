@@ -525,7 +525,9 @@ export { BuildCopyError, DEFAULT_COPY_STALL_MS, readFileWatched } from './verify
 export {
   checkMakeOriginal,
   makeProposedPdfOriginal,
+  planAcceptBeforeSending,
   proposedPdfSuggestions,
+  type AcceptBeforeSending,
   type MakeOriginalOptions,
   type MakeOriginalResult,
 } from './verify/make-original.js';
@@ -596,6 +598,8 @@ export {
   type QuoteSpan,
   findPdfByHash,
   latestCopyDocument,
+  latestCopyOf,
+  type LatestCopy,
   matchPdfToRootDocument,
   pdfAnchorDocument,
   recordPdfCommentDocuments,

@@ -229,8 +229,11 @@ export type SidebarHostToWebviewMessage =
   | SidebarDraftsToWebviewMessage
   | { type: 'sidebar.snapshot'; snapshot: SidebarSnapshot }
   | { type: 'sidebar.error'; message: string }
-  /** A request with an ID is done (or was a repeat, done before): its button can be used again. */
-  | { type: 'sidebar.done'; requestId: string }
+  /**
+   * A request with an ID is done (or was a repeat, done before): its button can be used again.
+   * `kept`: Send to Agent was cancelled, so its list stays open with its note (KF D45).
+   */
+  | { type: 'sidebar.done'; requestId: string; kept?: boolean }
   /** Show one filter (PalimTeX: Show To-dos). */
   | { type: 'sidebar.filter'; filter: SidebarFilter }
   /** Clicking a PDF pin: show its card (switching tab or filter if needed) and flash it. */

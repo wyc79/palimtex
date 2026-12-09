@@ -14,7 +14,7 @@ import {
   buildTexGraph,
   readProjectConfig,
 } from '../project/index.js';
-import { OLDER_DEFAULT_RENDER_DIR } from '../project/layout.js';
+import { OLDER_DEFAULT_RENDER_DIR, renderedPdfSuffix } from '../project/layout.js';
 import {
   type ProjectRootConfig,
   findRootTexForFile,
@@ -163,19 +163,26 @@ export function matchPdfToRootDocument(
 
 const samePath = (a: string, b: string) => path.relative(a, b) === '';
 
+/** A document's always-current copy in the render folder, and which of its PDFs it is. */
+export interface LatestCopy {
+  document: string;
+  mode: 'canonical' | 'proposed';
+}
+
 /**
- * The document whose latest Original copy a PDF file is (KF D18), which a PDF View on it follows:
- * `<stem>.pdf` at the top of the render folder (`renderStemForRoot`), or of `palimtex/rendered/`
- * in a project whose config names no render folder (set up by an older version, not yet tidied),
- * or `<document name>.pdf` directly in an older output folder (`rendered_pdfs/`, `rendered_main/`,
- * …) of the project or a document's folder.
- * Archived, timestamped, Redline and Proposed PDFs, and PDFs anywhere else, follow nothing.
+ * The document whose latest copy a PDF file is, which a PDF View on it follows (KF D18, D46):
+ * `<stem>.pdf` (the Original) or `<stem>_proposed.pdf` (the Proposed PDF) at the top of the render
+ * folder (`renderStemForRoot`), or of `palimtex/rendered/` in a project whose config names no
+ * render folder (set up by an older version, not yet tidied); or `<document name>.pdf` directly in
+ * an older output folder (`rendered_pdfs/`, `rendered_main/`, …) of the project or a document's
+ * folder, an Original. Archived, timestamped and Redline PDFs, and PDFs anywhere else, follow
+ * nothing.
  */
-export function latestCopyDocument(
+export function latestCopyOf(
   projectRoot: string,
   pdfPath: string,
   state?: ProjectedState,
-): string | undefined {
+): LatestCopy | undefined {
   const absRoot = path.resolve(projectRoot);
   const abs = path.resolve(absRoot, pdfPath);
   if (!isContained(absRoot, abs) || !/\.pdf$/i.test(abs)) return undefined;
@@ -203,7 +210,14 @@ export function latestCopyDocument(
     } catch {
       return undefined;
     }
-    return roots.find((root) => renderStemForRoot(projected, root.path) === name)?.path;
+    const withStem = (stem: string) =>
+      roots.find((root) => renderStemForRoot(projected, root.path) === stem)?.path;
+    const original = withStem(name);
+    if (original) return { document: original, mode: 'canonical' };
+    // `<stem>_proposed.pdf`: unless a document's own name ends so (its Original, above).
+    const suffix = renderedPdfSuffix('proposed');
+    const proposed = name.endsWith(suffix) ? withStem(name.slice(0, -suffix.length)) : undefined;
+    return proposed ? { document: proposed, mode: 'proposed' } : undefined;
   }
   const bases = new Set([
     absRoot,
@@ -214,7 +228,17 @@ export function latestCopyDocument(
   );
   if (!inOlderFolder) return undefined;
   const named = roots.filter((root) => stemOf(root) === name.toLowerCase());
-  return named.length === 1 ? named[0]!.path : undefined;
+  return named.length === 1 ? { document: named[0]!.path, mode: 'canonical' } : undefined;
+}
+
+/** The document whose latest Original copy a PDF file is ({@link latestCopyOf}, Originals only). */
+export function latestCopyDocument(
+  projectRoot: string,
+  pdfPath: string,
+  state?: ProjectedState,
+): string | undefined {
+  const copy = latestCopyOf(projectRoot, pdfPath, state);
+  return copy?.mode === 'canonical' ? copy.document : undefined;
 }
 
 /** SHA-256 of each PDF read, kept while its size and modification time stay the same. */

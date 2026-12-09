@@ -53,6 +53,8 @@ export {
   buildDocument,
   findPdfByHash,
   latestCopyDocument,
+  latestCopyOf,
+  type LatestCopy,
   matchPdfToRootDocument,
   pdfAnchorDocument,
   recordPdfCommentDocuments,

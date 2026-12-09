@@ -74,7 +74,7 @@ import {
   FileNotReadYet,
   runSynctexEditAsync,
   type SynctexEditMatch,
-  latestCopyDocument,
+  latestCopyOf,
   pdfBuildStreamKey,
   activeProposalRevisions,
   findRootTexForFile,
@@ -1572,7 +1572,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     try {
       const state = readCurrentState(entry.projectRoot);
       const latestId = state.pdfBuildStreams.get(
-        pdfBuildStreamKey(document, 'canonical'),
+        pdfBuildStreamKey(document, entry.mode),
       )?.latestBuildId;
       const build = latestId ? state.pdfBuilds.get(latestId) : undefined;
       if (!build || !entry.pdfPath || build.pdfSha256 === entry.pdfBuildHash) return;
@@ -1580,7 +1580,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       const copy = toPosix(path.relative(entry.projectRoot, entry.pdfPath));
       this.setArchivedBuild(entry, build);
       entry.nonFatalError = [
-        `${copy} is an older copy: showing the latest Original (${build.buildId}).`,
+        `${copy} is an older copy: showing the latest ${entry.mode === 'proposed' ? 'Proposed PDF' : 'Original'} (${build.buildId}).`,
         entry.nonFatalError,
       ]
         .filter(Boolean)
@@ -2706,7 +2706,16 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       return;
     }
     const ready = await this.matchingProposedBuild(projectRoot, document.relPath);
-    const entry = this.projectPanels.get(projectRoot);
+    // The project's PDF View, else a PDF View opened from the Explorer on the document's Proposed
+    // copy (KF D46): it turns to the new Proposed PDF, so no second view opens.
+    const entry =
+      this.projectPanels.get(projectRoot) ??
+      [...this.customPanels].find(
+        (panel) =>
+          panel.projectRoot === projectRoot &&
+          panel.mode === 'proposed' &&
+          panel.followDocument === document.relPath,
+      );
     if (entry) {
       entry.panel.reveal(undefined, true);
       entry.selection?.openLatest('proposed');
@@ -2724,13 +2733,35 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       this.createProjectPanelOnBuild(projectRoot, ready, AGENT_CHANGES_SHOWN);
       return;
     }
+    const result = await this.buildDocument(
+      projectRoot,
+      document,
+      'proposed',
+      "to show the agent's changes",
+    );
+    if (result) this.createProjectPanel(projectRoot, result, AGENT_CHANGES_SHOWN);
+  }
+
+  /**
+   * Build `document`'s PDF in `mode` with no PDF View on it (the same notification, steps and
+   * Cancel as Render PDF), saying `purpose`. Undefined when it failed (said, with Open Log),
+   * stopped or was cancelled.
+   */
+  private async buildDocument(
+    projectRoot: string,
+    document: { compileRoot: string; rootTex: string; relPath: string },
+    mode: 'canonical' | 'proposed',
+    purpose: string,
+  ): Promise<RenderPdfResult | undefined> {
+    const cfg = resolveCompileConfig(vscode.workspace);
+    const label = `the ${MODE_LABEL[mode]} PDF of ${document.relPath}`;
     let result: RenderPdfResult;
     try {
       result = await withRenderProgress(
-        `PalimTeX: Building the Proposed PDF of ${document.relPath} to show the agent's changes...`,
+        `PalimTeX: Building ${label} ${purpose}...`,
         ({ signal, onProgress }) =>
           this.buildManager.runImmediate(projectRoot, {
-            mode: 'proposed',
+            mode,
             compileRoot: document.compileRoot,
             rootTex: document.rootTex,
             allowShellEscape: cfg.allowShellEscape,
@@ -2741,22 +2772,71 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       );
     } catch (error) {
       void vscode.window.showErrorMessage(
-        `PalimTeX could not build the Proposed PDF of ${document.relPath}: ${errorMessage(error)}`,
+        `PalimTeX could not build ${label}: ${errorMessage(error)}`,
       );
-      return;
+      return undefined;
     }
-    if (result.cancelled) return;
+    if (result.cancelled) return undefined;
     if (!result.ok || !result.pdfPath) {
       const error = firstLatexError(result.latexErrors);
       const where = error?.file ? `${error.file}${error.line ? `:${error.line}` : ''}: ` : '';
       const answer = await vscode.window.showErrorMessage(
-        `PalimTeX could not build the Proposed PDF of ${document.relPath} to show the agent's changes${error ? `: ${where}${error.message}` : '.'}`,
+        `PalimTeX could not build ${label} ${purpose}${error ? `: ${where}${error.message}` : '.'}`,
         'Open Log',
       );
       if (answer === 'Open Log') palimtexOutputChannel().show(true);
+      return undefined;
+    }
+    return result;
+  }
+
+  /**
+   * Send to Agent's Accept and Send made `document`'s Proposed PDF its Original (KF D45): the
+   * project's PDF View on that document shows it, as Make Original does. A PDF View opened from
+   * the Explorer on its latest copy follows it as it follows any new build (KF D18).
+   */
+  async showOriginal(
+    projectRoot: string,
+    document: string,
+    render: RenderPdfResult,
+  ): Promise<void> {
+    this.buildManager.setLatestResult(render, projectRoot);
+    const entry = this.projectPanels.get(projectRoot);
+    if (!entry || this.streamRootTex(entry) !== document) return;
+    this.ensureResourceRoots(entry, render.pdfPath);
+    entry.selection?.openLatest('canonical');
+    await this.applyRenderResultToEntry(entry, render);
+  }
+
+  /**
+   * Send to Agent's Accept and Send accepted `document`'s suggestions (KF D45): its Original is
+   * compiled, in the project's PDF View when it shows that document, else in the background with
+   * Render PDF's notification. A failure is said; nothing is undone.
+   */
+  async compileOriginal(projectRoot: string, document: string): Promise<void> {
+    const entry = this.projectPanels.get(projectRoot);
+    if (entry && this.streamRootTex(entry) === document) {
+      entry.selection?.openLatest('canonical');
+      entry.mode = 'canonical';
+      await this.runBuildForEntry(entry, 'canonical');
       return;
     }
-    this.createProjectPanel(projectRoot, result, AGENT_CHANGES_SHOWN);
+    const cfg = resolveCompileConfig(vscode.workspace);
+    if (!cfg.allowed) {
+      palimtexOutputChannel().appendLine(
+        `The suggestions of ${document} were accepted; the Original was not compiled: ${cfg.reason ?? 'the workspace is not trusted'}.`,
+      );
+      return;
+    }
+    const found = findRootTexForFile(projectRoot, projectFile(projectRoot, document));
+    if (!found) return;
+    const result = await this.buildDocument(
+      projectRoot,
+      found,
+      'canonical',
+      'with the accepted suggestions',
+    );
+    if (result) this.buildManager.setLatestResult(result, projectRoot);
   }
 
   /** The latest recorded Proposed build of `document` when it matches the suggestions and files now. */
@@ -2924,9 +3004,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         path.join(found!, 'rendered_pdfs'),
       ].some((dir) => isInsideDir(dir, pdfPath));
     const readerMode = !synctexCand && !knownBuild && !inPalimtexOutput;
-    // A document's latest Original copy shows that document's new builds as they come (KF D18).
-    const followDocument =
-      initialized && !readerMode ? latestCopyDocument(found!, pdfPath) : undefined;
+    // A document's latest Original or Proposed copy shows that document's new builds of that
+    // kind as they come (KF D18, D46).
+    const latestCopy = initialized && !readerMode ? latestCopyOf(found!, pdfPath) : undefined;
+    const followDocument = latestCopy?.document;
+    const copyMode = latestCopy?.mode ?? 'canonical';
     if (!readerMode && !(await this.callbacks.ensureInitialized(projectRoot))) {
       webviewPanel.webview.options = { enableScripts: false };
       webviewPanel.webview.html = buildProjectSetupRequiredHtml(projectRoot);
@@ -2941,7 +3023,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const entry: ManagedPdfPanel = {
       panel: webviewPanel,
       projectRoot,
-      mode: 'canonical',
+      mode: copyMode,
       pdfPath,
       openedPdfPath: pdfPath,
       synctexPath: synctexCand ?? sameBuildSynctex,
@@ -2949,7 +3031,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         ? { compileRoot: path.resolve(projectRoot, sameBuild!.compileRootRelPath ?? '.') }
         : {}),
       pdfBuildHash,
-      shownMode: 'canonical',
+      shownMode: copyMode,
       standaloneExternal: !synctexCand,
       ...(followDocument ? { followDocument } : {}),
       ...(readerMode ? { readerMode: true, readerRoot: wsRoot ?? path.dirname(pdfPath) } : {}),

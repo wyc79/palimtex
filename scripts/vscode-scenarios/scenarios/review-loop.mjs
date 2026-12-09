@@ -2,20 +2,23 @@
  * The review loop in a real VS Code (KF D31, D35; design 2026-12-08): the person's reply typed
  * in the sidebar, Send to Agent… from the palette, one request recorded and the agent started in
  * the "PalimTeX agent" terminal with the request's prompt, then the agent's answer in the card's
- * thread; Review Threads lists it on a page in the editor area.
+ * thread; Review Threads lists it on a page in the editor area. The person accepts the agent's
+ * suggestion before replying: with one pending, Send to Agent asks first whether to accept it and
+ * make it the Original (KF D45), a modal dialog, native on macOS, which these scenarios do not
+ * drive (the host tests do).
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as vscode from 'vscode';
 import {
+  acceptRevisions,
   agentRequestPrompt,
   answerAgentRequest,
   createComment,
   makeOp,
   proposeRevisions,
   readCurrentState,
-  rejectRevision,
   replyComment,
   resolveComment,
 } from '@palimtex/core';
@@ -83,6 +86,8 @@ scenario(
         },
       ],
     });
+    // Accepted by the person (pending, it would make Send to Agent ask first, KF D45).
+    acceptRevisions(root, person, [revisions[0].revisionId]);
     // The agent command: a script that writes where it ran and what it was given.
     const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-agent-'));
     const script = path.join(agentDir, 'agent.sh');
@@ -230,7 +235,6 @@ scenario(
       await settings.update('agentCommand', undefined, vscode.ConfigurationTarget.Global);
       fs.rmSync(agentDir, { recursive: true, force: true });
       // Leave the project's lists as they were for later scenarios.
-      rejectRevision(root, person, revisions[0].revisionId);
       resolveComment(root, person, commentId);
     }
   },

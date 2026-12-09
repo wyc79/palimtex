@@ -26,6 +26,7 @@ import {
   verifyProject,
 } from '@palimtex/core';
 import { launchAgentForRequest } from './agent-launch.js';
+import { type OriginalViews, acceptBeforeSending } from './send-accept.js';
 import { runBulkReview } from './bulk-review.js';
 import {
   acceptBatchFromView,
@@ -86,6 +87,11 @@ export interface SidebarHostCallbacks {
    * files are the same document.
    */
   documentInFront?: (projectRoot: string) => string | undefined;
+  /**
+   * Where a document's new Original is shown, or compiled, after Send to Agent's Accept and Send
+   * (KF D45): PDF View. Without it the suggestions are still accepted, and nothing is compiled.
+   */
+  originalViews?: OriginalViews;
 }
 
 /** Where a message came from: the sidebar, or the Review Threads page in the editor area. */
@@ -332,9 +338,17 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   }
 
   /** Tell the webview a request is done (its buttons wait for this). */
-  private done(webview: vscode.Webview, requestId: string | undefined): void {
+  private done(
+    webview: vscode.Webview,
+    requestId: string | undefined,
+    opts: { kept?: boolean } = {},
+  ): void {
     if (requestId === undefined) return;
-    const msg: SidebarHostToWebviewMessage = { type: 'sidebar.done', requestId };
+    const msg: SidebarHostToWebviewMessage = {
+      type: 'sidebar.done',
+      requestId,
+      ...(opts.kept ? { kept: true } : {}),
+    };
     void webview.postMessage(msg);
   }
 
@@ -636,6 +650,12 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
         }
         case 'agent.send': {
+          // Suggestions pending on what is sent: accepted and made the Original first, when the
+          // person says so (KF D45). Cancelled, the list stays open with its note.
+          if (!(await acceptBeforeSending(root, actor, msg, this.callbacks.originalViews))) {
+            this.done(webview, requestId, { kept: true });
+            break;
+          }
           // Recorded first (the event log is the agent's queue), then the agent is started.
           const request = requestAgent(root, actor, {
             items: msg.items,

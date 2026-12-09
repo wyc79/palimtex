@@ -1,8 +1,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { EventActor, ProjectedState } from '../events/index.js';
+import { FileNotReadYet } from '../project/index.js';
+import { listProjectRoots } from '../project/roots.js';
 import { getPdfBuildStatus, publishPdfBuild } from '../pdf/archive.js';
-import type { PdfBuildRecord } from '../pdf/builds.js';
+import { type PdfBuildRecord, pdfBuildStreamKey } from '../pdf/builds.js';
+import { documentReadsFile, selectCommentsForPdf } from '../pdf/documents.js';
 import { activeProposalRevisions, compileRelPath } from '../pdf/proposed-changes.js';
 import { pruneStaleRenderedCopies, writeLatestRenderedCopy } from '../pdf/render-folder.js';
 import { ReviewError, readCurrentState } from '../revisions/index.js';
@@ -30,6 +33,10 @@ export interface MakeOriginalResult {
   acceptedRevisionIds: string[];
   /** In the PDF but already in the file: skipped, to be closed (KF D25). */
   alreadyAppliedRevisionIds: string[];
+  /** Comments made on the Proposed PDF on words only its suggestions had, now placed (KF D45). */
+  placedCommentIds?: string[];
+  /** Such comments whose words are now in several places: the person chooses. */
+  ambiguousCommentIds?: string[];
   /** The Proposed PDF, now the document's newest Original, as a render's result (no compile). */
   render?: RenderPdfResult;
   /**
@@ -179,6 +186,8 @@ export function makeProposedPdfOriginal(
     proposedBuildId: buildId,
     acceptedRevisionIds: accepted.acceptedRevisionIds,
     alreadyAppliedRevisionIds: accepted.alreadyAppliedRevisionIds,
+    ...(accepted.placedCommentIds ? { placedCommentIds: accepted.placedCommentIds } : {}),
+    ...(accepted.ambiguousCommentIds ? { ambiguousCommentIds: accepted.ambiguousCommentIds } : {}),
   };
 
   const compileRoot = compileRootOf(absRoot, build);
@@ -285,4 +294,83 @@ export function makeProposedPdfOriginal(
       ...(archiveCleanup ? { archiveCleanup } : {}),
     },
   };
+}
+
+/** One document's pending suggestions before Send to Agent (KF D45), and how they become its Original. */
+export interface AcceptBeforeSending {
+  /** The document (its root `.tex`, project-relative). */
+  document: string;
+  /** Its pending suggestions: those changing a file it reads (or no file, a figure's). */
+  suggestions: Revision[];
+  /**
+   * Its newest Proposed PDF, when it shows exactly these suggestions and still matches the files:
+   * Accept and Send makes it the Original as it is (Make Original, nothing compiled). Otherwise
+   * the suggestions are accepted and the Original is compiled.
+   */
+  proposedBuildId?: string;
+}
+
+/**
+ * What Send to Agent asks about before sending (KF D45): for each document being sent, the
+ * suggestions pending on it and whether its newest Proposed PDF can become the Original. The
+ * documents are the one the request names, else those whose PDFs list its comments, else every
+ * document of the project. Documents with nothing pending are left out, so an empty list means
+ * nothing to ask. A suggestion in a file two documents read is listed under both.
+ */
+export function planAcceptBeforeSending(
+  root: string,
+  request: { items: ReadonlyArray<{ commentId: string }>; document?: string },
+  opts: { readFile?: ProjectFileReader; readText?: (absFile: string) => string } = {},
+): AcceptBeforeSending[] {
+  const absRoot = path.resolve(root);
+  const state = readCurrentState(absRoot);
+  const pending = activeProposalRevisions(state)
+    .filter((revision) => revision.status === 'pending')
+    .sort((a, b) => a.revisionId.localeCompare(b.revisionId));
+  if (pending.length === 0) return [];
+  const roots = listProjectRoots(absRoot);
+  let documents = request.document ? [request.document] : [];
+  if (documents.length === 0) {
+    const comments = request.items
+      .map((item) => state.comments.get(item.commentId))
+      .filter((comment) => comment !== undefined);
+    documents = roots
+      .map((projectRoot) => projectRoot.path)
+      .filter(
+        (document) =>
+          selectCommentsForPdf(absRoot, comments, { document }, opts.readText).shown.length > 0,
+      );
+  }
+  if (documents.length === 0) documents = roots.map((projectRoot) => projectRoot.path);
+
+  const plan: AcceptBeforeSending[] = [];
+  for (const document of documents) {
+    const reads = documentReadsFile(absRoot, document, roots, opts.readText);
+    const suggestions = pending.filter(
+      (revision) =>
+        revision.sourceOps.length === 0 ||
+        revision.sourceOps.some((op) => reads(toPosix(op.relPath))),
+    );
+    if (suggestions.length === 0) continue;
+    const latest = state.pdfBuildStreams.get(
+      pdfBuildStreamKey(document, 'proposed'),
+    )?.latestBuildId;
+    let proposedBuildId: string | undefined;
+    if (latest) {
+      try {
+        const shown = checkMakeOriginal(
+          absRoot,
+          latest,
+          opts.readFile ? { readFile: opts.readFile } : {},
+        );
+        const ids = (list: Revision[]) => list.map((revision) => revision.revisionId).join(' ');
+        if (ids(shown) === ids(suggestions)) proposedBuildId = latest;
+      } catch (error) {
+        if (error instanceof FileNotReadYet) throw error;
+        // Out of date, gone, or built by an older version: the Original is compiled.
+      }
+    }
+    plan.push({ document, suggestions, ...(proposedBuildId ? { proposedBuildId } : {}) });
+  }
+  return plan;
 }

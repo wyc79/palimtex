@@ -11,20 +11,29 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   type EventActor,
   type ProjectFileReader,
+  acceptRevisions,
+  anchorPdfSelectionToSource,
   captureSourceSnapshot,
   checkMakeOriginal,
+  chooseCommentAnchorCandidate,
   createComment,
   getPdfBuildStatus,
   initProject,
+  listCommentAnchorCandidates,
   makeOp,
   makeProposedPdfOriginal,
+  needsAnchorChoice,
+  planAcceptBeforeSending,
   projectRenderDir,
   proposeRevisions,
   proposedPdfSuggestions,
   publishPdfBuild,
   readCurrentState,
+  readEvents,
+  rejectRevision,
   renderPdfAsync,
   resolveRenderDir,
+  resolveSourceOffsetsToPdfBoxes,
   setProjectRoots,
   sha256,
 } from '@palimtex/core';
@@ -245,5 +254,241 @@ describe('makeProposedPdfOriginal', () => {
     const state = readCurrentState(dir);
     expect(state.revisions.get(inMain)?.status).toBe('accepted');
     expect([...state.pdfBuilds.values()].filter((b) => b.buildType === 'canonical')).toEqual([]);
+  });
+});
+
+describe('a comment made on the Proposed PDF on words only in a suggestion, once it is accepted (KF D45)', () => {
+  const FROM = 'shortened the slowest station';
+  const ADDED = 'waiting time at the busiest station';
+  const TO = `cut the ${ADDED}`;
+
+  /**
+   * The Proposed PDF of the main text with `suggestions` pending (each `[find, replacement]` in
+   * the findings), and a comment on `quote` (its `nth` place in the Proposed text) made where the
+   * person was: PDF View on that build (its SyncTeX and stored sources), or the render folder's
+   * Proposed copy opened from the Explorer (no SyncTeX beside it, its build known by its hash).
+   */
+  async function commentOnProposed(
+    dir: string,
+    on: 'pdf-view' | 'explorer-copy',
+    opts: { suggestions?: Array<[string, string]>; quote?: string; nth?: number } = {},
+  ) {
+    const suggestions = opts.suggestions ?? [[FROM, TO]];
+    const revisionIds = suggestions.map(([find, replacement]) =>
+      suggest(dir, FINDINGS, find, replacement),
+    );
+    const result = await renderPdfAsync(dir, { mode: 'proposed', rootTex: MAIN });
+    expect(result.ok, result.logTail).toBe(true);
+    let proposedText = read(dir, FINDINGS);
+    for (const [find, replacement] of suggestions) {
+      proposedText = proposedText.replace(find, replacement);
+    }
+    const quote = opts.quote ?? ADDED;
+    let offset = -1;
+    for (let n = 0; n <= (opts.nth ?? 0); n += 1) offset = proposedText.indexOf(quote, offset + 1);
+    const box = resolveSourceOffsetsToPdfBoxes({
+      projectRoot: dir,
+      shadowDir: result.shadowDir,
+      pdfPath: result.pdfPath!,
+      synctexPath: result.synctexPath,
+      relPath: FINDINGS,
+      offset,
+      sourceText: proposedText,
+    })!;
+    expect(box).not.toBeNull();
+    const selection = { page: box.page, rects: [box.rects[0]!], selectedText: quote };
+    const anchored =
+      on === 'pdf-view'
+        ? anchorPdfSelectionToSource({
+            projectRoot: dir,
+            shadowDir: result.shadowDir,
+            pdfPath: result.pdfPath!,
+            synctexPath: result.synctexPath,
+            ...selection,
+            pdfBuildHash: result.pdfBuildHash,
+            buildId: result.buildId,
+            sourceSnapshotId: result.sourceSnapshotId,
+            document: MAIN,
+          })
+        : anchorPdfSelectionToSource({
+            projectRoot: dir,
+            pdfPath: path.join(
+              resolveRenderDir(dir, projectRenderDir(dir)),
+              'article_proposed.pdf',
+            ),
+            ...selection,
+            pdfBuildHash: result.pdfBuildHash,
+          });
+    const comment = createComment(dir, ACTOR, {
+      body: 'Is this the right station?',
+      anchor: { kind: 'prebuilt', anchor: { ...anchored.anchor, anchorId: 'ANC-PENDING' } },
+    });
+    return { revisionIds, proposedId: result.buildId!, commentId: comment.commentId };
+  }
+
+  const commentOf = (dir: string, id: string) => readCurrentState(dir).comments.get(id)!;
+  const reanchorings = (dir: string, id: string) =>
+    readEvents(dir).events.filter(
+      (event) => event.type === 'comment.reanchored' && event.payload.commentId === id,
+    );
+  /** The file's text where the comment now points. */
+  const textAt = (dir: string, id: string) => {
+    const { relPath, from, to } = commentOf(dir, id).anchor.current;
+    return read(dir, relPath!).slice(from, to);
+  };
+
+  it('original: on PDF View, Make Original places it on the words, now in the file, recorded by the person', async () => {
+    const dir = project();
+    const { proposedId, commentId } = await commentOnProposed(dir, 'pdf-view');
+    // Made on the Proposed PDF, its words were in no file: nothing in the file to point at.
+    const before = commentOf(dir, commentId).anchor;
+    expect(before.current.status).toBe('orphaned');
+
+    const result = makeProposedPdfOriginal(dir, ACTOR, proposedId);
+    expect(result.render).toBeDefined();
+    expect(result.placedCommentIds).toEqual([commentId]);
+    const after = commentOf(dir, commentId).anchor;
+    expect(after.current).toMatchObject({ status: 'valid', relPath: FINDINGS, confidence: 1 });
+    expect(textAt(dir, commentId)).toBe(ADDED);
+    // Where it was made stays as it was: its PDF place and its history.
+    expect(after.historical).toEqual(before.historical);
+    expect(after.current.pdf).toEqual(before.current.pdf);
+    expect(reanchorings(dir, commentId).map((event) => event.actor)).toEqual([
+      expect.objectContaining(ACTOR),
+    ]);
+  }, 60000);
+
+  it("v1: on the render folder's Proposed copy opened from the Explorer, accepting places it too", async () => {
+    const dir = project();
+    const { revisionIds, commentId } = await commentOnProposed(dir, 'explorer-copy');
+    expect(commentOf(dir, commentId).anchor).toMatchObject({
+      kind: 'pdf_only',
+      current: { status: 'pdf_only' },
+    });
+    expect(needsAnchorChoice(commentOf(dir, commentId))).toBe(false);
+
+    const result = acceptRevisions(dir, ACTOR, revisionIds);
+    expect(result.placedCommentIds).toEqual([commentId]);
+    expect(commentOf(dir, commentId).anchor).toMatchObject({
+      kind: 'pdf_region',
+      current: { status: 'valid', relPath: FINDINGS },
+    });
+    expect(textAt(dir, commentId)).toBe(ADDED);
+  }, 60000);
+
+  it('v2: the suggestion rejected, the comment stays as it was (guard)', async () => {
+    const dir = project();
+    const { revisionIds, commentId } = await commentOnProposed(dir, 'pdf-view');
+    const before = commentOf(dir, commentId).anchor;
+    rejectRevision(dir, ACTOR, revisionIds[0]!);
+    expect(commentOf(dir, commentId).anchor).toEqual(before);
+    expect(reanchorings(dir, commentId)).toEqual([]);
+  }, 60000);
+
+  it('v3: words in the file all along, and words another accepted suggestion did not add, are left as they are (guard)', async () => {
+    const dir = project();
+    const { proposedId, commentId: onAdded } = await commentOnProposed(dir, 'pdf-view');
+    const onKept = createComment(dir, ACTOR, {
+      body: 'Which shifts?',
+      anchor: { relPath: FINDINGS, ...where(dir, FINDINGS, 'Error rates by shift') },
+    }).commentId;
+    const keptBefore = commentOf(dir, onKept).anchor;
+    // The supplement's suggestion accepted: the findings' words are still only suggested.
+    const inSupplement = suggest(
+      dir,
+      SUPP,
+      'Error rate by shift.',
+      'Error rate by shift and line.',
+    );
+    const result = acceptRevisions(dir, ACTOR, [inSupplement]);
+    expect(result.placedCommentIds).toBeUndefined();
+    expect(commentOf(dir, onAdded).anchor.current.status).toBe('orphaned');
+    // The findings' suggestion accepted: only the comment on its words moves.
+    makeProposedPdfOriginal(dir, ACTOR, proposedId);
+    expect(commentOf(dir, onAdded).anchor.current.status).toBe('valid');
+    expect(reanchorings(dir, onKept)).toEqual([]);
+    expect(commentOf(dir, onKept).anchor).toEqual(keptBefore);
+  }, 60000);
+
+  it('v4: the words added in two places: the person is offered both, and choosing one places it', async () => {
+    const dir = project();
+    const { revisionIds, commentId } = await commentOnProposed(dir, 'explorer-copy', {
+      suggestions: [
+        [FROM, TO],
+        ['are reported in', `and the ${ADDED} are reported in`],
+      ],
+      nth: 1,
+    });
+    const result = acceptRevisions(dir, ACTOR, revisionIds);
+    expect(result.placedCommentIds).toBeUndefined();
+    expect(result.ambiguousCommentIds).toEqual([commentId]);
+    const comment = commentOf(dir, commentId);
+    expect(comment.anchor.current).toMatchObject({ status: 'ambiguous', candidateCount: 2 });
+    expect(needsAnchorChoice(comment)).toBe(true);
+    const candidates = listCommentAnchorCandidates(dir, comment);
+    expect(candidates.map((c) => [c.relPath, c.line])).toEqual([
+      [FINDINGS, 2],
+      [FINDINGS, 3],
+    ]);
+    chooseCommentAnchorCandidate(dir, ACTOR, commentId, { candidate: 2 });
+    expect(commentOf(dir, commentId).anchor.current).toMatchObject({ status: 'valid' });
+    expect(textAt(dir, commentId)).toBe(ADDED);
+    expect(commentOf(dir, commentId).anchor.current.from).toBe(candidates[1]!.from);
+  }, 60000);
+});
+
+describe('what Send to Agent asks about before sending (KF D45)', () => {
+  const ids = (list: Array<{ revisionId: string }>) => list.map((r) => r.revisionId);
+  const commentOn = (dir: string, relPath: string, quote: string) =>
+    createComment(dir, ACTOR, {
+      body: 'A question.',
+      anchor: { relPath, ...where(dir, relPath, quote) },
+    }).commentId;
+
+  it('each document of the comments sent, with its pending suggestions; its newest Proposed PDF when it still shows them', async () => {
+    const dir = project();
+    const inMain = suggest(dir, FINDINGS, 'The second layout', 'The new layout');
+    const inSupp = suggest(dir, SUPP, 'Error rate by shift.', 'Error rate by shift and line.');
+    const onMain = commentOn(dir, FINDINGS, 'Error rates by shift');
+    const onSupp = commentOn(dir, SUPP, 'Error rate by shift.');
+    // Nothing built yet: the main text's Original is compiled after accepting.
+    expect(planAcceptBeforeSending(dir, { items: [{ commentId: onMain }] })).toEqual([
+      { document: MAIN, suggestions: [expect.objectContaining({ revisionId: inMain })] },
+    ]);
+    const proposedId = await buildProposed(dir);
+    const plan = planAcceptBeforeSending(dir, {
+      items: [{ commentId: onMain }, { commentId: onSupp }],
+    });
+    expect(plan.map((doc) => [doc.document, ids(doc.suggestions), doc.proposedBuildId])).toEqual([
+      [MAIN, [inMain], proposedId],
+      [SUPP, [inSupp], undefined],
+    ]);
+    // Narrowed to the supplement: only its own.
+    expect(
+      planAcceptBeforeSending(dir, { items: [{ commentId: onMain }], document: SUPP }).map(
+        (doc) => doc.document,
+      ),
+    ).toEqual([SUPP]);
+    // A suggestion made since: the Proposed PDF no longer shows them all.
+    const later = suggest(dir, FINDINGS, 'shortened', 'cut');
+    expect(planAcceptBeforeSending(dir, { items: [{ commentId: onMain }] })).toEqual([
+      {
+        document: MAIN,
+        suggestions: [
+          expect.objectContaining({ revisionId: inMain }),
+          expect.objectContaining({ revisionId: later }),
+        ],
+      },
+    ]);
+  }, 60000);
+
+  it('nothing pending on the documents sent: nothing to ask (guard)', () => {
+    const dir = project();
+    suggest(dir, SUPP, 'Error rate by shift.', 'Error rate by shift and line.');
+    const onMain = commentOn(dir, FINDINGS, 'Error rates by shift');
+    expect(planAcceptBeforeSending(dir, { items: [{ commentId: onMain }] })).toEqual([]);
+    const rejected = suggest(dir, FINDINGS, 'The second layout', 'The new layout');
+    rejectRevision(dir, ACTOR, rejected);
+    expect(planAcceptBeforeSending(dir, { items: [{ commentId: onMain }] })).toEqual([]);
   });
 });

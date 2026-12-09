@@ -4621,3 +4621,45 @@ describe("KF-D44 \"There's like convoluted folders. Like there's render PDF, the
     expect(printed.entries.map(named).filter((name) => !skill.includes(name))).toEqual([]);
   });
 });
+
+describe('KF-D45 "then user make comments on the proposed PDF, and the previous proposed PDF automatically becomes the original" (CLI)', () => {
+  it("original: a comment on the Proposed copy on the words a suggestion added is placed on them when the person accepts it, and the accept's result names it", async () => {
+    const dir = project({ init: true });
+    const { revisionId } = suggestOnMain(dir);
+    const proposed = data<RenderData>(
+      await cliBuild(dir, 'render', '--mode', 'proposed', '--root', MAIN),
+    );
+    // The person's comment on the render folder's Proposed copy opened from the Explorer.
+    const words = 'per night and day shift';
+    const anchored = anchorPdfSelectionToSource({
+      projectRoot: dir,
+      pdfPath: proposed.renderedCopyPath!,
+      page: 1,
+      rects: [{ x: 120, y: 400, w: 200, h: 11 }],
+      selectedText: words,
+      pdfBuildHash: proposed.pdfBuildHash,
+    });
+    expect(anchored.anchor.kind).toBe('pdf_only');
+    const commentId = createComment(
+      dir,
+      { kind: 'human', name: 'author' },
+      {
+        body: 'Both shifts, or all three?',
+        anchor: { kind: 'prebuilt', anchor: { ...anchored.anchor, anchorId: 'ANC-PENDING' } },
+      },
+    ).commentId;
+    type Brief = { id: string; file?: string; line?: number; quote?: string; page?: number };
+    const brief = () =>
+      data<{ comments: Brief[] }>(cli(dir, 'comments', 'list', '--open', '--brief')).comments.find(
+        (c) => c.id === commentId,
+      )!;
+    expect(brief()).toMatchObject({ page: 1 });
+    expect(brief().file).toBeUndefined();
+
+    const accepted = data<{ placedCommentIds?: string[] }>(
+      cli(dir, 'revisions', 'accept', revisionId, '--human-confirm'),
+    );
+    expect(accepted.placedCommentIds).toEqual([commentId]);
+    expect(brief()).toMatchObject({ file: 'src/sections/findings.tex', line: 3, quote: words });
+  });
+});

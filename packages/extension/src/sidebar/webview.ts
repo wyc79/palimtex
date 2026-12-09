@@ -1839,8 +1839,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       for (const [key, requestId] of waiting) {
         if (requestId !== msg.requestId) continue;
         waiting.delete(key);
-        // Sent: the list closes (it stays open, note and all, when the host refused it).
-        if (key === 'agent.send' && !sendFailed) sendPanel = null;
+        // Sent: the list closes (it stays open, note and all, when the host refused it or the
+        // person cancelled, KF D45).
+        if (key === 'agent.send' && !sendFailed && !msg.kept) sendPanel = null;
       }
       render();
     } else if (msg.type === 'sidebar.error') {

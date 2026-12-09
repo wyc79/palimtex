@@ -1,0 +1,115 @@
+import * as vscode from 'vscode';
+import {
+  type AcceptBeforeSending,
+  type EventActor,
+  type RenderPdfResult,
+  ReviewError,
+  acceptRevisions,
+  makeProposedPdfOriginal,
+  planAcceptBeforeSending,
+  plural,
+  readCurrentState,
+} from '@palimtex/core';
+import { projectFiles } from './project-updates.js';
+import { saveFilesOfSuggestions } from './review-prompts.js';
+
+export const ACCEPT_AND_SEND = 'Accept and Send';
+export const SEND_ONLY = 'Send Only';
+const REASON = 'Accepted and made the Original before sending to the agent';
+
+/** What PDF View does with a document's new Original after Accept and Send (the PDF View manager). */
+export interface OriginalViews {
+  /** Its Proposed PDF became the Original (nothing compiled): shown where its PDF is shown. */
+  showOriginal(projectRoot: string, document: string, render: RenderPdfResult): Promise<void>;
+  /** Its suggestions were accepted: compile its Original, shown where its PDF is shown. */
+  compileOriginal(projectRoot: string, document: string): Promise<void>;
+}
+
+/** The question's detail: each document, its suggestions, and what becomes its Original. */
+function describePlan(plan: readonly AcceptBeforeSending[]): string {
+  const lines = plan.map(
+    (doc) =>
+      `${doc.document}: ${plural(doc.suggestions.length, 'suggestion')} (${doc.suggestions.map((r) => r.revisionId).join(', ')}). ${
+        doc.proposedBuildId
+          ? `Its Proposed PDF ${doc.proposedBuildId} becomes the Original; nothing is compiled.`
+          : 'The Original is compiled after accepting.'
+      }`,
+  );
+  return `${lines.join('\n')}\n\nYour .tex files change to match. Suggestions you rejected stay rejected. Send Only sends without deciding them.`;
+}
+
+/**
+ * Send to Agent with suggestions pending on the documents being sent (KF D45): asks once whether
+ * to accept them and make them the Original first. Accept and Send saves their files, then makes
+ * each document's newest Proposed PDF the Original when it still shows them and matches the files
+ * (Make Original, nothing compiled), else accepts them and compiles the Original; Send Only
+ * decides nothing. False when the person cancelled: nothing is accepted and nothing is sent.
+ * Nothing is asked when nothing is pending there, or for what core refuses to send (an agent,
+ * an empty request).
+ */
+export async function acceptBeforeSending(
+  projectRoot: string,
+  actor: EventActor,
+  request: { items: ReadonlyArray<{ commentId: string }>; document?: string },
+  views?: OriginalViews,
+): Promise<boolean> {
+  if (actor.kind !== 'human' || request.items.length === 0) return true;
+  const files = projectFiles(projectRoot);
+  const plan = await files.run((readFile) =>
+    planAcceptBeforeSending(projectRoot, request, { readFile, readText: files.text }),
+  );
+  if (plan.length === 0) return true;
+  const count = new Set(plan.flatMap((doc) => doc.suggestions.map((r) => r.revisionId))).size;
+  const answer = await vscode.window.showWarningMessage(
+    `Accept the ${plural(count, 'suggestion')} and make ${count === 1 ? 'it' : 'them'} the Original before sending?`,
+    { modal: true, detail: describePlan(plan) },
+    ACCEPT_AND_SEND,
+    SEND_ONLY,
+  );
+  if (answer === SEND_ONLY) return true;
+  if (answer !== ACCEPT_AND_SEND) return false;
+  for (const doc of plan) await makeDocumentOriginal(projectRoot, actor, doc, views);
+  return true;
+}
+
+/**
+ * One document's suggestions made its Original: its Proposed PDF as it is when the plan found it
+ * usable and it still is, else the suggestions still pending accepted (one in a file another
+ * document read may be accepted already) and the Original compiled.
+ */
+async function makeDocumentOriginal(
+  projectRoot: string,
+  actor: EventActor,
+  doc: AcceptBeforeSending,
+  views: OriginalViews | undefined,
+): Promise<void> {
+  const state = readCurrentState(projectRoot);
+  const pending = doc.suggestions
+    .map((revision) => revision.revisionId)
+    .filter((id) => state.revisions.get(id)?.status === 'pending');
+  await saveFilesOfSuggestions(projectRoot, pending);
+  if (doc.proposedBuildId && pending.length === doc.suggestions.length) {
+    try {
+      const result = await projectFiles(projectRoot).run((readFile) =>
+        makeProposedPdfOriginal(projectRoot, actor, doc.proposedBuildId!, {
+          readFile,
+          reason: REASON,
+        }),
+      );
+      if (result.render) {
+        await views?.showOriginal(projectRoot, doc.document, result.render);
+      } else {
+        await views?.compileOriginal(projectRoot, doc.document);
+      }
+      return;
+    } catch (error) {
+      // Changed since it was checked (refused, nothing accepted): accepted and compiled instead.
+      if (!(error instanceof ReviewError)) throw error;
+    }
+  }
+  const still = pending.filter(
+    (id) => readCurrentState(projectRoot).revisions.get(id)?.status === 'pending',
+  );
+  if (still.length > 0) acceptRevisions(projectRoot, actor, still, { reason: REASON });
+  await views?.compileOriginal(projectRoot, doc.document);
+}
