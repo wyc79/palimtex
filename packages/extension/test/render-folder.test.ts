@@ -12,6 +12,7 @@ import {
   planProjectLayout,
   publishPdfBuild,
   readCurrentState,
+  sha256,
   transact,
   writeLatestRenderedCopy,
 } from '@palimtex/core';
@@ -256,6 +257,25 @@ describe('Tidy Project Folders: asked once and remembered (extension, KF D44)', 
     expect(await tidyProjectFolders(root, ACTOR)).toBe(true);
     expect(fs.existsSync(olderFolder(root))).toBe(false);
     expect(config(root)).toMatchObject({ renderDir: 'rendered_pdfs', layout: { tidy: 'off' } });
+  });
+
+  it('Tidy Project Folders names a backup an older version kept here of a PDF outside the project, and leaves it for that PDF (KF D47 v7)', async () => {
+    const { root } = olderShape();
+    // A handout elsewhere was given notes while this folder was open: its backup is at the root.
+    const name = `${sha256(path.join(os.tmpdir(), 'elsewhere', 'handout.pdf')).slice(0, 12)}-handout.pdf`;
+    const backups = path.join(root, '.palimtex-pdf-backups');
+    fs.mkdirSync(backups);
+    fs.writeFileSync(path.join(backups, name), '%PDF-1.4\nbefore the note\n');
+
+    ui.answers.push('Tidy');
+    expect(await tidyProjectFolders(root, ACTOR)).toBe(true);
+    const detail = ui.messages[0]!.detail!;
+    expect(detail).toContain(
+      `Left for PDFs outside this project (each joins its PDF's record on this computer when that PDF is next opened here): .palimtex-pdf-backups/${name}`,
+    );
+    expect(detail).not.toContain('not written by PalimTeX');
+    expect(fs.readdirSync(backups)).toEqual([name]);
+    expect(fs.existsSync(path.join(root, 'palimtex', 'state', 'pdf-backups', name))).toBe(false);
   });
 
   it('never asks about a project that has the shape; the command says so', async () => {

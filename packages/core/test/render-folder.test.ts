@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_RENDER_DIR,
+  MACHINE_DIR_ENV,
   type EventActor,
   type PdfBuildRecord,
   type PdfBuildType,
@@ -21,12 +22,14 @@ import {
   projectRenderDir,
   publishPdfBuild,
   readCurrentState,
+  recordUntrackedPdfOpened,
   recoverPdfPublications,
   recoverRenderFolderMove,
   renderPdf,
   resolveRenderDir,
   sha256,
   transact,
+  untrackedPdfVersionPath,
   updatePdfArchiveSettings,
 } from '@palimtex/core';
 
@@ -684,40 +687,48 @@ describe('tidying a project into the one shape (layout check and apply)', () => 
   it('moves notes backups an older version kept in .palimtex-pdf-backups/ into palimtex/state/pdf-backups/ (KF D47 v6)', () => {
     const root = makeProject();
     applyProjectLayout(root, ACTOR);
-    // Notes saved in PDFs here before the folder was a project, by an older version.
+    // Notes saved in PDFs here before the folder was a project, by an older version: it named each
+    // backup by its PDF's path, at the workspace root or beside the PDF.
+    const olderName = (rel: string) =>
+      `${sha256(path.join(root, rel)).slice(0, 12)}-${path.posix.basename(rel)}`;
+    fs.mkdirSync(path.join(root, 'handouts'));
+    fs.writeFileSync(path.join(root, 'handouts', 'paper.pdf'), '%PDF-1.4\nwith a note\n');
+    fs.writeFileSync(path.join(root, 'handouts', 'other.pdf'), '%PDF-1.4\nwith a note\n');
+    fs.mkdirSync(path.join(root, 'reading'));
+    fs.writeFileSync(path.join(root, 'reading', 'read.pdf'), '%PDF-1.4\nwith a note\n');
+    const paper = olderName('handouts/paper.pdf');
+    const other = olderName('handouts/other.pdf');
+    const read = olderName('reading/read.pdf');
     const backups = path.join(root, '.palimtex-pdf-backups');
     fs.mkdirSync(backups);
-    fs.writeFileSync(path.join(backups, '0a1b2c3d4e5f-paper.pdf'), '%PDF-1.4\nbefore a note\n');
-    fs.writeFileSync(path.join(backups, '0a1b2c3d4e5f-other.pdf'), '%PDF-1.4\nolder\n');
-    fs.mkdirSync(path.join(root, 'reading', '.palimtex-pdf-backups'), { recursive: true });
+    fs.writeFileSync(path.join(backups, paper), '%PDF-1.4\nbefore a note\n');
+    fs.writeFileSync(path.join(backups, other), '%PDF-1.4\nolder\n');
+    fs.mkdirSync(path.join(root, 'reading', '.palimtex-pdf-backups'));
     fs.writeFileSync(
-      path.join(root, 'reading', '.palimtex-pdf-backups', '9f8e7d6c5b4a-read.pdf'),
+      path.join(root, 'reading', '.palimtex-pdf-backups', read),
       '%PDF-1.4\nreading\n',
     );
     // The project already keeps a different backup under one of those names.
     const kept = path.join(root, 'palimtex', 'state', 'pdf-backups');
     fs.mkdirSync(kept, { recursive: true });
-    fs.writeFileSync(path.join(kept, '0a1b2c3d4e5f-other.pdf'), '%PDF-1.4\nnewer\n');
+    fs.writeFileSync(path.join(kept, other), '%PDF-1.4\nnewer\n');
 
     const plan = planProjectLayout(root);
     expect(plan.matches).toBe(false);
+    expect(plan.outsidePdfBackups).toEqual([]);
     expect(plan.changes.map((change) => [change.kind, change.path, change.to]).sort()).toEqual(
       [
+        ['record-moved', `.palimtex-pdf-backups/${paper}`, `palimtex/state/pdf-backups/${paper}`],
         [
           'record-moved',
-          '.palimtex-pdf-backups/0a1b2c3d4e5f-paper.pdf',
-          'palimtex/state/pdf-backups/0a1b2c3d4e5f-paper.pdf',
-        ],
-        [
-          'record-moved',
-          'reading/.palimtex-pdf-backups/9f8e7d6c5b4a-read.pdf',
-          'palimtex/state/pdf-backups/9f8e7d6c5b4a-read.pdf',
+          `reading/.palimtex-pdf-backups/${read}`,
+          `palimtex/state/pdf-backups/${read}`,
         ],
         [
           'set-aside',
-          '.palimtex-pdf-backups/0a1b2c3d4e5f-other.pdf',
+          `.palimtex-pdf-backups/${other}`,
           expect.stringMatching(
-            /^palimtex\/build\/legacy\/\d{4}-\d{2}-\d{2}\/0a1b2c3d4e5f-other\.pdf$/,
+            new RegExp(`^palimtex/build/legacy/\\d{4}-\\d{2}-\\d{2}/${other.replace('.', '\\.')}$`),
           ),
         ],
       ].sort(),
@@ -727,17 +738,55 @@ describe('tidying a project into the one shape (layout check and apply)', () => 
 
     expect(fs.existsSync(backups)).toBe(false);
     expect(fs.existsSync(path.join(root, 'reading', '.palimtex-pdf-backups'))).toBe(false);
-    expect(fs.readdirSync(path.join(root, 'reading'))).toEqual([]);
-    expect(listFiles(kept)).toEqual([
-      '0a1b2c3d4e5f-other.pdf',
-      '0a1b2c3d4e5f-paper.pdf',
-      '9f8e7d6c5b4a-read.pdf',
-    ]);
-    expect(fs.readFileSync(path.join(kept, '0a1b2c3d4e5f-other.pdf'), 'utf8')).toContain('newer');
+    expect(fs.readdirSync(path.join(root, 'reading'))).toEqual(['read.pdf']);
+    expect(listFiles(kept)).toEqual([other, paper, read].sort());
+    expect(fs.readFileSync(path.join(kept, other), 'utf8')).toContain('newer');
     expect(listFiles(path.join(root, 'palimtex', 'build', 'legacy'))).toEqual([
-      expect.stringMatching(/^\d{4}-\d{2}-\d{2}\/0a1b2c3d4e5f-other\.pdf$/),
+      expect.stringMatching(new RegExp(`^\\d{4}-\\d{2}-\\d{2}/${other.replace('.', '\\.')}$`)),
     ]);
     expect(planProjectLayout(root).matches).toBe(true);
+  });
+
+  it('leaves a backup an older version kept here of a PDF outside the project, for that PDF’s record on this computer (KF D47 v7)', () => {
+    const machine = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-machine-'));
+    tempDirs.push(machine);
+    const before = process.env[MACHINE_DIR_ENV];
+    process.env[MACHINE_DIR_ENV] = machine;
+    try {
+      const root = makeProject();
+      applyProjectLayout(root, ACTOR);
+      // A handout elsewhere, given notes in reader mode while this folder was open in VS Code: an
+      // older version kept its backup here, at the workspace root.
+      const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-elsewhere-'));
+      tempDirs.push(elsewhere);
+      const handout = path.join(elsewhere, 'handout.pdf');
+      fs.writeFileSync(handout, '%PDF-1.4\nwith a note\n');
+      const name = `${sha256(handout).slice(0, 12)}-handout.pdf`;
+      const backups = path.join(root, '.palimtex-pdf-backups');
+      fs.mkdirSync(backups);
+      fs.writeFileSync(path.join(backups, name), '%PDF-1.4\nbefore the note\n');
+
+      const plan = planProjectLayout(root);
+      expect(plan.changes).toEqual([]);
+      expect(plan.matches).toBe(true);
+      expect(plan.outsidePdfBackups).toEqual([`.palimtex-pdf-backups/${name}`]);
+      expect(plan.keptFiles).toEqual([]);
+      applyProjectLayout(root, ACTOR);
+      expect(fs.readdirSync(backups)).toEqual([name]);
+      expect(fs.existsSync(path.join(root, 'palimtex', 'state', 'pdf-backups', name))).toBe(false);
+
+      // Opened again with this folder open, the handout takes the backup into its record.
+      const seen = recordUntrackedPdfOpened(handout, { workspaceRoot: root })!;
+      expect(seen.record.versions).toHaveLength(1);
+      expect(
+        fs.readFileSync(untrackedPdfVersionPath(seen.record, seen.record.versions[0]!), 'utf8'),
+      ).toContain('before the note');
+      expect(fs.existsSync(backups)).toBe(false);
+      expect(planProjectLayout(root)).toMatchObject({ matches: true, outsidePdfBackups: [] });
+    } finally {
+      if (before === undefined) delete process.env[MACHINE_DIR_ENV];
+      else process.env[MACHINE_DIR_ENV] = before;
+    }
   });
 
   it('waits for a pending render folder move, and says so', () => {

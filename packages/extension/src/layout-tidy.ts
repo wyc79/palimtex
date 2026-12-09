@@ -20,6 +20,11 @@ export function describeLayoutChanges(plan: ProjectLayoutPlan): string[] {
   if (plan.keptFiles.length > 0) {
     lines.push(`Left where they are (not written by PalimTeX): ${plan.keptFiles.join(', ')}`);
   }
+  if (plan.outsidePdfBackups.length > 0) {
+    lines.push(
+      `Left for PDFs outside this project (each joins its PDF's record on this computer when that PDF is next opened here): ${plan.outsidePdfBackups.join(', ')}`,
+    );
+  }
   return lines;
 }
 
