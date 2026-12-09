@@ -137,4 +137,9 @@ Each needs scenarios with variants when its fix lands. Workstream letters refer 
 
 | ID | Report | Workstream |
 |---|---|---|
-| — | None at the moment. | |
+| D37 | "The requests family is absent from the skill. Neither requests show nor requests done appears anywhere in palimtex-review or its cli-protocol.md … I'd have finished the task with SEND-001 still open." | Track 1 of [the project shape design](plans/2026-12-08-project-shape-design.md) |
+| D38 | "PDF-selected quotes can be clipped. C021's stored quote was \"Reading guid\" — final \"e\" missing — with mappingConfidence: 1, no warning." | Track 1 of [the project shape design](plans/2026-12-08-project-shape-design.md) |
+| D39 | "--no-archive did the opposite of its help text. It promises \"no archived version or build record\"; render --mode proposed --no-archive produced palimtex/build/archive/…/BLD-000017/ with manifest, manuscript.pdf and synctex, plus a copy under palimtex/rendered/archive/." | Track 1 of [the project shape design](plans/2026-12-08-project-shape-design.md) |
+| D40 | "The proposed render doesn't say where it put the PDF. The JSON reported outputDir and outDir as palimtex/rendered, but the file wasn't there." | Track 1 of [the project shape design](plans/2026-12-08-project-shape-design.md) |
+| D41 | "Bare palimtex render defaults to --mode proposed. For a command whose help lists canonical first in the mode list, defaulting to the speculative build is surprising." | Track 1 of [the project shape design](plans/2026-12-08-project-shape-design.md) |
+| D42 | "verify findings are 100% noise here. Every run returns the same 12 MALFORMED_BLOCK infos whose own message says they are not errors." | Track 1 of [the project shape design](plans/2026-12-08-project-shape-design.md) |
