@@ -52,7 +52,7 @@ import {
   pdfAnchorDocument,
   proposeRevisions,
   plural,
-  pruneStaleRedlineCopies,
+  pruneStaleRenderedCopies,
   readCurrentState,
   reanchorComment,
   recordPdfCommentDocuments,
@@ -114,7 +114,6 @@ import {
 import { cleanUpArchiveNow, syncArchiveSettings } from './archive-settings.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
-import { hasRenderFolder } from './render-folder.js';
 import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
 import { type ProjectUpdate, VIEW_FILE_STALL_MS, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
@@ -125,8 +124,6 @@ export interface PdfViewHostCallbacks {
   ensureInitialized: (projectRoot: string) => Promise<boolean>;
   resolveAuthor: () => EventActor;
   resolveOutputDir: (projectRoot: string) => string;
-  /** One-time render folder setup before compiling; false when the user chose Not Now. */
-  ensureRenderFolder?: (projectRoot: string) => Promise<boolean>;
   /** Review state changed: every view of the project is updated (resolves once they are). */
   onStateMutated: (projectRoot: string, opts?: { resyncDocs?: boolean }) => void | Promise<void>;
   /**
@@ -947,12 +944,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     mode: RenderPdfMode,
     opts: { engine?: 'xelatex' } = {},
   ): Promise<void> {
-    if (
-      this.callbacks.ensureRenderFolder &&
-      !(await this.callbacks.ensureRenderFolder(entry.projectRoot))
-    ) {
-      return;
-    }
     const cfg = resolveCompileConfig(vscode.workspace);
     if (!cfg.allowed) {
       entry.nonFatalError = cfg.reason;
@@ -1408,12 +1399,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     version: { snapshotId: string; date?: string },
     checkpointName?: string,
   ): Promise<void> {
-    if (
-      this.callbacks.ensureRenderFolder &&
-      !(await this.callbacks.ensureRenderFolder(entry.projectRoot))
-    ) {
-      return;
-    }
     const cfg = resolveCompileConfig(vscode.workspace);
     if (!cfg.allowed) {
       void vscode.window.showWarningMessage(cfg.reason ?? 'Workspace is untrusted.');
@@ -1489,12 +1474,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       against = resolveRedlineAgainst(projectRoot, projectRootTex, spec);
     } catch (error) {
       void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
-      return undefined;
-    }
-    if (
-      this.callbacks.ensureRenderFolder &&
-      !(await this.callbacks.ensureRenderFolder(projectRoot))
-    ) {
       return undefined;
     }
     const cfg = resolveCompileConfig(vscode.workspace);
@@ -1648,12 +1627,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
 
   private async revealArchive(projectRoot: string, buildId?: string): Promise<void> {
     const build = buildId ? readCurrentState(projectRoot).pdfBuilds.get(buildId) : undefined;
-    const renderArchive = path.join(this.callbacks.resolveOutputDir(projectRoot), 'archive');
+    // Every recorded build is kept in palimtex/build/archive/<day>/<build>/ (the render folder
+    // holds only the current PDFs).
     const target = build?.artifacts.pdfRelPath
       ? projectFile(projectRoot, build.artifacts.pdfRelPath)
-      : fs.existsSync(renderArchive)
-        ? renderArchive
-        : path.join(projectRoot, 'palimtex', 'build', 'archive');
+      : path.join(projectRoot, 'palimtex', 'build', 'archive');
     if (!fs.existsSync(target)) {
       void vscode.window.showInformationMessage(
         'PalimTeX has not archived any PDF builds for this project yet.',
@@ -2596,9 +2574,12 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
    */
   async applyUpdate(update: ProjectUpdate): Promise<void> {
     const { projectRoot, state, changes, full } = update;
-    if ((full || changes.revisions) && hasRenderFolder(projectRoot)) {
+    if ((full || changes.revisions) && hasProjectConfig(projectRoot)) {
       try {
-        timeStep('tidying Redline copies', () => pruneStaleRedlineCopies(projectRoot));
+        // A document's Proposed and Redline copies go once none of its suggestions is pending.
+        timeStep('tidying Proposed and Redline copies', () =>
+          pruneStaleRenderedCopies(projectRoot),
+        );
       } catch {
         // Tidying the render folder never blocks review updates.
       }
@@ -2709,19 +2690,14 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   /**
    * The Proposed PDF of `document` beside the editor, without taking focus, with every change
    * marked (KF D22): a recorded Proposed build that matches the suggestions and files now (the
-   * agent's own render, KF D23), else one build. Never prompts: without a render folder set up
-   * or with an untrusted workspace it says so in the PalimTeX output.
+   * agent's own render, KF D23), else one build. Never prompts: with an untrusted workspace it
+   * says so in the PalimTeX output.
    */
   private async openAgentChanges(
     projectRoot: string,
     document: { compileRoot: string; rootTex: string; relPath: string },
   ): Promise<void> {
-    if (!hasProjectConfig(projectRoot) || !hasRenderFolder(projectRoot)) {
-      palimtexOutputChannel().appendLine(
-        `An agent proposed changes to ${document.relPath}; set up the render folder (Render PDF) to see them in PDF View.`,
-      );
-      return;
-    }
+    if (!hasProjectConfig(projectRoot)) return;
     const cfg = resolveCompileConfig(vscode.workspace);
     if (!cfg.allowed) {
       palimtexOutputChannel().appendLine(
@@ -2865,8 +2841,6 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     if (!autoRefresh) return;
     const entry = this.projectPanels.get(projectRoot);
     if (!entry || entry.mode !== 'proposed') return;
-    // Background builds never prompt; they wait for the one-time render folder setup.
-    if (hasProjectConfig(projectRoot) && !hasRenderFolder(projectRoot)) return;
     const cfg = resolveCompileConfig(vscode.workspace);
     if (!cfg.allowed) return;
 

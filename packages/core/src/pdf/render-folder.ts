@@ -9,11 +9,17 @@ import {
   transact,
   withEventLock,
 } from '../events/index.js';
-import { DEFAULT_RENDER_DIR, type PalimtexConfig, readProjectConfig } from '../project/index.js';
+import { type PalimtexConfig, readProjectConfig } from '../project/index.js';
+import {
+  DEFAULT_RENDER_DIR,
+  LEGACY_FILES_DIR,
+  isRenderDirInsideStore,
+  renderedPdfSuffix,
+} from '../project/layout.js';
 import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
 import { localClock } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
-import type { PdfBuildRecord, PdfBuildType } from './builds.js';
+import { type PdfBuildRecord, type PdfBuildType, newestStreamBuild } from './builds.js';
 import { hasPendingRedlineChanges } from './proposed-changes.js';
 import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
 
@@ -25,12 +31,14 @@ const RESERVED_DIRS = [
   'palimtex/snapshots',
   'palimtex/staging',
 ];
-const JOURNAL_SCHEMA_VERSION = 1;
-const LEGACY_TIMESTAMPED_PDF = /^(.+?)(_redline)?_(\d{4})(\d{2})(\d{2})-(\d{6})\.pdf$/;
-const STALE_BUILD_DIRS = ['canonical', 'proposed', 'redline'];
-const BUILD_PUBLISH_LOCK = { lockName: 'build-publish.lock', timeoutMs: 10_000 } as const;
+export const JOURNAL_SCHEMA_VERSION = 1;
+/** Working folders older versions kept in palimtex/build (removed by tidying). */
+export const STALE_BUILD_DIRS = ['canonical', 'proposed', 'redline'];
+export const BUILD_PUBLISH_LOCK = { lockName: 'build-publish.lock', timeoutMs: 10_000 } as const;
 
 export type RenderMoveStep = 'copied' | 'event_appended' | 'committed' | 'deleted';
+/** A render folder move, or tidying (`layout`; `organize` from versions before 2026-12-08). */
+export type RenderJournalKind = 'move' | 'organize' | 'layout';
 
 export interface RenderMoveHooks {
   /** Test seam invoked after each durable step; throwing simulates an abrupt stop. */
@@ -50,7 +58,7 @@ export interface RenderMoveFile {
 
 export interface PendingRenderMove {
   moveId: string;
-  kind: 'move' | 'organize';
+  kind: RenderJournalKind;
   fromRenderDir?: string;
   toRenderDir: string;
   phase: 'copying' | 'committed';
@@ -59,7 +67,7 @@ export interface PendingRenderMove {
 
 export interface RenderMoveResult {
   moveId?: string;
-  kind: 'move' | 'organize';
+  kind: RenderJournalKind;
   fromRenderDir?: string;
   toRenderDir: string;
   copiedFiles: number;
@@ -73,23 +81,6 @@ export interface RenderMoveResult {
   removedStaleRedlineCopies?: string[];
 }
 
-export interface RenderOrganizePlan {
-  renderDir: string;
-  /** True when the project has no `renderDir` yet (one-time setup). */
-  needsSetup: boolean;
-  isOrganized: boolean;
-  legacyPdfCount: number;
-  /** Loose PDFs byte-identical to a recorded build; folded into it rather than archived twice. */
-  duplicatePdfCount: number;
-  relocatedBuildCount: number;
-  files: RenderMoveFile[];
-  staleDirs: string[];
-  missingLatestCopies: string[];
-  /** Top-level Redline copies shown although no pending changes remain (removed or filed). */
-  staleRedlineCopies: string[];
-  bytes: number;
-}
-
 export interface RenderRootRef {
   /** Absolute compile root. */
   compileRoot: string;
@@ -97,10 +88,10 @@ export interface RenderRootRef {
   rootTex: string;
 }
 
-interface RenderMoveJournal {
+export interface RenderMoveJournal {
   schemaVersion: number;
   moveId: string;
-  kind: 'move' | 'organize';
+  kind: RenderJournalKind;
   fromRenderDir?: string;
   toRenderDir: string;
   setsRenderDir: boolean;
@@ -109,13 +100,24 @@ interface RenderMoveJournal {
   staleDirs: string[];
   /** Folders to remove once emptied (old render folder, migrated legacy folders). */
   pruneRoots: string[];
+  /** Copies of recorded builds removed after the commit, each only while its content is unchanged. */
+  removeFiles?: Array<{ path: string; sha256: string }>;
 }
 
-function isInside(parent: string, child: string): boolean {
+export function isInside(parent: string, child: string): boolean {
   return child === parent || child.startsWith(`${parent}/`);
 }
 
-function hashFile(absPath: string): string {
+/** A folder holding nothing but Finder's `.DS_Store` (false when it does not exist). */
+export function isEmptyDir(absDir: string): boolean {
+  try {
+    return fs.readdirSync(absDir).every((name) => name === '.DS_Store');
+  } catch {
+    return false;
+  }
+}
+
+export function hashFile(absPath: string): string {
   return sha256(fs.readFileSync(absPath));
 }
 
@@ -167,7 +169,7 @@ export function resolveRenderDir(root: string, renderDir: string): string {
   return fromProjectRel(path.resolve(root), normalizeRenderDir(root, renderDir));
 }
 
-/** The project's configured render folder, or the default before one-time setup. */
+/** The project's configured render folder, or the default (`rendered_pdfs`) when it names none. */
 export function projectRenderDir(root: string): string {
   try {
     return readConfig(path.resolve(root)).renderDir ?? DEFAULT_RENDER_DIR;
@@ -180,11 +182,6 @@ export function projectRenderDir(root: string): string {
 export function localRenderStamp(iso: string): { date: string; time: string } {
   const clock = localClock(new Date(iso));
   return { date: clock.date, time: `${clock.hours}${clock.minutes}${clock.seconds}` };
-}
-
-/** Only Original and Redline PDFs are recorded in the render folder; Proposed stays internal. */
-export function isRenderedBuildType(buildType: PdfBuildType): boolean {
-  return buildType === 'canonical' || buildType === 'redline';
 }
 
 function texStem(projectRootTex: string): string {
@@ -202,7 +199,6 @@ export function renderStemForRoot(state: ProjectedState, projectRootTex: string)
     (a, b) => a.publishedAt.localeCompare(b.publishedAt) || a.buildId.localeCompare(b.buildId),
   );
   for (const build of builds) {
-    if (!isRenderedBuildType(build.buildType)) continue;
     const rootTex = build.projectRootTex ?? build.rootTex;
     if (!roots.includes(rootTex)) roots.push(rootTex);
   }
@@ -211,31 +207,25 @@ export function renderStemForRoot(state: ProjectedState, projectRootTex: string)
   return `${base}__${path.posix.basename(path.posix.dirname(projectRootTex)) || 'root'}`;
 }
 
-/** A rendered PDF's name after its document's stem: `_redline`, or `_redline_vs_<label>`. */
-function renderedSuffix(buildType: PdfBuildType, againstLabel?: string): string {
-  if (buildType !== 'redline') return '';
-  return againstLabel ? `_redline_vs_${againstLabel}` : '_redline';
-}
-
 /**
- * Project-relative path of the always-current copy, or undefined for Proposed builds. A Redline
- * against an earlier version (`againstLabel`) has its own copy per earlier version.
+ * Project-relative path of a document's always-current copy: `<stem>.pdf` (Original),
+ * `<stem>_proposed.pdf`, `<stem>_redline.pdf`; a Redline against an earlier version
+ * (`againstLabel`) has its own copy per earlier version.
  */
 export function latestRenderedCopyRelPath(
   renderDir: string,
   stem: string,
   buildType: PdfBuildType,
   againstLabel?: string,
-): string | undefined {
-  if (!isRenderedBuildType(buildType)) return undefined;
-  return `${renderDir}/${stem}${renderedSuffix(buildType, againstLabel)}.pdf`;
+): string {
+  return `${renderDir}/${stem}${renderedPdfSuffix(buildType, againstLabel)}.pdf`;
 }
 
 /**
  * Pick `<dir>/<base>.pdf`, `<base>-2.pdf`, … that is neither planned nor occupied. An existing file
  * with the same hash is reused (identical content counts as already present).
  */
-function allocateTarget(
+export function allocateTarget(
   root: string,
   dirRel: string,
   base: string,
@@ -252,33 +242,14 @@ function allocateTarget(
   }
 }
 
-/** Archive path for a newly published build (no existing file is ever reused). */
-export function allocateRenderedArchivePath(
-  root: string,
-  renderDir: string,
-  stem: string,
-  buildType: PdfBuildType,
-  publishedAt: string,
-  againstLabel?: string,
-): string {
-  const { date, time } = localRenderStamp(publishedAt);
-  const suffix = renderedSuffix(buildType, againstLabel);
-  return allocateTarget(
-    root,
-    `${renderDir}/archive/${date}`,
-    `${stem}${suffix}_${time}`,
-    new Set(),
-  );
-}
-
-/** Atomically replace the top-level latest copy for a root/mode (or Redline against `againstLabel`). */
+/** Atomically replace a document's current copy for a build type (or Redline against `againstLabel`). */
 export function writeLatestRenderedCopy(
   root: string,
   projectRootTex: string,
   buildType: PdfBuildType,
   pdfPath: string,
   againstLabel?: string,
-): string | undefined {
+): string {
   const absRoot = path.resolve(root);
   const state = projectState(readEvents(absRoot).events);
   const renderDir = normalizeRenderDir(absRoot, projectRenderDir(absRoot));
@@ -288,7 +259,6 @@ export function writeLatestRenderedCopy(
     buildType,
     againstLabel,
   );
-  if (!rel) return undefined;
   const target = fromProjectRel(absRoot, rel);
   writeFileAtomicSync(target, fs.readFileSync(pdfPath));
   return target;
@@ -298,7 +268,7 @@ function journalPath(root: string): string {
   return path.join(root, 'palimtex', 'build', 'render-move-journal.json');
 }
 
-function readJournal(root: string): RenderMoveJournal | null {
+export function readJournal(root: string): RenderMoveJournal | null {
   const target = journalPath(root);
   if (!fs.existsSync(target)) return null;
   const journal = JSON.parse(fs.readFileSync(target, 'utf8')) as RenderMoveJournal;
@@ -308,11 +278,11 @@ function readJournal(root: string): RenderMoveJournal | null {
   return journal;
 }
 
-function writeJournal(root: string, journal: RenderMoveJournal): void {
+export function writeJournal(root: string, journal: RenderMoveJournal): void {
   writeFileAtomicSync(journalPath(root), `${JSON.stringify(journal, null, 2)}\n`);
 }
 
-function relocationRecorded(root: string, moveId: string): boolean {
+export function relocationRecorded(root: string, moveId: string): boolean {
   return readEvents(root).events.some(
     (event) => event.type === 'pdf.artifacts_relocated' && event.payload.moveId === moveId,
   );
@@ -351,7 +321,11 @@ function emptyResult(journal: RenderMoveJournal): RenderMoveResult {
 }
 
 /** Copy one file through a temp name, then verify the destination hash. */
-function copyVerified(root: string, file: RenderMoveFile, moveId: string): 'copied' | 'skipped' {
+export function copyVerified(
+  root: string,
+  file: RenderMoveFile,
+  moveId: string,
+): 'copied' | 'skipped' {
   const source = fromProjectRel(root, file.from);
   const target = fromProjectRel(root, file.to);
   if (fs.existsSync(target)) {
@@ -374,12 +348,13 @@ function copyVerified(root: string, file: RenderMoveFile, moveId: string): 'copi
   return 'copied';
 }
 
-function pruneEmptyDirs(root: string, startRel: string, stopRel: string): void {
+/** Remove `startRel` and its parents up to `stopRel` while each is empty (Finder's `.DS_Store` aside). */
+export function pruneEmptyDirs(root: string, startRel: string, stopRel: string): void {
   let current = startRel;
   while (isInside(stopRel, current)) {
     const absDir = fromProjectRel(root, current);
-    if (!fs.existsSync(absDir) || fs.readdirSync(absDir).length > 0) return;
-    fs.rmdirSync(absDir);
+    if (!isEmptyDir(absDir)) return;
+    fs.rmSync(absDir, { recursive: true, force: true });
     if (current === stopRel) return;
     current = path.posix.dirname(current);
   }
@@ -397,7 +372,7 @@ function assertStaleDir(rel: string): void {
 }
 
 /** Run (or resume) a journaled copy → verify → commit → delete. Caller holds the publish lock. */
-function executeJournal(
+export function executeJournal(
   root: string,
   actor: EventActor,
   journal: RenderMoveJournal,
@@ -449,6 +424,12 @@ function executeJournal(
     }
     hooks.onStep?.('deleted', index);
   });
+  for (const file of journal.removeFiles ?? []) {
+    const abs = fromProjectRel(root, file.path);
+    if (!fs.existsSync(abs)) continue;
+    if (hashFile(abs) === file.sha256) fs.rmSync(abs, { force: true });
+    else result.keptChangedSources.push(file.path);
+  }
   for (const staleDir of journal.staleDirs) {
     assertStaleDir(staleDir);
     const absDir = fromProjectRel(root, staleDir);
@@ -457,16 +438,24 @@ function executeJournal(
       result.removedStaleDirs.push(staleDir);
     }
   }
-  for (const pruneRoot of journal.pruneRoots) {
-    for (const file of journal.files) {
-      if (isInside(pruneRoot, file.from)) {
-        pruneEmptyDirs(root, path.posix.dirname(file.from), pruneRoot);
-      }
-    }
-    pruneEmptyDirs(root, pruneRoot, pruneRoot);
-  }
+  for (const pruneRoot of journal.pruneRoots) pruneEmptyTree(root, pruneRoot);
   fs.rmSync(journalPath(root), { force: true });
   return result;
+}
+
+/** Remove every empty folder in and under `rel` (Finder's `.DS_Store` aside), deepest first. */
+export function pruneEmptyTree(root: string, rel: string): void {
+  const abs = fromProjectRel(root, rel);
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(abs, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) pruneEmptyTree(root, `${rel}/${entry.name}`);
+  }
+  if (isEmptyDir(abs)) fs.rmSync(abs, { recursive: true, force: true });
 }
 
 /** Finish a move whose relocation is already committed. Caller holds the publish lock. */
@@ -493,7 +482,7 @@ export function recoverRenderFolderMove(root: string, actor: EventActor): Render
   );
 }
 
-function listFilesRel(root: string, dirRel: string): string[] {
+export function listFilesRel(root: string, dirRel: string): string[] {
   const absDir = fromProjectRel(root, dirRel);
   if (!fs.existsSync(absDir)) return [];
   const out: string[] = [];
@@ -508,7 +497,7 @@ function listFilesRel(root: string, dirRel: string): string[] {
   return out.sort();
 }
 
-function recordedPdfOwners(state: ProjectedState): Map<string, string> {
+export function recordedPdfOwners(state: ProjectedState): Map<string, string> {
   const owners = new Map<string, string>();
   for (const build of state.pdfBuilds.values()) {
     if (build.artifactLifecycle === 'retained' && build.artifacts.pdfRelPath) {
@@ -518,7 +507,12 @@ function recordedPdfOwners(state: ProjectedState): Map<string, string> {
   return owners;
 }
 
-function describeFile(root: string, from: string, to: string, buildId?: string): RenderMoveFile {
+export function describeFile(
+  root: string,
+  from: string,
+  to: string,
+  buildId?: string,
+): RenderMoveFile {
   const abs = fromProjectRel(root, from);
   return {
     from,
@@ -546,11 +540,16 @@ function planMove(
   const target = normalizeRenderDir(root, toRenderDir);
   if (pending && !(pending.kind === 'move' && pending.toRenderDir === target)) {
     throw new Error(
-      `A render folder ${pending.kind === 'move' ? `move to ${pending.toRenderDir}` : 'setup'} is still pending; continue or cancel it first.`,
+      `A render folder ${pending.kind === 'move' ? `move to ${pending.toRenderDir}` : 'tidying'} is still pending; continue or cancel it first.`,
     );
   }
   const current = normalizeRenderDir(root, projectRenderDir(root));
   if (target === current) throw new Error(`${target} is already the render folder.`);
+  if (isRenderDirInsideStore(target)) {
+    throw new Error(
+      `Render folder ${target} is inside palimtex/; choose a folder outside PalimTeX's records, such as ${DEFAULT_RENDER_DIR}.`,
+    );
+  }
   if (isInside(current, target) || isInside(target, current)) {
     throw new Error(
       `The new render folder must not be inside, or contain, the current one (${current}).`,
@@ -628,71 +627,60 @@ export function moveRenderFolder(
 /** Abandon an uncommitted move: delete only verified copies at the target; sources stay. */
 export function cancelRenderFolderMove(root: string): { removedPaths: string[] } {
   const absRoot = path.resolve(root);
-  return withEventLock(
-    absRoot,
-    () => {
-      const journal = readJournal(absRoot);
-      if (!journal) return { removedPaths: [] };
-      if (journal.phase === 'committed' || relocationRecorded(absRoot, journal.moveId)) {
-        throw new Error('This render folder move is already committed and will finish on its own.');
-      }
-      const removedPaths: string[] = [];
-      for (const file of journal.files) {
-        if (file.to === file.from) continue;
-        const target = fromProjectRel(absRoot, file.to);
-        const temp = `${target}.ptx-tmp-${journal.moveId}`;
-        if (fs.existsSync(temp)) fs.rmSync(temp, { force: true });
-        if (fs.existsSync(target) && hashFile(target) === file.sha256) {
-          fs.rmSync(target, { force: true });
-          removedPaths.push(file.to);
-        }
-        if (journal.kind === 'move') {
-          pruneEmptyDirs(absRoot, path.posix.dirname(file.to), journal.toRenderDir);
-        }
-      }
-      fs.rmSync(journalPath(absRoot), { force: true });
-      return { removedPaths: removedPaths.sort() };
-    },
-    BUILD_PUBLISH_LOCK,
-  );
+  return withEventLock(absRoot, () => cancelRenderJournalLocked(absRoot), BUILD_PUBLISH_LOCK);
 }
 
-function knownStems(state: ProjectedState): Set<string> {
-  const stems = new Set<string>();
-  for (const build of state.pdfBuilds.values()) {
-    if (isRenderedBuildType(build.buildType)) {
-      stems.add(renderStemForRoot(state, build.projectRootTex ?? build.rootTex));
+/** Abandon an uncommitted move or tidying; the caller holds the publish lock. */
+export function cancelRenderJournalLocked(absRoot: string): { removedPaths: string[] } {
+  const journal = readJournal(absRoot);
+  if (!journal) return { removedPaths: [] };
+  if (journal.phase === 'committed' || relocationRecorded(absRoot, journal.moveId)) {
+    throw new Error('This render folder move is already committed and will finish on its own.');
+  }
+  const removedPaths: string[] = [];
+  for (const file of journal.files) {
+    if (file.to === file.from) continue;
+    const target = fromProjectRel(absRoot, file.to);
+    const temp = `${target}.ptx-tmp-${journal.moveId}`;
+    if (fs.existsSync(temp)) fs.rmSync(temp, { force: true });
+    if (fs.existsSync(target) && hashFile(target) === file.sha256) {
+      fs.rmSync(target, { force: true });
+      removedPaths.push(file.to);
+    }
+    if (journal.kind === 'move') {
+      pruneEmptyDirs(absRoot, path.posix.dirname(file.to), journal.toRenderDir);
     }
   }
-  return stems;
+  fs.rmSync(journalPath(absRoot), { force: true });
+  return { removedPaths: removedPaths.sort() };
 }
 
-/** Per stream, the newest build the top-level copy shows (a Redline against a version has its own). */
-function latestRecordedBuilds(state: ProjectedState): PdfBuildRecord[] {
-  const latest = new Map<string, PdfBuildRecord>();
+/**
+ * Per document and build type, the newest recorded build its current copy shows: never a rebuilt
+ * older version or a Redline against an earlier version while the stream has another build.
+ */
+export function latestRecordedBuilds(state: ProjectedState): PdfBuildRecord[] {
+  const byStream = new Map<string, PdfBuildRecord[]>();
   for (const build of state.pdfBuilds.values()) {
-    if (
-      !isRenderedBuildType(build.buildType) ||
-      build.artifactLifecycle !== 'retained' ||
-      build.against
-    ) {
-      continue;
-    }
-    const current = latest.get(build.streamKey);
-    if (
-      !current ||
-      build.publishedAt.localeCompare(current.publishedAt) > 0 ||
-      (build.publishedAt === current.publishedAt &&
-        build.buildId.localeCompare(current.buildId) > 0)
-    ) {
-      latest.set(build.streamKey, build);
-    }
+    if (build.artifactLifecycle !== 'retained' || build.against) continue;
+    const list = byStream.get(build.streamKey) ?? [];
+    list.push(build);
+    byStream.set(build.streamKey, list);
   }
-  return [...latest.values()];
+  return [...byStream.values()]
+    .map((builds) =>
+      newestStreamBuild(
+        builds.sort(
+          (a, b) =>
+            b.publishedAt.localeCompare(a.publishedAt) || b.buildId.localeCompare(a.buildId),
+        ),
+      ),
+    )
+    .filter((build): build is PdfBuildRecord => Boolean(build));
 }
 
 /** Every manuscript root with a recorded build, resolved from its newest record. */
-function recordedRoots(root: string, state: ProjectedState): RenderRootRef[] {
+export function recordedRoots(root: string, state: ProjectedState): RenderRootRef[] {
   const byRoot = new Map<string, PdfBuildRecord>();
   for (const build of state.pdfBuilds.values()) {
     const key = build.projectRootTex ?? build.rootTex;
@@ -711,7 +699,15 @@ function projectRootTexOf(root: string, ref: RenderRootRef): string {
   return toPosix(path.relative(root, path.resolve(ref.compileRoot, ref.rootTex)));
 }
 
-function redlineIsCurrent(root: string, state: ProjectedState, ref: RenderRootRef): boolean {
+/**
+ * Whether a document's Proposed and Redline copies are current: some pending suggestion changes
+ * its files. Both copies show those suggestions, so both go when none is left.
+ */
+export function suggestionsPendingFor(
+  root: string,
+  state: ProjectedState,
+  ref: RenderRootRef,
+): boolean {
   return hasPendingRedlineChanges(root, {
     compileRoot: ref.compileRoot,
     rootTex: ref.rootTex,
@@ -719,7 +715,8 @@ function redlineIsCurrent(root: string, state: ProjectedState, ref: RenderRootRe
   });
 }
 
-function staleRedlineCopyPaths(
+/** Current-name Proposed and Redline copies in the render folder of documents with nothing pending. */
+export function staleRenderedCopyPaths(
   root: string,
   state: ProjectedState,
   renderDir: string,
@@ -727,33 +724,44 @@ function staleRedlineCopyPaths(
 ): string[] {
   const stale = new Set<string>();
   for (const ref of roots) {
-    const rel = latestRenderedCopyRelPath(
-      renderDir,
-      renderStemForRoot(state, projectRootTexOf(root, ref)),
-      'redline',
-    )!;
-    if (fs.existsSync(fromProjectRel(root, rel)) && !redlineIsCurrent(root, state, ref)) {
-      stale.add(rel);
+    const stem = renderStemForRoot(state, projectRootTexOf(root, ref));
+    const copies = (['proposed', 'redline'] as const)
+      .map((type) => latestRenderedCopyRelPath(renderDir, stem, type))
+      .filter((rel) => fs.existsSync(fromProjectRel(root, rel)));
+    if (copies.length > 0 && !suggestionsPendingFor(root, state, ref)) {
+      for (const rel of copies) stale.add(rel);
     }
   }
   return [...stale].sort();
 }
 
 /**
- * "Only show what's current": remove top-level Redline copies once no pending changes remain.
- * A copy identical to a recorded build is deleted (the archive keeps it); any other copy (e.g. a
- * Redline compile with LaTeX errors, never recorded) is filed into `archive/` as a legacy file.
- * Caller holds the publish lock.
+ * Where tidying sets aside a file PalimTeX wrote that no record keeps (a PDF or its SyncTeX):
+ * `palimtex/build/legacy/<day>/<name>`, numbered when another file has the name.
  */
-function pruneStaleRedlineCopiesLocked(
+export function legacyFileTarget(
   root: string,
-  roots?: RenderRootRef[],
-): { removed: string[]; filed: string[] } {
-  const state = projectState(readEvents(root).events);
-  const renderDir = normalizeRenderDir(root, projectRenderDir(root));
-  const removed: string[] = [];
-  const filed: string[] = [];
-  const recordedHashes = new Set(
+  rel: string,
+  day: string,
+  taken: Set<string>,
+  hash: string,
+): string {
+  const name = path.posix.basename(rel);
+  const ext = name.endsWith('.synctex.gz') ? '.synctex.gz' : path.posix.extname(name);
+  const base = name.slice(0, name.length - ext.length);
+  for (let n = 1; ; n += 1) {
+    const candidate = `${LEGACY_FILES_DIR}/${day}/${base}${n === 1 ? '' : `-${n}`}${ext}`;
+    if (taken.has(candidate)) continue;
+    const absCandidate = fromProjectRel(root, candidate);
+    if (fs.existsSync(absCandidate) && hashFile(absCandidate) !== hash) continue;
+    taken.add(candidate);
+    return candidate;
+  }
+}
+
+/** SHA-256 of every recorded build's PDF that is still on disk (a copy of one may be removed). */
+export function recordedPdfHashes(root: string, state: ProjectedState): Set<string> {
+  return new Set(
     [...state.pdfBuilds.values()]
       .filter(
         (build) =>
@@ -763,7 +771,24 @@ function pruneStaleRedlineCopiesLocked(
       )
       .map((build) => build.pdfSha256),
   );
-  for (const rel of staleRedlineCopyPaths(
+}
+
+/**
+ * "Only show what's current": remove a document's Proposed and Redline copies once no pending
+ * suggestion changes its files. A copy identical to a recorded build is deleted (the record keeps
+ * it); any other copy (e.g. a build with LaTeX errors, never recorded) is set aside in
+ * `palimtex/build/legacy/<day>/`. Caller holds the publish lock.
+ */
+function pruneStaleRenderedCopiesLocked(
+  root: string,
+  roots?: RenderRootRef[],
+): { removed: string[]; filed: string[] } {
+  const state = projectState(readEvents(root).events);
+  const renderDir = normalizeRenderDir(root, projectRenderDir(root));
+  const removed: string[] = [];
+  const filed: string[] = [];
+  const recordedHashes = recordedPdfHashes(root, state);
+  for (const rel of staleRenderedCopyPaths(
     root,
     state,
     renderDir,
@@ -776,333 +801,36 @@ function pruneStaleRedlineCopiesLocked(
       removed.push(rel);
       continue;
     }
-    const { date, time } = localRenderStamp(fs.statSync(abs).mtime.toISOString());
-    const base = path.posix.basename(rel, '.pdf');
-    const target = allocateTarget(
-      root,
-      `${renderDir}/archive/${date}`,
-      `${base}_${time}`,
-      new Set(),
-      hash,
-    );
+    const { date } = localRenderStamp(fs.statSync(abs).mtime.toISOString());
+    const target = legacyFileTarget(root, rel, date, new Set(), hash);
     const targetAbs = fromProjectRel(root, target);
-    fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
-    if (fs.existsSync(targetAbs)) {
-      fs.rmSync(abs, { force: true }); // identical content is already filed
-    } else {
+    if (!fs.existsSync(targetAbs)) {
       copyVerified(
         root,
         { from: rel, to: target, sha256: hash, size: fs.statSync(abs).size },
         randomUUID(),
       );
-      fs.rmSync(abs, { force: true });
     }
+    fs.rmSync(abs, { force: true }); // identical content is already set aside
     filed.push(target);
   }
   return { removed, filed };
 }
 
-export function pruneStaleRedlineCopies(
+/**
+ * Remove the Proposed and Redline copies of documents with no pending suggestion left (all
+ * decided, or made the Original); `roots` limits it to some documents.
+ */
+export function pruneStaleRenderedCopies(
   root: string,
   options: { roots?: RenderRootRef[] } = {},
 ): { removed: string[]; filed: string[] } {
   const absRoot = path.resolve(root);
   return withEventLock(
     absRoot,
-    () => pruneStaleRedlineCopiesLocked(absRoot, options.roots),
+    () => pruneStaleRenderedCopiesLocked(absRoot, options.roots),
     BUILD_PUBLISH_LOCK,
   );
 }
 
-/**
- * Plan the one-time setup or a later Organize of the render folder: relocate recorded Original and
- * Redline PDFs into `archive/`, file loose timestamped PDFs as legacy files, move stray SyncTeX
- * into `palimtex/build/legacy/`, drop stale pre-archive scratch folders, and restore missing
- * latest copies.
- */
-export function planRenderFolderOrganize(
-  root: string,
-  options: { renderDir?: string; legacyDirs?: string[] } = {},
-): RenderOrganizePlan {
-  const absRoot = path.resolve(root);
-  const configured = readConfig(absRoot).renderDir;
-  const renderDir = normalizeRenderDir(
-    absRoot,
-    options.renderDir ?? configured ?? DEFAULT_RENDER_DIR,
-  );
-  if (configured && normalizeRenderDir(absRoot, configured) !== renderDir) {
-    throw new Error(`Organize works on the current render folder; move to ${renderDir} instead.`);
-  }
-  const state = projectState(readEvents(absRoot).events);
-  const taken = new Set<string>();
-  const files: RenderMoveFile[] = [];
-  let relocatedBuildCount = 0;
-  let legacyPdfCount = 0;
-  let duplicatePdfCount = 0;
-  /** Where each recorded Original/Redline PDF will live after this plan, by content hash. */
-  const recordedByHash = new Map<string, string>();
-
-  for (const build of state.pdfBuilds.values()) {
-    const pdfRelPath = build.artifacts.pdfRelPath;
-    if (
-      !isRenderedBuildType(build.buildType) ||
-      build.artifactLifecycle !== 'retained' ||
-      !pdfRelPath ||
-      !fs.existsSync(fromProjectRel(absRoot, pdfRelPath))
-    ) {
-      continue;
-    }
-    if (isInside(`${renderDir}/archive`, pdfRelPath)) {
-      recordedByHash.set(build.pdfSha256, pdfRelPath);
-      continue;
-    }
-    const { date, time } = localRenderStamp(build.publishedAt);
-    const stem = renderStemForRoot(state, build.projectRootTex ?? build.rootTex);
-    const suffix = build.buildType === 'redline' ? '_redline' : '';
-    const hash = hashFile(fromProjectRel(absRoot, pdfRelPath));
-    const to = allocateTarget(
-      absRoot,
-      `${renderDir}/archive/${date}`,
-      `${stem}${suffix}_${time}`,
-      taken,
-      hash,
-    );
-    files.push(describeFile(absRoot, pdfRelPath, to, build.buildId));
-    recordedByHash.set(hash, to);
-    relocatedBuildCount += 1;
-  }
-
-  const stems = knownStems(state);
-  const legacyDirs = [renderDir];
-  for (const dir of options.legacyDirs ?? []) {
-    try {
-      const normalized = normalizeRenderDir(absRoot, dir);
-      if (!legacyDirs.includes(normalized)) legacyDirs.push(normalized);
-    } catch {
-      // Folders outside the project (or reserved) are never modified.
-    }
-  }
-  for (const dir of legacyDirs) {
-    const absDir = fromProjectRel(absRoot, dir);
-    if (!fs.existsSync(absDir)) continue;
-    const names = fs
-      .readdirSync(absDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => entry.name);
-    const pairedSynctex = new Set<string>();
-    for (const name of names) {
-      const match = LEGACY_TIMESTAMPED_PDF.exec(name);
-      if (!match) continue;
-      const [, stem, redline, year, month, day, time] = match;
-      const date = `${year}-${month}-${day}`;
-      const base = `${stem}${redline ?? ''}_${time}`;
-      const from = `${dir}/${name}`;
-      const hash = hashFile(fromProjectRel(absRoot, from));
-      const recordedTarget = recordedByHash.get(hash);
-      const to =
-        recordedTarget ??
-        allocateTarget(absRoot, `${renderDir}/archive/${date}`, base, taken, hash);
-      files.push(describeFile(absRoot, from, to));
-      if (recordedTarget) duplicatePdfCount += 1;
-      else legacyPdfCount += 1;
-      const synctexName = name.replace(/\.pdf$/, '.synctex.gz');
-      if (names.includes(synctexName)) {
-        pairedSynctex.add(synctexName);
-        const legacyName = path.posix.basename(to).replace(/\.pdf$/, '.synctex.gz');
-        files.push(
-          describeFile(
-            absRoot,
-            `${dir}/${synctexName}`,
-            `palimtex/build/legacy/${date}/${legacyName}`,
-          ),
-        );
-      }
-    }
-    for (const name of names) {
-      if (name.endsWith('.synctex.gz') && !pairedSynctex.has(name)) {
-        files.push(describeFile(absRoot, `${dir}/${name}`, `palimtex/build/legacy/${name}`));
-      }
-    }
-    if (dir !== renderDir) {
-      for (const stem of stems) {
-        for (const name of [`${stem}.pdf`, `${stem}_redline.pdf`]) {
-          if (
-            !names.includes(name) ||
-            fs.existsSync(fromProjectRel(absRoot, `${renderDir}/${name}`))
-          ) {
-            continue;
-          }
-          files.push(describeFile(absRoot, `${dir}/${name}`, `${renderDir}/${name}`));
-        }
-      }
-    }
-  }
-  // Drop moves whose identical content is already in place (nothing left to do for them).
-  const pendingFiles = files.filter((file) => file.from !== file.to);
-
-  const buildDir = path.join(absRoot, 'palimtex', 'build');
-  const staleDirs = fs.existsSync(buildDir)
-    ? fs
-        .readdirSync(buildDir, { withFileTypes: true })
-        .filter(
-          (entry) =>
-            entry.isDirectory() &&
-            (STALE_BUILD_DIRS.includes(entry.name) || entry.name.startsWith('shadow-')),
-        )
-        .map((entry) => `palimtex/build/${entry.name}`)
-        .sort()
-    : [];
-
-  const missingLatestCopies: string[] = [];
-  for (const build of latestRecordedBuilds(state)) {
-    if (
-      build.buildType === 'redline' &&
-      !redlineIsCurrent(absRoot, state, {
-        compileRoot: path.resolve(absRoot, build.compileRootRelPath ?? '.'),
-        rootTex: build.rootTex,
-      })
-    ) {
-      continue;
-    }
-    const rel = latestRenderedCopyRelPath(
-      renderDir,
-      renderStemForRoot(state, build.projectRootTex ?? build.rootTex),
-      build.buildType,
-    );
-    if (rel && !fs.existsSync(fromProjectRel(absRoot, rel))) missingLatestCopies.push(rel);
-  }
-  missingLatestCopies.sort();
-  const staleRedlineCopies = staleRedlineCopyPaths(
-    absRoot,
-    state,
-    renderDir,
-    recordedRoots(absRoot, state),
-  );
-
-  const needsSetup = !configured;
-  return {
-    renderDir,
-    needsSetup,
-    isOrganized:
-      !needsSetup &&
-      pendingFiles.length === 0 &&
-      staleDirs.length === 0 &&
-      missingLatestCopies.length === 0 &&
-      staleRedlineCopies.length === 0,
-    legacyPdfCount,
-    duplicatePdfCount,
-    relocatedBuildCount,
-    files: pendingFiles,
-    staleDirs,
-    missingLatestCopies,
-    staleRedlineCopies,
-    bytes: pendingFiles.reduce((sum, file) => sum + file.size, 0),
-  };
-}
-
-function restoreLatestCopies(root: string): string[] {
-  const state = projectState(readEvents(root).events);
-  const renderDir = normalizeRenderDir(root, projectRenderDir(root));
-  const restored: string[] = [];
-  for (const build of latestRecordedBuilds(state)) {
-    if (
-      build.buildType === 'redline' &&
-      !redlineIsCurrent(root, state, {
-        compileRoot: path.resolve(root, build.compileRootRelPath ?? '.'),
-        rootTex: build.rootTex,
-      })
-    ) {
-      continue;
-    }
-    const rel = latestRenderedCopyRelPath(
-      renderDir,
-      renderStemForRoot(state, build.projectRootTex ?? build.rootTex),
-      build.buildType,
-    );
-    const source = build.artifacts.pdfRelPath
-      ? fromProjectRel(root, build.artifacts.pdfRelPath)
-      : undefined;
-    if (!rel || !source || fs.existsSync(fromProjectRel(root, rel)) || !fs.existsSync(source)) {
-      continue;
-    }
-    if (hashFile(source) !== build.pdfSha256) continue;
-    writeFileAtomicSync(fromProjectRel(root, rel), fs.readFileSync(source));
-    restored.push(rel);
-  }
-  return restored.sort();
-}
-
-/**
- * One-time setup (when `renderDir` is absent) or Organize of the current render folder. Runs
- * through the same journaled copy → verify → commit → delete protocol as a folder move; an
- * interrupted run is continued by calling this again.
- */
-export function organizeRenderFolder(
-  root: string,
-  actor: EventActor,
-  options: { renderDir?: string; legacyDirs?: string[]; hooks?: RenderMoveHooks } = {},
-): RenderMoveResult {
-  const absRoot = path.resolve(root);
-  return withEventLock(
-    absRoot,
-    () => {
-      finishCommittedRenderMoveLocked(absRoot, actor);
-      const pending = readJournal(absRoot);
-      if (pending && pending.kind !== 'organize') {
-        throw new Error(
-          `A render folder move to ${pending.toRenderDir} is still pending; continue or cancel it first.`,
-        );
-      }
-      const plan = planRenderFolderOrganize(absRoot, {
-        ...((options.renderDir ?? pending?.toRenderDir)
-          ? { renderDir: options.renderDir ?? pending!.toRenderDir }
-          : {}),
-        ...(options.legacyDirs ? { legacyDirs: options.legacyDirs } : {}),
-      });
-      let result: RenderMoveResult = {
-        kind: 'organize',
-        toRenderDir: plan.renderDir,
-        copiedFiles: 0,
-        skippedFiles: 0,
-        bytes: 0,
-        relocatedBuildIds: [],
-        keptChangedSources: [],
-        removedStaleDirs: [],
-        restoredLatestCopies: [],
-      };
-      if (plan.needsSetup || plan.files.length > 0 || plan.staleDirs.length > 0) {
-        // Journaled moves only; Redline pruning and latest copies are handled after.
-        const legacyRoots = (options.legacyDirs ?? [])
-          .map((dir) => {
-            try {
-              return normalizeRenderDir(absRoot, dir);
-            } catch {
-              return undefined;
-            }
-          })
-          .filter((dir): dir is string => Boolean(dir) && dir !== plan.renderDir);
-        const journal: RenderMoveJournal = {
-          schemaVersion: JOURNAL_SCHEMA_VERSION,
-          moveId: pending?.moveId ?? randomUUID(),
-          kind: 'organize',
-          ...(readConfig(absRoot).renderDir
-            ? { fromRenderDir: readConfig(absRoot).renderDir }
-            : {}),
-          toRenderDir: plan.renderDir,
-          setsRenderDir: plan.needsSetup,
-          phase: 'copying',
-          files: plan.files,
-          staleDirs: plan.staleDirs,
-          pruneRoots: legacyRoots,
-        };
-        writeJournal(absRoot, journal);
-        result = executeJournal(absRoot, actor, journal, options.hooks);
-      }
-      result.restoredLatestCopies = restoreLatestCopies(absRoot);
-      const pruned = pruneStaleRedlineCopiesLocked(absRoot);
-      result.removedStaleRedlineCopies = [...pruned.removed, ...pruned.filed];
-      return result;
-    },
-    BUILD_PUBLISH_LOCK,
-  );
-}
+export { pruneStaleRenderedCopiesLocked };

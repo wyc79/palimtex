@@ -1725,7 +1725,7 @@ describe('PalimTeX: Export Submission Copy…', () => {
     unresolvedFigures: [],
     proof: {
       status: 'same',
-      original: { pdf: path.join(root, 'palimtex', 'rendered', 'supplement.pdf') },
+      original: { pdf: path.join(root, 'rendered_pdfs', 'supplement.pdf') },
       compile: { exitCode: 0, durationMs: 900 },
       pages: { original: 1, copy: 1 },
       extractor: 'pdftotext',

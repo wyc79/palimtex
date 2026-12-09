@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_RENDER_DIR,
   type EventActor,
@@ -15,24 +15,42 @@ import {
   getPendingRenderFolderMove,
   initProject,
   listPdfBuildSummaries,
+  applyProjectLayout,
   moveRenderFolder,
-  organizeRenderFolder,
-  planRenderFolderOrganize,
+  planProjectLayout,
+  projectRenderDir,
   publishPdfBuild,
   readCurrentState,
   recoverPdfPublications,
   recoverRenderFolderMove,
+  renderPdf,
   resolveRenderDir,
   sha256,
   transact,
   updatePdfArchiveSettings,
 } from '@palimtex/core';
 
+/** Files whose writes fail as on a full disk, so a publication stops part way. */
+const failingWrites = vi.hoisted(() => [] as RegExp[]);
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const writeFileSync = ((file: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+    if (failingWrites.some((pattern) => pattern.test(String(file)))) {
+      throw Object.assign(new Error(`ENOSPC: no space left on device, write '${String(file)}'`), {
+        code: 'ENOSPC',
+      });
+    }
+    return (actual.writeFileSync as (...args: unknown[]) => void)(file, ...rest);
+  }) as typeof actual.writeFileSync;
+  return { ...actual, writeFileSync, default: { ...actual, writeFileSync } };
+});
+
 const ACTOR: EventActor = { kind: 'system', name: 'render-test' };
 const tempDirs: string[] = [];
 let counter = 0;
 
 afterEach(() => {
+  failingWrites.length = 0;
   while (tempDirs.length > 0) {
     fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -88,6 +106,40 @@ function publish(root: string, buildType: PdfBuildType, publishedAt: string): Pd
   });
 }
 
+/**
+ * A build as versions before 2026-12-08 kept it: its PDF in the render folder's
+ * `archive/<local day>/<doc>[_redline]_<time>.pdf`, the record pointing there.
+ */
+function publishOlderShape(
+  root: string,
+  buildType: PdfBuildType,
+  publishedAt: string,
+  renderDir = 'palimtex/rendered',
+): PdfBuildRecord {
+  const build = publish(root, buildType, publishedAt);
+  const { date, time } = local(publishedAt);
+  let rel = `${renderDir}/archive/${date}/main${buildType === 'redline' ? '_redline' : ''}_${time}.pdf`;
+  for (let n = 2; fs.existsSync(abs(root, rel)); n += 1)
+    rel = rel.replace(/(-\d+)?\.pdf$/, `-${n}.pdf`);
+  fs.mkdirSync(path.dirname(abs(root, rel)), { recursive: true });
+  fs.renameSync(abs(root, build.artifacts.pdfRelPath!), abs(root, rel));
+  transact(root, ACTOR, () => [
+    {
+      type: 'pdf.artifacts_relocated',
+      payload: {
+        moveId: `older-shape-${build.buildId}`,
+        toRenderDir: renderDir,
+        builds: [{ buildId: build.buildId, pdfRelPath: rel }],
+      },
+    },
+  ]);
+  return { ...build, artifacts: { ...build.artifacts, pdfRelPath: rel } };
+}
+
+function archived(build: PdfBuildRecord): string {
+  return `${path.posix.dirname(build.artifacts.manifestRelPath)}/manuscript.pdf`;
+}
+
 function abs(root: string, relPath: string): string {
   return path.join(root, ...relPath.split('/'));
 }
@@ -121,73 +173,67 @@ function crashAt(target: RenderMoveStep, index = 0) {
 }
 
 describe('render folder configuration and publication layout', () => {
-  it('defaults new projects to palimtex/rendered and rejects folders outside the project', () => {
+  it('defaults new projects to rendered_pdfs and rejects folders outside the project', () => {
     const root = makeProject();
-    expect(DEFAULT_RENDER_DIR).toBe('palimtex/rendered');
-    expect(config(root).renderDir).toBe('palimtex/rendered');
-    expect(resolveRenderDir(root, 'palimtex/rendered')).toBe(
-      path.join(root, 'palimtex', 'rendered'),
-    );
+    expect(DEFAULT_RENDER_DIR).toBe('rendered_pdfs');
+    expect(config(root).renderDir).toBe('rendered_pdfs');
+    expect(resolveRenderDir(root, 'rendered_pdfs')).toBe(path.join(root, 'rendered_pdfs'));
     expect(() => resolveRenderDir(root, '../elsewhere')).toThrow(/inside the project/i);
     expect(() => resolveRenderDir(root, path.join(os.tmpdir(), 'x'))).toThrow(/project-relative/i);
     expect(() => resolveRenderDir(root, 'palimtex/build/pdfs')).toThrow(/reserved/i);
     expect(() => resolveRenderDir(root, '.')).toThrow(/project root/i);
   });
 
-  it('records Original and Redline PDFs under archive/<local date>, keeping Proposed internal', () => {
+  it('records every build, PDF and SyncTeX together, in palimtex/build/archive/<local date>/<build>/', () => {
     const root = makeProject();
     const at = '2026-11-30T18:36:46.000Z';
-    const { date, time } = local(at);
-    const canonical1 = publish(root, 'canonical', at);
-    const canonical2 = publish(root, 'canonical', at);
-    const redline = publish(root, 'redline', at);
-    const proposed = publish(root, 'proposed', at);
-
-    expect(canonical1.artifacts.pdfRelPath).toBe(
-      `palimtex/rendered/archive/${date}/main_${time}.pdf`,
-    );
-    expect(canonical2.artifacts.pdfRelPath).toBe(
-      `palimtex/rendered/archive/${date}/main_${time}-2.pdf`,
-    );
-    expect(redline.artifacts.pdfRelPath).toBe(
-      `palimtex/rendered/archive/${date}/main_redline_${time}.pdf`,
-    );
-    // The build archive is filed on the local day too (KF D19).
-    expect(proposed.artifacts.pdfRelPath).toBe(
-      `palimtex/build/archive/${date}/${proposed.buildId}/manuscript.pdf`,
-    );
-    for (const build of [canonical1, canonical2, redline]) {
+    const { date } = local(at);
+    const builds = [
+      publish(root, 'canonical', at),
+      publish(root, 'canonical', at),
+      publish(root, 'redline', at),
+      publish(root, 'proposed', at),
+    ];
+    for (const build of builds) {
+      // The build archive is filed on the local day (KF D19).
+      expect(build.artifacts.pdfRelPath).toBe(
+        `palimtex/build/archive/${date}/${build.buildId}/manuscript.pdf`,
+      );
       const archiveDir = path.dirname(abs(root, build.artifacts.manifestRelPath));
-      expect(fs.readdirSync(archiveDir).sort()).toEqual(['manifest.json', 'manuscript.synctex.gz']);
+      expect(fs.readdirSync(archiveDir).sort()).toEqual([
+        'manifest.json',
+        'manuscript.pdf',
+        'manuscript.synctex.gz',
+      ]);
       expect(sha256(fs.readFileSync(abs(root, build.artifacts.pdfRelPath!)))).toBe(build.pdfSha256);
       expect(getPdfBuildStatus(root, build.buildId).artifactAvailability).toBe('available');
     }
-    expect(listFiles(path.join(root, 'palimtex', 'rendered'))).toEqual([
-      `archive/${date}/main_${time}-2.pdf`,
-      `archive/${date}/main_${time}.pdf`,
-      `archive/${date}/main_redline_${time}.pdf`,
-    ]);
+    // Recording a build writes no dated copy into the render folder (records stay in palimtex/).
+    expect(listFiles(path.join(root, 'rendered_pdfs'))).toEqual([]);
+    expect(fs.existsSync(path.join(root, 'palimtex', 'rendered'))).toBe(false);
   });
 
-  it('publishes into a configured render folder and treats missing renderDir as the default', () => {
+  it('keeps records in palimtex/build whatever the render folder; a missing renderDir is the default', () => {
     const custom = makeProject((c) => {
       c.renderDir = 'out/pdfs';
     });
     const at = '2026-11-29T09:00:00.000Z';
-    expect(publish(custom, 'canonical', at).artifacts.pdfRelPath).toBe(
-      `out/pdfs/archive/${local(at).date}/main_${local(at).time}.pdf`,
+    expect(publish(custom, 'canonical', at).artifacts.pdfRelPath).toMatch(
+      /^palimtex\/build\/archive\//,
     );
+    expect(fs.existsSync(path.join(custom, 'out', 'pdfs', 'archive'))).toBe(false);
 
-    const legacy = makeProject((c) => {
+    const older = makeProject((c) => {
       delete c.renderDir;
     });
-    expect(publish(legacy, 'canonical', at).artifacts.pdfRelPath).toMatch(
-      /^palimtex\/rendered\/archive\//,
+    expect(publish(older, 'canonical', at).artifacts.pdfRelPath).toMatch(
+      /^palimtex\/build\/archive\//,
     );
-    expect(config(legacy).renderDir).toBeUndefined();
+    expect(projectRenderDir(older)).toBe('rendered_pdfs');
+    expect(config(older).renderDir).toBeUndefined();
   });
 
-  it('removes interrupted publication temp PDFs but never legacy PDFs during recovery', () => {
+  it('removes interrupted publication temp PDFs of older versions but never their PDFs during recovery', () => {
     const root = makeProject();
     const dateDir = path.join(root, 'palimtex', 'rendered', 'archive', '2026-11-30');
     fs.mkdirSync(dateDir, { recursive: true });
@@ -199,12 +245,44 @@ describe('render folder configuration and publication layout', () => {
     );
     expect(fs.readdirSync(dateDir)).toEqual(['main_080902.pdf']);
   });
+
+  it('leaves no empty day folder after a publication is aborted (KF D44, found while replaying)', () => {
+    const root = makeProject();
+    // The SyncTeX file cannot be written into the build's temporary folder (a full disk): the
+    // publication stops after its day folder was made.
+    failingWrites.push(/\.tmp-[^/\\]*[/\\]manuscript\.synctex\.gz$/);
+    expect(() => publish(root, 'canonical', '2026-12-01T23:30:00.000Z')).toThrow(/ENOSPC/);
+    failingWrites.length = 0;
+    const archiveRoot = path.join(root, 'palimtex', 'build', 'archive');
+    expect(fs.existsSync(archiveRoot) ? fs.readdirSync(archiveRoot) : []).toEqual([]);
+    // The next build is published as usual.
+    expect(publish(root, 'canonical', '2026-12-02T09:00:00.000Z').buildId).toBeTruthy();
+  });
+});
+
+describe('the render folder in builds', () => {
+  it('is left out of every build without being named as a skipped folder', () => {
+    const root = makeProject();
+    const first = renderPdf(root, { mode: 'canonical' });
+    expect(first.ok, first.logTail).toBe(true);
+    expect(fs.readdirSync(path.join(root, 'rendered_pdfs'))).toEqual(['main.pdf']);
+    // The second build finds rendered_pdfs/ in its compile folder: its own output, not a folder
+    // the person would need to hear about.
+    const second = renderPdf(root, { mode: 'canonical' });
+    expect(second.ok, second.logTail).toBe(true);
+    expect(second.skippedDirs).toBeUndefined();
+    // An older output folder of another name is still left out and named.
+    fs.mkdirSync(path.join(root, 'rendered_main'));
+    fs.writeFileSync(path.join(root, 'rendered_main', 'main.pdf'), '%PDF-1.4\n%%EOF\n');
+    expect(renderPdf(root, { mode: 'canonical' }).skippedDirs).toEqual(['rendered_main']);
+  }, 120000);
 });
 
 describe('moving the render folder (copy, verify, commit, delete)', () => {
   function seed(root: string) {
-    const original = publish(root, 'canonical', '2026-11-28T09:00:00.000Z');
-    const redline = publish(root, 'redline', '2026-11-29T09:00:00.000Z');
+    // An older project: render folder inside palimtex/, Original and Redline PDFs kept in it.
+    const original = publishOlderShape(root, 'canonical', '2026-11-28T09:00:00.000Z');
+    const redline = publishOlderShape(root, 'redline', '2026-11-29T09:00:00.000Z');
     const proposed = publish(root, 'proposed', '2026-11-29T10:00:00.000Z');
     const renderRoot = path.join(root, 'palimtex', 'rendered');
     fs.writeFileSync(path.join(renderRoot, 'main.pdf'), '%PDF-1.4\nlatest\n%%EOF\n');
@@ -216,6 +294,12 @@ describe('moving the render folder (copy, verify, commit, delete)', () => {
       ]),
     );
     return { original, redline, proposed, renderRoot, before };
+  }
+
+  function olderProject(): string {
+    return makeProject((c) => {
+      c.renderDir = 'palimtex/rendered';
+    });
   }
 
   function expectMoved(root: string, before: Map<string, string>, toRel: string) {
@@ -230,7 +314,7 @@ describe('moving the render folder (copy, verify, commit, delete)', () => {
   }
 
   it('moves every file, relocates recorded builds, and keeps Proposed builds in place', () => {
-    const root = makeProject();
+    const root = olderProject();
     const { original, redline, proposed, before } = seed(root);
 
     const result = moveRenderFolder(root, ACTOR, 'rendered');
@@ -247,7 +331,7 @@ describe('moving the render folder (copy, verify, commit, delete)', () => {
   });
 
   it('keeps the old folder authoritative after a stop while copying, then Continue finishes', () => {
-    const root = makeProject();
+    const root = olderProject();
     const { original, before } = seed(root);
 
     expect(() => moveRenderFolder(root, ACTOR, 'rendered', { hooks: crashAt('copied') })).toThrow(
@@ -262,12 +346,11 @@ describe('moving the render folder (copy, verify, commit, delete)', () => {
     const renderRoot = path.join(root, 'palimtex', 'rendered');
     expect(listFiles(renderRoot)).toEqual([...before.keys()].sort());
 
-    // New builds keep landing in the old folder while the move is pending.
+    // New builds are recorded in palimtex/build while the move is pending.
     const during = publish(root, 'canonical', '2026-11-30T09:00:00.000Z');
-    expect(during.artifacts.pdfRelPath).toMatch(/^palimtex\/rendered\/archive\//);
-    before.set(during.artifacts.pdfRelPath!.slice('palimtex/rendered/'.length), during.pdfSha256);
+    expect(during.artifacts.pdfRelPath).toBe(archived(during));
 
-    // Choosing the same target again continues: skips verified copies and includes new files.
+    // Choosing the same target again continues: skips verified copies.
     const continued = moveRenderFolder(root, ACTOR, 'rendered');
     expect(continued.skippedFiles).toBeGreaterThan(0);
     expectMoved(root, before, 'rendered');
@@ -275,7 +358,7 @@ describe('moving the render folder (copy, verify, commit, delete)', () => {
   });
 
   it('cancels an interrupted move by deleting only verified copies', () => {
-    const root = makeProject();
+    const root = olderProject();
     const { before, renderRoot } = seed(root);
     expect(() =>
       moveRenderFolder(root, ACTOR, 'rendered', { hooks: crashAt('copied', 1) }),
@@ -292,7 +375,7 @@ describe('moving the render folder (copy, verify, commit, delete)', () => {
   });
 
   it('finishes automatically after a stop between the history entry and the config write', () => {
-    const root = makeProject();
+    const root = olderProject();
     const { before } = seed(root);
     expect(() =>
       moveRenderFolder(root, ACTOR, 'rendered', { hooks: crashAt('event_appended') }),
@@ -303,7 +386,7 @@ describe('moving the render folder (copy, verify, commit, delete)', () => {
   });
 
   it('finishes deleting sources after a stop during the delete phase, on the next publish', () => {
-    const root = makeProject();
+    const root = olderProject();
     const { before } = seed(root);
     expect(() =>
       moveRenderFolder(root, ACTOR, 'rendered', { hooks: crashAt('deleted', 1) }),
@@ -311,13 +394,12 @@ describe('moving the render folder (copy, verify, commit, delete)', () => {
     expect(getPendingRenderFolderMove(root)).toMatchObject({ phase: 'committed' });
 
     const next = publish(root, 'canonical', '2026-11-30T12:00:00.000Z');
-    expect(next.artifacts.pdfRelPath).toMatch(/^rendered\/archive\//);
-    before.set(next.artifacts.pdfRelPath!.slice('rendered/'.length), next.pdfSha256);
+    expect(next.artifacts.pdfRelPath).toBe(archived(next));
     expectMoved(root, before, 'rendered');
   });
 
   it('keeps a source file that changed after it was copied', () => {
-    const root = makeProject();
+    const root = olderProject();
     seed(root);
     const notes = path.join(root, 'palimtex', 'rendered', 'notes.txt');
     const result = moveRenderFolder(root, ACTOR, 'rendered', {
@@ -332,14 +414,15 @@ describe('moving the render folder (copy, verify, commit, delete)', () => {
     expect(fs.readFileSync(path.join(root, 'rendered', 'notes.txt'), 'utf8')).toBe('user file\n');
   });
 
-  it('refuses unsafe targets and conflicting files, but accepts identical leftovers', () => {
-    const root = makeProject();
+  it('refuses unsafe targets, folders inside palimtex/ and conflicting files, but accepts identical leftovers', () => {
+    const root = olderProject();
     seed(root);
     expect(() => moveRenderFolder(root, ACTOR, 'palimtex/rendered')).toThrow(
       /already the render folder/i,
     );
     expect(() => moveRenderFolder(root, ACTOR, 'palimtex/rendered/inner')).toThrow(/inside/i);
     expect(() => moveRenderFolder(root, ACTOR, 'palimtex')).toThrow(/inside|contain/i);
+    expect(() => moveRenderFolder(root, ACTOR, 'palimtex/pdfs')).toThrow(/inside palimtex\//i);
     expect(() => moveRenderFolder(root, ACTOR, '../outside')).toThrow(/inside the project/i);
 
     fs.mkdirSync(path.join(root, 'rendered'), { recursive: true });
@@ -352,16 +435,15 @@ describe('moving the render folder (copy, verify, commit, delete)', () => {
   });
 });
 
-describe('one-time setup and Organize', () => {
-  function legacyProject() {
+describe('tidying a project into the one shape (layout check and apply)', () => {
+  function olderProject() {
     const root = makeProject((c) => {
       delete c.renderDir;
     });
-    // Recorded builds published before setup (default folder) and an old-layout build record.
-    const recorded = publish(root, 'canonical', '2026-11-30T18:36:46.000Z');
+    // Builds an older version recorded (Original in palimtex/rendered/archive) and a Proposed one.
+    const recorded = publishOlderShape(root, 'canonical', '2026-11-30T18:36:46.000Z');
     const proposed = publish(root, 'proposed', '2026-11-30T18:40:00.000Z');
     const renderRoot = path.join(root, 'palimtex', 'rendered');
-    fs.mkdirSync(renderRoot, { recursive: true });
     const loose = {
       'main_20261130-080902.pdf': '%PDF-1.4\nold one\n%%EOF\n',
       'main_20261130-080902.synctex.gz': 'sync one',
@@ -380,143 +462,249 @@ describe('one-time setup and Organize', () => {
     return { root, recorded, proposed, renderRoot };
   }
 
-  it('previews and performs setup: files legacy PDFs, moves SyncTeX, removes stale scratch', () => {
-    const { root, recorded, proposed, renderRoot } = legacyProject();
-    const plan = planRenderFolderOrganize(root, { renderDir: 'palimtex/rendered' });
-    expect(plan.needsSetup).toBe(true);
-    expect(plan.legacyPdfCount).toBe(2);
-    expect(plan.staleDirs.sort()).toEqual([
+  it('plans, then tidies: records move in, older PDFs set aside, SyncTeX goes, stale working folders removed', () => {
+    const { root, recorded, proposed, renderRoot } = olderProject();
+    const plan = planProjectLayout(root);
+    expect(plan.matches).toBe(false);
+    expect(plan.renderDir).toBe('rendered_pdfs');
+    const kinds = (kind: string) =>
+      plan.changes.filter((change) => change.kind === kind).map((change) => change.path);
+    expect(kinds('render-folder')).toEqual(['(none)']);
+    expect(kinds('record-moved')).toEqual([recorded.artifacts.pdfRelPath]);
+    expect(kinds('set-aside').sort()).toEqual(
+      [
+        'palimtex/rendered/main.pdf',
+        'palimtex/rendered/main.synctex.gz',
+        'palimtex/rendered/main_20261130-080902.pdf',
+        'palimtex/rendered/main_20261130-080902.synctex.gz',
+        'palimtex/rendered/main_redline_20261129-171502.pdf',
+      ].sort(),
+    );
+    expect(kinds('old-folder-removed')).toEqual([
       'palimtex/build/canonical',
       'palimtex/build/proposed',
       'palimtex/build/redline',
       'palimtex/build/shadow-canonical',
     ]);
+    expect(kinds('copy-written')).toEqual(['rendered_pdfs/main.pdf']);
+    expect(plan.keptFiles).toEqual(['palimtex/rendered/notes.txt']);
+    // Planning changes nothing.
+    expect(config(root).renderDir).toBeUndefined();
+    expect(fs.existsSync(path.join(renderRoot, 'main.pdf'))).toBe(true);
 
-    organizeRenderFolder(root, ACTOR, { renderDir: 'palimtex/rendered' });
+    applyProjectLayout(root, ACTOR);
 
-    const { date, time } = local(recorded.publishedAt);
-    expect(listFiles(renderRoot)).toEqual(
+    expect(config(root).renderDir).toBe('rendered_pdfs');
+    // Only the file PalimTeX did not write stays in the older folder.
+    expect(listFiles(renderRoot)).toEqual(['notes.txt']);
+    const mtimeDay = local(new Date().toISOString()).date;
+    expect(listFiles(path.join(root, 'palimtex', 'build', 'legacy'))).toEqual(
       [
-        'archive/2026-11-29/main_redline_171502.pdf',
-        'archive/2026-11-30/main_080902.pdf',
-        `archive/${date}/main_${time}.pdf`,
-        'main.pdf',
-        'notes.txt',
+        '2026-11-29/main_redline_20261129-171502.pdf',
+        '2026-11-30/main_20261130-080902.pdf',
+        '2026-11-30/main_20261130-080902.synctex.gz',
+        `${mtimeDay}/main.pdf`,
+        `${mtimeDay}/main.synctex.gz`,
       ].sort(),
     );
-    expect(listFiles(path.join(root, 'palimtex', 'build', 'legacy'))).toEqual([
-      '2026-11-30/main_080902.synctex.gz',
-      'main.synctex.gz',
-    ]);
     for (const stale of ['canonical', 'proposed', 'redline', 'shadow-canonical']) {
       expect(fs.existsSync(path.join(root, 'palimtex', 'build', stale))).toBe(false);
     }
-    expect(config(root).renderDir).toBe('palimtex/rendered');
+    const builds = readCurrentState(root).pdfBuilds;
+    expect(builds.get(recorded.buildId)!.artifacts.pdfRelPath).toBe(archived(recorded));
     expect(getPdfBuildStatus(root, recorded.buildId).artifactAvailability).toBe('available');
-    expect(readCurrentState(root).pdfBuilds.get(proposed.buildId)!.artifacts.pdfRelPath).toBe(
-      proposed.artifacts.pdfRelPath,
+    expect(builds.get(proposed.buildId)!.artifacts.pdfRelPath).toBe(proposed.artifacts.pdfRelPath);
+    expect(listFiles(path.join(root, 'rendered_pdfs'))).toEqual(['main.pdf']);
+    expect(sha256(fs.readFileSync(path.join(root, 'rendered_pdfs', 'main.pdf')))).toBe(
+      recorded.pdfSha256,
     );
-    // Legacy PDFs are not invented into history.
+    // Older files are not invented into history.
     expect(
       listPdfBuildSummaries(root)
         .map((row) => row.build.buildId)
         .sort(),
     ).toEqual([recorded.buildId, proposed.buildId].sort());
+    expect(planProjectLayout(root)).toMatchObject({
+      matches: true,
+      keptFiles: ['palimtex/rendered/notes.txt'],
+    });
   });
 
-  it('relocates old-layout recorded PDFs from palimtex/build/archive into the render folder', () => {
-    const root = makeProject();
-    const old = publish(root, 'canonical', '2026-11-27T10:00:00.000Z');
-    // Reproduce a build published by the previous layout: PDF beside its manifest.
-    const oldLayoutRel = `${path.posix.dirname(old.artifacts.manifestRelPath)}/manuscript.pdf`;
-    fs.renameSync(abs(root, old.artifacts.pdfRelPath!), abs(root, oldLayoutRel));
-    transact(root, ACTOR, () => [
-      {
-        type: 'pdf.artifacts_relocated',
-        payload: {
-          moveId: 'previous-layout',
-          toRenderDir: 'palimtex/rendered',
-          builds: [{ buildId: old.buildId, pdfRelPath: oldLayoutRel }],
-        },
-      },
-    ]);
-    expect(getPdfBuildStatus(root, old.buildId).artifactAvailability).toBe('available');
-    expect(planRenderFolderOrganize(root).relocatedBuildCount).toBe(1);
-
-    organizeRenderFolder(root, ACTOR);
-
-    const { date, time } = local(old.publishedAt);
-    expect(readCurrentState(root).pdfBuilds.get(old.buildId)!.artifacts.pdfRelPath).toBe(
-      `palimtex/rendered/archive/${date}/main_${time}.pdf`,
+  it('moves recorded PDFs kept in a render folder archive/ in with their records, and removes the emptied folder', () => {
+    const root = makeProject((c) => {
+      c.renderDir = 'palimtex/rendered';
+    });
+    const first = publishOlderShape(root, 'canonical', '2026-11-27T10:00:00.000Z');
+    const redline = publishOlderShape(root, 'redline', '2026-11-27T11:00:00.000Z');
+    expect(planProjectLayout(root).changes.filter((c) => c.kind === 'record-moved')).toHaveLength(
+      2,
     );
-    expect(fs.existsSync(abs(root, oldLayoutRel))).toBe(false);
-    expect(getPdfBuildStatus(root, old.buildId).artifactAvailability).toBe('available');
+
+    applyProjectLayout(root, ACTOR);
+
+    const builds = readCurrentState(root).pdfBuilds;
+    for (const build of [first, redline]) {
+      expect(builds.get(build.buildId)!.artifacts.pdfRelPath).toBe(archived(build));
+      expect(fs.existsSync(abs(root, build.artifacts.pdfRelPath!))).toBe(false);
+      expect(getPdfBuildStatus(root, build.buildId).artifactAvailability).toBe('available');
+    }
+    expect(fs.existsSync(path.join(root, 'palimtex', 'rendered'))).toBe(false);
+    expect(config(root).renderDir).toBe('rendered_pdfs');
   });
 
-  it('continues an interrupted setup and reports "already organized" afterwards', () => {
-    const { root, renderRoot } = legacyProject();
-    expect(() =>
-      organizeRenderFolder(root, ACTOR, {
-        renderDir: 'palimtex/rendered',
-        hooks: crashAt('copied'),
-      }),
-    ).toThrow(/simulated stop/);
+  it('continues an interrupted tidying and reports the shape matches afterwards', () => {
+    const { root, renderRoot } = olderProject();
+    expect(() => applyProjectLayout(root, ACTOR, { hooks: crashAt('copied') })).toThrow(
+      /simulated stop/,
+    );
     expect(config(root).renderDir).toBeUndefined();
-    expect(getPendingRenderFolderMove(root)).toMatchObject({ kind: 'organize', phase: 'copying' });
+    expect(getPendingRenderFolderMove(root)).toMatchObject({ kind: 'layout', phase: 'copying' });
 
-    organizeRenderFolder(root, ACTOR, { renderDir: 'palimtex/rendered' });
-    expect(config(root).renderDir).toBe('palimtex/rendered');
+    applyProjectLayout(root, ACTOR);
+    expect(config(root).renderDir).toBe('rendered_pdfs');
     expect(fs.existsSync(path.join(renderRoot, 'main_20261130-080902.pdf'))).toBe(false);
-
-    const again = planRenderFolderOrganize(root);
-    expect(again.needsSetup).toBe(false);
-    expect(again.isOrganized).toBe(true);
+    expect(getPendingRenderFolderMove(root)).toBeNull();
+    expect(planProjectLayout(root).matches).toBe(true);
   });
 
-  it('folds a loose copy of a recorded build into that build instead of archiving it twice', () => {
+  it('removes a loose copy of a recorded build (and its SyncTeX) instead of keeping it twice', () => {
     const root = makeProject((c) => {
       delete c.renderDir;
     });
-    const recorded = publish(root, 'canonical', '2026-11-30T18:37:11.000Z');
+    const recorded = publishOlderShape(root, 'canonical', '2026-11-30T18:37:11.000Z');
     const renderRoot = path.join(root, 'palimtex', 'rendered');
-    const loose = path.join(renderRoot, 'main_20261130-183646.pdf');
-    fs.copyFileSync(abs(root, recorded.artifacts.pdfRelPath!), loose);
+    fs.copyFileSync(
+      abs(root, recorded.artifacts.pdfRelPath!),
+      path.join(renderRoot, 'main_20261130-183646.pdf'),
+    );
+    fs.writeFileSync(path.join(renderRoot, 'main_20261130-183646.synctex.gz'), 'sync');
 
-    const plan = planRenderFolderOrganize(root, { renderDir: 'palimtex/rendered' });
-    expect(plan.legacyPdfCount).toBe(0);
-    expect(plan.duplicatePdfCount).toBe(1);
+    const plan = planProjectLayout(root);
+    expect(plan.changes.filter((c) => c.kind === 'copy-removed').map((c) => c.path)).toEqual([
+      'palimtex/rendered/main_20261130-183646.pdf',
+      'palimtex/rendered/main_20261130-183646.synctex.gz',
+    ]);
+    expect(plan.changes.some((c) => c.kind === 'set-aside')).toBe(false);
 
-    organizeRenderFolder(root, ACTOR, { renderDir: 'palimtex/rendered' });
+    applyProjectLayout(root, ACTOR);
 
-    const { date, time } = local(recorded.publishedAt);
-    expect(listFiles(renderRoot)).toEqual([`archive/${date}/main_${time}.pdf`, 'main.pdf']);
+    expect(fs.existsSync(renderRoot)).toBe(false);
+    expect(fs.existsSync(path.join(root, 'palimtex', 'build', 'legacy'))).toBe(false);
     expect(getPdfBuildStatus(root, recorded.buildId).artifactAvailability).toBe('available');
   });
 
-  it('Organize restores a missing latest copy from the newest recorded build', () => {
+  it('writes a missing current copy from the newest recorded build', () => {
     const root = makeProject();
     publish(root, 'canonical', '2026-11-28T09:00:00.000Z');
     const newest = publish(root, 'canonical', '2026-11-29T09:00:00.000Z');
-    const latest = path.join(root, 'palimtex', 'rendered', 'main.pdf');
+    const latest = path.join(root, 'rendered_pdfs', 'main.pdf');
     expect(fs.existsSync(latest)).toBe(false);
-    expect(planRenderFolderOrganize(root).missingLatestCopies).toEqual([
-      'palimtex/rendered/main.pdf',
+    expect(planProjectLayout(root).changes).toEqual([
+      expect.objectContaining({ kind: 'copy-written', path: 'rendered_pdfs/main.pdf' }),
     ]);
 
-    const result = organizeRenderFolder(root, ACTOR);
-    expect(result.restoredLatestCopies).toEqual(['palimtex/rendered/main.pdf']);
+    const result = applyProjectLayout(root, ACTOR);
+    expect(result.applied).toEqual([
+      expect.objectContaining({ kind: 'copy-written', path: 'rendered_pdfs/main.pdf' }),
+    ]);
     expect(sha256(fs.readFileSync(latest))).toBe(newest.pdfSha256);
-    expect(planRenderFolderOrganize(root).isOrganized).toBe(true);
+    expect(planProjectLayout(root).matches).toBe(true);
+  });
+
+  it('replaces a stale copy in rendered_pdfs from an older version by the newest Original (KF D43)', () => {
+    const root = makeProject((c) => {
+      c.renderDir = 'palimtex/rendered';
+    });
+    const older = publishOlderShape(root, 'canonical', '2026-12-01T09:00:00.000Z');
+    const newest = publishOlderShape(root, 'canonical', '2026-12-02T09:00:00.000Z');
+    // An older version's output folder still holds the earlier build under the document's name.
+    fs.mkdirSync(path.join(root, 'rendered_pdfs'));
+    fs.copyFileSync(
+      abs(root, older.artifacts.pdfRelPath!),
+      path.join(root, 'rendered_pdfs', 'main.pdf'),
+    );
+    fs.copyFileSync(
+      abs(root, newest.artifacts.pdfRelPath!),
+      path.join(root, 'palimtex', 'rendered', 'main.pdf'),
+    );
+
+    const plan = planProjectLayout(root);
+    expect(
+      plan.changes
+        .filter((c) => c.kind === 'copy-removed')
+        .map((c) => c.path)
+        .sort(),
+    ).toEqual(['palimtex/rendered/main.pdf', 'rendered_pdfs/main.pdf']);
+    expect(plan.changes.filter((c) => c.kind === 'copy-written').map((c) => c.path)).toEqual([
+      'rendered_pdfs/main.pdf',
+    ]);
+
+    applyProjectLayout(root, ACTOR);
+
+    expect(sha256(fs.readFileSync(path.join(root, 'rendered_pdfs', 'main.pdf')))).toBe(
+      newest.pdfSha256,
+    );
+    expect(fs.existsSync(path.join(root, 'palimtex', 'rendered'))).toBe(false);
+    expect(planProjectLayout(root).matches).toBe(true);
+  });
+
+  it('leaves a file PalimTeX did not write where it is, and lists it', () => {
+    const root = makeProject();
+    publish(root, 'canonical', '2026-11-28T09:00:00.000Z');
+    applyProjectLayout(root, ACTOR);
+    fs.mkdirSync(path.join(root, 'rendered_main'));
+    fs.writeFileSync(path.join(root, 'rendered_main', 'poster.pdf'), '%PDF-1.4\nmine\n%%EOF\n');
+
+    const plan = planProjectLayout(root);
+    expect(plan).toMatchObject({ matches: true, keptFiles: ['rendered_main/poster.pdf'] });
+    applyProjectLayout(root, ACTOR);
+    expect(fs.readFileSync(path.join(root, 'rendered_main', 'poster.pdf'), 'utf8')).toContain(
+      'mine',
+    );
+  });
+
+  it('removes empty day folders in the archive (KF D44, found while replaying)', () => {
+    const root = makeProject();
+    publish(root, 'canonical', '2026-11-28T09:00:00.000Z');
+    applyProjectLayout(root, ACTOR);
+    const empty = path.join(root, 'palimtex', 'build', 'archive', '2026-12-09');
+    fs.mkdirSync(empty);
+    fs.writeFileSync(path.join(empty, '.DS_Store'), '');
+
+    expect(planProjectLayout(root).changes).toEqual([
+      expect.objectContaining({
+        kind: 'empty-folder-removed',
+        path: 'palimtex/build/archive/2026-12-09',
+      }),
+    ]);
+    applyProjectLayout(root, ACTOR);
+    expect(fs.existsSync(empty)).toBe(false);
+  });
+
+  it('waits for a pending render folder move, and says so', () => {
+    const root = makeProject((c) => {
+      c.renderDir = 'palimtex/rendered';
+    });
+    publishOlderShape(root, 'canonical', '2026-11-28T09:00:00.000Z');
+    expect(() => moveRenderFolder(root, ACTOR, 'pdfs', { hooks: crashAt('copied') })).toThrow(
+      /simulated stop/,
+    );
+    const plan = planProjectLayout(root);
+    expect(plan.blockedBy).toMatch(/move to pdfs is pending/);
+    expect(() => applyProjectLayout(root, ACTOR)).toThrow(/move to pdfs is pending/);
+    expect(config(root).renderDir).toBe('palimtex/rendered');
   });
 });
 
-describe('cleanup in the render folder', () => {
-  it('removes recorded render-folder PDFs and empty date folders but keeps legacy files', () => {
-    const root = makeProject();
+describe('cleanup of recorded PDFs', () => {
+  it('removes recorded PDFs of an older render folder and empty date folders but keeps older files', () => {
+    const root = makeProject((c) => {
+      c.renderDir = 'palimtex/rendered';
+    });
     updatePdfArchiveSettings(root, { recentBuilds: 1, dailyCanonicalDays: 0 });
-    const old = publish(root, 'canonical', '2026-11-27T12:00:00.000Z');
-    const shared = publish(root, 'canonical', '2026-11-28T12:00:00.000Z');
-    publish(root, 'canonical', '2026-11-29T12:00:00.000Z');
+    const old = publishOlderShape(root, 'canonical', '2026-11-27T12:00:00.000Z');
+    const shared = publishOlderShape(root, 'canonical', '2026-11-28T12:00:00.000Z');
+    publishOlderShape(root, 'canonical', '2026-11-29T12:00:00.000Z');
     const sharedDir = path.dirname(abs(root, shared.artifacts.pdfRelPath!));
     fs.writeFileSync(path.join(sharedDir, 'main_000001.pdf'), '%PDF-1.4\nlegacy\n%%EOF\n');
 
@@ -526,5 +714,18 @@ describe('cleanup in the render folder', () => {
     expect(fs.existsSync(path.dirname(abs(root, old.artifacts.pdfRelPath!)))).toBe(false);
     expect(fs.readdirSync(sharedDir)).toEqual(['main_000001.pdf']);
     expect(fs.existsSync(path.dirname(abs(root, old.artifacts.manifestRelPath)))).toBe(false);
+  });
+
+  it('leaves no empty day folder in palimtex/build/archive behind (KF D44, found while replaying)', () => {
+    const root = makeProject();
+    updatePdfArchiveSettings(root, { recentBuilds: 1, dailyCanonicalDays: 0 });
+    const old = publish(root, 'proposed', '2026-11-27T12:00:00.000Z');
+    publish(root, 'proposed', '2026-11-29T12:00:00.000Z');
+    const oldDay = path.dirname(path.dirname(abs(root, old.artifacts.manifestRelPath)));
+
+    const result = cleanupPdfArchive(root, ACTOR, { now: '2026-11-30T00:00:00.000Z' });
+
+    expect(result.removedBuildIds).toEqual([old.buildId]);
+    expect(fs.existsSync(oldDay)).toBe(false);
   });
 });

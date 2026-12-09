@@ -4,18 +4,23 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type EventActor,
+  type PdfBuildRecord,
   captureSourceSnapshot,
   getPendingRenderFolderMove,
   initProject,
   moveRenderFolder,
+  planProjectLayout,
   publishPdfBuild,
   readCurrentState,
+  transact,
+  writeLatestRenderedCopy,
 } from '@palimtex/core';
 
 const ui = vi.hoisted(() => ({
   answers: [] as Array<string | undefined>,
   openDialog: [] as Array<string | undefined>,
-  messages: [] as Array<{ level: string; text: string; detail?: string }>,
+  messages: [] as Array<{ level: string; text: string; detail?: string; items?: string[] }>,
+  output: [] as string[],
   settings: {} as Record<string, string>,
   workspaceRoot: '',
 }));
@@ -26,10 +31,12 @@ vi.mock('vscode', () => {
     (level: string) =>
     async (text: string, ...rest: unknown[]) => {
       const options = rest[0] as { detail?: string } | string | undefined;
+      const items = rest.filter((item): item is string => typeof item === 'string');
       ui.messages.push({
         level,
         text,
         ...(typeof options === 'object' && options?.detail ? { detail: options.detail } : {}),
+        ...(items.length > 0 ? { items } : {}),
       });
       return ui.answers.shift();
     };
@@ -51,22 +58,29 @@ vi.mock('vscode', () => {
         return next ? [fileUri(next)] : undefined;
       },
       withProgress: async (_options: unknown, task: () => Promise<unknown>) => task(),
+      createOutputChannel: () => ({
+        appendLine: (line: string) => ui.output.push(line),
+        append: () => undefined,
+        show: () => undefined,
+        dispose: () => undefined,
+      }),
     },
     Uri: { file: fileUri },
     ProgressLocation: { Notification: 15 },
   };
 });
 
+import { LayoutTidier, tidyProjectFolders } from '../src/layout-tidy.js';
 import {
   chooseRenderFolder,
-  ensureRenderFolder,
   offerPendingRenderMove,
+  resolveProjectRenderFolder,
 } from '../src/render-folder.js';
 
 const ACTOR: EventActor = { kind: 'human', name: 'tester' };
 const tempDirs: string[] = [];
 
-function makeProject(withRenderDir: boolean): string {
+function makeProject(withRenderDir = true): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-render-ui-'));
   tempDirs.push(root);
   ui.workspaceRoot = root;
@@ -75,45 +89,97 @@ function makeProject(withRenderDir: boolean): string {
     '\\documentclass{article}\n\\begin{document}\nText.\n\\end{document}\n',
   );
   initProject(root, { rootTex: 'main.tex' });
-  if (!withRenderDir) {
-    const configPath = path.join(root, 'palimtex', 'config.json');
-    const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>;
-    delete config.renderDir;
-    fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
-  }
+  if (!withRenderDir) setConfig(root, (config) => delete config.renderDir);
   return root;
 }
 
-function renderDir(root: string): string | undefined {
-  return (
-    JSON.parse(fs.readFileSync(path.join(root, 'palimtex', 'config.json'), 'utf8')) as {
-      renderDir?: string;
-    }
-  ).renderDir;
+function setConfig(root: string, change: (config: Record<string, unknown>) => void): void {
+  const configPath = path.join(root, 'palimtex', 'config.json');
+  const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+  change(config);
+  fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
 }
 
-function publishCanonical(root: string, publishedAt: string) {
-  const snapshot = captureSourceSnapshot(root, { rootTex: 'main.tex' });
-  const pdfPath = path.join(root, 'compiled.pdf');
-  fs.writeFileSync(pdfPath, `%PDF-1.4\n% ${publishedAt}\ntrailer\n<<>>\n%%EOF\n`);
-  return publishPdfBuild(root, ACTOR, {
-    rootTex: 'main.tex',
-    buildType: 'canonical',
-    compiledAt: publishedAt,
-    publishedAt,
-    sourceSnapshotId: snapshot.manifest.snapshotId,
-    sourceStateHash: snapshot.inventory.sourceStateHash,
-    compileRootRelPath: '.',
-    sourceInventoryRootTex: snapshot.inventory.rootTex,
-    sourceInputs: snapshot.inventory.inputs,
-    pdfPath,
-  });
+function config(root: string): { renderDir?: string; layout?: { tidy?: string } } {
+  return JSON.parse(fs.readFileSync(path.join(root, 'palimtex', 'config.json'), 'utf8')) as {
+    renderDir?: string;
+    layout?: { tidy?: string };
+  };
 }
+
+function renderDir(root: string): string | undefined {
+  return config(root).renderDir;
+}
+
+function publishCanonical(root: string, publishedAt: string): PdfBuildRecord {
+  const snapshot = captureSourceSnapshot(root, { rootTex: 'main.tex' });
+  const pdfPath = path.join(os.tmpdir(), `palimtex-render-ui-${process.pid}-${Date.now()}.pdf`);
+  fs.writeFileSync(pdfPath, `%PDF-1.4\n% ${publishedAt}\ntrailer\n<<>>\n%%EOF\n`);
+  try {
+    return publishPdfBuild(root, ACTOR, {
+      rootTex: 'main.tex',
+      buildType: 'canonical',
+      compiledAt: publishedAt,
+      publishedAt,
+      sourceSnapshotId: snapshot.manifest.snapshotId,
+      sourceStateHash: snapshot.inventory.sourceStateHash,
+      compileRootRelPath: '.',
+      sourceInventoryRootTex: snapshot.inventory.rootTex,
+      sourceInputs: snapshot.inventory.inputs,
+      pdfPath,
+    });
+  } finally {
+    fs.rmSync(pdfPath, { force: true });
+  }
+}
+
+/** An Original built and copied to the render folder, as a render leaves it. */
+function renderCanonical(root: string, publishedAt: string): PdfBuildRecord {
+  const build = publishCanonical(root, publishedAt);
+  writeLatestRenderedCopy(
+    root,
+    'main.tex',
+    'canonical',
+    path.join(root, ...build.artifacts.pdfRelPath!.split('/')),
+  );
+  return build;
+}
+
+/**
+ * A project as versions before 2026-12-08 left it: the render folder `palimtex/rendered`, its
+ * latest copy on top and the build's PDF in its `archive/<day>/`.
+ */
+function olderShape(): { root: string; build: PdfBuildRecord } {
+  const root = makeProject();
+  setConfig(root, (c) => {
+    c.renderDir = 'palimtex/rendered';
+  });
+  const build = renderCanonical(root, '2026-11-29T09:00:00.000Z');
+  const rel = 'palimtex/rendered/archive/2026-11-29/main_090000.pdf';
+  fs.mkdirSync(path.join(root, 'palimtex/rendered/archive/2026-11-29'), { recursive: true });
+  fs.renameSync(path.join(root, build.artifacts.pdfRelPath!), path.join(root, rel));
+  transact(root, ACTOR, () => [
+    {
+      type: 'pdf.artifacts_relocated',
+      payload: {
+        moveId: `older-${build.buildId}`,
+        toRenderDir: 'palimtex/rendered',
+        builds: [{ buildId: build.buildId, pdfRelPath: rel }],
+      },
+    },
+  ]);
+  expect(planProjectLayout(root).matches).toBe(false);
+  return { root, build };
+}
+
+const olderFolder = (root: string) => path.join(root, 'palimtex', 'rendered');
+const currentCopy = (root: string) => path.join(root, 'rendered_pdfs', 'main.pdf');
 
 beforeEach(() => {
   ui.answers.length = 0;
   ui.openDialog.length = 0;
   ui.messages.length = 0;
+  ui.output.length = 0;
   ui.settings = {};
 });
 
@@ -123,55 +189,123 @@ afterEach(() => {
   }
 });
 
-describe('render folder setup and Set Render Output Folder (extension)', () => {
-  it('runs the one-time setup from the old VS Code folder setting, or waits on Not Now', async () => {
-    const root = makeProject(false);
-    ui.settings.renderOutputDir = 'palimtex/rendered';
-    const legacyDir = path.join(root, 'palimtex', 'rendered');
-    fs.mkdirSync(legacyDir, { recursive: true });
-    fs.writeFileSync(path.join(legacyDir, 'main_20261130-080902.pdf'), '%PDF-1.4\nold\n%%EOF\n');
+describe('Tidy Project Folders: asked once and remembered (extension, KF D44)', () => {
+  it('asks once a session about an older shape; Not Now changes nothing and the next session asks again', async () => {
+    const { root } = olderShape();
+    const session = new LayoutTidier({ actor: () => ACTOR });
+    ui.answers.push('Not Now');
+    await session.touch(root);
+    expect(ui.messages).toHaveLength(1);
+    expect(ui.messages[0]!.text).toContain('older shape');
+    expect(ui.messages[0]!.items).toEqual(['Tidy', 'Not Now', 'Never']);
+    // Every change is in the PalimTeX output.
+    expect(ui.output.join('\n')).toContain('palimtex/rendered');
+    expect(config(root).layout).toBeUndefined();
+    expect(fs.existsSync(olderFolder(root))).toBe(true);
+
+    await session.touch(root);
+    expect(ui.messages).toHaveLength(1);
 
     ui.answers.push('Not Now');
-    expect(await ensureRenderFolder(root, ACTOR)).toBe(false);
-    expect(renderDir(root)).toBeUndefined();
-    expect(ui.messages[0]!.detail).toContain('1 older timestamped PDF(s) get filed into archive/');
-
-    ui.answers.push('Set Up');
-    expect(await ensureRenderFolder(root, ACTOR)).toBe(true);
-    expect(renderDir(root)).toBe('palimtex/rendered');
-    expect(fs.existsSync(path.join(legacyDir, 'archive', '2026-11-30', 'main_080902.pdf'))).toBe(
-      true,
-    );
-    expect(fs.existsSync(path.join(legacyDir, 'main_20261130-080902.pdf'))).toBe(false);
-
-    ui.messages.length = 0;
-    expect(await ensureRenderFolder(root, ACTOR)).toBe(true);
-    expect(ui.messages).toEqual([]);
+    await new LayoutTidier({ actor: () => ACTOR }).touch(root);
+    expect(ui.messages).toHaveLength(2);
   });
 
-  it('moves to a new folder only after confirmation', async () => {
-    const root = makeProject(true);
-    const build = publishCanonical(root, '2026-11-29T09:00:00.000Z');
+  it('Tidy tidies into the one shape and remembers auto: later sessions tidy without asking', async () => {
+    const { root, build } = olderShape();
+    const tidied: string[] = [];
+    ui.answers.push('Tidy');
+    await new LayoutTidier({ actor: () => ACTOR, onTidied: (r) => tidied.push(r) }).touch(root);
+    expect(config(root)).toMatchObject({ renderDir: 'rendered_pdfs', layout: { tidy: 'auto' } });
+    expect(tidied).toEqual([root]);
+    expect(fs.existsSync(olderFolder(root))).toBe(false);
+    expect(fs.existsSync(currentCopy(root))).toBe(true);
+    expect(readCurrentState(root).pdfBuilds.get(build.buildId)!.artifacts.pdfRelPath).toMatch(
+      new RegExp(`^palimtex/build/archive/2026-11-29/${build.buildId}/manuscript\\.pdf$`),
+    );
+    expect(planProjectLayout(root).matches).toBe(true);
+
+    // An older folder back again (a copy synced from another computer): tidied, not asked.
+    fs.mkdirSync(olderFolder(root), { recursive: true });
+    fs.copyFileSync(currentCopy(root), path.join(olderFolder(root), 'main.pdf'));
+    ui.messages.length = 0;
+    await new LayoutTidier({ actor: () => ACTOR }).touch(root);
+    expect(ui.messages.filter((m) => m.items)).toEqual([]);
+    expect(fs.existsSync(olderFolder(root))).toBe(false);
+  });
+
+  it('Never remembers off: no later session asks, and PalimTeX: Tidy Project Folders still tidies after listing every change', async () => {
+    const { root } = olderShape();
+    ui.answers.push('Never');
+    await new LayoutTidier({ actor: () => ACTOR }).touch(root);
+    expect(config(root).layout).toEqual({ tidy: 'off' });
+    ui.messages.length = 0;
+    await new LayoutTidier({ actor: () => ACTOR }).touch(root);
+    expect(ui.messages).toEqual([]);
+    expect(fs.existsSync(olderFolder(root))).toBe(true);
+
+    ui.answers.push(undefined);
+    expect(await tidyProjectFolders(root, ACTOR)).toBe(false);
+    expect(ui.messages[0]!.items).toEqual(['Tidy']);
+    expect(ui.messages[0]!.detail).toContain(
+      'palimtex/rendered/archive/2026-11-29/main_090000.pdf',
+    );
+    expect(fs.existsSync(olderFolder(root))).toBe(true);
+
+    ui.answers.push('Tidy');
+    expect(await tidyProjectFolders(root, ACTOR)).toBe(true);
+    expect(fs.existsSync(olderFolder(root))).toBe(false);
+    expect(config(root)).toMatchObject({ renderDir: 'rendered_pdfs', layout: { tidy: 'off' } });
+  });
+
+  it('never asks about a project that has the shape; the command says so', async () => {
+    const root = makeProject();
+    renderCanonical(root, '2026-11-29T09:00:00.000Z');
+    await new LayoutTidier({ actor: () => ACTOR }).touch(root);
+    expect(ui.messages).toEqual([]);
+    expect(await tidyProjectFolders(root, ACTOR)).toBe(true);
+    expect(ui.messages).toEqual([
+      {
+        level: 'info',
+        text: `PalimTeX: ${path.basename(root)}'s folders already have PalimTeX's shape; the current PDFs are in rendered_pdfs/.`,
+      },
+    ]);
+  });
+
+  it('no longer reads the old VS Code setting palimtex.renderOutputDir', () => {
+    const root = makeProject(false);
+    ui.settings.renderOutputDir = 'palimtex/rendered';
+    expect(resolveProjectRenderFolder(root)).toBe(path.join(root, 'rendered_pdfs'));
+  });
+});
+
+describe('Set Render Output Folder (extension)', () => {
+  it('moves the current PDFs to a new folder only after confirmation; records stay in palimtex/build', async () => {
+    const root = makeProject();
+    const build = renderCanonical(root, '2026-11-29T09:00:00.000Z');
+    const recorded = build.artifacts.pdfRelPath;
 
     ui.openDialog.push(path.join(root, 'rendered'));
     ui.answers.push(undefined);
     expect(await chooseRenderFolder(root, ACTOR)).toBeUndefined();
-    expect(renderDir(root)).toBe('palimtex/rendered');
-    expect(ui.messages[0]!.text).toMatch(/Move 1 file\(s\).*from palimtex\/rendered to rendered/);
+    expect(renderDir(root)).toBe('rendered_pdfs');
+    expect(ui.messages[0]!.text).toMatch(/Move 1 file\(s\).*from rendered_pdfs to rendered/);
 
     ui.answers.push('Move');
     expect(
       await chooseRenderFolder(root, ACTOR, { fsPath: path.join(root, 'rendered') } as never),
     ).toBe(path.join(root, 'rendered'));
     expect(renderDir(root)).toBe('rendered');
-    expect(readCurrentState(root).pdfBuilds.get(build.buildId)!.artifacts.pdfRelPath).toMatch(
-      /^rendered\/archive\//,
+    expect(fs.existsSync(path.join(root, 'rendered', 'main.pdf'))).toBe(true);
+    expect(fs.existsSync(path.join(root, 'rendered_pdfs'))).toBe(false);
+    expect(readCurrentState(root).pdfBuilds.get(build.buildId)!.artifacts.pdfRelPath).toBe(
+      recorded,
     );
   });
 
   it('continues an interrupted move when the same target is chosen again', async () => {
-    const root = makeProject(true);
-    publishCanonical(root, '2026-11-29T09:00:00.000Z');
+    const root = makeProject();
+    renderCanonical(root, '2026-11-29T09:00:00.000Z');
     expect(() =>
       moveRenderFolder(root, ACTOR, 'rendered', {
         hooks: {
@@ -191,26 +325,37 @@ describe('render folder setup and Set Render Output Folder (extension)', () => {
     expect(ui.messages.filter((m) => m.level === 'warning')).toEqual([]);
   });
 
-  it('organizes the current folder when it is chosen again', async () => {
-    const root = makeProject(true);
-    publishCanonical(root, '2026-11-29T09:00:00.000Z');
-    const current = path.join(root, 'palimtex', 'rendered');
-
-    ui.answers.push('Organize');
-    expect(await chooseRenderFolder(root, ACTOR, { fsPath: current } as never)).toBe(current);
-    expect(ui.messages[0]!.detail).toContain('Missing latest copies are restored');
-    expect(fs.existsSync(path.join(current, 'main.pdf'))).toBe(true);
+  it('runs Tidy Project Folders when the current folder is chosen again', async () => {
+    const { root } = olderShape();
+    ui.answers.push('Tidy');
+    expect(await chooseRenderFolder(root, ACTOR, { fsPath: olderFolder(root) } as never)).toBe(
+      path.join(root, 'rendered_pdfs'),
+    );
+    expect(ui.messages[0]!.text).toContain('Tidy');
+    expect(renderDir(root)).toBe('rendered_pdfs');
+    expect(fs.existsSync(currentCopy(root))).toBe(true);
 
     ui.messages.length = 0;
-    await chooseRenderFolder(root, ACTOR, { fsPath: current } as never);
-    expect(ui.messages).toEqual([
-      { level: 'info', text: 'PalimTeX: palimtex/rendered is already organized.' },
-    ]);
+    await chooseRenderFolder(root, ACTOR, { fsPath: path.join(root, 'rendered_pdfs') } as never);
+    expect(ui.messages[0]!.text).toContain("already have PalimTeX's shape");
+  });
+
+  it('tidies a render folder still inside palimtex/ before moving to the chosen folder', async () => {
+    const { root } = olderShape();
+    // (The fake answers every message in turn, the notice that tidying is done included.)
+    ui.answers.push('Tidy', undefined, 'Move');
+    expect(await chooseRenderFolder(root, ACTOR, { fsPath: path.join(root, 'out') } as never)).toBe(
+      path.join(root, 'out'),
+    );
+    expect(ui.messages.map((m) => m.items?.[0])).toEqual(['Tidy', undefined, 'Move', undefined]);
+    expect(renderDir(root)).toBe('out');
+    expect(fs.readdirSync(path.join(root, 'out'))).toEqual(['main.pdf']);
+    expect(fs.existsSync(olderFolder(root))).toBe(false);
   });
 
   it('offers Continue or Cancel Move for an interrupted move', async () => {
-    const root = makeProject(true);
-    publishCanonical(root, '2026-11-29T09:00:00.000Z');
+    const root = makeProject();
+    renderCanonical(root, '2026-11-29T09:00:00.000Z');
     const crash = {
       hooks: {
         onStep: (step: string) => {
@@ -223,7 +368,7 @@ describe('render folder setup and Set Render Output Folder (extension)', () => {
     ui.answers.push('Cancel Move');
     await offerPendingRenderMove(root, ACTOR);
     expect(getPendingRenderFolderMove(root)).toBeNull();
-    expect(renderDir(root)).toBe('palimtex/rendered');
+    expect(renderDir(root)).toBe('rendered_pdfs');
     expect(fs.existsSync(path.join(root, 'rendered'))).toBe(false);
 
     expect(() => moveRenderFolder(root, ACTOR, 'rendered', crash)).toThrow('stopped');
@@ -232,13 +377,20 @@ describe('render folder setup and Set Render Output Folder (extension)', () => {
     expect(renderDir(root)).toBe('rendered');
   });
 
-  it('rejects folders outside the project without changing anything', async () => {
-    const root = makeProject(true);
+  it('rejects folders outside the project, and inside palimtex/, without changing anything', async () => {
+    const root = makeProject();
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-outside-'));
     tempDirs.push(outside);
     expect(await chooseRenderFolder(root, ACTOR, { fsPath: outside } as never)).toBeUndefined();
     expect(ui.messages[0]).toMatchObject({ level: 'error' });
     expect(ui.messages[0]!.text).toMatch(/inside the project/);
-    expect(renderDir(root)).toBe('palimtex/rendered');
+    expect(
+      await chooseRenderFolder(root, ACTOR, {
+        fsPath: path.join(root, 'palimtex', 'pdfs'),
+      } as never),
+    ).toBeUndefined();
+    expect(ui.messages[1]).toMatchObject({ level: 'error' });
+    expect(ui.messages[1]!.text).toContain('inside palimtex/');
+    expect(renderDir(root)).toBe('rendered_pdfs');
   });
 });

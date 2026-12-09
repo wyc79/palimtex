@@ -49,6 +49,8 @@ const PROJECTS = [
   { name: 'two-doc-paper', fixture: 'two-doc-paper' },
   // Set up only by the checkpoint scenario: its first PalimTeX use in the session is there.
   { name: 'away-paper', fixture: 'basic-paper' },
+  // Set up in an older folder shape only by the tidying scenario (setup.mjs), for the same reason.
+  { name: 'older-paper', fixture: 'basic-paper' },
 ];
 
 /** Settings for the throwaway profile: no restored windows, previews, updates, AI or dialogs. */

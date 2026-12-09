@@ -3,8 +3,8 @@
  * Document View, an agent's batch of suggestions opens PDF View beside it, without taking focus,
  * on the Proposed PDF with each change marked (new text highlighted, a margin mark where text was
  * deleted); a mark's card names the suggestion and the comment it answers, and Reject there
- * rejects only that suggestion. Known failure D18: PDF View opened on a document's older copy in
- * rendered_pdfs reloads when the CLI renders the document again. The runner's profile sets
+ * rejects only that suggestion. Known failure D18: PDF View opened on a document's copy in
+ * rendered_pdfs (an older copy from before) reloads when the CLI renders the document again. The runner's profile sets
  * palimtex.showAgentChanges to off, so other scenarios' agent suggestions open nothing; the
  * first scenario here turns it back to open (the default) and off again. Runs after the text
  * versions scenario: `palimtex render` takes the document's text version for today.
@@ -224,7 +224,7 @@ scenario(
 );
 
 scenario(
-  "agent changes: a CLI render reloads PDF View opened on the document's older copy in rendered_pdfs (KF D18)",
+  'agent changes: a CLI render reloads PDF View opened on an older copy of the document in rendered_pdfs (KF D18)',
   async () => {
     const root = setUpProject('two-doc-paper');
     const intro = path.join(root, ...INTRO.split('/'));

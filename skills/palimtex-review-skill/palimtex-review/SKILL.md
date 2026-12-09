@@ -38,6 +38,7 @@ Always start cleanly before proposing anything:
 - Pull open comments via `palimtex comments list --open --brief` (id, status, author, file and line or page, quote, body, replies, and the suggestions that answer it with their batch and status: each anchor once, a fraction of the full listing) and progressive context via `palimtex context --comment <id>` or `--file <relPath>`.
 - Cross-check historical decisions before drafting: see [historical-crosscheck.md](references/historical-crosscheck.md).
 - If `palimtex roots list` shows more than one document (e.g. main text + supplement), or the user asks to move content between them, follow [multi-document.md](references/multi-document.md).
+- **Folders:** the newest PDFs are in `rendered_pdfs/` (`<doc>.pdf`, `<doc>_proposed.pdf` and `<doc>_redline.pdf` while suggestions are pending); every record is in `palimtex/`. When `palimtex status` `layout.matches` is false, tell the person; run `palimtex layout apply` only when they ask (see [cli-protocol.md](references/cli-protocol.md), Project shape).
 - For comments on a PDF PalimTeX did not build (a paper being read, a PDF rendered elsewhere), read and answer them with `palimtex pdf notes <file.pdf>`. Those comments live in the PDF, not in `comments list`. See [cli-protocol.md](references/cli-protocol.md).
 
 ### 2. Choose the Right Editing Path

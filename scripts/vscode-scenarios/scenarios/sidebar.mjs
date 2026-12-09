@@ -100,7 +100,7 @@ scenario(
   async () => {
     const root = setUpProject('basic-paper');
     // A PDF in the project's own output folder: project mode, its comments drawn as pins.
-    const rel = 'palimtex/rendered/pin-check.pdf';
+    const rel = 'rendered_pdfs/pin-check.pdf';
     const file = await onePagePdf(root, rel);
     const comment = createComment(root, person, {
       body: 'Pin to card check.\nA second line.',

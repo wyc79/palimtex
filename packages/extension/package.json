@@ -179,6 +179,10 @@
         "title": "PalimTeX: Set Render Output Folder"
       },
       {
+        "command": "palimtex.tidyProjectFolders",
+        "title": "PalimTeX: Tidy Project Folders"
+      },
+      {
         "command": "palimtex.consolidateStores",
         "title": "PalimTeX: Consolidate Nested palimtex Folders"
       },
@@ -369,7 +373,7 @@
         "palimtex.renderOutputDir": {
           "type": "string",
           "default": "",
-          "description": "Deprecated: only pre-fills the one-time render folder setup for older projects. Each project now keeps its render folder in palimtex/config.json (default palimtex/rendered); change it with PalimTeX: Set Render Output Folder.",
+          "description": "Deprecated and no longer read: each project keeps its render folder in palimtex/config.json (default rendered_pdfs); change it with PalimTeX: Set Render Output Folder, and tidy an older project with PalimTeX: Tidy Project Folders.",
           "deprecationMessage": "Use PalimTeX: Set Render Output Folder; the render folder is stored per project."
         },
         "palimtex.pdfOpenMode": {

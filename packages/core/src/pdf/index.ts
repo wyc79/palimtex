@@ -119,18 +119,22 @@ export {
   type SynctexViewBox,
 } from './synctex.js';
 export {
-  allocateRenderedArchivePath,
+  applyProjectLayout,
+  planProjectLayout,
+  summarizeLayoutPlan,
+  type LayoutChange,
+  type ProjectLayoutPlan,
+  type ProjectLayoutResult,
+} from './project-layout.js';
+export {
   cancelRenderFolderMove,
   getPendingRenderFolderMove,
-  isRenderedBuildType,
   latestRenderedCopyRelPath,
   localRenderStamp,
   moveRenderFolder,
   normalizeRenderDir,
-  organizeRenderFolder,
-  planRenderFolderOrganize,
   previewRenderFolderMove,
-  pruneStaleRedlineCopies,
+  pruneStaleRenderedCopies,
   projectRenderDir,
   recoverRenderFolderMove,
   renderStemForRoot,
@@ -141,8 +145,8 @@ export {
   type RenderMoveHooks,
   type RenderMovePreview,
   type RenderMoveResult,
+  type RenderJournalKind,
   type RenderMoveStep,
-  type RenderOrganizePlan,
   type RenderRootRef,
 } from './render-folder.js';
 export {

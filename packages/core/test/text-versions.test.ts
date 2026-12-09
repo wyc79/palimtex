@@ -352,7 +352,8 @@ describe('rebuilding a stored version (decision 4)', () => {
     fs.readFileSync(path.join(dir, 'src', 'figures', 'supp', name));
   /** The render folder's latest copies (top level), by name and content. */
   const latestCopies = (dir: string) => {
-    const renderDir = path.join(dir, 'palimtex', 'rendered');
+    const renderDir = path.join(dir, 'rendered_pdfs');
+    if (!fs.existsSync(renderDir)) return {};
     return Object.fromEntries(
       fs
         .readdirSync(renderDir, { withFileTypes: true })
@@ -379,6 +380,7 @@ describe('rebuilding a stored version (decision 4)', () => {
     const latest = renderPdf(dir, { mode: 'canonical', rootTex: SUPP });
     expect(latest.ok).toBe(true);
     const copiesBefore = latestCopies(dir);
+    expect(Object.keys(copiesBefore)).toEqual(['supplement.pdf']);
 
     const rebuilt = renderPdf(dir, {
       mode: 'canonical',

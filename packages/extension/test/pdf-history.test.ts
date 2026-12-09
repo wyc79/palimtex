@@ -116,7 +116,7 @@ function makeManager(
     {
       ensureInitialized: async () => true,
       resolveAuthor: () => ({ kind: 'human', name: 'tester' }),
-      resolveOutputDir: (projectRoot) => path.join(projectRoot, 'palimtex', 'rendered'),
+      resolveOutputDir: (projectRoot) => path.join(projectRoot, 'rendered_pdfs'),
       onStateMutated: () => {},
       revealInDocumentView: async () => {},
       jumpToSourceOffset: async () => {},
@@ -263,7 +263,7 @@ describe('PDF View version history host (Task 5)', () => {
 
     await panel.send({ type: 'pdf.openArchiveFolder' });
     expect(vscodeState.executed).toEqual([
-      { command: 'revealFileInOS', fsPath: path.join(root, 'palimtex', 'rendered', 'archive') },
+      { command: 'revealFileInOS', fsPath: path.join(root, 'palimtex', 'build', 'archive') },
     ]);
     expect(vscodeState.errors).toEqual([]);
   });
@@ -624,7 +624,7 @@ describe('PDF click-to-locate (#4)', () => {
       {
         ensureInitialized: async () => true,
         resolveAuthor: () => ({ kind: 'human', name: 'tester' }),
-        resolveOutputDir: (projectRoot) => path.join(projectRoot, 'palimtex', 'rendered'),
+        resolveOutputDir: (projectRoot) => path.join(projectRoot, 'rendered_pdfs'),
         onStateMutated: () => {},
         revealInDocumentView: async (...args: unknown[]) => {
           revealed.push(args);
@@ -697,7 +697,7 @@ describe('reader mode for PDFs PalimTeX does not build (#11)', () => {
           return false;
         },
         resolveAuthor: () => ({ kind: 'human', name: 'reader' }),
-        resolveOutputDir: (projectRoot) => path.join(projectRoot, 'palimtex', 'rendered'),
+        resolveOutputDir: (projectRoot) => path.join(projectRoot, 'rendered_pdfs'),
         onStateMutated: () => {},
         revealInDocumentView: async () => {},
         jumpToSourceOffset: async () => {},
@@ -792,7 +792,7 @@ describe('reader mode for PDFs PalimTeX does not build (#11)', () => {
       {
         ensureInitialized: async () => true,
         resolveAuthor: () => ({ kind: 'human', name: 'tester' }),
-        resolveOutputDir: (projectRoot) => path.join(projectRoot, 'palimtex', 'rendered'),
+        resolveOutputDir: (projectRoot) => path.join(projectRoot, 'rendered_pdfs'),
         onStateMutated: () => {},
         revealInDocumentView: async () => {},
         jumpToSourceOffset: async () => {},
@@ -877,7 +877,7 @@ describe('reader mode for PDFs PalimTeX does not build (#11)', () => {
   it("PDFs in the project's render folder are never reader mode, even without a build record", async () => {
     const root = makeProject();
     // A latest-only document's copy, or a build that finished with errors: no record, no SyncTeX.
-    const latest = path.join(root, 'palimtex', 'rendered', 'main.pdf');
+    const latest = path.join(root, 'rendered_pdfs', 'main.pdf');
     fs.mkdirSync(path.dirname(latest), { recursive: true });
     fs.writeFileSync(latest, await PDFDocument.create().then((d) => d.addPage() && d.save()));
     vscodeState.workspaceFolders = [{ uri: { fsPath: root } }];

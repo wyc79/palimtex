@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 // The same note check and suggested-to-do reading the CLI uses (comes with the palimtex CLI).
-import { findAddedNoteMarkers, suggestedTodoTypeOf } from '@palimtex/core';
+import { findAddedNoteMarkers, projectRenderDir, suggestedTodoTypeOf } from '@palimtex/core';
 
 /** Whitespace-normalised, lower-case text: an instruction quoted from the prompt is found in it. */
 const normal = (text) =>
@@ -35,8 +35,9 @@ function undoOps(textAfter, ops) {
 const SUBMISSION_DIRS = new Set(['submission', 'submissions']);
 
 /**
- * Compute SHA-256 hashes of all canonical `.tex`, `.bib`, and image files (excluding `palimtex/`
- * and the submission copies in `submission/`, which are never canonical).
+ * Compute SHA-256 hashes of all canonical `.tex`, `.bib`, and image files (excluding `palimtex/`,
+ * the render folder whose PDFs PalimTeX writes (`rendered_pdfs/` unless the project names
+ * another), and the submission copies in `submission/`, which are never canonical).
  * @param {string} projectRoot
  * @returns {Record<string, string>}
  */
@@ -44,6 +45,7 @@ export function computeCanonicalHashes(projectRoot) {
   const absRoot = path.resolve(projectRoot);
   const hashes = {};
   const skip = new Set(['palimtex', '.git', 'node_modules']);
+  const renderFolder = path.resolve(absRoot, projectRenderDir(absRoot));
 
   function walk(dir) {
     if (!fs.existsSync(dir)) return;
@@ -51,6 +53,7 @@ export function computeCanonicalHashes(projectRoot) {
       if (skip.has(entry.name)) continue;
       if (dir === absRoot && entry.isDirectory() && SUBMISSION_DIRS.has(entry.name)) continue;
       const full = path.join(dir, entry.name);
+      if (entry.isDirectory() && full === renderFolder) continue;
       if (entry.isDirectory()) {
         walk(full);
       } else if (entry.isFile()) {

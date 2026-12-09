@@ -15,7 +15,10 @@ import {
   anchorPdfSelectionToSource,
   captureSourceSnapshot,
   createComment,
+  formatProjectLayout,
   initProject,
+  localRenderStamp,
+  projectLayout,
   publishPdfBuild,
   readEvents,
   recordPdfCommentDocuments,
@@ -195,11 +198,14 @@ describe('KF-P8 "verify --compile can\'t find the class file next to the main .t
   it('v4: palimtex render also runs TeX inside the root .tex folder', () => {
     const dir = project({ init: true });
     expect(data(cli(dir, 'render', '--mode', 'canonical'))).toMatchObject({ ok: true });
-    const supp = data<{ ok: boolean; pdfPath: string }>(
+    const supp = data<{ ok: boolean; pdfPath: string; renderedCopyPath?: string }>(
       cli(dir, 'render', '--mode', 'canonical', '--root', SUPP),
     );
     expect(supp.ok).toBe(true);
-    expect(path.basename(supp.pdfPath)).toMatch(/^supplement/);
+    // Since 2026-12-08 (project shape) a recorded PDF is `manuscript.pdf` in its build's folder;
+    // the supplement's own copy and its words say which document was built.
+    expect(supp.renderedCopyPath).toBe(path.join(dir, 'rendered_pdfs', 'supplement.pdf'));
+    expect(wordsOf(supp.pdfPath)).toContain('Supplementary Material');
   }, 120000);
 });
 
@@ -297,7 +303,7 @@ describe('KF-#8 "a one-off mode that keeps only the latest rendered PDF"', () =>
       cli(dir, 'pdf', 'history'),
     );
     expect(history.builds.map((b) => b.build.rootTex)).toEqual(['article.tex']);
-    expect(fs.existsSync(path.join(dir, 'palimtex', 'rendered', 'supplement.pdf'))).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'rendered_pdfs', 'supplement.pdf'))).toBe(true);
   }, 180000);
 
   it('v2: --no-archive keeps only the latest copy for that one render', () => {
@@ -887,7 +893,14 @@ describe('KF-#8 resumes "two canonical resumes, each with full version control; 
   const A = 'fictional_resume.tex';
   const B = 'fictional_project_management_canonical.tex';
   const T = 'fictional_resume_tailored.tex';
-  type Build = { build: { buildId: string; rootTex: string; buildType: string } };
+  type Build = {
+    build: {
+      buildId: string;
+      rootTex: string;
+      buildType: string;
+      artifacts: { pdfRelPath?: string; manifestRelPath: string };
+    };
+  };
 
   function resumes(init = true): string {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-resumes-'));
@@ -941,28 +954,25 @@ describe('KF-#8 resumes "two canonical resumes, each with full version control; 
     render(dir, B);
     expect(history(dir, A).map((b) => b.build.rootTex)).toEqual([A, A]);
     expect(history(dir, B).map((b) => b.build.rootTex)).toEqual([B]);
-    const rendered = path.join(dir, 'palimtex', 'rendered');
-    expect(fs.existsSync(path.join(rendered, 'fictional_resume.pdf'))).toBe(true);
-    expect(fs.existsSync(path.join(rendered, 'fictional_project_management_canonical.pdf'))).toBe(
-      true,
-    );
-    const archived = fs
-      .readdirSync(path.join(rendered, 'archive'))
-      .flatMap((day) => fs.readdirSync(path.join(rendered, 'archive', day)));
-    expect(
-      archived.filter(
-        (f) => f.startsWith('fictional_resume_') && !f.startsWith('fictional_resume_tailored'),
-      ),
-    ).toHaveLength(2);
-    expect(
-      archived.filter((f) => f.startsWith('fictional_project_management_canonical_')),
-    ).toHaveLength(1);
+    const rendered = path.join(dir, 'rendered_pdfs');
+    expect(fs.readdirSync(rendered).sort()).toEqual([
+      'fictional_project_management_canonical.pdf',
+      'fictional_resume.pdf',
+    ]);
+    // Each version is kept with its record, by day, inside palimtex/ (2026-12-08 project shape).
+    for (const { build } of [...history(dir, A), ...history(dir, B)]) {
+      expect(build.artifacts.pdfRelPath).toBe(
+        `${path.posix.dirname(build.artifacts.manifestRelPath)}/manuscript.pdf`,
+      );
+      expect(build.artifacts.pdfRelPath).toMatch(/^palimtex\/build\/archive\/\d{4}-\d{2}-\d{2}\//);
+      expect(fs.existsSync(path.join(dir, build.artifacts.pdfRelPath!))).toBe(true);
+    }
   }, 180000);
 
   it('v4: the tailored copy, regenerated for a new posting, keeps exactly one PDF and no versions', () => {
     const dir = resumes();
     const first = render(dir, T);
-    const latest = path.join(dir, 'palimtex', 'rendered', 'fictional_resume_tailored.pdf');
+    const latest = path.join(dir, 'rendered_pdfs', 'fictional_resume_tailored.pdf');
     const firstBytes = fs.readFileSync(latest);
     edit(dir, T, (t) =>
       t.replace(
@@ -979,12 +989,12 @@ describe('KF-#8 resumes "two canonical resumes, each with full version control; 
     ]);
     expect(fs.readFileSync(latest).equals(firstBytes)).toBe(false);
     expect(history(dir, T)).toEqual([]);
-    const rendered = path.join(dir, 'palimtex', 'rendered');
     const tailoredFiles = fs
-      .readdirSync(rendered, { recursive: true })
+      .readdirSync(dir, { recursive: true })
       .map(String)
       .filter((f) => f.includes('fictional_resume_tailored') && f.endsWith('.pdf'));
-    expect(tailoredFiles).toEqual(['fictional_resume_tailored.pdf']);
+    // One PDF in the whole project: no version anywhere, not even inside palimtex/.
+    expect(tailoredFiles).toEqual(['rendered_pdfs/fictional_resume_tailored.pdf']);
   }, 180000);
 
   it('v5: a suggestion on one resume gives only that resume a Redline', () => {
@@ -2640,18 +2650,21 @@ describe('KF-D23 "Give agents the same view"', () => {
     expect(alone.json.error?.message).toContain(`${doubled} is already in the file`);
   });
 
-  it('v7: render --help names the render folder PDF View shows, not the old rendered_pdfs', () => {
+  // Since 2026-12-08 (project shape) rendered_pdfs is the render folder and palimtex/rendered the
+  // older one.
+  it('v7: render --help names the render folder PDF View shows (rendered_pdfs), not the older palimtex/rendered', () => {
     const help = spawnSync(process.execPath, [CLI_BIN, 'render', '--help'], {
       encoding: 'utf8',
     }).stdout;
-    expect(help).not.toContain('rendered_pdfs');
-    expect(help).toContain('palimtex/rendered');
+    expect(help).not.toContain('palimtex/rendered');
+    expect(help).toContain('rendered_pdfs');
     expect(help).toContain('renderDir');
   });
 });
 
 describe('KF-D19 "Archive dates mix UTC and local time"', () => {
   type Archived = {
+    buildId: string;
     publishedAt: string;
     artifacts: { pdfRelPath: string; manifestRelPath: string };
     localDates: { publishedAt: string };
@@ -2685,11 +2698,13 @@ describe('KF-D19 "Archive dates mix UTC and local time"', () => {
       time: `${parts.hour}${parts.minute}${parts.second}`,
     };
   }
-  const expectFiledAt = (build: Archived, { day, time }: { day: string; time: string }) => {
-    expect(build.artifacts.manifestRelPath).toContain(`palimtex/build/archive/${day}/`);
-    expect(build.artifacts.pdfRelPath).toMatch(
-      new RegExp(`/archive/${day}/article_${time}\\.pdf$`),
-    );
+  // Since 2026-12-08 (project shape) every build's PDF is filed in its day's folder of the build
+  // archive (`palimtex/build/archive/<day>/<build>/manuscript.pdf`); no file name carries the time
+  // any more, so the local day is what is checked, on the folder and on the record.
+  const expectFiledAt = (build: Archived, { day }: { day: string; time: string }) => {
+    const folder = `palimtex/build/archive/${day}/${build.buildId}`;
+    expect(build.artifacts.manifestRelPath).toBe(`${folder}/manifest.json`);
+    expect(build.artifacts.pdfRelPath).toBe(`${folder}/manuscript.pdf`);
     expect(build.localDates.publishedAt).toBe(day);
   };
 
@@ -4243,7 +4258,7 @@ describe('KF-D40 "The proposed render doesn\'t say where it put the PDF … outp
     const dir = project({ init: true });
     const built = data<RenderData>(await cliBuild(dir, 'render', '--root', MAIN));
     honest(built);
-    expect(built.renderedCopyPath).toBe(path.join(dir, 'palimtex', 'rendered', 'article.pdf'));
+    expect(built.renderedCopyPath).toBe(path.join(dir, 'rendered_pdfs', 'article.pdf'));
     expect(sha256(fs.readFileSync(built.renderedCopyPath!))).toBe(built.pdfBuildHash);
   });
 });
@@ -4320,5 +4335,289 @@ describe('KF-D42 "verify findings are 100% noise here. Every run returns the sam
     );
     expect(severities(preview.verify)).not.toContain('info');
     expect(preview.verify.summary).toMatchObject({ infos: 2, unlistedInfos: 2 });
+  });
+});
+
+const RENDERED = 'rendered_pdfs';
+/** The files in a project folder, sorted; none when it does not exist. */
+const filesIn = (dir: string, rel: string) =>
+  fs.existsSync(path.join(dir, rel)) ? fs.readdirSync(path.join(dir, rel)).sort() : [];
+const pdfHash = (file: string) => sha256(fs.readFileSync(file));
+
+describe('KF-D43 "If I copy out of the rendered PDF, I always have the old version instead of the new proposed version … it just doesn\'t fold in everything"', () => {
+  it('original: with a suggestion pending, the render folder has the Original and the Proposed PDF, each the newest', async () => {
+    const dir = project({ init: true });
+    data(await cliBuild(dir, 'render', '--root', MAIN));
+    suggestOnMain(dir);
+    const proposed = data<RenderData>(
+      await cliBuild(dir, 'render', '--mode', 'proposed', '--root', MAIN),
+    );
+    expect(proposed.renderedCopyPath).toBe(path.join(dir, RENDERED, 'article_proposed.pdf'));
+    expect(pdfHash(proposed.renderedCopyPath!)).toBe(proposed.pdfBuildHash);
+    expect(filesIn(dir, RENDERED)).toEqual(['article.pdf', 'article_proposed.pdf']);
+    expect(wordsOf(proposed.renderedCopyPath!)).toContain('Error rates per night and day shift');
+    expect(wordsOf(path.join(dir, RENDERED, 'article.pdf'))).toContain('Error rates by shift');
+  });
+
+  it('v1: once the person accepts, the Proposed copy goes and the next render puts the accepted words in the Original', async () => {
+    const dir = project({ init: true });
+    const { revisionId } = suggestOnMain(dir);
+    data(await cliBuild(dir, 'render', '--mode', 'proposed', '--root', MAIN));
+    const accepted = data<{ removedCopies?: string[] }>(
+      cli(dir, 'revisions', 'accept', revisionId, '--human-confirm'),
+    );
+    expect(accepted.removedCopies).toEqual([`${RENDERED}/article_proposed.pdf`]);
+    expect(filesIn(dir, RENDERED)).toEqual([]);
+    const original = data<RenderData>(await cliBuild(dir, 'render', '--root', MAIN));
+    expect(filesIn(dir, RENDERED)).toEqual(['article.pdf']);
+    expect(pdfHash(path.join(dir, RENDERED, 'article.pdf'))).toBe(original.pdfBuildHash);
+    expect(wordsOf(path.join(dir, RENDERED, 'article.pdf'))).toContain(
+      'Error rates per night and day shift',
+    );
+  });
+
+  it('v2: a rejected suggestion takes its Proposed and Redline copies with it', async () => {
+    const dir = project({ init: true });
+    const { revisionId } = suggestOnMain(dir);
+    data(await cliBuild(dir, 'render', '--mode', 'proposed', '--root', MAIN));
+    data(await cliBuild(dir, 'render', '--mode', 'redline', '--root', MAIN));
+    expect(filesIn(dir, RENDERED)).toEqual(['article_proposed.pdf', 'article_redline.pdf']);
+    const rejected = data<{ removedCopies?: string[] }>(
+      cli(dir, 'revisions', 'reject', revisionId, '--reason', 'Keep the shorter heading'),
+    );
+    expect(rejected.removedCopies).toEqual([
+      `${RENDERED}/article_proposed.pdf`,
+      `${RENDERED}/article_redline.pdf`,
+    ]);
+    expect(filesIn(dir, RENDERED)).toEqual([]);
+  });
+
+  it("v3: deciding the main text's suggestions keeps the supplement's Proposed copy while its own are pending", async () => {
+    const dir = project({ init: true });
+    const { revisionId } = suggestOnMain(dir);
+    data(
+      cli(
+        dir,
+        'revisions',
+        'propose',
+        '--file',
+        proposalJson({
+          revisions: [
+            {
+              explanation: 'Plural caption',
+              sourceOps: [
+                {
+                  relPath: SUPP,
+                  expectedOriginal: 'Error rate by shift.',
+                  replacement: 'Error rates by shift.',
+                },
+              ],
+            },
+          ],
+        }),
+        '--author',
+        'review-agent',
+      ),
+    );
+    data(await cliBuild(dir, 'render', '--mode', 'proposed', '--root', MAIN));
+    data(await cliBuild(dir, 'render', '--mode', 'proposed', '--root', SUPP));
+    expect(filesIn(dir, RENDERED)).toEqual(['article_proposed.pdf', 'supplement_proposed.pdf']);
+    const accepted = data<{ removedCopies?: string[] }>(
+      cli(dir, 'revisions', 'accept', revisionId, '--human-confirm'),
+    );
+    expect(accepted.removedCopies).toEqual([`${RENDERED}/article_proposed.pdf`]);
+    expect(filesIn(dir, RENDERED)).toEqual(['supplement_proposed.pdf']);
+  });
+
+  it('v4: a Proposed render with nothing pending writes no Proposed copy', async () => {
+    const dir = project({ init: true });
+    const built = data<RenderData>(
+      await cliBuild(dir, 'render', '--mode', 'proposed', '--root', MAIN),
+    );
+    expect(built.renderedCopyPath).toBeUndefined();
+    expect(filesIn(dir, RENDERED)).toEqual([]);
+  });
+});
+
+describe("KF-D44 \"There's like convoluted folders. Like there's render PDF, there's a palimtex folder, and there's a rendered folder. Like have a uniform shape … how to start a folder from scratch, how to transform a current folder\"", () => {
+  type Plan = {
+    matches: boolean;
+    renderDir: string;
+    currentRenderDir?: string;
+    changes: Array<{ kind: string; path: string; to?: string }>;
+    keptFiles: string[];
+    summary: string;
+  };
+  type LayoutStatus = { matches: boolean; renderDir: string; changes: number; next?: string };
+  type Build = { buildId: string; artifacts: { pdfRelPath: string } };
+
+  const configPath = (dir: string) => path.join(dir, 'palimtex', 'config.json');
+  const setConfig = (dir: string, change: (config: Record<string, unknown>) => void) => {
+    const config = JSON.parse(fs.readFileSync(configPath(dir), 'utf8')) as Record<string, unknown>;
+    change(config);
+    fs.writeFileSync(configPath(dir), `${JSON.stringify(config, null, 2)}\n`);
+  };
+  const buildOf = (dir: string, buildId: string) =>
+    data<{ build: Build }>(cli(dir, 'pdf', 'info', buildId)).build;
+  /** Every file under the project, with its hash (what a command that changes nothing keeps). */
+  const tree = (dir: string) =>
+    Object.fromEntries(
+      fs
+        .readdirSync(dir, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)))
+        .filter((rel) => !rel.startsWith(path.join('palimtex', 'state')))
+        .sort()
+        .map((rel) => [rel, pdfHash(path.join(dir, rel))]),
+    );
+
+  /**
+   * The folder as the report showed it, built as older versions left it: `rendered_pdfs/` with
+   * an Original from before, `palimtex/rendered/` (the older render folder, set in the config)
+   * with the newest Original and its record's PDF in `archive/<day>/article_<time>.pdf`.
+   */
+  async function olderShape(): Promise<{ dir: string; older: string; newest: string }> {
+    const dir = project({ init: true });
+    const older = data<RenderData>(await cliBuild(dir, 'render', '--root', MAIN)).buildId!;
+    setConfig(dir, (config) => {
+      config.renderDir = 'palimtex/rendered';
+    });
+    edit(dir, 'src/sections/findings.tex', (text) =>
+      text.replace('Error rates by shift', 'Error rates for each shift'),
+    );
+    const newest = data<RenderData>(await cliBuild(dir, 'render', '--root', MAIN)).buildId!;
+    const record = buildOf(dir, newest);
+    const at = data<{ build: { publishedAt: string } }>(cli(dir, 'pdf', 'info', newest)).build
+      .publishedAt;
+    const { date, time } = localRenderStamp(at);
+    const rel = `palimtex/rendered/archive/${date}/article_${time}.pdf`;
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.renameSync(path.join(dir, record.artifacts.pdfRelPath), path.join(dir, rel));
+    transact(dir, { kind: 'system', name: 'older-version' }, () => [
+      {
+        type: 'pdf.artifacts_relocated',
+        payload: {
+          moveId: `older-${newest}`,
+          toRenderDir: 'palimtex/rendered',
+          builds: [{ buildId: newest, pdfRelPath: rel }],
+        },
+      },
+    ]);
+    expect(filesIn(dir, RENDERED)).toEqual(['article.pdf']);
+    expect(filesIn(dir, 'palimtex/rendered')).toEqual(['archive', 'article.pdf']);
+    return { dir, older, newest };
+  }
+
+  it('original: status reports the older shape, layout check lists the changes and changes nothing, layout apply tidies into the one shape', async () => {
+    const { dir, older, newest } = await olderShape();
+    const stale = pdfHash(path.join(dir, RENDERED, 'article.pdf'));
+    expect(stale).not.toBe(pdfHash(path.join(dir, 'palimtex/rendered/article.pdf')));
+
+    const status = data<{ layout: LayoutStatus }>(cli(dir, 'status')).layout;
+    expect(status).toMatchObject({ matches: false, renderDir: RENDERED });
+    expect(status.changes).toBeGreaterThan(0);
+    expect(status.next).toContain('palimtex layout apply');
+
+    const before = tree(dir);
+    const plan = data<Plan>(cli(dir, 'layout', 'check'));
+    expect(plan).toMatchObject({
+      matches: false,
+      currentRenderDir: 'palimtex/rendered',
+      renderDir: RENDERED,
+    });
+    expect(plan.changes.map((change) => change.kind)).toEqual(
+      expect.arrayContaining(['render-folder', 'record-moved']),
+    );
+    expect(plan.summary).toContain('older shape');
+    expect(tree(dir)).toEqual(before);
+
+    const applied = data<{ matches: boolean; renderDir: string }>(cli(dir, 'layout', 'apply'));
+    expect(applied).toMatchObject({ matches: true, renderDir: RENDERED });
+    expect(filesIn(dir, RENDERED)).toEqual(['article.pdf']);
+    // The copy to take out is the newest Original, not the one from before.
+    const newestPdf = buildOf(dir, newest).artifacts.pdfRelPath;
+    expect(newestPdf).toMatch(
+      new RegExp(`^palimtex/build/archive/\\d{4}-\\d{2}-\\d{2}/${newest}/manuscript\\.pdf$`),
+    );
+    expect(pdfHash(path.join(dir, RENDERED, 'article.pdf'))).toBe(
+      pdfHash(path.join(dir, newestPdf)),
+    );
+    expect(wordsOf(path.join(dir, RENDERED, 'article.pdf'))).toContain(
+      'Error rates for each shift',
+    );
+    expect(buildOf(dir, older).artifacts.pdfRelPath).toContain(`/${older}/manuscript.pdf`);
+    expect(fs.existsSync(path.join(dir, 'palimtex', 'rendered'))).toBe(false);
+    expect(
+      (JSON.parse(fs.readFileSync(configPath(dir), 'utf8')) as { renderDir: string }).renderDir,
+    ).toBe(RENDERED);
+    expect(data<{ layout: LayoutStatus }>(cli(dir, 'status')).layout).toMatchObject({
+      matches: true,
+      changes: 0,
+    });
+  });
+
+  it('v1: from scratch, init gives the shape and a render fills rendered_pdfs with PDFs only', async () => {
+    const dir = project({ init: true });
+    expect(data<{ layout: LayoutStatus }>(cli(dir, 'status')).layout).toMatchObject({
+      matches: true,
+      renderDir: RENDERED,
+    });
+    data(await cliBuild(dir, 'render', '--root', MAIN));
+    data(await cliBuild(dir, 'render', '--root', SUPP));
+    expect(filesIn(dir, RENDERED)).toEqual(['article.pdf', 'supplement.pdf']);
+    expect(filesIn(dir, 'palimtex')).not.toContain('rendered');
+    expect(data<Plan>(cli(dir, 'layout', 'check'))).toMatchObject({ matches: true, changes: [] });
+  });
+
+  it('v2: the CLI never tidies by itself, even when the project says auto', async () => {
+    const { dir } = await olderShape();
+    setConfig(dir, (config) => {
+      config.layout = { tidy: 'auto' };
+    });
+    data(cli(dir, 'status'));
+    data(await cliBuild(dir, 'render', '--root', SUPP));
+    expect(filesIn(dir, 'palimtex/rendered')).toContain('archive');
+    expect(data<{ layout: LayoutStatus }>(cli(dir, 'status')).layout.matches).toBe(false);
+  });
+
+  it('v3: a file PalimTeX did not write in an older folder is listed and left where it is', async () => {
+    const { dir } = await olderShape();
+    fs.writeFileSync(path.join(dir, 'palimtex/rendered/notes for the editor.txt'), 'Mine.\n');
+    const plan = data<Plan>(cli(dir, 'layout', 'check'));
+    expect(plan.keptFiles).toEqual(['palimtex/rendered/notes for the editor.txt']);
+    data(cli(dir, 'layout', 'apply'));
+    expect(
+      fs.readFileSync(path.join(dir, 'palimtex/rendered/notes for the editor.txt'), 'utf8'),
+    ).toBe('Mine.\n');
+    expect(filesIn(dir, 'palimtex/rendered')).toEqual(['notes for the editor.txt']);
+  });
+
+  it('v4: layout apply on a tidy project changes nothing', async () => {
+    const { dir } = await olderShape();
+    data(cli(dir, 'layout', 'apply'));
+    const before = tree(dir);
+    const again = data<{ applied: unknown[]; matches: boolean }>(cli(dir, 'layout', 'apply'));
+    expect(again).toMatchObject({ applied: [], matches: true });
+    expect(tree(dir)).toEqual(before);
+  });
+
+  it('v5: the skill and the architecture doc describe the shape palimtex layout prints', () => {
+    const dir = project({ init: true });
+    const printed = data<{ entries: Array<{ path: string }>; tree: string }>(cli(dir, 'layout'));
+    expect(printed.entries).toEqual(projectLayout());
+    expect(printed.tree).toBe(formatProjectLayout());
+    const design = fs.readFileSync(
+      path.join(REPO_ROOT, 'docs', 'architecture', 'system-design.md'),
+      'utf8',
+    );
+    expect(design).toContain(`\`\`\`text\n${formatProjectLayout()}\n\`\`\``);
+    const skill = skillText('SKILL.md') + skillText('references/cli-protocol.md');
+    /** How the skill names an entry: a top folder by its path, anything inside by its name. */
+    const named = (entry: { path: string }) => {
+      const parts = entry.path.split('/').filter(Boolean);
+      const folder = entry.path.endsWith('/') ? '/' : '';
+      return `\`${parts.length === 1 ? entry.path : `${parts.at(-1)}${folder}`}\``;
+    };
+    expect(printed.entries.map(named).filter((name) => !skill.includes(name))).toEqual([]);
   });
 });

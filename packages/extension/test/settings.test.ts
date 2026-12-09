@@ -234,7 +234,7 @@ describe('PalimTeX Settings page', () => {
       keptBuilds: 0,
       removableBuilds: 0,
     });
-    expect(state().renderDir).toBe('palimtex/rendered');
+    expect(state().renderDir).toBe('rendered_pdfs');
     expect(state().fixed).toEqual({ historyMode: 'single', gitPolicy: 'track-history' });
     expect(state().personal).toEqual({
       authorName: '',

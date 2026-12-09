@@ -82,14 +82,15 @@ export interface ShadowTreeOptions {
 export interface ShadowTreeListing {
   dirs: string[];
   files: string[];
-  /** Folders left out because they look like backups or hold rendered PDFs (POSIX). */
+  /** Folders left out because they look like backups or older output folders (POSIX). */
   skippedDirs: string[];
 }
 
 /**
- * Whether the build copies a folder: never PalimTeX's store or tool folders, backup-like folders
- * (`backup_v3`, `old`, `archive`, …) or render output folders. Everything else is kept, since
- * figures may be PDFs and classes or styles may sit in subfolders.
+ * Whether the build copies a folder: never PalimTeX's store or tool folders, the project's own
+ * render and output folders (left out without a word: PalimTeX's output), backup-like folders
+ * (`backup_v3`, `old`, `archive`, …) or older render output folders (named in `skippedDirs`).
+ * Everything else is kept, since figures may be PDFs and classes or styles may sit in subfolders.
  */
 function folderVerdict(
   srcRoot: string,
@@ -98,9 +99,10 @@ function folderVerdict(
   skipAbsDirs: readonly string[],
 ): 'copy' | 'skip' | 'skip-reported' {
   if (TOOL_DIRS.has(name)) return 'skip';
-  if (PROJECT_SKIP_DIRS.has(name) || isBackupLikeDir(toPosix(relPath))) return 'skip-reported';
   const abs = path.resolve(srcRoot, relPath);
-  return skipAbsDirs.some((dir) => dir === abs) ? 'skip-reported' : 'copy';
+  if (skipAbsDirs.some((dir) => dir === abs)) return 'skip';
+  if (PROJECT_SKIP_DIRS.has(name) || isBackupLikeDir(toPosix(relPath))) return 'skip-reported';
+  return 'copy';
 }
 
 function addEntry(

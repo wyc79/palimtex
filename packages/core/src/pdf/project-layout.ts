@@ -1,0 +1,632 @@
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  type EventActor,
+  type ProjectedState,
+  projectState,
+  readEvents,
+  withEventLock,
+} from '../events/index.js';
+import {
+  LEGACY_RENDER_DIRS,
+  consolidateNestedPalimtex,
+  findNestedPalimtexDirs,
+  readProjectConfig,
+} from '../project/index.js';
+import {
+  DEFAULT_RENDER_DIR,
+  LEGACY_FILES_DIR,
+  OLDER_DEFAULT_RENDER_DIR,
+  type LayoutTidy,
+  isRenderDirInsideStore,
+  layoutTidySetting,
+} from '../project/layout.js';
+import { listLeftoverBuildFolders, removeLeftoverBuildFolders } from '../project/scratch.js';
+import { writeFileAtomicSync } from '../util/atomic-file.js';
+import { sha256 } from '../util/hash.js';
+import { fromProjectRel, toPosix } from '../util/paths.js';
+import type { PdfBuildRecord } from './builds.js';
+import {
+  BUILD_PUBLISH_LOCK,
+  JOURNAL_SCHEMA_VERSION,
+  type RenderMoveFile,
+  type RenderMoveHooks,
+  type RenderMoveJournal,
+  STALE_BUILD_DIRS,
+  cancelRenderJournalLocked,
+  describeFile,
+  executeJournal,
+  finishCommittedRenderMoveLocked,
+  hashFile,
+  isEmptyDir,
+  isInside,
+  latestRecordedBuilds,
+  latestRenderedCopyRelPath,
+  legacyFileTarget,
+  listFilesRel,
+  localRenderStamp,
+  normalizeRenderDir,
+  projectRenderDir,
+  pruneStaleRenderedCopiesLocked,
+  readJournal,
+  recordedRoots,
+  renderStemForRoot,
+  staleRenderedCopyPaths,
+  suggestionsPendingFor,
+  writeJournal,
+} from './render-folder.js';
+
+/** One change tidying makes, for people and agents. */
+export interface LayoutChange {
+  kind:
+    | 'move-pending'
+    | 'store-merged'
+    | 'render-folder'
+    | 'record-moved'
+    | 'copy-removed'
+    | 'set-aside'
+    | 'copy-written'
+    | 'stale-copy-removed'
+    | 'old-folder-removed'
+    | 'empty-folder-removed';
+  /** Project-relative path it acts on. */
+  path: string;
+  /** Where it goes, for moves. */
+  to?: string;
+  /** One line for people. */
+  detail: string;
+}
+
+/** What `palimtex layout check` reports and `layout apply` (Tidy Project Folders) does. */
+export interface ProjectLayoutPlan {
+  /** True when the project already has the shape (`keptFiles` may still be listed). */
+  matches: boolean;
+  /** The project's tidy answer (`layout.tidy`). */
+  tidy: LayoutTidy;
+  /** The render folder now (absent: none configured) and after tidying. */
+  currentRenderDir?: string;
+  renderDir: string;
+  changes: LayoutChange[];
+  /** Files in older output folders that PalimTeX did not write: listed, left where they are. */
+  keptFiles: string[];
+  /** Bytes copied by the moves. */
+  bytes: number;
+  /** Why tidying cannot run yet (a render folder move is pending). */
+  blockedBy?: string;
+}
+
+export interface ProjectLayoutResult {
+  renderDir: string;
+  applied: LayoutChange[];
+  keptFiles: string[];
+  /** Sources that changed after they were copied, kept where they were. */
+  keptChangedSources: string[];
+  copiedFiles: number;
+  bytes: number;
+}
+
+interface LayoutWork {
+  plan: ProjectLayoutPlan;
+  files: RenderMoveFile[];
+  removeFiles: Array<{ path: string; sha256: string }>;
+  staleDirs: string[];
+  pruneRoots: string[];
+  setsRenderDir: boolean;
+}
+
+const SYNCTEX = '.synctex.gz';
+const DATED_NAME = /_(\d{4})(\d{2})(\d{2})-\d{6}(?:_|\.|-)/;
+const DATE_FOLDER = /^\d{4}-\d{2}-\d{2}$/;
+
+function exists(root: string, rel: string): boolean {
+  return fs.existsSync(fromProjectRel(root, rel));
+}
+
+function isDirectory(root: string, rel: string): boolean {
+  try {
+    return fs.statSync(fromProjectRel(root, rel)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** The folder each document's root file is in (older versions wrote output folders beside it). */
+function documentFolders(root: string): string[] {
+  const config = readProjectConfig(root);
+  const docs = [config?.rootTex, ...(config?.roots ?? []).map((entry) => entry.path)].filter(
+    (doc): doc is string => typeof doc === 'string' && doc.length > 0,
+  );
+  return [...new Set(['.', ...docs.map((doc) => path.posix.dirname(toPosix(doc)))])];
+}
+
+/** Every name a document's PDFs had in PalimTeX's output folders starts with its stem. */
+function documentStems(root: string, state: ProjectedState): string[] {
+  const config = readProjectConfig(root);
+  const docs = new Set<string>(
+    [config?.rootTex, ...(config?.roots ?? []).map((entry) => entry.path)].filter(
+      (doc): doc is string => typeof doc === 'string' && doc.length > 0,
+    ),
+  );
+  for (const build of state.pdfBuilds.values()) docs.add(build.projectRootTex ?? build.rootTex);
+  return [...docs].map((doc) => renderStemForRoot(state, toPosix(doc)));
+}
+
+function writtenByPalimtex(name: string, stems: readonly string[]): boolean {
+  if (!name.endsWith('.pdf') && !name.endsWith(SYNCTEX)) return false;
+  return stems.some(
+    (stem) => name === `${stem}.pdf` || name === `${stem}${SYNCTEX}` || name.startsWith(`${stem}_`),
+  );
+}
+
+/** The local day a file belongs to: from a dated name, a dated folder, else when it was written. */
+function fileDay(root: string, rel: string): string {
+  const dated = DATED_NAME.exec(path.posix.basename(rel));
+  if (dated) return `${dated[1]}-${dated[2]}-${dated[3]}`;
+  const folder = path.posix.basename(path.posix.dirname(rel));
+  if (DATE_FOLDER.test(folder)) return folder;
+  return localRenderStamp(fs.statSync(fromProjectRel(root, rel)).mtime.toISOString()).date;
+}
+
+/** Where a recorded build's PDF belongs: beside its manifest in `palimtex/build/archive/<day>/<build>/`. */
+function recordedPdfHome(build: PdfBuildRecord): string | undefined {
+  const manifest = build.artifacts.manifestRelPath;
+  return manifest ? `${path.posix.dirname(manifest)}/manuscript.pdf` : undefined;
+}
+
+function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+function planLayout(absRoot: string): LayoutWork {
+  const config = readProjectConfig(absRoot);
+  if (!config) throw new Error(`No PalimTeX config in ${absRoot}`);
+  let configured: string | undefined;
+  try {
+    configured = config.renderDir ? normalizeRenderDir(absRoot, config.renderDir) : undefined;
+  } catch {
+    configured = undefined; // an unusable setting is replaced by the default
+  }
+  const renderDir =
+    configured && !isRenderDirInsideStore(configured) ? configured : DEFAULT_RENDER_DIR;
+  const setsRenderDir = configured !== renderDir;
+  const state = projectState(readEvents(absRoot).events);
+  const changes: LayoutChange[] = [];
+  const keptFiles: string[] = [];
+  const files: RenderMoveFile[] = [];
+  const removeFiles: Array<{ path: string; sha256: string }> = [];
+  const taken = new Set<string>();
+  let blockedBy: string | undefined;
+
+  const pending = readJournal(absRoot);
+  if (pending?.kind === 'move' && pending.phase !== 'committed') {
+    blockedBy = `A render folder move to ${pending.toRenderDir} is pending; continue or cancel it first (Set Render Output Folder in VS Code).`;
+    changes.push({ kind: 'move-pending', path: pending.toRenderDir, detail: blockedBy });
+  }
+
+  for (const nested of findNestedPalimtexDirs(absRoot)) {
+    const rel = toPosix(path.relative(absRoot, nested));
+    changes.push({
+      kind: 'store-merged',
+      path: `${rel}/palimtex`,
+      detail: `the records in ${rel}/palimtex/ join this project's palimtex/`,
+    });
+  }
+
+  if (setsRenderDir) {
+    changes.push({
+      kind: 'render-folder',
+      path: configured ?? '(none)',
+      to: renderDir,
+      detail: `the current PDFs go to ${renderDir}/ (was ${configured ? `${configured}/` : 'not set'})`,
+    });
+  }
+
+  // Recorded PDFs that live outside their build's archive folder (older render folders kept
+  // Original and Redline PDFs in <render folder>/archive/<day>/).
+  const movedFrom = new Set<string>();
+  for (const build of state.pdfBuilds.values()) {
+    const from = build.artifacts.pdfRelPath;
+    const home = recordedPdfHome(build);
+    if (build.artifactLifecycle !== 'retained' || !from || !home || from === home) continue;
+    if (!exists(absRoot, from) || !isDirectory(absRoot, path.posix.dirname(home))) continue;
+    files.push(describeFile(absRoot, from, home, build.buildId));
+    movedFrom.add(from);
+    taken.add(home);
+    changes.push({
+      kind: 'record-moved',
+      path: from,
+      to: home,
+      detail: `${build.buildId}'s PDF moves in with its record`,
+    });
+  }
+  const recordedHashes = new Set(
+    [...state.pdfBuilds.values()]
+      .filter(
+        (build) =>
+          build.artifactLifecycle === 'retained' &&
+          build.artifacts.pdfRelPath &&
+          exists(absRoot, build.artifacts.pdfRelPath),
+      )
+      .map((build) => build.pdfSha256),
+  );
+
+  // Older output folders, and the archive/ of a render folder that had one.
+  const olderDirs = new Set<string>();
+  const addOlder = (rel: string) => {
+    const normalized = toPosix(path.posix.normalize(rel));
+    if (normalized === renderDir || isInside(normalized, renderDir)) return;
+    if (!isDirectory(absRoot, normalized)) return;
+    try {
+      normalizeRenderDir(absRoot, normalized);
+    } catch {
+      return; // outside the project, or one of PalimTeX's own folders: never touched
+    }
+    olderDirs.add(normalized);
+  };
+  if (configured) addOlder(configured);
+  addOlder(OLDER_DEFAULT_RENDER_DIR);
+  addOlder(`${renderDir}/archive`);
+  for (const folder of documentFolders(absRoot)) {
+    for (const legacy of LEGACY_RENDER_DIRS) {
+      addOlder(folder === '.' ? legacy : `${folder}/${legacy}`);
+    }
+  }
+
+  const stems = documentStems(absRoot, state);
+  const removedPdfs = new Set<string>();
+  // A record's own PDF is never removed as a copy, even one that cannot move in with it.
+  const recordPdfs = new Set(
+    [...state.pdfBuilds.values()]
+      .filter((build) => build.artifactLifecycle === 'retained')
+      .map((build) => build.artifacts.pdfRelPath)
+      .filter((rel): rel is string => Boolean(rel)),
+  );
+  const classify = (rel: string, adopted: boolean) => {
+    if (movedFrom.has(rel) || recordPdfs.has(rel)) return;
+    const name = path.posix.basename(rel);
+    if (name === '.DS_Store') return;
+    const abs = fromProjectRel(absRoot, rel);
+    if (!writtenByPalimtex(name, stems)) {
+      if (!adopted) keptFiles.push(rel);
+      return;
+    }
+    const hash = hashFile(abs);
+    const pairedPdf = name.endsWith(SYNCTEX) ? `${rel.slice(0, -SYNCTEX.length)}.pdf` : undefined;
+    if (
+      (name.endsWith('.pdf') && recordedHashes.has(hash)) ||
+      (pairedPdf && removedPdfs.has(pairedPdf))
+    ) {
+      removeFiles.push({ path: rel, sha256: hash });
+      if (name.endsWith('.pdf')) removedPdfs.add(rel);
+      changes.push({
+        kind: 'copy-removed',
+        path: rel,
+        detail: name.endsWith('.pdf')
+          ? 'a copy of a recorded build (its record keeps the PDF)'
+          : 'the SyncTeX of a removed copy',
+      });
+      return;
+    }
+    const to = legacyFileTarget(absRoot, rel, fileDay(absRoot, rel), taken, hash);
+    files.push(describeFile(absRoot, rel, to));
+    changes.push({
+      kind: 'set-aside',
+      path: rel,
+      to,
+      detail: 'written by PalimTeX but kept by no record: set aside, not deleted',
+    });
+  };
+  // SyncTeX after PDFs, so one beside a removed copy goes with it.
+  const bySyncTexLast = (a: string, b: string) =>
+    Number(a.endsWith(SYNCTEX)) - Number(b.endsWith(SYNCTEX)) || a.localeCompare(b);
+  for (const dir of [...olderDirs].sort()) {
+    for (const rel of listFilesRel(absRoot, dir).sort(bySyncTexLast)) classify(rel, false);
+  }
+  // The render folder holds current PDFs only: SyncTeX there goes, and a folder taken on as the
+  // render folder (older versions wrote rendered_pdfs/) has its copies checked like older ones.
+  if (isDirectory(absRoot, renderDir)) {
+    const top = fs
+      .readdirSync(fromProjectRel(absRoot, renderDir), { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => `${renderDir}/${entry.name}`)
+      .sort(bySyncTexLast);
+    for (const rel of top) {
+      if (rel.endsWith(SYNCTEX) || (setsRenderDir && rel.endsWith('.pdf'))) classify(rel, true);
+    }
+  }
+
+  const buildDir = fromProjectRel(absRoot, 'palimtex/build');
+  const staleDirs = fs.existsSync(buildDir)
+    ? fs
+        .readdirSync(buildDir, { withFileTypes: true })
+        .filter(
+          (entry) =>
+            entry.isDirectory() &&
+            (STALE_BUILD_DIRS.includes(entry.name) || entry.name.startsWith('shadow-')),
+        )
+        .map((entry) => `palimtex/build/${entry.name}`)
+        .sort()
+    : [];
+  for (const dir of staleDirs) {
+    changes.push({
+      kind: 'old-folder-removed',
+      path: dir,
+      detail: 'a working folder of an older version',
+    });
+  }
+  for (const leftover of listLeftoverBuildFolders(absRoot)) {
+    if (path.isAbsolute(leftover.path)) continue; // the system temp folder is not the project's
+    changes.push({
+      kind: 'old-folder-removed',
+      path: leftover.path,
+      detail: 'the scratch folder of a build that stopped',
+    });
+  }
+
+  // Current copies after the moves: missing ones written, ones with nothing pending removed.
+  const replaced = new Set([...removeFiles.map((file) => file.path), ...files.map((f) => f.from)]);
+  const roots = recordedRoots(absRoot, state);
+  for (const build of latestRecordedBuilds(state)) {
+    const ref = {
+      compileRoot: path.resolve(absRoot, build.compileRootRelPath ?? '.'),
+      rootTex: build.rootTex,
+    };
+    if (build.buildType !== 'canonical' && !suggestionsPendingFor(absRoot, state, ref)) continue;
+    const rel = latestRenderedCopyRelPath(
+      renderDir,
+      renderStemForRoot(state, build.projectRootTex ?? build.rootTex),
+      build.buildType,
+    );
+    if (exists(absRoot, rel) && !replaced.has(rel)) continue;
+    changes.push({
+      kind: 'copy-written',
+      path: rel,
+      detail: `the newest ${build.buildType === 'canonical' ? 'Original' : build.buildType === 'proposed' ? 'Proposed PDF' : 'Redline'} (${build.buildId})`,
+    });
+  }
+  if (isDirectory(absRoot, renderDir)) {
+    for (const rel of staleRenderedCopyPaths(absRoot, state, renderDir, roots)) {
+      if (replaced.has(rel)) continue;
+      changes.push({
+        kind: 'stale-copy-removed',
+        path: rel,
+        detail: 'no suggestion of its document is pending',
+      });
+    }
+  }
+
+  const pruneRoots = [...olderDirs].sort();
+  for (const dir of pruneRoots) {
+    if (isEmptyDir(fromProjectRel(absRoot, dir))) {
+      changes.push({ kind: 'empty-folder-removed', path: dir, detail: 'an empty older folder' });
+    }
+  }
+  const archiveDir = fromProjectRel(absRoot, 'palimtex/build/archive');
+  if (fs.existsSync(archiveDir)) {
+    for (const entry of fs.readdirSync(archiveDir, { withFileTypes: true })) {
+      if (entry.isDirectory() && DATE_FOLDER.test(entry.name)) {
+        const rel = `palimtex/build/archive/${entry.name}`;
+        if (isEmptyDir(fromProjectRel(absRoot, rel))) {
+          changes.push({ kind: 'empty-folder-removed', path: rel, detail: 'an empty day folder' });
+        }
+      }
+    }
+  }
+
+  const plan: ProjectLayoutPlan = {
+    matches: changes.length === 0,
+    tidy: layoutTidySetting(config),
+    ...(configured ? { currentRenderDir: configured } : {}),
+    renderDir,
+    changes,
+    keptFiles: keptFiles.sort(),
+    bytes: files.reduce((sum, file) => sum + file.size, 0),
+    ...(blockedBy ? { blockedBy } : {}),
+  };
+  return { plan, files, removeFiles, staleDirs, pruneRoots, setsRenderDir };
+}
+
+/**
+ * Compare a project's folders with the one shape (`../project/layout.ts`) and list every change
+ * tidying would make; changes nothing.
+ */
+export function planProjectLayout(root: string): ProjectLayoutPlan {
+  return planLayout(path.resolve(root)).plan;
+}
+
+/** One line for status and prompts: what tidying would change, counted by kind. */
+export function summarizeLayoutPlan(plan: ProjectLayoutPlan): string {
+  if (plan.matches) {
+    return `The folders have PalimTeX's shape; the current PDFs are in ${plan.renderDir}/.`;
+  }
+  const count = (kind: LayoutChange['kind']) =>
+    plan.changes.filter((change) => change.kind === kind).length;
+  const records = count('record-moved');
+  const parts = [
+    count('store-merged') > 0
+      ? `merge ${plural(count('store-merged'), 'nested palimtex/ store')}`
+      : '',
+    count('render-folder') > 0 ? `put the current PDFs in ${plan.renderDir}/` : '',
+    records > 0
+      ? `move ${plural(records, 'recorded PDF')} in with ${records === 1 ? 'its record' : 'their records'}`
+      : '',
+    count('copy-removed') > 0
+      ? `remove ${plural(count('copy-removed'), 'older copy', 'older copies')} of recorded builds`
+      : '',
+    count('set-aside') > 0
+      ? `set aside ${plural(count('set-aside'), 'older file')} in ${LEGACY_FILES_DIR}/`
+      : '',
+    count('copy-written') > 0
+      ? `write ${plural(count('copy-written'), 'current copy', 'current copies')}`
+      : '',
+    count('stale-copy-removed') > 0
+      ? `remove ${plural(count('stale-copy-removed'), 'copy', 'copies')} with nothing pending`
+      : '',
+    count('old-folder-removed') > 0
+      ? `remove ${plural(count('old-folder-removed'), 'old working folder')}`
+      : '',
+    count('empty-folder-removed') > 0
+      ? `remove ${plural(count('empty-folder-removed'), 'empty folder')}`
+      : '',
+  ].filter(Boolean);
+  if (plan.blockedBy)
+    return `${plan.blockedBy} Tidying would then ${parts.join('; ') || 'check again'}.`;
+  return `The folders are in an older shape. Tidying would ${parts.join('; ')}.`;
+}
+
+/**
+ * Tidy a project into the one shape: nested stores merged, the render folder set, recorded PDFs
+ * moved in with their records and older copies removed or set aside (one journaled copy → verify
+ * → commit → delete; run again after a stop to finish), working and empty folders removed, current
+ * copies written and ones with nothing pending removed. Only files PalimTeX wrote are moved or
+ * removed, and only copies of recorded builds are deleted.
+ */
+export function applyProjectLayout(
+  root: string,
+  actor: EventActor,
+  options: { hooks?: RenderMoveHooks } = {},
+): ProjectLayoutResult {
+  const absRoot = path.resolve(root);
+  const applied: LayoutChange[] = [];
+  if (findNestedPalimtexDirs(absRoot).length > 0) {
+    const before = planProjectLayout(absRoot).changes.filter((c) => c.kind === 'store-merged');
+    consolidateNestedPalimtex(absRoot);
+    applied.push(...before);
+  }
+  return withEventLock(
+    absRoot,
+    () => {
+      finishCommittedRenderMoveLocked(absRoot, actor);
+      const pending = readJournal(absRoot);
+      if (pending?.kind === 'move') {
+        throw new Error(
+          `A render folder move to ${pending.toRenderDir} is pending; continue or cancel it first.`,
+        );
+      }
+      // An unfinished tidying (or Organize from an older version) is planned again from scratch.
+      if (pending) cancelRenderJournalLocked(absRoot);
+      const work = planLayout(absRoot);
+      const result: ProjectLayoutResult = {
+        renderDir: work.plan.renderDir,
+        applied,
+        keptFiles: work.plan.keptFiles,
+        keptChangedSources: [],
+        copiedFiles: 0,
+        bytes: 0,
+      };
+      if (work.plan.matches) return result;
+      const journaled = new Set<LayoutChange['kind']>([
+        'render-folder',
+        'record-moved',
+        'copy-removed',
+        'set-aside',
+      ]);
+      if (
+        work.setsRenderDir ||
+        work.files.length > 0 ||
+        work.removeFiles.length > 0 ||
+        work.staleDirs.length > 0 ||
+        work.pruneRoots.length > 0
+      ) {
+        const journal: RenderMoveJournal = {
+          schemaVersion: JOURNAL_SCHEMA_VERSION,
+          moveId: randomUUID(),
+          kind: 'layout',
+          ...(work.plan.currentRenderDir ? { fromRenderDir: work.plan.currentRenderDir } : {}),
+          toRenderDir: work.plan.renderDir,
+          setsRenderDir: work.setsRenderDir,
+          phase: 'copying',
+          files: work.files,
+          staleDirs: work.staleDirs,
+          pruneRoots: work.pruneRoots,
+          removeFiles: work.removeFiles,
+        };
+        writeJournal(absRoot, journal);
+        const moved = executeJournal(absRoot, actor, journal, options.hooks);
+        result.copiedFiles = moved.copiedFiles;
+        result.bytes = moved.bytes;
+        result.keptChangedSources = moved.keptChangedSources;
+        applied.push(
+          ...work.plan.changes.filter(
+            (change) =>
+              journaled.has(change.kind) ||
+              (change.kind === 'old-folder-removed' && work.staleDirs.includes(change.path)) ||
+              (change.kind === 'empty-folder-removed' && work.pruneRoots.includes(change.path)),
+          ),
+        );
+      }
+      if (work.plan.changes.some((change) => change.kind === 'old-folder-removed')) {
+        const removed = new Set(
+          removeLeftoverBuildFolders(absRoot)
+            .filter((leftover) => !path.isAbsolute(leftover.path))
+            .map((leftover) => leftover.path),
+        );
+        applied.push(
+          ...work.plan.changes.filter(
+            (change) => change.kind === 'old-folder-removed' && removed.has(change.path),
+          ),
+        );
+      }
+      applied.push(...writeCurrentCopies(absRoot));
+      const pruned = pruneStaleRenderedCopiesLocked(absRoot);
+      for (const rel of pruned.removed) {
+        applied.push({ kind: 'stale-copy-removed', path: rel, detail: 'nothing pending' });
+      }
+      for (const to of pruned.filed) {
+        applied.push({ kind: 'set-aside', path: to, to, detail: 'a copy with nothing pending' });
+      }
+      applied.push(...removeEmptyDayFolders(absRoot));
+      return result;
+    },
+    BUILD_PUBLISH_LOCK,
+  );
+}
+
+/** Write each document's current copies that are missing, from its newest records. */
+function writeCurrentCopies(absRoot: string): LayoutChange[] {
+  const state = projectState(readEvents(absRoot).events);
+  const renderDir = normalizeRenderDir(absRoot, projectRenderDir(absRoot));
+  const written: LayoutChange[] = [];
+  for (const build of latestRecordedBuilds(state)) {
+    const ref = {
+      compileRoot: path.resolve(absRoot, build.compileRootRelPath ?? '.'),
+      rootTex: build.rootTex,
+    };
+    if (build.buildType !== 'canonical' && !suggestionsPendingFor(absRoot, state, ref)) continue;
+    const rel = latestRenderedCopyRelPath(
+      renderDir,
+      renderStemForRoot(state, build.projectRootTex ?? build.rootTex),
+      build.buildType,
+    );
+    const source = build.artifacts.pdfRelPath;
+    if (exists(absRoot, rel) || !source || !exists(absRoot, source)) continue;
+    const data = fs.readFileSync(fromProjectRel(absRoot, source));
+    if (sha256(data) !== build.pdfSha256) continue;
+    writeFileAtomicSync(fromProjectRel(absRoot, rel), data);
+    written.push({
+      kind: 'copy-written',
+      path: rel,
+      detail: `the newest ${build.buildType === 'canonical' ? 'Original' : build.buildType === 'proposed' ? 'Proposed PDF' : 'Redline'} (${build.buildId})`,
+    });
+  }
+  return written;
+}
+
+function removeEmptyDayFolders(absRoot: string): LayoutChange[] {
+  const archiveDir = fromProjectRel(absRoot, 'palimtex/build/archive');
+  if (!fs.existsSync(archiveDir)) return [];
+  const removed: LayoutChange[] = [];
+  for (const entry of fs.readdirSync(archiveDir, { withFileTypes: true })) {
+    const abs = path.join(archiveDir, entry.name);
+    if (entry.isDirectory() && DATE_FOLDER.test(entry.name) && isEmptyDir(abs)) {
+      fs.rmSync(abs, { recursive: true, force: true });
+      removed.push({
+        kind: 'empty-folder-removed',
+        path: `palimtex/build/archive/${entry.name}`,
+        detail: 'an empty day folder',
+      });
+    }
+  }
+  return removed;
+}

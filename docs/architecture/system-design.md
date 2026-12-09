@@ -258,23 +258,27 @@ All commands support `--json` (default machine-readable envelope `{ schemaVersio
 ## 7. Persistence, Concurrency & Crash Recovery
 
 ### 7.1 Project-Local Directory Layout
+
+One shape for every project, defined once in `packages/core/src/project/layout.ts` (`PROJECT_LAYOUT`). `palimtex init` creates it, `palimtex layout` prints it, and `palimtex layout check` / `layout apply` (Tidy Project Folders in VS Code) bring an older folder into it. The tree below is `formatProjectLayout()` (a test keeps them equal); the person's own files (`main.tex`, `sections/`, `figures/`, `.bib`) sit beside these two folders.
+
 ```text
-research-paper/
-├── main.tex
-├── references.bib
-├── sections/
-├── figures/
-└── palimtex/
-    ├── config.json              # Git-trackable: schemaVersion, rootTex, gitPolicy, compileMode
-    ├── history/
-    │   └── events.jsonl         # Git-trackable (configurable): canonical append-only event log
-    ├── snapshots/               # Git-ignored by default (opt-in): round base text snapshots
-    ├── staging/                 # Git-ignored: staged binary assets + isolated agent sessions
-    │   ├── assets/
-    │   └── sessions/<sessionId>/
-    ├── state/                   # Git-ignored: lockfile, tx-journal.json, derived index cache
-    └── build/                   # Git-ignored: shadow proposed PDF & optional latexdiff redline PDF
+rendered_pdfs/                  what the person opens, copies and submits: PDFs only, always current
+  <doc>.pdf                     the newest Original, replaced in place
+  <doc>_proposed.pdf            the newest Proposed PDF, only while suggestions are pending
+  <doc>_redline.pdf             the pending suggestions marked, only while suggestions are pending
+  <doc>_redline_vs_<label>.pdf  the changes since an earlier version (render --against)
+palimtex/                       PalimTeX's records; never needed by hand
+  config.json                   documents, render folder, retention, the tidy answer
+  history/                      every comment, suggestion, decision and build
+  snapshots/                    stored text versions (daily, checkpoints, each build's text)
+  build/                        every recorded PDF and its SyncTeX by day (archive/<day>/<build>/), pointers, working files, older files set aside (legacy/)
+  staging/                      figures and agent work not yet accepted
+  state/                        locks, journals, backups
 ```
+
+- **The render folder** (`rendered_pdfs/`, or the project's `renderDir`) holds PDFs only, always the newest: what the person opens, copies and submits. A document's Proposed and Redline copies are removed once none of its suggestions is pending. SyncTeX stays with the records.
+- **Records:** every recorded build's PDF, SyncTeX and manifest are in `palimtex/build/archive/<local day>/<build>/`; there is no archive inside the render folder (the owner's decision of 2026-12-08, replacing KF-O3's "archive folder in the rendered folder").
+- **Older shapes** (versions before 2026-12-08: `palimtex/rendered/` with an `archive/`, `rendered_main/`, `rendered_supplementary/`, nested `palimtex/` folders) are tidied by `layout apply` in one journaled move. Only files PalimTeX wrote are moved or removed; files it did not write are listed and left in place, and copies no record keeps are set aside in `palimtex/build/legacy/<day>/`, never deleted. `layout.tidy` in `config.json` (`ask`, `auto`, `off`) is the person's answer: VS Code asks once; the CLI never tidies by itself and reports the plan in `status`.
 
 PalimTeX auto-generates `palimtex/.gitignore` ignoring `staging/`, `state/`, `build/`, and (by default) `snapshots/`, while letting users choose whether to version-control `palimtex/history/events.jsonl` and `palimtex/config.json` in Git.
 

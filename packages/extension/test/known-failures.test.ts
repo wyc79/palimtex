@@ -232,8 +232,8 @@ function resultFor(dir: string, build: PdfBuildRecord): RenderPdfResult {
     rootTex: build.rootTex,
     mode: build.buildType,
     engine: 'pdflatex',
-    outputDir: path.join(dir, 'palimtex', 'rendered'),
-    outDir: path.join(dir, 'palimtex', 'rendered'),
+    outputDir: path.join(dir, ...path.posix.dirname(build.artifacts.pdfRelPath!).split('/')),
+    outDir: path.join(dir, ...path.posix.dirname(build.artifacts.pdfRelPath!).split('/')),
     pdfPath: path.join(dir, ...build.artifacts.pdfRelPath!.split('/')),
     pdfBuildHash: build.pdfSha256,
     buildId: build.buildId,
@@ -250,7 +250,7 @@ function manager(dir: string, runner: ShadowBuildRunner): PalimtexPdfViewManager
     {
       ensureInitialized: async () => true,
       resolveAuthor: () => HUMAN,
-      resolveOutputDir: (root) => path.join(root, 'palimtex', 'rendered'),
+      resolveOutputDir: (root) => path.join(root, 'rendered_pdfs'),
       onStateMutated: () => {},
       revealInDocumentView: async () => {},
       jumpToSourceOffset: async () => {},
@@ -468,9 +468,10 @@ describe('KF-P12–P14 "C-013 was saved as a 12×12 point / no selected text / n
   it("v3: the render folder's latest copy opened from the Explorer is matched to its build", async () => {
     const dir = project();
     const build = publish(dir, 'canonical');
-    const latest = path.join(dir, 'palimtex', 'rendered', 'article.pdf');
+    const latest = path.join(dir, 'rendered_pdfs', 'article.pdf');
+    fs.mkdirSync(path.dirname(latest), { recursive: true });
     fs.copyFileSync(path.join(dir, ...build.artifacts.pdfRelPath!.split('/')), latest);
-    const panel = await openFromExplorer(dir, 'palimtex/rendered/article.pdf');
+    const panel = await openFromExplorer(dir, 'rendered_pdfs/article.pdf');
     await panel.send({
       type: 'pdf.createComment',
       page: 1,
@@ -480,7 +481,7 @@ describe('KF-P12–P14 "C-013 was saved as a 12×12 point / no selected text / n
       body: 'Say by how much.',
     });
     expect(lastComment(dir).anchor.historical.pdf).toMatchObject({
-      pdfRelPath: 'palimtex/rendered/article.pdf',
+      pdfRelPath: 'rendered_pdfs/article.pdf',
       pdfBuildHash: sha256(fs.readFileSync(latest)),
       buildId: build.buildId,
       buildAssociation: 'hash_unique',
@@ -2082,7 +2083,9 @@ describe('KF-D18 "the CLI rendered a new Original, but PDF View kept showing the
     });
   });
 
-  it('v2: an Explorer-opened copy in an older output folder (rendered_pdfs/) follows the next CLI render', async () => {
+  // Since 2026-12-08 (project shape) rendered_pdfs/ is the render folder, and palimtex/rendered/
+  // the older one a project keeps until it is tidied.
+  it('v2: an Explorer-opened copy in rendered_pdfs/ follows the next CLI render', async () => {
     const dir = project();
     const old = publish(dir, 'canonical');
     const copy = path.join(dir, 'rendered_pdfs', 'article.pdf');
@@ -2148,8 +2151,13 @@ describe('KF-D18 "the CLI rendered a new Original, but PDF View kept showing the
     expect(panel.last('pdf.load').pdfBuildHash).toBe(sha256(fs.readFileSync(copy)));
   });
 
-  it("v2b: the render folder's top copy opened from the Explorer follows too", async () => {
+  it("v2b: the older render folder's top copy (palimtex/rendered/, in a project set up by an older version) opened from the Explorer follows too", async () => {
     const dir = project();
+    // Set up before the render folder was named in the config, not yet tidied.
+    const configPath = path.join(dir, 'palimtex', 'config.json');
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+    delete config.renderDir;
+    fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
     const old = publish(dir, 'canonical');
     const copy = path.join(dir, 'palimtex', 'rendered', 'article.pdf');
     fs.mkdirSync(path.dirname(copy), { recursive: true });
@@ -3023,7 +3031,7 @@ describe('KF-D30 "clicking a comment in the sidebar always opens the source text
     const pdfManager = vscodeState.customEditors.get('palimtex.pdfView') as PalimtexPdfViewManager;
     if (fromExplorer) {
       create('palimtex.pdfView', 'article.pdf', {}, {});
-      const copy = path.join(dir, 'palimtex', 'rendered', 'article.pdf');
+      const copy = path.join(dir, 'rendered_pdfs', 'article.pdf');
       await pdfManager.resolveCustomEditor(
         pdfManager.openCustomDocument(vscode.Uri.file(copy)),
         vscodeState.panels.at(-1)!.panel as never,

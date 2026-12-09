@@ -5,30 +5,21 @@ import {
   DEFAULT_RENDER_DIR,
   type EventActor,
   type RenderMoveResult,
+  applyProjectLayout,
   cancelRenderFolderMove,
+  isRenderDirInsideStore,
   getPendingRenderFolderMove,
   moveRenderFolder,
   normalizeRenderDir,
-  organizeRenderFolder,
-  planRenderFolderOrganize,
   previewRenderFolderMove,
   projectRenderDir,
-  readProjectConfig,
   resolveRenderDir,
   errorMessage,
   formatBytes,
 } from '@palimtex/core';
+import { tidyProjectFolders } from './layout-tidy.js';
 
 const offeredPendingMoves = new Set<string>();
-
-/** Whether the one-time render folder setup has run (the project config names a folder). */
-export function hasRenderFolder(projectRoot: string): boolean {
-  try {
-    return typeof readProjectConfig(projectRoot)?.renderDir === 'string';
-  } catch {
-    return false;
-  }
-}
 
 /** Absolute render folder for a project (configured, or the default before setup). */
 export function resolveProjectRenderFolder(projectRoot: string): string {
@@ -36,22 +27,6 @@ export function resolveProjectRenderFolder(projectRoot: string): string {
     return resolveRenderDir(projectRoot, projectRenderDir(projectRoot));
   } catch {
     return path.join(projectRoot, ...DEFAULT_RENDER_DIR.split('/'));
-  }
-}
-
-/** The deprecated `palimtex.renderOutputDir` setting as a project-relative folder, if usable. */
-function legacyRenderOutputDir(projectRoot: string): string | undefined {
-  const configured = vscode.workspace
-    .getConfiguration('palimtex')
-    .get<string>('renderOutputDir', '')
-    .trim();
-  if (!configured) return undefined;
-  const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? projectRoot;
-  const absolute = path.isAbsolute(configured) ? configured : path.resolve(wsRoot, configured);
-  try {
-    return normalizeRenderDir(projectRoot, path.relative(projectRoot, absolute));
-  } catch {
-    return undefined;
   }
 }
 
@@ -74,28 +49,6 @@ function describeResult(result: RenderMoveResult): string {
   return `${result.copiedFiles} file(s) copied (${formatBytes(result.bytes)}), ${result.skippedFiles} already in place.${kept}`;
 }
 
-async function runSetup(
-  projectRoot: string,
-  actor: EventActor,
-  renderDir: string,
-  legacyDirs: string[],
-): Promise<boolean> {
-  try {
-    const result = await runWithProgress('PalimTeX: Setting up rendered PDFs…', () =>
-      organizeRenderFolder(projectRoot, actor, { renderDir, legacyDirs }),
-    );
-    void vscode.window.showInformationMessage(
-      `PalimTeX rendered PDFs now go to ${renderDir}. ${describeResult(result)}`,
-    );
-    return true;
-  } catch (error) {
-    void vscode.window.showErrorMessage(
-      `PalimTeX could not finish setting up ${renderDir}: ${errorMessage(error)} Choose the same folder again to continue.`,
-    );
-    return false;
-  }
-}
-
 /** Offer Continue / Cancel Move for an interrupted (uncommitted) render folder move. */
 export async function offerPendingRenderMove(
   projectRoot: string,
@@ -106,7 +59,7 @@ export async function offerPendingRenderMove(
   const choice = await vscode.window.showWarningMessage(
     pending.kind === 'move'
       ? `PalimTeX: moving rendered PDFs to ${pending.toRenderDir} was interrupted. Your PDFs are still in ${pending.fromRenderDir}.`
-      : `PalimTeX: setting up ${pending.toRenderDir} was interrupted. No PDF was lost.`,
+      : `PalimTeX: tidying the project folders was interrupted. No PDF was lost.`,
     'Continue',
     'Cancel Move',
   );
@@ -115,10 +68,10 @@ export async function offerPendingRenderMove(
       const result = await runWithProgress('PalimTeX: Continuing…', () =>
         pending.kind === 'move'
           ? moveRenderFolder(projectRoot, actor, pending.toRenderDir)
-          : organizeRenderFolder(projectRoot, actor, { renderDir: pending.toRenderDir }),
+          : applyProjectLayout(projectRoot, actor),
       );
       void vscode.window.showInformationMessage(
-        `PalimTeX finished: ${pending.toRenderDir}. ${describeResult(result)}`,
+        `PalimTeX finished: ${pending.toRenderDir}.${'relocatedBuildIds' in result ? ` ${describeResult(result)}` : ''}`,
       );
     } else if (choice === 'Cancel Move') {
       const cancelled = cancelRenderFolderMove(projectRoot);
@@ -131,86 +84,19 @@ export async function offerPendingRenderMove(
   }
 }
 
-/**
- * Before rendering: run the one-time render folder setup for projects that predate it, and
- * surface an interrupted move once per session. Returns false when the user chose Not Now.
- */
-export async function ensureRenderFolder(projectRoot: string, actor: EventActor): Promise<boolean> {
-  if (hasRenderFolder(projectRoot)) {
-    const pending = getPendingRenderFolderMove(projectRoot);
-    if (pending && pending.phase !== 'committed' && !offeredPendingMoves.has(projectRoot)) {
-      offeredPendingMoves.add(projectRoot);
-      void offerPendingRenderMove(projectRoot, actor);
-    }
-    return true;
+/** Surface an interrupted render folder move or tidying once per session. */
+export function offerPendingRenderMoveOnce(projectRoot: string, actor: EventActor): void {
+  const pending = getPendingRenderFolderMove(projectRoot);
+  if (pending && pending.phase !== 'committed' && !offeredPendingMoves.has(projectRoot)) {
+    offeredPendingMoves.add(projectRoot);
+    void offerPendingRenderMove(projectRoot, actor);
   }
-  const legacy = legacyRenderOutputDir(projectRoot);
-  const proposed = legacy ?? DEFAULT_RENDER_DIR;
-  let detail: string;
-  try {
-    const plan = planRenderFolderOrganize(projectRoot, {
-      renderDir: proposed,
-      legacyDirs: legacy ? [legacy] : [],
-    });
-    detail = [
-      `Rendered PDFs will be kept in ${proposed}: the latest Original and Redline on top, every recorded build under archive/<date>/.`,
-      plan.legacyPdfCount > 0
-        ? `${plan.legacyPdfCount} older timestamped PDF(s) get filed into archive/.`
-        : '',
-      plan.duplicatePdfCount > 0
-        ? `${plan.duplicatePdfCount} loose PDF(s) identical to a recorded build are folded into it.`
-        : '',
-      plan.relocatedBuildCount > 0
-        ? `${plan.relocatedBuildCount} recorded build(s) move into archive/.`
-        : '',
-      plan.staleDirs.length > 0
-        ? `Old scratch folders are removed: ${plan.staleDirs.join(', ')}.`
-        : '',
-      'Files are copied and verified before any original is removed. You can change the folder later with Set Render Output Folder.',
-    ]
-      .filter(Boolean)
-      .join('\n');
-  } catch (error) {
-    detail = `Rendered PDFs will be kept in ${proposed}. (${errorMessage(error)})`;
-  }
-  const choice = await vscode.window.showInformationMessage(
-    `Set up rendered PDFs for ${path.basename(projectRoot)}?`,
-    { modal: true, detail },
-    'Set Up',
-    'Choose Folder…',
-    'Not Now',
-  );
-  if (choice === 'Set Up') {
-    return runSetup(projectRoot, actor, proposed, legacy ? [legacy] : []);
-  }
-  if (choice === 'Choose Folder…') {
-    const picked = await vscode.window.showOpenDialog({
-      canSelectFiles: false,
-      canSelectFolders: true,
-      canSelectMany: false,
-      defaultUri: vscode.Uri.file(projectRoot),
-      openLabel: 'Use as Render Folder',
-    });
-    const folder = picked?.[0]?.fsPath;
-    if (!folder) return false;
-    try {
-      return runSetup(
-        projectRoot,
-        actor,
-        toProjectRenderDir(projectRoot, folder),
-        legacy ? [legacy] : [],
-      );
-    } catch (error) {
-      void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
-      return false;
-    }
-  }
-  return false;
 }
 
 /**
- * Set Render Output Folder: a new folder moves everything there (after confirmation); the target
- * of an interrupted move continues it; the current folder runs Organize.
+ * Set Render Output Folder: a new folder moves the current PDFs there (after confirmation); the
+ * target of an interrupted move continues it; the current folder runs Tidy Project Folders, as does
+ * a render folder still inside palimtex/ before it moves.
  */
 export async function chooseRenderFolder(
   projectRoot: string,
@@ -233,13 +119,7 @@ export async function chooseRenderFolder(
 
   try {
     const target = toProjectRenderDir(projectRoot, chosen);
-    if (!hasRenderFolder(projectRoot)) {
-      const legacy = legacyRenderOutputDir(projectRoot);
-      return (await runSetup(projectRoot, actor, target, legacy ? [legacy] : []))
-        ? resolveRenderDir(projectRoot, target)
-        : undefined;
-    }
-    const current = normalizeRenderDir(projectRoot, projectRenderDir(projectRoot));
+    let current = normalizeRenderDir(projectRoot, projectRenderDir(projectRoot));
     const pending = getPendingRenderFolderMove(projectRoot);
     const pendingUncommitted = pending && pending.phase !== 'committed' ? pending : undefined;
 
@@ -253,43 +133,13 @@ export async function chooseRenderFolder(
       return answer === 'Cancel Move' ? resolveRenderDir(projectRoot, current) : undefined;
     }
 
-    if (target === current) {
-      const plan = planRenderFolderOrganize(projectRoot);
-      if (plan.isOrganized) {
-        void vscode.window.showInformationMessage(`PalimTeX: ${current} is already organized.`);
+    if (target === current || isRenderDirInsideStore(current)) {
+      // The older shape (PDFs kept inside palimtex/) is tidied first, never moved as it is.
+      if (!(await tidyProjectFolders(projectRoot, actor))) return undefined;
+      current = normalizeRenderDir(projectRoot, projectRenderDir(projectRoot));
+      if (target === current || isRenderDirInsideStore(target)) {
         return resolveRenderDir(projectRoot, current);
       }
-      const answer = await vscode.window.showInformationMessage(
-        `Organize ${current}?`,
-        {
-          modal: true,
-          detail: [
-            plan.files.length > 0
-              ? `${plan.files.length} file(s) (${formatBytes(plan.bytes)}) are filed into archive/ or palimtex/build/legacy/.`
-              : '',
-            plan.staleDirs.length > 0
-              ? `Old scratch folders are removed: ${plan.staleDirs.join(', ')}.`
-              : '',
-            plan.missingLatestCopies.length > 0
-              ? `Missing latest copies are restored: ${plan.missingLatestCopies.join(', ')}.`
-              : '',
-            plan.staleRedlineCopies.length > 0
-              ? `Redline copies without pending changes are cleared: ${plan.staleRedlineCopies.join(', ')}.`
-              : '',
-          ]
-            .filter(Boolean)
-            .join('\n'),
-        },
-        'Organize',
-      );
-      if (answer !== 'Organize') return undefined;
-      const result = await runWithProgress(`PalimTeX: Organizing ${current}…`, () =>
-        organizeRenderFolder(projectRoot, actor),
-      );
-      void vscode.window.showInformationMessage(
-        `PalimTeX organized ${current}. ${describeResult(result)}${result.restoredLatestCopies.length > 0 ? ` Restored ${result.restoredLatestCopies.length} latest copy/copies.` : ''}`,
-      );
-      return resolveRenderDir(projectRoot, current);
     }
 
     const preview = previewRenderFolderMove(projectRoot, target);

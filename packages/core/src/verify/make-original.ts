@@ -4,7 +4,7 @@ import type { EventActor, ProjectedState } from '../events/index.js';
 import { getPdfBuildStatus, publishPdfBuild } from '../pdf/archive.js';
 import type { PdfBuildRecord } from '../pdf/builds.js';
 import { activeProposalRevisions, compileRelPath } from '../pdf/proposed-changes.js';
-import { writeLatestRenderedCopy } from '../pdf/render-folder.js';
+import { pruneStaleRenderedCopies, writeLatestRenderedCopy } from '../pdf/render-folder.js';
 import { ReviewError, readCurrentState } from '../revisions/index.js';
 import type { Revision } from '../revisions/types.js';
 import { type ProjectFileReader, computeSourceStateHashForInputs } from '../snapshots/index.js';
@@ -182,6 +182,14 @@ export function makeProposedPdfOriginal(
   };
 
   const compileRoot = compileRootOf(absRoot, build);
+  // With its suggestions accepted, the document's Proposed and Redline copies go when nothing
+  // else is pending (the render folder shows only what is current).
+  let pruneNote: string | undefined;
+  try {
+    pruneStaleRenderedCopies(absRoot, { roots: [{ compileRoot, rootTex: build.rootTex }] });
+  } catch (error) {
+    pruneNote = `Could not remove the Proposed PDF copy: ${errorMessage(error)}`;
+  }
   const nowHash = computeSourceStateHashForInputs(
     compileRoot,
     build.sourceInventoryRootTex!,
@@ -222,7 +230,7 @@ export function makeProposedPdfOriginal(
     ...(build.pageCount ? { pageCount: build.pageCount } : {}),
   });
 
-  const notes: string[] = [...(build.warnings ?? [])];
+  const notes: string[] = [...(build.warnings ?? []), ...(pruneNote ? [pruneNote] : [])];
   const archivedPdfPath = fromProjectRel(absRoot, published.artifacts.pdfRelPath!);
   const archivedSynctexPath = published.artifacts.synctexRelPath
     ? fromProjectRel(absRoot, published.artifacts.synctexRelPath)

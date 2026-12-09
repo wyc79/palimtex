@@ -18,6 +18,7 @@ import {
   ensureProjectIdentity,
   listDailyTextVersions,
   localDateKey,
+  localRenderStamp,
   nextId,
   partitionDailyTextVersions,
   pdfBuildStreamKey,
@@ -232,19 +233,31 @@ describe('KF-O1 "ECANCELED: operation canceled, copyfile …/backup/…tex -> �
   }, 120000);
 });
 
+// Owner's decision (2026-12-08, project shape): the render folder holds the current copies only;
+// every version is kept by date inside palimtex/ (palimtex/build/archive/<day>/<build>/).
 describe('KF-O3 "still no archive folder in the rendered folder"', () => {
-  it('v1: two renders leave the latest copy on top and both versions under archive/<date>/', () => {
+  const archivedOriginals = (dir: string, rootTex: string) =>
+    listPdfBuilds(dir)
+      .filter((build) => build.buildType === 'canonical' && build.rootTex === rootTex)
+      .filter((build) => build.artifactLifecycle === 'retained')
+      .map((build) => build.artifacts.pdfRelPath!);
+  const dated = /^palimtex\/build\/archive\/\d{4}-\d{2}-\d{2}\/BLD-[^/]+\/manuscript\.pdf$/;
+
+  it('v1: two renders leave the latest copy in rendered_pdfs/ and both versions under palimtex/build/archive/<date>/', () => {
     const dir = project();
     const first = renderPdf(dir, { mode: 'canonical' });
     fs.appendFileSync(path.join(dir, MAIN), '% second version\n');
     const second = renderPdf(dir, { mode: 'canonical' });
     expect([first.ok, second.ok]).toEqual([true, true]);
-    const rendered = path.join(dir, 'palimtex', 'rendered');
-    expect(fs.existsSync(path.join(rendered, 'article.pdf'))).toBe(true);
-    const dates = fs.readdirSync(path.join(rendered, 'archive'));
-    expect(dates).toHaveLength(1);
-    const archived = fs.readdirSync(path.join(rendered, 'archive', dates[0]!));
-    expect(archived.filter((name) => /^article_\d{6}(-\d+)?\.pdf$/.test(name))).toHaveLength(2);
+    const rendered = path.join(dir, 'rendered_pdfs');
+    expect(fs.readdirSync(rendered)).toEqual(['article.pdf']);
+    expect(sha256(fs.readFileSync(path.join(rendered, 'article.pdf')))).toBe(second.pdfBuildHash);
+    const versions = archivedOriginals(dir, 'article.tex');
+    expect(versions).toHaveLength(2);
+    for (const rel of versions) {
+      expect(rel).toMatch(dated);
+      expect(fs.existsSync(path.join(dir, rel))).toBe(true);
+    }
   }, 180000);
 
   it('v3: rendering the same text again keeps one archived copy, not one per render', () => {
@@ -252,28 +265,22 @@ describe('KF-O3 "still no archive folder in the rendered folder"', () => {
     const first = renderPdf(dir, { mode: 'canonical' });
     const again = renderPdf(dir, { mode: 'canonical' });
     expect(again.archiveCleanup?.removedBuildIds).toEqual([first.buildId]);
-    const rendered = path.join(dir, 'palimtex', 'rendered');
-    const [day] = fs.readdirSync(path.join(rendered, 'archive'));
-    expect(
-      fs
-        .readdirSync(path.join(rendered, 'archive', day!))
-        .filter((name) => /^article_\d{6}(-\d+)?\.pdf$/.test(name)),
-    ).toHaveLength(1);
-    expect(fs.existsSync(path.join(rendered, 'article.pdf'))).toBe(true);
+    expect(archivedOriginals(dir, 'article.tex')).toHaveLength(1);
+    expect(fs.existsSync(path.join(dir, 'rendered_pdfs', 'article.pdf'))).toBe(true);
   }, 180000);
 
-  it('v2: the supplement gets its own latest copy and archive entry in the same folder', () => {
+  it('v2: the supplement gets its own latest copy in the same folder and its own archived version', () => {
     const dir = project();
     renderPdf(dir, { mode: 'canonical' });
     expect(renderPdf(dir, { mode: 'canonical', rootTex: SUPP }).ok).toBe(true);
-    const rendered = path.join(dir, 'palimtex', 'rendered');
-    expect(fs.existsSync(path.join(rendered, 'article.pdf'))).toBe(true);
-    expect(fs.existsSync(path.join(rendered, 'supplement.pdf'))).toBe(true);
+    const rendered = path.join(dir, 'rendered_pdfs');
+    expect(fs.readdirSync(rendered).sort()).toEqual(['article.pdf', 'supplement.pdf']);
     expect(
       listPdfBuilds(dir)
         .map((b) => b.rootTex)
         .sort(),
     ).toEqual(['article.tex', 'supplement.tex']);
+    expect(archivedOriginals(dir, 'supplement.tex')).toEqual([expect.stringMatching(dated)]);
   }, 180000);
 });
 
@@ -724,19 +731,33 @@ describe('KF-D19 "Archive dates mix UTC and local time"', () => {
     expect(zoneOf(undefined)).toBeUndefined();
   });
 
-  it('v3: 22:30 local is 06:30 UTC the next day: the build archive and the render folder both file the build on the local day', () => {
+  // Since 2026-12-08 every build's PDF is kept in its build folder (palimtex/build/archive/<day>/
+  // <build>/); the local time of older render-folder names is what `localRenderStamp` gives.
+  it('v3: 22:30 local is 06:30 UTC the next day: the build is filed on the local day, at the local time', () => {
     const dir = project();
     const build = inZone('America/Los_Angeles', () => publishAt(dir, LATE));
     expect(build.artifacts.manifestRelPath).toContain('palimtex/build/archive/2026-12-07/');
-    expect(build.artifacts.pdfRelPath).toMatch(/\/archive\/2026-12-07\/article_223005\.pdf$/);
+    expect(build.artifacts.pdfRelPath).toBe(
+      `palimtex/build/archive/2026-12-07/${build.buildId}/manuscript.pdf`,
+    );
     expect(fs.existsSync(path.join(dir, build.artifacts.pdfRelPath!))).toBe(true);
+    expect(inZone('America/Los_Angeles', () => localRenderStamp(LATE))).toEqual({
+      date: '2026-12-07',
+      time: '223005',
+    });
   });
 
   it('v4: a zone set on purpose is kept: with TZ=UTC the build is filed on the UTC day and time', () => {
     const dir = project();
     const build = inZone('UTC', () => publishAt(dir, LATE));
     expect(build.artifacts.manifestRelPath).toContain('palimtex/build/archive/2026-12-08/');
-    expect(build.artifacts.pdfRelPath).toMatch(/\/archive\/2026-12-08\/article_063005\.pdf$/);
+    expect(build.artifacts.pdfRelPath).toBe(
+      `palimtex/build/archive/2026-12-08/${build.buildId}/manuscript.pdf`,
+    );
+    expect(inZone('UTC', () => localRenderStamp(LATE))).toEqual({
+      date: '2026-12-08',
+      time: '063005',
+    });
   });
 
   it("v5: with TZ set but empty (Node's zone unknown), archive folders, file times, daily text versions and localDates use the computer's zone", () => {
@@ -747,9 +768,10 @@ describe('KF-D19 "Archive dates mix UTC and local time"', () => {
     inZone('', () => {
       const build = publishAt(dir, LATE);
       expect(build.artifacts.manifestRelPath).toContain(`palimtex/build/archive/${day}/`);
-      expect(build.artifacts.pdfRelPath).toMatch(
-        new RegExp(`/archive/${day}/article_${time}\\.pdf$`),
+      expect(build.artifacts.pdfRelPath).toBe(
+        `palimtex/build/archive/${day}/${build.buildId}/manuscript.pdf`,
       );
+      expect(localRenderStamp(LATE)).toEqual({ date: day, time });
       expect(localDateKey(new Date(LATE))).toBe(day);
       expect(withLocalDates({ publishedAt: LATE })).toEqual({
         publishedAt: LATE,

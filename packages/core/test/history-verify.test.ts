@@ -19,6 +19,7 @@ import {
   getHistoryItem,
   initProject,
   listPdfBuilds,
+  localDateKey,
   makeOp,
   proposeRevisions,
   publishPdfBuild,
@@ -755,15 +756,24 @@ describe('historical retrieval and deterministic verifier (T1.8)', () => {
     expect(renderRes.shadowDir).toMatch(/palimtex[\\/]build[\\/]work[\\/][0-9a-f-]+[\\/]proposed$/);
     expect(sha256(fs.readFileSync(methodsAbs, 'utf8'))).toBe(shaBefore);
 
-    // Original renders: latest copy on top, recorded PDF under archive/<local date>/, no timestamps.
+    // Original renders: latest copy in rendered_pdfs/, recorded PDF in its build folder under
+    // palimtex/build/archive/<local date>/ (2026-12-08 project shape).
     const canonicalRes = renderPdf(dir, { currentFileFsPath: methodsAbs, mode: 'canonical' });
     expect(canonicalRes.ok).toBe(true);
     expect(canonicalRes.pdfPath).toBe(canonicalRes.archivedPdfPath);
-    expect(canonicalRes.archivedPdfPath).toMatch(
-      /palimtex[\\/]rendered[\\/]archive[\\/]\d{4}-\d{2}-\d{2}[\\/]main_\d{6}\.pdf$/,
+    expect(canonicalRes.archivedPdfPath).toBe(
+      path.join(
+        dir,
+        'palimtex',
+        'build',
+        'archive',
+        localDateKey(new Date()),
+        canonicalRes.buildId!,
+        'manuscript.pdf',
+      ),
     );
-    const renderFolder = path.join(dir, 'palimtex', 'rendered');
-    expect(fs.readdirSync(renderFolder).sort()).toEqual(['archive', 'main.pdf']);
+    const renderFolder = path.join(dir, 'rendered_pdfs');
+    expect(fs.readdirSync(renderFolder).sort()).toEqual(['main.pdf', 'main_proposed.pdf']);
     expect(sha256(fs.readFileSync(path.join(renderFolder, 'main.pdf')))).toBe(
       canonicalRes.pdfBuildHash,
     );

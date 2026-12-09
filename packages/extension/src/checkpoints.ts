@@ -26,7 +26,6 @@ import {
   textChangedSince,
 } from '@palimtex/core';
 import { resolveCompileConfig } from './compile-manager.js';
-import { hasRenderFolder } from './render-folder.js';
 import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
 
 export interface CheckpointServiceOptions {
@@ -155,10 +154,6 @@ export class CheckpointService {
       if (attachCheckpointPdfs(root).length > 0) this.options.onChanged?.(root);
       const pending = pendingCheckpointPdfs(root);
       if (pending.length === 0) return;
-      if (!hasRenderFolder(root)) {
-        this.log('Checkpoint PDFs are built after the render folder is set up (next render).');
-        return;
-      }
       const cfg = resolveCompileConfig(vscode.workspace);
       if (!cfg.allowed) {
         this.log(`Checkpoint PDFs not built: ${cfg.reason ?? 'the workspace is not trusted'}`);
