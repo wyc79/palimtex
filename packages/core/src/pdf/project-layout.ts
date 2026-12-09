@@ -93,6 +93,11 @@ export interface ProjectLayoutPlan {
   changes: LayoutChange[];
   /** Files in older output folders that PalimTeX did not write: listed, left where they are. */
   keptFiles: string[];
+  /**
+   * Notes backups an older version kept here of PDFs outside the project: left where they are;
+   * each joins its PDF's record on this computer when that PDF is next opened with this folder open.
+   */
+  outsidePdfBackups: string[];
   /** Bytes copied by the moves. */
   bytes: number;
   /** Why tidying cannot run yet (a render folder move is pending). */
@@ -181,9 +186,15 @@ function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-/** Every `.palimtex-pdf-backups/` folder in the project (project-relative), outside `palimtex/`. */
-function olderNotesBackupDirs(absRoot: string): string[] {
-  const found: string[] = [];
+/**
+ * Every `.palimtex-pdf-backups/` folder in the project (project-relative), outside `palimtex/`,
+ * and the names an older version gave the backups of the project's own PDFs: the first 12 of the
+ * sha256 of the PDF's absolute path, then its name. That version kept backups of PDFs elsewhere at
+ * the workspace root too; those names match no PDF here.
+ */
+function olderNotesBackups(absRoot: string): { dirs: string[]; ownNames: Set<string> } {
+  const dirs: string[] = [];
+  const pdfs: string[] = [];
   const walk = (rel: string, depth: number) => {
     let entries: fs.Dirent[];
     try {
@@ -194,16 +205,32 @@ function olderNotesBackupDirs(absRoot: string): string[] {
       return;
     }
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
       const next = rel ? `${rel}/${entry.name}` : entry.name;
-      if (entry.name === OLDER_NOTES_BACKUPS_FOLDER) found.push(next);
+      if (entry.isFile() && entry.name.toLowerCase().endsWith('.pdf')) pdfs.push(next);
+      if (!entry.isDirectory()) continue;
+      if (entry.name === OLDER_NOTES_BACKUPS_FOLDER) dirs.push(next);
       else if (depth < 8 && !PROJECT_SKIP_DIRS.has(entry.name) && !entry.name.startsWith('.')) {
         walk(next, depth + 1);
       }
     }
   };
   walk('', 0);
-  return found.sort();
+  const ownNames = new Set<string>();
+  if (dirs.length > 0) {
+    let real = absRoot;
+    try {
+      real = fs.realpathSync(absRoot);
+    } catch {
+      // The path as given.
+    }
+    for (const rel of pdfs) {
+      for (const root of new Set([absRoot, real])) {
+        const abs = fromProjectRel(root, rel);
+        ownNames.add(`${sha256(abs).slice(0, 12)}-${path.basename(abs)}`);
+      }
+    }
+  }
+  return { dirs: dirs.sort(), ownNames };
 }
 
 function planLayout(absRoot: string): LayoutWork {
@@ -365,15 +392,23 @@ function planLayout(absRoot: string): LayoutWork {
   }
 
   // Notes backups an older version kept in `.palimtex-pdf-backups/` (notes saved before the folder
-  // was a project): the project keeps them in palimtex/state/pdf-backups/ (KF D47). One whose
-  // name the project already uses for another backup is set aside, never deleted.
-  const backupDirs = olderNotesBackupDirs(absRoot);
+  // was a project): the project keeps those of its own PDFs in palimtex/state/pdf-backups/ (KF
+  // D47). One whose name the project already uses for another backup is set aside, never deleted.
+  // A backup of a PDF elsewhere stays for that PDF's record on this computer, which takes it in
+  // when the PDF is next opened with this folder open (KF D47 v7).
+  const backups = olderNotesBackups(absRoot);
+  const backupDirs = backups.dirs;
+  const outsidePdfBackups: string[] = [];
   for (const dir of backupDirs) {
     for (const rel of listFilesRel(absRoot, dir)) {
       const name = path.posix.basename(rel);
       if (name === '.DS_Store') continue;
       if (path.posix.dirname(rel) !== dir || !name.toLowerCase().endsWith('.pdf')) {
         keptFiles.push(rel);
+        continue;
+      }
+      if (!backups.ownNames.has(name)) {
+        outsidePdfBackups.push(rel);
         continue;
       }
       const hash = hashFile(fromProjectRel(absRoot, rel));
@@ -488,6 +523,7 @@ function planLayout(absRoot: string): LayoutWork {
     renderDir,
     changes,
     keptFiles: keptFiles.sort(),
+    outsidePdfBackups: outsidePdfBackups.sort(),
     bytes: files.reduce((sum, file) => sum + file.size, 0),
     ...(blockedBy ? { blockedBy } : {}),
   };

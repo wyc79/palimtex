@@ -405,6 +405,9 @@ function layoutStatus(root: string): Record<string, unknown> {
       summary: summarizeLayoutPlan(plan),
       changes: plan.changes.length,
       ...(plan.keptFiles.length > 0 ? { keptFiles: plan.keptFiles.length } : {}),
+      ...(plan.outsidePdfBackups.length > 0
+        ? { outsidePdfBackups: plan.outsidePdfBackups.length }
+        : {}),
       ...(plan.matches
         ? {}
         : {
