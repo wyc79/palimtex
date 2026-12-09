@@ -281,9 +281,11 @@ export function describeMakeOriginal(
     status?: PdfVersionStatus;
   } | null,
 ): MakeOriginalButton {
+  // Not tied to History (`enabled`): a PDF opened from the Explorer has none, yet the host
+  // sends the status of the Proposed PDF it shows.
   const status = state?.status;
   if (
-    !state?.enabled ||
+    !state ||
     state.mode !== 'proposed' ||
     !status ||
     status.buildId !== state.displayedBuildId ||

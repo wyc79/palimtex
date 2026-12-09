@@ -1317,8 +1317,22 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       builds: [],
     };
     const selection = entry.selection;
-    if (!selection || !hasProjectConfig(entry.projectRoot)) return disabled;
+    if (entry.readerMode || !hasProjectConfig(entry.projectRoot)) return disabled;
     const checkpoints = timeStep('PDF View checkpoints', () => this.documentCheckpoints(entry));
+    if (!selection) {
+      // A PDF opened from the Explorer has no History, but the build it shows has a status:
+      // Make Original… on its Proposed PDF needs it, and follows suggestions made meanwhile.
+      const status = await this.readVersionStatus(entry, checkpoints);
+      if (!status) return disabled;
+      const message: Extract<PdfHostToWebviewMessage, { type: 'pdf.versionState' }> = {
+        ...disabled,
+        type: 'pdf.versionState',
+        ...(entry.buildId ? { displayedBuildId: entry.buildId } : {}),
+        status,
+      };
+      entry.versionMessage = message;
+      return message;
+    }
     let builds: PdfHistoryBuild[];
     try {
       builds = timeStep('PDF View build history', () =>
@@ -1355,20 +1369,27 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
    * the suggestions' fingerprint the build recorded, without working the version state out again.
    * A change re-posts the version state, whose banner then offers to rebuild (KF D8).
    */
-  private noteSuggestionsChanged(entry: ManagedPdfPanel, state: ProjectedState): void {
+  private noteSuggestionsChanged(entry: ManagedPdfPanel, state: ProjectedState): Promise<void> {
     const message = entry.versionMessage;
     const status = message?.status;
-    if (!message || !status || status.against || status.buildId !== entry.buildId) return;
+    if (!message || !status || status.against || status.buildId !== entry.buildId) {
+      return Promise.resolve();
+    }
     const build = state.pdfBuilds.get(status.buildId);
-    if (!build || build.buildType === 'canonical') return;
-    const matches =
-      entry.sourceMatches === true &&
+    if (!build || build.buildType === 'canonical') return Promise.resolve();
+    const sameSuggestions =
       (build.proposalFingerprint ?? undefined) ===
-        computeProposalFingerprint(state.revisions.values());
-    if (matches === status.matchesCurrentSource) return;
+      computeProposalFingerprint(state.revisions.values());
+    if (sameSuggestions && entry.sourceMatches === undefined) {
+      // Last worked out while the suggestions differed, so whether its files match is not
+      // known: the suggestions it shows are back (one rejected), so work it out once (KF D36 v1).
+      return this.postVersionState(entry);
+    }
+    const matches = entry.sourceMatches === true && sameSuggestions;
+    if (matches === status.matchesCurrentSource) return Promise.resolve();
     const next = { ...message, status: { ...status, matchesCurrentSource: matches } };
     entry.versionMessage = next;
-    void this.post(entry, async () => next);
+    return this.post(entry, async () => next);
   }
 
   /** Show History again in the PDF Views of `projectRoot` (its checkpoints changed). */
@@ -1880,7 +1901,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             await this.postVersionState(entry);
             break;
           case 'pdf.makeOriginal':
-            if (!entry.selection || !hasProjectConfig(entry.projectRoot)) break;
+            // Also on a PDF opened from the Explorer (no History there).
+            if (entry.readerMode || !hasProjectConfig(entry.projectRoot)) break;
             try {
               await this.makeOriginal(entry, msg.buildId, actor);
             } finally {
@@ -2591,12 +2613,14 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         continue;
       }
       work.push(this.postStateUpdate(entry, state));
-      if (!entry.selection) continue;
+      if (entry.readerMode) continue;
+      // A PDF opened from the Explorer too: its status keeps Make Original… current.
       if (full || changes.builds || changes.checkpoints) {
         work.push(this.postVersionState(entry));
       } else if (changes.revisions) {
-        this.noteSuggestionsChanged(entry, state);
+        work.push(this.noteSuggestionsChanged(entry, state));
       }
+      if (!entry.selection) continue;
       if (full || changes.revisions) work.push(this.leaveObsoleteRedline(entry, state));
     }
     if (update.events.length > 0) {

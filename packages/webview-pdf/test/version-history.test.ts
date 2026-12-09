@@ -296,15 +296,27 @@ describe('Make Original… on a Proposed PDF', () => {
     expect(make.title).toContain('.tex files change');
   });
 
-  it('is not shown on an Original or Redline PDF, an earlier version, or without History', () => {
+  it('is not shown on an Original or Redline PDF, an earlier version, or a PDF without a status', () => {
     expect(describeMakeOriginal({ ...proposed(), mode: 'canonical' }).shown).toBe(false);
     expect(describeMakeOriginal({ ...proposed(), mode: 'redline' }).shown).toBe(false);
     expect(describeMakeOriginal(proposed({ rebuiltFrom: '2026-12-01' })).shown).toBe(false);
     expect(describeMakeOriginal(proposed({ against: 'CKP-001' })).shown).toBe(false);
-    expect(describeMakeOriginal({ ...proposed(), enabled: false }).shown).toBe(false);
+    // A PDF PalimTeX knows nothing about (reader mode, a project not set up): no status.
+    expect(describeMakeOriginal({ ...proposed(), status: undefined, enabled: false }).shown).toBe(
+      false,
+    );
     expect(describeMakeOriginal(null).shown).toBe(false);
     // The status of a build no longer on screen.
     expect(describeMakeOriginal({ ...proposed(), displayedBuildId: 'BLD-005' }).shown).toBe(false);
+  });
+
+  it('is offered without History too: a PDF opened from the Explorer and switched to Proposed', () => {
+    // The user's report: Proposed selected, no History button, and no Make Original… either.
+    const make = describeMakeOriginal({ ...proposed(), enabled: false });
+    expect(make).toMatchObject({ shown: true, enabled: true, buildId: 'BLD-004' });
+    expect(
+      describeMakeOriginal({ ...proposed({ matchesCurrentSource: false }), enabled: false }),
+    ).toMatchObject({ shown: true, enabled: false });
   });
 
   it('is shown but cannot be clicked when the PDF is out of date, has no suggestion, or is gone', () => {

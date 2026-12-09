@@ -451,6 +451,41 @@
         },
       );
 
+      scenario(
+        'D36 v3: a PDF opened from the Explorer and switched to Proposed has no History, but still offers Make Original…',
+        async () => {
+          clearPosted();
+          // The host sends no History there, only the status of the Proposed PDF it shows.
+          window.postMessage({ ...proposedState(), enabled: false, builds: [] }, '*');
+          await wait(50);
+          check(!shown(historyButton()), 'History on a PDF opened from the Explorer');
+          check(shown(makeOriginal()), 'no Make Original… without History');
+          check(!makeOriginal().disabled, 'Make Original… cannot be clicked without History');
+          makeOriginal().click();
+          const sent = posted('pdf.makeOriginal');
+          check(sent.length === 1 && sent[0].buildId === 'BLD-0007', JSON.stringify(sent));
+          // Out of date there too: shown, not clickable, saying why.
+          window.postMessage(
+            { ...proposedState({ matchesCurrentSource: false }), enabled: false, builds: [] },
+            '*',
+          );
+          await wait(50);
+          check(
+            shown(makeOriginal()) &&
+              makeOriginal().disabled &&
+              makeOriginal().title.includes('recompile it first'),
+            makeOriginal().title,
+          );
+          // A PDF PalimTeX knows nothing about: no status, no button.
+          window.postMessage(
+            { ...proposedState(), status: undefined, enabled: false, builds: [] },
+            '*',
+          );
+          await wait(50);
+          check(!shown(makeOriginal()), 'Make Original… without a status');
+        },
+      );
+
       await finish();
     </script>
   </body>
