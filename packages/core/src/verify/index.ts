@@ -28,7 +28,7 @@ import {
 import { type RedlineAgainst, pdfBuildStreamKey } from '../pdf/builds.js';
 import {
   projectRenderDir,
-  pruneStaleRedlineCopies,
+  pruneStaleRenderedCopies,
   resolveRenderDir,
   writeLatestRenderedCopy,
 } from '../pdf/render-folder.js';
@@ -368,7 +368,10 @@ export interface RenderPdfResult extends Partial<BuildEngineReport> {
     removedWorkFolders?: string[];
     removedWorkBytes?: number;
   };
-  /** Folders the build left out because they look like backups or hold rendered PDFs. */
+  /**
+   * Folders the build left out because they look like backups or older output folders (the
+   * project's own render folder is left out without being named).
+   */
   skippedDirs?: string[];
   /** A rebuilt stored version, and the files it did not store (the project's current ones). */
   version?: { snapshotId: string; date?: string; currentFilesUsed: string[] };
@@ -2554,9 +2557,16 @@ function finalizeRenderResult(
       try {
         // A rebuilt older version never replaces the latest copy, nor does a build of some
         // suggestions only; a Redline against an earlier version has its own
-        // (`<base>_redline_vs_<label>.pdf`).
+        // (`<base>_redline_vs_<label>.pdf`); a Proposed PDF has one only while some suggestion
+        // of its document is pending.
         latestCopy =
-          job.version || job.scope
+          job.version ||
+          job.scope ||
+          (job.mode === 'proposed' &&
+            !hasPendingRedlineChanges(job.projectRoot, {
+              compileRoot: job.compileRoot,
+              rootTex: job.rootTex,
+            }))
             ? undefined
             : writeLatestRenderedCopy(
                 job.projectRoot,
@@ -2694,7 +2704,7 @@ function noRedlineChangesResult(plan: RenderPlan): RenderPdfResult {
   let note = NO_REDLINE_CHANGES_MESSAGE;
   if (plan.useRenderFolder) {
     try {
-      pruneStaleRedlineCopies(plan.projectRoot, {
+      pruneStaleRenderedCopies(plan.projectRoot, {
         roots: [{ compileRoot: plan.compileRoot, rootTex: plan.rootTex }],
       });
     } catch (error) {

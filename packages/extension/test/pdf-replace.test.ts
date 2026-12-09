@@ -110,7 +110,7 @@ async function openPanel(root: string, build: PdfBuildRecord) {
     {
       ensureInitialized: async () => true,
       resolveAuthor: () => ({ kind: 'human', name: 'reviewer' }),
-      resolveOutputDir: (projectRoot) => path.join(projectRoot, 'palimtex', 'rendered'),
+      resolveOutputDir: (projectRoot) => path.join(projectRoot, 'rendered_pdfs'),
       onStateMutated: () => {},
       revealInDocumentView: async () => {},
       jumpToSourceOffset: async () => {},

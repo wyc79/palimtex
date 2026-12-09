@@ -248,7 +248,7 @@ describe('D3 "palimtex/build/ held 606 MB in 48 work folders": builds leave noth
 
     expect(result.ok).toBe(true);
     expect(result.buildId).toBeUndefined();
-    expect(result.pdfPath).toBe(path.join(dir, 'palimtex', 'rendered', 'main.pdf'));
+    expect(result.pdfPath).toBe(path.join(dir, 'rendered_pdfs', 'main.pdf'));
     expect(path.basename(result.synctexPath!)).toBe('main.synctex.gz');
     expect(isContained(path.join(dir, 'palimtex', 'build', 'latest'), result.synctexPath!)).toBe(
       true,

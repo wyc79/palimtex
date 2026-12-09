@@ -43,13 +43,16 @@ function copyFixture(fixture: string): string {
   return root;
 }
 
-/** Hashes of the project's own files: everything but PalimTeX's store and submission copies. */
+/**
+ * Hashes of the project's own files: everything but PalimTeX's store, its render folder (the
+ * Original the export builds is copied there) and submission copies.
+ */
 function projectFiles(root: string): Record<string, string> {
   const hashes: Record<string, string> = {};
   const walk = (rel: string) => {
     for (const entry of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
       const child = rel ? `${rel}/${entry.name}` : entry.name;
-      if (!rel && ['palimtex', 'submission'].includes(entry.name)) continue;
+      if (!rel && ['palimtex', 'rendered_pdfs', 'submission'].includes(entry.name)) continue;
       if (entry.isDirectory()) walk(child);
       else hashes[child] = sha256(fs.readFileSync(path.join(root, child)));
     }

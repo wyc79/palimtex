@@ -78,9 +78,10 @@ import { readerMessageFor } from './pdf-reader-mode.js';
 import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
 import {
   chooseRenderFolder,
-  ensureRenderFolder,
+  offerPendingRenderMoveOnce,
   resolveProjectRenderFolder,
 } from './render-folder.js';
+import { LayoutTidier, tidyProjectFolders } from './layout-tidy.js';
 import {
   ProjectInitializationGate,
   buildProjectSetupRequiredHtml,
@@ -179,7 +180,7 @@ async function renderPdfForUri(
   const unsavedOverrides =
     isDirty && !relToCompile.startsWith('..') ? { [relToCompile]: docText } : undefined;
   const actor = { kind: 'human' as const, name: resolveAuthorName() };
-  if (!(await ensureRenderFolder(projectRoot, actor))) return;
+  offerPendingRenderMoveOnce(projectRoot, actor);
   syncArchiveSettings(projectRoot);
 
   const outChannel = palimtexOutputChannel();
@@ -1148,6 +1149,19 @@ export function activate(context: vscode.ExtensionContext): void {
       refreshSettingsPanel(root);
     },
   });
+  // A project in an older folder shape is tidied, or asked about once (layout.tidy).
+  const layoutTidier = new LayoutTidier({
+    actor: () => ({ kind: 'human', name: resolveAuthorName() }),
+    onTidied: (root) => {
+      pdfManager.refreshHistory(root);
+      void updates.request(root);
+    },
+  });
+  // The first use of a set-up project this session: its checkpoints and its folders.
+  const touchProject = (root: string): void => {
+    checkpoints.touch(root);
+    void layoutTidier.touch(root);
+  };
   const ensureInitialized = async (root: string): Promise<boolean> => {
     try {
       const ready = await initializationGate.ensure(root, async () => {
@@ -1155,7 +1169,7 @@ export function activate(context: vscode.ExtensionContext): void {
           `PalimTeX is not initialized for ${path.basename(root)}. Initialize this project?`,
           {
             modal: true,
-            detail: `This creates ${path.join(root, 'palimtex')} for local review state; rendered PDFs go to palimtex/rendered (change it later with Set Render Output Folder). No LaTeX or PDF files will be changed.`,
+            detail: `This creates ${path.join(root, 'palimtex')} for local review state; the current PDFs go to rendered_pdfs/ (change it later with Set Render Output Folder). No LaTeX or PDF files will be changed.`,
           },
           'Initialize Project',
           'Not Now',
@@ -1165,7 +1179,7 @@ export function activate(context: vscode.ExtensionContext): void {
       });
       if (ready) {
         prepareBuffers(root);
-        checkpoints.touch(root);
+        touchProject(root);
       }
       return ready;
     } catch (error) {
@@ -1206,8 +1220,6 @@ export function activate(context: vscode.ExtensionContext): void {
     ensureInitialized,
     resolveAuthor: () => ({ kind: 'human', name: resolveAuthorName() }),
     resolveOutputDir: (root) => resolveProjectRenderFolder(root),
-    ensureRenderFolder: (root) =>
-      ensureRenderFolder(root, { kind: 'human', name: resolveAuthorName() }),
     onStateMutated: (root, opts) => updates.request(root, opts),
     watchProject: (root) => void updates.watch(root),
     revealInDocumentView: (root, relPath, from, to, commentId, revisionId) =>
@@ -1289,7 +1301,7 @@ export function activate(context: vscode.ExtensionContext): void {
     jumpToSourceOffset: (root, relPath, offset) =>
       jumpToSourceOffset(root, relPath, offset, vscode.ViewColumn.Active),
     readPdfNotes: () => pdfManager.activeReaderNotes(),
-    onProjectShown: (root) => checkpoints.touch(root),
+    onProjectShown: (root) => touchProject(root),
     documentInFront,
     pdfNoteAction: async (msg) => {
       if (msg.type === 'comment.locate') {
@@ -1414,7 +1426,7 @@ export function activate(context: vscode.ExtensionContext): void {
         // Saving never depends on this check.
       }
       // The text as left is saved first, before this save's daily version.
-      checkpoints.touch(root);
+      touchProject(root);
       versionScheduler.saved(root);
     }),
     vscode.workspace.onDidCloseTextDocument((doc) => {
@@ -1755,6 +1767,16 @@ export function activate(context: vscode.ExtensionContext): void {
       const rootDir = fs.statSync(targetRoot).isDirectory() ? targetRoot : path.dirname(targetRoot);
       await runConsolidate(rootDir);
     }),
+    vscode.commands.registerCommand('palimtex.tidyProjectFolders', async (uri?: vscode.Uri) => {
+      const fallbackRoot =
+        projectRoot ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
+      const targetRoot = uri ? (findProjectRoot(uri.fsPath) ?? fallbackRoot) : fallbackRoot;
+      if (!(await ensureInitialized(targetRoot))) return;
+      await tidyProjectFolders(targetRoot, { kind: 'human', name: resolveAuthorName() }, (root) => {
+        pdfManager.refreshHistory(root);
+        void updates.request(root);
+      });
+    }),
     vscode.commands.registerCommand(
       'palimtex.chooseRenderOutputDir',
       async (folderUri?: vscode.Uri) => {
@@ -1795,7 +1817,7 @@ export function activate(context: vscode.ExtensionContext): void {
   // a folder without palimtex/config.json is never touched).
   for (const folder of vscode.workspace.workspaceFolders ?? []) {
     const root = findProjectRoot(folder.uri.fsPath, folder.uri.fsPath);
-    if (root) checkpoints.touch(root);
+    if (root) touchProject(root);
   }
 }
 

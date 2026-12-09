@@ -128,6 +128,9 @@ describe('makeProposedPdfOriginal', () => {
     const supplementBefore = read(dir, SUPP);
     const proposedId = await buildProposed(dir);
     const proposed = readCurrentState(dir).pdfBuilds.get(proposedId)!;
+    const renderFolder = resolveRenderDir(dir, projectRenderDir(dir));
+    // While its suggestion is pending, the render folder shows the main text's Proposed PDF.
+    expect(fs.readdirSync(renderFolder)).toEqual(['article_proposed.pdf']);
 
     // Only the suggestions in the files this document read.
     expect(proposedPdfSuggestions(dir, proposedId).map((r) => r.revisionId)).toEqual([inMain]);
@@ -159,9 +162,11 @@ describe('makeProposedPdfOriginal', () => {
     expect(sha256(fs.readFileSync(render.pdfPath!))).toBe(proposed.pdfSha256);
     expect(getPdfBuildStatus(dir, original.buildId).matchesCurrentSource).toBe(true);
 
-    // The render folder's latest copy of the document is that PDF.
-    const latestCopy = path.join(resolveRenderDir(dir, projectRenderDir(dir)), 'article.pdf');
+    // The render folder's latest copy of the document is that PDF, and its Proposed copy is gone
+    // with nothing of the main text pending (the supplement's suggestion is its own).
+    const latestCopy = path.join(renderFolder, 'article.pdf');
     expect(sha256(fs.readFileSync(latestCopy))).toBe(proposed.pdfSha256);
+    expect(fs.readdirSync(renderFolder)).toEqual(['article.pdf']);
 
     // The files changed to match it; the other document and the comments did not.
     expect(read(dir, FINDINGS)).toContain('cut the time of the slowest station');

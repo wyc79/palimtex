@@ -122,7 +122,7 @@ scenario(
   { timeout: 180000 },
 );
 
-/** The day (`YYYY-MM-DD`) and time (`HHMMSS`) of `at` in `zone`. */
+/** The day (`YYYY-MM-DD`) of `at` in `zone`. */
 function clockIn(zone, at) {
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat('en-US', {
@@ -130,35 +130,31 @@ function clockIn(zone, at) {
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: 'h23',
     })
       .formatToParts(new Date(at))
       .map((part) => [part.type, part.value]),
   );
-  return {
-    day: `${parts.year}-${parts.month}-${parts.day}`,
-    time: `${parts.hour}${parts.minute}${parts.second}`,
-  };
+  return { day: `${parts.year}-${parts.month}-${parts.day}` };
 }
 
 scenario(
-  "render: the extension host files its builds by the computer's local day and time (KF D19)",
+  "render: the extension host files its builds by the computer's local day (KF D19)",
   async () => {
     const root = setUpProject('two-doc-paper');
     const [build] = listPdfBuilds(root).filter((candidate) => candidate.buildType === 'canonical');
     check(build, 'no Original build recorded: run the PDF View build scenario first');
     const computer = systemTimeZone();
-    const { day, time } = clockIn(computer ?? 'UTC', build.publishedAt);
+    const { day } = clockIn(computer ?? 'UTC', build.publishedAt);
+    // Since 2026-12-08 (project shape, KF D44) every build's PDF is filed in its own folder of
+    // the day's archive; no file name carries the time.
+    const folder = `palimtex/build/archive/${day}/${build.buildId}`;
     check(
-      build.artifacts.manifestRelPath.includes(`palimtex/build/archive/${day}/`),
-      `the build is archived in ${build.artifacts.manifestRelPath}, not on ${day}`,
+      build.artifacts.manifestRelPath === `${folder}/manifest.json`,
+      `the build is archived in ${build.artifacts.manifestRelPath}, not in ${folder}`,
     );
     check(
-      new RegExp(`/archive/${day}/supplement_${time}\\.pdf$`).test(build.artifacts.pdfRelPath),
-      `the rendered copy is ${build.artifacts.pdfRelPath}, not archive/${day}/supplement_${time}.pdf`,
+      build.artifacts.pdfRelPath === `${folder}/manuscript.pdf`,
+      `the build's PDF is ${build.artifacts.pdfRelPath}, not ${folder}/manuscript.pdf`,
     );
     const tz = process.env.TZ === undefined ? 'unset' : JSON.stringify(process.env.TZ);
     const own = Intl.DateTimeFormat().resolvedOptions().timeZone;

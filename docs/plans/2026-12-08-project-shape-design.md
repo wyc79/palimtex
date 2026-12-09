@@ -104,6 +104,8 @@ The project's config keeps the answer (`layout.tidy`: `ask`, the default, `auto`
 - Every Proposed build replaces `rendered_pdfs/<doc>_proposed.pdf`. When no suggestion of that document is pending (all decided, or made the Original), it is removed.
 - PDF View opened on `rendered_pdfs/<doc>.pdf` shows that file, which is now always the newest Original.
 
+**As built (Track 2):** as designed, with these differences. Copies that no record keeps (PDFs with PalimTeX's names whose builds were cleaned up) are set aside in `palimtex/build/legacy/<day>/`, never deleted, so `build/legacy` is kept rather than removed. `palimtex consolidate` stays as its own command, merging nested stores from the folder it is run in; `layout apply` merges a project's. The deprecated `palimtex.renderOutputDir` setting is no longer read. A copy in `palimtex/rendered/` of a project whose config names no render folder still follows new builds until the project is tidied. `.palimtex-pdf-backups/` waits for Track 4. Replaying found emptied day folders left in the build archive by cleanup and by an aborted publication; both are removed now. The fixture run found every build naming `rendered_pdfs` among its skipped folders; the project's own render folder is left out without a word. Details in [known failures](../known-failures.md) D43, D44 and status Q85.
+
 ## Track 3: Send to Agent from the Proposed PDF (loop B)
 
 - Send to Agent (the sidebar, the palette, PDF View's title bar), with suggestions pending on the documents being sent, asks once: "Accept the N suggestions and make them the Original before sending?" — **Accept and Send**, **Send Only**, **Cancel**.

@@ -51,7 +51,7 @@ scenario(
       );
       const diff = readSnapshotSource(root, build.sourceSnapshotId, '_generated/diff.tex') ?? '';
       check(/\\DIFadd(FL)?\{and line/.test(diff), 'the change since the copy is not marked');
-      const copy = path.join(root, 'palimtex', 'rendered', 'supplement_redline_vs_as-sent.pdf');
+      const copy = path.join(root, 'rendered_pdfs', 'supplement_redline_vs_as-sent.pdf');
       check(fs.existsSync(copy), `no ${path.basename(copy)} in the render folder`);
       await waitFor('the PDF panel', () => webviewPanelTab('palimtex.pdfPanel'));
       await waitForWebviewText('PalimTeX PDF View', 'Redline of the text against as-sent', {

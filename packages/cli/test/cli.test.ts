@@ -1391,7 +1391,7 @@ describe('Redline against an earlier version (B)', () => {
         path: path.join(fs.realpathSync(outside), 'sent-v1'),
       },
     });
-    const rendered = path.join(dir, 'palimtex', 'rendered');
+    const rendered = path.join(dir, 'rendered_pdfs');
     expect(fs.existsSync(path.join(rendered, 'supplement_redline_vs_sent-v1.pdf'))).toBe(true);
     const info = runCli([
       '--project',

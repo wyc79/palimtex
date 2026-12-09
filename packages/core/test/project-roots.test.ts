@@ -200,10 +200,11 @@ describe('a document that keeps only its latest PDF (#8)', () => {
     expect([first.ok, second.ok]).toEqual([true, true]);
     expect(second.buildId).toBeUndefined();
     expect(listPdfBuilds(dir)).toEqual([]);
-    const latest = path.join(dir, 'palimtex', 'rendered', 'main.pdf');
+    const latest = path.join(dir, 'rendered_pdfs', 'main.pdf');
     expect(second.pdfPath).toBe(latest);
     expect(fs.existsSync(latest)).toBe(true);
-    expect(fs.existsSync(path.join(dir, 'palimtex', 'rendered', 'archive'))).toBe(false);
+    expect(fs.readdirSync(path.join(dir, 'rendered_pdfs'))).toEqual(['main.pdf']);
+    expect(fs.existsSync(path.join(dir, 'palimtex', 'build', 'archive'))).toBe(false);
 
     updateProjectRoot(dir, 'main.tex', { history: 'archive' });
     expect(listProjectRoots(dir)).toEqual([{ path: 'main.tex', role: 'main' }]);

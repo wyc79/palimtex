@@ -51,6 +51,12 @@ import {
   replyNativePdfNote,
   resolveNativePdfNote,
   consolidateNestedPalimtex,
+  applyProjectLayout,
+  formatProjectLayout,
+  planProjectLayout,
+  projectLayout,
+  pruneStaleRenderedCopies,
+  summarizeLayoutPlan,
   describeAnchorLocation,
   listProjectRoots,
   scanRootCandidates,
@@ -383,6 +389,45 @@ function threadForCli(
     delete out.entryId;
     return out;
   });
+}
+
+/** The project shape for `status`: whether it matches, and what tidying would change. */
+function layoutStatus(root: string): Record<string, unknown> {
+  try {
+    const plan = planProjectLayout(root);
+    return {
+      matches: plan.matches,
+      tidy: plan.tidy,
+      renderDir: plan.renderDir,
+      summary: summarizeLayoutPlan(plan),
+      changes: plan.changes.length,
+      ...(plan.keptFiles.length > 0 ? { keptFiles: plan.keptFiles.length } : {}),
+      ...(plan.matches
+        ? {}
+        : {
+            next: 'Tell the person; run `palimtex layout apply` only when they ask (`palimtex layout check` lists every change). The CLI never tidies by itself.',
+          }),
+    };
+  } catch (error) {
+    return { error: errorMessage(error) };
+  }
+}
+
+/** After suggestions are decided: a document's Proposed and Redline copies go once none of its is pending. */
+function withCurrentCopies<T extends object>(
+  root: string,
+  result: T,
+): T & { removedCopies?: string[]; setAsideCopies?: string[] } {
+  try {
+    const pruned = pruneStaleRenderedCopies(root);
+    return {
+      ...result,
+      ...(pruned.removed.length > 0 ? { removedCopies: pruned.removed } : {}),
+      ...(pruned.filed.length > 0 ? { setAsideCopies: pruned.filed } : {}),
+    };
+  } catch {
+    return result; // the decision stands; tidying copies never fails it
+  }
 }
 
 function resolveProjectRoot(projectOpt?: string): string {
@@ -730,6 +775,7 @@ export function createProgram(): Command {
           rootDir: root,
           rootTex,
           rootTexExists: rootTex !== null && fs.existsSync(path.join(root, rootTex)),
+          layout: layoutStatus(root),
           roots: (() => {
             try {
               return listProjectRoots(root);
@@ -1484,7 +1530,10 @@ export function createProgram(): Command {
         'Refusing unguarded revision acceptance: pass --human-confirm to mutate canonical files (a person), or, for an agent the person asked, --actor-kind agent --on-behalf-of <person> --instruction "<their words>".',
       );
       const root = resolveProjectRoot(program.opts().project as string | undefined);
-      return withAppliedNotice(acceptRevisions(root, actor, ids, { reason: opts.reason }));
+      return withCurrentCopies(
+        root,
+        withAppliedNotice(acceptRevisions(root, actor, ids, { reason: opts.reason })),
+      );
     }),
   );
 
@@ -1497,7 +1546,7 @@ export function createProgram(): Command {
     runAction(() => {
       const actor = decisionActor(opts);
       const root = resolveProjectRoot(program.opts().project as string | undefined);
-      return rejectRevision(root, actor, id, opts.reason);
+      return withCurrentCopies(root, rejectRevision(root, actor, id, opts.reason));
     }),
   );
 
@@ -1512,7 +1561,7 @@ export function createProgram(): Command {
     runAction(() => {
       const actor = decisionActor(opts);
       const root = resolveProjectRoot(program.opts().project as string | undefined);
-      return closeAppliedRevision(root, actor, id, opts.reason);
+      return withCurrentCopies(root, closeAppliedRevision(root, actor, id, opts.reason));
     }),
   );
 
@@ -1578,7 +1627,10 @@ export function createProgram(): Command {
         'Refusing unguarded batch acceptance: pass --human-confirm to mutate canonical files (a person), or, for an agent the person asked, --actor-kind agent --on-behalf-of <person> --instruction "<their words>".',
       );
       const root = resolveProjectRoot(program.opts().project as string | undefined);
-      return withAppliedNotice(acceptBatch(root, actor, id, { reason: opts.reason }));
+      return withCurrentCopies(
+        root,
+        withAppliedNotice(acceptBatch(root, actor, id, { reason: opts.reason })),
+      );
     }),
   );
 
@@ -1946,7 +1998,7 @@ export function createProgram(): Command {
     )
     .option(
       '--out-dir <dir>',
-      'Output directory for rendered PDF (defaults to the render folder: renderDir in palimtex/config.json, else palimtex/rendered)',
+      'Output directory for rendered PDF (defaults to the render folder: renderDir in palimtex/config.json, else rendered_pdfs, where <doc>.pdf, <doc>_proposed.pdf and <doc>_redline.pdf are the current copies; every recorded PDF stays in palimtex/build/archive/<day>/<build>/)',
     )
     .option('--no-timestamp', 'Omit _YYYYMMDD-HHmmss timestamp suffix from output filename')
     .option(
@@ -2577,11 +2629,58 @@ export function createProgram(): Command {
       }),
     );
 
-  // 14. consolidate
+  // 14. layout: the one project shape
+  const layoutCmd = program
+    .command('layout')
+    .description(
+      "Print the one project shape (the project's own render folder when run in one); `check` lists what tidying would change, `apply` tidies",
+    )
+    .action(() =>
+      runAction(() => {
+        let renderDir: string | undefined;
+        try {
+          const root = resolveProjectRoot(program.opts().project as string | undefined);
+          renderDir = planProjectLayout(root).renderDir;
+        } catch {
+          renderDir = undefined; // outside a project: the default shape
+        }
+        return {
+          entries: projectLayout(renderDir),
+          tree: formatProjectLayout(renderDir),
+        };
+      }),
+    );
+  layoutCmd
+    .command('check')
+    .description(
+      'List every change tidying would make (older render folders, recorded PDFs outside their records, copies of recorded builds, empty and working folders, nested stores); changes nothing',
+    )
+    .action(() =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const plan = planProjectLayout(root);
+        return { ...plan, summary: summarizeLayoutPlan(plan) };
+      }),
+    );
+  layoutCmd
+    .command('apply')
+    .description(
+      'Tidy the project into the one shape (journaled; run again after a stop to finish). Only files PalimTeX wrote are moved or removed. Agents: only when the person asks; the CLI never tidies by itself',
+    )
+    .action(() =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        const result = applyProjectLayout(root, { kind: 'system', name: 'palimtex-layout' });
+        const after = planProjectLayout(root);
+        return { ...result, matches: after.matches, summary: summarizeLayoutPlan(after) };
+      }),
+    );
+
+  // 15. consolidate (also part of `layout apply`)
   program
     .command('consolidate')
     .description(
-      'Consolidate nested palimtex/ directories into one overarching root store (per-user streams)',
+      'Consolidate nested palimtex/ directories into one overarching root store (per-user streams); `layout apply` does this and the rest of tidying',
     )
     .action(() =>
       runAction(() => {

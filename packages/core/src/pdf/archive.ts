@@ -49,13 +49,12 @@ import {
   groupRevisionsByCompileFile,
 } from './proposed-changes.js';
 import {
-  allocateRenderedArchivePath,
   finishCommittedRenderMoveLocked,
-  isRenderedBuildType,
+  isEmptyDir,
   normalizeRenderDir,
   projectRenderDir,
-  renderStemForRoot,
 } from './render-folder.js';
+import { OLDER_DEFAULT_RENDER_DIR } from '../project/layout.js';
 import { errorMessage, localDateKey, shiftDateKey } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
@@ -254,7 +253,7 @@ interface PublicationJournal {
   buildId: string;
   phase: 'reserved' | 'archive_published' | 'event_published';
   archiveRelPath?: string;
-  /** Final render-folder PDF path for Original/Redline builds. */
+  /** Versions before 2026-12-08: an Original or Redline PDF's path in the render folder. */
   renderedPdfRelPath?: string;
 }
 
@@ -274,6 +273,25 @@ function normalizeCompileRootRelPath(root: string, value = '.'): string {
 
 function archiveRoot(root: string): string {
   return path.join(root, 'palimtex', 'build', 'archive');
+}
+
+/** Remove a day folder of the archive once nothing is left in it (KF D45). */
+function removeEmptyDayFolder(dayDir: string): void {
+  if (isEmptyDir(dayDir)) fs.rmSync(dayDir, { recursive: true, force: true });
+}
+
+/**
+ * The `archive/` folders older versions kept recorded Original and Redline PDFs in: the render
+ * folder's, and the older default render folder's (`palimtex/rendered`) after a move.
+ */
+function renderArchiveDirs(root: string): string[] {
+  const dirs = [OLDER_DEFAULT_RENDER_DIR];
+  try {
+    dirs.unshift(normalizeRenderDir(root, projectRenderDir(root)));
+  } catch {
+    // An unusable render folder setting leaves the older default.
+  }
+  return [...new Set(dirs)].map((dir) => fromProjectRel(root, `${dir}/archive`));
 }
 
 function journalPath(root: string): string {
@@ -597,23 +615,9 @@ export function publishPdfBuild(
         `.${reservation.buildId}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`,
       );
       const manifestPath = path.join(archiveDir, 'manifest.json');
-      // Original and Redline PDFs are recorded in the render folder; Proposed stays internal.
-      const renderedPdfRelPath = isRenderedBuildType(reservation.buildType)
-        ? allocateRenderedArchivePath(
-            absRoot,
-            normalizeRenderDir(absRoot, projectRenderDir(absRoot)),
-            renderStemForRoot(projectState(readEvents(absRoot).events), projectRootTex),
-            reservation.buildType,
-            publishedAt,
-            input.against?.label,
-          )
-        : undefined;
-      const archivedPdfPath = renderedPdfRelPath
-        ? fromProjectRel(absRoot, renderedPdfRelPath)
-        : path.join(archiveDir, 'manuscript.pdf');
-      const renderedTempPath = renderedPdfRelPath
-        ? path.join(path.dirname(archivedPdfPath), `.ptx-tmp-${reservation.buildId}.pdf`)
-        : undefined;
+      // Every build's PDF and SyncTeX are kept together in its own archive folder; the render
+      // folder only holds each document's current copies.
+      const archivedPdfPath = path.join(archiveDir, 'manuscript.pdf');
       const archivedSynctexPath = synctexData
         ? path.join(archiveDir, 'manuscript.synctex.gz')
         : undefined;
@@ -674,7 +678,6 @@ export function publishPdfBuild(
         buildId: build.buildId,
         phase: 'reserved',
         archiveRelPath: projectRelative(absRoot, archiveDir),
-        ...(renderedPdfRelPath ? { renderedPdfRelPath } : {}),
       });
 
       let archivePublished = false;
@@ -684,14 +687,7 @@ export function publishPdfBuild(
         }
         fs.mkdirSync(path.dirname(tempDir), { recursive: true });
         fs.mkdirSync(tempDir);
-        if (renderedTempPath) {
-          // Hidden temp first; the final name appears only after the metadata is in place, so an
-          // abrupt stop never leaves an unrecorded PDF that would look like a legacy file.
-          fs.mkdirSync(path.dirname(renderedTempPath), { recursive: true });
-          fs.writeFileSync(renderedTempPath, pdfData);
-        } else {
-          fs.writeFileSync(path.join(tempDir, 'manuscript.pdf'), pdfData);
-        }
+        fs.writeFileSync(path.join(tempDir, 'manuscript.pdf'), pdfData);
         if (synctexData) fs.writeFileSync(path.join(tempDir, 'manuscript.synctex.gz'), synctexData);
         const manifest: PdfArchiveManifest = { schemaVersion: ARCHIVE_SCHEMA_VERSION, build };
         fs.writeFileSync(
@@ -700,14 +696,12 @@ export function publishPdfBuild(
           'utf8',
         );
         fs.renameSync(tempDir, archiveDir);
-        if (renderedTempPath) renameWithWindowsRetrySync(renderedTempPath, archivedPdfPath);
         archivePublished = true;
         writeJournal(absRoot, {
           schemaVersion: ARCHIVE_SCHEMA_VERSION,
           buildId: build.buildId,
           phase: 'archive_published',
           archiveRelPath: projectRelative(absRoot, archiveDir),
-          ...(renderedPdfRelPath ? { renderedPdfRelPath } : {}),
         });
         if (!validateArchive(absRoot, archiveDir)) {
           throw new Error(`Published archive failed validation: ${build.buildId}`);
@@ -718,7 +712,6 @@ export function publishPdfBuild(
           buildId: build.buildId,
           phase: 'event_published',
           archiveRelPath: projectRelative(absRoot, archiveDir),
-          ...(renderedPdfRelPath ? { renderedPdfRelPath } : {}),
         });
         // The pointer names the stream's latest PDF, which a rebuilt older version is not.
         const latestId = projectState(readEvents(absRoot).events).pdfBuildStreams.get(
@@ -730,7 +723,8 @@ export function publishPdfBuild(
       } catch (error) {
         if (!archivePublished) {
           if (fs.existsSync(tempDir)) fs.rmSync(tempDir, { recursive: true, force: true });
-          if (renderedTempPath) fs.rmSync(renderedTempPath, { force: true });
+          // An aborted publication leaves no empty day folder behind (KF D45).
+          removeEmptyDayFolder(path.dirname(tempDir));
           appendAborted(absRoot, actor, reservation.buildId, errorMessage(error));
           fs.rmSync(journalPath(absRoot), { force: true });
         }
@@ -803,26 +797,19 @@ function scanArchives(root: string, result: PublicationRecoveryResult): ScannedA
   return archives;
 }
 
-/** Remove hidden `.ptx-tmp-<build>.pdf` files left by interrupted publications. */
+/** Remove hidden `.ptx-tmp-<build>.pdf` files left by publications of older versions. */
 function removeRenderedTempPdfs(root: string, result: PublicationRecoveryResult): void {
-  let renderArchive: string;
-  try {
-    renderArchive = fromProjectRel(
-      root,
-      `${normalizeRenderDir(root, projectRenderDir(root))}/archive`,
-    );
-  } catch {
-    return;
-  }
-  if (!fs.existsSync(renderArchive)) return;
-  for (const dateEntry of fs.readdirSync(renderArchive, { withFileTypes: true })) {
-    if (!dateEntry.isDirectory()) continue;
-    const dateDir = path.join(renderArchive, dateEntry.name);
-    for (const entry of fs.readdirSync(dateDir, { withFileTypes: true })) {
-      if (entry.isFile() && /^\.ptx-tmp-BLD-(?:[a-z0-9]+-)?\d+\.pdf$/i.test(entry.name)) {
-        const target = path.join(dateDir, entry.name);
-        fs.rmSync(target, { force: true });
-        result.removedTemporaryPaths.push(projectRelative(root, target));
+  for (const renderArchive of renderArchiveDirs(root)) {
+    if (!fs.existsSync(renderArchive)) continue;
+    for (const dateEntry of fs.readdirSync(renderArchive, { withFileTypes: true })) {
+      if (!dateEntry.isDirectory()) continue;
+      const dateDir = path.join(renderArchive, dateEntry.name);
+      for (const entry of fs.readdirSync(dateDir, { withFileTypes: true })) {
+        if (entry.isFile() && /^\.ptx-tmp-BLD-(?:[a-z0-9]+-)?\d+\.pdf$/i.test(entry.name)) {
+          const target = path.join(dateDir, entry.name);
+          fs.rmSync(target, { force: true });
+          result.removedTemporaryPaths.push(projectRelative(root, target));
+        }
       }
     }
   }
@@ -1624,7 +1611,8 @@ function recoverRenderFolderMoveForCleanup(root: string, actor: EventActor): voi
 /**
  * The PDF to delete alongside a build's metadata when it lives outside the metadata directory:
  * undefined when the PDF sits in the metadata directory (deleted with it), null when its path is
- * not inside `<renderDir>/archive/<date>/` within the project (refused).
+ * not inside `<render folder>/archive/<date>/` within the project, where versions before
+ * 2026-12-08 kept Original and Redline PDFs (refused).
  */
 function managedRenderedPdf(
   root: string,
@@ -1635,17 +1623,11 @@ function managedRenderedPdf(
   const pdfPath = fromProjectRel(root, build.artifacts.pdfRelPath);
   if (path.dirname(path.resolve(pdfPath)) === path.resolve(archiveDir)) return undefined;
   try {
-    const renderArchive = fromProjectRel(
-      root,
-      `${normalizeRenderDir(root, projectRenderDir(root))}/archive`,
-    );
-    const relative = path.relative(renderArchive, path.resolve(pdfPath));
-    if (
-      !isContained(renderArchive, path.resolve(pdfPath)) ||
-      relative.split(path.sep).length !== 2
-    ) {
-      return null;
-    }
+    const renderArchive = renderArchiveDirs(root).find((dir) => {
+      const relative = path.relative(dir, path.resolve(pdfPath));
+      return isContained(dir, path.resolve(pdfPath)) && relative.split(path.sep).length === 2;
+    });
+    if (!renderArchive) return null;
     if (!fs.existsSync(pdfPath)) return pdfPath;
     const realRoot = fs.realpathSync(root);
     const realArchive = fs.realpathSync(renderArchive);
@@ -1911,10 +1893,10 @@ export function cleanupPdfArchive(
       for (const removal of removals) {
         if (removal.renderedPdf) {
           fs.rmSync(removal.renderedPdf, { force: true });
-          const dateDir = path.dirname(removal.renderedPdf);
-          if (fs.existsSync(dateDir) && fs.readdirSync(dateDir).length === 0) fs.rmdirSync(dateDir);
+          removeEmptyDayFolder(path.dirname(removal.renderedPdf));
         }
         fs.rmSync(removal.archiveDir, { recursive: true, force: true });
+        removeEmptyDayFolder(path.dirname(removal.archiveDir));
         removedBytes += removal.bytes;
         removedBuildIds.push(removal.buildId);
       }

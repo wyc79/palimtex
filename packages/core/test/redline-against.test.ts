@@ -20,7 +20,7 @@ import {
   initProject,
   listDailyTextVersions,
   makeOp,
-  organizeRenderFolder,
+  applyProjectLayout,
   proposeRevisions,
   readCurrentState,
   readPdfBuildPointer,
@@ -82,7 +82,7 @@ function reviseBothDocuments(dir: string): void {
 /** A local time on day `day` of November 2026 (daily versions follow the local calendar). */
 const onDay = (day: number) => new Date(2026, 10, day, 10, 0, 0);
 
-const renderDir = (dir: string) => path.join(dir, 'palimtex', 'rendered');
+const renderDir = (dir: string) => path.join(dir, 'rendered_pdfs');
 const topLevelPdfs = (dir: string) =>
   fs
     .readdirSync(renderDir(dir))
@@ -164,8 +164,9 @@ describe('Redline against a stored text version (decisions 1 to 3)', () => {
     expect(sha256(fs.readFileSync(path.join(renderDir(dir), topLevelPdfs(dir)[0]!)))).toBe(
       build.pdfSha256,
     );
-    expect(build.artifacts.pdfRelPath).toMatch(
-      /^palimtex\/rendered\/archive\/\d{4}-\d{2}-\d{2}\/supplement_redline_vs_2026-11-20_\d{6}\.pdf$/,
+    // Its record keeps the PDF with its SyncTeX; the render folder has only the current copy.
+    expect(build.artifacts.pdfRelPath).toBe(
+      `palimtex/build/archive/${path.posix.basename(path.posix.dirname(path.posix.dirname(build.artifacts.manifestRelPath)))}/${build.buildId}/manuscript.pdf`,
     );
 
     // It shows the current text until that changes again.
@@ -278,7 +279,7 @@ describe('Redline against a past build (decisions 1 to 3)', () => {
     );
     // Organize restores the Redline's copy from the ordinary Redline, never from this one.
     fs.rmSync(path.join(renderDir(dir), 'article_redline.pdf'));
-    organizeRenderFolder(dir, ACTOR);
+    applyProjectLayout(dir, ACTOR);
     expect(sha256(fs.readFileSync(path.join(renderDir(dir), 'article_redline.pdf')))).toBe(
       ordinaryCopy,
     );
@@ -455,7 +456,8 @@ describe('Redline against a git commit or tag (decisions 1 to 3)', () => {
       'supplement_redline_vs_git-submitted-v1.pdf',
     ]);
     expect(listing(path.join(dir, '.git'))).toEqual(repoBefore);
-    expect(git(dir, 'status', '--porcelain')).toBe(statusBefore);
+    // Only the visible render folder is new (git leaves it untracked; PalimTeX never adds it).
+    expect(git(dir, 'status', '--porcelain')).toBe(`${statusBefore}\n?? rendered_pdfs/`);
     expect(fs.readdirSync(path.join(dir, 'palimtex', 'build', 'work'))).toEqual([]);
   }, 240_000);
 

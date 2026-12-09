@@ -95,7 +95,7 @@ async function readerPdfView(memento: ReturnType<typeof fakeMemento>) {
     {
       ensureInitialized: async () => false,
       resolveAuthor: () => ({ kind: 'human', name: 'reader' }),
-      resolveOutputDir: (projectRoot) => path.join(projectRoot, 'palimtex', 'rendered'),
+      resolveOutputDir: (projectRoot) => path.join(projectRoot, 'rendered_pdfs'),
       onStateMutated: () => {},
       revealInDocumentView: async () => {},
       jumpToSourceOffset: async () => {},

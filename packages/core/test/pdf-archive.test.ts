@@ -1108,15 +1108,15 @@ describe('event-native PDF archive publication', () => {
         `palimtex/build/archive/${localDateKey(new Date(build.publishedAt))}/${build.buildId}/manifest.json`,
       );
       const archiveDir = path.dirname(absoluteFromRel(root, build.artifacts.manifestRelPath));
-      // Original/Redline PDFs are recorded in the render folder; Proposed PDFs stay internal.
-      expect(fs.readdirSync(archiveDir).sort()).toEqual(
-        build.buildType === 'proposed'
-          ? ['manifest.json', 'manuscript.pdf', 'manuscript.synctex.gz']
-          : ['manifest.json', 'manuscript.synctex.gz'],
+      // Every build's PDF and SyncTeX stay together in its own folder (2026-12-08 project shape).
+      expect(fs.readdirSync(archiveDir).sort()).toEqual([
+        'manifest.json',
+        'manuscript.pdf',
+        'manuscript.synctex.gz',
+      ]);
+      expect(build.artifacts.pdfRelPath).toBe(
+        `${path.posix.dirname(build.artifacts.manifestRelPath)}/manuscript.pdf`,
       );
-      if (build.buildType !== 'proposed') {
-        expect(build.artifacts.pdfRelPath).toMatch(/^palimtex\/rendered\/archive\//);
-      }
       const manifest = JSON.parse(
         fs.readFileSync(absoluteFromRel(root, build.artifacts.manifestRelPath), 'utf8'),
       ) as PdfArchiveManifest;

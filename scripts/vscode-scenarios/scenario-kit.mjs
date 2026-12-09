@@ -45,6 +45,7 @@ export function palimtexLog() {
 const SETUPS = {
   'basic-paper': { rootTex: 'main.tex' },
   'away-paper': { rootTex: 'main.tex' },
+  'older-paper': { rootTex: 'main.tex' },
   'two-doc-paper': {
     rootTex: 'src/article.tex',
     roots: [

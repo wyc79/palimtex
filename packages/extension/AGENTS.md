@@ -34,12 +34,12 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.importPdfAnnotations: import annotations from an external PDF
 - palimtex.runVerification: run deterministic verification
 - palimtex.startRound, completeRound: start a review round, complete the active one
-- palimtex.chooseRenderOutputDir: set the render output folder (Explorer folder menu)
-- palimtex.consolidateStores: consolidate nested palimtex folders
+- palimtex.chooseRenderOutputDir: set the render output folder (Explorer folder menu); the current folder, or one still inside palimtex/, runs Tidy first
+- palimtex.tidyProjectFolders: Tidy Project Folders (palette): every change in a modal, then the older shape tidied into the one shape (KF D44). palimtex.consolidateStores: consolidate nested palimtex folders
 - palimtex.doc.toggleBold, toggleItalic, toggleUnderline, undo, redo: in Document View (Cmd/Ctrl+B, I, U, Z; redo Cmd+Shift+Z, Ctrl+Y, Ctrl+Shift+Z)
 - palimtex.authorName (setting): name on comments, revisions and history files; empty means the OS username
 - palimtex.historyMode (setting): per-user streams (default) or one shared events file
-- palimtex.renderOutputDir (setting): deprecated; only pre-fills the one-time render folder setup
+- palimtex.renderOutputDir (setting): deprecated and no longer read (the render folder is `renderDir` in palimtex/config.json)
 - palimtex.pdfOpenMode (setting): builtin PDF View (default) or the OS viewer
 - palimtex.autoRefreshProposedPdf (setting): rebuild the Proposed PDF after every suggestion change (default off since KF D8: PDF View says it is outdated and Recompile PDF rebuilds it). palimtex.showAgentChanges (setting): when an agent's suggestions land, open (default) the Proposed PDF beside the editor with each change marked, notify first, or off (KF D22)
 - palimtex.pdfArchiveRecentBuilds (setting): recent builds kept per root and build type (default 10)

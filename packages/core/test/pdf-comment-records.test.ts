@@ -568,14 +568,25 @@ describe('Which document a latest PDF copy follows (KF D18)', () => {
     publishBuild(root, MAIN);
     publishBuild(root, SUPP);
     const at = (rel: string) => path.join(root, ...rel.split('/'));
-    // The render folder (palimtex/rendered until set up): `<stem>.pdf` at its top.
-    expect(latestCopyDocument(root, at('palimtex/rendered/article.pdf'))).toBe(MAIN);
-    expect(latestCopyDocument(root, at('palimtex/rendered/supplement.pdf'))).toBe(SUPP);
-    // Older output folders, in the project or beside the documents.
+    // The render folder (rendered_pdfs): `<stem>.pdf` at its top.
     expect(latestCopyDocument(root, at('rendered_pdfs/article.pdf'))).toBe(MAIN);
+    expect(latestCopyDocument(root, at('rendered_pdfs/supplement.pdf'))).toBe(SUPP);
+    // Older output folders, in the project or beside the documents.
+    expect(latestCopyDocument(root, at('rendered_main/article.pdf'))).toBe(MAIN);
     expect(latestCopyDocument(root, at('src/rendered_supplementary/supplement.pdf'))).toBe(SUPP);
     // Project-relative paths too.
     expect(latestCopyDocument(root, 'rendered_pdfs/supplement.pdf')).toBe(SUPP);
+    // A project not tidied yet keeps the older render folder inside palimtex/.
+    const configPath = path.join(root, 'palimtex', 'config.json');
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        ...JSON.parse(fs.readFileSync(configPath, 'utf8')),
+        renderDir: 'palimtex/rendered',
+      }),
+    );
+    expect(latestCopyDocument(root, at('palimtex/rendered/article.pdf'))).toBe(MAIN);
+    expect(latestCopyDocument(root, at('rendered_pdfs/article.pdf'))).toBe(MAIN);
   });
 
   it('archived, timestamped, Redline and unrelated PDFs follow nothing', () => {
@@ -608,6 +619,21 @@ describe('Which document a latest PDF copy follows (KF D18)', () => {
     expect(latestCopyDocument(root, path.join(root, 'pdfs', 'article.pdf'))).toBe(MAIN);
     expect(
       latestCopyDocument(root, path.join(root, 'palimtex', 'rendered', 'article.pdf')),
+    ).toBeUndefined();
+  });
+
+  it('a project whose config names no render folder (set up by an older version) still follows palimtex/rendered, the render folder then, until it is tidied', () => {
+    const root = twoDocProject();
+    const configPath = path.join(root, 'palimtex', 'config.json');
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+    delete config.renderDir;
+    fs.writeFileSync(configPath, JSON.stringify(config));
+    expect(latestCopyDocument(root, path.join(root, 'palimtex', 'rendered', 'article.pdf'))).toBe(
+      MAIN,
+    );
+    expect(latestCopyDocument(root, path.join(root, 'rendered_pdfs', 'article.pdf'))).toBe(MAIN);
+    expect(
+      latestCopyDocument(root, path.join(root, 'palimtex', 'rendered', 'archive', 'article.pdf')),
     ).toBeUndefined();
   });
 });

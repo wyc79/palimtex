@@ -53,7 +53,7 @@ const person = { kind: 'human', name: 'co-author' };
 /** A one-page PDF in basic-paper's output folder (project mode, no build needed). */
 async function outputPdf(name) {
   const root = setUpProject('basic-paper');
-  const file = path.join(root, 'palimtex', 'rendered', name);
+  const file = path.join(root, 'rendered_pdfs', name);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);

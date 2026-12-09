@@ -14,12 +14,12 @@ import {
   hasPendingRedlineChanges,
   initProject,
   listPdfBuilds,
+  applyProjectLayout,
   makeOp,
-  organizeRenderFolder,
-  planRenderFolderOrganize,
+  planProjectLayout,
   proposeRevisions,
   proposedChanges,
-  pruneStaleRedlineCopies,
+  pruneStaleRenderedCopies,
   publishPdfBuild,
   readCurrentState,
   readSnapshotSource,
@@ -65,13 +65,17 @@ function suggest(dir: string, relPath: string, find: string, replacement: string
   return batch.revisions[0]!.revisionId;
 }
 
-function publishRedline(dir: string, pdfBody: string) {
+function publishRedline(
+  dir: string,
+  pdfBody: string,
+  buildType: 'redline' | 'proposed' = 'redline',
+) {
   const snapshot = captureSourceSnapshot(dir, { rootTex: 'main.tex' });
   const pdfPath = path.join(dir, 'compiled-redline.pdf');
   fs.writeFileSync(pdfPath, `%PDF-1.4\n% ${pdfBody}\ntrailer\n<<>>\n%%EOF\n`);
   return publishPdfBuild(dir, ACTOR, {
     rootTex: 'main.tex',
-    buildType: 'redline',
+    buildType,
     compiledAt: '2026-11-30T09:00:00.000Z',
     publishedAt: '2026-11-30T09:00:00.000Z',
     sourceSnapshotId: snapshot.manifest.snapshotId,
@@ -113,9 +117,9 @@ describe('Redline only when the Document View has pending changes', () => {
     expect(hasPendingRedlineChanges(dir, opts)).toBe(true);
   });
 
-  it('skips the Redline compile without changes and files away a stale top-level copy', () => {
+  it('skips the Redline compile without changes and sets aside a stale copy', () => {
     const dir = makePaper();
-    const renderFolder = path.join(dir, 'palimtex', 'rendered');
+    const renderFolder = path.join(dir, 'rendered_pdfs');
     fs.mkdirSync(renderFolder, { recursive: true });
     const stale = path.join(renderFolder, 'main_redline.pdf');
     fs.writeFileSync(stale, '%PDF-1.4\nold redline never archived\n%%EOF\n');
@@ -132,54 +136,65 @@ describe('Redline only when the Document View has pending changes', () => {
     expect(result.logTail).toMatch(/no pending changes/i);
     expect(listPdfBuilds(dir)).toEqual([]);
     expect(fs.existsSync(stale)).toBe(false);
-    const archived = fs
-      .readdirSync(path.join(renderFolder, 'archive'), { recursive: true })
+    // Never recorded, so set aside rather than deleted.
+    const legacy = path.join(dir, 'palimtex', 'build', 'legacy');
+    const setAside = fs
+      .readdirSync(legacy, { recursive: true })
       .map(String)
       .filter((name) => name.endsWith('.pdf'));
-    expect(archived).toHaveLength(1);
-    expect(archived[0]).toMatch(/main_redline_\d{6}\.pdf$/);
-    expect(sha256(fs.readFileSync(path.join(renderFolder, 'archive', archived[0]!)))).toBe(
-      staleHash,
-    );
+    expect(setAside).toHaveLength(1);
+    expect(setAside[0]).toMatch(/^\d{4}-\d{2}-\d{2}[/\\]main_redline\.pdf$/);
+    expect(sha256(fs.readFileSync(path.join(legacy, setAside[0]!)))).toBe(staleHash);
   });
 
-  it('deletes a stale top-level copy identical to an archived build and keeps current ones', () => {
+  it('deletes stale Proposed and Redline copies identical to recorded builds and keeps current ones', () => {
     const dir = makePaper();
-    const build = publishRedline(dir, 'recorded');
-    const top = path.join(dir, 'palimtex', 'rendered', 'main_redline.pdf');
-    fs.copyFileSync(path.join(dir, ...build.artifacts.pdfRelPath!.split('/')), top);
+    const redline = publishRedline(dir, 'recorded');
+    const proposed = publishRedline(dir, 'recorded proposed', 'proposed');
+    const top = path.join(dir, 'rendered_pdfs', 'main_redline.pdf');
+    const proposedTop = path.join(dir, 'rendered_pdfs', 'main_proposed.pdf');
+    fs.mkdirSync(path.dirname(top), { recursive: true });
+    fs.copyFileSync(path.join(dir, ...redline.artifacts.pdfRelPath!.split('/')), top);
+    fs.copyFileSync(path.join(dir, ...proposed.artifacts.pdfRelPath!.split('/')), proposedTop);
 
     const revisionId = suggest(dir, 'sections/methods.tex', 'Methodology', 'Approach');
-    expect(pruneStaleRedlineCopies(dir)).toEqual({ removed: [], filed: [] });
+    expect(pruneStaleRenderedCopies(dir)).toEqual({ removed: [], filed: [] });
     expect(fs.existsSync(top)).toBe(true);
+    expect(fs.existsSync(proposedTop)).toBe(true);
 
     rejectRevision(dir, ACTOR, revisionId);
-    expect(pruneStaleRedlineCopies(dir)).toEqual({
-      removed: ['palimtex/rendered/main_redline.pdf'],
+    expect(pruneStaleRenderedCopies(dir)).toEqual({
+      removed: ['rendered_pdfs/main_proposed.pdf', 'rendered_pdfs/main_redline.pdf'],
       filed: [],
     });
     expect(fs.existsSync(top)).toBe(false);
-    expect(fs.existsSync(path.join(dir, ...build.artifacts.pdfRelPath!.split('/')))).toBe(true);
+    expect(fs.existsSync(proposedTop)).toBe(false);
+    expect(fs.existsSync(path.join(dir, ...redline.artifacts.pdfRelPath!.split('/')))).toBe(true);
   });
 
-  it('Organize neither restores nor keeps a Redline copy without pending changes', () => {
+  it('Tidying neither writes nor keeps a Redline copy without pending changes', () => {
     const dir = makePaper();
     const build = publishRedline(dir, 'recorded');
-    expect(planRenderFolderOrganize(dir).missingLatestCopies).toEqual([]);
+    expect(planProjectLayout(dir).matches).toBe(true);
 
-    const top = path.join(dir, 'palimtex', 'rendered', 'main_redline.pdf');
+    const top = path.join(dir, 'rendered_pdfs', 'main_redline.pdf');
+    fs.mkdirSync(path.dirname(top), { recursive: true });
     fs.copyFileSync(path.join(dir, ...build.artifacts.pdfRelPath!.split('/')), top);
-    const plan = planRenderFolderOrganize(dir);
-    expect(plan.staleRedlineCopies).toEqual(['palimtex/rendered/main_redline.pdf']);
-    expect(plan.isOrganized).toBe(false);
+    const plan = planProjectLayout(dir);
+    expect(plan.changes).toEqual([
+      expect.objectContaining({
+        kind: 'stale-copy-removed',
+        path: 'rendered_pdfs/main_redline.pdf',
+      }),
+    ]);
 
-    organizeRenderFolder(dir, ACTOR);
+    applyProjectLayout(dir, ACTOR);
     expect(fs.existsSync(top)).toBe(false);
-    expect(planRenderFolderOrganize(dir).isOrganized).toBe(true);
+    expect(planProjectLayout(dir).matches).toBe(true);
 
     suggest(dir, 'sections/methods.tex', 'Methodology', 'Approach');
-    expect(planRenderFolderOrganize(dir).missingLatestCopies).toEqual([
-      'palimtex/rendered/main_redline.pdf',
+    expect(planProjectLayout(dir).changes).toEqual([
+      expect.objectContaining({ kind: 'copy-written', path: 'rendered_pdfs/main_redline.pdf' }),
     ]);
   });
 });

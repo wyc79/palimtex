@@ -8,7 +8,13 @@ import {
   readEvents,
   transact,
 } from '../events/index.js';
-import { FileNotReadYet, LEGACY_RENDER_DIRS, buildTexGraph } from '../project/index.js';
+import {
+  FileNotReadYet,
+  LEGACY_RENDER_DIRS,
+  buildTexGraph,
+  readProjectConfig,
+} from '../project/index.js';
+import { OLDER_DEFAULT_RENDER_DIR } from '../project/layout.js';
 import {
   type ProjectRootConfig,
   findRootTexForFile,
@@ -159,8 +165,10 @@ const samePath = (a: string, b: string) => path.relative(a, b) === '';
 
 /**
  * The document whose latest Original copy a PDF file is (KF D18), which a PDF View on it follows:
- * `<stem>.pdf` at the top of the render folder (`renderStemForRoot`), or `<document name>.pdf`
- * directly in an older output folder (`rendered_pdfs/`, …) of the project or a document's folder.
+ * `<stem>.pdf` at the top of the render folder (`renderStemForRoot`), or of `palimtex/rendered/`
+ * in a project whose config names no render folder (set up by an older version, not yet tidied),
+ * or `<document name>.pdf` directly in an older output folder (`rendered_pdfs/`, `rendered_main/`,
+ * …) of the project or a document's folder.
  * Archived, timestamped, Redline and Proposed PDFs, and PDFs anywhere else, follow nothing.
  */
 export function latestCopyDocument(
@@ -180,7 +188,15 @@ export function latestCopyDocument(
   } catch {
     // An unusable render folder setting leaves the older output folders.
   }
-  if (renderDir && samePath(dir, renderDir)) {
+  let namesRenderDir = true;
+  try {
+    namesRenderDir = readProjectConfig(absRoot)?.renderDir !== undefined;
+  } catch {
+    // An unreadable config: only the render folder it would name.
+  }
+  const inOlderRenderDir =
+    !namesRenderDir && samePath(dir, path.join(absRoot, ...OLDER_DEFAULT_RENDER_DIR.split('/')));
+  if ((renderDir && samePath(dir, renderDir)) || inOlderRenderDir) {
     let projected = state;
     try {
       projected ??= projectState(readEvents(absRoot).events);

@@ -18,6 +18,7 @@ import { parseGraphicsPaths } from '../latex/commands.js';
 import { toPosix } from '../util/paths.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import type { SubmissionProfile } from '../submission/profiles.js';
+import { DEFAULT_RENDER_DIR, LAYOUT_TIDY_VALUES, type LayoutTidy } from './layout.js';
 
 export { blankCommentsInText, stripComments, stripCommentsFromText };
 
@@ -78,10 +79,13 @@ export interface PalimtexConfig {
   /** Venues' submission requirements (`palimtex export --profile <name>`); absent: the default. */
   submission?: { profiles?: SubmissionProfile[] };
   /**
-   * Project-relative folder holding rendered PDFs (latest copies plus `archive/`). Absent until
-   * the one-time render folder setup runs for projects created before this setting existed.
+   * Project-relative folder holding the current PDFs (`<doc>.pdf`, `<doc>_proposed.pdf`,
+   * `<doc>_redline.pdf`; `rendered_pdfs` by default). Absent in projects made before the setting:
+   * they use the default, and tidying records it.
    */
   renderDir?: string;
+  /** What to do when the folders are in an older shape (`layout.tidy`, absent: `ask`). */
+  layout?: { tidy?: LayoutTidy };
   /**
    * Root documents compiled on their own (e.g. main text and supplement). `rootTex` stays the
    * main one. Absent for single-document projects.
@@ -94,8 +98,7 @@ export interface PalimtexConfig {
   }>;
 }
 
-/** Default render folder for new projects. */
-export const DEFAULT_RENDER_DIR = 'palimtex/rendered';
+export { DEFAULT_RENDER_DIR };
 
 export interface ArchiveRetentionSettings {
   recentBuilds: number;
@@ -176,6 +179,27 @@ export function reviewSettings(root: string): ReviewSettings {
 }
 
 /** Change a project's review settings (people do, on the Settings page or in the config). */
+/** Record the tidy answer (`layout.tidy`: ask, auto or off) in the project's config. */
+export function updateLayoutSettings(root: string, settings: { tidy: LayoutTidy }): LayoutTidy {
+  if (!LAYOUT_TIDY_VALUES.includes(settings.tidy)) {
+    throw new ProjectError(
+      'invalid_config',
+      `layout.tidy must be one of ${LAYOUT_TIDY_VALUES.join(', ')}`,
+      [],
+      EXIT_CODES.VALIDATION,
+    );
+  }
+  const absRoot = path.resolve(root);
+  return withEventLock(absRoot, () => {
+    const config = ensureProjectIdentity(absRoot);
+    writeConfigAtomic(path.join(absRoot, 'palimtex', 'config.json'), {
+      ...config,
+      layout: { ...config.layout, tidy: settings.tidy },
+    });
+    return settings.tidy;
+  });
+}
+
 export function updateReviewSettings(
   root: string,
   settings: Partial<ReviewSettings>,
