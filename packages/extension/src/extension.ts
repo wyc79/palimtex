@@ -1303,6 +1303,7 @@ export function activate(context: vscode.ExtensionContext): void {
     readPdfNotes: () => pdfManager.activeReaderNotes(),
     onProjectShown: (root) => touchProject(root),
     documentInFront,
+    originalViews: pdfManager,
     pdfNoteAction: async (msg) => {
       if (msg.type === 'comment.locate') {
         pdfManager.revealReaderNote(msg.commentId);

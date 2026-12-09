@@ -17,6 +17,7 @@ import {
   describeAnchorLocation,
   initProject,
   latestCopyDocument,
+  latestCopyOf,
   matchPdfToRootDocument,
   publishPdfBuild,
   readCurrentState,
@@ -587,6 +588,30 @@ describe('Which document a latest PDF copy follows (KF D18)', () => {
     );
     expect(latestCopyDocument(root, at('palimtex/rendered/article.pdf'))).toBe(MAIN);
     expect(latestCopyDocument(root, at('rendered_pdfs/article.pdf'))).toBe(MAIN);
+  });
+
+  it("the render folder's Proposed copy follows its document's Proposed PDFs (KF D46)", () => {
+    const root = twoDocProject();
+    publishBuild(root, MAIN);
+    const at = (rel: string) => path.join(root, ...rel.split('/'));
+    expect(latestCopyOf(root, at('rendered_pdfs/article_proposed.pdf'))).toEqual({
+      document: MAIN,
+      mode: 'proposed',
+    });
+    expect(latestCopyOf(root, at('rendered_pdfs/supplement_proposed.pdf'))).toEqual({
+      document: SUPP,
+      mode: 'proposed',
+    });
+    expect(latestCopyOf(root, at('rendered_pdfs/article.pdf'))).toEqual({
+      document: MAIN,
+      mode: 'canonical',
+    });
+    // The Original's copy alone answers latestCopyDocument, as before.
+    expect(latestCopyDocument(root, at('rendered_pdfs/article_proposed.pdf'))).toBeUndefined();
+    // Older output folders never held Proposed copies.
+    expect(latestCopyOf(root, at('rendered_main/article_proposed.pdf'))).toBeUndefined();
+    expect(latestCopyOf(root, at('rendered_pdfs/article_redline.pdf'))).toBeUndefined();
+    expect(latestCopyOf(root, at('rendered_pdfs/notes_proposed.pdf'))).toBeUndefined();
   });
 
   it('archived, timestamped, Redline and unrelated PDFs follow nothing', () => {

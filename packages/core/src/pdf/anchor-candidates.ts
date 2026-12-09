@@ -1,11 +1,11 @@
 import * as fs from 'node:fs';
-import { createPdfAnchor } from '../anchors/index.js';
+import { type Anchor, createPdfAnchor, rebaseAnchor } from '../anchors/index.js';
 import type { EventActor } from '../events/index.js';
 import { FileNotReadYet, buildTexGraph } from '../project/index.js';
 import { ReviewError, readCurrentState, reanchorComment } from '../revisions/index.js';
 import type { Comment } from '../revisions/types.js';
 import { offsetToLineCol } from '../source/ops.js';
-import { fromProjectRel } from '../util/paths.js';
+import { fromProjectRel, readFileInsideRoot } from '../util/paths.js';
 import { collectProjectTexFiles } from './synctex.js';
 import { findQuotePassages } from './text-utils.js';
 
@@ -13,7 +13,8 @@ import { findQuotePassages } from './text-utils.js';
  * The passages a PDF comment's quote matches when PDF View could not tell which one it is on
  * (`ambiguous`, or PDF-only with candidates), and the person's (or an agent's) choice of one,
  * recorded as a re-anchoring event (KF D27). Nothing is chosen for them: an undecided anchor
- * stays as it is until someone picks.
+ * stays as it is until someone picks. Also: a comment made on a Proposed PDF on words that were only
+ * in a suggestion, placed on them once the suggestion is accepted (KF D45).
  */
 
 /** One passage a comment's quote matches. */
@@ -199,4 +200,125 @@ export function chooseCommentAnchorCandidate(
     },
   });
   return { comment: updated, chosen, candidates };
+}
+
+/** What accepting suggestions did to comments made on a Proposed PDF on the words they added. */
+export interface PlacedComments {
+  /** Placed on the words, now in a file (`comment.reanchored`). */
+  placedCommentIds: string[];
+  /** The words are now in more than one place: the person chooses among them (KF D27). */
+  ambiguousCommentIds: string[];
+}
+
+/** The comment's anchor on `from..to` of `relPath`, exact, its PDF place as it was made. */
+function onPassage(
+  comment: Comment,
+  relPath: string,
+  text: string,
+  from: number,
+  to: number,
+): Omit<Anchor, 'anchorId'> {
+  const built = createPdfAnchor('ANC-PENDING', 'pdf_region', comment.anchor.historical.pdf!, {
+    relPath,
+    text,
+    from,
+    to,
+  });
+  return {
+    kind: built.kind,
+    historical: built.historical,
+    current: { ...built.current, pdf: comment.anchor.current.pdf ?? built.current.pdf },
+  };
+}
+
+/**
+ * Where a comment whose words are now in a file goes: where its place in the Proposed text (its
+ * quote and the words around it) is found again, else the one passage its quote matches; with
+ * several, undecided (`ambiguous`) for the person to choose. None when its quote matches nothing.
+ */
+function placedAnchor(projectRoot: string, comment: Comment): Omit<Anchor, 'anchorId'> | undefined {
+  const { historical } = comment.anchor;
+  if (historical.relPath && historical.quote !== undefined) {
+    const read = readFileInsideRoot(projectRoot, historical.relPath);
+    if ('text' in read) {
+      const { current } = rebaseAnchor(comment.anchor, read.text);
+      if (
+        (current.status === 'valid' || current.status === 'rebased') &&
+        current.from !== undefined &&
+        current.to !== undefined
+      ) {
+        return onPassage(comment, historical.relPath, read.text, current.from, current.to);
+      }
+    }
+  }
+  const candidates = listCommentAnchorCandidates(projectRoot, comment);
+  if (candidates.length === 1) {
+    const only = candidates[0]!;
+    const read = readFileInsideRoot(projectRoot, only.relPath);
+    return 'text' in read
+      ? onPassage(comment, only.relPath, read.text, only.from, only.to)
+      : undefined;
+  }
+  if (candidates.length === 0) return undefined;
+  return {
+    kind: comment.anchor.kind,
+    historical,
+    current: {
+      status: 'ambiguous',
+      confidence: 0,
+      candidateCount: candidates.length,
+      ...(comment.anchor.current.pdf ? { pdf: comment.anchor.current.pdf } : {}),
+    },
+  };
+}
+
+/**
+ * After suggestions are accepted (KF D45): a comment made on a Proposed PDF on words that were in
+ * no file then (its anchor orphaned, or PDF-only with no passage to choose) is placed on them now
+ * that they are, when an accepted change added them: its quote is found more often in a file the
+ * acceptance changed than it was before. Placed on the one passage, or left undecided for the
+ * person to choose when there are several. Recorded as `comment.reanchored` by whoever accepted;
+ * where it was made on the PDF, and its history, stay as they were.
+ *
+ * `before`: each file the acceptance changed (project-relative), with its text before.
+ */
+export function placeCommentsOnAcceptedText(
+  projectRoot: string,
+  actor: EventActor,
+  before: ReadonlyMap<string, string>,
+): PlacedComments {
+  const result: PlacedComments = { placedCommentIds: [], ambiguousCommentIds: [] };
+  if (before.size === 0) return result;
+  const state = readCurrentState(projectRoot);
+  const now = new Map<string, string>();
+  for (const relPath of before.keys()) {
+    const read = readFileInsideRoot(projectRoot, relPath);
+    if ('text' in read) now.set(relPath, read.text);
+  }
+  for (const comment of state.comments.values()) {
+    if (comment.status === 'deleted') continue;
+    const pdf = comment.anchor.historical.pdf;
+    const quote = pdf?.selectedText;
+    if (!quote || pdf.isRegion || pdf.isPoint) continue;
+    if (!pdf.buildId || state.pdfBuilds.get(pdf.buildId)?.buildType !== 'proposed') continue;
+    const { current } = comment.anchor;
+    const unplaced =
+      current.status === 'orphaned' ||
+      (current.status === 'pdf_only' && (current.candidateCount ?? 0) === 0);
+    if (!unplaced) continue;
+    const added = [...now].some(
+      ([relPath, text]) =>
+        findQuotePassages(text, quote).length >
+        findQuotePassages(before.get(relPath) ?? '', quote).length,
+    );
+    if (!added) continue;
+    const anchor = placedAnchor(projectRoot, comment);
+    if (!anchor) continue;
+    reanchorComment(projectRoot, actor, comment.commentId, { kind: 'prebuilt', anchor });
+    (anchor.current.status === 'ambiguous'
+      ? result.ambiguousCommentIds
+      : result.placedCommentIds
+    ).push(comment.commentId);
+  }
+  return result;
 }

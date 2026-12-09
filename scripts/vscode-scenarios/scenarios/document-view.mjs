@@ -7,8 +7,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as vscode from 'vscode';
-import { makeOp, proposeRevisions, readCurrentState, readEvents } from '@palimtex/core';
 import {
+  makeOp,
+  proposeRevisions,
+  readCurrentState,
+  readEvents,
+  rejectRevision,
+} from '@palimtex/core';
+import {
+  AUTHOR,
   check,
   customEditorTab,
   editText,
@@ -87,26 +94,37 @@ scenario(
     const conflictEvents = () =>
       readEvents(root).events.filter((event) => event.type === 'revision.conflicted');
 
-    await openDocumentView(file, 'contiguous sequence');
-    const document = vscode.workspace.textDocuments.find((doc) => doc.uri.fsPath === file);
-    check(document, 'Document View did not open the file as a text document');
+    try {
+      await openDocumentView(file, 'contiguous sequence');
+      const document = vscode.workspace.textDocuments.find((doc) => doc.uri.fsPath === file);
+      check(document, 'Document View did not open the file as a text document');
 
-    // VS Code delivers the change event before applyEdit resolves, so the check has run by now.
-    await editText(document, 'Partitions sections', 'Splits sections');
-    check(document.isDirty, 'the edit did not leave an unsaved change');
-    check(conflictEvents().length === 0, 'an edit away from both suggestions recorded a conflict');
-    check(
-      status(first) === 'pending' && status(second) === 'pending',
-      `after an edit elsewhere: ${first} is ${status(first)}, ${second} is ${status(second)}`,
-    );
+      // VS Code delivers the change event before applyEdit resolves, so the check has run by now.
+      await editText(document, 'Partitions sections', 'Splits sections');
+      check(document.isDirty, 'the edit did not leave an unsaved change');
+      check(
+        conflictEvents().length === 0,
+        'an edit away from both suggestions recorded a conflict',
+      );
+      check(
+        status(first) === 'pending' && status(second) === 'pending',
+        `after an edit elsewhere: ${first} is ${status(first)}, ${second} is ${status(second)}`,
+      );
 
-    await editText(document, 'contiguous sequence', 'contiguous run');
-    await waitFor(`${first} to be marked conflicting`, () => status(first) === 'conflicting');
-    const recorded = conflictEvents().map((event) => event.payload.revisionId);
-    check(
-      recorded.length === 1 && recorded[0] === first,
-      `conflict events recorded for: ${recorded.join(', ') || 'none'}`,
-    );
-    check(status(second) === 'pending', `${second} became ${status(second)}`);
+      await editText(document, 'contiguous sequence', 'contiguous run');
+      await waitFor(`${first} to be marked conflicting`, () => status(first) === 'conflicting');
+      const recorded = conflictEvents().map((event) => event.payload.revisionId);
+      check(
+        recorded.length === 1 && recorded[0] === first,
+        `conflict events recorded for: ${recorded.join(', ') || 'none'}`,
+      );
+      check(status(second) === 'pending', `${second} became ${status(second)}`);
+    } finally {
+      // Leave the project's lists as they were for later scenarios: a suggestion left pending
+      // would make their Send to Agent ask first (KF D45).
+      for (const id of [first, second]) {
+        if (status(id) === 'pending') rejectRevision(root, { kind: 'human', name: AUTHOR }, id);
+      }
+    }
   },
 );

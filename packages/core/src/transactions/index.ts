@@ -22,6 +22,7 @@ import {
   isProposedRevision,
   readCurrentState,
 } from '../revisions/index.js';
+import { placeCommentsOnAcceptedText } from '../pdf/anchor-candidates.js';
 import { type AppliedRevisionOps, applyRevisionOps } from '../pdf/proposed-changes.js';
 import { type SourceOp, transformOp } from '../source/ops.js';
 import { sha256 } from '../util/hash.js';
@@ -104,6 +105,13 @@ export interface AcceptRevisionsResult {
   alreadyAppliedRevisionIds: string[];
   modifiedFiles: string[];
   copiedAssets: string[];
+  /**
+   * Comments made on a Proposed PDF on words only these suggestions had, placed on them now that
+   * they are in the file (KF D45); absent when none.
+   */
+  placedCommentIds?: string[];
+  /** Such comments whose words are now in more than one place: the person chooses (KF D27). */
+  ambiguousCommentIds?: string[];
 }
 
 export interface RecoveryResult {
@@ -591,8 +599,11 @@ export function acceptRevisions(
 
   // Step 3: apply patched .tex / .bib files
   const modifiedFiles: string[] = [];
+  const textBefore = new Map<string, string>();
   for (const [relPath, nextText] of patchedByFile.entries()) {
-    writeFileAtomicSync(resolveInsideRoot(root, relPath), nextText);
+    const target = resolveInsideRoot(root, relPath);
+    textBefore.set(relPath, fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '');
+    writeFileAtomicSync(target, nextText);
     modifiedFiles.push(relPath);
   }
   journal.state = 'sources_applied';
@@ -638,12 +649,25 @@ export function acceptRevisions(
   // Step 5: cleanup staged copies, backups, and journal
   cleanupCommittedStagedAssets(root, txId, assetTargets);
 
+  // Comments made on a Proposed PDF on the words just accepted go on them (KF D45). The
+  // acceptance stands whatever happens here: a comment not placed stays as it was.
+  let placed = { placedCommentIds: [] as string[], ambiguousCommentIds: [] as string[] };
+  try {
+    placed = placeCommentsOnAcceptedText(root, actor, textBefore);
+  } catch {
+    // Left as they were.
+  }
+
   return {
     txId,
     acceptedRevisionIds: expandedIds,
     alreadyAppliedRevisionIds: alreadyApplied.map((rev) => rev.revisionId),
     modifiedFiles,
     copiedAssets: assetTargets.map((a) => a.targetRelPath),
+    ...(placed.placedCommentIds.length > 0 ? { placedCommentIds: placed.placedCommentIds } : {}),
+    ...(placed.ambiguousCommentIds.length > 0
+      ? { ambiguousCommentIds: placed.ambiguousCommentIds }
+      : {}),
   };
 }
 

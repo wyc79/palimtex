@@ -35,6 +35,7 @@ import {
   rejectRevision,
   renderPdfAsync,
   replyComment,
+  resolveSourceOffsetsToPdfBoxes,
   resolveComment,
   setPdfBuildPinned,
   setProjectRoots,
@@ -3328,11 +3329,17 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       [c2, 'reply', 'Agreed, go ahead.'],
     ]);
     expect(card(dir, c1)).toMatchObject({ sendState: 'unsent', unsentCount: 1 });
+    // The two suggestions are pending: asked whether to accept them first (KF D45); the person
+    // leaves them to the agent.
+    vscodeState.warningAnswers.push('Send Only');
     await sidebar.send({
       type: 'agent.send',
       items: listed.map((item) => ({ commentId: item.commentId, replyId: item.replyId })),
       requestId: 'send-1',
     });
+    expect(vscodeState.warnings).toEqual([
+      'Accept the 2 suggestions and make them the Original before sending?',
+    ]);
     // One request, recorded, with both replies; the agent started in the project folder.
     const request = readCurrentState(dir).agentRequests.get('SEND-001')!;
     expect(request.items).toEqual(
@@ -3372,6 +3379,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     await sidebar.send({ type: 'comment.reply', commentId: c1, body: 'Agreed.' });
     await sidebar.send({ type: 'comment.reply', commentId: c2, body: 'No, keep the original.' });
     const [first, second] = snap(dir).unsent;
+    vscodeState.warningAnswers.push('Send Only');
     await sidebar.send({
       type: 'agent.send',
       items: [{ commentId: first!.commentId, replyId: first!.replyId }],
@@ -3777,4 +3785,441 @@ describe('KF-D39 "--no-archive did the opposite of its help text … produced pa
       name: 'palimtex-render',
     });
   }, 120_000);
+});
+
+describe('KF-D45 "then user make comments on the proposed PDF, and the previous proposed PDF automatically becomes the original" (VS Code: Send to Agent)', () => {
+  const AGENT = { kind: 'agent' as const, name: 'review-agent' };
+  const FINDINGS = 'src/sections/findings.tex';
+  const ASKED = 'shortened the slowest station';
+  const ADDED = 'waiting time at the busiest station';
+  const read = (dir: string, rel: string) => fs.readFileSync(path.join(dir, rel), 'utf8');
+  const renderFolder = (dir: string) => path.join(dir, 'rendered_pdfs');
+  const fileSha = (file: string) => sha256(fs.readFileSync(file));
+
+  /** A manager whose builds are real and counted. */
+  function counted(dir: string) {
+    const runs: Array<Parameters<ShadowBuildRunner>[1]> = [];
+    const m = manager(dir, async (root, opts) => {
+      runs.push(opts);
+      return renderPdfAsync(root, opts);
+    });
+    return { m, runs };
+  }
+
+  /**
+   * The loop so far: the person asked about a sentence, the agent answered with a suggestion
+   * adding ADDED (`extra` more suggestions too) and built the Proposed PDF (its own render, D23).
+   */
+  async function agentAnswered(dir: string, extra: Array<[string, string]> = []) {
+    const asked = comment(dir, FINDINGS, ASKED);
+    const text = read(dir, FINDINGS);
+    const op = (find: string, replacement: string) => {
+      const at = text.indexOf(find);
+      return makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace');
+    };
+    const batch = proposeRevisions(dir, AGENT, {
+      batchName: 'Answer to the first round',
+      origin: 'agent_structured',
+      revisions: [
+        { sourceOps: [op(ASKED, `cut the ${ADDED}`)], explanation: 'Name it', commentIds: [asked] },
+        ...extra.map(([find, replacement]) => ({
+          sourceOps: [op(find, replacement)],
+          explanation: find,
+        })),
+      ],
+    });
+    const proposed = await renderPdfAsync(dir, { mode: 'proposed', rootTex: MAIN });
+    expect(proposed.ok, proposed.logTail).toBe(true);
+    return { asked, revisionIds: batch.revisions.map((r) => r.revisionId), proposed };
+  }
+
+  /** PDF View on that Proposed PDF, and the person's comment there on the words it added. */
+  async function commentOnProposed(
+    dir: string,
+    m: PalimtexPdfViewManager,
+    proposed: RenderPdfResult,
+  ) {
+    await m.openRenderedPdf(dir, proposed);
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    expect(panel.last('pdf.load').mode).toBe('proposed');
+    const proposedText = read(dir, FINDINGS).replace(ASKED, `cut the ${ADDED}`);
+    const box = resolveSourceOffsetsToPdfBoxes({
+      projectRoot: dir,
+      shadowDir: proposed.shadowDir,
+      pdfPath: proposed.pdfPath!,
+      synctexPath: proposed.synctexPath,
+      relPath: FINDINGS,
+      offset: proposedText.indexOf(ADDED),
+      sourceText: proposedText,
+    })!;
+    await panel.send({
+      type: 'pdf.createComment',
+      page: box.page,
+      rects: [box.rects[0]!],
+      selectedText: ADDED,
+      isRegionSelection: false,
+      body: 'Is the busiest station the one we measured?',
+    });
+    const made = [...readCurrentState(dir).comments.values()].at(-1)!;
+    expect(made.anchor.current.status).toBe('orphaned');
+    return { panel, commentId: made.commentId };
+  }
+
+  const send = (
+    sidebar: ReturnType<typeof openSidebar>,
+    commentIds: string[],
+    requestId = 'send-1',
+  ) =>
+    sidebar.send({
+      type: 'agent.send',
+      items: commentIds.map((commentId) => ({ commentId })),
+      note: 'Second round.',
+      requestId,
+    });
+
+  it('original: Accept and Send makes the Proposed PDF the Original (nothing compiled), places the comment on its words, then sends', async () => {
+    const dir = project();
+    const { m, runs } = counted(dir);
+    const { revisionIds, proposed } = await agentAnswered(dir);
+    const { panel, commentId } = await commentOnProposed(dir, m, proposed);
+    const sidebar = openSidebar(dir, HUMAN, { originalViews: m });
+    vscodeState.warningAnswers.push('Accept and Send');
+    await send(sidebar, [commentId]);
+
+    expect(vscodeState.warnings).toEqual([
+      'Accept the 1 suggestion and make it the Original before sending?',
+    ]);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `${MAIN}: 1 suggestion (${revisionIds[0]}). Its Proposed PDF ${proposed.buildId} becomes the Original; nothing is compiled.`,
+    );
+    const state = readCurrentState(dir);
+    expect(state.revisions.get(revisionIds[0]!)?.status).toBe('accepted');
+    expect(read(dir, FINDINGS)).toContain(`cut the ${ADDED}`);
+    // The Proposed PDF is now the Original: the same PDF, nothing compiled, shown in PDF View.
+    const made = [...state.pdfBuilds.values()].find(
+      (build) => build.fromProposed?.buildId === proposed.buildId,
+    )!;
+    expect(made.buildType).toBe('canonical');
+    expect(runs).toEqual([]);
+    expect(panel.last('pdf.load').mode).toBe('canonical');
+    expect(fs.readdirSync(renderFolder(dir)).sort()).toEqual(['article.pdf']);
+    expect(fileSha(path.join(renderFolder(dir), 'article.pdf'))).toBe(made.pdfSha256);
+    // The comment made on the words only the suggestion had is on them now.
+    const placed = state.comments.get(commentId)!.anchor.current;
+    expect(placed).toMatchObject({ status: 'valid', relPath: FINDINGS });
+    expect(read(dir, FINDINGS).slice(placed.from, placed.to)).toBe(ADDED);
+    // Then the request: recorded after the acceptance, and the agent started.
+    expect(state.agentRequests.get('SEND-001')).toMatchObject({
+      items: [{ commentId }],
+      note: 'Second round.',
+    });
+    const types = readEvents(dir).events.map((event) => event.type);
+    expect(types.lastIndexOf('revision.accepted')).toBeLessThan(types.indexOf('agent.requested'));
+    expect(vscodeState.terminals).toHaveLength(1);
+    expect(sidebar.posted).toContainEqual({ type: 'sidebar.done', requestId: 'send-1' });
+    expect(vscodeState.errors).toEqual([]);
+  }, 90_000);
+
+  it('v1: Send Only sends with the suggestion still pending and the Proposed PDF as it was', async () => {
+    const dir = project();
+    const { m, runs } = counted(dir);
+    const { revisionIds, proposed } = await agentAnswered(dir);
+    const { commentId } = await commentOnProposed(dir, m, proposed);
+    const sidebar = openSidebar(dir, HUMAN, { originalViews: m });
+    vscodeState.warningAnswers.push('Send Only');
+    await send(sidebar, [commentId]);
+    expect(vscodeState.warnings).toEqual([
+      'Accept the 1 suggestion and make it the Original before sending?',
+    ]);
+    const state = readCurrentState(dir);
+    expect(state.revisions.get(revisionIds[0]!)?.status).toBe('pending');
+    expect(state.agentRequests.get('SEND-001')?.items).toEqual([{ commentId }]);
+    expect(state.comments.get(commentId)!.anchor.current.status).toBe('orphaned');
+    expect(fs.readdirSync(renderFolder(dir))).toContain('article_proposed.pdf');
+    expect(runs).toEqual([]);
+  }, 90_000);
+
+  it('v2: Cancel accepts and sends nothing, and the list stays open', async () => {
+    const dir = project();
+    const { m } = counted(dir);
+    const { revisionIds, proposed } = await agentAnswered(dir);
+    const { commentId } = await commentOnProposed(dir, m, proposed);
+    const sidebar = openSidebar(dir, HUMAN, { originalViews: m });
+    vscodeState.warningAnswers.push(undefined);
+    await send(sidebar, [commentId]);
+    const state = readCurrentState(dir);
+    expect(state.revisions.get(revisionIds[0]!)?.status).toBe('pending');
+    expect(state.agentRequests.size).toBe(0);
+    expect(vscodeState.terminals).toEqual([]);
+    expect(sidebar.posted).toContainEqual({
+      type: 'sidebar.done',
+      requestId: 'send-1',
+      kept: true,
+    });
+  }, 90_000);
+
+  it('v3: a suggestion made after the Proposed PDF was built: both accepted and the Original compiled in PDF View, then sent', async () => {
+    const dir = project();
+    const { m, runs } = counted(dir);
+    const { revisionIds, proposed } = await agentAnswered(dir);
+    const { panel, commentId } = await commentOnProposed(dir, m, proposed);
+    const later = suggest(dir, FINDINGS, 'Error rates by shift', 'Error rates by shift and line');
+    const sidebar = openSidebar(dir, HUMAN, { originalViews: m });
+    vscodeState.warningAnswers.push('Accept and Send');
+    await send(sidebar, [commentId]);
+    expect(vscodeState.warnings).toEqual([
+      'Accept the 2 suggestions and make them the Original before sending?',
+    ]);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `${MAIN}: 2 suggestions (${revisionIds[0]}, ${later}). The Original is compiled after accepting.`,
+    );
+    const state = readCurrentState(dir);
+    expect([revisionIds[0], later].map((id) => state.revisions.get(id!)?.status)).toEqual([
+      'accepted',
+      'accepted',
+    ]);
+    expect(runs.map((run) => run.mode)).toEqual(['canonical']);
+    expect(panel.last('pdf.load').mode).toBe('canonical');
+    const original = state.pdfBuilds.get(panel.last('pdf.versionState').displayedBuildId!)!;
+    expect(original).toMatchObject({ buildType: 'canonical' });
+    expect(original.fromProposed).toBeUndefined();
+    expect(state.comments.get(commentId)!.anchor.current.status).toBe('valid');
+    expect(state.agentRequests.get('SEND-001')?.items).toEqual([{ commentId }]);
+  }, 90_000);
+
+  it('v4: no PDF View open and no Proposed PDF built: accepted, and the Original compiled in the background before sending', async () => {
+    const dir = project();
+    const { m, runs } = counted(dir);
+    const asked = comment(dir, FINDINGS, ASKED);
+    const revisionId = suggest(dir, FINDINGS, ASKED, `cut the ${ADDED}`);
+    const sidebar = openSidebar(dir, HUMAN, { originalViews: m });
+    vscodeState.warningAnswers.push('Accept and Send');
+    await send(sidebar, [asked]);
+    expect(readCurrentState(dir).revisions.get(revisionId)?.status).toBe('accepted');
+    expect(runs.map((run) => run.mode)).toEqual(['canonical']);
+    expect(vscodeState.progress.map((p) => p.title)).toEqual([
+      `PalimTeX: Building the Original PDF of ${MAIN} with the accepted suggestions...`,
+    ]);
+    expect(vscodeState.panels).toEqual([]);
+    expect(fs.readdirSync(renderFolder(dir))).toEqual(['article.pdf']);
+    expect(readCurrentState(dir).agentRequests.size).toBe(1);
+  }, 90_000);
+
+  it("v5: nothing pending on the document being sent: no question, and the supplement's suggestion is left pending (guard)", async () => {
+    const dir = project();
+    const { m } = counted(dir);
+    const onMain = comment(dir, FINDINGS, ASKED);
+    const inSupp = suggest(dir, SUPP, 'Error rate by shift.', 'Error rate by shift and line.');
+    const sidebar = openSidebar(dir, HUMAN, { originalViews: m });
+    await send(sidebar, [onMain]);
+    expect(vscodeState.warnings).toEqual([]);
+    const state = readCurrentState(dir);
+    expect(state.revisions.get(inSupp)?.status).toBe('pending');
+    expect(state.agentRequests.size).toBe(1);
+  });
+
+  it('v6: a suggestion the person rejected stays rejected and is not counted (guard)', async () => {
+    const dir = project();
+    const { m } = counted(dir);
+    const asked = comment(dir, FINDINGS, ASKED);
+    const rejected = suggest(dir, FINDINGS, 'The second layout', 'The new layout');
+    rejectRevision(dir, HUMAN, rejected);
+    const pending = suggest(dir, FINDINGS, ASKED, `cut the ${ADDED}`);
+    const sidebar = openSidebar(dir, HUMAN, { originalViews: m });
+    vscodeState.warningAnswers.push('Accept and Send');
+    await send(sidebar, [asked]);
+    expect(vscodeState.warnings).toEqual([
+      'Accept the 1 suggestion and make it the Original before sending?',
+    ]);
+    const state = readCurrentState(dir);
+    expect(state.revisions.get(rejected)?.status).toBe('rejected');
+    expect(state.revisions.get(pending)?.status).toBe('accepted');
+    expect(read(dir, FINDINGS)).toContain('The second layout');
+  }, 90_000);
+
+  it('v7: comments on both documents, the whole project sent: asked once for both, and each document gets its Original', async () => {
+    const dir = project();
+    const { m, runs } = counted(dir);
+    const onSupp = comment(dir, SUPP, 'Error rate by shift.');
+    const inSupp = suggest(dir, SUPP, 'Error rate by shift.', 'Error rate by shift and line.');
+    // The main text's Proposed PDF, built with the supplement's suggestion already made.
+    const { asked, revisionIds, proposed } = await agentAnswered(dir);
+    const sidebar = openSidebar(dir, HUMAN, { originalViews: m });
+    vscodeState.warningAnswers.push('Accept and Send');
+    await send(sidebar, [asked, onSupp]);
+    expect(vscodeState.warnings).toEqual([
+      'Accept the 2 suggestions and make them the Original before sending?',
+    ]);
+    expect(vscodeState.warningDetails[0]).toContain(
+      `${MAIN}: 1 suggestion (${revisionIds[0]}). Its Proposed PDF ${proposed.buildId} becomes the Original`,
+    );
+    expect(vscodeState.warningDetails[0]).toContain(
+      `${SUPP}: 1 suggestion (${inSupp}). The Original is compiled after accepting.`,
+    );
+    const state = readCurrentState(dir);
+    expect([revisionIds[0], inSupp].map((id) => state.revisions.get(id!)?.status)).toEqual([
+      'accepted',
+      'accepted',
+    ]);
+    expect(runs.map((run) => [run.mode, run.rootTex])).toEqual([['canonical', 'supplement.tex']]);
+    expect(fs.readdirSync(renderFolder(dir)).sort()).toEqual(['article.pdf', 'supplement.pdf']);
+    expect(state.agentRequests.get('SEND-001')?.items).toEqual([
+      { commentId: asked },
+      { commentId: onSupp },
+    ]);
+  }, 90_000);
+});
+
+describe('KF-D46 "when agent reports back, it should automatically go to the proposed PDF instead of keeping on the original" (PDF View opened from the Explorer)', () => {
+  const AGENT = { kind: 'agent' as const, name: 'review-agent' };
+  const FINDINGS = 'src/sections/findings.tex';
+  const loads = (panel: (typeof vscodeState.panels)[number]) =>
+    panel.posted.filter((msg) => msg.type === 'pdf.load');
+
+  /** One agent suggestion on the findings, alone in its batch. */
+  function agentSuggestion(dir: string, find = 'shortened', replacement = 'cut') {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf(find);
+    return proposeRevisions(dir, AGENT, {
+      batchName: find,
+      origin: 'agent_structured',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace')],
+          explanation: find,
+        },
+      ],
+    }).revisions[0]!.revisionId;
+  }
+
+  /** A manager with stand-in builds, counted, whose wait for the agent's batch is over at once. */
+  function counted(dir: string) {
+    const runs: Array<Parameters<ShadowBuildRunner>[1]> = [];
+    const m = manager(dir, async (_root, opts) => {
+      runs.push(opts);
+      return resultFor(dir, publish(dir, opts.mode === 'canonical' ? 'canonical' : 'proposed'));
+    });
+    (m as unknown as { agentSettleMs: number }).agentSettleMs = 0;
+    return { m, runs };
+  }
+
+  /** `build`'s PDF copied to the render folder as `name`, as a render leaves it. */
+  function copyToRenderFolder(dir: string, build: PdfBuildRecord, name: string): string {
+    const copy = path.join(dir, 'rendered_pdfs', name);
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.copyFileSync(path.join(dir, ...build.artifacts.pdfRelPath!.split('/')), copy);
+    return copy;
+  }
+
+  /** A PDF opened from the Explorer, as VS Code opens it in PDF View. */
+  async function openCopy(dir: string, m: PalimtexPdfViewManager, file: string) {
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const opened = (
+      vscode.window as unknown as {
+        createWebviewPanel: (...args: unknown[]) => vscode.WebviewPanel;
+      }
+    ).createWebviewPanel('palimtex.pdfView', path.basename(file), {}, {});
+    await m.resolveCustomEditor(m.openCustomDocument(vscode.Uri.file(file)), opened);
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    return panel;
+  }
+
+  it("original: the Original's copy opened from the Explorer: the agent's batch opens PDF View beside on the Proposed PDF, and the copy stays the Original (checked)", async () => {
+    const dir = project();
+    const original = publish(dir, 'canonical');
+    const { m, runs } = counted(dir);
+    const copyPanel = await openCopy(dir, m, copyToRenderFolder(dir, original, 'article.pdf'));
+    const update = tailEvents(dir, m);
+    agentSuggestion(dir);
+    await update();
+    await vi.waitFor(() => expect(vscodeState.panels).toHaveLength(2));
+    const shown = vscodeState.panels.at(-1)!;
+    await shown.send({ type: 'pdf.ready' });
+    expect(shown.last('pdf.load').mode).toBe('proposed');
+    expect(shown.shownWith).toMatchObject({
+      viewColumn: vscode.ViewColumn.Beside,
+      preserveFocus: true,
+    });
+    expect(runs.map((run) => run.mode)).toEqual(['proposed']);
+    expect(copyPanel.last('pdf.load')).toMatchObject({
+      mode: 'canonical',
+      pdfBuildHash: original.pdfSha256,
+    });
+  });
+
+  it('v1: the Proposed copy opened from the Explorer follows the next Proposed build', async () => {
+    const dir = project();
+    agentSuggestion(dir);
+    const first = publish(dir, 'proposed');
+    const { m } = counted(dir);
+    const panel = await openCopy(dir, m, copyToRenderFolder(dir, first, 'article_proposed.pdf'));
+    expect(panel.last('pdf.load')).toMatchObject({
+      mode: 'proposed',
+      pdfBuildHash: first.pdfSha256,
+    });
+    const update = tailEvents(dir, m);
+    const next = publish(dir, 'proposed');
+    await update();
+    expect(panel.last('pdf.load')).toMatchObject({
+      mode: 'proposed',
+      pdfBuildHash: next.pdfSha256,
+    });
+  });
+
+  it("v2: with the Proposed copy open from the Explorer, the agent's next batch turns that view to the new Proposed PDF, without focus; no second PDF View", async () => {
+    const dir = project();
+    agentSuggestion(dir);
+    const first = publish(dir, 'proposed');
+    const { m, runs } = counted(dir);
+    const panel = await openCopy(dir, m, copyToRenderFolder(dir, first, 'article_proposed.pdf'));
+    const update = tailEvents(dir, m);
+    agentSuggestion(dir, 'Error rates', 'Error counts');
+    await update();
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    await vi.waitFor(() => expect(panel.last('pdf.load').pdfBuildHash).not.toBe(first.pdfSha256));
+    const latest = readCurrentState(dir).pdfBuildStreams.get(`${MAIN}::proposed`)!.latestBuildId;
+    expect(panel.last('pdf.load')).toMatchObject({
+      mode: 'proposed',
+      pdfBuildHash: readCurrentState(dir).pdfBuilds.get(latest)!.pdfSha256,
+    });
+    expect(vscodeState.panels).toHaveLength(1);
+    expect(panel.reveals.at(-1)).toMatchObject({ preserveFocus: true });
+  });
+
+  it('v3: a Proposed copy older than the newest Proposed build opens on that build, and says so', async () => {
+    const dir = project();
+    agentSuggestion(dir);
+    const old = publish(dir, 'proposed');
+    const copy = copyToRenderFolder(dir, old, 'article_proposed.pdf');
+    const written = new Date(Date.now() - 60_000);
+    fs.utimesSync(copy, written, written);
+    const newer = publish(dir, 'proposed');
+    const panel = await openCopy(dir, counted(dir).m, copy);
+    expect(loads(panel)).toHaveLength(1);
+    expect(panel.last('pdf.load')).toMatchObject({
+      mode: 'proposed',
+      pdfBuildHash: newer.pdfSha256,
+    });
+    expect(panel.last('pdf.load').nonFatalError).toMatch(
+      /rendered_pdfs\/article_proposed\.pdf is an older copy: showing the latest Proposed PDF/,
+    );
+  });
+
+  it("v4: the Original's copy still follows only Originals: a new Proposed build leaves it as it is (guard)", async () => {
+    const dir = project();
+    const original = publish(dir, 'canonical');
+    const { m } = counted(dir);
+    const panel = await openCopy(dir, m, copyToRenderFolder(dir, original, 'article.pdf'));
+    const update = tailEvents(dir, m);
+    const before = loads(panel).length;
+    publish(dir, 'proposed');
+    await update();
+    expect(loads(panel)).toHaveLength(before);
+    expect(panel.last('pdf.load')).toMatchObject({
+      mode: 'canonical',
+      pdfBuildHash: original.pdfSha256,
+    });
+  });
 });

@@ -4,7 +4,9 @@
  * on the Proposed PDF with each change marked (new text highlighted, a margin mark where text was
  * deleted); a mark's card names the suggestion and the comment it answers, and Reject there
  * rejects only that suggestion. Known failure D18: PDF View opened on a document's copy in
- * rendered_pdfs (an older copy from before) reloads when the CLI renders the document again. The runner's profile sets
+ * rendered_pdfs (an older copy from before) reloads when the CLI renders the document again. Known
+ * failure D46: PDF View opened on the render folder's Proposed copy follows the agent's next
+ * Proposed render. The runner's profile sets
  * palimtex.showAgentChanges to off, so other scenarios' agent suggestions open nothing; the
  * first scenario here turns it back to open (the default) and off again. Runs after the text
  * versions scenario: `palimtex render` takes the document's text version for today.
@@ -260,6 +262,59 @@ scenario(
     } finally {
       fs.writeFileSync(intro, introText);
       fs.rmSync(legacy, { recursive: true, force: true });
+    }
+  },
+  { timeout: 240000 },
+);
+
+scenario(
+  "agent changes: PDF View opened from the Explorer on rendered_pdfs' Proposed copy follows the agent's next Proposed render (KF D46)",
+  async () => {
+    const root = setUpProject('two-doc-paper');
+    const findings = path.join(root, ...FINDINGS.split('/'));
+    const suggested = [];
+    /** The agent suggests replacing `find` in the findings, as the skill does. */
+    const agentSuggests = (find, replacement) => {
+      const text = fs.readFileSync(findings, 'utf8');
+      const at = text.indexOf(find);
+      check(at >= 0, `no ${find} in the findings`);
+      const batch = proposeRevisions(root, AGENT, {
+        batchName: find,
+        origin: 'agent_structured',
+        revisions: [
+          {
+            sourceOps: [makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace')],
+            explanation: find,
+          },
+        ],
+      });
+      suggested.push(batch.revisions[0].revisionId);
+    };
+    try {
+      agentSuggests(REPLACED, REPLACEMENT);
+      await cli(root, ['render', '--mode', 'proposed', '--root', MAIN]);
+      const copy = path.join(root, 'rendered_pdfs', 'article_proposed.pdf');
+      check(fs.existsSync(copy), 'the render wrote no Proposed copy');
+      await vscode.commands.executeCommand(
+        'vscode.openWith',
+        vscode.Uri.file(copy),
+        'palimtex.pdfView',
+      );
+      await waitFor('the PDF View tab', () => customEditorTab('palimtex.pdfView', copy));
+      await waitForWebviewText(PDF_VIEW, 'by a fifth', { timeout: 30000 });
+
+      // The agent's next answer, rendered from the CLI: the view shows it.
+      agentSuggests('Error rates by shift', 'Error rates for the night shift');
+      const before = buildsOf(root, 'proposed').length;
+      await cli(root, ['render', '--mode', 'proposed', '--root', MAIN]);
+      check(buildsOf(root, 'proposed').length === before + 1, 'the CLI recorded no new build');
+      await waitForWebviewText(PDF_VIEW, 'night shift', { timeout: 30000 });
+    } finally {
+      for (const id of suggested) {
+        if (isProposedRevision(readCurrentState(root).revisions.get(id))) {
+          rejectRevision(root, PERSON, id, 'scenario cleanup');
+        }
+      }
     }
   },
   { timeout: 240000 },

@@ -379,6 +379,38 @@
       );
 
       scenario(
+        'D45: cancelled at the question whether to accept first, the list stays open with its note, and sends again',
+        async () => {
+          clearPosted();
+          window.postMessage({ type: 'sidebar.sendPanel', frontDocument: MAIN }, '*');
+          await wait(30);
+          const note = sendBox().querySelector('textarea');
+          note.value = 'Second round.';
+          note.dispatchEvent(new Event('input', { bubbles: true }));
+          const sendButton = () =>
+            [...sendBox().querySelectorAll('button')].find((b) => /^Send \d+$/.test(b.textContent));
+          sendButton().click();
+          await wait(20);
+          const [sent] = posted('agent.send');
+          check(sent?.note === 'Second round.', JSON.stringify(sent));
+          // The person cancelled the question: the host says so, with no error.
+          window.postMessage({ type: 'sidebar.done', requestId: sent.requestId, kept: true }, '*');
+          await wait(30);
+          check(sendBox(), 'the list closed on Cancel');
+          check(sendBox().querySelector('textarea').value === 'Second round.', 'note lost');
+          check(!sendButton().disabled, 'Send still waiting');
+          // Sent again and done: the list closes.
+          sendButton().click();
+          await wait(20);
+          const again = posted('agent.send');
+          check(again.length === 2, `${again.length} sends`);
+          window.postMessage({ type: 'sidebar.done', requestId: again[1].requestId }, '*');
+          await wait(30);
+          check(!sendBox(), 'the list stayed open after sending');
+        },
+      );
+
+      scenario(
         'D31 v9: a card’s Send to Agent sends what is new on it, or the comment itself; Threads opens the page',
         async () => {
           clearPosted();
