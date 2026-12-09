@@ -524,3 +524,144 @@ body,
 .ptx-sb-settled {
   opacity: 0.85;
 }
+
+/* A comment's thread (KF D31, D35): the newest entry, the earlier ones folded. */
+.ptx-sb-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+  padding-left: 8px;
+  border-left: 2px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+}
+
+.ptx-sb-thread-toggle {
+  align-self: flex-start;
+  padding: 1px 4px;
+  border: none;
+  background: transparent;
+  color: var(--vscode-textLink-foreground, #3794ff);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ptx-sb-thread-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ptx-sb-thread-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.ptx-sb-thread-summary {
+  color: var(--vscode-descriptionForeground, #9ca3af);
+}
+
+.ptx-sb-thread-badge {
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  background: var(--vscode-badge-background, rgba(128, 128, 128, 0.3));
+  color: var(--vscode-badge-foreground, inherit);
+}
+
+.ptx-sb-thread-time {
+  margin-left: auto;
+  color: var(--vscode-descriptionForeground, #9ca3af);
+  font-size: 10px;
+}
+
+.ptx-sb-thread-text {
+  white-space: pre-wrap;
+}
+
+.ptx-sb-thread-change {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+  white-space: pre-wrap;
+  background: rgba(0, 0, 0, 0.2);
+  padding: 3px 5px;
+  border-radius: 4px;
+}
+
+.ptx-sb-thread-change del {
+  color: var(--vscode-gitDecoration-deletedResourceForeground, #f87171);
+}
+
+.ptx-sb-thread-arrow {
+  color: var(--vscode-descriptionForeground, #9ca3af);
+}
+
+.ptx-sb-thread-change ins {
+  text-decoration: none;
+  color: var(--vscode-gitDecoration-addedResourceForeground, #4ade80);
+  background: rgba(74, 222, 128, 0.12);
+}
+
+/* Send to Agent's list (KF D31). */
+.ptx-sb-send {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px;
+  border: 1px solid var(--vscode-focusBorder, #3b82f6);
+  border-radius: 6px;
+}
+
+.ptx-sb-send-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.ptx-sb-send-item {
+  display: flex;
+  gap: 5px;
+  align-items: flex-start;
+}
+
+.ptx-sb-send-item.reply {
+  padding-left: 16px;
+}
+
+.ptx-sb-send-context {
+  color: var(--vscode-descriptionForeground, #9ca3af);
+}
+
+.ptx-sb-send-note textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+}
+
+/* PalimTeX: Review Threads, a page in the editor area (request 4). */
+.ptx-threads-page {
+  max-width: 900px;
+  margin: 0 auto;
+  background: var(--vscode-editor-background, #1e1e1e);
+  color: var(--vscode-editor-foreground, inherit);
+}
+
+.ptx-threads-head h2 {
+  margin: 4px 0 8px;
+  font-size: 16px;
+}
+
+.ptx-threads-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.ptx-threads-document {
+  margin: 14px 0 2px;
+  font-size: 14px;
+}

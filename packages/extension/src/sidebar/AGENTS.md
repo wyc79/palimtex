@@ -1,0 +1,35 @@
+---
+name: extension/src/sidebar
+description: The review sidebar's snapshot, protocol and browser code, and the Review Threads page that reuses it; look here for anything listed or clicked in the sidebar, a comment's thread, Send to Agent's list, or the threads page.
+depends: @palimtex/core (snapshot building, host side), @palimtex/webview-doc (snippet editor, comment box helpers, browser side), KaTeX's CSS
+---
+
+## Owns / does not own
+
+Owns what the review sidebar shows and sends: the snapshot built from core state, the message types, the webview's tabs, cards, threads and Send to Agent's list, and the Review Threads page (the same bundle with `data-mode="threads"`).
+Does not own the host that runs the actions and opens the page (`../sidebar-provider.ts`), how the agent is started (`../agent-launch.ts`), review state, threads and requests themselves (packages/core: `buildCommentThreads`, `unsentAgentItems`, `requestAgent`).
+
+## What is where
+
+- `css.d.ts`: module declaration so webview code can import CSS files; `styles.css`: sidebar styles, the thread, Send to Agent's list and the Review Threads page too
+- `model.ts`: builds the sidebar snapshot from core state: where each card is from (core's `describeAnchorLocation`), which documents list it (core's `selectCommentsForPdf`), From another PDF, highlights, to-do counts, a reader-mode PDF's notes, how well each comment is anchored and the passages an undecided one matches (core's `listCommentAnchorCandidates`, D27), suggestions' documents (core's `documentReadsFile`), group, conflict reasons and editable text (Document View's `buildRevisionCards`); settled suggestions, accepted too, for the Resolved group (D10), each saying who decided (an agent on a person's behalf too, D24); ones already in the file with why (D25); duplicate and related comments not conflict reasons (D13, D28); where clicking a card goes, by the view in front (D30); from the update's state and files read through the kept reader (D8); each comment's thread and what no agent has had, from the event log read once (D31, D35); each document's files in reading order only when asked (the Review Threads page) (`buildSidebarSnapshot`, `commentLocateTarget`, `FrontView`)
+- `threads.ts`: core's thread entries as a card shows them (who, what happened, the words, a suggestion's change; one entry per request; Accept and Reject on a pending suggestion's entry; Resolve on the last accepted or already-applied one while the comment is addressed and no newer suggestion is pending, D35), whether a comment has gone to an agent, Send to Agent's items with their documents (`sidebarThread`, `sendStateOf`, `sidebarUnsentItems`)
+- `protocol.ts`: sidebar snapshot item and message types (`SidebarSnapshot`, `SidebarThreadEntry`, `SidebarUnsentItem`, `SidebarCardRef`, `SidebarHostToWebviewMessage`, `SidebarWebviewToHostMessage`, `SidebarPdfNoteMessage`)
+- `webview.ts`: browser code for the sidebar tabs: open items (filters incl. To-dos, From another PDF, Highlights and a document, which covers suggestions too; anchor badges, an undecided comment's passages with Choose (D27), to-do checkboxes, reply and edit boxes, Resolve/Delete/Accept/Reject all, Make To-do, click to locate, a pin's card revealed, the reader-mode PDF's notes group, suggestion cards with conflict reasons, Accept/Reject group and an Edit box on Document View's snippet editor; a card already in the file with one Close button, D25; last, the folded Resolved group of resolved comments and settled suggestions saying who decided, D10, D24; duplicate and related comments named apart from conflicts in the alert, D13, D28), verify, history: rounds and search; each card's thread folded to its newest entry, Send to Agent on a card and Send to Agent… and Threads on the toolbar (D31, D35); in page mode the Review Threads page (`mountSidebarWebview`)
+- `thread-view.ts`: draws a thread: the newest entry with "N earlier", or all; who (agent badge), what, when, the words, a suggestion's change struck and inserted, its Accept, Reject or Resolve (`renderThread`, `entryTime`)
+- `send-panel.ts`: Send to Agent's list: the whole project or one document (the one in front first), each new comment and each reply under its comment, ticked, a note box kept through redraws, Send and Cancel (`renderSendPanel`, `sendItemsInScope`, `chosenSendItems`, `sendItemKey`)
+- `threads-page.ts`: the Review Threads page's filters (round, status, author, sent) and grouping by document and file in reading order (`groupThreads`, `matchesThreadFilters`, `threadFilterChoices`, `threadComments`)
+
+## Depends on / used by
+
+`model.ts`, `threads.ts` and `protocol.ts` run in the host (imported by `../sidebar-provider.ts`); `webview.ts` and the files it imports are bundled for the browser as webview-sidebar.js. Tests: ../../test/sidebar.test.ts, review-loop.test.ts, known-failures.test.ts; browser scenarios in scripts/webview-scenarios/pages/sidebar*.html.
+
+## Build and test
+
+`npm run build` bundles the webview; `npx vitest run packages/extension/test/sidebar.test.ts packages/extension/test/review-loop.test.ts`; `npm run test:webview -- sidebar` for the browser scenarios.
+
+## Rules when changing here
+
+- The webview and host talk only through `protocol.ts`; a new action is a new message type handled in `../sidebar-provider.ts`, for the sidebar and the page alike.
+- Threads and what is unsent come from core; nothing here stores them or writes events.
+- Reading every document's files costs a pass over the project on each update: keep it behind `readingOrder` (only while the page is open).

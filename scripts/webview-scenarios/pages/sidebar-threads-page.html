@@ -1,0 +1,255 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-sidebar.css" />
+    <style>
+      body {
+        width: 900px;
+        height: 1400px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app" data-mode="threads"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="webview-sidebar.js"></script>
+    <script type="module">
+      // PalimTeX: Review Threads (design 2026-12-08, request 4): every thread of the project on
+      // one page, by document and file in reading order, unfolded, with filters, and the
+      // sidebar's actions. Invented content in the two-doc-paper's shape.
+      const MAIN = 'src/article.tex';
+      const SUPP = 'src/supplement.tex';
+      const INTRO = 'src/sections/introduction.tex';
+      const FINDINGS = 'src/sections/findings.tex';
+      const entry = (id, over) => ({
+        entryId: id,
+        at: '2026-12-08T10:00:00Z',
+        who: 'reviewer',
+        name: 'reviewer',
+        byAgent: false,
+        ...over,
+      });
+      const item = (id, over = {}) => ({
+        commentId: id,
+        roundId: 'R001',
+        surface: 'doc',
+        status: 'open',
+        anchorStatus: 'valid',
+        confidence: 1,
+        body: `${id} body`,
+        author: 'reviewer',
+        replies: [],
+        linkedRevisionIds: [],
+        createdAt: '2026-12-08T09:00:00Z',
+        updatedAt: '2026-12-08T09:00:00Z',
+        canReopen: false,
+        canSupersede: true,
+        origin: 'Main',
+        fromOtherPdf: false,
+        isTodo: false,
+        documents: [MAIN],
+        thread: [],
+        unsentCount: 0,
+        sendState: 'none',
+        ...over,
+      });
+      const snapshot = {
+        projectRoot: '/invented/two-doc-paper',
+        initialized: true,
+        activeRound: null,
+        rounds: [
+          { roundId: 'R001', name: 'First pass', status: 'completed' },
+          { roundId: 'R002', name: 'Second pass', status: 'active' },
+        ],
+        // Listed out of reading order on purpose: the page orders them.
+        openComments: [
+          item('C003', { relPath: FINDINGS, from: 40, body: 'Later in findings.' }),
+          item('C002', {
+            relPath: FINDINGS,
+            from: 5,
+            body: 'Early in findings.',
+            roundId: 'R002',
+            status: 'proposed',
+            sendState: 'waiting',
+            lastRequestId: 'SEND-001',
+            thread: [
+              entry('E1', { kind: 'sent', summary: 'sent it to the agent in SEND-001' }),
+              entry('E2', {
+                kind: 'reply',
+                who: 'review-agent',
+                name: 'review-agent',
+                byAgent: true,
+                summary: 'replied',
+                text: 'Working on it.',
+              }),
+              entry('E3', {
+                kind: 'proposed',
+                who: 'review-agent',
+                name: 'review-agent',
+                byAgent: true,
+                summary: 'proposed REV-001 in BATCH-001 (Wording)',
+                text: 'Shorter',
+                changes: [{ relPath: FINDINGS, removed: 'second', inserted: 'new' }],
+                revisionId: 'REV-001',
+                revisionStatus: 'pending',
+                canDecide: true,
+              }),
+            ],
+          }),
+          item('C001', {
+            relPath: INTRO,
+            from: 12,
+            body: 'In the introduction.',
+            unsentCount: 1,
+            sendState: 'unsent',
+          }),
+          item('C004', { relPath: SUPP, from: 3, documents: [SUPP], body: 'In the supplement.' }),
+        ],
+        highlights: [],
+        pendingBatches: [],
+        conflicts: [],
+        unsavedDirtyPaths: [],
+        verifyReport: null,
+        historicalComments: [
+          item('C005', {
+            relPath: FINDINGS,
+            from: 20,
+            status: 'resolved',
+            canReopen: true,
+            body: 'Settled.',
+          }),
+        ],
+        historicalRevisions: [],
+        searchQuery: '',
+        searchHits: [],
+        todoCounts: { open: 0, done: 0 },
+        todoTypes: [],
+        documents: [
+          {
+            path: MAIN,
+            label: 'Main',
+            files: [MAIN, INTRO, 'src/sections/approach.tex', FINDINGS],
+          },
+          { path: SUPP, label: 'Supplement', files: [SUPP] },
+        ],
+        unsent: [
+          {
+            commentId: 'C001',
+            kind: 'comment',
+            body: 'In the introduction.',
+            author: 'reviewer',
+            at: '2026-12-08T09:00:00Z',
+            documents: [MAIN],
+          },
+        ],
+      };
+      window.postMessage({ type: 'sidebar.snapshot', snapshot }, '*');
+      await wait(100);
+      const body = document.querySelector('.ptx-sb-body');
+      const listed = () =>
+        [...body.querySelectorAll('.ptx-sb-card[data-comment-id]')].map((c) => c.dataset.commentId);
+      const heads = () =>
+        [...body.querySelectorAll('.ptx-threads-document, .ptx-threads-file')].map(
+          (h) => h.textContent,
+        );
+      const choose = async (name, value) => {
+        const select = body.querySelector(`select[data-filter="${name}"]`);
+        select.value = value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(20);
+      };
+
+      scenario(
+        'threads page v1: every thread, by document then file in reading order, comments by place; no tabs or toolbar',
+        async () => {
+          check(
+            heads().join('|') === `Main|${INTRO}|${FINDINGS}|Supplement|${SUPP}`,
+            heads().join('|'),
+          );
+          check(listed().join() === 'C001,C002,C005,C003,C004', listed().join());
+          check(body.querySelector('.ptx-threads-count').textContent === '5 threads', 'count');
+          check(
+            getComputedStyle(document.querySelector('.ptx-sb-tabs')).display === 'none',
+            'tabs',
+          );
+          check(!button(document.querySelector('.ptx-sb-body'), 'Send to Agent…'), 'toolbar');
+        },
+      );
+
+      scenario(
+        'threads page v2: threads are shown in full, with no fold, and their actions go to the host',
+        async () => {
+          clearPosted();
+          const card = body.querySelector('.ptx-sb-card[data-comment-id="C002"]');
+          const entries = [...card.querySelectorAll('.ptx-sb-thread-entry')].map(
+            (e) => e.dataset.entryId,
+          );
+          check(entries.join() === 'E1,E2,E3', entries.join());
+          check(!card.querySelector('.ptx-sb-thread-toggle'), 'a fold toggle');
+          button(
+            card.querySelector('.ptx-sb-thread-entry[data-kind="proposed"]'),
+            'Accept',
+          ).click();
+          await wait(10);
+          check(posted('revision.accept')[0]?.revisionIds?.[0] === 'REV-001', 'accept');
+          button(card, 'Reply').click();
+          await wait(20);
+          const box = card.ownerDocument.querySelector(
+            '.ptx-sb-card[data-comment-id="C002"] .ptx-sb-inline-editor textarea',
+          );
+          check(box, 'no reply box');
+          box.value = 'Thanks.';
+          box.dispatchEvent(new Event('input', { bubbles: true }));
+          button(box.closest('.ptx-sb-inline-editor'), 'Send').click();
+          await wait(20);
+          check(
+            posted('comment.reply').at(-1)?.body === 'Thanks.',
+            JSON.stringify(posted('comment.reply')),
+          );
+          clearPosted();
+          body.querySelector('.ptx-sb-card[data-comment-id="C004"] .ptx-sb-origin').click();
+          check(posted('comment.locate')[0]?.commentId === 'C004', 'locate');
+        },
+      );
+
+      scenario(
+        'threads page v3: filters by document, round, status, author and the agent, together',
+        async () => {
+          await choose('author', 'review-agent');
+          check(listed().join() === 'C002', `author: ${listed().join()}`);
+          await choose('author', '');
+          await choose('sent', 'unsent');
+          check(listed().join() === 'C001', `unsent: ${listed().join()}`);
+          await choose('sent', 'waiting');
+          check(listed().join() === 'C002', `waiting: ${listed().join()}`);
+          await choose('sent', '');
+          await choose('status', 'open');
+          check(!listed().includes('C005'), `not resolved: ${listed().join()}`);
+          await choose('status', 'resolved');
+          check(listed().join() === 'C005', `resolved: ${listed().join()}`);
+          await choose('status', '');
+          await choose('round', 'R002');
+          check(listed().join() === 'C002', `round: ${listed().join()}`);
+          await choose('round', '');
+          await choose('document', SUPP);
+          check(heads().join('|') === `Supplement|${SUPP}`, heads().join('|'));
+          await choose('document', '');
+          await choose('round', 'R002');
+          await choose('sent', 'answered');
+          check(listed().length === 0, listed().join());
+          check(
+            body.querySelector('.ptx-sb-empty')?.textContent.includes('No comment threads'),
+            'empty',
+          );
+          // Filters stay through a state update.
+          window.postMessage({ type: 'sidebar.snapshot', snapshot }, '*');
+          await wait(30);
+          check(body.querySelector('select[data-filter="round"]').value === 'R002', 'round reset');
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

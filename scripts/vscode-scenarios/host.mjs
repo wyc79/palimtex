@@ -8,6 +8,7 @@ import './scenarios/document-view.mjs';
 import './scenarios/render.mjs';
 import './scenarios/performance.mjs';
 import './scenarios/review.mjs';
+import './scenarios/review-loop.mjs';
 import './scenarios/text-versions.mjs';
 import './scenarios/agent-changes.mjs';
 import './scenarios/checkpoints.mjs';

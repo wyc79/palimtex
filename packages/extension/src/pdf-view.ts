@@ -2321,6 +2321,12 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     return Boolean(this.panelInFront(projectRoot));
   }
 
+  /** The document (root `.tex`) of the project's PDF View in front, when known (Send to Agent). */
+  documentInFront(projectRoot: string): string | undefined {
+    const entry = this.panelInFront(projectRoot);
+    return entry ? this.entryDocument(entry) : undefined;
+  }
+
   /**
    * Show a comment in the PDF View in front, at the pin that view draws for it (clicking its
    * sidebar card, KF D30). False when no PDF View of the project is in front or it draws no pin

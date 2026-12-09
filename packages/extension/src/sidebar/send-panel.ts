@@ -1,0 +1,170 @@
+import type { SidebarSnapshot, SidebarUnsentItem } from './protocol.js';
+
+/** Send to Agent's list while it is open in the sidebar. */
+export interface SendPanelState {
+  /** '' sends from the whole project; else one document's path. */
+  scope: string;
+  /** The document of the view in front: first among the documents to narrow to. */
+  frontDocument?: string;
+  /** Items the person left out (`C003`, or `C003:R002` for a reply). */
+  unticked: Set<string>;
+  note: string;
+}
+
+export const sendItemKey = (item: { commentId: string; replyId?: string }): string =>
+  item.replyId ? `${item.commentId}:${item.replyId}` : item.commentId;
+
+/** The unsent items of the whole project (`scope` ''), or of one document. */
+export function sendItemsInScope(snapshot: SidebarSnapshot, scope: string): SidebarUnsentItem[] {
+  return snapshot.unsent.filter((item) => !scope || item.documents.includes(scope));
+}
+
+/** What Send sends: the items in scope still ticked. */
+export function chosenSendItems(
+  snapshot: SidebarSnapshot,
+  panel: SendPanelState,
+): SidebarUnsentItem[] {
+  return sendItemsInScope(snapshot, panel.scope).filter(
+    (item) => !panel.unticked.has(sendItemKey(item)),
+  );
+}
+
+const excerpt = (text: string, max = 90) =>
+  text.length > max ? `${text.slice(0, max - 1)}…` : text;
+
+export interface SendPanelHandlers {
+  /** The list changed (scope, a tick): draw it again. */
+  changed(): void;
+  send(items: SidebarUnsentItem[], button: HTMLButtonElement): void;
+  cancel(): void;
+  /** Send is waiting for the host. */
+  waiting: boolean;
+}
+
+/**
+ * Send to Agent's list (KF D31): a dropdown (the whole project, or one document, the one in
+ * front first), each new comment and each reply under the comment it answers, all ticked, a
+ * note box and Send. The note box is an inline editor box, so typing in it survives a redraw.
+ */
+export function renderSendPanel(
+  snapshot: SidebarSnapshot,
+  panel: SendPanelState,
+  handlers: SendPanelHandlers,
+): HTMLElement {
+  const box = document.createElement('div');
+  box.className = 'ptx-sb-send';
+
+  const head = document.createElement('div');
+  head.className = 'ptx-sb-card-head';
+  const title = document.createElement('strong');
+  title.textContent = 'Send to Agent';
+  head.appendChild(title);
+  if (snapshot.documents.length > 1) {
+    const select = document.createElement('select');
+    select.className = 'ptx-sb-send-scope';
+    select.setAttribute('aria-label', 'What to send from');
+    const front = snapshot.documents.find((d) => d.path === panel.frontDocument);
+    const documents = front
+      ? [front, ...snapshot.documents.filter((d) => d !== front)]
+      : snapshot.documents;
+    for (const [value, label] of [
+      ['', 'Whole project'],
+      ...documents.map((d) => [d.path, d === front ? `${d.label} (in front)` : d.label]),
+    ]) {
+      const option = document.createElement('option');
+      option.value = value!;
+      option.textContent = label!;
+      select.appendChild(option);
+    }
+    select.value = panel.scope;
+    select.addEventListener('change', () => {
+      panel.scope = select.value;
+      handlers.changed();
+    });
+    head.appendChild(select);
+  }
+  box.appendChild(head);
+
+  const items = sendItemsInScope(snapshot, panel.scope);
+  const list = document.createElement('div');
+  list.className = 'ptx-sb-send-list';
+  if (items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'ptx-sb-empty';
+    empty.textContent = 'Nothing new to send: the agent has had every comment and reply here.';
+    list.appendChild(empty);
+  }
+  const comments = new Map(
+    [...snapshot.openComments, ...snapshot.historicalComments].map((c) => [c.commentId, c]),
+  );
+  const tick = (item: SidebarUnsentItem, label: string) => {
+    const row = document.createElement('label');
+    row.className = `ptx-sb-send-item${item.replyId ? ' reply' : ''}`;
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.dataset.key = sendItemKey(item);
+    check.checked = !panel.unticked.has(sendItemKey(item));
+    check.addEventListener('change', () => {
+      if (check.checked) panel.unticked.delete(sendItemKey(item));
+      else panel.unticked.add(sendItemKey(item));
+      handlers.changed();
+    });
+    const text = document.createElement('span');
+    text.textContent = label;
+    row.append(check, text);
+    return row;
+  };
+  const byComment = new Map<string, SidebarUnsentItem[]>();
+  for (const item of items) {
+    byComment.set(item.commentId, [...(byComment.get(item.commentId) ?? []), item]);
+  }
+  for (const [commentId, group] of byComment) {
+    const block = document.createElement('div');
+    block.className = 'ptx-sb-send-comment';
+    block.dataset.commentId = commentId;
+    const own = group.find((item) => !item.replyId);
+    if (own) {
+      block.appendChild(tick(own, `${commentId} · ${own.author}: ${excerpt(own.body)}`));
+    } else {
+      // Only replies are new: the comment they answer, for context.
+      const context = document.createElement('div');
+      context.className = 'ptx-sb-send-context';
+      const comment = comments.get(commentId);
+      context.textContent = `${commentId}${comment ? ` · ${comment.author}: ${excerpt(comment.body)}` : ''}`;
+      block.appendChild(context);
+    }
+    for (const reply of group.filter((item) => item.replyId)) {
+      block.appendChild(tick(reply, `Reply · ${reply.author}: ${excerpt(reply.body)}`));
+    }
+    list.appendChild(block);
+  }
+  box.appendChild(list);
+
+  const noteBox = document.createElement('div');
+  noteBox.className = 'ptx-sb-inline-editor ptx-sb-send-note';
+  noteBox.dataset.editorKey = 'send:note';
+  const note = document.createElement('textarea');
+  note.rows = 2;
+  note.placeholder = 'Note to the agent (optional)';
+  note.value = panel.note;
+  note.addEventListener('input', () => {
+    panel.note = note.value;
+  });
+  noteBox.appendChild(note);
+  box.appendChild(noteBox);
+
+  const chosen = chosenSendItems(snapshot, panel);
+  const actions = document.createElement('div');
+  actions.className = 'ptx-sb-actions';
+  const send = document.createElement('button');
+  send.className = 'primary ptx-sb-send-go';
+  send.textContent = `Send ${chosen.length}`;
+  send.disabled = chosen.length === 0 || handlers.waiting;
+  send.addEventListener('click', () => handlers.send(chosenSendItems(snapshot, panel), send));
+  const cancel = document.createElement('button');
+  cancel.textContent = 'Cancel';
+  cancel.addEventListener('click', () => handlers.cancel());
+  actions.append(send, cancel);
+  box.appendChild(actions);
+  return box;
+}

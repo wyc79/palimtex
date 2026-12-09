@@ -16,6 +16,50 @@ export type { BulkReviewAction };
 
 export type SidebarCommentSurface = 'doc' | 'pdf' | 'pdf_only' | 'external_pdf';
 
+/**
+ * One step of a comment's thread as a card shows it (core's `buildCommentThreads`, KF D31, D35):
+ * who, what happened, and what can be done there.
+ */
+export interface SidebarThreadEntry {
+  entryId: string;
+  kind: 'comment' | 'reply' | 'edited' | 'proposed' | 'decided' | 'status' | 'sent' | 'answered';
+  at: string;
+  /** Who: `alice`, `claude`, or `claude on behalf of alice: "accept the rest"`. */
+  who: string;
+  /** Their own name (the Review Threads page's author filter). */
+  name: string;
+  byAgent: boolean;
+  /** What happened, after who: `replied`, `proposed REV-016 in BATCH-003 (Tighten wording)`, … */
+  summary: string;
+  /** The words: a reply, an edit, a suggestion's explanation, a reason, an agent's note. */
+  text?: string;
+  /** A suggestion's change in each place: the text it takes out and the text it puts in. */
+  changes?: Array<{ relPath: string; removed: string; inserted: string }>;
+  revisionId?: string;
+  /** A suggestion's status now (`proposed` entries). */
+  revisionStatus?: string;
+  /** Accept and Reject here: a suggestion still pending. */
+  canDecide?: boolean;
+  /** Resolve here: the accepted suggestion's entry while its comment is still addressed (D35). */
+  canResolve?: boolean;
+  requestId?: string;
+}
+
+/** Whether a comment has gone to an agent: something unsent, sent and waiting, or answered. */
+export type SidebarSendState = 'unsent' | 'waiting' | 'answered' | 'none';
+
+/** A comment or reply a person wrote that no agent has had yet (Send to Agent's list). */
+export interface SidebarUnsentItem {
+  commentId: string;
+  replyId?: string;
+  kind: 'comment' | 'reply';
+  body: string;
+  author: string;
+  at: string;
+  /** The documents that list its comment (the list narrowed to one document). */
+  documents: string[];
+}
+
 export interface SidebarCommentItem {
   commentId: string;
   roundId?: string;
@@ -68,6 +112,17 @@ export interface SidebarCommentItem {
   todoLabel?: string;
   /** An agent's suggestion that this comment become a to-do (Make To-do is pre-filled). */
   suggestedTodoType?: string;
+  /**
+   * Its thread after the comment itself, oldest first (none for a reader-mode PDF's notes, which
+   * are not in the review log): replies, suggestions and decisions, status, Send to Agent.
+   */
+  thread?: SidebarThreadEntry[];
+  /** How many of its comment and replies no agent has had yet. */
+  unsentCount?: number;
+  /** Unsent, sent and waiting for the agent, answered, or none of these. */
+  sendState?: SidebarSendState;
+  /** The request it was last sent in (`SEND-002`). */
+  lastRequestId?: string;
 }
 
 export interface SidebarRevisionItem {
@@ -143,10 +198,16 @@ export interface SidebarSnapshot {
   todoCounts: { open: number; done: number };
   /** The to-do types offered by Make To-do (besides none and the person's own words). */
   todoTypes: Array<{ id: string; label: string }>;
-  /** The project's documents, for the document filter (Main, Supplement, or file names). */
-  documents: Array<{ path: string; label: string }>;
+  /**
+   * The project's documents, for the document filter (Main, Supplement, or file names). While
+   * the Review Threads page is open, also the files each reads in the order it reads them (core's
+   * `buildTexGraph`), the page's order; the sidebar alone does not read them.
+   */
+  documents: Array<{ path: string; label: string; files?: string[] }>;
   /** While a reader-mode PDF is the active PDF View: its own notes (`Notes in <file>`). */
   pdfNotes?: SidebarPdfNotes;
+  /** What people wrote that no agent has had yet, comment by comment (Send to Agent, KF D31). */
+  unsent: SidebarUnsentItem[];
 }
 
 export type SidebarFilter = 'all' | SidebarCommentSurface | 'todos' | 'other_pdf' | 'highlights';
@@ -173,7 +234,12 @@ export type SidebarHostToWebviewMessage =
   /** Show one filter (PalimTeX: Show To-dos). */
   | { type: 'sidebar.filter'; filter: SidebarFilter }
   /** Clicking a PDF pin: show its card (switching tab or filter if needed) and flash it. */
-  | ({ type: 'sidebar.reveal' } & SidebarCardRef);
+  | ({ type: 'sidebar.reveal' } & SidebarCardRef)
+  /**
+   * Open Send to Agent's list (the command, a view's title bar, the sidebar's button): the whole
+   * project, with the document in front first among the documents it can be narrowed to.
+   */
+  | { type: 'sidebar.sendPanel'; frontDocument?: string };
 
 /** Card actions also taken by a reader-mode PDF's notes: `pdfNote` sends them to that PDF. */
 type NoteScope = { pdfNote?: boolean };
@@ -261,7 +327,21 @@ export type SidebarWebviewToHostMessage =
       revisionId?: string;
     }
   | { type: 'jump.source'; relPath: string; offset?: number }
-  | { type: 'history.search'; query: string };
+  | { type: 'history.search'; query: string }
+  /** Send to Agent… on the sidebar: the host answers with the list and the document in front. */
+  | { type: 'agent.openSend' }
+  /**
+   * Send these comments and replies to an agent in one request (KF D31), with the person's note
+   * and the document the list was narrowed to; the agent is then started as set up.
+   */
+  | ({
+      type: 'agent.send';
+      items: Array<{ commentId: string; replyId?: string }>;
+      note?: string;
+      document?: string;
+    } & RequestScope)
+  /** Open PalimTeX: Review Threads, every thread on one page in the editor area. */
+  | { type: 'threads.open' };
 
 // Reply and edit drafts (KF D21): text typed in a card's reply, edit or Add Comment box and not
 // sent yet, kept per project and box. The host stores the list per project and gives it back

@@ -30,6 +30,19 @@ export interface RecordingPanel {
   reveals: Array<{ viewColumn?: unknown; preserveFocus?: boolean }>;
 }
 
+/** A terminal the host opened (`createTerminal`): where, and the text typed into it. */
+export interface RecordedTerminal {
+  name?: string;
+  cwd?: string;
+  sentText: string[];
+  /** How many times it was shown, and whether the last `show` kept the focus where it was. */
+  shown: number;
+  preserveFocus?: boolean;
+  /** Set when the terminal's process ended (the agent exited). */
+  exitStatus?: { code: number | undefined };
+  dispose(): void;
+}
+
 /** One `withProgress` notification: what it showed, and its Cancel button. */
 export interface RecordedProgress {
   title: string;
@@ -76,6 +89,10 @@ export const vscodeState = {
   /** Text document listeners (`onDidChangeTextDocument`, save, close). */
   changeListeners: [] as Array<(event: unknown) => void>,
   saveListeners: [] as Array<(document: unknown) => void>,
+  /** Terminals the host opened, open or closed (`window.terminals` lists the open ones). */
+  terminals: [] as RecordedTerminal[],
+  /** Each text written to the clipboard (`env.clipboard.writeText`). */
+  clipboard: [] as string[],
 };
 
 export function resetVscodeState(): void {
@@ -104,6 +121,8 @@ export function resetVscodeState(): void {
   vscodeState.commands.clear();
   vscodeState.changeListeners.length = 0;
   vscodeState.saveListeners.length = 0;
+  vscodeState.terminals.length = 0;
+  vscodeState.clipboard.length = 0;
 }
 
 export const dictationModule = {
@@ -198,6 +217,8 @@ export const vscodeModule = (() => {
     return panel;
   };
   const disposable = () => ({ dispose() {} });
+  /** Terminals closed (`dispose`): no longer in `window.terminals`. */
+  const closedTerminals = new WeakSet<RecordedTerminal>();
   return {
     workspace: {
       get workspaceFolders() {
@@ -241,6 +262,32 @@ export const vscodeModule = (() => {
     },
     window: {
       createWebviewPanel,
+      createTerminal: (options: { name?: string; cwd?: string }) => {
+        const terminal: RecordedTerminal = {
+          name: options.name,
+          cwd: options.cwd,
+          sentText: [],
+          shown: 0,
+          dispose() {
+            closed.add(terminal);
+          },
+        };
+        const closed = closedTerminals;
+        const live = Object.assign(terminal, {
+          sendText(text: string) {
+            terminal.sentText.push(text);
+          },
+          show(preserveFocus?: boolean) {
+            terminal.shown += 1;
+            terminal.preserveFocus = preserveFocus;
+          },
+        });
+        vscodeState.terminals.push(live);
+        return live;
+      },
+      get terminals() {
+        return vscodeState.terminals.filter((terminal) => !closedTerminals.has(terminal));
+      },
       get activeTextEditor() {
         return vscodeState.activeTextEditor;
       },
@@ -348,7 +395,14 @@ export const vscodeModule = (() => {
         vscodeState.executed.push({ command, fsPath: uri?.fsPath });
       },
     },
-    env: { openExternal: async () => true },
+    env: {
+      openExternal: async () => true,
+      clipboard: {
+        writeText: async (text: string) => {
+          vscodeState.clipboard.push(text);
+        },
+      },
+    },
     Uri: {
       file: fileUri,
       joinPath: (base: { fsPath: string }, ...segments: string[]) =>

@@ -22,6 +22,14 @@ import type {
   SidebarSnapshot,
   SidebarWebviewToHostMessage,
 } from './protocol.js';
+import { type SendPanelState, renderSendPanel } from './send-panel.js';
+import { renderThread } from './thread-view.js';
+import {
+  NO_THREAD_FILTERS,
+  type ThreadFilters,
+  groupThreads,
+  threadFilterChoices,
+} from './threads-page.js';
 
 interface VsCodeApiLike {
   postMessage(msg: SidebarWebviewToHostMessage): void;
@@ -86,6 +94,8 @@ interface AmendBox {
 
 export function mountSidebarWebview(mountEl: HTMLElement): void {
   const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : undefined;
+  /** PalimTeX: Review Threads, every thread on one page in the editor area (request 4). */
+  const threadsPage = mountEl.dataset.mode === 'threads';
   let snapshot: SidebarSnapshot | null = null;
   let activeTab: SidebarTab = 'open';
   let surfaceFilter: SidebarFilter = 'all';
@@ -122,6 +132,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   let focusAmend = false;
   /** The Resolved group at the end of the list is unfolded (folded until asked, KF D10). */
   let resolvedOpen = false;
+  /** Comments whose thread is unfolded (a card shows the newest entry until asked). */
+  const openThreads = new Set<string>();
+  /** Send to Agent's list, while open (KF D31). */
+  let sendPanel: SendPanelState | null = null;
+  /** Review Threads' filters. */
+  let threadFilters: ThreadFilters = { ...NO_THREAD_FILTERS };
+  /** The host said Send failed: the list stays open with the note. */
+  let sendFailed = false;
 
   const root = document.createElement('div');
   root.className = 'ptx-sb';
@@ -159,7 +177,17 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   refreshBtn.addEventListener('click', () =>
     vscode?.postMessage({ type: 'sidebar.refresh', searchQuery }),
   );
-  actionBar.append(pdfBtn, importPdfBtn, verifyBtn, refreshBtn);
+  const sendBtn = document.createElement('button');
+  sendBtn.className = 'ptx-sb-send-open';
+  sendBtn.textContent = 'Send to Agent…';
+  sendBtn.title = 'Send new comments and replies to the agent in one request';
+  sendBtn.addEventListener('click', () => vscode?.postMessage({ type: 'agent.openSend' }));
+  const threadsBtn = document.createElement('button');
+  threadsBtn.className = 'ptx-sb-threads-open';
+  threadsBtn.textContent = 'Threads';
+  threadsBtn.title = 'PalimTeX: Review Threads: every comment thread on one page';
+  threadsBtn.addEventListener('click', () => vscode?.postMessage({ type: 'threads.open' }));
+  actionBar.append(pdfBtn, importPdfBtn, verifyBtn, sendBtn, threadsBtn, refreshBtn);
   header.append(roundRow, actionBar);
 
   const alertStrip = document.createElement('div');
@@ -177,6 +205,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   body.className = 'ptx-sb-body';
 
   root.append(header, alertStrip, tabsBar, body);
+  if (threadsPage) {
+    // The page lists threads only: its own title and filters replace the tabs and toolbar.
+    root.classList.add('ptx-threads-page');
+    header.style.display = 'none';
+    tabsBar.style.display = 'none';
+  }
   mountEl.innerHTML = '';
   mountEl.appendChild(root);
 
@@ -471,6 +505,20 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
    * A comment, to-do or highlight card. `pdfNote`: a note stored in the reader-mode PDF on
    * screen, whose actions go to that PDF and which has no source to show.
    */
+  /** Whether a comment has gone to an agent, as its card's meta line says it. */
+  function sendStateText(c: SidebarCommentItem): string | undefined {
+    switch (c.sendState) {
+      case 'unsent':
+        return `${c.unsentCount} not sent to the agent`;
+      case 'waiting':
+        return `Sent in ${c.lastRequestId} · waiting for the agent`;
+      case 'answered':
+        return `Agent answered ${c.lastRequestId}`;
+      default:
+        return undefined;
+    }
+  }
+
   function renderCommentCard(
     c: SidebarCommentItem,
     isHistory: boolean,
@@ -565,13 +613,44 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       c.page ? `p.${c.page}` : undefined,
       c.externalSource,
       c.supersededByCommentId ? `Superseded by ${c.supersededByCommentId}` : undefined,
-      c.replies.length > 0
+      // Replies are in the thread; a reader-mode PDF's notes have none, so they are counted.
+      !c.thread && c.replies.length > 0
         ? `${c.replies.length} repl${c.replies.length === 1 ? 'y' : 'ies'}`
         : undefined,
+      sendStateText(c),
     ]
       .filter(Boolean)
       .join(' · ');
     if (meta.textContent) card.appendChild(meta);
+
+    const resolveKey = `resolve:${key}`;
+    // One Resolve request per card, from its button or its thread's accepted entry (D35).
+    const resolveOnce = (button: HTMLButtonElement) =>
+      requestOnce(
+        resolveKey,
+        (requestId) => ({ type: 'comment.resolve', commentId: c.commentId, requestId, ...scope }),
+        button,
+      );
+    // Its thread (KF D31, D35): the newest entry, the earlier ones folded (all on the page).
+    const threadEl = renderThread(c.commentId, c.thread ?? [], {
+      open: threadsPage || openThreads.has(c.commentId),
+      foldable: !threadsPage,
+      onToggle: () => {
+        if (openThreads.has(c.commentId)) openThreads.delete(c.commentId);
+        else openThreads.add(c.commentId);
+        render();
+      },
+      actions: {
+        accept: (revisionId) => post({ type: 'revision.accept', revisionIds: [revisionId] }),
+        reject: (revisionId) => post({ type: 'revision.reject', revisionId }),
+        resolve: (button) => {
+          resolveOnce(button);
+          render(); // The card's own Resolve waits with it.
+        },
+        waiting: (waitKey) => waiting.has(waitKey),
+      },
+    });
+    if (threadEl) card.appendChild(threadEl);
 
     const actions = document.createElement('div');
     actions.className = 'ptx-sb-actions';
@@ -618,20 +697,37 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (!isHistory) {
       // A to-do is marked done with its checkbox; a highlight has nothing to resolve.
       if (!c.isTodo && !c.isHighlight) {
-        const resolveKey = `resolve:${key}`;
-        const resolveBtn = addButton('Resolve', () =>
-          requestOnce(
-            resolveKey,
-            (requestId) => ({
-              type: 'comment.resolve',
-              commentId: c.commentId,
-              requestId,
-              ...scope,
-            }),
-            resolveBtn,
-          ),
-        );
+        const resolveBtn = addButton('Resolve', () => resolveOnce(resolveBtn));
         resolveBtn.disabled = waiting.has(resolveKey);
+      }
+      // Send to Agent: its unsent comment and replies, else the comment itself (KF D31).
+      if (!pdfNote && !c.isHighlight && c.thread) {
+        const sendKey = `send:${c.commentId}`;
+        const sendCardBtn = addButton(
+          c.unsentCount ? `Send to Agent (${c.unsentCount})` : 'Send to Agent',
+          () => {
+            const unsent = (snapshot?.unsent ?? []).filter(
+              (item) => item.commentId === c.commentId,
+            );
+            const items =
+              unsent.length > 0
+                ? unsent.map((item) => ({
+                    commentId: item.commentId,
+                    ...(item.replyId ? { replyId: item.replyId } : {}),
+                  }))
+                : [{ commentId: c.commentId }];
+            requestOnce(
+              sendKey,
+              (requestId) => ({ type: 'agent.send', items, requestId }),
+              sendCardBtn,
+            );
+          },
+        );
+        sendCardBtn.classList.add('ptx-sb-send-card');
+        sendCardBtn.title = c.unsentCount
+          ? 'Send what is new on this comment to the agent'
+          : 'Send this comment to the agent again';
+        sendCardBtn.disabled = waiting.has(sendKey);
       }
     } else if (!c.isTodo) {
       if (c.canReopen) {
@@ -1218,7 +1314,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (documentFilter && !snapshot.documents.some((d) => d.path === documentFilter)) {
       documentFilter = '';
     }
-    renderBody(snapshot);
+    if (threadsPage) renderThreadsPage(snapshot);
+    else renderBody(snapshot);
     const focusKey = focusEditorKey ?? typingKey;
     focusEditorKey = null;
     const area = focusKey
@@ -1240,6 +1337,163 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       if (!focusAmend) body.scrollTop = amendScroll;
     }
     focusAmend = false;
+  }
+
+  /** Send to Agent's list at the top of the open list (KF D31). */
+  function renderSendBox(s: SidebarSnapshot, panel: SendPanelState): HTMLElement {
+    return renderSendPanel(s, panel, {
+      changed: render,
+      send: (items, button) => {
+        sendFailed = false;
+        const note = panel.note.trim();
+        requestOnce(
+          'agent.send',
+          (requestId) => ({
+            type: 'agent.send',
+            items: items.map((item) => ({
+              commentId: item.commentId,
+              ...(item.replyId ? { replyId: item.replyId } : {}),
+            })),
+            ...(note ? { note } : {}),
+            ...(panel.scope ? { document: panel.scope } : {}),
+            requestId,
+          }),
+          button,
+        );
+      },
+      cancel: () => {
+        sendPanel = null;
+        render();
+      },
+      waiting: waiting.has('agent.send'),
+    });
+  }
+
+  /** A filter on the Review Threads page: a labelled dropdown. */
+  function threadFilterSelect(
+    name: string,
+    label: string,
+    value: string,
+    options: Array<[string, string]>,
+    onChange: (value: string) => void,
+  ): HTMLElement {
+    const row = document.createElement('label');
+    row.className = 'ptx-threads-filter';
+    row.textContent = `${label} `;
+    const select = document.createElement('select');
+    select.dataset.filter = name;
+    for (const [optionValue, optionLabel] of options) {
+      const option = document.createElement('option');
+      option.value = optionValue;
+      option.textContent = optionLabel;
+      select.appendChild(option);
+    }
+    select.value = value;
+    select.addEventListener('change', () => {
+      onChange(select.value);
+      render();
+    });
+    row.appendChild(select);
+    return row;
+  }
+
+  /**
+   * PalimTeX: Review Threads (request 4): every comment thread of the project in full, by
+   * document and file in reading order, filtered by document, round, status, author and whether
+   * it has gone to the agent; each card acts as in the sidebar.
+   */
+  function renderThreadsPage(s: SidebarSnapshot): void {
+    body.innerHTML = '';
+    const head = document.createElement('div');
+    head.className = 'ptx-threads-head';
+    const title = document.createElement('h2');
+    title.textContent = 'Review Threads';
+    head.appendChild(title);
+    const choices = threadFilterChoices(s);
+    const filters = document.createElement('div');
+    filters.className = 'ptx-threads-filters';
+    if (s.documents.length > 1) {
+      filters.appendChild(
+        threadFilterSelect(
+          'document',
+          'Document',
+          documentFilter,
+          [['', 'All documents'], ...s.documents.map((d): [string, string] => [d.path, d.label])],
+          (value) => (documentFilter = value),
+        ),
+      );
+    }
+    filters.append(
+      threadFilterSelect(
+        'round',
+        'Round',
+        threadFilters.round,
+        [['', 'All rounds'], ...choices.rounds],
+        (value) => (threadFilters = { ...threadFilters, round: value }),
+      ),
+      threadFilterSelect(
+        'status',
+        'Status',
+        threadFilters.status,
+        [
+          ['', 'Any status'],
+          ['open', 'Not resolved'],
+          ...choices.statuses.map((status): [string, string] => [status, status]),
+        ],
+        (value) => (threadFilters = { ...threadFilters, status: value }),
+      ),
+      threadFilterSelect(
+        'author',
+        'Author',
+        threadFilters.author,
+        [['', 'Anyone'], ...choices.authors.map((name): [string, string] => [name, name])],
+        (value) => (threadFilters = { ...threadFilters, author: value }),
+      ),
+      threadFilterSelect(
+        'sent',
+        'Agent',
+        threadFilters.sent,
+        [
+          ['', 'Sent or not'],
+          ['unsent', 'Not sent yet'],
+          ['waiting', 'Sent, waiting'],
+          ['answered', 'Answered'],
+        ],
+        (value) => (threadFilters = { ...threadFilters, sent: value as ThreadFilters['sent'] }),
+      ),
+    );
+    head.appendChild(filters);
+    body.appendChild(head);
+
+    const groups = groupThreads(s, threadFilters, documentFilter);
+    const count = groups.reduce(
+      (n, group) => n + group.files.reduce((m, file) => m + file.comments.length, 0),
+      0,
+    );
+    const summary = document.createElement('div');
+    summary.className = 'ptx-sb-meta ptx-threads-count';
+    summary.textContent = `${count} thread${count === 1 ? '' : 's'}`;
+    body.appendChild(summary);
+    if (count === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'ptx-sb-empty';
+      empty.textContent = 'No comment threads match these filters.';
+      body.appendChild(empty);
+      return;
+    }
+    for (const group of groups) {
+      const docHead = document.createElement('h3');
+      docHead.className = 'ptx-threads-document';
+      docHead.textContent = group.document;
+      body.appendChild(docHead);
+      for (const file of group.files) {
+        const fileHead = document.createElement('div');
+        fileHead.className = 'ptx-sb-section-title ptx-threads-file';
+        fileHead.textContent = file.file;
+        body.appendChild(fileHead);
+        for (const c of file.comments) body.appendChild(renderCommentCard(c, isClosedItem(c)));
+      }
+    }
   }
 
   function renderBody(snapshot: SidebarSnapshot): void {
@@ -1305,6 +1559,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     body.innerHTML = '';
 
     if (activeTab === 'open') {
+      if (sendPanel) body.appendChild(renderSendBox(snapshot, sendPanel));
       const notesGroup = renderPdfNotes(snapshot);
       if (notesGroup) body.appendChild(notesGroup);
 
@@ -1582,12 +1837,26 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       reveal(msg);
     } else if (msg.type === 'sidebar.done') {
       for (const [key, requestId] of waiting) {
-        if (requestId === msg.requestId) waiting.delete(key);
+        if (requestId !== msg.requestId) continue;
+        waiting.delete(key);
+        // Sent: the list closes (it stays open, note and all, when the host refused it).
+        if (key === 'agent.send' && !sendFailed) sendPanel = null;
       }
       render();
     } else if (msg.type === 'sidebar.error') {
+      if (waiting.has('agent.send')) sendFailed = true;
       alertStrip.textContent = msg.message;
       alertStrip.style.display = 'block';
+    } else if (msg.type === 'sidebar.sendPanel') {
+      activeTab = 'open';
+      sendPanel = {
+        scope: '',
+        ...(msg.frontDocument ? { frontDocument: msg.frontDocument } : {}),
+        unticked: new Set(),
+        note: sendPanel?.note ?? '',
+      };
+      render();
+      body.scrollTop = 0;
     } else if (msg.type === 'sidebar.filter') {
       activeTab = 'open';
       surfaceFilter = msg.filter;

@@ -20,10 +20,12 @@ import {
   rejectRevision,
   reopenComment,
   replyComment,
+  requestAgent,
   resolveComment,
   startRound,
   verifyProject,
 } from '@palimtex/core';
+import { launchAgentForRequest } from './agent-launch.js';
 import { runBulkReview } from './bulk-review.js';
 import {
   acceptBatchFromView,
@@ -78,7 +80,16 @@ export interface SidebarHostCallbacks {
   pdfNoteAction?: (msg: SidebarPdfNoteMessage) => Promise<void>;
   /** The sidebar shows a project (its first use this session may take a checkpoint). */
   onProjectShown?: (projectRoot: string) => void;
+  /**
+   * The document (root `.tex`) of the view in front, VS Code's active editor (KF D30): Send to
+   * Agent's list offers it first. PDF View, Document View and the text editor of any of its
+   * files are the same document.
+   */
+  documentInFront?: (projectRoot: string) => string | undefined;
 }
+
+/** Where a message came from: the sidebar, or the Review Threads page in the editor area. */
+type Surface = 'sidebar' | 'threads';
 
 const isPdfNoteMessage = (msg: SidebarWebviewToHostMessage): msg is SidebarPdfNoteMessage =>
   'pdfNote' in msg && msg.pdfNote === true;
@@ -98,9 +109,11 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   private building: Promise<void> = Promise.resolve();
   /** The project whose list the sidebar shows. */
   private shownRoot: string | undefined;
-  /** Unsent reply and edit text per project (KF D21), and the project last given to the view. */
+  /** Unsent reply and edit text per project (KF D21), and the project last given to each view. */
   private readonly commentDrafts: CommentDraftStore;
-  private draftsRoot: string | undefined;
+  private readonly draftsRoot = new Map<Surface, string>();
+  /** PalimTeX: Review Threads, every thread of the project shown on one page (request 4). */
+  private threadsPanel: vscode.WebviewPanel | undefined;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -109,7 +122,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     this.commentDrafts = new CommentDraftStore(context.workspaceState);
   }
 
-  private buildHtml(webview: vscode.Webview): string {
+  private buildHtml(webview: vscode.Webview, surface: Surface = 'sidebar'): string {
     const nonce = randomUUID().replace(/-/g, '');
     const scriptUri = webview.asWebviewUri(
       vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'webview-sidebar.js'),
@@ -124,10 +137,10 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src ${webview.cspSource} data:;" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="stylesheet" href="${styleUri.toString()}" />
-  <title>PalimTeX Review</title>
+  <title>${surface === 'threads' ? 'PalimTeX: Review Threads' : 'PalimTeX Review'}</title>
 </head>
 <body>
-  <div id="app"></div>
+  <div id="app" data-mode="${surface}"></div>
   <script nonce="${nonce}" src="${scriptUri.toString()}"></script>
 </body>
 </html>`;
@@ -137,6 +150,63 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   private pendingFilter: SidebarFilter | undefined;
   /** A card a PDF pin asked for before the view was showing, revealed once it is ready. */
   private pendingReveal: { projectRoot: string; card: SidebarCardRef } | undefined;
+  /** Send to Agent's list asked for before the view was showing, opened once it is ready. */
+  private pendingSend: { projectRoot: string; frontDocument?: string } | undefined;
+
+  /**
+   * Send to Agent… (the command, PDF View's and Document View's title bars): show the sidebar
+   * with the project's unsent comments and replies listed, all ticked, the whole project chosen
+   * and `frontDocument` offered first to narrow it to (KF D31).
+   */
+  async openSendPanel(projectRoot: string, frontDocument?: string): Promise<void> {
+    if (!this.view) {
+      this.pendingSend = { projectRoot, ...(frontDocument ? { frontDocument } : {}) };
+      await vscode.commands.executeCommand('workbench.view.extension.palimtex');
+      return;
+    }
+    this.view.show(false);
+    await this.render(projectRoot);
+    const msg: SidebarHostToWebviewMessage = {
+      type: 'sidebar.sendPanel',
+      ...(frontDocument ? { frontDocument } : {}),
+    };
+    void this.view?.webview.postMessage(msg);
+  }
+
+  /**
+   * PalimTeX: Review Threads: one page in the editor area listing every comment thread of the
+   * project in full, with filters, acting through the sidebar's own handlers (request 4).
+   */
+  async openThreadsPage(projectRoot: string): Promise<void> {
+    if (this.threadsPanel) {
+      this.threadsPanel.reveal();
+      await this.render(projectRoot);
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel(
+      'palimtex.reviewThreads',
+      'PalimTeX: Review Threads',
+      vscode.ViewColumn.Active,
+      {
+        enableScripts: true,
+        retainContextWhenHidden: true,
+        localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')],
+      },
+    );
+    this.threadsPanel = panel;
+    this.draftsRoot.delete('threads');
+    const msgDisp = panel.webview.onDidReceiveMessage((msg: SidebarWebviewToHostMessage) =>
+      timeHandler(`review threads ${msg.type}`, () =>
+        this.handleMessage(panel.webview, msg, 'threads'),
+      ),
+    );
+    panel.onDidDispose(() => {
+      msgDisp.dispose();
+      if (this.threadsPanel === panel) this.threadsPanel = undefined;
+    });
+    panel.webview.html = this.buildHtml(panel.webview, 'threads');
+    await this.render(projectRoot);
+  }
 
   /**
    * Clicking a pin in PDF View: show the sidebar (without taking the focus from the PDF) with
@@ -213,7 +283,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private async renderNow(projectRoot?: string, update?: ProjectUpdate): Promise<void> {
-    if (!this.view) return;
+    if (!this.view && !this.threadsPanel) return;
     const root = projectRoot ?? this.callbacks.resolveProjectRoot();
     if (!root) return;
     const pdfNotes = this.callbacks.readPdfNotes?.();
@@ -229,26 +299,36 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           ...(pdfNotes ? { pdfNotes } : {}),
           ...(fromUpdate ? { state: fromUpdate.state } : {}),
           readText,
+          // Only the Review Threads page orders files as their document reads them.
+          readingOrder: Boolean(this.threadsPanel),
         }),
       ),
     );
     const msg: SidebarHostToWebviewMessage = { type: 'sidebar.snapshot', snapshot };
     this.shownRoot = root;
-    // A project's drafts, when it has any, go just before its first list (KF D21); a list for
-    // another project with none sent starts the view's drafts empty.
-    if (this.draftsRoot !== root) {
-      this.draftsRoot = root;
-      const kept = this.commentDrafts.get(`sidebar:${root}`) as SidebarDraftsMessage['drafts'];
-      if (kept.length > 0) {
-        const drafts: SidebarHostToWebviewMessage = {
-          type: 'sidebar.drafts',
-          projectRoot: root,
-          drafts: kept,
-        };
-        void this.view?.webview.postMessage(drafts);
+    // The sidebar and the Review Threads page show the same project's list.
+    const shownIn: Array<[Surface, vscode.Webview | undefined]> = [
+      ['sidebar', this.view?.webview],
+      ['threads', this.threadsPanel?.webview],
+    ];
+    for (const [surface, webview] of shownIn) {
+      if (!webview) continue;
+      // A project's drafts, when it has any, go just before its first list (KF D21); a list for
+      // another project with none sent starts the view's drafts empty.
+      if (this.draftsRoot.get(surface) !== root) {
+        this.draftsRoot.set(surface, root);
+        const kept = this.commentDrafts.get(`${surface}:${root}`) as SidebarDraftsMessage['drafts'];
+        if (kept.length > 0) {
+          const drafts: SidebarHostToWebviewMessage = {
+            type: 'sidebar.drafts',
+            projectRoot: root,
+            drafts: kept,
+          };
+          void webview.postMessage(drafts);
+        }
       }
+      void webview.postMessage(msg);
     }
-    void this.view?.webview.postMessage(msg);
   }
 
   /** Tell the webview a request is done (its buttons wait for this). */
@@ -256,6 +336,324 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     if (requestId === undefined) return;
     const msg: SidebarHostToWebviewMessage = { type: 'sidebar.done', requestId };
     void webview.postMessage(msg);
+  }
+
+  /** One message from the sidebar or the Review Threads page, run through core. */
+  private async handleMessage(
+    webview: vscode.Webview,
+    msg: SidebarWebviewToHostMessage,
+    surface: Surface,
+  ): Promise<void> {
+    // Dictation and a reader-mode PDF's notes (they live in that PDF) need no project setup.
+    if (msg.type === 'dictate') {
+      await startDictation();
+      return;
+    }
+    if (msg.type === 'sidebar.draftsChanged') {
+      this.commentDrafts.set(`${surface}:${msg.projectRoot}`, msg.drafts);
+      return;
+    }
+    const requestId = 'requestId' in msg ? msg.requestId : undefined;
+    if (!this.handled.first(requestId)) {
+      // The same click again (sent while the host was busy): it was done once.
+      this.done(webview, requestId);
+      return;
+    }
+    const fail = (message: string) => {
+      void webview.postMessage({ type: 'sidebar.error', message });
+      this.done(webview, requestId);
+    };
+    if (isPdfNoteMessage(msg)) {
+      try {
+        await this.callbacks.pdfNoteAction?.(msg);
+        this.done(webview, requestId);
+      } catch (err) {
+        fail(errorMessage(err));
+      }
+      return;
+    }
+    // The page acts on the project it lists (the sidebar's); the sidebar on the one in front.
+    const root =
+      surface === 'threads'
+        ? (this.shownRoot ?? this.callbacks.resolveProjectRoot())
+        : this.callbacks.resolveProjectRoot();
+    if (!root) {
+      fail('Open a LaTeX workspace folder to use PalimTeX Review.');
+      return;
+    }
+    if (
+      msg.type !== 'sidebar.ready' &&
+      msg.type !== 'sidebar.refresh' &&
+      !(await this.callbacks.ensureInitialized(root))
+    ) {
+      fail(
+        'PalimTeX is not initialized. Run “PalimTeX: Initialize Current Project” to enable review actions.',
+      );
+      return;
+    }
+    const actor = this.callbacks.resolveAuthor();
+
+    try {
+      switch (msg.type) {
+        case 'sidebar.ready':
+        case 'sidebar.refresh': {
+          // A view started (again): it gets its project's drafts with the first list.
+          if (msg.type === 'sidebar.ready') this.draftsRoot.delete(surface);
+          if (surface === 'threads') {
+            await this.render(root);
+            break;
+          }
+          if (msg.type === 'sidebar.refresh' && msg.searchQuery !== undefined) {
+            this.currentSearchQuery = msg.searchQuery;
+          }
+          // Opened by a pin: that PDF's project, with its card revealed.
+          const opened = msg.type === 'sidebar.ready' ? this.pendingReveal : undefined;
+          if (opened) this.pendingReveal = undefined;
+          if (msg.type === 'sidebar.ready') {
+            this.callbacks.onProjectShown?.(opened?.projectRoot ?? root);
+          }
+          await this.render(opened?.projectRoot ?? root);
+          if (msg.type === 'sidebar.ready' && this.pendingFilter) {
+            this.showFilter(this.pendingFilter);
+            this.pendingFilter = undefined;
+          }
+          const send = msg.type === 'sidebar.ready' ? this.pendingSend : undefined;
+          if (send) {
+            this.pendingSend = undefined;
+            await this.render(send.projectRoot);
+            const open: SidebarHostToWebviewMessage = {
+              type: 'sidebar.sendPanel',
+              ...(send.frontDocument ? { frontDocument: send.frontDocument } : {}),
+            };
+            void webview.postMessage(open);
+          }
+          if (opened) {
+            const reveal: SidebarHostToWebviewMessage = {
+              type: 'sidebar.reveal',
+              ...opened.card,
+            };
+            void webview.postMessage(reveal);
+          }
+          break;
+        }
+        case 'round.start': {
+          const name =
+            msg.name ??
+            (await vscode.window.showInputBox({
+              prompt: 'Review Round name (optional)',
+              placeHolder: 'e.g. Round 2 — Camera-Ready',
+            }));
+          startRound(root, actor, { ...(name ? { name } : {}) });
+          this.done(webview, requestId);
+          await this.callbacks.onStateMutated(root);
+          break;
+        }
+        case 'round.complete': {
+          completeRound(root, actor, { roundId: msg.roundId });
+          await this.callbacks.onStateMutated(root);
+          break;
+        }
+        case 'verify.run': {
+          const report = timeStep('verify', () => verifyProject(root, { shadowCompile: false }));
+          this.verifyReports.set(root, report);
+          await this.render(root);
+          void vscode.window.showInformationMessage(
+            `PalimTeX Verify: ${report.summary.errors} error(s), ${report.summary.warnings} warning(s) across ${report.summary.filesChecked} file(s).`,
+          );
+          break;
+        }
+        case 'pdf.open':
+          await this.callbacks.openPdfView(root);
+          break;
+        case 'pdf.importAnnotations':
+          await this.callbacks.importPdfAnnotations(root);
+          break;
+        case 'comment.reply':
+          replyComment(root, actor, msg.commentId, msg.body);
+          await this.callbacks.onStateMutated(root);
+          break;
+        case 'comment.edit':
+          editComment(root, actor, msg.commentId, msg.body);
+          await this.callbacks.onStateMutated(root);
+          break;
+        case 'comment.promote':
+          promoteHighlightToComment(root, actor, msg.commentId, msg.body);
+          await this.callbacks.onStateMutated(root);
+          break;
+        case 'bulk':
+          if (msg.action === 'acceptSuggestions') await saveFilesOfSuggestions(root, msg.ids);
+          await runBulkReview(root, actor, msg, confirmBulkReview);
+          await this.callbacks.onStateMutated(root, {
+            resyncDocs: msg.action === 'acceptSuggestions',
+          });
+          break;
+        case 'comment.resolve':
+          resolveComment(root, actor, msg.commentId);
+          this.done(webview, requestId);
+          await this.callbacks.onStateMutated(root);
+          break;
+        case 'comment.reopen':
+          reopenComment(root, actor, msg.commentId);
+          await this.callbacks.onStateMutated(root);
+          break;
+        case 'comment.supersede': {
+          const state = readCurrentState(root);
+          const oldComment = state.comments.get(msg.commentId);
+          if (!oldComment) break;
+          const newBody =
+            msg.body ??
+            (await vscode.window.showInputBox({
+              prompt: `New editorial instruction superseding ${msg.commentId}`,
+              value: oldComment.body,
+            }));
+          if (!newBody || !newBody.trim()) break;
+          const { relPath, from, to } = anchorSpan(oldComment.anchor);
+          createComment(root, actor, {
+            body: newBody.trim(),
+            supersedesCommentIds: [msg.commentId],
+            anchor:
+              relPath && from !== undefined && to !== undefined
+                ? { relPath, from, to }
+                : {
+                    kind: 'pdf_only',
+                    pdf: oldComment.anchor.historical.pdf ?? {
+                      page: 1,
+                      rects: [{ x: 72, y: 72, w: 40, h: 16 }],
+                    },
+                  },
+          });
+          await this.callbacks.onStateMutated(root);
+          break;
+        }
+        case 'comment.delete':
+          deleteComment(root, actor, msg.commentId);
+          this.done(webview, requestId);
+          await this.callbacks.onStateMutated(root);
+          break;
+        case 'comment.makeTodo':
+          makeTodo(root, actor, msg.commentId, { todoType: msg.todoType });
+          await this.callbacks.onStateMutated(root);
+          break;
+        case 'comment.chooseAnchor': {
+          // Anchored on the passage chosen, if it is still where it was listed (KF D27).
+          const files = projectFiles(root);
+          await files.revalidate();
+          try {
+            await files.runText((readText) =>
+              chooseCommentAnchorCandidate(
+                root,
+                actor,
+                msg.commentId,
+                {
+                  candidate: msg.candidate,
+                  expected: { relPath: msg.relPath, from: msg.from },
+                },
+                { readText },
+              ),
+            );
+          } catch (error) {
+            this.refresh(root); // The list as the text is now, to choose again.
+            throw error;
+          }
+          this.done(webview, requestId);
+          await this.callbacks.onStateMutated(root);
+          break;
+        }
+        case 'comment.locate':
+          await this.callbacks.locateComment(root, msg.commentId);
+          break;
+        case 'revision.accept':
+          await acceptRevisionsFromView(root, actor, msg.revisionIds, msg.reason);
+          await this.callbacks.onStateMutated(root, { resyncDocs: true });
+          break;
+        case 'revision.reject':
+          rejectRevision(root, actor, msg.revisionId, msg.reason);
+          await this.callbacks.onStateMutated(root);
+          break;
+        case 'revision.close':
+          // Already in the file (KF D25): recorded as closed, no file changes.
+          closeAppliedRevision(root, actor, msg.revisionId);
+          await this.callbacks.onStateMutated(root);
+          break;
+        case 'revision.amend': {
+          const [op, ...more] =
+            readCurrentState(root).revisions.get(msg.revisionId)?.sourceOps ?? [];
+          if (!op || more.length > 0) {
+            throw new Error(
+              `${msg.revisionId} cannot be edited here: it does not make exactly one change.`,
+            );
+          }
+          amendPendingRevision(root, actor, msg.revisionId, {
+            sourceOps: [{ ...op, replacement: msg.replacement }],
+            ...(msg.explanation !== undefined ? { explanation: msg.explanation } : {}),
+            reason: 'Amended pending proposal in the review sidebar',
+          });
+          await this.callbacks.onStateMutated(root);
+          break;
+        }
+        case 'batch.accept':
+          await acceptBatchFromView(root, actor, msg.batchId, msg.reason);
+          await this.callbacks.onStateMutated(root, { resyncDocs: true });
+          break;
+        case 'reveal.doc':
+          await this.callbacks.revealInDocumentView(
+            root,
+            msg.relPath,
+            msg.from,
+            msg.to,
+            msg.commentId,
+            msg.revisionId,
+          );
+          break;
+        case 'reveal.pdf':
+          await this.callbacks.revealInPdfView(
+            root,
+            msg.relPath,
+            msg.offset,
+            msg.commentId,
+            msg.revisionId,
+          );
+          break;
+        case 'jump.source':
+          await this.callbacks.jumpToSourceOffset(
+            root,
+            path.normalize(msg.relPath),
+            msg.offset ?? 0,
+          );
+          break;
+        case 'history.search':
+          this.currentSearchQuery = msg.query;
+          await this.render(root);
+          break;
+        case 'agent.openSend': {
+          await this.render(root);
+          const frontDocument = this.callbacks.documentInFront?.(root);
+          const open: SidebarHostToWebviewMessage = {
+            type: 'sidebar.sendPanel',
+            ...(frontDocument ? { frontDocument } : {}),
+          };
+          void webview.postMessage(open);
+          break;
+        }
+        case 'agent.send': {
+          // Recorded first (the event log is the agent's queue), then the agent is started.
+          const request = requestAgent(root, actor, {
+            items: msg.items,
+            ...(msg.note ? { note: msg.note } : {}),
+            ...(msg.document ? { document: msg.document } : {}),
+          });
+          this.done(webview, requestId);
+          await this.callbacks.onStateMutated(root);
+          await launchAgentForRequest(root, request.requestId, request.items.length);
+          break;
+        }
+        case 'threads.open':
+          await this.openThreadsPage(root);
+          break;
+      }
+    } catch (err) {
+      fail(errorMessage(err));
+    }
   }
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
@@ -266,277 +664,9 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     };
 
     const msgDisp = webviewView.webview.onDidReceiveMessage((msg: SidebarWebviewToHostMessage) =>
-      timeHandler(`sidebar ${msg.type}`, async () => {
-        // Dictation and a reader-mode PDF's notes (they live in that PDF) need no project setup.
-        if (msg.type === 'dictate') {
-          await startDictation();
-          return;
-        }
-        if (msg.type === 'sidebar.draftsChanged') {
-          this.commentDrafts.set(`sidebar:${msg.projectRoot}`, msg.drafts);
-          return;
-        }
-        const requestId = 'requestId' in msg ? msg.requestId : undefined;
-        if (!this.handled.first(requestId)) {
-          // The same click again (sent while the host was busy): it was done once.
-          this.done(webviewView.webview, requestId);
-          return;
-        }
-        const fail = (message: string) => {
-          void webviewView.webview.postMessage({ type: 'sidebar.error', message });
-          this.done(webviewView.webview, requestId);
-        };
-        if (isPdfNoteMessage(msg)) {
-          try {
-            await this.callbacks.pdfNoteAction?.(msg);
-            this.done(webviewView.webview, requestId);
-          } catch (err) {
-            fail(errorMessage(err));
-          }
-          return;
-        }
-        const root = this.callbacks.resolveProjectRoot();
-        if (!root) {
-          fail('Open a LaTeX workspace folder to use PalimTeX Review.');
-          return;
-        }
-        if (
-          msg.type !== 'sidebar.ready' &&
-          msg.type !== 'sidebar.refresh' &&
-          !(await this.callbacks.ensureInitialized(root))
-        ) {
-          fail(
-            'PalimTeX is not initialized. Run “PalimTeX: Initialize Current Project” to enable review actions.',
-          );
-          return;
-        }
-        const actor = this.callbacks.resolveAuthor();
-
-        try {
-          switch (msg.type) {
-            case 'sidebar.ready':
-            case 'sidebar.refresh': {
-              // A view started (again): it gets its project's drafts with the first list.
-              if (msg.type === 'sidebar.ready') this.draftsRoot = undefined;
-              if (msg.type === 'sidebar.refresh' && msg.searchQuery !== undefined) {
-                this.currentSearchQuery = msg.searchQuery;
-              }
-              // Opened by a pin: that PDF's project, with its card revealed.
-              const opened = msg.type === 'sidebar.ready' ? this.pendingReveal : undefined;
-              if (opened) this.pendingReveal = undefined;
-              if (msg.type === 'sidebar.ready') {
-                this.callbacks.onProjectShown?.(opened?.projectRoot ?? root);
-              }
-              await this.render(opened?.projectRoot ?? root);
-              if (msg.type === 'sidebar.ready' && this.pendingFilter) {
-                this.showFilter(this.pendingFilter);
-                this.pendingFilter = undefined;
-              }
-              if (opened) {
-                const reveal: SidebarHostToWebviewMessage = {
-                  type: 'sidebar.reveal',
-                  ...opened.card,
-                };
-                void webviewView.webview.postMessage(reveal);
-              }
-              break;
-            }
-            case 'round.start': {
-              const name =
-                msg.name ??
-                (await vscode.window.showInputBox({
-                  prompt: 'Review Round name (optional)',
-                  placeHolder: 'e.g. Round 2 — Camera-Ready',
-                }));
-              startRound(root, actor, { ...(name ? { name } : {}) });
-              this.done(webviewView.webview, requestId);
-              await this.callbacks.onStateMutated(root);
-              break;
-            }
-            case 'round.complete': {
-              completeRound(root, actor, { roundId: msg.roundId });
-              await this.callbacks.onStateMutated(root);
-              break;
-            }
-            case 'verify.run': {
-              const report = timeStep('verify', () =>
-                verifyProject(root, { shadowCompile: false }),
-              );
-              this.verifyReports.set(root, report);
-              await this.render(root);
-              void vscode.window.showInformationMessage(
-                `PalimTeX Verify: ${report.summary.errors} error(s), ${report.summary.warnings} warning(s) across ${report.summary.filesChecked} file(s).`,
-              );
-              break;
-            }
-            case 'pdf.open':
-              await this.callbacks.openPdfView(root);
-              break;
-            case 'pdf.importAnnotations':
-              await this.callbacks.importPdfAnnotations(root);
-              break;
-            case 'comment.reply':
-              replyComment(root, actor, msg.commentId, msg.body);
-              await this.callbacks.onStateMutated(root);
-              break;
-            case 'comment.edit':
-              editComment(root, actor, msg.commentId, msg.body);
-              await this.callbacks.onStateMutated(root);
-              break;
-            case 'comment.promote':
-              promoteHighlightToComment(root, actor, msg.commentId, msg.body);
-              await this.callbacks.onStateMutated(root);
-              break;
-            case 'bulk':
-              if (msg.action === 'acceptSuggestions') await saveFilesOfSuggestions(root, msg.ids);
-              await runBulkReview(root, actor, msg, confirmBulkReview);
-              await this.callbacks.onStateMutated(root, {
-                resyncDocs: msg.action === 'acceptSuggestions',
-              });
-              break;
-            case 'comment.resolve':
-              resolveComment(root, actor, msg.commentId);
-              this.done(webviewView.webview, requestId);
-              await this.callbacks.onStateMutated(root);
-              break;
-            case 'comment.reopen':
-              reopenComment(root, actor, msg.commentId);
-              await this.callbacks.onStateMutated(root);
-              break;
-            case 'comment.supersede': {
-              const state = readCurrentState(root);
-              const oldComment = state.comments.get(msg.commentId);
-              if (!oldComment) break;
-              const newBody =
-                msg.body ??
-                (await vscode.window.showInputBox({
-                  prompt: `New editorial instruction superseding ${msg.commentId}`,
-                  value: oldComment.body,
-                }));
-              if (!newBody || !newBody.trim()) break;
-              const { relPath, from, to } = anchorSpan(oldComment.anchor);
-              createComment(root, actor, {
-                body: newBody.trim(),
-                supersedesCommentIds: [msg.commentId],
-                anchor:
-                  relPath && from !== undefined && to !== undefined
-                    ? { relPath, from, to }
-                    : {
-                        kind: 'pdf_only',
-                        pdf: oldComment.anchor.historical.pdf ?? {
-                          page: 1,
-                          rects: [{ x: 72, y: 72, w: 40, h: 16 }],
-                        },
-                      },
-              });
-              await this.callbacks.onStateMutated(root);
-              break;
-            }
-            case 'comment.delete':
-              deleteComment(root, actor, msg.commentId);
-              this.done(webviewView.webview, requestId);
-              await this.callbacks.onStateMutated(root);
-              break;
-            case 'comment.makeTodo':
-              makeTodo(root, actor, msg.commentId, { todoType: msg.todoType });
-              await this.callbacks.onStateMutated(root);
-              break;
-            case 'comment.chooseAnchor': {
-              // Anchored on the passage chosen, if it is still where it was listed (KF D27).
-              const files = projectFiles(root);
-              await files.revalidate();
-              try {
-                await files.runText((readText) =>
-                  chooseCommentAnchorCandidate(
-                    root,
-                    actor,
-                    msg.commentId,
-                    {
-                      candidate: msg.candidate,
-                      expected: { relPath: msg.relPath, from: msg.from },
-                    },
-                    { readText },
-                  ),
-                );
-              } catch (error) {
-                this.refresh(root); // The list as the text is now, to choose again.
-                throw error;
-              }
-              this.done(webviewView.webview, requestId);
-              await this.callbacks.onStateMutated(root);
-              break;
-            }
-            case 'comment.locate':
-              await this.callbacks.locateComment(root, msg.commentId);
-              break;
-            case 'revision.accept':
-              await acceptRevisionsFromView(root, actor, msg.revisionIds, msg.reason);
-              await this.callbacks.onStateMutated(root, { resyncDocs: true });
-              break;
-            case 'revision.reject':
-              rejectRevision(root, actor, msg.revisionId, msg.reason);
-              await this.callbacks.onStateMutated(root);
-              break;
-            case 'revision.close':
-              // Already in the file (KF D25): recorded as closed, no file changes.
-              closeAppliedRevision(root, actor, msg.revisionId);
-              await this.callbacks.onStateMutated(root);
-              break;
-            case 'revision.amend': {
-              const [op, ...more] =
-                readCurrentState(root).revisions.get(msg.revisionId)?.sourceOps ?? [];
-              if (!op || more.length > 0) {
-                throw new Error(
-                  `${msg.revisionId} cannot be edited here: it does not make exactly one change.`,
-                );
-              }
-              amendPendingRevision(root, actor, msg.revisionId, {
-                sourceOps: [{ ...op, replacement: msg.replacement }],
-                ...(msg.explanation !== undefined ? { explanation: msg.explanation } : {}),
-                reason: 'Amended pending proposal in the review sidebar',
-              });
-              await this.callbacks.onStateMutated(root);
-              break;
-            }
-            case 'batch.accept':
-              await acceptBatchFromView(root, actor, msg.batchId, msg.reason);
-              await this.callbacks.onStateMutated(root, { resyncDocs: true });
-              break;
-            case 'reveal.doc':
-              await this.callbacks.revealInDocumentView(
-                root,
-                msg.relPath,
-                msg.from,
-                msg.to,
-                msg.commentId,
-                msg.revisionId,
-              );
-              break;
-            case 'reveal.pdf':
-              await this.callbacks.revealInPdfView(
-                root,
-                msg.relPath,
-                msg.offset,
-                msg.commentId,
-                msg.revisionId,
-              );
-              break;
-            case 'jump.source':
-              await this.callbacks.jumpToSourceOffset(
-                root,
-                path.normalize(msg.relPath),
-                msg.offset ?? 0,
-              );
-              break;
-            case 'history.search':
-              this.currentSearchQuery = msg.query;
-              await this.render(root);
-              break;
-          }
-        } catch (err) {
-          fail(errorMessage(err));
-        }
-      }),
+      timeHandler(`sidebar ${msg.type}`, () =>
+        this.handleMessage(webviewView.webview, msg, 'sidebar'),
+      ),
     );
 
     webviewView.onDidDispose(() => {

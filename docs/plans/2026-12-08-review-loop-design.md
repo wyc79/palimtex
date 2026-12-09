@@ -82,3 +82,12 @@ This settles problem a. "Agree with the two proposed changes" is now a reply on 
 - Extension, with the fake host: the thread on cards, Resolve after accept, Send to Agent's list (untick, note, send, marks), the launch settings (terminal, clipboard, none), the Review Threads page and its filters.
 - Browser scenarios for the sidebar thread and the threads page. Real VS Code: Send to Agent opens the terminal with the prompt; the person's reply then the agent's answer show in the thread.
 - Known failures: D31 (the hand-off recorded on its thread) and D35 (Resolve on the accepted entry), with variants.
+
+## As built
+
+Built as designed, with these choices made while building (recorded as Q77–Q80 in [status](../status.md)):
+
+- **Send to Agent… on PDF View and Document View** is a button on VS Code's title bar of those editors (and of the Render PDF panel), not inside their webviews' own toolbars. It runs the same command as the palette and the sidebar's title bar. The sidebar's toolbar also has **Send to Agent…** and **Threads**.
+- **Resolve on the accepted entry** is not offered while a newer suggestion on the same comment is still pending (core keeps such a comment addressed), and an entry closed as already in the text (D25) offers it too (Q78).
+- **The agent terminal** is reused only while it is open; a closed one is replaced. PalimTeX cannot tell whether the agent in an open terminal has exited, in which case the prompt is typed into its shell (Q79).
+- **Review Threads** shows the project the sidebar shows. Files are listed in the order their document reads them (core's `buildTexGraph`), worked out only while the page is open (Q80). Its filters also include the document.

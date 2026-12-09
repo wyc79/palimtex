@@ -6,7 +6,7 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { EventActor } from '@palimtex/core';
-import { PalimtexSidebarProvider } from '../../src/sidebar-provider.js';
+import { PalimtexSidebarProvider, type SidebarHostCallbacks } from '../../src/sidebar-provider.js';
 import type {
   SidebarHostToWebviewMessage,
   SidebarWebviewToHostMessage,
@@ -15,9 +15,17 @@ import type {
 export interface RecordingSidebar {
   posted: SidebarHostToWebviewMessage[];
   send(msg: SidebarWebviewToHostMessage): Promise<void>;
+  provider: PalimtexSidebarProvider;
+  /** How many times the host showed the sidebar (`show`). */
+  shows: () => number;
 }
 
-export function openSidebar(projectRoot: string, author: EventActor): RecordingSidebar {
+/** `callbacks`: host callbacks to use instead of the do-nothing ones (`documentInFront`, …). */
+export function openSidebar(
+  projectRoot: string,
+  author: EventActor,
+  callbacks: Partial<SidebarHostCallbacks> = {},
+): RecordingSidebar {
   const provider = new PalimtexSidebarProvider(
     { extensionUri: vscode.Uri.file(path.join(projectRoot, 'ext')) } as vscode.ExtensionContext,
     {
@@ -31,8 +39,10 @@ export function openSidebar(projectRoot: string, author: EventActor): RecordingS
       revealInPdfView: async () => undefined,
       jumpToSourceOffset: async () => undefined,
       locateComment: async () => undefined,
+      ...callbacks,
     },
   );
+  let shows = 0;
   const posted: SidebarHostToWebviewMessage[] = [];
   let handler: ((msg: SidebarWebviewToHostMessage) => Promise<void>) | undefined;
   provider.resolveWebviewView({
@@ -51,6 +61,9 @@ export function openSidebar(projectRoot: string, author: EventActor): RecordingS
       },
     },
     onDidDispose: () => ({ dispose() {} }),
+    show: () => {
+      shows += 1;
+    },
   } as unknown as vscode.WebviewView);
-  return { posted, send: async (msg) => handler?.(msg) };
+  return { posted, send: async (msg) => handler?.(msg), provider, shows: () => shows };
 }
