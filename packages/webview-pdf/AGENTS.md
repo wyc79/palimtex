@@ -34,7 +34,7 @@ Does not own the lists of comments, to-dos and suggestions (the review sidebar, 
 - `test/build-failure.test.ts`: a failed build's first error and banner (D17)
 - `test/change-marks.test.ts`: a change mark's card and hover preview (D22)
 - `test/drafts.test.ts`: a draft's place: kept from a selection, matched when selected again, read back, found again in a new build (D21)
-- `test/version-history.test.ts`: version history grouping and banners, daily text versions, rebuilt versions, checkpoints, Redline against an earlier version, Make Original… (only on a document's Proposed PDF; disabled out of date, empty or gone)
+- `test/version-history.test.ts`: version history grouping and banners, daily text versions, rebuilt versions, checkpoints, Redline against an earlier version, Make Original… (only on a document's Proposed PDF, also without History when the host sends its status, D36; disabled out of date, empty or gone)
 
 ## Depends on / used by
 
@@ -54,5 +54,5 @@ Browser behaviour: `npm run build && npm run test:webview -- pdf` (needs Chrome)
 - Rects are top-left PDF points; convert to screen pixels only with the selection helpers at the current scale, so boxes survive zoom.
 - Keep logic pure in the small modules so it can be unit-tested; the browser entry only wires DOM and messages.
 - A comment keeps its selected text (a point keeps nearby text), not just coordinates (P13).
-- Known failures #2, #4, #5, #6, #10 to #14, P4, P12, D2, D5, D10, D11, D17, D20, D21 and D22 are replayed in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.
+- Known failures #2, #4, #5, #6, #10 to #14, P4, P12, D2, D5, D10, D11, D17, D20, D21, D22 and D36 are replayed in scripts/webview-scenarios; keep them passing and add invented-content variants for new reports.
 - No lists beside the pages (D5): comments, to-dos and suggestions are listed in the review sidebar; a pin points to its card there.

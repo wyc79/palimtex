@@ -46,6 +46,7 @@ import {
   type PdfHostToWebviewMessage,
   type PdfOverlayPin,
   describeBuildFailure,
+  describeMakeOriginal,
   localTimeLabel,
 } from '@palimtex/webview-pdf';
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
@@ -3616,4 +3617,105 @@ describe('KF-D35 "After a linked revision is accepted, its comment stays address
       ['REV-002', true],
     ]);
   });
+});
+
+describe('KF-D36 "why don\'t I see a button? I don\'t see like make it new original" (PDF View opened from the Explorer, on Proposed)', () => {
+  type Panel = (typeof vscodeState.panels)[number];
+  const INTRO = 'src/sections/introduction.tex';
+  const ACCEPT = 'Accept and make Original';
+  const button = (panel: Panel) => describeMakeOriginal(panel.last('pdf.versionState'));
+
+  /**
+   * The person's setup: the main document's PDF with its SyncTeX beside it, as LaTeX Workshop
+   * leaves them (real latexmk), one suggestion pending, and that PDF opened from the Explorer in
+   * PDF View. Clicking Proposed there builds the Proposed PDF for real.
+   */
+  async function explorerPdfOnProposed() {
+    const dir = project();
+    const original = await renderPdfAsync(dir, {
+      mode: 'canonical',
+      compileRoot: path.join(dir, 'src'),
+      rootTex: 'article.tex',
+    });
+    expect(original.ok, original.logTail).toBe(true);
+    const pdf = path.join(dir, 'src', 'article.pdf');
+    fs.copyFileSync(original.pdfPath!, pdf);
+    fs.copyFileSync(original.synctexPath!, path.join(dir, 'src', 'article.synctex.gz'));
+    const revisionId = suggest(dir, INTRO, 'three station layouts', 'four station layouts');
+    const m = manager(dir, renderPdfAsync);
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const opened = (
+      vscode.window as unknown as {
+        createWebviewPanel: (...args: unknown[]) => vscode.WebviewPanel;
+      }
+    ).createWebviewPanel('palimtex.pdfView', 'article.pdf', {}, {});
+    await m.resolveCustomEditor(m.openCustomDocument(vscode.Uri.file(pdf)), opened);
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    // On the Original: no History there, and no Make Original… (guard).
+    expect(panel.last('pdf.versionState').enabled).toBe(false);
+    expect(button(panel).shown).toBe(false);
+    await panel.send({ type: 'pdf.switchMode', mode: 'proposed' });
+    expect(panel.last('pdf.load').mode).toBe('proposed');
+    const proposedId = panel.last('pdf.versionState').displayedBuildId!;
+    expect(readCurrentState(dir).pdfBuilds.get(proposedId)?.buildType).toBe('proposed');
+    return { dir, m, panel, revisionId, proposedId };
+  }
+
+  it('original: Make Original… is offered there; it asks, accepts, and that PDF becomes the Original', async () => {
+    const { dir, panel, revisionId, proposedId } = await explorerPdfOnProposed();
+    expect(panel.last('pdf.versionState')).toMatchObject({
+      enabled: false,
+      mode: 'proposed',
+      status: { buildId: proposedId, matchesCurrentSource: true, suggestions: 1 },
+    });
+    expect(button(panel)).toMatchObject({ shown: true, enabled: true, buildId: proposedId });
+
+    vscodeState.warningAnswers.push(ACCEPT);
+    await panel.send({ type: 'pdf.makeOriginal', buildId: proposedId });
+    expect(vscodeState.warnings).toEqual([
+      'Accept the 1 suggestion in this Proposed PDF of src/article.tex?',
+    ]);
+    const state = readCurrentState(dir);
+    expect(state.revisions.get(revisionId)?.status).toBe('accepted');
+    expect(fs.readFileSync(path.join(dir, INTRO), 'utf8')).toContain('four station layouts');
+    const made = [...state.pdfBuilds.values()].find(
+      (build) => build.fromProposed?.buildId === proposedId,
+    )!;
+    expect(made.buildType).toBe('canonical');
+    expect(made.pdfSha256).toBe(state.pdfBuilds.get(proposedId)!.pdfSha256);
+    expect(panel.last('pdf.load').mode).toBe('canonical');
+    expect(button(panel).shown).toBe(false);
+    expect(vscodeState.errors).toEqual([]);
+  }, 60000);
+
+  it('v1: a suggestion made elsewhere turns it off, saying to recompile first; deciding it turns it on again', async () => {
+    const { dir, m, panel, revisionId, proposedId } = await explorerPdfOnProposed();
+    const update = tailEvents(dir, m);
+    await update();
+    const later = suggest(dir, 'src/sections/findings.tex', 'shortened', 'cut');
+    await update();
+    expect(button(panel)).toMatchObject({ shown: true, enabled: false });
+    expect(button(panel).title).toContain('recompile it first');
+    // A click from before (the webview had not heard yet) is refused before asking.
+    await panel.send({ type: 'pdf.makeOriginal', buildId: proposedId });
+    expect(vscodeState.warnings).toEqual([]);
+    expect(vscodeState.errors.at(-1)).toContain('recompile the Proposed PDF first');
+    rejectRevision(dir, HUMAN, later);
+    await update();
+    expect(button(panel)).toMatchObject({ shown: true, enabled: true });
+    expect(readCurrentState(dir).revisions.get(revisionId)?.status).toBe('pending');
+  }, 60000);
+
+  it('v2: the palette command acts on that PDF View in front (guard)', async () => {
+    const { dir, m, panel, revisionId } = await explorerPdfOnProposed();
+    panel.setActive(true);
+    vscodeState.warningAnswers.push(undefined);
+    expect(await m.makeOriginalInFront(dir)).toBe(true);
+    expect(vscodeState.warnings).toEqual([
+      'Accept the 1 suggestion in this Proposed PDF of src/article.tex?',
+    ]);
+    expect(readCurrentState(dir).revisions.get(revisionId)?.status).toBe('pending');
+    expect(button(panel)).toMatchObject({ shown: true, enabled: true });
+  }, 60000);
 });
