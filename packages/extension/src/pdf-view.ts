@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
@@ -76,6 +77,8 @@ import {
   type SynctexEditMatch,
   latestCopyOf,
   pdfBuildStreamKey,
+  recordUntrackedPdfOpened,
+  type UntrackedPdfSeen,
   activeProposalRevisions,
   findRootTexForFile,
   checkMakeOriginal,
@@ -382,6 +385,26 @@ async function hashFileWithoutBlocking(file: string): Promise<string | undefined
 function isInsideDir(dir: string, candidate: string): boolean {
   const rel = path.relative(path.resolve(dir), path.resolve(candidate));
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/** A path for people: inside the workspace folder relative to it, inside home with `~`. */
+function shownPath(file: string, wsRoot: string | undefined): string {
+  if (wsRoot && isInsideDir(wsRoot, file)) return toPosix(path.relative(wsRoot, file));
+  const home = os.homedir();
+  return isInsideDir(home, file) ? `~/${toPosix(path.relative(home, file))}` : file;
+}
+
+/** What PDF View says about a PDF PalimTeX saw before somewhere else (KF D48). */
+function seenBeforeNotice(
+  seen: UntrackedPdfSeen | undefined,
+  wsRoot: string | undefined,
+): string | undefined {
+  if (!seen?.from) return undefined;
+  const where = shownPath(seen.from, wsRoot);
+  if (seen.seen === 'moved') {
+    return `PalimTeX saw this PDF before at ${where}: it was moved or renamed since. Its record and earlier versions moved with it.`;
+  }
+  return `A copy of ${where}, which PalimTeX saw before. This copy keeps a record of its own.`;
 }
 
 /**
@@ -698,6 +721,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       availableModes: ['canonical'] as PdfMode[],
       readerMode: true,
       ...(entry.pdfBuildHash ? { pdfBuildHash: entry.pdfBuildHash } : {}),
+      ...(entry.nonFatalError ? { nonFatalError: entry.nonFatalError } : {}),
     };
     if (type === 'pdf.stateUpdate') return { type, ...common };
     const pdfUri = entry.pdfPath
@@ -3004,6 +3028,24 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         path.join(found!, 'rendered_pdfs'),
       ].some((dir) => isInsideDir(dir, pdfPath));
     const readerMode = !synctexCand && !knownBuild && !inPalimtexOutput;
+    // Outside any project, its record on this computer: made the first time, and following the
+    // PDF when it is moved or renamed (KF D48). Never in the way of opening it.
+    let seenBefore: string | undefined;
+    if (readerMode && !initialized) {
+      try {
+        seenBefore = seenBeforeNotice(
+          recordUntrackedPdfOpened(pdfPath, {
+            ...(pdfBuildHash ? { sha256: pdfBuildHash } : {}),
+            ...(wsRoot ? { workspaceRoot: wsRoot } : {}),
+          }),
+          wsRoot,
+        );
+      } catch (error) {
+        palimtexOutputChannel().appendLine(
+          `PalimTeX could not record ${pdfPath} on this computer: ${errorMessage(error)}`,
+        );
+      }
+    }
     // A document's latest Original or Proposed copy shows that document's new builds of that
     // kind as they come (KF D18, D46).
     const latestCopy = initialized && !readerMode ? latestCopyOf(found!, pdfPath) : undefined;
@@ -3035,6 +3077,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       standaloneExternal: !synctexCand,
       ...(followDocument ? { followDocument } : {}),
       ...(readerMode ? { readerMode: true, readerRoot: wsRoot ?? path.dirname(pdfPath) } : {}),
+      ...(seenBefore ? { nonFatalError: seenBefore } : {}),
     };
     if (followDocument) this.openOnLatestBuild(entry, followDocument);
     this.customPanels.add(entry);

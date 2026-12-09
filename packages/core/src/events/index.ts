@@ -316,9 +316,21 @@ function tryBreakStaleLock(lockPath: string, staleMs: number): boolean {
  * Execute `fn` while holding `palimtex/state/events.lock`.
  */
 export function withEventLock<T>(root: string, fn: () => T, opts: LockOptions = {}): T {
+  return withLockFile(lockFilePath(root, opts.lockName), fn, { ...opts, label: 'event log lock' });
+}
+
+/**
+ * Execute `fn` while holding the lock file `lockPath` (created with its folder): one process at
+ * a time, a lock left by a process that is gone (or older than `staleMs`) broken. The event log's
+ * lock, and the records of PDFs PalimTeX does not track on this computer.
+ */
+export function withLockFile<T>(
+  lockPath: string,
+  fn: () => T,
+  opts: { timeoutMs?: number; staleMs?: number; label?: string } = {},
+): T {
   const timeoutMs = opts.timeoutMs ?? 3000;
   const staleMs = opts.staleMs ?? 30_000;
-  const lockPath = lockFilePath(root, opts.lockName);
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
 
   const deadline = Date.now() + timeoutMs;
@@ -348,7 +360,7 @@ export function withEventLock<T>(root: string, fn: () => T, opts: LockOptions = 
       }
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
-        throw new LockError(`Timed out waiting for event log lock: ${lockPath}`);
+        throw new LockError(`Timed out waiting for ${opts.label ?? 'lock'}: ${lockPath}`);
       }
       const waitMs = Math.min(backoffMs, remaining);
       sleepSync(waitMs);

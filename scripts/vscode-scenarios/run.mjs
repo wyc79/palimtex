@@ -306,6 +306,8 @@ async function main() {
       PALIMTEX_SCENARIO_EXTENSION: extensionDir,
       PALIMTEX_SCENARIO_DEVTOOLS_PORT: String(run.devtoolsPort),
       PALIMTEX_SCENARIO_USER_DATA: run.userDataDir,
+      // PalimTeX's records of PDFs it does not track: this run's own, never the person's.
+      PALIMTEX_MACHINE_DIR: path.join(tempRoot, 'machine'),
     },
     log,
   );

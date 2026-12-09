@@ -125,6 +125,8 @@ The project's config keeps the answer (`layout.tidy`: `ask`, the default, `auto`
 - Saving notes still writes into the file in place; the version from before goes to the machine-level folder instead of `.palimtex-pdf-backups/` in the person's folder.
 - PDFs inside a PalimTeX project are never recorded there: their records stay in the project.
 
+**As built (Track 4):** as designed, with these choices. A record keeps the last 10 earlier versions, each stored once by its contents; before, one backup was kept and replaced. A copy needs the same contents as a recorded PDF that is still where it was. A matching file identifier alone counts only for a move, since some programs give every PDF they write the same identifier. A `.palimtex-pdf-backups/` folder an older version left beside a PDF outside any project joins that PDF's record the next time it is opened or saved; the folder goes once empty. One inside a project is moved by Tidy Project Folders into `palimtex/state/pdf-backups/`, not to this computer's folder, because a project's PDFs keep their records in the project; this differs from the Track 2 plan. `palimtex pdf notes` records the PDF as PDF View does and reports `machineRecord`. Tests and the real VS Code runner each use a folder of their own (`PALIMTEX_MACHINE_DIR`), never the person's. Details in [known failures](../known-failures.md) D47, D48 and status Q87.
+
 ## Tests
 
 Each track: the reported failures replayed with variants in the known-failures suites (CLI on two-doc-paper, the extension host, the browser, real VS Code), every new test seen failing on the old code first, and the full runs (`npm run check`, `test:webview`, `test:vscode`, the built CLI over every fixture compared with main) before merging.

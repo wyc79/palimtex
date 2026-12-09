@@ -26,6 +26,7 @@ import {
   getPdfBuildStatus,
   initProject,
   listNativePdfNotes,
+  MACHINE_DIR_ENV,
   makeOp,
   proposeRevisions,
   publishPdfBuild,
@@ -41,6 +42,8 @@ import {
   setProjectRoots,
   sha256,
   transact,
+  untrackedPdfRecordOf,
+  untrackedPdfVersionPath,
   verifyProject,
 } from '@palimtex/core';
 import {
@@ -4221,5 +4224,117 @@ describe('KF-D46 "when agent reports back, it should automatically go to the pro
       mode: 'canonical',
       pdfBuildHash: original.pdfSha256,
     });
+  });
+});
+
+describe('KF-D47, D48 "If a PDF is not tracked in palimtex, then its versions are in machine location … compare it to previous record in case the file was just moved"', () => {
+  let machine: string;
+  let before: string | undefined;
+  beforeEach(() => {
+    before = process.env[MACHINE_DIR_ENV];
+    machine = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-machine-'));
+    tempDirs.push(machine);
+    process.env[MACHINE_DIR_ENV] = machine;
+  });
+  afterEach(() => {
+    if (before === undefined) delete process.env[MACHINE_DIR_ENV];
+    else process.env[MACHINE_DIR_ENV] = before;
+  });
+
+  /** A folder of PDFs being read, outside any project, with one PDF as LaTeX writes it. */
+  async function readingFolder(): Promise<string> {
+    const { PDFDocument, PDFHexString, StandardFonts } = await import('pdf-lib');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-reading-'));
+    tempDirs.push(dir);
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    doc.addPage([612, 792]).drawText('A paper being read, with a claim to check.', {
+      x: 72,
+      y: 700,
+      size: 10,
+      font,
+    });
+    const id = PDFHexString.of('FACE000000000001');
+    doc.context.trailerInfo.ID = doc.context.obj([id, id]);
+    fs.writeFileSync(path.join(dir, 'reading.pdf'), await doc.save({ useObjectStreams: false }));
+    return dir;
+  }
+  const notice = (panel: Awaited<ReturnType<typeof openFromExplorer>>) =>
+    (panel.last('pdf.load') as { nonFatalError?: string } | undefined)?.nonFatalError;
+
+  it('original: renamed after it was opened, PDF View opened on it again says where PalimTeX saw it before', async () => {
+    const dir = await readingFolder();
+    const first = await openFromExplorer(dir, 'reading.pdf');
+    await first.send({ type: 'pdf.ready' });
+    expect(first.last('pdf.load')).toMatchObject({ readerMode: true });
+    expect(notice(first)).toBeUndefined();
+    const recordId = untrackedPdfRecordOf(path.join(dir, 'reading.pdf'))!.recordId;
+
+    fs.mkdirSync(path.join(dir, 'sorted'));
+    fs.renameSync(path.join(dir, 'reading.pdf'), path.join(dir, 'sorted', 'renamed.pdf'));
+    const again = await openFromExplorer(dir, 'sorted/renamed.pdf');
+    await again.send({ type: 'pdf.ready' });
+    expect(notice(again)).toBe(
+      'PalimTeX saw this PDF before at reading.pdf: it was moved or renamed since. Its record and earlier versions moved with it.',
+    );
+    expect(untrackedPdfRecordOf(path.join(dir, 'sorted', 'renamed.pdf'))!.recordId).toBe(recordId);
+  });
+
+  it('v1: a comment saved into it keeps the PDF as it was before in its record on this computer, nothing in the folder', async () => {
+    const dir = await readingFolder();
+    const pdf = path.join(dir, 'reading.pdf');
+    const original = fs.readFileSync(pdf);
+    const panel = await openFromExplorer(dir, 'reading.pdf');
+    await panel.send({ type: 'pdf.ready' });
+    await panel.send({
+      type: 'pdf.createComment',
+      page: 1,
+      rects: [{ x: 72, y: 82, w: 200, h: 12 }],
+      selectedText: 'a claim to check',
+      isRegionSelection: false,
+      body: 'Which study is this from?',
+    });
+    expect((await listNativePdfNotes(pdf)).notes.map((note) => note.contents)).toEqual([
+      'Which study is this from?',
+    ]);
+    expect(fs.readdirSync(dir)).toEqual(['reading.pdf']);
+    const record = untrackedPdfRecordOf(pdf)!;
+    expect(record.versions).toHaveLength(1);
+    expect(
+      fs.readFileSync(untrackedPdfVersionPath(record, record.versions[0]!)).equals(original),
+    ).toBe(true);
+  });
+
+  it('v2: a copy opened beside it says what it is a copy of', async () => {
+    const dir = await readingFolder();
+    await (await openFromExplorer(dir, 'reading.pdf')).send({ type: 'pdf.ready' });
+    fs.copyFileSync(path.join(dir, 'reading.pdf'), path.join(dir, 'reading copy.pdf'));
+    const copy = await openFromExplorer(dir, 'reading copy.pdf');
+    await copy.send({ type: 'pdf.ready' });
+    expect(notice(copy)).toBe(
+      'A copy of reading.pdf, which PalimTeX saw before. This copy keeps a record of its own.',
+    );
+  });
+
+  it('v3: opened again where it was, nothing is said (guard)', async () => {
+    const dir = await readingFolder();
+    await (await openFromExplorer(dir, 'reading.pdf')).send({ type: 'pdf.ready' });
+    const again = await openFromExplorer(dir, 'reading.pdf');
+    await again.send({ type: 'pdf.ready' });
+    expect(notice(again)).toBeUndefined();
+  });
+
+  it('v4: a PDF PalimTeX does not build inside a project is not recorded on this computer (guard)', async () => {
+    const dir = await readingFolder();
+    fs.writeFileSync(
+      path.join(dir, 'main.tex'),
+      '\\documentclass{article}\n\\begin{document}x\\end{document}\n',
+    );
+    initProject(dir, { rootTex: 'main.tex' });
+    const panel = await openFromExplorer(dir, 'reading.pdf');
+    await panel.send({ type: 'pdf.ready' });
+    expect(panel.last('pdf.load')).toMatchObject({ readerMode: true });
+    expect(untrackedPdfRecordOf(path.join(dir, 'reading.pdf'))).toBeUndefined();
+    expect(fs.existsSync(path.join(machine, 'pdfs'))).toBe(false);
   });
 });
