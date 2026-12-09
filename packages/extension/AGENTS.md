@@ -9,7 +9,7 @@ Owns the manifest, the build and packaging scripts, the media, and the contribut
 Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Document and PDF webviews are packages/webview-doc and packages/webview-pdf.
 
 ## What is where
-- `package.json`: manifest: activation events, custom editors, sidebar view, commands, keybindings, menus (the `palimtex.addTodo` submenu in both views' right-click menus, contributed once with one `when`: VS Code warns about a repeat, D12), settings
+- `package.json`: manifest: activation events, custom editors, sidebar view, commands, keybindings, menus (the `palimtex.addTodo` submenu in both views' right-click menus, contributed once with one `when`: VS Code warns about a repeat, D12; Send to Agent… on the views' title bars), settings
 - `tsconfig.json`: composite build of src into dist; references core, webview-doc, webview-pdf
 - `scripts/bundle.mjs`: esbuild bundles of the host (CJS, vscode external) and the doc, pdf, sidebar and settings webviews (KaTeX fonts inlined in the first three); copies the PDF.js worker; lists every shipped file in dist/bundle-manifest.json
 - `scripts/package-vsix.mjs`: stages the files named in dist/bundle-manifest.json plus the icon and runs vsce to make palimtex.vsix
@@ -18,18 +18,15 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 
 ## Contributions
 - palimtex.findInView: Find in View (Document View right-click menu)
-- palimtex.openSettings: open the Settings page (gear on the sidebar title)
+- palimtex.openSettings: open the Settings page (gear on the sidebar title, after Send to Agent… and Review Threads)
 - palimtex.openSettingsHere: PalimTeX Settings… in both views' right-click menus (not in the palette)
 - palimtex.addTodoVerify, addTodoEvidence, addTodoWrite, addTodoCustom: Add To-do ▸ Verify, Add evidence, Write more, Custom… (both views' right-click menus and the palette): the comment box with the To-do switch on
 - palimtex.showTodos: show the sidebar's To-dos filter
 - palimtex.addCheckpoint: Add Checkpoint… (palette): a name and an optional note, then every document's text, figures and PDF; palimtex.addCheckpointHere: the same in both views' right-click menus, for the view's project (not in the palette; left out for a PDF PalimTeX did not build, context key `palimtex.pdfReaderMode`)
-- palimtex.chooseRootDocuments: choose main and supplementary documents
-- palimtex.setPdfHistory: keep PDF versions or only the latest for this document
-- palimtex.connectBibliography: connect bibliography files to a document
-- palimtex.initializeProject: initialize the current project
-- palimtex.openDocumentView: open a .tex file in Document View
-- palimtex.openRawSource: jump to the raw LaTeX source
-- palimtex.renderPdf: render the PDF
+- palimtex.sendToAgent: Send to Agent… (the sidebar's, PDF View's and Document View's title bars, the palette): the sidebar's list of comments and replies no agent has had, for the whole project or the document in front, then one request and the agent started (KF D31)
+- palimtex.openReviewThreads: Review Threads (the sidebar's title bar, the palette): every comment thread of the project on one page in the editor area, with filters
+- palimtex.chooseRootDocuments, setPdfHistory, connectBibliography: choose main and supplementary documents; keep PDF versions or only the latest for this document; connect bibliography files to a document
+- palimtex.initializeProject, openDocumentView, openRawSource, renderPdf: initialize the current project; open a .tex file in Document View; jump to the raw LaTeX source; render the PDF
 - palimtex.exportSubmission: Export Submission Copy… (palette, and Export… on the Settings page): a venue profile and a document (or passed: a file of it or the project folder, and the profile's name), then the copy, its figure checks and proof in the PalimTeX output, and Open Folder
 - palimtex.redlineAgainst: Redline Against Earlier Version… (a document's current text against a stored version, past build, folder or .tex file; takes a file of the document and the earlier version as arguments)
 - palimtex.openPdfView: open PDF View
@@ -47,6 +44,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.pdfArchiveRecentBuilds (setting): recent builds kept per root and build type (default 10)
 - palimtex.pdfArchiveDailyCanonicalDays (setting): days keeping one canonical build per day, for builds from before daily text versions (default 30)
 - palimtex.pdfArchiveCleanup (setting): automatic (default) or manual archive cleanup
+- palimtex.agentLaunch, palimtex.agentCommand (settings): how Send to Agent reaches the agent: a "PalimTeX agent" terminal running the command (default `claude`) with the request's prompt (default), the prompt copied, or none (only recorded)
 - palimtex.allowShellEscape, palimtex.engine (settings): allow shell-escape flags from LaTeX Workshop recipes (default off); the engine of every build: auto (default: the document, then the recipe, decides; KF D15), pdflatex, xelatex or lualatex
 
 ## Depends on / used by

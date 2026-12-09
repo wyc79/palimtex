@@ -97,6 +97,16 @@
         "title": "PalimTeX: Show To-dos"
       },
       {
+        "command": "palimtex.sendToAgent",
+        "title": "PalimTeX: Send to Agent…",
+        "icon": "$(send)"
+      },
+      {
+        "command": "palimtex.openReviewThreads",
+        "title": "PalimTeX: Review Threads",
+        "icon": "$(comment-discussion)"
+      },
+      {
         "command": "palimtex.addCheckpoint",
         "title": "PalimTeX: Add Checkpoint…"
       },
@@ -235,9 +245,19 @@
     "menus": {
       "view/title": [
         {
+          "command": "palimtex.sendToAgent",
+          "when": "view == palimtex.reviewSidebar",
+          "group": "navigation@1"
+        },
+        {
+          "command": "palimtex.openReviewThreads",
+          "when": "view == palimtex.reviewSidebar",
+          "group": "navigation@2"
+        },
+        {
           "command": "palimtex.openSettings",
           "when": "view == palimtex.reviewSidebar",
-          "group": "navigation"
+          "group": "navigation@9"
         }
       ],
       "webview/context": [
@@ -316,6 +336,13 @@
           "command": "palimtex.addCheckpointHere",
           "when": "false"
         }
+      ],
+      "editor/title": [
+        {
+          "command": "palimtex.sendToAgent",
+          "when": "activeCustomEditorId == 'palimtex.pdfView' || activeCustomEditorId == 'palimtex.documentView' || activeWebviewPanelId == 'palimtex.pdfPanel'",
+          "group": "navigation@9"
+        }
       ]
     },
     "configuration": {
@@ -369,6 +396,26 @@
           ],
           "default": "open",
           "description": "When an agent's suggestions land (seen in the project's history, e.g. from the palimtex CLI), show them in PDF View: the Proposed PDF with each change marked (its comment and Accept/Reject on the mark). Uses a Proposed PDF the agent already built when it matches; your own Suggesting edits never start a build."
+        },
+        "palimtex.agentLaunch": {
+          "type": "string",
+          "enum": [
+            "terminal",
+            "clipboard",
+            "none"
+          ],
+          "enumDescriptions": [
+            "Open a terminal named \"PalimTeX agent\" in the project folder and run the agent command with a prompt naming the request; an agent terminal already open gets the prompt typed into it.",
+            "Copy the prompt naming the request, to paste into an agent running elsewhere.",
+            "Only record the request; an agent finds it with \"palimtex requests list --open\"."
+          ],
+          "default": "terminal",
+          "description": "How Send to Agent reaches the agent once the request is recorded in the project's history."
+        },
+        "palimtex.agentCommand": {
+          "type": "string",
+          "default": "claude",
+          "description": "The agent command Send to Agent runs in its terminal, given the prompt as its one argument (e.g. claude)."
         },
         "palimtex.pdfArchiveRecentBuilds": {
           "type": "number",

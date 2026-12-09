@@ -1,0 +1,292 @@
+/**
+ * The review loop in VS Code (2026-12-08 requests 2–4; design:
+ * docs/plans/2026-12-08-review-loop-design.md): each comment's thread on its sidebar card,
+ * Send to Agent from the palette and the views' title bars, and the Review Threads page.
+ * Reported failures D31 and D35 are replayed in known-failures.test.ts.
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as vscode from 'vscode';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  type EventActor,
+  createComment,
+  initProject,
+  makeOp,
+  proposeRevisions,
+  readCurrentState,
+  readEvents,
+  replyComment,
+  requestAgent,
+  setProjectRoots,
+} from '@palimtex/core';
+import { activate } from '../src/extension.js';
+import type { PalimtexSidebarProvider } from '../src/sidebar-provider.js';
+import { buildSidebarSnapshot } from '../src/sidebar/model.js';
+import type {
+  SidebarCommentItem,
+  SidebarHostToWebviewMessage,
+  SidebarSnapshot,
+  SidebarWebviewToHostMessage,
+} from '../src/sidebar/protocol.js';
+import {
+  NO_THREAD_FILTERS,
+  groupThreads,
+  matchesThreadFilters,
+  threadFilterChoices,
+} from '../src/sidebar/threads-page.js';
+import { openSidebar } from './support/sidebar-view.js';
+import { resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
+
+vi.mock('vscode', async () => (await import('./support/vscode-pdf-host.js')).vscodeModule);
+vi.mock(
+  '../src/dictation.js',
+  async () => (await import('./support/vscode-pdf-host.js')).dictationModule,
+);
+
+const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/two-doc-paper', import.meta.url));
+const MAIN = 'src/article.tex';
+const SUPP = 'src/supplement.tex';
+const FINDINGS = 'src/sections/findings.tex';
+const INTRO = 'src/sections/introduction.tex';
+const PERSON: EventActor = { kind: 'human', name: 'reviewer' };
+const AGENT: EventActor = { kind: 'agent', name: 'review-agent' };
+const tempDirs: string[] = [];
+const contexts: Array<{ subscriptions: Array<{ dispose(): unknown }> }> = [];
+
+beforeEach(resetVscodeState);
+afterEach(() => {
+  for (const context of contexts.splice(0)) {
+    for (const item of context.subscriptions) item.dispose();
+  }
+  for (const panel of vscodeState.panels) panel.dispose();
+  while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+function project(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-loop-'));
+  tempDirs.push(dir);
+  fs.cpSync(FIXTURE, dir, { recursive: true });
+  initProject(dir, { rootTex: MAIN });
+  setProjectRoots(dir, [
+    { path: MAIN, role: 'main' },
+    { path: SUPP, role: 'supplement' },
+  ]);
+  return dir;
+}
+
+function comment(dir: string, relPath: string, quote: string, body: string, actor = PERSON) {
+  const text = fs.readFileSync(path.join(dir, relPath), 'utf8');
+  const at = text.indexOf(quote);
+  return createComment(dir, actor, {
+    body,
+    anchor: { relPath, from: at, to: at + quote.length },
+  }).commentId;
+}
+
+const snap = (dir: string, readingOrder = false) =>
+  buildSidebarSnapshot(dir, { includeVerify: false, readingOrder });
+const cardOf = (s: SidebarSnapshot, id: string): SidebarCommentItem =>
+  [...s.openComments, ...s.historicalComments].find((c) => c.commentId === id)!;
+
+describe("a comment's thread on its sidebar card", () => {
+  it('lists what happened after the comment, oldest first, with one entry per request', () => {
+    const dir = project();
+    const id = comment(dir, FINDINGS, 'shortened the slowest station', 'By how much?');
+    replyComment(dir, PERSON, id, 'Say it in percent.');
+    const replyId = readCurrentState(dir).comments.get(id)!.replies[0]!.replyId;
+    requestAgent(dir, PERSON, { items: [{ commentId: id }, { commentId: id, replyId }] });
+    replyComment(dir, AGENT, id, 'It fell by a third.');
+    const thread = cardOf(snap(dir), id).thread!;
+    expect(thread.map((entry) => [entry.kind, entry.who, entry.summary, entry.text])).toEqual([
+      ['reply', 'reviewer', 'replied', 'Say it in percent.'],
+      ['sent', 'reviewer', 'sent it and a reply to the agent in SEND-001', undefined],
+      ['reply', 'review-agent', 'replied', 'It fell by a third.'],
+    ]);
+    expect(thread.map((entry) => entry.byAgent)).toEqual([false, false, true]);
+    // The agent answered after it was sent: nothing is unsent, and it waits for `requests done`.
+    expect(cardOf(snap(dir), id)).toMatchObject({
+      unsentCount: 0,
+      sendState: 'waiting',
+      lastRequestId: 'SEND-001',
+    });
+  });
+
+  it('a comment with nothing after it has an empty thread, and a reader-mode note none', () => {
+    const dir = project();
+    const id = comment(dir, FINDINGS, 'shortened the slowest station', 'By how much?');
+    expect(cardOf(snap(dir), id)).toMatchObject({
+      thread: [],
+      unsentCount: 1,
+      sendState: 'unsent',
+    });
+    const notes = buildSidebarSnapshot(dir, {
+      includeVerify: false,
+      pdfNotes: { fileName: 'paper.pdf', comments: [readCurrentState(dir).comments.get(id)!] },
+    }).pdfNotes!.notes;
+    expect(notes[0]!.thread).toBeUndefined();
+  });
+
+  it('builds the threads from the event log it is given, without reading it again', () => {
+    const dir = project();
+    const id = comment(dir, FINDINGS, 'shortened the slowest station', 'By how much?');
+    const { events } = readEvents(dir);
+    replyComment(dir, PERSON, id, 'Recorded after the log was read.');
+    const s = buildSidebarSnapshot(dir, { includeVerify: false, events });
+    expect(cardOf(s, id).thread).toEqual([]);
+    expect(s.unsent.map((item) => item.kind)).toEqual(['comment']);
+  });
+});
+
+describe('PalimTeX: Review Threads', () => {
+  it('opens one page in the editor area, listed in reading order, that acts on the project it lists', async () => {
+    const dir = project();
+    const late = comment(dir, FINDINGS, 'Error rates by shift', 'Which shifts?');
+    const early = comment(dir, INTRO, 'balance work across stations', 'Cite a survey.');
+    const supp = comment(dir, SUPP, 'Error rate by shift.', 'Name the shifts.');
+    const sidebar = openSidebar(dir, PERSON);
+    await sidebar.send({ type: 'threads.open' });
+    expect(vscodeState.panels).toHaveLength(1);
+    const page = vscodeState.panels[0]!;
+    expect(page.shownWith).toBe(vscode.ViewColumn.Active);
+    expect((page.panel as { webview: { html: string } }).webview.html).toContain(
+      'data-mode="threads"',
+    );
+    const posted = page.posted as unknown as SidebarHostToWebviewMessage[];
+    const shown = posted.filter((msg) => msg.type === 'sidebar.snapshot').at(-1)!;
+    const s = (shown as { snapshot: SidebarSnapshot }).snapshot;
+    // The page's snapshot orders each document's files as the document reads them.
+    expect(s.documents.find((d) => d.path === MAIN)!.files).toEqual([
+      MAIN,
+      INTRO,
+      'src/sections/approach.tex',
+      FINDINGS,
+    ]);
+    const groups = groupThreads(s, NO_THREAD_FILTERS);
+    expect(
+      groups.map((g) => [
+        g.document,
+        g.files.map((f) => [f.file, f.comments.map((c) => c.commentId)]),
+      ]),
+    ).toEqual([
+      [
+        'Main',
+        [
+          [INTRO, [early]],
+          [FINDINGS, [late]],
+        ],
+      ],
+      ['Supplement', [[SUPP, [supp]]]],
+    ]);
+    // A reply typed on the page is recorded on its project, and both views get the new list.
+    const send = (msg: SidebarWebviewToHostMessage) => page.send(msg as never);
+    await send({ type: 'comment.reply', commentId: late, body: 'Day and night.' });
+    expect(
+      readCurrentState(dir)
+        .comments.get(late)!
+        .replies.map((r) => r.body),
+    ).toEqual(['Day and night.']);
+    // Opening it again shows the same page.
+    await sidebar.provider.openThreadsPage(dir);
+    expect(vscodeState.panels).toHaveLength(1);
+    expect(page.reveals).toHaveLength(1);
+  });
+
+  it('filters by round, status, author and whether the agent has had it', () => {
+    const dir = project();
+    const asked = comment(dir, FINDINGS, 'shortened the slowest station', 'By how much?');
+    const sent = comment(dir, FINDINGS, 'Error rates by shift', 'Which shifts?');
+    const byAgent = comment(dir, INTRO, 'balance work across stations', 'Maybe cite.', AGENT);
+    requestAgent(dir, PERSON, { items: [{ commentId: sent }] });
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf('shortened');
+    proposeRevisions(dir, AGENT, {
+      batchName: 'Numbers',
+      origin: 'agent_structured',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, FINDINGS, at, at + 9, 'cut', 'replace')],
+          explanation: 'Shorter',
+          commentIds: [asked],
+        },
+      ],
+    });
+    const s = snap(dir);
+    const ids = (filters: Partial<typeof NO_THREAD_FILTERS>) =>
+      [...s.openComments, ...s.historicalComments]
+        .filter((c) => matchesThreadFilters(c, { ...NO_THREAD_FILTERS, ...filters }))
+        .map((c) => c.commentId);
+    expect(threadFilterChoices(s).authors).toEqual(['review-agent', 'reviewer']);
+    // The agent wrote one comment and proposed on another.
+    expect(ids({ author: 'review-agent' })).toEqual([asked, byAgent]);
+    expect(ids({ sent: 'waiting' })).toEqual([sent]);
+    expect(ids({ sent: 'unsent' })).toEqual([]);
+    expect(ids({ status: 'proposed' })).toEqual([asked]);
+    expect(ids({ round: 'R999' })).toEqual([]);
+  });
+});
+
+describe('PalimTeX: Send to Agent… (the palette and the views’ title bars)', () => {
+  function activated(dir: string) {
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const context = {
+      extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
+      subscriptions: [] as Array<{ dispose(): unknown }>,
+    };
+    activate(context as unknown as vscode.ExtensionContext);
+    contexts.push(context);
+  }
+
+  it("shows the sidebar's list with the document of the text editor in front offered first", async () => {
+    const dir = project();
+    comment(dir, SUPP, 'Error rate by shift.', 'Name the shifts.');
+    activated(dir);
+    // A file the supplement reads is in front: the supplement is the document in front.
+    vscodeState.activeTextEditor = {
+      document: { uri: vscode.Uri.file(path.join(dir, SUPP)) },
+    };
+    await vscodeState.commands.get('palimtex.sendToAgent')!();
+    // The sidebar was never shown: it is opened, and the list waits for it.
+    expect(vscodeState.executed.map((e) => e.command)).toContain(
+      'workbench.view.extension.palimtex',
+    );
+    const provider = vscodeState.viewProviders.get(
+      'palimtex.reviewSidebar',
+    ) as PalimtexSidebarProvider;
+    const posted: SidebarHostToWebviewMessage[] = [];
+    let handler: ((msg: SidebarWebviewToHostMessage) => Promise<void>) | undefined;
+    provider.resolveWebviewView({
+      webview: {
+        options: {},
+        html: '',
+        cspSource: 'test',
+        asWebviewUri: (uri: vscode.Uri) => uri,
+        onDidReceiveMessage: (fn: typeof handler) => {
+          handler = fn;
+          return { dispose() {} };
+        },
+        postMessage: async (msg: SidebarHostToWebviewMessage) => posted.push(msg) > 0,
+      },
+      show() {},
+      onDidDispose: () => ({ dispose() {} }),
+    } as unknown as vscode.WebviewView);
+    await handler!({ type: 'sidebar.ready' });
+    expect(posted.filter((msg) => msg.type === 'sidebar.sendPanel')).toEqual([
+      { type: 'sidebar.sendPanel', frontDocument: SUPP },
+    ]);
+    const s = posted.filter((msg) => msg.type === 'sidebar.snapshot').at(-1) as {
+      snapshot: SidebarSnapshot;
+    };
+    expect(s.snapshot.unsent.map((item) => item.documents)).toEqual([[SUPP]]);
+  });
+
+  it('PalimTeX: Review Threads opens the page for the project in front', async () => {
+    const dir = project();
+    activated(dir);
+    await vscodeState.commands.get('palimtex.openReviewThreads')!();
+    expect(vscodeState.panels).toHaveLength(1);
+    expect(vscodeState.panels[0]!.shownWith).toBe(vscode.ViewColumn.Active);
+  });
+});

@@ -12,10 +12,13 @@ import * as vscode from 'vscode';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type Comment,
+  type EventActor,
   type PdfBuildRecord,
   type RenderPdfResult,
   acceptBatch,
+  agentRequestPrompt,
   anchorPdfSelectionToSource,
+  answerAgentRequest,
   anchorSpan,
   captureSourceSnapshot,
   checkRevisionsAgainstDisk,
@@ -30,6 +33,7 @@ import {
   readEvents,
   rejectRevision,
   renderPdfAsync,
+  replyComment,
   resolveComment,
   setPdfBuildPinned,
   setProjectRoots,
@@ -3244,4 +3248,372 @@ describe('KF-D30 "clicking a comment in the sidebar always opens the source text
     expect(onPage.inPdf).toHaveLength(1);
     expect(onPage.inDoc).toEqual([]);
   }, 120_000);
+});
+
+describe('KF-D31 "agree with the two proposed changes" … the agent had to guess what it meant, and the agreement is recorded nowhere (VS Code: Send to Agent)', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const agent = { kind: 'agent' as const, name: 'review-agent' };
+
+  /** A comment on `quote` in `relPath`, by `actor`. */
+  function comment(
+    dir: string,
+    relPath: string,
+    quote: string,
+    body: string,
+    actor: EventActor = HUMAN,
+  ) {
+    const text = fs.readFileSync(path.join(dir, relPath), 'utf8');
+    const at = text.indexOf(quote);
+    return createComment(dir, actor, {
+      body,
+      anchor: { relPath, from: at, to: at + quote.length },
+    }).commentId;
+  }
+  /** The agent answers a comment with a suggestion, as the skill does. */
+  function suggest(dir: string, commentId: string, from: string, to: string) {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf(from);
+    return proposeRevisions(dir, agent, {
+      batchName: `Answer to ${commentId}`,
+      origin: 'agent_structured',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, FINDINGS, at, at + from.length, to, 'replace')],
+          explanation: `Answers ${commentId}`,
+          commentIds: [commentId],
+        },
+      ],
+    }).revisions[0]!.revisionId;
+  }
+  /** Two comments the agent answered with suggestions; the person agrees on each card. */
+  function agreedOnBoth(dir: string) {
+    const c1 = comment(dir, FINDINGS, 'shortened the slowest station', 'By how much?');
+    const c2 = comment(dir, FINDINGS, 'Error rates by shift', 'Which shifts?');
+    suggest(dir, c1, 'shortened the slowest station', 'cut the slowest station by a third');
+    suggest(dir, c2, 'Error rates by shift', 'Error rates for the day and night shifts');
+    return { c1, c2 };
+  }
+  const snap = (dir: string) => buildSidebarSnapshot(dir, { includeVerify: false });
+  const card = (dir: string, id: string) =>
+    [...snap(dir).openComments, ...snap(dir).historicalComments].find((c) => c.commentId === id)!;
+  const lastPosted = <T extends string>(posted: Array<{ type: string }>, type: T) =>
+    posted.filter((msg) => msg.type === type).at(-1) as Extract<
+      (typeof posted)[number],
+      { type: T }
+    > &
+      Record<string, unknown>;
+
+  it('original: the person agrees on both cards, Send to Agent lists both replies, and one request starts the agent in a terminal', async () => {
+    const dir = project();
+    const { c1, c2 } = agreedOnBoth(dir);
+    const sidebar = openSidebar(dir, HUMAN, { documentInFront: () => MAIN });
+    await sidebar.send({ type: 'comment.reply', commentId: c1, body: 'Agreed, go ahead.' });
+    await sidebar.send({ type: 'comment.reply', commentId: c2, body: 'Agreed, go ahead.' });
+    // Send to Agent… lists the two replies, each under the comment it answers, all ticked.
+    await sidebar.send({ type: 'agent.openSend' });
+    expect(lastPosted(sidebar.posted, 'sidebar.sendPanel')).toMatchObject({ frontDocument: MAIN });
+    const listed = snap(dir).unsent;
+    expect(listed.map((item) => [item.commentId, item.kind, item.body])).toEqual([
+      [c1, 'reply', 'Agreed, go ahead.'],
+      [c2, 'reply', 'Agreed, go ahead.'],
+    ]);
+    expect(card(dir, c1)).toMatchObject({ sendState: 'unsent', unsentCount: 1 });
+    await sidebar.send({
+      type: 'agent.send',
+      items: listed.map((item) => ({ commentId: item.commentId, replyId: item.replyId })),
+      requestId: 'send-1',
+    });
+    // One request, recorded, with both replies; the agent started in the project folder.
+    const request = readCurrentState(dir).agentRequests.get('SEND-001')!;
+    expect(request.items).toEqual(
+      listed.map((item) => ({ commentId: item.commentId, replyId: item.replyId })),
+    );
+    expect(request.requestedBy).toMatchObject(HUMAN);
+    expect(vscodeState.terminals).toHaveLength(1);
+    expect(vscodeState.terminals[0]).toMatchObject({ name: 'PalimTeX agent', cwd: dir });
+    expect(vscodeState.terminals[0]!.sentText).toEqual([
+      `claude '${agentRequestPrompt('SEND-001')}'`,
+    ]);
+    expect(sidebar.posted).toContainEqual({ type: 'sidebar.done', requestId: 'send-1' });
+    // Each card's thread says it was sent; nothing is left to send.
+    expect(snap(dir).unsent).toEqual([]);
+    expect(card(dir, c1).thread!.at(-1)).toMatchObject({
+      kind: 'sent',
+      who: 'reviewer',
+      summary: 'sent a reply to the agent in SEND-001',
+    });
+    expect(card(dir, c1)).toMatchObject({ sendState: 'waiting', lastRequestId: 'SEND-001' });
+    // The agent answers in each thread and says it is done: the cards show it.
+    replyComment(dir, agent, c1, 'Applied: the change stands as proposed.');
+    answerAgentRequest(dir, agent, 'SEND-001', 'Both changes kept.');
+    const thread = card(dir, c1).thread!;
+    expect(thread.slice(-2).map((entry) => [entry.who, entry.byAgent, entry.summary])).toEqual([
+      ['review-agent', true, 'replied'],
+      ['review-agent', true, 'answered SEND-001'],
+    ]);
+    expect(thread.at(-1)!.text).toBe('Both changes kept.');
+    expect(card(dir, c1)).toMatchObject({ sendState: 'answered', lastRequestId: 'SEND-001' });
+  });
+
+  it('v1: an unticked reply is left out, the note goes with the request, and the reply is listed next time', async () => {
+    const dir = project();
+    const { c1, c2 } = agreedOnBoth(dir);
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({ type: 'comment.reply', commentId: c1, body: 'Agreed.' });
+    await sidebar.send({ type: 'comment.reply', commentId: c2, body: 'No, keep the original.' });
+    const [first, second] = snap(dir).unsent;
+    await sidebar.send({
+      type: 'agent.send',
+      items: [{ commentId: first!.commentId, replyId: first!.replyId }],
+      note: 'Only the first one for now.',
+    });
+    expect(readCurrentState(dir).agentRequests.get('SEND-001')).toMatchObject({
+      items: [{ commentId: c1, replyId: first!.replyId }],
+      note: 'Only the first one for now.',
+    });
+    expect(snap(dir).unsent).toEqual([second]);
+    expect(card(dir, c2)).toMatchObject({ sendState: 'unsent', unsentCount: 1 });
+  });
+
+  it("v2: narrowed to the supplement (its PDF View in front), only the supplement's comments go, and the request names it", async () => {
+    const dir = project();
+    const main = comment(dir, FINDINGS, 'Error rates by shift', 'Which shifts?');
+    const supp = comment(dir, SUPP, 'Error rate by shift.', 'Name the shifts here too.');
+    const sidebar = openSidebar(dir, HUMAN, { documentInFront: () => SUPP });
+    await sidebar.provider.openSendPanel(dir, SUPP);
+    expect(lastPosted(sidebar.posted, 'sidebar.sendPanel')).toMatchObject({ frontDocument: SUPP });
+    expect(sidebar.shows()).toBe(1);
+    const listed = snap(dir).unsent;
+    expect(listed.find((item) => item.commentId === main)!.documents).toEqual([MAIN]);
+    const inSupplement = listed.filter((item) => item.documents.includes(SUPP));
+    expect(inSupplement.map((item) => item.commentId)).toEqual([supp]);
+    await sidebar.send({
+      type: 'agent.send',
+      items: inSupplement.map((item) => ({ commentId: item.commentId })),
+      document: SUPP,
+    });
+    expect(readCurrentState(dir).agentRequests.get('SEND-001')).toMatchObject({
+      items: [{ commentId: supp }],
+      document: SUPP,
+    });
+    expect(snap(dir).unsent.map((item) => item.commentId)).toEqual([main]);
+  });
+
+  it('v3: Send to Agent on a card with nothing new sends the comment itself again', async () => {
+    const dir = project();
+    const c1 = comment(dir, FINDINGS, 'shortened the slowest station', 'By how much?');
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({ type: 'agent.send', items: [{ commentId: c1 }] });
+    expect(card(dir, c1).unsentCount).toBe(0);
+    await sidebar.send({ type: 'agent.send', items: [{ commentId: c1 }] });
+    const requests = [...readCurrentState(dir).agentRequests.values()];
+    expect(requests.map((request) => [request.requestId, request.items])).toEqual([
+      ['SEND-001', [{ commentId: c1 }]],
+      ['SEND-002', [{ commentId: c1 }]],
+    ]);
+    // The agent terminal still open gets the second prompt typed in; no second terminal.
+    expect(vscodeState.terminals).toHaveLength(1);
+    expect(vscodeState.terminals[0]!.sentText).toEqual([
+      `claude '${agentRequestPrompt('SEND-001')}'`,
+      agentRequestPrompt('SEND-002'),
+    ]);
+  });
+
+  it('v4: with agentLaunch "clipboard" the prompt is copied; with "none" only the request is recorded; a closed agent terminal is not reused', async () => {
+    const dir = project();
+    const c1 = comment(dir, FINDINGS, 'shortened the slowest station', 'By how much?');
+    const sidebar = openSidebar(dir, HUMAN);
+    vscodeState.settings['agentLaunch'] = 'clipboard';
+    await sidebar.send({ type: 'agent.send', items: [{ commentId: c1 }] });
+    expect(vscodeState.clipboard).toEqual([agentRequestPrompt('SEND-001')]);
+    expect(vscodeState.terminals).toEqual([]);
+    expect(vscodeState.infos.at(-1)).toContain('The prompt is copied');
+    vscodeState.settings['agentLaunch'] = 'none';
+    await sidebar.send({ type: 'agent.send', items: [{ commentId: c1 }] });
+    expect(vscodeState.clipboard).toHaveLength(1);
+    expect(vscodeState.terminals).toEqual([]);
+    expect(vscodeState.infos.at(-1)).toContain('palimtex requests list --open');
+    expect(readCurrentState(dir).agentRequests.size).toBe(2);
+    vscodeState.settings['agentLaunch'] = 'terminal';
+    vscodeState.settings['agentCommand'] = 'my-agent --resume';
+    await sidebar.send({ type: 'agent.send', items: [{ commentId: c1 }] });
+    vscodeState.terminals[0]!.dispose();
+    await sidebar.send({ type: 'agent.send', items: [{ commentId: c1 }] });
+    expect(vscodeState.terminals.map((terminal) => terminal.sentText)).toEqual([
+      [`my-agent --resume '${agentRequestPrompt('SEND-003')}'`],
+      [`my-agent --resume '${agentRequestPrompt('SEND-004')}'`],
+    ]);
+  });
+
+  it("v5: an agent's own comment, a reading highlight and a resolved comment are not listed; an agent cannot send", async () => {
+    const dir = project();
+    comment(dir, FINDINGS, 'shortened the slowest station', 'Consider giving the number.', agent);
+    const resolved = comment(dir, FINDINGS, 'Error rates by shift', 'Which shifts?');
+    resolveComment(dir, HUMAN, resolved);
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf('second layout');
+    createComment(dir, HUMAN, {
+      body: '',
+      annotationKind: 'highlight',
+      anchor: { relPath: FINDINGS, from: at, to: at + 13 },
+    });
+    expect(snap(dir).unsent).toEqual([]);
+    const asAgent = openSidebar(dir, agent);
+    await asAgent.send({ type: 'agent.send', items: [{ commentId: resolved }] });
+    expect(lastPosted(asAgent.posted, 'sidebar.error')).toMatchObject({
+      message: 'Only a person sends comments to an agent.',
+    });
+    expect(readCurrentState(dir).agentRequests.size).toBe(0);
+    expect(vscodeState.terminals).toEqual([]);
+  });
+});
+
+describe('KF-D35 "After a linked revision is accepted, its comment stays addressed until the person resolves it … give the person a one-click Resolve on the accepted entry in the thread" (the review sidebar)', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const agent = { kind: 'agent' as const, name: 'review-agent' };
+  const FROM = 'shortened the slowest station';
+
+  function answered(dir: string, to = 'cut the slowest station by a third') {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf(FROM);
+    const commentId = createComment(dir, HUMAN, {
+      body: 'By how much?',
+      anchor: { relPath: FINDINGS, from: at, to: at + FROM.length },
+    }).commentId;
+    const { batch, revisions } = proposeRevisions(dir, agent, {
+      batchName: 'Numbers',
+      origin: 'agent_structured',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, FINDINGS, at, at + FROM.length, to, 'replace')],
+          explanation: 'Give the number',
+          commentIds: [commentId],
+        },
+      ],
+    });
+    return { commentId, batchId: batch.batchId, revisionId: revisions[0]!.revisionId };
+  }
+  const cardOf = (dir: string, id: string) => {
+    const s = buildSidebarSnapshot(dir, { includeVerify: false });
+    return [...s.openComments, ...s.historicalComments].find((c) => c.commentId === id)!;
+  };
+
+  it('original: accepted from its card, the comment stays addressed and the accepted entry offers Resolve, which resolves it', async () => {
+    const dir = project();
+    const { commentId, revisionId } = answered(dir);
+    const sidebar = openSidebar(dir, HUMAN);
+    const proposed = cardOf(dir, commentId).thread!.at(-1)!;
+    expect(proposed).toMatchObject({
+      kind: 'proposed',
+      who: 'review-agent',
+      byAgent: true,
+      summary: `proposed ${revisionId} in BATCH-001 (Numbers)`,
+      text: 'Give the number',
+      changes: [
+        { relPath: FINDINGS, removed: FROM, inserted: 'cut the slowest station by a third' },
+      ],
+      revisionStatus: 'pending',
+      canDecide: true,
+    });
+    // Accept on the thread's entry: the sidebar's own accept.
+    await sidebar.send({ type: 'revision.accept', revisionIds: [revisionId] });
+    const after = cardOf(dir, commentId);
+    expect(after.status).toBe('addressed');
+    expect(after.thread!.at(-1)).toMatchObject({
+      kind: 'decided',
+      who: 'reviewer',
+      summary: `accepted ${revisionId}`,
+      canResolve: true,
+    });
+    expect(after.thread!.find((entry) => entry.kind === 'proposed')).toMatchObject({
+      revisionStatus: 'accepted',
+    });
+    expect(after.thread!.find((entry) => entry.kind === 'proposed')!.canDecide).toBeUndefined();
+    await sidebar.send({ type: 'comment.resolve', commentId, requestId: 'resolve-1' });
+    expect(readCurrentState(dir).comments.get(commentId)!.status).toBe('resolved');
+    expect(cardOf(dir, commentId).thread!.at(-1)).toMatchObject({
+      kind: 'status',
+      summary: 'resolved it',
+    });
+    expect(cardOf(dir, commentId).thread!.some((entry) => entry.canResolve)).toBe(false);
+  });
+
+  it('v1: a rejected suggestion offers no Resolve (the comment is open again)', () => {
+    const dir = project();
+    const { commentId, revisionId } = answered(dir);
+    rejectRevision(dir, HUMAN, revisionId, 'Keep the original');
+    const c = cardOf(dir, commentId);
+    expect(c.status).toBe('open');
+    expect(c.thread!.at(-1)).toMatchObject({
+      kind: 'decided',
+      summary: `rejected ${revisionId}`,
+      text: 'Keep the original',
+    });
+    expect(c.thread!.some((entry) => entry.canResolve)).toBe(false);
+  });
+
+  it('v2: a suggestion closed as already in the text (D25) offers Resolve too', () => {
+    const dir = project();
+    const { commentId, revisionId } = answered(dir);
+    const abs = path.join(dir, FINDINGS);
+    fs.writeFileSync(
+      abs,
+      fs.readFileSync(abs, 'utf8').replace(FROM, 'cut the slowest station by a third'),
+    );
+    checkRevisionsAgainstDisk(dir);
+    expect(readCurrentState(dir).revisions.get(revisionId)!.status).toBe('already_applied');
+    const sidebar = openSidebar(dir, HUMAN);
+    return sidebar.send({ type: 'revision.close', revisionId }).then(() => {
+      const c = cardOf(dir, commentId);
+      expect(c.status).toBe('addressed');
+      expect(c.thread!.at(-1)).toMatchObject({
+        summary: `closed as already in the text ${revisionId}`,
+        canResolve: true,
+      });
+    });
+  });
+
+  it("v3: accepted by the agent on the person's instruction, the entry says so, quoted, and still offers Resolve", () => {
+    const dir = project();
+    const { commentId, batchId, revisionId } = answered(dir);
+    acceptBatch(dir, { ...agent, onBehalfOf: 'reviewer', instruction: 'accept it' }, batchId);
+    expect(cardOf(dir, commentId).thread!.at(-1)).toMatchObject({
+      kind: 'decided',
+      who: 'review-agent on behalf of reviewer: "accept it"',
+      name: 'review-agent',
+      summary: `accepted ${revisionId}`,
+      canResolve: true,
+    });
+  });
+
+  it('v4: none while a newer suggestion on the comment is pending; then only the latest accepted entry', () => {
+    const dir = project();
+    const { commentId, batchId } = answered(dir);
+    acceptBatch(dir, HUMAN, batchId);
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf('Error rates by shift');
+    const more = proposeRevisions(dir, agent, {
+      batchName: 'More',
+      origin: 'agent_structured',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, FINDINGS, at, at + 5, 'Fault', 'replace')],
+          explanation: 'Also this',
+          commentIds: [commentId],
+        },
+      ],
+    });
+    const c = cardOf(dir, commentId);
+    expect(c.status).toBe('addressed'); // Core's rule: accepted keeps it addressed.
+    expect(c.thread!.filter((entry) => entry.canResolve)).toEqual([]);
+    expect(c.thread!.filter((entry) => entry.canDecide).map((entry) => entry.text)).toEqual([
+      'Also this',
+    ]);
+    acceptBatch(dir, HUMAN, more.batch.batchId);
+    const decided = cardOf(dir, commentId).thread!.filter((entry) => entry.kind === 'decided');
+    expect(decided.map((entry) => [entry.revisionId, entry.canResolve ?? false])).toEqual([
+      ['REV-001', false],
+      ['REV-002', true],
+    ]);
+  });
 });

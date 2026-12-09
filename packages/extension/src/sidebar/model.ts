@@ -4,14 +4,18 @@ import {
   type AnchorCandidate,
   type AnchorCurrent,
   type Comment,
+  type PalimtexEvent,
   type PdfRect,
   type ProjectRootConfig,
   type ProjectedState,
   type Revision,
+  type ThreadEntry,
   type VerifyReport,
   TODO_TYPES,
   TODO_TYPE_LABELS,
   anchorSpan,
+  buildCommentThreads,
+  buildTexGraph,
   checkUnsavedBuffers,
   describeAnchorLocation,
   findRootTexForFile,
@@ -23,6 +27,8 @@ import {
   listProjectRoots,
   needsAnchorChoice,
   offsetToLineCol,
+  projectState,
+  readEvents,
   suggestedTodoTypeOf,
   todoTypeLabel,
   createInitialState,
@@ -37,9 +43,9 @@ import {
   isClosedComment,
   isHighlightComment,
   isSettledRevision,
-  readCurrentState,
   searchHistory,
   selectCommentsForPdf,
+  unsentAgentItems,
   verifyProject,
 } from '@palimtex/core';
 import { type RevisionCardModel, buildRevisionCards } from '@palimtex/webview-doc';
@@ -51,6 +57,7 @@ import type {
   SidebarRevisionItem,
   SidebarSnapshot,
 } from './protocol.js';
+import { sendStateOf, sidebarThread, sidebarUnsentItems } from './threads.js';
 
 /** Reads a project file as text. */
 type ReadText = (absFile: string) => string;
@@ -156,6 +163,10 @@ interface CardPlacement {
   isFromOtherPdf: (c: Comment) => boolean;
   /** The passages an undecided comment's quote matches, for the person to choose (KF D27). */
   candidatesOf?: (c: Comment) => AnchorCandidate[];
+  /** Its thread and whether it has gone to an agent (none for a reader-mode PDF's notes). */
+  threadOf?: (
+    c: Comment,
+  ) => Pick<SidebarCommentItem, 'thread' | 'unsentCount' | 'sendState' | 'lastRequestId'>;
 }
 
 /**
@@ -263,6 +274,7 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
         }
       : {}),
     ...(suggestedTodoType ? { suggestedTodoType } : {}),
+    ...placement.threadOf?.(c),
   };
 }
 
@@ -421,6 +433,16 @@ function documentsByComment(
   return (c) => listed.get(c.commentId) ?? [];
 }
 
+/** The `.tex` files a document reads, in the order it reads them (its root first). */
+function filesReadBy(projectRoot: string, document: string, readText: ReadText | undefined) {
+  try {
+    return buildTexGraph(projectRoot, document, readText).files.map((file) => file.relPath);
+  } catch (error) {
+    if (error instanceof FileNotReadYet) throw error;
+    return [document];
+  }
+}
+
 /** A reader-mode PDF's own notes as cards: where each is in that PDF, in no document. */
 function toPdfNotes(pdfNotes: { fileName: string; comments: readonly Comment[] }): SidebarPdfNotes {
   const placement: CardPlacement = {
@@ -440,10 +462,12 @@ function toPdfNotes(pdfNotes: { fileName: string; comments: readonly Comment[] }
 /**
  * Build a complete pure snapshot for the Unified Review Sidebar from `@palimtex/core` state.
  * `pdfNotes`: the notes of the reader-mode PDF on screen, listed as their own group. `state`:
- * the review state when the caller has read it; `readText`: how project files are read (VS
- * Code passes the project's kept reader, so each document's inputs are worked out once while no
- * file changes); `verifyReport`: a verify report kept from before, used when `includeVerify` is
- * false.
+ * the review state when the caller has read it; `events`: the event log it was projected from
+ * (read here when not given: each comment's thread and what no agent has had come from it, KF
+ * D31, D35); `readText`: how project files are read (VS Code passes the project's kept reader,
+ * so each document's inputs are worked out once while no file changes); `verifyReport`: a
+ * verify report kept from before, used when `includeVerify` is false; `readingOrder`: also each
+ * document's files in reading order.
  */
 export function buildSidebarSnapshot(
   projectRoot: string,
@@ -453,15 +477,39 @@ export function buildSidebarSnapshot(
     verifyReport?: VerifyReport | null;
     pdfNotes?: { fileName: string; comments: readonly Comment[] };
     state?: ProjectedState;
+    events?: PalimtexEvent[];
     readText?: ReadText;
+    /** List the files each document reads, in order (for the Review Threads page). */
+    readingOrder?: boolean;
   } = {},
 ): SidebarSnapshot {
+  let events: PalimtexEvent[] = [];
+  try {
+    events = opts.events ?? readEvents(projectRoot).events;
+  } catch {
+    events = []; // An unreadable log: no threads.
+  }
   let state: ProjectedState;
   try {
-    state = opts.state ?? readCurrentState(projectRoot);
+    state = opts.state ?? projectState(events);
   } catch {
     state = createInitialState();
   }
+  const threads = buildCommentThreads(events, state);
+  const unsent = unsentAgentItems(state, threads);
+  const unsentCount = new Map<string, number>();
+  for (const item of unsent) {
+    unsentCount.set(item.commentId, (unsentCount.get(item.commentId) ?? 0) + 1);
+  }
+  const threadOf = (c: Comment) => {
+    const entries: readonly ThreadEntry[] = threads.get(c.commentId) ?? [];
+    const count = unsentCount.get(c.commentId) ?? 0;
+    return {
+      thread: sidebarThread(c, entries, state),
+      unsentCount: count,
+      ...sendStateOf(entries, count),
+    };
+  };
 
   const rounds = [...state.rounds.values()];
   const activeRound =
@@ -485,6 +533,7 @@ export function buildSidebarSnapshot(
       );
     },
     candidatesOf: anchorCandidatesOf(projectRoot, opts.readText),
+    threadOf,
   };
   const toItem = (c: Comment) => toSidebarComment(c, placement);
   const openComments = allComments.filter((c) => !isClosedComment(c)).map(toItem);
@@ -579,7 +628,15 @@ export function buildSidebarSnapshot(
       done: allComments.filter(isDoneTodo).length,
     },
     todoTypes: TODO_TYPES.map((id) => ({ id, label: TODO_TYPE_LABELS[id] })),
-    documents: roots.map((root) => ({ path: root.path, label: labelOf(root.path) ?? root.path })),
+    documents: roots.map((root) => ({
+      path: root.path,
+      label: labelOf(root.path) ?? root.path,
+      ...(opts.readingOrder ? { files: filesReadBy(projectRoot, root.path, opts.readText) } : {}),
+    })),
     ...(opts.pdfNotes ? { pdfNotes: toPdfNotes(opts.pdfNotes) } : {}),
+    unsent: sidebarUnsentItems(unsent, (commentId) => {
+      const comment = state.comments.get(commentId);
+      return comment ? placement.documentsOf(comment) : [];
+    }),
   };
 }

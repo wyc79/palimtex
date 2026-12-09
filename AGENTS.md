@@ -19,7 +19,8 @@ Each code folder has a catalogue: an `AGENTS.md` of at most 60 lines saying what
 | `packages/core/test/` | [core/test](packages/core/test/AGENTS.md): core tests, core known-failure scenarios, and this catalogue check |
 | `packages/cli/` | [cli](packages/cli/AGENTS.md): the `palimtex` CLI (thin JSON wrapper over core) and its tests |
 | `packages/extension/` | [extension](packages/extension/AGENTS.md): bundling, media, and every contributed command and setting |
-| `packages/extension/src/` | [extension/src](packages/extension/src/AGENTS.md): VS Code host: Document View, PDF View, sidebar, settings page, setup, render folder |
+| `packages/extension/src/` | [extension/src](packages/extension/src/AGENTS.md): VS Code host: Document View, PDF View, sidebar host, Send to Agent's launch, settings page, setup, render folder |
+| `packages/extension/src/sidebar/` | [extension/src/sidebar](packages/extension/src/sidebar/AGENTS.md): the review sidebar's snapshot, protocol and webview: comment threads, Send to Agent's list, the Review Threads page |
 | `packages/extension/test/` | [extension/test](packages/extension/test/AGENTS.md): host tests with a faked `vscode` module, extension known-failure scenarios |
 | `packages/webview-doc/` | [webview-doc](packages/webview-doc/AGENTS.md): Document View webview (ProseMirror projection, suggesting, figures) and its tests |
 | `packages/webview-pdf/` | [webview-pdf](packages/webview-pdf/AGENTS.md): PDF View webview (PDF.js, overlays, selection, reader mode) and its tests |

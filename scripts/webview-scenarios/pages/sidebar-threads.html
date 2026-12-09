@@ -1,0 +1,410 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-sidebar.css" />
+    <style>
+      body {
+        width: 420px;
+        height: 1400px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="webview-sidebar.js"></script>
+    <script type="module">
+      // The review loop in the sidebar (KF D31, D35; design 2026-12-08): each comment's thread
+      // folded to its newest entry, Accept/Reject and Resolve on its entries, and Send to
+      // Agent's list. Invented content in the two-doc-paper's shape.
+      const MAIN = 'src/article.tex';
+      const SUPP = 'src/supplement.tex';
+      const entry = (id, over) => ({
+        entryId: id,
+        at: '2026-12-08T10:00:00Z',
+        who: 'reviewer',
+        name: 'reviewer',
+        byAgent: false,
+        ...over,
+      });
+      const item = (id, over = {}) => ({
+        commentId: id,
+        surface: 'doc',
+        status: 'open',
+        anchorStatus: 'valid',
+        confidence: 1,
+        body: `${id} body`,
+        author: 'reviewer',
+        replies: [],
+        linkedRevisionIds: [],
+        createdAt: '2026-12-08T09:00:00Z',
+        updatedAt: '2026-12-08T09:00:00Z',
+        canReopen: false,
+        canSupersede: true,
+        origin: 'Main · src/sections/findings.tex · line 2',
+        fromOtherPdf: false,
+        isTodo: false,
+        documents: [MAIN],
+        relPath: 'src/sections/findings.tex',
+        from: 10,
+        to: 30,
+        thread: [],
+        unsentCount: 0,
+        sendState: 'none',
+        ...over,
+      });
+      // C001: the agent proposed, the person accepted: addressed, Resolve on the accepted entry.
+      const accepted = item('C001', {
+        body: 'By how much?',
+        status: 'addressed',
+        sendState: 'answered',
+        lastRequestId: 'SEND-001',
+        thread: [
+          entry('E1', { kind: 'reply', summary: 'replied', text: 'Say it in percent.' }),
+          entry('E2', { kind: 'sent', summary: 'sent a reply to the agent in SEND-001' }),
+          entry('E3', {
+            kind: 'proposed',
+            who: 'review-agent',
+            name: 'review-agent',
+            byAgent: true,
+            summary: 'proposed REV-001 in BATCH-001 (Numbers)',
+            text: 'Give the number',
+            changes: [
+              {
+                relPath: 'src/sections/findings.tex',
+                removed: 'shortened the slowest station',
+                inserted: 'cut the slowest station by a third',
+              },
+            ],
+            revisionId: 'REV-001',
+            revisionStatus: 'accepted',
+          }),
+          entry('E4', {
+            kind: 'decided',
+            summary: 'accepted REV-001',
+            revisionId: 'REV-001',
+            canResolve: true,
+          }),
+        ],
+      });
+      // C002: the agent's pending suggestion is the newest entry: Accept and Reject on it.
+      const pending = item('C002', {
+        body: 'Which shifts?',
+        status: 'proposed',
+        unsentCount: 1,
+        sendState: 'unsent',
+        thread: [
+          entry('E5', {
+            kind: 'proposed',
+            who: 'review-agent',
+            name: 'review-agent',
+            byAgent: true,
+            summary: 'proposed REV-002 in BATCH-002 (Shifts)',
+            text: 'Name them',
+            changes: [
+              {
+                relPath: 'src/sections/findings.tex',
+                removed: 'Error rates by shift',
+                inserted: 'Error rates for the day and night shifts',
+              },
+            ],
+            revisionId: 'REV-002',
+            revisionStatus: 'pending',
+            canDecide: true,
+          }),
+          entry('E6', { kind: 'reply', summary: 'replied', text: 'Agreed, go ahead.' }),
+        ],
+      });
+      // C003: a new comment on the supplement, never sent; C004: sent before, nothing new.
+      const fresh = item('C003', {
+        body: 'Name the shifts here too.',
+        documents: [SUPP],
+        origin: 'Supplement · src/supplement.tex · line 17',
+        relPath: SUPP,
+        unsentCount: 1,
+        sendState: 'unsent',
+      });
+      const waiting = item('C004', {
+        body: 'Check the interval.',
+        sendState: 'waiting',
+        lastRequestId: 'SEND-002',
+        thread: [entry('E7', { kind: 'sent', summary: 'sent it to the agent in SEND-002' })],
+      });
+      const unsent = [
+        {
+          commentId: 'C002',
+          replyId: 'R001',
+          kind: 'reply',
+          body: 'Agreed, go ahead.',
+          author: 'reviewer',
+          at: '2026-12-08T10:05:00Z',
+          documents: [MAIN],
+        },
+        {
+          commentId: 'C003',
+          kind: 'comment',
+          body: 'Name the shifts here too.',
+          author: 'reviewer',
+          at: '2026-12-08T10:06:00Z',
+          documents: [SUPP],
+        },
+      ];
+      const snapshot = {
+        projectRoot: '/invented/two-doc-paper',
+        initialized: true,
+        activeRound: null,
+        rounds: [],
+        openComments: [accepted, pending, fresh, waiting],
+        highlights: [],
+        pendingBatches: [],
+        conflicts: [],
+        unsavedDirtyPaths: [],
+        verifyReport: null,
+        historicalComments: [],
+        historicalRevisions: [],
+        searchQuery: '',
+        searchHits: [],
+        todoCounts: { open: 0, done: 0 },
+        todoTypes: [],
+        documents: [
+          { path: MAIN, label: 'Main' },
+          { path: SUPP, label: 'Supplement' },
+        ],
+        unsent,
+      };
+      window.postMessage({ type: 'sidebar.snapshot', snapshot }, '*');
+      await wait(100);
+      const body = document.querySelector('.ptx-sb-body');
+      const cardOf = (id) => body.querySelector(`.ptx-sb-card[data-comment-id="${id}"]`);
+      const entriesOf = (id) =>
+        [...cardOf(id).querySelectorAll('.ptx-sb-thread-entry')].map((e) => e.dataset.entryId);
+      const sendBox = () => body.querySelector('.ptx-sb-send');
+      const ticks = () =>
+        [...sendBox().querySelectorAll('input[type=checkbox]')].map((c) => [
+          c.dataset.key,
+          c.checked,
+        ]);
+      const showSnapshot = async (s) => {
+        window.postMessage({ type: 'sidebar.snapshot', snapshot: s }, '*');
+        await wait(30);
+      };
+
+      scenario(
+        'D35 v5: a card shows only its thread’s newest entry, "3 earlier" unfolds the rest in order and folds them again',
+        async () => {
+          check(JSON.stringify(entriesOf('C001')) === '["E4"]', entriesOf('C001').join());
+          const toggle = cardOf('C001').querySelector('.ptx-sb-thread-toggle');
+          check(toggle?.textContent === '3 earlier', toggle?.textContent);
+          toggle.click();
+          await wait(20);
+          check(entriesOf('C001').join() === 'E1,E2,E3,E4', entriesOf('C001').join());
+          // Unfolded stays unfolded through a state update.
+          await showSnapshot(snapshot);
+          check(entriesOf('C001').length === 4, 'folded again by an update');
+          cardOf('C001').querySelector('.ptx-sb-thread-toggle').click();
+          await wait(20);
+          check(entriesOf('C001').join() === 'E4', 'not folded again');
+          // A card with nothing after its comment has no thread.
+          check(!cardOf('C003').querySelector('.ptx-sb-thread'), 'C003 has a thread');
+          // The replies are in the thread, not counted on the meta line.
+          const meta = cardOf('C001').querySelector('.ptx-sb-meta').textContent;
+          check(meta.includes('Agent answered SEND-001') && !/repl/.test(meta), meta);
+        },
+      );
+
+      scenario(
+        'D35 v6: the accepted entry offers Resolve: one click sends one resolve, and the card’s Resolve waits with it',
+        async () => {
+          clearPosted();
+          const newest = cardOf('C001').querySelector('.ptx-sb-thread-entry');
+          check(newest.textContent.includes('reviewer accepted REV-001'), newest.textContent);
+          const resolve = button(newest, 'Resolve');
+          check(resolve, 'no Resolve on the accepted entry');
+          resolve.click();
+          resolve.click();
+          await wait(20);
+          check(posted('comment.resolve').length === 1, `${posted('comment.resolve').length} sent`);
+          check(posted('comment.resolve')[0].commentId === 'C001', 'wrong comment');
+          check(posted('comment.locate').length === 0, 'the click also located the card');
+          const cardResolve = [
+            ...cardOf('C001').querySelectorAll(':scope > .ptx-sb-actions button'),
+          ].find((b) => b.textContent === 'Resolve');
+          check(cardResolve?.disabled === true, 'the card’s Resolve did not wait');
+          window.postMessage(
+            { type: 'sidebar.done', requestId: posted('comment.resolve')[0].requestId },
+            '*',
+          );
+          await wait(30);
+        },
+      );
+
+      scenario(
+        'D35 v7: a pending suggestion’s entry shows the change struck and inserted, with Accept and Reject for it alone',
+        async () => {
+          clearPosted();
+          cardOf('C002').querySelector('.ptx-sb-thread-toggle').click();
+          await wait(20);
+          const proposed = cardOf('C002').querySelector(
+            '.ptx-sb-thread-entry[data-kind="proposed"]',
+          );
+          check(
+            proposed.querySelector('del')?.textContent === 'Error rates by shift',
+            'no deletion',
+          );
+          check(
+            proposed.querySelector('ins')?.textContent ===
+              'Error rates for the day and night shifts',
+            'no insertion',
+          );
+          check(proposed.textContent.includes('Name them'), 'no explanation');
+          check(
+            proposed.querySelector('.ptx-sb-thread-badge')?.textContent === 'agent',
+            'no agent badge',
+          );
+          button(proposed, 'Accept').click();
+          button(proposed, 'Reject').click();
+          await wait(20);
+          check(
+            JSON.stringify(posted('revision.accept').map((m) => m.revisionIds)) === '[["REV-002"]]',
+            JSON.stringify(posted('revision.accept')),
+          );
+          check(posted('revision.reject')[0]?.revisionId === 'REV-002', 'reject');
+          // An accepted suggestion's entry offers neither.
+          cardOf('C001').querySelector('.ptx-sb-thread-toggle').click();
+          await wait(20);
+          const done = cardOf('C001').querySelector('.ptx-sb-thread-entry[data-kind="proposed"]');
+          check(!button(done, 'Accept') && !button(done, 'Reject'), 'accepted entry offers Accept');
+        },
+      );
+
+      scenario(
+        'D31 v6: Send to Agent… asks the host; its list opens with the whole project, the document in front first, every item ticked',
+        async () => {
+          clearPosted();
+          button(document, 'Send to Agent…').click();
+          check(posted('agent.openSend').length === 1, 'not asked');
+          window.postMessage({ type: 'sidebar.sendPanel', frontDocument: SUPP }, '*');
+          await wait(30);
+          check(sendBox(), 'no list');
+          const scope = sendBox().querySelector('.ptx-sb-send-scope');
+          check(scope.value === '', `scope ${scope.value}`);
+          const options = [...scope.options].map((o) => o.textContent);
+          check(
+            options.join('|') === 'Whole project|Supplement (in front)|Main',
+            options.join('|'),
+          );
+          check(
+            JSON.stringify(ticks()) ===
+              JSON.stringify([
+                ['C002:R001', true],
+                ['C003', true],
+              ]),
+            JSON.stringify(ticks()),
+          );
+          // A reply is listed under the comment it answers.
+          const block = sendBox().querySelector('.ptx-sb-send-comment[data-comment-id="C002"]');
+          check(
+            block.querySelector('.ptx-sb-send-context')?.textContent.startsWith('C002'),
+            'context',
+          );
+          check(button(sendBox(), 'Send 2'), 'Send 2');
+        },
+      );
+
+      scenario(
+        'D31 v7: an unticked item is left out, the note and the document chosen go with Send, and the list closes when the host is done',
+        async () => {
+          clearPosted();
+          sendBox().querySelector('input[data-key="C002:R001"]').click();
+          await wait(20);
+          check(button(sendBox(), 'Send 1'), 'count not updated');
+          const note = sendBox().querySelector('textarea');
+          note.focus();
+          note.value = 'Only the supplement for now.';
+          note.dispatchEvent(new Event('input', { bubbles: true }));
+          // A state update meanwhile keeps the ticks, the note and the focus.
+          await showSnapshot(snapshot);
+          check(
+            sendBox().querySelector('textarea').value === 'Only the supplement for now.',
+            'note lost',
+          );
+          check(document.activeElement === sendBox().querySelector('textarea'), 'focus lost');
+          check(!sendBox().querySelector('input[data-key="C002:R001"]').checked, 'tick lost');
+          button(sendBox(), 'Send 1').click();
+          button(sendBox(), 'Send 1').click();
+          await wait(20);
+          const sent = posted('agent.send');
+          check(sent.length === 1, `${sent.length} sends`);
+          check(
+            JSON.stringify(sent[0].items) === '[{"commentId":"C003"}]' &&
+              sent[0].note === 'Only the supplement for now.' &&
+              sent[0].document === undefined,
+            JSON.stringify(sent[0]),
+          );
+          window.postMessage({ type: 'sidebar.done', requestId: sent[0].requestId }, '*');
+          await wait(30);
+          check(!sendBox(), 'the list stayed open');
+        },
+      );
+
+      scenario(
+        'D31 v8: narrowed to one document, only its items are listed and sent with it; a refused send keeps the list and note',
+        async () => {
+          clearPosted();
+          window.postMessage({ type: 'sidebar.sendPanel', frontDocument: MAIN }, '*');
+          await wait(30);
+          const scope = sendBox().querySelector('.ptx-sb-send-scope');
+          scope.value = MAIN;
+          scope.dispatchEvent(new Event('change', { bubbles: true }));
+          await wait(20);
+          check(JSON.stringify(ticks()) === '[["C002:R001",true]]', JSON.stringify(ticks()));
+          const note = sendBox().querySelector('textarea');
+          note.value = 'Go ahead.';
+          note.dispatchEvent(new Event('input', { bubbles: true }));
+          button(sendBox(), 'Send 1').click();
+          await wait(20);
+          const [sent] = posted('agent.send');
+          check(sent.document === MAIN, JSON.stringify(sent));
+          check(JSON.stringify(sent.items) === '[{"commentId":"C002","replyId":"R001"}]', 'items');
+          window.postMessage({ type: 'sidebar.error', message: 'Comment not found: C002' }, '*');
+          window.postMessage({ type: 'sidebar.done', requestId: sent.requestId }, '*');
+          await wait(30);
+          check(sendBox(), 'the list closed on a refusal');
+          check(sendBox().querySelector('textarea').value === 'Go ahead.', 'note lost');
+          button(sendBox(), 'Cancel').click();
+          await wait(20);
+          check(!sendBox(), 'Cancel did not close it');
+        },
+      );
+
+      scenario(
+        'D31 v9: a card’s Send to Agent sends what is new on it, or the comment itself; Threads opens the page',
+        async () => {
+          clearPosted();
+          const sendOn = (id) =>
+            [...cardOf(id).querySelectorAll('button')].find((b) =>
+              b.textContent.startsWith('Send to Agent'),
+            );
+          check(sendOn('C002').textContent === 'Send to Agent (1)', sendOn('C002').textContent);
+          check(sendOn('C004').textContent === 'Send to Agent', sendOn('C004').textContent);
+          sendOn('C002').click();
+          sendOn('C004').click();
+          await wait(20);
+          const items = posted('agent.send').map((m) => JSON.stringify(m.items));
+          check(
+            items.join('|') === '[{"commentId":"C002","replyId":"R001"}]|[{"commentId":"C004"}]',
+            items.join('|'),
+          );
+          check(posted('comment.locate').length === 0, 'Send also located the card');
+          const meta = cardOf('C004').querySelector('.ptx-sb-meta').textContent;
+          check(meta.includes('Sent in SEND-002 · waiting for the agent'), meta);
+          button(document, 'Threads').click();
+          check(posted('threads.open').length === 1, 'Threads');
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

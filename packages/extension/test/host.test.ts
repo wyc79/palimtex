@@ -557,6 +557,51 @@ describe('extension host pure core helpers (T2.1)', () => {
     });
     expect(repeated).toEqual([]);
   });
+
+  it('Send to Agent… is on the sidebar, PDF View and Document View title bars and the palette; Review Threads on the sidebar; the agent starts in a terminal running claude by default', () => {
+    const pkgPath = fileURLToPath(new URL('../package.json', import.meta.url));
+    type MenuItem = { command?: string; when?: string; group?: string };
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+      contributes: {
+        commands: Array<{ command: string; title: string; icon?: string }>;
+        menus: Record<string, MenuItem[]>;
+        configuration: { properties: Record<string, { default: unknown; enum?: string[] }> };
+      };
+    };
+    const { commands, menus, configuration } = pkg.contributes;
+    expect(commands.find((c) => c.command === 'palimtex.sendToAgent')).toMatchObject({
+      title: 'PalimTeX: Send to Agent…',
+      icon: '$(send)',
+    });
+    expect(commands.find((c) => c.command === 'palimtex.openReviewThreads')).toMatchObject({
+      title: 'PalimTeX: Review Threads',
+    });
+    const onSidebar = menus['view/title']!.filter(
+      (m) => m.when === 'view == palimtex.reviewSidebar',
+    );
+    expect(onSidebar.map((m) => m.command)).toEqual([
+      'palimtex.sendToAgent',
+      'palimtex.openReviewThreads',
+      'palimtex.openSettings',
+    ]);
+    const send = menus['editor/title']!.find((m) => m.command === 'palimtex.sendToAgent')!;
+    const views = send.when!.split('||').map((clause) => clause.trim());
+    expect(views).toEqual([
+      "activeCustomEditorId == 'palimtex.pdfView'",
+      "activeCustomEditorId == 'palimtex.documentView'",
+      "activeWebviewPanelId == 'palimtex.pdfPanel'",
+    ]);
+    expect(send.group).toMatch(/^navigation/);
+    // Neither is hidden from the palette.
+    expect(
+      (menus.commandPalette ?? []).filter((m) => /sendToAgent|openReviewThreads/.test(m.command!)),
+    ).toEqual([]);
+    expect(configuration.properties['palimtex.agentLaunch']).toMatchObject({
+      default: 'terminal',
+      enum: ['terminal', 'clipboard', 'none'],
+    });
+    expect(configuration.properties['palimtex.agentCommand']?.default).toBe('claude');
+  });
 });
 
 describe('daily text versions after saves (text versions A1)', () => {

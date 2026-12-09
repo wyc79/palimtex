@@ -1080,10 +1080,15 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
 
   /** Whether one of the project's Document Views is VS Code's active editor (KF D30). */
   isInFront(projectRoot: string): boolean {
+    return Boolean(this.fileInFront(projectRoot));
+  }
+
+  /** The file of the project's Document View that is VS Code's active editor, if one is. */
+  fileInFront(projectRoot: string): string | undefined {
     const root = path.resolve(projectRoot);
-    return [...this.webviews].some(
+    return [...this.webviews].find(
       (entry) => entry.panel.active && path.resolve(entry.projectRoot) === root,
-    );
+    )?.document.uri.fsPath;
   }
 
   dispose(): void {
@@ -1241,6 +1246,24 @@ export function activate(context: vscode.ExtensionContext): void {
     return vscode.window.activeTextEditor ? 'text' : undefined;
   };
 
+  /**
+   * The document of the view in front (Send to Agent's list offers it first): its PDF View's,
+   * or the root of the file its Document View or text editor shows. They are one document.
+   */
+  const documentInFront = (root: string): string | undefined => {
+    if (pdfManager.isInFront(root)) return pdfManager.documentInFront(root);
+    const file =
+      provider.fileInFront(root) ??
+      (vscode.window.activeTextEditor?.document.uri.scheme === 'file'
+        ? vscode.window.activeTextEditor.document.uri.fsPath
+        : undefined);
+    try {
+      return rootTexForFile(root, file);
+    } catch {
+      return undefined;
+    }
+  };
+
   const sidebarProvider: PalimtexSidebarProvider = new PalimtexSidebarProvider(context, {
     resolveProjectRoot: resolveActiveProjectRoot,
     ensureInitialized,
@@ -1265,6 +1288,7 @@ export function activate(context: vscode.ExtensionContext): void {
       jumpToSourceOffset(root, relPath, offset, vscode.ViewColumn.Active),
     readPdfNotes: () => pdfManager.activeReaderNotes(),
     onProjectShown: (root) => checkpoints.touch(root),
+    documentInFront,
     pdfNoteAction: async (msg) => {
       if (msg.type === 'comment.locate') {
         pdfManager.revealReaderNote(msg.commentId);
@@ -1493,6 +1517,18 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('palimtex.showTodos', async () => {
       await vscode.commands.executeCommand('workbench.view.extension.palimtex');
       sidebarProvider.showFilter('todos');
+    }),
+    // Send to Agent… (KF D31): the sidebar's list of what the agent has not had, the whole
+    // project chosen and the document in front offered (worked out before the sidebar shows).
+    vscode.commands.registerCommand('palimtex.sendToAgent', async () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+      await sidebarProvider.openSendPanel(targetRoot, documentInFront(targetRoot));
+    }),
+    vscode.commands.registerCommand('palimtex.openReviewThreads', async () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+      await sidebarProvider.openThreadsPage(targetRoot);
     }),
     vscode.commands.registerCommand('palimtex.chooseRootDocuments', async () => {
       const targetRoot = resolveActiveProjectRoot();

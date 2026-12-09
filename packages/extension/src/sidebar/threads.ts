@@ -1,0 +1,194 @@
+import {
+  type Comment,
+  type EventActor,
+  type ProjectedState,
+  type ThreadEntry,
+  type UnsentAgentItem,
+  describeActor,
+  isDelegatedActor,
+  isProposedRevision,
+} from '@palimtex/core';
+import type {
+  SidebarCommentItem,
+  SidebarSendState,
+  SidebarThreadEntry,
+  SidebarUnsentItem,
+} from './protocol.js';
+
+/** Who did it: the name, or `claude on behalf of alice: "accept the rest"` (KF D24). */
+function who(actor: EventActor): string {
+  return isDelegatedActor(actor) ? describeActor(actor) : actor.name;
+}
+
+const STATUS_WORDS: Record<string, string> = {
+  resolved: 'resolved it',
+  reopened: 'reopened it',
+  verified: 'marked it verified',
+  addressed: 'marked it addressed',
+  open: 'marked it open',
+  needs_clarification: 'asked for clarification',
+};
+
+const DECISION_WORDS = {
+  accepted: 'accepted',
+  rejected: 'rejected',
+  closed: 'closed as already in the text',
+} as const;
+
+/** What one entry says after who did it. */
+function summaryOf(entry: ThreadEntry): string {
+  switch (entry.kind) {
+    case 'comment':
+      return 'commented';
+    case 'reply':
+      return 'replied';
+    case 'edited':
+      return 'edited the comment';
+    case 'proposed':
+      return `proposed ${entry.revisionId} in ${entry.batchId}${entry.batchName ? ` (${entry.batchName})` : ''}`;
+    case 'decided':
+      return `${DECISION_WORDS[entry.decision]} ${entry.revisionId}`;
+    case 'status':
+      if (entry.status === 'superseded') {
+        return entry.supersededByCommentId
+          ? `superseded it with ${entry.supersededByCommentId}`
+          : 'superseded it';
+      }
+      return STATUS_WORDS[entry.status] ?? `marked it ${entry.status}`;
+    case 'sent':
+      return `sent it to the agent in ${entry.requestId}`;
+    case 'answered':
+      return `answered ${entry.requestId}`;
+  }
+}
+
+/** The words an entry carries, if any. */
+function textOf(entry: ThreadEntry): string | undefined {
+  switch (entry.kind) {
+    case 'comment':
+    case 'reply':
+    case 'edited':
+      return entry.body;
+    case 'proposed':
+      return entry.explanation;
+    case 'decided':
+    case 'status':
+      return entry.reason;
+    case 'answered':
+      return entry.note;
+    case 'sent':
+      return undefined;
+  }
+}
+
+/** One request's items on one comment, said once: `sent it and 2 replies to the agent in SEND-002`. */
+function sentSummary(requestId: string, comment: boolean, replies: number): string {
+  const parts = [
+    ...(comment ? ['it'] : []),
+    ...(replies > 0 ? [replies === 1 ? 'a reply' : `${replies} replies`] : []),
+  ];
+  return `sent ${parts.join(' and ')} to the agent in ${requestId}`;
+}
+
+/**
+ * A comment's thread as its card shows it (KF D31, D35): every entry after the comment itself,
+ * oldest first. One request's items on the comment are one entry. A pending suggestion's entry
+ * offers Accept and Reject (core decides the suggestions grouped with it too); while the comment
+ * is addressed, the last accepted (or closed as already applied) suggestion's entry offers
+ * Resolve, unless a newer suggestion on it is still pending.
+ */
+export function sidebarThread(
+  comment: Comment,
+  entries: readonly ThreadEntry[],
+  state: Pick<ProjectedState, 'revisions'>,
+): SidebarThreadEntry[] {
+  const shown: SidebarThreadEntry[] = [];
+  let lastAccepted: SidebarThreadEntry | undefined;
+  const sentAt = new Map<
+    string,
+    { entry: SidebarThreadEntry; comment: boolean; replies: number }
+  >();
+  for (const entry of entries) {
+    if (entry.kind === 'comment') continue;
+    if (entry.kind === 'sent') {
+      const already = sentAt.get(entry.requestId);
+      if (already) {
+        if (entry.replyId) already.replies += 1;
+        else already.comment = true;
+        already.entry.summary = sentSummary(entry.requestId, already.comment, already.replies);
+        continue;
+      }
+    }
+    const text = textOf(entry);
+    const item: SidebarThreadEntry = {
+      entryId: entry.entryId,
+      kind: entry.kind,
+      at: entry.at,
+      who: who(entry.actor),
+      name: entry.actor.name,
+      byAgent: entry.actor.kind !== 'human',
+      summary: summaryOf(entry),
+      ...(text ? { text } : {}),
+    };
+    if (entry.kind === 'proposed') {
+      const revision = state.revisions.get(entry.revisionId);
+      item.revisionId = entry.revisionId;
+      item.revisionStatus = revision?.status ?? entry.status;
+      item.changes = entry.changes;
+      if (isProposedRevision(revision)) item.canDecide = true;
+    } else if (entry.kind === 'decided') {
+      item.revisionId = entry.revisionId;
+      if (entry.decision !== 'rejected') lastAccepted = item;
+    } else if (entry.kind === 'sent' || entry.kind === 'answered') {
+      item.requestId = entry.requestId;
+    }
+    if (entry.kind === 'sent') {
+      const record = { entry: item, comment: !entry.replyId, replies: entry.replyId ? 1 : 0 };
+      item.summary = sentSummary(entry.requestId, record.comment, record.replies);
+      sentAt.set(entry.requestId, record);
+    }
+    shown.push(item);
+  }
+  // Accepting keeps the comment addressed until the person resolves it: one click here (D35),
+  // unless a newer suggestion on it is still to be decided.
+  const pendingAfter =
+    lastAccepted && shown.slice(shown.indexOf(lastAccepted)).some((entry) => entry.canDecide);
+  if (comment.status === 'addressed' && lastAccepted && !pendingAfter) {
+    lastAccepted.canResolve = true;
+  }
+  return shown;
+}
+
+/**
+ * Whether a comment has gone to an agent: something in it no agent has had (unsent), else the
+ * last request it was in, answered or still waiting.
+ */
+export function sendStateOf(
+  entries: readonly ThreadEntry[],
+  unsentCount: number,
+): Pick<SidebarCommentItem, 'sendState' | 'lastRequestId'> {
+  const lastSent = [...entries].reverse().find((entry) => entry.kind === 'sent');
+  const lastRequestId = lastSent?.kind === 'sent' ? lastSent.requestId : undefined;
+  const answered = entries.some(
+    (entry) => entry.kind === 'answered' && entry.requestId === lastRequestId,
+  );
+  const sendState: SidebarSendState =
+    unsentCount > 0 ? 'unsent' : !lastRequestId ? 'none' : answered ? 'answered' : 'waiting';
+  return { sendState, ...(lastRequestId ? { lastRequestId } : {}) };
+}
+
+/** Send to Agent's list: each unsent comment and reply, with the documents that list it. */
+export function sidebarUnsentItems(
+  unsent: readonly UnsentAgentItem[],
+  documentsOf: (commentId: string) => string[],
+): SidebarUnsentItem[] {
+  return unsent.map((item) => ({
+    commentId: item.commentId,
+    ...(item.replyId ? { replyId: item.replyId } : {}),
+    kind: item.kind,
+    body: item.body,
+    author: item.author.name,
+    at: item.at,
+    documents: documentsOf(item.commentId),
+  }));
+}
