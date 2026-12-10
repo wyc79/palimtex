@@ -516,114 +516,115 @@ describe('KF-D27 quotes across line breaks and font commands (text alignment)', 
   });
 });
 
-describe('KF-D27 "a comment on a two-line 60pt title was stored pdf_only, confidence 0, 2 candidates"', () => {
-  const MAIN = 'src/article.tex';
-  /** A title page of two-line titles set in large type; some words are named again nearby. */
-  const TITLE_PAGE = [
-    '\\begin{titlepage}',
-    '\\centering',
-    '{\\fontsize{60}{66}\\selectfont Lantern\\\\Harbor\\par}',
-    '\\vspace{1em}',
-    '{\\Huge\\booktitle\\par}',
-    '\\vspace{1em}',
-    '{\\Huge\\bfseries\\textbf{Quiet}\\\\\\textbf{Meadow}\\par}',
-    '\\vspace{1em}',
-    '{\\LARGE Copper\\\\[2pt]Valley\\par}',
-    '\\vspace{1em}',
-    '{\\Large\\textsc{Amber}\\\\\\color{gray}Ridge\\par}',
-    '\\end{titlepage}',
-    'Silver Bay and Quiet Meadow are named again here.',
-    'The final figure offers efficient schedules for each shift.',
-    '',
-  ].join('\n');
-  let built: Promise<{ dir: string; render: RenderPdfResult }> | undefined;
-  const dirs: string[] = [];
-  afterAll(() => {
-    for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
-  });
+// The project of KF D27 and D51: two-line titles set large, and prose below them, compiled once
+// with SyncTeX (shared: anchoring only reads it).
+const MAIN = 'src/article.tex';
+/** A title page of two-line titles set in large type; some words are named again nearby. */
+const TITLE_PAGE = [
+  '\\begin{titlepage}',
+  '\\centering',
+  '{\\fontsize{60}{66}\\selectfont Lantern\\\\Harbor\\par}',
+  '\\vspace{1em}',
+  '{\\Huge\\booktitle\\par}',
+  '\\vspace{1em}',
+  '{\\Huge\\bfseries\\textbf{Quiet}\\\\\\textbf{Meadow}\\par}',
+  '\\vspace{1em}',
+  '{\\LARGE Copper\\\\[2pt]Valley\\par}',
+  '\\vspace{1em}',
+  '{\\Large\\textsc{Amber}\\\\\\color{gray}Ridge\\par}',
+  '\\end{titlepage}',
+  'Silver Bay and Quiet Meadow are named again here.',
+  'The final figure offers efficient schedules for each shift.',
+  '',
+].join('\n');
+let built: Promise<{ dir: string; render: RenderPdfResult }> | undefined;
+const dirs: string[] = [];
+afterAll(() => {
+  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+});
 
-  /** The project, compiled once with SyncTeX (shared: anchoring only reads it). */
-  function compiled(): Promise<{ dir: string; render: RenderPdfResult }> {
-    built ??= (async () => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-d27-'));
-      dirs.push(dir);
-      fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
-      const file = path.join(dir, MAIN);
-      const text = fs.readFileSync(file, 'utf8');
-      fs.writeFileSync(
-        file,
-        text
-          .replace(
-            '\\usepackage{amsmath}\n',
-            '\\usepackage{amsmath}\n\\usepackage{xcolor}\n\\newcommand{\\runningtitle}{Lantern Harbor}\n\\newcommand{\\booktitle}{Silver Bay}\n',
-          )
-          .replace('\\maketitle\n', `${TITLE_PAGE}\\maketitle\n`),
-      );
-      initProject(dir, { rootTex: MAIN });
-      setProjectRoots(dir, [{ path: MAIN, role: 'main' }]);
-      const render = await renderPdfAsync(dir, {
-        mode: 'canonical',
-        timestamp: false,
-        persistShadowDir: true,
-      });
-      expect(render.ok).toBe(true);
-      return { dir, render };
-    })();
-    return built;
-  }
-
-  const lineOf = (text: string, find: string) =>
-    text.slice(0, text.indexOf(find)).split('\n').length;
-
-  /** Where SyncTeX puts a source line (each line of a tall title too): a selection's page and rects. */
-  function boxesOf(
-    dir: string,
-    render: RenderPdfResult,
-    find: string,
-  ): { page: number; rects: PdfRect[] } {
-    const text = fs.readFileSync(path.join(dir, MAIN), 'utf8');
-    const line = lineOf(text, find);
-    for (const input of [
-      path.join(render.shadowDir ?? '', 'article.tex'),
-      'article.tex',
-      './article.tex',
-      path.join(dir, MAIN),
-    ]) {
-      const boxes = runSynctexView(render.pdfPath!, input, line, 0, render.synctexPath);
-      if (boxes.length > 0) {
-        const page = boxes[0]!.page;
-        return {
-          page,
-          rects: boxes.filter((b) => b.page === page).map(({ x, y, w, h }) => ({ x, y, w, h })),
-        };
-      }
-    }
-    throw new Error(`no SyncTeX boxes for line ${line}`);
-  }
-
-  /** Comment on the selection as PDF View does: the selected words, their boxes and the build. */
-  function select(
-    dir: string,
-    render: RenderPdfResult,
-    selection: { page: number; rects: PdfRect[] },
-    selectedText: string,
-  ) {
-    return anchorPdfSelectionToSource({
-      projectRoot: dir,
-      compileRoot: render.compileRoot,
-      shadowDir: render.shadowDir,
-      pdfPath: render.pdfPath!,
-      synctexPath: render.synctexPath,
-      ...selection,
-      selectedText,
-      pdfBuildHash: render.pdfBuildHash,
-      buildId: render.buildId,
-      sourceSnapshotId: render.sourceSnapshotId,
+/** The project, compiled once with SyncTeX (shared: anchoring only reads it). */
+function compiled(): Promise<{ dir: string; render: RenderPdfResult }> {
+  built ??= (async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-d27-'));
+    dirs.push(dir);
+    fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+    const file = path.join(dir, MAIN);
+    const text = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(
+      file,
+      text
+        .replace(
+          '\\usepackage{amsmath}\n',
+          '\\usepackage{amsmath}\n\\usepackage{xcolor}\n\\newcommand{\\runningtitle}{Lantern Harbor}\n\\newcommand{\\booktitle}{Silver Bay}\n',
+        )
+        .replace('\\maketitle\n', `${TITLE_PAGE}\\maketitle\n`),
+    );
+    initProject(dir, { rootTex: MAIN });
+    setProjectRoots(dir, [{ path: MAIN, role: 'main' }]);
+    const render = await renderPdfAsync(dir, {
+      mode: 'canonical',
+      timestamp: false,
+      persistShadowDir: true,
     });
-  }
-  const quoted = (dir: string, anchor: { current: { from?: number; to?: number } }) =>
-    fs.readFileSync(path.join(dir, MAIN), 'utf8').slice(anchor.current.from, anchor.current.to);
+    expect(render.ok).toBe(true);
+    return { dir, render };
+  })();
+  return built;
+}
 
+const lineOf = (text: string, find: string) => text.slice(0, text.indexOf(find)).split('\n').length;
+
+/** Where SyncTeX puts a source line (each line of a tall title too): a selection's page and rects. */
+function boxesOf(
+  dir: string,
+  render: RenderPdfResult,
+  find: string,
+): { page: number; rects: PdfRect[] } {
+  const text = fs.readFileSync(path.join(dir, MAIN), 'utf8');
+  const line = lineOf(text, find);
+  for (const input of [
+    path.join(render.shadowDir ?? '', 'article.tex'),
+    'article.tex',
+    './article.tex',
+    path.join(dir, MAIN),
+  ]) {
+    const boxes = runSynctexView(render.pdfPath!, input, line, 0, render.synctexPath);
+    if (boxes.length > 0) {
+      const page = boxes[0]!.page;
+      return {
+        page,
+        rects: boxes.filter((b) => b.page === page).map(({ x, y, w, h }) => ({ x, y, w, h })),
+      };
+    }
+  }
+  throw new Error(`no SyncTeX boxes for line ${line}`);
+}
+
+/** Comment on the selection as PDF View does: the selected words, their boxes and the build. */
+function select(
+  dir: string,
+  render: RenderPdfResult,
+  selection: { page: number; rects: PdfRect[] },
+  selectedText: string,
+) {
+  return anchorPdfSelectionToSource({
+    projectRoot: dir,
+    compileRoot: render.compileRoot,
+    shadowDir: render.shadowDir,
+    pdfPath: render.pdfPath!,
+    synctexPath: render.synctexPath,
+    ...selection,
+    selectedText,
+    pdfBuildHash: render.pdfBuildHash,
+    buildId: render.buildId,
+    sourceSnapshotId: render.sourceSnapshotId,
+  });
+}
+const quoted = (dir: string, anchor: { current: { from?: number; to?: number } }) =>
+  fs.readFileSync(path.join(dir, MAIN), 'utf8').slice(anchor.current.from, anchor.current.to);
+
+describe('KF-D27 "a comment on a two-line 60pt title was stored pdf_only, confidence 0, 2 candidates"', () => {
   it('original: the two-line 60pt title (also a running title nearby) maps to its line at 1.0', async () => {
     const { dir, render } = await compiled();
     const title = boxesOf(dir, render, 'Lantern\\\\Harbor');
@@ -707,5 +708,34 @@ describe('KF-D27 "a comment on a two-line 60pt title was stored pdf_only, confid
     );
     expect(anchor.current).toMatchObject({ status: 'valid', confidence: 1 });
     expect(quoted(dir, anchor)).toBe('The final figure offers efficient schedules');
+  }, 120_000);
+});
+
+describe('KF-D51 "when I\'m only selecting two words, the whole chunk shows up" (a selection matched only to its paragraph)', () => {
+  it('v3: words not found as selected fall back to their paragraph, and stay unsure on a build of a stored version (no 100% to replace the paragraph)', async () => {
+    const { dir, render } = await compiled();
+    expect(render.sourceSnapshotId).toBeTruthy();
+    // As PDF View sent a word hyphenated at its line's end before: "effi- cient", with a space.
+    const { anchor } = select(
+      dir,
+      render,
+      boxesOf(dir, render, 'The final figure'),
+      'offers effi- cient',
+    );
+    expect(anchor.kind).toBe('source_block');
+    expect(anchor.current.confidence).toBeLessThan(0.8);
+    expect(anchor.current.confidence).toBe(anchor.historical.pdf?.mappingConfidence);
+  }, 120_000);
+
+  it('v4: the same words with their line break, as PDF View now sends them, map to those words at 1.0', async () => {
+    const { dir, render } = await compiled();
+    const { anchor } = select(
+      dir,
+      render,
+      boxesOf(dir, render, 'The final figure'),
+      'offers effi-\ncient',
+    );
+    expect(anchor.current).toMatchObject({ status: 'valid', confidence: 1 });
+    expect(quoted(dir, anchor)).toBe('offers efficient');
   }, 120_000);
 });

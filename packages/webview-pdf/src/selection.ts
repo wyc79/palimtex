@@ -130,6 +130,26 @@ function clipRectsToText(
   return clipped;
 }
 
+/** Whether two text items sit on one line (their middles within half a line of each other). */
+function sameLine(a: PdfTextItem, b: PdfTextItem): boolean {
+  return Math.abs(a.y + a.h / 2 - (b.y + b.h / 2)) < Math.min(a.h, b.h) / 2;
+}
+
+/**
+ * Pieces of text items in reading order joined as they read: a space between pieces on one line,
+ * a line break between lines, so a word hyphenated at a line's end is rejoined when normalized
+ * (`sched-` and `ules` read `schedules`, KF D51).
+ */
+function joinItemText(pieces: ReadonlyArray<{ str: string; item: PdfTextItem }>): string {
+  return pieces
+    .map(({ str, item }, i) => {
+      const before = pieces[i - 1];
+      return i === 0 ? str : `${before && sameLine(before.item, item) ? ' ' : '\n'}${str}`;
+    })
+    .join('')
+    .replace(/\s+([,.;:!?])/g, '$1');
+}
+
 /**
  * The browser's own selection text is exact to the character; whole text items run from the
  * start of the line (#5). Prefer the browser text when it is part of the items' text (with
@@ -176,10 +196,7 @@ export function extractSelectedPdfRegion(
 
   const { items: withoutLineno, filteredCount } = filterLinenoMarginItems(intersecting, pageWidth);
   const ordered = orderColumnAwareItems(withoutLineno, pageWidth);
-  const rawJoined = ordered
-    .map((it) => it.str)
-    .join(' ')
-    .replace(/\s+([,.;:!?])/g, '$1');
+  const rawJoined = joinItemText(ordered.map((item) => ({ str: item.str, item })));
   const normalized = rawJoined
     ? normalizePdfSelectionText(rawJoined)
     : fallbackText
@@ -329,7 +346,7 @@ export function computePdfTextRangeFromPoints(
   const endStr = ordered[b.item]!.str;
   while (b.char < endStr.length && insideWord(endStr, b.char)) b.char += 1;
 
-  const pieces: string[] = [];
+  const pieces: Array<{ str: string; item: PdfTextItem }> = [];
   const itemRects: PdfRect[] = [];
   for (let i = a.item; i <= b.item; i++) {
     const it = ordered[i]!;
@@ -337,7 +354,7 @@ export function computePdfTextRangeFromPoints(
     const from = i === a.item ? a.char : 0;
     const to = i === b.item ? b.char : it.str.length;
     if (to <= from) continue;
-    pieces.push(it.str.slice(from, to));
+    pieces.push({ str: it.str.slice(from, to), item: it });
     const x0 = it.x + (it.w * from) / len;
     const x1 = it.x + (it.w * to) / len;
     itemRects.push({
@@ -347,7 +364,7 @@ export function computePdfTextRangeFromPoints(
       h: Number(Math.max(2, it.h).toFixed(2)),
     });
   }
-  const rawJoined = pieces.join(' ').replace(/\s+([,.;:!?])/g, '$1');
+  const rawJoined = joinItemText(pieces);
   return {
     text: normalizePdfSelectionText(rawJoined),
     rects: mergeLineRects(itemRects),

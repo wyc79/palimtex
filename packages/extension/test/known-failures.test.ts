@@ -36,6 +36,7 @@ import {
   rejectRevision,
   renderPdfAsync,
   replyComment,
+  requestAgent,
   resolveSourceOffsetsToPdfBoxes,
   resolveComment,
   setPdfBuildPinned,
@@ -3369,9 +3370,13 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     const thread = card(dir, c1).thread!;
     expect(thread.slice(-2).map((entry) => [entry.who, entry.byAgent, entry.summary])).toEqual([
       ['review-agent', true, 'replied'],
-      ['review-agent', true, 'answered SEND-001'],
+      ['review-agent', true, 'answered SEND-001 (summary at the top)'],
     ]);
-    expect(thread.at(-1)!.text).toBe('Both changes kept.');
+    // Its note is the summary at the top of the list, not in each thread (KF D52).
+    expect(thread.at(-1)!.text).toBeUndefined();
+    expect(snap(dir).changeSummaries).toMatchObject([
+      { requestId: 'SEND-001', text: 'Both changes kept.' },
+    ]);
     expect(card(dir, c1)).toMatchObject({ sendState: 'answered', lastRequestId: 'SEND-001' });
   });
 
@@ -3636,6 +3641,174 @@ describe('KF-D35 "After a linked revision is accepted, its comment stays address
       ['REV-001', false],
       ['REV-002', true],
     ]);
+  });
+});
+
+describe('KF-D49 "if you edit the comment, it will show a nested added comment … Just if I\'m editing comments, I\'m just editing comments" (the review sidebar)', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const agent = { kind: 'agent' as const, name: 'review-agent' };
+
+  function commentOn(dir: string, quote: string, body: string, annotationKind?: 'highlight') {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf(quote);
+    return createComment(dir, HUMAN, {
+      body,
+      ...(annotationKind ? { annotationKind } : {}),
+      anchor: { relPath: FINDINGS, from: at, to: at + quote.length },
+    }).commentId;
+  }
+  const snapshot = (dir: string) => buildSidebarSnapshot(dir, { includeVerify: false });
+  const cardOf = (dir: string, id: string) =>
+    snapshot(dir).openComments.find((c) => c.commentId === id)!;
+
+  it('original: Edit on a card changes its words; its thread gets no entry for the edit', async () => {
+    const dir = project();
+    const id = commentOn(dir, 'Error rates by shift', 'Which shift?');
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({ type: 'comment.edit', commentId: id, body: 'Which shifts, and why?' });
+    const card = cardOf(dir, id);
+    expect(card.body).toBe('Which shifts, and why?');
+    expect(card.thread ?? []).toEqual([]);
+  });
+
+  it("v1: edited twice after an agent's reply, the thread holds the reply alone and the card the newest words", async () => {
+    const dir = project();
+    const id = commentOn(dir, 'Error rates by shift', 'Which shift?');
+    replyComment(dir, agent, id, 'Night or day?');
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({ type: 'comment.edit', commentId: id, body: 'Both shifts.' });
+    await sidebar.send({ type: 'comment.edit', commentId: id, body: 'Both shifts, please.' });
+    const card = cardOf(dir, id);
+    expect(card.body).toBe('Both shifts, please.');
+    expect(card.thread!.map((entry) => [entry.kind, entry.text])).toEqual([
+      ['reply', 'Night or day?'],
+    ]);
+  });
+
+  it("v2: an edited comment not sent yet is in Send to Agent's list with its newest words", async () => {
+    const dir = project();
+    const id = commentOn(dir, 'Error rates by shift', 'Which shift?');
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({ type: 'comment.edit', commentId: id, body: 'Name both shifts.' });
+    expect(snapshot(dir).unsent.filter((item) => item.commentId === id)).toMatchObject([
+      { kind: 'comment', body: 'Name both shifts.' },
+    ]);
+  });
+
+  it('v3: a highlight given words (Add Comment) is a comment with those words, and no entry for it', async () => {
+    const dir = project();
+    const id = commentOn(dir, 'Error rates by shift', '', 'highlight');
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({ type: 'comment.promote', commentId: id, body: 'Give the rates.' });
+    const card = cardOf(dir, id);
+    expect(card.isHighlight).toBeFalsy();
+    expect(card.body).toBe('Give the rates.');
+    expect(card.thread ?? []).toEqual([]);
+  });
+
+  it('v4: edited after it was sent, the thread still says it was sent and has no entry for the edit', async () => {
+    const dir = project();
+    const id = commentOn(dir, 'Error rates by shift', 'Which shift?');
+    const { requestId } = requestAgent(dir, HUMAN, { items: [{ commentId: id }] });
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({ type: 'comment.edit', commentId: id, body: 'Which shift, exactly?' });
+    const card = cardOf(dir, id);
+    expect(card.body).toBe('Which shift, exactly?');
+    expect(card.thread!.map((entry) => entry.kind)).toEqual(['sent']);
+    expect(card.thread![0]!.summary).toBe(`sent it to the agent in ${requestId}`);
+  });
+});
+
+describe('KF-D52 "there\'s a thread on the summary … make a separate summary of this change … only for human review, and it is not meant to be changed or comment or anything" (the review sidebar)', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const agent = { kind: 'agent' as const, name: 'review-agent' };
+  const SUMMARY =
+    'Answered all three threads. BATCH-001: REV-001 says by how much (C001); REV-002 names the shifts (C002, C003).';
+
+  function commentOn(dir: string, quote: string, body: string) {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf(quote);
+    return createComment(dir, HUMAN, {
+      body,
+      anchor: { relPath: FINDINGS, from: at, to: at + quote.length },
+    }).commentId;
+  }
+  /** Three comments sent in one request, the agent replying in each and finishing it. */
+  function answeredRound(dir: string, note?: string) {
+    const ids = [
+      commentOn(dir, 'shortened the slowest station', 'By how much?'),
+      commentOn(dir, 'Error rates by shift', 'Which shifts?'),
+      commentOn(dir, 'Error rates', 'Name them here too.'),
+    ];
+    const { requestId } = requestAgent(dir, HUMAN, {
+      items: ids.map((commentId) => ({ commentId })),
+    });
+    for (const id of ids) replyComment(dir, agent, id, `Answered ${id}.`);
+    answerAgentRequest(dir, agent, requestId, note);
+    return { ids, requestId };
+  }
+  const snapshot = (dir: string) => buildSidebarSnapshot(dir, { includeVerify: false });
+
+  it("original: the agent's summary of its changes is in the sidebar once, not a comment; each thread says it is at the top", () => {
+    const dir = project();
+    const { ids, requestId } = answeredRound(dir, SUMMARY);
+    const s = snapshot(dir);
+    expect(s.changeSummaries).toEqual([
+      {
+        requestId,
+        at: readCurrentState(dir).agentRequests.get(requestId)!.answeredAt,
+        who: 'review-agent',
+        text: SUMMARY,
+        commentIds: ids,
+      },
+    ]);
+    // Not a comment: no card, highlight or anything to reply to, and nothing for PDF View to draw.
+    expect(s.openComments.map((c) => c.commentId).sort()).toEqual([...ids].sort());
+    expect(readCurrentState(dir).comments.size).toBe(3);
+    for (const id of ids) {
+      const last = s.openComments.find((c) => c.commentId === id)!.thread!.at(-1)!;
+      expect(last).toMatchObject({
+        kind: 'answered',
+        summary: `answered ${requestId} (summary at the top)`,
+      });
+      expect(last.text).toBeUndefined();
+    }
+  });
+
+  it('v1: two finished requests: both summaries, the newest first', () => {
+    const dir = project();
+    answeredRound(dir, 'First round: three answers.');
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf('Error rates by shift');
+    const later = createComment(dir, HUMAN, {
+      body: 'And the interval?',
+      anchor: { relPath: FINDINGS, from: at, to: at + 5 },
+    }).commentId;
+    const second = requestAgent(dir, HUMAN, { items: [{ commentId: later }] }).requestId;
+    answerAgentRequest(dir, agent, second, 'Second round: the interval.');
+    expect(snapshot(dir).changeSummaries.map((x) => [x.requestId, x.text])).toEqual([
+      [second, 'Second round: the interval.'],
+      ['SEND-001', 'First round: three answers.'],
+    ]);
+  });
+
+  it('v2: a request finished without a note has no summary, and its threads say only that it was answered', () => {
+    const dir = project();
+    const { ids, requestId } = answeredRound(dir);
+    const s = snapshot(dir);
+    expect(s.changeSummaries).toEqual([]);
+    expect(s.openComments.find((c) => c.commentId === ids[0])!.thread!.at(-1)).toMatchObject({
+      summary: `answered ${requestId}`,
+    });
+  });
+
+  it('v3: the summary stays to read after its comments are resolved', () => {
+    const dir = project();
+    const { ids } = answeredRound(dir, SUMMARY);
+    for (const id of ids) resolveComment(dir, HUMAN, id);
+    const s = snapshot(dir);
+    expect(s.openComments).toEqual([]);
+    expect(s.changeSummaries.map((x) => x.text)).toEqual([SUMMARY]);
   });
 });
 

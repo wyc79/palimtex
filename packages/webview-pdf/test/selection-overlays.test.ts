@@ -36,7 +36,8 @@ describe('PDF.js selection extraction and overlay pins (T3.2/T3.4)', () => {
     ]);
 
     expect(res.filteredLinenoCount).toBe(3);
-    expect(res.text).toBe('Efficient source- mapped workflow.');
+    // A word hyphenated at its line's end is rejoined (KF D51).
+    expect(res.text).toBe('Efficient sourcemapped workflow.');
     expect(res.rects.length).toBeGreaterThanOrEqual(1);
   });
 

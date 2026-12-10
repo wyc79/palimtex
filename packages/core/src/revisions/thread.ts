@@ -33,12 +33,12 @@ interface ThreadEntryBase {
 /**
  * One step of a comment's thread (KF D31, D35): built from the event log, nothing stored for it.
  * `sent` and `answered` come from Send to Agent's requests (`agent.requested`,
- * `agent.request_answered`).
+ * `agent.request_answered`). The `comment` entry has the comment's words now: an edit changes
+ * them and is no step of its own (KF D49).
  */
 export type ThreadEntry =
   | (ThreadEntryBase & { kind: 'comment'; body: string; quote?: string })
   | (ThreadEntryBase & { kind: 'reply'; replyId: string; body: string })
-  | (ThreadEntryBase & { kind: 'edited'; body: string })
   | (ThreadEntryBase & {
       kind: 'proposed';
       revisionId: string;
@@ -80,10 +80,10 @@ function changesOf(revision: Revision): ThreadChange[] {
 }
 
 /**
- * Every comment's thread, in the order its events were recorded: the comment, replies, edits,
- * the suggestions that answer it with what they change and how they were decided, its status
- * changes, and when it (or a reply on it) was sent to an agent and the agent answered. `state`
- * is the projection of `events` (a suggestion's status now, batch names).
+ * Every comment's thread, in the order its events were recorded: the comment (its words as last
+ * edited), replies, the suggestions that answer it with what they change and how they were
+ * decided, its status changes, and when it (or a reply on it) was sent to an agent and the agent
+ * answered. `state` is the projection of `events` (a suggestion's status now, batch names).
  */
 export function buildCommentThreads(
   events: readonly PalimtexEvent[],
@@ -123,8 +123,10 @@ export function buildCommentThreads(
         body: reply.body,
       });
     } else if (event.type === 'comment.edited') {
+      // Editing a comment changes its words, nothing more (KF D49).
       if (typeof p.commentId !== 'string' || typeof p.body !== 'string') continue;
-      push(p.commentId, { ...base, entryId: event.eventId, kind: 'edited', body: p.body });
+      const first = threads.get(p.commentId)?.[0];
+      if (first?.kind === 'comment') first.body = p.body;
     } else if (STATUS_EVENTS.has(event.type)) {
       if (typeof p.commentId !== 'string') continue;
       const status: CommentStatus | undefined =

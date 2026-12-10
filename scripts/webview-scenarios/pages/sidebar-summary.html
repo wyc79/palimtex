@@ -1,0 +1,216 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-sidebar.css" />
+    <style>
+      body {
+        width: 420px;
+        height: 1400px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="webview-sidebar.js"></script>
+    <script type="module">
+      // The agent's summary of its changes in the sidebar (KF D52): first in the list, to read,
+      // not a comment (no pin, reply, edit or resolve), and no longer inside the thread of every
+      // comment its request sent. Invented content in the two-doc-paper's shape.
+      const MAIN = 'src/article.tex';
+      const SUMMARY_2 =
+        'Answered both threads. BATCH-002: REV-003 names the night and day shifts (C003); REV-004 gives the interval (C004).';
+      const SUMMARY_1 =
+        'Answered both threads. BATCH-001: REV-001 says by how much (C001); REV-002 shortens the caption (C002).';
+      const answered = (id, requestId) => ({
+        entryId: `A-${id}`,
+        at: '2026-12-08T11:00:00Z',
+        kind: 'answered',
+        who: 'review-agent',
+        name: 'review-agent',
+        byAgent: true,
+        summary: `answered ${requestId} (summary at the top)`,
+        requestId,
+      });
+      const item = (id, requestId) => ({
+        commentId: id,
+        surface: 'pdf',
+        status: 'open',
+        anchorStatus: 'valid',
+        confidence: 1,
+        body: `${id}: an invented question about the findings.`,
+        author: 'reviewer',
+        replies: [],
+        linkedRevisionIds: [],
+        createdAt: '2026-12-08T09:00:00Z',
+        updatedAt: '2026-12-08T09:00:00Z',
+        canReopen: false,
+        canSupersede: true,
+        origin: 'Main · p.2',
+        fromOtherPdf: false,
+        isTodo: false,
+        documents: [MAIN],
+        relPath: 'src/sections/findings.tex',
+        from: 10,
+        to: 30,
+        page: 2,
+        thread: [
+          {
+            entryId: `S-${id}`,
+            at: '2026-12-08T10:00:00Z',
+            kind: 'sent',
+            who: 'reviewer',
+            name: 'reviewer',
+            byAgent: false,
+            summary: `sent it to the agent in ${requestId}`,
+            requestId,
+          },
+          answered(id, requestId),
+        ],
+        unsentCount: 0,
+        sendState: 'answered',
+        lastRequestId: requestId,
+      });
+      const summaries = [
+        {
+          requestId: 'SEND-002',
+          at: '2026-12-08T11:00:00Z',
+          who: 'review-agent',
+          text: SUMMARY_2,
+          commentIds: ['C003', 'C004'],
+        },
+        {
+          requestId: 'SEND-001',
+          at: '2026-12-07T16:00:00Z',
+          who: 'review-agent',
+          text: SUMMARY_1,
+          commentIds: ['C001', 'C002'],
+        },
+      ];
+      const snapshotWith = (changeSummaries) => ({
+        projectRoot: '/invented/two-doc-paper',
+        initialized: true,
+        activeRound: null,
+        rounds: [],
+        openComments: [item('C003', 'SEND-002'), item('C004', 'SEND-002')],
+        highlights: [],
+        pendingBatches: [],
+        conflicts: [],
+        unsavedDirtyPaths: [],
+        verifyReport: null,
+        historicalComments: [],
+        historicalRevisions: [],
+        searchQuery: '',
+        searchHits: [],
+        todoCounts: { open: 0, done: 0 },
+        todoTypes: [],
+        documents: [{ path: MAIN, label: 'Main' }],
+        unsent: [],
+        changeSummaries,
+      });
+      const show = async (changeSummaries) => {
+        window.postMessage(
+          { type: 'sidebar.snapshot', snapshot: snapshotWith(changeSummaries) },
+          '*',
+        );
+        await wait(40);
+      };
+      await wait(100);
+      await show(summaries);
+      const body = document.querySelector('.ptx-sb-body');
+      const boxes = () => [...body.querySelectorAll('.ptx-sb-summary')];
+      const textOf = (box) => box.querySelector('.ptx-sb-summary-text')?.textContent ?? null;
+
+      scenario(
+        'KF-D52 original: the newest summary of the agent’s changes is first in the list, above the filters and cards, with its text, who, request and comment count',
+        async () => {
+          const section = body.querySelector('.ptx-sb-summaries');
+          check(Boolean(section), 'no summary section');
+          const first = body.firstElementChild;
+          check(first === section, `first in the list: ${first?.className}`);
+          check(boxes().length === 1, `${boxes().length} summaries shown`);
+          check(textOf(boxes()[0]) === SUMMARY_2, `text: ${textOf(boxes()[0])}`);
+          const head = boxes()[0].querySelector('.ptx-sb-summary-head').textContent;
+          check(head.includes('Summary of the agent’s changes'), head);
+          check(/review-agent · SEND-002 · 2 comments/.test(head), head);
+          const order = [...body.children].map((el) => el.className);
+          check(
+            order.indexOf('ptx-sb-summaries') < order.indexOf('ptx-sb-filters'),
+            order.join(', '),
+          );
+        },
+      );
+
+      scenario(
+        'KF-D52 v1: the summary is for reading only: no Reply, Edit, Resolve, Delete, Send to Agent or locate buttons, and it is not a card',
+        async () => {
+          const section = body.querySelector('.ptx-sb-summaries');
+          const labels = [...section.querySelectorAll('button')].map((b) => b.textContent);
+          for (const word of [
+            'Reply',
+            'Edit',
+            'Resolve',
+            'Delete',
+            'Send to Agent',
+            'PDF',
+            'Doc',
+          ]) {
+            check(!labels.includes(word), `a ${word} button: ${labels.join(', ')}`);
+          }
+          check(!section.querySelector('.ptx-sb-card, textarea'), 'drawn as a comment card');
+          check(
+            body.querySelectorAll('.ptx-sb-card').length === 2,
+            `${body.querySelectorAll('.ptx-sb-card').length} cards`,
+          );
+        },
+      );
+
+      scenario(
+        'KF-D52 v2 (guard): a comment’s thread says its request was answered without repeating the summary',
+        async () => {
+          const card = body.querySelector('.ptx-sb-card[data-comment-id="C003"]');
+          const entry = card.querySelector('.ptx-sb-thread-entry[data-kind="answered"]');
+          check(Boolean(entry), 'the answered entry is not the newest shown');
+          check(
+            entry.textContent.includes('answered SEND-002 (summary at the top)'),
+            entry.textContent,
+          );
+          check(
+            !card.textContent.includes('Answered both threads'),
+            'the summary is in the thread',
+          );
+        },
+      );
+
+      scenario(
+        'KF-D52 v3: folded, the summary stays folded through an update; "1 earlier summary" lists the older one folded, which opens on a click',
+        async () => {
+          boxes()[0].querySelector('.ptx-sb-summary-head').click();
+          await wait(20);
+          check(textOf(boxes()[0]) === null, 'the newest did not fold');
+          await show(summaries);
+          check(textOf(boxes()[0]) === null, 'an update opened it again');
+          const more = body.querySelector('.ptx-sb-summary-earlier');
+          check(more?.textContent === '1 earlier summary', more?.textContent);
+          more.click();
+          await wait(20);
+          check(boxes().length === 2, `${boxes().length} summaries after unfolding`);
+          check(boxes()[1].dataset.requestId === 'SEND-001', boxes()[1].dataset.requestId);
+          check(textOf(boxes()[1]) === null, 'the earlier one is open');
+          boxes()[1].querySelector('.ptx-sb-summary-head').click();
+          await wait(20);
+          check(textOf(boxes()[1]) === SUMMARY_1, `text: ${textOf(boxes()[1])}`);
+        },
+      );
+
+      scenario('KF-D52 v4 (guard): with no summary from the agent, nothing is shown', async () => {
+        await show([]);
+        check(!body.querySelector('.ptx-sb-summaries'), 'an empty summary section');
+        check(body.querySelectorAll('.ptx-sb-card').length === 2, 'the cards went');
+      });
+
+      await finish();
+    </script>
+  </body>
+</html>

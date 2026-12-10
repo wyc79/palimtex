@@ -249,6 +249,35 @@
         },
       );
 
+      scenario(
+        'KF-D52 v5: the page shows the agent’s summary of its changes under its title, before the threads, to read only',
+        async () => {
+          const text = 'Answered one thread. BATCH-003: REV-005 names the shifts (C002).';
+          const withSummary = {
+            ...snapshot,
+            changeSummaries: [
+              {
+                requestId: 'SEND-003',
+                at: '2026-12-08T12:00:00Z',
+                who: 'review-agent',
+                text,
+                commentIds: ['C002'],
+              },
+            ],
+          };
+          window.postMessage({ type: 'sidebar.snapshot', snapshot: withSummary }, '*');
+          await wait(40);
+          const section = body.querySelector('.ptx-sb-summaries');
+          check(Boolean(section), 'no summary on the page');
+          check(
+            section.previousElementSibling?.classList.contains('ptx-threads-head'),
+            `before it: ${section.previousElementSibling?.className}`,
+          );
+          check(section.querySelector('.ptx-sb-summary-text')?.textContent === text, 'its text');
+          check(!section.querySelector('textarea, .ptx-sb-card'), 'not read-only');
+        },
+      );
+
       finish();
     </script>
   </body>
