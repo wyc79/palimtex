@@ -57,7 +57,12 @@ import type {
   SidebarRevisionItem,
   SidebarSnapshot,
 } from './protocol.js';
-import { sendStateOf, sidebarThread, sidebarUnsentItems } from './threads.js';
+import {
+  sendStateOf,
+  sidebarChangeSummaries,
+  sidebarThread,
+  sidebarUnsentItems,
+} from './threads.js';
 
 /** Reads a project file as text. */
 type ReadText = (absFile: string) => string;
@@ -638,5 +643,6 @@ export function buildSidebarSnapshot(
       const comment = state.comments.get(commentId);
       return comment ? placement.documentsOf(comment) : [];
     }),
+    changeSummaries: sidebarChangeSummaries(state.agentRequests.values()),
   };
 }

@@ -942,7 +942,7 @@ export function createProgram(): Command {
   commentsCmd
     .command('thread <id>')
     .description(
-      "A comment's thread in time order: the comment, replies, edits, the suggestions answering it (explanation, change, status now), their decisions, status changes, and when it was sent to an agent and answered",
+      "A comment's thread in time order: the comment (its words as last edited), replies, the suggestions answering it (explanation, change, status now), their decisions, status changes, and when it was sent to an agent and answered",
     )
     .action((id: string) =>
       runAction(() => {

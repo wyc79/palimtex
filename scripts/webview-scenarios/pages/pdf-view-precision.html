@@ -16,7 +16,7 @@
     <script src="scenario-kit.js"></script>
     <script type="module" src="webview-pdf.js"></script>
     <script type="module">
-      // PDF View scenarios for known failures #4, #5, #6, P4 (docs/known-failures.md).
+      // PDF View scenarios for known failures #4, #5, #6, D51, P4 (docs/known-failures.md).
       await wait(200);
       const buf = new Uint8Array(await (await fetch('scenario.pdf')).arrayBuffer());
       let bin = '';
@@ -134,6 +134,57 @@
           const lineRight = lineLeft + lineRect.w * s;
           check(r.left > lineLeft + 40 * s, `starts at the line start (${r.left} vs ${lineLeft})`);
           check(r.right < lineRight - 40 * s, `runs to the line end (${r.right} vs ${lineRight})`);
+        },
+      );
+
+      scenario(
+        'KF-D51 v5: words the source has only as part of a passage are not offered to replace the whole passage, and the box says so',
+        async () => {
+          clearPosted();
+          wraps()[0].scrollIntoView({ block: 'start' });
+          await wait(50);
+          const span = [...wraps()[0].querySelectorAll('.textLayer span')].find((el) =>
+            el.textContent.includes('slowest station'),
+          );
+          const node = span.firstChild;
+          const start = node.textContent.indexOf('slowest station');
+          const range = document.createRange();
+          range.setStart(node, start);
+          range.setEnd(node, start + 'slowest station'.length);
+          window.getSelection().removeAllRanges();
+          window.getSelection().addRange(range);
+          const rect = range.getBoundingClientRect();
+          const at = (x) => ({ bubbles: true, button: 0, clientX: x, clientY: rect.top + 2 });
+          wraps()[0].dispatchEvent(new MouseEvent('mousedown', at(rect.left)));
+          wraps()[0].dispatchEvent(new MouseEvent('mouseup', at(rect.right)));
+          await wait(60);
+          const asked = posted('pdf.resolveSelection').at(-1);
+          check(Boolean(asked), 'the host was not asked where the words are');
+          // The host found only the paragraph around them, unsure, so it gives no token.
+          window.postMessage(
+            {
+              type: 'pdf.selectionResolved',
+              requestId: asked.requestId,
+              status: 'valid',
+              confidence: 0.33,
+              relPath: 'main.tex',
+              from: 120,
+              to: 1629,
+              rawLatex: '\\begin{multicols}{2}\n' + 'An invented paragraph. '.repeat(60),
+            },
+            '*',
+          );
+          await wait(40);
+          const status = popover.querySelector('.ptx-pdf-popover-status').textContent;
+          check(
+            status.includes('Only the passage around these words was found in main.tex (33%)'),
+            status,
+          );
+          const editor = popover.querySelector('.ptx-pdf-replace-editor');
+          check(getComputedStyle(editor).display === 'none', 'the passage is offered to edit');
+          check(button(popover, 'Propose Replace').disabled, 'Propose Replace is enabled');
+          button(popover, 'Cancel').click();
+          await wait(20);
         },
       );
 

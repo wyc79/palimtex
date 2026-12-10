@@ -667,7 +667,11 @@ function rebaseSnapshotAnchorToLive(
 ): Anchor {
   if (!opts.sourceSnapshotId || !anchor.historical.relPath) return anchor;
   const live = readFileInsideRoot(projectRoot, anchor.historical.relPath, opts.readText);
-  return rebaseAnchor(anchor, 'text' in live ? live.text : null);
+  const rebased = rebaseAnchor(anchor, 'text' in live ? live.text : null);
+  // Finding the matched passage again in the live file says nothing of how well the selection
+  // matched it: a paragraph that stood in for words not found stays as unsure (KF D51).
+  const confidence = Math.min(rebased.current.confidence, anchor.current.confidence);
+  return { ...rebased, current: { ...rebased.current, confidence } };
 }
 
 /** The commented PDF as a project-relative path, or absolute when outside the project. */

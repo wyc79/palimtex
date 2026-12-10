@@ -15,6 +15,7 @@ import {
   anchorPdfSelectionToSource,
   captureSourceSnapshot,
   createComment,
+  editComment,
   formatProjectLayout,
   initProject,
   localRenderStamp,
@@ -4046,6 +4047,46 @@ describe('KF-D35 "after a linked revision is accepted, its comment stays address
     expect(shown.thread.map((e) => e.kind)).toEqual(['comment', 'proposed', 'decided']);
     expect(shown.thread[1]).toMatchObject({ status: 'accepted' });
     expect(shown.thread[2]).toMatchObject({ decision: 'accepted', by: 'author' });
+  });
+});
+
+describe('KF-D49 "if you edit the comment, it will show a nested added comment … Just if I\'m editing comments, I\'m just editing comments"', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const person = { kind: 'human' as const, name: 'author' };
+  type Entry = { kind: string; body?: string; by: string; new?: boolean };
+
+  it('v5: a comment edited in VS Code reaches the agent as its words now, in `comments thread` and `requests show`, with no entry for the edit', () => {
+    const dir = project({ init: true });
+    const id = data<{ commentId: string }>(
+      cli(
+        dir,
+        'comments',
+        'add',
+        '--file',
+        FINDINGS,
+        '--quote',
+        'Error rates by shift',
+        '--body',
+        'Which shift?',
+        '--author',
+        'author',
+      ),
+    ).commentId;
+    // The sidebar's Edit (the CLI has no edit command).
+    editComment(dir, person, id, 'Which shifts, and by how much?');
+    const thread = data<{ thread: Entry[] }>(cli(dir, 'comments', 'thread', id));
+    expect(thread.thread).toMatchObject([
+      { kind: 'comment', body: 'Which shifts, and by how much?', by: 'author' },
+    ]);
+    const { requestId } = requestAgent(dir, person, { items: [{ commentId: id }] });
+    const shown = data<{ comments: Array<{ id: string; thread: Entry[] }> }>(
+      cli(dir, 'requests', 'show', requestId),
+    );
+    expect(shown.comments[0]!.thread.map((e) => [e.kind, e.body])).toEqual([
+      ['comment', 'Which shifts, and by how much?'],
+      ['sent', undefined],
+    ]);
+    expect(shown.comments[0]!.thread[0]!.new).toBe(true);
   });
 });
 

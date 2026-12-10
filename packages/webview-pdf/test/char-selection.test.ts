@@ -285,3 +285,47 @@ describe('selection boxes start and end at the selected words, not at line numbe
     expect(extracted.rects).toEqual([{ x: 72, y: left[2]!.y, w: 65, h: 10 }]);
   });
 });
+
+describe('KF-D51 "when I\'m only selecting two words, the whole chunk shows up" (a word hyphenated at a line’s end)', () => {
+  // TeX broke "schedules" at the end of the first line: "sched-" there, "ules." on the next.
+  const broken = [
+    line('Each station logs its waiting times and its sched-', 200),
+    line('ules. Between shifts, the crews swap stations.', 212),
+  ];
+  const at = (i: number, word: string) => 72 + broken[i]!.str.indexOf(word) * 6;
+
+  it('original: a drag over the two halves selects the word, rejoined, as the source has it', () => {
+    const range = computePdfTextRangeFromPoints(
+      broken,
+      PAGE_WIDTH,
+      { x: at(0, 'sched-') + 1, y: 205 },
+      { x: at(1, 'ules') + 'ules'.length * 6 - 1, y: 217 },
+    );
+    expect(range.text).toBe('schedules');
+    expect(range.rects).toHaveLength(2);
+  });
+
+  it('v1: the browser’s own selection of the two halves gives the word too, not both lines', () => {
+    const extracted = extractSelectedPdfRegion(
+      broken,
+      PAGE_WIDTH,
+      [
+        { x: at(0, 'sched-'), y: 200, w: 6 * 6, h: 10 },
+        { x: 72, y: 212, w: 4 * 6, h: 10 },
+      ],
+      'sched-\nules',
+    );
+    expect(extracted.text).toBe('schedules');
+  });
+
+  it('v2: words running on to the next line are joined by a space; a hyphen inside a line stays', () => {
+    const lines = [line('The well-kept workshop has four', 300), line('walls and one door.', 312)];
+    const range = computePdfTextRangeFromPoints(
+      lines,
+      PAGE_WIDTH,
+      { x: 72 + 4 * 6 + 1, y: 305 },
+      { x: 72 + 'walls'.length * 6 - 1, y: 317 },
+    );
+    expect(range.text).toBe('well-kept workshop has four walls');
+  });
+});

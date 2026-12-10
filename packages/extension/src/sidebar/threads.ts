@@ -1,4 +1,5 @@
 import {
+  type AgentRequestRecord,
   type Comment,
   type EventActor,
   type ProjectedState,
@@ -9,6 +10,7 @@ import {
   isProposedRevision,
 } from '@palimtex/core';
 import type {
+  SidebarChangeSummary,
   SidebarCommentItem,
   SidebarSendState,
   SidebarThreadEntry,
@@ -42,8 +44,6 @@ function summaryOf(entry: ThreadEntry): string {
       return 'commented';
     case 'reply':
       return 'replied';
-    case 'edited':
-      return 'edited the comment';
     case 'proposed':
       return `proposed ${entry.revisionId} in ${entry.batchId}${entry.batchName ? ` (${entry.batchName})` : ''}`;
     case 'decided':
@@ -58,7 +58,8 @@ function summaryOf(entry: ThreadEntry): string {
     case 'sent':
       return `sent it to the agent in ${entry.requestId}`;
     case 'answered':
-      return `answered ${entry.requestId}`;
+      // Its note is the summary of the whole change, shown once at the top (KF D52).
+      return `answered ${entry.requestId}${entry.note ? ' (summary at the top)' : ''}`;
   }
 }
 
@@ -67,7 +68,6 @@ function textOf(entry: ThreadEntry): string | undefined {
   switch (entry.kind) {
     case 'comment':
     case 'reply':
-    case 'edited':
       return entry.body;
     case 'proposed':
       return entry.explanation;
@@ -75,7 +75,6 @@ function textOf(entry: ThreadEntry): string | undefined {
     case 'status':
       return entry.reason;
     case 'answered':
-      return entry.note;
     case 'sent':
       return undefined;
   }
@@ -175,6 +174,30 @@ export function sendStateOf(
   const sendState: SidebarSendState =
     unsentCount > 0 ? 'unsent' : !lastRequestId ? 'none' : answered ? 'answered' : 'waiting';
   return { sendState, ...(lastRequestId ? { lastRequestId } : {}) };
+}
+
+/**
+ * Each finished request's note, newest first: the agent's summary of what it changed for the
+ * person to read once (KF D52), instead of in the thread of every comment the request sent.
+ */
+export function sidebarChangeSummaries(
+  requests: Iterable<AgentRequestRecord>,
+): SidebarChangeSummary[] {
+  return [...requests]
+    .flatMap((request) => {
+      const text = request.answerNote?.trim();
+      if (!request.answeredAt || !text) return [];
+      return [
+        {
+          requestId: request.requestId,
+          at: request.answeredAt,
+          who: request.answeredBy ? who(request.answeredBy) : 'agent',
+          text,
+          commentIds: [...new Set(request.items.map((item) => item.commentId))],
+        },
+      ];
+    })
+    .sort((a, b) => b.at.localeCompare(a.at) || b.requestId.localeCompare(a.requestId));
 }
 
 /** Send to Agent's list: each unsent comment and reply, with the documents that list it. */

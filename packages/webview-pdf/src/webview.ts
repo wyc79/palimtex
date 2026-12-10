@@ -280,8 +280,36 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     transport.postMessage({ type: 'pdf.makeOriginal', buildId: make.buildId });
   });
 
+  // An agent's many changes can cover the pages in marks (KF D50): Hide Marks takes every
+  // comment, highlight, suggestion mark and to-do pin off them, on every version, until Show
+  // Marks. Kept in the view's saved state, so it outlasts a reload.
+  let marksHidden =
+    (transport.getState() as { marksHidden?: unknown } | undefined)?.marksHidden === true;
+  const marksBtn = document.createElement('button');
+  marksBtn.className = 'ptx-pdf-marks-toggle';
+  const syncMarksButton = (): void => {
+    marksBtn.textContent = marksHidden ? 'Show Marks' : 'Hide Marks';
+    marksBtn.title = marksHidden
+      ? 'Draw the comments, highlights, suggestion marks and to-do pins again'
+      : 'Hide the comments, highlights, suggestion marks and to-do pins on the pages';
+    marksBtn.setAttribute('aria-pressed', String(marksHidden));
+    marksBtn.classList.toggle('active', marksHidden);
+  };
+  syncMarksButton();
+  marksBtn.addEventListener('click', () => {
+    marksHidden = !marksHidden;
+    transport.setState({ ...((transport.getState() as object | undefined) ?? {}), marksHidden });
+    syncMarksButton();
+    if (marksHidden) {
+      activeFocusId = null;
+      hideChangeCard();
+    }
+    renderPageOverlays();
+  });
+
   toolbar.append(
     modeGroup,
+    marksBtn,
     historyBtn,
     makeOriginalBtn,
     toolGroup,
@@ -1267,8 +1295,11 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       popReplaceBtn.disabled = true;
     } else {
       replaceEditor.clear();
+      // Found only the passage around the words (KF D51): never offered to replace whole.
       popReplaceStatus.textContent =
-        'PDF-only (no unique LaTeX match) — use Comment / Ask Agent above.';
+        resolved.relPath && resolved.from !== undefined && resolved.status !== 'pdf_only'
+          ? `Only the passage around these words was found in ${resolved.relPath} (${Math.round(resolved.confidence * 100)}%), not the words — select them again, or use Comment above.`
+          : 'PDF-only (no unique LaTeX match) — use Comment / Ask Agent above.';
       popReplaceEditorHost.style.display = 'none';
       popModeToggle.style.display = 'none';
       popReplaceBtn.disabled = true;
@@ -1499,8 +1530,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       if (!pState) continue;
       pState.overlayEl.innerHTML = '';
 
-      // 1. Saved comment & revision pins
-      const pins = grouped.get(pState.pageNumber) ?? [];
+      // 1. Saved comment & revision pins (none while the marks are hidden, KF D50)
+      const pins = marksHidden ? [] : (grouped.get(pState.pageNumber) ?? []);
       for (const pin of pins) {
         const isBeingDragged =
           draggingHandle?.target === 'comment' &&
@@ -1740,16 +1771,27 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     return rects;
   }
 
+  /** Where a pin is drawn, in PDF points: its boxes, or a small box around its point. */
+  function pinPlace(pin: PdfOverlayPin): PdfRect[] {
+    if (pin.isPoint && pin.point) return [{ x: pin.point.x - 6, y: pin.point.y - 6, w: 12, h: 12 }];
+    const pState = renderedPages.get(pin.page);
+    const rects = pState ? preciseRects(pin, pState) : pin.rects;
+    // A pin with no boxes is drawn at the page's corner.
+    return rects.length > 0 ? rects : [{ x: 36, y: 36, w: 28, h: 14 }];
+  }
+
   /**
    * Show a pin on its page and pulse it (a card clicked in the sidebar, or Show in PDF). An item
-   * with no pin (resolved, or a settled suggestion) has its place outlined for a moment instead.
+   * with no pin (resolved, or a settled suggestion), or any while the marks are hidden (KF D50),
+   * has its place outlined for a moment instead.
    */
   function scrollToPagePin(page: number, id?: string, rects?: PdfRect[]): void {
-    if (id) activeFocusId = id;
+    if (id && !marksHidden) activeFocusId = id;
     if (revealTimer) clearTimeout(revealTimer);
     revealTimer = null;
-    const hasPin = Boolean(id) && currentOverlays.some((pin) => pin.id === id && pin.page === page);
-    revealBox = !hasPin && rects && rects.length > 0 ? { page, rects } : null;
+    const pin = id ? currentOverlays.find((p) => p.id === id && p.page === page) : undefined;
+    const place = !pin ? rects : marksHidden ? pinPlace(pin) : undefined;
+    revealBox = place && place.length > 0 ? { page, rects: place } : null;
     renderPageOverlays();
     const pState = renderedPages.get(page);
     if (!pState) return;

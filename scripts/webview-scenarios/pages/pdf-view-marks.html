@@ -1,0 +1,295 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-pdf.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 900px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script>
+      // The view starts as VS Code starts it again after a reload: the person had hidden the
+      // marks before it (KF D50 v2).
+      window.__vscodeState = { marksHidden: true };
+    </script>
+    <script type="module" src="webview-pdf.js"></script>
+    <script type="module">
+      // PDF View scenarios for known failure D50 (docs/known-failures.md): after an agent's many
+      // changes the pages are covered in marks. Hide Marks takes every comment, highlight,
+      // suggestion mark and to-do pin off the pages, on the Original, the Proposed PDF and
+      // Redline alike, until Show Marks; a sidebar card still shows where its item is, and a
+      // selection being commented on and an unsent draft stay.
+      await wait(200);
+      const buf = new Uint8Array(await (await fetch('scenario.pdf')).arrayBuffer());
+      let bin = '';
+      for (const b of buf) bin += String.fromCharCode(b);
+      const pdfBase64 = btoa(bin);
+      const replaced = {
+        id: 'REV-001',
+        kind: 'revision',
+        page: 1,
+        rects: [{ x: 72, y: 62, w: 330, h: 14 }],
+        status: 'pending',
+        label: 'Say by how much',
+        change: {
+          kind: 'replace',
+          inserted: 'cut the slowest station by a fifth',
+          deleted: 'shortened the slowest station',
+          answers: [],
+        },
+      };
+      const deleted = {
+        id: 'REV-002',
+        kind: 'revision',
+        page: 1,
+        rects: [{ x: 58, y: 660, w: 6, h: 12 }],
+        status: 'pending',
+        label: 'Drop a sentence',
+        change: { kind: 'delete', deleted: 'A sentence that went.', answers: [] },
+      };
+      const figureComment = {
+        id: 'C001',
+        kind: 'comment',
+        page: 1,
+        rects: [{ x: 150, y: 172, w: 300, h: 200 }],
+        status: 'open',
+        anchorStatus: 'pdf_only',
+        label: 'Label the axes',
+        author: 'reviewer',
+      };
+      const highlight = {
+        id: 'C002',
+        kind: 'highlight',
+        page: 2,
+        rects: [{ x: 72, y: 662, w: 160, h: 12 }],
+        status: 'open',
+        label: '',
+        author: 'reviewer',
+      };
+      const todo = {
+        id: 'C003',
+        kind: 'comment',
+        page: 2,
+        rects: [],
+        isPoint: true,
+        point: { x: 300, y: 300 },
+        status: 'open',
+        label: 'Check the figure',
+        author: 'reviewer',
+        todo: { label: 'Check', done: false },
+      };
+      const all = [replaced, deleted, figureComment, highlight, todo];
+      const load = (mode, hash, overlays) =>
+        window.postMessage(
+          {
+            type: 'pdf.load',
+            pdfBase64,
+            pdfBuildHash: hash,
+            workerUrl: new URL('webview-pdf.worker.mjs', location.href).href,
+            mode,
+            availableModes: ['canonical', 'proposed', 'redline'],
+            title: 'article.pdf',
+            isRedline: mode === 'redline',
+            overlays,
+          },
+          '*',
+        );
+      load('proposed', 'p'.repeat(64), all);
+      for (
+        let i = 0;
+        i < 100 && document.querySelectorAll('.ptx-pdf-page-wrap .textLayer span').length < 2;
+        i++
+      )
+        await wait(100);
+
+      const toolbar = document.querySelector('.ptx-pdf-toolbar');
+      const popover = document.querySelector('.ptx-pdf-popover');
+      const wraps = () => document.querySelectorAll('.ptx-pdf-page-wrap');
+      /** Every mark drawn on the pages: pins, boxes, point pins and their tags. */
+      const marksOnPages = () =>
+        document.querySelectorAll(
+          '.ptx-pdf-viewport [data-pin-id], .ptx-pdf-viewport .ptx-pdf-pin-box, .ptx-pdf-viewport .ptx-pdf-point-pin:not(.draft)',
+        ).length;
+      const shown = (el) => Boolean(el) && getComputedStyle(el).display !== 'none';
+      const marksButton = () => button(toolbar, 'Hide Marks') ?? button(toolbar, 'Show Marks');
+      const textOnPages = () => document.querySelectorAll('.ptx-pdf-page-wrap .textLayer span');
+      /** Select `words` on page `page` the way a person drags over them. */
+      const selectWords = async (page, words) => {
+        const wrap = wraps()[page - 1];
+        wrap.scrollIntoView({ block: 'start' });
+        await wait(50);
+        const span = [...wrap.querySelectorAll('.textLayer span')].find((el) =>
+          el.textContent.includes(words),
+        );
+        check(Boolean(span), `"${words}" not on page ${page}`);
+        const node = span.firstChild;
+        const start = node.textContent.indexOf(words);
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, start + words.length);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        const rect = range.getBoundingClientRect();
+        const at = (x) => ({ bubbles: true, button: 0, clientX: x, clientY: rect.top + 2 });
+        wrap.dispatchEvent(new MouseEvent('mousedown', at(rect.left)));
+        wrap.dispatchEvent(new MouseEvent('mouseup', at(rect.right)));
+        await wait(60);
+      };
+
+      scenario(
+        'KF-D50 v2: a view started again after a reload with the marks hidden keeps them hidden, and its button says Show Marks',
+        async () => {
+          check(Boolean(button(toolbar, 'Show Marks')), `button: ${marksButton()?.textContent}`);
+          check(marksOnPages() === 0, `${marksOnPages()} marks drawn`);
+          check(textOnPages().length >= 2, 'the PDF itself is not shown');
+        },
+      );
+
+      scenario(
+        'KF-D50 original: on a Proposed PDF covered in an agent’s marks, Hide Marks takes every suggestion mark, comment, highlight and to-do pin off the pages; Show Marks brings them back',
+        async () => {
+          button(toolbar, 'Show Marks').click();
+          await wait(30);
+          check(Boolean(button(toolbar, 'Hide Marks')), `button: ${marksButton()?.textContent}`);
+          for (const pin of all) {
+            check(
+              document.querySelector(`.ptx-pdf-viewport [data-pin-id="${pin.id}"]`),
+              `${pin.id} not drawn when shown`,
+            );
+          }
+          check(window.__vscodeState?.marksHidden === false, 'shown is not kept for a reload');
+          button(toolbar, 'Hide Marks').click();
+          await wait(30);
+          check(marksOnPages() === 0, `${marksOnPages()} marks still drawn`);
+          check(textOnPages().length >= 2, 'the PDF text went with the marks');
+          check(Boolean(button(toolbar, 'Show Marks')), `button: ${marksButton()?.textContent}`);
+          check(window.__vscodeState?.marksHidden === true, 'hidden is not kept for a reload');
+          check(posted('pdf.switchMode').length === 0, 'hiding asked the host for another PDF');
+        },
+      );
+
+      scenario(
+        'KF-D50 v1: hidden on the Original, on Redline and on the Proposed PDF again, and after a state update brings new marks',
+        async () => {
+          clearPosted();
+          button(toolbar, 'Original').click();
+          check(posted('pdf.switchMode')[0]?.mode === 'canonical', 'Original not asked for');
+          load('canonical', 'o'.repeat(64), [figureComment, highlight, todo]);
+          await wait(1200);
+          check(marksOnPages() === 0, `Original: ${marksOnPages()} marks drawn`);
+          button(toolbar, 'Redline').click();
+          load('redline', 'r'.repeat(64), [figureComment, todo]);
+          await wait(1200);
+          check(marksOnPages() === 0, `Redline: ${marksOnPages()} marks drawn`);
+          button(toolbar, 'Proposed').click();
+          load('proposed', 'q'.repeat(64), all);
+          await wait(1200);
+          check(marksOnPages() === 0, `Proposed: ${marksOnPages()} marks drawn`);
+          const more = { ...replaced, id: 'REV-003', rects: [{ x: 72, y: 122, w: 160, h: 12 }] };
+          window.postMessage({ type: 'pdf.stateUpdate', overlays: [...all, more] }, '*');
+          await wait(60);
+          check(marksOnPages() === 0, `after an update: ${marksOnPages()} marks drawn`);
+          check(Boolean(button(toolbar, 'Show Marks')), `button: ${marksButton()?.textContent}`);
+        },
+      );
+
+      scenario(
+        'KF-D50 v3: a sidebar card clicked while the marks are hidden outlines its place for a moment, without drawing any mark',
+        async () => {
+          wraps()[1].scrollIntoView({ block: 'end' });
+          await wait(40);
+          window.postMessage({ type: 'pdf.scrollTo', page: 1, commentId: 'C001' }, '*');
+          await wait(120);
+          const outline = wraps()[0].querySelector('.ptx-pdf-reveal-box');
+          check(Boolean(outline), 'its place is not shown');
+          const r = outline.getBoundingClientRect();
+          const page = wraps()[0].getBoundingClientRect();
+          const s = page.width / 612;
+          check(
+            Math.abs(r.left - (page.left + 150 * s)) < 6 && Math.abs(r.width - 300 * s) < 10,
+            `outline at ${r.left}, ${r.width}px`,
+          );
+          check(marksOnPages() === 0, `${marksOnPages()} marks drawn`);
+          await wait(2600);
+          check(!wraps()[0].querySelector('.ptx-pdf-reveal-box'), 'the outline stays');
+          // A point pin (the to-do) is outlined too.
+          window.postMessage({ type: 'pdf.scrollTo', page: 2, commentId: 'C003' }, '*');
+          await wait(120);
+          check(Boolean(wraps()[1].querySelector('.ptx-pdf-reveal-box')), 'the to-do not shown');
+          check(marksOnPages() === 0, `${marksOnPages()} marks drawn`);
+        },
+      );
+
+      scenario(
+        'KF-D50 v4: with the marks hidden, words selected to comment on are still highlighted with the comment box open, and an unsent draft keeps its pin',
+        async () => {
+          clearPosted();
+          await selectWords(1, 'shortened the slowest');
+          check(shown(popover), 'no comment box');
+          check(
+            wraps()[0].querySelectorAll('.ptx-pdf-draft-highlight').length > 0,
+            'the selection is not highlighted',
+          );
+          const textarea = popover.querySelector('textarea');
+          textarea.focus();
+          document.execCommand('insertText', false, 'Say by how much');
+          // Cancel asks first; Keep as draft leaves a pin at the words (KF D21).
+          button(popover, 'Cancel').click();
+          await wait(30);
+          button(popover.querySelector('.palimtex-discard-prompt'), 'Keep as draft').click();
+          await wait(40);
+          check(!shown(popover), 'the box stayed open');
+          check(
+            Boolean(document.querySelector('.ptx-pdf-viewport .ptx-pdf-draft-pin')),
+            'the draft pin was hidden with the marks',
+          );
+          check(marksOnPages() === 0, `${marksOnPages()} marks drawn`);
+        },
+      );
+
+      scenario(
+        'KF-D50 v5: a suggestion mark’s open card closes when the marks are hidden; Show Marks draws them again on the PDF in front',
+        async () => {
+          button(toolbar, 'Show Marks').click();
+          await wait(30);
+          const mark = document.querySelector('.ptx-pdf-viewport [data-pin-id="REV-001"]');
+          check(Boolean(mark), 'REV-001 not drawn when shown');
+          mark.scrollIntoView({ block: 'center' });
+          await wait(30);
+          const r = mark.getBoundingClientRect();
+          mark.dispatchEvent(
+            new MouseEvent('click', {
+              bubbles: true,
+              detail: 1,
+              clientX: r.left + 2,
+              clientY: r.top + 2,
+            }),
+          );
+          await wait(30);
+          const card = () => document.querySelector('.ptx-pdf-change-card');
+          check(shown(card()), 'no card');
+          button(toolbar, 'Hide Marks').click();
+          await wait(30);
+          check(!shown(card()), 'the card stayed open over hidden marks');
+          check(marksOnPages() === 0, `${marksOnPages()} marks drawn`);
+          button(toolbar, 'Show Marks').click();
+          await wait(30);
+          check(
+            document.querySelector('.ptx-pdf-viewport [data-pin-id="REV-003"]'),
+            'the mark from the last update not drawn',
+          );
+        },
+      );
+
+      await finish();
+    </script>
+  </body>
+</html>

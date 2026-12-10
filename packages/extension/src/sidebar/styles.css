@@ -665,3 +665,54 @@ body,
   margin: 14px 0 2px;
   font-size: 14px;
 }
+
+/* The agent's summaries of its changes (KF D52): first in the list, to read; not a comment card. */
+.ptx-sb-summaries {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.ptx-sb-summary {
+  border-left: 3px solid var(--vscode-textLink-foreground, #3794ff);
+  border-radius: 3px;
+  background: var(--vscode-textBlockQuote-background, rgba(128, 128, 128, 0.1));
+}
+
+.ptx-sb-summary-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ptx-sb-summary-meta {
+  opacity: 0.7;
+  font-size: 0.92em;
+}
+
+.ptx-sb-summary-text {
+  padding: 0 8px 7px 8px;
+  white-space: pre-wrap;
+  max-height: 16em;
+  overflow-y: auto;
+}
+
+.ptx-sb-summary-earlier {
+  align-self: flex-start;
+  padding: 1px 4px;
+  border: none;
+  background: transparent;
+  color: var(--vscode-textLink-foreground, #3794ff);
+  font: inherit;
+  cursor: pointer;
+}

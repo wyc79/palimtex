@@ -22,7 +22,7 @@ export type SidebarCommentSurface = 'doc' | 'pdf' | 'pdf_only' | 'external_pdf';
  */
 export interface SidebarThreadEntry {
   entryId: string;
-  kind: 'comment' | 'reply' | 'edited' | 'proposed' | 'decided' | 'status' | 'sent' | 'answered';
+  kind: 'comment' | 'reply' | 'proposed' | 'decided' | 'status' | 'sent' | 'answered';
   at: string;
   /** Who: `alice`, `claude`, or `claude on behalf of alice: "accept the rest"`. */
   who: string;
@@ -58,6 +58,21 @@ export interface SidebarUnsentItem {
   at: string;
   /** The documents that list its comment (the list narrowed to one document). */
   documents: string[];
+}
+
+/**
+ * What an agent said it changed when it finished a request (`requests done --note`, KF D52), for
+ * the person to read at the top of the list. Not a comment: no pin, reply, edit or resolve.
+ */
+export interface SidebarChangeSummary {
+  requestId: string;
+  /** When the agent finished the request (ISO 8601). */
+  at: string;
+  /** Who finished it. */
+  who: string;
+  text: string;
+  /** The comments the request sent, in its order. */
+  commentIds: string[];
 }
 
 export interface SidebarCommentItem {
@@ -208,6 +223,8 @@ export interface SidebarSnapshot {
   pdfNotes?: SidebarPdfNotes;
   /** What people wrote that no agent has had yet, comment by comment (Send to Agent, KF D31). */
   unsent: SidebarUnsentItem[];
+  /** Each finished request's summary of the agent's changes, newest first (KF D52). */
+  changeSummaries: SidebarChangeSummary[];
 }
 
 export type SidebarFilter = 'all' | SidebarCommentSurface | 'todos' | 'other_pdf' | 'highlights';

@@ -23,6 +23,7 @@ import type {
   SidebarWebviewToHostMessage,
 } from './protocol.js';
 import { type SendPanelState, renderSendPanel } from './send-panel.js';
+import { type SummaryFolds, renderChangeSummaries } from './summary-view.js';
 import { renderThread } from './thread-view.js';
 import {
   NO_THREAD_FILTERS,
@@ -134,6 +135,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   let resolvedOpen = false;
   /** Comments whose thread is unfolded (a card shows the newest entry until asked). */
   const openThreads = new Set<string>();
+  /** The agent's change summaries folded or opened, kept through redraws (KF D52). */
+  const summaryFolds: SummaryFolds = { open: new Map(), earlier: false };
   /** Send to Agent's list, while open (KF D31). */
   let sendPanel: SendPanelState | null = null;
   /** Review Threads' filters. */
@@ -1464,6 +1467,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     );
     head.appendChild(filters);
     body.appendChild(head);
+    // The threads' answers say "summary at the top": here too (KF D52).
+    const summaries = renderChangeSummaries(s.changeSummaries ?? [], summaryFolds, render);
+    if (summaries) body.appendChild(summaries);
 
     const groups = groupThreads(s, threadFilters, documentFilter);
     const count = groups.reduce(
@@ -1560,6 +1566,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
 
     if (activeTab === 'open') {
       if (sendPanel) body.appendChild(renderSendBox(snapshot, sendPanel));
+      // First in the list: what the agent said it changed, to read (KF D52).
+      const summaries = renderChangeSummaries(snapshot.changeSummaries ?? [], summaryFolds, render);
+      if (summaries) body.appendChild(summaries);
       const notesGroup = renderPdfNotes(snapshot);
       if (notesGroup) body.appendChild(notesGroup);
 
