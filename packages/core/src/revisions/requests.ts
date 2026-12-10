@@ -62,9 +62,16 @@ export function unsentAgentItems(
   return unsent;
 }
 
-/** The prompt Send to Agent starts an agent with (or copies) for a request. */
-export function agentRequestPrompt(requestId: string): string {
-  return `Use the palimtex-review skill to answer PalimTeX request ${requestId} (palimtex requests show ${requestId}).`;
+/**
+ * The prompt Send to Agent starts an agent with (or copies) for a request. With `projectFolder`,
+ * for an agent that starts in another folder (a Claude Code chat in the window's first folder,
+ * KF D53), it names the project's folder and passes it to the CLI.
+ */
+export function agentRequestPrompt(requestId: string, projectFolder?: string): string {
+  if (!projectFolder) {
+    return `Use the palimtex-review skill to answer PalimTeX request ${requestId} (palimtex requests show ${requestId}).`;
+  }
+  return `Use the palimtex-review skill to answer PalimTeX request ${requestId} in the project at "${projectFolder}" (palimtex --project "${projectFolder}" requests show ${requestId}).`;
 }
 
 /** The project's requests, oldest first; with `open`, those no agent has answered yet. */
