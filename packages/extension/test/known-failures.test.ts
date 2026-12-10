@@ -3812,6 +3812,132 @@ describe('KF-D52 "there\'s a thread on the summary … make a separate summary o
   });
 });
 
+describe('KF-D53 "is it possible to send to the current repo\'s currently opened window when I say send to chat … I don\'t want it to open a separate terminal … at least create a new session in the opened Claude like plugin and then send over" (VS Code: Send to Agent)', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const CLAUDE_CODE = 'anthropic.claude-code';
+  const OPEN_CHAT = 'claude-vscode.editor.open';
+  /** How PalimTeX asks for a new chat: no session, the prompt for its box, where the person keeps Claude Code. */
+  const newChat = (prompt: string) => [
+    undefined,
+    prompt,
+    undefined,
+    undefined,
+    undefined,
+    { programmatic: 'honor-preferred-location' },
+  ];
+
+  /** Claude Code installed in the window; each chat it is asked to open is recorded. */
+  function installClaudeCode(opts: { active?: boolean; fails?: string } = {}) {
+    const chats: unknown[][] = [];
+    vscodeState.extensions.set(CLAUDE_CODE, {
+      isActive: opts.active ?? true,
+      activations: 0,
+      commands: {
+        [OPEN_CHAT]: (...args: unknown[]) => {
+          if (opts.fails) throw new Error(opts.fails);
+          chats.push(args);
+        },
+      },
+    });
+    return chats;
+  }
+  /** A project open as the window's folder, with a comment ready to send. */
+  function sendable() {
+    const dir = project();
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const quote = 'shortened the slowest station';
+    const at = text.indexOf(quote);
+    const commentId = createComment(dir, HUMAN, {
+      body: 'By how much?',
+      anchor: { relPath: FINDINGS, from: at, to: at + quote.length },
+    }).commentId;
+    return { dir, commentId, sidebar: openSidebar(dir, HUMAN) };
+  }
+
+  it("original: with Claude Code in the window, Send to Agent opens a new Claude Code chat with the request's prompt in its box, and no terminal", async () => {
+    const chats = installClaudeCode();
+    const { dir, commentId, sidebar } = sendable();
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
+    expect(readCurrentState(dir).agentRequests.size).toBe(1);
+    expect(chats).toEqual([newChat(agentRequestPrompt('SEND-001'))]);
+    expect(vscodeState.terminals).toEqual([]);
+    expect(vscodeState.infos.at(-1)).toBe(
+      'PalimTeX: sent 1 item as SEND-001 to a new Claude Code chat. Press Enter there to send it to the agent.',
+    );
+  });
+
+  it('v1: each Send opens a new chat for its own request, never a terminal', async () => {
+    const chats = installClaudeCode();
+    const { commentId, sidebar } = sendable();
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
+    expect(chats).toEqual([
+      newChat(agentRequestPrompt('SEND-001')),
+      newChat(agentRequestPrompt('SEND-002')),
+    ]);
+    expect(vscodeState.terminals).toEqual([]);
+  });
+
+  it('v2 (guard): without Claude Code installed, the agent starts in the "PalimTeX agent" terminal as before', async () => {
+    const { commentId, sidebar } = sendable();
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
+    expect(vscodeState.terminals.map((terminal) => terminal.sentText)).toEqual([
+      [`claude '${agentRequestPrompt('SEND-001')}'`],
+    ]);
+    expect(vscodeState.infos.at(-1)).toBe(
+      'PalimTeX: sent 1 item as SEND-001 to the agent in the "PalimTeX agent" terminal.',
+    );
+  });
+
+  it('v3: Claude Code installed but not started yet is started first, then the chat opens', async () => {
+    const chats = installClaudeCode({ active: false });
+    const { commentId, sidebar } = sendable();
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
+    expect(vscodeState.extensions.get(CLAUDE_CODE)!.activations).toBe(1);
+    expect(chats).toEqual([newChat(agentRequestPrompt('SEND-001'))]);
+    expect(vscodeState.terminals).toEqual([]);
+  });
+
+  it('v4: when Claude Code cannot open a chat, the agent starts in the terminal and the message says why', async () => {
+    installClaudeCode({ fails: 'the chat could not start' });
+    const { dir, commentId, sidebar } = sendable();
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
+    expect(readCurrentState(dir).agentRequests.size).toBe(1);
+    expect(vscodeState.terminals.map((terminal) => terminal.sentText)).toEqual([
+      [`claude '${agentRequestPrompt('SEND-001')}'`],
+    ]);
+    expect(vscodeState.infos.at(-1)).toBe(
+      'PalimTeX: sent 1 item as SEND-001 to the agent in the "PalimTeX agent" terminal. Claude Code could not open a chat: the chat could not start.',
+    );
+    expect(vscodeState.errors).toEqual([]);
+  });
+
+  it('v5: agentLaunch "terminal" or "clipboard" is kept with Claude Code installed', async () => {
+    const chats = installClaudeCode();
+    const { commentId, sidebar } = sendable();
+    vscodeState.settings['agentLaunch'] = 'terminal';
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
+    vscodeState.settings['agentLaunch'] = 'clipboard';
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
+    expect(chats).toEqual([]);
+    expect(vscodeState.terminals).toHaveLength(1);
+    expect(vscodeState.clipboard).toEqual([agentRequestPrompt('SEND-002')]);
+  });
+
+  it("v6: a project that is not the window's first folder: the chat's prompt names the project's folder for its commands", async () => {
+    const chats = installClaudeCode();
+    const { dir, commentId, sidebar } = sendable();
+    const other = copyFixture();
+    vscodeState.workspaceFolders = [{ uri: { fsPath: other } }, { uri: { fsPath: dir } }];
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
+    expect(chats).toEqual([newChat(agentRequestPrompt('SEND-001', dir))]);
+    expect(chats[0]![1]).toBe(
+      `Use the palimtex-review skill to answer PalimTeX request SEND-001 in the project at "${dir}" (palimtex --project "${dir}" requests show SEND-001).`,
+    );
+  });
+});
+
 describe('KF-D36 "why don\'t I see a button? I don\'t see like make it new original" (PDF View opened from the Explorer, on Proposed)', () => {
   type Panel = (typeof vscodeState.panels)[number];
   const INTRO = 'src/sections/introduction.tex';

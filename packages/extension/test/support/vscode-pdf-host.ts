@@ -43,6 +43,17 @@ export interface RecordedTerminal {
   dispose(): void;
 }
 
+/**
+ * Another extension installed in the fake VS Code (`extensions.getExtension`, by lower-case id).
+ * Its commands are found only once it is active, as in VS Code before it activates.
+ */
+export interface FakeExtension {
+  isActive: boolean;
+  /** How many times the host called `activate`. */
+  activations: number;
+  commands: Record<string, (...args: unknown[]) => unknown>;
+}
+
 /** One `withProgress` notification: what it showed, and its Cancel button. */
 export interface RecordedProgress {
   title: string;
@@ -93,6 +104,8 @@ export const vscodeState = {
   terminals: [] as RecordedTerminal[],
   /** Each text written to the clipboard (`env.clipboard.writeText`). */
   clipboard: [] as string[],
+  /** Other extensions installed, by lower-case id; none unless a test installs one. */
+  extensions: new Map<string, FakeExtension>(),
 };
 
 export function resetVscodeState(): void {
@@ -123,6 +136,7 @@ export function resetVscodeState(): void {
   vscodeState.saveListeners.length = 0;
   vscodeState.terminals.length = 0;
   vscodeState.clipboard.length = 0;
+  vscodeState.extensions.clear();
 }
 
 export const dictationModule = {
@@ -387,12 +401,36 @@ export const vscodeModule = (() => {
         vscodeState.commands.set(id, handler);
         return disposable();
       },
-      executeCommand: async (command: string, uri?: { fsPath: string }, value?: unknown) => {
+      executeCommand: async (command: string, ...args: unknown[]) => {
+        const [uri, value] = args as [{ fsPath: string } | undefined, unknown];
         if (command === 'setContext') {
           vscodeState.contexts.set(uri as unknown as string, value);
           return;
         }
+        // Another extension's command runs its handler, once that extension is active.
+        for (const extension of vscodeState.extensions.values()) {
+          const handler = extension.commands[command];
+          if (!handler) continue;
+          if (!extension.isActive) throw new Error(`command '${command}' not found`);
+          return handler(...args);
+        }
         vscodeState.executed.push({ command, fsPath: uri?.fsPath });
+      },
+    },
+    extensions: {
+      getExtension: (id: string) => {
+        const extension = vscodeState.extensions.get(id.toLowerCase());
+        if (!extension) return undefined;
+        return {
+          id,
+          get isActive() {
+            return extension.isActive;
+          },
+          activate: async () => {
+            extension.activations += 1;
+            extension.isActive = true;
+          },
+        };
       },
     },
     env: {

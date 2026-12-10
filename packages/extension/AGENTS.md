@@ -45,7 +45,7 @@ Host code is catalogued in `src/AGENTS.md`, tests in `test/AGENTS.md`; the Docum
 - palimtex.pdfArchiveRecentBuilds (setting): recent builds kept per root and build type (default 10)
 - palimtex.pdfArchiveDailyCanonicalDays (setting): days keeping one canonical build per day, for builds from before daily text versions (default 30)
 - palimtex.pdfArchiveCleanup (setting): automatic (default) or manual archive cleanup
-- palimtex.agentLaunch, palimtex.agentCommand (settings): how Send to Agent reaches the agent: a "PalimTeX agent" terminal running the command (default `claude`) with the request's prompt (default), the prompt copied, or none (only recorded)
+- palimtex.agentLaunch, palimtex.agentCommand (settings): how Send to Agent reaches the agent: a new Claude Code chat in the window with the request's prompt in its box (default; the terminal without Claude Code), a "PalimTeX agent" terminal running the command (default `claude`) with the prompt, the prompt copied, or none (only recorded)
 - palimtex.allowShellEscape, palimtex.engine (settings): allow shell-escape flags from LaTeX Workshop recipes (default off); the engine of every build: auto (default: the document, then the recipe, decides; KF D15), pdflatex, xelatex or lualatex
 
 ## Depends on / used by

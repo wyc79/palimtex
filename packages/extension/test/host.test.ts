@@ -596,9 +596,10 @@ describe('extension host pure core helpers (T2.1)', () => {
     expect(
       (menus.commandPalette ?? []).filter((m) => /sendToAgent|openReviewThreads/.test(m.command!)),
     ).toEqual([]);
+    // A new Claude Code chat in the window by default, the terminal without Claude Code (KF D53).
     expect(configuration.properties['palimtex.agentLaunch']).toMatchObject({
-      default: 'terminal',
-      enum: ['terminal', 'clipboard', 'none'],
+      default: 'claudeCode',
+      enum: ['claudeCode', 'terminal', 'clipboard', 'none'],
     });
     expect(configuration.properties['palimtex.agentCommand']?.default).toBe('claude');
   });

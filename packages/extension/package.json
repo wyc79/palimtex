@@ -408,16 +408,18 @@
         "palimtex.agentLaunch": {
           "type": "string",
           "enum": [
+            "claudeCode",
             "terminal",
             "clipboard",
             "none"
           ],
           "enumDescriptions": [
+            "Open a new Claude Code chat in this window with a prompt naming the request in its box; press Enter there to send it. Without the Claude Code extension, or when it cannot open a chat, the terminal is used.",
             "Open a terminal named \"PalimTeX agent\" in the project folder and run the agent command with a prompt naming the request; an agent terminal already open gets the prompt typed into it.",
             "Copy the prompt naming the request, to paste into an agent running elsewhere.",
             "Only record the request; an agent finds it with \"palimtex requests list --open\"."
           ],
-          "default": "terminal",
+          "default": "claudeCode",
           "description": "How Send to Agent reaches the agent once the request is recorded in the project's history."
         },
         "palimtex.agentCommand": {
