@@ -2,10 +2,10 @@
  * The review loop in a real VS Code (KF D31, D35; design 2026-12-08): the person's reply typed
  * in the sidebar, Send to Agent… from the palette, one request recorded and the agent started in
  * the "PalimTeX agent" terminal with the request's prompt, then the agent's answer in the card's
- * thread; Review Threads lists it on a page in the editor area. The person accepts the agent's
- * suggestion before replying: with one pending, Send to Agent asks first whether to accept it and
- * make it the Original (KF D45), a modal dialog, native on macOS, which these scenarios do not
- * drive (the host tests do).
+ * thread and its note as the summary at the top (KF D52); Review Threads lists it on a page in the
+ * editor area. The person accepts the agent's suggestion before replying: with one pending, Send
+ * to Agent asks first whether to accept it and make it the Original (KF D45), a modal dialog,
+ * native on macOS, which these scenarios do not drive (the host tests do).
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -216,11 +216,21 @@ scenario(
         'Agreed, go ahead.',
         `sent a reply to the agent in ${requestId}`,
         'Applied as proposed.',
-        'One comment answered.',
+        `answered ${requestId} (summary at the top)`,
       ].map((part) => thread.indexOf(part));
       check(
         order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])),
         `thread order ${order.join(',')}: ${thread}`,
+      );
+      // The agent's note is the summary at the top of the list, to read, not in the thread (KF D52).
+      check(!thread.includes('One comment answered.'), 'the thread repeats the summary');
+      const summary = await inWebview(
+        SIDEBAR,
+        (doc) => doc.querySelector('.ptx-sb-summaries .ptx-sb-summary')?.innerText,
+      );
+      check(
+        summary?.includes('One comment answered.') && summary.includes(requestId),
+        `the summary at the top: ${summary}`,
       );
 
       // Review Threads lists it on a page in the editor area.
@@ -230,6 +240,11 @@ scenario(
         return shown?.includes(`answered ${requestId}`) ? shown : undefined;
       });
       check(page.includes('Agreed, go ahead.'), 'the page does not show the whole thread');
+      const pageSummary = await inWebview(
+        PAGE,
+        (doc) => doc.querySelector('.ptx-sb-summaries .ptx-sb-summary')?.innerText,
+      );
+      check(pageSummary?.includes('One comment answered.'), `the page's summary: ${pageSummary}`);
       terminal.dispose();
     } finally {
       await settings.update('agentCommand', undefined, vscode.ConfigurationTarget.Global);
