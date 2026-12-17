@@ -13,6 +13,8 @@ import {
   folder,
   init,
   manifest,
+  messages,
+  notes,
   openedText,
   root,
   services,
@@ -23,6 +25,7 @@ import {
 vi.mock('vscode', async () => (await import('./support/app-host.js')).api);
 
 const extension = await import('../../extension/src/extension.js');
+const { launchAgentForRequest } = await import('../../extension/src/agent-launch.js');
 const context = createExtensionContext(init, manifest);
 
 beforeAll(async () => {
@@ -99,4 +102,49 @@ describe('the extension on the app layer', () => {
     expect(attached.lines.join(attached.eol)).toBe(fs.readFileSync(main.fsPath, 'utf8'));
     expect(services.editors.textEditor(shown!.editorId)?.document.uri.fsPath).toBe(main.fsPath);
   });
+
+  it('starts the agent in a terminal on Send to Agent, then types the next request into it', async () => {
+    // A stand-in agent in a plain shell with an empty home, so no one's own profile runs.
+    const home = path.join(root, 'home');
+    fs.mkdirSync(home, { recursive: true });
+    const saved = { SHELL: process.env.SHELL, HOME: process.env.HOME };
+    Object.assign(process.env, { SHELL: '/bin/sh', HOME: home });
+    try {
+      await services.configuration
+        .section('palimtex')
+        .update('agentCommand', "printf 'agent got: %s\\n'", true);
+
+      // The app's default, set before the person changes anything: the terminal, not a chat box.
+      expect(services.configuration.section('palimtex').get('agentLaunch')).toBe('terminal');
+      expect(await launchAgentForRequest(folder, 'REQ-001', 2)).toBe('terminal');
+      const created = await waitForNote(
+        WorkbenchMethods.terminalCreate,
+        (p) => p.name === 'PalimTeX agent',
+      );
+      expect(created.cwd).toBe(folder);
+      const id = created.id as string;
+      expect(
+        notes.some((n) => n.method === WorkbenchMethods.terminalShow && n.params.id === id),
+      ).toBe(true);
+      const output = () =>
+        notes
+          .filter((n) => n.method === WorkbenchMethods.terminalData && n.params.id === id)
+          .map((n) => n.params.data as string)
+          .join('')
+          // eslint-disable-next-line no-control-regex
+          .replace(/\x1b\[[0-9;?]*[A-Za-z]|\r/g, '');
+      const said = 'agent got: Use the palimtex-review skill to answer PalimTeX request REQ-001';
+      await expect.poll(output, { timeout: 15_000 }).toContain(said);
+      expect(messages.at(-1)?.message).toBe(
+        'PalimTeX: sent 2 items as REQ-001 to the agent in the "PalimTeX agent" terminal.',
+      );
+
+      // The agent's terminal is still open: the next request is typed into it, no second one.
+      await launchAgentForRequest(folder, 'REQ-002', 1);
+      await expect.poll(output, { timeout: 15_000 }).toContain('request REQ-002');
+      expect(notes.filter((n) => n.method === WorkbenchMethods.terminalCreate)).toHaveLength(1);
+    } finally {
+      Object.assign(process.env, saved);
+    }
+  }, 40_000);
 });

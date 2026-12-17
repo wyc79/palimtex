@@ -112,4 +112,6 @@ Found on the way:
 
 Known gaps: find in a webview uses Chromium's `window.find` (no match count); the folder watcher has no disposer yet; no app icon.
 
-**Next:** A5 (Send to Agent in the terminal), A6, A7, A8, then B.
+**A5 done (2026-12-16):** Send to Agent uses the app's default `palimtex.agentLaunch: terminal`: the extension's own launch code runs `palimtex.agentCommand` in a "PalimTeX agent" terminal in the project folder and types later requests into it while it is open. Tested on the layer with a stand-in command in a real pty, and in the app: the sidebar's Send 1 on an invented comment recorded SEND-001, opened the terminal in the panel, ran the command with the request's prompt and showed the extension's notice. node-pty 1.1.0 ships its macOS `spawn-helper` without the execute bit; `postinstall` now fixes it (before, only the app build did, so a fresh install's terminals failed).
+
+**Next:** A6 (icons, first run with TeX and agent checks, update check), A7 (DMG, CI and release workflows), A8 (`test:app` scenarios), then B.

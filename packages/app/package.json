@@ -12,6 +12,7 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
+    "postinstall": "node scripts/fix-pty-helper.mjs",
     "start": "electron ."
   },
   "devDependencies": {

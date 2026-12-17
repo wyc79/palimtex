@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import process from 'node:process';
 import { URL, fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
+import { fixPtyHelper } from './fix-pty-helper.mjs';
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url));
 const SRC = path.join(APP_DIR, 'src');
@@ -99,20 +100,6 @@ function copyStatic() {
 }
 
 /** node-pty's prebuilt helper loses its execute bit in npm's tarball on some installs. */
-function fixPtyHelper() {
-  let prebuilds;
-  try {
-    prebuilds = path.join(path.dirname(require.resolve('node-pty/package.json')), 'prebuilds');
-  } catch {
-    return;
-  }
-  if (!fs.existsSync(prebuilds)) return;
-  for (const dir of fs.readdirSync(prebuilds)) {
-    const helper = path.join(prebuilds, dir, 'spawn-helper');
-    if (fs.existsSync(helper)) fs.chmodSync(helper, 0o755);
-  }
-}
-
 copyStatic();
 fixPtyHelper();
 if (watch) {

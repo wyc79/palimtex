@@ -12,12 +12,13 @@ Review logic belongs to packages/core and the review UI to packages/extension an
 ## What is where
 
 - `package.json`: the app's manifest (`main` is the built `dist/main.cjs`); dependencies pinned exactly
-- `scripts/build.mjs`: esbuild of the main process, preload and host (CommonJS, `electron` and `node-pty` external, ESM `module` fields first), the workbench page and the webview bootstrap into `dist/`; copies the page, its CSS and xterm's; makes node-pty's `spawn-helper` executable; `--watch`
+- `scripts/build.mjs`: esbuild of the main process, preload and host (CommonJS, `electron` and `node-pty` external, ESM `module` fields first), the workbench page and the webview bootstrap into `dist/`; copies the page, its CSS and xterm's; runs `fixPtyHelper`; `--watch`
+- `scripts/fix-pty-helper.mjs`: `fixPtyHelper` makes node-pty's macOS `spawn-helper` executable (its 1.1.0 package ships it without the bit, so every terminal failed with `posix_spawnp failed`); run by `postinstall` and the build
 - `src/`: the code, catalogued in [src](src/AGENTS.md); the API layer in [src/host/vscode](src/host/vscode/AGENTS.md); the window's page in [src/workbench](src/workbench/AGENTS.md)
 - `test/shared.test.ts`: the RPC endpoint (replies, ordering, close), `when` clauses (every clause in the extension's manifest parses), keybindings (Document View's Cmd+B over Files, layouts, Windows chords, labels), contributions and menu order, webview URLs, quick input filtering
 - `test/host-documents.test.ts`: the host's documents: Windows line endings kept and counted as VS Code counts them, `WorkspaceEdit` (overlaps refused), two source editors and the extension converging through `@codemirror/collab`, saving, reloading from disk only without unsaved changes, reverting; layered settings written with comments kept
 - `test/main-helpers.test.ts`: the webview resource-root check (`..`, Windows case and drives), the bootstrap put before a page's CSP, MIME types; the login shell's environment, PATH entries, the app's data folder
-- `test/extension-on-layer.test.ts`: the extension's own source activated on the layer with a fake workbench: its commands, views and editors; main.tex opened in Document View after the set-up prompt, its page, options and `document.load`; the raw source opened as a text editor on the same document
+- `test/extension-on-layer.test.ts`: the extension's own source activated on the layer with a fake workbench: its commands, views and editors; main.tex opened in Document View after the set-up prompt, its page, options and `document.load`; the raw source opened as a text editor on the same document; Send to Agent with the app's default `terminal` launch: a stand-in agent command run in a real pty in the project folder, the next request typed into the same terminal
 - `test/support/app-host.ts`: the host without Electron (`setUpHost` with a fake workbench and main process that record what they are told and press a dialog's first button; `waitForNote`); `vi.mock('vscode')` hands the extension its `api`
 
 ## Depends on / used by
