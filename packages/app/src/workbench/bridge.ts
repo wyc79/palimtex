@@ -1,0 +1,66 @@
+/**
+ * The workbench's connections: the preload's IPC bridge to the main process (`window.palimtex`)
+ * and the RPC endpoint to this window's extension host, over the MessagePort the main process
+ * hands over.
+ */
+import {
+  IpcChannels,
+  type AppInfo,
+  type MenuItemDto,
+  type MessageBoxParams,
+} from '../shared/protocol.js';
+import { RpcEndpoint, type RpcMessage } from '../shared/rpc.js';
+
+interface PreloadBridge {
+  invoke(channel: string, ...args: unknown[]): Promise<unknown>;
+  on(channel: string, listener: (...args: unknown[]) => void): () => void;
+  connectHost(): void;
+}
+
+declare global {
+  interface Window {
+    palimtex: PreloadBridge;
+  }
+}
+
+export const native = {
+  appInfo: () => window.palimtex.invoke(IpcChannels.appInfo) as Promise<AppInfo>,
+  setWebviewContent: (id: string, html: string, roots: string[], state: unknown) =>
+    window.palimtex.invoke(IpcChannels.webviewContent, id, html, roots, state) as Promise<void>,
+  releaseWebview: (id: string) =>
+    window.palimtex.invoke(IpcChannels.webviewRelease, id) as Promise<void>,
+  popupMenu: (items: MenuItemDto[], x?: number, y?: number) =>
+    window.palimtex.invoke(IpcChannels.popupMenu, items, x, y) as Promise<string | undefined>,
+  openFolder: () => window.palimtex.invoke(IpcChannels.openFolder) as Promise<void>,
+  openRecent: (folder: string) =>
+    window.palimtex.invoke(IpcChannels.openRecent, folder) as Promise<void>,
+  setDocumentEdited: (edited: boolean) =>
+    window.palimtex.invoke(IpcChannels.setDocumentEdited, edited) as Promise<void>,
+  messageBox: (params: MessageBoxParams) =>
+    window.palimtex.invoke(IpcChannels.messageBox, params) as Promise<number>,
+  onMenuCommand: (listener: (command: string) => void) =>
+    window.palimtex.on(IpcChannels.menuCommand, (command) => listener(command as string)),
+  onHostExited: (listener: (info: { code: number }) => void) =>
+    window.palimtex.on(IpcChannels.hostExited, (info) => listener(info as { code: number })),
+};
+
+/** Ask the main process for the host's port and wrap it in an RPC endpoint. */
+export function connectHost(): Promise<RpcEndpoint> {
+  return new Promise((resolve) => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== window || event.data !== 'palimtex:host-port' || !event.ports[0]) return;
+      window.removeEventListener('message', onMessage);
+      const port = event.ports[0];
+      const endpoint = new RpcEndpoint({
+        send: (message) => port.postMessage(message),
+        onMessage: (listener) => {
+          port.onmessage = (e: MessageEvent) => listener(e.data as RpcMessage);
+        },
+      });
+      port.start();
+      resolve(endpoint);
+    };
+    window.addEventListener('message', onMessage);
+    window.palimtex.connectHost();
+  });
+}

@@ -1,0 +1,361 @@
+/**
+ * Messages between the app's three parts: the extension host (utility process running the
+ * extension on the app's VS Code API layer), the workbench (the window's page) and the main
+ * process. Method names are listed here once; each side imports the parameter types.
+ */
+import type { Contributions } from './contributions.js';
+
+/** A URI as its parts (vscode-uri's `UriComponents`), the form it crosses a process boundary in. */
+export interface UriDto {
+  scheme: string;
+  authority: string;
+  path: string;
+  query: string;
+  fragment: string;
+}
+
+export interface PositionDto {
+  line: number;
+  character: number;
+}
+
+export interface RangeDto {
+  start: PositionDto;
+  end: PositionDto;
+}
+
+/** A selection: `anchor` stays put, `active` is where the cursor is. */
+export interface SelectionDto {
+  anchor: PositionDto;
+  active: PositionDto;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tabs and editor groups (the workbench owns them; the host keeps a copy for `tabGroups`).
+
+export type TabKind = 'customEditor' | 'webviewPanel' | 'text';
+
+export interface TabDto {
+  id: string;
+  kind: TabKind;
+  label: string;
+  /** The file shown (custom editors and text editors). */
+  uri?: UriDto;
+  /** The custom editor or webview panel's view type. */
+  viewType?: string;
+  dirty?: boolean;
+  preview?: boolean;
+}
+
+export interface TabsStateDto {
+  groups: { tabs: TabDto[]; activeTabId?: string }[];
+  activeGroup: number;
+  /** Where keyboard focus is, for `when` clauses such as `sideBarFocus`. */
+  focus: 'editor' | 'sidebar' | 'panel' | 'explorer' | 'quickInput' | 'none';
+}
+
+/** Where a new editor goes: a group index, the active group, or beside it. */
+export type GroupTarget = number | 'active' | 'beside';
+
+// ---------------------------------------------------------------------------------------------
+// Webviews.
+
+export interface WebviewOptionsDto {
+  enableScripts: boolean;
+  retainContextWhenHidden: boolean;
+  enableFindWidget: boolean;
+  /** File system paths the webview may load files from. */
+  localResourceRoots: string[];
+}
+
+export type WebviewPlacement =
+  | { kind: 'editor'; group: GroupTarget; preserveFocus: boolean; customEditorUri?: UriDto }
+  | { kind: 'view'; viewId: string };
+
+export interface WebviewCreateParams {
+  id: string;
+  viewType: string;
+  title: string;
+  options: WebviewOptionsDto;
+  placement: WebviewPlacement;
+}
+
+export interface WebviewHtmlParams {
+  id: string;
+  html: string;
+  roots: string[];
+}
+
+export interface WebviewViewStateParams {
+  id: string;
+  active: boolean;
+  visible: boolean;
+  group: number;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Text editors and documents.
+
+export interface OpenTextParams {
+  editorId: string;
+  uri: UriDto;
+  title: string;
+  group: GroupTarget;
+  preserveFocus: boolean;
+  preview: boolean;
+  selection?: SelectionDto;
+}
+
+export interface DocAttachResult {
+  version: number;
+  /** The text as lines (CodeMirror's `Text.toJSON()`), joined by `eol` on disk. */
+  lines: string[];
+  eol: '\n' | '\r\n';
+  dirty: boolean;
+  languageId: string;
+}
+
+/** One `@codemirror/collab` update: its client and the `ChangeSet` as JSON. */
+export interface DocUpdateDto {
+  clientID: string;
+  changes: unknown;
+}
+
+export interface DocPushParams {
+  uri: UriDto;
+  version: number;
+  updates: DocUpdateDto[];
+}
+
+export interface DocUpdatesParams {
+  uri: UriDto;
+  /** The version before the first of `updates`. */
+  version: number;
+  updates: DocUpdateDto[];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Messages, quick input, progress, output, terminals.
+
+export type Severity = 'info' | 'warning' | 'error';
+
+export interface MessageParams {
+  severity: Severity;
+  message: string;
+  detail?: string;
+  items: string[];
+  modal: boolean;
+}
+
+export interface QuickItemDto {
+  label: string;
+  description?: string;
+  detail?: string;
+  separator?: boolean;
+  picked?: boolean;
+  alwaysShow?: boolean;
+}
+
+export interface QuickInputState {
+  id: string;
+  kind: 'pick' | 'input';
+  title?: string;
+  placeholder?: string;
+  prompt?: string;
+  value?: string;
+  password?: boolean;
+  items?: QuickItemDto[];
+  canPickMany?: boolean;
+  matchOnDescription?: boolean;
+  matchOnDetail?: boolean;
+  /** Buttons in its title bar; `back` is VS Code's QuickInputButtons.Back. */
+  buttons?: { back?: boolean; tooltip?: string }[];
+  activeIndexes?: number[];
+  selectedIndexes?: number[];
+  validationMessage?: string;
+  validationSeverity?: Severity;
+  busy?: boolean;
+  enabled?: boolean;
+  ignoreFocusOut?: boolean;
+}
+
+export type QuickInputEvent =
+  | { id: string; type: 'accept'; value: string; selected: number[] }
+  | { id: string; type: 'value'; value: string }
+  | { id: string; type: 'active'; active: number[] }
+  | { id: string; type: 'selection'; selected: number[] }
+  | { id: string; type: 'button'; button: number }
+  | { id: string; type: 'hide' };
+
+export interface ProgressStartParams {
+  id: string;
+  title?: string;
+  cancellable: boolean;
+}
+
+export interface ProgressReportParams {
+  id: string;
+  message?: string;
+  increment?: number;
+}
+
+export interface TerminalCreateParams {
+  id: string;
+  name: string;
+  cwd: string;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Start-up.
+
+/** What the host tells the workbench once the extension is active. */
+export interface HostReadyParams {
+  contributions: Contributions;
+  /** Every command registered by then (the extension's and the layer's built-ins). */
+  commands: string[];
+  folders: { name: string; path: string }[];
+  platform: NodeJS.Platform;
+}
+
+/** What the main process gives the host when it starts it. */
+export interface HostInitParams {
+  folders: { name: string; path: string }[];
+  /** The extension folder: its package.json, dist/ and media/. */
+  extensionPath: string;
+  /** The app's own data folder (`<appData>/PalimTeX/desktop`). */
+  userDataPath: string;
+  /** This window's folder for `workspaceState`. */
+  workspaceStoragePath: string;
+  appVersion: string;
+  /** Prefix of every id this host makes (webview ids are origins, unique across windows). */
+  idPrefix: string;
+  /** App-level setting defaults that replace the extension's own defaults. */
+  settingDefaults: Record<string, unknown>;
+}
+
+export interface FileEntryDto {
+  name: string;
+  path: string;
+  isDirectory: boolean;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Method names. Requests expect a reply; notifications do not.
+
+export const HostMethods = {
+  // workbench → host requests
+  ready: 'host.ready',
+  openEditor: 'editor.open',
+  resolveView: 'views.resolve',
+  docRevert: 'doc.revert',
+  executeCommand: 'commands.execute',
+  listFiles: 'files.list',
+  findFiles: 'files.find',
+  docAttach: 'doc.attach',
+  docPush: 'doc.push',
+  docSave: 'doc.save',
+  // workbench → host notifications
+  tabsChanged: 'tabs.changed',
+  editorSelection: 'editor.selection',
+  webviewMessage: 'webview.message',
+  webviewClosed: 'webview.closed',
+  webviewViewState: 'webview.viewState',
+  quickInputEvent: 'quickInput.event',
+  progressCancel: 'progress.cancel',
+  terminalInput: 'terminal.input',
+  terminalResize: 'terminal.resize',
+  terminalClosed: 'terminal.closed',
+  terminalNew: 'terminal.new',
+} as const;
+
+export const WorkbenchMethods = {
+  // host → workbench requests
+  showMessage: 'ui.message',
+  openText: 'editor.openText',
+  executeCommand: 'workbench.execute',
+  // host → workbench notifications
+  ready: 'host.ready',
+  webviewCreate: 'webview.create',
+  webviewHtml: 'webview.html',
+  webviewOptions: 'webview.options',
+  webviewTitle: 'webview.title',
+  webviewPost: 'webview.post',
+  webviewReveal: 'webview.reveal',
+  webviewDispose: 'webview.dispose',
+  editorSelect: 'editor.select',
+  editorReveal: 'editor.reveal',
+  docUpdates: 'doc.updates',
+  docDirty: 'doc.dirty',
+  quickInputShow: 'quickInput.show',
+  quickInputHide: 'quickInput.hide',
+  progressStart: 'progress.start',
+  progressReport: 'progress.report',
+  progressEnd: 'progress.end',
+  outputAppend: 'output.append',
+  outputReplace: 'output.replace',
+  outputShow: 'output.show',
+  terminalCreate: 'terminal.create',
+  terminalData: 'terminal.data',
+  terminalShow: 'terminal.show',
+  terminalExit: 'terminal.exit',
+  terminalDispose: 'terminal.dispose',
+  contextSet: 'context.set',
+  filesChanged: 'files.changed',
+  hostLog: 'host.log',
+} as const;
+
+/** Host → main requests (native things only the main process can do). */
+export const MainMethods = {
+  messageBox: 'native.messageBox',
+  openDialog: 'native.openDialog',
+  openExternal: 'native.openExternal',
+  revealInOs: 'native.reveal',
+  clipboardRead: 'native.clipboardRead',
+  clipboardWrite: 'native.clipboardWrite',
+} as const;
+
+/** Workbench ↔ main IPC channels (through the preload bridge). */
+export const IpcChannels = {
+  // workbench → main (invoke)
+  webviewContent: 'webview:content',
+  webviewRelease: 'webview:release',
+  popupMenu: 'menu:popup',
+  openFolder: 'window:openFolder',
+  openRecent: 'window:openRecent',
+  recentFolders: 'app:recent',
+  appInfo: 'app:info',
+  setDocumentEdited: 'window:edited',
+  messageBox: 'window:messageBox',
+  // workbench → main (send)
+  connectHost: 'host:connect',
+  // main → workbench (events)
+  hostPort: 'host:port',
+  menuCommand: 'menu:command',
+  hostExited: 'host:exited',
+} as const;
+
+/** A native message box the workbench asks for (closing a tab with unsaved changes). */
+export interface MessageBoxParams {
+  severity: Severity;
+  message: string;
+  detail?: string;
+  buttons: string[];
+  cancelId: number;
+}
+
+export interface AppInfo {
+  platform: NodeJS.Platform;
+  version: string;
+  folder?: string;
+  recent: string[];
+}
+
+/** One item of a menu the main process shows (right-click menus). */
+export interface MenuItemDto {
+  id?: string;
+  label?: string;
+  type?: 'normal' | 'separator' | 'submenu';
+  enabled?: boolean;
+  role?: 'cut' | 'copy' | 'paste' | 'selectAll' | 'undo' | 'redo';
+  submenu?: MenuItemDto[];
+}

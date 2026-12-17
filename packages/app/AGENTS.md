@@ -1,0 +1,36 @@
+---
+name: app
+description: The PalimTeX desktop app (Electron, Mac first, Windows-ready) that runs the unchanged VS Code extension on its own small VS Code API layer; look here to build, start or test the app, or to find which src catalogue owns a part of it.
+depends: electron, node-pty, CodeMirror 6, xterm.js, jsonc-parser, vscode-uri; the built packages/extension
+---
+
+## Owns / does not own
+
+Owns the desktop app: its window and menus, the workbench page (tabs, Files, Review, Output and Terminal, source editor), the extension host that gives the extension a `vscode` module, and its build.
+Review logic belongs to packages/core and the review UI to packages/extension and the webview packages: the app loads the extension's own dist/extension.cjs and webview bundles unchanged. Plan and decisions: docs/plans/desktop-app-plan.md.
+
+## What is where
+
+- `package.json`: the app's manifest (`main` is the built `dist/main.cjs`); dependencies pinned exactly
+- `scripts/build.mjs`: esbuild of the main process, preload and host (CommonJS, `electron` and `node-pty` external, ESM `module` fields first), the workbench page and the webview bootstrap into `dist/`; copies the page, its CSS and xterm's; makes node-pty's `spawn-helper` executable; `--watch`
+- `src/`: the code, catalogued in [src](src/AGENTS.md); the API layer in [src/host/vscode](src/host/vscode/AGENTS.md); the window's page in [src/workbench](src/workbench/AGENTS.md)
+- `test/shared.test.ts`: the RPC endpoint (replies, ordering, close), `when` clauses (every clause in the extension's manifest parses), keybindings (Document View's Cmd+B over Files, layouts, Windows chords, labels), contributions and menu order, webview URLs, quick input filtering
+- `test/host-documents.test.ts`: the host's documents: Windows line endings kept and counted as VS Code counts them, `WorkspaceEdit` (overlaps refused), two source editors and the extension converging through `@codemirror/collab`, saving, reloading from disk only without unsaved changes, reverting; layered settings written with comments kept
+- `test/main-helpers.test.ts`: the webview resource-root check (`..`, Windows case and drives), the bootstrap put before a page's CSP, MIME types; the login shell's environment, PATH entries, the app's data folder
+- `test/extension-on-layer.test.ts`: the extension's own source activated on the layer with a fake workbench: its commands, views and editors; main.tex opened in Document View after the set-up prompt, its page, options and `document.load`; the raw source opened as a text editor on the same document
+- `test/support/app-host.ts`: the host without Electron (`setUpHost` with a fake workbench and main process that record what they are told and press a dialog's first button; `waitForNote`); `vi.mock('vscode')` hands the extension its `api`
+
+## Depends on / used by
+
+Depends on the built extension (`npm run build` first) and, through it, on core. Nothing depends on the app.
+
+## Build and test
+
+`npm run build:app` (the repo build, then this package's), `npm run start:app -- <folder>` to open a folder. Unit tests run in `npm run check` (one file: npx vitest run packages/app/test/<file>); they need no Electron. To drive the real app: start it with `--remote-debugging-port`, `PALIMTEX_APP_DATA_DIR` and `PALIMTEX_MACHINE_DIR` set to temporary folders, on a temporary fixture copy; the page has `window.__palimtexWorkbench.run(command)`.
+
+## Rules when changing here
+
+- The extension runs unchanged: a missing VS Code API is added to the layer (src/host/vscode), not worked around in the extension.
+- Every OS difference goes in `src/platform/`; shortcuts are written `CmdOrCtrl`; paths go through `path` and file URIs, never string joins with `/`.
+- Webviews stay sandboxed iframes on their own `palimtex-webview://<id>` origin, loading files only inside their roots; the page reaches the main process only through the preload's channels.
+- Pin dependencies exactly; the app's data lives in `<appData>/PalimTeX/desktop`, apart from core's records.

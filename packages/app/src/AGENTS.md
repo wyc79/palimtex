@@ -1,0 +1,45 @@
+---
+name: app/src
+description: The desktop app's processes (main, preload, extension host, webview bootstrap), the protocol between them, and per-OS code; look here for windows, menus, URL schemes, IPC, the host's start-up or OS differences.
+depends: electron, node-pty (through the layer), jsonc-parser, vscode-uri
+---
+
+## Owns / does not own
+
+Owns the main process, the preload, the extension host's start-up and the messages between the three parts. The `vscode` module itself is in [host/vscode](host/vscode/AGENTS.md); the window's page is in [workbench](workbench/AGENTS.md).
+
+## What is where
+
+- `main/main.ts`: the main process: single instance, folders from argv or the last session, one `ProjectWindow` per folder, the welcome window, the login shell's PATH, IPC handlers (webview pages checked against the window's id prefix, popup menus, message boxes), `PALIMTEX_APP_DATA_DIR` for test runs, log at `<userData>/logs/main.log`
+- `main/window.ts`: `ProjectWindow`: the sandboxed window, its extension host (`utilityProcess` with a `MessageChannelMain` port to the page), the host's native requests (dialogs, clipboard, links, reveal), asking before closing with unsaved files (`will-prevent-unload`)
+- `main/menu.ts`: `buildApplicationMenu`: PalimTeX, File, Edit, View, Review (the extension's main commands and Add To-do), Window, Help; only the menu-owned shortcuts are registered accelerators
+- `main/protocols.ts`: palimtex-app://workbench/ and `palimtex-webview://<id>/` (`registerSchemes`, `handleSchemes`): a webview's page with the bootstrap and theme put before its CSP (`injectIntoHead`) and its files only inside its roots (`isInsideRoot`); `WebviewContentRegistry`, `mimeType`
+- `main/app-state.ts`: `AppStateStore`: recent folders, open folders, window bounds
+- `preload.ts`: `window.palimtex`: the allowed invoke channels and events, and the host's port handed to the page
+- `host/main.ts`: the host entry (a utility process): transports, activation of the extension's dist/extension.cjs when the page is ready, its `HostReadyParams`
+- `host/setup.ts`: what the host builds apart from its connections, shared with the tests: `setUpHost` (services and the `vscode` module), `provideVscodeModule` (`require('vscode')`), `createExtensionContext`, `disposeExtension`, `registerWorkbenchHandlers` (open editors, commands, files, documents, webview and terminal events), `watchFolder`
+- `shared/protocol.ts`: every message between host, workbench and main: DTOs and the method names (`HostMethods`, `WorkbenchMethods`, `MainMethods`, `IpcChannels`)
+- `shared/rpc.ts`: `RpcEndpoint` (request, notify, handle, on, close) over any ordered transport; `memoryTransportPair` for tests
+- `shared/contributions.ts`: `readContributions` (commands, menus, submenus, keybindings, setting defaults, custom editors, views), `commandLabel`, `menuGroups`
+- `shared/when.ts`: VS Code `when` clauses: parse and evaluate (`whenHolds`)
+- `shared/keybindings.ts`: chords per platform (`normalizeChord`, `chordOf` by key position, `platformKeybindings`, `resolveKeybinding`: last match wins), `chordLabel`, `chordAccelerator`
+- `shared/webview-urls.ts`: webview origins, page URL, `webviewResourceUri` (`asWebviewUri`), `parseWebviewUrl`; no Node imports (the page bundles it)
+- `platform/index.ts`: `PlatformServices`, `platformFor`, `currentPlatform`, `appDataFolder`, `withPathEntries`
+- `platform/posix.ts`: macOS and Linux: the login shell's environment (`parseEnvOutput`), shell, TeX and CLI folders, Mac title bar
+- `platform/win32.ts`: Windows: PowerShell, MiKTeX and TeX Live folders, title bar overlay
+- `webview/bootstrap.ts`: first script of every webview page: `acquireVsCodeApi`, host messages as `message` events, unhandled shortcuts and right-clicks and focus to the workbench, find in this page only (`window.find`), theme classes
+- `webview/theme.css`: the `--vscode-*` variables the webviews use, light and dark, and VS Code's default webview styles
+
+## Depends on / used by
+
+Main and host are Node (Electron); `shared/` is imported by every part, so it stays free of Node and DOM APIs except types. Built by ../scripts/build.mjs.
+
+## Build and test
+
+See ../AGENTS.md. Pure parts are tested in ../test; the main process and windows only by starting the app.
+
+## Rules when changing here
+
+- A new message gets its name in `shared/protocol.ts` and a handler on the other side in the same change; requests are answered, notifications are not.
+- The page gets a new IPC channel only through `preload.ts`'s lists; a webview gets nothing from the main process directly.
+- OS differences only in `platform/`.

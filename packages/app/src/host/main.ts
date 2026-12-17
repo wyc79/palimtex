@@ -1,0 +1,108 @@
+/**
+ * The extension host: an Electron utility process per window. It builds the `vscode` module
+ * (./vscode), makes `require('vscode')` return it, loads the extension's own bundle
+ * (`<extension>/dist/extension.cjs`, unchanged from the VSIX) and activates it, then answers
+ * the workbench's requests over the MessagePort the main process handed it.
+ */
+import { createRequire } from 'node:module';
+import * as path from 'node:path';
+import {
+  HostMethods,
+  WorkbenchMethods,
+  type HostInitParams,
+  type HostReadyParams,
+} from '../shared/protocol.js';
+import { RpcEndpoint, type RpcMessage, type RpcTransport } from '../shared/rpc.js';
+import {
+  createExtensionContext,
+  disposeExtension,
+  provideVscodeModule,
+  registerWorkbenchHandlers,
+  setUpHost,
+  watchFolder,
+} from './setup.js';
+import { hostLog } from './vscode/runtime.js';
+
+function portTransport(port: Electron.MessagePortMain): RpcTransport {
+  return {
+    send: (message) => port.postMessage(message),
+    onMessage: (listener) => {
+      port.on('message', (event) => listener(event.data as RpcMessage));
+      port.start();
+    },
+  };
+}
+
+function parentTransport(): RpcTransport {
+  const listeners: ((message: RpcMessage) => void)[] = [];
+  process.parentPort.on('message', (event) => {
+    const data = event.data as RpcMessage | { type: 'init' };
+    if ('k' in data) for (const listener of listeners) listener(data);
+  });
+  return {
+    send: (message) => process.parentPort.postMessage(message),
+    onMessage: (listener) => listeners.push(listener),
+  };
+}
+
+async function start(init: HostInitParams, port: Electron.MessagePortMain): Promise<void> {
+  const workbench = new RpcEndpoint(portTransport(port));
+  const main = new RpcEndpoint(parentTransport());
+  const { services, api, contributions, manifest } = setUpHost(init, workbench, main);
+  const folder = init.folders[0]?.path;
+  provideVscodeModule(api);
+  registerWorkbenchHandlers(workbench, services);
+
+  // Activate once the workbench is listening, so the first messages reach it.
+  let activation: Promise<void> | undefined;
+  const activate = () => {
+    activation ??= (async () => {
+      const context = createExtensionContext(init, manifest);
+      const extension = createRequire(path.join(init.extensionPath, 'package.json'))(
+        path.join(init.extensionPath, 'dist', 'extension.cjs'),
+      ) as { activate(context: unknown): unknown; deactivate?(): unknown };
+      await extension.activate(context);
+      process.on('exit', () => disposeExtension(context, extension, services));
+    })();
+    return activation;
+  };
+
+  workbench.handle(HostMethods.ready, async (): Promise<HostReadyParams> => {
+    try {
+      await activate();
+    } catch (error) {
+      hostLog(
+        `activation failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+      );
+      workbench.notify(WorkbenchMethods.hostLog, {
+        level: 'error',
+        message: `PalimTeX could not start: ${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
+    return {
+      contributions,
+      commands: services.commands.list(),
+      folders: init.folders,
+      platform: process.platform,
+    };
+  });
+
+  if (folder) watchFolder(folder, workbench);
+}
+
+process.parentPort.once('message', (event) => {
+  const data = event.data as { type: string; init: HostInitParams };
+  const port = event.ports[0];
+  if (data.type !== 'init' || !port) {
+    hostLog('started without an init message and port');
+    return;
+  }
+  start(data.init, port).catch((error: unknown) => {
+    hostLog(
+      `start failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+    );
+  });
+});
+
+process.on('uncaughtException', (error) => hostLog(`uncaught: ${error.stack ?? error.message}`));
+process.on('unhandledRejection', (reason) => hostLog(`unhandled rejection: ${String(reason)}`));

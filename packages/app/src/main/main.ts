@@ -1,0 +1,296 @@
+/**
+ * The app's main process: one instance, a window per project folder (or a welcome window),
+ * the application menu, the URL schemes, and the IPC the workbench page uses. The login shell's
+ * PATH is read once at start, so builds and agents find their programs as in a terminal.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  BrowserWindow,
+  Menu,
+  app,
+  dialog,
+  ipcMain,
+  type IpcMainInvokeEvent,
+  type MenuItemConstructorOptions,
+  type WebContents,
+} from 'electron';
+import { appDataFolder, currentPlatform, withPathEntries } from '../platform/index.js';
+import { readContributions, type Contributions } from '../shared/contributions.js';
+import {
+  IpcChannels,
+  type AppInfo,
+  type MenuItemDto,
+  type MessageBoxParams,
+} from '../shared/protocol.js';
+import { AppStateStore } from './app-state.js';
+import { buildApplicationMenu } from './menu.js';
+import { WebviewContentRegistry, handleSchemes, registerSchemes } from './protocols.js';
+import { ProjectWindow } from './window.js';
+
+const REPOSITORY_URL = 'https://github.com/wyc79/palimtex';
+/** Setting defaults that differ in the app (there is no Claude Code VS Code extension here). */
+const APP_SETTING_DEFAULTS: Record<string, unknown> = { 'palimtex.agentLaunch': 'terminal' };
+
+registerSchemes();
+app.setName('PalimTeX');
+// Tests and scenario runs give the app a throwaway data folder.
+app.setPath('userData', process.env.PALIMTEX_APP_DATA_DIR || appDataFolder(app.getPath('appData')));
+
+const distDir = __dirname;
+const extensionPath = app.isPackaged
+  ? path.join(process.resourcesPath, 'extension')
+  : path.resolve(distDir, '..', '..', 'extension');
+const logFile = path.join(app.getPath('userData'), 'logs', 'main.log');
+const windows = new Set<ProjectWindow>();
+const contents = new WebviewContentRegistry();
+let store: AppStateStore;
+let shellEnv: NodeJS.ProcessEnv = process.env;
+let contributions: Contributions | undefined;
+
+function log(line: string): void {
+  const stamped = `${new Date().toISOString()} ${line}`;
+  console.log(stamped);
+  try {
+    fs.mkdirSync(path.dirname(logFile), { recursive: true });
+    fs.appendFileSync(logFile, `${stamped}\n`);
+  } catch {
+    // logging must never stop the app
+  }
+}
+
+function readExtensionContributions(): Contributions | undefined {
+  try {
+    return readContributions(
+      JSON.parse(fs.readFileSync(path.join(extensionPath, 'package.json'), 'utf8')),
+    );
+  } catch (error) {
+    log(`cannot read the extension manifest at ${extensionPath}: ${String(error)}`);
+    return undefined;
+  }
+}
+
+function windowOf(sender: WebContents): ProjectWindow | undefined {
+  for (const win of windows) if (win.window.webContents === sender) return win;
+  return undefined;
+}
+
+/** Folders named on the command line (`PalimTeX /path/to/paper`). */
+function foldersFromArgv(argv: string[], cwd: string): string[] {
+  return argv
+    .slice(app.isPackaged ? 1 : 2)
+    .filter((arg) => !arg.startsWith('-'))
+    .map((arg) => path.resolve(cwd, arg))
+    .filter((candidate) => {
+      try {
+        return fs.statSync(candidate).isDirectory() && candidate !== path.resolve(distDir, '..');
+      } catch {
+        return false;
+      }
+    });
+}
+
+function openWindow(folder: string | undefined): ProjectWindow {
+  if (folder) {
+    for (const existing of windows) {
+      if (existing.folder === folder) {
+        existing.window.focus();
+        return existing;
+      }
+    }
+    store.addRecent(folder);
+    rebuildMenu();
+  }
+  const win = new ProjectWindow(folder, {
+    distDir,
+    extensionPath,
+    userDataPath: app.getPath('userData'),
+    appVersion: app.getVersion(),
+    shellEnv,
+    settingDefaults: APP_SETTING_DEFAULTS,
+    bounds: store.bounds,
+    onBoundsChanged: (bounds) => store.setBounds(bounds),
+    log,
+  });
+  windows.add(win);
+  win.window.on('closed', () => {
+    windows.delete(win);
+    if (!quitting) store.setOpenFolders(openFolders());
+  });
+  store.setOpenFolders(openFolders());
+  return win;
+}
+
+function openFolders(): string[] {
+  return [...windows]
+    .map((win) => win.folder)
+    .filter((folder): folder is string => folder !== undefined);
+}
+
+/** Open a folder: in this window when it shows the welcome page, else in its own window. */
+function openFolderFrom(from: ProjectWindow | undefined, folder: string): void {
+  const opened = openWindow(folder);
+  if (from && !from.folder && opened !== from) from.window.close();
+}
+
+async function pickFolder(from: ProjectWindow | undefined): Promise<void> {
+  const options = {
+    properties: ['openDirectory', 'createDirectory'] as ('openDirectory' | 'createDirectory')[],
+    buttonLabel: 'Open',
+  };
+  const result = from
+    ? await dialog.showOpenDialog(from.window, options)
+    : await dialog.showOpenDialog(options);
+  const folder = result.filePaths[0];
+  if (!result.canceled && folder) openFolderFrom(from, folder);
+}
+
+function rebuildMenu(): void {
+  buildApplicationMenu(contributions, {
+    runCommand: (window, command) => {
+      const target =
+        [...windows].find((w) => w.window === window)?.window ?? BrowserWindow.getFocusedWindow();
+      target?.webContents.send(IpcChannels.menuCommand, command);
+    },
+    openFolder: (window) =>
+      void pickFolder(window ? [...windows].find((w) => w.window === window) : undefined),
+    openRecent: (folder) => openFolderFrom(undefined, folder),
+    newWindow: () => openWindow(undefined),
+    recent: () => store.recent,
+    repositoryUrl: REPOSITORY_URL,
+  });
+}
+
+function popupItems(
+  items: MenuItemDto[],
+  choose: (id: string) => void,
+): MenuItemConstructorOptions[] {
+  return items.map((item) => {
+    if (item.type === 'separator') return { type: 'separator' };
+    if (item.role) return { role: item.role };
+    if (item.submenu) return { label: item.label, submenu: popupItems(item.submenu, choose) };
+    return {
+      label: item.label,
+      enabled: item.enabled ?? true,
+      click: () => item.id && choose(item.id),
+    };
+  });
+}
+
+function registerIpc(): void {
+  const sender = (event: IpcMainInvokeEvent) => windowOf(event.sender);
+  ipcMain.handle(IpcChannels.appInfo, (event): AppInfo => ({
+    platform: process.platform,
+    version: app.getVersion(),
+    folder: sender(event)?.folder,
+    recent: store.recent,
+  }));
+  ipcMain.on(IpcChannels.connectHost, (event) => windowOf(event.sender)?.connectHost());
+  ipcMain.handle(
+    IpcChannels.webviewContent,
+    (event, id: string, html: string, roots: string[], state: unknown) => {
+      const win = sender(event);
+      if (!win || !id.startsWith(win.idPrefix)) throw new Error('Not this window’s view');
+      contents.set(id, { html, roots, state });
+    },
+  );
+  ipcMain.handle(IpcChannels.webviewRelease, (event, id: string) => {
+    const win = sender(event);
+    if (win && id.startsWith(win.idPrefix)) contents.delete(id);
+  });
+  ipcMain.handle(IpcChannels.popupMenu, (event, items: MenuItemDto[], x?: number, y?: number) => {
+    const win = sender(event);
+    return new Promise<string | undefined>((resolve) => {
+      let chosen: string | undefined;
+      const menu = Menu.buildFromTemplate(popupItems(items, (id) => (chosen = id)));
+      menu.popup({
+        window: win?.window,
+        x: x === undefined ? undefined : Math.round(x),
+        y: y === undefined ? undefined : Math.round(y),
+        // The click runs before the menu closes, so `chosen` is set by then.
+        callback: () => setTimeout(() => resolve(chosen), 0),
+      });
+    });
+  });
+  ipcMain.handle(IpcChannels.openFolder, (event) => pickFolder(sender(event)));
+  ipcMain.handle(IpcChannels.openRecent, (event, folder: string) =>
+    openFolderFrom(sender(event), folder),
+  );
+  ipcMain.handle(IpcChannels.setDocumentEdited, (event, edited: boolean) =>
+    sender(event)?.window.setDocumentEdited(edited),
+  );
+  ipcMain.handle(IpcChannels.messageBox, async (event, p: MessageBoxParams) => {
+    const win = sender(event);
+    const options = {
+      type: p.severity === 'error' ? 'error' : p.severity === 'warning' ? 'warning' : 'info',
+      message: p.message,
+      detail: p.detail,
+      buttons: p.buttons,
+      defaultId: 0,
+      cancelId: p.cancelId,
+      noLink: true,
+    } as const;
+    const result = win
+      ? await dialog.showMessageBox(win.window, options)
+      : await dialog.showMessageBox(options);
+    return result.response;
+  });
+}
+
+let quitting = false;
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, argv, cwd) => {
+    const folders = foldersFromArgv(argv, cwd);
+    if (folders.length === 0) {
+      const first = [...windows][0];
+      if (first) first.window.focus();
+      else openWindow(undefined);
+    }
+    for (const folder of folders) openWindow(folder);
+  });
+
+  app.on('before-quit', () => {
+    quitting = true;
+    store?.setOpenFolders(openFolders());
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+
+  app.on('activate', () => {
+    if (windows.size === 0) openWindow(undefined);
+  });
+
+  void app.whenReady().then(async () => {
+    store = new AppStateStore(path.join(app.getPath('userData'), 'app-state.json'));
+    const platform = currentPlatform();
+    const resolved = await platform.resolveShellEnv(process.env);
+    shellEnv = withPathEntries(resolved, platform.extraPathEntries(resolved), path.delimiter);
+    process.env.PATH = shellEnv.PATH;
+    log(
+      `PalimTeX ${app.getVersion()} started (${process.platform}, extension at ${extensionPath})`,
+    );
+    app.setAboutPanelOptions({
+      applicationName: 'PalimTeX',
+      applicationVersion: app.getVersion(),
+      website: REPOSITORY_URL,
+    });
+    handleSchemes({
+      workbenchDir: path.join(distDir, 'workbench'),
+      webviewAssetsDir: path.join(distDir, 'webview'),
+      contents,
+      platform: process.platform,
+    });
+    contributions = readExtensionContributions();
+    registerIpc();
+    rebuildMenu();
+    const fromArgv = foldersFromArgv(process.argv, process.cwd());
+    const initial = fromArgv.length > 0 ? fromArgv : store.openFolders;
+    if (initial.length === 0) openWindow(undefined);
+    for (const folder of initial) openWindow(folder);
+  });
+}

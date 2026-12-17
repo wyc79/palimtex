@@ -1,0 +1,115 @@
+# Milestone 6: PalimTeX Desktop App (Mac first, Windows-ready)
+
+**Status:** in progress on `m6/desktop-app` (started 2026-12-16).
+**Owner's brief (2026-12-16):** the VS Code extension is relatively stable; build a standalone app, Mac first, published on GitHub as a well-rounded open-source app (installers from a release workflow, CI, onboarding, update check). Windows comes later, and keeping everything compatible and reusable for it is the **first** goal.
+
+## 1. Decisions
+
+### 1.1 Electron
+
+| Need | Electron | Tauri / native shell |
+|---|---|---|
+| Run `@palimtex/core` (31.5k lines of Node: `fs`, `child_process`, `crypto`, `zlib`) | In process: Electron includes Node | Ship Node as a separate helper (74 MB here) or rewrite core |
+| Document View, PDF View, sidebar, Settings (about 18k lines of browser code) | Unchanged | Unchanged, but in two engines |
+| Same engine on Mac and Windows | Chromium on both, the engine `test:webview` already tests | Safari's engine on Mac, Edge's on Windows |
+| Footprint | Electron Framework measured at 250–287 MB on disk in installed apps | About 200 MB less on disk once Node is shipped; memory not measured |
+
+Users run PalimTeX inside Electron today (VS Code is an Electron app); the app leaves out VS Code's workbench and extension marketplace machinery. If size becomes a real complaint, only the thin shell (section 2) would change.
+
+### 1.2 Run the extension unchanged on a VS Code API layer
+
+The extension's host code (15k lines, 16 files calling `vscode`) holds most of the product's behaviour and the fixes for every known failure. It uses about 65 members of the VS Code API (measured with grep): messages, quick picks, input boxes, commands, configuration, `Uri`, text documents and `WorkspaceEdit`, webview panels and views, two custom editor kinds, progress, an output channel, terminals, the clipboard.
+
+So the app **implements that API subset** and loads the extension's own bundle (`packages/extension/dist/extension.cjs`), resolving `require('vscode')` to the app's implementation, as VS Code's own extension host does. No refactor of the extension is needed; its tests keep guarding its behaviour, and every future fix lands in both products at once. Anything the layer does not implement fails loudly in the app's tests rather than silently.
+
+### 1.3 Windows-readiness rules (apply from the first commit)
+
+1. Every OS difference lives in `packages/app/src/platform/` (one module per OS behind one interface) or in core's existing platform helpers. Shared code never calls `osascript`, `open`, `say`, `~/Library` paths, or assumes `/`.
+2. CI runs `npm run check` on `macos-latest` and `windows-latest` (with TeX) from the start, before any Windows app ships.
+3. One packaging config: the DMG target now; the Windows installer target is added to the same config and release workflow later.
+4. Shortcuts are written once as `CmdOrCtrl`; menus are defined once.
+5. No extra tools to install on Windows: TeX is found for MacTeX, TeX Live and MiKTeX alike; `pdftotext` is to be replaced by PDF.js text extraction (already loaded by PDF View).
+6. The app's own data folder is `<appData>/PalimTeX/desktop`, apart from core's records in `<appData>/PalimTeX`, on every OS.
+
+## 2. Architecture
+
+```
+Electron main process (packages/app/src/main)
+  windows, native menus and dialogs, the palimtex-webview: scheme, the login-shell PATH,
+  one extension host per window
+      │ MessagePort                                   │ MessagePort
+      ▼                                               ▼
+Extension host: utilityProcess (src/host)      Workbench: renderer (src/workbench)
+  vscode API layer (src/host/vscode)  ◄─RPC─►    layout, tabs, explorer, review panel,
+  + extension.cjs, unchanged                     notifications, quick input, palette,
+  + @palimtex/core                               output, terminal, CodeMirror source editor
+                                                       │ postMessage (iframes)
+                                                       ▼
+                                                 Webviews: Document View, PDF View,
+                                                 sidebar, Settings (unchanged bundles)
+                                                 + src/webview bootstrap: acquireVsCodeApi,
+                                                 theme variables, keys, right-click
+```
+
+- **Extension host in its own process** (as in VS Code): core runs synchronous builds and reads (KF D8 shows what a blocked host does); the window stays responsive whatever the host does.
+- **Webviews are iframes** on their own origin `palimtex-webview://<id>/`, served by the main process: HTML set by the extension, plus resources under that webview's `localResourceRoots` only. The bootstrap script defines `acquireVsCodeApi`, sets the 43 `--vscode-*` colour variables the webviews use, and forwards key presses and right-clicks so menus and shortcuts work inside them.
+- **Text documents** live in the host (it has the file system). The source editor in the workbench is a CodeMirror 6 client of the host's copy through `@codemirror/collab`, so typing and the extension's `WorkspaceEdit`s never overwrite each other. Unsaved, saved and changed-on-disk states follow VS Code: a file changed on disk reloads when it has no unsaved changes.
+- **Menus, shortcuts, palette** come from the extension's `package.json` `contributes` (commands, menus with `when` clauses, keybindings, configuration defaults), read at run time, plus the app's own items.
+- **Settings:** defaults from `contributes.configuration`, overridden by app defaults (`palimtex.agentLaunch` is `terminal`, since the Claude Code VS Code extension does not exist here), then user settings (`<appData>/PalimTeX/desktop/settings.json`), then the project's `.vscode/settings.json` (so a project shared with VS Code behaves the same).
+- **GUI PATH:** apps opened from Finder do not get the shell's PATH; the main process reads it from the login shell once at start (Mac and Linux), so `latexmk`, `git` and the agent command are found as in a terminal.
+
+## 3. Phases
+
+Each phase ends with `npm run check` green and its own tests.
+
+| Phase | Scope | Tests |
+|---|---|---|
+| **A1 Shell** | `packages/app` package, esbuild build, Electron main, window, workbench layout (explorer, editor groups with tabs, review panel, bottom panel, status bar), extension host process, RPC, open folder, recent projects, the PATH fix | RPC and platform units |
+| **A2 API layer** | `Uri`, ranges, events, commands, configuration, workspace folders, messages, webview panels and views, custom editors, `palimtex-webview:` scheme, `ExtensionContext` with `workspaceState`, built-in commands the extension runs (`vscode.openWith`, `revealFileInOS`, `setContext`, `workbench.view.extension.palimtex`, …) | Units per area; the real extension activated on the layer with a fake workbench: Document View, PDF View and the sidebar open on a fixture copy |
+| **A3 Documents** | Text documents, `WorkspaceEdit`, save, changed-on-disk reload, `activeTextEditor`, `tabGroups`, CodeMirror source editor with LaTeX highlighting, find | Concurrent typing and edits converge; dirty, save and reload states |
+| **A4 Input and menus** | Quick pick (`createQuickPick` with buttons), input box, progress with Cancel, output channel, notifications, command palette, native menus, right-click menus in webviews, keybindings, `when` clauses | Units for `when`, keybinding resolution, quick input |
+| **A5 Terminal and agent** | Integrated terminal (`node-pty` + xterm.js), `createTerminal`/`sendText`, Send to Agent running `claude` (or `palimtex.agentCommand`) in the project folder | Terminal lifecycle against a stand-in command |
+| **A6 Look and first run** | Light and dark themes following the system, the welcome page (open a project, recent projects, TeX and agent checks with what to install), About, update check against GitHub Releases (can be turned off) | Theme variables cover every `--vscode-*` the webviews use |
+| **A7 Release** | electron-builder: DMG and zip, app icon, ad-hoc signed until an Apple Developer ID exists (then signed and notarized by the same workflow); `.github/workflows/ci.yml` (macOS and Windows) and `release.yml` (draft release, `SHA256SUMS`) | DMG built and launched locally; workflows not run until the repo is pushed |
+| **A8 Real app scenarios** | `npm run build && npm run test:app`: the built app on temporary fixture copies, driven over the DevTools protocol (reusing `scripts/vscode-scenarios/devtools.mjs`), real latexmk | Open project, Document View, render, sidebar, source edit and save, palette |
+| **B Agents and chat** | See section 3.1 | Agent tool calls produce `Revision`s through core, never file writes; a second round continues the first round's session unless set otherwise |
+| **C Windows** | Windows platform module, NSIS installer in the same config, Windows CI already green, then a Windows release | CI on `windows-latest` |
+
+### 3.1 Phase B: agents and chat (owner's brief, 2026-12-16)
+
+In VS Code, Send to Agent can only put the prompt in Claude Code's chat box (its extension leaves sending to the person) or type it into a terminal. In the app PalimTeX starts and talks to the agent itself, so every round is delivered and sent automatically.
+
+- **Agent panel with a chat** beside the review sidebar, one conversation per project, for each kind of agent:
+  - **Built-in: Pi** ([earendil-works/pi](https://github.com/earendil-works/pi), `@earendil-works/pi-coding-agent`, MIT, Node ≥22.19, runs on Electron's Node), so people without another agent can review directly with their own subscription or key. Embedded through its SDK with **PalimTeX's own tools** (read project files, list and answer comments, propose suggestions through core) instead of its default `bash`/`write`/`edit`: it cannot change a `.tex` file outside a person's acceptance by construction (Pi has no permission prompts of its own). Its prompt is the skill's workflow adapted to those tools. Started offline (`PI_OFFLINE=1`: no update ping or install telemetry). Keys kept with Electron `safeStorage` (Keychain on Mac, DPAPI on Windows).
+  - **Claude Code and Codex** through their headless modes (structured output streamed into the same chat, sessions resumed by id), when installed and signed in.
+  - **Terminal**, as today: any command-line agent (Claude Code, Codex, Gemini CLI, …) in the integrated terminal, the prompt typed in and sent; its session is the running process.
+- **Sessions persist across rounds by default.** A setting chooses between continuing the project's session (default) and a new session every round; a New Session button starts one by hand. Session ids are kept per project and agent.
+- **Approvals:** an agent's own permission questions show in the chat; PalimTeX's own commands can be allowed up front.
+- **Extension change (small):** a launch mode that hands the recorded request to the host application's agent panel (a command the app provides), tested in the extension's suite like the other modes; VS Code keeps its current modes.
+
+## 4. Dependencies added (all MIT)
+
+`electron`, `electron-builder` (dev); `vscode-uri` (VS Code's own `Uri`, so URIs compare and print exactly as in VS Code); `jsonc-parser` (settings files with comments); `@codemirror/{state,view,commands,language,legacy-modes,search,collab}` and `@lezer/highlight` (source editor); `node-pty`, `@xterm/xterm`, `@xterm/addon-fit` (terminal). Phase B adds Pi.
+
+## 5. Needs from the owner (not blocking A1–A6)
+
+- An Apple Developer ID ($99/yr) for signed, notarized downloads; until then the DMG is ad-hoc signed and macOS asks once on first open.
+- The license the public repo and app ship under (`LICENSE` exists; `package.json` names none).
+- When to push the branch and make the repo public (CI and releases run only then).
+
+## 6. Progress
+
+**A1–A4 done (2026-12-16),** catalogued in [packages/app](../../packages/app/AGENTS.md). Start it with `npm run start:app -- <folder>`.
+
+Verified by hand in the app on a copy of `basic-paper`: activation, the Review & History sidebar, Document View, Render PDF and PDF View, the raw source beside Document View with edits flowing both ways, saving, a Suggesting edit recorded without touching the file, the terminal, editors restored after a restart. Unit tests: 31 in `packages/app/test`, including the extension's own source activated on the layer with a fake workbench.
+
+Found on the way:
+
+- The preload is sandboxed, so it cannot `require('node:url')`; the build gives it no banner.
+- esbuild picked jsonc-parser's UMD build, which `require`s files esbuild does not bundle; the build prefers ESM `module` fields.
+- A fresh project asks "Initialize this project?" in a native dialog, which DevTools cannot click: scenarios initialize their fixture copy with the CLI first (`palimtex init --root main.tex`).
+- `PALIMTEX_APP_DATA_DIR` moves the app's data folder for test runs (with `PALIMTEX_MACHINE_DIR` for core's records); the page has `window.__palimtexWorkbench.run(command)` for scenarios.
+
+Known gaps: find in a webview uses Chromium's `window.find` (no match count); the folder watcher has no disposer yet; no app icon.
+
+**Next:** A5 (Send to Agent in the terminal), A6, A7, A8, then B.

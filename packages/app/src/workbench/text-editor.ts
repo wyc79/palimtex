@@ -1,0 +1,324 @@
+/**
+ * The source editor: CodeMirror as a `@codemirror/collab` client of the host's copy of the
+ * document. Typing goes to the host as ordered updates; the host's own changes (the
+ * extension's `WorkspaceEdit`s, other editors on the same file, a reload from disk) come back
+ * the same way, so every view of a file agrees with what the extension reads.
+ */
+import {
+  collab,
+  getSyncedVersion,
+  receiveUpdates,
+  sendableUpdates,
+  type Update,
+} from '@codemirror/collab';
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import {
+  bracketMatching,
+  HighlightStyle,
+  indentOnInput,
+  StreamLanguage,
+  syntaxHighlighting,
+} from '@codemirror/language';
+import { stex } from '@codemirror/legacy-modes/mode/stex';
+import { tags } from '@lezer/highlight';
+import {
+  highlightSelectionMatches,
+  openSearchPanel,
+  search,
+  searchKeymap,
+} from '@codemirror/search';
+import {
+  ChangeSet,
+  Compartment,
+  EditorSelection,
+  EditorState,
+  Text,
+  type Extension,
+} from '@codemirror/state';
+import {
+  crosshairCursor,
+  drawSelection,
+  dropCursor,
+  EditorView,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  highlightSpecialChars,
+  keymap,
+  lineNumbers,
+  rectangularSelection,
+  ViewPlugin,
+  type ViewUpdate,
+} from '@codemirror/view';
+import {
+  HostMethods,
+  type DocAttachResult,
+  type DocUpdateDto,
+  type DocUpdatesParams,
+  type SelectionDto,
+  type UriDto,
+} from '../shared/protocol.js';
+import type { RpcEndpoint } from '../shared/rpc.js';
+
+export interface TextEditorEvents {
+  selection(editor: TextEditorView): void;
+  save(editor: TextEditorView): void;
+}
+
+/** LaTeX colours close to VS Code's Light and Dark Modern; each set applies in its scheme. */
+function latexHighlighting(dark: boolean): Extension {
+  const c = dark
+    ? {
+        command: '#569cd6',
+        comment: '#6a9955',
+        atom: '#4ec9b0',
+        number: '#b5cea8',
+        math: '#ce9178',
+        keyword: '#c586c0',
+      }
+    : {
+        command: '#0000ff',
+        comment: '#008000',
+        atom: '#267f99',
+        number: '#098658',
+        math: '#a31515',
+        keyword: '#af00db',
+      };
+  return syntaxHighlighting(
+    HighlightStyle.define([
+      { tag: tags.tagName, color: c.command },
+      { tag: tags.comment, color: c.comment, fontStyle: 'italic' },
+      { tag: [tags.atom, tags.typeName], color: c.atom },
+      { tag: tags.number, color: c.number },
+      { tag: [tags.special(tags.variableName), tags.string], color: c.math },
+      { tag: tags.keyword, color: c.keyword },
+      { tag: tags.invalid, color: dark ? '#f48771' : '#cd3131' },
+    ]),
+  );
+}
+
+const darkScheme = window.matchMedia('(prefers-color-scheme: dark)');
+
+const LANGUAGES: Record<string, () => Extension> = {
+  latex: () => StreamLanguage.define(stex),
+  bibtex: () => StreamLanguage.define(stex),
+};
+
+export class TextEditorView {
+  readonly element: HTMLDivElement;
+  view: EditorView | undefined;
+  languageId = 'plaintext';
+  private pushing = false;
+  private readonly ready: Promise<void>;
+  private pendingSelection: SelectionDto | undefined;
+  private disposed = false;
+  private readonly highlighting = new Compartment();
+  private readonly onScheme = () =>
+    this.view?.dispatch({
+      effects: this.highlighting.reconfigure(latexHighlighting(darkScheme.matches)),
+    });
+
+  constructor(
+    readonly editorId: string,
+    readonly uri: UriDto,
+    private readonly host: RpcEndpoint,
+    private readonly events: TextEditorEvents,
+  ) {
+    this.element = document.createElement('div');
+    this.element.className = 'text-editor';
+    darkScheme.addEventListener('change', this.onScheme);
+    this.ready = this.attach();
+  }
+
+  get key(): string {
+    return uriKey(this.uri);
+  }
+
+  private async attach(): Promise<void> {
+    const doc = await this.host.request<DocAttachResult>(HostMethods.docAttach, { uri: this.uri });
+    if (this.disposed) return;
+    this.languageId = doc.languageId;
+    const sync = ViewPlugin.define(() => ({
+      update: (update: ViewUpdate) => {
+        if (update.docChanged) void this.push();
+        if (update.selectionSet || update.docChanged) this.events.selection(this);
+      },
+    }));
+    const language = LANGUAGES[doc.languageId];
+    this.view = new EditorView({
+      parent: this.element,
+      state: EditorState.create({
+        doc: Text.of(doc.lines.length > 0 ? doc.lines : ['']),
+        extensions: [
+          collab({ startVersion: doc.version }),
+          sync,
+          lineNumbers(),
+          highlightActiveLineGutter(),
+          highlightSpecialChars(),
+          history(),
+          drawSelection(),
+          dropCursor(),
+          EditorState.allowMultipleSelections.of(true),
+          indentOnInput(),
+          this.highlighting.of(latexHighlighting(darkScheme.matches)),
+          bracketMatching(),
+          rectangularSelection(),
+          crosshairCursor(),
+          highlightActiveLine(),
+          highlightSelectionMatches(),
+          search({ top: true }),
+          EditorView.lineWrapping,
+          language ? language() : [],
+          keymap.of([
+            {
+              key: 'Mod-s',
+              run: () => {
+                this.events.save(this);
+                return true;
+              },
+            },
+            ...defaultKeymap,
+            ...searchKeymap,
+            ...historyKeymap,
+            indentWithTab,
+          ]),
+        ],
+      }),
+    });
+    if (this.pendingSelection) this.select(this.pendingSelection);
+  }
+
+  whenReady(): Promise<void> {
+    return this.ready;
+  }
+
+  /** Send our changes the host has not seen; it takes them only on its current version. */
+  private async push(): Promise<void> {
+    const view = this.view;
+    if (!view || this.pushing) return;
+    const updates = sendableUpdates(view.state);
+    if (updates.length === 0) return;
+    this.pushing = true;
+    try {
+      await this.host.request<boolean>(HostMethods.docPush, {
+        uri: this.uri,
+        version: getSyncedVersion(view.state),
+        updates: updates.map((update): DocUpdateDto => ({
+          clientID: update.clientID,
+          changes: update.changes.toJSON(),
+        })),
+      });
+    } finally {
+      this.pushing = false;
+    }
+    // Refused (someone else's update came first) or more typing meanwhile: the host's
+    // broadcast has been received by now (ordered port), so whatever is left is rebased.
+    if (sendableUpdates(view.state).length > 0) setTimeout(() => void this.push(), 0);
+  }
+
+  /** The host's ordered updates, ours included (they confirm what we sent). */
+  receive(params: DocUpdatesParams): void {
+    const view = this.view;
+    if (!view) return;
+    const synced = getSyncedVersion(view.state);
+    if (params.version > synced) {
+      // Missed updates: should not happen on an ordered port. Start again from the host's copy.
+      void this.reattach();
+      return;
+    }
+    const fresh = params.updates.slice(synced - params.version);
+    if (fresh.length === 0) return;
+    const updates: Update[] = fresh.map((update) => ({
+      clientID: update.clientID,
+      changes: ChangeSet.fromJSON(update.changes),
+    }));
+    view.dispatch(receiveUpdates(view.state, updates));
+  }
+
+  private async reattach(): Promise<void> {
+    const view = this.view;
+    if (!view) return;
+    const [selection] = this.selections();
+    view.destroy();
+    this.view = undefined;
+    this.pendingSelection = selection;
+    await this.attach();
+  }
+
+  selections(): SelectionDto[] {
+    const view = this.view;
+    if (!view) return [];
+    return view.state.selection.ranges.map((range) => ({
+      anchor: this.position(range.anchor),
+      active: this.position(range.head),
+    }));
+  }
+
+  private position(offset: number): { line: number; character: number } {
+    const line = this.view!.state.doc.lineAt(offset);
+    return { line: line.number - 1, character: offset - line.from };
+  }
+
+  private offset(position: { line: number; character: number }): number {
+    const doc = this.view!.state.doc;
+    const lineNumber = Math.min(Math.max(position.line, 0), doc.lines - 1) + 1;
+    const line = doc.line(lineNumber);
+    return line.from + Math.min(Math.max(position.character, 0), line.length);
+  }
+
+  /** The extension set the selection (`editor.selection = …`, `showTextDocument({selection})`). */
+  select(selection: SelectionDto, reveal = true): void {
+    const view = this.view;
+    if (!view) {
+      this.pendingSelection = selection;
+      return;
+    }
+    this.pendingSelection = undefined;
+    const anchor = this.offset(selection.anchor);
+    const head = this.offset(selection.active);
+    view.dispatch({
+      selection: EditorSelection.single(anchor, head),
+      effects: reveal ? EditorView.scrollIntoView(head, { y: 'center' }) : [],
+    });
+  }
+
+  reveal(range: { start: { line: number; character: number } }): void {
+    const view = this.view;
+    if (!view) return;
+    view.dispatch({
+      effects: EditorView.scrollIntoView(this.offset(range.start), { y: 'center' }),
+    });
+  }
+
+  cursor(): { line: number; column: number } | undefined {
+    const view = this.view;
+    if (!view) return undefined;
+    const head = view.state.selection.main.head;
+    const line = view.state.doc.lineAt(head);
+    return { line: line.number, column: head - line.from + 1 };
+  }
+
+  focus(): void {
+    this.view?.focus();
+  }
+
+  hasFocus(): boolean {
+    return this.view?.hasFocus ?? false;
+  }
+
+  find(): void {
+    if (this.view) openSearchPanel(this.view);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    darkScheme.removeEventListener('change', this.onScheme);
+    this.view?.destroy();
+    this.view = undefined;
+    this.element.remove();
+  }
+}
+
+/** A URI's identity for matching tabs to documents. */
+export function uriKey(uri: UriDto): string {
+  return `${uri.scheme}://${uri.authority}${uri.path}`;
+}

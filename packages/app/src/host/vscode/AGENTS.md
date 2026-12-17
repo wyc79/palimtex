@@ -1,0 +1,38 @@
+---
+name: app/src/host/vscode
+description: The desktop app's own `vscode` module: the part of the VS Code API the PalimTeX extension uses, implemented over the workbench and main process; look here when the extension calls an API the app lacks or behaves differently from VS Code.
+depends: @codemirror/state and @codemirror/collab, vscode-uri, jsonc-parser, node-pty
+---
+
+## Owns / does not own
+
+Owns what `require('vscode')` returns in the app's extension host. Drawing anything belongs to ../../workbench; windows and dialogs to ../../main; the host's start-up to ../setup.ts.
+
+## What is where
+
+- `index.ts`: `createVscodeApi` (the `window`, `workspace`, `commands`, `env`, `extensions`, `languages` and `Uri` namespaces and the classes and enums, as the extension imports them), `ApiServices`, `registerBuiltinCommands` (`vscode.open`, `vscode.openWith`, `setContext`, `revealFileInOS`, `workbench.action.openSettings`)
+- `types.ts`: `Uri` (vscode-uri), `Disposable`, `EventEmitter`, `CancellationTokenSource`, `Position`, `Range`, `Selection`, `TextEdit`, `WorkspaceEdit`, tab inputs, the enums, `ThemeIcon`, `QuickInputButtons`; DTO converters (`uriToDto`, `rangeToDto` and others)
+- `runtime.ts`: `setRuntime`/`runtime` (the connections, folder and ids the services share), `freshId`, `hostLog`
+- `documents.ts`: `DocumentRegistry` and `TextDocumentImpl`: each open file as a CodeMirror text with VS Code's line endings (`detectEol`, CRLF counted as two), the `@codemirror/collab` authority for every source editor, `applyEdit` (overlaps refused), save, revert, reload from disk when clean, `languageIdFor`, change and save events
+- `configuration.ts`: `ConfigurationService`: defaults, the app's defaults, user settings and the folder's .vscode/settings.json (JSONC, written back with comments kept), `get`, `inspect`, `update`, change events with `affectsConfiguration`
+- `webviews.ts`: `WebviewService` with `WebviewImpl` (html, options, `postMessage`, `asWebviewUri`), `WebviewPanelImpl` and `WebviewViewImpl`; custom editor and view providers registered and resolved; `groupTargetOf`
+- `editors.ts`: `EditorService`: custom editors, `showTextDocument` with `TextEditorImpl` (selections and reveal through the workbench), tab groups and `activeTextEditor`
+- `quick-input.ts`: `showQuickPick`, `showInputBox`, `QuickPickImpl` and `InputBoxImpl` drawn by the workbench (`routeQuickInputEvent`)
+- `notifications.ts`: `showMessage` (modal ones through the main process's message box), `withProgress` and `cancelProgress`, `OutputChannelImpl`
+- `terminals.ts`: `TerminalService` and `TerminalImpl`: node-pty shells in the folder with the login shell's PATH, `sendText`, `show`, exit events
+- `commands.ts`: `CommandRegistry` (register, execute, the workbench's own commands as a fallback), `encodeArg`/`decodeArg` for URIs and ranges sent across
+- `memento.ts`: `FileMemento`: `globalState` and `workspaceState` kept as JSON files in the app's data folder
+
+## Depends on / used by
+
+Used by ../setup.ts and, through `require('vscode')`, by the extension's bundle. Talks to the workbench and main process only through `runtime()`'s RPC endpoints and ../../shared/protocol.ts.
+
+## Build and test
+
+Tested headlessly in ../../../test (host-documents, extension-on-layer); see ../../../AGENTS.md.
+
+## Rules when changing here
+
+- Follow VS Code's documented behaviour, not what is easiest: the extension is also tested in real VS Code and must act the same in both.
+- Add only what the extension uses; when the extension starts using a new API, add it here with a test that calls it the way the extension does.
+- No Electron imports: the layer runs in a utility process and in vitest.
