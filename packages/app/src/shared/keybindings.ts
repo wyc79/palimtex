@@ -151,7 +151,7 @@ export function chordAccelerator(chord: string, platform: NodeJS.Platform): stri
 export const APP_KEYBINDINGS: readonly { key: string; command: string; when?: string }[] = [
   { key: 'cmdorctrl+shift+e', command: 'workbench.action.toggleSidebarVisibility' },
   { key: 'cmdorctrl+alt+b', command: 'workbench.action.toggleAuxiliaryBar' },
-  { key: 'cmdorctrl+j', command: 'workbench.action.togglePanel' },
+  { key: 'cmdorctrl+j', command: 'workbench.action.terminal.toggleTerminal' },
   { key: 'cmdorctrl+\\', command: 'workbench.action.splitEditor' },
   { key: 'cmdorctrl+f', command: 'actions.find' },
   { key: 'cmdorctrl+1', command: 'workbench.action.focusFirstEditorGroup' },

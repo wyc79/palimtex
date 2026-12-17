@@ -120,7 +120,10 @@ export function handleSchemes(options: {
     if (!isInsideRoot(options.workbenchDir, file, options.platform)) return text('Forbidden', 403);
     try {
       const body = await fs.promises.readFile(file);
-      return new Response(body, { headers: { 'content-type': mimeType(file) } });
+      // Never a cached copy: after a rebuild or an update the page must load its new files.
+      return new Response(body, {
+        headers: { 'content-type': mimeType(file), 'cache-control': 'no-cache' },
+      });
     } catch {
       return text('Not found', 404);
     }

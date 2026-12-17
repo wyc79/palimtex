@@ -13,7 +13,7 @@ Owns the main process, the preload, the extension host's start-up and the messag
 - `main/main.ts`: the main process: single instance, folders from argv or the last session, one `ProjectWindow` per folder, the welcome window, the login shell's PATH, IPC handlers (webview pages checked against the window's id prefix, popup menus, message boxes), `PALIMTEX_APP_DATA_DIR` for test runs, log at `<userData>/logs/main.log`
 - `main/window.ts`: `ProjectWindow`: the sandboxed window, its extension host (`utilityProcess` with a `MessageChannelMain` port to the page), the host's native requests (dialogs, clipboard, links, reveal), asking before closing with unsaved files (`will-prevent-unload`)
 - `main/menu.ts`: `buildApplicationMenu`: PalimTeX, File, Edit, View, Review (the extension's main commands and Add To-do), Window, Help; only the menu-owned shortcuts are registered accelerators
-- `main/protocols.ts`: palimtex-app://workbench/ and `palimtex-webview://<id>/` (`registerSchemes`, `handleSchemes`): a webview's page with the bootstrap and theme put before its CSP (`injectIntoHead`) and its files only inside its roots (`isInsideRoot`); `WebviewContentRegistry`, `mimeType`
+- `main/protocols.ts`: palimtex-app://workbench/ (never cached) and `palimtex-webview://<id>/` (`registerSchemes`, `handleSchemes`): a webview's page with the bootstrap and theme put before its CSP (`injectIntoHead`) and its files only inside its roots (`isInsideRoot`); `WebviewContentRegistry`, `mimeType`
 - `main/app-state.ts`: `AppStateStore`: recent folders, open folders, window bounds
 - `preload.ts`: `window.palimtex`: the allowed invoke channels and events, and the host's port handed to the page
 - `host/main.ts`: the host entry (a utility process): transports, activation of the extension's dist/extension.cjs when the page is ready, its `HostReadyParams`
@@ -28,7 +28,7 @@ Owns the main process, the preload, the extension host's start-up and the messag
 - `platform/posix.ts`: macOS and Linux: the login shell's environment (`parseEnvOutput`), shell, TeX and CLI folders, Mac title bar
 - `platform/win32.ts`: Windows: PowerShell, MiKTeX and TeX Live folders, title bar overlay
 - `webview/bootstrap.ts`: first script of every webview page: `acquireVsCodeApi`, host messages as `message` events, unhandled shortcuts and right-clicks and focus to the workbench, find in this page only (`window.find`), theme classes
-- `webview/theme.css`: the `--vscode-*` variables the webviews use, light and dark, and VS Code's default webview styles
+- `webview/theme.css`: the `--vscode-*` variables the webviews use, light and dark, VS Code's default webview styles, and the app's changes to the extension's pages (the Review page's Send to Agent… and Threads buttons hidden, KF D55)
 
 ## Depends on / used by
 

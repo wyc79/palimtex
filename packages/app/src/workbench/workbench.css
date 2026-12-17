@@ -142,7 +142,7 @@ button {
   right: 148px;
 }
 
-/* Show or hide Files, Terminal and Review: always in sight (KF D54). */
+/* Show or hide Files, the Terminal and Review: always in sight (KF D54, D55). */
 .layout-toggle {
   height: 24px;
   padding: 0 10px;
@@ -164,18 +164,6 @@ button {
   background: var(--bg-hover);
   color: var(--fg);
   border-color: var(--accent);
-}
-
-.titlebar-actions {
-  position: absolute;
-  right: 190px;
-  display: flex;
-  gap: 2px;
-  -webkit-app-region: no-drag;
-}
-
-.platform-win32 .titlebar-actions {
-  right: 330px;
 }
 
 .body {
@@ -219,21 +207,10 @@ button {
   position: relative;
 }
 
-.panel {
-  height: var(--panel-height);
-  flex: none;
-  border-top: 1px solid var(--border);
-  background: var(--bg);
-  display: flex;
-  flex-direction: column;
-}
-
 .hide-sidebar .sidebar,
 .hide-sidebar .sash[data-sash='sidebar'],
 .hide-auxbar .auxbar,
-.hide-auxbar .sash[data-sash='auxbar'],
-.hide-panel .panel,
-.hide-panel .sash[data-sash='panel'] {
+.hide-auxbar .sash[data-sash='auxbar'] {
   display: none;
 }
 
@@ -249,11 +226,6 @@ button {
   cursor: ew-resize;
 }
 
-.sash.horizontal {
-  height: 0;
-  cursor: ns-resize;
-}
-
 .sash::after {
   content: '';
   position: absolute;
@@ -263,11 +235,6 @@ button {
 .sash.vertical::after {
   left: -3px;
   right: -3px;
-}
-
-.sash.horizontal::after {
-  top: -3px;
-  bottom: -3px;
 }
 
 .sash:hover::after,
@@ -794,13 +761,6 @@ button {
 /* ------------------------------------------------------------------------------------------ */
 /* Review and webviews */
 
-.review-view {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-}
-
 .view-body {
   flex: 1;
   position: relative;
@@ -875,50 +835,117 @@ button {
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Panel */
+/* The right panel: Review, Threads, Terminal, Output in tabs (KF D55) */
 
-.panel-inner {
+.side-panel {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
 }
 
-.panel-header {
+.side-header {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  gap: 4px;
   height: 35px;
   flex: none;
-  padding: 0 8px;
+  padding: 0 4px 0 8px;
+  border-bottom: 1px solid var(--border);
 }
 
-.panel-tabs {
+.side-tabs {
   display: flex;
-  gap: 4px;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
-.panel-tab {
+.side-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.side-tab {
+  flex: none;
   background: none;
   border: none;
-  border-bottom: 1px solid transparent;
-  text-transform: uppercase;
-  font-size: 11px;
-  letter-spacing: 0.04em;
+  border-bottom: 2px solid transparent;
+  font: inherit;
+  font-size: 12px;
   color: var(--fg-muted);
-  padding: 6px 8px;
+  padding: 7px 8px 6px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
-.panel-tab.active {
+.side-tab:hover {
+  color: var(--fg);
+}
+
+.side-tab.active {
   color: var(--fg);
   border-bottom-color: var(--accent);
 }
 
-.panel-toolbar {
+.side-toolbar {
   display: flex;
-  gap: 4px;
+  gap: 2px;
   align-items: center;
+  margin-left: auto;
+  min-width: 0;
+}
+
+/* The shown tab's buttons, set apart from the tabs. */
+.side-toolbar:not(:empty) {
+  border-left: 1px solid var(--border);
+  padding-left: 4px;
+}
+
+.side-hide {
+  flex: none;
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 6px;
+}
+
+.side-bodies {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+/* Each tab's page fills the panel below the header (over .side-body's own position). */
+.side-bodies > .side-page {
+  position: absolute;
+  inset: 0;
+}
+
+.side-stack {
+  display: flex;
+  flex-direction: column;
+}
+
+.side-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+.side-body.output {
+  overflow: auto;
+  user-select: text;
+}
+
+.side-note {
+  padding: 24px 20px;
+  color: var(--fg-muted);
+}
+
+.side-note-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
 }
 
 .panel-select {
@@ -929,23 +956,12 @@ button {
   font: inherit;
   font-size: 12px;
   padding: 1px 4px;
-  max-width: 220px;
-}
-
-.panel-body {
-  flex: 1;
-  min-height: 0;
-  position: relative;
-}
-
-.panel-body.output {
-  overflow: auto;
-  user-select: text;
+  max-width: 160px;
 }
 
 .output-text {
   margin: 0;
-  padding: 4px 16px;
+  padding: 6px 12px;
   font: 12px/1.45 var(--mono);
   white-space: pre-wrap;
   word-break: break-word;
@@ -953,7 +969,7 @@ button {
 
 .terminal-view {
   position: absolute;
-  inset: 0 4px 0 16px;
+  inset: 4px 4px 0 10px;
 }
 
 /* ------------------------------------------------------------------------------------------ */

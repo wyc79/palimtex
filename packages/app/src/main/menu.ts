@@ -167,14 +167,18 @@ export function buildApplicationMenu(
           click: run('workbench.action.toggleSidebarVisibility'),
         },
         {
-          label: 'Review',
+          label: 'Right Panel',
           ...shown('CmdOrCtrl+Alt+B'),
           click: run('workbench.action.toggleAuxiliaryBar'),
         },
         {
-          label: 'Output and Terminal',
+          label: 'Terminal',
           ...shown('CmdOrCtrl+J'),
-          click: run('workbench.action.togglePanel'),
+          click: run('workbench.action.terminal.toggleTerminal'),
+        },
+        {
+          label: 'Output',
+          click: run('workbench.action.output.toggleOutput'),
         },
         {
           label: 'New Terminal',

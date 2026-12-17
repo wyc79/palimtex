@@ -36,6 +36,5 @@ export const glyph = {
   chevronDown: '⌄',
   folder: '▸',
   dirty: '●',
-  split: '⫼',
   more: '…',
 };

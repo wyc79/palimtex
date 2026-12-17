@@ -78,7 +78,7 @@ const ROLE_LABEL = { main: 'Main document', supplement: 'Supplement', other: 'Do
 export function projectStart(
   folderName: string,
   platform: NodeJS.Platform,
-  actions: { open(relPath: string): void; goToFile(): void; openFolder(): void },
+  actions: { open(relPath: string): void; goToFile(): void; openFolder(): void; settings(): void },
 ): ProjectStart {
   const list = h(
     'div',
@@ -121,6 +121,7 @@ export function projectStart(
           { class: 'button', onclick: () => actions.openFolder() },
           'Open Another Folder…',
         ),
+        h('button', { class: 'button', onclick: () => actions.settings() }, 'Settings'),
       ),
     ),
   );

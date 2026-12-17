@@ -4,7 +4,7 @@
  * pick) with the pieces in this folder. Without a folder it shows the welcome page.
  */
 import { commandLabel, menuGroups, type Contributions } from '../shared/contributions.js';
-import { chordLabel, type KeyPress } from '../shared/keybindings.js';
+import { chordLabel, normalizeChord, type KeyPress } from '../shared/keybindings.js';
 import {
   HostMethods,
   WorkbenchMethods,
@@ -39,10 +39,14 @@ import { Explorer, fileUri } from './explorer.js';
 import { FindBar } from './find.js';
 import { Layout, type PartName } from './layout.js';
 import { Notifications } from './notifications.js';
-import { Panel } from './panel.js';
+import { OutputView } from './output.js';
 import { QuickInputWidget, stripIcons, type QuickController } from './quick-input.js';
 import { ReviewView } from './review-view.js';
+import { SidePanel } from './side-panel.js';
+import { Terminals } from './terminals.js';
+import { ThreadsView, THREADS_VIEW_TYPE } from './threads-view.js';
 import { uriKey } from './text-editor.js';
+import { SETTINGS_COMMAND } from './title-actions.js';
 import { projectStart, welcomePage } from './welcome.js';
 import { WebviewFrames, type WebviewFrame } from './webviews.js';
 
@@ -56,11 +60,10 @@ const APP_COMMANDS: [string, string][] = [
   ['workbench.action.quickOpen', 'Go to File…'],
   ['workbench.action.splitEditor', 'View: Split Editor'],
   ['workbench.action.toggleSidebarVisibility', 'View: Show or Hide Files'],
-  ['workbench.action.toggleAuxiliaryBar', 'View: Show or Hide Review'],
-  ['workbench.action.togglePanel', 'View: Show or Hide Panel'],
-  ['workbench.action.output.toggleOutput', 'View: Show Output'],
+  ['workbench.action.toggleAuxiliaryBar', 'View: Show or Hide the Right Panel'],
+  ['workbench.action.output.toggleOutput', 'View: Show or Hide Output'],
   ['workbench.action.terminal.new', 'Terminal: New Terminal'],
-  ['workbench.action.terminal.toggleTerminal', 'View: Show Terminal'],
+  ['workbench.action.terminal.toggleTerminal', 'View: Show or Hide Terminal'],
   ['actions.find', 'Find'],
   ['workbench.action.reloadWindow', 'Developer: Reload Window'],
 ];
@@ -106,7 +109,7 @@ async function start(): Promise<void> {
     keydown: (_frame, press) => keybindings.dispatch(press),
     contextmenu: (frame, where) => void webviewMenu(frame, where),
     focus: (frame) => {
-      if (review.owns(frame.id)) {
+      if (review.owns(frame.id) || threads.owns(frame.id)) {
         setFocus('sidebar');
         return;
       }
@@ -125,6 +128,7 @@ async function start(): Promise<void> {
           }),
         goToFile: () => void commands.run('workbench.action.quickOpen'),
         openFolder: () => void native.openFolder(),
+        settings: () => void commands.run(SETTINGS_COMMAND),
       })
     : undefined;
   const emptyState = start?.element ?? welcomePage(info.recent, platform);
@@ -157,30 +161,64 @@ async function start(): Promise<void> {
     focusState: () => focus,
     changed: () => updateChrome(),
     emptyChanged: (empty) => emptyState.classList.toggle('hidden', !empty),
+    toSidePanel: {
+      can: (tab) => tab.kind === 'webviewPanel' && tab.viewType === THREADS_VIEW_TYPE,
+      move: (tab) => {
+        threads.moveHere();
+        if (threads.owns(tab.id)) side.select('threads', true);
+      },
+    },
   });
-  const panel = new Panel(layout.panel, {
-    host: () => host,
-    reveal: () => layout.setVisible('panel', true),
-    isVisible: () => layout.isVisible('panel'),
+
+  // The right panel: Review, Threads, Terminal and Output in tabs (KF D55).
+  const shortcut = (chord: string) => chordLabel(normalizeChord(chord, platform), platform);
+  const side = new SidePanel(
+    layout.auxbar,
+    {
+      isVisible: () => layout.isVisible('auxbar'),
+      setVisible: (visible) => layout.setVisible('auxbar', visible),
+    },
+    `Hide the right panel (${shortcut('cmdorctrl+alt+b')})`,
+  );
+  const review = new ReviewView(frames, commands, context);
+  const threads = new ThreadsView(frames, commands, {
+    toEditor: (params) => editors.adoptWebview(params),
+    fromEditor: (id) => editors.releaseWebview(id),
+    revealEditor: (id) => editors.reveal(id, undefined, false),
+    inEditor: (id) => editors.tab(id) !== undefined,
   });
-  const review = new ReviewView(layout.auxbar, frames, commands, context);
+  const terminals = new Terminals(() => host);
+  const output = new OutputView();
+  side.add('review', review);
+  side.add('threads', threads);
+  side.add('terminal', terminals);
+  side.add('output', output);
+  threads.onChanged = () => side.refreshToolbar('threads');
+  terminals.onChanged = () => side.refreshToolbar('terminal');
+  output.onChanged = () => side.refreshToolbar('output');
+  layout.titlebarRight.append(
+    side.titleButton(
+      'terminal',
+      'Terminal',
+      `Show or hide the Terminal, where Send to Agent runs the agent (${shortcut('cmdorctrl+j')})`,
+    ),
+    side.titleButton('review', 'Review', 'Show or hide Review & History'),
+  );
   let explorer: Explorer | undefined = undefined;
 
   if (!folder) {
     layout.root.classList.add('no-folder');
     layout.setVisible('sidebar', false);
     layout.setVisible('auxbar', false);
-    layout.setVisible('panel', false);
   }
 
   layout.onDidLayout(() => {
     frames.scheduleLayout();
-    panel.layout();
+    terminals.fit();
   });
   layout.onDidChangeVisibility((part: PartName, visible) => {
     context.set(`${part}Visible`, visible);
-    if (part === 'auxbar') void review.setVisible(visible);
-    if (part === 'panel' && visible) requestAnimationFrame(() => panel.layout());
+    if (part === 'auxbar') side.visibilityChanged();
   });
 
   // ---------------------------------------------------------------------------------------------
@@ -190,7 +228,7 @@ async function start(): Promise<void> {
     focus = next;
     context.set('sideBarFocus', next === 'explorer' || next === 'sidebar');
     context.set('panelFocus', next === 'panel');
-    context.set('terminalFocus', next === 'panel' && panel.focusedTerminal());
+    context.set('terminalFocus', next === 'panel' && terminals.focused());
     context.set('editorFocus', next === 'editor');
     context.set('inQuickOpen', next === 'quickInput');
     editors.report();
@@ -434,7 +472,6 @@ async function start(): Promise<void> {
     'workbench.action.splitEditor': () => editors.split(),
     'workbench.action.toggleSidebarVisibility': toggle('sidebar'),
     'workbench.action.toggleAuxiliaryBar': toggle('auxbar'),
-    'workbench.action.togglePanel': toggle('panel'),
     'workbench.action.focusFirstEditorGroup': () => editors.focusGroup(0),
     'workbench.action.focusSecondEditorGroup': () => editors.focusGroup(1),
     'workbench.action.nextEditor': () => editors.cycle(1),
@@ -442,14 +479,8 @@ async function start(): Promise<void> {
     'workbench.action.terminal.new': () => {
       host?.notify(HostMethods.terminalNew, {});
     },
-    'workbench.action.terminal.toggleTerminal': () => {
-      layout.setVisible('panel', true);
-      panel.select('terminal', true);
-    },
-    'workbench.action.output.toggleOutput': () => {
-      layout.setVisible('panel', true);
-      panel.select('output', true);
-    },
+    'workbench.action.terminal.toggleTerminal': () => side.toggleTab('terminal'),
+    'workbench.action.output.toggleOutput': () => side.toggleTab('output'),
     'workbench.action.reloadWindow': () => location.reload(),
     'workbench.view.explorer': () => {
       layout.setVisible('sidebar', true);
@@ -477,9 +508,8 @@ async function start(): Promise<void> {
 
   async function showView(viewId: string, preserveFocus: boolean): Promise<void> {
     if (viewId !== review.id) return;
-    layout.setVisible('auxbar', true);
-    await review.setVisible(true);
-    if (!preserveFocus) review.focus();
+    side.select('review', !preserveFocus);
+    await review.resolved();
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -565,6 +595,8 @@ async function start(): Promise<void> {
       if (p.placement.kind === 'view') {
         frames.create(p);
         review.attach(p.id);
+      } else if (threads.claim(p)) {
+        side.select('threads', !p.placement.preserveFocus);
       } else {
         editors.openWebview(p);
       }
@@ -583,10 +615,15 @@ async function start(): Promise<void> {
       WorkbenchMethods.webviewReveal,
       (p: { id: string; group?: GroupTarget; preserveFocus: boolean }) => {
         if (review.owns(p.id)) void showView(review.id ?? '', p.preserveFocus);
+        else if (threads.owns(p.id)) side.select('threads', !p.preserveFocus);
         else editors.reveal(p.id, p.group, p.preserveFocus);
       },
     );
-    rpc.on(WorkbenchMethods.webviewDispose, (p: { id: string }) => editors.disposeWebview(p.id));
+    rpc.on(WorkbenchMethods.webviewDispose, (p: { id: string }) => {
+      const inSidePanel = threads.owns(p.id);
+      threads.disposed(p.id);
+      if (!inSidePanel) editors.disposeWebview(p.id);
+    });
     rpc.on(WorkbenchMethods.editorSelect, (p: { editorId: string; selections: SelectionDto[] }) => {
       const selection = p.selections[0];
       const tab = editors.tab(p.editorId);
@@ -616,25 +653,28 @@ async function start(): Promise<void> {
     );
     rpc.on(WorkbenchMethods.progressEnd, (p: { id: string }) => notifications.progressEnd(p.id));
     rpc.on(WorkbenchMethods.outputAppend, (p: { name: string; text: string }) =>
-      panel.append(p.name, p.text),
+      output.append(p.name, p.text),
     );
     rpc.on(WorkbenchMethods.outputReplace, (p: { name: string; text: string }) =>
-      panel.replace(p.name, p.text),
+      output.replace(p.name, p.text),
     );
-    rpc.on(WorkbenchMethods.outputShow, (p: { name: string; preserveFocus: boolean }) =>
-      panel.showOutput(p.name, p.preserveFocus),
-    );
-    rpc.on(WorkbenchMethods.terminalCreate, (p: TerminalCreateParams) => panel.createTerminal(p));
+    rpc.on(WorkbenchMethods.outputShow, (p: { name: string; preserveFocus: boolean }) => {
+      output.show(p.name);
+      side.select('output', !p.preserveFocus);
+    });
+    rpc.on(WorkbenchMethods.terminalCreate, (p: TerminalCreateParams) => terminals.create(p));
     rpc.on(WorkbenchMethods.terminalData, (p: { id: string; data: string }) =>
-      panel.data(p.id, p.data),
+      terminals.data(p.id, p.data),
     );
-    rpc.on(WorkbenchMethods.terminalShow, (p: { id: string; preserveFocus: boolean }) =>
-      panel.showTerminal(p.id, !p.preserveFocus),
-    );
+    // A terminal shown (Send to Agent's agent) opens the right panel's Terminal tab (KF D55).
+    rpc.on(WorkbenchMethods.terminalShow, (p: { id: string; preserveFocus: boolean }) => {
+      terminals.showTerminal(p.id, false);
+      side.select('terminal', !p.preserveFocus);
+    });
     rpc.on(WorkbenchMethods.terminalExit, (p: { id: string; code?: number }) =>
-      panel.exited(p.id, p.code),
+      terminals.exited(p.id, p.code),
     );
-    rpc.on(WorkbenchMethods.terminalDispose, (p: { id: string }) => panel.disposeTerminal(p.id));
+    rpc.on(WorkbenchMethods.terminalDispose, (p: { id: string }) => terminals.dispose(p.id));
     rpc.on(WorkbenchMethods.contextSet, (p: { key: string; value: ContextValue }) =>
       context.set(p.key, p.value),
     );
@@ -655,9 +695,10 @@ async function start(): Promise<void> {
   commands.hostCommands = new Set(ready.commands);
   keybindings.addContributions(ready.contributions);
   review.configure(ready.contributions);
-  for (const name of ['sidebar', 'auxbar', 'panel'] as const)
+  side.refreshToolbar('review');
+  for (const name of ['sidebar', 'auxbar'] as const)
     context.set(`${name}Visible`, layout.isVisible(name));
-  if (layout.isVisible('auxbar')) void review.setVisible(true);
+  side.visibilityChanged();
   await restoreEditors();
   restoring = false;
   editors.report();

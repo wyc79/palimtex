@@ -168,3 +168,13 @@ blockquote {
 ::-webkit-scrollbar-corner {
   background-color: transparent;
 }
+
+/*
+ * The app's changes to the extension's own pages (KF D55): Send to Agent is above the document
+ * and Review Threads is a tab of the right panel, so the Review page's own buttons for them are
+ * not shown. VS Code shows them as before.
+ */
+.ptx-sb-send-open,
+.ptx-sb-threads-open {
+  display: none !important;
+}

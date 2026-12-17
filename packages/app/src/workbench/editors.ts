@@ -17,10 +17,11 @@ import {
   type WebviewViewStateParams,
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
-import { whenHolds, type ContextValue } from '../shared/when.js';
+import type { ContextValue } from '../shared/when.js';
 import type { CommandService, ContextKeys } from './commands.js';
 import { glyph, h } from './dom.js';
 import { TextEditorView, uriKey } from './text-editor.js';
+import { buttonLabel, editorTitleCommands } from './title-actions.js';
 import type { WebviewFrames } from './webviews.js';
 import type { MenuItemDto } from '../shared/protocol.js';
 import { native } from './bridge.js';
@@ -73,6 +74,8 @@ export interface EditorAreaDeps {
   changed(): void;
   /** The area is empty (the start page shows) or not. */
   emptyChanged(empty: boolean): void;
+  /** A tab that can go to the right panel instead (Review Threads, KF D55). */
+  toSidePanel?: { can(tab: Tab): boolean; move(tab: Tab): void };
 }
 
 export class EditorArea {
@@ -166,19 +169,43 @@ export class EditorArea {
   /** A webview panel or custom editor the host created. */
   openWebview(params: WebviewCreateParams): Tab | undefined {
     if (params.placement.kind !== 'editor') return undefined;
-    const frame = this.deps.frames.create(params);
-    const group = this.resolveGroup(params.placement.group);
-    const uri = params.placement.customEditorUri;
+    this.deps.frames.create(params);
+    return this.webviewTab(
+      params,
+      this.resolveGroup(params.placement.group),
+      !params.placement.preserveFocus,
+    );
+  }
+
+  /** A webview panel whose frame exists already (moved here from the right panel). */
+  adoptWebview(params: WebviewCreateParams): Tab {
+    return this.webviewTab(params, this.activeGroup, true);
+  }
+
+  private webviewTab(params: WebviewCreateParams, group: EditorGroup, focus: boolean): Tab {
+    const uri = params.placement.kind === 'editor' ? params.placement.customEditorUri : undefined;
     const tab = this.createTab(group, {
-      id: frame.id,
+      id: params.id,
       kind: uri ? 'customEditor' : 'webviewPanel',
-      label: params.title,
+      label: this.deps.frames.get(params.id)?.title ?? params.title,
       uri,
       viewType: params.viewType,
     });
     tab.pane.classList.add('webview-pane');
-    this.activate(tab, !params.placement.preserveFocus);
+    this.activate(tab, focus);
     return tab;
+  }
+
+  /** Take a webview panel's tab away and keep its frame (moved to the right panel). */
+  releaseWebview(id: string): boolean {
+    const tab = this.tab(id);
+    if (!tab || tab.kind !== 'webviewPanel') return false;
+    const group = tab.group;
+    this.detach(tab);
+    this.viewStates.delete(id);
+    if (group.tabs.length === 0) this.removeGroup(group);
+    this.report();
+    return true;
   }
 
   /** `showTextDocument`: reuse the group's tab for the file, or open one. */
@@ -444,6 +471,9 @@ export class EditorArea {
       { id: 'split', label: 'Open to the Side' },
     ];
     const ext = tab.uri?.path.toLowerCase().split('.').pop();
+    if (this.deps.toSidePanel?.can(tab)) {
+      items.push({ id: 'side', label: 'Move to the Right Panel' });
+    }
     if (tab.uri && tab.kind !== 'text') items.push({ id: 'source', label: 'Open as Source Text' });
     if (tab.uri && tab.kind === 'text' && ext === 'tex') {
       items.push({ id: 'document', label: 'Open in Document View' });
@@ -467,6 +497,9 @@ export class EditorArea {
         this.activate(tab, false);
         await this.split();
         break;
+      case 'side':
+        this.deps.toSidePanel?.move(tab);
+        break;
       case 'source':
         await host?.request(HostMethods.openEditor, { uri: tab.uri, viewType: 'default' });
         break;
@@ -488,18 +521,15 @@ export class EditorArea {
     return (key) => (key in own ? own[key] : this.deps.context.lookup(key));
   }
 
+  /** A group's buttons (title-actions.ts says which; Settings only in the rightmost group). */
   renderActions(group: EditorGroup): void {
-    const contributions = this.deps.contributions();
-    const lookup = this.groupLookup(group);
-    const items = (contributions?.menus['editor/title'] ?? []).filter(
-      (item) => item.command && whenHolds(item.when, lookup),
+    const commands = editorTitleCommands(
+      this.deps.contributions(),
+      this.groupLookup(group),
+      group === this.groups[this.groups.length - 1],
     );
-    const buttons: HTMLElement[] = [];
-    for (const item of items) {
-      const command = contributions?.commands.find((c) => c.command === item.command);
-      if (!command) continue;
-      const title = command.title.replace(/^PalimTeX:\s*/, '').replace(/…$/, '');
-      buttons.push(
+    group.actions.replaceChildren(
+      ...commands.map((command) =>
         h(
           'button',
           {
@@ -510,25 +540,10 @@ export class EditorArea {
               void this.deps.commands.run(command.command);
             },
           },
-          title,
+          buttonLabel(command.title),
         ),
-      );
-    }
-    buttons.push(
-      h(
-        'button',
-        {
-          class: 'action-button icon',
-          title: 'Split Editor',
-          onclick: () => {
-            this.setActiveGroup(group);
-            void this.split();
-          },
-        },
-        glyph.split,
       ),
     );
-    group.actions.replaceChildren(...buttons);
   }
 
   // -------------------------------------------------------------------------------------------

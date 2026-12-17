@@ -1,39 +1,37 @@
 /**
- * The window's layout: title bar, Files on the left, the editor groups in the middle with the
- * Output and Terminal panel below them, Review on the right, the status bar at the bottom.
- * Sizes and the panel's visibility are kept in localStorage; Files and Review are shown at every
- * start, and the title bar's buttons show or hide each part (KF D54).
+ * The window's layout: title bar, Files on the left, the editor groups in the middle, the right
+ * panel (Review, Threads, Terminal, Output in tabs, KF D55), the status bar at the bottom.
+ * Nothing opens below the document. Sizes are kept in localStorage; Files and the right panel
+ * are shown at every start, and the title bar's buttons show or hide each part (KF D54).
  */
 import { chordLabel, normalizeChord } from '../shared/keybindings.js';
 import { h } from './dom.js';
 
-export type PartName = 'sidebar' | 'auxbar' | 'panel';
+export type PartName = 'sidebar' | 'auxbar';
 
 export interface LayoutState {
   sidebarWidth: number;
   auxbarWidth: number;
-  panelHeight: number;
   visible: Record<PartName, boolean>;
 }
 
 const STORAGE_KEY = 'palimtex.layout';
 const DEFAULTS: LayoutState = {
   sidebarWidth: 240,
-  auxbarWidth: 380,
-  panelHeight: 240,
-  visible: { sidebar: true, auxbar: true, panel: false },
+  auxbarWidth: 400,
+  visible: { sidebar: true, auxbar: true },
 };
-const MIN = { sidebar: 160, auxbar: 260, panel: 100, editor: 240 };
+const MIN = { sidebar: 160, auxbar: 260, editor: 240 };
 
 export class Layout {
   readonly root: HTMLDivElement;
   readonly titlebar: HTMLDivElement;
   readonly title: HTMLDivElement;
-  readonly titleActions: HTMLDivElement;
+  /** The right panel's buttons (Terminal, Review), put here by the workbench. */
+  readonly titlebarRight: HTMLDivElement;
   private readonly toggles = new Map<PartName, HTMLButtonElement>();
   readonly sidebar: HTMLDivElement;
   readonly editorArea: HTMLDivElement;
-  readonly panel: HTMLDivElement;
   readonly auxbar: HTMLDivElement;
   readonly statusLeft: HTMLDivElement;
   readonly statusRight: HTMLDivElement;
@@ -41,7 +39,6 @@ export class Layout {
   readonly webviewLayer: HTMLDivElement;
   /** Quick input, notifications and menus, above the webviews. */
   readonly overlay: HTMLDivElement;
-  private readonly center: HTMLDivElement;
   private readonly state: LayoutState;
   private readonly listeners = new Set<() => void>();
   private readonly visibilityListeners = new Set<(part: PartName, visible: boolean) => void>();
@@ -49,7 +46,7 @@ export class Layout {
   constructor(platform: NodeJS.Platform) {
     this.state = loadState();
     this.title = h('div', { class: 'title' });
-    this.titleActions = h('div', { class: 'titlebar-actions' });
+    this.titlebarRight = h('div', { class: 'titlebar-right' });
     const toggle = (part: PartName, label: string, chord: string) => {
       const shortcut = chordLabel(normalizeChord(chord, platform), platform);
       const button = h(
@@ -69,32 +66,18 @@ export class Layout {
       { class: 'titlebar' },
       h('div', { class: 'titlebar-left' }, toggle('sidebar', 'Files', 'cmdorctrl+shift+e')),
       this.title,
-      this.titleActions,
-      h(
-        'div',
-        { class: 'titlebar-right' },
-        toggle('panel', 'Terminal', 'cmdorctrl+j'),
-        toggle('auxbar', 'Review', 'cmdorctrl+alt+b'),
-      ),
+      this.titlebarRight,
     );
     this.sidebar = h('div', { class: 'part sidebar', dataset: { part: 'sidebar' } });
     this.editorArea = h('div', { class: 'part editor-area', dataset: { part: 'editor' } });
-    this.panel = h('div', { class: 'part panel', dataset: { part: 'panel' } });
     this.auxbar = h('div', { class: 'part auxbar', dataset: { part: 'auxbar' } });
-    this.center = h(
-      'div',
-      { class: 'center' },
-      this.editorArea,
-      this.sash('panel', 'horizontal'),
-      this.panel,
-    );
     const body = h(
       'div',
       { class: 'body' },
       this.sidebar,
-      this.sash('sidebar', 'vertical'),
-      this.center,
-      this.sash('auxbar', 'vertical'),
+      this.sash('sidebar'),
+      h('div', { class: 'center' }, this.editorArea),
+      this.sash('auxbar'),
       this.auxbar,
     );
     this.statusLeft = h('div', { class: 'status-left' });
@@ -150,13 +133,11 @@ export class Layout {
     const { visible } = this.state;
     this.root.classList.toggle('hide-sidebar', !visible.sidebar);
     this.root.classList.toggle('hide-auxbar', !visible.auxbar);
-    this.root.classList.toggle('hide-panel', !visible.panel);
     for (const [part, button] of this.toggles) {
       button.setAttribute('aria-pressed', String(visible[part]));
     }
     this.root.style.setProperty('--sidebar-width', `${this.state.sidebarWidth}px`);
     this.root.style.setProperty('--auxbar-width', `${this.state.auxbarWidth}px`);
-    this.root.style.setProperty('--panel-height', `${this.state.panelHeight}px`);
     queueMicrotask(() => this.changed());
   }
 
@@ -168,19 +149,15 @@ export class Layout {
     }
   }
 
-  private sash(part: PartName, direction: 'vertical' | 'horizontal'): HTMLDivElement {
-    const sash = h('div', { class: `sash ${direction}`, dataset: { sash: part } });
+  private sash(part: PartName): HTMLDivElement {
+    const sash = h('div', { class: 'sash vertical', dataset: { sash: part } });
     sash.addEventListener('pointerdown', (down) => {
       if (down.button !== 0) return;
       down.preventDefault();
       sash.setPointerCapture(down.pointerId);
       this.root.classList.add('dragging');
       const start = { x: down.clientX, y: down.clientY };
-      const initial = {
-        sidebar: this.state.sidebarWidth,
-        auxbar: this.state.auxbarWidth,
-        panel: this.state.panelHeight,
-      };
+      const initial = { sidebar: this.state.sidebarWidth, auxbar: this.state.auxbarWidth };
       const total = this.root.getBoundingClientRect();
       const move = (event: PointerEvent) => {
         if (part === 'sidebar') {
@@ -190,16 +167,13 @@ export class Layout {
             MIN.sidebar,
             max,
           );
-        } else if (part === 'auxbar') {
+        } else {
           const max = total.width - this.visibleWidth('sidebar') - MIN.editor;
           this.state.auxbarWidth = clamp(
             initial.auxbar - (event.clientX - start.x),
             MIN.auxbar,
             max,
           );
-        } else {
-          const max = this.center.getBoundingClientRect().height - MIN.editor / 2;
-          this.state.panelHeight = clamp(initial.panel - (event.clientY - start.y), MIN.panel, max);
         }
         this.apply();
       };
@@ -216,15 +190,14 @@ export class Layout {
     });
     sash.addEventListener('dblclick', () => {
       if (part === 'sidebar') this.state.sidebarWidth = DEFAULTS.sidebarWidth;
-      else if (part === 'auxbar') this.state.auxbarWidth = DEFAULTS.auxbarWidth;
-      else this.state.panelHeight = DEFAULTS.panelHeight;
+      else this.state.auxbarWidth = DEFAULTS.auxbarWidth;
       this.apply();
       this.save();
     });
     return sash;
   }
 
-  private visibleWidth(part: 'sidebar' | 'auxbar'): number {
+  private visibleWidth(part: PartName): number {
     if (!this.state.visible[part]) return 0;
     return part === 'sidebar' ? this.state.sidebarWidth : this.state.auxbarWidth;
   }
@@ -243,8 +216,9 @@ function loadState(): LayoutState {
 }
 
 /**
- * The layout a window starts with: saved sizes and the panel as it was, but Files and Review
- * always shown, so a window never opens with no way to find a file (KF D54).
+ * The layout a window starts with: saved sizes, with Files and the right panel always shown,
+ * so a window never opens with no way to find a file (KF D54). A layout saved before the panel
+ * below the document went (KF D55) keeps its widths.
  */
 export function startState(saved: unknown): LayoutState {
   const state: LayoutState = { ...DEFAULTS, visible: { ...DEFAULTS.visible } };
@@ -252,8 +226,6 @@ export function startState(saved: unknown): LayoutState {
     const s = saved as Partial<LayoutState>;
     state.sidebarWidth = Number(s.sidebarWidth) || DEFAULTS.sidebarWidth;
     state.auxbarWidth = Number(s.auxbarWidth) || DEFAULTS.auxbarWidth;
-    state.panelHeight = Number(s.panelHeight) || DEFAULTS.panelHeight;
-    state.visible.panel = s.visible?.panel === true;
   }
   return state;
 }

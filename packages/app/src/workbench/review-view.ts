@@ -1,42 +1,31 @@
 /**
- * The Review part on the right: the extension's webview view (`palimtex.reviewSidebar`,
- * Review & History) with its title actions (`view/title`). The host creates the view's
- * webview the first time the part is shown.
+ * The right panel's Review tab: the extension's webview view (`palimtex.reviewSidebar`, Review
+ * & History). The host creates the view's webview the first time the tab is shown. Its title
+ * actions (`view/title`) go in the panel's header, less those the app shows elsewhere (KF D55).
  */
 import type { Contributions } from '../shared/contributions.js';
 import { HostMethods } from '../shared/protocol.js';
-import { whenHolds } from '../shared/when.js';
 import type { CommandService, ContextKeys } from './commands.js';
 import { h } from './dom.js';
 import { stripIcons } from './quick-input.js';
+import type { SidePage } from './side-panel.js';
+import { buttonLabel, reviewTitleCommands } from './title-actions.js';
 import type { WebviewFrames } from './webviews.js';
 
-export class ReviewView {
-  readonly element: HTMLDivElement;
-  private readonly title: HTMLSpanElement;
-  private readonly actions: HTMLDivElement;
-  private readonly body: HTMLDivElement;
+export class ReviewView implements SidePage {
+  readonly body: HTMLDivElement;
+  private actions: HTMLElement[] = [];
   private viewId: string | undefined;
   private webviewId: string | undefined;
   private resolving: Promise<void> | undefined;
   private visible = false;
 
   constructor(
-    parent: HTMLElement,
     private readonly frames: WebviewFrames,
     private readonly commands: CommandService,
     private readonly context: ContextKeys,
   ) {
-    this.title = h('span', { class: 'part-title' }, 'Review');
-    this.actions = h('div', { class: 'part-actions' });
-    this.body = h('div', { class: 'view-body webview-pane' });
-    this.element = h(
-      'div',
-      { class: 'review-view' },
-      h('div', { class: 'part-header' }, this.title, this.actions),
-      this.body,
-    );
-    parent.append(this.element);
+    this.body = h('div', { class: 'side-body webview-pane', dataset: { part: 'auxbar' } });
   }
 
   /** The extension's contributed view, once the host is ready. */
@@ -44,28 +33,21 @@ export class ReviewView {
     const view = contributions.views[0];
     if (!view) return;
     this.viewId = view.id;
-    this.title.textContent = view.name;
-    const lookup = (key: string) => (key === 'view' ? view.id : this.context.lookup(key));
-    const items = (contributions.menus['view/title'] ?? [])
-      .filter((item) => item.command && whenHolds(item.when, lookup))
-      .sort((a, b) => order(a.group) - order(b.group));
-    this.actions.replaceChildren(
-      ...items.flatMap((item) => {
-        const command = contributions.commands.find((c) => c.command === item.command);
-        if (!command) return [];
-        return [
-          h(
-            'button',
-            {
-              class: 'action-button',
-              title: command.title,
-              onclick: () => void this.commands.run(command.command),
-            },
-            stripIcons(command.title.replace(/^PalimTeX:\s*/, '').replace(/…$/, '')),
-          ),
-        ];
-      }),
+    this.actions = reviewTitleCommands(contributions, view.id, this.context.lookup).map((command) =>
+      h(
+        'button',
+        {
+          class: 'action-button',
+          title: command.title,
+          onclick: () => void this.commands.run(command.command),
+        },
+        stripIcons(buttonLabel(command.title)),
+      ),
     );
+  }
+
+  toolbar(): HTMLElement[] {
+    return this.actions;
   }
 
   /** The host created the view's webview. */
@@ -82,7 +64,18 @@ export class ReviewView {
     return this.viewId;
   }
 
-  /** The part was shown or hidden. */
+  /** The view's webview exists (the host is asked for it the first time the tab shows). */
+  resolved(): Promise<void> {
+    return this.resolving ?? Promise.resolve();
+  }
+
+  setShown(shown: boolean, focus: boolean): void {
+    void this.setVisible(shown).then(() => {
+      if (shown && focus) this.focus();
+    });
+  }
+
+  /** The tab was shown or hidden. */
   async setVisible(visible: boolean): Promise<void> {
     this.visible = visible;
     if (visible && !this.webviewId && this.viewId) {
@@ -92,11 +85,11 @@ export class ReviewView {
       await this.resolving;
     }
     if (this.webviewId) {
-      this.frames.place(this.webviewId, this.body, visible);
+      this.frames.place(this.webviewId, this.body, this.visible);
       this.commands.host?.notify(HostMethods.webviewViewState, {
         id: this.webviewId,
-        visible,
-        active: visible,
+        visible: this.visible,
+        active: this.visible,
         group: 0,
       });
     }
@@ -105,9 +98,4 @@ export class ReviewView {
   focus(): void {
     if (this.webviewId) this.frames.focus(this.webviewId);
   }
-}
-
-function order(group: string | undefined): number {
-  const at = group?.split('@')[1];
-  return at ? Number(at) : 0;
 }
