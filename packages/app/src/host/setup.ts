@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import Module from 'node:module';
 import * as path from 'node:path';
+import { PROJECT_SKIP_DIRS, isBackupLikeDir, scanRootCandidates } from '@palimtex/core';
 import { readContributions, type Contributions } from '../shared/contributions.js';
 import {
   HostMethods,
@@ -14,6 +15,7 @@ import {
   type DocAttachResult,
   type DocPushParams,
   type FileEntryDto,
+  type ProjectDocumentsDto,
   type GroupTarget,
   type HostInitParams,
   type QuickInputEvent,
@@ -168,6 +170,7 @@ export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices
   );
   workbench.handle(HostMethods.listFiles, (p: { dir: string }) => listFiles(p.dir));
   workbench.handle(HostMethods.findFiles, (p: { root: string }) => findFiles(p.root));
+  workbench.handle(HostMethods.listDocuments, (p: { root: string }) => projectDocuments(p.root));
   workbench.handle(HostMethods.resolveView, (p: { viewId: string }) =>
     s.webviews.resolveView(p.viewId),
   );
@@ -255,6 +258,33 @@ async function findFiles(root: string, limit = 20_000): Promise<string[]> {
   };
   await walk(root, 0);
   return found;
+}
+
+/**
+ * What an empty window offers to open (KF D54): the folder's LaTeX documents as core finds
+ * them (main and supplements first, then other documents; backups, submission copies and
+ * standalone figures left out), and its other .tex files, outside PalimTeX's own folders.
+ */
+export async function projectDocuments(root: string): Promise<ProjectDocumentsDto> {
+  const rank = { main: 0, supplement: 1, other: 2 } as const;
+  const documents = scanRootCandidates(root)
+    .filter((c) => c.suggestedRole !== 'ignore' || c.reason === 'other document')
+    .map((c) => ({
+      path: c.path,
+      role: c.suggestedRole === 'ignore' ? ('other' as const) : c.suggestedRole,
+      reason: c.reason,
+    }))
+    .sort((a, b) => rank[a.role] - rank[b.role] || a.path.localeCompare(b.path));
+  const isDocument = new Set(documents.map((d) => d.path));
+  const texFiles = (await findFiles(root))
+    .map((file) => file.split(path.sep).join('/'))
+    .filter((file) => file.endsWith('.tex') && !isDocument.has(file))
+    .filter((file) => {
+      const dirs = file.split('/').slice(0, -1);
+      return !dirs.some((dir) => PROJECT_SKIP_DIRS.has(dir)) && !isBackupLikeDir(dirs.join('/'));
+    })
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  return { documents, texFiles };
 }
 
 /** Tell the workbench which folders changed (the explorer lists them again). */

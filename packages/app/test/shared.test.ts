@@ -4,6 +4,7 @@ import { URI } from 'vscode-uri';
 import { describe, expect, it } from 'vitest';
 import { menuGroups, readContributions } from '../src/shared/contributions.js';
 import {
+  appKeybindings,
   chordAccelerator,
   chordLabel,
   chordOf,
@@ -152,7 +153,7 @@ describe('keybindings', () => {
   it("lets the extension's Document View binding win where its when holds", () => {
     const contributions = readContributions(manifest);
     const bindings = [
-      { command: 'workbench.action.toggleSidebarVisibility', chord: 'meta+b' },
+      ...appKeybindings('darwin'),
       ...platformKeybindings(contributions.keybindings, 'darwin'),
     ];
     const inDocumentView = (key: string) =>
@@ -160,9 +161,10 @@ describe('keybindings', () => {
     expect(
       resolveKeybinding(bindings, press('b', { metaKey: true }), inDocumentView)?.command,
     ).toBe('palimtex.doc.toggleBold');
-    expect(
-      resolveKeybinding(bindings, press('b', { metaKey: true }), () => undefined)?.command,
-    ).toBe('workbench.action.toggleSidebarVisibility');
+    // Elsewhere ⌘B is nothing: Files is ⇧⌘E (KF D54).
+    expect(resolveKeybinding(bindings, press('b', { metaKey: true }), () => undefined)).toBe(
+      undefined,
+    );
     // On Windows the same bindings use Ctrl.
     const windows = platformKeybindings(contributions.keybindings, 'win32');
     expect(windows.find((b) => b.command === 'palimtex.doc.redo')?.chord).toBe('ctrl+y');

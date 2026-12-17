@@ -122,4 +122,6 @@ Known gaps: find in a webview uses Chromium's `window.find` (no match count); th
 
 Direction proposed in reply: keep the engine (core, the extension on the API layer, its views) and replace the VS Code-like window (`src/workbench`) with one designed around a paper: a Papers home; a left side listing the paper's documents and sections, figures, references and versions (raw files under "All files"); Document View and the PDF in the middle; Review and the agent chat as tabs on the right; no tabs bar, status bar, bottom panel or panes a shortcut hides; the views restyled through the app's theme. Waiting on the owner: Document View and PDF side by side or one at a time; keep or drop "All files"; one window per paper or one window that switches.
 
+**Fixed first (KF D54, 2026-12-16):** the owner opened the app again and saw the same empty window. The redesign waits on answers, but a window must never open without a way to find a file, so: Files and Review shown at every start, Files, Terminal and Review buttons in the title bar, Files on ⇧⌘E (⌘B is only bold), and an empty window listing the folder's documents (core's `scanRootCandidates`) to open with one click.
+
 **Next:** the redesign once those are answered; then A7's DMG, CI and release workflows, A8 (`test:app` scenarios), and B.

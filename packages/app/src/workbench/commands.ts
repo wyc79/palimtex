@@ -6,6 +6,7 @@
  */
 import type { Contributions } from '../shared/contributions.js';
 import {
+  appKeybindings,
   normalizeChord,
   platformKeybindings,
   resolveKeybinding,
@@ -92,18 +93,6 @@ const MENU_OWNED = [
   'ctrl+shift+`',
 ];
 
-const APP_KEYBINDINGS: { key: string; command: string; when?: string }[] = [
-  { key: 'cmdorctrl+b', command: 'workbench.action.toggleSidebarVisibility' },
-  { key: 'cmdorctrl+alt+b', command: 'workbench.action.toggleAuxiliaryBar' },
-  { key: 'cmdorctrl+j', command: 'workbench.action.togglePanel' },
-  { key: 'cmdorctrl+\\', command: 'workbench.action.splitEditor' },
-  { key: 'cmdorctrl+f', command: 'actions.find' },
-  { key: 'cmdorctrl+1', command: 'workbench.action.focusFirstEditorGroup' },
-  { key: 'cmdorctrl+2', command: 'workbench.action.focusSecondEditorGroup' },
-  { key: 'ctrl+tab', command: 'workbench.action.nextEditor' },
-  { key: 'ctrl+shift+tab', command: 'workbench.action.previousEditor' },
-];
-
 export class KeybindingService {
   private bindings: Keybinding[];
   private readonly menuOwned: Set<string>;
@@ -114,11 +103,7 @@ export class KeybindingService {
     private readonly commands: CommandService,
   ) {
     this.menuOwned = new Set(MENU_OWNED.map((chord) => normalizeChord(chord, platform)));
-    this.bindings = APP_KEYBINDINGS.map((binding) => ({
-      command: binding.command,
-      chord: normalizeChord(binding.key, platform),
-      when: binding.when,
-    }));
+    this.bindings = appKeybindings(platform);
   }
 
   addContributions(contributions: Contributions): void {

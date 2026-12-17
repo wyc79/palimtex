@@ -1,8 +1,9 @@
 /**
  * What an empty window shows: the welcome page when no folder is open (open a folder, recent
- * folders), and a short list of shortcuts when a folder is open but no editor is.
+ * folders), and the folder's documents to open when a folder is open but no editor is (KF D54).
  */
 import { chordLabel, normalizeChord } from '../shared/keybindings.js';
+import type { ProjectDocumentsDto } from '../shared/protocol.js';
 import { native } from './bridge.js';
 import { h } from './dom.js';
 
@@ -62,26 +63,108 @@ export function welcomePage(recent: string[], platform: NodeJS.Platform): HTMLEl
   );
 }
 
-export function watermark(platform: NodeJS.Platform): HTMLElement {
-  const rows: [string, string][] = [
-    ['Show All Commands', 'cmdorctrl+shift+p'],
-    ['Go to File', 'cmdorctrl+p'],
-    ['Show or Hide Files', 'cmdorctrl+b'],
-    ['Show or Hide Review', 'cmdorctrl+alt+b'],
-    ['Show or Hide Terminal', 'cmdorctrl+j'],
-  ];
-  return h(
+export interface ProjectStart {
+  readonly element: HTMLElement;
+  /** Show the folder's documents (undefined while they are being looked for). */
+  show(found: ProjectDocumentsDto | undefined): void;
+}
+
+const ROLE_LABEL = { main: 'Main document', supplement: 'Supplement', other: 'Document' };
+
+/**
+ * The folder's documents, main ones first, each opened with one click (Document View for a
+ * .tex file), then its other .tex files, and the ways to find anything else.
+ */
+export function projectStart(
+  folderName: string,
+  platform: NodeJS.Platform,
+  actions: { open(relPath: string): void; goToFile(): void; openFolder(): void },
+): ProjectStart {
+  const list = h(
     'div',
-    { class: 'watermark' },
+    { class: 'project-start-list' },
+    h('p', { class: 'muted' }, 'Looking for documents…'),
+  );
+  const fileButton = (relPath: string, detail: string | undefined, primary: boolean) =>
     h(
-      'dl',
+      'li',
       {},
-      rows.flatMap(([label, chord]) => [
-        h('dt', {}, label),
-        h('dd', {}, shortcut(chord, platform)),
-      ]),
+      h(
+        'button',
+        {
+          class: `doc-link${primary ? ' primary' : ''}`,
+          title: relPath,
+          onclick: () => actions.open(relPath),
+        },
+        h('span', { class: 'doc-name' }, relPath),
+        detail ? h('span', { class: 'doc-role' }, detail) : null,
+      ),
+    );
+  const element = h(
+    'div',
+    { class: 'project-start' },
+    h(
+      'div',
+      { class: 'project-start-inner' },
+      h('h1', {}, folderName),
+      list,
+      h(
+        'div',
+        { class: 'project-start-actions' },
+        h(
+          'button',
+          { class: 'button', onclick: () => actions.goToFile() },
+          `Go to File… ${shortcut('cmdorctrl+p', platform)}`,
+        ),
+        h(
+          'button',
+          { class: 'button', onclick: () => actions.openFolder() },
+          'Open Another Folder…',
+        ),
+      ),
     ),
   );
+  return {
+    element,
+    show(found) {
+      if (!found) {
+        list.replaceChildren(h('p', { class: 'muted' }, 'Looking for documents…'));
+        return;
+      }
+      const sections: HTMLElement[] = [];
+      if (found.documents.length > 0) {
+        sections.push(
+          h('h2', {}, 'Documents'),
+          h(
+            'ul',
+            { class: 'doc-list' },
+            found.documents.map((doc) =>
+              fileButton(doc.path, ROLE_LABEL[doc.role], doc.role !== 'other'),
+            ),
+          ),
+        );
+      } else {
+        sections.push(
+          h(
+            'p',
+            { class: 'muted' },
+            'No LaTeX document (a .tex file with \\documentclass) in this folder.',
+          ),
+        );
+      }
+      if (found.texFiles.length > 0) {
+        sections.push(
+          h('h2', {}, 'Other .tex files'),
+          h(
+            'ul',
+            { class: 'doc-list files' },
+            found.texFiles.map((file) => fileButton(file, undefined, false)),
+          ),
+        );
+      }
+      list.replaceChildren(...sections);
+    },
+  };
 }
 
 function shortcut(chord: string, platform: NodeJS.Platform): string {

@@ -239,6 +239,12 @@ export interface FileEntryDto {
   isDirectory: boolean;
 }
 
+/** A folder's LaTeX documents (core's root candidates) and its other .tex files, relative. */
+export interface ProjectDocumentsDto {
+  documents: { path: string; role: 'main' | 'supplement' | 'other'; reason: string }[];
+  texFiles: string[];
+}
+
 // ---------------------------------------------------------------------------------------------
 // Method names. Requests expect a reply; notifications do not.
 
@@ -251,6 +257,7 @@ export const HostMethods = {
   executeCommand: 'commands.execute',
   listFiles: 'files.list',
   findFiles: 'files.find',
+  listDocuments: 'files.documents',
   docAttach: 'doc.attach',
   docPush: 'doc.push',
   docSave: 'doc.save',

@@ -17,12 +17,12 @@ Owns the main process, the preload, the extension host's start-up and the messag
 - `main/app-state.ts`: `AppStateStore`: recent folders, open folders, window bounds
 - `preload.ts`: `window.palimtex`: the allowed invoke channels and events, and the host's port handed to the page
 - `host/main.ts`: the host entry (a utility process): transports, activation of the extension's dist/extension.cjs when the page is ready, its `HostReadyParams`
-- `host/setup.ts`: what the host builds apart from its connections, shared with the tests: `setUpHost` (services and the `vscode` module), `provideVscodeModule` (`require('vscode')`), `createExtensionContext`, `disposeExtension`, `registerWorkbenchHandlers` (open editors, commands, files, documents, webview and terminal events), `watchFolder`
+- `host/setup.ts`: what the host builds apart from its connections, shared with the tests: `setUpHost` (services and the `vscode` module), `provideVscodeModule` (`require('vscode')`), `createExtensionContext`, `disposeExtension`, `registerWorkbenchHandlers` (open editors, commands, files, documents, webview and terminal events), `projectDocuments` (the start page's list: core's `scanRootCandidates`, then other .tex files), `watchFolder`
 - `shared/protocol.ts`: every message between host, workbench and main: DTOs and the method names (`HostMethods`, `WorkbenchMethods`, `MainMethods`, `IpcChannels`)
 - `shared/rpc.ts`: `RpcEndpoint` (request, notify, handle, on, close) over any ordered transport; `memoryTransportPair` for tests
 - `shared/contributions.ts`: `readContributions` (commands, menus, submenus, keybindings, setting defaults, custom editors, views), `commandLabel`, `menuGroups`
 - `shared/when.ts`: VS Code `when` clauses: parse and evaluate (`whenHolds`)
-- `shared/keybindings.ts`: chords per platform (`normalizeChord`, `chordOf` by key position, `platformKeybindings`, `resolveKeybinding`: last match wins), `chordLabel`, `chordAccelerator`
+- `shared/keybindings.ts`: chords per platform (`normalizeChord`, `chordOf` by key position, `platformKeybindings`, `resolveKeybinding`: last match wins), `chordLabel`, `chordAccelerator`; the app's own shortcuts (`APP_KEYBINDINGS`, `appKeybindings`: Files is ⇧⌘E, ⌘B is left to Document View)
 - `shared/webview-urls.ts`: webview origins, page URL, `webviewResourceUri` (`asWebviewUri`), `parseWebviewUrl`; no Node imports (the page bundles it)
 - `platform/index.ts`: `PlatformServices`, `platformFor`, `currentPlatform`, `appDataFolder`, `withPathEntries`
 - `platform/posix.ts`: macOS and Linux: the login shell's environment (`parseEnvOutput`), shell, TeX and CLI folders, Mac title bar

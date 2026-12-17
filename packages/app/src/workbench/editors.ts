@@ -71,7 +71,7 @@ export interface EditorAreaDeps {
   confirmClose(label: string): Promise<'save' | 'discard' | 'cancel'>;
   focusState(): TabsStateDto['focus'];
   changed(): void;
-  /** The area is empty (a watermark is shown) or not. */
+  /** The area is empty (the start page shows) or not. */
   emptyChanged(empty: boolean): void;
 }
 

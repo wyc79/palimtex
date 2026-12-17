@@ -142,3 +142,29 @@ export function chordAccelerator(chord: string, platform: NodeJS.Platform): stri
     .map((part) => names[part] ?? (part.length === 1 ? part.toUpperCase() : part))
     .join('+');
 }
+
+/**
+ * The app's own shortcuts, before the extension's (which win where their `when` holds). Files
+ * is ⇧⌘E, not ⌘B: ⌘B is Document View's bold, and as Files' toggle it hid the file list
+ * whenever the list had focus, leaving no way to find a file (KF D54).
+ */
+export const APP_KEYBINDINGS: readonly { key: string; command: string; when?: string }[] = [
+  { key: 'cmdorctrl+shift+e', command: 'workbench.action.toggleSidebarVisibility' },
+  { key: 'cmdorctrl+alt+b', command: 'workbench.action.toggleAuxiliaryBar' },
+  { key: 'cmdorctrl+j', command: 'workbench.action.togglePanel' },
+  { key: 'cmdorctrl+\\', command: 'workbench.action.splitEditor' },
+  { key: 'cmdorctrl+f', command: 'actions.find' },
+  { key: 'cmdorctrl+1', command: 'workbench.action.focusFirstEditorGroup' },
+  { key: 'cmdorctrl+2', command: 'workbench.action.focusSecondEditorGroup' },
+  { key: 'ctrl+tab', command: 'workbench.action.nextEditor' },
+  { key: 'ctrl+shift+tab', command: 'workbench.action.previousEditor' },
+];
+
+/** The app's own shortcuts as chords for a platform. */
+export function appKeybindings(platform: NodeJS.Platform): Keybinding[] {
+  return APP_KEYBINDINGS.map((binding) => ({
+    command: binding.command,
+    chord: normalizeChord(binding.key, platform),
+    when: binding.when,
+  }));
+}

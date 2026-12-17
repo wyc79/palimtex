@@ -163,7 +163,7 @@ export function buildApplicationMenu(
         { type: 'separator' },
         {
           label: 'Files',
-          ...shown('CmdOrCtrl+B'),
+          ...shown('CmdOrCtrl+Shift+E'),
           click: run('workbench.action.toggleSidebarVisibility'),
         },
         {

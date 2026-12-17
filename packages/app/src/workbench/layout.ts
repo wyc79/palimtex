@@ -1,13 +1,15 @@
 /**
  * The window's layout: title bar, Files on the left, the editor groups in the middle with the
  * Output and Terminal panel below them, Review on the right, the status bar at the bottom.
- * Sizes and which parts are shown are kept per window in localStorage.
+ * Sizes and the panel's visibility are kept in localStorage; Files and Review are shown at every
+ * start, and the title bar's buttons show or hide each part (KF D54).
  */
+import { chordLabel, normalizeChord } from '../shared/keybindings.js';
 import { h } from './dom.js';
 
 export type PartName = 'sidebar' | 'auxbar' | 'panel';
 
-interface LayoutState {
+export interface LayoutState {
   sidebarWidth: number;
   auxbarWidth: number;
   panelHeight: number;
@@ -28,6 +30,7 @@ export class Layout {
   readonly titlebar: HTMLDivElement;
   readonly title: HTMLDivElement;
   readonly titleActions: HTMLDivElement;
+  private readonly toggles = new Map<PartName, HTMLButtonElement>();
   readonly sidebar: HTMLDivElement;
   readonly editorArea: HTMLDivElement;
   readonly panel: HTMLDivElement;
@@ -47,7 +50,33 @@ export class Layout {
     this.state = loadState();
     this.title = h('div', { class: 'title' });
     this.titleActions = h('div', { class: 'titlebar-actions' });
-    this.titlebar = h('div', { class: 'titlebar' }, this.title, this.titleActions);
+    const toggle = (part: PartName, label: string, chord: string) => {
+      const shortcut = chordLabel(normalizeChord(chord, platform), platform);
+      const button = h(
+        'button',
+        {
+          class: `layout-toggle toggle-${part}`,
+          title: `Show or hide ${label} (${shortcut})`,
+          onclick: () => this.toggle(part),
+        },
+        label,
+      );
+      this.toggles.set(part, button);
+      return button;
+    };
+    this.titlebar = h(
+      'div',
+      { class: 'titlebar' },
+      h('div', { class: 'titlebar-left' }, toggle('sidebar', 'Files', 'cmdorctrl+shift+e')),
+      this.title,
+      this.titleActions,
+      h(
+        'div',
+        { class: 'titlebar-right' },
+        toggle('panel', 'Terminal', 'cmdorctrl+j'),
+        toggle('auxbar', 'Review', 'cmdorctrl+alt+b'),
+      ),
+    );
     this.sidebar = h('div', { class: 'part sidebar', dataset: { part: 'sidebar' } });
     this.editorArea = h('div', { class: 'part editor-area', dataset: { part: 'editor' } });
     this.panel = h('div', { class: 'part panel', dataset: { part: 'panel' } });
@@ -122,6 +151,9 @@ export class Layout {
     this.root.classList.toggle('hide-sidebar', !visible.sidebar);
     this.root.classList.toggle('hide-auxbar', !visible.auxbar);
     this.root.classList.toggle('hide-panel', !visible.panel);
+    for (const [part, button] of this.toggles) {
+      button.setAttribute('aria-pressed', String(visible[part]));
+    }
     this.root.style.setProperty('--sidebar-width', `${this.state.sidebarWidth}px`);
     this.root.style.setProperty('--auxbar-width', `${this.state.auxbarWidth}px`);
     this.root.style.setProperty('--panel-height', `${this.state.panelHeight}px`);
@@ -204,19 +236,24 @@ function clamp(value: number, min: number, max: number): number {
 
 function loadState(): LayoutState {
   try {
-    const saved = JSON.parse(
-      localStorage.getItem(STORAGE_KEY) ?? 'null',
-    ) as Partial<LayoutState> | null;
-    if (saved && typeof saved === 'object') {
-      return {
-        sidebarWidth: Number(saved.sidebarWidth) || DEFAULTS.sidebarWidth,
-        auxbarWidth: Number(saved.auxbarWidth) || DEFAULTS.auxbarWidth,
-        panelHeight: Number(saved.panelHeight) || DEFAULTS.panelHeight,
-        visible: { ...DEFAULTS.visible, ...(saved.visible ?? {}) },
-      };
-    }
+    return startState(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null'));
   } catch {
-    // unreadable: defaults
+    return startState(null);
   }
-  return { ...DEFAULTS, visible: { ...DEFAULTS.visible } };
+}
+
+/**
+ * The layout a window starts with: saved sizes and the panel as it was, but Files and Review
+ * always shown, so a window never opens with no way to find a file (KF D54).
+ */
+export function startState(saved: unknown): LayoutState {
+  const state: LayoutState = { ...DEFAULTS, visible: { ...DEFAULTS.visible } };
+  if (saved && typeof saved === 'object') {
+    const s = saved as Partial<LayoutState>;
+    state.sidebarWidth = Number(s.sidebarWidth) || DEFAULTS.sidebarWidth;
+    state.auxbarWidth = Number(s.auxbarWidth) || DEFAULTS.auxbarWidth;
+    state.panelHeight = Number(s.panelHeight) || DEFAULTS.panelHeight;
+    state.visible.panel = s.visible?.panel === true;
+  }
+  return state;
 }

@@ -17,6 +17,7 @@ import {
   type OpenTextParams,
   type ProgressReportParams,
   type ProgressStartParams,
+  type ProjectDocumentsDto,
   type QuickInputState,
   type QuickItemDto,
   type RangeDto,
@@ -34,7 +35,7 @@ import { connectHost, native } from './bridge.js';
 import { CommandService, ContextKeys, KeybindingService } from './commands.js';
 import { h } from './dom.js';
 import { EditorArea } from './editors.js';
-import { Explorer } from './explorer.js';
+import { Explorer, fileUri } from './explorer.js';
 import { FindBar } from './find.js';
 import { Layout, type PartName } from './layout.js';
 import { Notifications } from './notifications.js';
@@ -42,7 +43,7 @@ import { Panel } from './panel.js';
 import { QuickInputWidget, stripIcons, type QuickController } from './quick-input.js';
 import { ReviewView } from './review-view.js';
 import { uriKey } from './text-editor.js';
-import { watermark, welcomePage } from './welcome.js';
+import { projectStart, welcomePage } from './welcome.js';
 import { WebviewFrames, type WebviewFrame } from './webviews.js';
 
 /** The workbench's own commands that the palette lists. */
@@ -116,8 +117,26 @@ async function start(): Promise<void> {
     },
   });
   const groupsRoot = h('div', { class: 'editor-groups' });
-  const emptyState = folder ? watermark(platform) : welcomePage(info.recent, platform);
+  const start = folder
+    ? projectStart(folder.name, platform, {
+        open: (relPath) =>
+          void commands.runHost(HostMethods.openEditor, {
+            uri: fileUri(joinPath(folder.path, relPath, platform)),
+          }),
+        goToFile: () => void commands.run('workbench.action.quickOpen'),
+        openFolder: () => void native.openFolder(),
+      })
+    : undefined;
+  const emptyState = start?.element ?? welcomePage(info.recent, platform);
   layout.editorArea.append(groupsRoot, emptyState);
+  /** The start page's documents, looked for again when files change while it shows. */
+  const loadDocuments = async () => {
+    if (!start || !folder || !host) return;
+    const found = await commands.runHost<ProjectDocumentsDto>(HostMethods.listDocuments, {
+      root: folder.path,
+    });
+    if (found) start.show(found);
+  };
   const findBar = new FindBar(layout.editorArea);
   const editors = new EditorArea(groupsRoot, {
     frames,
@@ -622,6 +641,7 @@ async function start(): Promise<void> {
     rpc.on(WorkbenchMethods.filesChanged, (p: { dirs: string[] }) => {
       fileList = undefined;
       void explorer?.refresh(p.dirs);
+      if (!emptyState.classList.contains('hidden')) void loadDocuments();
     });
     rpc.on(WorkbenchMethods.hostLog, (p: { level: string; message: string }) => {
       if (p.level === 'error') notifications.error(p.message);
@@ -630,6 +650,7 @@ async function start(): Promise<void> {
   }
 
   const ready = await host.request<HostReadyParams>(HostMethods.ready);
+  void loadDocuments();
   contributions = ready.contributions;
   commands.hostCommands = new Set(ready.commands);
   keybindings.addContributions(ready.contributions);
@@ -640,6 +661,12 @@ async function start(): Promise<void> {
   await restoreEditors();
   restoring = false;
   editors.report();
+}
+
+/** A file of the folder from its relative path (always written with `/`). */
+function joinPath(folder: string, relPath: string, platform: NodeJS.Platform): string {
+  const sep = platform === 'win32' ? '\\' : '/';
+  return `${folder.replace(/[\\/]+$/, '')}${sep}${relPath.split('/').join(sep)}`;
 }
 
 function baseName(folder: string): string {

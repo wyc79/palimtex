@@ -22,6 +22,7 @@ Review logic belongs to packages/core and the review UI to packages/extension an
 - `test/host-documents.test.ts`: the host's documents: Windows line endings kept and counted as VS Code counts them, `WorkspaceEdit` (overlaps refused), two source editors and the extension converging through `@codemirror/collab`, saving, reloading from disk only without unsaved changes, reverting; layered settings written with comments kept
 - `test/main-helpers.test.ts`: the webview resource-root check (`..`, Windows case and drives), the bootstrap put before a page's CSP, MIME types; the login shell's environment, PATH entries, the app's data folder
 - `test/extension-on-layer.test.ts`: the extension's own source activated on the layer with a fake workbench: its commands, views and editors; main.tex opened in Document View after the set-up prompt, its page, options and `document.load`; the raw source opened as a text editor on the same document; Send to Agent with the app's default `terminal` launch: a stand-in agent command run in a real pty in the project folder, the next request typed into the same terminal
+- `test/known-failures.test.ts`: app scenarios of docs/known-failures.md (KF-D54: Files and Review shown at start, ⌘B never hides Files, the start page's documents)
 - `test/support/app-host.ts`: the host without Electron (`setUpHost` with a fake workbench and main process that record what they are told and press a dialog's first button; `waitForNote`); `vi.mock('vscode')` hands the extension its `api`
 
 ## Depends on / used by

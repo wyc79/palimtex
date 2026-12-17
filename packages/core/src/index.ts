@@ -284,6 +284,7 @@ export {
 export {
   findRootTexForFile,
   getProjectRootConfig,
+  isBackupLikeDir,
   listProjectRoots,
   rootRoleFromName,
   scanRootCandidates,
