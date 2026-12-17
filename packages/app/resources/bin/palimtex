@@ -1,0 +1,4 @@
+#!/bin/sh
+# The palimtex CLI shipped in PalimTeX.app (Contents/Resources/bin), run by the app's own Node.
+here=$(cd "$(dirname "$0")" && pwd)
+ELECTRON_RUN_AS_NODE=1 exec "$here/../../MacOS/PalimTeX" "$here/../cli/palimtex.mjs" "$@"

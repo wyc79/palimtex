@@ -42,14 +42,18 @@ export function appDataFolder(electronAppData: string): string {
   return path.join(electronAppData, 'PalimTeX', 'desktop');
 }
 
-/** Add folders to the end of a PATH value, skipping ones already there. */
+/**
+ * Add folders to the end of a PATH value, skipping ones already there; `first` folders go
+ * before everything (the packaged app's own `palimtex`, so its agents use the app's CLI).
+ */
 export function withPathEntries(
   env: NodeJS.ProcessEnv,
   entries: string[],
   delimiter: string,
+  first: string[] = [],
 ): NodeJS.ProcessEnv {
   const key = Object.keys(env).find((name) => name.toUpperCase() === 'PATH') ?? 'PATH';
-  const parts = (env[key] ?? '').split(delimiter).filter(Boolean);
-  const missing = entries.filter((entry) => !parts.includes(entry));
-  return { ...env, [key]: [...parts, ...missing].join(delimiter) };
+  const parts = (env[key] ?? '').split(delimiter).filter((part) => part && !first.includes(part));
+  const missing = entries.filter((entry) => !parts.includes(entry) && !first.includes(entry));
+  return { ...env, [key]: [...first, ...parts, ...missing].join(delimiter) };
 }

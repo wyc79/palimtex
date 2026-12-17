@@ -4,3 +4,4 @@ tests/fixtures
 docs
 *.md
 package-lock.json
+packages/app/release

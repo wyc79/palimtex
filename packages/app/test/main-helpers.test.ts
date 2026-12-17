@@ -51,6 +51,13 @@ describe('platform', () => {
     );
   });
 
+  it("puts the packaged app's own CLI first, even when another palimtex is on PATH", () => {
+    const bin = '/Applications/PalimTeX.app/Contents/Resources/bin';
+    expect(
+      withPathEntries({ PATH: `/opt/homebrew/bin:${bin}:/usr/bin` }, ['/usr/bin'], ':', [bin]).PATH,
+    ).toBe(`${bin}:/opt/homebrew/bin:/usr/bin`);
+  });
+
   it("keeps the app's data apart from core's records", () => {
     expect(appDataFolder('/Users/someone/Library/Application Support')).toBe(
       '/Users/someone/Library/Application Support/PalimTeX/desktop',

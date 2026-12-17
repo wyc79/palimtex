@@ -76,6 +76,21 @@ const builds = [
     outfile: path.join(DIST, 'workbench', 'workbench.js'),
   },
   {
+    // The palimtex CLI, for agents in the app's terminals (the packaged app puts it on their
+    // PATH and runs it with its own Node). ESM, so the CLI still knows when it is the entry.
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node22',
+    sourcemap: 'linked',
+    banner: {
+      js: "import { createRequire as __palimtexRequire } from 'node:module'; const require = __palimtexRequire(import.meta.url);",
+    },
+    logLevel: 'warning',
+    entryPoints: [path.join(APP_DIR, '..', 'cli', 'src', 'index.ts')],
+    outfile: path.join(DIST, 'cli', 'palimtex.mjs'),
+  },
+  {
     ...browser,
     sourcemap: false, // inlined into each webview page
     entryPoints: [path.join(SRC, 'webview', 'bootstrap.ts')],
@@ -99,7 +114,6 @@ function copyStatic() {
   fs.copyFileSync(path.join(SRC, 'webview', 'theme.css'), path.join(DIST, 'webview', 'theme.css'));
 }
 
-/** node-pty's prebuilt helper loses its execute bit in npm's tarball on some installs. */
 copyStatic();
 fixPtyHelper();
 if (watch) {

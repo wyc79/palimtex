@@ -269,7 +269,15 @@ if (!app.requestSingleInstanceLock()) {
     store = new AppStateStore(path.join(app.getPath('userData'), 'app-state.json'));
     const platform = currentPlatform();
     const resolved = await platform.resolveShellEnv(process.env);
-    shellEnv = withPathEntries(resolved, platform.extraPathEntries(resolved), path.delimiter);
+    // The packaged app's `palimtex` (Resources/bin) first, so it is there for agents in its
+    // terminals; a login shell's profile may still put the person's own palimtex before it.
+    const cliBin = app.isPackaged ? [path.join(process.resourcesPath, 'bin')] : [];
+    shellEnv = withPathEntries(
+      resolved,
+      platform.extraPathEntries(resolved),
+      path.delimiter,
+      cliBin,
+    );
     process.env.PATH = shellEnv.PATH;
     log(
       `PalimTeX ${app.getVersion()} started (${process.platform}, extension at ${extensionPath})`,
