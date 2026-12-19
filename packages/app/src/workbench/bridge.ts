@@ -35,6 +35,14 @@ export const native = {
   openRecent: (folder: string) =>
     window.palimtex.invoke(IpcChannels.openRecent, folder) as Promise<void>,
   openHome: () => window.palimtex.invoke(IpcChannels.openHome) as Promise<void>,
+  /** Papers, with its New paper form open. */
+  newPaper: () => window.palimtex.invoke(IpcChannels.newPaper) as Promise<void>,
+  /** Ask for the folder new papers are made in; the one chosen, if any. */
+  choosePaperPlace: () =>
+    window.palimtex.invoke(IpcChannels.choosePaperPlace) as Promise<string | undefined>,
+  /** Make a paper and open it in place of Papers; why not, when it could not be made. */
+  createPaper: (title: string) =>
+    window.palimtex.invoke(IpcChannels.createPaper, title) as Promise<string | undefined>,
   setPaperTitle: (title: string) =>
     window.palimtex.invoke(IpcChannels.setPaperTitle, title) as Promise<void>,
   /** A small picture of an image of the paper (a path in its folder), as a data URL. */

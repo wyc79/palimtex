@@ -135,4 +135,6 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 
 **The review list and the PDF's marks (KF D58, 2026-12-19).** The owner: the Review panel "still feels a lot", and how do a highlight and its comment box look. Decided by one rule: at rest show what a person reads, and the rest when they point at, open or ask. So the list is one row and the paper's sections with the words of each comment and suggestion; a card opens where it stands; a suggestion sits on the comment it answers; Verify, History, Threads and the bulk actions are in More. A mark on the PDF is a tint and a line under the words, with a note beside it when pointed at; the comment box opens beside the words, never over them. The pages draw this when the app's stylesheet sets `--ptx-look: calm` (`sidebar/calm-list.ts`, `sidebar/calm-view.ts`, webview-pdf's `bubble.ts`), with the same actions and messages as VS Code's look, which stays. The Review Threads page keeps its present look for now.
 
+**New paper (KF D59, 2026-12-19).** Papers had only Open paper; the owner asked for a button to create one. It asks one thing, the title, and shows the folder it will make. No choice of template: a venue's template is a folder to open, and a new paper starts as a plain article that compiles.
+
 **Next:** A7's DMG, CI and release workflows, A8 (`test:app` scenarios), and B.

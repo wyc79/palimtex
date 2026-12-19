@@ -325,6 +325,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
    * drops a reveal that arrives before its text, so it is sent after the view's first load.
    */
   private readonly pendingReveals = new Map<string, HostToWebviewMessage>();
+  private readonly startModes = new Map<string, EditorMode>();
   private pdfManager?: PalimtexPdfViewManager;
   /** A comment saved twice (Save clicked again while the host was busy) is recorded once. */
   private readonly handled = new HandledRequests();
@@ -533,7 +534,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
   ): Promise<void> {
     const projectRoot = resolveProjectRootForUri(document.uri);
     const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
-    let mode: EditorMode = 'suggesting';
+    const key = this.revealKey(projectRoot, relPath);
+    let mode: EditorMode = this.startModes.get(key) ?? 'suggesting';
+    this.startModes.delete(key);
     let viewMode: ViewMode = 'redline';
     let lastKnownText = document.getText();
 
@@ -629,7 +632,6 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             } satisfies DocDraftsMessage);
             await syncDocument();
             record.loaded = true;
-            const key = this.revealKey(projectRoot, relPath);
             const reveal = this.pendingReveals.get(key);
             if (reveal) {
               this.pendingReveals.delete(key);
@@ -1035,6 +1037,11 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
 
   private revealKey(projectRoot: string, relPath: string): string {
     return `${projectRoot}\u0000${relPath}`;
+  }
+
+  /** The mode a document not open yet opens in, this once (the desktop app's new papers). */
+  openIn(projectRoot: string, relPath: string, mode: EditorMode): void {
+    this.startModes.set(this.revealKey(projectRoot, relPath), mode);
   }
 
   async revealInDocumentView(
@@ -1644,7 +1651,13 @@ export function activate(context: vscode.ExtensionContext): void {
     // file's own document, built when it has none.
     vscode.commands.registerCommand(
       'palimtex.showPlace',
-      async (uri: vscode.Uri, view: 'document' | 'pdf' | 'source', from?: number, to?: number) => {
+      async (
+        uri: vscode.Uri,
+        view: 'document' | 'pdf' | 'source',
+        from?: number,
+        to?: number,
+        mode?: 'editing',
+      ) => {
         const root = resolveProjectRootForUri(uri);
         const relPath = toPosix(path.relative(root, uri.fsPath));
         if (view === 'source') {
@@ -1653,6 +1666,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         if (!(await ensureInitialized(root))) return;
         if (view === 'document') {
+          if (mode === 'editing') provider.openIn(root, relPath, mode);
           await provider.revealInDocumentView(root, relPath, from, to);
           return;
         }

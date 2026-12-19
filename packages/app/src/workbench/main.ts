@@ -57,6 +57,7 @@ import { WebviewFrames, type WebviewFrame } from './webviews.js';
 const APP_COMMANDS: [string, string][] = [
   ['workbench.action.files.save', 'File: Save'],
   ['workbench.action.files.saveAll', 'File: Save All'],
+  ['palimtex.app.newPaper', 'File: New Paper…'],
   ['workbench.action.files.openFolder', 'File: Open Paper…'],
   ['palimtex.app.openHome', 'File: Papers'],
   ['workbench.action.closeActiveEditor', 'File: Close'],
@@ -91,6 +92,7 @@ async function start(): Promise<void> {
   document.body.append(layout.root);
   const folder = info.folder ? { name: baseName(info.folder), path: info.folder } : undefined;
   document.title = folder?.name ?? 'Papers';
+  const isNew = new URLSearchParams(location.search).has('new');
   const shortcut = (chord: string) => chordLabel(normalizeChord(chord, platform), platform);
 
   const context = new ContextKeys();
@@ -126,7 +128,8 @@ async function start(): Promise<void> {
         openFolder: () => void native.openFolder(),
       })
     : undefined;
-  const emptyState = startPage?.element ?? papersHome(info.recent, shortcut);
+  const papers = folder ? undefined : papersHome(info, shortcut);
+  const emptyState = (startPage ?? papers)!.element;
   layout.editorArea.append(viewsRoot, emptyState);
   const findBar = new FindBar(layout.editorArea);
   const editors = new EditorArea(viewsRoot, {
@@ -324,14 +327,20 @@ async function start(): Promise<void> {
   }
 
   /** Show a place of the paper in a view: the one given, else the one the person is in. */
-  function showPlace(relPath: string, from?: number, to?: number, view?: PaperView): void {
+  function showPlace(
+    relPath: string,
+    from?: number,
+    to?: number,
+    view?: PaperView,
+    mode?: 'editing',
+  ): void {
     const target = view ?? paperViewOf(editors.active) ?? lastView?.view ?? 'document';
     const uri = uriOf(relPath);
     place = uri;
     // Only a file was asked for and it is open: its view keeps its place.
     const open = from === undefined && target !== 'pdf' && editors.paperView(target, uri);
     if (open) editors.activate(open, true);
-    else void commands.run('palimtex.showPlace', { $uri: uri }, target, from, to);
+    else void commands.run('palimtex.showPlace', { $uri: uri }, target, from, to, mode);
   }
 
   /** The switch: what waits there (its dot), else the same file as Document or Source, or the PDF. */
@@ -387,6 +396,7 @@ async function start(): Promise<void> {
           label: other.title ?? baseName(other.folder),
         })),
         ...(others.length > 0 ? [{ type: 'separator' as const }] : []),
+        { id: 'new', label: 'New Paper…' },
         { id: 'open', label: 'Open Paper…' },
         { id: 'home', label: 'Papers' },
         { type: 'separator' },
@@ -400,6 +410,7 @@ async function start(): Promise<void> {
     );
     const other = chosen === undefined ? undefined : others[Number(chosen)];
     if (other) await native.openRecent(other.folder);
+    else if (chosen === 'new') await native.newPaper();
     else if (chosen === 'open') await native.openFolder();
     else if (chosen === 'home') await native.openHome();
     else if (chosen === 'reveal')
@@ -595,6 +606,7 @@ async function start(): Promise<void> {
   const local: Record<string, (...args: unknown[]) => unknown> = {
     'workbench.action.files.save': () => editors.save(),
     'workbench.action.files.saveAll': () => editors.saveAll(),
+    'palimtex.app.newPaper': () => (papers ? papers.newPaper() : native.newPaper()),
     'workbench.action.files.openFolder': () => native.openFolder(),
     'palimtex.app.openHome': () => native.openHome(),
     'workbench.action.closeActiveEditor': () => closeActive(),
@@ -666,20 +678,24 @@ async function start(): Promise<void> {
     } catch {
       lastView = undefined;
     }
-    const last = lastView && relPathOf(lastView.uri);
+    // A paper just made is not the one that was in a folder of this name before.
+    const last = lastView && !isNew && relPathOf(lastView.uri);
     if (last) {
       showPlace(last, undefined, undefined, lastView!.view);
       return;
     }
     await read;
     const document = paper?.documents[0];
+    // A paper just made has nothing to track changes against yet: it opens in Editing (KF D59).
+    const mode = isNew ? 'editing' : undefined;
     if (document && paper?.setUp && !editors.active)
-      showPlace(firstPlace(document).file, undefined, undefined, 'document');
+      showPlace(firstPlace(document).file, undefined, undefined, 'document', mode);
   }
 
   if (!folder) {
     restoring = false;
     editors.report();
+    if (isNew) papers?.newPaper();
     return;
   }
 

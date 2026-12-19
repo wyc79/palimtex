@@ -19,7 +19,7 @@ Owns the page at palimtex-app://workbench/. The extension's webviews draw Docume
 - `editors.ts`: `EditorArea`: every open view (webview panels, source text), one shown; the others stay loaded behind it; unsaved and not-yet-seen marks, asking before closing unsaved files, cycling, a webview panel taken or given without its frame (`adoptWebview`, `releaseWebview`); told to the host as one tab group
 - `view-header.ts`: `ViewHeader`: the Document, PDF and Source switch (a dot on a view that changed unseen), what is shown, × on anything that is not the paper's, Send to Agent and Settings
 - `paper-panel.ts`: `PaperPanel`: the left side: the paper's title and menu, Go to file, its documents, contents (a change bar where suggestions wait, a count of comments), figures, references, versions to compare with; `fileUri`, `firstPlace`
-- `labels.ts`: `baseName`, `dayLabel`, `count` (no DOM, tested)
+- `labels.ts`: `baseName`, `shortPath` (a path from the home folder), `dayLabel`, `count` (no DOM, tested)
 - `title-actions.ts`: which title actions show where (no DOM, tested): `headerCommands` (the middle's: Send to Agent, Settings, whatever is shown), `reviewTitleCommands` (less `SHOWN_ELSEWHERE`), `buttonLabel`
 - `webviews.ts`: `WebviewFrames`: one sandboxed iframe per webview, kept in a layer over its placeholder and never moved (moving reloads it); messages queued until loaded; find in a frame
 - `text-editor.ts`: `TextEditorView`: CodeMirror source editor as a collab client of the host's document, LaTeX and BibTeX highlighting following the system theme, selections and reveal; `uriKey`
@@ -31,7 +31,7 @@ Owns the page at palimtex-app://workbench/. The extension's webviews draw Docume
 - `quick-input.ts`: `QuickInputWidget` for the host's quick picks and input boxes and the page's own; `filterItems`, `matchScore`, `stripIcons`
 - `notifications.ts`: `Notifications`: toasts with buttons, progress with cancel
 - `find.ts`: `FindBar` for webviews (CodeMirror has its own search panel)
-- `welcome.ts`: `papersHome` (a window without a folder: the papers opened before, Open paper), `paperStart` (a folder without a document)
+- `welcome.ts`: `papersHome` (a window without a folder: the papers opened before, Open paper, and New paper's form: a title, the folder it makes, Create; KF D59), `paperStart` (a folder without a document)
 - `index.html`: the page and its CSP (scripts from itself, frames only from `palimtex-webview:`)
 - `workbench.css`: all styles, light and dark through CSS variables; the colours are repeated in ../webview/theme.css for the extension's pages
 

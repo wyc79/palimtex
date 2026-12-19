@@ -109,6 +109,44 @@ describe('the extension on the app layer', () => {
     expect(created()).toHaveLength(before);
   });
 
+  it('opens a new paper in Editing, any other document in Suggesting (KF-D59 v10)', async () => {
+    const modeOf = async (relPath: string, ...asked: string[]) => {
+      const before = notes.length;
+      const opened = (p: Record<string, unknown>) => p.viewType === 'palimtex.documentView';
+      const uri = Uri.file(path.join(folder, ...relPath.split('/')));
+      const command = workbench.request(HostMethods.executeCommand, {
+        id: 'palimtex.showPlace',
+        args: [
+          { $uri: { scheme: 'file', authority: '', path: uri.path, query: '', fragment: '' } },
+          'document',
+          undefined,
+          undefined,
+          ...asked,
+        ],
+      });
+      await expect
+        .poll(() =>
+          notes
+            .slice(before)
+            .some((n) => n.method === WorkbenchMethods.webviewCreate && opened(n.params)),
+        )
+        .toBe(true);
+      const id = notes
+        .slice(before)
+        .find((n) => n.method === WorkbenchMethods.webviewCreate && opened(n.params))!.params.id;
+      await waitForNote(WorkbenchMethods.webviewHtml, (p) => p.id === id);
+      workbench.notify(HostMethods.webviewMessage, { id, message: { type: 'ready' } });
+      const load = await waitForNote(
+        WorkbenchMethods.webviewPost,
+        (p) => p.id === id && (p.message as { type?: string }).type === 'document.load',
+      );
+      await command;
+      return (load.message as { mode: string }).mode;
+    };
+    expect(await modeOf('sections/methods.tex', 'editing')).toBe('editing');
+    expect(await modeOf('sections/results.tex')).toBe('suggesting');
+  });
+
   it('opens the source as a text editor on the same document', async () => {
     const main = Uri.file(path.join(folder, 'main.tex'));
     await workbench.request(HostMethods.executeCommand, {

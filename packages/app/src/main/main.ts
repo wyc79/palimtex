@@ -26,6 +26,7 @@ import {
 } from '../shared/protocol.js';
 import { AppStateStore } from './app-state.js';
 import { buildApplicationMenu } from './menu.js';
+import { createPaper, historyModeSetting } from './new-paper.js';
 import {
   WebviewContentRegistry,
   handleSchemes,
@@ -96,7 +97,7 @@ function foldersFromArgv(argv: string[], cwd: string): string[] {
     });
 }
 
-function openWindow(folder: string | undefined): ProjectWindow {
+function openWindow(folder: string | undefined, newPaper = false): ProjectWindow {
   if (folder) {
     for (const existing of windows) {
       if (existing.folder === folder) {
@@ -107,17 +108,21 @@ function openWindow(folder: string | undefined): ProjectWindow {
     store.addRecent(folder);
     rebuildMenu();
   }
-  const win = new ProjectWindow(folder, {
-    distDir,
-    extensionPath,
-    userDataPath: app.getPath('userData'),
-    appVersion: app.getVersion(),
-    shellEnv,
-    settingDefaults: APP_SETTING_DEFAULTS,
-    bounds: store.bounds,
-    onBoundsChanged: (bounds) => store.setBounds(bounds),
-    log,
-  });
+  const win = new ProjectWindow(
+    folder,
+    {
+      distDir,
+      extensionPath,
+      userDataPath: app.getPath('userData'),
+      appVersion: app.getVersion(),
+      shellEnv,
+      settingDefaults: APP_SETTING_DEFAULTS,
+      bounds: store.bounds,
+      onBoundsChanged: (bounds) => store.setBounds(bounds),
+      log,
+    },
+    newPaper,
+  );
   windows.add(win);
   win.window.on('closed', () => {
     windows.delete(win);
@@ -140,6 +145,51 @@ function openHome(): void {
   else openWindow(undefined);
 }
 
+/** Papers with its New paper form, from a paper's window or the menu. */
+function newPaper(): void {
+  const home = [...windows].find((win) => !win.folder);
+  if (!home) {
+    openWindow(undefined, true);
+    return;
+  }
+  home.window.focus();
+  home.window.webContents.send(IpcChannels.menuCommand, 'palimtex.app.newPaper');
+}
+
+function newPapersIn(): string {
+  return store.newPapersIn ?? app.getPath('documents');
+}
+
+async function choosePaperPlace(from: ProjectWindow | undefined): Promise<string | undefined> {
+  if (!from) return undefined;
+  const result = await dialog.showOpenDialog(from.window, {
+    properties: ['openDirectory', 'createDirectory'],
+    defaultPath: newPapersIn(),
+    buttonLabel: 'Choose',
+    message: 'Choose where the paper’s folder is made',
+  });
+  const folder = result.filePaths[0];
+  if (result.canceled || !folder) return undefined;
+  store.setNewPapersIn(folder);
+  return folder;
+}
+
+/** Make a paper and open it; answers why not when it could not be made. */
+function makePaper(from: ProjectWindow | undefined, title: string): string | undefined {
+  try {
+    const folder = createPaper({
+      parent: newPapersIn(),
+      title,
+      historyMode: historyModeSetting(path.join(app.getPath('userData'), 'settings.json')),
+    });
+    openFolderFrom(from, folder, true);
+    return undefined;
+  } catch (error) {
+    log(`new paper: ${String(error)}`);
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
 /** Twice the size a figure's thumbnail is drawn at, for Retina screens. */
 const THUMBNAIL_SIZE = { width: 96, height: 72 };
 
@@ -160,8 +210,8 @@ async function thumbnail(
 }
 
 /** Open a paper: its own window, instead of Papers when it was chosen there. */
-function openFolderFrom(from: ProjectWindow | undefined, folder: string): void {
-  const opened = openWindow(folder);
+function openFolderFrom(from: ProjectWindow | undefined, folder: string, newPaper = false): void {
+  const opened = openWindow(folder, newPaper);
   if (from && !from.folder && opened !== from) from.window.close();
 }
 
@@ -188,6 +238,7 @@ function rebuildMenu(): void {
       void pickFolder(window ? [...windows].find((w) => w.window === window) : undefined),
     openRecent: (folder) => openFolderFrom(undefined, folder),
     openHome,
+    newPaper,
     recent: () => store.recent,
     repositoryUrl: REPOSITORY_URL,
   });
@@ -216,6 +267,8 @@ function registerIpc(): void {
     version: app.getVersion(),
     folder: sender(event)?.folder,
     recent: store.recent,
+    home: app.getPath('home'),
+    newPapersIn: newPapersIn(),
   }));
   ipcMain.on(IpcChannels.connectHost, (event) => windowOf(event.sender)?.connectHost());
   ipcMain.handle(
@@ -249,6 +302,11 @@ function registerIpc(): void {
     openFolderFrom(sender(event), folder),
   );
   ipcMain.handle(IpcChannels.openHome, () => openHome());
+  ipcMain.handle(IpcChannels.newPaper, () => newPaper());
+  ipcMain.handle(IpcChannels.choosePaperPlace, (event) => choosePaperPlace(sender(event)));
+  ipcMain.handle(IpcChannels.createPaper, (event, title: string) =>
+    makePaper(sender(event), String(title)),
+  );
   ipcMain.handle(IpcChannels.setPaperTitle, (event, title: string) => {
     const folder = sender(event)?.folder;
     if (folder && store.setTitle(folder, title)) rebuildMenu();

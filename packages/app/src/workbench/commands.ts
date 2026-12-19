@@ -87,6 +87,7 @@ const MENU_OWNED = [
   'cmdorctrl+w',
   'cmdorctrl+shift+p',
   'cmdorctrl+p',
+  'cmdorctrl+n',
   'cmdorctrl+o',
   'cmdorctrl+shift+n',
   'cmdorctrl+,',

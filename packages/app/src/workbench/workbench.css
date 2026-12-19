@@ -725,6 +725,87 @@ select {
   margin-bottom: 24px;
 }
 
+.start-head-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* New paper: a card of the list being written. */
+.new-paper {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin-bottom: 24px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.new-paper-title {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text);
+  font: 500 16px/24px var(--serif);
+  user-select: text;
+}
+
+.new-paper-title::placeholder {
+  color: var(--text-3);
+}
+
+.new-paper-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.new-paper-where {
+  display: flex;
+  min-width: 0;
+  padding-left: 12px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+/* The place gives way before the new folder's own name does. */
+.new-paper-parent,
+.new-paper-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-paper-parent {
+  flex: 0 1 auto;
+  min-width: 48px;
+}
+
+.new-paper-name {
+  flex: 0 0 auto;
+  max-width: calc(100% - 64px);
+  color: var(--text);
+}
+
+.new-paper-space {
+  flex: 1 0 8px;
+}
+
+.new-paper-problem {
+  padding-left: 12px;
+  font-size: 12px;
+  color: var(--error);
+}
+
+.button:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
 .start-empty {
   display: grid;
   gap: 8px;

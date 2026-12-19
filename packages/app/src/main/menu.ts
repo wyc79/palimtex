@@ -13,6 +13,7 @@ export interface MenuActions {
   openFolder(window: BaseWindow | undefined): void;
   openRecent(folder: string): void;
   openHome(): void;
+  newPaper(): void;
   recent(): RecentPaper[];
   repositoryUrl: string;
 }
@@ -111,6 +112,7 @@ export function buildApplicationMenu(
     {
       label: 'File',
       submenu: [
+        { label: 'New Paper…', accelerator: 'CmdOrCtrl+N', click: () => actions.newPaper() },
         { label: 'Papers', accelerator: 'CmdOrCtrl+Shift+N', click: () => actions.openHome() },
         {
           label: 'Open Paper…',

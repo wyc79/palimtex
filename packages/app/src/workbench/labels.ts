@@ -6,6 +6,11 @@ export function baseName(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
+/** A path from the home folder as `~/…`, as Macs and Linux write it; others as they are. */
+export function shortPath(path: string, home: string): string {
+  return home.startsWith('/') && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
+}
+
 /** `Today`, `Yesterday`, else the date, with its year when it is not this one. */
 export function dayLabel(date: Date, now = new Date()): string {
   const day = (value: Date) =>

@@ -387,6 +387,9 @@ export const IpcChannels = {
   openFolder: 'window:openFolder',
   openRecent: 'window:openRecent',
   openHome: 'window:openHome',
+  newPaper: 'paper:new',
+  choosePaperPlace: 'paper:choosePlace',
+  createPaper: 'paper:create',
   setPaperTitle: 'window:paperTitle',
   thumbnail: 'image:thumbnail',
   appInfo: 'app:info',
@@ -414,6 +417,9 @@ export interface AppInfo {
   version: string;
   folder?: string;
   recent: RecentPaper[];
+  home: string;
+  /** Where a new paper's folder is made unless another is chosen. */
+  newPapersIn: string;
 }
 
 /** A paper opened before, as the Papers page and the menus list it. */

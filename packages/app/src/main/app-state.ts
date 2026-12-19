@@ -8,6 +8,8 @@ export interface AppState {
   bounds?: { x?: number; y?: number; width: number; height: number };
   /** Folders open when the app last quit, reopened at the next start. */
   openFolders: string[];
+  /** Where the last new paper was put. */
+  newPapersIn?: string;
 }
 
 const MAX_RECENT = 12;
@@ -36,6 +38,7 @@ export class AppStateStore {
         recent: Array.isArray(parsed.recent) ? parsed.recent.flatMap(recentPaper) : [],
         bounds: parsed.bounds,
         openFolders: Array.isArray(parsed.openFolders) ? parsed.openFolders : [],
+        ...(typeof parsed.newPapersIn === 'string' ? { newPapersIn: parsed.newPapersIn } : {}),
       };
     } catch {
       this.state = { recent: [], openFolders: [] };
@@ -80,6 +83,17 @@ export class AppStateStore {
 
   setOpenFolders(folders: string[]): void {
     this.state.openFolders = folders;
+    this.save();
+  }
+
+  /** The folder new papers were last put in, while it is there. */
+  get newPapersIn(): string | undefined {
+    const folder = this.state.newPapersIn;
+    return folder && fs.existsSync(folder) ? folder : undefined;
+  }
+
+  setNewPapersIn(folder: string): void {
+    this.state.newPapersIn = folder;
     this.save();
   }
 

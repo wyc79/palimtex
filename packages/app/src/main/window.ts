@@ -61,6 +61,8 @@ export class ProjectWindow {
   constructor(
     readonly folder: string | undefined,
     private readonly env: WindowEnvironment,
+    /** A paper just made, or Papers with its New paper form open. */
+    newPaper = false,
   ) {
     const platform = currentPlatform();
     const offset = windowCount > 1 ? 24 * ((windowCount - 1) % 8) : 0;
@@ -85,8 +87,11 @@ export class ProjectWindow {
         spellcheck: true,
       },
     });
-    const query = folder ? `?folder=${encodeURIComponent(folder)}` : '';
-    void this.window.loadURL(`${APP_SCHEME}://workbench/index.html${query}`);
+    const query = new URLSearchParams({
+      ...(folder ? { folder } : {}),
+      ...(newPaper ? { new: '1' } : {}),
+    });
+    void this.window.loadURL(`${APP_SCHEME}://workbench/index.html?${query}`);
     this.window.once('ready-to-show', () => this.window.show());
     const saveBounds = () => {
       if (!this.window.isMaximized() && !this.window.isFullScreen())
