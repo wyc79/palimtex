@@ -4,6 +4,7 @@
  * app's own Node has and an older Node running the tests may not.
  */
 import zlib from 'node:zlib';
+import type { CredentialStore } from '@earendil-works/pi-ai';
 import type { AgentEngine } from '../../src/agent/engine.js';
 
 const older = zlib as unknown as { createZstdDecompress?: unknown };
@@ -20,6 +21,8 @@ export const { fauxAssistantMessage, fauxText, fauxToolCall } = faux;
 type Reply = Parameters<ReturnType<typeof faux.fauxProvider>['setResponses']>[0][number];
 
 export interface ScriptedPi {
+  /** Who is signed in, kept from one engine to the next. */
+  readonly credentials: CredentialStore;
   engine(): Promise<AgentEngine>;
   /** What the model answers next, in order. */
   say(...replies: Reply[]): void;
@@ -47,6 +50,7 @@ export function scriptedPi(options: { dataDir: string; signedIn?: boolean }): Sc
   const requests: string[] = [];
   const asked: string[] = [];
   return {
+    credentials,
     requests,
     asked,
     engine: () =>

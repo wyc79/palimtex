@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import {
   createProvider,
   type Api,
+  type Credential,
   type Model,
   type Provider,
   type ProviderStreams,
@@ -24,6 +25,68 @@ export const COMMAND_CODE = 'command-code';
 const ADDRESS = 'https://api.commandcode.ai/provider';
 /** The list does not say how long an answer may be; every model it had can write this much. */
 const LONGEST_ANSWER = 32_000;
+
+/** The plans whose key may be used outside its own app, each with what the one before has. */
+export const PLANS = [
+  { id: 'goat', name: 'GOAT' },
+  { id: 'pro', name: 'Pro' },
+  { id: 'max', name: 'Max' },
+] as const;
+/** Kept with the key: nothing Command Code answers tells which plan a key is on. */
+const PLAN = 'COMMAND_CODE_PLAN';
+
+/**
+ * The plan each model needs, from the pages of the plans (commandcode.ai/goat, /pro and /max) on
+ * 19 December 2026: the list of models does not say. A model outside the plan is not refused but
+ * charged to the person's credits, so a new one of the three dear makers waits for its entry.
+ */
+const IN_GOAT = new Set([
+  'claude-sonnet-5-5',
+  'claude-haiku-5-5',
+  'gpt-6-luna',
+  'gpt-5.6-sol',
+  'gpt-5.6-luna',
+  'google/gemini-helium',
+  'google/gemini-3.8-flash',
+  'google/gemini-3.7-flash',
+]);
+const FROM_PRO = new Set([
+  'claude-sonnet-5',
+  'claude-sonnet-4-6',
+  'claude-haiku-4-5-20251001',
+  'gpt-6.2-sol',
+  'gpt-6.1-terra',
+  'gpt-6-sol',
+  'gpt-5.6-terra',
+  'gpt-5.5',
+  'gpt-5.4',
+  'gpt-5.3-codex',
+  'gpt-5.4-mini',
+  'google/gemini-4-carbon',
+  'google/gemini-4-neon',
+  'google/gemini-4-argon',
+  'google/gemini-3.6-flash',
+  'google/gemini-3.5-flash',
+  'google/gemini-3.5-flash-lite',
+  'google/gemini-3.1-flash-lite',
+  'meta/muse-spark-1.1',
+]);
+/** The rest of the three makers, and these. */
+const FROM_MAX = new Set(['sakana/fugu-ultra', 'meta/muse-wonder-1.0']);
+const DEAR_MAKERS = /^(claude-|gpt-|google\/)/;
+
+function planOf(credential: Credential | undefined): (typeof PLANS)[number] {
+  const id = credential?.type === 'api_key' ? credential.env?.[PLAN] : undefined;
+  return PLANS.find((plan) => plan.id === id) ?? PLANS[0];
+}
+
+export const planName = (credential: Credential | undefined) => `${planOf(credential).name} plan`;
+
+function includes(plan: (typeof PLANS)[number], id: string): boolean {
+  if (plan.id === 'max' || IN_GOAT.has(id)) return true;
+  if (FROM_PRO.has(id)) return plan.id === 'pro';
+  return !FROM_MAX.has(id) && !DEAR_MAKERS.test(id);
+}
 
 /** A model as its list names it. */
 export interface ListedModel {
@@ -66,12 +129,23 @@ export function commandCodeProvider(models: readonly ListedModel[]): Provider {
         login: async ({ prompt }) => ({
           type: 'api_key',
           key: await prompt({ type: 'secret', message: 'Command Code API key' }),
+          env: {
+            [PLAN]: await prompt({
+              type: 'select',
+              message: 'Your plan',
+              options: PLANS.map(({ id, name }) => ({ id, label: name })),
+            }),
+          },
         }),
         resolve: ({ credential }) =>
           Promise.resolve(credential?.key ? { auth: { apiKey: credential.key } } : undefined),
       },
     },
     models: models.flatMap(asModel),
+    filterModels: (all, credential) => {
+      const plan = planOf(credential);
+      return all.filter((model) => includes(plan, model.id));
+    },
     api: {
       'openai-completions': namingTheConversation(openAICompletionsApi()),
       'anthropic-messages': namingTheConversation(anthropicMessagesApi()),

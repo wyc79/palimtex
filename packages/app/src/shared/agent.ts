@@ -59,6 +59,8 @@ export interface AgentSignInWay {
   keyPage?: string;
   /** Comes with a monthly plan; the others are paid per use. */
   plan?: boolean;
+  /** The plans to choose from as the key is added, when the provider cannot tell which it is. */
+  plans?: readonly { id: string; name: string }[];
   /** Less usual: shown on asking for more. */
   more?: boolean;
 }
@@ -67,6 +69,8 @@ export interface AgentAccountDto {
   provider: string;
   name: string;
   method: 'account' | 'key' | 'local';
+  /** The plan chosen as its key was added. */
+  plan?: string;
 }
 
 /** A sign-in under way in the browser. */
@@ -152,7 +156,7 @@ export interface AgentCalls {
   newConversation(): Promise<void>;
   conversations(): AgentConversationDto[];
   openConversation(id: string): Promise<void>;
-  signInWithKey(way: string, key: string): Promise<void>;
+  signInWithKey(way: string, key: string, plan?: string): Promise<void>;
   signIn(way: string): Promise<void>;
   giveSignInAddress(address: string): void;
   cancelSignIn(): void;

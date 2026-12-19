@@ -1613,6 +1613,14 @@ select {
   margin: 4px 0 8px;
 }
 
+.agent-plan {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .agent-key a {
   grid-column: 1 / -1;
   font-size: 12px;
@@ -1764,6 +1772,7 @@ textarea.field {
 }
 
 .quick-filter {
+  flex: none; /* a long list scrolls instead of squeezing it */
   width: 100%;
   height: 36px;
   padding: 0 12px;

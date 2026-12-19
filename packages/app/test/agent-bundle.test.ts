@@ -71,6 +71,13 @@ describe('KF-D62 the built-in agent as the app ships it', () => {
   });
 });
 
+describe('KF-D64 only the models an account can use, as the app ships it', () => {
+  it('v9: just signed in with ChatGPT, it starts on a model of the plan', () => {
+    expect(ways.chatgpt!.model).toBe('openai/gpt-6-luna');
+    expect(ways['openai-key']!.model).toBe('openai/gpt-6.2-sol');
+  });
+});
+
 describe('KF-D63 more providers for the built-in agent', () => {
   it('original: an OpenCode Go key is used on the plan, a Command Code key on its API', () => {
     expect(ways['opencode-go']).toMatchObject({

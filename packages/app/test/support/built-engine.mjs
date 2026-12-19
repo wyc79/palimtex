@@ -28,6 +28,10 @@ const COMMAND_CODE_MODEL = {
   supported_endpoints: ['/chat/completions'],
 };
 
+const CHATGPT_MODELS = { models: [{ slug: 'gpt-6-luna', visibility: 'list' }] };
+const OPENAI_MODELS = { data: [{ id: 'gpt-6-luna' }, { id: 'gpt-6.2-sol' }] };
+const OPENCODE_MODELS = { data: [{ id: 'glm-5.4' }, { id: 'kimi-k3.1-pro' }] };
+
 /** The provider each question went to, and how the last one was sent. */
 let asked = [];
 let sent;
@@ -50,6 +54,11 @@ globalThis.fetch = async (input, init) => {
   if (url.href === 'https://openrouter.ai/api/v1/auth/keys') return json(200, { key: 'invented' });
   if (url.href === 'https://api.commandcode.ai/provider/v1/models')
     return json(200, { data: [COMMAND_CODE_MODEL] });
+  if (url.href === 'https://api.openai.com/v1/models') {
+    const key = new Headers(init?.headers ?? input.headers).get('authorization');
+    return json(200, key === 'Bearer invented-access' ? CHATGPT_MODELS : OPENAI_MODELS);
+  }
+  if (/^\/inference\/(go\/)?v1\/models$/.test(url.pathname)) return json(200, OPENCODE_MODELS);
   asked.push(`${init?.method ?? input.method ?? 'GET'} ${url.host}`);
   const headers = new Headers(init?.headers ?? input.headers);
   sent = {

@@ -746,6 +746,24 @@ describe('signing in', () => {
     ).toEqual(['openai', 'openrouter']);
   });
 
+  it('KF-D64 v10: a model the account lost gives way to one of the same account', async () => {
+    const engine = await pi.engine();
+    const model = (provider: string, name: string) => ({
+      id: `${provider}/${name}`,
+      name,
+      provider,
+      providerName: provider,
+    });
+    let offered = [model('deepseek', 'deepseek-v4-pro'), model('openai', 'gpt-6-luna')];
+    engine.models = () => Promise.resolve(offered);
+    pi = { ...pi, engine: () => Promise.resolve(engine) };
+    settings = { ...settings, model: 'openai/gpt-5.6-sol' };
+    service = newService();
+    expect((await service.state()).model).toBe('openai/gpt-6-luna');
+    offered = offered.slice(0, 1); // signed out of it
+    expect((await service.state()).model).toBe('deepseek/deepseek-v4-pro');
+  });
+
   it('says what a provider said, and when to sign in again', () => {
     expect(
       failure(
@@ -767,6 +785,15 @@ describe('signing in', () => {
       outcome: 'failed',
       problem: 'Invalid username or password.',
       signInAgain: true,
+    });
+    // KF-D64 v11: listed, and refused all the same.
+    expect(
+      failure(
+        '400 {"detail":"The \'gpt-5.6-sol\' model is not supported when using Codex with a ChatGPT account."}',
+      ),
+    ).toEqual({
+      outcome: 'failed',
+      problem: 'Your ChatGPT plan does not include gpt-5.6-sol. Choose another model.',
     });
     expect(failure('The file "main.tex"')).toEqual({
       outcome: 'failed',

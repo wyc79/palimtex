@@ -27,7 +27,7 @@ export class AccountsPage {
   private state: AgentStateDto | undefined;
   private first = false;
   /** The way whose key is being typed, and what was typed (a new state keeps it). */
-  private typing: { way: string; field: HTMLInputElement } | undefined;
+  private typing: { way: string; field: HTMLInputElement; plan?: HTMLSelectElement } | undefined;
   private readonly address = h('input', {
     class: 'field',
     type: 'text',
@@ -170,8 +170,8 @@ export class AccountsPage {
             'div',
             { class: 'agent-row-text' },
             h('span', {}, account.name),
-            account.method === 'local'
-              ? h('span', { class: 'agent-row-hint' }, 'From models.json')
+            account.method === 'local' || account.plan
+              ? h('span', { class: 'agent-row-hint' }, account.plan ?? 'From models.json')
               : null,
           ),
           account.method === 'local'
@@ -229,7 +229,7 @@ export class AccountsPage {
                   way.method === 'key' ? 'Add key' : 'Sign in',
                 ),
           ),
-          typing ? this.keyForm(way, typing.field) : null,
+          typing ? this.keyForm(way, typing.field, typing.plan) : null,
           problem ? h('p', { class: 'agent-problem' }, problem) : null,
         );
       }),
@@ -242,7 +242,11 @@ export class AccountsPage {
     this.draw();
   }
 
-  private keyForm(way: AgentSignInWay, field: HTMLInputElement): HTMLElement {
+  private keyForm(
+    way: AgentSignInWay,
+    field: HTMLInputElement,
+    plan: HTMLSelectElement | undefined,
+  ): HTMLElement {
     return h(
       'form',
       {
@@ -250,7 +254,7 @@ export class AccountsPage {
         onsubmit: (event: Event) => {
           event.preventDefault();
           void this.attempt(way, async () => {
-            await this.deps.call('signInWithKey', way.id, field.value);
+            await this.deps.call('signInWithKey', way.id, field.value, plan?.value);
             field.value = '';
             this.typing = undefined;
           });
@@ -258,6 +262,19 @@ export class AccountsPage {
       },
       field,
       h('button', { class: 'button primary', type: 'submit', disabled: this.busy }, 'Save'),
+      plan
+        ? h(
+            'label',
+            { class: 'agent-plan' },
+            h(
+              'span',
+              { class: 'agent-row-text' },
+              h('span', {}, 'Your plan'),
+              h('span', { class: 'agent-row-hint' }, 'Only its models are shown'),
+            ),
+            plan,
+          )
+        : null,
       way.keyPage
         ? h('a', { href: way.keyPage, target: '_blank', rel: 'noreferrer' }, 'Where to make a key')
         : null,
@@ -276,6 +293,13 @@ export class AccountsPage {
         placeholder: 'Paste the key',
         'aria-label': way.name,
       }),
+      plan:
+        way.plans &&
+        h(
+          'select',
+          {},
+          way.plans.map(({ id, name }) => h('option', { value: id }, name)),
+        ),
     };
     this.draw();
     this.typing?.field.focus();

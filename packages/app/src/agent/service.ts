@@ -519,12 +519,12 @@ export class AgentService implements AgentCalls {
   // -------------------------------------------------------------------------------------------
   // Accounts and settings.
 
-  async signInWithKey(wayId: string, key: string): Promise<void> {
+  async signInWithKey(wayId: string, key: string, plan?: string): Promise<void> {
     const engine = await this.loadEngine();
     const way = engine.signInWays.find((candidate) => candidate.id === wayId);
     if (way?.method !== 'key') throw new Error('No such way to sign in.');
     if (!key.trim()) throw new Error('Paste the key first.');
-    await engine.signInWithKey(way, key);
+    await engine.signInWithKey(way, key, plan);
     await this.accountsChanged(engine, way.provider);
   }
 
@@ -732,12 +732,15 @@ export class AgentService implements AgentCalls {
   }
 }
 
+/** A model its account cannot use any more gives way to that account's own, not another's. */
 function chosenModel(
   engine: AgentEngine,
   models: readonly { id: string; name: string; provider: string; providerName: string }[],
   chosen: string | undefined,
 ): string | undefined {
-  return models.some((model) => model.id === chosen) ? chosen : engine.defaultModel(models);
+  if (models.some((model) => model.id === chosen)) return chosen;
+  const ofAccount = models.filter((model) => chosen?.startsWith(`${model.provider}/`));
+  return engine.defaultModel(ofAccount.length > 0 ? ofAccount : models);
 }
 
 /** A model that is gone (its account signed out) gives way to the main one. */

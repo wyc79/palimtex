@@ -75,10 +75,12 @@ export interface SignInDialogue {
 export interface AgentEngine {
   readonly signInWays: readonly AgentSignInWay[];
   accounts(): Promise<AgentAccountDto[]>;
+  /** What the accounts signed in can use, account by account. */
   models(): Promise<AgentModelDto[]>;
-  /** The model to use when none was chosen (or the chosen one is gone). */
+  /** The one of `models` to use when none was chosen (or the chosen one is gone): its first account's. */
   defaultModel(models: readonly AgentModelDto[]): string | undefined;
-  signInWithKey(way: AgentSignInWay, key: string): Promise<void>;
+  /** `plan`: one of the way's `plans`. */
+  signInWithKey(way: AgentSignInWay, key: string, plan?: string): Promise<void>;
   signIn(way: AgentSignInWay, dialogue: SignInDialogue): Promise<void>;
   signOut(provider: string): Promise<void>;
   /** Start a session, or continue the one `ref` names (a new one when it is gone). */

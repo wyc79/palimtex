@@ -1,7 +1,7 @@
 ---
 name: app/src/agent
 description: The desktop app's built-in agent (KF D60): its conversations, its tools over the palimtex CLI, its instructions, sub-agents, and Pi behind a small interface; look here for what the agent can do, is told, keeps or costs.
-depends: @earendil-works/pi-coding-agent and @earendil-works/pi-ai (pi-engine.ts and command-code.ts only), @palimtex/core, the bundled palimtex CLI, ../shared
+depends: @earendil-works/pi-coding-agent and @earendil-works/pi-ai (pi-engine.ts, account-models.ts and command-code.ts only), @palimtex/core, the bundled palimtex CLI, ../shared
 ---
 
 ## Owns / does not own
@@ -14,7 +14,8 @@ Owns the agent behind the Agent tab. The tab itself is in [workbench](../workben
 - `conversations.ts`: `ConversationStore`, `Conversation`: each conversation as a JSONL file in the app's data folder, its title, what waits
 - `engine.ts`: the interface between PalimTeX and whatever runs the model (`AgentEngine`, `EngineSession`, `EngineEvent`, `AgentTool`, `SignInDialogue`); another agent behind the same chat implements this
 - `pi-engine.ts`: `createPiEngine`: Pi as that engine: nothing but our tools and instructions (no shell, no file writing, no add-ons or instruction files from the paper's folder or the person's own Pi), keys only from PalimTeX, `SIGN_IN_WAYS` (plans, and providers paid per use), PalimTeX's name on every request, own or local models from a models.json in its data folder, `failure` (a provider's error as a sentence)
-- `command-code.ts`: `commandCodeProvider`: Command Code (KF-D63), which Pi does not have: its own list of models (`readModels`, `keptModels`), where each is asked, and the conversation's id it insists on
+- `command-code.ts`: `commandCodeProvider`: Command Code (KF-D63), which Pi does not have: its own list of models (`readModels`, `keptModels`), where each is asked, the conversation's id it insists on, and which plan each model needs (`PLANS`, `IN_GOAT`, `FROM_PRO`, `FROM_MAX`: from its plan pages, with the date)
+- `account-models.ts`: `AccountModels`: which models an account can use (KF-D64): OpenAI and OpenCode asked with its own key, the last answer kept
 - `paper-tools.ts`: `createPaperTools`: everything the agent can do: read the paper's text files, and review through the palimtex CLI in its own process; a paper never reviewed is set up when something is first recorded, if the person agrees; `AGENT_NAME`, `pathHider` (this computer's paths never reach the model)
 - `helpers.ts`: `createDelegateTool`: sub-agents: up to four reading jobs side by side on the model chosen for them, with the looking tools only, nothing kept
 - `prompt.ts`: what it is told: `BASE_INSTRUCTIONS` (the palimtex-review skill's rules for an agent with tools instead of a shell), `HELPER_INSTRUCTIONS`, the person's instructions and notes (`addedInstructions`), a request's prompt

@@ -84,7 +84,7 @@ describe('KF-D63 Command Code', () => {
     const engine = await pi().engine();
     await addKey(engine);
     expect(await engine.accounts()).toEqual([
-      { provider: 'command-code', name: 'Command Code', method: 'key' },
+      { provider: 'command-code', name: 'Command Code', method: 'key', plan: 'GOAT plan' },
     ]);
     const offered = await engine.models();
     // What only judges and cannot talk is left out.
@@ -155,6 +155,50 @@ describe('KF-D63 Command Code', () => {
       outcome: 'failed',
       problem: message,
       signInAgain: true,
+    });
+  });
+
+  describe('KF-D64: only what the plan includes, since the rest is charged to credits', () => {
+    const every = [
+      listed('claude-haiku-5-5', 'Claude Haiku 5.5', ['/messages']),
+      listed('claude-sonnet-5', 'Claude Sonnet 5', ['/messages']),
+      listed('claude-opus-5-5', 'Claude Opus 5.5', ['/messages']),
+      listed('claude-opus-9', 'Claude Opus 9', ['/messages']),
+      listed('meta/muse-wonder-1.0', 'Muse Wonder', ['/chat/completions']),
+      listed('moonshotai/Kimi-K3.1-Pro', 'Kimi K3.1 Pro', ['/chat/completions']),
+      listed('invented/one', 'Invented One', ['/chat/completions']),
+    ];
+    const names = async (engine: AgentEngine) => (await engine.models()).map(({ name }) => name);
+    const onPlan = (engine: AgentEngine, plan?: string) =>
+      engine.signInWithKey(
+        engine.signInWays.find((one) => one.id === 'command-code')!,
+        'invented-key',
+        plan,
+      );
+
+    it('v7: GOAT, Pro and Max each offer their own, kept over a restart', async () => {
+      models = every;
+      const app = pi();
+      const goat = ['Claude Haiku 5.5', 'Kimi K3.1 Pro', 'Invented One'];
+      await onPlan(await app.engine(), 'goat');
+      const again = await app.engine();
+      expect(await names(again)).toEqual(goat);
+      expect(await again.accounts()).toEqual([
+        { provider: 'command-code', name: 'Command Code', method: 'key', plan: 'GOAT plan' },
+      ]);
+      await onPlan(again, 'pro');
+      expect(await names(again)).toEqual(['Claude Haiku 5.5', 'Claude Sonnet 5', ...goat.slice(1)]);
+      await onPlan(again, 'max');
+      expect(await names(again)).toEqual(every.map(({ name }) => name));
+    });
+
+    it('v8: a key added before the plan was asked for counts as GOAT', async () => {
+      models = every;
+      const app = pi();
+      await app.credentials.modify('command-code', () =>
+        Promise.resolve({ type: 'api_key', key: 'invented-key' }),
+      );
+      expect(await names(await app.engine())).not.toContain('Claude Opus 5.5');
     });
   });
 

@@ -23,7 +23,15 @@ import {
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import type { AgentAccountDto, AgentModelDto, AgentSignInWay } from '../shared/agent.js';
-import { COMMAND_CODE, commandCodeProvider, keptModels, readModels } from './command-code.js';
+import { AccountModels } from './account-models.js';
+import {
+  COMMAND_CODE,
+  PLANS,
+  commandCodeProvider,
+  keptModels,
+  planName,
+  readModels,
+} from './command-code.js';
 import type {
   AgentEngine,
   AgentTool,
@@ -70,6 +78,7 @@ export const SIGN_IN_WAYS: readonly AgentSignInWay[] = [
     method: 'key',
     keyPage: 'https://commandcode.ai/settings/keys',
     plan: true,
+    plans: PLANS,
   },
   {
     id: 'openrouter',
@@ -183,7 +192,10 @@ export const SIGN_IN_WAYS: readonly AgentSignInWay[] = [
   },
 ];
 
-/** Pi's own choice for each provider offered; Command Code's is the same as OpenCode's. */
+/**
+ * Pi's own choice for each provider offered; Command Code's is the same as OpenCode's. An account
+ * without it starts on the first model it has.
+ */
 const DEFAULT_MODELS: Record<string, string> = {
   openai: 'gpt-6.2-sol',
   anthropic: 'claude-opus-5-5',
@@ -253,11 +265,18 @@ const commandCodeList = (options: PiEngineOptions) =>
 
 class PiEngine implements AgentEngine {
   readonly signInWays = SIGN_IN_WAYS;
+  private readonly accountModels: AccountModels;
 
   constructor(
     private readonly runtime: ModelRuntime,
     private readonly options: PiEngineOptions,
-  ) {}
+  ) {
+    this.accountModels = new AccountModels({
+      file: path.join(options.dataDir, 'account-models.json'),
+      userAgent: userAgentOf(options),
+      key: async (provider) => (await runtime.getAuth(provider))?.auth.apiKey,
+    });
+  }
 
   /**
    * Who is signed in here. Keys in the environment are left alone: an agent the person did not
@@ -272,6 +291,10 @@ class PiEngine implements AgentEngine {
       );
       return way ? [{ provider: way.provider, name: way.name, method }] : [];
     });
+    for (const account of accounts) {
+      if (account.provider === COMMAND_CODE)
+        account.plan = planName(await this.options.credentials.read(COMMAND_CODE));
+    }
     const known = new Set(accounts.map((account) => account.provider));
     for (const provider of this.ownProviders()) {
       if (known.has(provider)) continue;
@@ -302,28 +325,29 @@ class PiEngine implements AgentEngine {
   }
 
   async models(): Promise<AgentModelDto[]> {
-    const models: AgentModelDto[] = [];
-    for (const account of await this.accounts()) {
-      for (const model of await this.runtime.getAvailable(account.provider)) {
-        models.push({
-          id: `${model.provider}/${model.id}`,
-          name: model.name,
-          provider: model.provider,
-          providerName: this.providerName(model.provider),
-        });
-      }
-    }
-    return models;
+    const ofEach = await Promise.all(
+      (await this.accounts()).map(async ({ provider, method }) => {
+        const all = await this.runtime.getAvailable(provider);
+        return method === 'local' ? all : this.accountModels.usable(provider, method, all);
+      }),
+    );
+    return ofEach.flat().map((model) => ({
+      id: `${model.provider}/${model.id}`,
+      name: model.name,
+      provider: model.provider,
+      providerName: this.providerName(model.provider),
+    }));
   }
 
   defaultModel(models: readonly AgentModelDto[]): string | undefined {
+    const provider = models[0]?.provider;
     const preferred = models.find(
-      (model) => model.id === `${model.provider}/${DEFAULT_MODELS[model.provider]}`,
+      (model) => model.id === `${provider}/${DEFAULT_MODELS[provider!]}`,
     );
     return (preferred ?? models[0])?.id;
   }
 
-  async signInWithKey(way: AgentSignInWay, key: string): Promise<void> {
+  async signInWithKey(way: AgentSignInWay, key: string, plan?: string): Promise<void> {
     if (way.provider === COMMAND_CODE) {
       const models = await readModels(
         commandCodeList(this.options),
@@ -335,9 +359,10 @@ class PiEngine implements AgentEngine {
       this.runtime.registerNativeProvider(commandCodeProvider(models));
     }
     await this.runtime.login(way.provider, 'api_key', {
-      prompt: () => Promise.resolve(key.trim()),
+      prompt: ({ type }) => Promise.resolve(type === 'select' ? (plan ?? '') : key.trim()),
       notify: () => undefined,
     });
+    this.accountModels.forget(way.provider);
   }
 
   async signIn(way: AgentSignInWay, dialogue: SignInDialogue): Promise<void> {
@@ -358,10 +383,12 @@ class PiEngine implements AgentEngine {
       },
       { agentName: 'PalimTeX', getDeviceId: this.options.deviceId },
     );
+    this.accountModels.forget(way.provider);
   }
 
   async signOut(provider: string): Promise<void> {
     await this.runtime.logout(provider);
+    this.accountModels.forget(provider);
   }
 
   async open(options: Parameters<AgentEngine['open']>[0]): Promise<EngineSession> {
@@ -545,6 +572,8 @@ export function failure(message: string): EngineOutcome {
       // not JSON after all
     }
   }
+  const notInPlan = /'([^']+)' model is not supported .*ChatGPT account/.exec(message)?.[1];
+  if (notInPlan) problem = `Your ChatGPT plan does not include ${notInPlan}. Choose another model.`;
   const signInAgain =
     status === '401' ||
     status === '403' ||
