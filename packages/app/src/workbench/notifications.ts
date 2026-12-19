@@ -1,5 +1,5 @@
 /**
- * Notifications in the bottom-right corner: `showInformationMessage` and its kin (with their
+ * Notifications at the bottom of the middle: `showInformationMessage` and its kin (with their
  * buttons), and `withProgress` (a bar, its message, Cancel when the task allows it). Modal
  * messages are native dialogs from the main process, not these.
  */
@@ -7,12 +7,10 @@ import type {
   MessageParams,
   ProgressReportParams,
   ProgressStartParams,
-  Severity,
 } from '../shared/protocol.js';
-import { glyph, h } from './dom.js';
+import { h, icon, iconButton } from './dom.js';
 
 const AUTO_HIDE_MS = 10_000;
-const SEVERITY_GLYPH: Record<Severity, string> = { info: 'ⓘ', warning: '⚠', error: '⊗' };
 
 interface Progress {
   toast: HTMLDivElement;
@@ -25,13 +23,10 @@ interface Progress {
 export class Notifications {
   private readonly container: HTMLDivElement;
   private readonly progresses = new Map<string, Progress>();
-  private readonly statusItem: HTMLDivElement;
 
-  constructor(parent: HTMLElement, status: HTMLElement) {
+  constructor(parent: HTMLElement) {
     this.container = h('div', { class: 'notifications', role: 'log', 'aria-live': 'polite' });
     parent.append(this.container);
-    this.statusItem = h('div', { class: 'status-item status-progress hidden' });
-    status.append(this.statusItem);
   }
 
   /** A message; resolves with the index of the button pressed, or undefined when closed. */
@@ -48,7 +43,7 @@ export class Notifications {
       const buttons = params.items.map((item, index) =>
         h(
           'button',
-          { class: index === 0 ? 'button primary' : 'button', onclick: () => finish(index) },
+          { class: index === 0 ? 'button' : 'button quiet', onclick: () => finish(index) },
           item,
         ),
       );
@@ -58,18 +53,14 @@ export class Notifications {
         h(
           'div',
           { class: 'toast-main' },
-          h('span', { class: `toast-icon ${params.severity}` }, SEVERITY_GLYPH[params.severity]),
+          h('span', { class: `toast-icon ${params.severity}` }, icon(params.severity)),
           h(
             'div',
             { class: 'toast-text' },
             h('div', { class: 'toast-message' }, params.message),
             params.detail ? h('div', { class: 'toast-detail' }, params.detail) : null,
           ),
-          h(
-            'button',
-            { class: 'toast-close', title: 'Close', onclick: () => finish(undefined) },
-            glyph.close,
-          ),
+          iconButton('close', 'Close', () => finish(undefined), 'small'),
         ),
         buttons.length > 0 ? h('div', { class: 'toast-buttons' }, buttons) : null,
       );
@@ -110,7 +101,6 @@ export class Notifications {
     );
     this.container.append(toast);
     this.progresses.set(params.id, { toast, message, bar, done: 0, title: params.title });
-    this.updateStatus();
   }
 
   progressReport(params: ProgressReportParams): void {
@@ -124,9 +114,9 @@ export class Notifications {
     if (params.increment !== undefined) {
       progress.done = Math.min(100, progress.done + params.increment);
       progress.bar.classList.remove('indeterminate');
-      (progress.bar.firstElementChild as HTMLElement).style.width = `${progress.done}%`;
+      (progress.bar.firstElementChild as HTMLElement).style.transform =
+        `scaleX(${progress.done / 100})`;
     }
-    this.updateStatus();
   }
 
   progressEnd(id: string): void {
@@ -134,12 +124,5 @@ export class Notifications {
     if (!progress) return;
     this.progresses.delete(id);
     progress.toast.remove();
-    this.updateStatus();
-  }
-
-  private updateStatus(): void {
-    const latest = [...this.progresses.values()].pop();
-    this.statusItem.classList.toggle('hidden', !latest);
-    this.statusItem.textContent = latest ? `⟳ ${latest.message.textContent ?? ''}` : '';
   }
 }

@@ -88,9 +88,12 @@ function configPathOf(projectRoot: string): string {
 /**
  * Find every `.tex` file (in subfolders too) that starts its own document, and suggest
  * whether it is the main text, a supplement, or something to ignore (backups, notes,
- * `standalone` figures).
+ * `standalone` figures). `readText` reads the files (default: synchronously).
  */
-export function scanRootCandidates(projectRoot: string): RootCandidate[] {
+export function scanRootCandidates(
+  projectRoot: string,
+  readText: (absFile: string) => string = (absFile) => fs.readFileSync(absFile, 'utf8'),
+): RootCandidate[] {
   const absRoot = path.resolve(projectRoot);
   const found: Array<{ path: string; docClass: string }> = [];
   const visit = (relDir: string, depth: number) => {
@@ -109,8 +112,9 @@ export function scanRootCandidates(projectRoot: string): RootCandidate[] {
       } else if (entry.isFile() && entry.name.endsWith('.tex')) {
         let text: string;
         try {
-          text = fs.readFileSync(path.join(absRoot, rel), 'utf8');
-        } catch {
+          text = readText(path.join(absRoot, rel));
+        } catch (error) {
+          if (error instanceof FileNotReadYet) throw error;
           continue; // cloud placeholders and unreadable files are not candidates
         }
         const docClass = documentClassOf(text);

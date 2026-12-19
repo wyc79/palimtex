@@ -6,7 +6,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { HostMethods, type TerminalCreateParams } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
-import { h } from './dom.js';
+import { h, iconButton } from './dom.js';
 import type { SidePage } from './side-panel.js';
 
 interface TerminalView {
@@ -20,16 +20,16 @@ interface TerminalView {
 }
 
 const DARK: ITheme = {
-  background: '#181818',
-  foreground: '#cccccc',
-  cursor: '#cccccc',
-  selectionBackground: '#264f78',
+  background: '#0f0f10',
+  foreground: '#ededed',
+  cursor: '#ededed',
+  selectionBackground: '#33425a',
 };
 const LIGHT: ITheme = {
-  background: '#f8f8f8',
-  foreground: '#3b3b3b',
-  cursor: '#3b3b3b',
-  selectionBackground: '#add6ff',
+  background: '#fafafa',
+  foreground: '#171717',
+  cursor: '#171717',
+  selectionBackground: '#c9dcf7',
 };
 
 export class Terminals implements SidePage {
@@ -57,20 +57,8 @@ export class Terminals implements SidePage {
   toolbar(): HTMLElement[] {
     return [
       ...(this.views.size > 1 ? [this.select] : []),
-      h(
-        'button',
-        { class: 'action-button', title: 'New Terminal', onclick: () => this.newTerminal() },
-        '+',
-      ),
-      h(
-        'button',
-        {
-          class: 'action-button',
-          title: 'End the terminal and its process',
-          onclick: () => this.killTerminal(),
-        },
-        'Kill',
-      ),
+      iconButton('plus', 'New terminal', () => this.newTerminal(), 'small'),
+      iconButton('trash', 'End this terminal and its process', () => this.killTerminal(), 'small'),
     ];
   }
 
@@ -133,8 +121,9 @@ export class Terminals implements SidePage {
     this.views.get(id)?.term.write(data);
   }
 
-  has(id: string): boolean {
-    return this.views.has(id);
+  /** Terminals whose process still runs (an agent may be at work in one). */
+  running(): number {
+    return [...this.views.values()].filter((view) => !view.exited).length;
   }
 
   /** Show one terminal in the tab (the tab itself is shown by the right panel). */

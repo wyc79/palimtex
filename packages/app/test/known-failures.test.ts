@@ -1,8 +1,8 @@
 /**
  * Known failures reported in the desktop app (docs/known-failures.md), replayed headlessly:
- * the window's start layout, its shortcuts, what an empty window offers to open, and which
- * buttons show where. The title bar's buttons, the right panel's tabs and the start page's
- * clicks are checked in the real app (no DOM here).
+ * the window's start layout, its shortcuts, what an empty window offers to open, which buttons
+ * show where, and the one place in the middle. The header's buttons, the right panel's tabs
+ * and the left side's clicks are checked in the real app (no DOM here).
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -17,16 +17,24 @@ import {
   resolveKeybinding,
   type KeyPress,
 } from '../src/shared/keybindings.js';
+import { PAPER_VIEWS } from '../src/shared/paper-views.js';
 import { startState } from '../src/workbench/layout.js';
 import { SIDE_TABS, titleButtonClick, titleButtonPressed } from '../src/workbench/side-panel.js';
 import { threadsPlace } from '../src/workbench/threads-view.js';
 import {
-  editorTitleCommands,
+  headerCommands,
   reviewTitleCommands,
   SEND_COMMAND,
   SETTINGS_COMMAND,
   THREADS_COMMAND,
 } from '../src/workbench/title-actions.js';
+import {
+  paperViewOf,
+  savedView,
+  staysBehind,
+  viewsToClose,
+  waitingView,
+} from '../src/workbench/views.js';
 
 const REPO = fileURLToPath(new URL('../../../', import.meta.url));
 const manifest = JSON.parse(
@@ -169,7 +177,7 @@ describe('KF-D55 "Only keep one Send to Agent… the terminal fractures the spac
     expect(ids(reviewTitleCommands(contributions, 'palimtex.reviewSidebar', values({})))).toEqual(
       [],
     );
-    expect(ids(editorTitleCommands(contributions, inDocumentView, true))).toEqual([
+    expect(ids(headerCommands(contributions, inDocumentView))).toEqual([
       SEND_COMMAND,
       SETTINGS_COMMAND,
     ]);
@@ -190,19 +198,19 @@ describe('KF-D55 "Only keep one Send to Agent… the terminal fractures the spac
     );
   });
 
-  it('v1: no group shows the unnamed Split button; Settings shows once, in the rightmost group', () => {
+  it('v1: no unnamed Split button, nothing to split with; Send to Agent and Settings once, whatever is shown', () => {
     const inSource = values({ activeEditor: 'workbench.editors.files.textFileEditor' });
     const inPdfView = values({
       activeEditor: 'palimtex.pdfView',
       activeCustomEditorId: 'palimtex.pdfView',
     });
-    expect(ids(editorTitleCommands(contributions, inSource, true))).toEqual([SETTINGS_COMMAND]);
-    expect(ids(editorTitleCommands(contributions, inSource, false))).toEqual([]);
-    expect(ids(editorTitleCommands(contributions, inPdfView, false))).toEqual([SEND_COMMAND]);
-    const everyGroup = [inSource, inPdfView, inDocumentView].flatMap((lookup) =>
-      ids(editorTitleCommands(contributions, lookup, true)),
-    );
-    expect(everyGroup).not.toContain('workbench.action.splitEditor');
+    for (const shown of [inSource, inPdfView, inDocumentView, values({})]) {
+      expect(ids(headerCommands(contributions, shown))).toEqual([SEND_COMMAND, SETTINGS_COMMAND]);
+    }
+    for (const platform of ['darwin', 'win32'] as const) {
+      const commands = appKeybindings(platform).map((binding) => binding.command);
+      expect(commands).not.toContain('workbench.action.splitEditor');
+    }
   });
 
   it('v2: the right panel is in tabs: Review, Threads, Terminal, Output; nothing opens below the document', () => {
@@ -269,5 +277,119 @@ describe('KF-D55 "Only keep one Send to Agent… the terminal fractures the spac
       'palimtex.other',
     ]);
     expect(ids(reviewTitleCommands(withMore, 'another.view', values({})))).toEqual([]);
+  });
+});
+
+describe('KF-D56 "one at a time; don\'t see all files; one window per paper"', () => {
+  const uri = (file: string) => ({
+    scheme: 'file',
+    authority: '',
+    path: `/paper/${file}`,
+    query: '',
+    fragment: '',
+  });
+
+  it('original: Document, PDF and Source are one switch in one place, with ⌘1, ⌘2 and ⌘3', () => {
+    expect(PAPER_VIEWS.map((view) => view.label)).toEqual(['Document', 'PDF', 'Source']);
+    for (const [platform, modifier] of [
+      ['darwin', 'metaKey'],
+      ['win32', 'ctrlKey'],
+    ] as const) {
+      PAPER_VIEWS.forEach((view, index) => {
+        const key = String(index + 1);
+        const pressed = press(key, { [modifier]: true }, `Digit${key}`);
+        expect(
+          resolveKeybinding(appKeybindings(platform), pressed, () => undefined as never)?.command,
+        ).toBe(view.command);
+      });
+    }
+    // A new window has the paper on the left and Review on the right, and no other place.
+    expect(Object.keys(startState(null).visible)).toEqual(['sidebar', 'auxbar']);
+  });
+
+  it('v1: what would open beside the document in VS Code waits behind it', () => {
+    // Rendered by an agent, or opened "beside" without the focus: the person stays where they are.
+    expect(staysBehind('beside', true, true)).toBe(true);
+    expect(staysBehind(undefined, true, true)).toBe(true);
+    // Asked for by the person, or with nothing shown yet: it takes the place.
+    expect(staysBehind('beside', false, true)).toBe(false);
+    expect(staysBehind('active', true, true)).toBe(false);
+    expect(staysBehind('beside', true, false)).toBe(false);
+    // The switch's dot leads to it: the newest waiting there, not the file the person was in.
+    const source = (id: string, shownAt: number, unseen: boolean) => ({
+      id,
+      kind: 'text' as const,
+      uri: uri(`${id}.tex`),
+      shownAt,
+      unseen,
+    });
+    const views = [source('seen', 9, false), source('older', 2, true), source('newer', 3, true)];
+    expect(waitingView(views, 'source')?.id).toBe('newer');
+    expect(waitingView(views, 'document')).toBeUndefined();
+    expect(waitingView(views.slice(0, 1), 'source')).toBeUndefined();
+  });
+
+  it('v2: a window saved with tabs side by side opens on the document the person was in', () => {
+    const tabs = [
+      [
+        { uri: uri('main.tex'), viewType: 'palimtex.documentView' },
+        { uri: uri('sections/methods.tex'), viewType: 'default', active: true },
+      ],
+      [{ uri: uri('main.tex'), viewType: 'palimtex.documentView', active: true }],
+    ];
+    expect(savedView(tabs)).toEqual({ view: 'source', uri: uri('sections/methods.tex') });
+    expect(savedView({ view: 'pdf', uri: uri('main.tex') })).toEqual({
+      view: 'pdf',
+      uri: uri('main.tex'),
+    });
+    for (const unusable of [
+      null,
+      [],
+      [[]],
+      'x',
+      { view: 'map', uri: uri('main.tex') },
+      { view: 'pdf' },
+    ]) {
+      expect(savedView(unusable)).toBeUndefined();
+    }
+  });
+
+  it("v5: a PDF or Settings page is told from the paper's own views, which have no close button", () => {
+    expect(
+      paperViewOf({
+        kind: 'customEditor',
+        viewType: 'palimtex.documentView',
+        uri: uri('main.tex'),
+      }),
+    ).toBe('document');
+    expect(paperViewOf({ kind: 'webviewPanel', viewType: 'palimtex.pdfPanel' })).toBe('pdf');
+    expect(paperViewOf({ kind: 'text', uri: uri('sections/methods.tex') })).toBe('source');
+    expect(paperViewOf({ kind: 'text', uri: uri('references.bib') })).toBeUndefined();
+    expect(paperViewOf({ kind: 'webviewPanel', viewType: 'palimtex.settings' })).toBeUndefined();
+    expect(
+      paperViewOf({ kind: 'customEditor', viewType: 'palimtex.pdfView', uri: uri('other.pdf') }),
+    ).toBeUndefined();
+  });
+
+  it('v6: views kept behind are limited, and one with unsaved changes or not looked at yet is never closed', () => {
+    const view = (id: string, shownAt: number, more = {}) => ({
+      id,
+      kind: 'customEditor' as const,
+      dirty: false,
+      unseen: false,
+      shownAt,
+      ...more,
+    });
+    const views = [
+      view('oldest, unsaved', 1, { dirty: true }),
+      view('old', 2),
+      view('new PDF', 0, { unseen: true }),
+      view('panel', 1, { kind: 'webviewPanel' as const }),
+      view('older', 3),
+      view('shown', 4),
+    ];
+    expect(viewsToClose(views, views[5], 5).map((v) => v.id)).toEqual(['old']);
+    expect(viewsToClose(views, views[5], 1).map((v) => v.id)).toEqual(['old', 'older']);
+    expect(viewsToClose(views, views[5], 6)).toEqual([]);
   });
 });

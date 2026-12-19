@@ -20,7 +20,7 @@ Does not own the lists of comments, to-dos and suggestions (the review sidebar, 
 - `src/version-history.ts`: build history grouped by date (rebuilt versions, checkpoint PDFs and Redlines against an earlier version marked, which builds and checkpoints can be compared with), checkpoints and daily text versions by local day, and the one version banner; whether Make Original… is shown and can be clicked, and why not; `groupPdfBuildHistory`, `checkpointRows`, `textVersionRows`, `describePdfVersionStatus`, `describeMakeOriginal`
 - `src/build-failure.ts`: a failed build's banner (KF D17): the first LaTeX error with its file and line, the engine and how it was chosen, the PDF still shown with its local time, its buttons; `parseLatexError`, `firstLatexError`, `describeBuildFailure`, `localTimeLabel`
 - `src/change-marks.ts`: a suggestion's change mark on the Proposed PDF (KF D22): its card (REV id, what was inserted, replaced or deleted, the comments it answers) and hover preview; `describeChangeMark`, `changePreview`
-- `src/zoom.ts`: zoom limits and step, wheel, fit and scroll-target math; `clampZoom`, `stepZoom`, `wheelZoom`, `fitZoom`, `zoomScrollTarget`
+- `src/zoom.ts`: zoom limits and step, wheel, fit and scroll-target math; `clampZoom`, `stepZoom`, `wheelZoom`, `fitZoom`, `openZoom` (the view's width, for a host whose stylesheet sets `--ptx-pdf-open-zoom`: the desktop app), `zoomScrollTarget`
 - `src/scroll-anchor.ts`: reading position as page plus offset, kept across reloads and zoom (P4); `captureScrollAnchor`, `scrollTopForAnchor`
 - `src/drafts.ts`: the comment box's drafts (D21; the shared list and question come from webview-doc's comment-box): where one is (selected words, a box or a point), the same place selected again, and found again by its words in a new build; `pdfDraftAnchor`, `samePdfDraftAnchor`, `parsePdfDraftAnchor`, `relocatePdfDraftAnchor`. The browser entry keeps them in its state and on the host, shows each as a Draft pin, asks before throwing typed text away, and keeps undo, redo and copy in the box (D20)
 - `src/styles.css`: PDF View styles on VS Code theme variables
@@ -49,7 +49,7 @@ Browser behaviour: `npm run build && npm run test:webview -- pdf` (needs Chrome)
 ## Rules when changing here
 
 - Source runs in a browser: no Node APIs (fs, path, process) under src; tests may use them.
-- Talk to the host only through the message types in the protocol module, sent with `createHostTransport`.
+- Talk to the host only through the message types in the protocol module, sent with `createHostTransport`. Controls carry `data-action` names, which the desktop app's stylesheet (packages/app/src/webview/theme.css) uses; a renamed or new control is checked by packages/app/test/paper.test.ts.
 - Runtime imports from core only through `@palimtex/core/browser`; `@palimtex/core` is for `import type` only.
 - Rects are top-left PDF points; convert to screen pixels only with the selection helpers at the current scale, so boxes survive zoom.
 - Keep logic pure in the small modules so it can be unit-tested; the browser entry only wires DOM and messages.

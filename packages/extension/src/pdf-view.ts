@@ -2402,11 +2402,18 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     return entry;
   }
 
-  /** The latest recorded `mode` build of the project's (first) document whose PDF is there. */
-  private latestRecordedBuild(projectRoot: string, mode: PdfMode): PdfBuildRecord | undefined {
+  /**
+   * The latest recorded `mode` build of a document (default: the project's first) whose PDF is
+   * there.
+   */
+  private latestRecordedBuild(
+    projectRoot: string,
+    mode: PdfMode,
+    document?: string,
+  ): PdfBuildRecord | undefined {
     if (!hasProjectConfig(projectRoot)) return undefined;
     try {
-      const rootTex = readProjectConfig(projectRoot)?.rootTex;
+      const rootTex = document ?? readProjectConfig(projectRoot)?.rootTex;
       if (!rootTex) return undefined;
       return listPdfBuildSummaries(projectRoot, { buildType: mode, rootTex }).find(
         (row) => row.isLatestForStream && row.artifactAvailability === 'available',
@@ -2414,6 +2421,40 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * One document's PDF, at a place in its source when given: the PDF on screen when it is that
+   * document's, else its latest recorded Proposed PDF. False when it has none to show.
+   */
+  async showDocumentPdf(
+    projectRoot: string,
+    document: string,
+    relPath: string,
+    offset?: number,
+  ): Promise<boolean> {
+    let entry = this.projectPanels.get(projectRoot);
+    const onScreen =
+      entry?.pdfPath && fs.existsSync(entry.pdfPath) && this.entryDocument(entry) === document;
+    if (entry && onScreen) {
+      entry.panel.reveal(vscode.ViewColumn.Active, false);
+    } else {
+      const build = this.latestRecordedBuild(projectRoot, 'proposed', document);
+      if (!build) return false;
+      if (entry) {
+        entry.panel.reveal(vscode.ViewColumn.Active, false);
+        this.ensureResourceRoots(entry, projectFile(projectRoot, build.artifacts.pdfRelPath!));
+        entry.selection?.openLatest('proposed');
+        await this.displayArchivedBuild(entry, build);
+      } else {
+        entry = this.createProjectPanelOnBuild(projectRoot, build, {
+          viewColumn: vscode.ViewColumn.Active,
+          preserveFocus: false,
+        });
+      }
+    }
+    if (offset !== undefined) this.scrollToSource(entry, relPath, offset);
+    return true;
   }
 
   async showSourceOffsetInPdf(
@@ -2424,9 +2465,19 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     revisionId?: string,
   ): Promise<void> {
     const entry = await this.openOrCompileProjectPdf(projectRoot, 'proposed');
-    if (!entry || !entry.pdfPath || !fs.existsSync(entry.pdfPath)) {
-      return;
-    }
+    if (entry) this.scrollToSource(entry, relPath, offset, commentId, revisionId);
+  }
+
+  /** Scroll a panel's PDF to a place in the source (SyncTeX); nothing when it has none there. */
+  private scrollToSource(
+    entry: ManagedPdfPanel,
+    relPath: string,
+    offset: number,
+    commentId?: string,
+    revisionId?: string,
+  ): void {
+    if (!entry.pdfPath || !fs.existsSync(entry.pdfPath)) return;
+    const { projectRoot } = entry;
     const resolved = resolveSourceOffsetsToPdfBoxes({
       projectRoot,
       compileRoot: entry.compileRoot,

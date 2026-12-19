@@ -1,0 +1,290 @@
+/**
+ * The paper as the window's left side lists it: each document of the folder with its title, its
+ * contents in reading order, its figures, bibliography files and stored versions, and what waits
+ * for review in each section. Everything comes from core; project files
+ * are read without blocking the host (a cloud-synced file that does not download reads as empty).
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  AsyncProjectFileReader,
+  anchorSpan,
+  buildTexGraph,
+  createInitialState,
+  documentContents,
+  documentTitle,
+  findIncludeGraphics,
+  findProjectRoot,
+  hasProjectConfig,
+  isActiveRevision,
+  isActionableComment,
+  listCheckpoints,
+  listDailyTextVersions,
+  localDateKey,
+  parseBibtexEntries,
+  parseGraphicsPaths,
+  readCurrentState,
+  toPosix,
+  type ContentsEntry,
+  type ProjectedState,
+} from '@palimtex/core';
+import type {
+  PaperDocumentDto,
+  PaperDto,
+  PaperFigureDto,
+  PaperPlaceDto,
+  PaperVersionDto,
+  ProjectDocumentsDto,
+} from '../shared/protocol.js';
+
+/** As long as the extension's views wait for a file that does not download. */
+const FILE_STALL_MS = 5000;
+const GRAPHIC_EXTENSIONS = ['', '.pdf', '.png', '.jpg', '.jpeg', '.eps', '.svg'];
+/** Daily versions offered beside the checkpoints; older ones are behind "Earlier version…". */
+const DAYS_LISTED = 5;
+
+type ReadText = (absFile: string) => string;
+
+/** A folder's files read without blocking the host, kept until they change. */
+export function folderReader(folder: string): AsyncProjectFileReader {
+  return new AsyncProjectFileReader(folder, FILE_STALL_MS, { unavailable: 'empty' });
+}
+
+/** Lists the folder's papers, keeping what it read until a file changes. */
+export class PaperReader {
+  readonly files: AsyncProjectFileReader;
+
+  constructor(private readonly folder: string) {
+    this.files = folderReader(folder);
+  }
+
+  /** The paper, for the documents found in the folder (`projectDocuments` through `files`). */
+  async read(found: ProjectDocumentsDto): Promise<PaperDto> {
+    const documents: PaperDocumentDto[] = [];
+    let setUp = false;
+    const states = new Map<string, ProjectedState>();
+    for (const document of found.documents) {
+      const absRoot = path.join(this.folder, ...document.path.split('/'));
+      const projectRoot = this.projectRootOf(absRoot);
+      setUp ||= hasProjectConfig(projectRoot);
+      let state = states.get(projectRoot);
+      if (!state) {
+        state = stateOf(projectRoot);
+        states.set(projectRoot, state);
+      }
+      documents.push(await this.document(document, absRoot, projectRoot, state));
+    }
+    return { documents, texFiles: found.texFiles, setUp };
+  }
+
+  /** A document's PalimTeX project: the nearest folder set up for it inside the one opened. */
+  private projectRootOf(absRootTex: string): string {
+    return findProjectRoot(path.dirname(absRootTex), this.folder) ?? this.folder;
+  }
+
+  private async document(
+    { path: docPath, role }: ProjectDocumentsDto['documents'][number],
+    absRoot: string,
+    projectRoot: string,
+    state: ProjectedState,
+  ): Promise<PaperDocumentDto> {
+    const rootTex = toPosix(path.relative(projectRoot, absRoot));
+    const inFolder = (relPath: string) =>
+      toPosix(path.relative(this.folder, path.join(projectRoot, ...relPath.split('/'))));
+    const marks = reviewMarks(state);
+    const read = await this.files.runText((readText) => {
+      const graph = buildTexGraph(projectRoot, rootTex, readText);
+      const files = graph.files.map((file) => file.relPath);
+      return {
+        title: documentTitle(
+          files.map((relPath) => readText(path.join(projectRoot, ...relPath.split('/')))),
+        ),
+        contents: paperContents(documentContents(projectRoot, rootTex, readText), marks, inFolder),
+        files: files.map(inFolder),
+        figures: figuresOf(projectRoot, path.dirname(absRoot), files, readText, inFolder),
+        bibliographies: bibliographiesOf(projectRoot, graph.bibFiles, readText, inFolder),
+      };
+    });
+    const pdf = latestPdf(projectRoot, rootTex, state);
+    return {
+      path: docPath,
+      role,
+      ...read,
+      versions: versionsOf(projectRoot, rootTex),
+      ...(pdf ? { pdf: inFolder(pdf) } : {}),
+    };
+  }
+}
+
+function stateOf(projectRoot: string): ProjectedState {
+  try {
+    return readCurrentState(projectRoot);
+  } catch {
+    return createInitialState();
+  }
+}
+
+export interface ReviewMark {
+  kind: 'suggestion' | 'comment';
+  at: number;
+}
+
+/** Where something waits for a person, per project file: open comments, undecided suggestions. */
+function reviewMarks(state: ProjectedState): Map<string, ReviewMark[]> {
+  const marks = new Map<string, ReviewMark[]>();
+  const add = (relPath: string | undefined, kind: ReviewMark['kind'], at: number | undefined) => {
+    if (!relPath) return;
+    const list = marks.get(relPath) ?? [];
+    list.push({ kind, at: at ?? 0 });
+    marks.set(relPath, list);
+  };
+  for (const comment of state.comments.values()) {
+    if (!isActionableComment(comment)) continue;
+    const { relPath, from } = anchorSpan(comment.anchor);
+    add(relPath, 'comment', from);
+  }
+  for (const revision of state.revisions.values()) {
+    const op = revision.sourceOps[0];
+    if (isActiveRevision(revision) && op) add(op.relPath, 'suggestion', op.from);
+  }
+  return marks;
+}
+
+/** The contents as listed, each mark counted in the entry it falls in. */
+export function paperContents(
+  entries: readonly ContentsEntry[],
+  marks: ReadonlyMap<string, readonly ReviewMark[]>,
+  inFolder: (relPath: string) => string = (relPath) => relPath,
+): PaperPlaceDto[] {
+  const levels = entries.filter((entry) => entry.kind === 'heading').map((entry) => entry.level);
+  const outermost = Math.min(...levels);
+  const places = entries.map((entry): PaperPlaceDto => ({
+    kind: entry.kind,
+    title: entry.title,
+    level: entry.kind === 'front' ? 0 : Math.max(0, entry.level - outermost),
+    file: inFolder(entry.relPath),
+    from: entry.from,
+    to: entry.to,
+    suggestions: 0,
+    comments: 0,
+  }));
+  for (const [relPath, inFile] of marks) {
+    const stretches = entries.flatMap((entry, index) =>
+      entry.covers
+        .filter((cover) => cover.relPath === relPath)
+        .map((cover) => ({ from: cover.from, place: places[index]! })),
+    );
+    stretches.sort((a, b) => b.from - a.from);
+    for (const mark of inFile) {
+      const place = stretches.find((stretch) => stretch.from <= mark.at)?.place;
+      if (!place) continue;
+      if (mark.kind === 'suggestion') place.suggestions += 1;
+      else place.comments += 1;
+    }
+  }
+  return places;
+}
+
+/** The document's images in the order it shows them, each once, with the file where it is. */
+function figuresOf(
+  projectRoot: string,
+  compileRoot: string,
+  files: readonly string[],
+  readText: ReadText,
+  inFolder: (relPath: string) => string,
+): PaperFigureDto[] {
+  const texts = files.map((relPath) => ({
+    relPath,
+    text: readText(path.join(projectRoot, ...relPath.split('/'))),
+  }));
+  const folders = ['', ...texts.flatMap(({ text }) => parseGraphicsPaths(text))];
+  const figures = new Map<string, PaperFigureDto>();
+  for (const { relPath, text } of texts) {
+    for (const include of findIncludeGraphics(text)) {
+      if (figures.has(include.path)) continue;
+      const file = imageFile(compileRoot, folders, include.path);
+      const image = file ? toPosix(path.relative(projectRoot, file)) : undefined;
+      figures.set(include.path, {
+        name: path.posix.basename(image ?? include.path),
+        file: inFolder(relPath),
+        from: include.from,
+        to: include.to,
+        ...(image && !image.startsWith('..') ? { image: inFolder(image) } : {}),
+      });
+    }
+  }
+  return [...figures.values()];
+}
+
+function imageFile(
+  compileRoot: string,
+  folders: readonly string[],
+  target: string,
+): string | undefined {
+  for (const folder of folders) {
+    for (const extension of GRAPHIC_EXTENSIONS) {
+      const candidate = path.resolve(compileRoot, folder, `${target}${extension}`);
+      try {
+        if (fs.statSync(candidate).isFile()) return candidate;
+      } catch {
+        // Not this one.
+      }
+    }
+  }
+  return undefined;
+}
+
+function bibliographiesOf(
+  projectRoot: string,
+  bibFiles: readonly string[],
+  readText: ReadText,
+  inFolder: (relPath: string) => string,
+): PaperDocumentDto['bibliographies'] {
+  return bibFiles.flatMap((relPath) => {
+    const absFile = path.join(projectRoot, ...relPath.split('/'));
+    if (!fs.existsSync(absFile)) return [];
+    return [
+      { path: inFolder(relPath), entries: parseBibtexEntries(readText(absFile), relPath).length },
+    ];
+  });
+}
+
+/** The newest PDF built of the document that is still there. */
+function latestPdf(
+  projectRoot: string,
+  rootTex: string,
+  state: ProjectedState,
+): string | undefined {
+  return [...state.pdfBuilds.values()]
+    .filter((build) => (build.projectRootTex ?? build.rootTex) === rootTex)
+    .sort((a, b) => b.publishedAt.localeCompare(a.publishedAt))
+    .map((build) => build.artifacts.pdfRelPath)
+    .find((relPath) => relPath && fs.existsSync(path.join(projectRoot, ...relPath.split('/'))));
+}
+
+/** What the document can be compared with: its checkpoints, then its latest earlier days. */
+function versionsOf(projectRoot: string, rootTex: string): PaperVersionDto[] {
+  if (!hasProjectConfig(projectRoot)) return [];
+  try {
+    const today = localDateKey(new Date());
+    return [
+      ...listCheckpoints(projectRoot, { rootTex }).map((checkpoint): PaperVersionDto => ({
+        kind: 'checkpoint',
+        against: checkpoint.checkpointId,
+        name: checkpoint.name,
+        savedAt: checkpoint.createdAt,
+      })),
+      ...listDailyTextVersions(projectRoot, rootTex)
+        .filter((version) => version.date !== today)
+        .slice(0, DAYS_LISTED)
+        .map((version): PaperVersionDto => ({
+          kind: 'day',
+          against: version.date,
+          name: version.date,
+          savedAt: version.savedAt,
+        })),
+    ];
+  } catch {
+    return [];
+  }
+}

@@ -1,6 +1,6 @@
 ---
 name: app/src/workbench
-description: The desktop app window's page (no framework): layout, tabs and groups, Files, the right panel (Review, Threads, Terminal, Output in tabs), source editor, webview frames, quick input, notifications, shortcuts; look here for anything drawn in the app's window outside a webview.
+description: The desktop app window's page (no framework): one paper per window, its contents on the left, one view of it at a time in the middle (Document, PDF, Source), the right panel (Review, Threads, Terminal, Output in tabs), source editor, webview frames, quick input, notifications, shortcuts; look here for anything drawn in the app's window outside a webview.
 depends: CodeMirror 6 (state, view, collab, commands, search, language, legacy-modes stex, @lezer/highlight), xterm.js
 ---
 
@@ -10,27 +10,30 @@ Owns the page at palimtex-app://workbench/. The extension's webviews draw Docume
 
 ## What is where
 
-- `main.ts`: entry: connects to the host, builds every part, handles each `WorkbenchMethods` request and notification, focus context keys, the window title and edited dot, status bar, menus' commands, the command palette (recent first) and Go to File, webview right-click menus, open editors kept per folder, the test hook `window.__palimtexWorkbench`
+- `main.ts`: entry: connects to the host, builds every part, handles each `WorkbenchMethods` request and notification, focus context keys, the window title and edited dot, menus' commands, the command palette (recent first) and Go to File, right-click menus; going to a place in the view shown (`showPlace`, `showPaperView`, the extension's `palimtex.showPlace`), ⌘W (what is over the paper, else the window), the view kept per folder, the test hook `window.__palimtexWorkbench`
 - `bridge.ts`: `native` (the preload's `window.palimtex`) and `connectHost` (the host's port as an RPC endpoint)
-- `dom.ts`: `h` (element builder), `glyph` (inline icons)
+- `dom.ts`: `h` (element builder), `icon` and `iconButton` (line icons drawn here, 16 px, stroke 1.5; an icon button always has its name)
 - `commands.ts`: `ContextKeys` (values for `when`), `CommandService` (local commands first, else the host; `runHost`), `KeybindingService` (the app's bindings from ../shared/keybindings.ts and the extension's, `dispatch`)
-- `layout.ts`: `Layout`: title bar (Files on the left, the right panel's buttons in `titlebarRight`), Files sidebar, editor area, right panel, status bar; nothing below the document (KF D55); sashes; widths kept in localStorage, Files and the right panel shown at every start (`startState`, KF D54)
-- `editors.ts`: `EditorArea` with up to four `EditorGroup`s: tabs for webview panels and source text, dirty marks, asking before closing unsaved files, tab menus, split (no button), cycling, title buttons, a webview panel's tab given or taken without its frame (`adoptWebview`, `releaseWebview`), the active editor's context keys (`tabContext`)
-- `title-actions.ts`: which title actions show where (no DOM, tested): `editorTitleCommands` (Send to Agent, Settings in the rightmost group), `reviewTitleCommands` (less `SHOWN_ELSEWHERE`), `buttonLabel`
+- `layout.ts`: `Layout`: three columns, each with its own header that drags the window: the paper, the middle (`centerTitle`, `centerActions`), the right panel; no title bar, tab bar or status bar, nothing below the document (KF D55); sashes; widths kept in localStorage, both sides shown at every start (`startState`, KF D54)
+- `views.ts`: the rules of the one place in the middle (no DOM, tested, KF D56): which paper view something is (`paperViewOf`), what stays behind the one shown (`staysBehind`) and is opened by the switch (`waitingView`), which hidden views close (`viewsToClose`), where a window opens (`savedView`), `viewName`
+- `editors.ts`: `EditorArea`: every open view (webview panels, source text), one shown; the others stay loaded behind it; unsaved and not-yet-seen marks, asking before closing unsaved files, cycling, a webview panel taken or given without its frame (`adoptWebview`, `releaseWebview`); told to the host as one tab group
+- `view-header.ts`: `ViewHeader`: the Document, PDF and Source switch (a dot on a view that changed unseen), what is shown, × on anything that is not the paper's, Send to Agent and Settings
+- `paper-panel.ts`: `PaperPanel`: the left side: the paper's title and menu, Go to file, its documents, contents (a change bar where suggestions wait, a count of comments), figures, references, versions to compare with; `fileUri`, `firstPlace`
+- `labels.ts`: `baseName`, `dayLabel`, `count` (no DOM, tested)
+- `title-actions.ts`: which title actions show where (no DOM, tested): `headerCommands` (the middle's: Send to Agent, Settings, whatever is shown), `reviewTitleCommands` (less `SHOWN_ELSEWHERE`), `buttonLabel`
 - `webviews.ts`: `WebviewFrames`: one sandboxed iframe per webview, kept in a layer over its placeholder and never moved (moving reloads it); messages queued until loaded; find in a frame
 - `text-editor.ts`: `TextEditorView`: CodeMirror source editor as a collab client of the host's document, LaTeX and BibTeX highlighting following the system theme, selections and reveal; `uriKey`
-- `explorer.ts`: `Explorer`: the folder tree (lazy, keyboard, context menu with the extension's explorer/context items); `fileUri`
-- `side-panel.ts`: `SidePanel`: the right panel's tabs (`SIDE_TABS`), the shown tab's buttons, its hide button, the title bar's Review and Terminal buttons (`titleButtonClick`, `titleButtonPressed`)
+- `side-panel.ts`: `SidePanel`: the right panel's tabs (`SIDE_TABS`), the shown tab's buttons, its hide button, and the Review and Terminal buttons the middle's header has while it is hidden (`titleButtonClick`, `titleButtonPressed`)
 - `review-view.ts`: `ReviewView`: the Review tab, the Review & History webview view
 - `threads-view.ts`: `ThreadsView`: the Threads tab: Review Threads drawn in the right panel or moved to the center and back without reloading, where it was last put kept (`threadsPlace`)
 - `terminals.ts`: `Terminals`: the Terminal tab: xterm views of the host's terminals (opened lazily, fitted to the tab)
 - `output.ts`: `OutputView`: the Output tab: the output channels
 - `quick-input.ts`: `QuickInputWidget` for the host's quick picks and input boxes and the page's own; `filterItems`, `matchScore`, `stripIcons`
-- `notifications.ts`: `Notifications`: toasts with buttons, progress with cancel, status bar progress
+- `notifications.ts`: `Notifications`: toasts with buttons, progress with cancel
 - `find.ts`: `FindBar` for webviews (CodeMirror has its own search panel)
-- `welcome.ts`: `welcomePage` (open a folder, recent folders), `projectStart` (an empty editor area: the folder's documents, main first, one click each; Go to File, Open Another Folder, Settings)
+- `welcome.ts`: `papersHome` (a window without a folder: the papers opened before, Open paper), `paperStart` (a folder without a document)
 - `index.html`: the page and its CSP (scripts from itself, frames only from `palimtex-webview:`)
-- `workbench.css`: all styles, light and dark through CSS variables
+- `workbench.css`: all styles, light and dark through CSS variables; the colours are repeated in ../webview/theme.css for the extension's pages
 
 ## Depends on / used by
 
@@ -38,13 +41,14 @@ Imports ../shared only (no Node). Bundled to dist/workbench/workbench.js by ../.
 
 ## Build and test
 
-Pure helpers (`filterItems`, keybindings via ../shared) are tested in ../../test/shared.test.ts; which button shows where (`title-actions.ts`), the right panel's buttons and where Review Threads opens in ../../test/known-failures.test.ts; the page itself only by starting the app (see ../../AGENTS.md).
+Pure helpers (`filterItems`, keybindings via ../shared) are tested in ../../test/shared.test.ts; `labels.ts` and `viewName` in ../../test/paper.test.ts; which button shows where (`title-actions.ts`), the one place (`views.ts`), the right panel's buttons and where Review Threads opens in ../../test/known-failures.test.ts; the page itself only by starting the app (see ../../AGENTS.md).
 
 ## Rules when changing here
 
 - Never move a webview's iframe in the DOM; change its position with `WebviewFrames.place`.
 - New shortcuts go in ../shared/keybindings.ts's `APP_KEYBINDINGS`, never on a key the extension uses (⌘B is Document View's bold), with a `when` clause where a view owns the key.
 - Every part a person can hide has a button in sight to bring it back (KF D54).
-- Nothing opens below the document: anything beside it is a tab of the right panel (KF D55).
+- One view of the paper at a time, never side by side; nothing opens below it, and anything beside it is a tab of the right panel (KF D55, D56). The left side lists the paper, not the folder's files.
+- Spacing is in steps of 4 px, colours and radii (6, 8, 12) are the variables of `workbench.css`; one primary button in the window (Send to Agent).
 - A control shows in one place only; title actions the app shows elsewhere go in `SHOWN_ELSEWHERE`.
 - Use `h` and CSS variables; no UI framework.

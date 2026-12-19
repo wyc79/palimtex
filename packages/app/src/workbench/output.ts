@@ -27,7 +27,7 @@ export class OutputView implements SidePage {
       ...(this.channels.size > 1 ? [this.select] : []),
       h(
         'button',
-        { class: 'action-button', title: 'Clear Output', onclick: () => this.clear() },
+        { class: 'button quiet small', title: 'Clear the output', onclick: () => this.clear() },
         'Clear',
       ),
     ];

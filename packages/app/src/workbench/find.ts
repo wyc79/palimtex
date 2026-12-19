@@ -3,7 +3,7 @@
  * right of the editor area, searching that one page (VS Code's webview find widget). Source
  * editors use CodeMirror's own search panel instead.
  */
-import { glyph, h } from './dom.js';
+import { h, iconButton } from './dom.js';
 
 export interface FindTarget {
   find(text: string, backwards: boolean): Promise<boolean>;
@@ -30,29 +30,9 @@ export class FindBar {
       { class: 'find-bar hidden', role: 'search' },
       this.input,
       this.status,
-      h(
-        'button',
-        {
-          class: 'action-button icon',
-          title: 'Previous Match (⇧Enter)',
-          onclick: () => void this.next(true),
-        },
-        '↑',
-      ),
-      h(
-        'button',
-        {
-          class: 'action-button icon',
-          title: 'Next Match (Enter)',
-          onclick: () => void this.next(false),
-        },
-        '↓',
-      ),
-      h(
-        'button',
-        { class: 'action-button icon', title: 'Close (Escape)', onclick: () => this.close() },
-        glyph.close,
-      ),
+      iconButton('arrowUp', 'Previous match (⇧Enter)', () => void this.next(true), 'small'),
+      iconButton('arrowDown', 'Next match (Enter)', () => void this.next(false), 'small'),
+      iconButton('close', 'Close (Escape)', () => this.close(), 'small'),
     );
     parent.append(this.element);
     this.input.addEventListener('keydown', (event) => {

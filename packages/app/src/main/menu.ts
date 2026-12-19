@@ -5,13 +5,15 @@
  */
 import { Menu, shell, type BaseWindow, type MenuItemConstructorOptions } from 'electron';
 import { commandLabel, type Contributions } from '../shared/contributions.js';
+import type { RecentPaper } from '../shared/protocol.js';
+import { PAPER_VIEWS } from '../shared/paper-views.js';
 
 export interface MenuActions {
   runCommand(window: BaseWindow | undefined, command: string): void;
   openFolder(window: BaseWindow | undefined): void;
   openRecent(folder: string): void;
-  newWindow(): void;
-  recent(): string[];
+  openHome(): void;
+  recent(): RecentPaper[];
   repositoryUrl: string;
 }
 
@@ -109,9 +111,9 @@ export function buildApplicationMenu(
     {
       label: 'File',
       submenu: [
-        { label: 'New Window', accelerator: 'CmdOrCtrl+Shift+N', click: () => actions.newWindow() },
+        { label: 'Papers', accelerator: 'CmdOrCtrl+Shift+N', click: () => actions.openHome() },
         {
-          label: 'Open Folder…',
+          label: 'Open Paper…',
           accelerator: 'CmdOrCtrl+O',
           click: (_i, w) => actions.openFolder(w ?? undefined),
         },
@@ -119,13 +121,17 @@ export function buildApplicationMenu(
           label: 'Open Recent',
           submenu:
             recent.length > 0
-              ? recent.map((folder) => ({ label: folder, click: () => actions.openRecent(folder) }))
-              : [{ label: 'No Recent Folders', enabled: false }],
+              ? recent.map(({ folder, title }) => ({
+                  label: title ?? folder,
+                  toolTip: folder,
+                  click: () => actions.openRecent(folder),
+                }))
+              : [{ label: 'No Recent Papers', enabled: false }],
         },
         { type: 'separator' },
         { label: 'Save', accelerator: 'CmdOrCtrl+S', click: run('workbench.action.files.save') },
         {
-          label: 'Close Tab',
+          label: 'Close',
           accelerator: 'CmdOrCtrl+W',
           click: run('workbench.action.closeActiveEditor'),
         },
@@ -161,8 +167,14 @@ export function buildApplicationMenu(
           click: run('workbench.action.quickOpen'),
         },
         { type: 'separator' },
+        ...PAPER_VIEWS.map((view): MenuItemConstructorOptions => ({
+          label: view.label,
+          ...shown(view.key.replace('cmdorctrl', 'CmdOrCtrl')),
+          click: run(view.command),
+        })),
+        { type: 'separator' },
         {
-          label: 'Files',
+          label: 'Contents',
           ...shown('CmdOrCtrl+Shift+E'),
           click: run('workbench.action.toggleSidebarVisibility'),
         },
@@ -186,12 +198,6 @@ export function buildApplicationMenu(
           click: run('workbench.action.terminal.new'),
         },
         { type: 'separator' },
-        {
-          label: 'Split Editor',
-          ...shown('CmdOrCtrl+\\'),
-          click: run('workbench.action.splitEditor'),
-        },
-        { type: 'separator' },
         { role: 'resetZoom' },
         { role: 'zoomIn' },
         { role: 'zoomOut' },
@@ -203,7 +209,7 @@ export function buildApplicationMenu(
     {
       label: 'Review',
       submenu:
-        reviewItems.length > 0 ? reviewItems : [{ label: 'Open a folder first', enabled: false }],
+        reviewItems.length > 0 ? reviewItems : [{ label: 'Open a paper first', enabled: false }],
     },
     {
       role: 'window',

@@ -1,15 +1,30 @@
-/** What the app remembers between runs: recent folders and the last window size. */
+/** What the app remembers between runs: the papers opened before and the last window size. */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type { RecentPaper } from '../shared/protocol.js';
 
 export interface AppState {
-  recent: string[];
+  recent: RecentPaper[];
   bounds?: { x?: number; y?: number; width: number; height: number };
   /** Folders open when the app last quit, reopened at the next start. */
   openFolders: string[];
 }
 
 const MAX_RECENT = 12;
+
+/** A saved recent paper; an earlier version saved only its folder. */
+function recentPaper(saved: unknown): RecentPaper[] {
+  if (typeof saved === 'string') return [{ folder: saved }];
+  const { folder, title, openedAt } = (saved ?? {}) as Partial<RecentPaper>;
+  if (typeof folder !== 'string') return [];
+  return [
+    {
+      folder,
+      ...(typeof title === 'string' ? { title } : {}),
+      ...(typeof openedAt === 'string' ? { openedAt } : {}),
+    },
+  ];
+}
 
 export class AppStateStore {
   private state: AppState;
@@ -18,9 +33,7 @@ export class AppStateStore {
     try {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<AppState>;
       this.state = {
-        recent: Array.isArray(parsed.recent)
-          ? parsed.recent.filter((p) => typeof p === 'string')
-          : [],
+        recent: Array.isArray(parsed.recent) ? parsed.recent.flatMap(recentPaper) : [],
         bounds: parsed.bounds,
         openFolders: Array.isArray(parsed.openFolders) ? parsed.openFolders : [],
       };
@@ -29,8 +42,9 @@ export class AppStateStore {
     }
   }
 
-  get recent(): string[] {
-    return this.state.recent.filter((folder) => fs.existsSync(folder));
+  /** Newest first, without those whose folder is gone. */
+  get recent(): RecentPaper[] {
+    return this.state.recent.filter((paper) => fs.existsSync(paper.folder));
   }
 
   get bounds(): AppState['bounds'] {
@@ -41,12 +55,22 @@ export class AppStateStore {
     return this.state.openFolders.filter((folder) => fs.existsSync(folder));
   }
 
-  addRecent(folder: string): void {
-    this.state.recent = [folder, ...this.state.recent.filter((f) => f !== folder)].slice(
-      0,
-      MAX_RECENT,
-    );
+  addRecent(folder: string, openedAt = new Date()): void {
+    const known = this.state.recent.find((paper) => paper.folder === folder);
+    this.state.recent = [
+      { ...known, folder, openedAt: openedAt.toISOString() },
+      ...this.state.recent.filter((paper) => paper !== known),
+    ].slice(0, MAX_RECENT);
     this.save();
+  }
+
+  /** The paper's title, once its window has read it; false when it was known already. */
+  setTitle(folder: string, title: string): boolean {
+    const paper = this.state.recent.find((candidate) => candidate.folder === folder);
+    if (!paper || paper.title === title) return false;
+    paper.title = title;
+    this.save();
+    return true;
   }
 
   setBounds(bounds: AppState['bounds']): void {

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type PalimtexEvent,
+  buildManuscriptOutline,
   captureSession,
   checkUnsavedBuffers,
   initProject,
@@ -19,7 +20,6 @@ import {
 import { EditorBufferRegistry } from '../src/buffer-sync.js';
 import { buildOsDictationCommand } from '../src/dictation.js';
 import { EventLogTailer } from '../src/event-watcher.js';
-import { buildManuscriptOutline } from '../src/outline.js';
 import { DailyTextVersionScheduler } from '../src/text-versions.js';
 import { reconcileExternalTextChange, sourceOpsToLineColEdits } from '../src/workspace-bridge.js';
 

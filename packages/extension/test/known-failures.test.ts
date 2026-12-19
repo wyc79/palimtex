@@ -4637,3 +4637,33 @@ describe('KF-D47, D48 "If a PDF is not tracked in palimtex, then its versions ar
     expect(fs.existsSync(path.join(machine, 'pdfs'))).toBe(false);
   });
 });
+
+describe('KF-D56 "one at a time… one window per paper": a place in the paper, in its own document\'s PDF', () => {
+  it('v3: the PDF switch shows the PDF of the document the person is in, and keeps the one panel', async () => {
+    const dir = project();
+    const main = publish(dir, 'proposed');
+    const supplement = publish(dir, 'proposed', SUPP);
+    let built = 0;
+    const m = manager(dir, async () => {
+      built += 1;
+      return resultFor(dir, publish(dir, 'proposed'));
+    });
+    expect(await m.showDocumentPdf(dir, SUPP, SUPP, 0)).toBe(true);
+    const panel = vscodeState.panels.at(-1)!;
+    await panel.send({ type: 'pdf.ready' });
+    expect(panel.last('pdf.load').pdfUrl).toContain(supplement.artifacts.pdfRelPath);
+    // Back in the main document: its PDF, in the same panel.
+    expect(await m.showDocumentPdf(dir, MAIN, 'src/sections/findings.tex', 0)).toBe(true);
+    expect(panel.last('pdf.load').pdfUrl).toContain(main.artifacts.pdfRelPath);
+    expect(vscodeState.panels).toHaveLength(1);
+    expect(built).toBe(0);
+  });
+
+  it('v4: a document with no PDF yet says so (the app then renders it) and opens no panel', async () => {
+    const dir = project();
+    publish(dir, 'proposed');
+    const m = manager(dir, async () => resultFor(dir, publish(dir, 'proposed')));
+    expect(await m.showDocumentPdf(dir, SUPP, SUPP)).toBe(false);
+    expect(vscodeState.panels).toHaveLength(0);
+  });
+});

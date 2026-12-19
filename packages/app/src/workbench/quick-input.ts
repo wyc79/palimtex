@@ -5,7 +5,7 @@
  * unfiltered list, as the host expects.
  */
 import type { QuickInputState, QuickItemDto } from '../shared/protocol.js';
-import { h } from './dom.js';
+import { h, icon } from './dom.js';
 
 export interface QuickController {
   accept(value: string, selected: number[]): void;
@@ -178,11 +178,11 @@ export class QuickInputWidget {
       h(
         'button',
         {
-          class: 'action-button',
+          class: button.back ? 'icon-button small' : 'button quiet small',
           title: button.tooltip ?? (button.back ? 'Back' : ''),
           onclick: () => shown.controller.button?.(index),
         },
-        button.back ? '←' : (button.tooltip ?? '•'),
+        button.back ? icon('arrowLeft') : (button.tooltip ?? 'More'),
       ),
     );
     this.titleBar.replaceChildren(...buttons, h('span', {}, state.title ?? ''));

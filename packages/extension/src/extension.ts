@@ -11,6 +11,7 @@ import {
   type SourceOp,
   amendPendingRevision,
   buildLatexProjectIndex,
+  buildManuscriptOutline,
   completeRound,
   consolidateNestedPalimtex,
   createComment,
@@ -72,7 +73,6 @@ import {
   resolvePendingFigureImages,
   resolveDocumentTableInputs,
 } from './figure-bridge.js';
-import { buildManuscriptOutline } from './outline.js';
 import { PalimtexPdfViewManager } from './pdf-view.js';
 import { readerMessageFor } from './pdf-reader-mode.js';
 import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
@@ -1637,6 +1637,29 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!(await ensureInitialized(targetRoot))) return;
       await pdfManager.openOrCompileProjectPdf(targetRoot, 'proposed');
     }),
+    // A place in the paper, in the view asked for (the desktop app's contents list and its
+    // Document, PDF and Source switch; VS Code has no menu for it). The PDF is the one of the
+    // file's own document, built when it has none.
+    vscode.commands.registerCommand(
+      'palimtex.showPlace',
+      async (uri: vscode.Uri, view: 'document' | 'pdf' | 'source', from?: number, to?: number) => {
+        const root = resolveProjectRootForUri(uri);
+        const relPath = toPosix(path.relative(root, uri.fsPath));
+        if (view === 'source') {
+          await jumpToSourceOffset(root, relPath, from ?? 0, vscode.ViewColumn.Active);
+          return;
+        }
+        if (!(await ensureInitialized(root))) return;
+        if (view === 'document') {
+          await provider.revealInDocumentView(root, relPath, from, to);
+          return;
+        }
+        const document = rootTexForFile(root, uri.fsPath);
+        if (!document || !(await pdfManager.showDocumentPdf(root, document, relPath, from))) {
+          await vscode.commands.executeCommand('palimtex.renderPdf', uri);
+        }
+      },
+    ),
     // A document's current text against an earlier version: the document of `uri` (else of the
     // active file) and `against` (else chosen from a list).
     vscode.commands.registerCommand(

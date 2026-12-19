@@ -37,7 +37,7 @@ export class ReviewView implements SidePage {
       h(
         'button',
         {
-          class: 'action-button',
+          class: 'button quiet small',
           title: command.title,
           onclick: () => void this.commands.run(command.command),
         },

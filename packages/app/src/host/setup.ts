@@ -7,14 +7,18 @@
 import * as fs from 'node:fs';
 import Module from 'node:module';
 import * as path from 'node:path';
-import { PROJECT_SKIP_DIRS, isBackupLikeDir, scanRootCandidates } from '@palimtex/core';
+import {
+  PROJECT_SKIP_DIRS,
+  isBackupLikeDir,
+  scanRootCandidates,
+  type AsyncProjectFileReader,
+} from '@palimtex/core';
 import { readContributions, type Contributions } from '../shared/contributions.js';
 import {
   HostMethods,
   WorkbenchMethods,
   type DocAttachResult,
   type DocPushParams,
-  type FileEntryDto,
   type ProjectDocumentsDto,
   type GroupTarget,
   type HostInitParams,
@@ -25,6 +29,7 @@ import {
   type WebviewViewStateParams,
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
+import { PaperReader, folderReader } from './paper.js';
 import { CommandRegistry, decodeArg, encodeArg } from './vscode/commands.js';
 import { ConfigurationService } from './vscode/configuration.js';
 import { DocumentRegistry } from './vscode/documents.js';
@@ -142,12 +147,13 @@ export function disposeExtension(
   services.configuration.dispose();
 }
 
-/** Files and folders the explorer leaves out. */
+/** Files and folders Go to File leaves out. */
 const HIDDEN = new Set(['.git', '.DS_Store', 'node_modules', '.vscode-test', 'Thumbs.db']);
 
-/** Answer the workbench: open editors, run commands, list files, documents, webview events. */
+/** Answer the workbench: open editors, run commands, read the paper, documents, webview events. */
 export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices): void {
   const uri = (dto: UriDto) => uriFromDto(dto);
+  const papers = new Map<string, PaperReader>();
 
   workbench.handle(
     HostMethods.openEditor,
@@ -168,9 +174,13 @@ export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices
   workbench.handle(HostMethods.executeCommand, async (p: { id: string; args?: unknown[] }) =>
     encodeArg(await s.commands.execute(p.id, ...(p.args ?? []).map(decodeArg))),
   );
-  workbench.handle(HostMethods.listFiles, (p: { dir: string }) => listFiles(p.dir));
   workbench.handle(HostMethods.findFiles, (p: { root: string }) => findFiles(p.root));
-  workbench.handle(HostMethods.listDocuments, (p: { root: string }) => projectDocuments(p.root));
+  workbench.handle(HostMethods.readPaper, async (p: { root: string }) => {
+    const paper = papers.get(p.root) ?? new PaperReader(p.root);
+    papers.set(p.root, paper);
+    await paper.files.revalidate();
+    return paper.read(await projectDocuments(p.root, paper.files));
+  });
   workbench.handle(HostMethods.resolveView, (p: { viewId: string }) =>
     s.webviews.resolveView(p.viewId),
   );
@@ -222,7 +232,9 @@ export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices
   workbench.on(HostMethods.terminalNew, () => s.terminals.create({ name: 'Terminal' }).show());
 }
 
-async function listFiles(dir: string): Promise<FileEntryDto[]> {
+async function listFiles(
+  dir: string,
+): Promise<{ name: string; path: string; isDirectory: boolean }[]> {
   let entries: fs.Dirent[];
   try {
     entries = await fs.promises.readdir(dir, { withFileTypes: true });
@@ -261,24 +273,36 @@ async function findFiles(root: string, limit = 20_000): Promise<string[]> {
 }
 
 /**
- * What an empty window offers to open (KF D54): the folder's LaTeX documents as core finds
- * them (main and supplements first, then other documents; backups, submission copies and
- * standalone figures left out), and its other .tex files, outside PalimTeX's own folders.
+ * What a window offers to open (KF D54): the folder's LaTeX documents as core finds them (main
+ * and supplements first, then other documents; backups, submission copies and standalone
+ * figures left out), and its other .tex files, outside PalimTeX's own folders. The files are
+ * read without blocking the host.
  */
-export async function projectDocuments(root: string): Promise<ProjectDocumentsDto> {
+export async function projectDocuments(
+  root: string,
+  files: AsyncProjectFileReader = folderReader(root),
+): Promise<ProjectDocumentsDto> {
   const rank = { main: 0, supplement: 1, other: 2 } as const;
-  const documents = scanRootCandidates(root)
+  const tex = (await findFiles(root)).filter((file) => file.endsWith('.tex'));
+  await files.prefetch(tex.map((file) => path.join(root, file)));
+  const candidates = await files.runText((readText) => scanRootCandidates(root, readText));
+  const documents = candidates
     .filter((c) => c.suggestedRole !== 'ignore' || c.reason === 'other document')
     .map((c) => ({
       path: c.path,
       role: c.suggestedRole === 'ignore' ? ('other' as const) : c.suggestedRole,
       reason: c.reason,
     }))
-    .sort((a, b) => rank[a.role] - rank[b.role] || a.path.localeCompare(b.path));
+    .sort(
+      (a, b) =>
+        rank[a.role] - rank[b.role] ||
+        Number(b.reason === 'configured') - Number(a.reason === 'configured') ||
+        a.path.localeCompare(b.path),
+    );
   const isDocument = new Set(documents.map((d) => d.path));
-  const texFiles = (await findFiles(root))
+  const texFiles = tex
     .map((file) => file.split(path.sep).join('/'))
-    .filter((file) => file.endsWith('.tex') && !isDocument.has(file))
+    .filter((file) => !isDocument.has(file))
     .filter((file) => {
       const dirs = file.split('/').slice(0, -1);
       return !dirs.some((dir) => PROJECT_SKIP_DIRS.has(dir)) && !isBackupLikeDir(dirs.join('/'));
@@ -287,7 +311,7 @@ export async function projectDocuments(root: string): Promise<ProjectDocumentsDt
   return { documents, texFiles };
 }
 
-/** Tell the workbench which folders changed (the explorer lists them again). */
+/** Tell the workbench which folders changed (the paper is read again). */
 export function watchFolder(folder: string, workbench: RpcEndpoint): void {
   const changed = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -305,6 +329,6 @@ export function watchFolder(folder: string, workbench: RpcEndpoint): void {
     });
     watcher.on('error', () => undefined);
   } catch {
-    // Not watchable: the explorer refreshes when asked.
+    // Not watchable: the paper is read again when a file is saved here.
   }
 }

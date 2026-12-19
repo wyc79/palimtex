@@ -34,6 +34,12 @@ export const native = {
   openFolder: () => window.palimtex.invoke(IpcChannels.openFolder) as Promise<void>,
   openRecent: (folder: string) =>
     window.palimtex.invoke(IpcChannels.openRecent, folder) as Promise<void>,
+  openHome: () => window.palimtex.invoke(IpcChannels.openHome) as Promise<void>,
+  setPaperTitle: (title: string) =>
+    window.palimtex.invoke(IpcChannels.setPaperTitle, title) as Promise<void>,
+  /** A small picture of an image of the paper (a path in its folder), as a data URL. */
+  thumbnail: (relPath: string) =>
+    window.palimtex.invoke(IpcChannels.thumbnail, relPath) as Promise<string | undefined>,
   setDocumentEdited: (edited: boolean) =>
     window.palimtex.invoke(IpcChannels.setDocumentEdited, edited) as Promise<void>,
   messageBox: (params: MessageBoxParams) =>

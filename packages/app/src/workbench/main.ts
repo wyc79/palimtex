@@ -1,10 +1,11 @@
 /**
  * The workbench: the window's own page. It lays out the window, connects to this window's
  * extension host, and answers the host's requests (show this editor, this message, this quick
- * pick) with the pieces in this folder. Without a folder it shows the welcome page.
+ * pick) with the pieces in this folder. Without a folder it shows the papers opened before.
  */
 import { commandLabel, menuGroups, type Contributions } from '../shared/contributions.js';
 import { chordLabel, normalizeChord, type KeyPress } from '../shared/keybindings.js';
+import { PAPER_VIEWS, type PaperView } from '../shared/paper-views.js';
 import {
   HostMethods,
   WorkbenchMethods,
@@ -15,9 +16,9 @@ import {
   type MenuItemDto,
   type MessageParams,
   type OpenTextParams,
+  type PaperDto,
   type ProgressReportParams,
   type ProgressStartParams,
-  type ProjectDocumentsDto,
   type QuickInputState,
   type QuickItemDto,
   type RangeDto,
@@ -35,31 +36,33 @@ import { connectHost, native } from './bridge.js';
 import { CommandService, ContextKeys, KeybindingService } from './commands.js';
 import { h } from './dom.js';
 import { EditorArea } from './editors.js';
-import { Explorer, fileUri } from './explorer.js';
 import { FindBar } from './find.js';
+import { baseName } from './labels.js';
 import { Layout, type PartName } from './layout.js';
 import { Notifications } from './notifications.js';
 import { OutputView } from './output.js';
+import { fileUri, firstPlace, PaperPanel } from './paper-panel.js';
 import { QuickInputWidget, stripIcons, type QuickController } from './quick-input.js';
 import { ReviewView } from './review-view.js';
 import { SidePanel } from './side-panel.js';
 import { Terminals } from './terminals.js';
-import { ThreadsView, THREADS_VIEW_TYPE } from './threads-view.js';
+import { ThreadsView } from './threads-view.js';
 import { uriKey } from './text-editor.js';
-import { SETTINGS_COMMAND } from './title-actions.js';
-import { projectStart, welcomePage } from './welcome.js';
+import { ViewHeader } from './view-header.js';
+import { paperViewOf, waitingView, savedView, type LastView } from './views.js';
+import { papersHome, paperStart } from './welcome.js';
 import { WebviewFrames, type WebviewFrame } from './webviews.js';
 
 /** The workbench's own commands that the palette lists. */
 const APP_COMMANDS: [string, string][] = [
   ['workbench.action.files.save', 'File: Save'],
   ['workbench.action.files.saveAll', 'File: Save All'],
-  ['workbench.action.files.openFolder', 'File: Open Folder…'],
-  ['workbench.action.closeActiveEditor', 'View: Close Editor'],
-  ['workbench.action.closeAllEditors', 'View: Close All Editors'],
+  ['workbench.action.files.openFolder', 'File: Open Paper…'],
+  ['palimtex.app.openHome', 'File: Papers'],
+  ['workbench.action.closeActiveEditor', 'File: Close'],
   ['workbench.action.quickOpen', 'Go to File…'],
-  ['workbench.action.splitEditor', 'View: Split Editor'],
-  ['workbench.action.toggleSidebarVisibility', 'View: Show or Hide Files'],
+  ...PAPER_VIEWS.map((view): [string, string] => [view.command, `View: Show ${view.label}`]),
+  ['workbench.action.toggleSidebarVisibility', 'View: Show or Hide the Contents'],
   ['workbench.action.toggleAuxiliaryBar', 'View: Show or Hide the Right Panel'],
   ['workbench.action.output.toggleOutput', 'View: Show or Hide Output'],
   ['workbench.action.terminal.new', 'Terminal: New Terminal'],
@@ -87,14 +90,13 @@ async function start(): Promise<void> {
   const layout = new Layout(platform);
   document.body.append(layout.root);
   const folder = info.folder ? { name: baseName(info.folder), path: info.folder } : undefined;
-  const sep = platform === 'win32' ? '\\' : '/';
-  layout.title.textContent = folder?.name ?? 'PalimTeX';
-  document.title = folder?.name ?? 'PalimTeX';
+  document.title = folder?.name ?? 'Papers';
+  const shortcut = (chord: string) => chordLabel(normalizeChord(chord, platform), platform);
 
   const context = new ContextKeys();
   const commands = new CommandService();
   const keybindings = new KeybindingService(platform, context, commands);
-  const notifications = new Notifications(layout.overlay, layout.statusLeft);
+  const notifications = new Notifications(layout.overlay);
   commands.onError = (message) => notifications.error(message);
   const quick = new QuickInputWidget(layout.overlay);
   // Set once the host answers (a window without a folder has neither).
@@ -113,46 +115,29 @@ async function start(): Promise<void> {
         setFocus('sidebar');
         return;
       }
-      const tab = editors.tab(frame.id);
-      if (tab && tab.group.active !== tab) editors.activate(tab, false);
-      if (tab) editors.setActiveGroup(tab.group);
       setFocus('editor');
     },
   });
-  const groupsRoot = h('div', { class: 'editor-groups' });
-  const start = folder
-    ? projectStart(folder.name, platform, {
-        open: (relPath) =>
-          void commands.runHost(HostMethods.openEditor, {
-            uri: fileUri(joinPath(folder.path, relPath, platform)),
-          }),
+  const viewsRoot = h('div', { class: 'views' });
+  const startPage = folder
+    ? paperStart(folder.name, {
+        open: (relPath) => openFile(relPath),
         goToFile: () => void commands.run('workbench.action.quickOpen'),
         openFolder: () => void native.openFolder(),
-        settings: () => void commands.run(SETTINGS_COMMAND),
       })
     : undefined;
-  const emptyState = start?.element ?? welcomePage(info.recent, platform);
-  layout.editorArea.append(groupsRoot, emptyState);
-  /** The start page's documents, looked for again when files change while it shows. */
-  const loadDocuments = async () => {
-    if (!start || !folder || !host) return;
-    const found = await commands.runHost<ProjectDocumentsDto>(HostMethods.listDocuments, {
-      root: folder.path,
-    });
-    if (found) start.show(found);
-  };
+  const emptyState = startPage?.element ?? papersHome(info.recent, shortcut);
+  layout.editorArea.append(viewsRoot, emptyState);
   const findBar = new FindBar(layout.editorArea);
-  const editors = new EditorArea(groupsRoot, {
+  const editors = new EditorArea(viewsRoot, {
     frames,
     context,
-    commands,
     host: () => host,
-    contributions: () => contributions,
     confirmClose: async (label) => {
       const choice = await native.messageBox({
         severity: 'warning',
-        message: `Do you want to save the changes you made to ${label}?`,
-        detail: 'Your changes will be lost if you don’t save them.',
+        message: `Save the changes you made to ${label}?`,
+        detail: 'They are lost if you don’t save them.',
         buttons: ['Save', 'Don’t Save', 'Cancel'],
         cancelId: 2,
       });
@@ -160,18 +145,17 @@ async function start(): Promise<void> {
     },
     focusState: () => focus,
     changed: () => updateChrome(),
-    emptyChanged: (empty) => emptyState.classList.toggle('hidden', !empty),
-    toSidePanel: {
-      can: (tab) => tab.kind === 'webviewPanel' && tab.viewType === THREADS_VIEW_TYPE,
-      move: (tab) => {
-        threads.moveHere();
-        if (threads.owns(tab.id)) side.select('threads', true);
-      },
-    },
+  });
+  const header = new ViewHeader(layout.centerTitle, layout.centerActions, {
+    commands,
+    context,
+    contributions: () => contributions,
+    choose: (view) => void showPaperView(view),
+    close: () => void closeActive(),
+    shortcut,
   });
 
   // The right panel: Review, Threads, Terminal and Output in tabs (KF D55).
-  const shortcut = (chord: string) => chordLabel(normalizeChord(chord, platform), platform);
   const side = new SidePanel(
     layout.auxbar,
     {
@@ -185,7 +169,7 @@ async function start(): Promise<void> {
     toEditor: (params) => editors.adoptWebview(params),
     fromEditor: (id) => editors.releaseWebview(id),
     revealEditor: (id) => editors.reveal(id, undefined, false),
-    inEditor: (id) => editors.tab(id) !== undefined,
+    inEditor: (id) => editors.view(id) !== undefined,
   });
   const terminals = new Terminals(() => host);
   const output = new OutputView();
@@ -193,18 +177,39 @@ async function start(): Promise<void> {
   side.add('threads', threads);
   side.add('terminal', terminals);
   side.add('output', output);
-  threads.onChanged = () => side.refreshToolbar('threads');
   terminals.onChanged = () => side.refreshToolbar('terminal');
   output.onChanged = () => side.refreshToolbar('output');
-  layout.titlebarRight.append(
-    side.titleButton(
-      'terminal',
-      'Terminal',
-      `Show or hide the Terminal, where Send to Agent runs the agent (${shortcut('cmdorctrl+j')})`,
+  // Shown only while the panel is hidden: always a way back (KF D54).
+  layout.centerActions.append(
+    h(
+      'div',
+      { class: 'show-auxbar' },
+      side.titleButton('review', 'Review', 'Show comments, suggestions and history'),
+      side.titleButton(
+        'terminal',
+        'Terminal',
+        `Show the terminal, where Send to Agent runs the agent (${shortcut('cmdorctrl+j')})`,
+      ),
     ),
-    side.titleButton('review', 'Review', 'Show or hide Review & History'),
   );
-  let explorer: Explorer | undefined = undefined;
+
+  // The left side: the paper (its contents, figures, references and versions).
+  const panel = folder
+    ? new PaperPanel({
+        folder,
+        uriOf: (relPath) => fileUri(joinPath(folder.path, relPath, platform)),
+        showPlace: (relPath, from, to, view) => showPlace(relPath, from, to, view),
+        openFile: (relPath) => openFile(relPath),
+        compareWith: (document, against) =>
+          void commands.run('palimtex.redlineAgainst', { $uri: uriOf(document) }, against),
+        saveVersion: () => void commands.run('palimtex.addCheckpoint'),
+        revealInOs: (relPath) => void commands.run('revealFileInOS', { $uri: uriOf(relPath) }),
+        goToFile: () => void commands.run('workbench.action.quickOpen'),
+        paperMenu: (x, y) => void paperMenu(x, y),
+        shortcut,
+      })
+    : undefined;
+  if (panel) layout.sidebar.append(panel.element);
 
   if (!folder) {
     layout.root.classList.add('no-folder');
@@ -248,27 +253,157 @@ async function start(): Promise<void> {
 
   let lastEdited = false;
   function updateChrome(): void {
-    const tab = editors.activeTab;
-    const label = tab ? `${tab.dirty ? '● ' : ''}${tab.label}` : '';
-    const title = [label, folder?.name ?? 'PalimTeX'].filter(Boolean).join(' — ');
-    document.title = title;
-    layout.title.textContent = title;
-    const edited = editors.dirtyUris().length > 0;
-    if (edited !== lastEdited) {
-      lastEdited = edited;
-      void native.setDocumentEdited(edited);
+    const view = editors.active;
+    const tex = paperViewOf(view);
+    if (tex && tex !== 'pdf' && view?.uri) place = view.uri;
+    const unseen = editors
+      .all()
+      .filter((open) => open.unseen)
+      .flatMap((open) => paperViewOf(open) ?? []);
+    header.update(view, unseen, folder !== undefined && (place !== undefined || Boolean(view)));
+    emptyState.classList.toggle('hidden', view !== undefined);
+    document.title = [view?.label, paper?.documents[0]?.title ?? folder?.name ?? 'Papers']
+      .filter(Boolean)
+      .join(' — ');
+    const dirty = editors.dirtyUris();
+    if (dirty.length > 0 !== lastEdited) {
+      lastEdited = dirty.length > 0;
+      void native.setDocumentEdited(lastEdited);
     }
-    const cursor = tab?.text?.cursor();
-    const language = tab?.kind === 'text' ? (tab.text?.languageId ?? '') : '';
-    layout.statusRight.replaceChildren(
-      ...(cursor
-        ? [h('div', { class: 'status-item' }, `Ln ${cursor.line}, Col ${cursor.column}`)]
-        : []),
-      ...(language ? [h('div', { class: 'status-item' }, languageName(language))] : []),
+    panel?.setUnsaved(dirty.flatMap((uri) => relPathOf(uri) ?? []));
+    // The PDF is of the .tex file last gone to; Settings or another page is of no place.
+    const shownUri = view?.uri ?? (paperViewOf(view) === 'pdf' ? place : undefined);
+    if (shownUri) panel?.setActive(relPathOf(shownUri), view?.text?.cursor());
+    else panel?.markPlace(false);
+    saveView();
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // The paper, one view at a time
+
+  /** The paper as the left side lists it. */
+  let paper: PaperDto | undefined;
+  /** The .tex file the person is in: what Document and Source show. */
+  let place: UriDto | undefined;
+
+  const uriOf = (relPath: string): UriDto =>
+    fileUri(joinPath(folder?.path ?? '', relPath, platform));
+  /** A file's path in the paper's folder, with `/`; undefined for a file outside it. */
+  function relPathOf(uri: UriDto): string | undefined {
+    const root = folder && `${fileUri(folder.path).path.replace(/\/+$/, '')}/`;
+    return root && uri.scheme === 'file' && uri.path.startsWith(root)
+      ? uri.path.slice(root.length)
+      : undefined;
+  }
+
+  let reading: Promise<void> | undefined;
+  let readAgain = false;
+  /** Read the paper; asked again while it is being read, it is read once more after. */
+  function readPaper(): Promise<void> {
+    if (!folder || !host) return Promise.resolve();
+    if (reading) {
+      readAgain = true;
+      return reading;
+    }
+    reading = (async () => {
+      do {
+        readAgain = false;
+        const read = await commands.runHost<PaperDto>(HostMethods.readPaper, { root: folder.path });
+        if (!read) break;
+        paper = read;
+        panel?.show(read);
+        startPage?.show(read);
+        const title = read.documents[0]?.title;
+        if (title) void native.setPaperTitle(title);
+        updateChrome();
+      } while (readAgain);
+    })().finally(() => {
+      reading = undefined;
+    });
+    return reading;
+  }
+
+  /** Show a place of the paper in a view: the one given, else the one the person is in. */
+  function showPlace(relPath: string, from?: number, to?: number, view?: PaperView): void {
+    const target = view ?? paperViewOf(editors.active) ?? lastView?.view ?? 'document';
+    const uri = uriOf(relPath);
+    place = uri;
+    // Only a file was asked for and it is open: its view keeps its place.
+    const open = from === undefined && target !== 'pdf' && editors.paperView(target, uri);
+    if (open) editors.activate(open, true);
+    else void commands.run('palimtex.showPlace', { $uri: uri }, target, from, to);
+  }
+
+  /** The switch: what waits there (its dot), else the same file as Document or Source, or the PDF. */
+  function showPaperView(view: PaperView): void {
+    const waiting = waitingView(editors.all(), view);
+    if (waiting) {
+      editors.activate(waiting, true);
+      return;
+    }
+    const uri = place ?? (paper?.documents[0] && uriOf(firstPlace(paper.documents[0]).file));
+    const relPath = uri && relPathOf(uri);
+    if (relPath) showPlace(relPath, undefined, undefined, view);
+  }
+
+  /** Open a file of the folder: a .tex file in the view the person is in, else its own. */
+  function openFile(relPath: string): void {
+    const source = paperViewOf(editors.active) === 'source' && /\.tex$/i.test(relPath);
+    void commands.runHost(HostMethods.openEditor, {
+      uri: uriOf(relPath),
+      ...(source ? { viewType: 'default' } : {}),
+    });
+  }
+
+  /** ⌘W: anything opened over the paper closes; on the paper itself, the window does. */
+  async function closeActive(): Promise<void> {
+    const view = editors.active;
+    if (view && !paperViewOf(view)) {
+      await editors.close(view);
+      return;
+    }
+    if (terminals.running() > 0) {
+      const choice = await native.messageBox({
+        severity: 'warning',
+        message: 'Close this paper and end its terminal?',
+        detail: 'An agent working in the terminal stops.',
+        buttons: ['Close', 'Cancel'],
+        cancelId: 1,
+      });
+      if (choice !== 0) return;
+    }
+    window.close();
+  }
+
+  /** The paper's name opens this: other papers, each in its own window. */
+  async function paperMenu(x: number, y: number): Promise<void> {
+    if (!folder) return;
+    const { recent } = await native.appInfo();
+    const others = recent.filter((other) => other.folder !== folder.path).slice(0, 8);
+    const chosen = await native.popupMenu(
+      [
+        ...others.map((other, index) => ({
+          id: String(index),
+          label: other.title ?? baseName(other.folder),
+        })),
+        ...(others.length > 0 ? [{ type: 'separator' as const }] : []),
+        { id: 'open', label: 'Open Paper…' },
+        { id: 'home', label: 'Papers' },
+        { type: 'separator' },
+        {
+          id: 'reveal',
+          label: platform === 'win32' ? 'Show in File Explorer' : 'Show in Finder',
+        },
+      ],
+      x,
+      y,
     );
-    const path = tab?.uri?.scheme === 'file' ? fsPathOf(tab.uri, platform) : undefined;
-    explorer?.setActive(path);
-    saveEditors();
+    const other = chosen === undefined ? undefined : others[Number(chosen)];
+    if (other) await native.openRecent(other.folder);
+    else if (chosen === 'open') await native.openFolder();
+    else if (chosen === 'home') await native.openHome();
+    else if (chosen === 'reveal')
+      await commands.run('revealFileInOS', { $uri: fileUri(folder.path) });
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -429,7 +564,7 @@ async function start(): Promise<void> {
       items,
       (index) => {
         const relative = files[index];
-        if (relative) void explorer?.open(`${folder.path}${sep}${relative}`, {});
+        if (relative) openFile(relative.split('\\').join('/'));
       },
       { matchOnDescription: true },
     );
@@ -439,13 +574,13 @@ async function start(): Promise<void> {
   // Find
 
   function find(): void {
-    const tab = editors.activeTab;
-    if (!tab) return;
-    if (tab.text) {
-      tab.text.find();
+    const view = editors.active;
+    if (!view) return;
+    if (view.text) {
+      view.text.find();
       return;
     }
-    const id = tab.id;
+    const { id } = view;
     findBar.open({
       find: (text, backwards) => frames.find(id, text, backwards),
       stop: () => frames.stopFind(id),
@@ -461,19 +596,13 @@ async function start(): Promise<void> {
     'workbench.action.files.save': () => editors.save(),
     'workbench.action.files.saveAll': () => editors.saveAll(),
     'workbench.action.files.openFolder': () => native.openFolder(),
-    'workbench.action.closeActiveEditor': async () => {
-      const tab = editors.activeTab;
-      if (tab) await editors.close(tab);
-      else window.close();
-    },
-    'workbench.action.closeAllEditors': () => editors.closeAll(),
+    'palimtex.app.openHome': () => native.openHome(),
+    'workbench.action.closeActiveEditor': () => closeActive(),
+    ...Object.fromEntries(PAPER_VIEWS.map((view) => [view.command, () => showPaperView(view.id)])),
     'workbench.action.showCommands': () => showCommandPalette(),
     'workbench.action.quickOpen': () => showQuickOpen(),
-    'workbench.action.splitEditor': () => editors.split(),
     'workbench.action.toggleSidebarVisibility': toggle('sidebar'),
     'workbench.action.toggleAuxiliaryBar': toggle('auxbar'),
-    'workbench.action.focusFirstEditorGroup': () => editors.focusGroup(0),
-    'workbench.action.focusSecondEditorGroup': () => editors.focusGroup(1),
     'workbench.action.nextEditor': () => editors.cycle(1),
     'workbench.action.previousEditor': () => editors.cycle(-1),
     'workbench.action.terminal.new': () => {
@@ -484,7 +613,7 @@ async function start(): Promise<void> {
     'workbench.action.reloadWindow': () => location.reload(),
     'workbench.view.explorer': () => {
       layout.setVisible('sidebar', true);
-      layout.sidebar.querySelector<HTMLElement>('.tree')?.focus();
+      panel?.focus();
     },
     'workbench.view.extension.palimtex': () => showView(review.id ?? '', false),
     'palimtex.app.showView': (viewId, preserveFocus) =>
@@ -513,47 +642,39 @@ async function start(): Promise<void> {
   }
 
   // ---------------------------------------------------------------------------------------------
-  // Restoring the editors a folder had open
+  // The view a paper was last in
 
-  const editorsKey = folder ? `palimtex.editors:${folder.path}` : undefined;
+  const viewKey = folder ? `palimtex.editors:${folder.path}` : undefined;
+  let lastView: LastView | undefined;
   let restoring = true;
-  function saveEditors(): void {
-    if (!editorsKey || restoring) return;
-    const saved = editors.groups.map((group) =>
-      group.tabs
-        .filter((tab) => tab.uri && tab.kind !== 'webviewPanel')
-        .map((tab) => ({
-          uri: tab.uri!,
-          viewType: tab.kind === 'text' ? 'default' : tab.viewType,
-          active: group.active === tab,
-        })),
-    );
+  function saveView(): void {
+    const view = paperViewOf(editors.active);
+    if (!viewKey || restoring || !view || !place) return;
+    if (lastView?.view === view && uriKey(lastView.uri) === uriKey(place)) return;
+    lastView = { view, uri: place };
     try {
-      localStorage.setItem(editorsKey, JSON.stringify(saved));
+      localStorage.setItem(viewKey, JSON.stringify(lastView));
     } catch {
       // not kept
     }
   }
 
-  async function restoreEditors(): Promise<void> {
-    if (!editorsKey) return;
-    let saved: { uri: UriDto; viewType?: string; active?: boolean }[][] = [];
+  /** Open on what the paper was last in, else on its first text once it is set up (KF D54). */
+  async function openFirstView(read: Promise<void>): Promise<void> {
     try {
-      saved = JSON.parse(localStorage.getItem(editorsKey) ?? '[]') as typeof saved;
+      lastView = savedView(JSON.parse(localStorage.getItem(viewKey!) ?? 'null'));
     } catch {
-      saved = [];
+      lastView = undefined;
     }
-    for (const [index, group] of saved.entries()) {
-      const ordered = [...group.filter((tab) => !tab.active), ...group.filter((tab) => tab.active)];
-      for (const tab of ordered) {
-        await commands.runHost(HostMethods.openEditor, {
-          uri: tab.uri,
-          viewType: tab.viewType,
-          group: index as GroupTarget,
-          preserveFocus: true,
-        });
-      }
+    const last = lastView && relPathOf(lastView.uri);
+    if (last) {
+      showPlace(last, undefined, undefined, lastView!.view);
+      return;
     }
+    await read;
+    const document = paper?.documents[0];
+    if (document && paper?.setUp && !editors.active)
+      showPlace(firstPlace(document).file, undefined, undefined, 'document');
   }
 
   if (!folder) {
@@ -568,8 +689,6 @@ async function start(): Promise<void> {
   host = await connectHost();
   commands.host = host;
   frames.host = host;
-  explorer = new Explorer(folder, host, commands, context, () => contributions);
-  layout.sidebar.append(explorer.element);
   registerHostHandlers(host);
   native.onHostExited(({ code }) => {
     void notifications
@@ -626,16 +745,15 @@ async function start(): Promise<void> {
     });
     rpc.on(WorkbenchMethods.editorSelect, (p: { editorId: string; selections: SelectionDto[] }) => {
       const selection = p.selections[0];
-      const tab = editors.tab(p.editorId);
-      if (selection && tab?.text) tab.text.select(selection);
+      if (selection) editors.view(p.editorId)?.text?.select(selection);
     });
     rpc.on(WorkbenchMethods.editorReveal, (p: { editorId: string; range: RangeDto }) =>
-      editors.tab(p.editorId)?.text?.reveal(p.range),
+      editors.view(p.editorId)?.text?.reveal(p.range),
     );
     rpc.on(WorkbenchMethods.docUpdates, (p: DocUpdatesParams) => {
       const key = uriKey(p.uri);
-      for (const tab of editors.allTabs()) {
-        if (tab.text && uriKey(tab.text.uri) === key) tab.text.receive(p);
+      for (const { text } of editors.all()) {
+        if (text && uriKey(text.uri) === key) text.receive(p);
       }
     });
     rpc.on(WorkbenchMethods.docDirty, (p: { uri: UriDto; dirty: boolean }) =>
@@ -680,8 +798,8 @@ async function start(): Promise<void> {
     );
     rpc.on(WorkbenchMethods.filesChanged, (p: { dirs: string[] }) => {
       fileList = undefined;
-      void explorer?.refresh(p.dirs);
-      if (!emptyState.classList.contains('hidden')) void loadDocuments();
+      panel?.forgetPictures(p.dirs);
+      void readPaper();
     });
     rpc.on(WorkbenchMethods.hostLog, (p: { level: string; message: string }) => {
       if (p.level === 'error') notifications.error(p.message);
@@ -690,7 +808,6 @@ async function start(): Promise<void> {
   }
 
   const ready = await host.request<HostReadyParams>(HostMethods.ready);
-  void loadDocuments();
   contributions = ready.contributions;
   commands.hostCommands = new Set(ready.commands);
   keybindings.addContributions(ready.contributions);
@@ -699,9 +816,10 @@ async function start(): Promise<void> {
   for (const name of ['sidebar', 'auxbar'] as const)
     context.set(`${name}Visible`, layout.isVisible(name));
   side.visibilityChanged();
-  await restoreEditors();
+  const read = readPaper();
   restoring = false;
   editors.report();
+  await openFirstView(read);
 }
 
 /** A file of the folder from its relative path (always written with `/`). */
@@ -710,33 +828,8 @@ function joinPath(folder: string, relPath: string, platform: NodeJS.Platform): s
   return `${folder.replace(/[\\/]+$/, '')}${sep}${relPath.split('/').join(sep)}`;
 }
 
-function baseName(folder: string): string {
-  const parts = folder.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? folder;
-}
-
 function menuTitle(title: string): string {
   return stripIcons(title.replace(/^PalimTeX:\s*/, ''));
-}
-
-function languageName(id: string): string {
-  const names: Record<string, string> = {
-    latex: 'LaTeX',
-    bibtex: 'BibTeX',
-    markdown: 'Markdown',
-    json: 'JSON',
-  };
-  return names[id] ?? (id === 'plaintext' ? 'Plain Text' : id);
-}
-
-/** A file URI's path as the platform writes it. */
-function fsPathOf(uri: UriDto, platform: NodeJS.Platform): string {
-  const path = uri.path;
-  if (platform === 'win32') {
-    const drive = /^\/[a-zA-Z]:/.test(path) ? path.slice(1) : path;
-    return drive.replace(/\//g, '\\');
-  }
-  return path;
 }
 
 function readRecent(): string[] {

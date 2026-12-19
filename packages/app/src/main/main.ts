@@ -1,5 +1,5 @@
 /**
- * The app's main process: one instance, a window per project folder (or a welcome window),
+ * The app's main process: one instance, a window per paper (its folder) or the Papers window,
  * the application menu, the URL schemes, and the IPC the workbench page uses. The login shell's
  * PATH is read once at start, so builds and agents find their programs as in a terminal.
  */
@@ -11,6 +11,7 @@ import {
   app,
   dialog,
   ipcMain,
+  nativeImage,
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
   type WebContents,
@@ -25,7 +26,12 @@ import {
 } from '../shared/protocol.js';
 import { AppStateStore } from './app-state.js';
 import { buildApplicationMenu } from './menu.js';
-import { WebviewContentRegistry, handleSchemes, registerSchemes } from './protocols.js';
+import {
+  WebviewContentRegistry,
+  handleSchemes,
+  isInsideRoot,
+  registerSchemes,
+} from './protocols.js';
 import { ProjectWindow } from './window.js';
 
 const REPOSITORY_URL = 'https://github.com/wyc79/palimtex';
@@ -127,7 +133,33 @@ function openFolders(): string[] {
     .filter((folder): folder is string => folder !== undefined);
 }
 
-/** Open a folder: in this window when it shows the welcome page, else in its own window. */
+/** Papers, the window without a paper: the one open, or a new one. */
+function openHome(): void {
+  const home = [...windows].find((win) => !win.folder);
+  if (home) home.window.focus();
+  else openWindow(undefined);
+}
+
+/** Twice the size a figure's thumbnail is drawn at, for Retina screens. */
+const THUMBNAIL_SIZE = { width: 96, height: 72 };
+
+/** A small picture of an image inside a window's folder; undefined when there is none. */
+async function thumbnail(
+  win: ProjectWindow | undefined,
+  relPath: string,
+): Promise<string | undefined> {
+  if (!win?.folder) return undefined;
+  const file = path.resolve(win.folder, relPath);
+  if (!isInsideRoot(win.folder, file, process.platform)) return undefined;
+  try {
+    const image = await nativeImage.createThumbnailFromPath(file, THUMBNAIL_SIZE);
+    return image.isEmpty() ? undefined : image.toDataURL();
+  } catch {
+    return undefined; // no preview for this kind of file
+  }
+}
+
+/** Open a paper: its own window, instead of Papers when it was chosen there. */
 function openFolderFrom(from: ProjectWindow | undefined, folder: string): void {
   const opened = openWindow(folder);
   if (from && !from.folder && opened !== from) from.window.close();
@@ -155,7 +187,7 @@ function rebuildMenu(): void {
     openFolder: (window) =>
       void pickFolder(window ? [...windows].find((w) => w.window === window) : undefined),
     openRecent: (folder) => openFolderFrom(undefined, folder),
-    newWindow: () => openWindow(undefined),
+    openHome,
     recent: () => store.recent,
     repositoryUrl: REPOSITORY_URL,
   });
@@ -215,6 +247,14 @@ function registerIpc(): void {
   ipcMain.handle(IpcChannels.openFolder, (event) => pickFolder(sender(event)));
   ipcMain.handle(IpcChannels.openRecent, (event, folder: string) =>
     openFolderFrom(sender(event), folder),
+  );
+  ipcMain.handle(IpcChannels.openHome, () => openHome());
+  ipcMain.handle(IpcChannels.setPaperTitle, (event, title: string) => {
+    const folder = sender(event)?.folder;
+    if (folder && store.setTitle(folder, title)) rebuildMenu();
+  });
+  ipcMain.handle(IpcChannels.thumbnail, (event, relPath: string) =>
+    thumbnail(sender(event), relPath),
   );
   ipcMain.handle(IpcChannels.setDocumentEdited, (event, edited: boolean) =>
     sender(event)?.window.setDocumentEdited(edited),

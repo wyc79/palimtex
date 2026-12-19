@@ -253,6 +253,7 @@ function createRawBlockNodeView(
     const srcBtn = document.createElement('button');
     srcBtn.type = 'button';
     srcBtn.textContent = 'Source';
+    srcBtn.dataset.action = 'edit-source';
     srcBtn.addEventListener('click', () => onJumpToSource(sourceFrom));
     dom.append(label, srcBtn);
     return { dom, stopEvent: () => true };
@@ -274,6 +275,7 @@ function createRawBlockNodeView(
       const jumpBtn = document.createElement('button');
       jumpBtn.type = 'button';
       jumpBtn.textContent = 'Edit in Source';
+      jumpBtn.dataset.action = 'edit-source';
       jumpBtn.addEventListener('click', () => onJumpToSource(sourceFrom));
       dom.append(openBtn, jumpBtn);
       return { dom, stopEvent: () => true };
@@ -294,6 +296,7 @@ function createRawBlockNodeView(
     const jumpBtn = document.createElement('button');
     jumpBtn.type = 'button';
     jumpBtn.textContent = 'Edit in Source';
+    jumpBtn.dataset.action = 'edit-source';
     jumpBtn.addEventListener('click', () => onJumpToSource(sourceFrom));
 
     const pre = document.createElement('pre');
@@ -378,6 +381,7 @@ function createRawBlockNodeView(
   const jumpBtn = document.createElement('button');
   jumpBtn.type = 'button';
   jumpBtn.textContent = 'Edit in Source';
+  jumpBtn.dataset.action = 'edit-source';
   jumpBtn.addEventListener('click', () => {
     onJumpToSource(sourceFrom);
   });
@@ -796,6 +800,7 @@ function createFigureCardNodeView(
   const jumpBtn = document.createElement('button');
   jumpBtn.type = 'button';
   jumpBtn.textContent = 'Edit in Source';
+  jumpBtn.dataset.action = 'edit-source';
   jumpBtn.addEventListener('click', () => {
     onJumpToSource(Math.max(0, Number(node.attrs.sourceFrom ?? 0)));
   });
@@ -960,11 +965,14 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   const toolbar = document.createElement('div');
   toolbar.className = 'palimtex-toolbar';
+  // `data-action` names each control for a host that styles the page (the desktop app's theme).
 
   const fileSelect = document.createElement('select');
+  fileSelect.dataset.action = 'file';
   fileSelect.title = 'Manuscript file';
 
   const modeSelect = document.createElement('select');
+  modeSelect.dataset.action = 'mode';
   modeSelect.title = 'Editing mode';
   for (const m of ['suggesting', 'editing', 'reviewing'] as const) {
     const opt = document.createElement('option');
@@ -975,38 +983,45 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   const viewModeBtn = document.createElement('button');
   viewModeBtn.type = 'button';
+  viewModeBtn.dataset.action = 'view';
   viewModeBtn.textContent = 'View: Redline';
 
   const boldBtn = document.createElement('button');
   boldBtn.type = 'button';
+  boldBtn.dataset.action = 'bold';
   boldBtn.textContent = 'B';
   boldBtn.style.fontWeight = '700';
   boldBtn.title = 'Bold (Cmd+B / Ctrl+B)';
 
   const italicBtn = document.createElement('button');
   italicBtn.type = 'button';
+  italicBtn.dataset.action = 'italic';
   italicBtn.textContent = 'I';
   italicBtn.style.fontStyle = 'italic';
   italicBtn.title = 'Italic (Cmd+I / Ctrl+I)';
 
   const underlineBtn = document.createElement('button');
   underlineBtn.type = 'button';
+  underlineBtn.dataset.action = 'underline';
   underlineBtn.textContent = 'U';
   underlineBtn.style.textDecoration = 'underline';
   underlineBtn.title = 'Underline (Cmd+U / Ctrl+U)';
 
   const undoBtn = document.createElement('button');
   undoBtn.type = 'button';
+  undoBtn.dataset.action = 'undo';
   undoBtn.textContent = 'Undo';
   undoBtn.title = 'Undo (Cmd+Z / Ctrl+Z)';
 
   const redoBtn = document.createElement('button');
   redoBtn.type = 'button';
+  redoBtn.dataset.action = 'redo';
   redoBtn.textContent = 'Redo';
   redoBtn.title = 'Redo (Cmd+Shift+Z / Ctrl+Y)';
 
   const figBtn = document.createElement('button');
   figBtn.type = 'button';
+  figBtn.dataset.action = 'figure';
   figBtn.textContent = '+ Figure';
 
   const draftBadge = document.createElement('span');
@@ -1018,6 +1033,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   const renderPdfBtn = document.createElement('button');
   renderPdfBtn.type = 'button';
+  renderPdfBtn.dataset.action = 'render';
   renderPdfBtn.className = 'palimtex-btn-primary';
   renderPdfBtn.textContent = 'Render PDF';
   renderPdfBtn.title =
@@ -1025,16 +1041,19 @@ export function mountDocumentWebview(container: HTMLElement): void {
 
   const showPdfBtn = document.createElement('button');
   showPdfBtn.type = 'button';
+  showPdfBtn.dataset.action = 'show-in-pdf';
   showPdfBtn.textContent = 'Show in PDF';
   showPdfBtn.title = 'Locate the current cursor/selection in PalimTeX PDF View via SyncTeX';
 
   const outputDirBtn = document.createElement('button');
   outputDirBtn.type = 'button';
+  outputDirBtn.dataset.action = 'folder';
   outputDirBtn.textContent = 'Folder...';
   outputDirBtn.title = 'Rendered PDF output folder (default: rendered_pdfs). Click to change.';
 
   const rawBtn = document.createElement('button');
   rawBtn.type = 'button';
+  rawBtn.dataset.action = 'raw';
   rawBtn.textContent = 'Open Raw .tex';
 
   toolbar.append(

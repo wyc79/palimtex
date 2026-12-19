@@ -69,6 +69,8 @@ interface OpenEditor {
   commentId: string;
   pdfNote: boolean;
 }
+/** A card button's `data-action`, for a host that styles the page: "Send to Agent (2)" is `send-to-agent`. */
+const actionName = (label: string) => (label.toLowerCase().match(/[a-z]+/g) ?? []).join('-');
 const editorKey = (e: Pick<OpenEditor, 'mode' | 'card'>) => `${e.mode}:${e.card}`;
 const sameBox = (a: SidebarDraftBox, b: SidebarDraftBox) =>
   editorKey(a as OpenEditor) === editorKey(b as OpenEditor);
@@ -161,20 +163,24 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   const actionBar = document.createElement('div');
   actionBar.className = 'ptx-sb-actions';
   const pdfBtn = document.createElement('button');
+  pdfBtn.dataset.action = 'pdf-view';
   pdfBtn.textContent = 'PDF View';
   pdfBtn.addEventListener('click', () => vscode?.postMessage({ type: 'pdf.open' }));
 
   const importPdfBtn = document.createElement('button');
+  importPdfBtn.dataset.action = 'import-pdf';
   importPdfBtn.textContent = 'Import PDF';
   importPdfBtn.addEventListener('click', () =>
     vscode?.postMessage({ type: 'pdf.importAnnotations' }),
   );
 
   const verifyBtn = document.createElement('button');
+  verifyBtn.dataset.action = 'verify';
   verifyBtn.textContent = 'Verify';
   verifyBtn.addEventListener('click', () => vscode?.postMessage({ type: 'verify.run' }));
 
   const refreshBtn = document.createElement('button');
+  refreshBtn.dataset.action = 'refresh';
   refreshBtn.textContent = '↻';
   refreshBtn.title = 'Refresh sidebar state';
   refreshBtn.addEventListener('click', () =>
@@ -270,6 +276,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     });
     const make = document.createElement('button');
     make.textContent = 'Make To-do';
+    make.dataset.action = 'make-todo';
     if (c.suggestedTodoType) {
       make.className = 'primary';
       const label = snapshot?.todoTypes.find((t) => t.id === c.suggestedTodoType)?.label;
@@ -660,6 +667,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const addButton = (label: string, onClick: () => void) => {
       const btn = document.createElement('button');
       btn.textContent = label;
+      btn.dataset.action = actionName(label);
       btn.addEventListener('click', onClick);
       actions.appendChild(btn);
       return btn;
@@ -929,11 +937,13 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const acc = document.createElement('button');
     acc.className = 'primary';
     acc.textContent = group.length > 1 ? `Accept group (${group.length})` : 'Accept';
+    acc.dataset.action = 'accept';
     acc.addEventListener('click', () => {
       post({ type: 'revision.accept', revisionIds: group });
     });
     const rej = document.createElement('button');
     rej.textContent = group.length > 1 ? `Reject group (${group.length})` : 'Reject';
+    rej.dataset.action = 'reject';
     rej.addEventListener('click', () => {
       for (const revisionId of group) post({ type: 'revision.reject', revisionId });
     });
@@ -942,6 +952,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (rev.editableText !== undefined) {
       const editB = document.createElement('button');
       editB.textContent = editing ? 'Close Edit' : 'Edit';
+      editB.dataset.action = 'edit';
       editB.addEventListener('click', () => {
         if (amendBox?.revisionId === rev.revisionId) {
           closeAmend();
@@ -955,6 +966,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (rev.relPath) {
       const docB = document.createElement('button');
       docB.textContent = 'Doc';
+      docB.dataset.action = 'doc';
       docB.addEventListener('click', () => {
         post({
           type: 'reveal.doc',
@@ -966,11 +978,13 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       });
       const srcB = document.createElement('button');
       srcB.textContent = 'Source';
+      srcB.dataset.action = 'source';
       srcB.addEventListener('click', () => {
         post({ type: 'jump.source', relPath: rev.relPath!, offset: rev.from });
       });
       const pdfB = document.createElement('button');
       pdfB.textContent = 'PDF';
+      pdfB.dataset.action = 'pdf';
       pdfB.addEventListener('click', () => {
         post({
           type: 'reveal.pdf',
@@ -1045,9 +1059,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       actions.className = 'ptx-sb-actions';
       const docB = document.createElement('button');
       docB.textContent = 'Doc';
+      docB.dataset.action = 'doc';
       docB.addEventListener('click', showInDoc);
       const pdfB = document.createElement('button');
       pdfB.textContent = 'PDF';
+      pdfB.dataset.action = 'pdf';
       pdfB.addEventListener('click', () =>
         post({
           type: 'reveal.pdf',
@@ -1708,6 +1724,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           const acceptBatchBtn = document.createElement('button');
           acceptBatchBtn.className = 'primary';
           acceptBatchBtn.textContent = 'Accept Batch';
+          acceptBatchBtn.dataset.action = 'accept-batch';
           acceptBatchBtn.addEventListener('click', () => {
             post({ type: 'batch.accept', batchId: batch.batchId });
           });
@@ -1753,6 +1770,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           acts.className = 'ptx-sb-actions';
           const srcB = document.createElement('button');
           srcB.textContent = f.relPath;
+          srcB.dataset.action = 'open-file';
           srcB.addEventListener('click', () => {
             vscode?.postMessage({ type: 'jump.source', relPath: f.relPath!, offset: 0 });
           });

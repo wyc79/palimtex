@@ -10,25 +10,27 @@ Owns the main process, the preload, the extension host's start-up and the messag
 
 ## What is where
 
-- `main/main.ts`: the main process: single instance, folders from argv or the last session, one `ProjectWindow` per folder, the welcome window, the login shell's PATH, IPC handlers (webview pages checked against the window's id prefix, popup menus, message boxes), `PALIMTEX_APP_DATA_DIR` for test runs, log at `<userData>/logs/main.log`
+- `main/main.ts`: the main process: single instance, folders from argv or the last session, one `ProjectWindow` per paper (its folder), the Papers window, figure thumbnails for the left side (only files inside the window's folder), the login shell's PATH, IPC handlers (webview pages checked against the window's id prefix, popup menus, message boxes), `PALIMTEX_APP_DATA_DIR` for test runs, log at `<userData>/logs/main.log`
 - `main/window.ts`: `ProjectWindow`: the sandboxed window, its extension host (`utilityProcess` with a `MessageChannelMain` port to the page), the host's native requests (dialogs, clipboard, links, reveal), asking before closing with unsaved files (`will-prevent-unload`)
-- `main/menu.ts`: `buildApplicationMenu`: PalimTeX, File, Edit, View, Review (the extension's main commands and Add To-do), Window, Help; only the menu-owned shortcuts are registered accelerators
+- `main/menu.ts`: `buildApplicationMenu`: PalimTeX, File (Papers, Open Paper…), Edit, View (Document, PDF, Source), Review (the extension's main commands and Add To-do), Window, Help; only the menu-owned shortcuts are registered accelerators
 - `main/protocols.ts`: palimtex-app://workbench/ (never cached) and `palimtex-webview://<id>/` (`registerSchemes`, `handleSchemes`): a webview's page with the bootstrap and theme put before its CSP (`injectIntoHead`) and its files only inside its roots (`isInsideRoot`); `WebviewContentRegistry`, `mimeType`
-- `main/app-state.ts`: `AppStateStore`: recent folders, open folders, window bounds
+- `main/app-state.ts`: `AppStateStore`: the papers opened before (folder, title, when), open folders, window bounds
 - `preload.ts`: `window.palimtex`: the allowed invoke channels and events, and the host's port handed to the page
 - `host/main.ts`: the host entry (a utility process): transports, activation of the extension's dist/extension.cjs when the page is ready, its `HostReadyParams`
-- `host/setup.ts`: what the host builds apart from its connections, shared with the tests: `setUpHost` (services and the `vscode` module), `provideVscodeModule` (`require('vscode')`), `createExtensionContext`, `disposeExtension`, `registerWorkbenchHandlers` (open editors, commands, files, documents, webview and terminal events), `projectDocuments` (the start page's list: core's `scanRootCandidates`, then other .tex files), `watchFolder`
+- `host/setup.ts`: what the host builds apart from its connections, shared with the tests: `setUpHost` (services and the `vscode` module), `provideVscodeModule` (`require('vscode')`), `createExtensionContext`, `disposeExtension`, `registerWorkbenchHandlers` (open editors, commands, files, documents, webview and terminal events), `projectDocuments` (the folder's documents: core's `scanRootCandidates`, then other .tex files), `watchFolder`
+- `host/paper.ts`: `PaperReader`: the paper as the left side lists it: each document's title, contents with what waits for review (`paperContents`), figures, bibliographies, versions and latest PDF, all from core, read without blocking (`folderReader`)
 - `shared/protocol.ts`: every message between host, workbench and main: DTOs and the method names (`HostMethods`, `WorkbenchMethods`, `MainMethods`, `IpcChannels`)
 - `shared/rpc.ts`: `RpcEndpoint` (request, notify, handle, on, close) over any ordered transport; `memoryTransportPair` for tests
 - `shared/contributions.ts`: `readContributions` (commands, menus, submenus, keybindings, setting defaults, custom editors, views), `commandLabel`, `menuGroups`
 - `shared/when.ts`: VS Code `when` clauses: parse and evaluate (`whenHolds`)
-- `shared/keybindings.ts`: chords per platform (`normalizeChord`, `chordOf` by key position, `platformKeybindings`, `resolveKeybinding`: last match wins), `chordLabel`, `chordAccelerator`; the app's own shortcuts (`APP_KEYBINDINGS`, `appKeybindings`: Files is ⇧⌘E, ⌘B is left to Document View)
+- `shared/keybindings.ts`: chords per platform (`normalizeChord`, `chordOf` by key position, `platformKeybindings`, `resolveKeybinding`: last match wins), `chordLabel`, `chordAccelerator`; the app's own shortcuts (`APP_KEYBINDINGS`, `appKeybindings`: Contents is ⇧⌘E, ⌘B is left to Document View)
+- `shared/paper-views.ts`: `PAPER_VIEWS`: Document, PDF and Source with their names, keys (⌘1, ⌘2, ⌘3) and commands, for the switch, the menu and the shortcuts
 - `shared/webview-urls.ts`: webview origins, page URL, `webviewResourceUri` (`asWebviewUri`), `parseWebviewUrl`; no Node imports (the page bundles it)
 - `platform/index.ts`: `PlatformServices`, `platformFor`, `currentPlatform`, `appDataFolder`, `withPathEntries`
 - `platform/posix.ts`: macOS and Linux: the login shell's environment (`parseEnvOutput`), shell, TeX and CLI folders, Mac title bar
 - `platform/win32.ts`: Windows: PowerShell, MiKTeX and TeX Live folders, title bar overlay
 - `webview/bootstrap.ts`: first script of every webview page: `acquireVsCodeApi`, host messages as `message` events, unhandled shortcuts and right-clicks and focus to the workbench, find in this page only (`window.find`), theme classes
-- `webview/theme.css`: the `--vscode-*` variables the webviews use, light and dark, VS Code's default webview styles, and the app's changes to the extension's pages (the Review page's Send to Agent… and Threads buttons hidden, KF D55)
+- `webview/theme.css`: the app's look of the extension's pages, put before each page's own styles: the `--vscode-*` variables in the window's colours, light and dark, VS Code's default webview styles, then each page restyled by its `data-action`, `data-group` and `data-info` names (controls shown elsewhere in the window are hidden, KF D55, D56); VS Code's look of the pages does not change
 
 ## Depends on / used by
 

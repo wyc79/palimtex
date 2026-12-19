@@ -36,13 +36,12 @@ export class ThreadsView implements SidePage {
   readonly body: HTMLDivElement;
   private readonly pane: HTMLDivElement;
   private readonly note: HTMLDivElement;
+  private readonly actions: HTMLDivElement;
   /** The page's id, wherever it is shown; undefined while there is none. */
   private pageId: string | undefined;
   private here = false;
   private shown = false;
   private opening = false;
-  /** The toolbar changed (moved in or out). */
-  onChanged: (() => void) | undefined;
 
   constructor(
     private readonly frames: WebviewFrames,
@@ -51,7 +50,20 @@ export class ThreadsView implements SidePage {
   ) {
     this.pane = h('div', { class: 'side-body webview-pane', dataset: { part: 'auxbar' } });
     this.note = h('div', { class: 'side-note hidden' });
-    this.body = h('div', { class: 'side-stack' }, this.pane, this.note);
+    this.actions = h(
+      'div',
+      { class: 'side-actions hidden' },
+      h(
+        'button',
+        {
+          class: 'button quiet small',
+          title: 'Show Review Threads over the document instead (it opens there from now on)',
+          onclick: () => this.moveToEditor(),
+        },
+        'Open in center',
+      ),
+    );
+    this.body = h('div', { class: 'side-stack' }, this.actions, this.pane, this.note);
   }
 
   where(): ThreadsPlace {
@@ -94,19 +106,9 @@ export class ThreadsView implements SidePage {
     return this.here && this.pageId === id;
   }
 
+  /** Its button is a row of its own: beside the four tabs there is no room for words. */
   toolbar(): HTMLElement[] {
-    if (!this.here) return [];
-    return [
-      h(
-        'button',
-        {
-          class: 'action-button',
-          title: 'Show Review Threads over the document instead (it opens there from now on)',
-          onclick: () => this.moveToEditor(),
-        },
-        'Open in Center',
-      ),
-    ];
+    return [];
   }
 
   setShown(shown: boolean, focus: boolean): void {
@@ -162,6 +164,7 @@ export class ThreadsView implements SidePage {
 
   private render(): void {
     const id = this.pageId;
+    this.actions.classList.toggle('hidden', !this.here);
     if (id && this.here) {
       this.frames.place(id, this.pane, this.shown);
       this.commands.host?.notify(HostMethods.webviewViewState, {
@@ -174,7 +177,6 @@ export class ThreadsView implements SidePage {
     this.pane.classList.toggle('hidden', !this.here);
     this.note.classList.toggle('hidden', this.here);
     if (!this.here) this.note.replaceChildren(...this.noteContent());
-    this.onChanged?.();
   }
 
   private noteContent(): HTMLElement[] {
@@ -185,8 +187,8 @@ export class ThreadsView implements SidePage {
         h(
           'div',
           { class: 'side-note-actions' },
-          h('button', { class: 'button primary', onclick: () => this.moveHere() }, 'Show It Here'),
-          h('button', { class: 'button', onclick: () => this.deps.revealEditor(id) }, 'Go to It'),
+          h('button', { class: 'button primary', onclick: () => this.moveHere() }, 'Show it here'),
+          h('button', { class: 'button', onclick: () => this.deps.revealEditor(id) }, 'Go to it'),
         ),
       ];
     }

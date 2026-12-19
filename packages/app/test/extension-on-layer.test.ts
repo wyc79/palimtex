@@ -84,6 +84,31 @@ describe('the extension on the app layer', () => {
     expect((load.message as { text: string }).text).toContain('\\input{sections/introduction}');
   }, 60_000);
 
+  it('shows a file already open in the one view it has, also when asked to open beside (KF-D56)', async () => {
+    const main = Uri.file(path.join(folder, 'main.tex'));
+    const created = () =>
+      notes.filter(
+        (n) =>
+          n.method === WorkbenchMethods.webviewCreate &&
+          n.params.viewType === 'palimtex.documentView',
+      );
+    const before = created().length;
+    const reveals = notes.filter((n) => n.method === WorkbenchMethods.webviewReveal).length;
+    const beside = -2;
+    await workbench.request(HostMethods.executeCommand, {
+      id: 'vscode.openWith',
+      args: [
+        { $uri: { scheme: 'file', authority: '', path: main.path, query: '', fragment: '' } },
+        'palimtex.documentView',
+        beside,
+      ],
+    });
+    await expect
+      .poll(() => notes.filter((n) => n.method === WorkbenchMethods.webviewReveal).length)
+      .toBe(reveals + 1);
+    expect(created()).toHaveLength(before);
+  });
+
   it('opens the source as a text editor on the same document', async () => {
     const main = Uri.file(path.join(folder, 'main.tex'));
     await workbench.request(HostMethods.executeCommand, {

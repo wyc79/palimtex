@@ -1,178 +1,129 @@
 /**
- * What an empty window shows: the welcome page when no folder is open (open a folder, recent
- * folders), and the folder's documents to open when a folder is open but no editor is (KF D54).
+ * What the middle shows without a view: Papers (a window without a folder: the papers opened
+ * before, and opening another), and the start page (a folder open, nothing shown yet: its
+ * documents, one click each, KF D54).
  */
-import { chordLabel, normalizeChord } from '../shared/keybindings.js';
-import type { ProjectDocumentsDto } from '../shared/protocol.js';
+import type { PaperDocumentDto, PaperDto, RecentPaper } from '../shared/protocol.js';
 import { native } from './bridge.js';
-import { h } from './dom.js';
+import { h, icon } from './dom.js';
+import { baseName, dayLabel } from './labels.js';
 
-export function welcomePage(recent: string[], platform: NodeJS.Platform): HTMLElement {
-  const openFolder = h(
-    'button',
-    { class: 'button primary large', onclick: () => void native.openFolder() },
-    'Open Folder…',
+/** The papers opened before, newest first, and opening another. */
+export function papersHome(recent: RecentPaper[], shortcut: (key: string) => string): HTMLElement {
+  const papers = recent.map((paper) =>
+    h(
+      'button',
+      {
+        class: 'paper-card',
+        title: paper.folder,
+        onclick: () => void native.openRecent(paper.folder),
+      },
+      h('span', { class: 'paper-card-title' }, paper.title ?? baseName(paper.folder)),
+      h('span', { class: 'paper-card-folder' }, paper.folder),
+      paper.openedAt
+        ? h('span', { class: 'paper-card-date' }, dayLabel(new Date(paper.openedAt)))
+        : null,
+    ),
   );
-  const recentList =
-    recent.length > 0
-      ? h(
-          'ul',
-          { class: 'recent-list' },
-          recent.map((folder) =>
-            h(
-              'li',
-              {},
-              h(
-                'a',
-                {
-                  href: '#',
-                  title: folder,
-                  onclick: (event: Event) => {
-                    event.preventDefault();
-                    void native.openRecent(folder);
-                  },
-                },
-                h('span', { class: 'recent-name' }, baseName(folder)),
-                h('span', { class: 'recent-path' }, folder),
-              ),
-            ),
-          ),
-        )
-      : h('p', { class: 'muted' }, 'Folders you open appear here.');
   return h(
     'div',
-    { class: 'welcome' },
+    { class: 'start-page' },
     h(
       'div',
-      { class: 'welcome-inner' },
-      h('h1', {}, 'PalimTeX'),
+      { class: 'start-inner' },
       h(
-        'p',
-        { class: 'muted' },
-        'Review and edit LaTeX papers with tracked changes, comments and history.',
+        'div',
+        { class: 'start-head' },
+        h('h1', {}, 'Papers'),
+        h(
+          'button',
+          {
+            class: 'button primary',
+            title: `Open the folder of a LaTeX paper (${shortcut('cmdorctrl+o')})`,
+            onclick: () => void native.openFolder(),
+          },
+          icon('folder'),
+          'Open paper',
+        ),
       ),
-      h('div', { class: 'welcome-actions' }, openFolder),
-      h(
-        'p',
-        { class: 'muted small' },
-        `Open a folder that holds a LaTeX project (${shortcut('cmdorctrl+o', platform)}).`,
-      ),
-      h('h2', {}, 'Recent'),
-      recentList,
+      papers.length > 0
+        ? h('div', { class: 'paper-cards' }, papers)
+        : h(
+            'div',
+            { class: 'start-empty' },
+            h('p', {}, 'Open the folder that holds your LaTeX paper.'),
+            h(
+              'p',
+              { class: 'muted' },
+              'PalimTeX reads the .tex files in place, tracks every change, and leaves your source as it is until you accept one.',
+            ),
+          ),
     ),
   );
 }
 
-export interface ProjectStart {
+export interface PaperStart {
   readonly element: HTMLElement;
   /** Show the folder's documents (undefined while they are being looked for). */
-  show(found: ProjectDocumentsDto | undefined): void;
+  show(paper: PaperDto | undefined): void;
 }
 
 const ROLE_LABEL = { main: 'Main document', supplement: 'Supplement', other: 'Document' };
 
-/**
- * The folder's documents, main ones first, each opened with one click (Document View for a
- * .tex file), then its other .tex files, and the ways to find anything else.
- */
-export function projectStart(
+/** The folder's documents, main ones first, or its .tex files when it has none. */
+export function paperStart(
   folderName: string,
-  platform: NodeJS.Platform,
-  actions: { open(relPath: string): void; goToFile(): void; openFolder(): void; settings(): void },
-): ProjectStart {
-  const list = h(
-    'div',
-    { class: 'project-start-list' },
-    h('p', { class: 'muted' }, 'Looking for documents…'),
-  );
-  const fileButton = (relPath: string, detail: string | undefined, primary: boolean) =>
+  actions: { open(relPath: string): void; goToFile(): void; openFolder(): void },
+): PaperStart {
+  const heading = h('h1', {}, folderName);
+  const list = h('div', { class: 'paper-cards' });
+  const card = (relPath: string, title: string, detail: string | undefined) =>
     h(
-      'li',
-      {},
-      h(
-        'button',
-        {
-          class: `doc-link${primary ? ' primary' : ''}`,
-          title: relPath,
-          onclick: () => actions.open(relPath),
-        },
-        h('span', { class: 'doc-name' }, relPath),
-        detail ? h('span', { class: 'doc-role' }, detail) : null,
-      ),
+      'button',
+      { class: 'paper-card', title: relPath, onclick: () => actions.open(relPath) },
+      h('span', { class: 'paper-card-title' }, title),
+      title === relPath ? null : h('span', { class: 'paper-card-folder' }, relPath),
+      detail ? h('span', { class: 'paper-card-date' }, detail) : null,
     );
   const element = h(
     'div',
-    { class: 'project-start' },
+    { class: 'start-page' },
     h(
       'div',
-      { class: 'project-start-inner' },
-      h('h1', {}, folderName),
+      { class: 'start-inner' },
+      h('div', { class: 'start-head' }, heading),
       list,
       h(
         'div',
-        { class: 'project-start-actions' },
-        h(
-          'button',
-          { class: 'button', onclick: () => actions.goToFile() },
-          `Go to File… ${shortcut('cmdorctrl+p', platform)}`,
-        ),
-        h(
-          'button',
-          { class: 'button', onclick: () => actions.openFolder() },
-          'Open Another Folder…',
-        ),
-        h('button', { class: 'button', onclick: () => actions.settings() }, 'Settings'),
+        { class: 'start-actions' },
+        h('button', { class: 'button', onclick: () => actions.goToFile() }, 'Go to file'),
+        h('button', { class: 'button', onclick: () => actions.openFolder() }, 'Open another paper'),
       ),
     ),
   );
-  return {
-    element,
-    show(found) {
-      if (!found) {
-        list.replaceChildren(h('p', { class: 'muted' }, 'Looking for documents…'));
-        return;
-      }
-      const sections: HTMLElement[] = [];
-      if (found.documents.length > 0) {
-        sections.push(
-          h('h2', {}, 'Documents'),
-          h(
-            'ul',
-            { class: 'doc-list' },
-            found.documents.map((doc) =>
-              fileButton(doc.path, ROLE_LABEL[doc.role], doc.role !== 'other'),
+  const show = (paper: PaperDto | undefined) => {
+    if (!paper) {
+      list.replaceChildren(h('p', { class: 'muted' }, 'Reading the paper…'));
+      return;
+    }
+    const cards =
+      paper.documents.length > 0
+        ? paper.documents.map((document: PaperDocumentDto) =>
+            card(document.path, document.title ?? document.path, ROLE_LABEL[document.role]),
+          )
+        : paper.texFiles.map((file) => card(file, file, undefined));
+    list.replaceChildren(
+      ...(cards.length > 0
+        ? cards
+        : [
+            h(
+              'p',
+              { class: 'muted' },
+              'No LaTeX in this folder yet. A paper is a .tex file with a \\documentclass line.',
             ),
-          ),
-        );
-      } else {
-        sections.push(
-          h(
-            'p',
-            { class: 'muted' },
-            'No LaTeX document (a .tex file with \\documentclass) in this folder.',
-          ),
-        );
-      }
-      if (found.texFiles.length > 0) {
-        sections.push(
-          h('h2', {}, 'Other .tex files'),
-          h(
-            'ul',
-            { class: 'doc-list files' },
-            found.texFiles.map((file) => fileButton(file, undefined, false)),
-          ),
-        );
-      }
-      list.replaceChildren(...sections);
-    },
+          ]),
+    );
   };
-}
-
-function shortcut(chord: string, platform: NodeJS.Platform): string {
-  return chordLabel(normalizeChord(chord, platform), platform);
-}
-
-function baseName(folder: string): string {
-  const parts = folder.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? folder;
+  show(undefined);
+  return { element, show };
 }

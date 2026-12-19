@@ -1,5 +1,5 @@
 /**
- * One window: the workbench page, and (once a folder is open) its own extension host process.
+ * One window: the workbench page, and (for a paper) its own extension host process.
  * The main process hands the host and the page the two ends of a MessagePort and answers the
  * host's native requests (dialogs, clipboard, opening links and folders).
  */
@@ -11,6 +11,7 @@ import {
   MessageChannelMain,
   clipboard,
   dialog,
+  nativeTheme,
   shell,
   utilityProcess,
   type UtilityProcess,
@@ -69,11 +70,12 @@ export class ProjectWindow {
       height: bounds?.height ?? 900,
       x: bounds?.x !== undefined ? bounds.x + offset : undefined,
       y: bounds?.y !== undefined ? bounds.y + offset : undefined,
-      minWidth: 760,
-      minHeight: 480,
+      minWidth: 880,
+      minHeight: 520,
       show: false,
       title: folder ? path.basename(folder) : 'PalimTeX',
-      backgroundColor: '#1e1e1e',
+      // The page's own background (workbench.css), so a window never flashes another colour.
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#141415' : '#ffffff',
       ...platform.titleBarOptions(),
       webPreferences: {
         preload: path.join(env.distDir, 'preload.cjs'),

@@ -2,6 +2,8 @@ import type {
   AssetOp,
   Comment,
   LatexProjectIndex,
+  OutlineFile,
+  OutlineHeading,
   ProposeRevisionItemInput,
   Revision,
   SourceOp,
@@ -40,17 +42,7 @@ export interface SuggestSyncReply {
   settled: Array<{ revisionId: string; status: 'superseded' | 'rejected' }>;
 }
 
-export interface OutlineHeading {
-  level: number;
-  title: string;
-  from: number;
-  to: number;
-}
-
-export interface OutlineFile {
-  relPath: string;
-  headings: OutlineHeading[];
-}
+export type { OutlineFile, OutlineHeading };
 
 export type HostToWebviewMessage =
   | {

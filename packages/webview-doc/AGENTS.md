@@ -30,7 +30,7 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 - `src/parameter-picker.ts`: shared citation/reference parameter picker popup; `createParameterPicker`
 - `src/todo-toggle.ts`: the comment box's To-do switch and the to-do type picker (also used by PDF View and Make To-do); `createTodoToggle`, `createTodoTypePicker`; `src/comment-box.ts`: what every comment, reply and edit box shares (also PDF View's and the sidebar's): drafts kept per anchor and found again by their words, a sent draft marked with its save until the host has recorded it (D21), undo and redo kept inside text fields (D20), the Discard / Keep as draft question; `putDraft`, `findDraft`, `mergeDrafts`, `markSaving`, `settleSaving`, `forgetSaved`, `relocateSourceAnchor`, `keepEditHistoryInTextFields`, `createDiscardPrompt`
 - `src/styles.css`, `src/css.d.ts`: Document View styles on VS Code theme variables; the CSS import type
-- `test/projection.test.ts`: schema and lossless projection, an `\input` preamble's definitions as raw blocks (D26), figure cards only for one live unstarred image, fast-check zero-edit zero-op property, LaTeX tie (#3); reads basic-paper and malformed fixtures
+- `test/projection.test.ts`: schema and lossless projection, an `\input` preamble's definitions as raw blocks (D26), figure cards only for one live unstarred image, fast-check zero-edit zero-op property, LaTeX tie (#3); a heading's label on its own line (D57); reads basic-paper and malformed fixtures
 - `test/editing.test.ts`: Native Editing (atomic macros, byte-exact undo, CJK/emoji IME, input rules, underline, Enter, typed spaces D9); reads basic-paper and cjk-paper
 - `test/suggesting.test.ts`: Suggesting coalescing, in-place revision editing, Track Changes, clean view without conflicting suggestions, one suggestion per typed word however the host answers (D9); uses a temp copy of basic-paper
 - `test/popover.test.ts`: selection popover mapping, comment and to-do actions, and revision cards (grouped by all linked suggestions, unlike core's accept closure); reads basic-paper
@@ -52,7 +52,7 @@ Browser behaviour: `npm run build && npm run test:webview -- document-view` (nee
 ## Rules when changing here
 
 - Source runs in a browser: no Node APIs (fs, path, process) under src; tests may use them.
-- Talk to the host only through the message types in the protocol module; a new message needs its type there and a handler in the extension host.
+- Talk to the host only through the message types in the protocol module; a new message needs its type there and a handler in the extension host. Controls carry `data-action` names, which the desktop app's stylesheet (packages/app/src/webview/theme.css) uses; a renamed or new control is checked by packages/app/test/paper.test.ts.
 - Runtime imports from core only through `@palimtex/core/browser`; `@palimtex/core` is for `import type` only.
 - Keep projection lossless: core partition and inline tokens rejoin to the exact source, and an unedited doc diffs to zero ops (fast-check guarded).
 - Never write canonical files: Editing sends ops, Suggesting sends revision proposals, Reviewing is read-only, and creating a comment never starts an agent.

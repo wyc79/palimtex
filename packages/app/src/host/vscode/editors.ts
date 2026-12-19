@@ -394,7 +394,8 @@ export class EditorService {
     const entry = this.providers.get(viewType)!;
     const key = `${viewType}|${uri.toString()}`;
     const existing = this.customPanels.get(key);
-    if (existing && !existing.isDisposed && !entry.options.supportsMultipleEditorsPerDocument) {
+    // One place, so one view of a file, also for an editor that could have several.
+    if (existing && !existing.isDisposed) {
       existing.reveal(
         group === 'active' ? undefined : group === 'beside' ? ViewColumnEnum.Beside : group + 1,
         preserveFocus,

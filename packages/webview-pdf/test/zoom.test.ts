@@ -3,6 +3,7 @@ import {
   MAX_ZOOM,
   MIN_ZOOM,
   fitZoom,
+  openZoom,
   stepZoom,
   wheelZoom,
   zoomScrollTarget,
@@ -31,6 +32,16 @@ describe('PDF View zoom (#12)', () => {
       (600 - 36) / 792,
       2,
     );
+  });
+
+  it("opens a PDF at the view's width where the host asks for it, not larger than 150%", () => {
+    const letter = 612;
+    expect(openZoom(766, letter)).toBe(
+      fitZoom('width', { width: 766, height: 0 }, { width: letter, height: 1 }),
+    );
+    expect(letter * openZoom(766, letter)).toBeLessThanOrEqual(766);
+    expect(openZoom(400, letter)).toBeLessThan(1);
+    expect(openZoom(2400, letter)).toBe(1.5);
   });
 
   it('keeps the point under the cursor in place', () => {

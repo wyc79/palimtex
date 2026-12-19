@@ -40,21 +40,20 @@ export function reviewTitleCommands(
 }
 
 /**
- * An editor group's buttons: its editor's title actions (Send to Agent for Document View and
- * PDF View), then Settings in the rightmost group. Split has no button (⌘\ and a tab's menu
- * have it): as an unnamed icon it read as a button that does nothing.
+ * The middle's buttons, the same whatever it shows, so each is always in one place: any title
+ * action of the view shown, then Send to Agent, then Settings.
  */
-export function editorTitleCommands(
+export function headerCommands(
   contributions: Contributions | undefined,
   lookup: (key: string) => ContextValue,
-  rightmost: boolean,
 ): TitleCommand[] {
-  const commands = (contributions?.menus['editor/title'] ?? [])
+  const named = (id: string | undefined) =>
+    contributions?.commands.filter((command) => command.command === id) ?? [];
+  const own = (contributions?.menus['editor/title'] ?? [])
+    .filter((item) => item.command !== SEND_COMMAND && item.command !== SETTINGS_COMMAND)
     .filter((item) => item.command && whenHolds(item.when, lookup))
-    .flatMap((item) => contributions?.commands.filter((c) => c.command === item.command) ?? []);
-  const settings = contributions?.commands.find((c) => c.command === SETTINGS_COMMAND);
-  if (settings && rightmost && !commands.includes(settings)) commands.push(settings);
-  return commands;
+    .flatMap((item) => named(item.command));
+  return [...own, ...named(SEND_COMMAND), ...named(SETTINGS_COMMAND)];
 }
 
 /** A button's text: the command's title without "PalimTeX:" and a trailing "…". */

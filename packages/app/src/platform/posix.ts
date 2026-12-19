@@ -104,7 +104,7 @@ export function posixPlatform(id: NodeJS.Platform): PlatformServices {
     },
     titleBarOptions() {
       return id === 'darwin'
-        ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 14, y: 12 } }
+        ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 19 } }
         : { titleBarStyle: 'default' };
     },
   };

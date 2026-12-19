@@ -1,10 +1,11 @@
 /**
  * The right panel: one place, in tabs, for everything beside the document (KF D55): Review &
  * History, Review Threads, the Terminal where Send to Agent runs the agent, and Output. Its
- * header has the tabs, the shown tab's buttons and a button that hides the panel; the title
- * bar's Review and Terminal buttons show it on their tab. A window starts on Review.
+ * header has the tabs, the shown tab's buttons and a button that hides the panel; while it is
+ * hidden, the middle's header has Review and Terminal buttons that bring it back on their tab.
+ * A window starts on Review.
  */
-import { h } from './dom.js';
+import { h, iconButton } from './dom.js';
 
 export type SideTab = 'review' | 'threads' | 'terminal' | 'output';
 
@@ -21,12 +22,12 @@ export interface SideState {
   tab: SideTab;
 }
 
-/** A title bar button is pressed while the panel shows its tab. */
+/** A tab's button is pressed while the panel shows its tab. */
 export function titleButtonPressed(tab: SideTab, state: SideState): boolean {
   return state.visible && state.tab === tab;
 }
 
-/** Clicking a title bar button: its tab shown, or the panel hidden when it already shows it. */
+/** A tab's button or shortcut: its tab shown, or the panel hidden when it already shows it. */
 export function titleButtonClick(tab: SideTab, state: SideState): SideState {
   return titleButtonPressed(tab, state) ? { ...state, visible: false } : { visible: true, tab };
 }
@@ -82,18 +83,10 @@ export class SidePanel {
       { class: 'side-panel' },
       h(
         'div',
-        { class: 'side-header' },
+        { class: 'column-header' },
         strip,
         this.toolbarElement,
-        h(
-          'button',
-          {
-            class: 'action-button icon side-hide',
-            title: hideTitle,
-            onclick: () => this.deps.setVisible(false),
-          },
-          '×',
-        ),
+        iconButton('panelRight', hideTitle, () => this.deps.setVisible(false)),
       ),
       this.bodies,
     );
@@ -124,7 +117,7 @@ export class SidePanel {
     this.sync(focus);
   }
 
-  /** A tab's title bar button or shortcut: the tab shown, or the panel hidden if it shows it. */
+  /** A tab's button or shortcut: the tab shown, or the panel hidden if it shows it. */
   toggleTab(tab: SideTab): void {
     const next = titleButtonClick(tab, this.state());
     if (next.visible) this.select(next.tab, true);
@@ -141,12 +134,12 @@ export class SidePanel {
     if (tab === this.current) this.update();
   }
 
-  /** A title bar button for a tab (Review, Terminal), pressed while the panel shows it. */
+  /** A button in the middle's header for a tab (Review, Terminal). */
   titleButton(tab: SideTab, label: string, title: string): HTMLButtonElement {
     const button = h(
       'button',
       {
-        class: `layout-toggle toggle-${tab}`,
+        class: 'button quiet',
         title,
         onclick: () => this.toggleTab(tab),
       },

@@ -138,9 +138,10 @@ export class WebviewFrames {
     for (const frame of this.frames.values()) {
       const target = frame.placeholder;
       const rect = target?.isConnected ? target.getBoundingClientRect() : undefined;
-      const shown = frame.visible && rect !== undefined && rect.width > 0 && rect.height > 0;
-      frame.element.classList.toggle('hidden', !shown);
-      if (!shown || !rect) continue;
+      const measured = rect !== undefined && rect.width > 0 && rect.height > 0;
+      frame.element.classList.toggle('hidden', !frame.visible || !measured);
+      // A hidden frame keeps the size it will have, so its page is laid out when it shows.
+      if (!measured) continue;
       Object.assign(frame.element.style, {
         left: `${rect.left - origin.left}px`,
         top: `${rect.top - origin.top}px`,

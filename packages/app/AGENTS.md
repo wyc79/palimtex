@@ -6,7 +6,7 @@ depends: electron, node-pty, CodeMirror 6, xterm.js, jsonc-parser, vscode-uri; t
 
 ## Owns / does not own
 
-Owns the desktop app: its window and menus, the workbench page (tabs, Files, the right panel with Review, Threads, Terminal and Output, source editor), the extension host that gives the extension a `vscode` module, its build and its packaging as PalimTeX.app.
+Owns the desktop app: its window and menus, the workbench page (one paper per window, one view of it at a time, the right panel with Review, Threads, Terminal and Output, source editor), the extension host that gives the extension a `vscode` module, its build and its packaging as PalimTeX.app.
 Review logic belongs to packages/core and the review UI to packages/extension and the webview packages: the app loads the extension's own dist/extension.cjs and webview bundles unchanged. Plan and decisions: docs/plans/desktop-app-plan.md.
 
 ## What is where
@@ -21,8 +21,9 @@ Review logic belongs to packages/core and the review UI to packages/extension an
 - `test/shared.test.ts`: the RPC endpoint (replies, ordering, close), `when` clauses (every clause in the extension's manifest parses), keybindings (Document View's Cmd+B over Files, layouts, Windows chords, labels), contributions and menu order, webview URLs, quick input filtering
 - `test/host-documents.test.ts`: the host's documents: Windows line endings kept and counted as VS Code counts them, `WorkspaceEdit` (overlaps refused), two source editors and the extension converging through `@codemirror/collab`, saving, reloading from disk only without unsaved changes, reverting; layered settings written with comments kept
 - `test/main-helpers.test.ts`: the webview resource-root check (`..`, Windows case and drives), the bootstrap put before a page's CSP, MIME types; the login shell's environment, PATH entries, the app's data folder
-- `test/extension-on-layer.test.ts`: the extension's own source activated on the layer with a fake workbench: its commands, views and editors; main.tex opened in Document View after the set-up prompt, its page, options and `document.load`; the raw source opened as a text editor on the same document; Send to Agent with the app's default `terminal` launch: a stand-in agent command run in a real pty in the project folder, the next request typed into the same terminal
-- `test/known-failures.test.ts`: app scenarios of docs/known-failures.md (KF-D54: Files and Review shown at start, ⌘B never hides Files, the start page's documents; KF-D55: Send to Agent and Settings once, above the document, no Split button, the right panel's tabs and buttons, ⌘J, where Review Threads opens)
+- `test/extension-on-layer.test.ts`: the extension's own source activated on the layer with a fake workbench: its commands, views and editors; main.tex opened in Document View after the set-up prompt, its page, options and `document.load`; a file already open shown again in its one view; the raw source opened as a text editor on the same document; Send to Agent with the app's default `terminal` launch: a stand-in agent command run in a real pty in the project folder, the next request typed into the same terminal
+- `test/known-failures.test.ts`: app scenarios of docs/known-failures.md (KF-D54: Files and Review shown at start, ⌘B never hides Files, the start page's documents; KF-D55: Send to Agent and Settings once, above the document, no Split button, the right panel's tabs and buttons, ⌘J, where Review Threads opens; KF-D56: Document, PDF and Source in one place, what stays behind it, what a window opens on)
+- `test/paper.test.ts`: the left side's paper on fixture copies (titles, contents, marks where something waits, figures, references, versions), names and dates, the papers remembered between runs, and that `src/webview/theme.css` names only controls the extension's pages have
 - `test/support/app-host.ts`: the host without Electron (`setUpHost` with a fake workbench and main process that record what they are told and press a dialog's first button; `waitForNote`); `vi.mock('vscode')` hands the extension its `api`
 
 ## Depends on / used by

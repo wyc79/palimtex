@@ -1,11 +1,12 @@
 /**
- * The window's layout: title bar, Files on the left, the editor groups in the middle, the right
- * panel (Review, Threads, Terminal, Output in tabs, KF D55), the status bar at the bottom.
- * Nothing opens below the document. Sizes are kept in localStorage; Files and the right panel
- * are shown at every start, and the title bar's buttons show or hide each part (KF D54).
+ * The window's layout: the paper on the left, one view in the middle, the right panel (Review,
+ * Threads, Terminal, Output in tabs, KF D55). Each column has its own header row, which is also
+ * where the window is dragged; there is no title bar, tab bar or status bar, and nothing opens
+ * below the document. Sizes are kept in localStorage; both sides are shown at every start, and
+ * a hidden side has a button in the middle's header that brings it back (KF D54).
  */
 import { chordLabel, normalizeChord } from '../shared/keybindings.js';
-import { h } from './dom.js';
+import { h, iconButton } from './dom.js';
 
 export type PartName = 'sidebar' | 'auxbar';
 
@@ -18,24 +19,22 @@ export interface LayoutState {
 const STORAGE_KEY = 'palimtex.layout';
 const DEFAULTS: LayoutState = {
   sidebarWidth: 240,
-  auxbarWidth: 400,
+  auxbarWidth: 384,
   visible: { sidebar: true, auxbar: true },
 };
-const MIN = { sidebar: 160, auxbar: 260, editor: 240 };
+const MIN = { sidebar: 200, auxbar: 300, editor: 360 };
 
 export class Layout {
   readonly root: HTMLDivElement;
-  readonly titlebar: HTMLDivElement;
-  readonly title: HTMLDivElement;
-  /** The right panel's buttons (Terminal, Review), put here by the workbench. */
-  readonly titlebarRight: HTMLDivElement;
-  private readonly toggles = new Map<PartName, HTMLButtonElement>();
   readonly sidebar: HTMLDivElement;
+  readonly center: HTMLDivElement;
+  /** The middle's header: the view switch and the view's name, filled by the workbench. */
+  readonly centerTitle: HTMLDivElement;
+  /** The middle's buttons (Settings, Send to Agent; Review and Terminal while the panel hides). */
+  readonly centerActions: HTMLDivElement;
   readonly editorArea: HTMLDivElement;
   readonly auxbar: HTMLDivElement;
-  readonly statusLeft: HTMLDivElement;
-  readonly statusRight: HTMLDivElement;
-  /** Webview iframes live here, placed over their tab or view (moving an iframe reloads it). */
+  /** Webview iframes live here, placed over their view (moving an iframe reloads it). */
   readonly webviewLayer: HTMLDivElement;
   /** Quick input, notifications and menus, above the webviews. */
   readonly overlay: HTMLDivElement;
@@ -45,51 +44,49 @@ export class Layout {
 
   constructor(platform: NodeJS.Platform) {
     this.state = loadState();
-    this.title = h('div', { class: 'title' });
-    this.titlebarRight = h('div', { class: 'titlebar-right' });
-    const toggle = (part: PartName, label: string, chord: string) => {
-      const shortcut = chordLabel(normalizeChord(chord, platform), platform);
-      const button = h(
-        'button',
-        {
-          class: `layout-toggle toggle-${part}`,
-          title: `Show or hide ${label} (${shortcut})`,
-          onclick: () => this.toggle(part),
-        },
-        label,
-      );
-      this.toggles.set(part, button);
-      return button;
-    };
-    this.titlebar = h(
+    const shortcut = chordLabel(normalizeChord('cmdorctrl+shift+e', platform), platform);
+    this.sidebar = h(
       'div',
-      { class: 'titlebar' },
-      h('div', { class: 'titlebar-left' }, toggle('sidebar', 'Files', 'cmdorctrl+shift+e')),
-      this.title,
-      this.titlebarRight,
+      { class: 'part sidebar', dataset: { part: 'sidebar' } },
+      h(
+        'div',
+        { class: 'column-header' },
+        iconButton('panelLeft', `Hide the contents (${shortcut})`, () =>
+          this.setVisible('sidebar', false),
+        ),
+      ),
     );
-    this.sidebar = h('div', { class: 'part sidebar', dataset: { part: 'sidebar' } });
-    this.editorArea = h('div', { class: 'part editor-area', dataset: { part: 'editor' } });
+    this.centerTitle = h('div', { class: 'center-title' });
+    this.centerActions = h('div', { class: 'center-actions' });
+    this.editorArea = h('div', { class: 'editor-area' });
+    this.center = h(
+      'div',
+      { class: 'part center', dataset: { part: 'editor' } },
+      h(
+        'div',
+        { class: 'column-header' },
+        iconButton(
+          'panelLeft',
+          `Show the contents (${shortcut})`,
+          () => this.setVisible('sidebar', true),
+          'show-sidebar',
+        ),
+        this.centerTitle,
+        this.centerActions,
+      ),
+      this.editorArea,
+    );
     this.auxbar = h('div', { class: 'part auxbar', dataset: { part: 'auxbar' } });
-    const body = h(
-      'div',
-      { class: 'body' },
-      this.sidebar,
-      this.sash('sidebar'),
-      h('div', { class: 'center' }, this.editorArea),
-      this.sash('auxbar'),
-      this.auxbar,
-    );
-    this.statusLeft = h('div', { class: 'status-left' });
-    this.statusRight = h('div', { class: 'status-right' });
     this.webviewLayer = h('div', { class: 'webview-layer' });
     this.overlay = h('div', { class: 'overlay-layer' });
     this.root = h(
       'div',
       { class: `workbench platform-${platform}` },
-      this.titlebar,
-      body,
-      h('div', { class: 'statusbar' }, this.statusLeft, this.statusRight),
+      this.sidebar,
+      this.sash('sidebar'),
+      this.center,
+      this.sash('auxbar'),
+      this.auxbar,
       this.webviewLayer,
       this.overlay,
     );
@@ -133,9 +130,6 @@ export class Layout {
     const { visible } = this.state;
     this.root.classList.toggle('hide-sidebar', !visible.sidebar);
     this.root.classList.toggle('hide-auxbar', !visible.auxbar);
-    for (const [part, button] of this.toggles) {
-      button.setAttribute('aria-pressed', String(visible[part]));
-    }
     this.root.style.setProperty('--sidebar-width', `${this.state.sidebarWidth}px`);
     this.root.style.setProperty('--auxbar-width', `${this.state.auxbarWidth}px`);
     queueMicrotask(() => this.changed());
@@ -150,30 +144,26 @@ export class Layout {
   }
 
   private sash(part: PartName): HTMLDivElement {
-    const sash = h('div', { class: 'sash vertical', dataset: { sash: part } });
+    const sash = h('div', { class: 'sash', dataset: { sash: part } });
     sash.addEventListener('pointerdown', (down) => {
       if (down.button !== 0) return;
       down.preventDefault();
       sash.setPointerCapture(down.pointerId);
       this.root.classList.add('dragging');
-      const start = { x: down.clientX, y: down.clientY };
+      const start = down.clientX;
       const initial = { sidebar: this.state.sidebarWidth, auxbar: this.state.auxbarWidth };
       const total = this.root.getBoundingClientRect();
       const move = (event: PointerEvent) => {
         if (part === 'sidebar') {
           const max = total.width - this.visibleWidth('auxbar') - MIN.editor;
           this.state.sidebarWidth = clamp(
-            initial.sidebar + event.clientX - start.x,
+            initial.sidebar + event.clientX - start,
             MIN.sidebar,
             max,
           );
         } else {
           const max = total.width - this.visibleWidth('sidebar') - MIN.editor;
-          this.state.auxbarWidth = clamp(
-            initial.auxbar - (event.clientX - start.x),
-            MIN.auxbar,
-            max,
-          );
+          this.state.auxbarWidth = clamp(initial.auxbar - (event.clientX - start), MIN.auxbar, max);
         }
         this.apply();
       };
@@ -216,7 +206,7 @@ function loadState(): LayoutState {
 }
 
 /**
- * The layout a window starts with: saved sizes, with Files and the right panel always shown,
+ * The layout a window starts with: saved sizes, with the paper and the right panel always shown,
  * so a window never opens with no way to find a file (KF D54). A layout saved before the panel
  * below the document went (KF D55) keeps its widths.
  */

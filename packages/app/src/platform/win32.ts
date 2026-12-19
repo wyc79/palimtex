@@ -54,7 +54,7 @@ export const win32Platform: PlatformServices = {
   titleBarOptions() {
     return {
       titleBarStyle: 'hidden',
-      titleBarOverlay: { color: '#00000000', symbolColor: '#888888', height: 36 },
+      titleBarOverlay: { color: '#00000000', symbolColor: '#888888', height: 52 },
     };
   },
 };

@@ -233,16 +233,74 @@ export interface HostInitParams {
   settingDefaults: Record<string, unknown>;
 }
 
-export interface FileEntryDto {
-  name: string;
-  path: string;
-  isDirectory: boolean;
-}
-
 /** A folder's LaTeX documents (core's root candidates) and its other .tex files, relative. */
 export interface ProjectDocumentsDto {
   documents: { path: string; role: 'main' | 'supplement' | 'other'; reason: string }[];
   texFiles: string[];
+}
+
+/** What waits for a person. */
+export interface PaperMarksDto {
+  suggestions: number;
+  comments: number;
+}
+
+/** One entry of a document's contents, with what waits in it up to the next entry. */
+export interface PaperPlaceDto extends PaperMarksDto {
+  /** Before the first heading, a heading, or an included file of text without one. */
+  kind: 'front' | 'heading' | 'file';
+  /** As plain text; nothing for the front matter. */
+  title: string;
+  /** 0 for the outermost headings. */
+  level: number;
+  /** The place it opens: a file and its offsets. */
+  file: string;
+  from: number;
+  to: number;
+}
+
+export interface PaperFigureDto {
+  /** The image's file name. */
+  name: string;
+  /** The image, when the folder has it. */
+  image?: string;
+  /** Where the document shows it. */
+  file: string;
+  from: number;
+  to: number;
+}
+
+/** A stored version the current text can be compared with (`palimtex.redlineAgainst`). */
+export interface PaperVersionDto {
+  kind: 'checkpoint' | 'day';
+  against: string;
+  name: string;
+  savedAt: string;
+}
+
+export interface PaperDocumentDto {
+  path: string;
+  role: 'main' | 'supplement' | 'other';
+  /** Its `\title`, as plain text. */
+  title?: string;
+  /** In reading order. */
+  contents: PaperPlaceDto[];
+  /** The .tex files it is made of, itself first. */
+  files: string[];
+  figures: PaperFigureDto[];
+  bibliographies: { path: string; entries: number }[];
+  versions: PaperVersionDto[];
+  /** Its newest PDF PalimTeX built. */
+  pdf?: string;
+}
+
+/** The folder a window shows, as a paper. Every path is relative to it, with `/`. */
+export interface PaperDto {
+  documents: PaperDocumentDto[];
+  /** .tex files that are no document, listed when there is none. */
+  texFiles: string[];
+  /** PalimTeX is set up here: opening a document asks nothing first. */
+  setUp: boolean;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -255,9 +313,8 @@ export const HostMethods = {
   resolveView: 'views.resolve',
   docRevert: 'doc.revert',
   executeCommand: 'commands.execute',
-  listFiles: 'files.list',
   findFiles: 'files.find',
-  listDocuments: 'files.documents',
+  readPaper: 'paper.read',
   docAttach: 'doc.attach',
   docPush: 'doc.push',
   docSave: 'doc.save',
@@ -329,7 +386,9 @@ export const IpcChannels = {
   popupMenu: 'menu:popup',
   openFolder: 'window:openFolder',
   openRecent: 'window:openRecent',
-  recentFolders: 'app:recent',
+  openHome: 'window:openHome',
+  setPaperTitle: 'window:paperTitle',
+  thumbnail: 'image:thumbnail',
   appInfo: 'app:info',
   setDocumentEdited: 'window:edited',
   messageBox: 'window:messageBox',
@@ -354,7 +413,15 @@ export interface AppInfo {
   platform: NodeJS.Platform;
   version: string;
   folder?: string;
-  recent: string[];
+  recent: RecentPaper[];
+}
+
+/** A paper opened before, as the Papers page and the menus list it. */
+export interface RecentPaper {
+  folder: string;
+  title?: string;
+  /** When it was last opened (ISO time); not known for one opened by an earlier version. */
+  openedAt?: string;
 }
 
 /** One item of a menu the main process shows (right-click menus). */

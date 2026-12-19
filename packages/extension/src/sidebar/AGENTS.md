@@ -32,5 +32,6 @@ Does not own the host that runs the actions and opens the page (`../sidebar-prov
 ## Rules when changing here
 
 - The webview and host talk only through `protocol.ts`; a new action is a new message type handled in `../sidebar-provider.ts`, for the sidebar and the page alike.
+- Controls carry `data-action` names, which the desktop app's stylesheet (packages/app/src/webview/theme.css) uses; a renamed or new control is checked by packages/app/test/paper.test.ts.
 - Threads and what is unsent come from core; nothing here stores them or writes events.
 - Reading every document's files costs a pass over the project on each update: keep it behind `readingOrder` (only while the page is open).

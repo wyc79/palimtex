@@ -58,7 +58,15 @@ import {
 } from './selection.js';
 import { type PageBox, captureScrollAnchor, scrollTopForAnchor } from './scroll-anchor.js';
 import { createHostTransport } from './transport.js';
-import { DEFAULT_ZOOM, clampZoom, fitZoom, stepZoom, wheelZoom, zoomScrollTarget } from './zoom.js';
+import {
+  DEFAULT_ZOOM,
+  clampZoom,
+  fitZoom,
+  openZoom,
+  stepZoom,
+  wheelZoom,
+  zoomScrollTarget,
+} from './zoom.js';
 import {
   describeMakeOriginal,
   describePdfVersionStatus,
@@ -146,6 +154,12 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   let currentMode: PdfMode = 'proposed';
   let currentTool: PdfSelectionTool = 'text';
   let currentScale = DEFAULT_ZOOM;
+  // A host whose stylesheet says `--ptx-pdf-open-zoom: fit-width` (the app) has PDFs open at the
+  // view's width and keep to it until the person zooms; VS Code opens them at DEFAULT_ZOOM.
+  const opensAtWidth =
+    getComputedStyle(document.documentElement).getPropertyValue('--ptx-pdf-open-zoom').trim() ===
+    'fit-width';
+  let followsWidth = opensAtWidth;
   let currentPdfBuildHash: string | undefined;
   let currentOverlays: PdfOverlayPin[] = [];
   /** The pin last clicked or located: drawn pulsing, with drag handles on a comment. */
@@ -187,9 +201,12 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   const toolbar = document.createElement('div');
   toolbar.className = 'ptx-pdf-toolbar';
+  // `data-action` and `data-group` name the controls for a host that styles the page (the
+  // desktop app's theme).
 
   const modeGroup = document.createElement('div');
   modeGroup.className = 'ptx-pdf-group ptx-source-only';
+  modeGroup.dataset.group = 'mode';
   const modeButtons = new Map<PdfMode, HTMLButtonElement>();
   for (const [m, label] of [
     ['canonical', 'Original'],
@@ -207,16 +224,20 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   const toolGroup = document.createElement('div');
   toolGroup.className = 'ptx-pdf-group';
+  toolGroup.dataset.group = 'tool';
   const textToolBtn = document.createElement('button');
   textToolBtn.textContent = 'Text';
+  textToolBtn.dataset.action = 'tool-text';
   textToolBtn.title = 'Column-aware text selection (hold Shift + drag for region box)';
   const regionToolBtn = document.createElement('button');
   regionToolBtn.textContent = 'Region Box';
+  regionToolBtn.dataset.action = 'tool-region';
   regionToolBtn.title = 'Draw rectangular box on figures, tables, or equations';
   toolGroup.append(textToolBtn, regionToolBtn);
 
   const zoomGroup = document.createElement('div');
   zoomGroup.className = 'ptx-pdf-group';
+  zoomGroup.dataset.group = 'zoom';
   const zoomOutBtn = document.createElement('button');
   zoomOutBtn.textContent = '−';
   zoomOutBtn.title = 'Zoom out (−, or Ctrl/Cmd + scroll)';
@@ -228,14 +249,17 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   zoomInBtn.title = 'Zoom in (+, or Ctrl/Cmd + scroll / pinch)';
   const zoomFitWidthBtn = document.createElement('button');
   zoomFitWidthBtn.textContent = '↔';
+  zoomFitWidthBtn.dataset.action = 'fit-width';
   zoomFitWidthBtn.title = 'Fit width';
   const zoomFitPageBtn = document.createElement('button');
   zoomFitPageBtn.textContent = '⤢';
+  zoomFitPageBtn.dataset.action = 'fit-page';
   zoomFitPageBtn.title = 'Fit page';
   zoomGroup.append(zoomOutBtn, zoomResetBtn, zoomInBtn, zoomFitWidthBtn, zoomFitPageBtn);
 
   const pageInfo = document.createElement('span');
   pageInfo.className = 'ptx-pdf-status';
+  pageInfo.dataset.info = 'pages';
   pageInfo.textContent = 'No PDF loaded';
 
   const spacer = document.createElement('div');
@@ -243,21 +267,27 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   const statusSpan = document.createElement('span');
   statusSpan.className = 'ptx-pdf-status';
+  statusSpan.dataset.info = 'build';
 
   const refreshBtn = document.createElement('button');
   refreshBtn.textContent = 'Refresh';
+  refreshBtn.dataset.action = 'refresh';
+  refreshBtn.title = 'Show the newest PDF';
   refreshBtn.addEventListener('click', () => {
     transport.postMessage({ type: 'pdf.refresh' });
   });
 
   const importAnnotsBtn = document.createElement('button');
   importAnnotsBtn.textContent = 'Import PDF Notes';
+  importAnnotsBtn.dataset.action = 'import-notes';
   importAnnotsBtn.addEventListener('click', () => {
     transport.postMessage({ type: 'pdf.importAnnotations' });
   });
 
   const externalBtn = document.createElement('button');
   externalBtn.textContent = 'System Preview';
+  externalBtn.dataset.action = 'external';
+  externalBtn.title = 'Open this PDF in the system viewer';
   externalBtn.addEventListener('click', () => {
     transport.postMessage({ type: 'pdf.openExternal' });
   });
@@ -1907,6 +1937,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
     const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2));
 
+    if (followsWidth && viewport.clientWidth > 0) {
+      const first = await doc.getPage(1);
+      if (superseded()) return;
+      currentScale = openZoom(viewport.clientWidth, first.getViewport({ scale: 1 }).width);
+      syncToolbarState();
+    }
+
     for (let pageNo = 1; pageNo <= doc.numPages; pageNo++) {
       const page = await doc.getPage(pageNo);
       if (superseded()) return;
@@ -2266,6 +2303,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   /** Zoom keeping the content under `anchor` (the cursor, else the viewport centre) in place. */
   function zoomTo(nextScale: number, anchor?: { clientX: number; clientY: number }): void {
     const scale = clampZoom(nextScale);
+    followsWidth = false;
     if (!currentPdfDoc || scale === currentScale) return;
     const box = viewport.getBoundingClientRect();
     const target = zoomScrollTarget({
@@ -2296,8 +2334,24 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   zoomOutBtn.addEventListener('click', () => zoomTo(stepZoom(currentScale, -1)));
   zoomResetBtn.addEventListener('click', () => zoomTo(DEFAULT_ZOOM));
   zoomInBtn.addEventListener('click', () => zoomTo(stepZoom(currentScale, 1)));
-  zoomFitWidthBtn.addEventListener('click', () => zoomToFit('width'));
+  zoomFitWidthBtn.addEventListener('click', () => {
+    zoomToFit('width');
+    followsWidth = opensAtWidth;
+  });
   zoomFitPageBtn.addEventListener('click', () => zoomToFit('page'));
+
+  if (opensAtWidth) {
+    let width = viewport.offsetWidth;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    new ResizeObserver(() => {
+      if (viewport.offsetWidth === width) return;
+      width = viewport.offsetWidth;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (followsWidth) void renderPdfPages(true);
+      }, 120);
+    }).observe(viewport);
+  }
 
   // Ctrl/Cmd + scroll, and trackpad pinch (delivered as Ctrl + wheel), zoom at the cursor.
   let wheelScale: number | null = null;

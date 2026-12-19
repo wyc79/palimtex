@@ -3,6 +3,7 @@
  * platform the app runs on, and matched against key presses from the workbench or a webview.
  */
 import type { KeybindingContribution } from './contributions.js';
+import { PAPER_VIEWS } from './paper-views.js';
 import { whenHolds, type ContextLookup } from './when.js';
 
 export interface KeyPress {
@@ -144,18 +145,16 @@ export function chordAccelerator(chord: string, platform: NodeJS.Platform): stri
 }
 
 /**
- * The app's own shortcuts, before the extension's (which win where their `when` holds). Files
- * is ⇧⌘E, not ⌘B: ⌘B is Document View's bold, and as Files' toggle it hid the file list
+ * The app's own shortcuts, before the extension's (which win where their `when` holds). The left
+ * side is ⇧⌘E, not ⌘B: ⌘B is Document View's bold, and as the left side's toggle it hid the list
  * whenever the list had focus, leaving no way to find a file (KF D54).
  */
 export const APP_KEYBINDINGS: readonly { key: string; command: string; when?: string }[] = [
   { key: 'cmdorctrl+shift+e', command: 'workbench.action.toggleSidebarVisibility' },
   { key: 'cmdorctrl+alt+b', command: 'workbench.action.toggleAuxiliaryBar' },
   { key: 'cmdorctrl+j', command: 'workbench.action.terminal.toggleTerminal' },
-  { key: 'cmdorctrl+\\', command: 'workbench.action.splitEditor' },
   { key: 'cmdorctrl+f', command: 'actions.find' },
-  { key: 'cmdorctrl+1', command: 'workbench.action.focusFirstEditorGroup' },
-  { key: 'cmdorctrl+2', command: 'workbench.action.focusSecondEditorGroup' },
+  ...PAPER_VIEWS.map(({ key, command }) => ({ key, command })),
   { key: 'ctrl+tab', command: 'workbench.action.nextEditor' },
   { key: 'ctrl+shift+tab', command: 'workbench.action.previousEditor' },
 ];

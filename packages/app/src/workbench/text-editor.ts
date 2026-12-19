@@ -64,34 +64,17 @@ export interface TextEditorEvents {
   save(editor: TextEditorView): void;
 }
 
-/** LaTeX colours close to VS Code's Light and Dark Modern; each set applies in its scheme. */
+/** LaTeX colours, few and from the window's palette: commands, math, comments; the text is plain. */
 function latexHighlighting(dark: boolean): Extension {
   const c = dark
-    ? {
-        command: '#569cd6',
-        comment: '#6a9955',
-        atom: '#4ec9b0',
-        number: '#b5cea8',
-        math: '#ce9178',
-        keyword: '#c586c0',
-      }
-    : {
-        command: '#0000ff',
-        comment: '#008000',
-        atom: '#267f99',
-        number: '#098658',
-        math: '#a31515',
-        keyword: '#af00db',
-      };
+    ? { command: '#8ab0e6', comment: '#85858b', math: '#d9a14a', invalid: '#f08a8d' }
+    : { command: '#2d5fa8', comment: '#6b6b6b', math: '#a15c07', invalid: '#b91c1c' };
   return syntaxHighlighting(
     HighlightStyle.define([
-      { tag: tags.tagName, color: c.command },
+      { tag: [tags.tagName, tags.keyword], color: c.command },
       { tag: tags.comment, color: c.comment, fontStyle: 'italic' },
-      { tag: [tags.atom, tags.typeName], color: c.atom },
-      { tag: tags.number, color: c.number },
       { tag: [tags.special(tags.variableName), tags.string], color: c.math },
-      { tag: tags.keyword, color: c.keyword },
-      { tag: tags.invalid, color: dark ? '#f48771' : '#cd3131' },
+      { tag: tags.invalid, color: c.invalid },
     ]),
   );
 }
@@ -289,12 +272,9 @@ export class TextEditorView {
     });
   }
 
-  cursor(): { line: number; column: number } | undefined {
-    const view = this.view;
-    if (!view) return undefined;
-    const head = view.state.selection.main.head;
-    const line = view.state.doc.lineAt(head);
-    return { line: line.number, column: head - line.from + 1 };
+  /** Where the cursor is, as an offset in the text. */
+  cursor(): number | undefined {
+    return this.view?.state.selection.main.head;
   }
 
   focus(): void {
