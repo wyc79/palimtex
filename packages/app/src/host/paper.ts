@@ -15,6 +15,7 @@ import {
   documentTitle,
   findIncludeGraphics,
   findProjectRoot,
+  groupByContents,
   hasProjectConfig,
   isActiveRevision,
   isActionableComment,
@@ -168,20 +169,14 @@ export function paperContents(
     suggestions: 0,
     comments: 0,
   }));
-  for (const [relPath, inFile] of marks) {
-    const stretches = entries.flatMap((entry, index) =>
-      entry.covers
-        .filter((cover) => cover.relPath === relPath)
-        .map((cover) => ({ from: cover.from, place: places[index]! })),
-    );
-    stretches.sort((a, b) => b.from - a.from);
-    for (const mark of inFile) {
-      const place = stretches.find((stretch) => stretch.from <= mark.at)?.place;
-      if (!place) continue;
-      if (mark.kind === 'suggestion') place.suggestions += 1;
-      else place.comments += 1;
-    }
-  }
+  const placed = groupByContents(
+    entries,
+    [...marks].flatMap(([relPath, inFile]) => inFile.map((mark) => ({ ...mark, relPath }))),
+  );
+  placed.forEach((inEntry, index) => {
+    places[index]!.suggestions = inEntry.filter((mark) => mark.kind === 'suggestion').length;
+    places[index]!.comments = inEntry.filter((mark) => mark.kind === 'comment').length;
+  });
   return places;
 }
 

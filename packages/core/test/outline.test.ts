@@ -3,7 +3,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { documentContents, documentTitle, scanRootCandidates } from '@palimtex/core';
+import {
+  documentContents,
+  documentTitle,
+  groupByContents,
+  scanRootCandidates,
+} from '@palimtex/core';
 
 const FIXTURES = fileURLToPath(new URL('../../../tests/fixtures', import.meta.url));
 const tempDirs: string[] = [];
@@ -74,6 +79,34 @@ describe("a document's title and table of contents", () => {
     ]);
     const text = fs.readFileSync(path.join(dir, 'main.tex'), 'utf8');
     expect(text.slice(contents[1]!.from, contents[1]!.to)).toContain('\\section{First}');
+  });
+
+  it('groups places by the entry they are in, in reading order, across included files', () => {
+    const dir = project({
+      'main.tex': main(
+        '\\section{First}\nBefore the file.\n\\input{sections/middle}\nAfter the file.\n\\section{Last}\nText.',
+      ),
+      'sections/middle.tex': '\\begin{tabular}{c}\na cell\n\\end{tabular}\n',
+    });
+    const text = fs.readFileSync(path.join(dir, 'main.tex'), 'utf8');
+    const at = (words: string) => ({ words, relPath: 'main.tex', at: text.indexOf(words) });
+    const contents = documentContents(dir, 'main.tex');
+    const groups = groupByContents(contents, [
+      at('Text.'),
+      { words: 'in the bibliography', relPath: 'references.bib', at: 3 },
+      at('After the file.'),
+      { words: 'a cell of the included file', relPath: 'sections/middle.tex', at: 18 },
+      at('Before the file.'),
+    ]);
+    const listed = contents.flatMap((entry, index) =>
+      groups[index]!.map((place) => [entry.title, place.words]),
+    );
+    expect(listed).toEqual([
+      ['First', 'Before the file.'],
+      ['First', 'a cell of the included file'],
+      ['First', 'After the file.'],
+      ['Last', 'Text.'],
+    ]);
   });
 
   it('a section that is only an included file opens that file; other text files are entries under theirs', () => {

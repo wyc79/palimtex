@@ -71,7 +71,8 @@ const DECISIONS: Record<string, 'accepted' | 'rejected' | 'closed'> = {
 };
 const STATUS_EVENTS = new Set(['comment.status_changed', 'comment.reopened', 'comment.superseded']);
 
-function changesOf(revision: Revision): ThreadChange[] {
+/** What a suggestion changes, place by place. */
+export function revisionChanges(revision: Pick<Revision, 'sourceOps'>): ThreadChange[] {
   return revision.sourceOps.map((op) => ({
     relPath: op.relPath,
     removed: op.expectedOriginal,
@@ -161,7 +162,7 @@ export function buildCommentThreads(
           batchId: raw.batchId,
           ...(batch ? { batchName: batch.name } : {}),
           explanation: raw.explanation,
-          changes: changesOf(raw),
+          changes: revisionChanges(raw),
           status: revision.status,
         });
       }

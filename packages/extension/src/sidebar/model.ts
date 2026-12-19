@@ -18,8 +18,10 @@ import {
   buildTexGraph,
   checkUnsavedBuffers,
   describeAnchorLocation,
+  documentContents,
   findRootTexForFile,
   fromProjectRel,
+  groupByContents,
   isDoneTodo,
   isOpenTodo,
   isTodoComment,
@@ -29,6 +31,7 @@ import {
   offsetToLineCol,
   projectState,
   readEvents,
+  revisionChanges,
   suggestedTodoTypeOf,
   todoTypeLabel,
   createInitialState,
@@ -55,6 +58,7 @@ import type {
   SidebarCommentSurface,
   SidebarPdfNotes,
   SidebarRevisionItem,
+  SidebarSection,
   SidebarSnapshot,
 } from './protocol.js';
 import {
@@ -328,6 +332,7 @@ function toSidebarRevision(
     verificationFindings: rev.verificationFindings,
     ...(firstOp ? { relPath: firstOp.relPath, from: firstOp.from, to } : {}),
     diffPreview,
+    changes: revisionChanges(rev),
     ...(rev.assetOps.length > 0
       ? { assetFiles: rev.assetOps.map((aop) => ({ relPath: aop.targetRelPath, kind: aop.kind })) }
       : {}),
@@ -448,6 +453,46 @@ function filesReadBy(projectRoot: string, document: string, readText: ReadText |
   }
 }
 
+/**
+ * The sections with something in them, in reading order, each item once (a shared file's in the
+ * first document reading it). What is in no document's text (a point on a PDF page, a `.bib`
+ * entry) is in none: the list puts it after them.
+ */
+function sectionsWith(
+  projectRoot: string,
+  roots: readonly ProjectRootConfig[],
+  labelOf: (document: string) => string | undefined,
+  places: ReadonlyArray<{ id: string; relPath: string; at: number }>,
+  readText: ReadText | undefined,
+): SidebarSection[] {
+  let left = places;
+  return roots.flatMap((root) => {
+    if (left.length === 0) return [];
+    let entries: ReturnType<typeof documentContents>;
+    try {
+      entries = documentContents(projectRoot, root.path, readText);
+    } catch (error) {
+      if (error instanceof FileNotReadYet) throw error;
+      return []; // A document that cannot be read has no sections.
+    }
+    const groups = groupByContents(entries, left);
+    const placed = new Set(groups.flat());
+    left = left.filter((place) => !placed.has(place));
+    const document = roots.length > 1 ? labelOf(root.path) : undefined;
+    return groups.flatMap((inEntry, index) =>
+      inEntry.length === 0
+        ? []
+        : [
+            {
+              title: entries[index]!.kind === 'front' ? 'Front matter' : entries[index]!.title,
+              ...(document ? { document } : {}),
+              ids: inEntry.map((place) => place.id),
+            },
+          ],
+    );
+  });
+}
+
 /** A reader-mode PDF's own notes as cards: where each is in that PDF, in no document. */
 function toPdfNotes(pdfNotes: { fileName: string; comments: readonly Comment[] }): SidebarPdfNotes {
   const placement: CardPlacement = {
@@ -486,6 +531,8 @@ export function buildSidebarSnapshot(
     readText?: ReadText;
     /** List the files each document reads, in order (for the Review Threads page). */
     readingOrder?: boolean;
+    /** Also the sections with something in them (the calm list): a pass over the documents. */
+    sections?: boolean;
   } = {},
 ): SidebarSnapshot {
   let events: PalimtexEvent[] = [];
@@ -638,6 +685,27 @@ export function buildSidebarSnapshot(
       label: labelOf(root.path) ?? root.path,
       ...(opts.readingOrder ? { files: filesReadBy(projectRoot, root.path, opts.readText) } : {}),
     })),
+    ...(opts.sections
+      ? {
+          sections: sectionsWith(
+            projectRoot,
+            roots,
+            labelOf,
+            [
+              ...liveComments.flatMap((c) => {
+                if (isClosedComment(c)) return [];
+                const { relPath, from } = anchorSpan(c.anchor);
+                return relPath ? [{ id: c.commentId, relPath, at: from ?? 0 }] : [];
+              }),
+              ...allRevs.filter(isActiveRevision).flatMap((r) => {
+                const [op] = r.sourceOps;
+                return op ? [{ id: r.revisionId, relPath: op.relPath, at: op.from }] : [];
+              }),
+            ],
+            opts.readText,
+          ),
+        }
+      : {}),
     ...(opts.pdfNotes ? { pdfNotes: toPdfNotes(opts.pdfNotes) } : {}),
     unsent: sidebarUnsentItems(unsent, (commentId) => {
       const comment = state.comments.get(commentId);

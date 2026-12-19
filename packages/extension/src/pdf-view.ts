@@ -160,6 +160,7 @@ interface PendingPdfReveal {
   page: number;
   rects: PdfRect[];
   commentId?: string;
+  revisionId?: string;
 }
 
 interface ManagedPdfPanel {
@@ -2535,19 +2536,24 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   }
 
   /**
-   * Show a comment in the PDF View in front, at the pin that view draws for it (clicking its
-   * sidebar card, KF D30). False when no PDF View of the project is in front or it draws no pin
-   * for the comment (resolved, not in that document, or not placed on that build).
+   * Show a comment, or a pending suggestion, in the PDF View in front, at the pin that view draws
+   * for it (clicking its sidebar card, KF D30, D58). False when no PDF View of the project is in
+   * front or it draws no pin for it (settled, not in that document, or not placed on that build).
    */
-  async revealCommentInFront(projectRoot: string, commentId: string): Promise<boolean> {
+  async revealInFront(
+    projectRoot: string,
+    card: { commentId: string } | { revisionId: string },
+  ): Promise<boolean> {
     const entry = this.panelInFront(projectRoot);
     if (!entry) return false;
     const { overlays } = await this.pinsAndModes(entry, undefined, { recordOlderComments: false });
     const pin = overlays.find(
-      (candidate) => candidate.id === commentId && candidate.kind !== 'revision',
+      'revisionId' in card
+        ? (candidate) => candidate.id === card.revisionId && candidate.kind === 'revision'
+        : (candidate) => candidate.id === card.commentId && candidate.kind !== 'revision',
     );
     if (!pin) return false;
-    this.postReveal(entry, { page: pin.page, rects: pin.rects, commentId });
+    this.postReveal(entry, { page: pin.page, rects: pin.rects, ...card });
     return true;
   }
 
@@ -2593,6 +2599,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       page: reveal.page,
       rects: reveal.rects,
       ...(reveal.commentId ? { commentId: reveal.commentId } : {}),
+      ...(reveal.revisionId ? { revisionId: reveal.revisionId } : {}),
     });
   }
 

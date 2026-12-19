@@ -12,6 +12,7 @@ import {
   dropDraft,
   findDraft,
   forgetSaved,
+  hasCalmLook,
   hasDraftText,
   keepEditHistoryInTextFields,
   markOpenDraft,
@@ -21,6 +22,7 @@ import {
   putDraft,
   settleSaving,
 } from '@palimtex/webview-doc';
+import { type ScreenBox, boundsOf, changeWords, peekContent, placeBubble } from './bubble.js';
 import { describeBuildFailure } from './build-failure.js';
 import { describeChangeMark } from './change-marks.js';
 import {
@@ -32,7 +34,7 @@ import {
   relocatePdfDraftAnchor,
   samePdfDraftAnchor,
 } from './drafts.js';
-import { groupOverlaysByPage, pinPreview } from './overlays.js';
+import { groupOverlaysByPage, orderLineBoxes, pinPreview } from './overlays.js';
 import type {
   PdfBuildFailure,
   PdfHostToWebviewMessage,
@@ -48,6 +50,7 @@ import {
   findNearbyPdfText,
   isPointNearRects,
   makePointAnchorRect,
+  findQuoteOnPage,
   narrowRectsToQuote,
   pdfPtPointToViewportPx,
   pickRightClickSelection,
@@ -129,6 +132,9 @@ interface DraggingHandleState {
   previewText?: string;
 }
 
+/** How long a mark is pointed at before its note shows. */
+const PEEK_AFTER_MS = 220;
+
 /** Pointer travel (CSS px) below which a press on a handle is a click or a slip, not a drag. */
 const HANDLE_SLIP_PX = 3;
 
@@ -160,6 +166,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     getComputedStyle(document.documentElement).getPropertyValue('--ptx-pdf-open-zoom').trim() ===
     'fit-width';
   let followsWidth = opensAtWidth;
+  /** The app's look: marks say who and what when pointed at, and the comment box opens short. */
+  const calm = hasCalmLook();
   let currentPdfBuildHash: string | undefined;
   let currentOverlays: PdfOverlayPin[] = [];
   /** The pin last clicked or located: drawn pulsing, with drag handles on a comment. */
@@ -473,17 +481,21 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   const popCommentActions = document.createElement('div');
   popCommentActions.className = 'ptx-pdf-popover-actions';
   const popHighlightBtn = document.createElement('button');
+  popHighlightBtn.dataset.action = 'highlight';
   popHighlightBtn.type = 'button';
   popHighlightBtn.className = 'ptx-pdf-highlight-btn';
   popHighlightBtn.textContent = 'Highlight';
   popHighlightBtn.title = 'Save a persistent reading highlight (no comment required)';
   const popCancel = document.createElement('button');
+  popCancel.dataset.action = 'cancel';
   popCancel.textContent = 'Cancel';
   const popSubmit = document.createElement('button');
+  popSubmit.dataset.action = 'comment';
   popSubmit.className = 'primary';
   popSubmit.textContent = 'Comment';
   const popDictateBtn = document.createElement('button');
   popDictateBtn.type = 'button';
+  popDictateBtn.dataset.action = 'dictate';
   popDictateBtn.textContent = '🎙 Dictate';
   popDictateBtn.title = 'Start OS dictation in the comment box (macOS: Fn Fn / Windows: Win+H)';
   popDictateBtn.addEventListener('click', () => {
@@ -522,6 +534,27 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     popReplaceEditorHost,
     popReplaceActions,
   );
+  // In the calm look the box is for a comment; the words' own text to change opens under it.
+  const popSuggestBtn = document.createElement('button');
+  popSuggestBtn.type = 'button';
+  popSuggestBtn.className = 'ptx-source-only';
+  popSuggestBtn.dataset.action = 'suggest-change';
+  popSuggestBtn.textContent = 'Suggest a change';
+  const setSuggesting = (open: boolean) => {
+    popover.classList.toggle('ptx-suggesting', open);
+    popSuggestBtn.setAttribute('aria-expanded', String(open));
+  };
+  popSuggestBtn.addEventListener('click', () => {
+    const open = !popover.classList.contains('ptx-suggesting');
+    setSuggesting(open);
+    if (open) replaceEditor.focus();
+    else popTextarea.focus();
+  });
+  if (calm) {
+    popTextarea.placeholder = 'Comment, or ask the agent';
+    popDictateBtn.textContent = 'Dictate';
+    popReplaceBtn.textContent = 'Suggest change';
+  }
 
   // One comment box for comments and to-dos: the To-do switch saves it as a to-do.
   const popTodo = createTodoToggle();
@@ -550,6 +583,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     popCommentActions,
     popReplaceSection,
   );
+  if (calm) {
+    // What else the selection is for in one row, then Cancel and Comment.
+    const tools = document.createElement('div');
+    tools.className = 'ptx-pdf-popover-actions ptx-pdf-popover-tools';
+    tools.append(popTodo.element, popHighlightBtn, popSuggestBtn, popDictateBtn);
+    popCommentActions.before(tools);
+  }
 
   // Comment drafts (KF D21): text typed in the box is never thrown away without asking. It is
   // kept per selection in the view's saved state and by the host (`pdf.draftsChanged`), drawn
@@ -781,9 +821,14 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   // PDF context menu (the native webview menu is replaced on pages)
   const contextMenu = document.createElement('div');
   contextMenu.className = 'ptx-pdf-context-menu';
-  function addContextMenuItem(label: string, onClick: () => void): HTMLButtonElement {
+  function addContextMenuItem(
+    action: string,
+    label: string,
+    onClick: () => void,
+  ): HTMLButtonElement {
     const btn = document.createElement('button');
     btn.type = 'button';
+    btn.dataset.action = action;
     btn.textContent = label;
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -811,13 +856,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     }
   };
   // Source-only controls are hidden in reader mode (PDFs PalimTeX does not build, #11).
-  addContextMenuItem('Show in Document View', () => locateFromMenu('doc')).classList.add(
+  addContextMenuItem('show-doc', 'Show in Document View', () =>
+    locateFromMenu('doc'),
+  ).classList.add('ptx-source-only');
+  addContextMenuItem('show-source', 'Show in Source', () => locateFromMenu('source')).classList.add(
     'ptx-source-only',
   );
-  addContextMenuItem('Show in Source', () => locateFromMenu('source')).classList.add(
-    'ptx-source-only',
-  );
-  addContextMenuItem('Find…', () => {
+  addContextMenuItem('find', 'Find…', () => {
     hideContextMenu();
     transport.postMessage({ type: 'pdf.find' });
   });
@@ -826,13 +871,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     hideContextMenu();
     zoomTo(scale(currentScale), at ? { clientX: at.clientX, clientY: at.clientY } : undefined);
   };
-  addContextMenuItem('Zoom In', () => zoomFromMenu((s) => stepZoom(s, 1)));
-  addContextMenuItem('Zoom Out', () => zoomFromMenu((s) => stepZoom(s, -1)));
-  addContextMenuItem('Fit Width', () => {
+  addContextMenuItem('zoom-in', 'Zoom In', () => zoomFromMenu((s) => stepZoom(s, 1)));
+  addContextMenuItem('zoom-out', 'Zoom Out', () => zoomFromMenu((s) => stepZoom(s, -1)));
+  addContextMenuItem('menu-fit-width', 'Fit Width', () => {
     hideContextMenu();
     zoomToFit('width');
   });
-  addContextMenuItem('Fit Page', () => {
+  addContextMenuItem('menu-fit-page', 'Fit Page', () => {
     hideContextMenu();
     zoomToFit('page');
   });
@@ -891,11 +936,11 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     });
   });
   // A PDF PalimTeX did not build belongs to no project's versions: none in reader mode.
-  addContextMenuItem('Add Checkpoint…', () => {
+  addContextMenuItem('checkpoint', 'Add Checkpoint…', () => {
     hideContextMenu();
     transport.postMessage({ type: 'pdf.addCheckpoint' });
   }).classList.add('ptx-source-only');
-  addContextMenuItem('PalimTeX Settings…', () => {
+  addContextMenuItem('settings', 'PalimTeX Settings…', () => {
     hideContextMenu();
     transport.postMessage({ type: 'pdf.openSettings' });
   });
@@ -951,6 +996,16 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   viewport.addEventListener('scroll', hideContextMenu);
   // The next click ends a place shown for a moment (KF D10).
   viewport.addEventListener('pointerdown', clearRevealBox);
+  if (calm) {
+    // A click on the page away from any mark lets go of the one chosen, its handles with it.
+    viewport.addEventListener('click', (ev) => {
+      if (!activeFocusId || (ev.target as HTMLElement).closest('[data-pin-id], .ptx-pdf-handle')) {
+        return;
+      }
+      activeFocusId = null;
+      renderPageOverlays();
+    });
+  }
 
   shell.append(toolbar, versionBanner, banner, workspace, popover, contextMenu, historyPanel);
   versionBanner.after(failureBanner);
@@ -1391,6 +1446,38 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     });
   }
 
+  /** Where a selection, a drawn box or a point is on screen now. */
+  function wordsOnScreen(
+    sel: Pick<PendingSelectionState, 'page' | 'rects' | 'isPointSelection' | 'point'>,
+  ): ScreenBox | undefined {
+    const pState = renderedPages.get(sel.page);
+    const rects =
+      sel.isPointSelection && sel.point
+        ? [{ x: sel.point.x - 6, y: sel.point.y - 6, w: 12, h: 12 }]
+        : sel.rects;
+    if (!pState || rects.length === 0) return undefined;
+    const page = pState.wrapEl.getBoundingClientRect();
+    const box = boundsOf(rects.map((rect) => pdfPtRectToViewportPx(rect, pState.scale)));
+    return { ...box, x: page.left + box.x, y: page.top + box.y };
+  }
+
+  /** What the open box is about, on screen when it opened. */
+  let boxWords: ScreenBox | null = null;
+  /** Whole inside the view beside its words, again when it grows (its editor loads later). */
+  function placeBox(): void {
+    if (!boxWords) return;
+    const { left, top } = placeBubble(
+      boxWords,
+      { w: popover.offsetWidth, h: popover.offsetHeight },
+      { w: window.innerWidth, h: window.innerHeight },
+    );
+    popover.style.left = `${left}px`;
+    popover.style.top = `${top}px`;
+  }
+  new ResizeObserver(() => {
+    if (boxShown()) placeBox();
+  }).observe(popover);
+
   function showPopover(
     clientX: number,
     clientY: number,
@@ -1419,11 +1506,11 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     popHighlightBtn.style.display =
       !sel.isRegionSelection && !sel.isPointSelection ? 'inline-block' : 'none';
     popReplaceSection.style.display = sel.isPointSelection ? 'none' : 'flex';
-    const left = Math.min(window.innerWidth - 376, Math.max(12, clientX + 10));
-    const top = Math.min(window.innerHeight - 360, Math.max(12, clientY + 12));
-    popover.style.left = `${left}px`;
-    popover.style.top = `${top}px`;
+    setSuggesting(false);
+    // Under the words, not over them; with no page to measure, at the cursor.
+    boxWords = wordsOnScreen(sel) ?? { x: clientX, y: clientY, w: 1, h: 1 };
     popover.style.display = 'flex';
+    placeBox();
     renderPageOverlays(sel.page);
     if (!sel.isPointSelection) {
       requestResolveForPending();
@@ -1550,8 +1637,69 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     };
   }
 
+  // Pointed at, a mark says who and what in a note under it (the calm look; else its tooltip).
+  const peek = document.createElement('div');
+  peek.className = 'ptx-pdf-peek';
+  peek.setAttribute('role', 'tooltip');
+  if (calm) {
+    shell.append(peek);
+    viewport.addEventListener('scroll', () => hidePeek());
+    viewport.addEventListener('pointerdown', () => hidePeek());
+  }
+  let peekTimer: ReturnType<typeof setTimeout> | undefined;
+  let peekFor: string | undefined;
+  const marksOf = (id: string) =>
+    viewport.querySelectorAll<HTMLElement>(`[data-pin-id="${CSS.escape(id)}"]`);
+
+  function hidePeek(): void {
+    clearTimeout(peekTimer);
+    if (peekFor) for (const el of marksOf(peekFor)) el.classList.remove('hover');
+    peekFor = undefined;
+    peek.classList.remove('shown');
+  }
+
+  function showPeek(pin: PdfOverlayPin): void {
+    const content = peekContent(pin);
+    const marks = [...marksOf(pin.id)].map((el) => el.getBoundingClientRect());
+    if (content.length === 0 || marks.length === 0 || boxShown() || changeCardFor) return;
+    peek.replaceChildren(...content);
+    peek.classList.add('shown');
+    const { left, top } = placeBubble(
+      boundsOf(marks.map((r) => ({ x: r.left, y: r.top, w: r.width, h: r.height }))),
+      { w: peek.offsetWidth, h: peek.offsetHeight },
+      { w: window.innerWidth, h: window.innerHeight },
+    );
+    peek.style.left = `${left}px`;
+    peek.style.top = `${top}px`;
+  }
+
+  function describePin(el: HTMLElement, pin: PdfOverlayPin): void {
+    if (!calm) {
+      el.title = pinPreview(pin);
+      return;
+    }
+    el.setAttribute('aria-label', pinPreview(pin));
+    el.addEventListener('mouseenter', () => {
+      if (peekFor === pin.id) return clearTimeout(peekTimer);
+      hidePeek();
+      peekFor = pin.id;
+      for (const mark of marksOf(pin.id)) mark.classList.add('hover');
+      peekTimer = setTimeout(() => showPeek(pin), PEEK_AFTER_MS);
+    });
+    // Between two lines of one passage the pointer is off its marks for a moment.
+    el.addEventListener('mouseleave', () => {
+      clearTimeout(peekTimer);
+      peekTimer = setTimeout(hidePeek, 80);
+    });
+  }
+
   function renderPageOverlays(pageNum?: number): void {
+    hidePeek();
     const grouped = groupOverlaysByPage(currentOverlays);
+    // A comment answered by a change marked on the PDF: the change's mark stands for both.
+    const answered = new Set(
+      currentOverlays.flatMap((pin) => (pin.change?.answers ?? []).map((a) => a.commentId)),
+    );
     const pages =
       pageNum !== undefined
         ? [renderedPages.get(pageNum)].filter(Boolean)
@@ -1580,7 +1728,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           dot.className = `ptx-pdf-point-pin${activeFocusId === pin.id ? ' pulse' : ''}${todoPinClass(pin)}`;
           dot.style.left = `${ptPx.x}px`;
           dot.style.top = `${ptPx.y}px`;
-          dot.title = pinPreview(pin);
+          describePin(dot, pin);
           const tag = document.createElement('span');
           tag.className = 'ptx-pdf-pin-tag';
           tag.textContent = pinTagText(pin);
@@ -1601,11 +1749,12 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           if (activeFocusId === pin.id) {
             box.classList.add('pulse');
           }
+          if (pin.kind === 'comment' && answered.has(pin.id)) box.classList.add('answered');
           box.style.left = `${px.x}px`;
           box.style.top = `${px.y}px`;
           box.style.width = `${Math.max(8, px.w)}px`;
           box.style.height = `${Math.max(8, px.h)}px`;
-          box.title = pinPreview(pin);
+          describePin(box, pin);
           if (idx === 0 && pin.kind !== 'highlight') {
             const tag = document.createElement('span');
             tag.className = 'ptx-pdf-pin-tag';
@@ -1790,12 +1939,15 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
    * sentence does not cover the whole paragraph. Exact PDF selections are drawn as stored.
    */
   function preciseRects(pin: PdfOverlayPin, pState: RenderedPageState): PdfRect[] {
-    if (!pin.approximate || !pin.quote) return pin.rects;
+    if (!pin.approximate) return pin.rects;
+    if (!pin.quote) return orderLineBoxes(pin.rects);
     const key = `${pin.page}|${pin.quote}|${JSON.stringify(pin.rects)}`;
     let rects = preciseRectCache.get(key);
     if (!rects) {
       rects =
-        narrowRectsToQuote(pState.textItems, pState.pageWidthPt, pin.rects, pin.quote) ?? pin.rects;
+        narrowRectsToQuote(pState.textItems, pState.pageWidthPt, pin.rects, pin.quote) ??
+        findQuoteOnPage(pState.textItems, pState.pageWidthPt, pin.quote) ??
+        orderLineBoxes(pin.rects);
       preciseRectCache.set(key, rects);
     }
     return rects;
@@ -1811,7 +1963,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   }
 
   /**
-   * Show a pin on its page and pulse it (a card clicked in the sidebar, or Show in PDF). An item
+   * Show a pin on its page and mark it (a card clicked in the sidebar, or Show in PDF). An item
    * with no pin (resolved, or a settled suggestion), or any while the marks are hidden (KF D50),
    * has its place outlined for a moment instead.
    */
@@ -1829,11 +1981,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       ? pState.overlayEl.querySelector<HTMLElement>(`[data-pin-id="${CSS.escape(id)}"]`)
       : null;
     const outline = pState.overlayEl.querySelector<HTMLElement>('.ptx-pdf-reveal-box');
+    // The pin stays marked, every line of it, until another is (`activeFocusId`).
     (pinEl ?? outline ?? pState.wrapEl).scrollIntoView({ behavior: 'smooth', block: 'center' });
-    if (pinEl) {
-      pinEl.classList.add('pulse');
-      setTimeout(() => pinEl.classList.remove('pulse'), 1500);
-    }
     if (revealBox) revealTimer = setTimeout(clearRevealBox, 2000);
   }
 
@@ -1856,9 +2005,10 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     changeCardFor = pin.id;
     changeCard.replaceChildren();
     const title = document.createElement('strong');
-    title.textContent = card.title;
+    title.textContent = calm ? pin.label.trim() || 'Suggested change' : card.title;
     changeCard.append(title);
-    for (const line of card.lines) {
+    if (calm && pin.change) changeCard.append(changeWords(pin.change));
+    for (const line of calm ? [] : card.lines) {
       const row = document.createElement('div');
       row.className = 'ptx-pdf-change-line';
       row.textContent = line;
@@ -1878,6 +2028,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     ] as const) {
       const button = document.createElement('button');
       button.textContent = label;
+      button.dataset.action = action;
       button.addEventListener('click', () => {
         transport.postMessage({ type: 'pdf.reviewSuggestion', revisionId: pin.id, action });
         hideChangeCard();
@@ -1886,6 +2037,17 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     }
     changeCard.append(actions);
     changeCard.style.display = 'flex';
+    if (calm) {
+      const marks = [...marksOf(pin.id)].map((el) => el.getBoundingClientRect());
+      const at = placeBubble(
+        boundsOf(marks.map((r) => ({ x: r.left, y: r.top, w: r.width, h: r.height }))),
+        { w: changeCard.offsetWidth, h: changeCard.offsetHeight },
+        { w: window.innerWidth, h: window.innerHeight },
+      );
+      changeCard.style.left = `${at.left}px`;
+      changeCard.style.top = `${at.top}px`;
+      return;
+    }
     const left = Math.min(ev.clientX + 8, window.innerWidth - changeCard.offsetWidth - 8);
     const top = Math.min(ev.clientY + 8, window.innerHeight - changeCard.offsetHeight - 8);
     changeCard.style.left = `${Math.max(8, left)}px`;

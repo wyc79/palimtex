@@ -252,7 +252,12 @@ export {
   type TextVersionFigureChange,
 } from './snapshots/versions.js';
 export { connectBibliographyFiles } from './latex/connect-bib.js';
-export { buildManuscriptOutline, documentContents, documentTitle } from './latex/outline.js';
+export {
+  buildManuscriptOutline,
+  documentContents,
+  documentTitle,
+  groupByContents,
+} from './latex/outline.js';
 export type { ContentsEntry, OutlineFile, OutlineHeading } from './latex/outline.js';
 export {
   PdfNotesError,
@@ -420,6 +425,7 @@ export {
   buildCommentThreads,
   commentThread,
   readCommentThreads,
+  revisionChanges,
   type ThreadChange,
   type ThreadEntry,
 } from './revisions/thread.js';

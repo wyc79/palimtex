@@ -89,6 +89,8 @@
 
   /* Read by PDF View: a PDF opens at the view's width. */
   --ptx-pdf-open-zoom: fit-width;
+  /* Read by PDF View and the review list: what matters at rest, the rest when asked for. */
+  --ptx-look: calm;
 
   --icon-undo: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3'/%3E%3C/svg%3E");
   --icon-redo: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3'/%3E%3C/svg%3E");
@@ -761,6 +763,381 @@ body .ptx-pdf-page-wrap {
     0 4px 16px rgba(0, 0, 0, 0.08);
 }
 
+/*
+ * Marks on the page as a highlighter leaves them: colour under the ink (multiplied, so the words
+ * stay black), a line under what was commented, and no label over the text; pointed at, a mark
+ * says who and what in a note beside it (KF D58). The page is white in both looks.
+ */
+body .ptx-pdf-page-wrap {
+  isolation: isolate;
+}
+
+body .ptx-pdf-overlay-layer {
+  z-index: auto;
+}
+
+body .ptx-pdf-pin-box {
+  box-sizing: content-box;
+  margin: -1px 0 0 -1px;
+  padding: 1px 1px 2px;
+  z-index: 3;
+  border: none;
+  border-radius: 1px;
+  mix-blend-mode: multiply;
+  /* PDF.js gives a line's height from its font's size, above the letters. */
+  clip-path: inset(2px 0 0);
+  cursor: default;
+  transition: background-color 140ms var(--ease);
+}
+
+body .ptx-pdf-pin-box .ptx-pdf-pin-tag,
+body .ptx-pdf-point-pin .ptx-pdf-pin-tag {
+  display: none;
+}
+
+body .ptx-pdf-pin-box.comment {
+  border: none;
+  border-bottom: 1.5px solid #d9a51f;
+  background: #fdf1cb;
+}
+
+body .ptx-pdf-pin-box.comment.ambiguous {
+  border: none;
+  border-bottom: 1.5px dashed #c2740c;
+  background: #fdf1cb;
+}
+
+/* A box drawn on the page (a figure, a formula): its outline, the picture left alone. */
+body .ptx-pdf-pin-box.comment.pdf_only {
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: 0 0 0 1.5px #d9a51f;
+  clip-path: none;
+}
+
+/* Two marks on the same words read as a third colour: the change that answers it is enough. */
+body .ptx-pdf-pin-box.comment.answered:not(.hover, .pulse) {
+  border-bottom-color: transparent;
+  background: transparent;
+}
+
+body .ptx-pdf-pin-box.comment.todo {
+  border-bottom: 1.5px solid #5b7fb5;
+  background: #e6eefa;
+}
+
+body .ptx-pdf-pin-box.highlight {
+  background: #fff3a8;
+}
+
+body .ptx-pdf-pin-box.revision,
+body .ptx-pdf-pin-box.revision:is(.change-insert, .change-replace) {
+  border: none;
+  border-bottom: 1.5px solid #4aa873;
+  background: #def3e6;
+}
+
+body .ptx-pdf-pin-box.revision.change-delete {
+  border: none;
+  background: #d65a5a;
+  clip-path: none;
+}
+
+body .ptx-pdf-pin-box.comment:is(.hover, .pulse):not(.pdf_only) {
+  background: #fbe196;
+}
+
+body .ptx-pdf-pin-box.comment.pdf_only:is(.hover, .pulse) {
+  background: rgba(251, 225, 150, 0.35);
+}
+
+body .ptx-pdf-pin-box.comment.todo:is(.hover, .pulse) {
+  background: #cdddf5;
+}
+
+body .ptx-pdf-pin-box.highlight:is(.hover, .pulse) {
+  background: #ffe95c;
+}
+
+body .ptx-pdf-pin-box.revision:is(.hover, .pulse):not(.change-delete) {
+  background: #bfe7cf;
+}
+
+body .ptx-pdf-pin-box.pulse:not(.pdf_only) {
+  box-shadow: none;
+}
+
+body .ptx-pdf-point-pin {
+  width: 12px;
+  height: 12px;
+  border: 2px solid #ffffff;
+  background: #d9a51f;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.16);
+  cursor: default;
+}
+
+body .ptx-pdf-point-pin.todo {
+  border-radius: 4px;
+  background: #5b7fb5;
+}
+
+body .ptx-pdf-point-pin:is(.hover, .pulse) {
+  box-shadow: 0 0 0 4px rgba(217, 165, 31, 0.32);
+}
+
+/* What is being selected now, and its two ends to drag. */
+body .ptx-pdf-draft-highlight {
+  border: none;
+  border-radius: 1px;
+  background: rgba(45, 95, 168, 0.2);
+}
+
+body .ptx-pdf-draft-highlight.region,
+body .ptx-pdf-drag-box {
+  border: none;
+  border-radius: 4px;
+  background: rgba(45, 95, 168, 0.08);
+  box-shadow: 0 0 0 1.5px #2d5fa8;
+}
+
+body .ptx-pdf-handle {
+  width: 2px;
+  background: #2d5fa8;
+}
+
+body .ptx-pdf-handle::before {
+  left: -3px;
+  width: 8px;
+  height: 8px;
+  border: none;
+  background: #2d5fa8;
+}
+
+body .ptx-pdf-point-pin.draft {
+  background: #2d5fa8;
+}
+
+body .ptx-pdf-draft-pin {
+  padding: 2px 8px;
+  border: none;
+  border-radius: 6px;
+  background: #2d5fa8;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* The note under a mark pointed at. */
+.ptx-pdf-peek {
+  position: fixed;
+  z-index: 25;
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 320px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    var(--shadow);
+  font-size: 13px;
+  line-height: 20px;
+  pointer-events: none;
+}
+
+.ptx-pdf-peek.shown {
+  display: flex;
+}
+
+.ptx-pdf-peek-head {
+  display: flex;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.ptx-pdf-peek-who {
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.ptx-pdf-peek-id {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.ptx-pdf-change-words {
+  font-family: var(--serif);
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+body :is(.ptx-pdf-change-words, .ptx-sb-change) del {
+  color: var(--removed);
+  text-decoration-color: color-mix(in srgb, var(--removed) 60%, transparent);
+}
+
+body :is(.ptx-pdf-change-words, .ptx-sb-change) ins {
+  color: var(--added);
+  text-decoration: none;
+}
+
+.ptx-pdf-change-words + .ptx-pdf-peek-words {
+  color: var(--text-2);
+}
+
+/* The comment box: your words, then one row of what else the selection is for. */
+body .ptx-pdf-popover {
+  width: 368px;
+  padding: 12px;
+  gap: 8px;
+}
+
+/* The selection is marked on the page; its heading and quote would say it again. */
+body .ptx-pdf-popover > strong,
+body .ptx-pdf-popover-quote {
+  display: none;
+}
+
+body .ptx-pdf-popover textarea {
+  min-height: 64px;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  resize: none;
+  field-sizing: content;
+  max-height: 200px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+body .ptx-pdf-popover-tools {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+body .ptx-pdf-popover .palimtex-todo-toggle {
+  min-height: 28px;
+  margin-right: 4px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+body .ptx-pdf-popover-actions {
+  align-items: center;
+  gap: 4px;
+}
+
+body .ptx-pdf-popover-actions button:not(.primary) {
+  margin: 0;
+  padding: 0 8px;
+  background: transparent !important;
+  color: var(--text-2);
+}
+
+body .ptx-pdf-popover-actions button:not(.primary):hover {
+  background: var(--hover) !important;
+  color: var(--text);
+}
+
+/* The words' own text to change, under the box when asked for; what is wrong stays in sight. */
+body .ptx-pdf-popover-section {
+  border-color: var(--hairline);
+}
+
+body .ptx-pdf-popover:not(.ptx-suggesting) .ptx-pdf-popover-section {
+  display: none !important;
+}
+
+body .ptx-pdf-popover-section-head strong {
+  display: none;
+}
+
+body .ptx-pdf-mode-toggle {
+  order: 1;
+  margin-left: auto;
+  padding: 0 8px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  cursor: default;
+}
+
+body .ptx-pdf-popover .ptx-doc-snippet-editor {
+  border: none;
+  border-radius: 8px;
+  background: var(--raised);
+}
+
+body .ptx-pdf-popover .ptx-doc-snippet-editor .ProseMirror {
+  padding: 8px 12px;
+  font-family: var(--serif);
+  font-size: 14px;
+}
+
+/* A suggestion clicked on the page. */
+body .ptx-pdf-change-card {
+  width: 320px;
+  gap: 8px;
+  padding: 12px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+body .ptx-pdf-change-card strong {
+  font-weight: 500;
+}
+
+body .ptx-pdf-change-answer {
+  opacity: 1;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+body .ptx-pdf-change-actions {
+  gap: 4px;
+}
+
+body .ptx-pdf-change-actions button:not(:first-child) {
+  background: transparent;
+  color: var(--text-2);
+}
+
+/* The zoom control and the header have these. */
+.ptx-pdf-context-menu
+  :is(
+    [data-action='zoom-in'],
+    [data-action='zoom-out'],
+    [data-action='menu-fit-width'],
+    [data-action='menu-fit-page'],
+    [data-action='settings']
+  ) {
+  display: none;
+}
+
+body .ptx-pdf-context-menu :is([data-action='show-doc'], [data-action='find']) {
+  position: relative;
+  margin-top: 9px;
+}
+
+body .ptx-pdf-context-menu :is([data-action='show-doc'], [data-action='find'])::before {
+  content: '';
+  position: absolute;
+  inset: -5px 8px auto;
+  height: 1px;
+  background: var(--hairline);
+}
+
 /* PDF.js measures text with a canvas it leaves in the page, which gave it a second scrollbar. */
 body .hiddenCanvasElement {
   position: absolute;
@@ -772,56 +1149,121 @@ body .hiddenCanvasElement {
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Review: the round, what waits, then the comments as plain cards */
+/* Review: one row, then what waits in the paper's order (KF D58) */
 
 /*
  * Send to Agent is above the document and Review Threads is a tab of the right panel, so the
- * page's own buttons for them are not shown (KF D55).
+ * page's own buttons for them are never shown (KF D55).
  */
 .ptx-sb-send-open,
 .ptx-sb-threads-open {
   display: none !important;
 }
 
-/* The window's switch shows the PDF, and the list follows the project by itself. */
-.ptx-sb-header :is([data-action='pdf-view'], [data-action='refresh']) {
-  display: none;
-}
-
-body .ptx-sb-header {
-  flex-direction: row;
+.ptx-sb-top {
+  display: flex;
   align-items: center;
-  gap: 4px;
+  justify-content: space-between;
+  gap: 8px;
   min-height: 44px;
-  padding: 8px 12px 0 16px;
-  border: none;
+  padding: 8px 12px 0;
 }
 
-body .ptx-sb-round-row {
-  flex: 1;
+.ptx-sb-pick-wrap {
+  position: relative;
   min-width: 0;
-  gap: 4px;
 }
 
-body .ptx-sb-round-row strong {
-  overflow: hidden;
+.ptx-sb-pick-wrap::after {
+  content: '';
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 5px;
+  height: 5px;
+  border: solid var(--text-3);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+body .ptx-sb-pick {
+  appearance: none;
+  field-sizing: content;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 24px 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 500;
 }
 
-body .ptx-sb-header .ptx-sb-actions {
-  flex-wrap: nowrap;
+body .ptx-sb-pick:hover {
+  background: var(--hover);
 }
 
-body .ptx-sb-header button {
+body .ptx-sb-top button {
   background: transparent;
   color: var(--text-2);
 }
 
-body .ptx-sb-header button.primary {
-  background: var(--raised);
+body .ptx-sb-top button:is(:hover, [aria-expanded='true']) {
+  background: var(--hover);
   color: var(--text);
+}
+
+.ptx-sb-menu {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-width: 200px;
+  max-width: calc(100vw - 16px);
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    var(--shadow);
+}
+
+body .ptx-sb-menu button {
+  justify-content: flex-start;
+  height: 28px;
+  padding: 0 8px;
+  overflow: hidden;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body .ptx-sb-menu button:is(:hover, :focus-visible) {
+  outline: none;
+  background: var(--chosen);
+}
+
+body .ptx-sb-menu button:disabled {
+  color: var(--text-3);
+}
+
+body .ptx-sb-menu button:is([data-action='delete'], [data-action='delete-all']) {
+  color: var(--removed);
+}
+
+.ptx-sb-menu-line {
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--hairline);
 }
 
 body .ptx-sb-alert {
@@ -832,49 +1274,263 @@ body .ptx-sb-alert {
   font-size: 12px;
 }
 
-body .ptx-sb-tabs {
-  gap: 2px;
-  margin: 8px 12px 0;
-  padding: 2px;
-  border: none;
-  border-radius: 10px;
-  background: var(--raised);
+body .ptx-sb-calm .ptx-sb-body {
+  gap: 0;
+  padding: 4px 8px 32px;
 }
 
-body .ptx-sb-tabs button {
-  border: none;
-  border-radius: 8px;
+body .ptx-sb-calm .ptx-sb-section-title {
+  margin: 0;
+  padding: 16px 12px 4px;
+}
+
+/* At rest a comment is its words on the panel; only the one opened is a card. */
+body .ptx-sb-calm .ptx-sb-card {
+  position: relative;
+  flex: none;
+  gap: 4px;
+  padding: 8px 12px 12px;
   background: transparent;
+  box-shadow: none;
+  cursor: default;
+}
+
+body .ptx-sb-calm .ptx-sb-card:hover {
+  background: var(--hover);
+}
+
+body .ptx-sb-calm .ptx-sb-card.active {
+  gap: 8px;
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--hairline);
+}
+
+body .ptx-sb-calm .ptx-sb-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+body .ptx-sb-calm .ptx-sb-card-head {
+  justify-content: flex-start;
+  gap: 4px;
+  min-height: 20px;
+}
+
+body .ptx-sb-calm .ptx-sb-card-head strong {
+  flex: none;
   color: var(--text-2);
+  font-weight: 500;
+}
+
+body :is(.ptx-sb-kind, .ptx-sb-id, .ptx-sb-notice, .ptx-sb-where, .ptx-sb-earlier, .ptx-sb-file) {
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+body .ptx-sb-id {
+  margin-left: auto;
   font-variant-numeric: tabular-nums;
 }
 
-body .ptx-sb-tabs button.active {
-  background: var(--card);
-  color: var(--text);
-  font-weight: 500;
-  box-shadow: 0 0 0 1px var(--hairline);
+body .ptx-sb-notice.warn {
+  color: var(--warning);
 }
+
+/* The words it is on: one line, as the paper has them. */
+body .ptx-sb-calm .ptx-sb-quote {
+  padding: 0;
+  border: none;
+  color: var(--text-3);
+  font-style: normal;
+  line-height: 20px;
+}
+
+body .ptx-sb-calm .ptx-sb-card:not(.active) > .ptx-sb-quote {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body .ptx-sb-words,
+body .ptx-sb-calm .ptx-sb-thread-text {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+body .ptx-sb-why {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+body .ptx-sb-change {
+  font-family: var(--serif);
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+body
+  .ptx-sb-calm
+  .ptx-sb-card:not(.active)
+  > :is(.ptx-sb-words, .ptx-sb-why, .ptx-sb-change, .ptx-sb-thread) {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+body .ptx-sb-calm .ptx-sb-card:not(.active) > .ptx-sb-why {
+  -webkit-line-clamp: 2;
+}
+
+/* The newest reply, then the whole conversation: who, then their words. */
+body .ptx-sb-calm .ptx-sb-thread {
+  margin: 0;
+  padding-left: 12px;
+  border-left: 1px solid var(--hairline);
+}
+
+body .ptx-sb-calm .ptx-sb-card:not(.active) > .ptx-sb-thread {
+  -webkit-line-clamp: 3;
+}
+
+body .ptx-sb-calm .ptx-sb-thread-line,
+body .ptx-sb-calm .ptx-sb-thread-line > * {
+  display: inline;
+  margin: 0 4px 0 0;
+}
+
+/* At rest a reply runs on from who wrote it. */
+body
+  .ptx-sb-calm
+  .ptx-sb-card:not(.active)
+  > .ptx-sb-thread
+  :is(.ptx-sb-thread-entry, .ptx-sb-thread-line, .ptx-sb-thread-text) {
+  display: inline;
+}
+
+body .ptx-sb-calm .ptx-sb-card:not(.active) > .ptx-sb-thread .ptx-sb-thread-line {
+  margin-right: 4px;
+}
+
+body .ptx-sb-calm .ptx-sb-thread-badge,
+body .ptx-sb-calm .ptx-sb-thread-entry[data-kind='reply'] :is(.ptx-sb-thread-summary, .ptx-sb-pill),
+body .ptx-sb-calm .ptx-sb-card:not(.active) > .ptx-sb-thread .ptx-sb-thread-time {
+  display: none;
+}
+
+/* What can be done shows on the card pointed at, over its ID, so nothing moves. */
+body .ptx-sb-calm .ptx-sb-card .ptx-sb-actions {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+}
+
+body .ptx-sb-calm .ptx-sb-card.active > .ptx-sb-actions:not(:has([data-action='accept'])) {
+  margin-left: -8px;
+}
+
+body .ptx-sb-calm .ptx-sb-card .ptx-sb-actions button {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+body
+  .ptx-sb-calm
+  .ptx-sb-card:not(.active)
+  > .ptx-sb-actions:not(:has([data-action='accept'], [data-action='close'])) {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+body
+  .ptx-sb-calm
+  .ptx-sb-card:not(.active):is(:hover, :focus-within):not(
+    :has(> .ptx-sb-actions :is([data-action='accept'], [data-action='close']))
+  )
+  > .ptx-sb-card-head
+  .ptx-sb-id {
+  visibility: hidden;
+}
+
+body .ptx-sb-calm .ptx-sb-card:not(.active):is(:hover, :focus-within) > .ptx-sb-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* A suggestion on the comment it answers. */
+body .ptx-sb-calm .ptx-sb-card .ptx-sb-card {
+  margin: 4px 0 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--raised);
+  box-shadow: none;
+}
+
+body .ptx-sb-calm .ptx-sb-card .ptx-sb-card.active {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 20%, transparent);
+}
+
+body .ptx-sb-calm .ptx-sb-card .ptx-sb-actions :is([data-action='accept'], [data-action='close']) {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+  color: var(--text);
+}
+
+body .ptx-sb-calm .ptx-sb-suggested-todo {
+  align-self: flex-start;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+body .ptx-sb-calm .ptx-sb-resolved {
+  display: flex;
+  flex-direction: column;
+  margin-top: 16px;
+}
+
+body .ptx-sb-calm .ptx-sb-resolved-toggle {
+  align-self: flex-start;
+  padding: 0 12px;
+}
+
+body .ptx-sb-calm .ptx-sb-empty {
+  padding: 16px 12px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* A long summary gives the list its place back until it is opened. */
+body .ptx-sb-calm .ptx-sb-summaries {
+  padding: 4px;
+}
+
+.ptx-sb-summary-text.preview {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-bottom: 12px;
+  padding-bottom: 0 !important;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+/* Review Threads, the send list and what the cards share */
 
 body .ptx-sb-body {
   gap: 8px;
   padding: 12px 12px 32px;
-}
-
-body .ptx-sb-filters {
-  gap: 2px;
-  margin-left: -4px;
-}
-
-body .ptx-sb-filters button {
-  background: transparent;
-  color: var(--text-3);
-  font-size: 12px;
-}
-
-body .ptx-sb-filters button.active {
-  background: var(--chosen);
-  color: var(--text);
 }
 
 body .ptx-sb-section-head {

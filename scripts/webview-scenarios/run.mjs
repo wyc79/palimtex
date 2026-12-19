@@ -20,6 +20,8 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..');
 const dist = path.join(repoRoot, 'packages', 'extension', 'dist');
+/** The desktop app's stylesheet for these pages, for the pages that check the calm look (D58). */
+const appTheme = path.join(repoRoot, 'packages', 'app', 'src', 'webview', 'theme.css');
 const filter = process.argv[2] ?? '';
 
 function findChrome() {
@@ -147,11 +149,13 @@ async function main() {
     const file =
       name in pdfs
         ? null
-        : fs.existsSync(path.join(here, 'pages', name))
-          ? path.join(here, 'pages', name)
-          : fs.existsSync(path.join(here, name))
-            ? path.join(here, name)
-            : path.join(dist, name);
+        : name === 'app-theme.css'
+          ? appTheme
+          : fs.existsSync(path.join(here, 'pages', name))
+            ? path.join(here, 'pages', name)
+            : fs.existsSync(path.join(here, name))
+              ? path.join(here, name)
+              : path.join(dist, name);
     if (!file) {
       res.writeHead(200, { 'content-type': 'application/pdf' }).end(pdfs[name]);
       return;

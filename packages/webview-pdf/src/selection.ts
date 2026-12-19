@@ -517,6 +517,104 @@ export function pickRightClickSelection<T extends { page: number; rects: readonl
   return isPointNearRects(input.point, last.rects, pad) ? last : null;
 }
 
+/** Letter widths of a book face, in parts of its size (Computer Modern's; others are close). */
+const LETTER_WIDTHS: ReadonlyArray<readonly [string, number]> = [
+  ["il.,;:!'’|[]", 0.28],
+  ['fj', 0.31],
+  [' -rt()"“”/', 0.38],
+  ['ceszS', 0.44],
+  ['m', 0.83],
+  ['w', 0.72],
+  ['MW', 0.95],
+];
+const WIDTH_OF = new Map(
+  LETTER_WIDTHS.flatMap(([letters, width]) => [...letters].map((ch) => [ch, width] as const)),
+);
+const widthOf = (ch: string) => WIDTH_OF.get(ch) ?? (/\p{Lu}/u.test(ch) ? 0.72 : 0.52);
+
+/**
+ * How far into a piece of page text its character `index` starts. PDF.js gives the whole piece's
+ * width only: each letter takes its usual width and the spaces what a justified line adds (KF
+ * D58; with every character the same width, marks ended in the middle of a letter).
+ */
+function widthBefore(it: PdfTextItem, index: number): number {
+  const widths = [...it.str].length === it.str.length ? [...it.str].map(widthOf) : [];
+  if (widths.length === 0) return (it.w * index) / Math.max(1, it.str.length);
+  const sum = (to: number) => widths.slice(0, to).reduce((total, width) => total + width, 0);
+  const spacesIn = (to: number) => it.str.slice(0, to).split(' ').length - 1;
+  const size = it.h > 0 ? it.h : it.w / sum(widths.length);
+  const stretch = it.w - sum(widths.length) * size;
+  const spaces = spacesIn(it.str.length);
+  if (stretch > 0 && spaces > 0) return sum(index) * size + (stretch * spacesIn(index)) / spaces;
+  return (it.w * sum(index)) / sum(widths.length);
+}
+
+/** A passage is also found by this many letters at each end, whatever stands between them. */
+const PASSAGE_ENDS = [16, 8];
+
+interface TextSpan {
+  from: number;
+  to: number;
+}
+
+/** Both texts by letters and digits alone, and a span of the page's back in `text`. */
+function lettersOf(text: string, wanted: string) {
+  const places = [...text.matchAll(/[\p{L}\p{N}]/gu)].flatMap((match) =>
+    [...match[0]].length === match[0].length ? [match.index] : [match.index, match.index + 1],
+  );
+  return {
+    page: places.map((at) => text[at]!).join(''),
+    words: wanted.replace(/[^\p{L}\p{N}]/gu, ''),
+    span: (from: number, to: number): TextSpan => ({
+      from: places[from]!,
+      to: places[to - 1]! + 1,
+    }),
+  };
+}
+
+/** Fewer letters than this stand on a page by chance. */
+const ENOUGH_LETTERS = 12;
+
+/** Where `wanted` is in `text`, by its letters and digits, when that is in one place only. */
+function findWordsOnce(text: string, wanted: string): TextSpan | null {
+  const { page, words, span } = lettersOf(text, wanted);
+  const at = page.indexOf(words);
+  if (words.length < ENOUGH_LETTERS || at < 0 || page.includes(words, at + 1)) return null;
+  return span(at, at + words.length);
+}
+
+/**
+ * Where `wanted` is in the page's `text`: as written; else by letters and digits alone, since
+ * LaTeX hyphenates words at line ends and sets dashes and quotes its own way; else by its first
+ * and last letters, for a passage holding a citation, a reference or a formula, which the page
+ * shows otherwise (KF D58).
+ */
+function findWords(text: string, wanted: string): TextSpan | null {
+  const exact = text.indexOf(wanted);
+  if (exact >= 0) return { from: exact, to: exact + wanted.length };
+  const { page, words, span } = lettersOf(text, wanted);
+  if (words.length < 3) return null;
+  const at = page.indexOf(words);
+  if (at >= 0) return span(at, at + words.length);
+  for (const letters of PASSAGE_ENDS) {
+    if (words.length < letters * 2) continue;
+    const head = words.slice(0, letters);
+    const tail = words.slice(-letters);
+    // Several passages may start the same: the one as long as the words are.
+    let best: { from: number; to: number; off: number } | undefined;
+    for (let from = page.indexOf(head); from >= 0; from = page.indexOf(head, from + 1)) {
+      const last = page.indexOf(tail, from + letters);
+      if (last < 0) break;
+      const length = last + letters - from;
+      if (length < words.length * 0.6 || length > words.length * 1.5 + 40) continue;
+      const off = Math.abs(length - words.length);
+      if (!best || off < best.off) best = { from, to: last + letters, off };
+    }
+    if (best) return span(best.from, best.to);
+  }
+  return null;
+}
+
 /**
  * Clip whole-line boxes (what SyncTeX gives for a source line) to the words of `quote` on
  * those lines, so a comment on part of a sentence does not light up the whole paragraph
@@ -529,20 +627,43 @@ export function narrowRectsToQuote(
   lineRects: readonly PdfRect[],
   quote: string,
 ): PdfRect[] | null {
+  const onLines = pageItems.filter((it) =>
+    lineRects.some((r) =>
+      rectsIntersect(r, { x: it.x, y: it.y, w: Math.max(1, it.w), h: Math.max(1, it.h) }, 2),
+    ),
+  );
+  return quoteRects(onLines, pageWidth, quote, findWords);
+}
+
+/**
+ * The words of `quote` anywhere on the page, when they stand there exactly once: for a passage
+ * SyncTeX places elsewhere, as it does a caption (where its float was put from, KF D58). Null
+ * when they are not there, there twice, or too short to tell.
+ */
+export function findQuoteOnPage(
+  pageItems: readonly PdfTextItem[],
+  pageWidth: number,
+  quote: string,
+): PdfRect[] | null {
+  return quoteRects(pageItems, pageWidth, quote, findWordsOnce);
+}
+
+function quoteRects(
+  among: readonly PdfTextItem[],
+  pageWidth: number,
+  quote: string,
+  find: typeof findWords,
+): PdfRect[] | null {
   const wanted = stripLatexWithOffsetMap(quote)
     .plain.replace(/~/g, ' ')
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
   if (wanted.length < 3) return null;
-  const onLines = pageItems.filter(
-    (it) =>
-      it.str.trim().length > 0 &&
-      lineRects.some((r) =>
-        rectsIntersect(r, { x: it.x, y: it.y, w: Math.max(1, it.w), h: Math.max(1, it.h) }, 2),
-      ),
+  const { items } = filterLinenoMarginItems(
+    among.filter((it) => it.str.trim().length > 0),
+    pageWidth,
   );
-  const { items } = filterLinenoMarginItems(onLines, pageWidth);
   const ordered = orderColumnAwareItems(items, pageWidth);
 
   // Lower-cased page text with single spaces, mapped back to (item, character).
@@ -568,10 +689,10 @@ export function narrowRectsToQuote(
     }
   });
 
-  const at = text.indexOf(wanted);
-  if (at < 0) return null;
+  const found = find(text, wanted);
+  if (!found) return null;
   const spans = new Map<number, [number, number]>();
-  for (let i = at; i < at + wanted.length; i++) {
+  for (let i = found.from; i < found.to; i++) {
     const hit = map[i]!;
     if (hit.char < 0) continue;
     const span = spans.get(hit.item);
@@ -579,9 +700,8 @@ export function narrowRectsToQuote(
   }
   const rects = [...spans].map(([itemIndex, [first, last]]) => {
     const it = ordered[itemIndex]!;
-    const len = Math.max(1, it.str.length);
-    const x0 = it.x + (it.w * first) / len;
-    const x1 = it.x + (it.w * (last + 1)) / len;
+    const x0 = it.x + widthBefore(it, first);
+    const x1 = it.x + widthBefore(it, last + 1);
     return {
       x: Number(x0.toFixed(2)),
       y: Number(it.y.toFixed(2)),

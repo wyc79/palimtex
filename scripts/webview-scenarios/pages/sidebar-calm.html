@@ -1,0 +1,485 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="app-theme.css" />
+    <link rel="stylesheet" href="webview-sidebar.css" />
+    <style>
+      #app {
+        width: 380px;
+      }
+
+      /* The right panel of a small window. */
+      #app .ptx-sb {
+        height: 600px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="webview-sidebar.js"></script>
+    <script type="module">
+      // The desktop app's review list (known failure D58, owner 2026-12-19: "it still feels a lot
+      // every time I'm viewing the review section"), with the app's own stylesheet: what matters
+      // at rest, the rest when asked for. VS Code's look is what the other sidebar pages check.
+      const MAIN = 'src/article.tex';
+      const SUPP = 'src/supplement.tex';
+      const FINDINGS = 'src/sections/findings.tex';
+      const entry = (entryId, kind, over = {}) => ({
+        entryId,
+        kind,
+        at: '2026-12-01T00:00:00Z',
+        who: 'reviewer',
+        name: 'reviewer',
+        byAgent: false,
+        summary: kind === 'reply' ? 'replied' : 'did something',
+        ...over,
+      });
+      const item = (id, over = {}) => ({
+        commentId: id,
+        surface: 'doc',
+        status: 'open',
+        anchorStatus: 'valid',
+        anchorLabel: 'Anchored',
+        confidence: 1,
+        body: `${id} says something.`,
+        author: 'reviewer',
+        replies: [],
+        linkedRevisionIds: [],
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+        canReopen: false,
+        canSupersede: true,
+        origin: `Main · ${FINDINGS} · line 2`,
+        relPath: FINDINGS,
+        from: 10,
+        to: 30,
+        quote: 'shortened the slowest station',
+        fromOtherPdf: false,
+        isTodo: false,
+        documents: [MAIN],
+        thread: [],
+        unsentCount: 1,
+        sendState: 'unsent',
+        ...over,
+      });
+      const revision = (id, over = {}) => ({
+        revisionId: id,
+        batchId: 'BATCH-001',
+        status: 'pending',
+        explanation: 'Says by how much.',
+        commentIds: [],
+        citedHistoryIds: [],
+        verificationFindings: [],
+        relPath: FINDINGS,
+        from: 60,
+        to: 70,
+        diffPreview: 'Index: findings.tex\n====\n- a\n+ b',
+        changes: [
+          {
+            relPath: FINDINGS,
+            removed: 'It shortened the wait by some.',
+            inserted: 'It shortened the wait by a third.',
+          },
+        ],
+        editableText: 'It shortened the wait by a third.',
+        updatedAt: '2026-12-01T00:00:00Z',
+        documents: [MAIN],
+        ...over,
+      });
+      const openComments = [
+        item('C003', { body: 'On a page only.', relPath: undefined, page: 4, surface: 'pdf_only' }),
+        item('C002', {
+          body: 'Which layouts were timed, and for how long? '.repeat(12),
+          suggestedTodoType: 'verify',
+        }),
+        item('C001', {
+          status: 'proposed',
+          body: 'Say by how much.',
+          linkedRevisionIds: ['REV-001'],
+          thread: [
+            entry('1', 'reply', { who: 'claude', byAgent: true, text: 'By a third, in Table 1.' }),
+            entry('2', 'reply', { text: 'Then say a third.' }),
+            entry('3', 'proposed', {
+              who: 'claude',
+              byAgent: true,
+              summary: 'proposed REV-001 in BATCH-001',
+              revisionId: 'REV-001',
+              revisionStatus: 'pending',
+              canDecide: true,
+            }),
+          ],
+        }),
+      ];
+      const base = {
+        projectRoot: '/invented/two-doc-paper',
+        initialized: true,
+        activeRound: null,
+        rounds: [],
+        openComments,
+        highlights: [],
+        pendingBatches: [
+          {
+            batchId: 'BATCH-001',
+            name: 'Numbers',
+            origin: 'agent_structured',
+            provenance: { author: 'claude', createdAt: '2026-12-01T00:00:00Z' },
+            status: 'open',
+            revisions: [
+              revision('REV-001', { commentIds: ['C001'] }),
+              revision('REV-002', { relPath: SUPP, documents: [SUPP] }),
+            ],
+          },
+        ],
+        conflicts: [],
+        unsavedDirtyPaths: [],
+        verifyReport: null,
+        historicalComments: [],
+        historicalRevisions: [],
+        searchQuery: '',
+        searchHits: [],
+        todoCounts: { open: 0, done: 0 },
+        todoTypes: [
+          { id: 'verify', label: 'Verify' },
+          { id: 'write', label: 'Write more' },
+        ],
+        documents: [
+          { path: MAIN, label: 'Main' },
+          { path: SUPP, label: 'Supplement' },
+        ],
+        sections: [
+          { title: 'Findings', document: 'Main', ids: ['C001', 'C002', 'REV-001'] },
+          { title: 'Layouts', document: 'Supplement', ids: ['REV-002'] },
+        ],
+        unsent: [],
+        changeSummaries: [],
+      };
+      const send = async (msg) => {
+        window.postMessage(msg, '*');
+        await wait(40);
+      };
+      const snapshot = (over = {}) =>
+        send({ type: 'sidebar.snapshot', snapshot: { ...base, ...over } });
+      const started = posted('sidebar.ready');
+      await snapshot();
+      const body = document.querySelector('.ptx-sb-body');
+      const top = document.querySelector('.ptx-sb-top');
+      const cardOf = (id) => body.querySelector(`[data-comment-id="${id}"]`);
+      const revisionCard = (id) => body.querySelector(`[data-revision-id="${id}"]`);
+      const own = (card, selector) =>
+        [...card.querySelectorAll(selector)].filter((el) => el.closest('.ptx-sb-card') === card);
+      const shown = (el) =>
+        el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+        el.getBoundingClientRect().width > 0;
+      const controls = () =>
+        [...document.querySelectorAll('#app :is(button, select, input, textarea)')].filter(shown);
+      const menu = () => document.querySelector('.ptx-sb-menu');
+      const menuItems = () => [...menu().querySelectorAll('button')].map((b) => b.textContent);
+      const choose = async (label) => {
+        button(menu(), label).click();
+        await wait(20);
+      };
+      const open = async (card) => {
+        card.querySelector('.ptx-sb-card-head').click();
+        await wait(20);
+      };
+      const press = (el, key) =>
+        el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+
+      scenario(
+        'KF-D58 v1: at rest the list is one row and the words; nothing empty is drawn',
+        () => {
+          check(
+            started.length === 1 && started[0].sections === true,
+            'it did not ask for sections',
+          );
+          const names = controls().map((b) => b.textContent);
+          // The picker, More, the suggested to-do, and Accept and Reject on two suggestions.
+          check(controls().length === 7, `controls at rest: ${names.join(' | ')}`);
+          const text = document.getElementById('app').innerText;
+          for (const noise of [
+            'Index:',
+            '====',
+            'agent_structured',
+            'Anchored',
+            'proposed',
+            '(0)',
+          ]) {
+            check(!text.includes(noise), `${noise} is shown: ${text}`);
+          }
+          check(!/Doc · open|No Active Round|findings\.tex/.test(text), `noise: ${text}`);
+        },
+      );
+
+      scenario('KF-D58 v2: the list is in the order the paper is read, by section', () => {
+        const order = [...body.querySelectorAll('.ptx-sb-section-title, .ptx-sb-card')].map(
+          (el) => el.dataset.commentId ?? el.dataset.revisionId ?? el.textContent,
+        );
+        check(
+          order.join(', ') ===
+            'Main · Findings, C001, REV-001, C002, Supplement · Layouts, REV-002, Page 4, C003',
+          order.join(', '),
+        );
+      });
+
+      scenario(
+        'KF-D58 v3: a suggestion is on the comment it answers, once, as words that change',
+        () => {
+          check(body.querySelectorAll('[data-revision-id="REV-001"]').length === 1, 'listed twice');
+          check(cardOf('C001').contains(revisionCard('REV-001')), 'not on its comment');
+          const words = revisionCard('REV-001').querySelector('.ptx-sb-change');
+          check(words.textContent === 'It shortened the wait by some. a third.', words.textContent);
+          check(words.querySelector('del').textContent === 'some.', 'struck words');
+          check(words.querySelector('ins').textContent === 'a third.', 'new words');
+          clearPosted();
+          button(revisionCard('REV-001'), 'Accept').click();
+          check(posted('revision.accept')[0].revisionIds.join() === 'REV-001', 'not accepted');
+          check(posted('comment.locate').length === 0, 'a button press also moved the paper');
+        },
+      );
+
+      scenario('KF-D58 v4: a click opens a card where it stands, with the rest of it', async () => {
+        check(!cardOf('C001').innerText.includes('By a third, in Table 1.'), 'earlier reply shown');
+        check(cardOf('C001').innerText.includes('1 earlier reply'), 'earlier reply not counted');
+        const before = cardOf('C001').getBoundingClientRect().top;
+        clearPosted();
+        await open(cardOf('C001'));
+        const card = cardOf('C001');
+        check(posted('comment.locate')[0]?.commentId === 'C001', 'the paper did not follow');
+        check(Math.abs(card.getBoundingClientRect().top - before) < 1, 'the card moved');
+        check(card.innerText.includes('By a third, in Table 1.'), 'the thread is not whole');
+        check(card.innerText.includes(`${FINDINGS} · line 2`), 'its place is not said');
+        check(document.activeElement === card, 'the keyboard is elsewhere');
+        check(
+          own(card, '.ptx-sb-actions button')
+            .map((b) => b.textContent)
+            .join() === 'Reply,Resolve,More',
+          'its buttons',
+        );
+        press(card, 'Escape');
+        await wait(20);
+        check(!cardOf('C001').classList.contains('active'), 'Escape did not close it');
+      });
+
+      scenario(
+        'KF-D58 v5: long words are shortened until the card is opened, below others too',
+        async () => {
+          const words = () => own(cardOf('C002'), '.ptx-sb-words')[0];
+          const lines = () => Math.round(words().getBoundingClientRect().height / 20);
+          check(lines() === 4, `${lines()} lines at rest`);
+          await open(cardOf('C001'));
+          // Scrolled down, so the card above can close without this one moving up.
+          body.scrollTop = 200;
+          check(body.scrollTop === 200, `the list is too short: ${body.scrollHeight}`);
+          const before = cardOf('C002').getBoundingClientRect().top;
+          await open(cardOf('C002'));
+          check(lines() > 6, `${lines()} lines opened`);
+          const moved = cardOf('C002').getBoundingClientRect().top - before;
+          check(Math.abs(moved) < 1, `it moved by ${moved}`);
+          check(!cardOf('C001').classList.contains('active'), 'two cards are open');
+        },
+      );
+
+      scenario(
+        'KF-D58 v6: Reply and Resolve appear on the card pointed at, and nothing moves',
+        async () => {
+          const card = cardOf('C003');
+          const row = own(card, '.ptx-sb-actions')[0];
+          check(!shown(row), 'shown at rest');
+          const height = card.offsetHeight;
+          card.focus();
+          check(shown(row), 'not shown on the card the keyboard is on');
+          check(card.offsetHeight === height, 'the card grew');
+          const at = row.getBoundingClientRect();
+          check(at.right <= card.getBoundingClientRect().right, 'past the card');
+          clearPosted();
+          button(row, 'Resolve').click();
+          check(posted('comment.resolve')[0]?.commentId === 'C003', 'not resolved');
+          const requestId = posted('comment.resolve')[0].requestId;
+          await send({ type: 'sidebar.done', requestId });
+        },
+      );
+
+      scenario("KF-D58 v7: a card's More has the rest, and a menu closes by itself", async () => {
+        await open(cardOf('C002'));
+        const more = () => own(cardOf('C002'), '[data-action="more"]')[0];
+        more().click();
+        check(
+          menuItems().join() ===
+            'Edit,Make it a to-do,Show in the document,Show in the LaTeX source,Show in the PDF,Send to Agent (1),Delete comment',
+          menuItems().join(),
+        );
+        const box = menu().getBoundingClientRect();
+        check(box.bottom <= innerHeight && box.right <= innerWidth, 'the menu is cut off');
+        check(document.activeElement === menu().querySelector('button'), 'not on the first item');
+        press(document.activeElement, 'ArrowDown');
+        check(document.activeElement.textContent === 'Make it a to-do', 'arrow keys');
+        press(document.activeElement, 'Escape');
+        check(!menu(), 'Escape did not close it');
+        check(cardOf('C002').classList.contains('active'), 'Escape closed the card too');
+        more().click();
+        body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        check(!menu(), 'a press elsewhere did not close it');
+        more().click();
+        clearPosted();
+        await choose('Show in the PDF');
+        check(posted('reveal.pdf')[0]?.commentId === 'C002', 'not shown in the PDF');
+        more().click();
+        await choose('Make it a to-do');
+        const types = cardOf('C002').querySelector('.ptx-sb-todo-type');
+        check(
+          [...types.options].some((o) => o.textContent === 'Write more'),
+          'no types offered',
+        );
+        check(types.value === 'verify', 'the suggested type is not chosen');
+      });
+
+      scenario(
+        'KF-D58 v9: the row narrows the list, with only choices that list something',
+        async () => {
+          const pick = () => top.querySelector('select');
+          const choices = [...pick().options].map((o) => o.textContent);
+          check(
+            choices.join() ===
+              'To review (5),Suggested changes (2),Made in the document (2),On a page, not in the text (1),Main (4),Supplement (1)',
+            choices.join(),
+          );
+          const list = () =>
+            [...body.querySelectorAll('.ptx-sb-card')]
+              .map((el) => el.dataset.commentId ?? el.dataset.revisionId)
+              .join();
+          const take = async (value) => {
+            pick().value = value;
+            pick().dispatchEvent(new Event('change'));
+            await wait(20);
+          };
+          await take('is:suggestions');
+          check(list() === 'REV-001,REV-002', `suggestions: ${list()}`);
+          await take('is:pdf_only');
+          check(list() === 'C003', `on a page: ${list()}`);
+          await take(`in:${SUPP}`);
+          check(list() === 'REV-002', `the supplement: ${list()}`);
+          // A mark clicked on the PDF shows its card, whatever the row says.
+          await send({ type: 'sidebar.reveal', kind: 'comment', id: 'C002' });
+          check(cardOf('C002')?.classList.contains('active'), 'its card is not shown');
+          await send({ type: 'sidebar.reveal', kind: 'revision', id: 'REV-001' });
+          check(
+            revisionCard('REV-001')?.classList.contains('active'),
+            'the suggestion is not shown',
+          );
+          check(pick().value === 'is:all', `the row says ${pick().value}`);
+          await send({ type: 'sidebar.filter', filter: 'todos' });
+          check(pick().selectedOptions[0].textContent === 'To-dos (0)', 'Show To-dos');
+          check(body.innerText.includes('Nothing here to review.'), body.innerText);
+          await take('is:all');
+        },
+      );
+
+      scenario('KF-D58 v10: what is needed now and then is in More, with a way back', async () => {
+        const more = () => button(top, 'More');
+        more().click();
+        check(
+          menuItems().join() ===
+            'Check the paper,Import comments from a PDF…,Search past rounds,Start a review round,Accept all 2 suggested changes…,Reject all 2 suggested changes…,Resolve all 3 comments,Delete all 3 comments…',
+          menuItems().join(),
+        );
+        clearPosted();
+        await choose('Check the paper');
+        check(posted('verify.run').length === 1, 'not checked');
+        check(body.innerText.includes('Checking the paper…'), body.innerText);
+        const summary = { errors: 0, warnings: 0, filesChecked: 4 };
+        await snapshot({ verifyReport: { ok: true, findings: [], summary } });
+        check(body.innerText.includes('No problems found in 4 files.'), body.innerText);
+        button(top, 'Back to comments').click();
+        await wait(20);
+        check(cardOf('C001'), 'not back at the comments');
+        more().click();
+        await choose('Search past rounds');
+        const search = body.querySelector('.ptx-sb-search');
+        search.focus();
+        search.value = 'station';
+        search.dispatchEvent(new Event('input'));
+        await snapshot({ searchQuery: 'station' });
+        check(document.activeElement?.value === 'station', 'the search lost the keyboard');
+        button(top, 'Back to comments').click();
+        await wait(20);
+        clearPosted();
+        more().click();
+        await choose('Resolve all 3 comments');
+        check(posted('bulk')[0]?.ids.join() === 'C003,C002,C001', 'not all of them');
+      });
+
+      scenario(
+        'KF-D58 v11: a reply and a suggestion being edited keep their place and words',
+        async () => {
+          await open(cardOf('C003'));
+          button(cardOf('C003'), 'Reply').click();
+          await wait(20);
+          const area = () => cardOf('C003').querySelector('textarea');
+          check(document.activeElement === area(), 'the reply is not ready to type');
+          area().value = 'Moved to page 5.';
+          area().dispatchEvent(new Event('input'));
+          await snapshot();
+          check(area()?.value === 'Moved to page 5.', 'an update lost the reply');
+          clearPosted();
+          button(cardOf('C003'), 'Send').click();
+          check(posted('comment.reply')[0]?.body === 'Moved to page 5.', 'not sent');
+          await wait(20);
+          await open(revisionCard('REV-002'));
+          own(revisionCard('REV-002'), '[data-action="more"]')[0].click();
+          await choose('Edit');
+          check(revisionCard('REV-002').querySelector('.ptx-sb-amend'), 'no Edit box');
+          button(revisionCard('REV-002'), 'Cancel').click();
+          await wait(20);
+        },
+      );
+
+      scenario(
+        'KF-D58 v12: only what is not as usual is said, and the agent’s summary is short',
+        async () => {
+          const text = 'The wait is now given as a third in both places. '.repeat(14);
+          await snapshot({
+            openComments: [
+              item('C001', { status: 'addressed' }),
+              item('C002', { status: 'needs_clarification' }),
+              item('C003', { anchorStatus: 'orphaned', anchorLabel: 'Orphaned' }),
+              item('C004', { isTodo: true, todoLabel: 'Write more' }),
+            ],
+            conflicts: [{ kind: 'related_comments', commentIds: ['C001', 'C002'] }],
+            changeSummaries: [
+              {
+                requestId: 'SEND-002',
+                at: '2026-12-01T00:00:00Z',
+                who: 'claude',
+                text,
+                commentIds: ['C001'],
+              },
+            ],
+          });
+          const said = (id) => cardOf(id).querySelector('.ptx-sb-notice')?.textContent;
+          check(said('C001') === 'Changed. Resolve it if you agree', said('C001'));
+          check(said('C002') === 'Asks you a question', said('C002'));
+          check(said('C003') === 'Its words are no longer in the paper', said('C003'));
+          check(said('C004') === undefined, said('C004'));
+          check(cardOf('C004').querySelector('input[type="checkbox"]'), 'a to-do has no checkbox');
+          check(
+            !document.body.innerText.includes('Attention'),
+            'a related comment raised an alert',
+          );
+          const summary = () => body.querySelector('.ptx-sb-summary-text');
+          const height = summary().getBoundingClientRect().height;
+          check(height < 70, `the summary takes ${height}px`);
+          body.querySelector('.ptx-sb-summary-head').click();
+          await wait(20);
+          check(summary().getBoundingClientRect().height > height * 2, 'it does not open');
+          await snapshot({ openComments: [], pendingBatches: [] });
+          check(body.innerText.startsWith('Nothing to review.'), body.innerText);
+          check(body.children.length === 1, 'something empty is drawn');
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

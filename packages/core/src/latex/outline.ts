@@ -341,3 +341,25 @@ export function documentContents(
   walk(root);
   return entries;
 }
+
+/**
+ * Places in a document's files (where a comment or a suggestion is) by the contents entry they
+ * fall in, each entry's in reading order. Places in files the document does not read are in none.
+ */
+export function groupByContents<Place extends { relPath: string; at: number }>(
+  entries: readonly ContentsEntry[],
+  places: readonly Place[],
+): Place[][] {
+  const stretches = entries.flatMap((entry, index) =>
+    entry.covers.map((cover, order) => ({ ...cover, index, order })),
+  );
+  stretches.sort((a, b) => b.from - a.from);
+  const found = entries.map((): Array<{ place: Place; order: number }> => []);
+  for (const place of places) {
+    const stretch = stretches.find((s) => s.relPath === place.relPath && s.from <= place.at);
+    if (stretch) found[stretch.index]!.push({ place, order: stretch.order });
+  }
+  return found.map((inEntry) =>
+    inEntry.sort((a, b) => a.order - b.order || a.place.at - b.place.at).map(({ place }) => place),
+  );
+}

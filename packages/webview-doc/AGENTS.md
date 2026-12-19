@@ -29,14 +29,14 @@ Does not own the VS Code side (panel, buffer sync, applying ops, figure import: 
 - `src/command-composition.ts`: backslash command pre-edit state machine and ProseMirror plugin (no doc change until confirmed); `CommandCompositionController`, `createCommandCompositionPlugin`
 - `src/parameter-picker.ts`: shared citation/reference parameter picker popup; `createParameterPicker`
 - `src/todo-toggle.ts`: the comment box's To-do switch and the to-do type picker (also used by PDF View and Make To-do); `createTodoToggle`, `createTodoTypePicker`; `src/comment-box.ts`: what every comment, reply and edit box shares (also PDF View's and the sidebar's): drafts kept per anchor and found again by their words, a sent draft marked with its save until the host has recorded it (D21), undo and redo kept inside text fields (D20), the Discard / Keep as draft question; `putDraft`, `findDraft`, `mergeDrafts`, `markSaving`, `settleSaving`, `forgetSaved`, `relocateSourceAnchor`, `keepEditHistoryInTextFields`, `createDiscardPrompt`
-- `src/styles.css`, `src/css.d.ts`: Document View styles on VS Code theme variables; the CSS import type
+- `src/look.ts`: whether the host's stylesheet asks for the app's calm look (`--ptx-look: calm`; VS Code's does not, D58); `hasCalmLook`. `src/change-words.ts`: a suggestion's change as the words struck and inserted, what stays shortened; `changeParts`, `drawChange` (both also used by PDF View and the sidebar). `src/styles.css`, `src/css.d.ts`: Document View styles on VS Code theme variables; the CSS import type
 - `test/projection.test.ts`: schema and lossless projection, an `\input` preamble's definitions as raw blocks (D26), figure cards only for one live unstarred image, fast-check zero-edit zero-op property, LaTeX tie (#3); a heading's label on its own line (D57); reads basic-paper and malformed fixtures
 - `test/editing.test.ts`: Native Editing (atomic macros, byte-exact undo, CJK/emoji IME, input rules, underline, Enter, typed spaces D9); reads basic-paper and cjk-paper
 - `test/suggesting.test.ts`: Suggesting coalescing, in-place revision editing, Track Changes, clean view without conflicting suggestions, one suggestion per typed word however the host answers (D9); uses a temp copy of basic-paper
 - `test/popover.test.ts`: selection popover mapping, comment and to-do actions, and revision cards (grouped by all linked suggestions, unlike core's accept closure); reads basic-paper
 - `test/preview.test.ts`: math, figure and table preview helpers; reads basic-paper
 - `test/figures-docview.test.ts`: pending figure insertions as cards (P2) and comments on a figure (#1)
-- `test/snippet-editor.test.ts`: snippet editor helpers for the single-region PDF replace; `test/command-composition.test.ts`: backslash command composition, filtering by packages and mode, Enter confirm
+- `test/snippet-editor.test.ts`: snippet editor helpers for the single-region PDF replace; `test/change-words.test.ts`: a change as words (D58); `test/command-composition.test.ts`: backslash command composition, filtering by packages and mode, Enter confirm
 - `test/comment-box.test.ts`: comment box drafts (one per anchor, merged, read back, following their words, a save's mark kept while the text is the same and settled by the answer) and which keys undo or redo on each platform (D20, D21)
 
 ## Depends on / used by

@@ -1311,13 +1311,15 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       await pdfManager.runReaderNoteAction(readerMessageFor(msg));
     },
+    revealSuggestionInFront: async (root, revisionId) =>
+      frontView(root) === 'pdf' && pdfManager.revealInFront(root, { revisionId }),
     // Clicking a card shows the comment in the view in front (KF D30): PDF View at its pin there,
     // Document View or the text editor at its words; else where it was made.
     locateComment: async (root, commentId) => {
       const comment = readCurrentState(root).comments.get(commentId);
       if (!comment) return;
       const front = frontView(root);
-      if (front === 'pdf' && (await pdfManager.revealCommentInFront(root, commentId))) return;
+      if (front === 'pdf' && (await pdfManager.revealInFront(root, { commentId }))) return;
       const target = commentLocateTarget(root, comment, front);
       if (target?.view === 'doc') {
         await provider.revealInDocumentView(

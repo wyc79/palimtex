@@ -49,13 +49,14 @@ function summaryBox(
 /**
  * The agent's summaries of its changes (KF D52), first in the list: what it said it did when it
  * finished each request, to read. Not a comment: no pin, reply, edit or resolve. The newest is
- * open until folded; earlier ones are listed folded behind "N earlier summaries". Nothing when
- * no agent has written one.
+ * open until folded (`preview`: its first lines until opened or folded, the calm list); earlier
+ * ones are listed folded behind "N earlier summaries". Nothing when no agent has written one.
  */
 export function renderChangeSummaries(
   summaries: readonly SidebarChangeSummary[],
   folds: SummaryFolds,
   redraw: () => void,
+  preview = false,
 ): HTMLElement | null {
   if (summaries.length === 0) return null;
   const section = document.createElement('section');
@@ -65,8 +66,15 @@ export function renderChangeSummaries(
     folds.open.set(summary.requestId, !open);
     redraw();
   };
-  const newestOpen = folds.open.get(newest!.requestId) ?? true;
-  section.appendChild(summaryBox(newest!, newestOpen, toggle(newest!, newestOpen)));
+  const newestOpen = folds.open.get(newest!.requestId) ?? !preview;
+  const box = summaryBox(newest!, newestOpen, toggle(newest!, newestOpen));
+  if (preview && !folds.open.has(newest!.requestId)) {
+    const start = document.createElement('div');
+    start.className = 'ptx-sb-summary-text preview';
+    start.textContent = newest!.text;
+    box.appendChild(start);
+  }
+  section.appendChild(box);
   if (earlier.length > 0) {
     const more = document.createElement('button');
     more.className = 'ptx-sb-summary-earlier';

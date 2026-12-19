@@ -75,6 +75,8 @@ export interface SidebarHostCallbacks {
   jumpToSourceOffset: (projectRoot: string, relPath: string, offset: number) => Promise<void>;
   /** Show a comment where it was made (clicking its card). */
   locateComment: (projectRoot: string, commentId: string) => Promise<void>;
+  /** Show a suggestion on the PDF View in front; false when none is, or it draws no mark for it. */
+  revealSuggestionInFront?: (projectRoot: string, revisionId: string) => Promise<boolean>;
   /** The notes of the reader-mode PDF in front (listed as their own group), if any. */
   readPdfNotes?: () => { fileName: string; comments: readonly Comment[] } | undefined;
   /** An action on one of those notes: saved into that PDF, not the review log. */
@@ -106,6 +108,8 @@ const isPdfNoteMessage = (msg: SidebarWebviewToHostMessage): msg is SidebarPdfNo
 export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   private view: vscode.WebviewView | undefined;
   private currentSearchQuery = '';
+  /** Whether the sidebar's view lists by the paper's sections (it says so when it starts). */
+  private listsSections = false;
   /** Delete, resolve and Start round sent twice (a click repeated while busy) run once. */
   private readonly handled = new HandledRequests();
   /** The last verify report of each project (verify runs when asked, not on every update). */
@@ -307,6 +311,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           readText,
           // Only the Review Threads page orders files as their document reads them.
           readingOrder: Boolean(this.threadsPanel),
+          // Only a list grouped by the paper's sections needs them.
+          sections: this.listsSections,
         }),
       ),
     );
@@ -413,6 +419,9 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
         case 'sidebar.refresh': {
           // A view started (again): it gets its project's drafts with the first list.
           if (msg.type === 'sidebar.ready') this.draftsRoot.delete(surface);
+          if (msg.type === 'sidebar.ready' && surface === 'sidebar') {
+            this.listsSections = msg.sections === true;
+          }
           if (surface === 'threads') {
             await this.render(root);
             break;
@@ -610,6 +619,13 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           await this.callbacks.onStateMutated(root, { resyncDocs: true });
           break;
         case 'reveal.doc':
+          if (
+            msg.inFront &&
+            msg.revisionId &&
+            (await this.callbacks.revealSuggestionInFront?.(root, msg.revisionId))
+          ) {
+            break;
+          }
           await this.callbacks.revealInDocumentView(
             root,
             msg.relPath,

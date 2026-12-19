@@ -3154,6 +3154,47 @@ describe('KF-D30 "clicking a comment in the sidebar always opens the source text
     expect(shown.opened).toEqual([]);
   }, 120_000);
 
+  it("KF-D58 v8: in the calm list a suggestion's card shows it on the PDF in front, and in Document View otherwise", async () => {
+    const { dir } = await builtProject();
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const from = text.indexOf(WORDS);
+    const to = from + WORDS.length;
+    const { revisionId } = proposeRevisions(dir, HUMAN, {
+      batchName: 'Wording (v8)',
+      origin: 'manual_suggesting',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, FINDINGS, from, to, 'cut the slowest station', 'replace')],
+          explanation: 'Shorter.',
+        },
+      ],
+    }).revisions[0]!;
+    const views = await splitPanes(dir);
+    const pin = await views.pinOf(revisionId);
+    const click = async (inFront: boolean) => {
+      for (const panel of [views.doc, views.pdf]) panel.posted.length = 0;
+      await views.sidebar.send({
+        type: 'reveal.doc',
+        relPath: FINDINGS,
+        from,
+        to,
+        revisionId,
+        ...(inFront ? { inFront } : {}),
+      } as never);
+      return [all(views.pdf, 'pdf.scrollTo'), all(views.doc, 'reveal.range')];
+    };
+    views.front('pdf');
+    expect(await click(true)).toEqual([
+      [{ type: 'pdf.scrollTo', page: pin.page, rects: pin.rects, revisionId }],
+      [],
+    ]);
+    // Doc on the card (and VS Code's list) still opens Document View.
+    expect(await click(false)).toMatchObject([[], [{ relPath: FINDINGS, revisionId }]]);
+    views.front('doc');
+    expect(await click(true)).toMatchObject([[], [{ relPath: FINDINGS, revisionId }]]);
+    rejectRevision(dir, HUMAN, revisionId, 'Only for this test');
+  }, 120_000);
+
   it('v2: with the text editor in front, a source comment and a PDF View comment both put the cursor at their words there', async () => {
     const { dir } = await builtProject();
     const views = await splitPanes(dir);
@@ -4665,5 +4706,24 @@ describe('KF-D56 "one at a time… one window per paper": a place in the paper, 
     const m = manager(dir, async () => resultFor(dir, publish(dir, 'proposed')));
     expect(await m.showDocumentPdf(dir, SUPP, SUPP)).toBe(false);
     expect(vscodeState.panels).toHaveLength(0);
+  });
+});
+
+describe('KF-D58 "it still feels a lot every time I\'m viewing the review section" (what the sidebar asks for)', () => {
+  it('v20: only a sidebar that lists by section is sent them, and keeps getting them', async () => {
+    const dir = project();
+    const id = comment(dir, 'src/sections/findings.tex', 'shortened the slowest station');
+    const sidebar = openSidebar(dir, HUMAN);
+    const sections = () => {
+      const last = sidebar.posted.filter((msg) => msg.type === 'sidebar.snapshot').at(-1)!;
+      return last.snapshot.sections;
+    };
+    await sidebar.send({ type: 'sidebar.ready' });
+    expect(sections()).toBeUndefined();
+    await sidebar.send({ type: 'sidebar.ready', sections: true });
+    expect(sections()).toMatchObject([{ title: 'Findings', ids: [id] }]);
+    await sidebar.send({ type: 'comment.resolve', commentId: id });
+    await sidebar.send({ type: 'sidebar.refresh' });
+    expect(sections()).toEqual([]);
   });
 });

@@ -154,6 +154,8 @@ export interface SidebarRevisionItem {
   from?: number;
   to?: number;
   diffPreview: string;
+  /** Its change in each place: the text it takes out and the text it puts in. */
+  changes: Array<{ relPath: string; removed: string; inserted: string }>;
   /** Figure/binary files this revision adds or replaces (shown on the card, P3). */
   assetFiles?: Array<{ relPath: string; kind: string }>;
   decisionReason?: string;
@@ -184,6 +186,16 @@ export interface SidebarBatchItem {
   provenance: BatchProvenance;
   status: string;
   revisions: SidebarRevisionItem[];
+}
+
+/** A section of a document with what waits in it, in reading order (the calm list's groups). */
+export interface SidebarSection {
+  /** The section's words, `Front matter` before the first, or an included file's name. */
+  title: string;
+  /** The document it is in, when the project has several. */
+  document?: string;
+  /** Comments, highlights and pending suggestions by ID, in reading order. */
+  ids: string[];
 }
 
 /** The notes stored inside the reader-mode PDF shown in PDF View (not in the review log). */
@@ -219,6 +231,8 @@ export interface SidebarSnapshot {
    * `buildTexGraph`), the page's order; the sidebar alone does not read them.
    */
   documents: Array<{ path: string; label: string; files?: string[] }>;
+  /** The paper's sections with something to review, when the view asked for them. */
+  sections?: SidebarSection[];
   /** While a reader-mode PDF is the active PDF View: its own notes (`Notes in <file>`). */
   pdfNotes?: SidebarPdfNotes;
   /** What people wrote that no agent has had yet, comment by comment (Send to Agent, KF D31). */
@@ -288,7 +302,8 @@ export type SidebarPdfNoteMessage = Extract<SidebarWebviewToHostMessage, { type:
 type RequestScope = { requestId?: string };
 
 export type SidebarWebviewToHostMessage =
-  | { type: 'sidebar.ready' }
+  /** `sections`: the view lists by the paper's sections (the calm look), so it is sent them. */
+  | { type: 'sidebar.ready'; sections?: true }
   | SidebarDraftsToHostMessage
   | { type: 'sidebar.refresh'; searchQuery?: string }
   | ({ type: 'round.start'; name?: string } & RequestScope)
@@ -337,6 +352,8 @@ export type SidebarWebviewToHostMessage =
       to?: number;
       commentId?: string;
       revisionId?: string;
+      /** A suggestion's card clicked in the calm list: on the PDF View in front, if one is. */
+      inFront?: true;
     }
   | {
       type: 'reveal.pdf';

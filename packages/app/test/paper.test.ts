@@ -210,6 +210,7 @@ describe("the app's stylesheet for the extension's pages", () => {
       text('webview-doc', 'src', 'webview.ts'),
       text('webview-pdf', 'src', 'webview.ts'),
       text('extension', 'src', 'sidebar', 'webview.ts'),
+      text('extension', 'src', 'sidebar', 'calm-view.ts'),
     ].join('\n');
     const theme = text('app', 'src', 'webview', 'theme.css');
     const names = new Set(
@@ -218,16 +219,23 @@ describe("the app's stylesheet for the extension's pages", () => {
       ),
     );
     expect(names.size).toBeGreaterThan(20);
-    // Accept, Reject and Edit get their names from their labels (the cards' `addButton`).
-    const labelled = new Set(['accept', 'reject', 'edit']);
+    // PDF View's right-click menu names its items as it adds them; the review cards' actions
+    // (`CardAction`) carry theirs, which `actionButton` gives the button.
+    const named = new Set(
+      [...pages.matchAll(/(?:addContextMenuItem\(\s*|\bname: )'([a-z-]+)'/g)].map((m) => m[1]),
+    );
     const missing = [...names].filter((name) => {
       const [kind, value] = name.split('=') as [string, string];
-      return !pages.includes(`dataset.${kind} = '${value}'`) && !labelled.has(value);
+      return !pages.includes(`dataset.${kind} = '${value}'`) && !named.has(value);
     });
     expect(missing).toEqual([]);
-    expect(pages).toContain('btn.dataset.action = actionName(label)');
+    expect(pages).toContain('button.dataset.action = action.name');
     // PDF View reads this one itself.
     expect(theme).toContain('--ptx-pdf-open-zoom: fit-width');
     expect(pages).toContain("'--ptx-pdf-open-zoom'");
+    // PDF View and the review list read this one (`hasCalmLook`).
+    expect(theme).toContain('--ptx-look: calm');
+    expect(text('webview-doc', 'src', 'look.ts')).toContain("'--ptx-look'");
+    expect(pages.split('hasCalmLook()').length).toBeGreaterThanOrEqual(3);
   });
 });
