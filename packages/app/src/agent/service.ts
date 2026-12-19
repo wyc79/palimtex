@@ -27,6 +27,7 @@ import {
   type AgentConversationDto,
   type AgentItem,
   type AgentMemoryDto,
+  type AgentModelDto,
   type AgentNoteDto,
   type AgentPaperNotesDto,
   type AgentRequestRef,
@@ -42,6 +43,7 @@ import {
   BASE_INSTRUCTIONS,
   addedInstructions,
   messagePrompt,
+  modelsInUse,
   requestPrompt,
   requestText,
 } from './prompt.js';
@@ -290,7 +292,10 @@ export class AgentService implements AgentCalls {
         let model: string | undefined;
         try {
           engine = await this.loadEngine();
-          model = chosenModel(engine, await engine.models(), settings.model);
+          const models = await engine.models();
+          model = chosenModel(engine, models, settings.model);
+          const main = models.find((candidate) => candidate.id === model);
+          this.inUse = main ? modelsInUse(main, this.helperModel(engine, models)) : '';
         } catch {
           return; // the state says why; what waits stays
         }
@@ -406,6 +411,20 @@ export class AgentService implements AgentCalls {
     }
   }
 
+  /** The models at work in this round, for the agent to know. */
+  private inUse = '';
+
+  /** The model sub-agents run on; none when they are turned off. */
+  private helperModel(
+    engine: AgentEngine,
+    models: readonly AgentModelDto[],
+  ): AgentModelDto | undefined {
+    const { model, helper } = this.options.readSettings();
+    const chosen = chosenHelper(models, helper);
+    const id = chosen === SAME_MODEL ? chosenModel(engine, models, model) : chosen;
+    return models.find((candidate) => candidate.id === id);
+  }
+
   private ownTools: AgentTool[] | undefined;
   private withHelpers: AgentTool[] | undefined;
 
@@ -421,11 +440,7 @@ export class AgentService implements AgentCalls {
         tools: own,
         added: () => this.added(),
         model: async () => {
-          const models = await engine.models();
-          const { model, helper } = this.options.readSettings();
-          const chosen = chosenHelper(models, helper);
-          const id = chosen === SAME_MODEL ? chosenModel(engine, models, model) : chosen;
-          const used = models.find((candidate) => candidate.id === id);
+          const used = this.helperModel(engine, await engine.models());
           if (!used) throw new Error('Nobody is signed in to a model for sub-agents.');
           return used;
         },
@@ -461,7 +476,10 @@ export class AgentService implements AgentCalls {
       ref: this.conversation.ref,
       model,
       tools,
-      instructions: () => ({ base: BASE_INSTRUCTIONS, added: this.added() }),
+      instructions: () => ({
+        base: BASE_INSTRUCTIONS,
+        added: [this.inUse, this.added()].filter(Boolean).join('\n\n'),
+      }),
     });
     this.session = { conversation: this.conversation.id, model, tools, session };
     return session;
@@ -735,7 +753,7 @@ export class AgentService implements AgentCalls {
 /** A model its account cannot use any more gives way to that account's own, not another's. */
 function chosenModel(
   engine: AgentEngine,
-  models: readonly { id: string; name: string; provider: string; providerName: string }[],
+  models: readonly AgentModelDto[],
   chosen: string | undefined,
 ): string | undefined {
   if (models.some((model) => model.id === chosen)) return chosen;

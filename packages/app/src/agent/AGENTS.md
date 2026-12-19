@@ -18,7 +18,7 @@ Owns the agent behind the Agent tab. The tab itself is in [workbench](../workben
 - `account-models.ts`: `AccountModels`: which models an account can use (KF-D64): OpenAI and OpenCode asked with its own key, the last answer kept
 - `paper-tools.ts`: `createPaperTools`: everything the agent can do: read the paper's text files, and review through the palimtex CLI in its own process; a paper never reviewed is set up when something is first recorded, if the person agrees; `AGENT_NAME`, `pathHider` (this computer's paths never reach the model)
 - `helpers.ts`: `createDelegateTool`: sub-agents: up to four reading jobs side by side on the model chosen for them, with the looking tools only, nothing kept
-- `prompt.ts`: what it is told: `BASE_INSTRUCTIONS` (the palimtex-review skill's rules for an agent with tools instead of a shell), `HELPER_INSTRUCTIONS`, the person's instructions and notes (`addedInstructions`), a request's prompt
+- `prompt.ts`: what it is told: `BASE_INSTRUCTIONS` (the palimtex-review skill's rules for an agent with tools instead of a shell), `HELPER_INSTRUCTIONS`, the models at work (`modelsInUse`, KF-D65), the person's instructions and notes (`addedInstructions`), a request's prompt
 
 ## Depends on / used by
 

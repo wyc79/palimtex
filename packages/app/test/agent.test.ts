@@ -520,6 +520,54 @@ describe('sub-agents on a model of their own', () => {
     expect(new Set(pi.asked)).toEqual(new Set([MAIN_MODEL]));
   });
 
+  describe('KF-D65 "I can’t spawn a DeepSeek subagent from this interface": it knows its models', () => {
+    const told = async () => {
+      pi.say(fauxAssistantMessage('Yes.'));
+      service.send('Which model are you, and can you start a sub-agent?');
+      await settled();
+      return pi.requests.at(-1)!;
+    };
+
+    it('original: the agent is told its own model and its sub-agents’', async () => {
+      await service.setHelper(CHEAP_MODEL);
+      const request = await told();
+      expect(request).toContain('You run on Main (');
+      expect(request).toContain('Your sub-agents (the delegate tool) run on Cheap (');
+    });
+
+    it('v1: none chosen for them, or the chosen one is gone: the same as its own', async () => {
+      for (const helper of [undefined, 'deepseek/gone']) {
+        settings = { ...settings, helper };
+        expect(await told()).toContain('Your sub-agents (the delegate tool) run on Main (');
+      }
+    });
+
+    it('v2: a model changed during a conversation is the one it is told next', async () => {
+      expect(await told()).not.toContain('run on Cheap (');
+      await service.setHelper(CHEAP_MODEL);
+      expect(await told()).toContain('Your sub-agents (the delegate tool) run on Cheap (');
+      await service.setModel(CHEAP_MODEL);
+      expect(await told()).toContain('You run on Cheap (');
+    });
+
+    it('v3: turned off, it can say so and where to turn them on', async () => {
+      await service.setHelper('off');
+      const request = await told();
+      expect(request).toContain('Sub-agents are turned off');
+      expect(request).not.toContain('the delegate tool');
+    });
+
+    it('v4: a sub-agent, which has none of its own, is not told of any', async () => {
+      await service.setHelper(CHEAP_MODEL);
+      pi.say(jobs('term'), fauxAssistantMessage('None.'), fauxAssistantMessage('None then.'));
+      service.send('Look.');
+      await settled();
+      expect(pi.asked[1]).toBe(CHEAP_MODEL);
+      expect(pi.requests[0]).toContain('Your sub-agents');
+      expect(pi.requests[1]).not.toContain('Your sub-agents');
+    });
+  });
+
   it('can be turned off, and on again, in the same session', async () => {
     pi.say(...['One.', 'Two.', 'Three.'].map((answer) => fauxAssistantMessage(answer)));
     for (const helper of ['off', CHEAP_MODEL, 'off']) {

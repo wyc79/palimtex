@@ -59,7 +59,7 @@ export interface EngineSession {
 export interface EngineInstructions {
   /** PalimTeX's own. */
   base: string;
-  /** The person's instructions and the paper's memory. */
+  /** The models at work, the person's instructions and the paper's memory. */
   added: string;
 }
 
