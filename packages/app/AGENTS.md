@@ -12,7 +12,8 @@ Review logic belongs to packages/core and the review UI to packages/extension an
 ## What is where
 
 - `package.json`: the app's manifest (`main` is the built `dist/main.cjs`); dependencies pinned exactly
-- `scripts/build.mjs`: esbuild of the main process, preload and host (CommonJS, `electron` and `node-pty` external, ESM `module` fields first), the workbench page and the webview bootstrap into `dist/`; the palimtex CLI as one ESM file (`dist/cli/palimtex.mjs`); Pi and `src/agent/pi-engine.ts` as split ESM in `dist/agent`, loaded only when the agent is used; copies the page, its CSS and xterm's; runs `fixPtyHelper`; `--watch`
+- `scripts/build.mjs`: esbuild of the main process, preload and host (CommonJS, `electron` and `node-pty` external, ESM `module` fields first), the workbench page and the webview bootstrap into `dist/`; the palimtex CLI as one ESM file (`dist/cli/palimtex.mjs`); the built-in agent's engine in `dist/agent`; copies the page, its CSS and xterm's; runs `fixPtyHelper`; `--watch`
+- `scripts/agent-bundle.mjs`: `agentBundle`: Pi and `src/agent/pi-engine.ts` as split ESM, a provider's code read only when it is used; also built by its test
 - `scripts/fix-pty-helper.mjs`: `fixPtyHelper` makes node-pty's macOS `spawn-helper` executable (its 1.1.0 package ships it without the bit, so every terminal failed with `posix_spawnp failed`); run by `postinstall` and the build
 - `scripts/package.mjs`: electron-builder into `release/` (git-ignored): PalimTeX.app (`--dmg`: also the DMG and zip); the Electron the repo installed (no download), the extension staged from its bundle manifest into Resources/extension, the CLI and its shim into Resources/cli and bin, node-pty outside the asar; signed ad hoc until a Developer ID exists
 - `scripts/render-icon.mjs`: `resources/icon.svg` to `resources/icon.png` with the app's own Electron (run it after changing the SVG; electron-builder makes the .icns and .ico)
@@ -29,6 +30,7 @@ Review logic belongs to packages/core and the review UI to packages/extension an
 - `test/agent.test.ts`: the built-in agent (KF-D60): whole rounds through Pi, the real CLI and a scripted model: requests, Stop, replacing its own suggestion, conversations over restarts, sub-agents on another model, instructions and memory, signing in, what each tool refuses, a paper never reviewed, paths taken out
 - `test/secrets.test.ts`: the keys kept: encrypted or not at all, one window changing one at a time, read by Pi through the host
 - `test/markdown.test.ts`: an agent's words read as safe parts (ids to open, tables, no HTML; no words lost, as a property)
+- `test/agent-bundle.test.ts`: the engine bundled as the app ships it (KF-D62): every way of signing in taken to its provider, in a process of its own (`test/support/built-engine.mjs`, a stand-in network)
 - `test/support/scripted-pi.ts`: Pi with two scripted models and no network (`scriptedPi`, what each request asked and offered)
 - `test/support/app-host.ts`: the host without Electron (`setUpHost` with a fake workbench and main process that record what they are told and press a dialog's first button; `waitForNote`); `vi.mock('vscode')` hands the extension its `api`
 

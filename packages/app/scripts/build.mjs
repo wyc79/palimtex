@@ -14,6 +14,7 @@ import * as path from 'node:path';
 import process from 'node:process';
 import { URL, fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
+import { agentBundle, esm } from './agent-bundle.mjs';
 import { fixPtyHelper } from './fix-pty-helper.mjs';
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url));
@@ -52,19 +53,6 @@ const browser = {
   logLevel: 'warning',
 };
 
-/** ESM whose CommonJS dependencies still call `require`. */
-const esm = {
-  bundle: true,
-  platform: 'node',
-  format: 'esm',
-  target: 'node22',
-  sourcemap: 'linked',
-  banner: {
-    js: "import { createRequire as __palimtexRequire } from 'node:module'; const require = __palimtexRequire(import.meta.url);",
-  },
-  logLevel: 'warning',
-};
-
 const builds = [
   {
     ...node,
@@ -96,17 +84,7 @@ const builds = [
     entryPoints: [path.join(APP_DIR, '..', 'cli', 'src', 'index.ts')],
     outfile: path.join(DIST, 'cli', 'palimtex.mjs'),
   },
-  {
-    // Pi and its providers, in parts so that a provider's code is read only when it is used.
-    ...esm,
-    minify: true,
-    sourcemap: false,
-    splitting: true,
-    external: ['electron'],
-    entryPoints: [path.join(SRC, 'agent', 'pi-engine.ts')],
-    outdir: path.join(DIST, 'agent'),
-    outExtension: { '.js': '.mjs' },
-  },
+  agentBundle(path.join(DIST, 'agent')),
   {
     ...browser,
     sourcemap: false, // inlined into each webview page

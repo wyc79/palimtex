@@ -20,7 +20,7 @@ Owns the agent behind the Agent tab. The tab itself is in [workbench](../workben
 
 ## Depends on / used by
 
-Runs in the window's extension host (a utility process). `pi-engine.ts` is bundled by itself into dist/agent and loaded when the Agent tab or Send to Agent first needs it; nothing else may import Pi.
+Runs in the window's extension host (a utility process). `pi-engine.ts` is bundled by itself into dist/agent and loaded when the Agent tab or Send to Agent first needs it; nothing else may import Pi. What works from Pi's own folder can be missing from the bundle (D62): `../../test/agent-bundle.test.ts` covers it.
 
 ## Build and test
 

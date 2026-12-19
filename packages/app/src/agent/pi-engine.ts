@@ -10,6 +10,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CredentialStore, Model } from '@earendil-works/pi-ai';
+import { registerLazyOAuthFlows } from '@earendil-works/pi-ai/lazy-oauth';
 import {
   ModelRuntime,
   SessionManager,
@@ -32,6 +33,9 @@ import type {
   SignInDialogue,
   ToolResult,
 } from './engine.js';
+
+// Pi finds its sign-ins by file names a bundle does not have, unless they are named to it so.
+registerLazyOAuthFlows();
 
 /**
  * The ways offered: accounts whose sign-in any app may use under its own name (ChatGPT registers
