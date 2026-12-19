@@ -1,6 +1,6 @@
 ---
 name: app/src/workbench
-description: The desktop app window's page (no framework): one paper per window, its contents on the left, one view of it at a time in the middle (Document, PDF, Source), the right panel (Review, Threads, Terminal, Output in tabs), source editor, webview frames, quick input, notifications, shortcuts; look here for anything drawn in the app's window outside a webview.
+description: The desktop app window's page (no framework): one paper per window, its contents on the left, one view of it at a time in the middle (Document, PDF, Source), the right panel (Review, Agent, Threads, Terminal, Output in tabs), source editor, webview frames, quick input, notifications, shortcuts; look here for anything drawn in the app's window outside a webview.
 depends: CodeMirror 6 (state, view, collab, commands, search, language, legacy-modes stex, @lezer/highlight), xterm.js
 ---
 
@@ -23,8 +23,10 @@ Owns the page at palimtex-app://workbench/. The extension's webviews draw Docume
 - `title-actions.ts`: which title actions show where (no DOM, tested): `headerCommands` (the middle's: Send to Agent, Settings, whatever is shown), `reviewTitleCommands` (less `SHOWN_ELSEWHERE`), `buttonLabel`
 - `webviews.ts`: `WebviewFrames`: one sandboxed iframe per webview, kept in a layer over its placeholder and never moved (moving reloads it); messages queued until loaded; find in a frame
 - `text-editor.ts`: `TextEditorView`: CodeMirror source editor as a collab client of the host's document, LaTeX and BibTeX highlighting following the system theme, selections and reveal; `uriKey`
-- `side-panel.ts`: `SidePanel`: the right panel's tabs (`SIDE_TABS`), the shown tab's buttons, its hide button, and the Review and Terminal buttons the middle's header has while it is hidden (`titleButtonClick`, `titleButtonPressed`)
+- `side-panel.ts`: `SidePanel`: the right panel's tabs (`SIDE_TABS`), the shown tab's buttons, its hide button, and the Review and Agent buttons the middle's header has while it is hidden; Output's tab comes with its first use (`titleButtonClick`, `titleButtonPressed`)
 - `review-view.ts`: `ReviewView`: the Review tab, the Review & History webview view
+- `agent-view.ts`: `AgentView`: the Agent tab (KF D60): the conversation, what waits, the message box with its models, earlier sessions; its other pages `agent-accounts.ts` (`AccountsPage`: models, sign-ins, keys) and `agent-memory.ts` (`MemoryPage`: the person's instructions, the paper's notes, notes from another paper)
+- `agent-chat.ts`: how a conversation is laid out and its models named (no DOM, tested); `markdown.ts`: an agent's words as elements, never as HTML (`parseMarkdown`, `renderMarkdown`; ids open what they name)
 - `threads-view.ts`: `ThreadsView`: the Threads tab: Review Threads drawn in the right panel or moved to the center and back without reloading, where it was last put kept (`threadsPlace`)
 - `terminals.ts`: `Terminals`: the Terminal tab: xterm views of the host's terminals (opened lazily, fitted to the tab)
 - `output.ts`: `OutputView`: the Output tab: the output channels
@@ -41,7 +43,7 @@ Imports ../shared only (no Node). Bundled to dist/workbench/workbench.js by ../.
 
 ## Build and test
 
-Pure helpers (`filterItems`, keybindings via ../shared) are tested in ../../test/shared.test.ts; `labels.ts` and `viewName` in ../../test/paper.test.ts; which button shows where (`title-actions.ts`), the one place (`views.ts`), the right panel's buttons and where Review Threads opens in ../../test/known-failures.test.ts; the page itself only by starting the app (see ../../AGENTS.md).
+Pure helpers (`filterItems`, keybindings via ../shared) are tested in ../../test/shared.test.ts; `labels.ts` and `viewName` in ../../test/paper.test.ts; `markdown.ts` in ../../test/markdown.test.ts; which button shows where (`title-actions.ts`), the one place (`views.ts`), the right panel's buttons and where Review Threads opens in ../../test/known-failures.test.ts; the page itself only by starting the app (see ../../AGENTS.md).
 
 ## Rules when changing here
 

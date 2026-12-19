@@ -26,6 +26,7 @@ Each code folder has a catalogue: an `AGENTS.md` of at most 60 lines saying what
 | `packages/webview-pdf/` | [webview-pdf](packages/webview-pdf/AGENTS.md): PDF View webview (PDF.js, overlays, selection, reader mode) and its tests |
 | `packages/app/` | [app](packages/app/AGENTS.md): the desktop app (Electron, Mac first, Windows-ready) running the unchanged extension on its own VS Code API layer; build, start, tests |
 | `packages/app/src/` | [app/src](packages/app/src/AGENTS.md): the app's main process, preload, extension host start-up, webview bootstrap, the messages between them, per-OS code |
+| `packages/app/src/agent/` | [app/src/agent](packages/app/src/agent/AGENTS.md): the app's built-in agent: conversations, tools over the CLI, instructions, sub-agents, Pi |
 | `packages/app/src/host/vscode/` | [app/src/host/vscode](packages/app/src/host/vscode/AGENTS.md): the app's `vscode` module: documents, settings, webviews, editors, quick input, terminals |
 | `packages/app/src/workbench/` | [app/src/workbench](packages/app/src/workbench/AGENTS.md): the app window's page: layout, tabs, Files, Review sidebar, source editor, palette, Output and Terminal |
 | `scripts/webview-scenarios/` | [webview-scenarios](scripts/webview-scenarios/AGENTS.md): headless Chrome scenarios for the bundled webviews |

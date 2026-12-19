@@ -22,7 +22,7 @@ const DEFAULTS: LayoutState = {
   auxbarWidth: 384,
   visible: { sidebar: true, auxbar: true },
 };
-const MIN = { sidebar: 200, auxbar: 300, editor: 360 };
+const MIN = { sidebar: 200, auxbar: 320, editor: 360 };
 
 export class Layout {
   readonly root: HTMLDivElement;
@@ -214,8 +214,8 @@ export function startState(saved: unknown): LayoutState {
   const state: LayoutState = { ...DEFAULTS, visible: { ...DEFAULTS.visible } };
   if (saved && typeof saved === 'object') {
     const s = saved as Partial<LayoutState>;
-    state.sidebarWidth = Number(s.sidebarWidth) || DEFAULTS.sidebarWidth;
-    state.auxbarWidth = Number(s.auxbarWidth) || DEFAULTS.auxbarWidth;
+    state.sidebarWidth = Math.max(Number(s.sidebarWidth) || DEFAULTS.sidebarWidth, MIN.sidebar);
+    state.auxbarWidth = Math.max(Number(s.auxbarWidth) || DEFAULTS.auxbarWidth, MIN.auxbar);
   }
   return state;
 }

@@ -2,8 +2,11 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { agentRequestPrompt } from '@palimtex/core';
 
-/** How Send to Agent reaches the agent once its request is recorded (`palimtex.agentLaunch`). */
-export type AgentLaunchMode = 'claudeCode' | 'terminal' | 'clipboard' | 'none';
+/**
+ * How Send to Agent reaches the agent once its request is recorded (`palimtex.agentLaunch`).
+ * `app` is the desktop app's own chat, its default; VS Code does not offer it.
+ */
+export type AgentLaunchMode = 'claudeCode' | 'app' | 'terminal' | 'clipboard' | 'none';
 
 /** The terminal Send to Agent starts the agent in. */
 export const AGENT_TERMINAL_NAME = 'PalimTeX agent';
@@ -11,6 +14,9 @@ export const AGENT_TERMINAL_NAME = 'PalimTeX agent';
 /** The Claude Code extension, and its command that opens a chat (KF D53). */
 const CLAUDE_CODE_EXTENSION = 'anthropic.claude-code';
 const CLAUDE_CODE_OPEN_CHAT = 'claude-vscode.editor.open';
+
+/** The desktop app's command that gives a request to its Agent tab (KF D60). */
+const APP_SEND_TO_AGENT = 'palimtex.app.sendToAgent';
 
 /** The terminal each project's agent was started in, while it is open. */
 const agentTerminals = new Map<string, vscode.Terminal>();
@@ -22,7 +28,9 @@ function shellWord(text: string): string {
 
 function launchMode(): AgentLaunchMode {
   const mode = vscode.workspace.getConfiguration('palimtex').get<string>('agentLaunch');
-  return mode === 'terminal' || mode === 'clipboard' || mode === 'none' ? mode : 'claudeCode';
+  return mode === 'app' || mode === 'terminal' || mode === 'clipboard' || mode === 'none'
+    ? mode
+    : 'claudeCode';
 }
 
 /** The agent's terminal for the project, if it is still open. */
@@ -72,11 +80,31 @@ async function openClaudeCodeChat(
   }
 }
 
+/** Give the request to the desktop app's Agent tab; false where there is none (VS Code). */
+async function sendToAppChat(
+  projectRoot: string,
+  requestId: string,
+  itemCount: number,
+): Promise<boolean> {
+  try {
+    return (
+      (await vscode.commands.executeCommand(APP_SEND_TO_AGENT, {
+        projectRoot,
+        requestId,
+        itemCount,
+      })) === true
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Reach the agent for a request just recorded (KF D31, D53). `claudeCode` (default): a new
  * Claude Code chat in this window with the request's prompt in its box, for the person to send;
  * without the Claude Code extension, or when it cannot open a chat, the terminal instead.
- * `terminal`: a terminal named "PalimTeX agent" in the project folder runs
+ * `app` (the desktop app's default): its Agent tab, which sends the request itself and shows it;
+ * the terminal where there is no such tab. `terminal`: a terminal named "PalimTeX agent" in the project folder runs
  * `palimtex.agentCommand` (default `claude`) with the request's prompt; the project's agent
  * terminal still open gets the prompt typed into it instead. `clipboard`: the prompt is copied,
  * for an agent running elsewhere. `none`: only the request is recorded (`palimtex requests list
@@ -104,6 +132,7 @@ export async function launchAgentForRequest(
     );
     return mode;
   }
+  if (mode === 'app' && (await sendToAppChat(root, requestId, itemCount))) return mode;
   let why = '';
   if (mode === 'claudeCode') {
     const chat = await openClaudeCodeChat(root, requestId);

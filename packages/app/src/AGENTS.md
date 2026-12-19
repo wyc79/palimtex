@@ -6,7 +6,7 @@ depends: electron, node-pty (through the layer), jsonc-parser, vscode-uri
 
 ## Owns / does not own
 
-Owns the main process, the preload, the extension host's start-up and the messages between the three parts. The `vscode` module itself is in [host/vscode](host/vscode/AGENTS.md); the window's page is in [workbench](workbench/AGENTS.md).
+Owns the main process, the preload, the extension host's start-up and the messages between the three parts. The `vscode` module itself is in [host/vscode](host/vscode/AGENTS.md); the built-in agent in [agent](agent/AGENTS.md); the window's page is in [workbench](workbench/AGENTS.md).
 
 ## What is where
 
@@ -16,10 +16,13 @@ Owns the main process, the preload, the extension host's start-up and the messag
 - `main/protocols.ts`: palimtex-app://workbench/ (never cached) and `palimtex-webview://<id>/` (`registerSchemes`, `handleSchemes`): a webview's page with the bootstrap and theme put before its CSP (`injectIntoHead`) and its files only inside its roots (`isInsideRoot`); `WebviewContentRegistry`, `mimeType`
 - `main/new-paper.ts`: New paper (KF D59): `createPaper` (the folder, main.tex, references.bib, core's `initProject`; never into a folder that is there), `titleSource` (a typed title as LaTeX), `historyModeSetting`; `shared/new-paper.ts`: `paperFolderName`, the folder a title gets (also shown in the form)
 - `main/app-state.ts`: `AppStateStore`: the papers opened before (folder, title, when), open folders, window bounds, where the last new paper was put
+- `main/secrets.ts`: `SecretStore`: the agent's sign-ins, each encrypted by the system (Electron `safeStorage`) or kept only until the app quits; one window changes one at a time
 - `preload.ts`: `window.palimtex`: the allowed invoke channels and events, and the host's port handed to the page
 - `host/main.ts`: the host entry (a utility process): transports, activation of the extension's dist/extension.cjs when the page is ready, its `HostReadyParams`
 - `host/setup.ts`: what the host builds apart from its connections, shared with the tests: `setUpHost` (services and the `vscode` module), `provideVscodeModule` (`require('vscode')`), `createExtensionContext`, `disposeExtension`, `registerWorkbenchHandlers` (open editors, commands, files, documents, webview and terminal events), `projectDocuments` (the folder's documents: core's `scanRootCandidates`, then other .tex files), `watchFolder`
 - `host/paper.ts`: `PaperReader`: the paper as the left side lists it: each document's title, contents with what waits for review (`paperContents`), figures, bibliographies, versions and latest PDF, all from core, read without blocking (`folderReader`)
+- `host/agent.ts`: `setUpAgent`: the window's `AgentService` with its settings, the CLI and Pi loaded when needed; `palimtex.app.sendToAgent` (the extension's Send to Agent lands here); `MainCredentials` (Pi's keys, kept by the main process)
+- `shared/agent.ts`: the Agent tab's data and `AgentCalls`, the only calls the page may make (`AGENT_CALLS`)
 - `shared/protocol.ts`: every message between host, workbench and main: DTOs and the method names (`HostMethods`, `WorkbenchMethods`, `MainMethods`, `IpcChannels`)
 - `shared/rpc.ts`: `RpcEndpoint` (request, notify, handle, on, close) over any ordered transport; `memoryTransportPair` for tests
 - `shared/contributions.ts`: `readContributions` (commands, menus, submenus, keybindings, setting defaults, custom editors, views), `commandLabel`, `menuGroups`

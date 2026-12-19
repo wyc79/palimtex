@@ -1,0 +1,843 @@
+/**
+ * Everything the built-in agent can do: read the paper's files, and review through the palimtex
+ * CLI (the same thin JSON wrapper over core every other agent uses), run in its own process so a
+ * compile never holds up the window. No tool runs a command of the model's choosing, writes a
+ * file of the paper, accepts, rejects or resolves: the CLI gets only the subcommands below, each
+ * value as one `--option=value` argument.
+ */
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import {
+  PROJECT_SKIP_DIRS,
+  fromProjectRel,
+  hasProjectConfig,
+  isContained,
+  plural,
+  readCurrentState,
+  readPaperNotes,
+  removePaperNote,
+  savePaperNote,
+  toPosix,
+} from '@palimtex/core';
+import type { PaperDto } from '../shared/protocol.js';
+import type { AgentTool, ToolResult } from './engine.js';
+
+/** Who the agent's comments and suggestions say they are from. */
+export const AGENT_NAME = 'PalimTeX agent';
+
+/** A tool's answer is cut here: more would crowd out the conversation. */
+const MAX_RESULT_CHARS = 40_000;
+const MAX_FILE_BYTES = 2_000_000;
+const DEFAULT_LINES = 400;
+const MAX_MATCHES = 60;
+const CLI_TIMEOUT_MS = 60_000;
+/** A compile may run latexmk several times. */
+const COMPILE_TIMEOUT_MS = 10 * 60_000;
+
+export interface PaperToolsOptions {
+  /** The PalimTeX project. */
+  root: string;
+  /** The palimtex CLI and the Node that runs it. */
+  cli: { execPath: string; script: string; env: NodeJS.ProcessEnv };
+  /** Set the paper up for review, asking the person first; false when they would rather not. */
+  setUp(): Promise<boolean>;
+  /** The paper as the window's left side lists it. */
+  readPaper(): Promise<PaperDto>;
+  /** The notes changed (the Memory page shows them). */
+  onNotesChanged(): void;
+}
+
+type CliAnswer =
+  { ok: true; data: unknown } | { ok: false; error: { code: string; message: string } };
+
+/** A refusal the model can act on, and what the person reads when that is not for them. */
+class ToolProblem extends Error {
+  constructor(
+    message: string,
+    readonly shown?: string,
+  ) {
+    super(message);
+  }
+}
+
+/** A tool here, and whether it looks at the paper's review or needs the paper set up for one. */
+type PaperTool = AgentTool & { review?: 'read' | 'needed' };
+
+export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
+  const { root } = options;
+  const hidePaths = pathHider(root);
+
+  const palimtex = (args: string[], signal: AbortSignal, timeoutMs = CLI_TIMEOUT_MS) =>
+    runCli(options, args, signal, timeoutMs);
+
+  /**
+   * A command that records something. Stop does not cut it off once it has started: the chat has
+   * to say what was recorded.
+   */
+  const record = (args: string[], signal: AbortSignal) => {
+    if (signal.aborted) throw new ToolProblem('Stopped.');
+    return runCli(options, args, undefined, CLI_TIMEOUT_MS);
+  };
+
+  /** A CLI answer as the model reads it. */
+  const answer = (result: CliAnswer, done: string): ToolResult =>
+    result.ok
+      ? { text: clip(hidePaths(JSON.stringify(result.data))), done }
+      : { text: hidePaths(result.error.message), done, failed: true };
+
+  /** The person is asked once; Stop does not wait for the answer. */
+  const needSetUp = async (signal: AbortSignal) => {
+    const stopped = new Promise<never>((_resolve, reject) => {
+      const stop = () => reject(new ToolProblem('Stopped.'));
+      if (signal.aborted) stop();
+      else signal.addEventListener('abort', stop, { once: true });
+    });
+    if (await Promise.race([options.setUp(), stopped])) return;
+    throw new ToolProblem(
+      'The person was asked and did not want to set this paper up for review now, so nothing can be recorded. Say so, and do not try again unless they ask.',
+      'Not recorded: this paper is not set up for review.',
+    );
+  };
+
+  const tool = ({ review, ...definition }: PaperTool): AgentTool => ({
+    ...definition,
+    async run(args, signal) {
+      try {
+        if (review && !hasProjectConfig(root)) {
+          if (review === 'read') {
+            return {
+              text: 'This paper is new to PalimTeX: nothing has been commented on or suggested yet.',
+              done: definition.doing(args),
+            };
+          }
+          await needSetUp(signal);
+        }
+        return await definition.run(args, signal);
+      } catch (error) {
+        if (!(error instanceof Error)) throw error;
+        return {
+          text: hidePaths(error.message),
+          done: definition.doing(args),
+          failed: true,
+          ...(error instanceof ToolProblem && error.shown ? { shown: error.shown } : {}),
+        };
+      }
+    },
+  });
+
+  const tools: PaperTool[] = [
+    {
+      name: 'paper_overview',
+      description:
+        'The paper at a glance: its documents with title, sections in reading order and the file each is in, figures, bibliographies, and its other text files. Start here when you do not know the paper yet.',
+      parameters: object({}),
+      doing: () => 'Looking through the paper',
+      async run() {
+        const paper = await options.readPaper();
+        return {
+          text: clip(JSON.stringify({ ...overview(paper), files: listTextFiles(root) })),
+          done: 'Looked through the paper',
+        };
+      },
+    },
+    {
+      name: 'read_file',
+      description: `A text file of the paper, with line numbers (they are not part of the text). At most ${DEFAULT_LINES} lines at a time unless you ask for more.`,
+      parameters: object(
+        {
+          file: text('Path from the paper’s folder, e.g. sections/intro.tex'),
+          from_line: integer('First line to read (1 by default)'),
+          lines: integer(`How many lines (${DEFAULT_LINES} by default)`),
+        },
+        ['file'],
+      ),
+      doing: (args) => `Reading ${baseName(args.file)}`,
+      async run(args) {
+        const file = requiredText(args, 'file');
+        const lines = readTextFile(root, file).split(/\r\n|\n|\r/);
+        const from = Math.max(1, whole(args.from_line) ?? 1);
+        const count = Math.max(1, whole(args.lines) ?? DEFAULT_LINES);
+        if (from > lines.length) {
+          throw new ToolProblem(`${file} has ${lines.length} lines.`);
+        }
+        const shown = lines.slice(from - 1, from - 1 + count);
+        const rest = lines.length - (from - 1 + shown.length);
+        const numbered = shown.map((line, i) => `${from + i}\t${line}`).join('\n');
+        return {
+          text: clip(
+            rest > 0
+              ? `${numbered}\n[${plural(rest, 'more line')}; read on from line ${from + shown.length}]`
+              : numbered,
+          ),
+          done: `Read ${baseName(file)}${from > 1 || rest > 0 ? `, lines ${from} to ${from + shown.length - 1}` : ''}`,
+        };
+      },
+    },
+    {
+      name: 'search_paper',
+      description:
+        'Every place some words occur in the paper’s text files (any case, plain words, not a pattern), with file and line. Use it to find where a claim, number, term, label or citation is repeated.',
+      parameters: object({ words: text('The words to find') }, ['words']),
+      doing: (args) => `Searching for “${short(args.words)}”`,
+      async run(args) {
+        const words = requiredText(args, 'words');
+        const { matches, more } = searchFiles(root, words);
+        return {
+          text: clip(
+            matches.length === 0
+              ? 'Found nowhere.'
+              : `${matches.join('\n')}${more ? '\n[There are more; search for something more exact.]' : ''}`,
+          ),
+          done: `Searched for “${short(words)}”`,
+        };
+      },
+    },
+    {
+      name: 'open_items',
+      review: 'read',
+      description:
+        'What is open in the review: requests nobody has finished, open comments (id, place, words, replies) and suggestions still waiting for the person.',
+      parameters: object({}),
+      doing: () => 'Looking at the review',
+      async run(_args, signal) {
+        const [requests, comments, suggestions] = await Promise.all([
+          palimtex(['requests', 'list', '--open'], signal),
+          palimtex(['comments', 'list', '--open', '--brief'], signal),
+          palimtex(['revisions', 'list', '--pending'], signal),
+        ]);
+        const failed = [requests, comments, suggestions].find((result) => !result.ok);
+        if (failed) return answer(failed, 'Looked at the review');
+        const data = (result: CliAnswer) => (result.ok ? (result.data as object) : {});
+        return answer(
+          {
+            ok: true,
+            data: {
+              ...data(requests),
+              ...data(comments),
+              suggestions: briefSuggestions(data(suggestions)),
+            },
+          },
+          'Looked at the review',
+        );
+      },
+    },
+    {
+      name: 'read_request',
+      review: 'read',
+      description:
+        'One Send to Agent request: the person’s note, and each comment with its place and whole thread, what was just sent marked new.',
+      parameters: object({ request_id: text('SEND-…') }, ['request_id']),
+      doing: (args) => `Reading ${short(args.request_id)}`,
+      async run(args, signal) {
+        const id = idOf(args, 'request_id', /^SEND-\d+$/);
+        return answer(await palimtex(['requests', 'show', id], signal), `Read ${id}`);
+      },
+    },
+    {
+      name: 'read_comment',
+      review: 'read',
+      description:
+        'One comment: its whole thread, the passage it is on, and earlier decisions about the same passage.',
+      parameters: object({ comment_id: text('C…') }, ['comment_id']),
+      doing: (args) => `Reading ${short(args.comment_id)}`,
+      async run(args, signal) {
+        const id = idOf(args, 'comment_id', /^C\d+$/);
+        const [thread, context] = await Promise.all([
+          palimtex(['comments', 'thread', id], signal),
+          palimtex(['context', `--comment=${id}`], signal),
+        ]);
+        if (!thread.ok) return answer(thread, `Read ${id}`);
+        return answer(
+          {
+            ok: true,
+            data: { ...(thread.data as object), context: context.ok ? context.data : null },
+          },
+          `Read ${id}`,
+        );
+      },
+    },
+    {
+      name: 'reply_to_comment',
+      review: 'needed',
+      notable: true,
+      description: 'Answer a comment in its thread. The comment stays open for the person.',
+      parameters: object({ comment_id: text('C…'), reply: text('Your answer') }, [
+        'comment_id',
+        'reply',
+      ]),
+      doing: (args) => `Replying to ${short(args.comment_id)}`,
+      async run(args, signal) {
+        const id = idOf(args, 'comment_id', /^C\d+$/);
+        const reply = requiredText(args, 'reply');
+        const result = await record(
+          ['comments', 'reply', id, `--body=${reply}`, ...asAgent()],
+          signal,
+        );
+        return result.ok
+          ? { text: `Replied to ${id}.`, done: `Replied to ${id}` }
+          : answer(result, `Reply to ${id}`);
+      },
+    },
+    {
+      name: 'add_comment',
+      review: 'needed',
+      notable: true,
+      description:
+        'Put a comment on words of a .tex or .bib file, for a question or something the author should look at.',
+      parameters: object(
+        {
+          file: text('Path from the paper’s folder'),
+          quote: text('The words it is about, copied exactly; they must occur once in the file'),
+          comment: text('What you want to say'),
+          todo: {
+            type: 'string',
+            enum: ['verify', 'evidence', 'write'],
+            description:
+              'Suggest it as a task for the author: check a fact, add evidence, or write something',
+          },
+        },
+        ['file', 'quote', 'comment'],
+      ),
+      doing: (args) => `Commenting on ${baseName(args.file)}`,
+      async run(args, signal) {
+        const file = projectFile(root, requiredText(args, 'file'));
+        const todo = typeof args.todo === 'string' ? [`--suggest-todo=${args.todo}`] : [];
+        const result = await record(
+          [
+            'comments',
+            'add',
+            `--file=${file}`,
+            `--quote=${requiredText(args, 'quote')}`,
+            `--body=${requiredText(args, 'comment')}`,
+            ...todo,
+            ...asAgent(),
+          ],
+          signal,
+        );
+        if (!result.ok) return answer(result, `Comment on ${baseName(file)}`);
+        const id = String((result.data as { commentId?: unknown }).commentId);
+        return { text: `Added ${id}.`, done: `Commented on ${baseName(file)}, ${id}` };
+      },
+    },
+    {
+      name: 'suggest_edits',
+      review: 'needed',
+      notable: true,
+      description:
+        'Record suggested edits for the person to accept or reject. Nothing in the paper changes. With check, nothing is recorded either: the edits are only checked, or compiled too.',
+      parameters: object(
+        {
+          summary: text('What these edits do, in a few words'),
+          edits: {
+            type: 'array',
+            minItems: 1,
+            items: object(
+              {
+                file: text('Path from the paper’s folder'),
+                original: text('The exact text to change, without line numbers; empty to insert'),
+                replacement: text('The new text; empty to delete'),
+                before: text(
+                  'Text right before it, when original occurs more than once or is empty',
+                ),
+                after: text('Text right after it, likewise'),
+                reason: text('Why, in one sentence for the person'),
+                comment_ids: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: 'The comments it answers (C…)',
+                },
+                group: text('The same word for edits that must be accepted together'),
+              },
+              ['file', 'original', 'replacement', 'reason'],
+            ),
+          },
+          replaces: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'Your own suggestions (REV-…) still waiting for the person that these take the place of',
+          },
+          check: {
+            type: 'string',
+            enum: ['only', 'compile'],
+            description:
+              'only: say where each edit lands and what is wrong. compile: also compile the paper with them.',
+          },
+        },
+        ['summary', 'edits'],
+      ),
+      doing: (args) =>
+        args.check
+          ? 'Checking suggestions'
+          : `Suggesting ${plural(listOf(args.edits).length, 'edit')}`,
+      run: (args, signal) => suggestEdits(args, signal),
+    },
+    {
+      name: 'check_paper',
+      review: 'needed',
+      description:
+        'Check the paper for broken citations, references, missing files and syntax, optionally with one batch of suggestions applied (BATCH-…), and optionally by compiling it in a copy.',
+      parameters: object({
+        compile: { type: 'boolean', description: 'Also compile it (slower)' },
+        batch_id: text('BATCH-…: the paper with these suggestions'),
+      }),
+      doing: (args) => (args.compile ? 'Compiling the paper to check it' : 'Checking the paper'),
+      async run(args, signal) {
+        const batch = args.batch_id ? [`--batch=${idOf(args, 'batch_id', /^BATCH-\d+$/)}`] : [];
+        const compile = args.compile === true;
+        return answer(
+          await palimtex(
+            ['verify', ...batch, ...(compile ? ['--compile'] : [])],
+            signal,
+            compile ? COMPILE_TIMEOUT_MS : CLI_TIMEOUT_MS,
+          ),
+          compile ? 'Compiled the paper to check it' : 'Checked the paper',
+        );
+      },
+    },
+    {
+      name: 'search_history',
+      review: 'read',
+      description:
+        'Earlier comments, suggestions and decisions that mention some words, also settled and rejected ones. Look before reopening something that was decided.',
+      parameters: object({ words: text('The words to find') }, ['words']),
+      doing: () => 'Looking at earlier decisions',
+      async run(args, signal) {
+        const words = requiredText(args, 'words');
+        if (words.startsWith('-')) throw new ToolProblem('Search for words, not an option.');
+        return answer(
+          await palimtex(['history', 'search', words, '--limit=12'], signal),
+          'Looked at earlier decisions',
+        );
+      },
+    },
+    {
+      name: 'finish_request',
+      review: 'needed',
+      notable: true,
+      description:
+        'Say a request is finished, once every comment in it has its answer. The summary is shown to the person at the top of Review.',
+      parameters: object(
+        { request_id: text('SEND-…'), summary: text('What changed and what is still open') },
+        ['request_id', 'summary'],
+      ),
+      doing: (args) => `Finishing ${short(args.request_id)}`,
+      async run(args, signal) {
+        const id = idOf(args, 'request_id', /^SEND-\d+$/);
+        const summary = requiredText(args, 'summary');
+        const result = await record(
+          ['requests', 'done', id, `--note=${summary}`, ...asAgent()],
+          signal,
+        );
+        return result.ok
+          ? { text: `${id} is finished.`, done: `Finished ${id}` }
+          : answer(result, `Finish ${id}`);
+      },
+    },
+    {
+      name: 'remember',
+      review: 'needed',
+      notable: true,
+      description:
+        'Keep a short note about this paper for every later conversation. Only lasting choices the person stated.',
+      parameters: object({ note: text('One fact, as a short sentence') }, ['note']),
+      doing: () => 'Remembering',
+      async run(args) {
+        const { note, added } = savePaperNote(root, {
+          text: requiredText(args, 'note'),
+          savedBy: { kind: 'agent', name: AGENT_NAME },
+        });
+        if (added) options.onNotesChanged();
+        return added
+          ? { text: `Remembered (${note.id}).`, done: `Remembered: ${note.text}` }
+          : { text: 'You already remember that.', done: `Already remembered: ${note.text}` };
+      },
+    },
+    {
+      name: 'forget',
+      notable: true,
+      description:
+        'Take back a note about this paper that no longer holds, when the person says so.',
+      parameters: object({ note_id: text('note-…') }, ['note_id']),
+      doing: () => 'Forgetting a note',
+      async run(args) {
+        const id = idOf(args, 'note_id', /^note-[0-9a-f]+$/);
+        const note = readPaperNotes(root).find((candidate) => candidate.id === id);
+        if (!note) throw new ToolProblem('There is no such note.');
+        removePaperNote(root, id);
+        options.onNotesChanged();
+        return { text: 'Forgotten.', done: `Forgot: ${note.text}` };
+      },
+    },
+  ];
+
+  const suggestedBy = (revisionId: string): string | undefined => {
+    const state = readCurrentState(root);
+    const revision = state.revisions.get(revisionId);
+    return revision && state.batches.get(revision.batchId)?.provenance.author;
+  };
+
+  async function suggestEdits(
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<ToolResult> {
+    const edits = listOf(args.edits);
+    if (edits.length === 0) throw new ToolProblem('There are no edits.');
+    // A group links suggestions of the whole project: the same word in a later call is another.
+    const call = randomBytes(4).toString('hex');
+    const proposal = {
+      batchName: requiredText(args, 'summary'),
+      revisions: edits.map((edit) => {
+        const file = projectFile(root, requiredText(edit, 'file'));
+        const original = typeof edit.original === 'string' ? edit.original : '';
+        const replacement = typeof edit.replacement === 'string' ? edit.replacement : '';
+        return {
+          commentIds: (Array.isArray(edit.comment_ids) ? edit.comment_ids : []).map(String),
+          explanation: typeof edit.reason === 'string' ? edit.reason : undefined,
+          ...(typeof edit.group === 'string' && edit.group
+            ? { groupId: `${call}-${edit.group}` }
+            : {}),
+          sourceOps: [
+            {
+              relPath: file,
+              expectedOriginal: original,
+              replacement,
+              ...(typeof edit.before === 'string' && edit.before
+                ? { contextPrefix: edit.before }
+                : {}),
+              ...(typeof edit.after === 'string' && edit.after
+                ? { contextSuffix: edit.after }
+                : {}),
+            },
+          ],
+        };
+      }),
+    };
+    const check = args.check === 'only' || args.check === 'compile' ? args.check : undefined;
+    const replaces = (Array.isArray(args.replaces) ? args.replaces : []).map(String);
+    const what = plural(edits.length, 'edit');
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-agent-'));
+    try {
+      const file = path.join(scratch, 'suggestions.json');
+      fs.writeFileSync(file, JSON.stringify(proposal));
+      const propose = [
+        'revisions',
+        'propose',
+        `--file=${file}`,
+        `--author=${AGENT_NAME}`,
+        ...(replaces.length > 0 ? [`--replaces=${replaces.join(',')}`] : []),
+      ];
+      const draft = await palimtex(
+        [...propose, '--dry-run', ...(check === 'compile' ? ['--compile'] : [])],
+        signal,
+        check === 'compile' ? COMPILE_TIMEOUT_MS : CLI_TIMEOUT_MS,
+      );
+      if (check) {
+        return answer(
+          draft,
+          check === 'compile' ? 'Checked suggestions by compiling' : 'Checked suggestions',
+        );
+      }
+      if (!draft.ok) return answer(draft, `Suggest ${what}`);
+      const overlapping = waitingOnSameWords(draft.data);
+      const own = overlapping.filter((id) => suggestedBy(id) === AGENT_NAME);
+      if (own.length > 0) {
+        const [is, waits] =
+          own.length === 1
+            ? ['is your own suggestion', 'waits']
+            : ['are your own suggestions', 'wait'];
+        throw new ToolProblem(
+          `${own.join(', ')} ${is} for the same words and still ${waits}. The person can accept only one: call this again with replaces: ${JSON.stringify(own)} to put this in its place.`,
+          `${own.join(', ')} still ${waits} on the same words.`,
+        );
+      }
+      const result = await record(propose, signal);
+      if (!result.ok) return answer(result, `Suggest ${what}`);
+      const { batch, revisions, warnings } = result.data as {
+        batch: { batchId: string };
+        revisions: { revisionId: string }[];
+        warnings?: unknown;
+      };
+      const ids = revisions.map((revision) => revision.revisionId);
+      return {
+        text: hidePaths(
+          JSON.stringify({
+            batch: batch.batchId,
+            suggestions: ids,
+            waiting: 'for the person',
+            ...(overlapping.length > 0 ? { onTheSameWordsAs: overlapping } : {}),
+            warnings,
+          }),
+        ),
+        done: `Suggested ${what}: ${ids.join(', ')}${replaces.length > 0 ? ` instead of ${replaces.join(', ')}` : ''}`,
+      };
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+
+  return tools.map(tool);
+}
+
+/** The suggestions already waiting on words a checked draft would change too. */
+function waitingOnSameWords(preview: unknown): string[] {
+  const { conflicts } = preview as { conflicts: { kind: string; revisionIds: string[] }[] };
+  return [
+    ...new Set(
+      conflicts
+        .filter((conflict) => conflict.kind === 'pending_op_overlap')
+        .flatMap((conflict) => conflict.revisionIds)
+        .filter((id) => id.startsWith('REV-')),
+    ),
+  ];
+}
+
+const asAgent = () => [`--author=${AGENT_NAME}`, '--actor-kind=agent'];
+
+// ---------------------------------------------------------------------------------------------
+// The CLI.
+
+function runCli(
+  options: PaperToolsOptions,
+  args: string[],
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+): Promise<CliAnswer> {
+  const { execPath, script, env } = options.cli;
+  return new Promise((resolve, reject) => {
+    const child = spawn(execPath, [script, `--project=${options.root}`, ...args], {
+      cwd: options.root,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      signal,
+      timeout: timeoutMs,
+      windowsHide: true,
+    });
+    let out = '';
+    let err = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => (out += chunk));
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => (err += chunk));
+    child.on('error', (error) => reject(signal?.aborted ? new ToolProblem('Stopped.') : error));
+    child.on('close', (code, killedBy) => {
+      try {
+        resolve(JSON.parse(out) as CliAnswer);
+      } catch {
+        reject(
+          new ToolProblem(
+            killedBy
+              ? `This took longer than ${Math.round(timeoutMs / 1000)} s and was stopped.`
+              : `palimtex ended with ${code} and no answer. ${err.trim().slice(-500)}`.trim(),
+          ),
+        );
+      }
+    });
+  });
+}
+
+/**
+ * Paths on this computer taken out of what the model reads: the paper's folder becomes `.` and
+ * the home folder `~` (a cloud folder's path can hold the person's name or address).
+ */
+export function pathHider(root: string, home = os.homedir()): (text: string) => string {
+  const replacements: [string, string][] = [];
+  const add = (from: string, to: string) => {
+    if (from.length < 2) return;
+    replacements.push([from, to]);
+    const inJson = JSON.stringify(from).slice(1, -1);
+    if (inJson !== from) replacements.push([inJson, to]);
+  };
+  add(realPath(root), '.');
+  add(path.resolve(root), '.');
+  add(realPath(home), '~');
+  add(home, '~');
+  replacements.sort((a, b) => b[0].length - a[0].length);
+  return (text) => replacements.reduce((result, [from, to]) => result.split(from).join(to), text);
+}
+
+function realPath(file: string): string {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return file;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The paper's files.
+
+/** Hidden files and PalimTeX's own records are not the paper. */
+function isPaperPath(relPath: string): boolean {
+  return relPath
+    .split('/')
+    .every((part) => part !== '' && !part.startsWith('.') && !PROJECT_SKIP_DIRS.has(part));
+}
+
+/** A path the model named, as the project writes it; refused when it is not the paper's. */
+function projectFile(root: string, file: string): string {
+  const relPath = toPosix(path.relative(root, path.resolve(root, file)));
+  if (path.isAbsolute(relPath) || relPath.startsWith('..') || !isPaperPath(relPath)) {
+    throw new ToolProblem(`${file} is not a file of the paper.`);
+  }
+  return relPath;
+}
+
+function readTextFile(root: string, file: string): string {
+  const relPath = projectFile(root, file);
+  const absFile = fromProjectRel(root, relPath);
+  let size: number;
+  try {
+    const stat = fs.statSync(absFile);
+    if (!stat.isFile()) throw new Error('not a file');
+    size = stat.size;
+  } catch {
+    throw new ToolProblem(`There is no file ${relPath}. paper_overview lists the files.`);
+  }
+  // A link out of the folder is not the paper's either.
+  if (!isContained(fs.realpathSync(root), fs.realpathSync(absFile))) {
+    throw new ToolProblem(`${file} is not a file of the paper.`);
+  }
+  if (size > MAX_FILE_BYTES) throw new ToolProblem(`${relPath} is too large to read.`);
+  const content = fs.readFileSync(absFile);
+  if (content.includes(0)) throw new ToolProblem(`${relPath} is not a text file.`);
+  return content.toString('utf8');
+}
+
+const TEXT_FILE = /\.(tex|bib|sty|cls|bst|bbx|cbx|md|txt|csv|tsv|json|ya?ml|py|r|jl|m|do|sql|sh)$/i;
+
+/** The paper's text files, relative, in order of name. */
+function listTextFiles(root: string, limit = 500): string[] {
+  const found: string[] = [];
+  const walk = (dir: string, depth: number) => {
+    if (depth > 8 || found.length >= limit) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(path.join(root, dir), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      const relPath = dir ? `${dir}/${entry.name}` : entry.name;
+      if (!isPaperPath(relPath)) continue;
+      if (entry.isDirectory()) walk(relPath, depth + 1);
+      else if (entry.isFile() && TEXT_FILE.test(entry.name) && found.length < limit)
+        found.push(relPath);
+    }
+  };
+  walk('', 0);
+  return found;
+}
+
+function searchFiles(root: string, words: string): { matches: string[]; more: boolean } {
+  const wanted = words.toLocaleLowerCase();
+  const matches: string[] = [];
+  for (const file of listTextFiles(root)) {
+    let content: string;
+    try {
+      content = readTextFile(root, file);
+    } catch {
+      continue;
+    }
+    for (const [index, line] of content.split(/\r\n|\n|\r/).entries()) {
+      const at = line.toLocaleLowerCase().indexOf(wanted);
+      if (at < 0) continue;
+      if (matches.length >= MAX_MATCHES) return { matches, more: true };
+      const from = Math.max(0, at - 120);
+      const excerpt = line.slice(from, at + words.length + 120).trim();
+      matches.push(`${file}:${index + 1}: ${from > 0 ? '…' : ''}${excerpt}`);
+    }
+  }
+  return { matches, more: false };
+}
+
+function overview(paper: PaperDto) {
+  return {
+    documents: paper.documents.map((document) => ({
+      file: document.path,
+      role: document.role,
+      title: document.title,
+      sections: document.contents
+        .filter((place) => place.kind !== 'front')
+        .map((place) => `${'  '.repeat(place.level)}${place.title || place.file} (${place.file})`),
+      figures: document.figures.map((figure) => `${figure.name} (${figure.file})`),
+      bibliographies: document.bibliographies.map((bib) => `${bib.path}, ${bib.entries} entries`),
+    })),
+  };
+}
+
+function briefSuggestions(data: { revisions?: unknown }): unknown[] {
+  return (
+    listOf(data.revisions) as {
+      revisionId?: string;
+      batchId?: string;
+      commentIds?: string[];
+      explanation?: string;
+      status?: string;
+      sourceOps?: { relPath: string; expectedOriginal: string; replacement: string }[];
+    }[]
+  ).map((revision) => ({
+    id: revision.revisionId,
+    batch: revision.batchId,
+    answers: revision.commentIds,
+    reason: revision.explanation,
+    status: revision.status,
+    changes: (revision.sourceOps ?? []).map((op) => ({
+      file: op.relPath,
+      from: short(op.expectedOriginal, 200),
+      to: short(op.replacement, 200),
+    })),
+  }));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Arguments and schemas.
+
+const text = (description: string) => ({ type: 'string', description });
+const integer = (description: string) => ({ type: 'integer', minimum: 1, description });
+
+function object(properties: Record<string, unknown>, required: string[] = []) {
+  return { type: 'object', properties, required, additionalProperties: false };
+}
+
+function listOf(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is Record<string, unknown> => typeof item === 'object' && !!item)
+    : [];
+}
+
+function requiredText(args: Record<string, unknown>, name: string): string {
+  const value = args[name];
+  if (typeof value !== 'string' || !value.trim()) throw new ToolProblem(`${name} is missing.`);
+  return value;
+}
+
+/** An id of the kind asked for, so nothing else reaches the command line as a word of its own. */
+function idOf(args: Record<string, unknown>, name: string, shape: RegExp): string {
+  const value = requiredText(args, name).trim();
+  if (!shape.test(value)) throw new ToolProblem(`${name} is not an id like that: ${short(value)}`);
+  return value;
+}
+
+function whole(value: unknown): number | undefined {
+  const number = Math.floor(Number(value));
+  return value !== undefined && value !== null && Number.isFinite(number) ? number : undefined;
+}
+
+function baseName(file: unknown): string {
+  return typeof file === 'string' ? (toPosix(file).split('/').at(-1) ?? file) : 'a file';
+}
+
+function short(value: unknown, length = 48): string {
+  const line = String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return line.length > length ? `${line.slice(0, length - 1)}…` : line;
+}
+
+function clip(value: string): string {
+  return value.length > MAX_RESULT_CHARS
+    ? `${value.slice(0, MAX_RESULT_CHARS)}\n[Cut here: ask for less at a time.]`
+    : value;
+}

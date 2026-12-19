@@ -55,7 +55,7 @@ export function folderReader(folder: string): AsyncProjectFileReader {
 export class PaperReader {
   readonly files: AsyncProjectFileReader;
 
-  constructor(private readonly folder: string) {
+  constructor(readonly folder: string) {
     this.files = folderReader(folder);
   }
 

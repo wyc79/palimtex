@@ -55,7 +55,7 @@ Extension host: utilityProcess (src/host)      Workbench: renderer (src/workbenc
 - **Webviews are iframes** on their own origin `palimtex-webview://<id>/`, served by the main process: HTML set by the extension, plus resources under that webview's `localResourceRoots` only. The bootstrap script defines `acquireVsCodeApi`, sets the 43 `--vscode-*` colour variables the webviews use, and forwards key presses and right-clicks so menus and shortcuts work inside them.
 - **Text documents** live in the host (it has the file system). The source editor in the workbench is a CodeMirror 6 client of the host's copy through `@codemirror/collab`, so typing and the extension's `WorkspaceEdit`s never overwrite each other. Unsaved, saved and changed-on-disk states follow VS Code: a file changed on disk reloads when it has no unsaved changes.
 - **Menus, shortcuts, palette** come from the extension's `package.json` `contributes` (commands, menus with `when` clauses, keybindings, configuration defaults), read at run time, plus the app's own items.
-- **Settings:** defaults from `contributes.configuration`, overridden by app defaults (`palimtex.agentLaunch` is `terminal`, since the Claude Code VS Code extension does not exist here), then user settings (`<appData>/PalimTeX/desktop/settings.json`), then the project's `.vscode/settings.json` (so a project shared with VS Code behaves the same).
+- **Settings:** defaults from `contributes.configuration`, overridden by app defaults (`palimtex.agentLaunch` is `app`, the Agent tab; `terminal` until phase B), then user settings (`<appData>/PalimTeX/desktop/settings.json`), then the project's `.vscode/settings.json` (so a project shared with VS Code behaves the same).
 - **GUI PATH:** apps opened from Finder do not get the shell's PATH; the main process reads it from the login shell once at start (Mac and Linux), so `latexmk`, `git` and the agent command are found as in a terminal.
 
 ## 3. Phases
@@ -89,7 +89,7 @@ In VS Code, Send to Agent can only put the prompt in Claude Code's chat box (its
 
 ## 4. Dependencies added (all MIT)
 
-`electron`, `electron-builder` (dev); `vscode-uri` (VS Code's own `Uri`, so URIs compare and print exactly as in VS Code); `jsonc-parser` (settings files with comments); `@codemirror/{state,view,commands,language,legacy-modes,search,collab}` and `@lezer/highlight` (source editor); `node-pty`, `@xterm/xterm`, `@xterm/addon-fit` (terminal). Phase B adds Pi.
+`electron`, `electron-builder` (dev); `vscode-uri` (VS Code's own `Uri`, so URIs compare and print exactly as in VS Code); `jsonc-parser` (settings files with comments); `@codemirror/{state,view,commands,language,legacy-modes,search,collab}` and `@lezer/highlight` (source editor); `node-pty`, `@xterm/xterm`, `@xterm/addon-fit` (terminal); `@earendil-works/pi-coding-agent` and `@earendil-works/pi-ai` (the built-in agent, bundled).
 
 ## 5. Needs from the owner (not blocking A1–A6)
 
@@ -137,4 +137,13 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 
 **New paper (KF D59, 2026-12-19).** Papers had only Open paper; the owner asked for a button to create one. It asks one thing, the title, and shows the folder it will make. No choice of template: a venue's template is a folder to open, and a new paper starts as a plain article that compiles.
 
-**Next:** A7's DMG, CI and release workflows, A8 (`test:app` scenarios), and B.
+**The built-in agent (phase B, first part; KF D60, 2026-12-19).** The owner approved Pi as the engine with everything else ours, then asked for a system prompt of their own, memory of the paper, notes from other papers, and separate models for the agent and its sub-agents.
+
+- **Pi 1.10.0, pinned**, behind `src/agent/engine.ts`; only `pi-engine.ts` imports it, and it is loaded when the agent is first used (8.1 MB in `dist/agent`). It gets our tools and instructions and nothing it could find on the computer. Claude Code and Codex can come behind the same interface and chat.
+- **Tools over the CLI**, in their own process: the same checks, anchoring and events as for every other agent, and a compile never holds up the window. The agent can suggest, reply, comment and finish a request. It cannot write, accept, reject or resolve. A suggestion it is asked to change takes the place of the old one (`revisions propose --replaces`, new, for every agent).
+- **Sign-ins:** a ChatGPT plan (OpenAI lets an app register under its own name), OpenRouter, and keys for Claude, OpenAI, Gemini, DeepSeek and Mistral; own and local servers through `models.json` in the agent's data folder. Left out because their sign-in belongs to another app or their terms keep it there: a Claude plan (use Claude Code), GitHub Copilot, Google's plans. Keys are encrypted by the system (`safeStorage`); where it cannot, they last until the app quits.
+- **Memory belongs to the paper:** `palimtex/agent/` holds the instructions for this paper and the notes, shared with co-authors and read by any agent; instructions for every paper stay on the computer. Notes are short, each shown to the person, and copied from another paper one by one.
+- **Sub-agents read only**, up to four at once, on the main model unless another is chosen.
+- **Not yet tried with a real model:** tests and the trial in the app used a scripted one.
+
+**Next:** a round with a real model (the owner signs in), Markdown files opened in an app of the person's choice, Claude Code and Codex in the same chat; A7's DMG, CI and release workflows, A8 (`test:app` scenarios).

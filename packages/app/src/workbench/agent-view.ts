@@ -1,0 +1,684 @@
+/**
+ * The right panel's Agent tab (KF D60): the conversation with the built-in agent beside the
+ * paper. Send to Agent's comments arrive here and go out by themselves; what the agent suggests
+ * lands in the paper and in Review. One session goes on over every round until the person starts
+ * a new one. Its other two pages are Accounts (./agent-accounts.ts) and Memory
+ * (./agent-memory.ts).
+ */
+import type {
+  AgentCalls,
+  AgentItem,
+  AgentShown,
+  AgentStateDto,
+  AgentWaiting,
+} from '../shared/agent.js';
+import { NO_HELPERS, SAME_MODEL } from '../shared/agent.js';
+import type { MenuItemDto, QuickItemDto } from '../shared/protocol.js';
+import { AccountsPage } from './agent-accounts.js';
+import {
+  chatBlocks,
+  helperName,
+  lookedLine,
+  modelName,
+  modelsLabel,
+  workingLine,
+  type ChatBlock,
+} from './agent-chat.js';
+import { MemoryPage } from './agent-memory.js';
+import { h, icon } from './dom.js';
+import { dayLabel } from './labels.js';
+import { parseInline, renderInline, renderMarkdown } from './markdown.js';
+import type { SidePage } from './side-panel.js';
+
+/** One of the host's agent calls; what went wrong is the caller's to show. */
+export type AgentClient = <K extends keyof AgentCalls>(
+  name: K,
+  ...args: Parameters<AgentCalls[K]>
+) => Promise<Awaited<ReturnType<AgentCalls[K]>>>;
+
+export interface AgentViewDeps {
+  call: AgentClient;
+  popupMenu(items: MenuItemDto[], x: number, y: number): Promise<string | undefined>;
+  /** Choose one of a list by name. */
+  pick(placeholder: string, items: QuickItemDto[], accept: (index: number) => void): void;
+  /** The other papers opened before. */
+  recentPapers(): Promise<{ folder: string; title: string }[]>;
+  /** What the person has in front of them. */
+  shown(): AgentShown | undefined;
+  showTerminal(): void;
+  /** Working or not, or something to look at. */
+  changed(): void;
+  error(message: string): void;
+}
+
+type Page = 'chat' | 'accounts' | 'memory';
+
+/** Things to ask of any paper, for a first session. */
+const STARTERS = [
+  'Do the numbers in the abstract, text and tables agree?',
+  'Which claims still need a citation?',
+  'Where could the introduction be shorter?',
+];
+const EARLIER_SESSIONS = 15;
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+export class AgentView implements SidePage {
+  readonly body: HTMLDivElement;
+  private state: AgentStateDto | undefined;
+  private page: Page = 'chat';
+  private shown = false;
+  private asked = false;
+  /** A run ended while the person was looking at something else. */
+  unseen = false;
+
+  private readonly head = h('div', { class: 'agent-head' });
+  private readonly note = h('div', { class: 'agent-note' });
+  private readonly scroll = h('div', { class: 'agent-scroll', role: 'log' });
+  private readonly thread = h('div', { class: 'agent-thread' });
+  private readonly foot = h('div', { class: 'agent-foot' });
+  private readonly waitingList = h('div', { class: 'agent-waiting' });
+  private readonly composer: HTMLFormElement;
+  private readonly input: HTMLTextAreaElement;
+  private readonly models: HTMLButtonElement;
+  private readonly stop: HTMLButtonElement;
+  private readonly send: HTMLButtonElement;
+  private readonly signIn: HTMLButtonElement;
+  private readonly accounts: AccountsPage;
+  private readonly memory: MemoryPage;
+  private readonly opened = new Set<string>();
+  private drawn = new Map<string, { signature: string; element: HTMLElement }>();
+  private drawing: number | undefined;
+  private following = true;
+
+  constructor(private readonly deps: AgentViewDeps) {
+    this.input = h('textarea', {
+      class: 'agent-input',
+      rows: 1,
+      placeholder: 'Ask, or say what to change',
+      'aria-label': 'Message to the agent',
+      oninput: () => this.fitInput(),
+      onkeydown: (event: KeyboardEvent) => {
+        if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+        event.preventDefault();
+        this.submit();
+      },
+    });
+    this.models = h('button', {
+      class: 'button quiet small agent-models',
+      type: 'button',
+      title: 'Choose the agent’s model, and the one its sub-agents use',
+      onclick: () => void this.modelsMenu(),
+    });
+    this.stop = h(
+      'button',
+      { class: 'button small', type: 'button', onclick: () => this.run('stop') },
+      'Stop',
+    );
+    this.send = h('button', { class: 'button primary small', type: 'submit' }, 'Send');
+    this.composer = h(
+      'form',
+      {
+        class: 'agent-composer',
+        onsubmit: (event: Event) => {
+          event.preventDefault();
+          this.submit();
+        },
+      },
+      this.input,
+      h('div', { class: 'agent-composer-row' }, this.models, this.stop, this.send),
+    );
+    this.signIn = h(
+      'button',
+      { class: 'button primary', type: 'button', onclick: () => this.open('accounts') },
+      'Sign in to go on',
+    );
+    this.foot.append(this.waitingList, this.composer, this.signIn);
+    this.scroll.append(this.thread);
+    this.scroll.addEventListener('scroll', () => {
+      const { scrollHeight, scrollTop, clientHeight } = this.scroll;
+      this.following = scrollHeight - scrollTop - clientHeight < 32;
+    });
+    // A narrower panel wraps the words anew: the end stays in sight, and the box fits its text.
+    new ResizeObserver(() => {
+      this.fitInput();
+      this.keepAtEnd();
+    }).observe(this.scroll);
+    this.accounts = new AccountsPage({
+      call: deps.call,
+      chooseModel: () => this.chooseModel(),
+      chooseHelper: () => this.chooseHelper(),
+      useTerminal: () => void this.useTerminal(),
+    });
+    this.memory = new MemoryPage({ call: deps.call, recentPapers: deps.recentPapers });
+    this.body = h(
+      'div',
+      { class: 'side-body agent', dataset: { part: 'auxbar' } },
+      this.head,
+      this.note,
+      this.scroll,
+      this.accounts.element,
+      this.memory.element,
+      this.foot,
+    );
+    this.draw();
+  }
+
+  /** Everything the tab needs is on it: nothing in the panel's header. */
+  toolbar(): HTMLElement[] {
+    return [];
+  }
+
+  setShown(shown: boolean, focus: boolean): void {
+    this.shown = shown;
+    if (!shown) return;
+    if (!this.asked) {
+      this.asked = true;
+      this.deps.call('state').then(
+        (state) => this.setState(state),
+        (error: unknown) => this.deps.error(errorText(error)),
+      );
+    }
+    if (this.unseen) {
+      this.unseen = false;
+      this.deps.changed();
+    }
+    this.draw();
+    if (focus) this.focus();
+  }
+
+  focus(): void {
+    if (this.page === 'chat' && !this.composer.classList.contains('hidden')) this.input.focus();
+  }
+
+  get running(): boolean {
+    return this.state?.running ?? false;
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // What the host tells
+
+  setState(state: AgentStateDto): void {
+    const ended = this.running && !state.running;
+    this.asked = true;
+    this.state = state;
+    if (ended && !this.shown) this.unseen = true;
+    this.deps.changed();
+    this.draw();
+  }
+
+  setItem(item: AgentItem): void {
+    if (!this.state) return;
+    const items = this.state.items;
+    const at = items.findIndex((candidate) => candidate.id === item.id);
+    if (at < 0) items.push(item);
+    else items[at] = item;
+    this.draw();
+  }
+
+  memoryChanged(): void {
+    if (this.page === 'memory') void this.memory.read();
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Doing things
+
+  /** A call nobody waits for; what went wrong is shown. */
+  private run<K extends keyof AgentCalls>(name: K, ...args: Parameters<AgentCalls[K]>): void {
+    this.deps.call(name, ...args).catch((error: unknown) => this.deps.error(errorText(error)));
+  }
+
+  private submit(): void {
+    const text = this.input.value.trim();
+    if (!text) return;
+    this.input.value = '';
+    this.fitInput();
+    this.following = true;
+    this.run('send', text, this.deps.shown());
+  }
+
+  newSession(): void {
+    this.open('chat');
+    this.run('newConversation');
+    this.input.focus();
+  }
+
+  open(page: Page): void {
+    this.page = page;
+    if (page === 'memory') void this.memory.read();
+    this.draw();
+    this.focus();
+  }
+
+  private async useTerminal(): Promise<void> {
+    this.open('chat');
+    await this.deps
+      .call('setSendTo', 'terminal')
+      .catch((error: unknown) => this.deps.error(errorText(error)));
+    this.deps.showTerminal();
+  }
+
+  private async sessionMenu(button: HTMLElement): Promise<void> {
+    if (!this.state) return;
+    const { conversation, rounds, sendTo } = this.state;
+    const earlier = (await this.deps.call('conversations'))
+      .filter((other) => other.id !== conversation.id && other.title)
+      .slice(0, EARLIER_SESSIONS);
+    const chosen = await this.menu(button, [
+      ...(earlier.length > 0 ? [{ label: 'Earlier sessions', enabled: false }] : []),
+      ...earlier.map(({ id, title, startedAt }) => ({
+        id,
+        label: `${title!}  ·  ${dayLabel(new Date(startedAt))}`,
+      })),
+      ...(earlier.length > 0 ? [{ type: 'separator' as const }] : []),
+      {
+        id: ':rounds',
+        type: 'checkbox',
+        label: 'New session for every Send to Agent',
+        checked: rounds === 'new',
+      },
+      {
+        id: ':terminal',
+        type: 'checkbox',
+        label: 'Send to Agent goes to the Terminal',
+        checked: sendTo === 'terminal',
+      },
+    ]);
+    if (chosen === ':rounds') this.run('setRounds', rounds === 'new' ? 'continue' : 'new');
+    else if (chosen === ':terminal')
+      this.run('setSendTo', sendTo === 'terminal' ? 'chat' : 'terminal');
+    else if (chosen) this.run('openConversation', chosen);
+  }
+
+  private async modelsMenu(): Promise<void> {
+    if (!this.state) return;
+    const chosen = await this.menu(this.models, [
+      { id: 'model', label: `Model: ${modelName(this.state, this.state.model)}…` },
+      { id: 'helper', label: `Sub-agents: ${helperName(this.state)}…` },
+      { type: 'separator' },
+      { id: 'accounts', label: 'Accounts…' },
+    ]);
+    if (chosen === 'model') this.chooseModel();
+    else if (chosen === 'helper') this.chooseHelper();
+    else if (chosen === 'accounts') this.open('accounts');
+  }
+
+  private menu(button: HTMLElement, items: MenuItemDto[]): Promise<string | undefined> {
+    const { left, bottom } = button.getBoundingClientRect();
+    return this.deps.popupMenu(items, left, bottom + 4);
+  }
+
+  private chooseModel(): void {
+    this.pickModel('The agent’s model', [], this.state?.model, (id) => this.run('setModel', id));
+  }
+
+  private chooseHelper(): void {
+    this.pickModel(
+      'The sub-agents’ model: they read long stretches for the agent',
+      [
+        { id: SAME_MODEL, label: 'Same model as the agent' },
+        { id: NO_HELPERS, label: 'No sub-agents' },
+      ],
+      this.state?.helper,
+      (id) => this.run('setHelper', id),
+    );
+  }
+
+  private pickModel(
+    placeholder: string,
+    first: { id: string; label: string }[],
+    now: string | undefined,
+    accept: (id: string) => void,
+  ): void {
+    const entries: { id?: string; item: QuickItemDto }[] = first.map(({ id, label }) => ({
+      id,
+      item: { label, description: id === now ? 'In use' : undefined },
+    }));
+    let provider: string | undefined;
+    for (const model of this.state?.models ?? []) {
+      if (model.provider !== provider) {
+        provider = model.provider;
+        entries.push({ item: { label: model.providerName, separator: true } });
+      }
+      entries.push({
+        id: model.id,
+        item: { label: model.name, description: model.id === now ? 'In use' : undefined },
+      });
+    }
+    this.deps.pick(
+      placeholder,
+      entries.map(({ item }) => item),
+      (index) => {
+        const id = entries[index]?.id;
+        if (id) accept(id);
+      },
+    );
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Drawing
+
+  private draw(): void {
+    this.drawing ??= requestAnimationFrame(() => {
+      this.drawing = undefined;
+      this.drawNow();
+    });
+  }
+
+  private drawNow(): void {
+    const { state } = this;
+    const signedOut = state !== undefined && !state.problem && state.accounts.length === 0;
+    // Nobody signed in and nothing to read: signing in is all there is to do here.
+    const first = signedOut && state.items.length === 0 && this.page === 'chat';
+    const page = first ? 'accounts' : this.page;
+    this.drawHead(page, first);
+    this.drawNote(page);
+    this.scroll.classList.toggle('hidden', page !== 'chat');
+    this.foot.classList.toggle('hidden', page !== 'chat' || !state || Boolean(state.problem));
+    this.accounts.element.classList.toggle('hidden', page !== 'accounts');
+    this.memory.element.classList.toggle('hidden', page !== 'memory');
+    if (page === 'accounts' && state) this.accounts.show(state, first);
+    if (page === 'chat') {
+      this.drawThread();
+      this.drawFoot(signedOut);
+    }
+  }
+
+  private drawHead(page: Page, first: boolean): void {
+    if (page !== 'chat' && !first) {
+      this.head.replaceChildren(
+        h(
+          'button',
+          { class: 'button quiet small', onclick: () => this.open('chat') },
+          icon('arrowLeft'),
+          'Back to the session',
+        ),
+      );
+      return;
+    }
+    const conversation = this.state?.conversation;
+    const title = h(
+      'button',
+      {
+        class: 'button quiet small agent-session',
+        title: 'Earlier sessions, and how Send to Agent uses this one',
+        onclick: () => void this.sessionMenu(title),
+      },
+      h('span', {}, conversation?.title ?? 'New session'),
+      icon('chevronDown'),
+    );
+    const started = (this.state?.items.length ?? 0) > 0;
+    this.head.replaceChildren(
+      ...(this.state ? [title] : []),
+      h('span', { class: 'agent-head-space' }),
+      h(
+        'button',
+        {
+          class: 'button quiet small',
+          title: 'Your instructions, and what the agent remembers about this paper',
+          onclick: () => this.open('memory'),
+        },
+        'Memory',
+      ),
+      ...(started
+        ? [
+            h(
+              'button',
+              {
+                class: 'button quiet small',
+                title: 'Start over with an empty session; this one is kept',
+                onclick: () => this.newSession(),
+              },
+              'New session',
+            ),
+          ]
+        : []),
+    );
+  }
+
+  /** Where Send to Agent goes, when it is not here. */
+  private drawNote(page: Page): void {
+    const elsewhere = this.state?.sendTo === 'terminal' && page !== 'memory';
+    this.note.classList.toggle('hidden', !elsewhere);
+    if (!elsewhere) return;
+    this.note.replaceChildren(
+      h('span', {}, 'Send to Agent goes to the Terminal'),
+      h(
+        'button',
+        { class: 'button small', onclick: () => this.run('setSendTo', 'chat') },
+        'Send here instead',
+      ),
+    );
+  }
+
+  private drawThread(): void {
+    const { state } = this;
+    if (!state) {
+      this.thread.replaceChildren();
+      return;
+    }
+    if (state.problem) {
+      this.thread.replaceChildren(
+        h(
+          'div',
+          { class: 'agent-notice error' },
+          h('p', {}, state.problem),
+          h(
+            'div',
+            { class: 'agent-notice-actions' },
+            h(
+              'button',
+              {
+                class: 'button small',
+                onclick: () => void this.deps.call('state').then((next) => this.setState(next)),
+              },
+              'Try again',
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+    if (state.items.length === 0 && !state.running) {
+      this.drawn.clear();
+      this.thread.replaceChildren(this.empty());
+      return;
+    }
+    const blocks = chatBlocks(state.items);
+    const drawn = new Map<string, { signature: string; element: HTMLElement }>();
+    const elements = blocks.map((block, index) => {
+      const last = index === blocks.length - 1 && !state.running;
+      const signature = JSON.stringify([block, last, this.opened.has(block.key)]);
+      const before = this.drawn.get(block.key);
+      const kept =
+        before?.signature === signature
+          ? before
+          : { signature, element: this.drawBlock(block, last) };
+      drawn.set(block.key, kept);
+      return kept.element;
+    });
+    this.drawn = drawn;
+    const working = workingLine(state);
+    const wanted = [
+      ...elements,
+      ...(working ? [h('div', { class: 'agent-working' }, h('span', {}, working))] : []),
+    ];
+    // Elements that stay are left alone, so words being selected stay selected.
+    for (const [index, element] of wanted.entries()) {
+      const there = this.thread.children[index];
+      if (there !== element) this.thread.insertBefore(element, there ?? null);
+    }
+    while (this.thread.children.length > wanted.length) this.thread.lastElementChild!.remove();
+    this.keepAtEnd();
+  }
+
+  private keepAtEnd(): void {
+    if (this.following) this.scroll.scrollTop = this.scroll.scrollHeight;
+  }
+
+  private empty(): HTMLElement {
+    return h(
+      'div',
+      { class: 'agent-empty' },
+      h(
+        'p',
+        {},
+        'Ask anything about the paper, or comment on it and choose Send to Agent. The agent answers with suggestions, which you accept or reject.',
+      ),
+      h(
+        'div',
+        { class: 'rows' },
+        STARTERS.map((text) =>
+          h(
+            'button',
+            {
+              class: 'row agent-starter',
+              onclick: () => {
+                this.input.value = text;
+                this.fitInput();
+                this.input.focus();
+              },
+            },
+            h('span', {}, text),
+          ),
+        ),
+      ),
+    );
+  }
+
+  private readonly showItem = (id: string): void => {
+    this.deps.call('showItem', id).then(
+      (found) => {
+        if (!found) this.deps.error(`${id} is not in this paper’s review.`);
+      },
+      (error: unknown) => this.deps.error(errorText(error)),
+    );
+  };
+
+  private drawBlock(block: ChatBlock, last: boolean): HTMLElement {
+    if (block.kind === 'looked') return this.drawLooked(block);
+    const { item } = block;
+    switch (item.kind) {
+      case 'person':
+        return h(
+          'div',
+          { class: 'agent-person' },
+          item.text,
+          item.request ? h('span', { class: 'agent-request' }, item.request.id) : null,
+        );
+      case 'agent':
+        return h('div', { class: 'agent-says' }, renderMarkdown(item.text, this.showItem));
+      case 'step':
+        return h(
+          'div',
+          { class: `agent-step ${item.tool} ${item.state}` },
+          h('span', {}, renderInline(parseInline(item.text), this.showItem)),
+          item.detail ? h('span', { class: 'agent-step-detail' }, item.detail) : null,
+        );
+      case 'notice':
+        return h(
+          'div',
+          { class: `agent-notice ${item.tone}` },
+          h('p', {}, item.text),
+          // Only the newest can still be acted on.
+          last && item.action
+            ? h(
+                'div',
+                { class: 'agent-notice-actions' },
+                item.action === 'signIn'
+                  ? h(
+                      'button',
+                      { class: 'button small', onclick: () => this.open('accounts') },
+                      'Sign in again',
+                    )
+                  : h(
+                      'button',
+                      { class: 'button small', onclick: () => this.run('send', 'Continue.') },
+                      item.tone === 'error' ? 'Try again' : 'Continue',
+                    ),
+              )
+            : null,
+        );
+    }
+  }
+
+  private drawLooked({ key, steps }: Extract<ChatBlock, { kind: 'looked' }>): HTMLElement {
+    const running = steps.some((step) => step.state === 'running');
+    const details = steps.length > 1 || steps.some((step) => step.detail);
+    const open = details && this.opened.has(key);
+    const line = h(
+      'button',
+      {
+        class: `agent-looked${running ? ' running' : ''}`,
+        disabled: !details,
+        ...(details ? { 'aria-expanded': String(open) } : {}),
+        onclick: () => {
+          if (open) this.opened.delete(key);
+          else this.opened.add(key);
+          this.draw();
+        },
+      },
+      h('span', {}, lookedLine(steps)),
+      details ? icon('chevronRight') : null,
+    );
+    return h(
+      'div',
+      { class: 'agent-looked-group' },
+      line,
+      open
+        ? h(
+            'div',
+            { class: 'agent-looked-steps' },
+            steps.map((step) =>
+              h(
+                'div',
+                { class: `agent-looked-step ${step.state}` },
+                step.text,
+                step.detail ? h('span', { class: 'agent-step-detail' }, step.detail) : null,
+              ),
+            ),
+          )
+        : null,
+    );
+  }
+
+  private drawFoot(signedOut: boolean): void {
+    const { state } = this;
+    if (!state) return;
+    this.composer.classList.toggle('hidden', signedOut);
+    this.signIn.classList.toggle('hidden', !signedOut);
+    this.models.replaceChildren(h('span', {}, modelsLabel(state)), icon('chevronDown'));
+    this.stop.classList.toggle('hidden', !state.running);
+    this.waitingList.classList.toggle('hidden', state.waiting.length === 0);
+    this.waitingList.replaceChildren(
+      ...state.waiting.map((entry, index) =>
+        this.drawWaiting(entry, index === 0 && !state.running && !signedOut),
+      ),
+    );
+  }
+
+  private drawWaiting(entry: AgentWaiting, canSend: boolean): HTMLElement {
+    return h(
+      'div',
+      { class: 'agent-waiting-row' },
+      h('span', { class: 'agent-waiting-text', title: entry.text }, `Next: ${entry.text}`),
+      h(
+        'button',
+        {
+          class: 'button quiet small',
+          title: 'Do not send this to the agent',
+          onclick: () => this.run('takeBack', entry.id),
+        },
+        'Take back',
+      ),
+      canSend
+        ? h('button', { class: 'button small', onclick: () => this.run('sendWaiting') }, 'Send now')
+        : null,
+    );
+  }
+
+  private fitInput(): void {
+    this.input.style.height = 'auto';
+    this.input.style.height = `${Math.min(this.input.scrollHeight, 200)}px`;
+  }
+}

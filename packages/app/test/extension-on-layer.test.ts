@@ -5,12 +5,17 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createComment, readCurrentState, requestAgent } from '@palimtex/core';
+import { fauxAssistantMessage, fauxToolCall, scriptedPi } from './support/scripted-pi.js';
+import { setUpAgent } from '../src/host/agent.js';
 import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
 import { Uri } from '../src/host/vscode/types.js';
+import type { AgentCalls, AgentStateDto } from '../src/shared/agent.js';
 import { HostMethods, WorkbenchMethods } from '../src/shared/protocol.js';
 import {
   dialogs,
   folder,
+  hostEnds,
   init,
   manifest,
   messages,
@@ -27,6 +32,7 @@ vi.mock('vscode', async () => (await import('./support/app-host.js')).api);
 const extension = await import('../../extension/src/extension.js');
 const { launchAgentForRequest } = await import('../../extension/src/agent-launch.js');
 const context = createExtensionContext(init, manifest);
+const PAPER = '\\documentclass{article}\n\\begin{document}\nWords.\n\\end{document}\n';
 
 beforeAll(async () => {
   await extension.activate(context as never);
@@ -208,6 +214,94 @@ describe('the extension on the app layer', () => {
       expect(notes.filter((n) => n.method === WorkbenchMethods.terminalCreate)).toHaveLength(1);
     } finally {
       Object.assign(process.env, saved);
+    }
+  }, 40_000);
+
+  it('asks to set up a paper the agent wants to record something in, once (KF-D60)', async () => {
+    const fresh = path.join(root, 'never-reviewed');
+    fs.mkdirSync(fresh);
+    fs.writeFileSync(path.join(fresh, 'main.tex'), PAPER);
+    const asked = dialogs.length;
+    for (let time = 0; time < 2; time++) {
+      expect(await services.commands.execute('palimtex.setUpProject', fresh)).toBe(true);
+    }
+    expect(dialogs.slice(asked).map((dialog) => dialog.items[0])).toEqual(['Initialize Project']);
+    expect(fs.existsSync(path.join(fresh, 'palimtex', 'config.json'))).toBe(true);
+  });
+
+  it('gives Send to Agent to the Agent tab, whose answer is a suggestion in the review (KF-D60)', async () => {
+    const pi = scriptedPi({ dataDir: path.join(init.workspaceStoragePath, 'agent') });
+    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, services, pi.engine)!;
+    const call = <T>(name: keyof AgentCalls, ...args: unknown[]) =>
+      workbench.request<T>(HostMethods.agentCall, { call: name, args });
+    try {
+      await services.configuration.section('palimtex').update('agentLaunch', 'app', true);
+      const file = 'sections/introduction.tex';
+      const text = fs.readFileSync(path.join(folder, file), 'utf8');
+      const from = text.search(/\b[a-z]{6,}\b/);
+      const word = /^[a-z]+/.exec(text.slice(from))![0];
+      const person = { kind: 'human', name: 'Ana' } as const;
+      const { commentId } = createComment(folder, person, {
+        body: 'A plainer word, please.',
+        anchor: { relPath: file, from, to: from + word.length },
+      });
+      const request = requestAgent(folder, person, { items: [{ commentId }] });
+      const edit = {
+        file,
+        original: text.slice(from, from + 60),
+        replacement: `plainer${text.slice(from + word.length, from + 60)}`,
+        reason: 'A plainer word.',
+        comment_ids: [commentId],
+      };
+      pi.say(
+        fauxAssistantMessage(
+          [fauxToolCall('suggest_edits', { summary: 'Plainer', edits: [edit] })],
+          { stopReason: 'toolUse' },
+        ),
+        fauxAssistantMessage('I suggested REV-001.'),
+      );
+      const terminals = notes.filter((n) => n.method === WorkbenchMethods.terminalCreate).length;
+
+      expect(await launchAgentForRequest(folder, request.requestId, 1)).toBe('app');
+      await expect
+        .poll(async () => (await call<AgentStateDto>('state')).items.at(-1), { timeout: 20_000 })
+        .toMatchObject({ kind: 'agent', text: 'I suggested REV-001.' });
+      expect(notes).toContainEqual({
+        method: WorkbenchMethods.executeCommand,
+        params: { id: 'palimtex.app.showAgent', args: [true] },
+      });
+      const [revision] = [...readCurrentState(folder).revisions.values()];
+      expect(revision).toMatchObject({ status: 'pending', commentIds: [commentId] });
+      expect(fs.readFileSync(path.join(folder, file), 'utf8')).toBe(text);
+      expect(notes.filter((n) => n.method === WorkbenchMethods.terminalCreate)).toHaveLength(
+        terminals,
+      );
+      // The page heard of it as it happened, the last state after the last word.
+      const told = notes.filter((n) => n.method === WorkbenchMethods.agentState);
+      await expect.poll(() => told.length > 0).toBe(true);
+      const last = () => notes.filter((n) => n.method === WorkbenchMethods.agentState).at(-1);
+      await expect.poll(() => last()?.params.running).toBe(false);
+      const step = notes.filter((n) => n.method === WorkbenchMethods.agentItem);
+      expect(step.map((n) => n.params)).toContainEqual(
+        expect.objectContaining({ kind: 'step', notable: true, state: 'done' }),
+      );
+
+      // An id in the chat opens its place in the paper.
+      expect(await call('showItem', revision!.revisionId)).toBe(true);
+      expect(await call('showItem', 'REV-999')).toBe(false);
+      // What the person chooses is kept with their settings; nothing else can be called.
+      await call('setRounds', 'new');
+      const settings = path.join(init.userDataPath, 'settings.json');
+      expect(JSON.parse(fs.readFileSync(settings, 'utf8'))).toMatchObject({
+        'palimtex.app.agentRounds': 'new',
+      });
+      await expect(call('dispose' as never)).rejects.toThrow('The agent has no dispose');
+      // Another project than this window's paper is not this agent's: the terminal takes it.
+      const elsewhere = { projectRoot: root, requestId: 'SEND-009', itemCount: 1 };
+      expect(await services.commands.execute('palimtex.app.sendToAgent', elsewhere)).toBe(false);
+    } finally {
+      agent.dispose();
+      await services.configuration.section('palimtex').update('agentLaunch', undefined, true);
     }
   }, 40_000);
 });

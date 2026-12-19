@@ -1,0 +1,173 @@
+/**
+ * The built-in agent in a window's host: its service joined to this window (the paper, the
+ * person's settings, the review's commands), its accounts kept by the main process, and Pi,
+ * loaded from its own bundle the first time the Agent tab or a request needs it.
+ */
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { Credential, CredentialInfo, CredentialStore } from '@earendil-works/pi-ai';
+import { createPaperTools } from '../agent/paper-tools.js';
+import { AgentService, type AgentSettings } from '../agent/service.js';
+import type { AgentEngine } from '../agent/engine.js';
+import { AGENT_CALLS, type AgentCalls, type AgentRequestRef } from '../shared/agent.js';
+import {
+  HostMethods,
+  MainMethods,
+  WorkbenchMethods,
+  type HostInitParams,
+} from '../shared/protocol.js';
+import type { RpcEndpoint } from '../shared/rpc.js';
+import { PaperReader } from './paper.js';
+import { readWholePaper } from './setup.js';
+import type { ApiServices } from './vscode/index.js';
+import { hostLog } from './vscode/runtime.js';
+import { ConfigurationTarget } from './vscode/types.js';
+
+/** The person's settings, by what the service calls them. */
+const SETTINGS: Record<keyof AgentSettings, string> = {
+  sendTo: 'palimtex.agentLaunch',
+  rounds: 'palimtex.app.agentRounds',
+  model: 'palimtex.app.agentModel',
+  helper: 'palimtex.app.agentHelperModel',
+};
+
+export function setUpAgent(
+  init: HostInitParams,
+  workbench: RpcEndpoint,
+  main: RpcEndpoint,
+  s: ApiServices,
+  loadEngine: () => Promise<AgentEngine> = () => loadPi(init, main),
+): AgentService | undefined {
+  const folder = init.folders[0]?.path;
+  if (!folder) return undefined;
+  // The extension asks the person, as it does before a first comment.
+  const setUp = async (root: string) =>
+    (await s.commands.execute<boolean>('palimtex.setUpProject', root)) === true;
+  const service = new AgentService({
+    folder,
+    dataDir: path.join(init.workspaceStoragePath, 'agent'),
+    instructionsFile: path.join(init.userDataPath, 'agent', 'instructions.md'),
+    loadEngine,
+    setUp,
+    createTools(root, onNotesChanged) {
+      const paper = new PaperReader(root);
+      return createPaperTools({
+        root,
+        setUp: () => setUp(root),
+        // The CLI runs on the app's own Node, in a process of its own.
+        cli: {
+          execPath: process.execPath,
+          script: init.cliPath,
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        },
+        readPaper: () => readWholePaper(paper),
+        onNotesChanged,
+      });
+    },
+    readSettings: () => ({
+      sendTo: s.configuration.value(SETTINGS.sendTo) === 'app' ? 'chat' : 'terminal',
+      rounds: s.configuration.value(SETTINGS.rounds) === 'new' ? 'new' : 'continue',
+      model: s.configuration.value(SETTINGS.model) as string | undefined,
+      helper: s.configuration.value(SETTINGS.helper) as string | undefined,
+    }),
+    writeSetting: (key, value) =>
+      s.configuration.update(
+        SETTINGS[key],
+        value === 'chat' ? 'app' : value,
+        ConfigurationTarget.Global,
+      ),
+    openPage: (url) => void main.request(MainMethods.openExternal, { url }),
+    showItem: (root, id) => s.commands.execute<boolean>('palimtex.showReviewItem', root, id),
+    sendToTerminal: (root, { id, items }) =>
+      s.commands.execute('palimtex.launchAgent', root, id, items),
+    personName: () => {
+      const name = s.configuration.value('palimtex.authorName');
+      return (typeof name === 'string' && name.trim()) || os.userInfo().username;
+    },
+    tellState: (state) => workbench.notify(WorkbenchMethods.agentState, state),
+    tellItem: (item) => workbench.notify(WorkbenchMethods.agentItem, item),
+    tellMemory: () => workbench.notify(WorkbenchMethods.agentMemory, {}),
+    log: hostLog,
+  });
+
+  workbench.handle(HostMethods.agentCall, (p: { call: keyof AgentCalls; args: unknown[] }) => {
+    if (!AGENT_CALLS.includes(p.call)) throw new Error(`The agent has no ${String(p.call)}.`);
+    return (service[p.call] as (...args: unknown[]) => unknown).apply(service, p.args);
+  });
+  // Send to Agent (the extension's `agentLaunch: app`): taken when it is about this paper.
+  s.commands.registerBuiltin('palimtex.app.sendToAgent', (given) => {
+    const p = given as { projectRoot: string; requestId: string; itemCount: number };
+    if (path.resolve(p.projectRoot) !== path.resolve(service.root)) return false;
+    const request: AgentRequestRef = { id: p.requestId, items: p.itemCount };
+    service.sendRequest(request);
+    void s.commands.execute('palimtex.app.showAgent', true);
+    return true;
+  });
+  return service;
+}
+
+async function loadPi(init: HostInitParams, main: RpcEndpoint): Promise<AgentEngine> {
+  const { createPiEngine } = (await import(
+    pathToFileURL(init.agentEnginePath).href
+  )) as typeof import('../agent/pi-engine.js');
+  return createPiEngine({
+    dataDir: path.join(init.workspaceStoragePath, 'agent'),
+    modelsFile: path.join(init.userDataPath, 'agent', 'models.json'),
+    credentials: new MainCredentials(main),
+    deviceId: () => installationId(path.join(init.userDataPath, 'agent', 'device-id')),
+  });
+}
+
+/** A random id for this installation, for sign-ins that register it by name. */
+function installationId(file: string): string {
+  try {
+    const kept = fs.readFileSync(file, 'utf8').trim();
+    if (kept) return kept;
+  } catch {
+    // the first sign-in here
+  }
+  const id = randomUUID();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${id}\n`);
+  return id;
+}
+
+/** Pi's accounts and keys, kept encrypted by the main process for every window. */
+export class MainCredentials implements CredentialStore {
+  constructor(private readonly main: RpcEndpoint) {}
+
+  read(id: string): Promise<Credential | undefined> {
+    return this.main.request(MainMethods.secretRead, { id });
+  }
+
+  async list(): Promise<CredentialInfo[]> {
+    const kept = await this.main.request<{ id: string; type: Credential['type'] }[]>(
+      MainMethods.secretList,
+    );
+    return kept.map(({ id, type }) => ({ providerId: id, type }));
+  }
+
+  async modify(
+    id: string,
+    change: (current: Credential | undefined) => Promise<Credential | undefined>,
+  ): Promise<Credential | undefined> {
+    const current = await this.main.request<Credential | undefined>(MainMethods.secretBegin, {
+      id,
+    });
+    let next: Credential | undefined;
+    try {
+      next = await change(current);
+    } finally {
+      await this.main.request(MainMethods.secretEnd, { id, next });
+    }
+    return next ?? current;
+  }
+
+  async delete(id: string): Promise<void> {
+    await this.main.request(MainMethods.secretBegin, { id });
+    await this.main.request(MainMethods.secretEnd, { id, next: null });
+  }
+}

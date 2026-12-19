@@ -1,0 +1,423 @@
+/**
+ * The built-in agent's engine: Pi (@earendil-works/pi-coding-agent, MIT) through its SDK. Pi
+ * talks to the model's provider, signs in, keeps and shortens the session, and tries again when
+ * a provider is busy. It gets none of its own tools (no shell, no file writing), reads no
+ * extensions, skills, settings or instruction files, from the paper's folder or the person's own
+ * Pi, and never learns where the paper is on this computer.
+ *
+ * Built on its own (`dist/agent/`) and loaded when the Agent tab is first used.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { CredentialStore, Model } from '@earendil-works/pi-ai';
+import {
+  ModelRuntime,
+  SessionManager,
+  SettingsManager,
+  createAgentSession,
+  createExtensionRuntime,
+  type AgentSession,
+  type AgentSessionEvent,
+  type ResourceLoader,
+  type ToolDefinition,
+} from '@earendil-works/pi-coding-agent';
+import type { AgentAccountDto, AgentModelDto, AgentSignInWay } from '../shared/agent.js';
+import type {
+  AgentEngine,
+  AgentTool,
+  EngineEvent,
+  EngineInstructions,
+  EngineOutcome,
+  EngineSession,
+  SignInDialogue,
+  ToolResult,
+} from './engine.js';
+
+/**
+ * The ways offered: accounts whose sign-in any app may use under its own name (ChatGPT registers
+ * the app that asks, OpenRouter makes it a key), and keys. Pi also knows sign-ins registered to
+ * it or to other apps (Google AI Ultra is approved for Pi only, GitHub Copilot's goes out as VS
+ * Code); those are not PalimTeX's to use.
+ */
+export const SIGN_IN_WAYS: readonly AgentSignInWay[] = [
+  {
+    id: 'chatgpt',
+    provider: 'openai',
+    name: 'ChatGPT',
+    hint: 'A Go, Plus, Pro or Business plan',
+    method: 'account',
+  },
+  {
+    id: 'openrouter',
+    provider: 'openrouter',
+    name: 'OpenRouter',
+    hint: 'Many models, one balance',
+    method: 'account',
+  },
+  {
+    id: 'anthropic-key',
+    provider: 'anthropic',
+    name: 'Claude API key',
+    hint: 'A Claude plan works with Claude Code instead',
+    method: 'key',
+    keyPage: 'https://console.anthropic.com/settings/keys',
+  },
+  {
+    id: 'openai-key',
+    provider: 'openai',
+    name: 'OpenAI API key',
+    method: 'key',
+    keyPage: 'https://platform.openai.com/api-keys',
+  },
+  {
+    id: 'google-key',
+    provider: 'google',
+    name: 'Gemini API key',
+    method: 'key',
+    keyPage: 'https://aistudio.google.com/apikey',
+  },
+  {
+    id: 'deepseek-key',
+    provider: 'deepseek',
+    name: 'DeepSeek API key',
+    method: 'key',
+    keyPage: 'https://platform.deepseek.com/api_keys',
+  },
+  {
+    id: 'mistral-key',
+    provider: 'mistral',
+    name: 'Mistral API key',
+    method: 'key',
+    keyPage: 'https://console.mistral.ai/api-keys',
+  },
+];
+
+/** Pi's own choice for each provider offered. */
+const DEFAULT_MODELS: Record<string, string> = {
+  openai: 'gpt-6.2-sol',
+  anthropic: 'claude-opus-5-5',
+  google: 'gemini-4-argon',
+  openrouter: 'moonshotai/kimi-k2.7-code',
+  deepseek: 'deepseek-v4-pro',
+  mistral: 'mistral-medium-latest',
+};
+
+/** What Pi is told its folder is: the real one can hold the person's name or address. */
+const WORKING_FOLDER = '/paper';
+
+export interface PiEngineOptions {
+  /** The app's data for this paper's agent; sessions are kept in it. */
+  dataDir: string;
+  /** Models of the person's own (Pi's models.json: Ollama, LM Studio, a university's server). */
+  modelsFile: string;
+  /** Signed-in accounts and keys, encrypted by the main process. */
+  credentials: CredentialStore;
+  /** This installation, for sign-ins that name it. */
+  deviceId(): string;
+  /** Tests: give the runtime a scripted model. */
+  prepare?(runtime: ModelRuntime): void;
+}
+
+export async function createPiEngine(options: PiEngineOptions): Promise<AgentEngine> {
+  const runtime = await ModelRuntime.create({
+    credentials: options.credentials,
+    modelsPath: options.modelsFile,
+    modelsStorePath: path.join(options.dataDir, 'models-store.json'),
+    // Pi's own list of models, as of its version: nothing is fetched at start.
+    allowModelNetwork: false,
+  });
+  options.prepare?.(runtime);
+  return new PiEngine(runtime, options);
+}
+
+class PiEngine implements AgentEngine {
+  readonly signInWays = SIGN_IN_WAYS;
+
+  constructor(
+    private readonly runtime: ModelRuntime,
+    private readonly options: PiEngineOptions,
+  ) {}
+
+  /**
+   * Who is signed in here. Keys in the environment are left alone: an agent the person did not
+   * sign in to must not spend on a key meant for something else.
+   */
+  async accounts(): Promise<AgentAccountDto[]> {
+    const stored = await this.runtime.listCredentials();
+    const accounts: AgentAccountDto[] = stored.flatMap((credential) => {
+      const method = credential.type === 'oauth' ? ('account' as const) : ('key' as const);
+      const way = SIGN_IN_WAYS.find(
+        (candidate) => candidate.provider === credential.providerId && candidate.method === method,
+      );
+      return way ? [{ provider: way.provider, name: way.name, method }] : [];
+    });
+    const known = new Set(accounts.map((account) => account.provider));
+    for (const provider of this.ownProviders()) {
+      if (known.has(provider)) continue;
+      accounts.push({ provider, name: this.providerName(provider), method: 'local' });
+    }
+    return accounts;
+  }
+
+  /** Providers the person added in models.json (and the tests' scripted one). */
+  private ownProviders(): string[] {
+    const own = new Set(this.runtime.getRegisteredProviderIds());
+    try {
+      const file = JSON.parse(fs.readFileSync(this.options.modelsFile, 'utf8')) as {
+        providers?: Record<string, { models?: unknown }>;
+      };
+      for (const [id, provider] of Object.entries(file.providers ?? {})) {
+        if (Array.isArray(provider?.models)) own.add(id);
+      }
+    } catch {
+      // none added, or not readable: the models offered are the signed-in accounts'
+    }
+    return [...own].filter((id) => this.runtime.getProvider(id));
+  }
+
+  private providerName(provider: string): string {
+    return this.runtime.getProvider(provider)?.name ?? provider;
+  }
+
+  async models(): Promise<AgentModelDto[]> {
+    const models: AgentModelDto[] = [];
+    for (const account of await this.accounts()) {
+      for (const model of await this.runtime.getAvailable(account.provider)) {
+        models.push({
+          id: `${model.provider}/${model.id}`,
+          name: model.name,
+          provider: model.provider,
+          providerName: this.providerName(model.provider),
+        });
+      }
+    }
+    return models;
+  }
+
+  defaultModel(models: readonly AgentModelDto[]): string | undefined {
+    const preferred = models.find(
+      (model) => model.id === `${model.provider}/${DEFAULT_MODELS[model.provider]}`,
+    );
+    return (preferred ?? models[0])?.id;
+  }
+
+  async signInWithKey(way: AgentSignInWay, key: string): Promise<void> {
+    await this.runtime.login(way.provider, 'api_key', {
+      prompt: () => Promise.resolve(key.trim()),
+      notify: () => undefined,
+    });
+  }
+
+  async signIn(way: AgentSignInWay, dialogue: SignInDialogue): Promise<void> {
+    await this.runtime.login(
+      way.provider,
+      'oauth',
+      {
+        signal: dialogue.signal,
+        prompt: (prompt) =>
+          prompt.type === 'manual_code'
+            ? dialogue.askAddress(prompt.signal)
+            : Promise.reject(new Error(`This sign-in asks for something new: ${prompt.message}`)),
+        notify(event) {
+          if (event.type === 'auth_url') dialogue.openPage(event.url);
+          else if (event.type === 'device_code')
+            dialogue.openPage(event.verificationUri, event.userCode);
+        },
+      },
+      { agentName: 'PalimTeX', getDeviceId: this.options.deviceId },
+    );
+  }
+
+  async signOut(provider: string): Promise<void> {
+    await this.runtime.logout(provider);
+  }
+
+  async open(options: Parameters<AgentEngine['open']>[0]): Promise<EngineSession> {
+    const model = this.model(options.model);
+    const sessions = path.join(this.options.dataDir, 'sessions');
+    const kept = options.ref && path.join(sessions, path.basename(options.ref));
+    const sessionManager =
+      options.keep === false
+        ? SessionManager.inMemory(WORKING_FOLDER)
+        : kept && fs.existsSync(kept)
+          ? SessionManager.open(kept, sessions, WORKING_FOLDER)
+          : SessionManager.create(WORKING_FOLDER, sessions);
+    const results = new Map<string, ToolResult>();
+    const { session } = await createAgentSession({
+      cwd: WORKING_FOLDER,
+      agentDir: this.options.dataDir,
+      modelRuntime: this.runtime,
+      model,
+      noTools: 'builtin',
+      customTools: options.tools.map((tool) => piTool(tool, results)),
+      resourceLoader: onlyOurs(options.instructions),
+      settingsManager: SettingsManager.inMemory({
+        // Pi would otherwise send requests of its own while the person reads, at their cost.
+        cacheWarming: 'off',
+        enableAnalytics: false,
+      }),
+      sessionManager,
+    });
+    return new PiSession(session, results);
+  }
+
+  private model(id: string): Model<string> {
+    const slash = id.indexOf('/');
+    const model = this.runtime.getModel(id.slice(0, slash), id.slice(slash + 1));
+    if (!model) throw new Error(`The model ${id} is not there anymore. Choose another.`);
+    return model as Model<string>;
+  }
+}
+
+/** PalimTeX's instructions and nothing else Pi could find on this computer. */
+function onlyOurs(instructions: () => EngineInstructions): ResourceLoader {
+  return {
+    getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
+    getSkills: () => ({ skills: [], diagnostics: [] }),
+    getPrompts: () => ({ prompts: [], diagnostics: [] }),
+    getThemes: () => ({ themes: [], diagnostics: [] }),
+    getAgentsFiles: () => ({ agentsFiles: [] }),
+    getSystemPrompt: () => instructions().base,
+    getSystemPromptSource: () => undefined,
+    getAppendSystemPrompt: () => [instructions().added].filter(Boolean),
+    getAppendSystemPromptSources: () => [],
+    extendResources: () => undefined,
+    reload: () => Promise.resolve(),
+  };
+}
+
+function piTool(tool: AgentTool, results: Map<string, ToolResult>): ToolDefinition {
+  return {
+    name: tool.name,
+    label: tool.name,
+    description: tool.description,
+    // TypeBox schemas are JSON Schema objects; ours are written as such.
+    parameters: tool.parameters as unknown as ToolDefinition['parameters'],
+    async execute(callId, args, signal) {
+      const result = await tool.run(
+        args as Record<string, unknown>,
+        signal ?? new AbortController().signal,
+      );
+      results.set(callId, result);
+      // Pi marks a tool that throws as failed, with the message as its answer.
+      if (result.failed) throw new Error(result.text);
+      return { content: [{ type: 'text', text: result.text }], details: undefined };
+    },
+  };
+}
+
+class PiSession implements EngineSession {
+  constructor(
+    private readonly session: AgentSession,
+    private readonly results: Map<string, ToolResult>,
+  ) {}
+
+  get ref(): string {
+    return path.basename(this.session.sessionFile ?? '');
+  }
+
+  async run(prompt: string, onEvent: (event: EngineEvent) => void): Promise<EngineOutcome> {
+    // The instructions and notes may have changed since the last prompt: Pi builds its prompt
+    // again when its tools are set, and sends the model only what is different.
+    this.session.setActiveToolsByName(this.session.getActiveToolNames());
+    const end: { message?: { stopReason: string; errorMessage?: string } } = {};
+    const stopListening = this.session.subscribe((event) => {
+      if (event.type === 'message_end' && event.message.role === 'assistant')
+        end.message = event.message;
+      for (const told of this.translate(event)) onEvent(told);
+    });
+    try {
+      await this.session.prompt(prompt, { expandPromptTemplates: false });
+    } catch (error) {
+      return failure(error instanceof Error ? error.message : String(error));
+    } finally {
+      stopListening();
+      this.results.clear();
+    }
+    if (end.message?.stopReason === 'aborted') return { outcome: 'stopped' };
+    if (end.message?.stopReason === 'error')
+      return failure(end.message.errorMessage ?? 'The model gave no answer.');
+    return { outcome: 'done' };
+  }
+
+  private *translate(event: AgentSessionEvent): Generator<EngineEvent> {
+    switch (event.type) {
+      case 'message_update':
+        if (event.assistantMessageEvent.type === 'text_delta')
+          yield { type: 'text', delta: event.assistantMessageEvent.delta };
+        break;
+      case 'message_end':
+        if (event.message.role === 'assistant') yield { type: 'textEnd' };
+        break;
+      case 'tool_execution_start':
+        yield {
+          type: 'stepStart',
+          callId: event.toolCallId,
+          tool: event.toolName,
+          args: (event.args ?? {}) as Record<string, unknown>,
+        };
+        break;
+      case 'tool_execution_end': {
+        const result = this.results.get(event.toolCallId);
+        const content = (event.result as { content?: { text?: string }[] } | undefined)?.content;
+        yield {
+          type: 'stepEnd',
+          callId: event.toolCallId,
+          failed: event.isError,
+          done: result?.done,
+          text:
+            result?.shown ?? result?.text ?? content?.map((part) => part.text ?? '').join('') ?? '',
+        };
+        break;
+      }
+      case 'compaction_start':
+        yield { type: 'status', text: 'Shortening the conversation' };
+        break;
+      case 'auto_retry_start':
+        yield {
+          type: 'status',
+          text: `The model did not answer; trying again (${event.attempt} of ${event.maxAttempts})`,
+        };
+        break;
+      case 'compaction_end':
+      case 'auto_retry_end':
+        yield { type: 'status' };
+        break;
+    }
+  }
+
+  async stop(): Promise<void> {
+    await this.session.abort();
+  }
+
+  close(): void {
+    this.session.dispose();
+  }
+}
+
+/** A provider's error as a sentence: its own message, without the JSON or code around it. */
+export function failure(message: string): EngineOutcome {
+  const status = /\b(4\d\d|5\d\d)\b/.exec(message)?.[1];
+  let problem = message;
+  const json = message.indexOf('{');
+  if (json >= 0) {
+    try {
+      const body = JSON.parse(message.slice(json)) as {
+        message?: unknown;
+        error?: { message?: unknown } | string;
+      };
+      const inner =
+        typeof body.error === 'object' ? body.error.message : (body.error ?? body.message);
+      if (typeof inner === 'string' && inner) problem = inner;
+    } catch {
+      // not JSON after all
+    }
+  }
+  const signInAgain =
+    status === '401' ||
+    status === '403' ||
+    /no api key|not authenticated|invalid[ _]?(x-)?api[ _-]?key|invalid_grant|unauthorized/i.test(
+      message,
+    );
+  return { outcome: 'failed', problem: problem.trim(), ...(signInAgain ? { signInAgain } : {}) };
+}

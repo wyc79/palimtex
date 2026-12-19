@@ -29,6 +29,8 @@ export const init: HostInitParams = {
   extensionPath: path.join(REPO, 'packages', 'extension'),
   userDataPath: path.join(root, 'app-data'),
   workspaceStoragePath: path.join(root, 'app-data', 'workspaceStorage', 'paper'),
+  cliPath: path.join(REPO, 'packages', 'cli', 'dist', 'index.js'),
+  agentEnginePath: path.join(REPO, 'packages', 'app', 'dist', 'agent', 'pi-engine.mjs'),
   appVersion: '0.0.0-test',
   idPrefix: 't1x',
   settingDefaults: { 'palimtex.agentLaunch': 'terminal' },
@@ -75,7 +77,9 @@ for (const method of Object.values(WorkbenchMethods)) {
   workbench.on(method, (params: Record<string, unknown>) => notes.push({ method, params }));
 }
 
-const setup = setUpHost(init, workbenchForHost, new RpcEndpoint(hostMain));
+/** The host's own ends, for what a test sets up beside the extension (the built-in agent). */
+export const hostEnds = { workbench: workbenchForHost, main: new RpcEndpoint(hostMain) };
+const setup = setUpHost(init, hostEnds.workbench, hostEnds.main);
 registerWorkbenchHandlers(workbenchForHost, setup.services);
 
 export const { services, api, manifest } = setup;

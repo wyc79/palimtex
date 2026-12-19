@@ -379,7 +379,9 @@ select {
 }
 
 /* A PDF made while the person was reading something else. */
-.view-option.unseen::after {
+.view-option.unseen::after,
+.side-tab.unseen::after,
+.show-auxbar .button.unseen::after {
   content: '';
   position: absolute;
   top: 5px;
@@ -935,7 +937,7 @@ select {
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* The right panel: Review, Threads, Terminal, Output in tabs (KF D55) */
+/* The right panel: Review, Agent, Threads, Terminal, Output in tabs (KF D55) */
 
 .side-panel {
   flex: 1;
@@ -972,6 +974,12 @@ select {
 .side-tab.active {
   background: var(--chosen);
   color: var(--text);
+}
+
+/* The agent finished while the person was reading something else. */
+.side-tab,
+.show-auxbar .button {
+  position: relative;
 }
 
 .side-toolbar {
@@ -1040,6 +1048,641 @@ select {
 .terminal-view {
   position: absolute;
   inset: 12px 4px 4px 16px;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The Agent tab: one session beside the paper (KF D60) */
+
+.agent {
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+}
+
+.agent-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 44px;
+  padding: 0 8px;
+}
+
+.agent-session {
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 4px;
+  color: var(--text);
+}
+
+.agent-session span,
+.agent-models span,
+.agent-model span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-session .icon,
+.agent-models .icon {
+  color: var(--text-3);
+}
+
+.agent-head-space {
+  flex: 1;
+}
+
+.agent-note {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 12px 8px;
+  padding: 4px 4px 4px 12px;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  color: var(--text-2);
+}
+
+.agent-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline) transparent;
+}
+
+.agent-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 100%;
+  padding: 8px 12px 16px 16px;
+}
+
+.agent-person {
+  align-self: flex-end;
+  max-width: 88%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--raised);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.agent-request {
+  margin-left: 8px;
+  color: var(--text-3);
+}
+
+.agent-says {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  user-select: text;
+}
+
+.agent-says p {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.agent-says .prose-heading {
+  margin-top: 4px;
+  font-weight: 600;
+}
+
+.agent-says strong {
+  font-weight: 600;
+}
+
+.agent-says ul,
+.agent-says ol {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 20px;
+}
+
+.agent-says li > * + * {
+  margin-top: 4px;
+}
+
+.agent-says li::marker {
+  color: var(--text-3);
+}
+
+.agent-says code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--raised);
+  font: 12px/16px var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.agent-says pre {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--raised);
+  overflow-x: auto;
+}
+
+.agent-says pre code {
+  padding: 0;
+  background: none;
+  white-space: pre;
+}
+
+.agent-says blockquote {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 12px;
+  border-left: 1px solid var(--hairline);
+  color: var(--text-2);
+}
+
+.agent-says a,
+.agent-key a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.agent-says a:hover,
+.agent-key a:hover {
+  text-decoration: underline;
+}
+
+.prose-table {
+  overflow-x: auto;
+}
+
+.prose-table table {
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.prose-table th,
+.prose-table td {
+  padding: 4px 12px 4px 0;
+  border-bottom: 1px solid var(--hairline);
+  text-align: left;
+  vertical-align: top;
+}
+
+.prose-table th {
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+/* An id of the review: a click shows its place in the paper. */
+.item-link {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.item-link:hover {
+  text-decoration: underline;
+}
+
+.agent-looked-group,
+.agent-step {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+
+.agent-looked {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+  transition: color 140ms var(--ease);
+}
+
+.agent-looked:not(:disabled):hover {
+  color: var(--text);
+}
+
+.agent-looked .icon {
+  width: 12px;
+  height: 12px;
+  margin-top: 2px;
+  transition: transform 160ms var(--ease);
+}
+
+.agent-looked[aria-expanded='true'] .icon {
+  transform: rotate(90deg);
+}
+
+.agent-looked-steps {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+  padding-left: 12px;
+  border-left: 1px solid var(--hairline);
+}
+
+.agent-looked-step {
+  overflow-wrap: anywhere;
+}
+
+.agent-step-detail {
+  display: block;
+  color: var(--text-3);
+  user-select: text;
+}
+
+.agent-looked-step.failed,
+.agent-step.failed {
+  color: var(--text-2);
+}
+
+/* What the agent left for the person; a suggestion carries the paper's change bar. */
+.agent-step {
+  position: relative;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.agent-step.suggest_edits.done {
+  padding-left: 12px;
+  color: var(--text);
+}
+
+.agent-step.suggest_edits.done::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+.agent-working {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+
+/* The one thing that moves: the agent is at work. */
+.agent-working::before,
+.agent-looked.running::before,
+.agent-step.running::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+  animation: at-work 1.6s ease-in-out infinite;
+}
+
+.agent-looked.running::before {
+  margin: 5px 4px 0 0;
+}
+
+.agent-step.running::before {
+  display: inline-block;
+  margin: 0 8px 1px 0;
+}
+
+@keyframes at-work {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.agent-notice {
+  color: var(--text-3);
+  user-select: text;
+}
+
+.agent-notice.error {
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.agent-notice-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.agent-empty {
+  display: grid;
+  gap: 16px;
+  margin-top: auto;
+  color: var(--text-2);
+}
+
+.agent-empty p {
+  text-wrap: pretty;
+}
+
+.agent-starter {
+  margin: 0 -8px;
+  width: calc(100% + 16px);
+  padding: 6px 8px;
+}
+
+.agent-foot {
+  flex: none;
+  display: grid;
+  gap: 8px;
+  padding: 0 12px 12px;
+}
+
+.agent-waiting-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding-left: 4px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.agent-waiting-text {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-composer {
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  transition: box-shadow 140ms var(--ease);
+}
+
+.agent-composer:focus-within {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 24%, transparent);
+}
+
+.agent-input {
+  display: block;
+  width: 100%;
+  padding: 4px 4px 8px;
+  border: none;
+  outline: none;
+  resize: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  user-select: text;
+}
+
+.agent-input::placeholder,
+.field::placeholder {
+  color: var(--text-3);
+}
+
+.agent-composer-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Dark once there is something to send: Send to Agent is the window's main button. */
+.agent-composer:has(.agent-input:placeholder-shown) .button.primary {
+  background: var(--raised);
+  color: var(--text-3);
+}
+
+.agent-models {
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 4px;
+  margin-right: auto;
+  padding: 0 4px;
+  font-weight: 400;
+}
+
+/* Accounts, Memory */
+
+.agent-page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 16px 24px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline) transparent;
+}
+
+.agent-page h2 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+.agent-page h3 {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.agent-section {
+  display: grid;
+  gap: 8px;
+}
+
+.agent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+}
+
+.agent-row-text {
+  display: grid;
+  min-width: 0;
+}
+
+.agent-row-hint {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+
+.agent-model {
+  max-width: 60%;
+}
+
+.agent-card,
+.agent-page-note {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.agent-card .agent-notice-actions {
+  margin-top: 0;
+}
+
+.agent-card a.button {
+  text-decoration: none;
+}
+
+.agent-code {
+  font: 500 15px/20px var(--mono);
+  user-select: text;
+}
+
+.agent-address {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.agent-address p {
+  grid-column: 1 / -1;
+}
+
+.agent-key,
+.agent-add-note {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin: 4px 0 8px;
+}
+
+.agent-key a {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.agent-problem {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--error);
+  user-select: text;
+}
+
+.field {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  user-select: text;
+}
+
+textarea.field {
+  display: block;
+  height: auto;
+  padding: 8px;
+  resize: vertical;
+}
+
+.agent-instructions {
+  display: grid;
+  gap: 4px;
+}
+
+.agent-instructions-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.agent-notes {
+  display: grid;
+  gap: 12px;
+}
+
+.agent-memory-note p {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.agent-memory-meta {
+  display: flex;
+  gap: 12px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+
+.link {
+  color: var(--text-3);
+  transition: color 140ms var(--ease);
+}
+
+.link:hover {
+  color: var(--text);
+}
+
+.agent-import {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-left: -8px;
+}
+
+.agent-import > * {
+  max-width: 100%;
+}
+
+.agent-import > p,
+.agent-import > span,
+.agent-import > form {
+  margin-left: 8px;
+}
+
+.agent-import .rows {
+  width: 100%;
+}
+
+.agent-choose-notes {
+  display: grid;
+  gap: 8px;
+}
+
+.agent-choice {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.agent-choice input {
+  width: 14px;
+  height: 14px;
+  margin: 3px 0 0;
+  accent-color: var(--text);
 }
 
 /* ------------------------------------------------------------------------------------------ */

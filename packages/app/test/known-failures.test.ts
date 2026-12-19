@@ -18,6 +18,15 @@ import {
   type KeyPress,
 } from '../src/shared/keybindings.js';
 import { PAPER_VIEWS } from '../src/shared/paper-views.js';
+import type { AgentItem, AgentStateDto } from '../src/shared/agent.js';
+import {
+  chatBlocks,
+  helperName,
+  lookedLine,
+  modelsLabel,
+  workingLine,
+  type AgentStep,
+} from '../src/workbench/agent-chat.js';
 import { startState } from '../src/workbench/layout.js';
 import { SIDE_TABS, titleButtonClick, titleButtonPressed } from '../src/workbench/side-panel.js';
 import { threadsPlace } from '../src/workbench/threads-view.js';
@@ -213,8 +222,14 @@ describe('KF-D55 "Only keep one Send to Agent… the terminal fractures the spac
     }
   });
 
-  it('v2: the right panel is in tabs: Review, Threads, Terminal, Output; nothing opens below the document', () => {
-    expect(SIDE_TABS.map((tab) => tab.id)).toEqual(['review', 'threads', 'terminal', 'output']);
+  it('v2: the right panel is in tabs: Review, Agent (D60), Threads, Terminal, Output; nothing opens below the document', () => {
+    expect(SIDE_TABS.map((tab) => tab.id)).toEqual([
+      'review',
+      'agent',
+      'threads',
+      'terminal',
+      'output',
+    ]);
     expect(SIDE_TABS.every((tab) => tab.label.length > 0 && tab.title.length > 0)).toBe(true);
     expect(Object.keys(startState(null).visible)).toEqual(['sidebar', 'auxbar']);
   });
@@ -391,5 +406,82 @@ describe('KF-D56 "one at a time; don\'t see all files; one window per paper"', (
     expect(viewsToClose(views, views[5], 5).map((v) => v.id)).toEqual(['old']);
     expect(viewsToClose(views, views[5], 1).map((v) => v.id)).toEqual(['old', 'older']);
     expect(viewsToClose(views, views[5], 6)).toEqual([]);
+  });
+});
+
+/** The rounds themselves are in agent.test.ts; here, what the Agent tab makes of them. */
+describe('KF-D60 "They all need to have some sort of conversation persistent… select the main model and the sub-agent model"', () => {
+  const at = '2026-12-19T09:00:00.000Z';
+  const step = (id: string, text: string, more: Partial<AgentStep> = {}): AgentStep => ({
+    id,
+    at,
+    kind: 'step',
+    tool: 'read_file',
+    text,
+    state: 'done',
+    ...more,
+  });
+  const state = (more: Partial<AgentStateDto>): AgentStateDto => ({
+    sendTo: 'chat',
+    rounds: 'continue',
+    accounts: [],
+    signInWays: [],
+    models: [
+      { id: 'one/large', name: 'Large', provider: 'one', providerName: 'One' },
+      { id: 'two/small', name: 'Small', provider: 'two', providerName: 'Two' },
+    ],
+    model: 'one/large',
+    helper: 'same',
+    conversation: { id: 'c', startedAt: at },
+    items: [],
+    waiting: [],
+    running: false,
+    ...more,
+  });
+
+  it('v1: what it only looked at is one line that opens; what it left for the person stands alone', () => {
+    const items: AgentItem[] = [
+      { id: 'a', at, kind: 'person', text: 'Sent 2 items from Review' },
+      step('b', 'Read SEND-001'),
+      step('c', 'Read introduction.tex'),
+      step('d', 'Suggested 1 edit: REV-001', { tool: 'suggest_edits', notable: true }),
+      step('e', 'Read results.tex'),
+      { id: 'f', at, kind: 'agent', text: 'Done.' },
+    ];
+    expect(
+      chatBlocks(items).map((block) =>
+        block.kind === 'looked' ? lookedLine(block.steps) : block.item.kind,
+      ),
+    ).toEqual(['person', 'Read SEND-001 and 1 more', 'step', 'Read results.tex', 'agent']);
+  });
+
+  it('v2: while it works, the line says what it does now; between steps, that it thinks', () => {
+    const reading = step('b', 'Reading results.tex', { state: 'running' });
+    expect(lookedLine([step('a', 'Read introduction.tex'), reading])).toBe('Reading results.tex');
+    expect(workingLine(state({ running: true, items: [reading] }))).toBeUndefined();
+    expect(workingLine(state({ running: true, items: [step('a', 'Read it')] }))).toBe('Thinking');
+    expect(workingLine(state({ running: true, status: 'Trying again' }))).toBe('Trying again');
+    expect(workingLine(state({ items: [reading] }))).toBeUndefined();
+  });
+
+  it('v3: the two models are named where the message is written, one when they are the same', () => {
+    expect(modelsLabel(state({}))).toBe('Large');
+    expect(modelsLabel(state({ helper: 'two/small' }))).toBe('Large + Small');
+    expect(modelsLabel(state({ helper: 'one/large' }))).toBe('Large');
+    expect(modelsLabel(state({ helper: 'off' }))).toBe('Large');
+    expect(modelsLabel(state({ model: undefined }))).toBe('No model');
+    expect(['same', 'off', 'two/small'].map((helper) => helperName(state({ helper })))).toEqual([
+      'same model',
+      'off',
+      'Small',
+    ]);
+  });
+
+  it('v4: a panel kept narrower than its four tabs opens wide enough for them', () => {
+    expect(startState({ sidebarWidth: 120, auxbarWidth: 300 })).toMatchObject({
+      sidebarWidth: 200,
+      auxbarWidth: 320,
+    });
+    expect(startState({ auxbarWidth: 500 }).auxbarWidth).toBe(500);
   });
 });

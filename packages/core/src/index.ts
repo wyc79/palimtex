@@ -99,6 +99,21 @@ export {
   type RoundRecord,
 } from './events/index.js';
 export {
+  AGENT_NOTES_DIR,
+  AgentNotesError,
+  MAX_INSTRUCTIONS_LENGTH,
+  MAX_NOTES,
+  MAX_NOTE_LENGTH,
+  importPaperNotes,
+  readPaperInstructions,
+  readPaperNotes,
+  removePaperNote,
+  savePaperNote,
+  updatePaperNote,
+  writePaperInstructions,
+  type PaperNote,
+} from './project/agent-notes.js';
+export {
   LAYOUT_TIDY_VALUES,
   LEGACY_FILES_DIR,
   OLDER_DEFAULT_RENDER_DIR,

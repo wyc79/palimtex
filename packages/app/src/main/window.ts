@@ -25,6 +25,7 @@ import {
 } from '../shared/protocol.js';
 import { RpcEndpoint, type RpcMessage, type RpcTransport } from '../shared/rpc.js';
 import { APP_SCHEME } from '../shared/webview-urls.js';
+import type { Secret, SecretStore } from './secrets.js';
 
 export interface WindowEnvironment {
   distDir: string;
@@ -33,6 +34,8 @@ export interface WindowEnvironment {
   appVersion: string;
   shellEnv: NodeJS.ProcessEnv;
   settingDefaults: Record<string, unknown>;
+  cliPath: string;
+  secrets: SecretStore;
   bounds?: { x?: number; y?: number; width: number; height: number };
   onBoundsChanged(bounds: { x: number; y: number; width: number; height: number }): void;
   log(line: string): void;
@@ -143,6 +146,7 @@ export class ProjectWindow {
     host.stdout?.on('data', (chunk: Buffer) => this.env.log(prefix + chunk.toString().trimEnd()));
     host.stderr?.on('data', (chunk: Buffer) => this.env.log(prefix + chunk.toString().trimEnd()));
     host.on('exit', (code) => {
+      this.env.secrets.release(rpc);
       if (this.host !== host) return;
       this.host = undefined;
       this.hostRpc?.close('The extension host stopped');
@@ -163,6 +167,8 @@ export class ProjectWindow {
         'workspaceStorage',
         createHash('sha256').update(folder).digest('hex').slice(0, 24),
       ),
+      cliPath: this.env.cliPath,
+      agentEnginePath: path.join(this.env.distDir, 'agent', 'pi-engine.mjs'),
       appVersion: this.env.appVersion,
       idPrefix: this.idPrefix,
       settingDefaults: this.env.settingDefaults,
@@ -227,5 +233,12 @@ export class ProjectWindow {
     rpc.handle(MainMethods.revealInOs, (p: { path: string }) => shell.showItemInFolder(p.path));
     rpc.handle(MainMethods.clipboardRead, () => clipboard.readText());
     rpc.handle(MainMethods.clipboardWrite, (p: { text: string }) => clipboard.writeText(p.text));
+    const { secrets } = this.env;
+    rpc.handle(MainMethods.secretList, () => secrets.list());
+    rpc.handle(MainMethods.secretRead, (p: { id: string }) => secrets.read(p.id));
+    rpc.handle(MainMethods.secretBegin, (p: { id: string }) => secrets.begin(rpc, p.id));
+    rpc.handle(MainMethods.secretEnd, (p: { id: string; next?: Secret | null }) =>
+      secrets.end(rpc, p.id, p.next),
+    );
   }
 }

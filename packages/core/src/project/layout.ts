@@ -90,6 +90,12 @@ export function projectLayout(renderDir: string = DEFAULT_RENDER_DIR): LayoutEnt
       gitIgnored: false,
     },
     {
+      path: 'palimtex/agent/',
+      holds: "what the paper's agents are told: the person's instructions, notes to remember",
+      writer: 'palimtex',
+      gitIgnored: false,
+    },
+    {
       path: 'palimtex/snapshots/',
       holds: "stored text versions (daily, checkpoints, each build's text)",
       writer: 'palimtex',

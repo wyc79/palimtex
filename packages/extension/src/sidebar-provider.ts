@@ -234,6 +234,31 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     void this.view?.webview.postMessage(msg);
   }
 
+  /**
+   * A comment or suggestion shown in the paper by its id, as clicking its card does; false when
+   * the project has none of that id.
+   */
+  async showItem(projectRoot: string, id: string): Promise<boolean> {
+    const state = readCurrentState(projectRoot);
+    if (state.comments.has(id)) {
+      await this.callbacks.locateComment(projectRoot, id);
+      return true;
+    }
+    const op = state.revisions.get(id)?.sourceOps[0];
+    if (!op) return false;
+    if (!(await this.callbacks.revealSuggestionInFront?.(projectRoot, id))) {
+      await this.callbacks.revealInDocumentView(
+        projectRoot,
+        op.relPath,
+        op.from,
+        op.to,
+        undefined,
+        id,
+      );
+    }
+    return true;
+  }
+
   /** Switch the list to one filter (PalimTeX: Show To-dos). */
   showFilter(filter: SidebarFilter): void {
     if (!this.view) {

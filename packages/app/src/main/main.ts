@@ -12,6 +12,7 @@ import {
   dialog,
   ipcMain,
   nativeImage,
+  safeStorage,
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
   type WebContents,
@@ -33,11 +34,12 @@ import {
   isInsideRoot,
   registerSchemes,
 } from './protocols.js';
+import { SecretStore } from './secrets.js';
 import { ProjectWindow } from './window.js';
 
 const REPOSITORY_URL = 'https://github.com/wyc79/palimtex';
-/** Setting defaults that differ in the app (there is no Claude Code VS Code extension here). */
-const APP_SETTING_DEFAULTS: Record<string, unknown> = { 'palimtex.agentLaunch': 'terminal' };
+/** Setting defaults that differ in the app: Send to Agent goes to its Agent tab (KF D60). */
+const APP_SETTING_DEFAULTS: Record<string, unknown> = { 'palimtex.agentLaunch': 'app' };
 
 registerSchemes();
 app.setName('PalimTeX');
@@ -50,6 +52,15 @@ const extensionPath = app.isPackaged
   : path.resolve(distDir, '..', '..', 'extension');
 const logFile = path.join(app.getPath('userData'), 'logs', 'main.log');
 const windows = new Set<ProjectWindow>();
+const secrets = new SecretStore(
+  path.join(app.getPath('userData'), 'agent', 'accounts.json'),
+  {
+    available: () => safeStorage.isAsyncEncryptionAvailable(),
+    encrypt: (text) => safeStorage.encryptStringAsync(text),
+    decrypt: async (data) => (await safeStorage.decryptStringAsync(data)).result,
+  },
+  log,
+);
 const contents = new WebviewContentRegistry();
 let store: AppStateStore;
 let shellEnv: NodeJS.ProcessEnv = process.env;
@@ -117,6 +128,10 @@ function openWindow(folder: string | undefined, newPaper = false): ProjectWindow
       appVersion: app.getVersion(),
       shellEnv,
       settingDefaults: APP_SETTING_DEFAULTS,
+      cliPath: app.isPackaged
+        ? path.join(process.resourcesPath, 'cli', 'palimtex.mjs')
+        : path.join(distDir, 'cli', 'palimtex.mjs'),
+      secrets,
       bounds: store.bounds,
       onBoundsChanged: (bounds) => store.setBounds(bounds),
       log,
@@ -255,6 +270,7 @@ function popupItems(
     return {
       label: item.label,
       enabled: item.enabled ?? true,
+      ...(item.type === 'checkbox' ? { type: 'checkbox', checked: item.checked ?? false } : {}),
       click: () => item.id && choose(item.id),
     };
   });

@@ -1,0 +1,36 @@
+---
+name: app/src/agent
+description: The desktop app's built-in agent (KF D60): its conversations, its tools over the palimtex CLI, its instructions, sub-agents, and Pi behind a small interface; look here for what the agent can do, is told, keeps or costs.
+depends: @earendil-works/pi-coding-agent and @earendil-works/pi-ai (pi-engine.ts only), @palimtex/core, the bundled palimtex CLI, ../shared
+---
+
+## Owns / does not own
+
+Owns the agent behind the Agent tab. The tab itself is in [workbench](../workbench/AGENTS.md) (its agent-view.ts), its wiring to the window's host in ../host/agent.ts, the keys on disk in ../main/secrets.ts, what the two sides exchange in ../shared/agent.ts. The paper's memory and instructions are files of the paper, kept by core's project/agent-notes.ts. Agents in the Terminal (Claude Code, Codex, Antigravity) are the extension's launch and not here.
+
+## What is where
+
+- `service.ts`: `AgentService` (`AgentCalls`): one per window: one run at a time, what waits (kept over a restart and until somebody signs in), one conversation over every round or a new one each time, sign-ins, the models in use, memory; tells the page whole states in order and the words being said as they come
+- `conversations.ts`: `ConversationStore`, `Conversation`: each conversation as a JSONL file in the app's data folder, its title, what waits
+- `engine.ts`: the interface between PalimTeX and whatever runs the model (`AgentEngine`, `EngineSession`, `EngineEvent`, `AgentTool`, `SignInDialogue`); another agent behind the same chat implements this
+- `pi-engine.ts`: `createPiEngine`: Pi as that engine: nothing but our tools and instructions (no shell, no file writing, no add-ons or instruction files from the paper's folder or the person's own Pi), keys only from PalimTeX, `SIGN_IN_WAYS`, own or local models from a models.json in its data folder, `failure` (a provider's error as a sentence)
+- `paper-tools.ts`: `createPaperTools`: everything the agent can do: read the paper's text files, and review through the palimtex CLI in its own process; a paper never reviewed is set up when something is first recorded, if the person agrees; `AGENT_NAME`, `pathHider` (this computer's paths never reach the model)
+- `helpers.ts`: `createDelegateTool`: sub-agents: up to four reading jobs side by side on the model chosen for them, with the looking tools only, nothing kept
+- `prompt.ts`: what it is told: `BASE_INSTRUCTIONS` (the palimtex-review skill's rules for an agent with tools instead of a shell), `HELPER_INSTRUCTIONS`, the person's instructions and notes (`addedInstructions`), a request's prompt
+
+## Depends on / used by
+
+Runs in the window's extension host (a utility process). `pi-engine.ts` is bundled by itself into dist/agent and loaded when the Agent tab or Send to Agent first needs it; nothing else may import Pi.
+
+## Build and test
+
+`npx vitest run packages/app/test/agent.test.ts`: whole rounds through Pi against its scripted model (../../test/support/scripted-pi.ts) and the real CLI on fixture copies; no network, no keys. `npm run build -w packages/core -w packages/cli` first when those changed.
+
+## Rules when changing here
+
+- The agent suggests; the person decides. No tool accepts, rejects, resolves, writes a file of the paper or runs a command of the model's choosing.
+- What records runs to its end once started (`record`): Stop must not leave the chat saying less than what Review shows.
+- Every tool says in plain words what it is doing and did (`doing`, `done`); `notable` ones stand alone in the chat.
+- A rule changed in `prompt.ts` that also holds for agents with a shell is changed in skills/palimtex-review-skill too.
+- Only sign-ins a provider gives to PalimTeX or to any app; never another app's registration.
+- Keys go to `MainCredentials` only: never into a log, a conversation, a setting or the page after they are typed.

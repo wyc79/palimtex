@@ -30,8 +30,10 @@ import {
   type WebviewHtmlParams,
   type WebviewOptionsDto,
 } from '../shared/protocol.js';
+import type { AgentItem, AgentStateDto } from '../shared/agent.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
 import { whenHolds, type ContextValue } from '../shared/when.js';
+import { AgentView } from './agent-view.js';
 import { connectHost, native } from './bridge.js';
 import { CommandService, ContextKeys, KeybindingService } from './commands.js';
 import { h } from './dom.js';
@@ -65,6 +67,10 @@ const APP_COMMANDS: [string, string][] = [
   ...PAPER_VIEWS.map((view): [string, string] => [view.command, `View: Show ${view.label}`]),
   ['workbench.action.toggleSidebarVisibility', 'View: Show or Hide the Contents'],
   ['workbench.action.toggleAuxiliaryBar', 'View: Show or Hide the Right Panel'],
+  ['palimtex.app.toggleAgent', 'View: Show or Hide the Agent'],
+  ['palimtex.app.newAgentSession', 'Agent: New Session'],
+  ['palimtex.app.agentMemory', 'Agent: Instructions and Memory'],
+  ['palimtex.app.agentAccounts', 'Agent: Models and Accounts'],
   ['workbench.action.output.toggleOutput', 'View: Show or Hide Output'],
   ['workbench.action.terminal.new', 'Terminal: New Terminal'],
   ['workbench.action.terminal.toggleTerminal', 'View: Show or Hide Terminal'],
@@ -158,7 +164,7 @@ async function start(): Promise<void> {
     shortcut,
   });
 
-  // The right panel: Review, Threads, Terminal and Output in tabs (KF D55).
+  // The right panel: Review, Agent, Threads, Terminal and Output in tabs (KF D55, D60).
   const side = new SidePanel(
     layout.auxbar,
     {
@@ -174,9 +180,31 @@ async function start(): Promise<void> {
     revealEditor: (id) => editors.reveal(id, undefined, false),
     inEditor: (id) => editors.view(id) !== undefined,
   });
+  const agent = new AgentView({
+    call: (name, ...args) =>
+      host
+        ? host.request(HostMethods.agentCall, { call: name, args })
+        : Promise.reject(new Error('Open a paper first.')),
+    popupMenu: native.popupMenu,
+    pick: (placeholder, items, accept) => showLocalPick(placeholder, items, accept),
+    recentPapers: async () =>
+      (await native.appInfo()).recent.map(({ folder: of, title }) => ({
+        folder: of,
+        title: title ?? baseName(of),
+      })),
+    shown: () => {
+      const view = PAPER_VIEWS.find(({ id }) => id === paperViewOf(editors.active));
+      const file = place && relPathOf(place);
+      return view && file ? { file, view: view.label } : undefined;
+    },
+    showTerminal: () => side.select('terminal', true),
+    changed: () => side.mark('agent', agent.unseen),
+    error: (message) => notifications.error(message),
+  });
   const terminals = new Terminals(() => host);
   const output = new OutputView();
   side.add('review', review);
+  side.add('agent', agent);
   side.add('threads', threads);
   side.add('terminal', terminals);
   side.add('output', output);
@@ -188,11 +216,7 @@ async function start(): Promise<void> {
       'div',
       { class: 'show-auxbar' },
       side.titleButton('review', 'Review', 'Show comments, suggestions and history'),
-      side.titleButton(
-        'terminal',
-        'Terminal',
-        `Show the terminal, where Send to Agent runs the agent (${shortcut('cmdorctrl+j')})`,
-      ),
+      side.titleButton('agent', 'Agent', `Show the agent (${shortcut('cmdorctrl+l')})`),
     ),
   );
 
@@ -371,11 +395,15 @@ async function start(): Promise<void> {
       await editors.close(view);
       return;
     }
-    if (terminals.running() > 0) {
+    if (agent.running || terminals.running() > 0) {
       const choice = await native.messageBox({
         severity: 'warning',
-        message: 'Close this paper and end its terminal?',
-        detail: 'An agent working in the terminal stops.',
+        message: agent.running
+          ? 'Close this paper while the agent is working?'
+          : 'Close this paper and end its terminal?',
+        detail: agent.running
+          ? 'It stops. What it has suggested so far is kept.'
+          : 'An agent working in the terminal stops.',
         buttons: ['Close', 'Cancel'],
         cancelId: 1,
       });
@@ -621,6 +649,20 @@ async function start(): Promise<void> {
       host?.notify(HostMethods.terminalNew, {});
     },
     'workbench.action.terminal.toggleTerminal': () => side.toggleTab('terminal'),
+    'palimtex.app.toggleAgent': () => side.toggleTab('agent'),
+    'palimtex.app.showAgent': (preserveFocus) => side.select('agent', !preserveFocus),
+    'palimtex.app.newAgentSession': () => {
+      side.select('agent', true);
+      agent.newSession();
+    },
+    'palimtex.app.agentMemory': () => {
+      side.select('agent', true);
+      agent.open('memory');
+    },
+    'palimtex.app.agentAccounts': () => {
+      side.select('agent', true);
+      agent.open('accounts');
+    },
     'workbench.action.output.toggleOutput': () => side.toggleTab('output'),
     'workbench.action.reloadWindow': () => location.reload(),
     'workbench.view.explorer': () => {
@@ -812,6 +854,9 @@ async function start(): Promise<void> {
     rpc.on(WorkbenchMethods.contextSet, (p: { key: string; value: ContextValue }) =>
       context.set(p.key, p.value),
     );
+    rpc.on(WorkbenchMethods.agentState, (state: AgentStateDto) => agent.setState(state));
+    rpc.on(WorkbenchMethods.agentItem, (item: AgentItem) => agent.setItem(item));
+    rpc.on(WorkbenchMethods.agentMemory, () => agent.memoryChanged());
     rpc.on(WorkbenchMethods.filesChanged, (p: { dirs: string[] }) => {
       fileList = undefined;
       panel?.forgetPictures(p.dirs);

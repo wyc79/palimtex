@@ -12,6 +12,7 @@ import { PDFDocument } from 'pdf-lib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type Anchor,
+  amendPendingRevision,
   anchorPdfSelectionToSource,
   captureSourceSnapshot,
   createComment,
@@ -21,6 +22,7 @@ import {
   localRenderStamp,
   projectLayout,
   publishPdfBuild,
+  readCurrentState,
   readEvents,
   recordPdfCommentDocuments,
   renderPdfAsync,
@@ -4819,5 +4821,103 @@ describe('KF-D47, D48 (CLI) "If a PDF is not tracked in palimtex, then its versi
     fs.copyFileSync(pdf, inside);
     expect((await notesIn(machine, proj, inside)).machineRecord).toBeUndefined();
     expect(fs.existsSync(path.join(machine, 'pdfs'))).toBe(false);
+  });
+});
+
+describe('KF-D60 "you can\'t automatically create new session on every round" (the conversation goes on, so an agent is asked to change what it suggested)', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const ORIGINAL = 'slowest station';
+  type Proposed = { revisions: { revisionId: string }[]; replacedRevisionIds?: string[] };
+  type Listed = { revisions: { revisionId: string; status: string; commentIds: string[] }[] };
+
+  function suggest(dir: string, author: string, replacement: string, ...extra: string[]) {
+    const file = path.join(dir, '..', `${path.basename(dir)}-proposal.json`);
+    tempDirs.push(file);
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        revisions: [
+          {
+            explanation: replacement,
+            sourceOps: [{ relPath: FINDINGS, expectedOriginal: ORIGINAL, replacement }],
+          },
+        ],
+      }),
+    );
+    return cli(dir, 'revisions', 'propose', '--file', file, '--author', author, ...extra);
+  }
+  const statuses = (dir: string) =>
+    Object.fromEntries(
+      data<Listed>(cli(dir, 'revisions', 'list', '--all')).revisions.map((revision) => [
+        revision.revisionId,
+        revision.status,
+      ]),
+    );
+  const overlaps = (dir: string) =>
+    data<{ conflicts: { conflictingRevisions: unknown[] } }>(cli(dir, 'status')).conflicts
+      .conflictingRevisions;
+
+  it('v1: --replaces puts a new suggestion in the place of the agent’s own, in one step', () => {
+    const dir = project({ init: true });
+    data(suggest(dir, 'helper', 'station that takes the longest'));
+    const next = data<Proposed>(suggest(dir, 'helper', 'busiest station', '--replaces', 'REV-001'));
+    expect(next.replacedRevisionIds).toEqual(['REV-001']);
+    expect(statuses(dir)).toEqual({ 'REV-001': 'superseded', 'REV-002': 'pending' });
+    expect(overlaps(dir)).toEqual([]);
+  });
+
+  it('v2: without it both wait on the same words, as before; one more replaces both', () => {
+    const dir = project({ init: true });
+    data(suggest(dir, 'helper', 'station that takes the longest'));
+    data(suggest(dir, 'helper', 'busiest station'));
+    expect(overlaps(dir)).toHaveLength(1);
+    data(suggest(dir, 'helper', 'last station', '--replaces', 'REV-001,REV-002'));
+    expect(statuses(dir)).toEqual({
+      'REV-001': 'superseded',
+      'REV-002': 'superseded',
+      'REV-003': 'pending',
+    });
+  });
+
+  it('v3: another agent’s suggestion, one a person reworded, a settled one and an unknown one are refused, and nothing is recorded', () => {
+    const dir = project({ init: true });
+    data(suggest(dir, 'someone-else', 'station that takes the longest'));
+    const other = suggest(dir, 'helper', 'busiest station', '--replaces', 'REV-001');
+    expect(other.json.error).toMatchObject({ code: 'NOT_YOUR_SUGGESTION' });
+    expect(other.json.error?.message).toContain('someone-else');
+
+    const own = project({ init: true });
+    data(suggest(own, 'helper', 'station that takes the longest'));
+    const { sourceOps } = readCurrentState(own).revisions.get('REV-001')!;
+    amendPendingRevision(own, { kind: 'human', name: 'Ana' }, 'REV-001', {
+      sourceOps: [{ ...sourceOps[0]!, replacement: 'station that takes longest' }],
+    });
+    expect(
+      suggest(own, 'helper', 'busiest station', '--replaces', 'REV-002').json.error,
+    ).toMatchObject({ code: 'NOT_YOUR_SUGGESTION' });
+    expect(
+      suggest(own, 'helper', 'busiest station', '--replaces', 'REV-001').json.error,
+    ).toMatchObject({ code: 'INVALID_REVISION_STATE' });
+    expect(
+      suggest(own, 'helper', 'busiest station', '--replaces', 'REV-009').json.error,
+    ).toMatchObject({ code: 'REVISION_NOT_FOUND' });
+    expect(statuses(dir)).toEqual({ 'REV-001': 'pending' });
+    expect(statuses(own)).toEqual({ 'REV-001': 'superseded', 'REV-002': 'pending' });
+  });
+
+  it('v4: a dry run with --replaces reports no overlap with what it would replace, and records nothing', () => {
+    const dir = project({ init: true });
+    data(suggest(dir, 'helper', 'station that takes the longest'));
+    const draft = (...extra: string[]) =>
+      data<{ conflicts: unknown[] }>(
+        suggest(dir, 'helper', 'busiest station', '--dry-run', ...extra),
+      );
+    expect(draft().conflicts).toHaveLength(1);
+    expect(draft('--replaces', 'REV-001').conflicts).toEqual([]);
+    expect(
+      suggest(dir, 'someone-else', 'busiest station', '--dry-run', '--replaces', 'REV-001').json
+        .error,
+    ).toMatchObject({ code: 'NOT_YOUR_SUGGESTION' });
+    expect(statuses(dir)).toEqual({ 'REV-001': 'pending' });
   });
 });

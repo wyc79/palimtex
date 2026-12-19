@@ -1,0 +1,93 @@
+/**
+ * The line between PalimTeX's agent and the engine that talks to a model. The service, the tools
+ * and the chat know only these types, so an engine can be replaced, and other agents (Claude
+ * Code, Codex) can stand behind the same chat.
+ */
+import type { AgentAccountDto, AgentModelDto, AgentSignInWay } from '../shared/agent.js';
+
+/** One thing the agent can do. */
+export interface AgentTool {
+  name: string;
+  /** For the model: what it does and when to use it. */
+  description: string;
+  /** Its arguments as a JSON Schema object. */
+  parameters: Record<string, unknown>;
+  /** Shown to the person on its own: it leaves them something, rather than only looking. */
+  notable?: boolean;
+  /** What it is about to do, for the person ("Reading intro.tex"). */
+  doing(args: Record<string, unknown>): string;
+  run(args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult>;
+}
+
+export interface ToolResult {
+  /** For the model. */
+  text: string;
+  /** What was done, for the person ("Read intro.tex"). */
+  done: string;
+  /** Refused or failed: `text` says why, for the model to act on. */
+  failed?: boolean;
+  /** Why, for the person, when `text` also tells the model what to do next. */
+  shown?: string;
+}
+
+export type EngineEvent =
+  /** More of what the agent is saying. */
+  | { type: 'text'; delta: string }
+  /** The end of one thing it said. */
+  | { type: 'textEnd' }
+  | { type: 'stepStart'; callId: string; tool: string; args: Record<string, unknown> }
+  | { type: 'stepEnd'; callId: string; failed: boolean; done?: string; text: string }
+  /** What is happening besides (nothing more when undefined). */
+  | { type: 'status'; text?: string };
+
+export interface EngineOutcome {
+  outcome: 'done' | 'stopped' | 'failed';
+  problem?: string;
+  /** The account or key was not accepted. */
+  signInAgain?: boolean;
+}
+
+export interface EngineSession {
+  /** What continues this session later (kept with the conversation). */
+  readonly ref: string;
+  run(prompt: string, onEvent: (event: EngineEvent) => void): Promise<EngineOutcome>;
+  stop(): Promise<void>;
+  close(): void;
+}
+
+/** What the agent is told, read again before every prompt. */
+export interface EngineInstructions {
+  /** PalimTeX's own. */
+  base: string;
+  /** The person's instructions and the paper's memory. */
+  added: string;
+}
+
+/** How an account's sign-in page talks to the person. */
+export interface SignInDialogue {
+  signal: AbortSignal;
+  /** A page to open in the browser, with the code to type there if it needs one. */
+  openPage(url: string, code?: string): void;
+  /** The address the browser ended on, for when it cannot come back to PalimTeX by itself. */
+  askAddress(signal?: AbortSignal): Promise<string>;
+}
+
+export interface AgentEngine {
+  readonly signInWays: readonly AgentSignInWay[];
+  accounts(): Promise<AgentAccountDto[]>;
+  models(): Promise<AgentModelDto[]>;
+  /** The model to use when none was chosen (or the chosen one is gone). */
+  defaultModel(models: readonly AgentModelDto[]): string | undefined;
+  signInWithKey(way: AgentSignInWay, key: string): Promise<void>;
+  signIn(way: AgentSignInWay, dialogue: SignInDialogue): Promise<void>;
+  signOut(provider: string): Promise<void>;
+  /** Start a session, or continue the one `ref` names (a new one when it is gone). */
+  open(options: {
+    ref?: string;
+    model: string;
+    tools: readonly AgentTool[];
+    instructions: () => EngineInstructions;
+    /** False for one that is not continued later (a sub-agent's). */
+    keep?: boolean;
+  }): Promise<EngineSession>;
+}

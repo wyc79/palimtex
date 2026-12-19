@@ -33,7 +33,13 @@ function fail(message) {
   process.exit(1);
 }
 
-for (const built of ['main.cjs', 'host.cjs', 'cli/palimtex.mjs', 'workbench/workbench.js']) {
+for (const built of [
+  'main.cjs',
+  'host.cjs',
+  'agent/pi-engine.mjs',
+  'cli/palimtex.mjs',
+  'workbench/workbench.js',
+]) {
   if (!fs.existsSync(path.join(DIST, built))) {
     fail(`Missing packages/app/dist/${built}. Run "npm run build:app" first.`);
   }

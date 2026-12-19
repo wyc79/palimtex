@@ -1,0 +1,201 @@
+/**
+ * The Agent tab's data as the host and the page exchange it: a conversation's items, who is
+ * signed in, what waits to be sent, and the paper's instructions and memory.
+ */
+
+export type AgentItem = { id: string; at: string } & (
+  | { kind: 'person'; text: string; request?: AgentRequestRef }
+  | { kind: 'agent'; text: string }
+  | {
+      kind: 'step';
+      tool: string;
+      /** What the agent is doing or did, for people. */
+      text: string;
+      state: 'running' | 'done' | 'failed';
+      /** Why it failed. */
+      detail?: string;
+      /** Shown on its own: it left something for the person, rather than only looking. */
+      notable?: boolean;
+    }
+  | {
+      kind: 'notice';
+      tone: 'info' | 'error';
+      text: string;
+      /** What the person can do about it, as a button. */
+      action?: 'continue' | 'signIn';
+    }
+);
+
+/** A Send to Agent request (`SEND-001`) and how many comments and replies it sends. */
+export interface AgentRequestRef {
+  id: string;
+  items: number;
+}
+
+/** Something to send once the agent is free, or once somebody has signed in. */
+export interface AgentWaiting {
+  id: string;
+  text: string;
+  request?: AgentRequestRef;
+}
+
+export interface AgentModelDto {
+  /** `<provider>/<model>`. */
+  id: string;
+  name: string;
+  provider: string;
+  providerName: string;
+}
+
+/** A way to sign in the Agent tab offers. */
+export interface AgentSignInWay {
+  id: string;
+  provider: string;
+  name: string;
+  hint?: string;
+  /** An account's page in the browser, or a key pasted here. */
+  method: 'account' | 'key';
+  /** Where a key is made. */
+  keyPage?: string;
+}
+
+export interface AgentAccountDto {
+  provider: string;
+  name: string;
+  method: 'account' | 'key' | 'local';
+}
+
+/** A sign-in under way in the browser. */
+export interface AgentSignInDto {
+  way: string;
+  name: string;
+  url?: string;
+  /** The code to type on the provider's page. */
+  code?: string;
+  /** The page asks for the address the browser ended on, when it cannot come back by itself. */
+  wantsAddress: boolean;
+}
+
+export interface AgentConversationDto {
+  id: string;
+  startedAt: string;
+  /** Its first message, shortened. */
+  title?: string;
+}
+
+/** `AgentStateDto.helper` when it is no model of its own. */
+export const SAME_MODEL = 'same';
+export const NO_HELPERS = 'off';
+
+export interface AgentStateDto {
+  /** Where Send to Agent goes: this chat, or an agent in the Terminal tab. */
+  sendTo: 'chat' | 'terminal';
+  /** Whether a Send to Agent continues the conversation or starts a new one. */
+  rounds: 'continue' | 'new';
+  accounts: AgentAccountDto[];
+  signInWays: AgentSignInWay[];
+  signIn?: AgentSignInDto;
+  models: AgentModelDto[];
+  model?: string;
+  /** The sub-agents' model: the main one, one of `models`, or no sub-agents. */
+  helper: string;
+  conversation: AgentConversationDto;
+  items: AgentItem[];
+  waiting: AgentWaiting[];
+  running: boolean;
+  /** What a run is doing besides its steps (shortening the conversation, trying again). */
+  status?: string;
+  /** Why the agent could not be started, when it could not. */
+  problem?: string;
+}
+
+/** What the person has in front of them as they write, so "this section" means something. */
+export interface AgentShown {
+  file: string;
+  view: string;
+}
+
+export interface AgentNoteDto {
+  id: string;
+  text: string;
+  savedAt: string;
+  by: 'you' | 'agent';
+  from?: string;
+}
+
+export interface AgentMemoryDto {
+  notes: AgentNoteDto[];
+  /** For this paper, and for every paper. */
+  instructions: { paper: string; everywhere: string };
+  /** Why the memory could not be read. */
+  problem?: string;
+}
+
+/** Another paper's notes, to choose from. */
+export interface AgentPaperNotesDto {
+  folder: string;
+  title: string;
+  notes: AgentNoteDto[];
+}
+
+/** What the Agent tab asks its host; each call answers when it is done. */
+export interface AgentCalls {
+  state(): Promise<AgentStateDto>;
+  send(text: string, shown?: AgentShown): void;
+  takeBack(id: string): void;
+  sendWaiting(): void;
+  stop(): Promise<void>;
+  newConversation(): Promise<void>;
+  conversations(): AgentConversationDto[];
+  openConversation(id: string): Promise<void>;
+  signInWithKey(way: string, key: string): Promise<void>;
+  signIn(way: string): Promise<void>;
+  giveSignInAddress(address: string): void;
+  cancelSignIn(): void;
+  signOut(provider: string): Promise<void>;
+  setModel(model: string): Promise<void>;
+  setHelper(helper: string): Promise<void>;
+  setRounds(rounds: 'continue' | 'new'): Promise<void>;
+  setSendTo(sendTo: 'chat' | 'terminal'): Promise<void>;
+  /** Show a comment or suggestion in the paper; false when there is none of that id. */
+  showItem(id: string): Promise<boolean>;
+  memory(): AgentMemoryDto;
+  saveNote(text: string): Promise<void>;
+  updateNote(id: string, text: string): void;
+  removeNote(id: string): void;
+  papersWithNotes(papers: { folder: string; title: string }[]): AgentPaperNotesDto[];
+  importNotes(
+    from: { folder: string; title: string },
+    ids: string[],
+  ): Promise<{ added: number; alreadyHere: number }>;
+  writeInstructions(where: 'paper' | 'everywhere', text: string): Promise<void>;
+}
+
+/** The calls by name: the page can run nothing else of the host's agent. */
+export const AGENT_CALLS: readonly (keyof AgentCalls)[] = [
+  'state',
+  'send',
+  'takeBack',
+  'sendWaiting',
+  'stop',
+  'newConversation',
+  'conversations',
+  'openConversation',
+  'signInWithKey',
+  'signIn',
+  'giveSignInAddress',
+  'cancelSignIn',
+  'signOut',
+  'setModel',
+  'setHelper',
+  'setRounds',
+  'setSendTo',
+  'showItem',
+  'memory',
+  'saveNote',
+  'updateNote',
+  'removeNote',
+  'papersWithNotes',
+  'importNotes',
+  'writeInstructions',
+];

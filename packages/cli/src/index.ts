@@ -121,6 +121,7 @@ import {
   searchHistory,
   setPdfBuildPinned,
   startRound,
+  supersedeRevisions,
   startSession,
   transact,
   updatePdfArchiveSettings,
@@ -192,6 +193,7 @@ interface ProposalCommandOptions {
   agent?: string;
   batchName?: string;
   round?: string;
+  replaces?: string;
   compile: boolean;
   root?: string;
   engine: string;
@@ -316,6 +318,14 @@ function withAppliedNotice(result: AcceptRevisionsResult) {
 /** Commander collector for repeatable options. */
 function collectValues(value: string, previous: string[]): string[] {
   return [...previous, value];
+}
+
+/** The IDs of a comma-separated option. */
+function listedIds(value: string | undefined): string[] {
+  return (value ?? '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
 }
 
 /** A path as PalimTeX records it: project-relative, or absolute outside the project. */
@@ -1429,7 +1439,12 @@ export function createProgram(): Command {
       author: opts.author,
       agent: opts.agent,
     });
-    const preview = validateProposalInputs(root, { kind: 'agent', name: input.agentName }, input);
+    const preview = validateProposalInputs(
+      root,
+      { kind: 'agent', name: input.agentName },
+      input,
+      listedIds(opts.replaces),
+    );
     // Compiled as verify --compile compiles: in its scratch build folder, removed afterwards.
     const verify = opts.compile
       ? verifyProject(root, {
@@ -1462,6 +1477,10 @@ export function createProgram(): Command {
       .option('--agent <name>', 'Older name for --author')
       .option('--batch-name <name>', 'Override batch name')
       .option('--round <id>', 'Target round ID (default: the active round, see status)')
+      .option(
+        '--replaces <ids>',
+        'Comma-separated IDs of your own pending suggestions this one takes the place of (they become superseded), instead of a second suggestion on the same words',
+      )
       .option(
         '--compile',
         'With --dry-run (or validate): also compile the proposed text in a scratch folder, as verify --compile does',
@@ -1517,7 +1536,16 @@ export function createProgram(): Command {
         author: opts.author,
         agent: opts.agent,
       });
-      return proposeRevisions(root, { kind: 'agent', name: input.agentName }, input);
+      const actor: EventActor = { kind: 'agent', name: input.agentName };
+      const replaces = listedIds(opts.replaces);
+      if (replaces.length === 0) return proposeRevisions(root, actor, input);
+      const { supersededRevisionIds, ...proposed } = supersedeRevisions(
+        root,
+        actor,
+        replaces,
+        input,
+      );
+      return { ...proposed, replacedRevisionIds: supersededRevisionIds };
     }),
   );
 

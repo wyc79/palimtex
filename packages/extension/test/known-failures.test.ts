@@ -4727,3 +4727,80 @@ describe('KF-D58 "it still feels a lot every time I\'m viewing the review sectio
     expect(sections()).toEqual([]);
   });
 });
+
+describe('KF-D60 "start with the built-in agent" (Send to Agent in the desktop app)', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const QUOTE = 'shortened the slowest station';
+
+  /** The desktop app's chat: what it was given, and whether it takes it. */
+  function appChat(takes: boolean) {
+    const given: unknown[] = [];
+    vscodeState.extensions.set('palimtex.app', {
+      isActive: true,
+      activations: 0,
+      commands: {
+        'palimtex.app.sendToAgent': (request: unknown) => {
+          given.push(request);
+          return takes;
+        },
+      },
+    });
+    return given;
+  }
+  function sendable() {
+    const dir = project();
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    vscodeState.settings['agentLaunch'] = 'app';
+    return { dir, commentId: comment(dir, FINDINGS, QUOTE), sidebar: openSidebar(dir, HUMAN) };
+  }
+
+  it('v1: the request goes to the app’s chat, which says the rest: no terminal, no message', async () => {
+    const given = appChat(true);
+    const { dir, commentId, sidebar } = sendable();
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
+    expect(given).toEqual([{ projectRoot: dir, requestId: 'SEND-001', itemCount: 1 }]);
+    expect(vscodeState.terminals).toEqual([]);
+    expect(vscodeState.infos).toEqual([]);
+  });
+
+  it('v2: when the chat does not take it, or there is none, the agent starts in the terminal', async () => {
+    const inTerminal = [[`claude '${agentRequestPrompt('SEND-001')}'`]];
+    appChat(false);
+    const refused = sendable();
+    await refused.sidebar.send({ type: 'agent.send', items: [{ commentId: refused.commentId }] });
+    expect(vscodeState.terminals.map((terminal) => terminal.sentText)).toEqual(inTerminal);
+
+    vscodeState.extensions.clear();
+    vscodeState.terminals.length = 0;
+    const alone = sendable();
+    await alone.sidebar.send({ type: 'agent.send', items: [{ commentId: alone.commentId }] });
+    expect(vscodeState.terminals.map((terminal) => terminal.sentText)).toEqual(inTerminal);
+  });
+
+  it('v3: an id in the chat shows its comment or suggestion in the paper, as its card does', async () => {
+    const dir = project();
+    const commentId = comment(dir, FINDINGS, QUOTE);
+    const revisionId = suggest(dir, FINDINGS, 'the slowest station', 'the slowest stop');
+    const op = readCurrentState(dir).revisions.get(revisionId)!.sourceOps[0]!;
+    const shown: unknown[][] = [];
+    let pdfInFront = false;
+    const { provider } = openSidebar(dir, HUMAN, {
+      locateComment: async (...args) => void shown.push(['comment', ...args]),
+      revealInDocumentView: async (...args) => void shown.push(['document', ...args]),
+      revealSuggestionInFront: async (...args) => {
+        if (pdfInFront) shown.push(['pdf', ...args]);
+        return pdfInFront;
+      },
+    });
+    expect(await provider.showItem(dir, commentId)).toBe(true);
+    expect(await provider.showItem(dir, revisionId)).toBe(true);
+    pdfInFront = true;
+    expect(await provider.showItem(dir, revisionId)).toBe(true);
+    expect(await provider.showItem(dir, 'REV-999')).toBe(false);
+    expect(shown).toEqual([
+      ['comment', dir, commentId],
+      ['document', dir, FINDINGS, op.from, op.to, undefined, revisionId],
+      ['pdf', dir, revisionId],
+    ]);
+  });
+});

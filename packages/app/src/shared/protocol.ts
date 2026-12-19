@@ -226,6 +226,9 @@ export interface HostInitParams {
   userDataPath: string;
   /** This window's folder for `workspaceState`. */
   workspaceStoragePath: string;
+  /** The palimtex CLI the built-in agent works through, and its engine's bundle. */
+  cliPath: string;
+  agentEnginePath: string;
   appVersion: string;
   /** Prefix of every id this host makes (webview ids are origins, unique across windows). */
   idPrefix: string;
@@ -318,6 +321,8 @@ export const HostMethods = {
   docAttach: 'doc.attach',
   docPush: 'doc.push',
   docSave: 'doc.save',
+  /** One of `AgentCalls`, by name with its arguments. */
+  agentCall: 'agent.call',
   // workbench → host notifications
   tabsChanged: 'tabs.changed',
   editorSelection: 'editor.selection',
@@ -365,6 +370,9 @@ export const WorkbenchMethods = {
   terminalDispose: 'terminal.dispose',
   contextSet: 'context.set',
   filesChanged: 'files.changed',
+  agentState: 'agent.state',
+  agentItem: 'agent.item',
+  agentMemory: 'agent.memory',
   hostLog: 'host.log',
 } as const;
 
@@ -376,6 +384,11 @@ export const MainMethods = {
   revealInOs: 'native.reveal',
   clipboardRead: 'native.clipboardRead',
   clipboardWrite: 'native.clipboardWrite',
+  // The agent's sign-ins (../main/secrets.ts): changed between `begin` and `end`.
+  secretList: 'secrets.list',
+  secretRead: 'secrets.read',
+  secretBegin: 'secrets.begin',
+  secretEnd: 'secrets.end',
 } as const;
 
 /** Workbench ↔ main IPC channels (through the preload bridge). */
@@ -434,8 +447,9 @@ export interface RecentPaper {
 export interface MenuItemDto {
   id?: string;
   label?: string;
-  type?: 'normal' | 'separator' | 'submenu';
+  type?: 'normal' | 'separator' | 'submenu' | 'checkbox';
   enabled?: boolean;
+  checked?: boolean;
   role?: 'cut' | 'copy' | 'paste' | 'selectAll' | 'undo' | 'redo';
   submenu?: MenuItemDto[];
 }

@@ -91,6 +91,7 @@ import {
 import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import { type FrontView, commentLocateTarget } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
+import { launchAgentForRequest } from './agent-launch.js';
 import { reconcileExternalTextChange, sourceOpsToLineColEdits } from './workspace-bridge.js';
 import { DailyTextVersionScheduler } from './text-versions.js';
 import { CheckpointService } from './checkpoints.js';
@@ -1675,6 +1676,20 @@ export function activate(context: vscode.ExtensionContext): void {
           await vscode.commands.executeCommand('palimtex.renderPdf', uri);
         }
       },
+    ),
+    // A comment or suggestion shown in the paper by its id, as clicking its card does, and a
+    // recorded request given to the agent again (the desktop app's agent chat; VS Code has no
+    // menu for either).
+    vscode.commands.registerCommand('palimtex.showReviewItem', (root: string, id: string) =>
+      sidebarProvider.showItem(root, id),
+    ),
+    vscode.commands.registerCommand('palimtex.setUpProject', (root: string) =>
+      ensureInitialized(root),
+    ),
+    vscode.commands.registerCommand(
+      'palimtex.launchAgent',
+      (root: string, requestId: string, itemCount: number) =>
+        launchAgentForRequest(root, requestId, itemCount),
     ),
     // A document's current text against an earlier version: the document of `uri` (else of the
     // active file) and `against` (else chosen from a list).

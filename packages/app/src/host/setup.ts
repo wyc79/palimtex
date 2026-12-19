@@ -22,6 +22,7 @@ import {
   type ProjectDocumentsDto,
   type GroupTarget,
   type HostInitParams,
+  type PaperDto,
   type QuickInputEvent,
   type SelectionDto,
   type TabsStateDto,
@@ -178,8 +179,7 @@ export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices
   workbench.handle(HostMethods.readPaper, async (p: { root: string }) => {
     const paper = papers.get(p.root) ?? new PaperReader(p.root);
     papers.set(p.root, paper);
-    await paper.files.revalidate();
-    return paper.read(await projectDocuments(p.root, paper.files));
+    return readWholePaper(paper);
   });
   workbench.handle(HostMethods.resolveView, (p: { viewId: string }) =>
     s.webviews.resolveView(p.viewId),
@@ -230,6 +230,12 @@ export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices
   );
   workbench.on(HostMethods.terminalClosed, (p: { id: string }) => s.terminals.closedByUser(p.id));
   workbench.on(HostMethods.terminalNew, () => s.terminals.create({ name: 'Terminal' }).show());
+}
+
+/** The folder as a paper, as it is on disk now. */
+export async function readWholePaper(paper: PaperReader): Promise<PaperDto> {
+  await paper.files.revalidate();
+  return paper.read(await projectDocuments(paper.folder, paper.files));
 }
 
 async function listFiles(

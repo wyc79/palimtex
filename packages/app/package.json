@@ -24,6 +24,8 @@
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.3",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
     "@lezer/highlight": "1.2.5",
     "@palimtex/core": "*",
     "@xterm/addon-fit": "0.11.0",

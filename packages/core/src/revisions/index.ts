@@ -1492,7 +1492,38 @@ export function closeAppliedRevision(
 }
 
 /**
+ * Refuse to replace suggestions that are not there, are decided already, or, for an agent, that
+ * somebody else made or reworded: what a person or another agent suggested is not its to take back.
+ */
+function assertMayReplace(
+  state: ProjectedState,
+  actor: EventActor,
+  revisionIds: readonly string[],
+): void {
+  for (const id of revisionIds) {
+    const revision = state.revisions.get(id);
+    if (!revision) {
+      throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${id}`);
+    }
+    if (!isActiveRevision(revision)) {
+      throw new ReviewError(
+        'INVALID_REVISION_STATE',
+        `Cannot supersede revision ${id} in status ${revision.status}`,
+      );
+    }
+    const author = state.batches.get(revision.batchId)?.provenance.author;
+    if (actor.kind === 'agent' && author !== actor.name) {
+      throw new ReviewError(
+        'NOT_YOUR_SUGGESTION',
+        `${id} is ${author ?? 'somebody else'}'s suggestion: an agent may replace only its own.`,
+      );
+    }
+  }
+}
+
+/**
  * Atomically mark one or more active revisions superseded and propose their consolidated replacement.
+ * An agent may do so only with its own suggestions.
  */
 export function supersedeRevisions(
   root: string,
@@ -1500,35 +1531,28 @@ export function supersedeRevisions(
   oldRevisionIds: string[],
   replacementInput: ProposeRevisionsInput,
   reason?: string,
-): { supersededRevisionIds: string[]; batch: RevisionBatch; revisions: Revision[] } {
+): {
+  supersededRevisionIds: string[];
+  batch: RevisionBatch;
+  revisions: Revision[];
+  round: ProposalRound | null;
+} {
   const uniqueOldIds = [...new Set(oldRevisionIds)];
   if (uniqueOldIds.length === 0) {
     throw new ReviewError('REVISION_NOT_FOUND', 'At least one revisionId is required to supersede');
   }
 
-  let out:
-    { supersededRevisionIds: string[]; batch: RevisionBatch; revisions: Revision[] } | undefined;
+  let out: ReturnType<typeof supersedeRevisions> | undefined;
 
   transact(root, actor, (state) => {
-    for (const oldId of uniqueOldIds) {
-      const oldRev = state.revisions.get(oldId);
-      if (!oldRev) {
-        throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${oldId}`);
-      }
-      if (!isActiveRevision(oldRev)) {
-        throw new ReviewError(
-          'INVALID_REVISION_STATE',
-          `Cannot supersede revision ${oldId} in status ${oldRev.status}`,
-        );
-      }
-    }
-
+    assertMayReplace(state, actor, uniqueOldIds);
     const at = new Date().toISOString();
     const built = buildProposedDrafts(root, actor, state, replacementInput, at);
     out = {
       supersededRevisionIds: uniqueOldIds,
       batch: built.batch,
       revisions: built.revisions,
+      round: proposalRound(state, replacementInput.roundId),
     };
 
     const supersededDrafts: EventDraft[] = uniqueOldIds.map((oldId) => ({
@@ -1866,15 +1890,17 @@ export interface ProposalPreview {
 /**
  * Dry run of a proposal: every check `proposeRevisions` makes (comments, round, dependencies,
  * ops against the files, notes agents may not add), then what it would record with its round,
- * its overlaps with suggestions already pending and the invisible characters it adds. Writes
- * nothing and allocates no ID.
+ * its overlaps with suggestions already pending (but for those it would replace, `replaces`) and
+ * the invisible characters it adds. Writes nothing and allocates no ID.
  */
 export function validateProposalInputs(
   root: string,
   actor: EventActor,
   input: ProposeRevisionsInput,
+  replaces: readonly string[] = [],
 ): ProposalPreview {
   const state = readCurrentState(root);
+  assertMayReplace(state, actor, replaces);
   const built = buildProposedDrafts(root, actor, state, input, new Date().toISOString());
   const draftIds = new Map(built.revisions.map((rev, i) => [rev.revisionId, `draft-${i + 1}`]));
   const texts = new Map<string, string | undefined>();
@@ -1903,9 +1929,10 @@ export function validateProposalInputs(
     round: proposalRound(state, input.roundId),
     author: actor.name,
     revisions,
-    conflicts: detectRevisionConflicts([...state.revisions.values(), ...revisions]).filter(
-      (conflict) => conflict.revisionIds.some((id) => drafts.has(id)),
-    ),
+    conflicts: detectRevisionConflicts([
+      ...[...state.revisions.values()].filter((rev) => !replaces.includes(rev.revisionId)),
+      ...revisions,
+    ]).filter((conflict) => conflict.revisionIds.some((id) => drafts.has(id))),
     warnings: findAddedInvisibleCharacters(revisions, textOf),
   };
 }

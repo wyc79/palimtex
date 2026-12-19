@@ -186,6 +186,11 @@ export function buildApplicationMenu(
           click: run('workbench.action.toggleAuxiliaryBar'),
         },
         {
+          label: 'Agent',
+          ...shown('CmdOrCtrl+L'),
+          click: run('palimtex.app.toggleAgent'),
+        },
+        {
           label: 'Terminal',
           ...shown('CmdOrCtrl+J'),
           click: run('workbench.action.terminal.toggleTerminal'),

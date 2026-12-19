@@ -13,6 +13,7 @@ import {
   type HostReadyParams,
 } from '../shared/protocol.js';
 import { RpcEndpoint, type RpcMessage, type RpcTransport } from '../shared/rpc.js';
+import { setUpAgent } from './agent.js';
 import {
   createExtensionContext,
   disposeExtension,
@@ -52,6 +53,8 @@ async function start(init: HostInitParams, port: Electron.MessagePortMain): Prom
   const folder = init.folders[0]?.path;
   provideVscodeModule(api);
   registerWorkbenchHandlers(workbench, services);
+  const agent = setUpAgent(init, workbench, main, services);
+  process.on('exit', () => agent?.dispose());
 
   // Activate once the workbench is listening, so the first messages reach it.
   let activation: Promise<void> | undefined;

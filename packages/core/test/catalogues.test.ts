@@ -28,6 +28,7 @@ const CATALOGUES = [
   'packages/webview-pdf',
   'packages/app',
   'packages/app/src',
+  'packages/app/src/agent',
   'packages/app/src/host/vscode',
   'packages/app/src/workbench',
   'scripts/webview-scenarios',

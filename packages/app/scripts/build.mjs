@@ -1,6 +1,7 @@
 /**
  * Build the desktop app into packages/app/dist:
  *   main.cjs, preload.cjs, host.cjs   the main process, the page's preload, the extension host
+ *   agent/                            the built-in agent's engine (Pi), loaded when first used
  *   workbench/                        the window's page (index.html, workbench.js, CSS)
  *   webview/                          what every webview page gets first (bootstrap.js, theme.css)
  * The extension itself is not rebuilt here: the app loads packages/extension/dist as built by
@@ -51,6 +52,19 @@ const browser = {
   logLevel: 'warning',
 };
 
+/** ESM whose CommonJS dependencies still call `require`. */
+const esm = {
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  sourcemap: 'linked',
+  banner: {
+    js: "import { createRequire as __palimtexRequire } from 'node:module'; const require = __palimtexRequire(import.meta.url);",
+  },
+  logLevel: 'warning',
+};
+
 const builds = [
   {
     ...node,
@@ -78,17 +92,20 @@ const builds = [
   {
     // The palimtex CLI, for agents in the app's terminals (the packaged app puts it on their
     // PATH and runs it with its own Node). ESM, so the CLI still knows when it is the entry.
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    target: 'node22',
-    sourcemap: 'linked',
-    banner: {
-      js: "import { createRequire as __palimtexRequire } from 'node:module'; const require = __palimtexRequire(import.meta.url);",
-    },
-    logLevel: 'warning',
+    ...esm,
     entryPoints: [path.join(APP_DIR, '..', 'cli', 'src', 'index.ts')],
     outfile: path.join(DIST, 'cli', 'palimtex.mjs'),
+  },
+  {
+    // Pi and its providers, in parts so that a provider's code is read only when it is used.
+    ...esm,
+    minify: true,
+    sourcemap: false,
+    splitting: true,
+    external: ['electron'],
+    entryPoints: [path.join(SRC, 'agent', 'pi-engine.ts')],
+    outdir: path.join(DIST, 'agent'),
+    outExtension: { '.js': '.mjs' },
   },
   {
     ...browser,

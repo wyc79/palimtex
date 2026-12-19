@@ -270,6 +270,7 @@ rendered_pdfs/                  what the person opens, copies and submits: PDFs 
 palimtex/                       PalimTeX's records; never needed by hand
   config.json                   documents, render folder, retention, the tidy answer
   history/                      every comment, suggestion, decision and build
+  agent/                        what the paper's agents are told: the person's instructions, notes to remember
   snapshots/                    stored text versions (daily, checkpoints, each build's text)
   build/                        every recorded PDF and its SyncTeX by day (archive/<day>/<build>/), pointers, working files, older files set aside (legacy/)
   staging/                      figures and agent work not yet accepted
