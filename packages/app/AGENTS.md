@@ -30,7 +30,8 @@ Review logic belongs to packages/core and the review UI to packages/extension an
 - `test/agent.test.ts`: the built-in agent (KF-D60): whole rounds through Pi, the real CLI and a scripted model: requests, Stop, replacing its own suggestion, conversations over restarts, sub-agents on another model, instructions and memory, signing in, what each tool refuses, a paper never reviewed, paths taken out
 - `test/secrets.test.ts`: the keys kept: encrypted or not at all, one window changing one at a time, read by Pi through the host
 - `test/markdown.test.ts`: an agent's words read as safe parts (ids to open, tables, no HTML; no words lost, as a property)
-- `test/agent-bundle.test.ts`: the engine bundled as the app ships it (KF-D62): every way of signing in taken to its provider, in a process of its own (`test/support/built-engine.mjs`, a stand-in network)
+- `test/command-code.test.ts`: Command Code (KF-D63): its list of models, kept for a start without a network, where each is asked, the conversation's id, refusals
+- `test/agent-bundle.test.ts`: the engine bundled as the app ships it (KF-D62, KF-D63): every way of signing in taken to its provider, the model it starts on, the name it asks under, in a process of its own (`test/support/built-engine.mjs`, a stand-in network)
 - `test/support/scripted-pi.ts`: Pi with two scripted models and no network (`scriptedPi`, what each request asked and offered)
 - `test/support/app-host.ts`: the host without Electron (`setUpHost` with a fake workbench and main process that record what they are told and press a dialog's first button; `waitForNote`); `vi.mock('vscode')` hands the extension its `api`
 

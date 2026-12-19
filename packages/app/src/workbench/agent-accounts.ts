@@ -36,6 +36,8 @@ export class AccountsPage {
   });
   private problem: { way: string; text: string } | undefined;
   private busy = false;
+  /** The less usual providers are shown too. */
+  private more = false;
   private drawnFor = '';
 
   constructor(private readonly deps: AccountsPageDeps) {}
@@ -62,11 +64,12 @@ export class AccountsPage {
       this.busy,
       this.problem,
       this.typing?.way,
+      this.more,
     ]);
     if (!force && signature === this.drawnFor) return; // a key being typed keeps its cursor
     this.drawnFor = signature;
-    const plans = signInWays.filter((way) => way.method === 'account');
-    const keys = signInWays.filter((way) => way.method === 'key');
+    const plans = signInWays.filter((way) => way.plan);
+    const perUse = signInWays.filter((way) => !way.plan && (this.more || !way.more));
     this.element.replaceChildren(
       h(
         'div',
@@ -90,7 +93,17 @@ export class AccountsPage {
       ...(signIn ? [this.underWay(signIn)] : []),
       ...(accounts.length > 0 ? [this.inUse(state), this.signedIn(accounts)] : []),
       this.ways(accounts.length > 0 ? 'Add a plan' : 'With a plan', plans),
-      this.ways(accounts.length > 0 ? 'Add a key, paid per use' : 'With a key, paid per use', keys),
+      this.ways(
+        accounts.length > 0 ? 'Add a provider paid per use' : 'Paid per use',
+        perUse,
+        this.more
+          ? null
+          : h(
+              'button',
+              { class: 'button quiet small agent-more', onclick: () => this.showMore() },
+              'More providers',
+            ),
+      ),
       h(
         'section',
         { class: 'agent-section' },
@@ -176,7 +189,11 @@ export class AccountsPage {
     );
   }
 
-  private ways(title: string, ways: readonly AgentSignInWay[]): HTMLElement {
+  private ways(
+    title: string,
+    ways: readonly AgentSignInWay[],
+    after: HTMLElement | null = null,
+  ): HTMLElement {
     return h(
       'section',
       { class: 'agent-section' },
@@ -216,7 +233,13 @@ export class AccountsPage {
           problem ? h('p', { class: 'agent-problem' }, problem) : null,
         );
       }),
+      after,
     );
+  }
+
+  private showMore(): void {
+    this.more = true;
+    this.draw();
   }
 
   private keyForm(way: AgentSignInWay, field: HTMLInputElement): HTMLElement {

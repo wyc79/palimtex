@@ -23,6 +23,7 @@ import {
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import type { AgentAccountDto, AgentModelDto, AgentSignInWay } from '../shared/agent.js';
+import { COMMAND_CODE, commandCodeProvider, keptModels, readModels } from './command-code.js';
 import type {
   AgentEngine,
   AgentTool,
@@ -41,7 +42,7 @@ registerLazyOAuthFlows();
  * The ways offered: accounts whose sign-in any app may use under its own name (ChatGPT registers
  * the app that asks, OpenRouter makes it a key), and keys. Pi also knows sign-ins registered to
  * it or to other apps (Google AI Ultra is approved for Pi only, GitHub Copilot's goes out as VS
- * Code); those are not PalimTeX's to use.
+ * Code), and keys of coding plans made for the tools they name; those are not PalimTeX's to use.
  */
 export const SIGN_IN_WAYS: readonly AgentSignInWay[] = [
   {
@@ -50,6 +51,25 @@ export const SIGN_IN_WAYS: readonly AgentSignInWay[] = [
     name: 'ChatGPT',
     hint: 'A Go, Plus, Pro or Business plan',
     method: 'account',
+    plan: true,
+  },
+  {
+    id: 'opencode-go',
+    provider: 'opencode-go',
+    name: 'OpenCode Go',
+    hint: 'A Go or Go Plus plan, with its key',
+    method: 'key',
+    keyPage: 'https://opencode.ai/console',
+    plan: true,
+  },
+  {
+    id: 'command-code',
+    provider: COMMAND_CODE,
+    name: 'Command Code',
+    hint: 'A GOAT, Pro or Max plan, with its key',
+    method: 'key',
+    keyPage: 'https://commandcode.ai/settings/keys',
+    plan: true,
   },
   {
     id: 'openrouter',
@@ -94,9 +114,76 @@ export const SIGN_IN_WAYS: readonly AgentSignInWay[] = [
     method: 'key',
     keyPage: 'https://console.mistral.ai/api-keys',
   },
+  {
+    id: 'xai-key',
+    provider: 'xai',
+    name: 'xAI API key',
+    hint: 'Grok',
+    method: 'key',
+    keyPage: 'https://console.x.ai',
+    more: true,
+  },
+  {
+    id: 'moonshotai-key',
+    provider: 'moonshotai',
+    name: 'Moonshot AI API key',
+    hint: 'Kimi',
+    method: 'key',
+    keyPage: 'https://platform.kimi.ai/console/api-keys',
+    more: true,
+  },
+  {
+    id: 'minimax-key',
+    provider: 'minimax',
+    name: 'MiniMax API key',
+    method: 'key',
+    keyPage: 'https://platform.minimax.io/console/keys',
+    more: true,
+  },
+  {
+    id: 'opencode-zen',
+    provider: 'opencode',
+    name: 'OpenCode Zen',
+    hint: 'Many models, one balance',
+    method: 'key',
+    keyPage: 'https://opencode.ai/console',
+    more: true,
+  },
+  {
+    id: 'groq-key',
+    provider: 'groq',
+    name: 'Groq API key',
+    method: 'key',
+    keyPage: 'https://console.groq.com/keys',
+    more: true,
+  },
+  {
+    id: 'together-key',
+    provider: 'together',
+    name: 'Together API key',
+    method: 'key',
+    keyPage: 'https://api.together.ai/settings/api-keys',
+    more: true,
+  },
+  {
+    id: 'fireworks-key',
+    provider: 'fireworks',
+    name: 'Fireworks API key',
+    method: 'key',
+    keyPage: 'https://app.fireworks.ai/settings/users/api-keys',
+    more: true,
+  },
+  {
+    id: 'huggingface-key',
+    provider: 'huggingface',
+    name: 'Hugging Face token',
+    method: 'key',
+    keyPage: 'https://huggingface.co/settings/tokens',
+    more: true,
+  },
 ];
 
-/** Pi's own choice for each provider offered. */
+/** Pi's own choice for each provider offered; Command Code's is the same as OpenCode's. */
 const DEFAULT_MODELS: Record<string, string> = {
   openai: 'gpt-6.2-sol',
   anthropic: 'claude-opus-5-5',
@@ -104,6 +191,16 @@ const DEFAULT_MODELS: Record<string, string> = {
   openrouter: 'moonshotai/kimi-k2.7-code',
   deepseek: 'deepseek-v4-pro',
   mistral: 'mistral-medium-latest',
+  'opencode-go': 'kimi-k3.1-pro',
+  [COMMAND_CODE]: 'moonshotai/Kimi-K3.1-Pro',
+  opencode: 'kimi-k3.1-pro',
+  xai: 'grok-4.7',
+  moonshotai: 'kimi-k2.7-code',
+  minimax: 'MiniMax-M3',
+  groq: 'openai/gpt-oss-120b',
+  together: 'moonshotai/Kimi-K3',
+  fireworks: 'accounts/fireworks/models/kimi-k3',
+  huggingface: 'moonshotai/Kimi-K2.7-Code',
 };
 
 /** What Pi is told its folder is: the real one can hold the person's name or address. */
@@ -116,6 +213,8 @@ export interface PiEngineOptions {
   modelsFile: string;
   /** Signed-in accounts and keys, encrypted by the main process. */
   credentials: CredentialStore;
+  /** PalimTeX's version: every provider is told who asks. */
+  appVersion: string;
   /** This installation, for sign-ins that name it. */
   deviceId(): string;
   /** Tests: give the runtime a scripted model. */
@@ -130,9 +229,27 @@ export async function createPiEngine(options: PiEngineOptions): Promise<AgentEng
     // Pi's own list of models, as of its version: nothing is fetched at start.
     allowModelNetwork: false,
   });
+  const userAgent = userAgentOf(options);
+  // Pi would name itself to the providers, which ask for the app's own name (OpenCode does).
+  const ask = runtime.streamSimple.bind(runtime);
+  runtime.streamSimple = (model, context, request) =>
+    ask(model, context, {
+      ...request,
+      identity: { userAgent: { custom: userAgent }, attribution: null },
+    });
+  const list = commandCodeList(options);
+  const signedIn = await runtime.listCredentials();
+  const models = signedIn.some((credential) => credential.providerId === COMMAND_CODE)
+    ? await readModels(list, userAgent).catch(() => keptModels(list))
+    : [];
+  runtime.registerNativeProvider(commandCodeProvider(models));
   options.prepare?.(runtime);
   return new PiEngine(runtime, options);
 }
+
+const userAgentOf = (options: PiEngineOptions) => `PalimTeX/${options.appVersion}`;
+const commandCodeList = (options: PiEngineOptions) =>
+  path.join(options.dataDir, 'command-code-models.json');
 
 class PiEngine implements AgentEngine {
   readonly signInWays = SIGN_IN_WAYS;
@@ -166,6 +283,7 @@ class PiEngine implements AgentEngine {
   /** Providers the person added in models.json (and the tests' scripted one). */
   private ownProviders(): string[] {
     const own = new Set(this.runtime.getRegisteredProviderIds());
+    own.delete(COMMAND_CODE); // registered by us, for whoever adds a key
     try {
       const file = JSON.parse(fs.readFileSync(this.options.modelsFile, 'utf8')) as {
         providers?: Record<string, { models?: unknown }>;
@@ -206,6 +324,16 @@ class PiEngine implements AgentEngine {
   }
 
   async signInWithKey(way: AgentSignInWay, key: string): Promise<void> {
+    if (way.provider === COMMAND_CODE) {
+      const models = await readModels(
+        commandCodeList(this.options),
+        userAgentOf(this.options),
+      ).catch((error: unknown) => {
+        const why = error instanceof Error ? error.message : String(error);
+        throw new Error(`The models of ${way.name} could not be read: ${why}`);
+      });
+      this.runtime.registerNativeProvider(commandCodeProvider(models));
+    }
     await this.runtime.login(way.provider, 'api_key', {
       prompt: () => Promise.resolve(key.trim()),
       notify: () => undefined,
@@ -402,7 +530,7 @@ class PiSession implements EngineSession {
 /** A provider's error as a sentence: its own message, without the JSON or code around it. */
 export function failure(message: string): EngineOutcome {
   const status = /\b(4\d\d|5\d\d)\b/.exec(message)?.[1];
-  let problem = message;
+  let problem = /\b[45]\d\d "(.+)"$/s.exec(message)?.[1] ?? message;
   const json = message.indexOf('{');
   if (json >= 0) {
     try {
@@ -420,7 +548,7 @@ export function failure(message: string): EngineOutcome {
   const signInAgain =
     status === '401' ||
     status === '403' ||
-    /no api key|not authenticated|invalid[ _]?(x-)?api[ _-]?key|invalid_grant|unauthorized/i.test(
+    /no api key|not authenticated|incorrect api key|invalid[ _]?(x-)?api[ _-]?key|invalid_grant|unauthorized/i.test(
       message,
     );
   return { outcome: 'failed', problem: problem.trim(), ...(signInAgain ? { signInAgain } : {}) };

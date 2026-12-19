@@ -117,6 +117,7 @@ async function loadPi(init: HostInitParams, main: RpcEndpoint): Promise<AgentEng
     dataDir: path.join(init.workspaceStoragePath, 'agent'),
     modelsFile: path.join(init.userDataPath, 'agent', 'models.json'),
     credentials: new MainCredentials(main),
+    appVersion: init.appVersion,
     deviceId: () => installationId(path.join(init.userDataPath, 'agent', 'device-id')),
   });
 }

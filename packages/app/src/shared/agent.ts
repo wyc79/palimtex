@@ -57,6 +57,10 @@ export interface AgentSignInWay {
   method: 'account' | 'key';
   /** Where a key is made. */
   keyPage?: string;
+  /** Comes with a monthly plan; the others are paid per use. */
+  plan?: boolean;
+  /** Less usual: shown on asking for more. */
+  more?: boolean;
 }
 
 export interface AgentAccountDto {

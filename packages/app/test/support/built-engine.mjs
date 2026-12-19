@@ -12,7 +12,7 @@ import zlib from 'node:zlib';
 import * as esbuild from 'esbuild';
 import { agentBundle } from '../../scripts/agent-bundle.mjs';
 
-const { AbortController, Response } = globalThis;
+const { AbortController, Headers, Response } = globalThis;
 const folder = process.argv[2];
 // The app's own Node has zstd; an older one running the tests may not (see scripted-pi.ts).
 zlib.createZstdDecompress ??= () => {
@@ -21,8 +21,16 @@ zlib.createZstdDecompress ??= () => {
 // ChatGPT's sign-in listens on a fixed port: not on the address a person's own sign-in uses.
 process.env.PI_OAUTH_CALLBACK_HOST = '::1';
 
-/** The provider each question went to. */
+const COMMAND_CODE_MODEL = {
+  id: 'moonshotai/Kimi-K3.1-Pro',
+  name: 'Kimi K3.1 Pro',
+  context_length: 1_000_000,
+  supported_endpoints: ['/chat/completions'],
+};
+
+/** The provider each question went to, and how the last one was sent. */
 let asked = [];
+let sent;
 globalThis.fetch = async (input, init) => {
   const url = new URL(typeof input === 'string' ? input : (input.url ?? input.href));
   const json = (status, body) =>
@@ -40,7 +48,15 @@ globalThis.fetch = async (input, init) => {
     });
   }
   if (url.href === 'https://openrouter.ai/api/v1/auth/keys') return json(200, { key: 'invented' });
+  if (url.href === 'https://api.commandcode.ai/provider/v1/models')
+    return json(200, { data: [COMMAND_CODE_MODEL] });
   asked.push(`${init?.method ?? input.method ?? 'GET'} ${url.host}`);
+  const headers = new Headers(init?.headers ?? input.headers);
+  sent = {
+    path: url.pathname,
+    agent: headers.get('user-agent'),
+    session: ['x-opencode-session', 'commandcode-session-id'].filter((name) => headers.get(name)),
+  };
   return json(401, { error: { message: 'Invented refusal' } });
 };
 
@@ -85,24 +101,26 @@ const results = {};
 const ways = (await newEngine('ways')).signInWays;
 for (const way of ways) {
   asked = [];
+  sent = undefined;
   try {
     const engine = await newEngine(way.id);
     if (way.method === 'key') await engine.signInWithKey(way, 'sk-invented');
     else await engine.signIn(way, browser());
+    const model = engine.defaultModel(await engine.models());
     const session = await engine.open({
-      model: engine.defaultModel(await engine.models()),
+      model,
       tools: [],
       instructions: () => ({ base: 'You help with a paper.', added: '' }),
       keep: false,
     });
     const { outcome, problem } = await session.run('Hello', () => undefined);
     session.close();
-    results[way.id] = { asked: [...new Set(asked)], outcome, problem };
+    results[way.id] = { asked: [...new Set(asked)], outcome, problem, model, sent };
   } catch (error) {
     results[way.id] = { failed: String(error).split('\n')[0] };
   }
 }
-fs.writeSync(1, JSON.stringify(results));
+fs.writeSync(1, JSON.stringify({ offered: ways, ways: results }));
 process.exit(0);
 
 function newEngine(name) {
@@ -110,6 +128,7 @@ function newEngine(name) {
     dataDir: path.join(folder, name),
     modelsFile: path.join(folder, name, 'models.json'),
     credentials: memoryCredentials(),
+    appVersion: '1.2.3',
     deviceId: () => '00000000-0000-4000-8000-000000000000',
   });
 }

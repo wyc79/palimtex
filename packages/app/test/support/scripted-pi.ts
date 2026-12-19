@@ -43,6 +43,7 @@ export function scriptedPi(options: { dataDir: string; signedIn?: boolean }): Sc
       { id: 'cheap', name: 'Cheap' },
     ],
   });
+  const credentials = new InMemoryCredentialStore();
   const requests: string[] = [];
   const asked: string[] = [];
   return {
@@ -52,7 +53,8 @@ export function scriptedPi(options: { dataDir: string; signedIn?: boolean }): Sc
       createPiEngine({
         dataDir: options.dataDir,
         modelsFile: `${options.dataDir}/models.json`,
-        credentials: new InMemoryCredentialStore(),
+        credentials,
+        appVersion: '0.0.0',
         deviceId: () => '00000000-0000-4000-8000-000000000000',
         prepare(runtime) {
           if (options.signedIn !== false) runtime.registerNativeProvider(provider.provider);

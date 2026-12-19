@@ -1566,6 +1566,12 @@ select {
   max-width: 60%;
 }
 
+/* Its words line up with the names above it. */
+.agent-more {
+  justify-self: start;
+  margin-left: -8px;
+}
+
 .agent-card,
 .agent-page-note {
   display: grid;

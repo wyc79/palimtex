@@ -732,7 +732,10 @@ describe('signing in', () => {
 
   it('offers every way with a model of its own, and none registered to another app', async () => {
     const engine = await pi.engine();
-    for (const way of SIGN_IN_WAYS.filter((one) => one.method === 'key')) {
+    // Command Code's are its own list, read from it: command-code.test.ts.
+    for (const way of SIGN_IN_WAYS.filter(
+      (one) => one.method === 'key' && one.provider !== 'command-code',
+    )) {
       await engine.signInWithKey(way, 'sk-invented');
       const models = (await engine.models()).filter((model) => model.provider === way.provider);
       expect(models.length).toBeGreaterThan(0);
@@ -754,6 +757,21 @@ describe('signing in', () => {
       problem: 'You are out of credits.',
     });
     expect(failure('fetch failed')).toEqual({ outcome: 'failed', problem: 'fetch failed' });
+    // KF-D63 v11: xAI refuses a key with a 400, and Pi quotes what it said.
+    expect(failure('xai API error (400): 400 "Incorrect API key provided. Get one."')).toEqual({
+      outcome: 'failed',
+      problem: 'Incorrect API key provided. Get one.',
+      signInAgain: true,
+    });
+    expect(failure('401 "Invalid username or password."')).toEqual({
+      outcome: 'failed',
+      problem: 'Invalid username or password.',
+      signInAgain: true,
+    });
+    expect(failure('The file "main.tex"')).toEqual({
+      outcome: 'failed',
+      problem: 'The file "main.tex"',
+    });
   });
 
   it('shows a failed answer with a way on, and keeps what waits behind it', async () => {
