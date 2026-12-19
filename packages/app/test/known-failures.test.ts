@@ -27,7 +27,7 @@ import {
   workingLine,
   type AgentStep,
 } from '../src/workbench/agent-chat.js';
-import { startState } from '../src/workbench/layout.js';
+import { fittedWidths, startState } from '../src/workbench/layout.js';
 import { SIDE_TABS, titleButtonClick, titleButtonPressed } from '../src/workbench/side-panel.js';
 import { threadsPlace } from '../src/workbench/threads-view.js';
 import {
@@ -483,5 +483,28 @@ describe('KF-D60 "They all need to have some sort of conversation persistent… 
       auxbarWidth: 320,
     });
     expect(startState({ auxbarWidth: 500 }).auxbarWidth).toBe(500);
+  });
+});
+
+describe('KF-D61 the middle keeps room for its header (the note’s “Open in…” lay over Send to Agent)', () => {
+  const both = { sidebar: true, auxbar: true };
+  const widths = (total: number, sidebarWidth: number, auxbarWidth: number, visible = both) => {
+    const { sidebar, auxbar } = fittedWidths(total, { sidebarWidth, auxbarWidth, visible });
+    return [sidebar, total - sidebar - auxbar, auxbar];
+  };
+
+  it('v7: a window with room keeps the widths a person chose', () => {
+    expect(widths(1400, 240, 384)).toEqual([240, 776, 384]);
+  });
+
+  it('v8: in a narrower one the right panel gives way first, then the left, never the middle', () => {
+    expect(widths(1040, 240, 384)).toEqual([240, 440, 360]);
+    expect(widths(980, 240, 384)).toEqual([220, 440, 320]);
+    expect(widths(960, 400, 700)).toEqual([200, 440, 320]);
+  });
+
+  it('v9: a hidden side takes no room', () => {
+    expect(widths(960, 240, 384, { sidebar: false, auxbar: true })).toEqual([0, 576, 384]);
+    expect(widths(960, 240, 384, { sidebar: true, auxbar: false })).toEqual([240, 720, 0]);
   });
 });

@@ -3,6 +3,7 @@
  * and the RPC endpoint to this window's extension host, over the MessagePort the main process
  * hands over.
  */
+import type { InstalledApp } from '../shared/open-with.js';
 import {
   IpcChannels,
   type AppInfo,
@@ -48,6 +49,11 @@ export const native = {
   /** A small picture of an image of the paper (a path in its folder), as a data URL. */
   thumbnail: (relPath: string) =>
     window.palimtex.invoke(IpcChannels.thumbnail, relPath) as Promise<string | undefined>,
+  /** The apps that open a Markdown file of the paper, the one used last first. */
+  noteApps: (relPath: string) =>
+    window.palimtex.invoke(IpcChannels.noteApps, relPath) as Promise<InstalledApp[]>,
+  openNote: (relPath: string, app: string) =>
+    window.palimtex.invoke(IpcChannels.openNote, relPath, app) as Promise<string | undefined>,
   setDocumentEdited: (edited: boolean) =>
     window.palimtex.invoke(IpcChannels.setDocumentEdited, edited) as Promise<void>,
   messageBox: (params: MessageBoxParams) =>

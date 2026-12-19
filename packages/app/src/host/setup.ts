@@ -14,6 +14,7 @@ import {
   type AsyncProjectFileReader,
 } from '@palimtex/core';
 import { readContributions, type Contributions } from '../shared/contributions.js';
+import { isMarkdown } from '../shared/open-with.js';
 import {
   HostMethods,
   WorkbenchMethods,
@@ -281,15 +282,16 @@ async function findFiles(root: string, limit = 20_000): Promise<string[]> {
 /**
  * What a window offers to open (KF D54): the folder's LaTeX documents as core finds them (main
  * and supplements first, then other documents; backups, submission copies and standalone
- * figures left out), and its other .tex files, outside PalimTeX's own folders. The files are
- * read without blocking the host.
+ * figures left out), and its other .tex files and Markdown notes, outside PalimTeX's own folders.
+ * The files are read without blocking the host.
  */
 export async function projectDocuments(
   root: string,
   files: AsyncProjectFileReader = folderReader(root),
 ): Promise<ProjectDocumentsDto> {
   const rank = { main: 0, supplement: 1, other: 2 } as const;
-  const tex = (await findFiles(root)).filter((file) => file.endsWith('.tex'));
+  const all = await findFiles(root);
+  const tex = all.filter((file) => file.endsWith('.tex'));
   await files.prefetch(tex.map((file) => path.join(root, file)));
   const candidates = await files.runText((readText) => scanRootCandidates(root, readText));
   const documents = candidates
@@ -306,15 +308,28 @@ export async function projectDocuments(
         a.path.localeCompare(b.path),
     );
   const isDocument = new Set(documents.map((d) => d.path));
-  const texFiles = tex
-    .map((file) => file.split(path.sep).join('/'))
+  const ownFiles = (files: string[]) =>
+    files
+      .map((file) => file.split(path.sep).join('/'))
+      .filter((file) => {
+        const dirs = file.split('/').slice(0, -1);
+        return !dirs.some((dir) => PROJECT_SKIP_DIRS.has(dir)) && !isBackupLikeDir(dirs.join('/'));
+      });
+  const texFiles = ownFiles(tex)
     .filter((file) => !isDocument.has(file))
-    .filter((file) => {
-      const dirs = file.split('/').slice(0, -1);
-      return !dirs.some((dir) => PROJECT_SKIP_DIRS.has(dir)) && !isBackupLikeDir(dirs.join('/'));
-    })
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  return { documents, texFiles };
+  const notes = await latestFirst(root, ownFiles(all.filter(isMarkdown)));
+  return { documents, texFiles, notes };
+}
+
+async function latestFirst(root: string, files: string[]): Promise<string[]> {
+  const dated = await Promise.all(
+    files.map(async (file) => {
+      const stat = await fs.promises.stat(path.join(root, file)).catch(() => undefined);
+      return { file, at: stat?.mtimeMs ?? 0 };
+    }),
+  );
+  return dated.sort((a, b) => b.at - a.at || a.file.localeCompare(b.file)).map(({ file }) => file);
 }
 
 /** Tell the workbench which folders changed (the paper is read again). */

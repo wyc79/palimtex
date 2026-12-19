@@ -10,6 +10,8 @@ export interface AppState {
   openFolders: string[];
   /** Where the last new paper was put. */
   newPapersIn?: string;
+  /** The app a Markdown file was opened in last. */
+  noteApp?: string;
 }
 
 const MAX_RECENT = 12;
@@ -39,6 +41,7 @@ export class AppStateStore {
         bounds: parsed.bounds,
         openFolders: Array.isArray(parsed.openFolders) ? parsed.openFolders : [],
         ...(typeof parsed.newPapersIn === 'string' ? { newPapersIn: parsed.newPapersIn } : {}),
+        ...(typeof parsed.noteApp === 'string' ? { noteApp: parsed.noteApp } : {}),
       };
     } catch {
       this.state = { recent: [], openFolders: [] };
@@ -94,6 +97,17 @@ export class AppStateStore {
 
   setNewPapersIn(folder: string): void {
     this.state.newPapersIn = folder;
+    this.save();
+  }
+
+  /** The app a Markdown file was opened in last, while it is there. */
+  get noteApp(): string | undefined {
+    const app = this.state.noteApp;
+    return app && fs.existsSync(app) ? app : undefined;
+  }
+
+  setNoteApp(app: string): void {
+    this.state.noteApp = app;
     this.save();
   }
 

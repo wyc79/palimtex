@@ -393,11 +393,36 @@ select {
 }
 
 .view-label {
+  flex: 0 1 auto;
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
   color: var(--text-3);
+}
+
+.open-with {
+  flex: none;
+  display: flex;
+  gap: 1px;
+  max-width: calc(100% - 44px); /* the view's × before it */
+}
+
+.open-with .button:first-child {
+  flex: 0 1 auto;
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.open-with .button:first-child:not(:has(+ .button.hidden)) {
+  border-radius: 8px 0 0 8px;
+}
+
+.open-with .button + .button {
+  padding: 0 6px;
+  border-radius: 0 8px 8px 0;
 }
 
 .view-name {
@@ -408,6 +433,13 @@ select {
 
 @container center (max-width: 620px) {
   .view-label:not(:has(.icon-button:not(.hidden))) .view-name {
+    display: none;
+  }
+}
+
+/* No room for both: the note's own ×, or the left side, goes back to the paper. */
+@container center (max-width: 700px) {
+  .center-title:has(.open-with:not(.hidden)) .view-switch {
     display: none;
   }
 }

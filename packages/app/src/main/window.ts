@@ -75,7 +75,8 @@ export class ProjectWindow {
       height: bounds?.height ?? 900,
       x: bounds?.x !== undefined ? bounds.x + offset : undefined,
       y: bounds?.y !== undefined ? bounds.y + offset : undefined,
-      minWidth: 880,
+      // The narrowest sides and middle (workbench/layout.ts).
+      minWidth: 960,
       minHeight: 520,
       show: false,
       title: folder ? path.basename(folder) : 'PalimTeX',

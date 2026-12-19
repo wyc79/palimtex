@@ -4,6 +4,7 @@
  * these jobs.
  */
 import * as path from 'node:path';
+import type { InstalledApp } from '../shared/open-with.js';
 import { posixPlatform } from './posix.js';
 import { win32Platform } from './win32.js';
 
@@ -27,6 +28,11 @@ export interface PlatformServices {
     titleBarOverlay?: { color: string; symbolColor: string; height: number };
     trafficLightPosition?: { x: number; y: number };
   };
+  /** The apps here that open a file, the system's own choice first; none where it cannot say. */
+  appsFor(file: string): Promise<InstalledApp[]>;
+  openIn(file: string, app: string): Promise<void>;
+  /** The system's own "Open with" question, where it has one. */
+  askWhichApp?(file: string): Promise<void>;
 }
 
 export function platformFor(id: NodeJS.Platform): PlatformServices {

@@ -18,6 +18,8 @@ const INVOKE = new Set<string>([
   IpcChannels.createPaper,
   IpcChannels.setPaperTitle,
   IpcChannels.thumbnail,
+  IpcChannels.noteApps,
+  IpcChannels.openNote,
   IpcChannels.appInfo,
   IpcChannels.setDocumentEdited,
   IpcChannels.messageBox,

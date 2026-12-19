@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { macAppsFor, openInMacApp, startWith } from './apps.js';
 import type { PlatformServices } from './index.js';
 
 const START = '__PALIMTEX_ENV_START__';
@@ -107,6 +108,8 @@ export function posixPlatform(id: NodeJS.Platform): PlatformServices {
         ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 19 } }
         : { titleBarStyle: 'default' };
     },
+    appsFor: (file) => (id === 'darwin' ? macAppsFor(file) : Promise.resolve([])),
+    openIn: (file, app) => (id === 'darwin' ? openInMacApp(file, app) : startWith(file, app)),
   };
 }
 

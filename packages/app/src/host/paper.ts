@@ -75,7 +75,7 @@ export class PaperReader {
       }
       documents.push(await this.document(document, absRoot, projectRoot, state));
     }
-    return { documents, texFiles: found.texFiles, setUp };
+    return { documents, texFiles: found.texFiles, notes: found.notes, setUp };
   }
 
   /** A document's PalimTeX project: the nearest folder set up for it inside the one opened. */

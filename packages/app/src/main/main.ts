@@ -28,6 +28,7 @@ import {
 import { AppStateStore } from './app-state.js';
 import { buildApplicationMenu } from './menu.js';
 import { createPaper, historyModeSetting } from './new-paper.js';
+import { OpenWith } from './open-with.js';
 import {
   WebviewContentRegistry,
   handleSchemes,
@@ -63,6 +64,7 @@ const secrets = new SecretStore(
 );
 const contents = new WebviewContentRegistry();
 let store: AppStateStore;
+let openWith: OpenWith;
 let shellEnv: NodeJS.ProcessEnv = process.env;
 let contributions: Contributions | undefined;
 
@@ -224,6 +226,20 @@ async function thumbnail(
   }
 }
 
+/** An app that is not among those listed for a file. */
+async function chooseApp(from: ProjectWindow | undefined): Promise<string | undefined> {
+  if (!from) return undefined;
+  const result = await dialog.showOpenDialog(from.window, {
+    properties: ['openFile'],
+    ...(process.platform === 'darwin'
+      ? { defaultPath: '/Applications', filters: [{ name: 'Apps', extensions: ['app'] }] }
+      : {}),
+    buttonLabel: 'Open',
+    message: 'Choose an app to open the note in',
+  });
+  return result.canceled ? undefined : result.filePaths[0];
+}
+
 /** Open a paper: its own window, instead of Papers when it was chosen there. */
 function openFolderFrom(from: ProjectWindow | undefined, folder: string, newPaper = false): void {
   const opened = openWindow(folder, newPaper);
@@ -330,6 +346,18 @@ function registerIpc(): void {
   ipcMain.handle(IpcChannels.thumbnail, (event, relPath: string) =>
     thumbnail(sender(event), relPath),
   );
+  ipcMain.handle(IpcChannels.noteApps, (event, relPath: string) =>
+    openWith.appsFor(sender(event)?.folder, String(relPath)),
+  );
+  ipcMain.handle(IpcChannels.openNote, async (event, relPath: string, appId: string) => {
+    const win = sender(event);
+    try {
+      await openWith.open(win?.folder, String(relPath), String(appId), () => chooseApp(win));
+      return undefined;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  });
   ipcMain.handle(IpcChannels.setDocumentEdited, (event, edited: boolean) =>
     sender(event)?.window.setDocumentEdited(edited),
   );
@@ -382,6 +410,7 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(async () => {
     store = new AppStateStore(path.join(app.getPath('userData'), 'app-state.json'));
     const platform = currentPlatform();
+    openWith = new OpenWith({ platform, store, log });
     const resolved = await platform.resolveShellEnv(process.env);
     // The packaged app's `palimtex` (Resources/bin) first, so it is there for agents in its
     // terminals; a login shell's profile may still put the person's own palimtex before it.

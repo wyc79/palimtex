@@ -1,9 +1,9 @@
 /**
  * The left side: the paper, not its folder. Its title (a menu of other papers), Go to File, its
  * documents when it has several, then the document's contents with a change bar beside each
- * section that has suggestions and the number of comments, its figures, its references and the
- * versions it can be compared with. The host reads all of it (`paper.read`); a click shows the
- * place in the view the person is in.
+ * section that has suggestions and the number of comments, its figures, its references, the
+ * versions it can be compared with, and the folder's Markdown notes. The host reads all of it
+ * (`paper.read`); a click shows the place in the view the person is in.
  */
 import { URI } from 'vscode-uri';
 import type { PaperView } from '../shared/paper-views.js';
@@ -46,6 +46,7 @@ const FOLDED_KEY = 'palimtex.foldedSections';
 /** Rows shown before "Show all" in the sections that can be long. */
 const FIGURES_LISTED = 6;
 const VERSIONS_LISTED = 4;
+const NOTES_LISTED = 5;
 
 export class PaperPanel {
   readonly element: HTMLDivElement;
@@ -169,6 +170,7 @@ export class PaperPanel {
             ...(paper.setUp ? [this.versions(document)] : []),
           ]
         : [this.texFiles(paper.texFiles)]),
+      ...(paper.notes.length > 0 ? [this.notes(paper.notes)] : []),
     );
     this.sections.scrollTop = scroll;
     this.markActive();
@@ -357,6 +359,24 @@ export class PaperPanel {
         }),
       ),
     );
+  }
+
+  /** Markdown files: edited as they are, in the middle or in an app of the person's choice. */
+  private notes(files: string[]): HTMLElement {
+    const all = this.unfoldedLists.has('notes') || files.length <= NOTES_LISTED + 1;
+    const listed = all ? files : files.slice(0, NOTES_LISTED);
+    return this.section('notes', 'Notes', [
+      ...listed.map((file) =>
+        this.row({
+          label: baseName(file),
+          title: file,
+          file,
+          onclick: () => this.deps.openFile(file),
+          ...this.revealMenu(file),
+        }),
+      ),
+      all ? null : this.more('notes', `${files.length - listed.length} more`),
+    ]);
   }
 
   private versions(document: PaperDocumentDto): HTMLElement {

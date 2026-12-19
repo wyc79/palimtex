@@ -5,6 +5,7 @@
  */
 import { commandLabel, menuGroups, type Contributions } from '../shared/contributions.js';
 import { chordLabel, normalizeChord, type KeyPress } from '../shared/keybindings.js';
+import { isMarkdown } from '../shared/open-with.js';
 import { PAPER_VIEWS, type PaperView } from '../shared/paper-views.js';
 import {
   HostMethods,
@@ -50,6 +51,7 @@ import { SidePanel } from './side-panel.js';
 import { Terminals } from './terminals.js';
 import { ThreadsView } from './threads-view.js';
 import { uriKey } from './text-editor.js';
+import { OpenWithButton } from './open-with.js';
 import { ViewHeader } from './view-header.js';
 import { paperViewOf, waitingView, savedView, type LastView } from './views.js';
 import { papersHome, paperStart } from './welcome.js';
@@ -163,6 +165,18 @@ async function start(): Promise<void> {
     close: () => void closeActive(),
     shortcut,
   });
+
+  const openWith = new OpenWithButton({
+    appsFor: native.noteApps,
+    openWith: native.openNote,
+    popupMenu: native.popupMenu,
+    save: async () => {
+      if (editors.active?.dirty) await editors.save();
+      return !editors.active?.dirty;
+    },
+    error: (message) => notifications.error(message),
+  });
+  layout.centerTitle.append(openWith.element);
 
   // The right panel: Review, Agent, Threads, Terminal and Output in tabs (KF D55, D60).
   const side = new SidePanel(
@@ -288,6 +302,8 @@ async function start(): Promise<void> {
       .filter((open) => open.unseen)
       .flatMap((open) => paperViewOf(open) ?? []);
     header.update(view, unseen, folder !== undefined && (place !== undefined || Boolean(view)));
+    const shownFile = view?.uri && relPathOf(view.uri);
+    openWith.show(shownFile && isMarkdown(shownFile) ? shownFile : undefined);
     emptyState.classList.toggle('hidden', view !== undefined);
     document.title = [view?.label, paper?.documents[0]?.title ?? folder?.name ?? 'Papers']
       .filter(Boolean)

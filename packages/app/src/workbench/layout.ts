@@ -22,7 +22,8 @@ const DEFAULTS: LayoutState = {
   auxbarWidth: 384,
   visible: { sidebar: true, auxbar: true },
 };
-const MIN = { sidebar: 200, auxbar: 320, editor: 360 };
+/** The middle's is what its header needs: the view switch, Send to Agent and Settings. */
+const MIN = { sidebar: 200, auxbar: 320, editor: 440 };
 
 export class Layout {
   readonly root: HTMLDivElement;
@@ -91,7 +92,7 @@ export class Layout {
       this.overlay,
     );
     this.apply();
-    new ResizeObserver(() => this.changed()).observe(this.root);
+    new ResizeObserver(() => this.apply()).observe(this.root);
   }
 
   isVisible(part: PartName): boolean {
@@ -130,8 +131,9 @@ export class Layout {
     const { visible } = this.state;
     this.root.classList.toggle('hide-sidebar', !visible.sidebar);
     this.root.classList.toggle('hide-auxbar', !visible.auxbar);
-    this.root.style.setProperty('--sidebar-width', `${this.state.sidebarWidth}px`);
-    this.root.style.setProperty('--auxbar-width', `${this.state.auxbarWidth}px`);
+    const { sidebar, auxbar } = this.widths();
+    this.root.style.setProperty('--sidebar-width', `${sidebar}px`);
+    this.root.style.setProperty('--auxbar-width', `${auxbar}px`);
     queueMicrotask(() => this.changed());
   }
 
@@ -151,18 +153,18 @@ export class Layout {
       sash.setPointerCapture(down.pointerId);
       this.root.classList.add('dragging');
       const start = down.clientX;
-      const initial = { sidebar: this.state.sidebarWidth, auxbar: this.state.auxbarWidth };
+      const initial = this.widths();
       const total = this.root.getBoundingClientRect();
       const move = (event: PointerEvent) => {
         if (part === 'sidebar') {
-          const max = total.width - this.visibleWidth('auxbar') - MIN.editor;
+          const max = total.width - initial.auxbar - MIN.editor;
           this.state.sidebarWidth = clamp(
             initial.sidebar + event.clientX - start,
             MIN.sidebar,
             max,
           );
         } else {
-          const max = total.width - this.visibleWidth('sidebar') - MIN.editor;
+          const max = total.width - initial.sidebar - MIN.editor;
           this.state.auxbarWidth = clamp(initial.auxbar - (event.clientX - start), MIN.auxbar, max);
         }
         this.apply();
@@ -187,14 +189,28 @@ export class Layout {
     return sash;
   }
 
-  private visibleWidth(part: PartName): number {
-    if (!this.state.visible[part]) return 0;
-    return part === 'sidebar' ? this.state.sidebarWidth : this.state.auxbarWidth;
+  private widths(): Record<PartName, number> {
+    // Before the page is laid out its width is 0: the widths as they were kept.
+    return fittedWidths(this.root.getBoundingClientRect().width || Infinity, this.state);
   }
 }
 
 function clamp(value: number, min: number, max: number): number {
   return Math.round(Math.max(min, Math.min(Math.max(min, max), value)));
+}
+
+/**
+ * The sides' widths in a window this wide (a hidden one has none): where there is no room for
+ * the widths kept, the right panel gives way to the middle, then the left side.
+ */
+export function fittedWidths(total: number, state: LayoutState): Record<PartName, number> {
+  const { visible } = state;
+  const sidebar = visible.sidebar ? state.sidebarWidth : 0;
+  const auxbar = visible.auxbar ? state.auxbarWidth : 0;
+  const fit = (width: number, other: number, min: number) =>
+    width === 0 ? 0 : Math.max(min, Math.min(width, total - MIN.editor - other));
+  const fittedAuxbar = fit(auxbar, sidebar, MIN.auxbar);
+  return { sidebar: fit(sidebar, fittedAuxbar, MIN.sidebar), auxbar: fittedAuxbar };
 }
 
 function loadState(): LayoutState {

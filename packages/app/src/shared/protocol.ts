@@ -236,10 +236,11 @@ export interface HostInitParams {
   settingDefaults: Record<string, unknown>;
 }
 
-/** A folder's LaTeX documents (core's root candidates) and its other .tex files, relative. */
+/** A folder's LaTeX documents (core's root candidates), other .tex files and notes, relative. */
 export interface ProjectDocumentsDto {
   documents: { path: string; role: 'main' | 'supplement' | 'other'; reason: string }[];
   texFiles: string[];
+  notes: string[];
 }
 
 /** What waits for a person. */
@@ -302,6 +303,8 @@ export interface PaperDto {
   documents: PaperDocumentDto[];
   /** .tex files that are no document, listed when there is none. */
   texFiles: string[];
+  /** Markdown files, the latest changed first. */
+  notes: string[];
   /** PalimTeX is set up here: opening a document asks nothing first. */
   setUp: boolean;
 }
@@ -405,6 +408,8 @@ export const IpcChannels = {
   createPaper: 'paper:create',
   setPaperTitle: 'window:paperTitle',
   thumbnail: 'image:thumbnail',
+  noteApps: 'note:apps',
+  openNote: 'note:open',
   appInfo: 'app:info',
   setDocumentEdited: 'window:edited',
   messageBox: 'window:messageBox',

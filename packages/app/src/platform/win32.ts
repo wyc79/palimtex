@@ -5,6 +5,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { askWindowsWhichApp, startWith } from './apps.js';
 import type { PlatformServices } from './index.js';
 
 /** TeX Live installs into `C:\texlive\<year>\bin\windows` (older: `win32`); newest year first. */
@@ -57,4 +58,7 @@ export const win32Platform: PlatformServices = {
       titleBarOverlay: { color: '#00000000', symbolColor: '#888888', height: 52 },
     };
   },
+  appsFor: () => Promise.resolve([]),
+  openIn: startWith,
+  askWhichApp: askWindowsWhichApp,
 };
