@@ -26,6 +26,8 @@ export const palimtexSchema = new Schema({
         level: { default: 1 },
         latexCmd: { default: 'section' },
         starred: { default: false },
+        /** Source after the closing brace: a `\label` on the same line. */
+        tail: { default: '' },
         blockId: { default: '' },
         sourceFrom: { default: -1 },
         sourceTo: { default: -1 },

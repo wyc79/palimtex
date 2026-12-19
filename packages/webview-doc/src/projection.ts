@@ -4,6 +4,7 @@ import {
   type InlineToken,
   type SourceOp,
   type SourceOpKind,
+  findBalanced,
   findIncludeGraphics,
   makeOp,
   partition,
@@ -230,21 +231,26 @@ function projectHeading(
   );
   if (!m) return null;
   const openBraceIdx = content.indexOf('{', m[0].length - 1);
-  if (openBraceIdx === -1 || !content.endsWith('}')) return null;
+  const closeBraceIdx = findBalanced(content, openBraceIdx, '{', '}');
+  if (closeBraceIdx === -1) return null;
+  // A label on the heading's own line stays in the source, not in the words (KF-D57).
+  const tail = content.slice(closeBraceIdx + 1);
+  if (!/^(?:\s*\\label\s*\{[^{}%]*\})?$/.test(tail)) return null;
 
-  const inner = content.slice(openBraceIdx + 1, -1);
+  const inner = content.slice(openBraceIdx + 1, closeBraceIdx);
   const offsetMap: number[] = [];
   const prefix = content.slice(0, openBraceIdx + 1);
   appendVerbatimWithMap(prefix, block.from, offsetMap);
   const inline = inlineTokensToPMNodes(inner, block.from + openBraceIdx + 1, [], offsetMap);
   if (inline.hasComment) return null;
-  offsetMap.push(block.from + content.length - 1);
+  appendVerbatimWithMap(content.slice(closeBraceIdx), block.from + closeBraceIdx, offsetMap);
 
   const node = palimtexSchema.nodes.heading.create(
     {
       level: block.meta.level ?? 1,
       latexCmd: block.meta.latexCmd ?? 'section',
       starred: Boolean(block.meta.starred),
+      tail,
       blockId,
       sourceFrom: block.from,
       sourceTo: block.from + content.length,
@@ -424,7 +430,7 @@ export function serializeBlockNode(node: PMNode): string {
     case 'heading': {
       const cmd = String(node.attrs.latexCmd || 'section');
       const star = node.attrs.starred ? '*' : '';
-      return `\\${cmd}${star}{${serializeInlineNodes(node)}}`;
+      return `\\${cmd}${star}{${serializeInlineNodes(node)}}${String(node.attrs.tail ?? '')}`;
     }
     case 'paragraph':
     case 'caption_block':
@@ -688,6 +694,11 @@ function buildMinimalBlockOp(
   return makeOp(originalSource, relPath, origFrom, origTo, replacement, opKind);
 }
 
+/** The later half of a split heading: its label stays with the first. */
+function withoutTail(node: PMNode): PMNode {
+  return node.attrs.tail ? node.type.create({ ...node.attrs, tail: '' }, node.content) : node;
+}
+
 /**
  * Diff a previous projection against a new ProseMirror `doc` into minimal validated `SourceOp`s.
  * Unchanged blocks emit 0 ops.
@@ -761,7 +772,7 @@ export function diffProjectedBlocksToSourceOps(
         }
         const combined = nextNodes
           .slice(nextIdx, splitEnd)
-          .map((n) => serializeBlockNode(n))
+          .map((n, half) => serializeBlockNode(half > 0 ? withoutTail(n) : n))
           .join('\n\n');
         ops.push(
           makeOp(

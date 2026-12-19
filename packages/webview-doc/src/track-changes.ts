@@ -78,7 +78,8 @@ function inlineRangeForEntry(
     const prefixLen = headingPrefixLen(node);
     const innerFrom =
       prefixLen < entry.offsetMap.length ? entry.offsetMap[prefixLen]! : entry.contentFrom;
-    const innerTo = Math.max(innerFrom, entry.contentTo - 1);
+    const tailLength = String(node.attrs.tail ?? '').length;
+    const innerTo = Math.max(innerFrom, entry.contentTo - 1 - tailLength);
     return { from: innerFrom, to: innerTo };
   }
   return { from: entry.contentFrom, to: entry.contentTo };
