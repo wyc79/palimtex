@@ -73,6 +73,9 @@ import {
 /** Reads a project file as text. */
 type ReadText = (absFile: string) => string;
 
+/** The pictures a webview can draw; a figure that is a PDF is named instead. */
+const DRAWN_PICTURE = /\.(png|jpe?g|gif|svg|webp)$/i;
+
 function classifyCommentSurface(comment: Comment): SidebarCommentSurface {
   if (comment.externalPdfProvenance) return 'external_pdf';
   if (comment.anchor.kind === 'pdf_only') return 'pdf_only';
@@ -320,6 +323,19 @@ function toSidebarRevision(
   }
   const inText = rev.status === 'accepted' || rev.status === 'closed_as_applied';
   const to = firstOp && inText ? firstOp.from + firstOp.replacement.length : firstOp?.to;
+  // Only while it waits: afterwards the paper has the picture, or the person did not want it.
+  const waits = rev.status === 'pending' || rev.status === 'conflicting';
+  const newPictures = (waits ? rev.assetOps : []).flatMap((aop) =>
+    aop.stagedRelPath && DRAWN_PICTURE.test(aop.targetRelPath)
+      ? [
+          {
+            relPath: aop.targetRelPath,
+            staged: aop.stagedRelPath,
+            replaces: aop.kind === 'replace_asset',
+          },
+        ]
+      : [],
+  );
   return {
     revisionId: rev.revisionId,
     batchId: rev.batchId,
@@ -336,6 +352,7 @@ function toSidebarRevision(
     ...(rev.assetOps.length > 0
       ? { assetFiles: rev.assetOps.map((aop) => ({ relPath: aop.targetRelPath, kind: aop.kind })) }
       : {}),
+    ...(newPictures.length > 0 ? { newPictures } : {}),
     ...(rev.decision?.reason ? { decisionReason: rev.decision.reason } : {}),
     ...(rev.decision?.actor ? { decisionActor: rev.decision.actor.name } : {}),
     ...(rev.decision ? { decided: describeDecision(rev.decision) } : {}),

@@ -53,6 +53,7 @@ import {
 import { EditorBufferRegistry } from './buffer-sync.js';
 import { VSCODE_BUILD_ACTOR, resolveCompileConfig, useCompileSettings } from './compile-manager.js';
 import {
+  addFileToDocument,
   chooseRootDocuments,
   connectBibliography,
   pickProjectRoots,
@@ -1686,6 +1687,22 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('palimtex.setUpProject', (root: string) =>
       ensureInitialized(root),
     ),
+    // A new .tex file suggested in a document and shown there (the desktop app's Add to the
+    // Paper, KF D83; VS Code has no menu for it).
+    vscode.commands.registerCommand('palimtex.addFileToDocument', async (uri: vscode.Uri) => {
+      const root = resolveProjectRootForUri(uri);
+      if (!(await ensureInitialized(root))) return;
+      try {
+        const actor = { kind: 'human' as const, name: resolveAuthorName() };
+        const id = await addFileToDocument(root, actor, uri.fsPath);
+        if (!id) return;
+        provider.refreshAllForRoot(root);
+        sidebarProvider.refresh(root);
+        await sidebarProvider.showItem(root, id);
+      } catch (error) {
+        void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
+      }
+    }),
     vscode.commands.registerCommand(
       'palimtex.launchAgent',
       (root: string, requestId: string, itemCount: number) =>

@@ -612,6 +612,77 @@
         check(quote?.textContent === 'Picture: a.png', quote?.textContent);
       });
 
+      scenario(
+        'KF-D81 v14: a suggested picture is drawn beside the one in the paper, larger when opened',
+        async () => {
+          // Two pictures of the invented paper stand in for the one now and the suggested one.
+          const figure = (id, over = {}) =>
+            revision(id, {
+              relPath: undefined,
+              changes: [],
+              explanation: 'Thicker lines.',
+              assetFiles: [{ relPath: 'figures/results.png', kind: 'replace_asset' }],
+              newPictures: [
+                {
+                  relPath: 'figures/results.png',
+                  staged: 'figures/architecture.png',
+                  replaces: true,
+                },
+              ],
+              ...over,
+            });
+          const batch = { ...base.pendingBatches[0] };
+          const show = (revisions, projectUri = '/fixtures/basic-paper') =>
+            send({
+              type: 'sidebar.snapshot',
+              projectUri,
+              snapshot: {
+                ...base,
+                openComments: [],
+                sections: [],
+                pendingBatches: [{ ...batch, revisions }],
+              },
+            });
+          await show([figure('REV-001')]);
+          await wait(200);
+          const pictures = () => [...revisionCard('REV-001').querySelectorAll('figure')];
+          const said = () => pictures().map((el) => el.querySelector('figcaption').textContent);
+          check(said().join() === 'Now,New', said().join());
+          const boxes = pictures().map((el) => el.querySelector('img').getBoundingClientRect());
+          check(
+            pictures().every((el) => el.querySelector('img').naturalWidth > 0),
+            'not loaded',
+          );
+          check(boxes[0].top === boxes[1].top, 'not beside each other');
+          check(boxes[0].height === 112 && boxes[1].height === 112, 'not one height');
+          check(
+            revisionCard('REV-001').innerText.includes('Replaces: figures/results.png'),
+            'not named',
+          );
+          check(
+            revisionCard('REV-001').scrollWidth <= revisionCard('REV-001').clientWidth,
+            'wider than its card',
+          );
+          await open(revisionCard('REV-001'));
+          const opened = pictures().map((el) => el.querySelector('img').getBoundingClientRect());
+          check(opened[0].width > boxes[0].width * 1.8, `opened: ${opened[0].width}px wide`);
+          check(opened[1].top > opened[0].bottom, 'not under each other');
+
+          // One that adds a picture has nothing to be compared with; one that cannot be loaded
+          // is named, as before.
+          const added = { relPath: 'figures/b.png', staged: 'figures/results.png' };
+          const gone = { relPath: 'figures/c.png', staged: 'figures/nowhere.png' };
+          await show([
+            figure('REV-001', { newPictures: [{ ...added, replaces: false }] }),
+            figure('REV-002', { newPictures: [{ ...gone, replaces: false }] }),
+          ]);
+          await wait(200);
+          check(said().join() === 'New', said().join());
+          check(!revisionCard('REV-002').querySelector('figure'), 'a broken picture is drawn');
+          check(revisionCard('REV-002').innerText.includes('figures/results.png'), 'not named');
+        },
+      );
+
       scenario('KF-D71 v4: a comment nobody answered is as it was', async () => {
         await snapshot({ openComments: [item('C001')] });
         check(names(cardOf('C001')).join() === 'Reply,Resolve', names(cardOf('C001')).join());

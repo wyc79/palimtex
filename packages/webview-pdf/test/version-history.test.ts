@@ -119,6 +119,26 @@ describe('PDF version history model (Task 5)', () => {
 
     expect(describePdfVersionStatus(status())).toEqual({ tone: 'none', message: '' });
   });
+
+  it('says when a Proposed PDF is the same as the Original, and where earlier changes are (KF-D84)', () => {
+    // Every suggestion was accepted or rejected before it was built.
+    const same = describePdfVersionStatus(status({ suggestions: 0 }));
+    expect(same).toMatchObject({ tone: 'info', action: 'history' });
+    expect(same.message).toContain('no suggestions in it');
+    expect(same.message).toContain('the same as the Original');
+    // v1: with a suggestion in it, nothing is said.
+    expect(describePdfVersionStatus(status({ suggestions: 1 })).tone).toBe('none');
+    // v2: out of date, gone or archived says more.
+    expect(
+      describePdfVersionStatus(status({ suggestions: 0, matchesCurrentSource: false })).action,
+    ).toBe('recompile');
+    expect(
+      describePdfVersionStatus(status({ suggestions: 0, artifactAvailability: 'missing' })).tone,
+    ).toBe('error');
+    expect(
+      describePdfVersionStatus(status({ suggestions: 0, isLatestForStream: false })).action,
+    ).toBe('openLatest');
+  });
 });
 
 describe('daily text versions in History (text versions A1)', () => {

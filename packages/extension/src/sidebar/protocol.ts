@@ -172,6 +172,11 @@ export interface SidebarRevisionItem {
   changes: Array<{ relPath: string; removed: string; inserted: string }>;
   /** Figure/binary files this revision adds or replaces (shown on the card, P3). */
   assetFiles?: Array<{ relPath: string; kind: string }>;
+  /**
+   * The pictures a waiting one puts in, to draw on its card: where each would go, the stored copy
+   * of it (both from the project's folder), and whether a picture is there now (KF D81).
+   */
+  newPictures?: Array<{ relPath: string; staged: string; replaces: boolean }>;
   decisionReason?: string;
   decisionActor?: string;
   /**
@@ -272,7 +277,8 @@ export interface SidebarCardRef {
 
 export type SidebarHostToWebviewMessage =
   | SidebarDraftsToWebviewMessage
-  | { type: 'sidebar.snapshot'; snapshot: SidebarSnapshot }
+  /** `projectUri`: the project's folder as this webview loads files from it. */
+  | { type: 'sidebar.snapshot'; snapshot: SidebarSnapshot; projectUri?: string }
   | { type: 'sidebar.error'; message: string }
   /**
    * A request with an ID is done (or was a repeat, done before): its button can be used again.

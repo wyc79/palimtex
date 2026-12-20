@@ -42,6 +42,7 @@ import {
   setPdfBuildPinned,
   setProjectRoots,
   sha256,
+  stageAsset,
   transact,
   untrackedPdfRecordOf,
   untrackedPdfVersionPath,
@@ -4952,5 +4953,83 @@ describe('KF-D60 "start with the built-in agent" (Send to Agent in the desktop a
       ['document', dir, FINDINGS, op.from, op.to, undefined, revisionId],
       ['pdf', dir, revisionId],
     ]);
+  });
+});
+
+describe('KF-D81 "it should have some minimal capability of changing and making changes" (a suggested picture in Review)', () => {
+  const FIGURE = 'src/figures/layout.png';
+
+  /** A project with a picture, and an agent's suggestion to replace it or to add another. */
+  function withPicture(target = FIGURE, kind: 'replace_asset' | 'import_new' = 'replace_asset') {
+    const dir = project();
+    const png = path.join(dir, FIGURE);
+    fs.mkdirSync(path.dirname(png), { recursive: true });
+    fs.writeFileSync(png, 'the picture now');
+    const drawn = path.join(dir, 'drawn');
+    fs.writeFileSync(drawn, 'the picture after');
+    const op = stageAsset(dir, drawn, target, kind);
+    const { revisionId } = proposeRevisions(
+      dir,
+      { kind: 'agent', name: 'PalimTeX agent' },
+      {
+        batchName: 'Thicker lines',
+        origin: 'agent_structured',
+        revisions: [{ sourceOps: [], assetOps: [op], explanation: 'Thicker lines.' }],
+      },
+    ).revisions[0]!;
+    return { dir, revisionId, staged: op.stagedRelPath! };
+  }
+  const listed = (dir: string, revisionId: string) => {
+    const snapshot = buildSidebarSnapshot(dir);
+    return [
+      ...snapshot.pendingBatches.flatMap((batch) => batch.revisions),
+      ...snapshot.historicalRevisions,
+    ].find((rev) => rev.revisionId === revisionId);
+  };
+
+  it('v10: a waiting suggestion says where its new picture is, and the list where the project is', async () => {
+    const { dir, revisionId, staged } = withPicture();
+    expect(listed(dir, revisionId)?.newPictures).toEqual([
+      { relPath: FIGURE, staged, replaces: true },
+    ]);
+    const added = withPicture('src/figures/second.PNG', 'import_new');
+    expect(listed(added.dir, added.revisionId)?.newPictures).toMatchObject([{ replaces: false }]);
+    // A page of PDF is no picture a list can draw: its name is enough.
+    const plot = withPicture('src/figures/plot.pdf', 'import_new');
+    expect(listed(plot.dir, plot.revisionId)?.newPictures).toBeUndefined();
+
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({ type: 'sidebar.ready' });
+    const last = sidebar.posted.filter((msg) => msg.type === 'sidebar.snapshot').at(-1)!;
+    expect(decodeURIComponent(last.projectUri!)).toContain(dir);
+  });
+
+  it('v11: once decided, it is a line in the record: no picture is drawn again', () => {
+    const { dir, revisionId } = withPicture();
+    rejectRevision(dir, HUMAN, revisionId, 'Too thick.');
+    expect(listed(dir, revisionId)).toMatchObject({ assetFiles: [{ relPath: FIGURE }] });
+    expect(listed(dir, revisionId)?.newPictures).toBeUndefined();
+  });
+
+  it('v12: its id in the chat shows its card in Review: it has no words in the paper to go to', async () => {
+    const { dir, revisionId } = withPicture();
+    const sidebar = openSidebar(dir, HUMAN);
+    expect(await sidebar.provider.showItem(dir, revisionId)).toBe(true);
+    expect(sidebar.shows()).toBe(1);
+    expect(sidebar.posted.at(-1)).toEqual({
+      type: 'sidebar.reveal',
+      kind: 'revision',
+      id: revisionId,
+    });
+  });
+
+  it('v13: the list may draw files of the open folder, and nothing from elsewhere', () => {
+    const { dir } = withPicture();
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const { page } = openSidebar(dir, HUMAN);
+    const roots = page().options.localResourceRoots!.map((uri) => uri.fsPath);
+    expect(roots).toEqual([path.join(dir, 'ext', 'dist'), dir]);
+    expect(page().html).toContain("default-src 'none'");
+    expect(page().html).toContain('img-src test-source data:;');
   });
 });

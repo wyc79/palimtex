@@ -1229,8 +1229,16 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     versionBannerText.textContent = status.message;
     versionBannerAction.style.display = status.action ? '' : 'none';
     versionBannerAction.textContent =
-      status.action === 'openLatest' ? 'Open Latest PDF' : 'Recompile PDF';
+      status.action === 'openLatest'
+        ? 'Open Latest PDF'
+        : status.action === 'history'
+          ? 'See earlier changes'
+          : 'Recompile PDF';
     versionBannerAction.onclick = () => {
+      if (status.action === 'history') {
+        setHistoryOpen(true);
+        return;
+      }
       transport.postMessage(
         status.action === 'openLatest' ? { type: 'pdf.openLatest' } : { type: 'pdf.refresh' },
       );

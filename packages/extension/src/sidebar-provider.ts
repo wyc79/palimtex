@@ -134,6 +134,14 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     this.commentDrafts = new CommentDraftStore(context.workspaceState);
   }
 
+  /** What its pages may load: their own code, and the open folder's pictures (KF D81). */
+  private resourceRoots(): vscode.Uri[] {
+    return [
+      vscode.Uri.joinPath(this.context.extensionUri, 'dist'),
+      ...(vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri),
+    ];
+  }
+
   private buildHtml(webview: vscode.Webview, surface: Surface = 'sidebar'): string {
     const nonce = randomUUID().replace(/-/g, '');
     const scriptUri = webview.asWebviewUri(
@@ -146,7 +154,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src ${webview.cspSource} data:;" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src ${webview.cspSource} data:; img-src ${webview.cspSource} data:;" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="stylesheet" href="${styleUri.toString()}" />
   <title>${surface === 'threads' ? 'PalimTeX: Review Threads' : 'PalimTeX Review'}</title>
@@ -202,7 +210,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       {
         enableScripts: true,
         retainContextWhenHidden: true,
-        localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')],
+        localResourceRoots: this.resourceRoots(),
       },
     );
     this.threadsPanel = panel;
@@ -237,8 +245,9 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   }
 
   /**
-   * A comment or suggestion shown in the paper by its id, as clicking its card does; false when
-   * the project has none of that id.
+   * A comment or suggestion shown in the paper by its id, as clicking its card does; one that
+   * only changes pictures shows its card instead (it has no words to go to). False when the
+   * project has none of that id.
    */
   async showItem(projectRoot: string, id: string): Promise<boolean> {
     const state = readCurrentState(projectRoot);
@@ -246,8 +255,13 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       await this.callbacks.locateComment(projectRoot, id);
       return true;
     }
-    const op = state.revisions.get(id)?.sourceOps[0];
-    if (!op) return false;
+    const revision = state.revisions.get(id);
+    if (!revision) return false;
+    const op = revision.sourceOps[0];
+    if (!op) {
+      await this.revealCard(projectRoot, { kind: 'revision', id });
+      return true;
+    }
     if (!(await this.callbacks.revealSuggestionInFront?.(projectRoot, id))) {
       await this.callbacks.revealInDocumentView(
         projectRoot,
@@ -343,7 +357,6 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
         }),
       ),
     );
-    const msg: SidebarHostToWebviewMessage = { type: 'sidebar.snapshot', snapshot };
     this.shownRoot = root;
     // The sidebar and the Review Threads page show the same project's list.
     const shownIn: Array<[Surface, vscode.Webview | undefined]> = [
@@ -366,6 +379,11 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           void webview.postMessage(drafts);
         }
       }
+      const msg: SidebarHostToWebviewMessage = {
+        type: 'sidebar.snapshot',
+        snapshot,
+        projectUri: webview.asWebviewUri(vscode.Uri.file(root)).toString(),
+      };
       void webview.postMessage(msg);
     }
   }
@@ -747,7 +765,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     this.view = webviewView;
     webviewView.webview.options = {
       enableScripts: true,
-      localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')],
+      localResourceRoots: this.resourceRoots(),
     };
 
     const msgDisp = webviewView.webview.onDidReceiveMessage((msg: SidebarWebviewToHostMessage) =>

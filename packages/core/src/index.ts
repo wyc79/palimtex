@@ -270,6 +270,7 @@ export {
   type TextVersionFigureChange,
 } from './snapshots/versions.js';
 export { connectBibliographyFiles } from './latex/connect-bib.js';
+export { connectTexFile, texFileSuggestion } from './latex/connect-tex.js';
 export {
   buildManuscriptOutline,
   documentContents,
@@ -478,6 +479,7 @@ export {
 } from './transactions/index.js';
 export {
   SessionError,
+  buildDiffSourceOps,
   defaultStagingLocation,
   captureSession,
   discardSession,

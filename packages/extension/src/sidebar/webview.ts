@@ -111,6 +111,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   /** The calm list (the desktop app, KF D58): one quiet row, cards that open when clicked. */
   const calm = !threadsPage && hasCalmLook();
   let snapshot: SidebarSnapshot | null = null;
+  /** Where its project's files are loaded from (a suggestion's pictures). */
+  let projectUri: string | undefined;
   let activeTab: SidebarTab = 'open';
   let surfaceFilter: ListFilter = 'all';
   /** One document's comments only ('' lists every document's). */
@@ -906,6 +908,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       who: batch?.provenance.agentName ?? batch?.provenance.author ?? '',
       actions: batch ? revisionActions(rev) : placeActions(rev),
       ...(editing ? { edit: amendBox!.element } : {}),
+      ...(projectUri ? { projectUri } : {}),
     });
     return card;
   }
@@ -2373,6 +2376,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       takeHostDrafts(msg.projectRoot, msg.drafts);
     } else if (msg.type === 'sidebar.snapshot') {
       snapshot = msg.snapshot;
+      projectUri = msg.projectUri;
       if (snapshot.verifyReport) checking = false;
       // Another project's list with no drafts sent for it: its drafts start empty.
       if (snapshot.projectRoot && snapshot.projectRoot !== draftsProject) {

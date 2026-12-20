@@ -4,14 +4,21 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  type EventActor,
   ProjectError,
+  acceptRevisions,
   anchorPdfSelectionToSource,
+  buildTexGraph,
+  connectTexFile,
   discoverRootTex,
   findRootTexForFile,
   initProject,
   listProjectRoots,
+  readCurrentState,
+  rejectRevision,
   scanRootCandidates,
   setProjectRoots,
+  texFileSuggestion,
   verifyProject,
 } from '@palimtex/core';
 import { listShadowTreeSync } from '../src/verify/shadow-tree.js';
@@ -287,6 +294,99 @@ describe('connecting .bib files to a document (#7)', () => {
         },
       ),
     ).toThrow(/no \\bibliography or \\addbibresource/i);
+  });
+});
+
+describe('KF-D83 "have the agent to link to the current main paper": a new .tex file added to a document', () => {
+  const me = { kind: 'human', name: 'me' } as const;
+  /** A project whose main document is `text`, with an empty file nothing reads yet. */
+  function withNewFile(text: string, texFile = 'tex/sections/limits.tex') {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-connect-'));
+    tempDirs.push(root);
+    write(root, 'tex/main.tex', text);
+    write(root, 'tex/sections/one.tex', 'One.\n');
+    write(root, texFile, '');
+    initProject(root, { rootTex: 'tex/main.tex' });
+    const connect = (actor: EventActor = me) =>
+      connectTexFile(root, actor, { rootTex: 'tex/main.tex', texFile });
+    /** The main document once the suggestion is accepted. */
+    const accepted = () => {
+      const { revision } = connect();
+      acceptRevisions(root, me, [revision.revisionId]);
+      return fs.readFileSync(path.join(root, 'tex/main.tex'), 'utf8');
+    };
+    return { root, connect, accepted };
+  }
+
+  it('original: it is suggested after the last section the document reads, before its references', () => {
+    const text = doc('\\input{sections/one} % the first\n\n\\bibliography{refs}');
+    const { root, connect, accepted } = withNewFile(text);
+    const { revision, suggestedBefore } = connect();
+    expect(suggestedBefore).toBe(false);
+    expect(revision.status).toBe('pending');
+    expect(fs.readFileSync(path.join(root, 'tex/main.tex'), 'utf8')).toBe(text);
+    expect(accepted()).toBe(
+      doc('\\input{sections/one} % the first\n\\input{sections/limits}\n\n\\bibliography{refs}'),
+    );
+    expect(buildTexGraph(root, 'tex/main.tex').files.map((file) => file.relPath)).toContain(
+      'tex/sections/limits.tex',
+    );
+  });
+
+  it('v1: asked twice, it is the same suggestion, also when the agent made the first', () => {
+    const { root, connect } = withNewFile(doc('\\input{sections/one}'));
+    const first = connect({ kind: 'agent', name: 'agent' });
+    const again = connect();
+    expect(again.revision.revisionId).toBe(first.revision.revisionId);
+    expect(again.suggestedBefore).toBe(true);
+    const waiting = (texFile: string) =>
+      texFileSuggestion(readCurrentState(root), 'tex/main.tex', texFile);
+    expect(waiting('tex/sections/limits.tex')).toBe(first.revision.revisionId);
+    expect(waiting('tex/sections/one.tex')).toBeUndefined();
+    rejectRevision(root, me, first.revision.revisionId, 'Not here.');
+    expect(waiting('tex/sections/limits.tex')).toBeUndefined();
+    expect(connect().suggestedBefore).toBe(false);
+  });
+
+  it('v2: it is read as the sections beside it are, with the file’s line endings', () => {
+    const chapters = doc('  \\include{sections/one}\n\\appendix\n\\input{sections/one}');
+    expect(withNewFile(chapters.replace(/\n/g, '\r\n')).accepted()).toBe(
+      doc(
+        '  \\include{sections/one}\n  \\include{sections/limits}\n\\appendix\n\\input{sections/one}',
+      ).replace(/\n/g, '\r\n'),
+    );
+  });
+
+  it('v3: a document that reads no section gets it after its text', () => {
+    expect(withNewFile(doc('Text.\n\n\\printbibliography')).accepted()).toBe(
+      doc('Text.\n\n\\input{sections/limits}\n\n\\printbibliography'),
+    );
+    expect(withNewFile(doc('Text.')).accepted()).toBe(doc('Text.\n\n\\input{sections/limits}'));
+    expect(
+      withNewFile('\\documentclass{article}\\begin{document}x\\end{document}').accepted(),
+    ).toBe(
+      '\\documentclass{article}\\begin{document}x\n\n\\input{sections/limits}\n\\end{document}',
+    );
+  });
+
+  it('v4: what a table, the preamble or a comment reads is no place for a section', () => {
+    const text = doc(
+      '\\input{sections/one}\n\\begin{table}\n\\input{tables/a}\n\\end{table}\n% \\input{sections/old}',
+      '\\input{macros}\n',
+    );
+    expect(withNewFile(text).accepted()).toBe(
+      text.replace('{sections/one}\n', '{sections/one}\n\\input{sections/limits}\n'),
+    );
+  });
+
+  it('v5: a file the document reads already, or a document with no body, is refused in words', () => {
+    const { root } = withNewFile(doc('\\input{sections/one}'));
+    expect(() =>
+      connectTexFile(root, me, { rootTex: 'tex/main.tex', texFile: 'tex/sections/one.tex' }),
+    ).toThrow('tex/main.tex reads tex/sections/one.tex already.');
+    expect(() => withNewFile('Only text.').connect()).toThrow(
+      'tex/main.tex has no \\begin{document} to add it after.',
+    );
   });
 });
 

@@ -5,12 +5,16 @@ import {
   type ProjectRootConfig,
   type RootCandidate,
   connectBibliographyFiles,
+  connectTexFile,
   discoverProjectBibliography,
   findRootTexForFile,
   getProjectRootConfig,
   listProjectRoots,
+  readCurrentState,
   scanRootCandidates,
   setProjectRoots,
+  texFileSuggestion,
+  toPosix,
   updateProjectRoot,
 } from '@palimtex/core';
 
@@ -332,4 +336,30 @@ export async function connectBibliography(
     `PalimTeX: connected ${picks.length} .bib file(s) to ${root.path} (${connected.length} in total); suggestion ${proposed.revisions[0]!.revisionId} adds them to the bibliography.`,
   );
   return true;
+}
+
+/**
+ * Suggest that a document reads a new `.tex` file (the desktop app's Add to the Paper, KF D83);
+ * the suggestion's ID (the one that waits, if one does), or undefined when no document was chosen.
+ */
+export async function addFileToDocument(
+  projectRoot: string,
+  actor: EventActor,
+  fsPath: string,
+): Promise<string | undefined> {
+  const name = path.basename(fsPath);
+  const texFile = toPosix(path.relative(projectRoot, fsPath));
+  const state = readCurrentState(projectRoot);
+  for (const document of listProjectRoots(projectRoot)) {
+    const waiting = texFileSuggestion(state, document.path, texFile);
+    if (waiting) return waiting;
+  }
+  // No document reads it, so none is its own: the person says which when there are several.
+  const root = await resolveRootDocument(projectRoot, `PalimTeX: Add ${name} to which document?`);
+  if (!root) return undefined;
+  const { revision } = connectTexFile(projectRoot, actor, { rootTex: root.path, texFile });
+  void vscode.window.showInformationMessage(
+    `PalimTeX: ${revision.revisionId} adds ${name} to ${root.path}. Accept it to have the file in the paper.`,
+  );
+  return revision.revisionId;
 }

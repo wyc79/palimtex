@@ -243,6 +243,32 @@ export interface CalmRevisionParts {
   actions: readonly CardAction[];
   /** Its text being edited. */
   edit?: HTMLElement;
+  /** Where the project's files are loaded from; without it new pictures are only named. */
+  projectUri?: string;
+}
+
+/** A suggestion's new picture beside the one it replaces (KF D81): seen before it is accepted. */
+function drawPictures(rev: SidebarRevisionItem, projectUri: string): HTMLElement[] {
+  const picture = (relPath: string, label: string, alt: string) => {
+    const figure = document.createElement('figure');
+    const img = document.createElement('img');
+    img.alt = alt;
+    // The file's name stays the same when the paper's picture changes; what is drawn must not.
+    const file = relPath.split('/').map(encodeURIComponent).join('/');
+    img.src = `${projectUri}/${file}?v=${encodeURIComponent(rev.updatedAt)}`;
+    // Not on this computer, or no picture after all: its name above says which it is.
+    img.addEventListener('error', () => figure.remove());
+    const caption = document.createElement('figcaption');
+    caption.textContent = label;
+    figure.append(img, caption);
+    return figure;
+  };
+  return (rev.newPictures ?? []).map((file) => {
+    const row = el('div', 'ptx-sb-pictures');
+    if (file.replaces) row.append(picture(file.relPath, 'Now', `${file.relPath} as it is now`));
+    row.append(picture(file.staged, 'New', `${file.relPath} as suggested`));
+    return row;
+  });
 }
 
 /** Fills a suggestion's card, pending or settled: its change in the paper's words, then why. */
@@ -271,9 +297,11 @@ export function drawCalmRevision(
     drawChange(words, change.removed, change.inserted, parts.open ? undefined : 240);
     card.append(words);
   }
+  const replaces = decided ? 'Replaced' : 'Replaces';
   for (const file of rev.assetFiles ?? []) {
-    line('ptx-sb-file', `${file.kind === 'import_new' ? 'New' : 'Replaced'}: ${file.relPath}`);
+    line('ptx-sb-file', `${file.kind === 'import_new' ? 'New' : replaces}: ${file.relPath}`);
   }
+  if (parts.projectUri) card.append(...drawPictures(rev, parts.projectUri));
   line('ptx-sb-why', rev.explanation);
   if (parts.open) {
     if (rev.citedHistoryIds.length > 0) {
