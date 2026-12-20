@@ -358,8 +358,11 @@ export type SidebarWebviewToHostMessage =
     } & RequestScope)
   /** Clicking a card: open or reveal the view at its anchor. */
   | ({ type: 'comment.locate'; commentId: string } & NoteScope)
-  /** Resolve all / Delete all / Accept all / Reject all over the cards listed. */
-  | ({ type: 'bulk'; action: BulkReviewAction; ids: string[] } & NoteScope)
+  /**
+   * Resolve all / Delete all / Accept all / Reject all over the cards listed. Accept all with
+   * `resolve`: and resolve the comments the suggestions answer (KF D93).
+   */
+  | ({ type: 'bulk'; action: BulkReviewAction; ids: string[]; resolve?: true } & NoteScope)
   /** OS dictation into the focused reply or edit box. */
   | { type: 'dictate' }
   /**
@@ -378,7 +381,7 @@ export type SidebarWebviewToHostMessage =
   | { type: 'revision.close'; revisionId: string }
   /** Edit on a suggestion card: its one change now puts in `replacement`. */
   | { type: 'revision.amend'; revisionId: string; replacement: string; explanation?: string }
-  | { type: 'batch.accept'; batchId: string; reason?: string }
+  | { type: 'batch.accept'; batchId: string; reason?: string; resolve?: true }
   | {
       type: 'reveal.doc';
       relPath: string;
@@ -403,13 +406,15 @@ export type SidebarWebviewToHostMessage =
   | { type: 'agent.openSend' }
   /**
    * Send these comments and replies to an agent in one request (KF D31), with the person's note
-   * and the document the list was narrowed to; the agent is then started as set up.
+   * and the document the list was narrowed to; the agent is then started as set up. `resolve`:
+   * suggestions accepted on the way resolve the other comments they answer (KF D93).
    */
   | ({
       type: 'agent.send';
       items: Array<{ commentId: string; replyId?: string }>;
       note?: string;
       document?: string;
+      resolve?: true;
     } & RequestScope)
   /**
    * Answer the agent on a comment (KF D71), for the next send (KF D87): the person's words, or

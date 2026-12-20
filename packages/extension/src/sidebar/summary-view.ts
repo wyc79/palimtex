@@ -22,7 +22,7 @@ function summaryBox(
   head.className = 'ptx-sb-summary-head';
   head.setAttribute('aria-expanded', String(open));
   const title = document.createElement('strong');
-  title.textContent = `${open ? '▾' : '▸'} Summary of the agent’s changes`;
+  title.textContent = `${calm ? '' : open ? '▾ ' : '▸ '}Summary of the agent’s changes`;
   const meta = document.createElement('span');
   meta.className = 'ptx-sb-summary-meta';
   const comments = summary.commentIds.length;

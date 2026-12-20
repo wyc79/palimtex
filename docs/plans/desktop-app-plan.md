@@ -169,7 +169,7 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 
 **Quitting (KF D85, 2026-12-19).** Save All while the app quits now quits it.
 
-**Rounds, not single messages (KF D86 to D92, 2026-12-19).** The owner: approving should wait for the next send, accepting should finish a comment or start the next one, and what they did last belongs on top, with a sign of who said what.
+**Rounds, not single messages (KF D86 to D95, 2026-12-19).** The owner: approving should wait for the next send, accepting should finish a comment or start the next one, and what they did last belongs on top, with a sign of who said what.
 
 - **One way out to the agent:** Send to Agent. Approve, Instruct…, replies and new comments all collect for it, and it shows how many wait. This holds in VS Code too, as both run the same host. Send only this now stays in a card's More.
 - **The list follows whose move it is**, then the paper: next to send (newest first), waiting for the person (as the paper reads), with the agent. A date order throughout was not chosen: what waits for the person is easiest to go through as the paper reads.
@@ -177,5 +177,8 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 - **Make Original is left out of the app.** Accepting suggestions is what makes them the paper's; the next render of the Original then shows them.
 - **Nothing unexplained on screen (D91):** no section names as headings in the list, and no request, batch or build numbers. A label stays only when it says itself what it is.
 - **The passage once, then two-line messages (D92):** everything on a card is about its passage, so that is on top with the card's number; under it each message is a bold title that says who and whether it was sent, with when, and then its words.
+- **Accepting everything finishes it (D93):** accept all, one set, or Accept and Send also resolve the comments answered; history keeps them. Open stay those another suggestion waits on, and those where the last words are the person's, as resolving would keep those from the agent.
+- **A change says itself what it is (D94):** in a thread, its reason, its words and a green check once accepted; who and when are told when pointed at, and in full on the Review Threads page.
+- **Everything that opens closes the same way (D95):** one triangle on parts, cards, the summary and Resolved. The parts' headings stay on top of the list, so each is one click away from anywhere in it.
 
 **Next:** a round with a real model (the owner signs in), Claude Code and Codex in the same chat; A7's DMG, CI and release workflows, A8 (`test:app` scenarios).

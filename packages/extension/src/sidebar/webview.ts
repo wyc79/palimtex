@@ -12,6 +12,8 @@ import {
   parseDrafts,
 } from '@palimtex/webview-doc';
 import {
+  type CalmPart,
+  type CalmTurn,
   type ListFilter,
   calmFilters,
   calmParts,
@@ -164,6 +166,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   let focusAmend = false;
   /** The Resolved group at the end of the list is unfolded (folded until asked, KF D10). */
   let resolvedOpen = false;
+  /** The calm list's parts folded to their headings (KF D95). */
+  const foldedParts = new Set<CalmTurn>();
   /** The calm list: the card whose to-do types are offered (Make it a to-do in its menu). */
   let choosingTodo: CardKey | null = null;
   /** The calm list: Check the paper was asked and has not answered yet. */
@@ -264,10 +268,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     tabsBar.remove();
     root.prepend(top);
     const close = () => {
-      if (!activeCard || openEditor || amendBox) return;
-      activeCard = null;
-      choosingTodo = null;
-      render();
+      if (activeCard && !openEditor && !amendBox) closeCard(activeCard);
     };
     body.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') close();
@@ -728,6 +729,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         actions.push({
           name: 'resolve',
           label: 'Resolve',
+          // All it asked for is in the paper: the one thing left to do (KF D35).
+          ...(calm && c.thread?.some((entry) => entry.canResolve) ? { className: 'primary' } : {}),
           disabled: waiting.has(`resolve:${key}`),
           run: (button) => resolveOnce(c, pdfNote, button),
         });
@@ -753,14 +756,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
             const unsent = (snapshot?.unsent ?? []).filter(
               (item) => item.commentId === c.commentId,
             );
-            const items =
-              unsent.length > 0
-                ? unsent.map((item) => ({
-                    commentId: item.commentId,
-                    ...(item.replyId ? { replyId: item.replyId } : {}),
-                  }))
-                : [{ commentId: c.commentId }];
-            requestOnce(sendKey, (requestId) => ({ type: 'agent.send', items, requestId }), button);
+            const items = unsent.length > 0 ? unsent : [{ commentId: c.commentId }];
+            requestOnce(sendKey, (requestId) => sendMessage(items, requestId), button);
           },
         });
       }
@@ -814,8 +811,20 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     waiting: (waitKey) => waiting.has(waitKey),
   });
 
-  /** A click on a card (not its controls), or Enter on it, opens it and shows it in the paper. */
+  /**
+   * A click on a card (not its controls), or Enter on it, opens it and shows it in the paper; the
+   * next closes it again (KF D95), but not while something is written on it.
+   */
   function opensOnClick(card: HTMLElement, key: CardKey, show: () => void): void {
+    const toggle = () => {
+      if (activeCard !== key) {
+        markActive(key);
+        show();
+      } else if (openEditor?.card !== key) {
+        closeCard(key);
+        body.querySelector<HTMLElement>(cardSelector(key))?.focus({ preventScroll: true });
+      }
+    };
     card.addEventListener('click', (ev) => {
       const target = ev.target as HTMLElement;
       if (target.closest('button, input, select, textarea, label, .ptx-sb-amend')) return;
@@ -823,15 +832,13 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       if (target.closest('.ptx-sb-card') !== card) return;
       // Words being selected to copy, not a click.
       if (!window.getSelection()?.isCollapsed) return;
-      markActive(key);
-      show();
+      toggle();
     });
     card.tabIndex = 0;
     card.addEventListener('keydown', (ev) => {
       if (ev.target !== card || (ev.key !== 'Enter' && ev.key !== ' ')) return;
       ev.preventDefault();
-      markActive(key);
-      show();
+      toggle();
     });
   }
 
@@ -1193,19 +1200,26 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     );
   }
 
+  /** Whether accepting these suggestions leaves nothing to decide on a comment they answer. */
+  function settlesComment(revisionIds: readonly string[]): boolean {
+    const pending = (snapshot?.pendingBatches ?? []).flatMap((batch) => batch.revisions);
+    const answers = new Set(
+      pending.filter((r) => revisionIds.includes(r.revisionId)).flatMap((r) => r.commentIds),
+    );
+    for (const other of pending) {
+      if (!revisionIds.includes(other.revisionId)) {
+        other.commentIds.forEach((id) => answers.delete(id));
+      }
+    }
+    return snapshot?.openComments.some((c) => answers.has(c.commentId)) ?? false;
+  }
+
   /**
    * Accept in the calm list (KF D86): with the comment it answers resolved, when that leaves
    * nothing to decide on it; behind the arrow, with what to do next, or the comment left open.
    */
   function acceptActions(rev: SidebarRevisionItem, group: readonly string[]): CardAction {
-    const pending = (snapshot?.pendingBatches ?? []).flatMap((batch) => batch.revisions);
-    const answers = new Set(
-      pending.filter((r) => group.includes(r.revisionId)).flatMap((r) => r.commentIds),
-    );
-    for (const other of pending) {
-      if (!group.includes(other.revisionId)) other.commentIds.forEach((id) => answers.delete(id));
-    }
-    const resolves = snapshot?.openComments.some((c) => answers.has(c.commentId)) ?? false;
+    const resolves = settlesComment(group);
     const accept = group.length > 1 ? `Accept group (${group.length})` : 'Accept';
     const disabled = waiting.has(`accept:${rev.revisionId}`);
     const key: CardKey = `revision:${rev.revisionId}`;
@@ -1449,6 +1463,71 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     at()?.focus({ preventScroll: true });
   }
 
+  /** Closes a card where it stands, or just under the headings when it began above them. */
+  function closeCard(key: CardKey): void {
+    const top = () =>
+      body.querySelector(cardSelector(key))?.getBoundingClientRect().top ?? underHeadings();
+    const before = top();
+    activeCard = null;
+    choosingTodo = null;
+    render();
+    const now = top();
+    body.scrollTop += now - Math.max(before, underHeadings());
+  }
+
+  /** How far a part's heading is held below its own place, as the list is scrolled past it. */
+  function heldBelow(title: HTMLElement): number {
+    const held = title.getBoundingClientRect().top;
+    title.style.position = 'static';
+    const own = title.getBoundingClientRect().top;
+    title.style.position = '';
+    return held - own;
+  }
+
+  /** Where the list can be seen from: under the headings held on top of it. */
+  function underHeadings(): number {
+    const held = [...body.querySelectorAll<HTMLElement>('.ptx-sb-part-title')].filter(
+      (title) => heldBelow(title) > 0,
+    );
+    const bottoms = held.map((title) => title.getBoundingClientRect().bottom);
+    return Math.max(body.getBoundingClientRect().top, ...bottoms);
+  }
+
+  /**
+   * A part's heading (KF D95): its triangle folds the part, keeping the heading where it is; its
+   * name goes back to the part from further down, and folds it when already there.
+   */
+  function partTitle(part: CalmPart, index: number): HTMLElement {
+    const folded = foldedParts.has(part.turn);
+    const title = document.createElement('h2');
+    title.className = 'ptx-sb-part-title';
+    title.style.setProperty('--index', String(index));
+    const fold = () => {
+      const before = title.getBoundingClientRect().top;
+      if (!foldedParts.delete(part.turn)) foldedParts.add(part.turn);
+      render();
+      const now = body.querySelector<HTMLElement>(
+        `[data-turn="${part.turn}"] > .ptx-sb-part-title`,
+      )!;
+      body.scrollTop += now.getBoundingClientRect().top - heldBelow(now) - before;
+    };
+    const triangle = document.createElement('button');
+    triangle.className = 'ptx-sb-part-fold';
+    triangle.setAttribute('aria-label', `${folded ? 'Show' : 'Fold'} ${part.title}`);
+    triangle.setAttribute('aria-expanded', String(!folded));
+    triangle.addEventListener('click', fold);
+    const name = document.createElement('button');
+    name.className = 'ptx-sb-part-name';
+    name.textContent = `${part.title} (${part.count})`;
+    name.addEventListener('click', () => {
+      const past = heldBelow(title);
+      if (past > 0.5 && !folded) body.scrollTop -= past;
+      else fold();
+    });
+    title.append(triangle, name);
+    return title;
+  }
+
   /** Mark a card active in place (no re-render, so a click on it still lands). */
   function markActive(key: CardKey): void {
     if (calm) {
@@ -1486,7 +1565,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   const bulk =
     (action: BulkReviewAction, ids: string[], pdfNote = false) =>
     () =>
-      post({ type: 'bulk', action, ids, ...noteScope(pdfNote) });
+      post({
+        type: 'bulk',
+        action,
+        ids,
+        // In the app, accepting everything finishes what it answers too (KF D93).
+        ...(calm && action === 'acceptSuggestions' ? { resolve: true } : {}),
+        ...noteScope(pdfNote),
+      });
 
   /** Resolve all and Delete all over the comments a list shows (highlights: Delete all only). */
   function commentBulkActions(listed: SidebarCommentItem[], pdfNote = false, highlights = false) {
@@ -1592,7 +1678,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     group.className = 'ptx-sb-resolved';
     const toggle = document.createElement('button');
     toggle.className = 'ptx-sb-resolved-toggle';
-    toggle.textContent = `${resolvedOpen ? '▾' : '▸'} Resolved (${items.length})`;
+    // The calm list's triangle is its stylesheet's, as on the parts (KF D95).
+    toggle.textContent = `${calm ? '' : resolvedOpen ? '▾ ' : '▸ '}Resolved (${items.length})`;
     toggle.title = resolvedOpen
       ? 'Fold the resolved comments and settled suggestions'
       : 'Show the resolved comments and settled suggestions';
@@ -1681,6 +1768,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       focusEditorKey = editorKey(openEditor);
     }
     render();
+    if (foldedParts.size > 0 && !body.querySelector(cardSelector(key))) {
+      foldedParts.clear();
+      render();
+    }
     const el = body.querySelector<HTMLElement>(cardSelector(key));
     if (!el) return;
     el.scrollIntoView({ block: 'center' });
@@ -1778,6 +1869,22 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     }
   }
 
+  /** Sends these to the agent; in the app, what is accepted on the way is finished (KF D93). */
+  function sendMessage(
+    items: ReadonlyArray<{ commentId: string; replyId?: string }>,
+    requestId: string,
+  ): Extract<SidebarWebviewToHostMessage, { type: 'agent.send' }> {
+    return {
+      type: 'agent.send',
+      items: items.map(({ commentId, replyId }) => ({
+        commentId,
+        ...(replyId ? { replyId } : {}),
+      })),
+      ...(hasCalmLook() ? { resolve: true } : {}),
+      requestId,
+    };
+  }
+
   /** Send to Agent's list at the top of the open list (KF D31). */
   function renderSendBox(s: SidebarSnapshot, panel: SendPanelState): HTMLElement {
     return renderSendPanel(s, panel, {
@@ -1788,14 +1895,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         requestOnce(
           'agent.send',
           (requestId) => ({
-            type: 'agent.send',
-            items: items.map((item) => ({
-              commentId: item.commentId,
-              ...(item.replyId ? { replyId: item.replyId } : {}),
-            })),
+            ...sendMessage(items, requestId),
             ...(note ? { note } : {}),
             ...(panel.scope ? { document: panel.scope } : {}),
-            requestId,
           }),
           button,
         );
@@ -2129,6 +2231,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     };
     const suggestions = batches.flatMap((b) => b.revisions.map((rev) => rev.revisionId));
     const changes = all(suggestions.length, 'suggested change');
+    const acceptWords = (ids: string[]) => (settlesComment(ids) ? 'Accept and resolve' : 'Accept');
     return [
       [
         {
@@ -2168,14 +2271,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         : [
             {
               name: 'accept-all',
-              label: `Accept ${changes}…`,
+              label: `${acceptWords(suggestions)} ${changes}…`,
               run: bulk('acceptSuggestions', suggestions),
             },
             // One set of an agent's changes at a time, when there are several.
             ...(batches.length > 1 ? batches : []).map((batch) => ({
               name: 'accept-batch',
-              label: `Accept “${batch.name}” (${batch.revisions.length})`,
-              run: () => post({ type: 'batch.accept', batchId: batch.batchId }),
+              label: `${acceptWords(batch.revisions.map((rev) => rev.revisionId))} “${batch.name}” (${batch.revisions.length})`,
+              run: () => post({ type: 'batch.accept', batchId: batch.batchId, resolve: true }),
             })),
             {
               name: 'reject-all',
@@ -2273,18 +2376,15 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (notesGroup) body.appendChild(notesGroup);
 
     const parts = calmParts(s.sections ?? [], listed, revisions);
-    for (const part of parts) {
+    // Named only when there is something to tell apart.
+    const named = parts.length > 1 || parts[0]?.turn !== 'person';
+    body.style.setProperty('--headings', String(named ? parts.length : 0));
+    for (const [index, part] of parts.entries()) {
       const box = document.createElement('section');
       box.className = 'ptx-sb-part';
       box.dataset.turn = part.turn;
-      // Named only when there is something to tell apart.
-      if (parts.length > 1 || part.turn !== 'person') {
-        const title = document.createElement('h2');
-        title.className = 'ptx-sb-part-title';
-        title.textContent = `${part.title} (${part.count})`;
-        box.appendChild(title);
-      }
-      for (const item of part.items) {
+      if (named) box.appendChild(partTitle(part, index));
+      for (const item of named && foldedParts.has(part.turn) ? [] : part.items) {
         box.appendChild(
           'comment' in item
             ? renderCalmComment(item.comment, item.answers)

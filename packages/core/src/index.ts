@@ -477,7 +477,13 @@ export {
   type TxSourceTarget,
   type UnsavedBufferCheckResult,
 } from './transactions/index.js';
-export { acceptAndSettle, type SettleRevisionsResult } from './transactions/settle.js';
+export {
+  type FinishedComments,
+  type SettleRevisionsResult,
+  acceptAndSettle,
+  commentsAnsweredBy,
+  finishAnsweredComments,
+} from './transactions/settle.js';
 export {
   SessionError,
   buildDiffSourceOps,

@@ -191,6 +191,13 @@ function idTag(id: string): HTMLElement {
   return tag;
 }
 
+/** Beside it, whether the card is open: a triangle the stylesheet draws (KF D95). */
+function openSign(): HTMLElement {
+  const sign = el('span', 'ptx-sb-open');
+  sign.setAttribute('aria-hidden', 'true');
+  return sign;
+}
+
 /** A message's title: who (and what kind of thing it is), then when, and the card's number. */
 function headLine(
   who: string,
@@ -249,7 +256,7 @@ export function drawCalmComment(
     const on = el('div', 'ptx-sb-on');
     const passage = el('span', 'ptx-sb-quote', quote);
     if (c.quote) passage.title = c.quote;
-    on.append(passage, idTag(c.commentId));
+    on.append(passage, idTag(c.commentId), openSign());
     card.append(on);
   }
   // What is wrong is wrong with that; anything else unusual is said after the words.
@@ -265,7 +272,7 @@ export function drawCalmComment(
       [fromArrow(byAgent), parts.check],
       [
         open ? timeOf(parts.sentAt ?? c.createdAt, true) : undefined,
-        quote ? undefined : idTag(c.commentId),
+        ...(quote ? [] : [idTag(c.commentId), openSign()]),
       ],
     ),
   );
@@ -341,17 +348,20 @@ export function drawCalmRevision(
   const line = (className: string, text: string | undefined) => {
     if (text) card.append(el('div', className, text));
   };
-  const decided = rev.decided ?? (rev.decisionReason ? rev.status : undefined);
+  const decided = (rev.decided ?? (rev.decisionReason ? rev.status : undefined))?.replace(
+    / by (.*?)(?=: |$)/,
+    (by, name: string) => (name === parts.me ? ' by you' : by),
+  );
   const suggester = nameFor(parts.who, parts.byAgent, parts.me);
-  const number = idTag(rev.revisionId);
+  const number = [idTag(rev.revisionId), openSign()];
   card.append(
     decided
-      ? headLine(decided.charAt(0).toUpperCase() + decided.slice(1), '', [], [number])
+      ? headLine(decided.charAt(0).toUpperCase() + decided.slice(1), '', [], number)
       : headLine(
           suggester,
           suggester === 'You' ? 'suggest' : 'suggests',
           [fromArrow(parts.byAgent)],
-          [number],
+          number,
         ),
   );
   if (rev.conflictReasons?.length) {

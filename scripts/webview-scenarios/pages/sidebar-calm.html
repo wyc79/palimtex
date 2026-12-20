@@ -179,7 +179,7 @@
         await wait(20);
       };
       const open = async (card) => {
-        card.querySelector('.ptx-sb-card-head').click();
+        if (!card.classList.contains('active')) card.querySelector('.ptx-sb-card-head').click();
         await wait(20);
       };
       const atRest = async () => {
@@ -448,7 +448,7 @@
         more().click();
         check(
           menuItems().join() ===
-            'Check the paper,Import comments from a PDF…,Search past rounds,Start a review round,Accept all 2 suggested changes…,Reject all 2 suggested changes…,Resolve all 3 comments,Delete all 3 comments…',
+            'Check the paper,Import comments from a PDF…,Search past rounds,Start a review round,Accept and resolve all 2 suggested changes…,Reject all 2 suggested changes…,Resolve all 3 comments,Delete all 3 comments…',
           menuItems().join(),
         );
         clearPosted();
@@ -907,6 +907,150 @@
         );
       const unsent = (id, over = {}) => item(id, { unsentCount: 1, sendState: 'unsent', ...over });
 
+      // Owner, 2026-12-19: "the history definitely need to keep, but if I accept all, that means I
+      // accept and resolve all".
+      scenario(
+        'KF-D93 original: accepting all of them in More says that it resolves, and does',
+        async () => {
+          const open = async () => {
+            button(top, 'More').click();
+            return menuItems().filter((label) => label.startsWith('Accept'));
+          };
+          await withSuggestions([
+            revision('REV-001', { commentIds: ['C001'] }),
+            revision('REV-002', { commentIds: ['C001'] }),
+          ]);
+          const all = 'Accept and resolve all 2 suggested changes…';
+          check((await open()).join() === all, menuItems().join());
+          const box = menu().getBoundingClientRect();
+          check(box.left >= 0 && box.right <= innerWidth, 'the menu is cut off');
+          clearPosted();
+          await choose(all);
+          const sent = posted('bulk')[0];
+          check(sent?.resolve === true && sent.ids.length === 2, JSON.stringify(sent));
+
+          // Two sets: each says what it does, here only together do they finish the comment.
+          const [first, second] = ['Clearer words', 'Numbers'].map((name, n) => ({
+            ...base.pendingBatches[0],
+            batchId: `BATCH-00${n + 1}`,
+            name,
+            revisions: [revision(`REV-00${n + 1}`, { commentIds: ['C001'] })],
+          }));
+          await snapshot({ openComments: [answered()], pendingBatches: [first, second] });
+          const sets = await open();
+          check(
+            sets.join() === `${all},Accept “Clearer words” (1),Accept “Numbers” (1)`,
+            sets.join(),
+          );
+          clearPosted();
+          await choose('Accept “Numbers” (1)');
+          check(
+            posted('batch.accept')[0]?.resolve === true,
+            JSON.stringify(posted('batch.accept')),
+          );
+
+          // Answering no comment: nothing to resolve, and nothing said about it.
+          await withSuggestions([revision('REV-001')], []);
+          check((await open()).join() === 'Accept the suggested change…', menuItems().join());
+          press(body, 'Escape');
+          await snapshot();
+        },
+      );
+
+      // Owner, 2026-12-19, on fourteen lines of "You accepted the change": "too redundant… just put
+      // a green check after each change. That would be enough.", and on "PalimTeX agent suggested a
+      // change accepted" over each: "the change itself is already prompted by [it], so we don't need
+      // to re-mention it".
+      scenario(
+        'KF-D94 original: an accepted change is its reason, its words and a green check; one Resolve',
+        async () => {
+          const change = (n, over = {}) =>
+            entry(`p${n}`, 'proposed', {
+              who: 'claude',
+              name: 'claude',
+              byAgent: true,
+              revisionId: `REV-00${n}`,
+              revisionStatus: 'accepted',
+              text: `Reason ${n}.`,
+              changes: [{ relPath: FINDINGS, removed: 'a bay', inserted: 'a station' }],
+              ...over,
+            });
+          const decide = (n, over = {}) =>
+            entry(`d${n}`, 'decided', {
+              revisionId: `REV-00${n}`,
+              summary: `accepted REV-00${n}`,
+              ...over,
+            });
+          const thread = [
+            change(1),
+            change(2, {
+              changes: [
+                {
+                  relPath: FINDINGS,
+                  removed: 'the bay where the parts wait '.repeat(6),
+                  inserted: 'the station where the parts wait '.repeat(6),
+                },
+              ],
+            }),
+            change(3, { revisionStatus: 'rejected' }),
+            change(4, { changes: [] }),
+            decide(1),
+            decide(2),
+            decide(3, { summary: 'rejected REV-003', text: 'Bay is right here.' }),
+            decide(4, { canResolve: true }),
+          ];
+          await atRest();
+          await snapshot({ openComments: [offered({ status: 'addressed', thread })] });
+          await open(cardOf('C037'));
+          const card = cardOf('C037');
+          const text = card.innerText.replace(/\s+/g, ' ');
+          check(!text.includes('accepted'), text);
+          check(!/claude|suggested/.test(text), `says again who: ${text}`);
+          check(text.includes('Rejected: Bay is right here.'), text);
+
+          const entries = own(card, '.ptx-sb-thread-entry');
+          const marks = entries.map((el) => [...el.querySelectorAll('.ptx-sb-accepted')]);
+          check(marks.map((m) => m.length).join() === '1,1,0,1', marks.map((m) => m.length).join());
+          const green = getComputedStyle(entries[0].querySelector('ins')).color;
+          for (const [n, mark] of marks.flat().entries()) {
+            check(mark.getAttribute('aria-label') === 'Accepted', 'not said to a screen reader');
+            check(/^You accepted the change, /.test(mark.title), mark.title);
+            check(
+              getComputedStyle(mark).color === green,
+              `its colour is ${getComputedStyle(mark).color}`,
+            );
+            check(mark.getBoundingClientRect().width === 16, `check ${n} is not 16px`);
+          }
+          for (const el of entries.slice(0, 2)) {
+            const row = el.querySelector('.ptx-sb-thread-change').getBoundingClientRect();
+            const mark = el.querySelector('.ptx-sb-accepted').getBoundingClientRect();
+            const words = el.querySelector('ins').getBoundingClientRect();
+            check(mark.right <= row.right && mark.top >= row.top, 'outside its change');
+            check(mark.left >= words.right - 0.5, 'over the words');
+          }
+          // Whose they are: the arrow beside the first, in the column of the others.
+          const arrows = entries.map((el) => el.querySelector('.ptx-sb-from'));
+          check(arrows.map(Boolean).join() === 'true,false,false,false', 'not one arrow');
+          check(arrows[0].dataset.from === 'agent', 'the arrow points the wrong way');
+          check(/^Suggested by claude, /.test(arrows[0].title), arrows[0].title);
+          const above = own(card, '.ptx-sb-card-head .ptx-sb-from')[0].getBoundingClientRect();
+          const arrow = arrows[0].getBoundingClientRect();
+          const reason = entries[0].querySelector('.ptx-sb-thread-text').getBoundingClientRect();
+          check(Math.abs(arrow.left - above.left) < 1, 'the arrow is out of its column');
+          check(arrow.top >= reason.top - 1 && arrow.top < reason.top + 8, 'not beside the reason');
+          const resolves = [...card.querySelectorAll('button')].filter(
+            (b) => b.textContent === 'Resolve',
+          );
+          check(resolves.length === 1, `${resolves.length} buttons to resolve it`);
+          check(
+            resolves[0].classList.contains('primary'),
+            'what is left to do is not the main one',
+          );
+          await atRest();
+          await snapshot();
+        },
+      );
+
       scenario(
         'KF-D88 original: what goes with the next send is on top, the newest first; what is sent is last',
         async () => {
@@ -971,6 +1115,210 @@
           body.scrollTop = 0;
           await snapshot({ openComments: ids.map((id) => unsent(id)), pendingBatches: [] });
           check(body.scrollTop === 0, `scrolled to ${body.scrollTop}`);
+        },
+      );
+
+      // Owner, 2026-12-19: "for each section have a drop down, like the down triangle, that's able to
+      // expand and collapse… if I click, it will just expand, and if I click again, it won't go back…
+      // I want next to send and waiting for you to be sticky on top… so I can still click back".
+      const title = (turn) => body.querySelector(`[data-turn="${turn}"] .ptx-sb-part-title`);
+      const fold = (turn) => title(turn).querySelector('.ptx-sb-part-fold');
+      const name = (turn) => title(turn).querySelector('.ptx-sb-part-name');
+      const boxOf = (el) => el.getBoundingClientRect();
+      const triangle = (el) => {
+        const { width, transform } = getComputedStyle(el, '::before');
+        return width === '9px' ? (transform === 'none' ? '▾' : '▸') : `none, ${width}`;
+      };
+      const words = 'Either would do, and the second is shorter. '.repeat(5);
+      const waits = (id, over = {}) =>
+        offered({
+          commentId: id,
+          body: words,
+          agentSaid: { kind: 'waits', entryId: '2' },
+          ...over,
+        });
+      const several = (over = {}) => ({
+        openComments: [
+          ...['C041', 'C042', 'C043'].map((id) => unsent(id, { body: words })),
+          ...['C051', 'C052', 'C053', 'C054'].map((id) => waits(id)),
+          ...['C061', 'C062', 'C063', 'C064', 'C065', 'C066'].map((id) =>
+            item(id, { body: words, sendState: 'waiting', thread: [entry('s', 'sent')] }),
+          ),
+        ],
+        pendingBatches: [],
+        sections: [],
+        ...over,
+      });
+      const click = async (el) => {
+        el.click();
+        await wait(20);
+      };
+      scenario(
+        'KF-D95 original: each part folds to its heading and back, and stays so while the list changes',
+        async () => {
+          await atRest();
+          const history = {
+            historicalComments: [item('C009', { status: 'resolved', canReopen: true })],
+          };
+          await snapshot(several(history));
+          check(title('send').innerText.trim() === 'Next to send (3)', title('send').innerText);
+          check(triangle(fold('send')) === '▾', `open: ${triangle(fold('send'))}`);
+          check(fold('send').getAttribute('aria-expanded') === 'true', 'not said to be open');
+          await click(fold('send'));
+          check(!cardOf('C041') && cardOf('C051'), 'not only its own cards went');
+          check(title('send').innerText.trim() === 'Next to send (3)', title('send').innerText);
+          check(triangle(fold('send')) === '▸', `folded: ${triangle(fold('send'))}`);
+          check(fold('send').getAttribute('aria-expanded') === 'false', 'not said to be folded');
+          const resolved = body.querySelector('.ptx-sb-resolved-toggle');
+          check(triangle(resolved) === '▸', `Resolved: ${triangle(resolved)}`);
+          check(resolved.textContent.startsWith('Resolved ('), resolved.textContent);
+          await snapshot(several());
+          check(!cardOf('C041'), 'a change in the paper opened it');
+          await click(name('send'));
+          check(cardOf('C041'), 'its name does not open it again');
+          await click(name('send'));
+          check(!cardOf('C041'), 'nor fold it');
+          await click(fold('send'));
+          check(cardOf('C041'), 'the triangle does not open it again');
+        },
+      );
+
+      scenario('KF-D95 v1: a card clicked again closes, with a triangle that says so', async () => {
+        const sign = () => triangle(own(cardOf('C042'), '.ptx-sb-open')[0]);
+        check(sign() === '▸', `at rest: ${sign()}`);
+        const place = boxOf(cardOf('C042')).top;
+        clearPosted();
+        await click(own(cardOf('C042'), '.ptx-sb-words')[0]);
+        check(cardOf('C042').classList.contains('active') && sign() === '▾', 'not open');
+        const selection = getSelection();
+        selection.selectAllChildren(own(cardOf('C042'), '.ptx-sb-words')[0]);
+        await click(own(cardOf('C042'), '.ptx-sb-words')[0]);
+        check(cardOf('C042').classList.contains('active'), 'words selected to copy closed it');
+        selection.removeAllRanges();
+        await click(own(cardOf('C042'), '.ptx-sb-words')[0]);
+        check(!cardOf('C042').classList.contains('active') && sign() === '▸', 'not closed');
+        check(Math.abs(boxOf(cardOf('C042')).top - place) < 1, 'it moved');
+        check(posted('comment.locate').length === 1, 'the paper was sent there again');
+        cardOf('C042').focus();
+        press(cardOf('C042'), 'Enter');
+        await wait(20);
+        check(cardOf('C042').classList.contains('active'), 'Enter does not open it');
+        // A reply being written keeps it open.
+        button(cardOf('C042'), 'Reply').click();
+        await wait(20);
+        await click(own(cardOf('C042'), '.ptx-sb-words')[0]);
+        check(cardOf('C042').querySelector('textarea'), 'the reply went away');
+        button(cardOf('C042'), 'Cancel').click();
+        await wait(20);
+        press(cardOf('C042'), 'Enter');
+        await wait(20);
+        check(!cardOf('C042').classList.contains('active'), 'Enter does not close it');
+      });
+
+      scenario(
+        'KF-D95 v2: the headings stay on top, under each other, once the summary is scrolled past',
+        async () => {
+          const changeSummaries = [
+            {
+              requestId: 'SEND-001',
+              who: 'claude',
+              at: '2026-12-01T00:00:00Z',
+              text: 'Shortened the opening.',
+              commentIds: ['C051'],
+            },
+          ];
+          await snapshot(several({ changeSummaries }));
+          body.scrollTop = 0;
+          const edge = boxOf(body).top;
+          const summary = body.querySelector('.ptx-sb-summary');
+          check(boxOf(title('send')).top >= boxOf(summary).bottom, 'over the summary');
+          // Into what the agent has.
+          body.scrollTop += boxOf(cardOf('C062')).top - edge - 100;
+          const tops = ['send', 'person', 'agent'].map((turn) =>
+            Math.round(boxOf(title(turn)).top - edge),
+          );
+          check(tops.join() === '0,32,64', tops.join());
+          check(boxOf(summary).bottom < edge, 'the summary stays too');
+          const at = document.elementFromPoint(
+            boxOf(title('person')).left + 120,
+            boxOf(title('person')).top + 16,
+          );
+          check(title('person').contains(at), 'a card shows through');
+
+          await click(name('send'));
+          check(cardOf('C041'), 'it folded instead of going there');
+          check(
+            Math.abs(boxOf(cardOf('C043')).top - boxOf(title('send')).bottom) < 1,
+            'not at its first card',
+          );
+          await click(name('person'));
+          check(!cardOf('C051'), 'in place, a click on its name does not fold it');
+          await click(name('person'));
+          body.scrollTop += 2000;
+          await click(name('person'));
+          check(
+            Math.abs(boxOf(cardOf('C051')).top - boxOf(title('person')).bottom) < 1,
+            'not back at the second',
+          );
+        },
+      );
+
+      scenario(
+        'KF-D95 v3: closed or folded from far down, what comes next is right there',
+        async () => {
+          const thread = Array.from({ length: 24 }, (_, n) =>
+            entry(`r${n}`, 'reply', { text: words }),
+          );
+          const openComments = several().openComments.map((c) =>
+            c.commentId === 'C052' ? { ...c, thread } : c,
+          );
+          await snapshot(several({ openComments }));
+          await open(cardOf('C052'));
+          const readOn = () =>
+            (body.scrollTop += boxOf(cardOf('C052')).top - boxOf(body).top + 600);
+          readOn();
+          check(boxOf(cardOf('C052')).top < boxOf(body).top - 500, 'the card is too short');
+          await click(own(cardOf('C052'), '.ptx-sb-thread-text')[10]);
+          const card = boxOf(cardOf('C052'));
+          check(!cardOf('C052').classList.contains('active'), 'not closed');
+          check(
+            Math.abs(card.top - boxOf(title('person')).bottom) < 1,
+            `the card is at ${card.top}, the heading ends at ${boxOf(title('person')).bottom}`,
+          );
+          await open(cardOf('C052'));
+          readOn();
+          await click(fold('person'));
+          check(!cardOf('C052'), 'not folded');
+          const next = boxOf(title('agent')).top - boxOf(title('person')).bottom;
+          check(next >= 0 && next <= 16, `the next part is ${next}px below`);
+          check(
+            Math.abs(boxOf(cardOf('C061')).top - boxOf(title('agent')).bottom) < 1,
+            'not at its start',
+          );
+          await click(fold('person'));
+          press(body, 'Escape');
+          await wait(20);
+        },
+      );
+
+      scenario(
+        'KF-D95 v4: a mark clicked on the PDF shows its card, in a folded part too',
+        async () => {
+          await click(fold('agent'));
+          check(!cardOf('C064'), 'not folded');
+          await send({ type: 'sidebar.reveal', kind: 'comment', id: 'C064' });
+          const card = boxOf(cardOf('C064'));
+          check(
+            card.top >= boxOf(title('agent')).bottom && card.top < boxOf(body).bottom,
+            'not in view',
+          );
+          check(
+            fold('agent').getAttribute('aria-expanded') === 'true',
+            'its part still says folded',
+          );
+          await atRest();
+          body.scrollTop = 0;
+          await snapshot();
         },
       );
 
@@ -1095,6 +1443,30 @@
         const theirs = item('C050', { author: 'claude', byAgent: true });
         await snapshot({ openComments: [theirs] });
         check(from(cardOf('C050')) === 'agent', 'the agent’s own comment points the other way');
+      });
+
+      scenario('KF-D89 v3: whoever decided a suggestion under Resolved is You too', async () => {
+        const settled = (id, decided) => revision(id, { status: 'accepted', decided });
+        await snapshot({
+          historicalRevisions: [
+            settled('REV-007', 'accepted by reviewer'),
+            settled('REV-008', 'rejected by reviewer: Keep it.'),
+            settled('REV-009', 'accepted by claude on behalf of reviewer: "all of them"'),
+          ],
+        });
+        const toggle = () => body.querySelector('.ptx-sb-resolved-toggle').click();
+        toggle();
+        await wait(20);
+        const said = ['REV-007', 'REV-008', 'REV-009'].map(
+          (id) => revisionCard(id).querySelector('strong').textContent,
+        );
+        check(
+          said.join(' | ') ===
+            'Accepted by you | Rejected by you: Keep it. | Accepted by claude on behalf of reviewer: "all of them"',
+          said.join(' | '),
+        );
+        toggle();
+        await snapshot();
       });
 
       // Owner, 2026-12-19, on an opened comment of four lines: "put the quote on the top of this

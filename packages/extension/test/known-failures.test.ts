@@ -3760,9 +3760,9 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     });
   });
 
-  describe('KF-D86 "make a drop-down arrow on the right side of apply and resolve that can choose to apply and instruct"', () => {
-    const textOf = (dir: string) => fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+  const textOf = (dir: string) => fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
 
+  describe('KF-D86 "make a drop-down arrow on the right side of apply and resolve that can choose to apply and instruct"', () => {
     it('original: Accept and resolve changes the paper and closes the comment in one press', async () => {
       const dir = project();
       const { c1 } = agreedOnBoth(dir);
@@ -3831,6 +3831,118 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       await sidebar.send({ type: 'revision.accept', revisionIds: ['REV-001'] });
       expect(card(dir, c1)).toMatchObject({ status: 'addressed', canReopen: false });
       expect(card(dir, c1).thread!.at(-1)).toMatchObject({ kind: 'decided', canResolve: true });
+    });
+  });
+
+  describe('KF-D93 "the history definitely needs to be kept, but if I accept all, that means I accept and resolve all"', () => {
+    const acceptAll = { type: 'bulk', action: 'acceptSuggestions', resolve: true } as const;
+    const YES = 'Accept and Resolve';
+
+    it('original: Accept and resolve all asks once, then nothing is left to review; the threads are under Resolved', async () => {
+      const dir = project();
+      const { c1, c2 } = agreedOnBoth(dir);
+      const sidebar = openSidebar(dir, HUMAN);
+      vscodeState.warningAnswers.push(YES);
+      await sidebar.send({ ...acceptAll, ids: ['REV-001', 'REV-002'] });
+      expect(vscodeState.warnings).toEqual([
+        'Accept 2 suggestions and resolve the 2 comments they answer?',
+      ]);
+      expect(vscodeState.warningDetails[0]).toContain(
+        'kept under Resolved, at the end of the list',
+      );
+      expect(snap(dir)).toMatchObject({ openComments: [], pendingBatches: [], unsent: [] });
+      expect(card(dir, c1)).toMatchObject({ status: 'resolved', canReopen: true });
+      expect(card(dir, c2).thread!.map((entry) => entry.kind)).toEqual(
+        expect.arrayContaining(['proposed', 'decided']),
+      );
+    });
+
+    it('v1: what the person wrote since is not lost: said in the question, left open, in the next send', async () => {
+      const dir = project();
+      const { c1, c2 } = agreedOnBoth(dir);
+      const sidebar = openSidebar(dir, HUMAN);
+      await sidebar.send({ type: 'comment.reply', commentId: c2, body: 'And by line.' });
+      vscodeState.warningAnswers.push(YES);
+      await sidebar.send({ ...acceptAll, ids: ['REV-001', 'REV-002'] });
+      expect(vscodeState.warnings).toEqual([
+        'Accept 2 suggestions and resolve the comment they answer?',
+      ]);
+      expect(vscodeState.warningDetails[0]).toContain(
+        `${c2} stays open: the agent has not answered what you wrote there.`,
+      );
+      expect(card(dir, c1).status).toBe('resolved');
+      expect(snap(dir).openComments.map((c) => c.commentId)).toEqual([c2]);
+      expect(snap(dir).unsent.map((item) => item.body)).toEqual(['And by line.']);
+    });
+
+    it('v2: cancelled, nothing is accepted or resolved', async () => {
+      const dir = project();
+      agreedOnBoth(dir);
+      const before = textOf(dir);
+      const sidebar = openSidebar(dir, HUMAN);
+      await sidebar.send({ ...acceptAll, ids: ['REV-001', 'REV-002'] });
+      expect(vscodeState.warnings).toHaveLength(1);
+      expect(textOf(dir)).toBe(before);
+      expect(snap(dir).openComments).toHaveLength(2);
+    });
+
+    it('v3: a suggestion that cannot go in is skipped, and its comment stays open', async () => {
+      const dir = project();
+      const { c1, c2 } = agreedOnBoth(dir);
+      fs.writeFileSync(
+        path.join(dir, FINDINGS),
+        textOf(dir).replace('Error rates by shift', 'Mistakes by shift'),
+      );
+      const sidebar = openSidebar(dir, HUMAN);
+      vscodeState.warningAnswers.push(YES);
+      await sidebar.send({ ...acceptAll, ids: ['REV-001', 'REV-002'] });
+      expect(vscodeState.warnings).toEqual([
+        'Accept 1 suggestion and resolve the comment it answers?',
+      ]);
+      expect(card(dir, c1).status).toBe('resolved');
+      expect(snap(dir).openComments.map((c) => c.commentId)).toEqual([c2]);
+    });
+
+    it('v4: one set of changes accepted from More resolves what it answers', async () => {
+      const dir = project();
+      const { c1, c2 } = agreedOnBoth(dir);
+      const sidebar = openSidebar(dir, HUMAN);
+      await sidebar.send({ type: 'batch.accept', batchId: 'BATCH-001', resolve: true });
+      expect(card(dir, c1).status).toBe('resolved');
+      expect(card(dir, c2).canReopen).toBe(false);
+    });
+
+    it('v5: Accept and Send resolves what the suggestions answered, not what is being sent', async () => {
+      const dir = project();
+      const { c1, c2 } = agreedOnBoth(dir);
+      const sidebar = openSidebar(dir, HUMAN);
+      await sidebar.send({ type: 'comment.reply', commentId: c2, body: 'And by line.' });
+      const { replyId } = snap(dir).unsent[0]!;
+      vscodeState.warningAnswers.push('Accept and Send');
+      await sidebar.send({
+        type: 'agent.send',
+        items: [{ commentId: c2, replyId }],
+        resolve: true,
+        requestId: 'send-1',
+      });
+      expect(vscodeState.warningDetails[0]).toContain('The comment they answer is resolved.');
+      expect(card(dir, c1).status).toBe('resolved');
+      expect(card(dir, c2)).toMatchObject({ canReopen: false, sendState: 'waiting' });
+    });
+
+    it('v6 (guard): VS Code’s Accept all still leaves the comments open, with Resolve on them', async () => {
+      const dir = project();
+      const { c1 } = agreedOnBoth(dir);
+      const sidebar = openSidebar(dir, HUMAN);
+      vscodeState.warningAnswers.push('Accept');
+      await sidebar.send({
+        type: 'bulk',
+        action: 'acceptSuggestions',
+        ids: ['REV-001', 'REV-002'],
+      });
+      expect(vscodeState.warnings).toEqual(['Accept 2 suggestions?']);
+      expect(card(dir, c1)).toMatchObject({ status: 'addressed', canReopen: false });
+      expect(snap(dir).openComments).toHaveLength(2);
     });
   });
 });

@@ -13,6 +13,7 @@ import {
   readCurrentState,
   resolveComment,
 } from '../revisions/index.js';
+import { readCommentThreads } from '../revisions/thread.js';
 import type { Comment, Revision } from '../revisions/types.js';
 import type { SourceOp } from '../source/ops.js';
 import { readFileInsideRoot } from '../util/paths.js';
@@ -23,6 +24,68 @@ export interface SettleRevisionsResult extends AcceptRevisionsResult {
   resolvedCommentIds: string[];
   /** The new comment with the person's instruction. */
   followUp?: Comment;
+}
+
+export interface FinishedComments {
+  /** Nothing is left to do on these: the suggestions are what they asked for. */
+  finished: string[];
+  /** The person has written on these since, and no agent has answered. */
+  unanswered: string[];
+}
+
+/**
+ * What accepting these suggestions finishes (KF D93), before or after it is done: the open
+ * comments they answer, but those another suggestion still waits on, those in `keep`, and those
+ * with words of the person's the suggestions cannot have answered, which must reach an agent.
+ */
+export function commentsAnsweredBy(
+  root: string,
+  revisionIds: readonly string[],
+  keep: ReadonlySet<string> = new Set(),
+): FinishedComments {
+  const { state, threads } = readCommentThreads(root);
+  const accepted = new Set(revisionIds);
+  const waiting = commentsWaiting(state, accepted);
+  const result: FinishedComments = { finished: [], unanswered: [] };
+  for (const comment of commentsOf(state, revisionIds)) {
+    const { commentId } = comment;
+    if (!isActionableComment(comment) || waiting.has(commentId) || keep.has(commentId)) continue;
+    const last = (threads.get(commentId) ?? [])
+      .filter((entry) => entry.kind === 'reply' || entry.kind === 'proposed')
+      .at(-1);
+    const asks = last?.kind === 'reply' && last.actor.kind === 'human';
+    (asks ? result.unanswered : result.finished).push(commentId);
+  }
+  return result;
+}
+
+/** Resolve what accepting these suggestions finished (`commentsAnsweredBy`). */
+export function finishAnsweredComments(
+  root: string,
+  actor: EventActor,
+  revisionIds: readonly string[],
+  keep?: ReadonlySet<string>,
+): FinishedComments {
+  const comments = commentsAnsweredBy(root, revisionIds, keep);
+  for (const commentId of comments.finished) resolveComment(root, actor, commentId);
+  return comments;
+}
+
+type ReviewState = ReturnType<typeof readCurrentState>;
+
+/** The comments these suggestions answer. */
+function commentsOf(state: ReviewState, revisionIds: readonly string[]): Comment[] {
+  const ids = revisionIds.flatMap((id) => state.revisions.get(id)?.commentIds ?? []);
+  return [...new Set(ids)].flatMap((id) => state.comments.get(id) ?? []);
+}
+
+/** The comments a suggestion other than these still waits on. */
+function commentsWaiting(state: ReviewState, but: ReadonlySet<string>): Set<string> {
+  return new Set(
+    [...state.revisions.values()]
+      .filter((rev) => isActiveRevision(rev) && !but.has(rev.revisionId))
+      .flatMap((rev) => rev.commentIds),
+  );
 }
 
 interface Passage {
@@ -71,8 +134,9 @@ export function acceptAndSettle(
   const settled = [...new Set([...revisionIds, ...acceptedIds])].flatMap((id) =>
     acceptedIds.has(id) ? (state.revisions.get(id) ?? []) : [],
   );
-  const answered = [...new Set(settled.flatMap((rev) => rev.commentIds))].flatMap(
-    (id) => state.comments.get(id) ?? [],
+  const answered = commentsOf(
+    state,
+    settled.map((rev) => rev.revisionId),
   );
   // Their words first: what happens after this must not lose them.
   const followUp = words
@@ -86,9 +150,7 @@ export function acceptAndSettle(
       })
     : undefined;
 
-  const waiting = new Set(
-    [...state.revisions.values()].filter(isActiveRevision).flatMap((rev) => rev.commentIds),
-  );
+  const waiting = commentsWaiting(state, acceptedIds);
   const resolvedCommentIds = answered
     .filter((comment) => isActionableComment(comment) && !waiting.has(comment.commentId))
     .map((comment) => comment.commentId);

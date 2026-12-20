@@ -428,3 +428,80 @@ describe('KF-D92 "it can be condensed to 2 lines, including the title… there�
     expect(on({})).toBeUndefined();
   });
 });
+
+describe('KF-D94 "a bunch of you accepted this change… too redundant… put a green check after each change, that would be enough"', () => {
+  const agent = { who: 'claude', name: 'claude', byAgent: true };
+  const at = (time: string) => `2026-12-01T${time}Z`;
+  const change = (revisionId: string, over: Partial<SidebarThreadEntry> = {}) =>
+    entry('proposed', `p-${revisionId}`, {
+      ...agent,
+      at: at('21:16:13'),
+      revisionId,
+      revisionStatus: 'accepted',
+      text: `Why ${revisionId}.`,
+      changes: [{ relPath: 'main.tex', removed: 'old', inserted: 'new' }],
+      ...over,
+    });
+  const decide = (revisionId: string, over: Partial<SidebarThreadEntry> = {}) =>
+    entry('decided', `d-${revisionId}`, {
+      at: at('22:43:13'),
+      revisionId,
+      summary: `accepted ${revisionId}`,
+      ...over,
+    });
+  const opened = (thread: SidebarThreadEntry[]) =>
+    calmThread(comment('C001', { thread, status: 'addressed' }), [], true).entries;
+
+  it('original: what was decided on a change is on the change, with no line of its own', () => {
+    const ids = ['REV-001', 'REV-002', 'REV-003'];
+    const entries = opened([
+      ...ids.map((id) => change(id)),
+      ...ids.map((id) => decide(id)),
+      entry('status', 's1', { summary: 'resolved it' }),
+    ]);
+    expect(entries.map((e) => [e.entryId, e.decision?.entryId])).toEqual([
+      ['p-REV-001', 'd-REV-001'],
+      ['p-REV-002', 'd-REV-002'],
+      ['p-REV-003', 'd-REV-003'],
+      ['s1', undefined],
+    ]);
+  });
+
+  it('v1: changes suggested one after the other are one answer: who it is from is shown once', () => {
+    const entries = opened([
+      change('REV-001'),
+      change('REV-002'),
+      entry('reply', 'r1', { ...agent, text: 'That is all of them.' }),
+      change('REV-003'),
+      change('REV-004', { who: 'codex', name: 'codex' }),
+    ]);
+    expect(entries.flatMap((e) => (e.goesOn ? [e.entryId] : []))).toEqual(['p-REV-002']);
+  });
+
+  it('v2: a reason said of several changes in a row is said once, but not a change’s only words', () => {
+    const same = { text: 'One name throughout.' };
+    const entries = opened([
+      change('REV-001', same),
+      change('REV-002', same),
+      change('REV-003', { ...same, changes: [] }),
+      change('REV-004'),
+    ]);
+    expect(entries.map((e) => e.text)).toEqual([
+      'One name throughout.',
+      undefined,
+      'One name throughout.',
+      'Why REV-004.',
+    ]);
+  });
+
+  it('v3: a decision on a change the card does not show keeps its line', () => {
+    expect(opened([decide('REV-009')]).map((e) => e.entryId)).toEqual(['d-REV-009']);
+  });
+
+  it('v4: the thread it is made from stays as it was', () => {
+    const thread = [change('REV-001'), change('REV-002'), decide('REV-001')];
+    const before = structuredClone(thread);
+    opened(thread);
+    expect(thread).toEqual(before);
+  });
+});

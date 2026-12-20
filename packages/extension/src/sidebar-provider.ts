@@ -664,7 +664,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
         }
         case 'batch.accept':
-          await acceptBatchFromView(root, actor, msg.batchId, msg.reason);
+          await acceptBatchFromView(root, actor, msg.batchId, msg);
           await this.callbacks.onStateMutated(root, { resyncDocs: true });
           break;
         case 'reveal.doc':

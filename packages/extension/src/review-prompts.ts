@@ -7,6 +7,7 @@ import {
   acceptBatch,
   acceptRevisions,
   batchPendingRevisions,
+  finishAnsweredComments,
   getDependencyGroup,
   readCurrentState,
   toPosix,
@@ -84,13 +85,14 @@ export async function acceptRevisionsFromView(
 /**
  * Accept a batch from the sidebar: save the open editors with unsaved changes to the files its
  * pending suggestions change (acceptance refuses unsaved files), then accept it through core.
- * Nothing pending, or a batch that is gone, is said in a short message.
+ * Nothing pending, or a batch that is gone, is said in a short message. With `resolve`, the
+ * comments it answers are resolved too (KF D93).
  */
 export async function acceptBatchFromView(
   projectRoot: string,
   actor: EventActor,
   batchId: string,
-  reason?: string,
+  opts: { reason?: string; resolve?: boolean } = {},
 ): Promise<void> {
   try {
     const files = new Set(
@@ -99,9 +101,9 @@ export async function acceptBatchFromView(
       ),
     );
     await saveUnsavedFiles(projectRoot, files);
-    const { alreadyAppliedRevisionIds: applied } = acceptBatch(projectRoot, actor, batchId, {
-      reason,
-    });
+    const accepted = acceptBatch(projectRoot, actor, batchId, { reason: opts.reason });
+    if (opts.resolve) finishAnsweredComments(projectRoot, actor, accepted.acceptedRevisionIds);
+    const applied = accepted.alreadyAppliedRevisionIds;
     if (applied.length > 0) {
       // Not accepted: their change is already in the file (KF D25).
       void vscode.window.showInformationMessage(

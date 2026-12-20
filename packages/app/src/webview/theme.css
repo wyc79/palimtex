@@ -1281,27 +1281,97 @@ body .ptx-sb-alert {
 
 body .ptx-sb-calm .ptx-sb-body {
   gap: 0;
-  padding: 4px 8px 32px;
+  /* None on top: what is scrolled past would show over the headings held there. */
+  padding: 0 8px 32px;
+  scroll-padding-top: calc(var(--headings, 0) * 32px);
 }
 
-/* Whose move it is: next to send, waiting for the person, with the agent. */
+/*
+ * Whose move it is: next to send, waiting for the person, with the agent. Scrolled past, their
+ * headings stay on top, one under the other (KF D95): the list holds them, not their own part.
+ */
 body .ptx-sb-calm .ptx-sb-part {
-  display: flex;
-  flex: none;
-  flex-direction: column;
+  display: contents;
 }
 
 body .ptx-sb-calm .ptx-sb-part-title {
-  margin: 0;
-  padding: 24px 12px 4px;
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 20px;
+  position: sticky;
+  top: calc(var(--index) * 32px);
+  z-index: 2;
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 32px;
+  margin: 16px -8px 0;
+  padding: 0 20px 0 14px;
+  background: var(--side);
 }
 
 body .ptx-sb-calm .ptx-sb-part:first-child > .ptx-sb-part-title {
-  padding-top: 8px;
+  margin-top: 0;
+}
+
+body .ptx-sb-calm .ptx-sb-part-title button {
+  height: 28px;
+  padding: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+}
+
+body .ptx-sb-calm .ptx-sb-part-title .ptx-sb-part-fold {
+  flex: none;
+  width: 24px;
+  margin-right: 2px;
+  text-align: center;
+}
+
+body .ptx-sb-calm .ptx-sb-part-title .ptx-sb-part-name {
+  flex: 1;
+}
+
+body .ptx-sb-calm .ptx-sb-part-fold:hover::before {
+  background: var(--text);
+}
+
+/* Folded or open: one triangle for a part, a card, the summary and Resolved (KF D95). */
+body
+  .ptx-sb-calm
+  :is(
+    .ptx-sb-part-fold,
+    .ptx-sb-open,
+    .ptx-sb-resolved-toggle,
+    .ptx-sb-summary-head > strong
+  )::before {
+  content: '';
+  display: inline-block;
+  width: 9px;
+  height: 6px;
+  background: var(--text-3);
+  vertical-align: 1px;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+body .ptx-sb-calm [aria-expanded='false']:is(.ptx-sb-part-fold, .ptx-sb-resolved-toggle)::before,
+body .ptx-sb-calm .ptx-sb-summary-head[aria-expanded='false'] > strong::before,
+body .ptx-sb-calm .ptx-sb-open::before {
+  transform: rotate(-90deg);
+}
+
+body .ptx-sb-calm .ptx-sb-card.active > * > .ptx-sb-open::before {
+  transform: none;
+}
+
+body .ptx-sb-calm :is(.ptx-sb-resolved-toggle, .ptx-sb-summary-head > strong)::before {
+  margin-right: 11px;
+}
+
+body .ptx-sb-calm .ptx-sb-open {
+  flex: none;
+  width: 12px;
+  text-align: center;
 }
 
 body .ptx-sb-calm .ptx-sb-section-title {
@@ -1557,6 +1627,41 @@ body .ptx-sb-calm .ptx-sb-card:not(.active) > .ptx-sb-thread .ptx-sb-thread-time
   display: none;
 }
 
+/* A change that was suggested: whose beside it, and a check when it went in (KF D94). */
+body .ptx-sb-calm :is(.ptx-sb-thread-entry, .ptx-sb-thread-change) {
+  position: relative;
+}
+
+body .ptx-sb-calm .ptx-sb-from:has(+ .ptx-sb-thread-change) {
+  top: 10px;
+}
+
+body .ptx-sb-calm .ptx-sb-accepted {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  margin-left: 4px;
+  color: var(--added);
+  vertical-align: -3px;
+}
+
+body .ptx-sb-calm .ptx-sb-thread-change:has(> .ptx-sb-accepted) {
+  padding-right: 32px;
+}
+
+body .ptx-sb-calm .ptx-sb-thread-change > .ptx-sb-accepted {
+  position: absolute;
+  top: 9px;
+  right: 8px;
+}
+
+body .ptx-sb-calm .ptx-sb-thread-outcome {
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
 /* What happened to it, between the messages: one quiet line each. */
 body
   .ptx-sb-calm
@@ -1657,7 +1762,7 @@ body
     )
   )
   > .ptx-sb-card-head
-  .ptx-sb-id {
+  :is(.ptx-sb-id, .ptx-sb-open) {
   visibility: hidden;
 }
 

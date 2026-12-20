@@ -5,6 +5,8 @@ import {
   type RenderPdfResult,
   ReviewError,
   acceptRevisions,
+  commentsAnsweredBy,
+  finishAnsweredComments,
   makeProposedPdfOriginal,
   planAcceptBeforeSending,
   plural,
@@ -25,8 +27,8 @@ export interface OriginalViews {
   compileOriginal(projectRoot: string, document: string): Promise<void>;
 }
 
-/** The question's detail: each document, its suggestions, and what becomes its Original. */
-function describePlan(plan: readonly AcceptBeforeSending[]): string {
+/** The question's detail: each document, its suggestions, what becomes its Original; `also`. */
+function describePlan(plan: readonly AcceptBeforeSending[], also: string): string {
   const lines = plan.map(
     (doc) =>
       `${doc.document}: ${plural(doc.suggestions.length, 'suggestion')} (${doc.suggestions.map((r) => r.revisionId).join(', ')}). ${
@@ -35,7 +37,7 @@ function describePlan(plan: readonly AcceptBeforeSending[]): string {
           : 'The Original is compiled after accepting.'
       }`,
   );
-  return `${lines.join('\n')}\n\nYour .tex files change to match. Suggestions you rejected stay rejected. Send Only sends without deciding them.`;
+  return `${lines.join('\n')}\n\nYour .tex files change to match.${also} Suggestions you rejected stay rejected. Send Only sends without deciding them.`;
 }
 
 /**
@@ -45,12 +47,17 @@ function describePlan(plan: readonly AcceptBeforeSending[]): string {
  * (Make Original, nothing compiled), else accepts them and compiles the Original; Send Only
  * decides nothing. False when the person cancelled: nothing is accepted and nothing is sent.
  * Nothing is asked when nothing is pending there, or for what core refuses to send (an agent,
- * an empty request).
+ * an empty request). With `resolve`, the comments the accepted suggestions answer are resolved,
+ * but those being sent (KF D93).
  */
 export async function acceptBeforeSending(
   projectRoot: string,
   actor: EventActor,
-  request: { items: ReadonlyArray<{ commentId: string }>; document?: string },
+  request: {
+    items: ReadonlyArray<{ commentId: string }>;
+    document?: string;
+    resolve?: boolean;
+  },
   views?: OriginalViews,
 ): Promise<boolean> {
   if (actor.kind !== 'human' || request.items.length === 0) return true;
@@ -59,16 +66,33 @@ export async function acceptBeforeSending(
     planAcceptBeforeSending(projectRoot, request, { readFile, readText: files.text }),
   );
   if (plan.length === 0) return true;
-  const count = new Set(plan.flatMap((doc) => doc.suggestions.map((r) => r.revisionId))).size;
+  const suggestions = [...new Set(plan.flatMap((doc) => doc.suggestions.map((r) => r.revisionId)))];
+  const count = suggestions.length;
+  const sending = new Set(request.items.map((item) => item.commentId));
+  const answered = request.resolve
+    ? commentsAnsweredBy(projectRoot, suggestions, sending).finished.length
+    : 0;
+  const which = count === 1 ? 'it answers' : 'they answer';
+  const also =
+    answered === 0
+      ? ''
+      : answered === 1
+        ? ` The comment ${which} is resolved.`
+        : ` The ${answered} comments ${which} are resolved.`;
   const answer = await vscode.window.showWarningMessage(
     `Accept the ${plural(count, 'suggestion')} and make ${count === 1 ? 'it' : 'them'} the Original before sending?`,
-    { modal: true, detail: describePlan(plan) },
+    { modal: true, detail: describePlan(plan, also) },
     ACCEPT_AND_SEND,
     SEND_ONLY,
   );
   if (answer === SEND_ONLY) return true;
   if (answer !== ACCEPT_AND_SEND) return false;
   for (const doc of plan) await makeDocumentOriginal(projectRoot, actor, doc, views);
+  if (request.resolve) {
+    const { revisions } = readCurrentState(projectRoot);
+    const accepted = suggestions.filter((id) => revisions.get(id)?.status === 'accepted');
+    finishAnsweredComments(projectRoot, actor, accepted, sending);
+  }
   return true;
 }
 

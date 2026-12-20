@@ -15,14 +15,17 @@ import {
   createComment,
   describeDecision,
   detectOverlappingComments,
+  finishAnsweredComments,
   initProject,
   makeOp,
   proposeRevisions,
+  readCommentThreads,
   readCurrentState,
   readUnsentAgentItems,
   recoverIncompleteTransaction,
   referenceExistingAsset,
   rejectRevision,
+  replyComment,
   requestAgent,
   resolveComment,
   reviewSettings,
@@ -731,5 +734,92 @@ describe('KF-D86 "there should be an apply and resolve and an apply and instruct
       }),
       { numRuns: 40 },
     );
+  });
+
+  describe('KF-D93 "if I accept all, that means I accept and resolve all"', () => {
+    const PLAINER: [string, string] = ['requires reconciling', 'has to reconcile'];
+    const accept = (dir: string, ids: string[], keep: string[] = []) =>
+      finishAnsweredComments(
+        dir,
+        person,
+        acceptRevisions(dir, person, ids).acceptedRevisionIds,
+        new Set(keep),
+      );
+
+    it('original: every comment the accepted suggestions answer is resolved, with its thread kept', () => {
+      const dir = copyBasicPaper();
+      const first = comment(dir, PLAINER[0]);
+      const second = comment(dir, 'direct prose');
+      const untouched = comment(dir, 'direct');
+      const both = [
+        suggest(dir, [first], [PLAINER]),
+        suggest(dir, [first, second], [['direct prose', 'plain prose']]),
+      ];
+      expect(accept(dir, both)).toEqual({ finished: [first, second], unanswered: [] });
+      expect([first, second, untouched].map((id) => statusOf(dir, id))).toEqual([
+        'resolved',
+        'resolved',
+        'open',
+      ]);
+      const kinds = readCommentThreads(dir)
+        .threads.get(first)!
+        .map((entry) => entry.kind);
+      expect(kinds).toEqual([
+        'comment',
+        'sent',
+        'proposed',
+        'proposed',
+        'decided',
+        'decided',
+        'status',
+      ]);
+    });
+
+    it('v1: one another suggestion still waits on stays open', () => {
+      const dir = copyBasicPaper();
+      const id = comment(dir, PLAINER[0]);
+      const taken = suggest(dir, [id], [PLAINER]);
+      suggest(dir, [id], [['direct prose', 'plain prose']]);
+      expect(accept(dir, [taken])).toEqual({ finished: [], unanswered: [] });
+      expect(statusOf(dir, id)).not.toBe('resolved');
+    });
+
+    it('v2: what the person wrote after the suggestion is not lost: open, sent or not, until it is answered', () => {
+      const dir = copyBasicPaper();
+      const unsent = comment(dir, PLAINER[0]);
+      const sent = comment(dir, 'direct prose');
+      const told = comment(dir, 'direct');
+      const ids = [
+        suggest(dir, [unsent], [PLAINER]),
+        suggest(dir, [sent, told], [['direct prose', 'plain prose']]),
+      ];
+      replyComment(dir, person, unsent, 'And the next sentence.');
+      const { replyId } = replyComment(dir, person, sent, 'And the heading.').replies.at(-1)!;
+      requestAgent(dir, person, { items: [{ commentId: sent, replyId }] });
+      replyComment(dir, person, told, 'Is that plainer?');
+      replyComment(dir, agent, told, 'Yes: one word for one thing.');
+      expect(accept(dir, ids)).toEqual({ finished: [told], unanswered: [unsent, sent] });
+      expect(readUnsentAgentItems(dir).map((item) => [item.commentId, item.body])).toEqual([
+        [unsent, 'And the next sentence.'],
+      ]);
+    });
+
+    it('v3: words from before the suggestion were answered by it', () => {
+      const dir = copyBasicPaper();
+      const id = comment(dir, PLAINER[0]);
+      replyComment(dir, person, id, 'Two words at most.');
+      const rev = suggest(dir, [id], [PLAINER]);
+      expect(accept(dir, [rev])).toEqual({ finished: [id], unanswered: [] });
+    });
+
+    it('v4: a comment going to the agent right now stays open; one resolved already is left alone', () => {
+      const dir = copyBasicPaper();
+      const going = comment(dir, PLAINER[0]);
+      const done = comment(dir, 'direct prose');
+      const rev = suggest(dir, [going, done], [PLAINER]);
+      resolveComment(dir, person, done);
+      expect(accept(dir, [rev], [going])).toEqual({ finished: [], unanswered: [] });
+      expect(statusOf(dir, going)).toBe('addressed');
+    });
   });
 });

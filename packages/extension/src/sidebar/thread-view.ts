@@ -20,10 +20,11 @@ export function entryTime(at: string, now = new Date(), short = false): string {
   return short ? day : `${day}, ${time}`;
 }
 
-const arrowSvg = (path: string) =>
+const icon = (path: string) =>
   `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
-const FROM_AGENT = arrowSvg('M3 8h10M9 4l4 4-4 4');
-const FROM_PERSON = arrowSvg('M13 8H3M7 4 3 8l4 4');
+const FROM_AGENT = icon('M3 8h10M9 4l4 4-4 4');
+const FROM_PERSON = icon('M13 8H3M7 4 3 8l4 4');
+const CHECK = icon('m3 8.5 3.5 3.5L13 4.5');
 
 /**
  * Whose words follow, in the calm list (KF D89): an arrow to the right before the agent's, to the
@@ -56,6 +57,44 @@ export function timeOf(at: string, short = false): HTMLElement {
   return time;
 }
 
+/** What became of a change that is not in the paper, under it. */
+const OUTCOME: Record<string, string | undefined> = {
+  rejected: 'Rejected',
+  superseded: 'Replaced by a newer suggestion',
+  conflicting: 'The text has changed since',
+  already_applied: 'Already in the text',
+};
+
+/**
+ * What became of a suggestion, on the suggestion (KF D94): a check on each change that went in,
+ * saying who accepted it and when to whoever points at it; else a few words under it.
+ */
+function drawOutcome(el: HTMLElement, entry: CalmEntry, me: string | undefined): void {
+  const { decision, revisionStatus = '' } = entry;
+  const who = decision && nameFor(decision.who, decision.byAgent, me);
+  const told = decision && `${who} ${whatHappened(decision)}, ${entryTime(decision.at)}`;
+  if (revisionStatus === 'accepted' || revisionStatus === 'closed_as_applied') {
+    const changes = [...el.querySelectorAll('.ptx-sb-thread-change')];
+    for (const change of changes.length > 0 ? changes : [el.lastElementChild ?? el]) {
+      const mark = document.createElement('span');
+      mark.className = 'ptx-sb-accepted';
+      mark.setAttribute('role', 'img');
+      mark.setAttribute('aria-label', 'Accepted');
+      mark.title = told ?? 'Accepted';
+      mark.innerHTML = CHECK;
+      change.appendChild(mark);
+    }
+    return;
+  }
+  const words = OUTCOME[revisionStatus];
+  if (!words) return;
+  const line = document.createElement('div');
+  line.className = 'ptx-sb-thread-outcome';
+  line.textContent = decision?.text ? `${words}: ${decision.text}` : words;
+  if (told) line.title = told;
+  el.appendChild(line);
+}
+
 /** What someone wrote, not what happened to it. */
 const MESSAGES: ReadonlySet<SidebarThreadEntry['kind']> = new Set(['comment', 'reply', 'proposed']);
 
@@ -70,6 +109,8 @@ function renderEntry(
   el.dataset.kind = entry.kind;
   el.dataset.entryId = entry.entryId;
 
+  // A change in the calm list says itself what it is (KF D94): only whose it is, beside it.
+  const bare = calm && entry.kind === 'proposed' && (entry.text || entry.changes?.length);
   const line = document.createElement('div');
   line.className = 'ptx-sb-thread-line';
   const who = document.createElement('strong');
@@ -88,14 +129,19 @@ function renderEntry(
   summary.className = 'ptx-sb-thread-summary';
   summary.textContent = ` ${calm ? whatHappened(entry) : entry.summary}`;
   line.appendChild(summary);
-  if (entry.kind === 'proposed' && entry.revisionStatus) {
+  if (!calm && entry.kind === 'proposed' && entry.revisionStatus) {
     const status = document.createElement('span');
     status.className = 'ptx-sb-pill';
     status.textContent = entry.revisionStatus;
     line.appendChild(status);
   }
   line.appendChild(timeOf(entry.sentAt ?? entry.at, calm !== undefined));
-  el.appendChild(line);
+  if (!bare) el.appendChild(line);
+  else if (!entry.goesOn) {
+    const arrow = fromArrow(entry.byAgent);
+    arrow.title = `Suggested by ${nameFor(entry.who, entry.byAgent, calm.me)}, ${entryTime(entry.at)}`;
+    el.appendChild(arrow);
+  }
 
   if (entry.text) {
     const text = document.createElement('div');
@@ -131,6 +177,7 @@ function renderEntry(
     }
     el.appendChild(row);
   }
+  if (calm && entry.kind === 'proposed') drawOutcome(el, entry, calm.me);
 
   const buttons: HTMLButtonElement[] = [];
   const addButton = (label: string, key: string, run: (button: HTMLButtonElement) => void) => {
@@ -148,7 +195,8 @@ function renderEntry(
       'primary';
     addButton('Reject', `reject:${revisionId}`, (b) => actions.reject(revisionId, b));
   }
-  if (entry.canResolve) {
+  // The calm list's card has Resolve among its own buttons.
+  if (entry.canResolve && !calm) {
     addButton('Resolve', `resolve:comment:${commentId}`, (b) => actions.resolve(b)).className =
       'primary';
   }

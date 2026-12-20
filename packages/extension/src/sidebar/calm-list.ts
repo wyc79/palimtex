@@ -233,8 +233,15 @@ export function whatHappened(entry: SidebarThreadEntry): string {
     .replace(/ REV-\d+$/, ' the change');
 }
 
-/** A thread's entry, with when it was sent to the agent, if it was: its own line says so. */
-export type CalmEntry = SidebarThreadEntry & { sentAt?: string };
+/** A thread's entry as a card draws it. */
+export type CalmEntry = SidebarThreadEntry & {
+  /** When it was sent to the agent, if it was: its title says so (KF D92). */
+  sentAt?: string;
+  /** What was decided on a suggestion: shown on its change, not as a line (KF D94). */
+  decision?: SidebarThreadEntry;
+  /** A suggestion right after another of the same author's: one answer, so said once. */
+  goesOn?: true;
+};
 
 /**
  * A comment's thread with each send on what it took (KF D92), and when the comment itself was
@@ -266,6 +273,32 @@ function withSends(c: SidebarCommentItem): { thread: CalmEntry[]; sentAt?: strin
   };
 }
 
+/** A thread with each decision on the change it is about, when that is there (KF D94). */
+function withDecisions(thread: readonly CalmEntry[]): CalmEntry[] {
+  const suggested = new Map<string, CalmEntry>();
+  const entries: CalmEntry[] = [];
+  let reason: string | undefined;
+  for (const entry of thread) {
+    const change = entry.kind === 'decided' && suggested.get(entry.revisionId ?? '');
+    if (change) {
+      change.decision = entry;
+      continue;
+    }
+    const last = entries.at(-1);
+    const drawn = { ...entry };
+    entries.push(drawn);
+    if (entry.kind !== 'proposed') continue;
+    if (entry.revisionId) suggested.set(entry.revisionId, drawn);
+    if (last?.kind === 'proposed' && last.who === entry.who) {
+      drawn.goesOn = true;
+      // The same reason for the next change too.
+      if (entry.text === reason && entry.changes?.length) delete drawn.text;
+    }
+    reason = entry.text;
+  }
+  return entries;
+}
+
 /**
  * The part of a comment's thread its card shows, and when the comment was sent. Opened: all of
  * it, but that the agent finished a request only where it said nothing (KF D89). At rest: the
@@ -289,7 +322,7 @@ export function calmThread(
       return all.slice(sent + 1, finished).some((e) => e.byAgent && MESSAGES.has(e.kind));
     };
     const shown = entries.filter((entry) => entry.kind !== 'answered' || !said(entry));
-    return { entries: shown, more: 0, ...(sentAt ? { sentAt } : {}) };
+    return { entries: withDecisions(shown), more: 0, ...(sentAt ? { sentAt } : {}) };
   }
   const replies = entries.filter((entry) => entry.kind === 'reply' || entry.canDecide);
   return { entries: replies.slice(-1), more: Math.max(0, replies.length - 1) };
