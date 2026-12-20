@@ -393,7 +393,7 @@ class PiEngine implements AgentEngine {
 
   async open(options: Parameters<AgentEngine['open']>[0]): Promise<EngineSession> {
     const model = this.model(options.model);
-    const sessions = path.join(this.options.dataDir, 'sessions');
+    const { sessions } = this;
     const kept = options.ref && path.join(sessions, path.basename(options.ref));
     const sessionManager =
       options.keep === false
@@ -418,6 +418,14 @@ class PiEngine implements AgentEngine {
       sessionManager,
     });
     return new PiSession(session, results);
+  }
+
+  forget(ref: string): void {
+    fs.rmSync(path.join(this.sessions, path.basename(ref)), { force: true });
+  }
+
+  private get sessions(): string {
+    return path.join(this.options.dataDir, 'sessions');
   }
 
   private model(id: string): Model<string> {

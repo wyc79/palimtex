@@ -88,14 +88,16 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       ? { text: clip(hidePaths(JSON.stringify(result.data))), done }
       : { text: hidePaths(result.error.message), done, failed: true };
 
-  /** The person is asked once; Stop does not wait for the answer. */
+  let askingToSetUp: Promise<boolean> | undefined;
+  /** The person is asked once, for all sessions; Stop does not wait for the answer. */
   const needSetUp = async (signal: AbortSignal) => {
     const stopped = new Promise<never>((_resolve, reject) => {
       const stop = () => reject(new ToolProblem('Stopped.'));
       if (signal.aborted) stop();
       else signal.addEventListener('abort', stop, { once: true });
     });
-    if (await Promise.race([options.setUp(), stopped])) return;
+    askingToSetUp ??= options.setUp().finally(() => (askingToSetUp = undefined));
+    if (await Promise.race([askingToSetUp, stopped])) return;
     throw new ToolProblem(
       'The person was asked and did not want to set this paper up for review now, so nothing can be recorded. Say so, and do not try again unless they ask.',
       'Not recorded: this paper is not set up for review.',
@@ -373,7 +375,9 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
         args.check
           ? 'Checking suggestions'
           : `Suggesting ${plural(listOf(args.edits).length, 'edit')}`,
-      run: (args, signal) => suggestEdits(args, signal),
+      // A compile takes minutes, and only looks.
+      run: (args, signal) =>
+        args.check ? suggestEdits(args, signal) : inTurn(() => suggestEdits(args, signal)),
     },
     {
       name: 'check_paper',
@@ -479,6 +483,17 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
     const revision = state.revisions.get(revisionId);
     return revision && state.batches.get(revision.batchId)?.provenance.author;
   };
+
+  let lastSuggestion: Promise<unknown> = Promise.resolve();
+  /**
+   * One after another, whichever session they are from: each is checked against what already
+   * waits on the same words, so nothing may be recorded between its check and its record.
+   */
+  function inTurn<T>(suggest: () => Promise<T>): Promise<T> {
+    const mine = lastSuggestion.then(suggest, suggest);
+    lastSuggestion = mine;
+    return mine;
+  }
 
   async function suggestEdits(
     args: Record<string, unknown>,

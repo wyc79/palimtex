@@ -92,4 +92,6 @@ export interface AgentEngine {
     /** False for one that is not continued later (a sub-agent's). */
     keep?: boolean;
   }): Promise<EngineSession>;
+  /** Delete what was kept of the session `ref` names. */
+  forget(ref: string): void;
 }

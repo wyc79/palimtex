@@ -18,12 +18,15 @@ import {
   type KeyPress,
 } from '../src/shared/keybindings.js';
 import { PAPER_VIEWS } from '../src/shared/paper-views.js';
-import type { AgentItem, AgentStateDto } from '../src/shared/agent.js';
+import type { AgentItem, AgentSessionState, AgentStateDto } from '../src/shared/agent.js';
 import {
+  atWork,
   chatBlocks,
+  endedSince,
   helperName,
   lookedLine,
   modelsLabel,
+  sessionLine,
   workingLine,
   type AgentStep,
 } from '../src/workbench/agent-chat.js';
@@ -436,7 +439,34 @@ describe('KF-D60 "They all need to have some sort of conversation persistent… 
     items: [],
     waiting: [],
     running: false,
+    others: [],
     ...more,
+  });
+
+  it('KF-D67 v10: a session says when it is from and what it is doing; one that ends is noticed', () => {
+    const today = new Date().toISOString();
+    const other = (id: string, now?: AgentSessionState) => ({
+      id,
+      startedAt: today,
+      ...(now ? { state: now } : {}),
+    });
+    expect(sessionLine(other('a'), false)).toBe('Today');
+    expect(sessionLine(other('a', 'working'), true)).toBe('Today  ·  Open now  ·  Working');
+    expect(sessionLine(other('a', 'waiting'), false)).toBe('Today  ·  Not sent yet');
+
+    const both = state({ running: true, others: [other('a', 'working')] });
+    expect(atWork(both)).toEqual(['c', 'a']);
+    const ends = { running: true, others: [other('a', 'finished')] };
+    expect(endedSince(both, state(ends))).toBe(true); // the one out of view
+    expect(endedSince(both, state({ others: [other('a', 'working')] }))).toBe(true);
+    expect(endedSince(undefined, both)).toBe(false);
+    // Only changing places: the same two go on.
+    const swapped = state({
+      conversation: other('a'),
+      running: true,
+      others: [other('c', 'working')],
+    });
+    expect(endedSince(both, swapped)).toBe(false);
   });
 
   it('v1: what it only looked at is one line that opens; what it left for the person stands alone', () => {

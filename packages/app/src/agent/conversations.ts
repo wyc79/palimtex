@@ -7,7 +7,12 @@
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { AgentConversationDto, AgentItem, AgentWaiting } from '../shared/agent.js';
+import type {
+  AgentConversationDto,
+  AgentItem,
+  AgentRequestRef,
+  AgentWaiting,
+} from '../shared/agent.js';
 
 const TITLE_LENGTH = 60;
 
@@ -16,6 +21,16 @@ type Line =
   /** The engine session that continues it. */
   | { ref: string }
   | { item: AgentItem };
+
+/** A conversation is called by its first message. */
+export function shortTitle({ text, request }: { text: string; request?: AgentRequestRef }): string {
+  if (request) return `${request.id}, ${request.items} item${request.items === 1 ? '' : 's'}`;
+  const title = text.replace(/\s+/g, ' ').trim();
+  return title.length > TITLE_LENGTH ? `${title.slice(0, TITLE_LENGTH - 1)}…` : title;
+}
+
+/** Something not sent yet, and the conversation it was written in. */
+export type KeptWaiting = AgentWaiting & { conversation?: string };
 
 export class Conversation {
   readonly items: AgentItem[] = [];
@@ -30,11 +45,7 @@ export class Conversation {
 
   get title(): string | undefined {
     const first = this.items.find((item) => item.kind === 'person');
-    if (first?.kind !== 'person') return undefined;
-    const { request } = first;
-    if (request) return `${request.id}, ${request.items} item${request.items === 1 ? '' : 's'}`;
-    const title = first.text.replace(/\s+/g, ' ').trim();
-    return title.length > TITLE_LENGTH ? `${title.slice(0, TITLE_LENGTH - 1)}…` : title;
+    return first?.kind === 'person' ? shortTitle(first) : undefined;
   }
 
   toDto(): AgentConversationDto {
@@ -127,9 +138,18 @@ export class ConversationStore {
   }
 
   open(id: string): Conversation | undefined {
-    return /^[\w-]+$/.test(id)
-      ? Conversation.read(path.join(this.folder, `${id}.jsonl`))
-      : undefined;
+    const file = this.file(id);
+    return file ? Conversation.read(file) : undefined;
+  }
+
+  remove(id: string): void {
+    const file = this.file(id);
+    if (file) fs.rmSync(file, { force: true });
+  }
+
+  /** None for a name no conversation has. */
+  private file(id: string): string | undefined {
+    return /^[\w-]+$/.test(id) ? path.join(this.folder, `${id}.jsonl`) : undefined;
   }
 
   private ids(): string[] {
@@ -145,16 +165,16 @@ export class ConversationStore {
     }
   }
 
-  readWaiting(): AgentWaiting[] {
+  readWaiting(): KeptWaiting[] {
     try {
       const parsed = JSON.parse(fs.readFileSync(this.waitingFile, 'utf8')) as unknown;
-      return Array.isArray(parsed) ? (parsed as AgentWaiting[]) : [];
+      return Array.isArray(parsed) ? (parsed as KeptWaiting[]) : [];
     } catch {
       return [];
     }
   }
 
-  writeWaiting(waiting: readonly AgentWaiting[]): void {
+  writeWaiting(waiting: readonly KeptWaiting[]): void {
     if (waiting.length === 0) {
       fs.rmSync(this.waitingFile, { force: true });
       return;

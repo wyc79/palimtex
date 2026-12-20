@@ -89,7 +89,12 @@ export interface AgentConversationDto {
   startedAt: string;
   /** Its first message, shortened. */
   title?: string;
+  /** Nothing when it is at rest and the person has seen how it ended. */
+  state?: AgentSessionState;
 }
+
+/** At work, with something not sent yet, or ended since the person last looked. */
+export type AgentSessionState = 'working' | 'waiting' | 'finished' | 'failed';
 
 /** `AgentStateDto.helper` when it is no model of its own. */
 export const SAME_MODEL = 'same';
@@ -111,6 +116,8 @@ export interface AgentStateDto {
   items: AgentItem[];
   waiting: AgentWaiting[];
   running: boolean;
+  /** The sessions besides this one that are at work or have something new. */
+  others: AgentConversationDto[];
   /** What a run is doing besides its steps (shortening the conversation, trying again). */
   status?: string;
   /** Why the agent could not be started, when it could not. */
@@ -153,9 +160,11 @@ export interface AgentCalls {
   takeBack(id: string): void;
   sendWaiting(): void;
   stop(): Promise<void>;
-  newConversation(): Promise<void>;
+  newConversation(): void;
   conversations(): AgentConversationDto[];
-  openConversation(id: string): Promise<void>;
+  openConversation(id: string): void;
+  /** Stops it first if it is at work. What it suggested stays in the review. */
+  deleteConversation(id: string): Promise<void>;
   signInWithKey(way: string, key: string, plan?: string): Promise<void>;
   signIn(way: string): Promise<void>;
   giveSignInAddress(address: string): void;
@@ -189,6 +198,7 @@ export const AGENT_CALLS: readonly (keyof AgentCalls)[] = [
   'newConversation',
   'conversations',
   'openConversation',
+  'deleteConversation',
   'signInWithKey',
   'signIn',
   'giveSignInAddress',

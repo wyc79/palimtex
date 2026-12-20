@@ -2,11 +2,12 @@
  * The right panel's Agent tab (KF D60): the conversation with the built-in agent beside the
  * paper. Send to Agent's comments arrive here and go out by themselves; what the agent suggests
  * lands in the paper and in Review. One session goes on over every round until the person starts
- * a new one. Its other two pages are Accounts (./agent-accounts.ts) and Memory
- * (./agent-memory.ts).
+ * a new one, and works on while they are in another. Its other pages are Sessions
+ * (./agent-sessions.ts), Accounts (./agent-accounts.ts) and Memory (./agent-memory.ts).
  */
 import type {
   AgentCalls,
+  AgentConversationDto,
   AgentItem,
   AgentShown,
   AgentStateDto,
@@ -16,17 +17,21 @@ import { NO_HELPERS, SAME_MODEL } from '../shared/agent.js';
 import type { MenuItemDto, QuickItemDto } from '../shared/protocol.js';
 import { AccountsPage } from './agent-accounts.js';
 import {
+  atWork,
   chatBlocks,
+  endedSince,
   helperName,
   lookedLine,
   modelName,
   modelsLabel,
+  sessionState,
   workingLine,
   type ChatBlock,
 } from './agent-chat.js';
 import { MemoryPage } from './agent-memory.js';
+import { SessionsPage } from './agent-sessions.js';
 import { h, icon } from './dom.js';
-import { dayLabel } from './labels.js';
+import { count } from './labels.js';
 import { parseInline, renderInline, renderMarkdown } from './markdown.js';
 import type { SidePage } from './side-panel.js';
 
@@ -51,7 +56,7 @@ export interface AgentViewDeps {
   error(message: string): void;
 }
 
-type Page = 'chat' | 'accounts' | 'memory';
+type Page = 'chat' | 'sessions' | 'accounts' | 'memory';
 
 /** Things to ask of any paper, for a first session. */
 const STARTERS = [
@@ -59,7 +64,8 @@ const STARTERS = [
   'Which claims still need a citation?',
   'Where could the introduction be shorter?',
 ];
-const EARLIER_SESSIONS = 15;
+/** Other sessions named above the conversation; the rest are on the Sessions page. */
+const OTHERS_SHOWN = 3;
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -74,6 +80,7 @@ export class AgentView implements SidePage {
 
   private readonly head = h('div', { class: 'agent-head' });
   private readonly note = h('div', { class: 'agent-note' });
+  private readonly others = h('div', { class: 'rows agent-others' });
   private readonly scroll = h('div', { class: 'agent-scroll', role: 'log' });
   private readonly thread = h('div', { class: 'agent-thread' });
   private readonly foot = h('div', { class: 'agent-foot' });
@@ -84,6 +91,7 @@ export class AgentView implements SidePage {
   private readonly stop: HTMLButtonElement;
   private readonly send: HTMLButtonElement;
   private readonly signIn: HTMLButtonElement;
+  private readonly sessions: SessionsPage;
   private readonly accounts: AccountsPage;
   private readonly memory: MemoryPage;
   private readonly opened = new Set<string>();
@@ -144,6 +152,11 @@ export class AgentView implements SidePage {
       this.fitInput();
       this.keepAtEnd();
     }).observe(this.scroll);
+    this.sessions = new SessionsPage({
+      call: deps.call,
+      open: (id) => this.openSession(id),
+      error: (error) => deps.error(errorText(error)),
+    });
     this.accounts = new AccountsPage({
       call: deps.call,
       chooseModel: () => this.chooseModel(),
@@ -156,7 +169,9 @@ export class AgentView implements SidePage {
       { class: 'side-body agent', dataset: { part: 'auxbar' } },
       this.head,
       this.note,
+      this.others,
       this.scroll,
+      this.sessions.element,
       this.accounts.element,
       this.memory.element,
       this.foot,
@@ -191,24 +206,28 @@ export class AgentView implements SidePage {
     if (this.page === 'chat' && !this.composer.classList.contains('hidden')) this.input.focus();
   }
 
+  /** Any session, in view or not. */
   get running(): boolean {
-    return this.state?.running ?? false;
+    return this.state !== undefined && atWork(this.state).length > 0;
   }
 
   // ---------------------------------------------------------------------------------------------
   // What the host tells
 
   setState(state: AgentStateDto): void {
-    const ended = this.running && !state.running;
+    const ended = endedSince(this.state, state);
     this.asked = true;
+    if (state.conversation.id !== this.state?.conversation.id) this.following = true;
     this.state = state;
+    if (this.page === 'sessions') this.sessions.show(state);
     if (ended && !this.shown) this.unseen = true;
     this.deps.changed();
     this.draw();
   }
 
-  setItem(item: AgentItem): void {
-    if (!this.state) return;
+  setItem(conversation: string, item: AgentItem): void {
+    // Another session is coming into view, and its state brings this item with it.
+    if (this.state?.conversation.id !== conversation) return;
     const items = this.state.items;
     const at = items.findIndex((candidate) => candidate.id === item.id);
     if (at < 0) items.push(item);
@@ -246,8 +265,14 @@ export class AgentView implements SidePage {
   open(page: Page): void {
     this.page = page;
     if (page === 'memory') void this.memory.read();
+    if (page === 'sessions' && this.state) this.sessions.show(this.state);
     this.draw();
     this.focus();
+  }
+
+  private openSession(id: string): void {
+    this.open('chat');
+    if (id !== this.state?.conversation.id) this.run('openConversation', id);
   }
 
   private async useTerminal(): Promise<void> {
@@ -256,38 +281,6 @@ export class AgentView implements SidePage {
       .call('setSendTo', 'terminal')
       .catch((error: unknown) => this.deps.error(errorText(error)));
     this.deps.showTerminal();
-  }
-
-  private async sessionMenu(button: HTMLElement): Promise<void> {
-    if (!this.state) return;
-    const { conversation, rounds, sendTo } = this.state;
-    const earlier = (await this.deps.call('conversations'))
-      .filter((other) => other.id !== conversation.id && other.title)
-      .slice(0, EARLIER_SESSIONS);
-    const chosen = await this.menu(button, [
-      ...(earlier.length > 0 ? [{ label: 'Earlier sessions', enabled: false }] : []),
-      ...earlier.map(({ id, title, startedAt }) => ({
-        id,
-        label: `${title!}  ·  ${dayLabel(new Date(startedAt))}`,
-      })),
-      ...(earlier.length > 0 ? [{ type: 'separator' as const }] : []),
-      {
-        id: ':rounds',
-        type: 'checkbox',
-        label: 'New session for every Send to Agent',
-        checked: rounds === 'new',
-      },
-      {
-        id: ':terminal',
-        type: 'checkbox',
-        label: 'Send to Agent goes to the Terminal',
-        checked: sendTo === 'terminal',
-      },
-    ]);
-    if (chosen === ':rounds') this.run('setRounds', rounds === 'new' ? 'continue' : 'new');
-    else if (chosen === ':terminal')
-      this.run('setSendTo', sendTo === 'terminal' ? 'chat' : 'terminal');
-    else if (chosen) this.run('openConversation', chosen);
   }
 
   private async modelsMenu(): Promise<void> {
@@ -373,10 +366,12 @@ export class AgentView implements SidePage {
     const page = first ? 'accounts' : this.page;
     this.drawHead(page, first);
     this.drawNote(page);
+    this.drawOthers(page);
     this.scroll.classList.toggle('hidden', page !== 'chat');
     this.foot.classList.toggle('hidden', page !== 'chat' || !state || Boolean(state.problem));
     this.accounts.element.classList.toggle('hidden', page !== 'accounts');
     this.memory.element.classList.toggle('hidden', page !== 'memory');
+    this.sessions.element.classList.toggle('hidden', page !== 'sessions');
     if (page === 'accounts' && state) this.accounts.show(state, first);
     if (page === 'chat') {
       this.drawThread();
@@ -401,8 +396,8 @@ export class AgentView implements SidePage {
       'button',
       {
         class: 'button quiet small agent-session',
-        title: 'Earlier sessions, and how Send to Agent uses this one',
-        onclick: () => void this.sessionMenu(title),
+        title: 'All sessions, and how Send to Agent uses them',
+        onclick: () => this.open('sessions'),
       },
       h('span', {}, conversation?.title ?? 'New session'),
       icon('chevronDown'),
@@ -426,7 +421,7 @@ export class AgentView implements SidePage {
               'button',
               {
                 class: 'button quiet small',
-                title: 'Start over with an empty session; this one is kept',
+                title: 'Start an empty session; this one is kept, and goes on if it is working',
                 onclick: () => this.newSession(),
               },
               'New session',
@@ -438,7 +433,7 @@ export class AgentView implements SidePage {
 
   /** Where Send to Agent goes, when it is not here. */
   private drawNote(page: Page): void {
-    const elsewhere = this.state?.sendTo === 'terminal' && page !== 'memory';
+    const elsewhere = this.state?.sendTo === 'terminal' && (page === 'chat' || page === 'accounts');
     this.note.classList.toggle('hidden', !elsewhere);
     if (!elsewhere) return;
     this.note.replaceChildren(
@@ -448,6 +443,37 @@ export class AgentView implements SidePage {
         { class: 'button small', onclick: () => this.run('setSendTo', 'chat') },
         'Send here instead',
       ),
+    );
+  }
+
+  /** What the other sessions are at, so that one out of view is not forgotten. */
+  private drawOthers(page: Page): void {
+    const others = page === 'chat' ? (this.state?.others ?? []) : [];
+    this.others.classList.toggle('hidden', others.length === 0);
+    const row = (
+      text: string,
+      state: AgentConversationDto['state'],
+      detail: string,
+      go: () => void,
+    ) =>
+      h(
+        'button',
+        { class: `row agent-other ${state ?? ''}`, title: text, onclick: go },
+        h('span', { class: 'row-label' }, text),
+        h('span', { class: 'row-detail' }, detail),
+      );
+    const more = others.length - OTHERS_SHOWN;
+    this.others.replaceChildren(
+      ...others
+        .slice(0, OTHERS_SHOWN)
+        .map((other) =>
+          row(other.title ?? 'New session', other.state, sessionState(other) ?? '', () =>
+            this.openSession(other.id),
+          ),
+        ),
+      ...(more > 0
+        ? [row(`${count(more, 'more session')}`, undefined, '', () => this.open('sessions'))]
+        : []),
     );
   }
 

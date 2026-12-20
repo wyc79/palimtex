@@ -1,8 +1,8 @@
 /**
- * The Agent tab's side in the host: one conversation at a time with the built-in agent, kept
- * across rounds and restarts until the person starts a new one (or asks for a new one each
- * round). Send to Agent's requests and typed messages go out one after another; those sent
- * before anybody signed in wait until somebody has.
+ * The Agent tab's side in the host: the conversations with the built-in agent (./chat.ts), one of
+ * them in view, kept across rounds and restarts until the person starts a new one (or asks for a
+ * new one each round). Within one, Send to Agent's requests and typed messages go out one after
+ * another; those sent before anybody signed in wait until somebody has.
  */
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -36,20 +36,17 @@ import {
   type AgentStateDto,
   type AgentWaiting,
 } from '../shared/agent.js';
-import { Conversation, ConversationStore } from './conversations.js';
-import type { AgentEngine, AgentTool, EngineEvent, EngineSession } from './engine.js';
+import { Chat, type Queued, type Round } from './chat.js';
+import { ConversationStore, type Conversation } from './conversations.js';
+import type { AgentEngine, AgentTool } from './engine.js';
 import { createDelegateTool } from './helpers.js';
 import {
-  BASE_INSTRUCTIONS,
   addedInstructions,
   messagePrompt,
   modelsInUse,
   requestPrompt,
   requestText,
 } from './prompt.js';
-
-/** Streamed words are told to the page at most this often. */
-const TELL_EVERY_MS = 40;
 
 export interface AgentSettings {
   sendTo: 'chat' | 'terminal';
@@ -80,14 +77,10 @@ export interface AgentServiceOptions {
   /** The person's name, for the notes they write. */
   personName(): string;
   tellState(state: AgentStateDto): void;
-  /** One item added or changed, without the rest of the state. */
-  tellItem(item: AgentItem): void;
+  /** One item added or changed in the conversation in view, without the rest of the state. */
+  tellItem(conversation: string, item: AgentItem): void;
   tellMemory(): void;
   log(message: string): void;
-}
-
-interface Queued extends AgentWaiting {
-  prompt: string;
 }
 
 /** A sign-in under way in the browser. */
@@ -98,38 +91,28 @@ interface SigningIn {
   give?: (address: string) => void;
 }
 
-/** The session open with the engine, and what it was opened for. */
-interface OpenSession {
-  conversation: string;
-  model: string;
-  tools: readonly AgentTool[];
-  session: EngineSession;
-}
-
 export class AgentService implements AgentCalls {
   private readonly store: ConversationStore;
-  private conversation: Conversation;
-  private waiting: Queued[];
+  /** The conversations used since the window opened, by id. */
+  private readonly chats = new Map<string, Chat>();
+  /** The one in view. */
+  private chat: Chat;
   private engine: Promise<AgentEngine> | undefined;
-  private session: OpenSession | undefined;
-  private running: { stopped: boolean } | undefined;
-  private runEnded: Promise<void> = Promise.resolve();
-  private status: string | undefined;
   private signingIn: SigningIn | undefined;
-  private tellTimer: ReturnType<typeof setTimeout> | undefined;
-  private untold: AgentItem | undefined;
   private telling = false;
   private tellAgain = false;
   private disposed = false;
 
   constructor(private readonly options: AgentServiceOptions) {
     this.store = new ConversationStore(options.dataDir);
-    this.conversation = this.store.latest() ?? this.store.start();
-    this.closeLeftovers(this.conversation);
-    this.waiting = this.store.readWaiting().map((entry) => ({
-      ...entry,
-      prompt: entry.request ? requestPrompt(entry.request) : entry.text,
-    }));
+    this.chat = this.chatOf(this.store.latest() ?? this.store.start());
+    for (const { conversation, ...entry } of this.store.readWaiting()) {
+      const chat = (conversation && this.findChat(conversation)) || this.chat;
+      chat.waiting.push({
+        ...entry,
+        prompt: entry.request ? requestPrompt(entry.request) : entry.text,
+      });
+    }
   }
 
   /** The PalimTeX project: the window's folder, or the one it is in. */
@@ -168,15 +151,14 @@ export class AgentService implements AgentCalls {
       sendTo: settings.sendTo,
       rounds: settings.rounds,
       helper: chosenHelper(engine.models, settings.helper),
-      conversation: this.conversation.toDto(),
-      items: this.conversation.items,
-      waiting: this.waiting.map(({ id, text, request }) => ({
-        id,
-        text,
-        ...(request ? { request } : {}),
-      })),
-      running: this.running !== undefined,
-      ...(this.status ? { status: this.status } : {}),
+      conversation: this.chat.toDto(),
+      items: this.chat.conversation.items,
+      waiting: this.chat.waiting.map(waitingDto),
+      running: this.chat.running,
+      others: [...this.chats.values()]
+        .filter((chat) => chat !== this.chat && chat.state)
+        .map((chat) => chat.toDto()),
+      ...(this.chat.status ? { status: this.chat.status } : {}),
       ...(this.signingIn ? { signIn: this.signingIn.dto } : {}),
     };
   }
@@ -207,27 +189,6 @@ export class AgentService implements AgentCalls {
     })();
   }
 
-  private put(item: AgentItem): void {
-    this.flushUntold();
-    this.conversation.put(item);
-    this.options.tellItem(item);
-  }
-
-  /** Words as they come: shown soon, kept once they are all there. */
-  private putPartial(item: AgentItem): void {
-    this.conversation.put(item, false);
-    this.untold = item;
-    this.tellTimer ??= setTimeout(() => this.flushUntold(), TELL_EVERY_MS);
-  }
-
-  private flushUntold(): void {
-    clearTimeout(this.tellTimer);
-    this.tellTimer = undefined;
-    const item = this.untold;
-    this.untold = undefined;
-    if (item) this.options.tellItem(item);
-  }
-
   // -------------------------------------------------------------------------------------------
   // Sending.
 
@@ -235,184 +196,76 @@ export class AgentService implements AgentCalls {
   send(text: string, shown?: AgentShown): void {
     const message = text.trim();
     if (!message) return;
-    this.enqueue({ id: randomUUID(), text: message, prompt: messagePrompt(message, shown) });
+    this.chat.add({ id: randomUUID(), text: message, prompt: messagePrompt(message, shown) });
   }
 
   /** A Send to Agent request, recorded in the paper's history; goes out by itself. */
   sendRequest(request: AgentRequestRef): void {
-    this.enqueue({
+    const entry = {
       id: randomUUID(),
       text: requestText(request),
       request,
       prompt: requestPrompt(request),
-    });
+    };
+    // One that gets a session of its own does not wait for the session in view.
+    if (!(this.chat.running && this.takesOver(this.chat, entry))) this.chat.add(entry);
   }
 
-  private enqueue(entry: Queued): void {
-    this.waiting.push(entry);
-    this.keepWaiting();
-    this.tell();
-    this.sendNext();
+  /** With a new session for every request, one goes to the conversation only if it is empty. */
+  private takesOver(chat: Chat, entry: Queued): boolean {
+    if (!entry.request || this.options.readSettings().rounds !== 'new') return false;
+    if (chat.conversation.items.length === 0) return false;
+    const own = this.chatOf(this.store.start());
+    if (chat === this.chat) this.show(own);
+    own.add(entry);
+    return true;
   }
 
   /** Take back something not sent yet (a request stays recorded in the review). */
   takeBack(id: string): void {
-    this.waiting = this.waiting.filter((entry) => entry.id !== id);
+    for (const chat of this.chats.values())
+      chat.waiting = chat.waiting.filter((entry) => entry.id !== id);
     this.keepWaiting();
     this.tell();
   }
 
   /** Send what waits (after a restart the person says when). */
   sendWaiting(): void {
-    this.sendNext();
+    this.chat.sendNext();
+  }
+
+  async stop(): Promise<void> {
+    await this.chat.stop();
   }
 
   private keepWaiting(): void {
     this.store.writeWaiting(
-      this.waiting.map(({ id, text, request }) => ({ id, text, ...(request ? { request } : {}) })),
+      [...this.chats.values()].flatMap((chat) =>
+        chat.waiting.map((entry) => ({
+          ...waitingDto(entry),
+          conversation: chat.conversation.id,
+        })),
+      ),
     );
   }
 
-  private sendNext(): void {
-    if (this.running || this.waiting.length === 0) return;
-    const run = { stopped: false };
-    this.running = run;
-    this.runEnded = this.runWaiting(run).catch((error: unknown) => {
-      this.options.log(
-        `agent run: ${error instanceof Error ? (error.stack ?? '') : String(error)}`,
+  private async nextRound(): Promise<Round | undefined> {
+    try {
+      const engine = await this.loadEngine();
+      const models = await engine.models();
+      const id = chosenModel(engine, models, this.options.readSettings().model);
+      const main = models.find((model) => model.id === id);
+      return (
+        main && {
+          engine,
+          model: main.id,
+          inUse: modelsInUse(main, this.helperModel(engine, models)),
+        }
       );
-    });
-  }
-
-  private async runWaiting(run: { stopped: boolean }): Promise<void> {
-    try {
-      while (this.waiting.length > 0 && !run.stopped) {
-        const settings = this.options.readSettings();
-        let engine: AgentEngine;
-        let model: string | undefined;
-        try {
-          engine = await this.loadEngine();
-          const models = await engine.models();
-          model = chosenModel(engine, models, settings.model);
-          const main = models.find((candidate) => candidate.id === model);
-          this.inUse = main ? modelsInUse(main, this.helperModel(engine, models)) : '';
-        } catch {
-          return; // the state says why; what waits stays
-        }
-        if (!model || run.stopped) return; // nobody is signed in: it waits
-        const next = this.waiting.shift();
-        if (!next) return;
-        this.keepWaiting();
-        if (next.request && settings.rounds === 'new' && this.conversation.items.length > 0)
-          this.startConversation();
-        this.conversation.put({
-          id: next.id,
-          at: new Date().toISOString(),
-          kind: 'person',
-          text: next.text,
-          ...(next.request ? { request: next.request } : {}),
-        });
-        this.tell();
-        await this.runOne(engine, model, next.prompt, run);
-      }
-    } finally {
-      if (this.running === run) this.running = undefined;
-      this.status = undefined;
-      this.tell();
+    } catch {
+      return undefined; // the state says why
     }
   }
-
-  private async runOne(
-    engine: AgentEngine,
-    model: string,
-    prompt: string,
-    run: { stopped: boolean },
-  ): Promise<void> {
-    const steps = new Map<string, AgentItem & { kind: 'step' }>();
-    let saying: (AgentItem & { kind: 'agent' }) | undefined;
-    const now = () => new Date().toISOString();
-    const endSaying = () => {
-      if (saying) this.put({ ...saying, text: saying.text.trim() });
-      saying = undefined;
-    };
-    const onEvent = (event: EngineEvent) => {
-      switch (event.type) {
-        case 'text':
-          if (!saying && !event.delta.trim()) return;
-          saying ??= { id: randomUUID(), at: now(), kind: 'agent', text: '' };
-          saying = { ...saying, text: saying.text + event.delta };
-          this.putPartial(saying);
-          return;
-        case 'textEnd':
-          endSaying();
-          return;
-        case 'stepStart': {
-          endSaying();
-          const step = {
-            id: randomUUID(),
-            at: now(),
-            kind: 'step' as const,
-            tool: event.tool,
-            text: this.doing(event.tool, event.args),
-            state: 'running' as const,
-            ...(this.tool(event.tool)?.notable ? { notable: true } : {}),
-          };
-          steps.set(event.callId, step);
-          this.put(step);
-          return;
-        }
-        case 'stepEnd': {
-          const step = steps.get(event.callId);
-          if (!step) return;
-          steps.delete(event.callId);
-          this.put({
-            ...step,
-            text: event.done ?? step.text,
-            state: event.failed ? 'failed' : 'done',
-            ...(event.failed ? { detail: event.text } : {}),
-          });
-          return;
-        }
-        case 'status':
-          this.status = event.text;
-          this.tell();
-      }
-    };
-
-    let outcome;
-    try {
-      const session = await this.openSession(engine, model);
-      outcome = run.stopped ? { outcome: 'stopped' as const } : await session.run(prompt, onEvent);
-      if (session.ref) this.conversation.setRef(session.ref);
-    } catch (error) {
-      outcome = { outcome: 'failed' as const, problem: errorMessage(error) };
-    }
-    endSaying();
-    for (const step of steps.values()) this.put({ ...step, state: 'failed', detail: 'Stopped.' });
-    if (outcome.outcome === 'stopped') {
-      this.put({
-        id: randomUUID(),
-        at: now(),
-        kind: 'notice',
-        tone: 'info',
-        text: 'Stopped.',
-        action: 'continue',
-      });
-    } else if (outcome.outcome === 'failed') {
-      this.put({
-        id: randomUUID(),
-        at: now(),
-        kind: 'notice',
-        tone: 'error',
-        text: outcome.problem ?? 'The agent stopped without saying why.',
-        action: outcome.signInAgain ? 'signIn' : 'continue',
-      });
-      run.stopped = true; // what still waits would fail the same way
-    }
-  }
-
-  /** The models at work in this round, for the agent to know. */
-  private inUse = '';
 
   /** The model sub-agents run on; none when they are turned off. */
   private helperModel(
@@ -449,89 +302,81 @@ export class AgentService implements AgentCalls {
     return this.withHelpers;
   }
 
-  private tool(name: string): AgentTool | undefined {
-    return (this.withHelpers ?? this.ownTools)?.find((candidate) => candidate.name === name);
-  }
-
-  private doing(name: string, args: Record<string, unknown>): string {
-    try {
-      return this.tool(name)?.doing(args) ?? name;
-    } catch {
-      return name;
-    }
-  }
-
-  private async openSession(engine: AgentEngine, model: string): Promise<EngineSession> {
-    const open = this.session;
-    const tools = this.tools(engine);
-    if (
-      open &&
-      open.conversation === this.conversation.id &&
-      open.model === model &&
-      open.tools === tools
-    )
-      return open.session;
-    this.closeSession();
-    const session = await engine.open({
-      ref: this.conversation.ref,
-      model,
-      tools,
-      instructions: () => ({
-        base: BASE_INSTRUCTIONS,
-        added: [this.inUse, this.added()].filter(Boolean).join('\n\n'),
-      }),
-    });
-    this.session = { conversation: this.conversation.id, model, tools, session };
-    return session;
-  }
-
-  private closeSession(): void {
-    this.session?.session.close();
-    this.session = undefined;
-  }
-
-  async stop(): Promise<void> {
-    if (!this.running) return;
-    this.running.stopped = true;
-    await this.session?.session.stop();
-    await this.runEnded;
-  }
-
   // -------------------------------------------------------------------------------------------
   // Conversations.
 
-  private startConversation(): void {
-    this.closeSession();
-    this.conversation = this.store.start();
+  private chatOf(conversation: Conversation): Chat {
+    closeLeftovers(conversation);
+    const chat = new Chat(conversation, {
+      nextRound: () => this.nextRound(),
+      tools: (engine) => this.tools(engine),
+      added: () => this.added(),
+      takesOver: (from, entry) => this.takesOver(from, entry),
+      waitingChanged: () => this.keepWaiting(),
+      changed: () => this.tell(),
+      said: (from, item) => {
+        if (from === this.chat) this.options.tellItem(from.conversation.id, item);
+      },
+      ended: (from) => {
+        if (from === this.chat)
+          from.outcome = undefined; // seen as it happened
+        else from.closeSession();
+        this.tell();
+      },
+      log: this.options.log,
+    });
+    this.chats.set(conversation.id, chat);
+    return chat;
   }
 
-  async newConversation(): Promise<void> {
-    await this.stop();
-    if (this.conversation.items.length > 0) this.startConversation();
-    this.tell();
-  }
-
-  conversations(): AgentConversationDto[] {
-    return this.store.list();
-  }
-
-  async openConversation(id: string): Promise<void> {
-    if (id === this.conversation.id) return;
+  private findChat(id: string): Chat | undefined {
+    const open = this.chats.get(id);
+    if (open) return open;
     const conversation = this.store.open(id);
-    if (!conversation) throw new Error('That conversation is no longer there.');
-    await this.stop();
-    this.closeSession();
-    this.closeLeftovers(conversation);
-    this.conversation = conversation;
+    return conversation && this.chatOf(conversation);
+  }
+
+  /** Bring a conversation into view; the one before goes on with what it does. */
+  private show(chat: Chat): void {
+    const before = this.chat;
+    this.chat = chat;
+    chat.outcome = undefined;
+    if (before !== chat && !before.running) before.closeSession();
     this.tell();
   }
 
-  /** Steps that were running when the app was closed did not finish. */
-  private closeLeftovers(conversation: Conversation): void {
-    for (const item of [...conversation.items]) {
-      if (item.kind === 'step' && item.state === 'running')
-        conversation.put({ ...item, state: 'failed', detail: 'PalimTeX was closed.' }, false);
-    }
+  newConversation(): void {
+    if (this.chat.conversation.items.length > 0) this.show(this.chatOf(this.store.start()));
+  }
+
+  /** Every conversation something was written in, newest first. */
+  conversations(): AgentConversationDto[] {
+    const here = [...this.chats.values()].map((chat) => chat.toDto());
+    const known = new Set(here.map(({ id }) => id));
+    return [...here, ...this.store.list().filter(({ id }) => !known.has(id))]
+      .filter(({ title }) => title)
+      .sort((a, b) => (a.id < b.id ? 1 : -1));
+  }
+
+  openConversation(id: string): void {
+    const chat = this.findChat(id);
+    if (!chat) throw new Error('That conversation is no longer there.');
+    this.show(chat);
+  }
+
+  async deleteConversation(id: string): Promise<void> {
+    const chat = this.findChat(id);
+    if (!chat) return;
+    if (chat === this.chat) this.show(this.chatOf(this.store.start()));
+    chat.waiting = [];
+    await chat.stop();
+    chat.close();
+    this.chats.delete(id);
+    this.store.remove(id);
+    this.keepWaiting();
+    this.tell();
+    const { ref } = chat.conversation;
+    if (ref) (await this.loadEngine()).forget(ref);
   }
 
   // -------------------------------------------------------------------------------------------
@@ -600,15 +445,15 @@ export class AgentService implements AgentCalls {
   }
 
   async signOut(provider: string): Promise<void> {
-    await this.stop();
-    this.closeSession();
+    await Promise.all([...this.chats.values()].map((chat) => chat.stop()));
+    this.closeSessions();
     await (await this.loadEngine()).signOut(provider);
     this.tell();
   }
 
   /** Someone signed in: use that account unless the model chosen still works, and send what waits. */
   private async accountsChanged(engine: AgentEngine, provider: string): Promise<void> {
-    this.closeSession();
+    this.closeSessions();
     const models = await engine.models();
     const chosen = this.options.readSettings().model;
     if (!models.some((model) => model.id === chosen)) {
@@ -616,7 +461,12 @@ export class AgentService implements AgentCalls {
       await this.options.writeSetting('model', engine.defaultModel(ofAccount));
     }
     this.tell();
-    this.sendNext();
+    for (const chat of [...this.chats.values()]) chat.sendNext();
+  }
+
+  /** They are opened again with the accounts there are by then. */
+  private closeSessions(): void {
+    for (const chat of this.chats.values()) if (!chat.running) chat.closeSession();
   }
 
   async setModel(model: string): Promise<void> {
@@ -638,9 +488,10 @@ export class AgentService implements AgentCalls {
   /** Where Send to Agent goes from now on; requests still waiting here go to the Terminal too. */
   async setSendTo(sendTo: 'chat' | 'terminal'): Promise<void> {
     await this.options.writeSetting('sendTo', sendTo);
-    const requests = this.waiting.flatMap((entry) => entry.request ?? []);
+    const chats = [...this.chats.values()];
+    const requests = chats.flatMap((chat) => chat.waiting.flatMap((entry) => entry.request ?? []));
     if (sendTo === 'terminal' && requests.length > 0) {
-      this.waiting = this.waiting.filter((entry) => !entry.request);
+      for (const chat of chats) chat.waiting = chat.waiting.filter((entry) => !entry.request);
       this.keepWaiting();
       for (const request of requests) await this.options.sendToTerminal(this.root, request);
     }
@@ -743,12 +594,24 @@ export class AgentService implements AgentCalls {
 
   dispose(): void {
     this.disposed = true;
-    clearTimeout(this.tellTimer);
     this.signingIn?.stop.abort();
-    if (this.running) this.running.stopped = true;
-    this.closeSession();
+    for (const chat of this.chats.values()) chat.close();
   }
 }
+
+/** Steps that were running when the app was closed did not finish. */
+function closeLeftovers(conversation: Conversation): void {
+  for (const item of [...conversation.items]) {
+    if (item.kind === 'step' && item.state === 'running')
+      conversation.put({ ...item, state: 'failed', detail: 'PalimTeX was closed.' }, false);
+  }
+}
+
+const waitingDto = ({ id, text, request }: AgentWaiting): AgentWaiting => ({
+  id,
+  text,
+  ...(request ? { request } : {}),
+});
 
 /** A model its account cannot use any more gives way to that account's own, not another's. */
 function chosenModel(

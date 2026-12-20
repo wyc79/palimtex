@@ -282,9 +282,10 @@ describe('the extension on the app layer', () => {
       const last = () => notes.filter((n) => n.method === WorkbenchMethods.agentState).at(-1);
       await expect.poll(() => last()?.params.running).toBe(false);
       const step = notes.filter((n) => n.method === WorkbenchMethods.agentItem);
-      expect(step.map((n) => n.params)).toContainEqual(
-        expect.objectContaining({ kind: 'step', notable: true, state: 'done' }),
-      );
+      expect(step.map((n) => n.params)).toContainEqual({
+        conversation: (await agent.state()).conversation.id,
+        item: expect.objectContaining({ kind: 'step', notable: true, state: 'done' }),
+      });
 
       // An id in the chat opens its place in the paper.
       expect(await call('showItem', revision!.revisionId)).toBe(true);

@@ -10,7 +10,8 @@ Owns the agent behind the Agent tab. The tab itself is in [workbench](../workben
 
 ## What is where
 
-- `service.ts`: `AgentService` (`AgentCalls`): one per window: one run at a time, what waits (kept over a restart and until somebody signs in), one conversation over every round or a new one each time, sign-ins, the models in use, memory; tells the page whole states in order and the words being said as they come
+- `service.ts`: `AgentService` (`AgentCalls`): one per window: the conversations and which is in view, one over every round or a new one each time, deleting one, sign-ins, the models in use, memory; tells the page whole states in order and the words being said in the one in view
+- `chat.ts`: `Chat`: one conversation at work (KF-D67): its run, what waits in it (kept over a restart and until somebody signs in), its session with the engine, how it ended while out of view; several work side by side
 - `conversations.ts`: `ConversationStore`, `Conversation`: each conversation as a JSONL file in the app's data folder, its title, what waits
 - `engine.ts`: the interface between PalimTeX and whatever runs the model (`AgentEngine`, `EngineSession`, `EngineEvent`, `AgentTool`, `SignInDialogue`); another agent behind the same chat implements this
 - `pi-engine.ts`: `createPiEngine`: Pi as that engine: nothing but our tools and instructions (no shell, no file writing, no add-ons or instruction files from the paper's folder or the person's own Pi), keys only from PalimTeX, `SIGN_IN_WAYS` (plans, and providers paid per use), PalimTeX's name on every request, own or local models from a models.json in its data folder, `failure` (a provider's error as a sentence)

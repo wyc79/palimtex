@@ -3,7 +3,15 @@
  * while only looking is one line that opens, and what it left for the person (a suggestion, a
  * reply, a note remembered) stands on its own.
  */
-import { NO_HELPERS, SAME_MODEL, type AgentItem, type AgentStateDto } from '../shared/agent.js';
+import {
+  NO_HELPERS,
+  SAME_MODEL,
+  type AgentConversationDto,
+  type AgentItem,
+  type AgentSessionState,
+  type AgentStateDto,
+} from '../shared/agent.js';
+import { dayLabel } from './labels.js';
 
 export type AgentStep = Extract<AgentItem, { kind: 'step' }>;
 
@@ -38,6 +46,42 @@ export function workingLine(state: AgentStateDto): string | undefined {
   const last = state.items.at(-1);
   if (last?.kind === 'step' && last.state === 'running') return undefined;
   return 'Thinking';
+}
+
+const SESSION_STATES: Record<AgentSessionState, string> = {
+  working: 'Working',
+  waiting: 'Not sent yet',
+  finished: 'Finished',
+  failed: 'Stopped by a problem',
+};
+
+/** What a session is doing, when there is something to say. */
+export const sessionState = ({ state }: AgentConversationDto): string | undefined =>
+  state && SESSION_STATES[state];
+
+/** A session's second line: from when it is, and what it is doing. */
+export function sessionLine(session: AgentConversationDto, here: boolean): string {
+  return [
+    dayLabel(new Date(session.startedAt)),
+    here ? 'Open now' : undefined,
+    sessionState(session),
+  ]
+    .filter(Boolean)
+    .join('  ·  ');
+}
+
+/** Sessions that worked before and do not any more: something ended. */
+export function endedSince(before: AgentStateDto | undefined, now: AgentStateDto): boolean {
+  const working = new Set(atWork(now));
+  return before !== undefined && atWork(before).some((id) => !working.has(id));
+}
+
+/** The sessions at work, the one in view too. */
+export function atWork(state: AgentStateDto): string[] {
+  return [
+    ...(state.running ? [state.conversation.id] : []),
+    ...state.others.filter((other) => other.state === 'working').map((other) => other.id),
+  ];
 }
 
 /** A model's name as the person knows it. */

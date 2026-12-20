@@ -46,6 +46,8 @@ let service: AgentService;
 /** Requests handed to an agent in the Terminal tab. */
 let toTerminal: string[] = [];
 let told: AgentStateDto[] = [];
+/** Every item told by itself, with the conversation it is in. */
+let toldItems: { conversation: string; item: AgentItem }[] = [];
 const CLI = path.join(REPO, 'packages', 'cli', 'dist', 'index.js');
 /** The palimtex CLI the agent's tools run. */
 let cliScript = CLI;
@@ -108,7 +110,7 @@ function newService(): AgentService {
     },
     personName: () => 'Ana',
     tellState: (state) => told.push(structuredClone(state)),
-    tellItem: () => undefined,
+    tellItem: (conversation, item) => toldItems.push({ conversation, item }),
     tellMemory: () => undefined,
     log: () => undefined,
   });
@@ -147,6 +149,7 @@ beforeEach(() => {
   cliScript = CLI;
   agreesToSetUp = true;
   askedToSetUp = 0;
+  toldItems = [];
   service = newService();
 });
 afterEach(() => {
@@ -387,13 +390,13 @@ process.stdout.write(run.stdout);
     service.send('About the abstract.');
     await settled();
     const first = (await service.state()).conversation.id;
-    await service.newConversation();
-    await service.newConversation(); // an empty one is not left behind
+    service.newConversation();
+    service.newConversation(); // an empty one is not left behind
     expect((await service.state()).items).toEqual([]);
     service.send('About the title.');
     await settled();
     expect(pi.requests[1]).not.toContain('About the abstract.');
-    await service.openConversation(first);
+    service.openConversation(first);
     service.send('Go on.');
     await settled();
     expect(pi.requests[2]).toContain('About the abstract.');
@@ -445,6 +448,334 @@ process.stdout.write(run.stdout);
     expect(items.at(-1)).toMatchObject({ kind: 'notice', text: 'Stopped.', action: 'continue' });
     service.send('Continue.');
     expect((await settled()).at(-1)).toMatchObject({ kind: 'agent', text: 'Going on.' });
+  });
+});
+
+/** A model that answers only when told to, so a session stays at work meanwhile. */
+function held(text: string) {
+  let release = () => undefined as void;
+  const answer = new Promise<ReturnType<typeof fauxAssistantMessage>>((resolve) => {
+    release = () => resolve(fauxAssistantMessage(text));
+  });
+  // It hears Stop, as a provider's request does.
+  const reply = (_context?: unknown, options?: { signal?: AbortSignal }) =>
+    Promise.race([
+      answer,
+      new Promise<ReturnType<typeof fauxAssistantMessage>>((resolve) =>
+        options?.signal?.addEventListener('abort', () => resolve(fauxAssistantMessage(''))),
+      ),
+    ]);
+  return { reply, release: () => release() };
+}
+const shownId = async () => (await service.state()).conversation.id;
+const asked = (number: number) => expect.poll(() => pi.requests.length).toBe(number);
+const othersNow = async () =>
+  (await service.state()).others.map(({ title, state }) => `${title}: ${state}`);
+
+describe('KF-D67 "if I swap mid session to another session, the previous session will be stopped"', () => {
+  it('original: a session goes on while another is started, asked and answered', async () => {
+    const first = held('The abstract is fine.');
+    pi.say(first.reply, fauxAssistantMessage('The title is fine.'));
+    service.send('About the abstract.');
+    await asked(1);
+    const abstract = await shownId();
+    service.newConversation();
+    expect(await service.state()).toMatchObject({ items: [], running: false });
+    service.send('About the title.');
+    expect(words(await settled())).toEqual([
+      'person: About the title.',
+      'agent: The title is fine.',
+    ]);
+    expect(await othersNow()).toEqual(['About the abstract.: working']);
+
+    first.release();
+    await expect.poll(othersNow).toEqual(['About the abstract.: finished']);
+    service.openConversation(abstract);
+    expect(words((await service.state()).items)).toEqual([
+      'person: About the abstract.',
+      'agent: The abstract is fine.',
+    ]);
+    expect(await othersNow()).toEqual([]); // seen
+    expect(pi.requests[1]).not.toContain('About the abstract.');
+  });
+
+  it('v1: back in it while it still works: it is as it was left, and can be followed to its end', async () => {
+    const first = held('Read.');
+    pi.say(fauxAssistantMessage('Earlier.'), ask('read_file', { file: 'main.tex' }), first.reply);
+    service.send('An earlier one.');
+    await settled();
+    const earlier = await shownId();
+    service.newConversation();
+    service.send('Read it all.');
+    await asked(3);
+    const reading = await shownId();
+    service.openConversation(earlier);
+    expect((await service.state()).running).toBe(false);
+    service.openConversation(reading);
+    expect(await service.state()).toMatchObject({ running: true });
+    expect(words((await service.state()).items)).toEqual([
+      'person: Read it all.',
+      'done step: Read main.tex',
+    ]);
+    first.release();
+    expect(words(await settled()).at(-1)).toBe('agent: Read.');
+  });
+
+  it('v2: what waits belongs to its own session, over a restart too', async () => {
+    const first = held('One.');
+    pi.say(first.reply, fauxAssistantMessage('Elsewhere.'), fauxAssistantMessage('Two.'));
+    service.send('First');
+    service.send('Second');
+    await asked(1);
+    const queued = await shownId();
+    service.newConversation();
+    expect((await service.state()).waiting).toEqual([]);
+    service.send('Other');
+    expect(words(await settled())).toEqual(['person: Other', 'agent: Elsewhere.']);
+    service.dispose();
+
+    service = newService();
+    expect(await othersNow()).toEqual(['First: waiting']);
+    service.openConversation(queued);
+    expect((await service.state()).waiting).toMatchObject([{ text: 'Second' }]);
+    service.sendWaiting();
+    expect(words(await settled()).slice(-2)).toEqual(['person: Second', 'agent: Two.']);
+  });
+
+  it('v3: Stop stops the session in view and no other', async () => {
+    const [first, second] = [held('One.'), held('Two.')];
+    pi.say(first.reply, second.reply);
+    service.send('First');
+    await asked(1);
+    const going = await shownId();
+    service.newConversation();
+    service.send('Second');
+    await asked(2);
+    await service.stop();
+    expect(words(await settled())).toEqual(['person: Second', 'notice: Stopped.']);
+    expect(await othersNow()).toEqual(['First: working']);
+    first.release();
+    await expect.poll(othersNow).toEqual(['First: finished']);
+    service.openConversation(going);
+    expect(words((await service.state()).items)).toEqual(['person: First', 'agent: One.']);
+  });
+
+  it('v4: one that fails out of sight says so', async () => {
+    const first = held('');
+    pi.say(() =>
+      first.reply().then(() =>
+        fauxAssistantMessage('', {
+          stopReason: 'error',
+          errorMessage: '402 {"error":"No balance"}',
+        }),
+      ),
+    );
+    service.send('First');
+    await asked(1);
+    service.newConversation();
+    first.release();
+    await expect.poll(othersNow).toEqual(['First: failed']);
+  });
+
+  it('v5: with a session for every Send to Agent, a second request does not wait for the first', async () => {
+    const first = held('One.');
+    pi.say(first.reply, fauxAssistantMessage('Two.'));
+    await service.setRounds('new');
+    service.sendRequest({ id: 'SEND-011', items: 1 });
+    await asked(1);
+    service.sendRequest({ id: 'SEND-012', items: 2 });
+    expect(words(await settled())).toEqual(['person: Sent 2 items from Review', 'agent: Two.']);
+    expect(await othersNow()).toEqual(['SEND-011, 1 item: working']);
+    first.release();
+    await expect.poll(othersNow).toEqual(['SEND-011, 1 item: finished']);
+  });
+
+  it('v11: a request that gets its own session out of view does not take the view', async () => {
+    const [first, second] = [held('One.'), held('Two.')];
+    pi.say(first.reply, second.reply, fauxAssistantMessage('Three.'));
+    service.send('First');
+    await asked(1);
+    service.sendRequest({ id: 'SEND-011', items: 1 }); // waits here
+    service.newConversation();
+    service.send('Second');
+    await asked(2);
+    await service.setRounds('new');
+    const inView = await shownId();
+    first.release();
+    await expect.poll(othersNow).toContain('SEND-011, 1 item: finished');
+    expect(await shownId()).toBe(inView);
+    second.release();
+    expect(words(await settled())).toEqual(['person: Second', 'agent: Two.']);
+  });
+
+  it('v6: two sessions changing the same words at once leave one suggestion, not two', async () => {
+    const suggest = (replacement: string) =>
+      ask('suggest_edits', {
+        summary: 'Title',
+        edits: [
+          {
+            file: 'sections/introduction.tex',
+            original: 'Introduction',
+            replacement,
+            before: '\\section{',
+            reason: 'Plainer.',
+          },
+        ],
+      });
+    const start = held('');
+    const both = (context: unknown) => {
+      const text = JSON.stringify(context);
+      if (text.includes('"toolResult"')) return fauxAssistantMessage('Done.');
+      return start.reply().then(() => suggest(text.includes('Opening') ? 'Opening' : 'Start'));
+    };
+    pi.say(both, both, both, both);
+    service.send('Call it Opening.');
+    await asked(1);
+    service.newConversation();
+    service.send('Call it Start.');
+    await asked(2);
+    start.release();
+    await settled();
+    await expect.poll(othersNow, { timeout: 20_000 }).toEqual(['Call it Opening.: finished']);
+    expect(readCurrentState(paper).revisions.size).toBe(1);
+  });
+
+  it('v7: two sessions needing a paper set up ask the person once', async () => {
+    paper = neverReviewed();
+    pi = scriptedPi({ dataDir: dataDir() });
+    service = newService();
+    const start = held('');
+    const both = (context: unknown) =>
+      JSON.stringify(context).includes('"toolResult"')
+        ? fauxAssistantMessage('Done.')
+        : start.reply().then(() => ask('remember', { note: 'Eight pages.' }));
+    agreesToSetUp = false;
+    pi.say(both, both, both, both);
+    service.send('First');
+    await asked(1);
+    service.newConversation();
+    service.send('Second');
+    await asked(2);
+    start.release();
+    await settled();
+    await expect.poll(othersNow).toEqual(['First: finished']);
+    expect(askedToSetUp).toBe(1);
+  });
+
+  it('v8: only the session in view is told word by word', async () => {
+    const first = held('One.');
+    pi.say(first.reply, fauxAssistantMessage('Two.'));
+    service.send('First');
+    await asked(1);
+    const hidden = await shownId();
+    service.newConversation();
+    toldItems = [];
+    service.send('Second');
+    await settled();
+    first.release();
+    await expect.poll(othersNow).toEqual(['First: finished']);
+    expect(toldItems.length).toBeGreaterThan(0);
+    expect(toldItems.map(({ conversation }) => conversation)).not.toContain(hidden);
+  });
+
+  it('v9: signing out stops every session', async () => {
+    const [first, second] = [held('One.'), held('Two.')];
+    pi.say(first.reply, second.reply);
+    service.send('First');
+    await asked(1);
+    service.newConversation();
+    service.send('Second');
+    await asked(2);
+    await service.signOut('openai');
+    expect((await service.state()).running).toBe(false);
+    expect(await othersNow()).toEqual([]);
+  });
+});
+
+describe('KF-D66 "there’s no delete session"', () => {
+  const kept = (folder: string) => {
+    const at = path.join(dataDir(), folder);
+    return fs.existsSync(at) ? fs.readdirSync(at).length : 0;
+  };
+  const two = async () => {
+    pi.say(fauxAssistantMessage('One.'), fauxAssistantMessage('Two.'));
+    service.send('About the abstract.');
+    await settled();
+    const first = await shownId();
+    service.newConversation();
+    service.send('About the title.');
+    await settled();
+    return { first, second: await shownId() };
+  };
+  const titles = () => service.conversations().map(({ title }) => title);
+
+  it('original: an earlier session is deleted with all that was kept of it; the others stay', async () => {
+    const { first, second } = await two();
+    expect([kept('conversations'), kept('sessions')]).toEqual([2, 2]);
+    await service.deleteConversation(first);
+    expect(titles()).toEqual(['About the title.']);
+    expect([kept('conversations'), kept('sessions')]).toEqual([1, 1]);
+    expect(await shownId()).toBe(second);
+    expect((await service.state()).items).toHaveLength(2);
+    expect(() => service.openConversation(first)).toThrow('no longer there');
+    service.dispose();
+    service = newService();
+    expect(titles()).toEqual(['About the title.']);
+  });
+
+  it('v1: deleting the one in view leaves an empty session, not somebody else’s', async () => {
+    const { second } = await two();
+    await service.deleteConversation(second);
+    expect((await service.state()).items).toEqual([]);
+    expect(titles()).toEqual(['About the abstract.']);
+  });
+
+  it('v2: one still at work is stopped first, and nothing of it comes back', async () => {
+    const first = held('Late.');
+    pi.say(first.reply, fauxAssistantMessage('Two.'));
+    service.send('First');
+    service.send('And then this.');
+    await asked(1);
+    const working = await shownId();
+    service.newConversation();
+    service.send('Second');
+    await settled();
+    await service.deleteConversation(working);
+    first.release();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await othersNow()).toEqual([]);
+    expect(titles()).toEqual(['Second']);
+    expect(pi.requests).toHaveLength(2);
+    expect([kept('conversations'), kept('sessions')]).toEqual([1, 1]);
+    expect(fs.existsSync(path.join(dataDir(), 'waiting.json'))).toBe(false);
+  });
+
+  it('v3: what it suggested stays in Review', async () => {
+    pi.say(
+      ask('suggest_edits', {
+        summary: 'Title',
+        edits: [
+          {
+            file: 'sections/introduction.tex',
+            original: 'Introduction',
+            replacement: 'Opening',
+            before: '\\section{',
+            reason: 'Plainer.',
+          },
+        ],
+      }),
+      fauxAssistantMessage('REV-001.'),
+    );
+    service.send('A plainer title.');
+    await settled();
+    await service.deleteConversation(await shownId());
+    expect(readCurrentState(paper).revisions.get('REV-001')?.status).toBe('pending');
+  });
+
+  it('v4: a name that is no session’s deletes nothing', async () => {
+    await two();
+    for (const id of ['gone', '../waiting', '..', '']) await service.deleteConversation(id);
+    expect([kept('conversations'), kept('sessions')]).toEqual([2, 2]);
   });
 });
 

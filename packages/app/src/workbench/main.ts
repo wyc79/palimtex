@@ -871,7 +871,9 @@ async function start(): Promise<void> {
       context.set(p.key, p.value),
     );
     rpc.on(WorkbenchMethods.agentState, (state: AgentStateDto) => agent.setState(state));
-    rpc.on(WorkbenchMethods.agentItem, (item: AgentItem) => agent.setItem(item));
+    rpc.on(WorkbenchMethods.agentItem, (p: { conversation: string; item: AgentItem }) =>
+      agent.setItem(p.conversation, p.item),
+    );
     rpc.on(WorkbenchMethods.agentMemory, () => agent.memoryChanged());
     rpc.on(WorkbenchMethods.filesChanged, (p: { dirs: string[] }) => {
       fileList = undefined;

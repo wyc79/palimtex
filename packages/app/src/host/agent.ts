@@ -88,7 +88,8 @@ export function setUpAgent(
       return (typeof name === 'string' && name.trim()) || os.userInfo().username;
     },
     tellState: (state) => workbench.notify(WorkbenchMethods.agentState, state),
-    tellItem: (item) => workbench.notify(WorkbenchMethods.agentItem, item),
+    tellItem: (conversation, item) =>
+      workbench.notify(WorkbenchMethods.agentItem, { conversation, item }),
     tellMemory: () => workbench.notify(WorkbenchMethods.agentMemory, {}),
     log: hostLog,
   });

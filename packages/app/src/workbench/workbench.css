@@ -1370,6 +1370,7 @@ select {
 
 /* The one thing that moves: the agent is at work. */
 .agent-working::before,
+.agent-other.working::before,
 .agent-looked.running::before,
 .agent-step.running::before {
   content: '';
@@ -1432,6 +1433,21 @@ select {
   margin: 0 -8px;
   width: calc(100% + 16px);
   padding: 6px 8px;
+}
+
+/* The other sessions at work or with news, above the one in view. */
+.agent-others {
+  flex: none;
+  margin: 0 8px 8px;
+}
+
+.agent-other {
+  padding: 0 8px;
+}
+
+.agent-other.failed .row-detail,
+.agent-row-hint.failed {
+  color: var(--error);
 }
 
 .agent-foot {
@@ -1564,6 +1580,27 @@ select {
 
 .agent-model {
   max-width: 60%;
+}
+
+.agent-row-buttons {
+  flex: none;
+  display: flex;
+  gap: 4px;
+}
+
+.agent-open-session {
+  flex: 1;
+  text-align: left;
+}
+
+.agent-open-session span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-open-session:hover > span:first-child {
+  text-decoration: underline;
 }
 
 /* Its words line up with the names above it. */
