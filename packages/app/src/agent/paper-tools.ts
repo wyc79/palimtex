@@ -20,8 +20,10 @@ import {
   readPaperNotes,
   removePaperNote,
   savePaperNote,
+  checkWaitingIn,
   toPosix,
   unansweredComments,
+  uncheckedChanges,
 } from '@palimtex/core';
 import { REVIEW_IDS, wholeId } from '../shared/agent.js';
 import { fileKind, textFilesInOrder } from '../shared/project-files.js';
@@ -289,7 +291,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       name: 'read_request',
       review: 'read',
       description:
-        'One Send to Agent request: the person’s note, and each comment with its place and whole thread, what was just sent marked new.',
+        'One Send to Agent request: the person’s note, and each comment with its place and whole thread, what was just sent marked new; then changesToCheck, changes the person made themselves and wants checked.',
       parameters: object({ request_id: text('SEND-…') }, ['request_id']),
       doing: (args) => `Reading ${short(args.request_id)}`,
       async run(args, signal) {
@@ -440,7 +442,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
             type: 'array',
             items: { type: 'string' },
             description:
-              'Your own suggestions (REV-…) still waiting for the person that these take the place of',
+              'Suggestions (REV-…) still waiting that these take the place of: your own, or changes the person sent you to check',
           },
           check: {
             type: 'string',
@@ -458,6 +460,44 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       // A compile takes minutes, and only looks.
       run: (args, signal) =>
         args.check ? suggestEdits(args, signal) : inTurn(() => suggestEdits(args, signal)),
+    },
+    {
+      name: 'change_is_right',
+      review: 'needed',
+      notable: true,
+      description:
+        'Say a change the person made themselves and sent you to check (changesToCheck in read_request) is right as it is: spelling, grammar, and it agrees with the rest of the paper. For one that is wrong, call suggest_edits with your corrected wording and its id in replaces instead.',
+      parameters: object(
+        {
+          request_id: text('SEND-…'),
+          suggestion: text('REV-…, from changesToCheck'),
+          note: text('What you checked, in one sentence for the person'),
+        },
+        ['request_id', 'suggestion'],
+      ),
+      doing: (args) => `Checking ${short(args.suggestion)}`,
+      async run(args, signal) {
+        const id = idOf(args, 'request_id', wholeId(REVIEW_IDS.request));
+        const suggestion = idOf(args, 'suggestion', wholeId(REVIEW_IDS.suggestion));
+        const note = typeof args.note === 'string' ? args.note.trim() : '';
+        const result = await record(
+          [
+            'requests',
+            'checked',
+            id,
+            suggestion,
+            ...(note ? [`--note=${note}`] : []),
+            `--author=${AGENT_NAME}`,
+          ],
+          signal,
+        );
+        return result.ok
+          ? {
+              text: `${suggestion} is right as it is: the person sees that you checked it.`,
+              done: `Checked ${suggestion}: right as it is`,
+            }
+          : answer(result, `Check ${suggestion}`);
+      },
     },
     {
       name: 'check_paper',
@@ -505,7 +545,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       review: 'needed',
       notable: true,
       description:
-        'Say a request is finished, once every comment in it has its answer. The summary is shown to the person at the top of Review.',
+        'Say a request is finished, once every comment in it has its answer and every change it sent to be checked is checked. The summary is shown to the person at the top of Review.',
       parameters: object(
         { request_id: text('SEND-…'), summary: text('What changed and what is still open') },
         ['request_id', 'summary'],
@@ -520,6 +560,13 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
           throw new ToolProblem(
             `${id} is not finished: you recorded no suggestion and no reply for ${unanswered.join(', ')}, so the person would find nothing there. Answer each with suggest_edits (without check, its id in comment_ids) or reply_to_comment, then finish.`,
             `Not finished yet: ${unanswered.join(', ')} ${unanswered.length === 1 ? 'has' : 'have'} no answer.`,
+          );
+        }
+        const unchecked = uncheckedChanges(state, id);
+        if (unchecked.length > 0) {
+          throw new ToolProblem(
+            `${id} is not finished: ${unchecked.join(', ')} ${unchecked.length === 1 ? 'was' : 'were'} sent to be checked and you said nothing of ${unchecked.length === 1 ? 'it' : 'them'}. For each, call change_is_right, or suggest_edits with your corrected wording and its id in replaces; then finish.`,
+            `Not finished yet: ${unchecked.join(', ')} not checked.`,
           );
         }
         const result = await record(
@@ -658,6 +705,17 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       }
       if (!draft.ok) return answer(draft, `Suggest ${what}`);
       const overlapping = waitingOnSameWords(draft.data);
+      const toCheck = overlapping.filter(
+        (id) =>
+          !replaces.includes(id) &&
+          checkWaitingIn(readCurrentState(root).agentRequests.values(), id),
+      );
+      if (toCheck.length > 0) {
+        throw new ToolProblem(
+          `${toCheck.join(', ')} ${toCheck.length === 1 ? 'is a change' : 'are changes'} the person sent you to check, on the same words. Put your corrected wording in its place: call this again with replaces: ${JSON.stringify(toCheck)}.`,
+          `${toCheck.join(', ')} ${toCheck.length === 1 ? 'is' : 'are'} on the same words.`,
+        );
+      }
       const own = overlapping.filter((id) => suggestedBy(id) === AGENT_NAME);
       if (own.length > 0) {
         const [is, waits] =

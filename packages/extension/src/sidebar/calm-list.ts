@@ -35,8 +35,11 @@ function elsewhere(item: CalmItem): { order: number; file: string } {
   return { order: c.page ?? 2e6, file: '' };
 }
 
-/** Whose move it is on a card: it goes with the next send, waits for the person, or is sent. */
-export type CalmTurn = 'send' | 'person' | 'agent' | 'done';
+/**
+ * Whose move it is on a card: it goes with the next send, is a change of the person's own (KF
+ * D116), waits for the person, or is sent.
+ */
+export type CalmTurn = 'send' | 'mine' | 'person' | 'agent' | 'done';
 
 export interface CalmPart {
   turn: CalmTurn;
@@ -47,6 +50,7 @@ export interface CalmPart {
 
 const TURNS: Array<[CalmTurn, string]> = [
   ['send', 'Next to send'],
+  ['mine', 'Your changes'],
   ['person', 'Waiting for you'],
   ['agent', 'With the agent'],
   ['done', 'Done'],
@@ -66,6 +70,15 @@ export function turnOf(c: SidebarCommentItem): CalmTurn {
   return answered ? 'person' : 'agent';
 }
 
+/**
+ * Whose move it is on a suggestion of no comment: the person's own changes, and the agent's
+ * corrections of them, are theirs apart (KF D116), but while the agent checks one.
+ */
+function changeTurn(revision: SidebarRevisionItem): CalmTurn {
+  if (!revision.check) return 'person';
+  return revision.check.state === 'sent' ? 'agent' : 'mine';
+}
+
 /** When the person last wrote on a comment. */
 function lastWritten(c: SidebarCommentItem): string {
   const replies = (c.thread ?? []).filter((entry) => entry.kind === 'reply' && !entry.byAgent);
@@ -83,7 +96,8 @@ export function calmParts(
   revisions: readonly SidebarRevisionItem[],
 ): CalmPart[] {
   const items = calmItems(paperOrder(sections), comments, revisions);
-  const turn = (item: CalmItem) => ('comment' in item ? turnOf(item.comment) : 'person');
+  const turn = (item: CalmItem) =>
+    'comment' in item ? turnOf(item.comment) : changeTurn(item.revision);
   return TURNS.flatMap(([name, title]) => {
     const mine = items.filter((item) => turn(item) === name);
     if (mine.length === 0) return [];

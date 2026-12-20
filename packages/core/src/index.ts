@@ -365,6 +365,7 @@ export {
   CLOSED_COMMENT_STATUSES,
   PROPOSED_REVISION_STATUSES,
   SETTLED_REVISION_STATUSES,
+  checkWaitingIn,
   isActionableComment,
   isActiveRevision,
   isAlreadyApplied,
@@ -451,16 +452,19 @@ export {
 export {
   agentRequestPrompt,
   answerAgentRequest,
+  answerCheck,
+  changesToCheck,
   listAgentRequests,
   readUnsentAgentItems,
   requestAgent,
   takeBackFromAgent,
   unansweredComments,
+  uncheckedChanges,
   unsentAgentItems,
   type TakenBack,
   type UnsentAgentItem,
 } from './revisions/requests.js';
-export type { AgentRequestItem, AgentRequestRecord } from './revisions/types.js';
+export type { AgentRequestItem, AgentRequestRecord, CheckAnswer } from './revisions/types.js';
 export {
   SimulatedCrashError,
   TransactionError,

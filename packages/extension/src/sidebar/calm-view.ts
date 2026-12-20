@@ -366,7 +366,10 @@ export function drawCalmRevision(
     / by (.*?)(?=: |$)/,
     (by, name: string) => (name === parts.me ? ' by you' : by),
   );
-  const suggester = nameFor(parts.who, parts.byAgent, parts.me);
+  // The agent's wording in the place of the person's own change stays theirs (KF D116).
+  const check = rev.check;
+  const corrected = check?.state === 'corrected';
+  const suggester = corrected ? 'You' : nameFor(parts.who, parts.byAgent, parts.me);
   const number = [idTag(rev.revisionId), openSign(parts.open, parts.toggle)];
   card.append(
     decided
@@ -374,7 +377,7 @@ export function drawCalmRevision(
       : headLine(
           suggester,
           suggester === 'You' ? 'suggest' : 'suggests',
-          [fromArrow(parts.byAgent)],
+          [fromArrow(corrected ? false : parts.byAgent)],
           number,
         ),
   );
@@ -394,7 +397,21 @@ export function drawCalmRevision(
     line('ptx-sb-file', `${file.kind === 'import_new' ? 'New' : replaces}: ${file.relPath}`);
   }
   if (parts.projectUri) card.append(...drawPictures(rev, parts.projectUri));
-  line('ptx-sb-why', rev.explanation);
+  if (corrected) {
+    for (const was of check.was ?? []) {
+      const yours = el('div', 'ptx-sb-change ptx-sb-was');
+      const words = document.createElement('del');
+      words.textContent = was.inserted || was.removed;
+      yours.append(el('span', 'ptx-sb-was-who', 'You wrote'), ' ', words);
+      card.append(yours);
+    }
+    line('ptx-sb-why', `Corrected by the agent: ${check.note ?? rev.explanation}`);
+  } else {
+    line('ptx-sb-why', rev.explanation);
+  }
+  if (check?.state === 'right') {
+    line('ptx-sb-why ptx-sb-checked', `Checked by the agent: ${check.note ?? 'right as it is.'}`);
+  }
   if (parts.open) {
     if (rev.citedHistoryIds.length > 0) {
       line('ptx-sb-where', `Cited history: ${rev.citedHistoryIds.join(', ')}`);

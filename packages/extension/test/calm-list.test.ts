@@ -505,3 +505,53 @@ describe('KF-D94 "a bunch of you accepted this change… too redundant… put a 
     expect(thread).toEqual(before);
   });
 });
+
+describe('KF-D116 "for these deterministic changes … an accept all … a deterministic changes section too, other than next to send"', () => {
+  const sections = [{ ids: ['REV-001', 'C001', 'REV-002', 'REV-003', 'REV-004', 'REV-005'] }];
+  const parts = (comments: SidebarCommentItem[], revisions: SidebarRevisionItem[]) =>
+    calmParts(sections, comments, revisions).map((part) => [
+      part.turn,
+      part.title,
+      part.count,
+      read(part.items),
+    ]);
+
+  it('v15: the person’s own changes have a part of their own after what goes with the next send; the agent’s wait for the person as before', () => {
+    expect(
+      parts(
+        [comment('C001', { unsentCount: 1, sendState: 'unsent' })],
+        [
+          revision('REV-001', { check: { state: 'toSend' } }),
+          revision('REV-002'),
+          revision('REV-003', { check: { state: 'right', note: 'Reads well.' } }),
+          revision('REV-004', {
+            check: {
+              state: 'corrected',
+              note: 'Spelling',
+              was: [{ relPath: 'main.tex', removed: 'slowest', inserted: 'slowst' }],
+            },
+          }),
+        ],
+      ),
+    ).toEqual([
+      ['send', 'Next to send', 1, ['C001']],
+      ['mine', 'Your changes', 3, ['REV-001', 'REV-003', 'REV-004']],
+      ['person', 'Waiting for you', 1, ['REV-002']],
+    ]);
+  });
+
+  it('v16: a change sent to be checked is with the agent until it answers', () => {
+    expect(
+      parts(
+        [],
+        [
+          revision('REV-001', { check: { state: 'sent' } }),
+          revision('REV-002', { check: { state: 'toSend' } }),
+        ],
+      ),
+    ).toEqual([
+      ['mine', 'Your changes', 1, ['REV-002']],
+      ['agent', 'With the agent', 1, ['REV-001']],
+    ]);
+  });
+});

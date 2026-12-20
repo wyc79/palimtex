@@ -10,13 +10,16 @@ import {
   type ExitCode,
   type EngineOption,
   type HistoryMode,
+  type AgentRequestRecord,
   type ProjectedState,
   type ThreadEntry,
   answerAgentRequest,
+  answerCheck,
   listAgentRequests,
   readCommentThreads,
   picturesUnderComment,
   unansweredComments,
+  uncheckedChanges,
   isEngineOption,
   LockError,
   OpError,
@@ -379,6 +382,45 @@ function briefComment(root: string, c: Comment, revisions: ProjectedState['revis
             const rev = revisions.get(id);
             return { id, batch: rev?.batchId, status: rev?.status };
           }),
+        }
+      : {}),
+  };
+}
+
+/**
+ * A change the person sent to be checked (KF D116), as `requests show` gives it: where it is, the
+ * text it takes out and puts in, and the agent's answer once given.
+ */
+function changeToCheck(
+  root: string,
+  state: ProjectedState,
+  request: AgentRequestRecord,
+  revisionId: string,
+) {
+  const revision = state.revisions.get(revisionId);
+  const [op] = revision?.sourceOps ?? [];
+  const text = op ? readProjectText(root, op.relPath) : undefined;
+  const answer = request.checked?.find((checked) => checked.revisionId === revisionId);
+  return {
+    id: revisionId,
+    status: revision?.status,
+    ...(op ? { file: op.relPath } : {}),
+    ...(op && text !== undefined ? { line: offsetToLineCol(text, op.from).line + 1 } : {}),
+    ...(op ? { removed: op.expectedOriginal, inserted: op.replacement } : {}),
+    ...((revision?.sourceOps.length ?? 0) > 1
+      ? {
+          otherChanges: revision!.sourceOps.slice(1).map((other) => ({
+            file: other.relPath,
+            removed: other.expectedOriginal,
+            inserted: other.replacement,
+          })),
+        }
+      : {}),
+    ...(answer
+      ? {
+          answer: answer.outcome,
+          ...(answer.correctedBy ? { correctedBy: answer.correctedBy } : {}),
+          ...(answer.note ? { note: answer.note } : {}),
         }
       : {}),
   };
@@ -999,7 +1041,7 @@ export function createProgram(): Command {
   const requestsCmd = program
     .command('requests')
     .description(
-      'Requests from the person (Send to Agent in VS Code): the comments and replies they sent, with each thread; answer in each thread, then mark the request done',
+      'Requests from the person (Send to Agent): the comments and replies they sent, with each thread, and changes of their own to be checked; answer in each thread, check each change, then mark the request done',
     );
   requestsCmd
     .command('list')
@@ -1018,7 +1060,8 @@ export function createProgram(): Command {
             ...(request.note ? { note: request.note } : {}),
             comments: [...new Set(request.items.map((item) => item.commentId))],
             items: request.items.length,
-            ...(request.items.length === 0 ? { takenBack: true } : {}),
+            ...(request.checks?.length ? { changesToCheck: request.checks.length } : {}),
+            ...(request.items.length === 0 && !request.checks?.length ? { takenBack: true } : {}),
             ...(request.answeredAt
               ? {
                   answeredAt: request.answeredAt,
@@ -1033,7 +1076,7 @@ export function createProgram(): Command {
   requestsCmd
     .command('show <id>')
     .description(
-      'One request as one batch: the note, and per comment where it is (file and line or page, quote; for a comment on a picture in the PDF, its image file, the line showing it and the place on it), its status, what it `follows` (the suggestions the person accepted, or rejected, as they wrote it, and what they had asked), and its whole thread with the entries sent in this request marked `new`',
+      'One request as one batch: the note, and per comment where it is (file and line or page, quote; for a comment on a picture in the PDF, its image file, the line showing it and the place on it), its status, what it `follows` (the suggestions the person accepted, or rejected, as they wrote it, and what they had asked), and its whole thread with the entries sent in this request marked `new`; then `changesToCheck`, changes the person made themselves and wants checked (each where it is, the text it takes out and puts in, and your answer once given)',
     )
     .action((id: string) =>
       runAsyncAction(async () => {
@@ -1044,11 +1087,12 @@ export function createProgram(): Command {
           throw new ReviewError('REQUEST_NOT_FOUND', `Request not found: ${id}`);
         }
         const commentIds = [...new Set(request.items.map((item) => item.commentId))];
+        const checks = request.checks ?? [];
         return {
           requestId: request.requestId,
           requestedAt: request.requestedAt,
           requestedBy: request.requestedBy.name,
-          ...(commentIds.length === 0 ? { takenBack: true } : {}),
+          ...(commentIds.length === 0 && checks.length === 0 ? { takenBack: true } : {}),
           ...(request.document ? { document: request.document } : {}),
           ...(request.note ? { note: request.note } : {}),
           ...(request.answeredAt
@@ -1093,7 +1137,23 @@ export function createProgram(): Command {
               };
             }),
           ),
+          ...(checks.length > 0
+            ? { changesToCheck: checks.map((id) => changeToCheck(root, state, request, id)) }
+            : {}),
         };
+      }),
+    );
+  requestsCmd
+    .command('checked <id> <revisionId>')
+    .description(
+      'Say a change the person sent to be checked is right as it is (spelling, grammar, and it agrees with the rest of the paper). One that is not: propose your wording with --replaces <revisionId> and a reason saying what was wrong',
+    )
+    .option('--note <text>', 'What you checked, for the person')
+    .option('--author <name>', 'Actor name', 'agent')
+    .action((id: string, revisionId: string, opts: { note?: string; author: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return answerCheck(root, { kind: 'agent', name: opts.author }, id, revisionId, opts.note);
       }),
     );
   requestsCmd
@@ -1112,6 +1172,7 @@ export function createProgram(): Command {
         }
         const { state, threads } = readCommentThreads(root);
         const unanswered = unansweredComments(state, threads, id);
+        const unchecked = uncheckedChanges(state, id);
         const request = answerAgentRequest(
           root,
           { kind: opts.actorKind, name: opts.author },
@@ -1124,6 +1185,12 @@ export function createProgram(): Command {
             ? {
                 unanswered,
                 warning: `No reply and no suggestion was recorded for ${unanswered.join(', ')}: the person finds no answer there. Reply or suggest now, and say nothing was recorded rather than that it was.`,
+              }
+            : {}),
+          ...(unchecked.length > 0
+            ? {
+                unchecked,
+                uncheckedWarning: `${unchecked.join(', ')} ${unchecked.length === 1 ? 'was' : 'were'} sent to be checked and ${unchecked.length === 1 ? 'has' : 'have'} no answer: say each is right (requests checked) or put your wording in its place (--replaces).`,
               }
             : {}),
         };

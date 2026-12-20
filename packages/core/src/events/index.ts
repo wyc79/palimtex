@@ -67,7 +67,8 @@ export type EventType =
   | 'checkpoint.pdf_recorded'
   | 'agent.requested'
   | 'agent.request_taken_back'
-  | 'agent.request_answered';
+  | 'agent.request_answered'
+  | 'agent.check_answered';
 
 export interface EventActor {
   kind: 'human' | 'agent' | 'system';
@@ -511,6 +512,11 @@ export function verifyChain(events: PalimtexEvent[]): { ok: true } | { ok: false
   return { ok: true };
 }
 
+/** The strings of a payload's list; none for anything else. */
+function stringsOf(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : [];
+}
+
 function parseNumericSuffix(id: unknown, prefix: string): number {
   if (typeof id !== 'string' || !id.startsWith(prefix)) {
     return 0;
@@ -694,6 +700,7 @@ const REDUCERS: Record<string, Reducer> = {
     if (number > state.counters.request) state.counters.request = number;
     const note = event.payload.note;
     const document = event.payload.document;
+    const checks = stringsOf(event.payload.checks);
     state.agentRequests.set(requestId, {
       requestId,
       items: (items as AgentRequestItem[]).map((item) => ({ ...item })),
@@ -701,14 +708,39 @@ const REDUCERS: Record<string, Reducer> = {
       ...(typeof document === 'string' ? { document } : {}),
       requestedAt: event.at,
       requestedBy: event.actor,
+      ...(checks.length > 0 ? { checks } : {}),
     });
   },
-  // The person took comments of a request back before the agent answered them (KF D106).
+  // The person took comments of a request back before the agent answered them (KF D106), and
+  // changes of their own sent to be checked (KF D116).
   'agent.request_taken_back': (state, event) => {
     const request = state.agentRequests.get(String(event.payload.requestId));
     const commentIds = event.payload.commentIds;
     if (!request || !Array.isArray(commentIds)) return;
     request.items = request.items.filter((item) => !commentIds.includes(item.commentId));
+    const revisionIds = stringsOf(event.payload.revisionIds);
+    if (request.checks && revisionIds.length > 0) {
+      request.checks = request.checks.filter((id) => !revisionIds.includes(id));
+    }
+  },
+  // The agent checked a change the person sent it (KF D116): right as it is, or corrected.
+  'agent.check_answered': (state, event) => {
+    const request = state.agentRequests.get(String(event.payload.requestId));
+    const { revisionId, outcome, note } = event.payload;
+    if (!request || typeof revisionId !== 'string') return;
+    if (outcome !== 'right' && outcome !== 'corrected') return;
+    const correctedBy = stringsOf(event.payload.correctedBy);
+    request.checked = [
+      ...(request.checked ?? []),
+      {
+        revisionId,
+        outcome,
+        ...(correctedBy.length > 0 ? { correctedBy } : {}),
+        ...(typeof note === 'string' && note ? { note } : {}),
+        at: event.at,
+        by: event.actor,
+      },
+    ];
   },
   // The agent said it has finished a request.
   'agent.request_answered': (state, event) => {

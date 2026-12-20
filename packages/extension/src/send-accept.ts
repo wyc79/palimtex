@@ -57,6 +57,8 @@ export async function acceptBeforeSending(
     items: ReadonlyArray<{ commentId: string }>;
     document?: string;
     resolve?: boolean;
+    /** The person's own changes going to be checked: not offered to be accepted (KF D116). */
+    checks?: readonly string[];
   },
   views?: OriginalViews,
 ): Promise<boolean> {

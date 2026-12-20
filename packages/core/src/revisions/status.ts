@@ -2,7 +2,12 @@
  * The one place that says which statuses count as what, for suggestions and comments. Browser-safe
  * (re-exported by `@palimtex/core/browser`): no `node:` imports.
  */
-import type { CommentAnnotationKind, CommentStatus, RevisionStatus } from './types.js';
+import type {
+  AgentRequestRecord,
+  CommentAnnotationKind,
+  CommentStatus,
+  RevisionStatus,
+} from './types.js';
 
 /**
  * Suggestions still waiting for a decision: shown, counted and checked (pending, draft,
@@ -48,6 +53,22 @@ export const CLOSED_COMMENT_STATUSES: ReadonlySet<CommentStatus> = new Set([
 
 export function isActiveRevision(revision: { status: string } | undefined): boolean {
   return ACTIVE_REVISION_STATUSES.has(revision?.status as RevisionStatus);
+}
+
+/**
+ * The request a person's suggestion waits in to be checked (KF D116): sent, not answered, and the
+ * request not finished.
+ */
+export function checkWaitingIn(
+  requests: Iterable<AgentRequestRecord>,
+  revisionId: string,
+): AgentRequestRecord | undefined {
+  for (const request of requests) {
+    if (request.answeredAt || !request.checks?.includes(revisionId)) continue;
+    if (request.checked?.some((answer) => answer.revisionId === revisionId)) continue;
+    return request;
+  }
+  return undefined;
 }
 
 export function isProposedRevision(revision: { status: string } | undefined): boolean {

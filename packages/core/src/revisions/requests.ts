@@ -7,9 +7,9 @@ import {
   transact,
 } from '../events/index.js';
 import { ReviewError } from './index.js';
-import { isClosedComment, isHighlightComment } from './status.js';
+import { checkWaitingIn, isActiveRevision, isClosedComment, isHighlightComment } from './status.js';
 import { type ThreadEntry, buildCommentThreads } from './thread.js';
-import type { AgentRequestItem, AgentRequestRecord } from './types.js';
+import type { AgentRequestItem, AgentRequestRecord, Revision } from './types.js';
 
 /** A comment or reply a person wrote that no agent has received yet. */
 export interface UnsentAgentItem extends AgentRequestItem {
@@ -111,7 +111,117 @@ export function listAgentRequests(
   return [...state.agentRequests.values()].filter((request) => !opts.open || isOpen(request));
 }
 
-const isOpen = (request: AgentRequestRecord) => !request.answeredAt && request.items.length > 0;
+const isOpen = (request: AgentRequestRecord) => !request.answeredAt && !isEmpty(request);
+
+/** Nothing left in it: all of it taken back. */
+const isEmpty = (request: AgentRequestRecord) =>
+  request.items.length === 0 && (request.checks ?? []).length === 0;
+
+/**
+ * Whether a suggestion is a person's own change, typed or replaced by them and answering no
+ * comment (KF D116): what they may send to be checked.
+ */
+function isOwnChange(
+  state: Pick<ProjectedState, 'batches'>,
+  revision: Revision,
+  person: string,
+): boolean {
+  const batch = state.batches.get(revision.batchId);
+  return (
+    revision.commentIds.length === 0 &&
+    (batch?.origin === 'manual_suggesting' || batch?.origin === 'manual_replace') &&
+    batch.provenance.author === person
+  );
+}
+
+/**
+ * The person's own changes waiting for them that they have not sent to be checked (KF D116): on
+ * no comment, and neither with the agent nor answered by it. One taken back, or left unanswered
+ * by a request the agent finished, is theirs to send again.
+ */
+export function changesToCheck(
+  state: Pick<ProjectedState, 'revisions' | 'batches' | 'agentRequests'>,
+  person: string,
+): string[] {
+  const sent = new Set(
+    [...state.agentRequests.values()].flatMap((request) =>
+      (request.checks ?? []).filter(
+        (id) => !request.answeredAt || request.checked?.some((answer) => answer.revisionId === id),
+      ),
+    ),
+  );
+  return [...state.revisions.values()]
+    .filter(
+      (revision) =>
+        revision.status === 'pending' &&
+        isOwnChange(state, revision, person) &&
+        !sent.has(revision.revisionId),
+    )
+    .map((revision) => revision.revisionId);
+}
+
+/**
+ * The changes of a request the agent has not checked yet (KF D116): neither said right nor put
+ * its own wording in their place. Not those the person decided meanwhile.
+ */
+export function uncheckedChanges(
+  state: Pick<ProjectedState, 'revisions' | 'agentRequests'>,
+  requestId: string,
+): string[] {
+  const request = state.agentRequests.get(requestId);
+  const answered = new Set((request?.checked ?? []).map((answer) => answer.revisionId));
+  return (request?.checks ?? []).filter(
+    (id) => !answered.has(id) && isActiveRevision(state.revisions.get(id)),
+  );
+}
+
+/**
+ * The agent checked a change the person sent it and found it right as it is (KF D116). One it
+ * finds wrong it answers by putting its own wording in its place (`supersedeRevisions`).
+ */
+export function answerCheck(
+  projectRoot: string,
+  actor: EventActor,
+  requestId: string,
+  revisionId: string,
+  note?: string,
+): AgentRequestRecord {
+  const text = note?.trim();
+  transact(projectRoot, actor, (state) => {
+    const request = state.agentRequests.get(requestId);
+    if (!request) {
+      throw new ReviewError('REQUEST_NOT_FOUND', `Request not found: ${requestId}`);
+    }
+    if (request.answeredAt) {
+      throw new ReviewError(
+        'REQUEST_ALREADY_ANSWERED',
+        `${requestId} was answered at ${request.answeredAt}.`,
+      );
+    }
+    if (!request.checks?.includes(revisionId)) {
+      throw new ReviewError(
+        'NOT_SENT_FOR_CHECK',
+        `${revisionId} is not among the changes ${requestId} sent to be checked.`,
+      );
+    }
+    if (request.checked?.some((answer) => answer.revisionId === revisionId)) {
+      throw new ReviewError('ALREADY_CHECKED', `${revisionId} was checked already.`);
+    }
+    if (!isActiveRevision(state.revisions.get(revisionId))) {
+      throw new ReviewError(
+        'INVALID_REVISION_STATE',
+        `${revisionId} was decided meanwhile: there is nothing to check.`,
+      );
+    }
+    return [
+      {
+        type: 'agent.check_answered',
+        payload: { requestId, revisionId, outcome: 'right', ...(text ? { note: text } : {}) },
+      },
+    ];
+  });
+  return projectState(readEvents(projectRoot).events).agentRequests.get(requestId)!;
+}
 
 /**
  * Send comments and replies to an agent (KF D31): one `agent.requested` event naming them, its
@@ -121,7 +231,13 @@ const isOpen = (request: AgentRequestRecord) => !request.answeredAt && request.i
 export function requestAgent(
   projectRoot: string,
   actor: EventActor,
-  input: { items: readonly AgentRequestItem[]; note?: string; document?: string },
+  input: {
+    items: readonly AgentRequestItem[];
+    /** The person's own changes, to be checked (KF D116). */
+    checks?: readonly string[];
+    note?: string;
+    document?: string;
+  },
 ): AgentRequestRecord {
   if (actor.kind !== 'human') {
     throw new ReviewError('AGENT_CANNOT_REQUEST', 'Only a person sends comments to an agent.');
@@ -138,10 +254,11 @@ export function requestAgent(
       seen.add(key);
       return true;
     });
-  if (items.length === 0) {
+  const checks = [...new Set(input.checks ?? [])];
+  if (items.length === 0 && checks.length === 0) {
     throw new ReviewError(
       'EMPTY_REQUEST',
-      'Nothing to send: choose at least one comment or reply.',
+      'Nothing to send: choose at least one comment, reply or change of yours.',
     );
   }
   const note = input.note?.trim();
@@ -159,6 +276,27 @@ export function requestAgent(
         );
       }
     }
+    for (const revisionId of checks) {
+      const revision = state.revisions.get(revisionId);
+      if (!revision) {
+        throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${revisionId}`);
+      }
+      if (!isActiveRevision(revision)) {
+        throw new ReviewError(
+          'INVALID_REVISION_STATE',
+          `${revisionId} is ${revision.status}: only a change still waiting is checked.`,
+        );
+      }
+      if (!isOwnChange(state, revision, actor.name)) {
+        throw new ReviewError(
+          'NOT_YOUR_SUGGESTION',
+          `${revisionId} is not a change of yours: only your own are sent to be checked.`,
+        );
+      }
+      if (checkWaitingIn(state.agentRequests.values(), revisionId)) {
+        throw new ReviewError('ALREADY_WITH_AGENT', `${revisionId} is with the agent already.`);
+      }
+    }
     requestId = nextId(state, 'request');
     return [
       {
@@ -166,6 +304,7 @@ export function requestAgent(
         payload: {
           requestId,
           items,
+          ...(checks.length > 0 ? { checks } : {}),
           ...(note ? { note } : {}),
           ...(input.document ? { document: input.document } : {}),
         },
@@ -175,23 +314,25 @@ export function requestAgent(
   return projectState(readEvents(projectRoot).events).agentRequests.get(requestId)!;
 }
 
-/** The comments of one request that were taken back, and how many of its items are left. */
+/** What of one request was taken back, and how many of its items are left. */
 export interface TakenBack {
   requestId: string;
   commentIds: string[];
+  /** The person's changes sent to be checked that came back (KF D116), when there are some. */
+  revisionIds?: string[];
   left: number;
 }
 
 /**
  * Take back what was sent and no agent has answered (KF D106), when nobody is at work on it or
- * the person thinks better of it: a whole request, or some comments from every request that has
- * them (those answered meanwhile stay answered). Each becomes unsent again, for the next send.
- * Only a person takes back.
+ * the person thinks better of it: a whole request, or some comments and changes sent to be
+ * checked (KF D116) from every request that has them (those answered meanwhile stay answered).
+ * Each becomes unsent again, for the next send. Only a person takes back.
  */
 export function takeBackFromAgent(
   projectRoot: string,
   actor: EventActor,
-  what: { requestId: string } | { commentIds: readonly string[] },
+  what: { requestId: string } | { commentIds?: readonly string[]; revisionIds?: readonly string[] },
 ): TakenBack[] {
   if (actor.kind !== 'human') {
     throw new ReviewError('AGENT_CANNOT_TAKE_BACK', 'Only a person takes back what was sent.');
@@ -202,24 +343,36 @@ export function takeBackFromAgent(
     if ('requestId' in what && !state.agentRequests.has(what.requestId)) {
       throw new ReviewError('REQUEST_NOT_FOUND', `Request not found: ${what.requestId}`);
     }
+    // A whole request, or what is named of every request.
+    const named = 'requestId' in what ? undefined : what;
     for (const request of state.agentRequests.values()) {
       const { requestId, items } = request;
       if (!isOpen(request) || ('requestId' in what && what.requestId !== requestId)) continue;
       const commentIds = [...new Set(items.map((item) => item.commentId))].filter(
         (id) =>
-          (!('commentIds' in what) || what.commentIds.includes(id)) &&
+          (!named || (named.commentIds ?? []).includes(id)) &&
           !answeredSince(threads.get(id) ?? [], requestId),
       );
-      if (commentIds.length === 0) continue;
-      const left = items.filter((item) => !commentIds.includes(item.commentId)).length;
-      taken.push({ requestId, commentIds, left });
+      const revisionIds = uncheckedChanges(state, requestId).filter(
+        (id) => !named || (named.revisionIds ?? []).includes(id),
+      );
+      if (commentIds.length === 0 && revisionIds.length === 0) continue;
+      const left =
+        items.filter((item) => !commentIds.includes(item.commentId)).length +
+        (request.checks ?? []).filter((id) => !revisionIds.includes(id)).length;
+      taken.push({
+        requestId,
+        commentIds,
+        ...(revisionIds.length > 0 ? { revisionIds } : {}),
+        left,
+      });
     }
     if (taken.length === 0) {
       throw new ReviewError('NOT_WITH_AGENT', 'The agent has answered this, or never had it.');
     }
-    return taken.map(({ requestId, commentIds }) => ({
+    return taken.map(({ requestId, commentIds, revisionIds }) => ({
       type: 'agent.request_taken_back' as const,
-      payload: { requestId, commentIds },
+      payload: { requestId, commentIds, ...(revisionIds ? { revisionIds } : {}) },
     }));
   });
   return taken;
@@ -244,7 +397,7 @@ export function answerAgentRequest(
         `${requestId} was answered at ${request.answeredAt}.`,
       );
     }
-    if (request.items.length === 0) {
+    if (isEmpty(request)) {
       throw new ReviewError(
         'REQUEST_TAKEN_BACK',
         `${requestId} was taken back by the person who sent it: there is nothing left to answer.`,

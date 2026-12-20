@@ -2107,6 +2107,191 @@
         },
       );
 
+      // Owner, 2026-12-20: "for these deterministic changes, I think maybe it's better to have a
+      // accept all … a deterministic changes section too … when a person send this to agent, that
+      // means they need the agent to grammar check and cross validation".
+      const typed = (id, check, over = {}) =>
+        revision(id, {
+          batchId: 'BATCH-002',
+          check,
+          changes: [{ relPath: FINDINGS, removed: '', inserted: `words of ${id}` }],
+          editableText: undefined,
+          explanation: 'Suggested insert in findings.tex',
+          ...over,
+        });
+      const typedBatch = (revisions) => ({
+        batchId: 'BATCH-002',
+        name: 'Typed',
+        origin: 'manual_suggesting',
+        provenance: { author: 'reviewer', createdAt: '2026-12-01T00:00:00Z' },
+        status: 'open',
+        revisions,
+      });
+      const agents = {
+        ...base.pendingBatches[0],
+        revisions: [revision('REV-002', { relPath: SUPP, documents: [SUPP] })],
+      };
+      const withChanges = (revisions, over = {}) =>
+        snapshot({
+          openComments: [unsent('C004')],
+          unsent: [{ commentId: 'C004', author: 'reviewer', body: 'Why?', documents: [MAIN] }],
+          pendingBatches: [typedBatch(revisions), agents],
+          sections: [{ ids: ['C004', ...revisions.map((r) => r.revisionId), 'REV-002'] }],
+          ...over,
+        });
+      const listed = () =>
+        [...body.querySelectorAll('.ptx-sb-part')].map((part) =>
+          [
+            part.querySelector('.ptx-sb-part-name')?.textContent ?? '',
+            ...[...part.querySelectorAll('.ptx-sb-card')].map(
+              (card) => card.dataset.commentId ?? card.dataset.revisionId,
+            ),
+          ].join(' '),
+        );
+
+      scenario(
+        'KF-D116 v20: the person’s own changes have a part of their own, with Accept all on it',
+        async () => {
+          await withChanges([
+            typed('REV-005', { state: 'toSend' }),
+            typed('REV-006', { state: 'right', note: 'Reads well.' }),
+          ]);
+          check(
+            listed().join(' / ') ===
+              'Next to send (1) C004 / Your changes (2) REV-005 REV-006 / Waiting for you (1) REV-002',
+            listed().join(' / '),
+          );
+          check(!allBack('send') && !allBack('person'), 'an action on another part');
+          const accept = allBack('mine');
+          check(accept.textContent === 'Accept all' && shown(accept), 'no Accept all');
+          check(
+            revisionCard('REV-005')
+              .querySelector('.ptx-sb-card-head')
+              .innerText.replace(/\s+/g, ' ')
+              .startsWith('You suggest'),
+            revisionCard('REV-005').innerText,
+          );
+          check(
+            revisionCard('REV-006').innerText.includes('Checked by the agent: Reads well.'),
+            revisionCard('REV-006').innerText,
+          );
+          clearPosted();
+          accept.click();
+          await wait(20);
+          const asked = posted('bulk').at(-1);
+          check(
+            asked?.action === 'acceptSuggestions' && asked.ids.join() === 'REV-005,REV-006',
+            JSON.stringify(asked),
+          );
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D116 v21: the agent’s correction stays the person’s change, with their words struck and why',
+        async () => {
+          await withChanges([], {
+            pendingBatches: [
+              {
+                ...agents,
+                batchId: 'BATCH-003',
+                revisions: [
+                  typed(
+                    'REV-007',
+                    {
+                      state: 'corrected',
+                      note: 'Spelling.',
+                      was: [{ relPath: FINDINGS, removed: '', inserted: 'wrods of REV-005' }],
+                    },
+                    { batchId: 'BATCH-003' },
+                  ),
+                ],
+              },
+            ],
+            sections: [{ ids: ['C004', 'REV-007'] }],
+          });
+          check(
+            listed().join(' / ') === 'Next to send (1) C004 / Your changes (1) REV-007',
+            listed().join(' / '),
+          );
+          const card = revisionCard('REV-007');
+          check(
+            card
+              .querySelector('.ptx-sb-card-head')
+              .innerText.replace(/\s+/g, ' ')
+              .startsWith('You suggest'),
+            card.innerText,
+          );
+          const was = card.querySelector('.ptx-sb-was');
+          check(
+            was && was.innerText === 'You wrote wrods of REV-005' && was.querySelector('del'),
+            was?.innerText,
+          );
+          check(card.innerText.includes('Corrected by the agent: Spelling.'), card.innerText);
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D116 v22: Send to Agent lists the person’s changes to be checked, ticked, and sends those left ticked',
+        async () => {
+          await withChanges([
+            typed('REV-005', { state: 'toSend' }),
+            typed('REV-006', { state: 'right' }),
+          ]);
+          window.postMessage({ type: 'sidebar.sendPanel', chat: 'current' }, '*');
+          await wait(50);
+          const box = body.querySelector('.ptx-sb-send-checks');
+          check(
+            box?.innerText.replace(/\s+/g, ' ').trim() ===
+              'Your changes, to be checked Add “words of REV-005”',
+            box?.innerText,
+          );
+          const go = () => body.querySelector('.ptx-sb-send-go');
+          check(go().textContent === 'Send 2', go().textContent);
+          const tickOf = () => box.querySelector('input[data-key="check:REV-005"]');
+          check(tickOf().checked, 'not ticked');
+          tickOf().click();
+          await wait(20);
+          check(go().textContent === 'Send 1', go().textContent);
+          body.querySelector('.ptx-sb-send-checks input').click();
+          await wait(20);
+          clearPosted();
+          go().click();
+          await wait(20);
+          const sentMsg = posted('agent.send').at(-1);
+          check(
+            sentMsg?.checks?.join() === 'REV-005' && sentMsg.items[0]?.commentId === 'C004',
+            JSON.stringify(sentMsg),
+          );
+          window.postMessage({ type: 'sidebar.done', requestId: sentMsg.requestId }, '*');
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D116 v23: a change with the agent is in With the agent, and Take all back takes it too',
+        async () => {
+          const sent = { sendState: 'waiting', thread: [entry('1', 'sent')] };
+          await withChanges([typed('REV-005', { state: 'sent' })], {
+            openComments: [item('C001', sent)],
+            unsent: [],
+            sections: [{ ids: ['C001', 'REV-005', 'REV-002'] }],
+          });
+          check(listed().at(-1) === 'With the agent (2) C001 REV-005', listed().join(' / '));
+          clearPosted();
+          allBack('agent').click();
+          await wait(20);
+          const asked = posted('agent.takeBack').at(-1);
+          check(
+            asked?.commentIds.join() === 'C001' && asked.revisionIds?.join() === 'REV-005',
+            JSON.stringify(asked),
+          );
+          window.postMessage({ type: 'sidebar.done', requestId: asked.requestId }, '*');
+          await snapshot();
+        },
+      );
+
       scenario('KF-D71 v4: a comment nobody answered is as it was', async () => {
         await snapshot({ openComments: [item('C001')] });
         check(names(cardOf('C001')).join() === 'Reply,Resolve', names(cardOf('C001')).join());

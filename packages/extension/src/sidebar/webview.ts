@@ -1695,7 +1695,23 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     });
     title.append(triangle, name);
     if (part.turn === 'agent') title.append(takeAllBack(part));
+    if (part.turn === 'mine') title.append(acceptAllMine(part));
     return title;
+  }
+
+  /** The person's own changes, all accepted in one press, asked first (KF D116). */
+  function acceptAllMine(part: CalmPart): HTMLElement {
+    const ids = part.items.flatMap((item) =>
+      'revision' in item && item.revision.status === 'pending' ? [item.revision.revisionId] : [],
+    );
+    const button = document.createElement('button');
+    button.className = 'ptx-sb-part-action';
+    button.dataset.action = 'accept-mine';
+    button.textContent = 'Accept all';
+    button.title = 'Make these changes of yours part of the paper';
+    button.disabled = ids.length === 0;
+    button.addEventListener('click', bulk('acceptSuggestions', ids));
+    return button;
   }
 
   /** For when nobody is at work on them (KF D108): all the part lists, in one press. */
@@ -1704,13 +1720,25 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const commentIds = part.items.flatMap((item) =>
       'comment' in item ? [item.comment.commentId] : [],
     );
+    const revisionIds = part.items.flatMap((item) =>
+      'revision' in item ? [item.revision.revisionId] : [],
+    );
     const button = document.createElement('button');
     button.className = 'ptx-sb-part-action';
     button.textContent = 'Take all back';
     button.title = 'They go with your next send again, instead of waiting for the agent';
     button.disabled = waiting.has(key);
     button.addEventListener('click', () =>
-      requestOnce(key, (requestId) => ({ type: 'agent.takeBack', commentIds, requestId }), button),
+      requestOnce(
+        key,
+        (requestId) => ({
+          type: 'agent.takeBack',
+          commentIds,
+          ...(revisionIds.length > 0 ? { revisionIds } : {}),
+          requestId,
+        }),
+        button,
+      ),
     );
     return button;
   }
@@ -2080,13 +2108,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   function renderSendBox(s: SidebarSnapshot, panel: SendPanelState): HTMLElement {
     return renderSendPanel(s, panel, {
       changed: render,
-      send: (items, button) => {
+      send: (items, checks, button) => {
         sendFailed = false;
         const note = panel.note.trim();
         requestOnce(
           'agent.send',
           (requestId) => ({
             ...sendMessage(items, requestId),
+            ...(checks.length > 0 ? { checks } : {}),
             ...(note ? { note } : {}),
             ...(panel.scope ? { document: panel.scope } : {}),
             ...(panel.chat ? { chat: panel.chat } : {}),
@@ -2845,6 +2874,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         unticked: new Set(),
         note: sendPanel?.note ?? '',
         ...(calm && msg.chat ? { chat: msg.chat } : {}),
+        ...(calm ? { checks: true as const } : {}),
       };
       render();
       body.scrollTop = 0;

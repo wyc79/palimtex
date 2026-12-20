@@ -482,6 +482,21 @@ describe('what Send to Agent asks about before sending (KF D45)', () => {
     ]);
   }, 60000);
 
+  it('KF-D116 v8: the person’s changes sent to be checked are not offered to be accepted first', () => {
+    const dir = project();
+    const toCheck = suggest(dir, FINDINGS, 'The second layout', 'The new layout');
+    const other = suggest(dir, FINDINGS, 'shortened', 'cut');
+    const onMain = commentOn(dir, FINDINGS, 'Error rates by shift');
+    const plan = planAcceptBeforeSending(dir, {
+      items: [{ commentId: onMain }],
+      checks: [toCheck],
+    });
+    expect(plan.flatMap((doc) => ids(doc.suggestions))).toEqual([other]);
+    expect(
+      planAcceptBeforeSending(dir, { items: [{ commentId: onMain }], checks: [toCheck, other] }),
+    ).toEqual([]);
+  });
+
   it('nothing pending on the documents sent: nothing to ask (guard)', () => {
     const dir = project();
     suggest(dir, SUPP, 'Error rate by shift.', 'Error rate by shift and line.');

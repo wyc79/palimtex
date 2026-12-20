@@ -17,6 +17,7 @@ import {
   anchorSpan,
   buildCommentThreads,
   buildTexGraph,
+  changesToCheck,
   checkUnsavedBuffers,
   describeAnchorLocation,
   documentContents,
@@ -56,6 +57,7 @@ import {
 import { type RevisionCardModel, buildRevisionCards } from '@palimtex/webview-doc';
 import type {
   SidebarBatchItem,
+  SidebarCheck,
   SidebarCommentItem,
   SidebarCommentSurface,
   SidebarPdfNotes,
@@ -529,6 +531,36 @@ function toPdfNotes(pdfNotes: { fileName: string; comments: readonly Comment[] }
  * verify report kept from before, used when `includeVerify` is false; `readingOrder`: also each
  * document's files in reading order.
  */
+/**
+ * Where each change of the person's own stands with its check, and the agent's corrections of
+ * them, with what the person had written (KF D116). Only the person's own sends count.
+ */
+function checksOf(state: ProjectedState, me: string | undefined): Map<string, SidebarCheck> {
+  const checks = new Map<string, SidebarCheck>();
+  if (!me) return checks;
+  for (const id of changesToCheck(state, me)) checks.set(id, { state: 'toSend' });
+  for (const request of state.agentRequests.values()) {
+    if (request.requestedBy.name !== me) continue;
+    for (const id of request.checks ?? []) {
+      const answer = request.checked?.find((checked) => checked.revisionId === id);
+      if (!answer) {
+        if (!request.answeredAt) checks.set(id, { state: 'sent' });
+        continue;
+      }
+      const note = answer.note ? { note: answer.note } : {};
+      if (answer.outcome === 'right') {
+        checks.set(id, { state: 'right', ...note });
+        continue;
+      }
+      const was = state.revisions.get(id);
+      for (const by of answer.correctedBy ?? []) {
+        checks.set(by, { state: 'corrected', ...note, was: was ? revisionChanges(was) : [] });
+      }
+    }
+  }
+  return checks;
+}
+
 export function buildSidebarSnapshot(
   projectRoot: string,
   opts: {
@@ -633,14 +665,23 @@ export function buildSidebarSnapshot(
   );
 
   const documentsOf = documentsByRevision(projectRoot, roots, opts.readText);
+  const checks = checksOf(state, opts.me);
   const pendingBatches: SidebarBatchItem[] = [];
   for (const batch of state.batches.values()) {
     const activeRevs = batch.revisionIds
       .map((id) => state.revisions.get(id))
       .filter((r): r is Revision => isActiveRevision(r))
-      .map((r) =>
-        toSidebarRevision(projectRoot, r, documentsOf, opts.readText, cardOf.get(r.revisionId)),
-      );
+      .map((r) => {
+        const item = toSidebarRevision(
+          projectRoot,
+          r,
+          documentsOf,
+          opts.readText,
+          cardOf.get(r.revisionId),
+        );
+        const check = checks.get(r.revisionId);
+        return check ? { ...item, check } : item;
+      });
     if (activeRevs.length > 0) {
       pendingBatches.push({
         batchId: batch.batchId,

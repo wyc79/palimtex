@@ -21,7 +21,9 @@ import {
   formatProjectLayout,
   initProject,
   localRenderStamp,
+  makeOp,
   projectLayout,
+  proposeRevisions,
   publishPdfBuild,
   readCurrentState,
   readEvents,
@@ -5132,5 +5134,107 @@ describe('KF-D106 what nobody answered can be taken back from the agent (CLI)', 
       comments: [],
     });
     expect(cli(dir, 'requests', 'done', requestId).json.error?.code).toBe('REQUEST_TAKEN_BACK');
+  });
+});
+
+describe('KF-D116 "when a person send this to agent, that means they need the agent to grammar check and cross validation" (CLI)', () => {
+  const person = { kind: 'human' as const, name: 'author' };
+  const FINDINGS = 'src/sections/findings.tex';
+  /** A change the person typed (Suggesting), on no comment. */
+  function typed(dir: string, find: string, replacement: string) {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf(find);
+    return proposeRevisions(dir, person, {
+      revisions: [
+        {
+          explanation: 'Typed',
+          sourceOps: [makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace')],
+        },
+      ],
+    }).revisions[0]!.revisionId;
+  }
+  /** The agent's wording, in the place of `replaces`. */
+  function correct(dir: string, replaces: string, original: string, replacement: string) {
+    const file = path.join(dir, '..', `${path.basename(dir)}-correction.json`);
+    tempDirs.push(file);
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        revisions: [
+          {
+            explanation: 'Spelling',
+            sourceOps: [{ relPath: FINDINGS, expectedOriginal: original, replacement }],
+          },
+        ],
+      }),
+    );
+    return cli(
+      dir,
+      'revisions',
+      'propose',
+      '--file',
+      file,
+      '--author',
+      'helper',
+      ...['--replaces', replaces],
+    );
+  }
+
+  it('v9: the agent reads the changes it is to check, says one is right and puts its wording in the place of the other', () => {
+    const dir = project({ init: true });
+    const right = typed(dir, 'Error rates by shift', 'Error rates for each shift');
+    const wrong = typed(dir, 'slowest station', 'slowst station');
+    const { requestId } = requestAgent(dir, person, { items: [], checks: [right, wrong] });
+    expect(data(cli(dir, 'requests', 'list', '--open'))).toMatchObject({
+      requests: [{ requestId, comments: [], changesToCheck: 2 }],
+    });
+    const shown = data<Record<string, unknown>>(cli(dir, 'requests', 'show', requestId));
+    expect(shown).not.toHaveProperty('takenBack');
+    expect(shown).toMatchObject({
+      comments: [],
+      changesToCheck: [
+        {
+          id: right,
+          status: 'pending',
+          file: FINDINGS,
+          line: 3,
+          removed: 'Error rates by shift',
+          inserted: 'Error rates for each shift',
+        },
+        {
+          id: wrong,
+          file: FINDINGS,
+          line: 2,
+          removed: 'slowest station',
+          inserted: 'slowst station',
+        },
+      ],
+    });
+
+    expect(
+      data(cli(dir, 'requests', 'checked', requestId, right, '--note', 'Reads well.')),
+    ).toMatchObject({ checked: [{ revisionId: right, outcome: 'right', note: 'Reads well.' }] });
+    expect(data(cli(dir, 'requests', 'done', requestId))).toMatchObject({ unchecked: [wrong] });
+  });
+
+  it('v10: corrected in its place, it is answered; one the person did not send is not the agent’s to replace', () => {
+    const dir = project({ init: true });
+    const wrong = typed(dir, 'slowest station', 'slowst station');
+    const notSent = typed(dir, 'Error rates by shift', 'Error rate by shift');
+    const { requestId } = requestAgent(dir, person, { items: [], checks: [wrong] });
+    const replaced = correct(dir, notSent, 'Error rates by shift', 'Error rate per shift');
+    expect(replaced.json.error?.code).toBe('NOT_YOUR_SUGGESTION');
+    const corrected = data<{ revisions: { revisionId: string }[] }>(
+      correct(dir, wrong, 'slowest station', 'slowest step'),
+    ).revisions[0]!.revisionId;
+    expect(data(cli(dir, 'requests', 'show', requestId))).toMatchObject({
+      changesToCheck: [
+        { id: wrong, status: 'superseded', answer: 'corrected', correctedBy: [corrected] },
+      ],
+    });
+    expect(cli(dir, 'requests', 'checked', requestId, notSent).json.error?.code).toBe(
+      'NOT_SENT_FOR_CHECK',
+    );
+    expect(data(cli(dir, 'requests', 'done', requestId))).not.toHaveProperty('unchecked');
   });
 });

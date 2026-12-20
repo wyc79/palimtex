@@ -21,6 +21,7 @@ import {
 } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import {
+  checkWaitingIn,
   isActionableComment,
   isActiveRevision,
   isAlreadyApplied,
@@ -74,6 +75,7 @@ export {
   CLOSED_COMMENT_STATUSES,
   PROPOSED_REVISION_STATUSES,
   SETTLED_REVISION_STATUSES,
+  checkWaitingIn,
   isActionableComment,
   isActiveRevision,
   isAlreadyApplied,
@@ -1511,7 +1513,8 @@ export function closeAppliedRevision(
 
 /**
  * Refuse to replace suggestions that are not there, are decided already, or, for an agent, that
- * somebody else made or reworded: what a person or another agent suggested is not its to take back.
+ * somebody else made or reworded: what a person or another agent suggested is not its to take back,
+ * but for a change a person sent it to check (KF D116), which it may correct while it waits.
  */
 function assertMayReplace(
   state: ProjectedState,
@@ -1530,10 +1533,11 @@ function assertMayReplace(
       );
     }
     const author = state.batches.get(revision.batchId)?.provenance.author;
-    if (actor.kind === 'agent' && author !== actor.name) {
+    const sentToCheck = checkWaitingIn(state.agentRequests.values(), id);
+    if (actor.kind === 'agent' && author !== actor.name && !sentToCheck) {
       throw new ReviewError(
         'NOT_YOUR_SUGGESTION',
-        `${id} is ${author ?? 'somebody else'}'s suggestion: an agent may replace only its own.`,
+        `${id} is ${author ?? 'somebody else'}'s suggestion: an agent may replace only its own, or a change the person sent it to check.`,
       );
     }
   }
@@ -1573,17 +1577,37 @@ export function supersedeRevisions(
       round: proposalRound(state, replacementInput.roundId),
     };
 
+    const correctedBy = built.revisions.map((r) => r.revisionId);
     const supersededDrafts: EventDraft[] = uniqueOldIds.map((oldId) => ({
       type: 'revision.superseded',
       at,
       payload: {
         revisionId: oldId,
-        supersededByRevisionIds: built.revisions.map((r) => r.revisionId),
+        supersededByRevisionIds: correctedBy,
         ...(reason ? { reason } : {}),
       },
     }));
+    // A change the person sent to be checked, corrected by the agent: its answer (KF D116).
+    const checkAnswers: EventDraft[] = uniqueOldIds.flatMap((oldId) => {
+      const request = checkWaitingIn(state.agentRequests.values(), oldId);
+      if (actor.kind !== 'agent' || !request) return [];
+      const note = reason?.trim();
+      return [
+        {
+          type: 'agent.check_answered',
+          at,
+          payload: {
+            requestId: request.requestId,
+            revisionId: oldId,
+            outcome: 'corrected',
+            correctedBy,
+            ...(note ? { note } : {}),
+          },
+        },
+      ];
+    });
 
-    return [...supersededDrafts, ...built.drafts];
+    return [...supersededDrafts, ...built.drafts, ...checkAnswers];
   });
 
   return out!;

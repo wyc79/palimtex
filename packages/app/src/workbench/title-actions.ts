@@ -61,11 +61,28 @@ export function buttonLabel(title: string): string {
   return title.replace(/^PalimTeX:\s*/, '').replace(/…$/, '');
 }
 
-/** Send to Agent's tooltip and spoken name: how much waits for it, when something does. */
-export function sendTitle(label: string, waiting: ContextValue): string {
-  const count = waitingCount(waiting);
-  if (count === 0) return label;
-  return `${label}: ${count === 1 ? '1 comment waits' : `${count} comments wait`} to be sent`;
+/**
+ * Send to Agent's tooltip and spoken name: how much waits for it, when something does: comments
+ * (`palimtex.unsent`) and the person's own changes to be checked (`palimtex.toCheck`, KF D116).
+ */
+export function sendTitle(label: string, waiting: ContextValue, toCheck?: ContextValue): string {
+  const comments = waitingCount(waiting);
+  const changes = waitingCount(toCheck);
+  const ofComments = comments === 1 ? '1 comment' : `${comments} comments`;
+  const ofChanges = `${changes === 1 ? '1 change' : `${changes} changes`} of yours`;
+  if (changes === 0) {
+    if (comments === 0) return label;
+    return `${label}: ${ofComments} ${comments === 1 ? 'waits' : 'wait'} to be sent`;
+  }
+  if (comments === 0) {
+    return `${label}: ${ofChanges} ${changes === 1 ? 'waits' : 'wait'} to be checked`;
+  }
+  return `${label}: ${ofComments} and ${ofChanges} wait to be sent`;
+}
+
+/** The number on Send to Agent: the comments and the person's own changes it would send. */
+export function sendCount(waiting: ContextValue, toCheck: ContextValue): number {
+  return waitingCount(waiting) + waitingCount(toCheck);
 }
 
 /** `palimtex.unsent` as a number: 0 before the extension has said. */

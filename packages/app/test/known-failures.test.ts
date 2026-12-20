@@ -45,6 +45,7 @@ import {
   headerCommands,
   reviewTitleCommands,
   SEND_COMMAND,
+  sendCount,
   sendTitle,
   SETTINGS_COMMAND,
   THREADS_COMMAND,
@@ -680,6 +681,26 @@ describe('KF-D87 what is approved or answered waits for Send to Agent, so the bu
     expect(sendTitle('Send to Agent', 4)).toBe('Send to Agent: 4 comments wait to be sent');
     // No paper open yet, or a host that says nothing of it.
     expect(sendTitle('Send to Agent', undefined)).toBe('Send to Agent');
+  });
+});
+
+describe('KF-D116 the person’s own changes go with Send to Agent to be checked', () => {
+  it('v25: the button counts them with the comments, and says which wait', () => {
+    expect(sendCount(1, 2)).toBe(3);
+    expect(sendCount(undefined, 2)).toBe(2);
+    expect(sendCount(1, undefined)).toBe(1);
+    expect(sendTitle('Send to Agent', 0, 1)).toBe(
+      'Send to Agent: 1 change of yours waits to be checked',
+    );
+    expect(sendTitle('Send to Agent', 0, 2)).toBe(
+      'Send to Agent: 2 changes of yours wait to be checked',
+    );
+    expect(sendTitle('Send to Agent', 1, 2)).toBe(
+      'Send to Agent: 1 comment and 2 changes of yours wait to be sent',
+    );
+    expect(sendTitle('Send to Agent', 3, 1)).toBe(
+      'Send to Agent: 3 comments and 1 change of yours wait to be sent',
+    );
   });
 });
 

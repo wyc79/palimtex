@@ -1691,6 +1691,18 @@ body .ptx-sb-change {
   overflow-wrap: anywhere;
 }
 
+/* What the person wrote, where the agent put its corrected wording (KF D116). */
+body .ptx-sb-change.ptx-sb-was del {
+  color: var(--text-3);
+  text-decoration-color: var(--text-3);
+}
+
+body .ptx-sb-was-who {
+  color: var(--text-3);
+  font-family: var(--vscode-font-family);
+  font-size: 12px;
+}
+
 body
   .ptx-sb-calm
   .ptx-sb-card:not(.active)

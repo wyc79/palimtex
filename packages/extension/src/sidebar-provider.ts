@@ -43,6 +43,7 @@ import { HandledRequests } from './request-ids.js';
 import { CommentDraftStore } from './comment-drafts.js';
 import { timeHandler, timeStep } from './slow-steps.js';
 import { buildSidebarSnapshot } from './sidebar/model.js';
+import { changesToSend } from './sidebar/send-panel.js';
 import { agentSaidOn, approvalWords } from './sidebar/threads.js';
 import type {
   SidebarCardRef,
@@ -370,6 +371,12 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     this.shownRoot = root;
     // How much waits for the next send (the desktop app says it on its Send to Agent button).
     void vscode.commands.executeCommand('setContext', 'palimtex.unsent', snapshot.unsent.length);
+    // And the person's own changes it would send to be checked (KF D116).
+    void vscode.commands.executeCommand(
+      'setContext',
+      'palimtex.toCheck',
+      changesToSend(snapshot).length,
+    );
     // The sidebar and the Review Threads page show the same project's list.
     const shownIn: Array<[Surface, vscode.Webview | undefined]> = [
       ['sidebar', this.view?.webview],
@@ -735,16 +742,21 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           // Recorded first (the event log is the agent's queue), then the agent is started.
           const request = requestAgent(root, actor, {
             items: msg.items,
+            ...(msg.checks?.length ? { checks: msg.checks } : {}),
             ...(msg.note ? { note: msg.note } : {}),
             ...(msg.document ? { document: msg.document } : {}),
           });
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
-          await launchAgentForRequest(root, request.requestId, request.items.length, msg.chat);
+          const count = request.items.length + (request.checks?.length ?? 0);
+          await launchAgentForRequest(root, request.requestId, count, msg.chat);
           break;
         }
         case 'agent.takeBack': {
-          const taken = takeBackFromAgent(root, actor, { commentIds: msg.commentIds });
+          const taken = takeBackFromAgent(root, actor, {
+            commentIds: msg.commentIds,
+            ...(msg.revisionIds ? { revisionIds: msg.revisionIds } : {}),
+          });
           await tellTakenBack(root, taken);
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);

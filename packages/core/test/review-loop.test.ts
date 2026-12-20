@@ -10,7 +10,9 @@ import {
   ReviewError,
   acceptRevisions,
   answerAgentRequest,
+  answerCheck,
   buildCommentThreads,
+  changesToCheck,
   commentThread,
   createComment,
   editComment,
@@ -26,7 +28,9 @@ import {
   replyComment,
   requestAgent,
   resolveComment,
+  supersedeRevisions,
   takeBackFromAgent,
+  uncheckedChanges,
   type EventActor,
   type PalimtexEvent,
   type ThreadEntry,
@@ -416,6 +420,203 @@ describe('KF-D106 what nobody answered can be taken back from the agent', () => 
       { requestId, commentIds: [c2], left: 1 },
     ]);
     expect(unsent(dir)).toEqual([c2]);
+  });
+});
+
+describe('KF-D116 a person’s own changes sent to the agent to be checked', () => {
+  /** A change the person typed (Suggesting): on no comment, theirs. */
+  function typed(dir: string, find: string, replacement: string, actor = person, on?: string) {
+    const text = read(dir, INTRO);
+    const at = text.indexOf(find);
+    expect(at).toBeGreaterThanOrEqual(0);
+    return proposeRevisions(dir, actor, {
+      revisions: [
+        {
+          ...(on ? { commentIds: [on] } : {}),
+          explanation: 'Typed',
+          sourceOps: [makeOp(text, INTRO, at, at + find.length, replacement, 'replace')],
+        },
+      ],
+    }).revisions[0]!.revisionId;
+  }
+  /** The agent's wording in the place of a change of the person's. */
+  function correct(dir: string, revisionId: string, find: string, replacement: string) {
+    const text = read(dir, INTRO);
+    const at = text.indexOf(find);
+    return supersedeRevisions(
+      dir,
+      agent,
+      [revisionId],
+      {
+        revisions: [
+          {
+            explanation: 'Spelling',
+            sourceOps: [makeOp(text, INTRO, at, at + find.length, replacement, 'replace')],
+          },
+        ],
+      },
+      'Spelling: fidelity',
+    ).revisions[0]!.revisionId;
+  }
+  const toCheck = (dir: string) => changesToCheck(readCurrentState(dir), person.name);
+  const unchecked = (dir: string, requestId: string) =>
+    uncheckedChanges(readCurrentState(dir), requestId);
+  const code = (run: () => unknown) => {
+    try {
+      run();
+    } catch (error) {
+      expect(error).toBeInstanceOf(ReviewError);
+      return (error as ReviewError).code;
+    }
+    return undefined;
+  };
+
+  it('original: they go with a send to be checked; the agent says one is right and puts its corrected wording in the place of the other', () => {
+    const dir = project();
+    const right = typed(dir, 'memory overhead', 'memory use');
+    const wrong = typed(dir, 'round-trip fidelity', 'round-trip fidelty');
+    expect(toCheck(dir)).toEqual([right, wrong]);
+
+    const { requestId, checks } = requestAgent(dir, person, { items: [], checks: [right, wrong] });
+    expect(checks).toEqual([right, wrong]);
+    expect(toCheck(dir)).toEqual([]);
+    expect(listAgentRequests(readCurrentState(dir), { open: true })).toMatchObject([{ requestId }]);
+    expect(unchecked(dir, requestId)).toEqual([right, wrong]);
+
+    answerCheck(dir, agent, requestId, right, 'Reads well.');
+    expect(unchecked(dir, requestId)).toEqual([wrong]);
+    const corrected = correct(dir, wrong, 'round-trip fidelity', 'round-trip accuracy');
+    const state = readCurrentState(dir);
+    expect(unchecked(dir, requestId)).toEqual([]);
+    expect(state.revisions.get(wrong)!.status).toBe('superseded');
+    expect(state.agentRequests.get(requestId)!.checked).toMatchObject([
+      { revisionId: right, outcome: 'right', note: 'Reads well.', by: agent },
+      {
+        revisionId: wrong,
+        outcome: 'corrected',
+        correctedBy: [corrected],
+        note: 'Spelling: fidelity',
+        by: agent,
+      },
+    ]);
+    answerAgentRequest(dir, agent, requestId, 'Checked both.');
+    expect(listAgentRequests(readCurrentState(dir), { open: true })).toEqual([]);
+  });
+
+  it('v1: refused, with nothing recorded: an agent sending, nothing to send, a change that is not there, decided, somebody else’s or with the agent already', () => {
+    const dir = project();
+    const mine = typed(dir, 'memory overhead', 'memory use');
+    const decided = typed(dir, 'round-trip fidelity', 'fidelity');
+    rejectRevision(dir, person, decided);
+    const bobs = typed(dir, 'document length', 'length', { kind: 'human', name: 'bob' });
+    const c = comment(dir, 'Collaborative academic', 'Too long a start.');
+    const agents = propose(dir, c, 'Collaborative academic', 'Joint').revisions[0]!.revisionId;
+    const before = readEvents(dir).events.length;
+    const send =
+      (checks: string[], actor = person) =>
+      () =>
+        requestAgent(dir, actor, { items: [], checks });
+    expect(code(send([mine], agent))).toBe('AGENT_CANNOT_REQUEST');
+    expect(code(send([]))).toBe('EMPTY_REQUEST');
+    expect(code(send(['REV-999']))).toBe('REVISION_NOT_FOUND');
+    expect(code(send([decided]))).toBe('INVALID_REVISION_STATE');
+    expect(code(send([bobs]))).toBe('NOT_YOUR_SUGGESTION');
+    expect(code(send([agents]))).toBe('NOT_YOUR_SUGGESTION');
+    expect(readEvents(dir).events.length).toBe(before);
+    // The same one twice is sent once; sent, it is not sent again until it comes back.
+    expect(requestAgent(dir, person, { items: [], checks: [mine, mine] }).checks).toEqual([mine]);
+    expect(code(send([mine]))).toBe('ALREADY_WITH_AGENT');
+  });
+
+  it('v2: the agent puts its wording in the place of a person’s change only while that change waits for its check', () => {
+    const dir = project();
+    const notSent = typed(dir, 'memory overhead', 'memory use');
+    expect(code(() => correct(dir, notSent, 'memory overhead', 'memory cost'))).toBe(
+      'NOT_YOUR_SUGGESTION',
+    );
+    const checked = typed(dir, 'round-trip fidelity', 'round-trip fidelty');
+    const { requestId } = requestAgent(dir, person, { items: [], checks: [checked] });
+    answerCheck(dir, agent, requestId, checked);
+    expect(code(() => correct(dir, checked, 'round-trip fidelity', 'accuracy'))).toBe(
+      'NOT_YOUR_SUGGESTION',
+    );
+    const late = typed(dir, 'document length', 'length');
+    const second = requestAgent(dir, person, { items: [], checks: [late] }).requestId;
+    answerAgentRequest(dir, agent, second);
+    expect(code(() => correct(dir, late, 'document length', 'size'))).toBe('NOT_YOUR_SUGGESTION');
+  });
+
+  it('v3: answering a check is refused for a change it was not sent, one answered already, and a request finished or not there', () => {
+    const dir = project();
+    const sent = typed(dir, 'memory overhead', 'memory use');
+    const other = typed(dir, 'round-trip fidelity', 'fidelity');
+    const { requestId } = requestAgent(dir, person, { items: [], checks: [sent] });
+    const before = readEvents(dir).events.length;
+    expect(code(() => answerCheck(dir, agent, requestId, other))).toBe('NOT_SENT_FOR_CHECK');
+    expect(code(() => answerCheck(dir, agent, 'SEND-099', sent))).toBe('REQUEST_NOT_FOUND');
+    expect(readEvents(dir).events.length).toBe(before);
+    answerCheck(dir, agent, requestId, sent);
+    expect(code(() => answerCheck(dir, agent, requestId, sent))).toBe('ALREADY_CHECKED');
+    answerAgentRequest(dir, agent, requestId);
+    expect(code(() => answerCheck(dir, agent, requestId, sent))).toBe('REQUEST_ALREADY_ANSWERED');
+  });
+
+  it('v4: taken back, a change is the person’s to send again, alone or with the whole request', () => {
+    const dir = project();
+    const c1 = comment(dir, 'Collaborative academic', 'Too long a start.');
+    const x = typed(dir, 'memory overhead', 'memory use');
+    const y = typed(dir, 'round-trip fidelity', 'fidelity');
+    const { requestId } = requestAgent(dir, person, {
+      items: [{ commentId: c1 }],
+      checks: [x, y],
+    });
+    expect(takeBackFromAgent(dir, person, { revisionIds: [x] })).toEqual([
+      { requestId, commentIds: [], revisionIds: [x], left: 2 },
+    ]);
+    expect(toCheck(dir)).toEqual([x]);
+    expect(takeBackFromAgent(dir, person, { requestId })).toEqual([
+      { requestId, commentIds: [c1], revisionIds: [y], left: 0 },
+    ]);
+    expect(toCheck(dir)).toEqual([x, y]);
+    expect(listAgentRequests(readCurrentState(dir), { open: true })).toEqual([]);
+    expect(() => answerAgentRequest(dir, agent, requestId)).toThrow(/taken back/);
+    // One answered meanwhile stays answered.
+    const again = requestAgent(dir, person, { items: [], checks: [x, y] }).requestId;
+    answerCheck(dir, agent, again, x);
+    expect(takeBackFromAgent(dir, person, { requestId: again })).toEqual([
+      { requestId: again, commentIds: [], revisionIds: [y], left: 1 },
+    ]);
+    expect(code(() => takeBackFromAgent(dir, person, { revisionIds: [x] }))).toBe('NOT_WITH_AGENT');
+  });
+
+  it('v5: a change the person accepted or rejected meanwhile needs no check', () => {
+    const dir = project();
+    const x = typed(dir, 'memory overhead', 'memory use');
+    const y = typed(dir, 'round-trip fidelity', 'fidelity');
+    const { requestId } = requestAgent(dir, person, { items: [], checks: [x, y] });
+    acceptRevisions(dir, person, [x]);
+    rejectRevision(dir, person, y);
+    expect(unchecked(dir, requestId)).toEqual([]);
+  });
+
+  it('v7: one the agent finished its request without answering is the person’s to send again', () => {
+    const dir = project();
+    const x = typed(dir, 'memory overhead', 'memory use');
+    const y = typed(dir, 'round-trip fidelity', 'fidelity');
+    const { requestId } = requestAgent(dir, person, { items: [], checks: [x, y] });
+    answerCheck(dir, agent, requestId, x);
+    answerAgentRequest(dir, agent, requestId);
+    expect(toCheck(dir)).toEqual([y]);
+    expect(requestAgent(dir, person, { items: [], checks: [y] }).checks).toEqual([y]);
+  });
+
+  it('v6: a change on a comment, and anyone else’s, is not offered for a check', () => {
+    const dir = project();
+    const c = comment(dir, 'Collaborative academic', 'Too long a start.');
+    typed(dir, 'Collaborative academic', 'Joint', person, c);
+    typed(dir, 'memory overhead', 'memory use', { kind: 'human', name: 'bob' });
+    propose(dir, c, 'round-trip fidelity', 'fidelity');
+    expect(toCheck(dir)).toEqual([]);
   });
 });
 

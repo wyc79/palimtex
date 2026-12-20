@@ -1,4 +1,4 @@
-import type { SidebarSnapshot, SidebarUnsentItem } from './protocol.js';
+import type { SidebarRevisionItem, SidebarSnapshot, SidebarUnsentItem } from './protocol.js';
 
 /** Send to Agent's list while it is open in the sidebar. */
 export interface SendPanelState {
@@ -11,6 +11,8 @@ export interface SendPanelState {
   note: string;
   /** The chat it goes to, where the person can choose (the desktop app, KF D101). */
   chat?: 'current' | 'new';
+  /** The person's own changes are listed too, to be checked (the desktop app, KF D116). */
+  checks?: true;
 }
 
 const CHATS = [
@@ -49,6 +51,39 @@ export function sendItemsInScope(snapshot: SidebarSnapshot, scope: string): Side
   return snapshot.unsent.filter((item) => !scope || item.documents.includes(scope));
 }
 
+const checkKey = (revisionId: string) => `check:${revisionId}`;
+
+/** The person's own changes not sent to be checked yet (KF D116), of the whole project or one document. */
+export function changesToSend(snapshot: SidebarSnapshot, scope = ''): SidebarRevisionItem[] {
+  return snapshot.pendingBatches
+    .flatMap((batch) => batch.revisions)
+    .filter((rev) => rev.check?.state === 'toSend' && (!scope || rev.documents.includes(scope)));
+}
+
+/** Those the panel lists: in its scope, where the person's changes are sent too (the app). */
+export function changesInScope(
+  snapshot: SidebarSnapshot,
+  panel: SendPanelState,
+): SidebarRevisionItem[] {
+  return panel.checks ? changesToSend(snapshot, panel.scope) : [];
+}
+
+/** The changes Send sends to be checked: those in scope still ticked. */
+export function chosenChecks(snapshot: SidebarSnapshot, panel: SendPanelState): string[] {
+  return changesInScope(snapshot, panel)
+    .map((rev) => rev.revisionId)
+    .filter((id) => !panel.unticked.has(checkKey(id)));
+}
+
+/** A change in a few words: what it puts in, or what it takes out. */
+function changeWords(rev: SidebarRevisionItem): string {
+  const [change] = rev.changes;
+  if (!change) return rev.explanation;
+  if (!change.inserted) return `Delete “${excerpt(change.removed, 60)}”`;
+  if (!change.removed) return `Add “${excerpt(change.inserted, 70)}”`;
+  return `“${excerpt(change.removed, 30)}” to “${excerpt(change.inserted, 50)}”`;
+}
+
 /** What Send sends: the items in scope still ticked. */
 export function chosenSendItems(
   snapshot: SidebarSnapshot,
@@ -65,7 +100,7 @@ const excerpt = (text: string, max = 90) =>
 export interface SendPanelHandlers {
   /** The list changed (scope, a tick): draw it again. */
   changed(): void;
-  send(items: SidebarUnsentItem[], button: HTMLButtonElement): void;
+  send(items: SidebarUnsentItem[], checks: string[], button: HTMLButtonElement): void;
   cancel(): void;
   /** Send is waiting for the host. */
   waiting: boolean;
@@ -116,9 +151,10 @@ export function renderSendPanel(
   box.appendChild(head);
 
   const items = sendItemsInScope(snapshot, panel.scope);
+  const changes = changesInScope(snapshot, panel);
   const list = document.createElement('div');
   list.className = 'ptx-sb-send-list';
-  if (items.length === 0) {
+  if (items.length === 0 && changes.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'ptx-sb-empty';
     empty.textContent = 'Nothing new to send: the agent has had every comment and reply here.';
@@ -127,16 +163,16 @@ export function renderSendPanel(
   const comments = new Map(
     [...snapshot.openComments, ...snapshot.historicalComments].map((c) => [c.commentId, c]),
   );
-  const tick = (item: SidebarUnsentItem, label: string) => {
+  const tickRow = (key: string, label: string, className = 'ptx-sb-send-item') => {
     const row = document.createElement('label');
-    row.className = `ptx-sb-send-item${item.replyId ? ' reply' : ''}`;
+    row.className = className;
     const check = document.createElement('input');
     check.type = 'checkbox';
-    check.dataset.key = sendItemKey(item);
-    check.checked = !panel.unticked.has(sendItemKey(item));
+    check.dataset.key = key;
+    check.checked = !panel.unticked.has(key);
     check.addEventListener('change', () => {
-      if (check.checked) panel.unticked.delete(sendItemKey(item));
-      else panel.unticked.add(sendItemKey(item));
+      if (check.checked) panel.unticked.delete(key);
+      else panel.unticked.add(key);
       handlers.changed();
     });
     const text = document.createElement('span');
@@ -144,6 +180,8 @@ export function renderSendPanel(
     row.append(check, text);
     return row;
   };
+  const tick = (item: SidebarUnsentItem, label: string) =>
+    tickRow(sendItemKey(item), label, `ptx-sb-send-item${item.replyId ? ' reply' : ''}`);
   const byComment = new Map<string, SidebarUnsentItem[]>();
   for (const item of items) {
     byComment.set(item.commentId, [...(byComment.get(item.commentId) ?? []), item]);
@@ -168,6 +206,19 @@ export function renderSendPanel(
     }
     list.appendChild(block);
   }
+  // The person's own changes, for the agent to check their spelling, grammar and facts (KF D116).
+  if (changes.length > 0) {
+    const block = document.createElement('div');
+    block.className = 'ptx-sb-send-comment ptx-sb-send-checks';
+    const heading = document.createElement('div');
+    heading.className = 'ptx-sb-send-context';
+    heading.textContent = 'Your changes, to be checked';
+    block.appendChild(heading);
+    for (const rev of changes) {
+      block.appendChild(tickRow(checkKey(rev.revisionId), changeWords(rev)));
+    }
+    list.appendChild(block);
+  }
   box.appendChild(list);
 
   const noteBox = document.createElement('div');
@@ -185,14 +236,16 @@ export function renderSendPanel(
 
   if (panel.chat) box.appendChild(chatChoice(panel));
 
-  const chosen = chosenSendItems(snapshot, panel);
+  const count = chosenSendItems(snapshot, panel).length + chosenChecks(snapshot, panel).length;
   const actions = document.createElement('div');
   actions.className = 'ptx-sb-actions';
   const send = document.createElement('button');
   send.className = 'primary ptx-sb-send-go';
-  send.textContent = `Send ${chosen.length}`;
-  send.disabled = chosen.length === 0 || handlers.waiting;
-  send.addEventListener('click', () => handlers.send(chosenSendItems(snapshot, panel), send));
+  send.textContent = `Send ${count}`;
+  send.disabled = count === 0 || handlers.waiting;
+  send.addEventListener('click', () =>
+    handlers.send(chosenSendItems(snapshot, panel), chosenChecks(snapshot, panel), send),
+  );
   const cancel = document.createElement('button');
   cancel.textContent = 'Cancel';
   cancel.addEventListener('click', () => handlers.cancel());

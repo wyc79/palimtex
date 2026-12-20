@@ -15,6 +15,7 @@ import {
   buttonLabel,
   headerCommands,
   SEND_COMMAND,
+  sendCount,
   sendTitle,
   waitingCount,
 } from './title-actions.js';
@@ -22,6 +23,8 @@ import { paperViewOf, viewName } from './views.js';
 
 /** Set by the extension: the comments and replies the next Send to Agent takes. */
 const UNSENT_KEY = 'palimtex.unsent';
+/** And the person's own changes it takes to be checked (KF D116). */
+const TO_CHECK_KEY = 'palimtex.toCheck';
 
 export type UnusedFile = PaperDto['unused'][number];
 
@@ -88,7 +91,7 @@ export class ViewHeader {
     this.actions = h('div', { class: 'header-actions' });
     actions.append(this.actions);
     deps.context.onChange((key) => {
-      if (key === UNSENT_KEY) this.renderActions();
+      if (key === UNSENT_KEY || key === TO_CHECK_KEY) this.renderActions();
     });
   }
 
@@ -126,15 +129,20 @@ export class ViewHeader {
   private renderActions(): void {
     const commands = headerCommands(this.deps.contributions(), this.deps.context.lookup);
     const waiting = this.deps.context.get(UNSENT_KEY);
-    const key = [waitingCount(waiting), ...commands.map((command) => command.command)].join(' ');
+    const toCheck = this.deps.context.get(TO_CHECK_KEY);
+    const key = [
+      waitingCount(waiting),
+      waitingCount(toCheck),
+      ...commands.map((command) => command.command),
+    ].join(' ');
     if (key === this.shownActions) return;
     this.shownActions = key;
     this.actions.replaceChildren(
       ...commands.map(({ command, title }) => {
         const label = buttonLabel(title);
         const send = command === SEND_COMMAND;
-        const said = send ? sendTitle(label, waiting) : label;
-        const count = send ? waitingCount(waiting) : 0;
+        const said = send ? sendTitle(label, waiting, toCheck) : label;
+        const count = send ? sendCount(waiting, toCheck) : 0;
         return h(
           'button',
           {

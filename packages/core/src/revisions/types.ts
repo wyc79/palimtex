@@ -85,6 +85,24 @@ export interface AgentRequestRecord {
   answeredAt?: string;
   answeredBy?: EventActor;
   answerNote?: string;
+  /** The person's own suggestions sent to be checked (KF D116), without those taken back. */
+  checks?: string[];
+  /** What the agent said of each of them it has checked. */
+  checked?: CheckAnswer[];
+}
+
+/**
+ * What the agent said of a suggestion the person sent it to check (`agent.check_answered`, KF
+ * D116): right as it is, or corrected by its own suggestion put in its place.
+ */
+export interface CheckAnswer {
+  revisionId: string;
+  outcome: 'right' | 'corrected';
+  /** The suggestions now in its place, when corrected. */
+  correctedBy?: string[];
+  note?: string;
+  at: string;
+  by: EventActor;
 }
 
 export type AssetOpKind = 'import_new' | 'reference_existing' | 'replace_asset';

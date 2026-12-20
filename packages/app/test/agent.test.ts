@@ -2039,6 +2039,124 @@ describe('KF-D115 a paper whose history is kept per person, as the app makes new
   });
 });
 
+describe('KF-D116 "when a person send this to agent, that means they need the agent to grammar check and cross validation"', () => {
+  const INTRO = 'sections/introduction.tex';
+  /** A change Ana typed (Suggesting), on no comment. */
+  function typed(find: string, replacement: string) {
+    const text = fs.readFileSync(path.join(paper, INTRO), 'utf8');
+    const at = text.indexOf(find);
+    return proposeRevisions(paper, person, {
+      revisions: [
+        {
+          explanation: 'Typed',
+          sourceOps: [makeOp(text, INTRO, at, at + find.length, replacement, 'replace')],
+        },
+      ],
+    }).revisions[0]!.revisionId;
+  }
+  const corrected = (replaces?: string[]) =>
+    ask('suggest_edits', {
+      summary: 'Grammar',
+      ...(replaces ? { replaces } : {}),
+      edits: [
+        {
+          file: INTRO,
+          original: 'keeping memory overhead',
+          replacement: 'keeping the memory overhead',
+          reason: 'Overhead is one thing here: no plural.',
+        },
+      ],
+    });
+  const failed = (items: AgentItem[]) =>
+    items.filter((item) => item.kind === 'step' && item.state === 'failed');
+  /** What the model was told last before its `call`th answer. */
+  const toldModel = (call: number): string => {
+    const { messages } = JSON.parse(pi.requests[call]!) as {
+      messages: { content: { text?: string }[] }[];
+    };
+    return messages.at(-1)!.content[0]!.text!;
+  };
+
+  it('v11: the agent says one change is right and puts its corrected wording in the place of the other', async () => {
+    const right = typed('evaluated manuscripts', 'manuscripts we evaluated');
+    const wrong = typed('keeping memory overhead', 'keeping the memory overheads');
+    const { requestId } = requestAgent(paper, person, { items: [], checks: [right, wrong] });
+    pi.say(
+      ask('read_request', { request_id: requestId }),
+      ask('change_is_right', { request_id: requestId, suggestion: right, note: 'Reads well.' }),
+      corrected([wrong]),
+      ask('finish_request', { request_id: requestId, summary: 'One right, one corrected.' }),
+      fauxAssistantMessage('One was right; I corrected the other.'),
+    );
+    service.sendRequest({ id: requestId, items: 2 });
+    const items = await settled();
+    expect(failed(items)).toEqual([]);
+    expect(pi.requests[1]).toContain('changesToCheck');
+    const state = readCurrentState(paper);
+    const correction = [...state.revisions.keys()].at(-1)!;
+    expect(state.agentRequests.get(requestId)).toMatchObject({
+      answerNote: 'One right, one corrected.',
+      checked: [
+        { revisionId: right, outcome: 'right', note: 'Reads well.' },
+        { revisionId: wrong, outcome: 'corrected', correctedBy: [correction] },
+      ],
+    });
+    expect(words(items)).toEqual(
+      expect.arrayContaining([
+        `done step: Checked ${right}: right as it is`,
+        `done step: Suggested 1 edit: ${correction} instead of ${wrong}`,
+      ]),
+    );
+  });
+
+  it('v12: a request with a change left unchecked is not finished', async () => {
+    const change = typed('evaluated manuscripts', 'manuscripts we evaluated');
+    const { requestId } = requestAgent(paper, person, { items: [], checks: [change] });
+    pi.say(
+      ask('finish_request', { request_id: requestId, summary: 'Done.' }),
+      ask('change_is_right', { request_id: requestId, suggestion: change }),
+      ask('finish_request', { request_id: requestId, summary: 'Checked it.' }),
+      fauxAssistantMessage('Checked.'),
+    );
+    service.sendRequest({ id: requestId, items: 1 });
+    await settled();
+    expect(pi.requests[1]).toContain(`${requestId} is not finished: ${change}`);
+    expect(readCurrentState(paper).agentRequests.get(requestId)!.answerNote).toBe('Checked it.');
+  });
+
+  it('v13: a change the person did not send is not the agent’s to call right or to replace', async () => {
+    const notSent = typed('keeping memory overhead', 'keeping the memory overheads');
+    const sentOne = typed('evaluated manuscripts', 'manuscripts we evaluated');
+    const { requestId } = requestAgent(paper, person, { items: [], checks: [sentOne] });
+    pi.say(
+      ask('change_is_right', { request_id: requestId, suggestion: notSent }),
+      corrected([notSent]),
+      fauxAssistantMessage('Done.'),
+    );
+    service.sendRequest({ id: requestId, items: 1 });
+    await settled();
+    expect(toldModel(1)).toBe(
+      `${notSent} is not among the changes ${requestId} sent to be checked.`,
+    );
+    expect(toldModel(2)).toBe(
+      `${notSent} is Ana's suggestion: an agent may replace only its own, or a change the person sent it to check.`,
+    );
+    expect(readCurrentState(paper).revisions.get(notSent)!.status).toBe('pending');
+  });
+
+  it('v14: a correction on the same words as a change it was sent to check is put in that one’s place, not beside it', async () => {
+    const wrong = typed('keeping memory overhead', 'keeping the memory overheads');
+    const { requestId } = requestAgent(paper, person, { items: [], checks: [wrong] });
+    pi.say(corrected(), corrected([wrong]), fauxAssistantMessage('Corrected.'));
+    service.sendRequest({ id: requestId, items: 1 });
+    await settled();
+    expect(toldModel(1)).toContain(`call this again with replaces: ["${wrong}"]`);
+    const state = readCurrentState(paper);
+    expect(state.revisions.get(wrong)!.status).toBe('superseded');
+    expect([...state.revisions.values()].filter((r) => r.status === 'pending')).toHaveLength(1);
+  });
+});
+
 describe('KF-D108 "take all back in case like everything is stuck"', () => {
   /** Taken back in Review, as the button there does. */
   const takeBack = (...commentIds: string[]) =>

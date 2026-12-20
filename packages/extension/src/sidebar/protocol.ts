@@ -203,6 +203,19 @@ export interface SidebarRevisionItem {
   editableText?: string;
   /** The documents that read the files it changes (all of them for one changing no file). */
   documents: string[];
+  /** A change of the person's own and its check by the agent (KF D116). */
+  check?: SidebarCheck;
+}
+
+/**
+ * Where a change the person made themselves is with its check (KF D116): `toSend`, not sent to
+ * be checked yet; `sent`, with the agent; `right`, it found it right as it is; `corrected`, this
+ * is the agent's wording put in the place of the person's (`was`).
+ */
+export interface SidebarCheck {
+  state: 'toSend' | 'sent' | 'right' | 'corrected';
+  note?: string;
+  was?: Array<{ relPath: string; removed: string; inserted: string }>;
 }
 
 export interface SidebarBatchItem {
@@ -420,7 +433,7 @@ export type SidebarWebviewToHostMessage =
   /** Send to Agent… on the sidebar: the host answers with the list and the document in front. */
   | { type: 'agent.openSend' }
   /** Take back comments sent and not answered (KF D106), or all of them: next to send again. */
-  | ({ type: 'agent.takeBack'; commentIds: string[] } & RequestScope)
+  | ({ type: 'agent.takeBack'; commentIds: string[]; revisionIds?: string[] } & RequestScope)
   /**
    * Send these comments and replies to an agent in one request (KF D31), with the person's note
    * and the document the list was narrowed to; the agent is then started as set up. `resolve`:
@@ -429,6 +442,8 @@ export type SidebarWebviewToHostMessage =
   | ({
       type: 'agent.send';
       items: Array<{ commentId: string; replyId?: string }>;
+      /** The person's own changes, to be checked (KF D116). */
+      checks?: string[];
       note?: string;
       document?: string;
       resolve?: true;

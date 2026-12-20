@@ -20,6 +20,7 @@ import {
   agentRequestPrompt,
   anchorPdfSelectionToSource,
   answerAgentRequest,
+  answerCheck,
   anchorSpan,
   captureSourceSnapshot,
   checkRevisionsAgainstDisk,
@@ -44,6 +45,7 @@ import {
   setProjectRoots,
   sha256,
   stageAsset,
+  supersedeRevisions,
   transact,
   untrackedPdfRecordOf,
   untrackedPdfVersionPath,
@@ -5630,6 +5632,113 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
     await sidebar.send({ type: 'agent.takeBack', commentIds: [commentId] });
     expect(readEvents(dir).events).toHaveLength(before);
     expect(lastPosted(sidebar.posted, 'sidebar.error')?.message).toContain('has answered this');
+  });
+
+  /** A change the person typed (Suggesting), on no comment. */
+  function typed(dir: string, find: string, replacement: string, by: EventActor = HUMAN) {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf(find);
+    return proposeRevisions(dir, by, {
+      revisions: [
+        {
+          sourceOps: [makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace')],
+          explanation: 'Typed',
+        },
+      ],
+    }).revisions[0]!.revisionId;
+  }
+  const checkOf = (dir: string, revisionId: string) =>
+    buildSidebarSnapshot(dir, { includeVerify: false, me: HUMAN.name })
+      .pendingBatches.flatMap((batch) => batch.revisions)
+      .find((rev) => rev.revisionId === revisionId)?.check;
+
+  it('KF-D116 v17: the person’s own changes go with a send to be checked, and are not offered to be accepted first', async () => {
+    const told = appAgent(true);
+    const { dir, commentId, sidebar } = sendable();
+    const mine = typed(dir, 'Error rates by shift', 'Error rates for each shift');
+    const agents = typed(dir, 'Supplementary Figure S2', 'Figure S2', agent);
+    const others = typed(dir, 'second layout', 'new layout', { kind: 'human', name: 'bob' });
+    expect([mine, agents, others].map((id) => checkOf(dir, id))).toEqual([
+      { state: 'toSend' },
+      undefined,
+      undefined,
+    ]);
+    vscodeState.warningAnswers.push('Send Only');
+    await sidebar.send({
+      type: 'agent.send',
+      items: [{ commentId }],
+      checks: [mine],
+      requestId: 'ui-1',
+    });
+    expect(readCurrentState(dir).agentRequests.get('SEND-001')!.checks).toEqual([mine]);
+    // Asked about the agent's and the other person's suggestions only.
+    expect(vscodeState.warnings).toEqual([
+      'Accept the 2 suggestions and make them the Original before sending?',
+    ]);
+    expect(told.find(([name]) => name === 'sendToAgent')?.[1]).toMatchObject({
+      requestId: 'SEND-001',
+      itemCount: 2,
+    });
+    expect(checkOf(dir, mine)).toEqual({ state: 'sent' });
+  });
+
+  it('KF-D116 v18: what the agent said of each shows on its card: right as it is, or its correction with the person’s words', () => {
+    appAgent(true);
+    const { dir } = sendable();
+    const right = typed(dir, 'Error rates by shift', 'Error rates for each shift');
+    const wrong = typed(dir, 'second layout', 'secnd layout');
+    const { requestId } = requestAgent(dir, HUMAN, { items: [], checks: [right, wrong] });
+    answerCheck(dir, agent, requestId, right, 'Reads well.');
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf('second layout');
+    const [correction] = supersedeRevisions(
+      dir,
+      agent,
+      [wrong],
+      {
+        revisions: [
+          {
+            sourceOps: [makeOp(text, FINDINGS, at, at + 13, 'second design', 'replace')],
+            explanation: 'Spelling, and the figure calls it a design.',
+          },
+        ],
+      },
+      'Spelling, and the figure calls it a design.',
+    ).revisions;
+    expect(checkOf(dir, right)).toEqual({ state: 'right', note: 'Reads well.' });
+    expect(checkOf(dir, correction!.revisionId)).toEqual({
+      state: 'corrected',
+      note: 'Spelling, and the figure calls it a design.',
+      was: [{ relPath: FINDINGS, removed: 'second layout', inserted: 'secnd layout' }],
+    });
+  });
+
+  it('KF-D116 v19: a change taken back is the person’s to send again', async () => {
+    const told = appAgent(true);
+    const { dir, sidebar } = sendable();
+    const mine = typed(dir, 'Error rates by shift', 'Error rates for each shift');
+    await sidebar.send({ type: 'agent.send', items: [], checks: [mine] });
+    await sidebar.send({ type: 'agent.takeBack', commentIds: [], revisionIds: [mine] });
+    expect(checkOf(dir, mine)).toEqual({ state: 'toSend' });
+    expect(told.filter(([name]) => name === 'takenBack')).toEqual([
+      ['takenBack', { projectRoot: dir, requests: [{ id: 'SEND-001', items: 0 }] }],
+    ]);
+  });
+
+  it('KF-D116 v24: the app’s Send to Agent hears how many of the person’s changes wait to be checked', async () => {
+    appAgent(true);
+    const { dir, commentId, sidebar } = sendable();
+    const mine = typed(dir, 'Error rates by shift', 'Error rates for each shift');
+    typed(dir, 'second layout', 'secnd layout');
+    typed(dir, 'Supplementary Figure S2', 'Figure S2', agent);
+    await sidebar.send({ type: 'sidebar.ready' } as never);
+    expect(vscodeState.contexts.get('palimtex.unsent')).toBe(1);
+    expect(vscodeState.contexts.get('palimtex.toCheck')).toBe(2);
+    vscodeState.warningAnswers.push('Send Only');
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }], checks: [mine] });
+    await sidebar.send({ type: 'sidebar.refresh' } as never);
+    expect(vscodeState.contexts.get('palimtex.unsent')).toBe(0);
+    expect(vscodeState.contexts.get('palimtex.toCheck')).toBe(1);
   });
 
   it('KF-D108 v2: all are taken back in one press, and the app hears of every request', async () => {
