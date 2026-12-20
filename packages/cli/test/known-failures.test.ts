@@ -4979,3 +4979,67 @@ describe('KF-D60 "you can\'t automatically create new session on every round" (t
     expect(statuses(dir)).toEqual({ 'REV-001': 'pending' });
   });
 });
+
+describe('KF-D80 (CLI): a repository with the paper in a subfolder, and a figure one of its scripts makes', () => {
+  function repository(): string {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-repository-'));
+    tempDirs.push(repo);
+    const write = (rel: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+      fs.writeFileSync(path.join(repo, rel), text);
+    };
+    write(
+      'paper/main.tex',
+      '\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\nLoaves rise.\n\\includegraphics{figures/height.png}\n\\end{document}\n',
+    );
+    write('paper/figures/height.png', 'the picture as it was');
+    write('scripts/plot_height.py', "plt.savefig('paper/figures/height.png')\n");
+    for (let i = 0; i < 30; i++) write(`data/trial${i}.csv`, 'hour,height\n1,2\n');
+    data(cli(repo, 'init'));
+    return repo;
+  }
+
+  it('original: set up at the top, it finds the paper, and a staging copy takes only the paper', () => {
+    const repo = repository();
+    const roots = data<{ roots: { path: string }[] }>(cli(repo, 'roots', 'list')).roots;
+    expect(roots.map((root) => root.path)).toEqual(['paper/main.tex']);
+    const { stagingDir, fileCount } = data<{ stagingDir: string; fileCount: number }>(
+      cli(repo, 'session', 'start', '--name', 'Figure', '--instruction', 'Redraw it'),
+    );
+    expect([fs.readdirSync(stagingDir), fileCount]).toEqual([['paper'], 2]);
+  });
+
+  it('v1: a picture drawn anew is a suggestion, and the paper keeps its own until it is accepted', () => {
+    const repo = repository();
+    const picture = path.join(repo, 'paper', 'figures', 'height.png');
+    const { stagingDir, session } = data<{ stagingDir: string; session: { sessionId: string } }>(
+      cli(repo, 'session', 'start', '--name', 'Figure', '--instruction', 'Redraw it'),
+    );
+    fs.writeFileSync(path.join(stagingDir, 'paper', 'figures', 'height.png'), 'the new picture');
+    data(
+      cli(
+        repo,
+        ...['session', 'capture', session.sessionId, '--agent', 'helper'],
+        ...['--instruction', 'Redraw it'],
+      ),
+    );
+    expect(fs.readFileSync(picture, 'utf8')).toBe('the picture as it was');
+    data(cli(repo, 'revisions', 'accept', 'REV-001', '--human-confirm'));
+    expect(fs.readFileSync(picture, 'utf8')).toBe('the new picture');
+  });
+
+  it('v2: the skill says how: find the script, suggest the change there, never run it over the figure', () => {
+    const figures = /\*\*A figure, or a number an analysis computes:\*\*[^\n]*/.exec(
+      skillText('SKILL.md'),
+    )?.[0];
+    for (const words of [
+      'search the whole project',
+      'revisions propose',
+      'never over the project’s figure',
+      'session start',
+      'Never write in a number you worked out yourself',
+    ]) {
+      expect(figures).toContain(words);
+    }
+  });
+});
