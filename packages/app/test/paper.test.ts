@@ -200,10 +200,14 @@ describe('names and dates in the window', () => {
       '2 entries',
     ]);
     expect(viewName('PalimTeX: Review Threads')).toBe('Review Threads');
-    expect([viewName('PDF: main · BLD-000001'), viewName('PalimTeX Settings (widgets)')]).toEqual([
-      'main · BLD-000001',
-      'Settings (widgets)',
-    ]);
+    expect(viewName('PalimTeX Settings (widgets)')).toBe('Settings (widgets)');
+  });
+
+  it('KF-D91 v6: names the PDF of a stored build without its record number', () => {
+    expect(viewName('PDF: main · BLD-000001')).toBe('main');
+    expect(viewName('PDF: manuscript.pdf')).toBe('manuscript.pdf');
+    // A file's own name is its own.
+    expect(viewName('BLD-000001 notes.md')).toBe('BLD-000001 notes.md');
   });
 });
 

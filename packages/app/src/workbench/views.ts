@@ -98,7 +98,10 @@ function isTexTab(tab: unknown): tab is { uri: UriDto; viewType?: string; active
   return isTexUri((tab as { uri?: unknown } | null)?.uri);
 }
 
-/** A view's name in the header: a file by its name, the PDF without its "PDF:". */
+/**
+ * A view's name in the header and the window's title: a file by its name, the PDF without its
+ * "PDF:" and its build's record number (KF D91).
+ */
 export function viewName(label: string): string {
-  return label.replace(/^PDF:\s*/, '').replace(/^PalimTeX:?\s+(?=\S)/, '');
+  return label.replace(/^PDF:\s*(.*?)(?: · BLD-\d+)?$/, '$1').replace(/^PalimTeX:?\s+(?=\S)/, '');
 }

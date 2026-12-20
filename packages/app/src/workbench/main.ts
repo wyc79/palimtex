@@ -61,7 +61,7 @@ import { ThreadsView } from './threads-view.js';
 import { uriKey } from './text-editor.js';
 import { OpenWithButton } from './open-with.js';
 import { ViewHeader } from './view-header.js';
-import { paperViewOf, waitingView, savedView, type LastView } from './views.js';
+import { paperViewOf, viewName, waitingView, savedView, type LastView } from './views.js';
 import { papersHome, paperStart } from './welcome.js';
 import { WebviewFrames, type WebviewFrame } from './webviews.js';
 
@@ -348,7 +348,10 @@ async function start(): Promise<void> {
     );
     openWith.show(shownFile && isMarkdown(shownFile) ? shownFile : undefined);
     emptyState.classList.toggle('hidden', view !== undefined);
-    document.title = [view?.label, paper?.documents[0]?.title ?? folder?.name ?? 'Papers']
+    document.title = [
+      view && viewName(view.label),
+      paper?.documents[0]?.title ?? folder?.name ?? 'Papers',
+    ]
       .filter(Boolean)
       .join(' — ');
     const dirty = editors.dirtyUris();
