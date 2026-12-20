@@ -2,23 +2,29 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   ReviewError,
   SimulatedCrashError,
   TransactionError,
+  acceptAndSettle,
   acceptBatch,
   acceptRevisions,
   checkUnsavedBuffers,
   createComment,
   describeDecision,
+  detectOverlappingComments,
   initProject,
   makeOp,
   proposeRevisions,
   readCurrentState,
+  readUnsentAgentItems,
   recoverIncompleteTransaction,
   referenceExistingAsset,
   rejectRevision,
+  requestAgent,
+  resolveComment,
   reviewSettings,
   sha256,
   stageAsset,
@@ -447,6 +453,283 @@ describe("D24: an agent accepts or rejects on the person's instruction, recorded
     expect(rejectRevision(dir, person, second!, 'Keep it').decision?.actor).toEqual(person);
     expect(describeDecision(readCurrentState(dir).revisions.get(second!)!.decision!)).toBe(
       'rejected by alice: Keep it',
+    );
+  });
+});
+
+describe('KF-D86 "there should be an apply and resolve and an apply and instruct … the new one will be a new comment basically"', () => {
+  const INTRO = 'sections/introduction.tex';
+  const person = { kind: 'human' as const, name: 'alice' };
+  const agent = { kind: 'agent' as const, name: 'claude' };
+  const textOf = (dir: string, rel = INTRO) => fs.readFileSync(path.join(dir, rel), 'utf8');
+
+  /** A comment on `quote`, sent to the agent. */
+  function comment(dir: string, quote: string, body = 'Say it more plainly.'): string {
+    const from = textOf(dir).indexOf(quote);
+    expect(from).toBeGreaterThanOrEqual(0);
+    const id = createComment(dir, person, {
+      body,
+      anchor: { relPath: INTRO, from, to: from + quote.length },
+    }).commentId;
+    requestAgent(dir, person, { items: [{ commentId: id }] });
+    return id;
+  }
+  /** The agent's suggestion answering `commentIds`: each `find` becomes its `replacement`. */
+  function suggest(
+    dir: string,
+    commentIds: string[],
+    edits: Array<[find: string, replacement: string]>,
+  ): string {
+    const text = textOf(dir);
+    const { revisions } = proposeRevisions(dir, agent, {
+      batchName: 'Plainer words',
+      revisions: [
+        {
+          commentIds,
+          explanation: 'Plainer.',
+          sourceOps: edits.map(([find, replacement]) => {
+            const at = text.indexOf(find);
+            expect(at).toBeGreaterThanOrEqual(0);
+            return makeOp(text, INTRO, at, at + find.length, replacement, 'replace');
+          }),
+        },
+      ],
+    });
+    return revisions[0]!.revisionId;
+  }
+  /** The paper's words a comment is on now. */
+  function wordsOf(dir: string, commentId: string): string {
+    const { relPath, from, to } = readCurrentState(dir).comments.get(commentId)!.anchor.current;
+    return textOf(dir, relPath).slice(from, to);
+  }
+  const statusOf = (dir: string, id: string) => readCurrentState(dir).comments.get(id)!.status;
+
+  it('original: accepting and resolving leaves nothing to do on the comment', () => {
+    const dir = copyBasicPaper();
+    const id = comment(dir, 'requires reconciling');
+    const rev = suggest(dir, [id], [['requires reconciling', 'has to reconcile']]);
+    const settled = acceptAndSettle(dir, person, [rev]);
+    expect(settled).toMatchObject({ acceptedRevisionIds: [rev], resolvedCommentIds: [id] });
+    expect(settled.followUp).toBeUndefined();
+    expect(textOf(dir)).toContain('has to reconcile direct prose');
+    expect(statusOf(dir, id)).toBe('resolved');
+    expect(readCurrentState(dir).comments.size).toBe(1);
+  });
+
+  it('original: an instruction with it is a new comment on the changed words, for the next send', () => {
+    const dir = copyBasicPaper();
+    const id = comment(dir, 'separates editorial proposals');
+    const rev = suggest(
+      dir,
+      [id],
+      [
+        [
+          'an architecture that separates editorial proposals from canonical source files',
+          'an architecture that keeps suggestions out of canonical source files',
+        ],
+      ],
+    );
+    const { followUp, resolvedCommentIds } = acceptAndSettle(dir, person, [rev], {
+      instruct: '  Name the files too. ',
+    });
+    expect(resolvedCommentIds).toEqual([id]);
+    expect(followUp).toMatchObject({
+      body: 'Name the files too.',
+      author: person,
+      status: 'open',
+      follows: { commentIds: [id], revisionIds: [rev] },
+    });
+    // Only what changed, in whole words.
+    expect(wordsOf(dir, followUp!.commentId)).toBe('keeps suggestions out of');
+    expect(readUnsentAgentItems(dir).map((item) => [item.commentId, item.body])).toEqual([
+      [followUp!.commentId, 'Name the files too.'],
+    ]);
+    expect(readCurrentState(dir).comments.get(followUp!.commentId)!.follows).toEqual({
+      commentIds: [id],
+      revisionIds: [rev],
+    });
+  });
+
+  it('v1: of suggestions accepted together, the one asked for says where the new comment goes', () => {
+    const dir = copyBasicPaper();
+    const id = comment(dir, 'Collaborative academic writing');
+    const text = textOf(dir);
+    const op = (find: string, replacement: string) => {
+      const at = text.indexOf(find);
+      return makeOp(text, INTRO, at, at + find.length, replacement, 'replace');
+    };
+    const { revisions } = proposeRevisions(dir, agent, {
+      batchName: 'Together',
+      revisions: [
+        {
+          groupId: 'G1',
+          commentIds: [id],
+          explanation: 'a',
+          sourceOps: [op('Collaborative academic writing', 'Writing together')],
+        },
+        {
+          groupId: 'G1',
+          commentIds: [id],
+          explanation: 'b',
+          sourceOps: [
+            op('memory overhead', 'memory use'),
+            op('editing sessions', 'sessions of editing'),
+          ],
+        },
+      ],
+    });
+    const [first, second] = revisions.map((r) => r.revisionId) as [string, string];
+    const settled = acceptAndSettle(dir, person, [second, first], { instruct: 'Say how much.' });
+    expect([...settled.acceptedRevisionIds].sort()).toEqual([first, second]);
+    expect(wordsOf(dir, settled.followUp!.commentId)).toBe('use');
+    expect(statusOf(dir, id)).toBe('resolved');
+  });
+
+  it('v2: a comment another suggestion still answers stays open, and the new one does not contradict it', () => {
+    const dir = copyBasicPaper();
+    const id = comment(dir, 'requires reconciling direct prose authoring');
+    const one = suggest(dir, [id], [['requires reconciling', 'has to reconcile']]);
+    const two = suggest(dir, [id], [['prose authoring', 'writing']]);
+    const { followUp, resolvedCommentIds } = acceptAndSettle(dir, person, [one], {
+      instruct: 'Shorter still.',
+    });
+    expect(resolvedCommentIds).toEqual([]);
+    expect(statusOf(dir, id)).not.toBe('resolved');
+    expect(readCurrentState(dir).revisions.get(two)!.status).toBe('pending');
+    const overlaps = detectOverlappingComments([...readCurrentState(dir).comments.values()]);
+    expect(overlaps.map((c) => [c.kind, c.commentIds])).toEqual([
+      ['related_comments', [id, followUp!.commentId]],
+    ]);
+    // The last one answered: now it is done.
+    expect(acceptAndSettle(dir, person, [two]).resolvedCommentIds).toEqual([id]);
+  });
+
+  it('v3: words taken out: the new comment is on what the old one was on, else on the sentence they were in', () => {
+    const dir = copyBasicPaper();
+    const around = comment(dir, 'explicit human approval');
+    const cut = suggest(dir, [around], [['explicit human ', '']]);
+    const kept = acceptAndSettle(dir, person, [cut], { instruct: 'Whose?' }).followUp!;
+    expect(textOf(dir)).toContain('until approval.');
+    expect(wordsOf(dir, kept.commentId)).toMatch(/^In this paper, .* until approval\.$/);
+
+    const there = comment(dir, 'a 99.4\\% round-trip fidelity rate');
+    const before = suggest(dir, [there], [['lossless ', '']]);
+    const on = acceptAndSettle(dir, person, [before], { instruct: 'Of what?' }).followUp!;
+    expect(wordsOf(dir, on.commentId)).toBe('a 99.4\\% round-trip fidelity rate');
+
+    const gone = comment(dir, 'under simulated editing sessions ');
+    const cutAll = suggest(dir, [gone], [['under simulated editing sessions ', '']]);
+    const placed = acceptAndSettle(dir, person, [cutAll], { instruct: 'Say when.' }).followUp!;
+    const words = wordsOf(dir, placed.commentId);
+    expect(words).toContain('fidelity rate while keeping memory overhead');
+    expect(words).toMatch(/^Across all .*\.$/);
+  });
+
+  it('v4: a picture exchanged: the new comment is where the paper shows it', () => {
+    const dir = copyBasicPaper();
+    const png = path.join(dir, '..', `drawn-${Date.now()}.png`);
+    fs.writeFileSync(png, PNG_BYTES);
+    tempDirs.push(png);
+    const exchange = (target: string, commentIds: string[] = []) =>
+      proposeRevisions(dir, agent, {
+        batchName: 'Redrawn',
+        revisions: [
+          {
+            commentIds,
+            explanation: 'Thicker lines.',
+            sourceOps: [],
+            assetOps: [stageAsset(dir, png, target, 'replace_asset')],
+          },
+        ],
+      }).revisions[0]!.revisionId;
+
+    const alone = acceptAndSettle(dir, person, [exchange('figures/architecture.png')], {
+      instruct: 'Larger words.',
+    }).followUp!;
+    expect(wordsOf(dir, alone.commentId)).toBe(
+      '\\includegraphics[width=\\linewidth]{architecture}',
+    );
+    const onCaption = comment(dir, 'dual-surface review pipeline');
+    const answered = acceptAndSettle(
+      dir,
+      person,
+      [exchange('figures/architecture.png', [onCaption])],
+      { instruct: 'Larger still.' },
+    ).followUp!;
+    expect(wordsOf(dir, answered.commentId)).toBe('dual-surface review pipeline');
+
+    // In no file of the paper there is nowhere to put it: said before anything is accepted.
+    fs.writeFileSync(path.join(dir, 'figures', 'unused.png'), PNG_BYTES);
+    const unused = exchange('figures/unused.png');
+    expect(() => acceptAndSettle(dir, person, [unused], { instruct: 'Larger.' })).toThrow(
+      /nowhere in the paper/,
+    );
+    expect(readCurrentState(dir).revisions.get(unused)!.status).toBe('pending');
+    expect(acceptAndSettle(dir, person, [unused]).acceptedRevisionIds).toEqual([unused]);
+  });
+
+  it('v5: what cannot be accepted, and an empty instruction, change nothing', () => {
+    const dir = copyBasicPaper();
+    const id = comment(dir, 'requires reconciling');
+    const rev = suggest(dir, [id], [['requires reconciling', 'has to reconcile']]);
+    const before = textOf(dir);
+    expect(() => acceptAndSettle(dir, person, [rev], { instruct: '  ' })).toThrow(ReviewError);
+    expect(() => acceptAndSettle(dir, agent, [rev], { instruct: 'Go on.' })).toThrow(ReviewError);
+    expect(textOf(dir)).toBe(before);
+    fs.writeFileSync(
+      path.join(dir, INTRO),
+      before.replace('requires reconciling', 'means weighing'),
+    );
+    expect(() => acceptAndSettle(dir, person, [rev], { instruct: 'Go on.' })).toThrow(/conflict/);
+    expect(readCurrentState(dir).comments.size).toBe(1);
+    expect(statusOf(dir, id)).not.toBe('resolved');
+  });
+
+  it('v6: one already resolved stays so, and a suggestion that answers no comment can be followed', () => {
+    const dir = copyBasicPaper();
+    const id = comment(dir, 'requires reconciling');
+    const rev = suggest(dir, [id], [['requires reconciling', 'has to reconcile']]);
+    resolveComment(dir, person, id);
+    expect(acceptAndSettle(dir, person, [rev]).resolvedCommentIds).toEqual([]);
+    expect(statusOf(dir, id)).toBe('resolved');
+    const own = suggest(dir, [], [['In this paper, we present', 'We present']]);
+    const { followUp } = acceptAndSettle(dir, person, [own], { instruct: 'Fewer commas.' });
+    expect(followUp!.follows).toEqual({ commentIds: [], revisionIds: [own] });
+    expect(wordsOf(dir, followUp!.commentId)).toBe('We');
+  });
+
+  it('v7: whatever words change, the new comment is on words the suggestion put in', () => {
+    const word = fc.constantFrom('warm', 'boil', 'a', 'stage', '\\emph{dial}', 'one', 'two,');
+    const words = fc.array(word, { minLength: 1, maxLength: 6 }).map((list) => list.join(' '));
+    const dir = copyBasicPaper();
+    const rel = 'sections/kettle.tex';
+    fc.assert(
+      fc.property(words, words, words, words, (lead, old, next, rest) => {
+        fc.pre(old !== next);
+        const text = `One before.\n\n${lead} ${old} ${rest}\n\nOne after.\n`;
+        fs.writeFileSync(path.join(dir, rel), text);
+        const from = 'One before.\n\n'.length + lead.length + 1;
+        const { revisions } = proposeRevisions(dir, agent, {
+          batchName: 'Words',
+          revisions: [
+            {
+              explanation: 'x',
+              sourceOps: [makeOp(text, rel, from, from + old.length, next, 'replace')],
+            },
+          ],
+        });
+        const { followUp } = acceptAndSettle(dir, person, [revisions[0]!.revisionId], {
+          instruct: 'More.',
+        });
+        const span = followUp!.anchor.current;
+        expect(span.from).toBeGreaterThanOrEqual(from);
+        expect(span.to).toBeLessThanOrEqual(from + next.length);
+        const on = textOf(dir, rel).slice(span.from, span.to);
+        expect(on).toBe(on.trim());
+        expect(next).toContain(on);
+        expect(on.length).toBeGreaterThan(0);
+      }),
+      { numRuns: 40 },
     );
   });
 });

@@ -299,6 +299,8 @@ export interface CreateCommentInput {
   roundId?: string;
   anchor: CreateCommentAnchorInput;
   supersedesCommentIds?: string[];
+  /** The accepted suggestions, and the comments they answered, that it takes further (KF D86). */
+  follows?: Comment['follows'];
   conflictsWithCommentIds?: string[];
   externalPdfProvenance?: ExternalPdfAnnotationProvenance;
   historyMode?: 'single' | 'per-user';
@@ -429,6 +431,7 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
         status: 'open',
         replies: [],
         linkedRevisionIds: [],
+        ...(input.follows ? { follows: input.follows } : {}),
         conflictsWithCommentIds: [...conflictsWith],
         ...(input.externalPdfProvenance
           ? { externalPdfProvenance: input.externalPdfProvenance }
@@ -1725,11 +1728,12 @@ function namesComment(body: string, id: string): boolean {
 }
 
 /**
- * Why agent comment `follow` is about comment `about` (anyone's): it sits inside its range, or
- * names its ID. A follow-up question, not a conflicting request. People's comments are never
- * related this way: two people over the same words may disagree.
+ * Why comment `follow` is about comment `about` (anyone's): it takes it further (KF D86), or, for
+ * an agent's, it sits inside its range or names its ID. A follow-up, not a conflicting request.
+ * People's comments are not related by their place: two people over the same words may disagree.
  */
 function relatedBecause(follow: Comment, about: Comment): string | undefined {
+  if (follow.follows?.commentIds.includes(about.commentId)) return `it follows ${about.commentId}`;
   if (follow.author.kind !== 'agent') return undefined;
   if (namesComment(follow.body, about.commentId)) return `it names ${about.commentId}`;
   const f = follow.anchor.current;
@@ -1783,7 +1787,7 @@ export function detectOverlappingComments(comments: Comment[]): BatchConflict[] 
           message: duplicate
             ? `Comments ${a.commentId} and ${b.commentId} on ${ac.relPath} have the same text over overlapping ranges: the same comment saved twice, one answer covers both`
             : why
-              ? `Comment ${follow.commentId} (agent) on ${ac.relPath} is about ${about.commentId}: ${why}. A follow-up, answered with it`
+              ? `Comment ${follow.commentId}${follow.author.kind === 'agent' ? ' (agent)' : ''} on ${ac.relPath} is about ${about.commentId}: ${why}. A follow-up, answered with it`
               : `Overlapping comments ${a.commentId} and ${b.commentId} on ${ac.relPath}`,
         });
       }

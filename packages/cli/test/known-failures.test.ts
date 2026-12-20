@@ -12,6 +12,7 @@ import { PDFDocument } from 'pdf-lib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type Anchor,
+  acceptAndSettle,
   amendPendingRevision,
   anchorPdfSelectionToSource,
   captureSourceSnapshot,
@@ -3983,6 +3984,36 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     );
     expect(refused.json.ok).toBe(false);
     expect(refused.json.error?.code).toBeTruthy();
+  });
+
+  it('KF-D86 v8: a comment that takes an accepted suggestion further tells the agent which, and what was asked before', () => {
+    const dir = project({ init: true });
+    const c1 = add(dir, 'shortened the slowest station', 'By how much?');
+    const r1 = suggest(
+      dir,
+      c1,
+      'shortened the slowest station',
+      'shortened the slowest station by a third',
+    );
+    const { followUp } = acceptAndSettle(dir, person, [r1], { instruct: 'Name the table too.' });
+    const { requestId } = requestAgent(dir, person, {
+      items: [{ commentId: followUp!.commentId }],
+    });
+    const [shown] = data<{ comments: Array<Record<string, unknown>> }>(
+      cli(dir, 'requests', 'show', requestId),
+    ).comments;
+    expect(shown).toMatchObject({
+      id: followUp!.commentId,
+      body: 'Name the table too.',
+      quote: 'by a third',
+      follows: { comments: [{ id: c1, body: 'By how much?' }], accepted: [r1] },
+    });
+    // One that follows nothing says nothing of it.
+    const own = requestAgent(dir, person, { items: [{ commentId: c1 }] }).requestId;
+    const [plain] = data<{ comments: Array<Record<string, unknown>> }>(
+      cli(dir, 'requests', 'show', own),
+    ).comments;
+    expect(plain).not.toHaveProperty('follows');
   });
 
   it('v3: an unknown request is refused, and a request is done once', () => {

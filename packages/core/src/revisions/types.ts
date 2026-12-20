@@ -54,6 +54,11 @@ export interface Comment {
   replies: CommentReply[];
   linkedRevisionIds: string[];
   supersededByCommentId?: string;
+  /**
+   * What it takes further (KF D86): the suggestions accepted as it was written, and the comments
+   * they answered.
+   */
+  follows?: { commentIds: string[]; revisionIds: string[] };
   conflictsWithCommentIds: string[];
   externalPdfProvenance?: ExternalPdfAnnotationProvenance;
   createdAt: string;

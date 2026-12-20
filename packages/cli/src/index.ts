@@ -1031,7 +1031,7 @@ export function createProgram(): Command {
   requestsCmd
     .command('show <id>')
     .description(
-      'One request as one batch: the note, and per comment where it is (file and line or page, quote; for a comment on a picture in the PDF, its image file, the line showing it and the place on it), its status, and its whole thread with the entries sent in this request marked `new`',
+      'One request as one batch: the note, and per comment where it is (file and line or page, quote; for a comment on a picture in the PDF, its image file, the line showing it and the place on it), its status, what it `follows` (the suggestions the person accepted as they wrote it, and what they had asked), and its whole thread with the entries sent in this request marked `new`',
     )
     .action((id: string) =>
       runAsyncAction(async () => {
@@ -1067,6 +1067,18 @@ export function createProgram(): Command {
               delete brief.replies;
               return {
                 ...brief,
+                // What was asked before, and the suggestions accepted for it (KF D86).
+                ...(comment.follows
+                  ? {
+                      follows: {
+                        comments: comment.follows.commentIds.flatMap((earlier) => {
+                          const asked = state.comments.get(earlier);
+                          return asked ? [{ id: earlier, body: asked.body }] : [];
+                        }),
+                        accepted: comment.follows.revisionIds,
+                      },
+                    }
+                  : {}),
                 ...(await pictureForCli(root, comment, state)),
                 thread: threadForCli(
                   threads.get(commentId) ?? [],
@@ -1220,7 +1232,7 @@ export function createProgram(): Command {
     .option('--needs-clarification', 'Mark comment as needs_clarification', false)
     .option(
       '--if-approved <text>',
-      'For an agent: what you will do when the person approves, in one sentence; their Approve button sends it back to you',
+      'For an agent: what you will do when the person approves, in one sentence; what they approve comes back to you with their next request',
     )
     .option('--actor-kind <kind>', 'Actor kind: human or agent', 'human')
     .option('--author <name>', 'Actor name', 'human')
