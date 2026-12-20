@@ -1911,19 +1911,131 @@ describe('KF-D113 "check everything that\u2019s getting quoted against real stuf
     expect(repliesTo(commentId)).toEqual(['Yes.']);
   });
 
+  // Since KF D114 an answer like this is first written again: marked is one that still names them.
   it('v3: in the chat, what it names that is not in the review is marked, the rest stays as it is', async () => {
     fs.appendFileSync(path.join(paper, 'sections/methods.tex'), '\nSample C302 was kept.\n');
     const { commentId } = sent('Shorter?');
-    pi.say(
-      fauxAssistantMessage(`${commentId} is answered by REV-051; C302 and SEND-004 are not.`),
-      fauxAssistantMessage(`Nothing made up about ${commentId}.`),
-    );
+    const twice = `${commentId} is answered by REV-051; C302 and SEND-004 are not.`;
+    pi.say(fauxAssistantMessage(twice), fauxAssistantMessage(twice));
     service.send('What did you do?');
     const said = (await settled()).filter((item) => item.kind === 'agent');
-    expect(said[0]).toMatchObject({ notInReview: ['REV-051', 'SEND-004'] });
+    expect(said).toMatchObject([{ text: twice, notInReview: ['REV-051', 'SEND-004'] }]);
+    pi.say(fauxAssistantMessage(`Nothing made up about ${commentId}.`));
     service.send('And now?');
     const [, again] = (await settled()).filter((item) => item.kind === 'agent');
     expect(again).not.toHaveProperty('notInReview');
+  });
+});
+
+describe('KF-D114 "wait for the answer to generate all and recheck, and if correct, show the message"', () => {
+  const answers = (items: AgentItem[]) =>
+    items.flatMap((item) => (item.kind === 'agent' ? [item.text] : []));
+  const told = () => toldItems.flatMap(({ item }) => (item.kind === 'agent' ? [item.text] : []));
+
+  it('original: an answer naming what is not there is never shown: the agent writes it again, and that is shown', async () => {
+    const { commentId } = sent('Shorter?');
+    const good = `I answered ${commentId}; nothing else changed.`;
+    pi.say(
+      fauxAssistantMessage(`I answered ${commentId} with REV-051 and REV-052.`),
+      fauxAssistantMessage(good),
+    );
+    service.send('What did you do?');
+    const items = await settled();
+    expect(answers(items)).toEqual([good]);
+    expect(told()).toEqual([good]);
+    expect(JSON.stringify(items)).not.toContain('REV-051');
+    expect(pi.requests).toHaveLength(2);
+    expect(pi.requests[1]).toContain('was not shown to them');
+    expect(pi.requests[1]).toContain('REV-051, REV-052');
+  });
+
+  it('v1: an answer is shown whole, once, when it is all there and checked', async () => {
+    const long = Array.from({ length: 60 }, (_, i) => `word${i}`).join(' ');
+    pi.say(fauxAssistantMessage(long));
+    service.send('Say a lot.');
+    expect(answers(await settled())).toEqual([long]);
+    expect(told()).toEqual([long]);
+  });
+
+  it('v2: words before a step are held too, and the one answer written again stands for them', async () => {
+    const { commentId } = sent('Shorter?');
+    pi.say(
+      fauxAssistantMessage(
+        [
+          fauxText('Reading REV-077 first.'),
+          fauxToolCall('read_comment', { comment_id: commentId }),
+        ],
+        { stopReason: 'toolUse' },
+      ),
+      fauxAssistantMessage('It is short enough.'),
+      fauxAssistantMessage(`I read ${commentId}: it is short enough.`),
+    );
+    service.send('Look at it.');
+    const items = await settled();
+    expect(answers(items)).toEqual([
+      'It is short enough.',
+      `I read ${commentId}: it is short enough.`,
+    ]);
+    expect(pi.requests[2]).toContain('REV-077');
+  });
+
+  it('v3: stopped before it was written again, what was held is shown, marked, and nothing is lost', async () => {
+    pi.say(
+      fauxAssistantMessage('REV-051 is ready.'),
+      () => new Promise((resolve) => setTimeout(() => resolve(fauxAssistantMessage('Late.')), 200)),
+    );
+    service.send('What is ready?');
+    while (pi.requests.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
+    await service.stop();
+    const said = (await settled()).filter((item) => item.kind === 'agent');
+    expect(said).toMatchObject([{ text: 'REV-051 is ready.', notInReview: ['REV-051'] }]);
+  });
+});
+
+describe('KF-D115 a paper whose history is kept per person, as the app makes new papers (ids like C-ana-001)', () => {
+  beforeEach(() => {
+    service.dispose();
+    paper = neverReviewed();
+    initProject(paper, { rootTex: 'main.tex', historyMode: 'per-user' });
+    service = newService();
+  });
+
+  it('original: the agent reads the request and answers the comment by their ids', async () => {
+    const { commentId, requestId } = sent('Shorter?');
+    expect([commentId, requestId]).toEqual(['C-ana-001', 'SEND-ana-001']);
+    pi.say(
+      ask('read_request', { request_id: requestId }),
+      ask('read_comment', { comment_id: commentId }),
+      ask('reply_to_comment', { comment_id: commentId, reply: `${commentId} is short enough.` }),
+      ask('finish_request', { request_id: requestId, summary: `Answered ${commentId}.` }),
+      fauxAssistantMessage(`I answered ${commentId}.`),
+    );
+    service.sendRequest({ id: requestId, items: 1 });
+    const items = await settled();
+    expect(items.filter((item) => item.kind === 'step' && item.state === 'failed')).toEqual([]);
+    expect(readCurrentState(paper).comments.get(commentId)!.replies).toHaveLength(1);
+    expect(readCurrentState(paper).agentRequests.get(requestId)!.answerNote).toBe(
+      `Answered ${commentId}.`,
+    );
+    expect(items.at(-1)).toEqual(expect.objectContaining({ text: `I answered ${commentId}.` }));
+    expect(items.at(-1)).not.toHaveProperty('notInReview');
+  });
+
+  it('v1: one it made up in that shape is refused all the same', async () => {
+    const { commentId, requestId } = sent('Shorter?');
+    pi.say(
+      ask('reply_to_comment', { comment_id: commentId, reply: 'REV-ana-077 does it.' }),
+      ask('reply_to_comment', { comment_id: commentId, reply: 'It is short enough.' }),
+      fauxAssistantMessage('Done.'),
+    );
+    service.sendRequest({ id: requestId, items: 1 });
+    await settled();
+    expect(pi.requests[1]).toContain('no suggestions in the review: REV-ana-077');
+    expect(
+      readCurrentState(paper)
+        .comments.get(commentId)!
+        .replies.map((r) => r.body),
+    ).toEqual(['It is short enough.']);
   });
 });
 

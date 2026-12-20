@@ -370,3 +370,22 @@ export function listed(names: readonly string[]): string {
     ? (names[0] ?? '')
     : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 }
+
+/**
+ * The review's ids as the agent and the chat read them (core's `nextId`): `C004`, `REV-012`,
+ * `SEND-003`, `BATCH-002`, and in a paper whose history is kept per person, with that person's
+ * short name in them: `C-ana-004`, `REV-ana-012` (KF D115).
+ */
+export const REVIEW_IDS = {
+  comment: /C(?:\d{3,}|-[a-z0-9]{1,12}-\d{3,})/,
+  suggestion: /REV-(?:[a-z0-9]{1,12}-)?\d{3,}/,
+  request: /SEND-(?:[a-z0-9]{1,12}-)?\d{3,}/,
+  batch: /BATCH-(?:[a-z0-9]{1,12}-)?\d{3,}/,
+} as const;
+
+/** The whole of a value is one id of this shape. */
+export const wholeId = (shape: RegExp): RegExp => new RegExp(`^(?:${shape.source})$`);
+
+/** Ids of these shapes among words, each a word of its own. */
+export const idsAmong = (...shapes: RegExp[]): RegExp =>
+  new RegExp(`(?<![\\w-])(?:${shapes.map((shape) => shape.source).join('|')})(?![\\w-])`, 'g');

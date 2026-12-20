@@ -193,13 +193,18 @@ export class Chat {
     const steps = new Map<string, AgentItem & { kind: 'step' }>();
     let saying: (AgentItem & { kind: 'agent' }) | undefined;
     const now = () => new Date().toISOString();
+    /** What it wrote that names what is not there: not shown, and written again once (KF D114). */
+    const held: (AgentItem & { kind: 'agent' })[] = [];
+    let lastTry = false;
+    // Its words are shown once they are all there and checked.
     const endSaying = () => {
-      if (saying) {
-        const text = saying.text.trim();
-        const notInReview = this.deps.notInReview(text);
-        this.put({ ...saying, text, ...(notInReview.length > 0 ? { notInReview } : {}) });
-      }
+      if (!saying) return;
+      const said = { ...saying, text: saying.text.trim() };
       saying = undefined;
+      const notInReview = this.deps.notInReview(said.text);
+      if (notInReview.length === 0) this.put(said);
+      else if (lastTry) this.put({ ...said, notInReview });
+      else held.push({ ...said, notInReview });
     };
     const onEvent = (event: EngineEvent) => {
       switch (event.type) {
@@ -207,7 +212,6 @@ export class Chat {
           if (!saying && !event.delta.trim()) return;
           saying ??= { id: randomUUID(), at: now(), kind: 'agent', text: '' };
           saying = { ...saying, text: saying.text + event.delta };
-          this.putPartial(saying);
           return;
         case 'textEnd':
           endSaying();
@@ -252,11 +256,18 @@ export class Chat {
     try {
       const session = await this.session(round);
       outcome = run.stopped ? { outcome: 'stopped' as const } : await session.run(prompt, onEvent);
+      if (outcome.outcome === 'done' && held.length > 0 && !run.stopped) {
+        lastTry = true;
+        outcome = await session.run(writeAgain(held), onEvent);
+        if (outcome.outcome === 'done') held.length = 0;
+      }
       if (session.ref) this.conversation.setRef(session.ref);
     } catch (error) {
       outcome = { outcome: 'failed' as const, problem: errorMessage(error) };
     }
     endSaying();
+    // Not written again (stopped, or it failed): shown as it was, marked, so that nothing is lost.
+    for (const said of held) this.put(said);
     for (const step of steps.values()) this.put({ ...step, state: 'failed', detail: 'Stopped.' });
     this.outcome = outcome.outcome === 'stopped' ? undefined : 'finished';
     if (outcome.outcome === 'stopped') {
@@ -401,7 +412,7 @@ export class Chat {
     this.deps.said(this, item);
   }
 
-  /** Words as they come: shown soon, kept once they are all there. */
+  /** What a command prints as it comes: shown soon, kept once it is done. */
   private putPartial(item: AgentItem): void {
     this.conversation.put(item, false);
     this.untold = item;
@@ -415,6 +426,12 @@ export class Chat {
     this.untold = undefined;
     if (item) this.deps.said(this, item);
   }
+}
+
+/** What the agent is told when what it wrote names what is not there (KF D114). */
+function writeAgain(held: readonly (AgentItem & { kind: 'agent' })[]): string {
+  const names = [...new Set(held.flatMap((said) => said.notInReview ?? []))];
+  return `What you just wrote for the person was not shown to them: it names what is not in the review (${names.join(', ')}). Write it again for them, in one answer: name only what a tool gave you or what is in the review, and say of anything else what it is in words.`;
 }
 
 function doing(

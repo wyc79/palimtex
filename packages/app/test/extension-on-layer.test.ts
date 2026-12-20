@@ -262,14 +262,15 @@ describe('the extension on the app layer', () => {
           [fauxToolCall('suggest_edits', { summary: 'Plainer', edits: [edit] })],
           { stopReason: 'toolUse' },
         ),
-        fauxAssistantMessage('I suggested REV-001.'),
+        // Its ids carry a name in this paper (REV-palimtexagen-001): one it made up is held (KF D114).
+        fauxAssistantMessage('I suggested a plainer word.'),
       );
       const terminals = notes.filter((n) => n.method === WorkbenchMethods.terminalCreate).length;
 
       expect(await launchAgentForRequest(folder, request.requestId, 1)).toBe('app');
       await expect
         .poll(async () => (await call<AgentStateDto>('state')).items.at(-1), { timeout: 20_000 })
-        .toMatchObject({ kind: 'agent', text: 'I suggested REV-001.' });
+        .toMatchObject({ kind: 'agent', text: 'I suggested a plainer word.' });
       expect(notes).toContainEqual({
         method: WorkbenchMethods.executeCommand,
         params: { id: 'palimtex.app.showAgent', args: [true] },

@@ -27,6 +27,7 @@ import {
   askingSince,
   atWork,
   chatBlocks,
+  typedUpTo,
   diffLines,
   endedSince,
   helperName,
@@ -627,6 +628,25 @@ describe('KF-D60 "They all need to have some sort of conversation persistent… 
       auxbarWidth: 320,
     });
     expect(startState({ auxbarWidth: 500 }).auxbarWidth).toBe(500);
+  });
+});
+
+describe('KF-D114 "we can even fake the text generation one by one … just an animation effect"', () => {
+  const text = Array.from({ length: 10 }, (_, i) => `word${i}`).join(' ');
+  it('original: an answer is typed out a word at a time, and is all there within a second', () => {
+    expect(typedUpTo(text, 0)).toBe(0);
+    const early = text.slice(0, typedUpTo(text, 60));
+    expect(early.length).toBeGreaterThan(0);
+    expect(early.length).toBeLessThan(text.length);
+    expect(early).toMatch(/^(word\d )+$/);
+    expect(typedUpTo(text, 1000)).toBe(text.length);
+  });
+
+  it('v1: a long answer goes faster, and is all there within the same second', () => {
+    const long = Array.from({ length: 2000 }, (_, i) => `w${i}`).join(' ');
+    expect(typedUpTo(long, 500)).toBeLessThan(long.length);
+    expect(typedUpTo(long, 1000)).toBe(long.length);
+    expect(typedUpTo('', 0)).toBe(0);
   });
 });
 

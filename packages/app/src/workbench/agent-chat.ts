@@ -34,6 +34,22 @@ export function chatBlocks(items: readonly AgentItem[]): ChatBlock[] {
   return blocks;
 }
 
+/** An answer is typed out a word at a time this fast (ms a word), or faster to end within `TYPED_MS`. */
+const MS_A_WORD = 30;
+const TYPED_MS = 1000;
+
+/**
+ * How much of an answer is shown `ms` after it came (KF D114): whole words, as if typed. The
+ * answer is all there and checked already: this is only how it appears.
+ */
+export function typedUpTo(text: string, ms: number): number {
+  const words = [...text.matchAll(/\S+\s*/g)];
+  const pace = Math.min(MS_A_WORD, TYPED_MS / Math.max(1, words.length));
+  const shown = Math.floor(ms / pace);
+  if (shown >= words.length) return text.length;
+  return words[shown]!.index;
+}
+
 /** The one line for things looked at: the one under way, else the first and how many more. */
 export function lookedLine(steps: readonly AgentStep[]): string {
   const running = steps.find((step) => step.state === 'running');

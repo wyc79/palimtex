@@ -13,14 +13,14 @@ import {
   toPosix,
 } from '@palimtex/core';
 import { readFileSync } from 'node:fs';
-import { listed } from '../shared/agent.js';
+import { idsAmong, listed, REVIEW_IDS } from '../shared/agent.js';
 import { ModelSlip } from './tool-parts.js';
 
 const IDS: { shape: RegExp; none: string }[] = [
-  { shape: /(?<![\w-])REV-\d+(?![\w-])/g, none: 'no suggestions in the review' },
-  { shape: /(?<![\w-])C\d{3,}(?![\w-])/g, none: 'no comments in the review' },
-  { shape: /(?<![\w-])SEND-\d+(?![\w-])/g, none: 'no sends' },
-  { shape: /(?<![\w-])BATCH-\d+(?![\w-])/g, none: 'no batches' },
+  { shape: idsAmong(REVIEW_IDS.suggestion), none: 'no suggestions in the review' },
+  { shape: idsAmong(REVIEW_IDS.comment), none: 'no comments in the review' },
+  { shape: idsAmong(REVIEW_IDS.request), none: 'no sends' },
+  { shape: idsAmong(REVIEW_IDS.batch), none: 'no batches' },
 ];
 
 /** A file's name as written in a sentence: a folder or two, a name and a known ending. */

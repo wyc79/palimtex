@@ -31,6 +31,7 @@ import {
   modelName,
   modelsLabel,
   sessionState,
+  typedUpTo,
   workingLine,
   type ChatBlock,
 } from './agent-chat.js';
@@ -111,6 +112,9 @@ export class AgentView implements SidePage {
   private drawn = new Map<string, { signature: string; element: HTMLElement }>();
   private drawing: number | undefined;
   private following = true;
+  /** Answers that just came, typed out from when they came (KF D114). */
+  private readonly typing = new Map<string, number>();
+  private typingFrame: number | undefined;
 
   constructor(private readonly deps: AgentViewDeps) {
     this.input = h('textarea', {
@@ -259,6 +263,8 @@ export class AgentView implements SidePage {
     const at = items.findIndex((candidate) => candidate.id === item.id);
     if (at < 0) items.push(item);
     else items[at] = item;
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (at < 0 && item.kind === 'agent' && !still) this.typing.set(item.id, performance.now());
     this.draw();
   }
 
@@ -559,7 +565,7 @@ export class AgentView implements SidePage {
       this.thread.replaceChildren(this.empty());
       return;
     }
-    const blocks = chatBlocks(state.items);
+    const blocks = chatBlocks(this.typedOut(state.items));
     const drawn = new Map<string, { signature: string; element: HTMLElement }>();
     const asks = new Map<string, AskCard>();
     const elements = blocks.map((block, index) => {
@@ -600,6 +606,29 @@ export class AgentView implements SidePage {
     }
     while (this.thread.children.length > wanted.length) this.thread.lastElementChild!.remove();
     this.keepAtEnd();
+  }
+
+  /** The items as they are shown now: an answer that just came, as far as it is typed out. */
+  private typedOut(items: readonly AgentItem[]): readonly AgentItem[] {
+    if (this.typing.size === 0) return items;
+    const now = performance.now();
+    const shown = items.map((item): AgentItem => {
+      const since = this.typing.get(item.id);
+      if (since === undefined || item.kind !== 'agent') return item;
+      const upTo = typedUpTo(item.text, now - since);
+      if (upTo < item.text.length) {
+        return { id: item.id, at: item.at, kind: 'agent', text: item.text.slice(0, upTo) };
+      }
+      this.typing.delete(item.id);
+      return item;
+    });
+    if (this.typing.size > 0) {
+      this.typingFrame ??= requestAnimationFrame(() => {
+        this.typingFrame = undefined;
+        this.draw();
+      });
+    }
+    return shown;
   }
 
   private keepAtEnd(): void {

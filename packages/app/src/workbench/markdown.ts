@@ -4,6 +4,7 @@
  * their place in the paper. Nothing in the text becomes HTML, and images are not loaded.
  * LaTeX in it stays as written.
  */
+import { REVIEW_IDS } from '../shared/agent.js';
 import { h } from './dom.js';
 
 export type Inline =
@@ -164,7 +165,7 @@ const INLINE = new RegExp(
     /\*\*(?<strong>(?=\S).+?(?<=\S))\*\*/.source,
     /(?<![\w*\\])\*(?<em>(?=[^\s*]).*?(?<=[^\s*]))\*(?![\w*])/.source,
     /(?<![\w\\])_(?<under>(?=[^\s_]).*?(?<=[^\s_]))_(?!\w)/.source,
-    /(?<![\w-])(?<item>C\d{3,}|REV-\d{3,})(?![\w-])/.source,
+    `(?<![\\w-])(?<item>${REVIEW_IDS.comment.source}|${REVIEW_IDS.suggestion.source})(?![\\w-])`,
   ].join('|'),
   'gs',
 );

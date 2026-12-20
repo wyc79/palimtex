@@ -23,6 +23,7 @@ import {
   toPosix,
   unansweredComments,
 } from '@palimtex/core';
+import { REVIEW_IDS, wholeId } from '../shared/agent.js';
 import { fileKind, textFilesInOrder } from '../shared/project-files.js';
 import type { PaperDto, ProjectFilesDto } from '../shared/protocol.js';
 import type { AgentTool, ToolPicture, ToolResult } from './engine.js';
@@ -233,7 +234,9 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       ),
       doing: (args) => `Looking at ${baseName(args.file)}`,
       async run(args) {
-        const suggestion = args.suggestion ? idOf(args, 'suggestion', /^REV-\d+$/) : undefined;
+        const suggestion = args.suggestion
+          ? idOf(args, 'suggestion', wholeId(REVIEW_IDS.suggestion))
+          : undefined;
         const { relPath, absFile } = suggestion
           ? suggestedPicture(root, requiredText(args, 'file'), suggestion)
           : existingFile(root, requiredText(args, 'file'));
@@ -290,7 +293,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       parameters: object({ request_id: text('SEND-…') }, ['request_id']),
       doing: (args) => `Reading ${short(args.request_id)}`,
       async run(args, signal) {
-        const id = idOf(args, 'request_id', /^SEND-\d+$/);
+        const id = idOf(args, 'request_id', wholeId(REVIEW_IDS.request));
         return answer(await palimtex(['requests', 'show', id], signal), `Read ${id}`);
       },
     },
@@ -302,7 +305,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       parameters: object({ comment_id: text('C…') }, ['comment_id']),
       doing: (args) => `Reading ${short(args.comment_id)}`,
       async run(args, signal) {
-        const id = idOf(args, 'comment_id', /^C\d+$/);
+        const id = idOf(args, 'comment_id', wholeId(REVIEW_IDS.comment));
         const [thread, context] = await Promise.all([
           palimtex(['comments', 'thread', id], signal),
           palimtex(['context', `--comment=${id}`], signal),
@@ -335,7 +338,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       ),
       doing: (args) => `Replying to ${short(args.comment_id)}`,
       async run(args, signal) {
-        const id = idOf(args, 'comment_id', /^C\d+$/);
+        const id = idOf(args, 'comment_id', wholeId(REVIEW_IDS.comment));
         const reply = requiredText(args, 'reply');
         const result = await record(
           [
@@ -467,7 +470,9 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       }),
       doing: (args) => (args.compile ? 'Compiling the paper to check it' : 'Checking the paper'),
       async run(args, signal) {
-        const batch = args.batch_id ? [`--batch=${idOf(args, 'batch_id', /^BATCH-\d+$/)}`] : [];
+        const batch = args.batch_id
+          ? [`--batch=${idOf(args, 'batch_id', wholeId(REVIEW_IDS.batch))}`]
+          : [];
         const compile = args.compile === true;
         return answer(
           await palimtex(
@@ -507,7 +512,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       ),
       doing: (args) => `Finishing ${short(args.request_id)}`,
       async run(args, signal) {
-        const id = idOf(args, 'request_id', /^SEND-\d+$/);
+        const id = idOf(args, 'request_id', wholeId(REVIEW_IDS.request));
         const summary = requiredText(args, 'summary');
         const { state, threads } = readCommentThreads(root);
         const unanswered = unansweredComments(state, threads, id);

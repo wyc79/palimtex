@@ -43,6 +43,12 @@ describe('an agent’s words', () => {
     expect(inline('**REV-051**', new Set(['REV-051']))).toBe('*REV-051*');
   });
 
+  it('KF-D115 v2: names comments and suggestions of a paper kept per person as things to open', () => {
+    expect(inline('C-ana-004 has REV-ana-012; C-ana and REV-ana-12x do not.')).toBe(
+      '[C-ana-004] has [REV-ana-012]; C-ana and REV-ana-12x do not.',
+    );
+  });
+
   it('leaves LaTeX as it is written', () => {
     for (const text of [
       '\\citep{smith_2020} and \\label{fig_a_b}',
