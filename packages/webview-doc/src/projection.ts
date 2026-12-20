@@ -22,6 +22,11 @@ export interface ProjectedBlockEntry {
   initialJson: string;
   initialSerialized: string;
   offsetMap: number[];
+  /**
+   * Whether `initialSerialized` is the source itself. Nested or neighbouring formatting the
+   * editor holds in its own order is not: an edit there is checked before it is sent (KF-D77).
+   */
+  exact: boolean;
 }
 
 export interface ProjectionResult {
@@ -106,6 +111,8 @@ export function inlineTokensToPMNodes(
   origBase: number,
   activeMarks: readonly Mark[],
   offsetMap: number[],
+  /** The offsets of the words alone, without the formatting commands around them. */
+  wordMap: number[] = [],
 ): { nodes: PMNode[]; hasComment: boolean } {
   const tokens: InlineToken[] = tokenizeInline(text, 0);
   const nodes: PMNode[] = [];
@@ -120,7 +127,9 @@ export function inlineTokensToPMNodes(
       // A LaTeX tie (~) becomes an atom that renders as a non-breaking space and
       // serializes back to `~`, so the source stays lossless.
       const pushText = (segment: string, segFrom: number) => {
+        const at = offsetMap.length;
         const normalized = normalizePlainTextWithMap(segment, origBase + segFrom, offsetMap);
+        wordMap.push(...offsetMap.slice(at));
         if (normalized.length > 0) {
           nodes.push(palimtexSchema.text(normalized, activeMarks));
         }
@@ -130,6 +139,7 @@ export function inlineTokensToPMNodes(
         if (tok.raw[i] !== '~') continue;
         if (i > start) pushText(tok.raw.slice(start, i), tok.from + start);
         appendVerbatimWithMap('~', origBase + tok.from + i, offsetMap);
+        wordMap.push(origBase + tok.from + i);
         nodes.push(palimtexSchema.nodes.escape_char.create({ raw: '~' }, undefined, activeMarks));
         start = i + 1;
       }
@@ -142,6 +152,7 @@ export function inlineTokensToPMNodes(
       const innerTo = tok.meta?.innerTo;
       if (innerFrom === undefined || innerTo === undefined) {
         appendVerbatimWithMap(tok.raw, origBase + tok.from, offsetMap);
+        appendVerbatimWithMap(tok.raw, origBase + tok.from, wordMap);
         nodes.push(
           palimtexSchema.nodes.protected_macro.create(
             { raw: tok.raw, command: cmd },
@@ -167,7 +178,13 @@ export function inlineTokensToPMNodes(
         offsetMap.push(origBase + tok.from + k);
       }
       const innerText = text.slice(innerFrom, innerTo);
-      const innerRes = inlineTokensToPMNodes(innerText, origBase + innerFrom, nextMarks, offsetMap);
+      const innerRes = inlineTokensToPMNodes(
+        innerText,
+        origBase + innerFrom,
+        nextMarks,
+        offsetMap,
+        wordMap,
+      );
       if (innerRes.hasComment) hasComment = true;
       for (let k = 0; k < closeLen; k++) {
         offsetMap.push(origBase + innerTo + k);
@@ -177,6 +194,7 @@ export function inlineTokensToPMNodes(
     }
 
     appendVerbatimWithMap(tok.raw, origBase + tok.from, offsetMap);
+    appendVerbatimWithMap(tok.raw, origBase + tok.from, wordMap);
 
     if (tok.kind === 'math') {
       nodes.push(palimtexSchema.nodes.inline_math.create({ raw: tok.raw }, undefined, activeMarks));
@@ -220,10 +238,55 @@ export function inlineTokensToPMNodes(
   return { nodes, hasComment };
 }
 
-function projectHeading(
-  block: Block,
-  blockId: string,
-): { node: PMNode; offsetMap: number[] } | null {
+interface ProjectedWords {
+  nodes: PMNode[];
+  /** The source offset of every character of the words as the editor writes them back. */
+  offsetMap: number[];
+  exact: boolean;
+}
+
+/** The words of a paragraph, heading, caption or list item; null when they hold a comment. */
+function projectWords(text: string, origBase: number): ProjectedWords | null {
+  const offsetMap: number[] = [];
+  const wordMap: number[] = [];
+  const { nodes, hasComment } = inlineTokensToPMNodes(text, origBase, [], offsetMap, wordMap);
+  if (hasComment) return null;
+  const written = palimtexSchema.nodes.paragraph.create(null, nodes);
+  if (serializeInlineNodes(written) === text.replace(/\r\n|\n|\r/g, ' ')) {
+    return { nodes, offsetMap, exact: true };
+  }
+  // Formatting commands written in another order than the source's stand where the words before
+  // them end; a command that opens stands after the braces that close there.
+  const aligned: number[] = [];
+  let word = 0;
+  let end = origBase;
+  let closed = 0;
+  serializeInlineNodes(written, (chunk, kind) => {
+    if (kind === 'word') {
+      for (let i = 0; i < chunk.length; i++) aligned.push(wordMap[word + i]!);
+      word += chunk.length;
+      const last = wordMap[word - 1]!;
+      end = last + (text.startsWith('\r\n', last - origBase) ? 2 : 1);
+      closed = 0;
+      return;
+    }
+    if (kind === 'close') closed += 1;
+    let at = end;
+    if (kind === 'open') {
+      for (let i = 0; i < closed && text[at - origBase] === '}'; i++) at += 1;
+    }
+    for (let i = 0; i < chunk.length; i++) aligned.push(at);
+  });
+  return { nodes, offsetMap: aligned, exact: false };
+}
+
+interface ProjectedBlock {
+  node: PMNode;
+  offsetMap: number[];
+  exact: boolean;
+}
+
+function projectHeading(block: Block, blockId: string): ProjectedBlock | null {
   if (block.meta.malformed) return null;
   const { content } = trimTrailingEol(block.raw);
   const m = content.match(
@@ -238,11 +301,13 @@ function projectHeading(
   if (!/^(?:\s*\\label\s*\{[^{}%]*\})?$/.test(tail)) return null;
 
   const inner = content.slice(openBraceIdx + 1, closeBraceIdx);
+  // Written back without the spaces a heading may have before its command or its brace.
   const offsetMap: number[] = [];
-  const prefix = content.slice(0, openBraceIdx + 1);
-  appendVerbatimWithMap(prefix, block.from, offsetMap);
-  const inline = inlineTokensToPMNodes(inner, block.from + openBraceIdx + 1, [], offsetMap);
-  if (inline.hasComment) return null;
+  const spaces = openBraceIdx + 1 - `\\${m[1]}${m[2] ?? ''}{`.length;
+  appendVerbatimWithMap(content.slice(spaces, openBraceIdx + 1), block.from + spaces, offsetMap);
+  const words = projectWords(inner, block.from + openBraceIdx + 1);
+  if (!words) return null;
+  offsetMap.push(...words.offsetMap);
   appendVerbatimWithMap(content.slice(closeBraceIdx), block.from + closeBraceIdx, offsetMap);
 
   const node = palimtexSchema.nodes.heading.create(
@@ -255,57 +320,121 @@ function projectHeading(
       sourceFrom: block.from,
       sourceTo: block.from + content.length,
     },
-    inline.nodes,
+    words.nodes,
   );
-  return { node, offsetMap };
+  return { node, offsetMap, exact: words.exact && spaces === 0 };
 }
 
-function projectList(block: Block, blockId: string): PMNode | null {
+/** Spacing and size commands that may stand between `\begin{itemize}` and the first item. */
+const LIST_SETUP_RE =
+  /^\s*(?:\\(?:setlength|addtolength)\s*(?:\{\s*\\[A-Za-z]+\s*\}|\\[A-Za-z]+)\s*\{[^{}]*\}|\\(?:itemsep|parskip|parsep|topsep)\s*=?\s*-?[\d.]+\s*[a-z]{2}|\\(?:small|footnotesize|raggedright)(?![A-Za-z]))/;
+
+/** Where each `\item` of a list body starts, or null when one sits inside a group. */
+function itemOffsets(body: string): number[] | null {
+  const starts: number[] = [];
+  let depth = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!;
+    if (ch === '{') depth += 1;
+    else if (ch === '}') depth -= 1;
+    else if (ch === '\\') {
+      if (/^\\item(?![A-Za-z])/.test(body.slice(i, i + 6))) {
+        if (depth !== 0) return null;
+        starts.push(i);
+      }
+      i += 1;
+    }
+  }
+  return starts;
+}
+
+/**
+ * A list as its items, each with the source before its words (`lead`: the line break, the
+ * indentation, `\item` and its label), so that writing the node back gives the same source
+ * and every character typed lands where it was typed (KF-D77).
+ */
+function projectList(block: Block, blockId: string): ProjectedBlock | null {
   if (block.meta.malformed) return null;
   const envName = block.meta.envName;
-  if (envName !== 'itemize' && envName !== 'enumerate') return null;
+  if (envName !== 'itemize' && envName !== 'enumerate' && envName !== 'description') return null;
 
   const { content } = trimTrailingEol(block.raw);
-  const beginRe = new RegExp(`^\\s*\\\\begin\\{${envName}\\}\\s*`);
-  const endRe = new RegExp(`\\s*\\\\end\\{${envName}\\}\\s*$`);
-  const beginMatch = content.match(beginRe);
-  const endMatch = content.match(endRe);
+  const beginMatch = content.match(new RegExp(`^\\s*\\\\begin\\s*\\{${envName}\\}`));
+  const endMatch = content.match(new RegExp(`\\s*\\\\end\\s*\\{${envName}\\}\\s*$`));
   if (!beginMatch || !endMatch) return null;
 
-  const inner = content.slice(beginMatch[0].length, content.length - endMatch[0].length);
-  if (/\\begin\{/.test(inner)) return null;
-
-  const itemMatches = [...inner.matchAll(/(^|\n)\s*\\item(?:\[[^\]]*\])?\s+/g)];
-  if (itemMatches.length === 0) return null;
-
-  const leadingText = inner.slice(0, itemMatches[0]!.index).trim();
-  if (leadingText.length > 0) return null;
-
-  const listItems: PMNode[] = [];
-  for (let i = 0; i < itemMatches.length; i++) {
-    const start = itemMatches[i]!.index! + itemMatches[i]![0].length;
-    const end = i + 1 < itemMatches.length ? itemMatches[i + 1]!.index! : inner.length;
-    const itemText = inner.slice(start, end).trim();
-    const map: number[] = [];
-    const inline = inlineTokensToPMNodes(itemText, block.from, [], map);
-    if (inline.hasComment) return null;
-    const para = palimtexSchema.nodes.paragraph.create(
-      { blockId: `${blockId}-li-${i}` },
-      inline.nodes,
-    );
-    listItems.push(palimtexSchema.nodes.list_item.create(null, [para]));
+  let openEnd = beginMatch[0].length;
+  const optionsAt = /^\s*\[/.exec(content.slice(openEnd));
+  if (optionsAt) {
+    const close = findBalanced(content, openEnd + optionsAt[0].length - 1, '[', ']');
+    if (close === -1) return null;
+    openEnd = close + 1;
+  }
+  for (;;) {
+    const setup = LIST_SETUP_RE.exec(content.slice(openEnd));
+    if (!setup) break;
+    openEnd += setup[0].length;
   }
 
+  const bodyEnd = content.length - endMatch[0].length;
+  if (bodyEnd < openEnd) return null;
+  const body = content.slice(openEnd, bodyEnd);
+  if (/\\begin\s*\{/.test(body)) return null;
+  const starts = itemOffsets(body);
+  if (!starts || starts.length === 0 || body.slice(0, starts[0]).trim().length > 0) return null;
+
+  const offsetMap: number[] = [];
+  appendVerbatimWithMap(content.slice(0, openEnd), block.from, offsetMap);
+  const listItems: PMNode[] = [];
+  let exact = true;
+  let leadFrom = 0;
+  for (let i = 0; i < starts.length; i++) {
+    const itemEnd = starts[i + 1] ?? body.length;
+    let textFrom = starts[i]! + '\\item'.length;
+    let label: string | null = null;
+    const labelAt = /^\s*\[/.exec(body.slice(textFrom, itemEnd));
+    if (labelAt) {
+      const open = textFrom + labelAt[0].length - 1;
+      const close = findBalanced(body, open, '[', ']');
+      if (close === -1 || close >= itemEnd) return null;
+      label = body.slice(open + 1, close);
+      textFrom = close + 1;
+    }
+    const rest = body.slice(textFrom, itemEnd);
+    const text = rest.trim();
+    // An empty item keeps the space after it for the item that follows.
+    if (text.length > 0) textFrom += rest.length - rest.trimStart().length;
+
+    const lead = body.slice(leadFrom, textFrom);
+    appendVerbatimWithMap(lead, block.from + openEnd + leadFrom, offsetMap);
+    const words = projectWords(text, block.from + openEnd + textFrom);
+    if (!words) return null;
+    offsetMap.push(...words.offsetMap);
+    exact = exact && words.exact;
+    leadFrom = textFrom + text.length;
+    listItems.push(
+      palimtexSchema.nodes.list_item.create({ lead, label }, [
+        palimtexSchema.nodes.paragraph.create({ blockId: `${blockId}-li-${i}` }, words.nodes),
+      ]),
+    );
+  }
+  const closeFrom = openEnd + leadFrom;
+  appendVerbatimWithMap(content.slice(closeFrom), block.from + closeFrom, offsetMap);
+
   const listType =
-    envName === 'itemize' ? palimtexSchema.nodes.bullet_list : palimtexSchema.nodes.ordered_list;
-  return listType.create(
+    envName === 'enumerate' ? palimtexSchema.nodes.ordered_list : palimtexSchema.nodes.bullet_list;
+  const node = listType.create(
     {
       blockId,
+      env: envName,
+      open: content.slice(0, openEnd),
+      close: content.slice(closeFrom),
       sourceFrom: block.from,
       sourceTo: block.from + content.length,
     },
     listItems,
   );
+  return { node, offsetMap, exact };
 }
 
 function projectFigure(block: Block, blockId: string): PMNode | null {
@@ -367,14 +496,22 @@ function makeRawNode(block: Block, blockId: string): PMNode {
   });
 }
 
-function serializeInlineNodes(node: PMNode): string {
+/** The LaTeX of a run of words; `each` hears every piece: a word's, or a command's. */
+function serializeInlineNodes(
+  node: PMNode,
+  each?: (chunk: string, kind: 'word' | 'open' | 'close') => void,
+): string {
   let out = '';
   let openFormatMarks: Mark[] = [];
+  const write = (chunk: string, kind: 'word' | 'open' | 'close') => {
+    out += chunk;
+    each?.(chunk, kind);
+  };
 
   const closeMarksTo = (targetCount: number) => {
     while (openFormatMarks.length > targetCount) {
       openFormatMarks.pop();
-      out += '}';
+      write('}', 'close');
     }
   };
 
@@ -401,25 +538,103 @@ function serializeInlineNodes(node: PMNode): string {
       const m = childFmt[openFormatMarks.length]!;
       openFormatMarks.push(m);
       if (m.type.name === 'bold') {
-        out += '\\textbf{';
+        write('\\textbf{', 'open');
       } else if (m.type.name === 'underline') {
-        out += '\\underline{';
+        write('\\underline{', 'open');
       } else {
         const cmd = m.attrs.cmd === 'textit' ? 'textit' : 'emph';
-        out += `\\${cmd}{`;
+        write(`\\${cmd}{`, 'open');
       }
     }
 
-    if (child.isText) {
-      out += child.text ?? '';
-    } else {
-      out += String(child.attrs.raw ?? '');
-    }
+    write(child.isText ? (child.text ?? '') : String(child.attrs.raw ?? ''), 'word');
   });
 
   closeMarksTo(0);
   openFormatMarks = [];
   return out;
+}
+
+function listEnv(list: PMNode): string {
+  const fallback = list.type.name === 'ordered_list' ? 'enumerate' : 'itemize';
+  return String(list.attrs.env || fallback);
+}
+
+function listOpen(list: PMNode): string {
+  return String(list.attrs.open ?? `\\begin{${listEnv(list)}}`);
+}
+
+function itemWords(item: PMNode): string {
+  const parts: string[] = [];
+  item.forEach((p) => parts.push(serializeInlineNodes(p)));
+  return parts.join(' ');
+}
+
+/**
+ * What keeps words typed at the start of an item apart from the `\item` before them, which
+ * would swallow a letter as part of its name or a bracket as its label.
+ */
+export function afterItemCommand(before: string, words: string): string {
+  if (words.startsWith('[') && /\\item\s*$/.test(before)) return '{}';
+  return /^[A-Za-z]/.test(words) && before.endsWith('\\item') ? ' ' : '';
+}
+
+function itemLead(item: PMNode, words: string): string {
+  const lead = String(item.attrs.lead);
+  return lead + afterItemCommand(lead, words);
+}
+
+/** One run of words in a block: the block's own, or one per paragraph of a list's items. */
+export interface InlineRun {
+  node: PMNode;
+  /** Where its words start, counted from the block's position in the document. */
+  at: number;
+  /** Where its words start and end in the block's serialized source. */
+  serFrom: number;
+  serTo: number;
+}
+
+/**
+ * The runs of words of a block, with their places in the source it came from: text a pending
+ * suggestion adds is not counted. Empty for blocks without words of their own.
+ */
+export function inlineRuns(block: PMNode): InlineRun[] {
+  switch (block.type.name) {
+    case 'paragraph':
+    case 'caption_block':
+    case 'heading': {
+      const serFrom = block.type.name === 'heading' ? headingPrefixLen(block) : 0;
+      return [{ node: block, at: 1, serFrom, serTo: serFrom + originalWords(block).length }];
+    }
+    case 'bullet_list':
+    case 'ordered_list': {
+      const runs: InlineRun[] = [];
+      let ser = listOpen(block).length;
+      block.forEach((item, itemAt) => {
+        ser += String(item.attrs.lead).length;
+        item.forEach((node, at, index) => {
+          if (index > 0) ser += 1;
+          const serTo = ser + originalWords(node).length;
+          runs.push({ node, at: 1 + itemAt + 1 + at + 1, serFrom: ser, serTo });
+          ser = serTo;
+        });
+      });
+      return runs;
+    }
+    default:
+      return [];
+  }
+}
+
+/** A run's source without the text pending suggestions add. */
+function originalWords(node: PMNode): string {
+  const kept: PMNode[] = [];
+  let added = false;
+  node.forEach((child) => {
+    if (child.marks.some((m) => m.type.name === 'pending_insert')) added = true;
+    else kept.push(child);
+  });
+  return serializeInlineNodes(added ? node.type.create(node.attrs, kept) : node);
 }
 
 /**
@@ -437,14 +652,12 @@ export function serializeBlockNode(node: PMNode): string {
       return serializeInlineNodes(node);
     case 'bullet_list':
     case 'ordered_list': {
-      const env = node.type.name === 'bullet_list' ? 'itemize' : 'enumerate';
-      const items: string[] = [];
+      let out = listOpen(node);
       node.forEach((li) => {
-        const parts: string[] = [];
-        li.forEach((p) => parts.push(serializeInlineNodes(p)));
-        items.push(`  \\item ${parts.join(' ')}`);
+        const words = itemWords(li);
+        out += itemLead(li, words) + words;
       });
-      return `\\begin{${env}}\n${items.join('\n')}\n\\end{${env}}`;
+      return out + String(node.attrs.close ?? `\n\\end{${listEnv(node)}}`);
     }
     case 'figure_block': {
       const raw = String(node.attrs.rawLatex ?? '');
@@ -508,27 +721,25 @@ export function projectLatexToDoc(source: string): ProjectionResult {
     const contentTo = block.from + content.length;
     let node: PMNode | null = null;
     let offsetMap: number[] = [];
+    let exact = true;
 
-    if (block.kind === 'heading') {
-      const h = projectHeading(block, blockId);
-      if (h) {
-        node = h.node;
-        offsetMap = h.offsetMap;
-      }
+    if (block.kind === 'heading' || block.kind === 'list') {
+      const projected =
+        block.kind === 'heading' ? projectHeading(block, blockId) : projectList(block, blockId);
+      if (projected) ({ node, offsetMap, exact } = projected);
     } else if (block.kind === 'paragraph' && !block.meta.malformed) {
-      const inline = inlineTokensToPMNodes(content, block.from, [], offsetMap);
-      if (!inline.hasComment) {
+      const words = projectWords(content, block.from);
+      if (words) {
+        ({ offsetMap, exact } = words);
         node = palimtexSchema.nodes.paragraph.create(
           {
             blockId,
             sourceFrom: contentFrom,
             sourceTo: contentTo,
           },
-          inline.nodes,
+          words.nodes,
         );
       }
-    } else if (block.kind === 'list') {
-      node = projectList(block, blockId);
     } else if (block.kind === 'figure') {
       node = projectFigure(block, blockId);
     }
@@ -547,6 +758,7 @@ export function projectLatexToDoc(source: string): ProjectionResult {
       for (let i = 0; i < serialized.length; i++) {
         offsetMap.push(Math.min(contentTo, contentFrom + i));
       }
+      exact = false;
     }
 
     const entry: ProjectedBlockEntry = {
@@ -558,6 +770,7 @@ export function projectLatexToDoc(source: string): ProjectionResult {
       initialJson: JSON.stringify(node.toJSON()),
       initialSerialized: serialized,
       offsetMap,
+      exact,
     };
 
     nodes.push(node);
@@ -574,9 +787,8 @@ export function projectLatexToDoc(source: string): ProjectionResult {
         const capAbsFrom = contentFrom + capSpan.innerFrom;
         const capAbsTo = contentFrom + capSpan.innerTo;
         const capInner = content.slice(capSpan.innerFrom, capSpan.innerTo);
-        const capOffsetMap: number[] = [];
-        const capInline = inlineTokensToPMNodes(capInner, capAbsFrom, [], capOffsetMap);
-        if (!capInline.hasComment) {
+        const capWords = projectWords(capInner, capAbsFrom);
+        if (capWords) {
           const parentKind =
             node.type.name === 'figure_block' || node.attrs.previewKind === 'figure'
               ? 'figure'
@@ -593,16 +805,8 @@ export function projectLatexToDoc(source: string): ProjectionResult {
               sourceFrom: capAbsFrom,
               sourceTo: capAbsTo,
             },
-            capInline.nodes,
+            capWords.nodes,
           );
-          const capSerialized = serializeBlockNode(capNode);
-          let finalMap = capOffsetMap;
-          if (finalMap.length !== capSerialized.length) {
-            finalMap = [];
-            for (let i = 0; i < capSerialized.length; i++) {
-              finalMap.push(Math.min(capAbsTo, capAbsFrom + i));
-            }
-          }
           const capEntry: ProjectedBlockEntry = {
             blockId: capBlockId,
             block: {
@@ -614,8 +818,9 @@ export function projectLatexToDoc(source: string): ProjectionResult {
             contentTo: capAbsTo,
             trailingEol: '',
             initialJson: JSON.stringify(capNode.toJSON()),
-            initialSerialized: capSerialized,
-            offsetMap: finalMap,
+            initialSerialized: serializeBlockNode(capNode),
+            offsetMap: capWords.offsetMap,
+            exact: capWords.exact,
           };
           nodes.push(capNode);
           entries.push(capEntry);
@@ -691,7 +896,36 @@ function buildMinimalBlockOp(
           ? 'delete'
           : 'replace';
 
-  return makeOp(originalSource, relPath, origFrom, origTo, replacement, opKind);
+  const op = makeOp(originalSource, relPath, origFrom, origTo, replacement, opKind);
+  if (entry.exact || givesBlock(originalSource, entry, [op], nextSer)) return op;
+  return makeOp(originalSource, relPath, entry.contentFrom, entry.contentTo, nextSer, opKind);
+}
+
+/**
+ * Whether `ops` on a block whose formatting the editor holds in its own order give the block
+ * as it stands in the editor. When they do not, the block is written anew as a whole.
+ */
+export function givesBlock(
+  source: string,
+  entry: ProjectedBlockEntry,
+  ops: readonly SourceOp[],
+  shown: string,
+): boolean {
+  let text = source.slice(entry.contentFrom, entry.contentTo);
+  for (const op of [...ops].sort((a, b) => b.from - a.from)) {
+    const from = op.from - entry.contentFrom;
+    text = text.slice(0, from) + op.replacement + text.slice(op.to - entry.contentFrom);
+  }
+  return sameWords(text, shown);
+}
+
+/** Whether two LaTeX snippets show the same words in the same formatting. */
+function sameWords(a: string, b: string): boolean {
+  const written = (latex: string) =>
+    projectLatexToDoc(latex)
+      .entries.map((entry) => entry.initialSerialized)
+      .join('\n\n');
+  return written(a) === written(b);
 }
 
 /** The later half of a split heading: its label stays with the first. */

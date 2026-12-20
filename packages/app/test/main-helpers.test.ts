@@ -1,9 +1,15 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it, vi } from 'vitest';
 import { appDataFolder, withPathEntries } from '../src/platform/index.js';
 import { parseEnvOutput } from '../src/platform/posix.js';
 
 vi.mock('electron', () => ({ protocol: {} }));
 
+const { thumbnailSize } = await import('../src/main/thumbnails.js');
 const { injectIntoHead, isInsideRoot, mimeType } = await import('../src/main/protocols.js');
 
 describe('webview files', () => {
@@ -27,6 +33,51 @@ describe('webview files', () => {
     );
     expect(mimeType('/a/worker.mjs')).toContain('javascript');
     expect(mimeType('/a/plot.PDF')).toBe('application/pdf');
+  });
+});
+
+describe("a figure's thumbnail (KF-D74)", () => {
+  const box = { width: 96, height: 72 };
+  const figure = (name: string) =>
+    fileURLToPath(new URL(`../../../tests/fixtures/design-brief/figures/${name}`, import.meta.url));
+
+  it('keeps the proportions of a picture, whatever they are', async () => {
+    // Asked of the system at its own proportions: at any others it cuts the picture.
+    expect(await thumbnailSize(figure('kettle-body.png'), box)).toEqual({ width: 36, height: 72 });
+    expect(await thumbnailSize(figure('stage-grid.png'), box)).toEqual({ width: 96, height: 32 });
+    expect(await thumbnailSize(figure('ref/cup-2.png'), box)).toEqual({ width: 96, height: 58 });
+  });
+
+  it('keeps the proportions of a PDF figure, also one saved with compressed objects', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-thumbnail-'));
+    try {
+      for (const useObjectStreams of [false, true]) {
+        const pdf = await PDFDocument.create();
+        pdf.addPage([200, 400]);
+        const file = path.join(dir, `plot-${useObjectStreams}.pdf`);
+        fs.writeFileSync(file, await pdf.save({ useObjectStreams }));
+        expect(await thumbnailSize(file, box)).toEqual({ width: 36, height: 72 });
+      }
+      const unknown = path.join(dir, 'drawing.eps');
+      fs.writeFileSync(unknown, 'no size here');
+      expect(await thumbnailSize(unknown, box)).toEqual(box);
+      expect(await thumbnailSize(path.join(dir, 'missing.png'), box)).toEqual(box);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a very long picture still has a line of pixels', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-thumbnail-'));
+    try {
+      const pdf = await PDFDocument.create();
+      pdf.addPage([4000, 10]);
+      const file = path.join(dir, 'timeline.pdf');
+      fs.writeFileSync(file, await pdf.save());
+      expect(await thumbnailSize(file, box)).toEqual({ width: 96, height: 1 });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

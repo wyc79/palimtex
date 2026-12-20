@@ -578,6 +578,11 @@ body .palimtex-env-marker {
   letter-spacing: 0;
 }
 
+/* Centred text is shown centred: no line has to say so. */
+body .palimtex-env-marker[data-env='center'] {
+  display: none;
+}
+
 body .palimtex-env-marker::before {
   display: none;
 }

@@ -11,6 +11,7 @@ Owns the main process, the preload, the extension host's start-up and the messag
 ## What is where
 
 - `main/main.ts`: the main process: single instance, folders from argv or the last session, one `ProjectWindow` per paper (its folder), the Papers window, figure thumbnails for the left side (only files inside the window's folder), the login shell's PATH, IPC handlers (webview pages checked against the window's id prefix, popup menus, message boxes), `PALIMTEX_APP_DATA_DIR` for test runs, log at `<userData>/logs/main.log`
+- `main/thumbnails.ts`: `thumbnailSize`: the size to ask for a figure's thumbnail in, in the picture's own proportions (KF D74); a raster's from core `readFigureInfo`, a PDF's from its page box
 - `main/window.ts`: `ProjectWindow`: the sandboxed window, its extension host (`utilityProcess` with a `MessageChannelMain` port to the page), the host's native requests (dialogs, clipboard, links, reveal), asking before closing with unsaved files (`will-prevent-unload`)
 - `main/menu.ts`: `buildApplicationMenu`: PalimTeX, File (New Paper…, Papers, Open Paper…), Edit, View (Document, PDF, Source), Review (the extension's main commands and Add To-do), Window, Help; only the menu-owned shortcuts are registered accelerators
 - `main/protocols.ts`: palimtex-app://workbench/ (never cached) and `palimtex-webview://<id>/` (`registerSchemes`, `handleSchemes`): a webview's page with the bootstrap and theme put before its CSP (`injectIntoHead`) and its files only inside its roots (`isInsideRoot`); `WebviewContentRegistry`, `mimeType`

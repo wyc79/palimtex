@@ -52,8 +52,10 @@ import {
   toggleUnderlineCommand,
   undo,
 } from './editing.js';
+import { PAGE_COMMANDS, environmentLabel, layoutDecorations } from './layout.js';
 import { createParameterPicker } from './parameter-picker.js';
 import {
+  IMAGES_CHANGED_EVENT,
   createInlineAtomNodeViews,
   renderKatexPrepared,
   renderRichLatexSnippet,
@@ -242,14 +244,15 @@ function createRawBlockNodeView(
   dom.draggable = false;
   dom.addEventListener('dragstart', (e) => e.preventDefault());
 
-  // 1. Wrapper env begin/end dividers (`abstract`, `quote`, `theorem`, ...)
-  if (blockKind === 'command' && (latexCmd === 'begin' || latexCmd === 'end') && envName) {
+  // 1. Wrapper env begin/end dividers (`abstract`, `quote`, `theorem`, ...) and page breaks
+  const wraps = (latexCmd === 'begin' || latexCmd === 'end') && envName !== '';
+  if (blockKind === 'command' && (wraps || PAGE_COMMANDS.has(latexCmd))) {
     dom.className = 'palimtex-env-marker';
     const label = document.createElement('span');
-    label.textContent =
-      latexCmd === 'begin'
-        ? envName[0]!.toUpperCase() + envName.slice(1)
-        : `End ${envName[0]!.toUpperCase() + envName.slice(1)}`;
+    label.textContent = wraps
+      ? environmentLabel(envName, rawLatex, latexCmd === 'end')
+      : 'New page';
+    dom.dataset.env = envName;
     const srcBtn = document.createElement('button');
     srcBtn.type = 'button';
     srcBtn.textContent = 'Source';
@@ -292,7 +295,7 @@ function createRawBlockNodeView(
     const toggleBtn = document.createElement('button');
     toggleBtn.type = 'button';
     const titlePrefix = blockKind === 'preamble' ? 'Preamble' : 'Postamble';
-    toggleBtn.textContent = `▸ ${titlePrefix} (${lineCount} lines)`;
+    toggleBtn.textContent = `▸ ${titlePrefix} (${lineCount} ${lineCount === 1 ? 'line' : 'lines'})`;
     const jumpBtn = document.createElement('button');
     jumpBtn.type = 'button';
     jumpBtn.textContent = 'Edit in Source';
@@ -307,7 +310,7 @@ function createRawBlockNodeView(
     toggleBtn.addEventListener('click', () => {
       expanded = !expanded;
       pre.style.display = expanded ? 'block' : 'none';
-      toggleBtn.textContent = `${expanded ? '▾' : '▸'} ${titlePrefix} (${lineCount} lines)`;
+      toggleBtn.textContent = `${expanded ? '▾' : '▸'} ${titlePrefix} (${lineCount} ${lineCount === 1 ? 'line' : 'lines'})`;
     });
 
     head.append(toggleBtn, jumpBtn);
@@ -1211,7 +1214,10 @@ export function mountDocumentWebview(container: HTMLElement): void {
    * image when it changes.
    */
   const setImageMaps = (images?: Record<string, string>, pending?: Record<string, string>) => {
-    if (images) currentImageUris = images;
+    if (images && JSON.stringify(images) !== JSON.stringify(currentImageUris)) {
+      currentImageUris = images;
+      window.dispatchEvent(new Event(IMAGES_CHANGED_EVENT));
+    }
     if (pending && JSON.stringify(pending) !== JSON.stringify(currentPendingImageUris)) {
       currentPendingImageUris = pending;
       window.dispatchEvent(new Event('palimtex:pending-images'));
@@ -2088,6 +2094,11 @@ export function mountDocumentWebview(container: HTMLElement): void {
       key: draftMarksKey,
       props: { decorations: (state) => draftMarkDecorations(state.doc) },
     }),
+    new Plugin({
+      props: {
+        decorations: (state) => DecorationSet.create(state.doc, layoutDecorations(state.doc)),
+      },
+    }),
     createCommandCompositionPlugin({
       getMode: () => currentMode,
       isImeComposing: () => ime.composing,
@@ -2401,13 +2412,28 @@ export function mountDocumentWebview(container: HTMLElement): void {
   };
 
   /**
-   * Outline a span of the source for a moment: where a resolved comment or a settled
-   * suggestion was, which the text does not draw (KF D10).
+   * Bring a span of the source into view and outline it for a moment: a heading chosen in the
+   * Contents, or where a resolved comment or a settled suggestion was (KF D10). The page is
+   * moved itself: ProseMirror moves it only while the text has the focus (KF-D73).
    */
-  const flashSourceRange = (from: number, to: number) => {
+  const showSourceRange = (from: number, to: number, place: 'start' | 'center') => {
     if (currentProj.isEmptyPlaceholder) return;
     const mapped = resolveSourceRangeToPmRange(currentProj, from, to, view.state.doc);
-    if (!mapped || mapped.to <= mapped.from) return;
+    if (!mapped) return;
+    const block = view.state.doc.resolve(mapped.from).before(1);
+    const at = view.domAtPos(mapped.from).node;
+    const element =
+      place === 'center' && at !== view.dom
+        ? at instanceof HTMLElement
+          ? at
+          : at.parentElement
+        : view.nodeDOM(block);
+    if (element instanceof HTMLElement) element.scrollIntoView({ block: place });
+    if (place === 'start') {
+      if (element instanceof HTMLElement) flashInText([element]);
+      return;
+    }
+    if (mapped.to <= mapped.from) return;
     const start = view.domAtPos(mapped.from);
     const end = view.domAtPos(mapped.to);
     const span = document.createRange();
@@ -2569,6 +2595,28 @@ export function mountDocumentWebview(container: HTMLElement): void {
       ...createInlineAtomNodeViews({
         getCitationLabel: getCitationDisplayLabel,
         onAtomActivate: handleMainAtomActivate,
+        getImageUri: resolveFigureImage,
+        onImageActivate: (path, dom, getPos) => {
+          const pos = getPos();
+          if (pos === undefined) return;
+          const range = resolveSelectionToSourceRange(
+            currentProj,
+            currentSource,
+            currentRelPath,
+            pos,
+            pos + 1,
+            view.state.doc,
+          );
+          if (!range) return;
+          openSubSelectionPopover({
+            from: range.from,
+            to: range.to,
+            exactText: range.exactText,
+            blockId: range.blockId,
+            rect: dom.getBoundingClientRect(),
+            previewLabel: `Figure: ${path}`,
+          });
+        },
       }),
       figure_block: (n) => {
         const sf = Math.max(0, Number(n.attrs.sourceFrom ?? 0));
@@ -3329,12 +3377,9 @@ export function mountDocumentWebview(container: HTMLElement): void {
             view.state.doc,
           );
           if (mapped) {
-            const safePos = Math.max(1, Math.min(mapped.from, view.state.doc.content.size));
-            view.dispatch(
-              view.state.tr
-                .setSelection(TextSelection.create(view.state.doc, safePos))
-                .scrollIntoView(),
-            );
+            const { doc } = view.state;
+            const at = Math.max(0, Math.min(mapped.from, doc.content.size));
+            view.dispatch(view.state.tr.setSelection(TextSelection.near(doc.resolve(at))));
           }
         }
         let drawn = false;
@@ -3350,9 +3395,14 @@ export function mountDocumentWebview(container: HTMLElement): void {
         }
         // A suggestion card clicked in the sidebar: outline its marks in the text.
         if (msg.revisionId) drawn = focusRevisionInEditor(msg.revisionId) || drawn;
-        // Resolved or settled (not drawn): outline where it was, for a moment (KF D10).
-        if (!drawn && (msg.commentId || msg.revisionId) && msg.from !== undefined) {
-          flashSourceRange(msg.from, Math.max(msg.to ?? msg.from, msg.from + 1));
+        // A heading of the Contents, or a resolved or settled item (not drawn, KF D10): brought
+        // into view and outlined for a moment.
+        if (!drawn && msg.from !== undefined) {
+          showSourceRange(
+            msg.from,
+            Math.max(msg.to ?? msg.from, msg.from + 1),
+            msg.commentId || msg.revisionId ? 'center' : 'start',
+          );
         }
       }
     } catch (err) {

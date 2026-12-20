@@ -152,4 +152,6 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 
 **Markdown notes (KF D61, 2026-12-19).** The owner's Markdown files are commentary, not the paper: they need no comments, and everyone has a favourite app for them. The left side lists them under Notes, the latest changed first; a click edits the file here as plain text. Beside its name, a button opens it in the app used last, or the system's choice before that, and a menu offers the others and Other…. No switch that always opens them elsewhere: the button is one click and leaves the way back in sight. macOS is asked which apps open the file (through `osascript`, no native module); Windows asks the person itself. Both sit behind `platform/`.
 
+**The owner's first real round (KF D69 to D77, 2026-12-19).** Their paper is a design document: columns, images, notes beside it. What it showed, in the order done: Document View reads such a document (D72, D73, D77, shared with VS Code) and thumbnails keep their proportions (D74); then the agent's answers (D69 to D71) and the notes and files on the left (D75, D76).
+
 **Next:** a round with a real model (the owner signs in), Claude Code and Codex in the same chat; A7's DMG, CI and release workflows, A8 (`test:app` scenarios).

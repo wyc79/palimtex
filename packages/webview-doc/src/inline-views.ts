@@ -2,6 +2,7 @@ import katex from 'katex';
 import type { Node as PMNode } from 'prosemirror-model';
 import type { NodeView } from 'prosemirror-view';
 import { tokenizeInline } from '@palimtex/core/browser';
+import { inlineImage, isGap, isLayoutCommand, markOf } from './layout.js';
 import { expandPreviewMacros, extractBalancedCommandArg, prepareKatexLatex } from './preview.js';
 
 export function renderKatexPrepared(
@@ -87,6 +88,12 @@ export function renderProtectedMacro(el: HTMLElement, command: string, raw: stri
   const cmd = (command || (/^\\([A-Za-z@]+)/.exec(raw.trim())?.[1] ?? '')).replace(/\*$/, '');
   if (!cmd) return false;
 
+  const mark = markOf(raw);
+  if (mark) {
+    el.classList.add('palimtex-inline-text');
+    el.textContent = mark;
+    return true;
+  }
   if (cmd === 'texttt' || cmd === 'code') {
     const arg = extractBalancedCommandArg(raw, cmd);
     if (arg === null) return false;
@@ -126,6 +133,13 @@ export function renderProtectedMacro(el: HTMLElement, command: string, raw: stri
     const args = extractCommandArgs(raw, cmd);
     if (args.length < 2 || args[1] === undefined) return false;
     el.classList.add('palimtex-inline-underline');
+    renderRichLatexSnippet(el, args[1]);
+    return true;
+  }
+  if (cmd === 'textcolor') {
+    const args = extractCommandArgs(raw, cmd);
+    if (args.length < 2 || args[1] === undefined) return false;
+    el.classList.add('palimtex-inline-text');
     renderRichLatexSnippet(el, args[1]);
     return true;
   }
@@ -199,6 +213,67 @@ export function renderRichLatexSnippet(
 export interface InlineAtomNodeViewOptions {
   getCitationLabel?: (keys: string[], raw: string) => string;
   onAtomActivate?: (node: PMNode, dom: HTMLElement, getPos: () => number | undefined) => void;
+  /** Where an image's file can be loaded from; undefined when the project has none. */
+  getImageUri?: (path: string) => string | undefined;
+  /** An image was clicked or right-clicked. */
+  onImageActivate?: (path: string, dom: HTMLElement, getPos: () => number | undefined) => void;
+}
+
+/** Sent when the project's images changed: an image drawn or missing looks for its file again. */
+export const IMAGES_CHANGED_EVENT = 'palimtex:images';
+
+/**
+ * An image among the words, in its own proportions and at the width its LaTeX asks for: a share
+ * of the line is the same share here (KF-D72). Its LaTeX while the project has no such file.
+ */
+function createInlineImageNodeView(
+  raw: string,
+  image: NonNullable<ReturnType<typeof inlineImage>>,
+  opts: InlineAtomNodeViewOptions,
+  getPos?: () => number | undefined,
+): NodeView {
+  const dom = document.createElement('span');
+  dom.contentEditable = 'false';
+  dom.draggable = false;
+  const draw = () => {
+    const uri = opts.getImageUri?.(image.path);
+    dom.replaceChildren();
+    dom.className = uri ? 'palimtex-inline-image' : 'palimtex-chip-macro';
+    dom.title = uri ? `${image.path} (click to comment)` : `${raw} (image not found)`;
+    dom.style.width = (uri && image.width) || '';
+    if (!uri) {
+      dom.textContent = raw;
+      return;
+    }
+    const img = document.createElement('img');
+    img.src = uri;
+    img.alt = image.path;
+    img.draggable = false;
+    if (image.width) img.style.width = '100%';
+    if (image.height) img.style.height = image.height;
+    img.addEventListener('error', () => {
+      dom.className = 'palimtex-chip-macro';
+      dom.style.width = '';
+      dom.textContent = raw;
+    });
+    dom.appendChild(img);
+  };
+  draw();
+  const activate = (event: Event) => {
+    if (!dom.querySelector('img') || !opts.onImageActivate) return;
+    event.preventDefault();
+    event.stopPropagation();
+    opts.onImageActivate(image.path, dom, getPos ?? (() => undefined));
+  };
+  dom.addEventListener('click', activate);
+  dom.addEventListener('contextmenu', activate);
+  dom.addEventListener('dragstart', (event) => event.preventDefault());
+  window.addEventListener(IMAGES_CHANGED_EVENT, draw);
+  return {
+    dom,
+    stopEvent: () => true,
+    destroy: () => window.removeEventListener(IMAGES_CHANGED_EVENT, draw),
+  };
 }
 
 export function createInlineAtomNodeView(
@@ -208,6 +283,13 @@ export function createInlineAtomNodeView(
   opts?: InlineAtomNodeViewOptions,
   getPos?: () => number | undefined,
 ): NodeView {
+  const image =
+    opts?.getImageUri && node.type.name === 'protected_macro'
+      ? inlineImage(String(node.attrs.raw ?? ''))
+      : null;
+  if (opts && image) {
+    return createInlineImageNodeView(String(node.attrs.raw), image, opts, getPos);
+  }
   const dom = document.createElement('span');
   const isInteractive =
     Boolean(opts?.onAtomActivate) &&
@@ -242,6 +324,11 @@ export function createInlineAtomNodeView(
   } else if (node.type.name === 'escape_char') {
     dom.textContent =
       raw === '~' ? '\u00a0' : raw.startsWith('\\') && raw.length === 2 ? raw[1]! : raw;
+  } else if (node.type.name === 'protected_macro' && isGap(raw)) {
+    dom.className = 'palimtex-gap';
+  } else if (node.type.name === 'protected_macro' && isLayoutCommand(raw)) {
+    dom.className = 'palimtex-layout-command';
+    dom.textContent = raw;
   } else if (node.type.name === 'protected_macro') {
     if (!renderProtectedMacro(dom, String(node.attrs.command ?? ''), raw)) {
       dom.textContent = raw;

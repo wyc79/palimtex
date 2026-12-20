@@ -139,9 +139,34 @@ export const toggleUnderlineCommand: Command = toggleMark(palimtexSchema.marks.u
 const blockEnterInCaption: Command = (state) =>
   state.selection.$from.parent.type.name === 'caption_block';
 
+/**
+ * Enter in a list: the new item is written like the one it came from (same indentation), but
+ * without that item's own label (KF-D77).
+ */
+const splitItem: Command = (state, dispatch, view) =>
+  splitListItem(palimtexSchema.nodes.list_item)(
+    state,
+    dispatch &&
+      ((tr) => {
+        const { $from } = tr.selection;
+        for (let depth = $from.depth; depth > 0; depth--) {
+          const item = $from.node(depth);
+          if (item.type.name !== 'list_item') continue;
+          if (item.attrs.label !== null) {
+            const lead = String(item.attrs.lead);
+            const bare = `${lead.slice(0, lead.indexOf('\\item'))}\\item `;
+            tr.setNodeMarkup($from.before(depth), null, { ...item.attrs, lead: bare, label: null });
+          }
+          break;
+        }
+        dispatch(tr);
+      }),
+    view,
+  );
+
 export const safeEnterCommand: Command = chainCommands(
   blockEnterInCaption,
-  splitListItem(palimtexSchema.nodes.list_item),
+  splitItem,
   baseKeymap['Enter']!,
 );
 

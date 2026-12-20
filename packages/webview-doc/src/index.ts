@@ -13,6 +13,14 @@ export {
 } from './protocol.js';
 export { palimtexSchema } from './schema.js';
 export {
+  environmentLabel,
+  inlineImage,
+  isGap,
+  isLayoutCommand,
+  layoutDecorations,
+  markOf,
+} from './layout.js';
+export {
   diffProjectedBlocksToSourceOps,
   inlineTokensToPMNodes,
   projectLatexToDoc,

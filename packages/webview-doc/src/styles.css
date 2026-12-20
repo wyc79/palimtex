@@ -189,6 +189,78 @@ html,
   text-decoration: underline;
 }
 
+/* An image among the words: its own proportions, at the share of the line its LaTeX asks for. */
+.palimtex-inline-image {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+.palimtex-inline-image img {
+  display: block;
+  max-width: 100%;
+  max-height: 480px;
+  object-fit: contain;
+}
+
+.palimtex-gap {
+  display: inline-block;
+  width: 0.5em;
+}
+
+/* A command that only lays out: its name small and faint, so the words lead. */
+.palimtex-layout-command {
+  margin: 0 2px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.65em;
+  opacity: 0.5;
+}
+
+.palimtex-centred {
+  text-align: center;
+}
+
+/* Images side by side stay in one row, spread over it as \hfill does. */
+.palimtex-image-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.palimtex-image-row.palimtex-centred {
+  justify-content: space-evenly;
+}
+
+.palimtex-image-row .palimtex-inline-image {
+  min-width: 0;
+}
+
+.palimtex-image-row :is(.palimtex-gap, .ProseMirror-separator, .ProseMirror-trailingBreak) {
+  display: none;
+}
+
+/* Items with a label of their own (`\item[Label]`): the label runs into the words. */
+.ProseMirror li[data-label] {
+  list-style: none;
+}
+
+.ProseMirror li[data-label]::before {
+  content: attr(data-label);
+  float: left;
+  margin-right: 0.5em;
+  font-weight: 600;
+}
+
+.ProseMirror .palimtex-labelled-list {
+  padding-left: 0;
+}
+
+.ProseMirror > * {
+  scroll-margin: 24px;
+}
+
 .palimtex-raw-block,
 .palimtex-figure-card {
   margin: 10px 0;

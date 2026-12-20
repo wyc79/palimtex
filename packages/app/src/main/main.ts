@@ -36,6 +36,7 @@ import {
   registerSchemes,
 } from './protocols.js';
 import { SecretStore } from './secrets.js';
+import { thumbnailSize } from './thumbnails.js';
 import { ProjectWindow } from './window.js';
 
 const REPOSITORY_URL = 'https://github.com/wyc79/palimtex';
@@ -219,7 +220,8 @@ async function thumbnail(
   const file = path.resolve(win.folder, relPath);
   if (!isInsideRoot(win.folder, file, process.platform)) return undefined;
   try {
-    const image = await nativeImage.createThumbnailFromPath(file, THUMBNAIL_SIZE);
+    const size = await thumbnailSize(file, THUMBNAIL_SIZE);
+    const image = await nativeImage.createThumbnailFromPath(file, size);
     return image.isEmpty() ? undefined : image.toDataURL();
   } catch {
     return undefined; // no preview for this kind of file

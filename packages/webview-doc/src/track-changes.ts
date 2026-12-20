@@ -12,10 +12,13 @@ import { resolveSourceRangeToPmRange } from './popover.js';
 import {
   type ProjectedBlockEntry,
   type ProjectionResult,
+  afterItemCommand,
   diffProjectedBlocksToSourceOps,
-  headingPrefixLen,
+  givesBlock,
+  inlineRuns,
   inlineTokensToPMNodes,
   serIdxToOrigOffset,
+  serializeBlockNode,
 } from './projection.js';
 import type { SuggestSyncAction } from './protocol.js';
 import { palimtexSchema } from './schema.js';
@@ -70,35 +73,18 @@ function commonMarkPrefixLength(a: readonly Mark[], b: readonly Mark[]): number 
   return common;
 }
 
-function inlineRangeForEntry(
-  node: PMNode,
-  entry: ProjectedBlockEntry,
-): { from: number; to: number } {
-  if (node.type.name === 'heading') {
-    const prefixLen = headingPrefixLen(node);
-    const innerFrom =
-      prefixLen < entry.offsetMap.length ? entry.offsetMap[prefixLen]! : entry.contentFrom;
-    const tailLength = String(node.attrs.tail ?? '').length;
-    const innerTo = Math.max(innerFrom, entry.contentTo - 1 - tailLength);
-    return { from: innerFrom, to: innerTo };
-  }
-  return { from: entry.contentFrom, to: entry.contentTo };
-}
-
-function collectCanonicalInlineEntries(proj: ProjectionResult): Array<{
-  node: PMNode;
-  entry: ProjectedBlockEntry;
-  from: number;
-  to: number;
-}> {
-  const result: Array<{ node: PMNode; entry: ProjectedBlockEntry; from: number; to: number }> = [];
+/** Where words of the projection can carry inline marks: each run of words, in its block. */
+function collectCanonicalInlineRanges(proj: ProjectionResult): Array<{ from: number; to: number }> {
+  const result: Array<{ from: number; to: number }> = [];
   let idx = 0;
   proj.doc.forEach((child) => {
     const entry = proj.entries[idx];
     idx += 1;
-    if (!entry || !isInlineBlockType(child.type.name)) return;
-    const range = inlineRangeForEntry(child, entry);
-    result.push({ node: child, entry, from: range.from, to: range.to });
+    if (!entry) return;
+    for (const run of inlineRuns(child)) {
+      const from = serIdxToOrigOffset(entry, run.serFrom);
+      result.push({ from, to: Math.max(from, serIdxToOrigOffset(entry, run.serTo)) });
+    }
   });
   return result;
 }
@@ -119,15 +105,15 @@ export function isHydratableInlineRevision(
   if (!isProposedRevision(rev)) return false;
   if (rev.sourceOps.length === 0) return false;
 
-  const inlineEntries = collectCanonicalInlineEntries(canonicalProj);
+  const inlineRanges = collectCanonicalInlineRanges(canonicalProj);
   for (const op of rev.sourceOps) {
     if (op.relPath !== relPath) return false;
     if (!SIMPLE_INLINE_KINDS.has(op.kind)) return false;
     if (isDisplayEquationLatex(op.replacement)) return false;
     if (/[\r\n]/.test(op.replacement)) return false;
 
-    const fitsEntry = inlineEntries.some((e) => op.from >= e.from && op.to <= e.to);
-    if (!fitsEntry) return false;
+    const fitsRange = inlineRanges.some((range) => op.from >= range.from && op.to <= range.to);
+    if (!fitsRange) return false;
 
     const conflicts = occupiedRanges.some(
       (occ) =>
@@ -582,15 +568,23 @@ function serializeNodesWithSurroundingMarks(
  * `pending_delete` marks). Used to detect whether canonical text/structure itself was modified.
  */
 function stripTrackChangesToCanonicalBlock(node: PMNode): PMNode {
-  if (!isInlineBlockType(node.type.name)) {
-    return node;
-  }
-  const kept: PMNode[] = [];
-  node.forEach((child) => {
-    if (getPendingInsertMark(child)) return;
-    kept.push(stripPendingDelete(child));
+  return mapInlineBlocks(node, (container) => {
+    const kept: PMNode[] = [];
+    container.forEach((child) => {
+      if (getPendingInsertMark(child)) return;
+      kept.push(stripPendingDelete(child));
+    });
+    return container.type.create(container.attrs, kept, container.marks);
   });
-  return node.type.create(node.attrs, kept, node.marks);
+}
+
+/** A block with `change` applied to each paragraph, heading or caption in it (a list's items too). */
+function mapInlineBlocks(node: PMNode, change: (container: PMNode) => PMNode): PMNode {
+  if (isInlineBlockType(node.type.name)) return change(node);
+  if (node.isAtom || node.childCount === 0) return node;
+  const children: PMNode[] = [];
+  node.forEach((child) => children.push(mapInlineBlocks(child, change)));
+  return node.type.create(node.attrs, children, node.marks);
 }
 
 /**
@@ -611,15 +605,7 @@ function stripDeletedForProposedDoc(doc: PMNode): PMNode {
     return container.type.create(container.attrs, kept, container.marks);
   };
 
-  const blocks: PMNode[] = [];
-  doc.forEach((block) => {
-    if (isInlineBlockType(block.type.name)) {
-      blocks.push(cleanInline(block));
-    } else {
-      blocks.push(block);
-    }
-  });
-  return doc.type.create(doc.attrs, blocks, doc.marks);
+  return mapInlineBlocks(doc, cleanInline);
 }
 
 function collectTouchedRevisionIdsFromNode(node: PMNode, out: Set<string>): void {
@@ -637,14 +623,15 @@ function inlineNodeRawLength(child: PMNode): number {
   return child.isText ? (child.text?.length ?? 0) : String(child.attrs.raw ?? '').length;
 }
 
-function extractInlineBlockRuns(
+function extractInlineRuns(
   source: string,
   relPath: string,
   entry: ProjectedBlockEntry,
   liveNode: PMNode,
+  serFrom: number,
 ): ExtractedTrackedRun[] {
   const runs: ExtractedTrackedRun[] = [];
-  let canonSerIdx = liveNode.type.name === 'heading' ? headingPrefixLen(liveNode) : 0;
+  let canonSerIdx = serFrom;
   const openCanonFmt: Mark[] = [];
 
   let inRun = false;
@@ -680,13 +667,15 @@ function extractInlineBlockRuns(
 
     const startFmtForSerialization = openCanonAtRunStart.slice(0, minPreservedDepth);
     const endFmtForSerialization = openCanonFmt;
-    const replacement = serializeNodesWithSurroundingMarks(
+    const words = serializeNodesWithSurroundingMarks(
       insertedChildren,
       startFmtForSerialization,
       endFmtForSerialization,
     );
 
     const origFrom = serIdxToOrigOffset(entry, runSerFrom);
+    const before = source.slice(Math.max(0, origFrom - 40), origFrom);
+    const replacement = afterItemCommand(before, words) + words;
     const origTo = Math.max(origFrom, serIdxToOrigOffset(entry, runSerTo));
     const origSlice = source.slice(origFrom, origTo);
     if (origSlice !== replacement) {
@@ -835,11 +824,19 @@ export function extractTrackedRuns(
       continue;
     }
 
-    if (isInlineBlockType(liveNode.type.name)) {
+    const words = inlineRuns(liveNode);
+    if (words.length > 0) {
       const strippedCanon = stripTrackChangesToCanonicalBlock(liveNode);
       if (JSON.stringify(strippedCanon.toJSON()) === entry.initialJson) {
-        runs.push(...extractInlineBlockRuns(source, relPath, entry, liveNode));
-        continue;
+        const made = words.flatMap((run) =>
+          extractInlineRuns(source, relPath, entry, run.node, run.serFrom),
+        );
+        const ops = made.map((run) => run.op);
+        const shown = () => serializeBlockNode(stripDeletedForProposedDoc(liveNode));
+        if (entry.exact || givesBlock(source, entry, ops, shown())) {
+          runs.push(...made);
+          continue;
+        }
       }
     }
 
@@ -1017,16 +1014,18 @@ export function patchRevisionIdsOnMarks(
 
   const findRevForPos = (pmPos: number): string | null => {
     const $pos = state.doc.resolve(pmPos);
-    const block = $pos.parent;
-    const blockId = String(block.attrs.blockId ?? '');
+    if ($pos.depth === 0) return null;
+    const topBlock = $pos.node(1);
+    const blockId = String(topBlock.attrs.blockId ?? '');
     const entry = blockId ? canonicalProj.entryById.get(blockId) : undefined;
-    if (!entry) return null;
+    const run = inlineRuns(topBlock).find((r) => r.node === $pos.parent);
+    if (!entry || !run) return null;
 
     // Map position inside block using run-aware canonical scan: count canonical chars before `parentOffset`.
-    const blockStart = $pos.before($pos.depth) + 1;
-    const relTarget = pmPos - blockStart;
+    const block = run.node;
+    const relTarget = $pos.parentOffset;
     let curRel = 0;
-    let canonSerIdx = block.type.name === 'heading' ? headingPrefixLen(block) : 0;
+    let canonSerIdx = run.serFrom;
     const openCanonFmt: Mark[] = [];
 
     for (let i = 0; i < block.childCount; i++) {
