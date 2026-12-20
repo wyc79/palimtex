@@ -138,10 +138,16 @@ export interface AgentNoteDto {
   from?: string;
 }
 
+/**
+ * Whose instructions: `mine` for this paper and only on this computer, `paper` for this paper and
+ * everybody who has its folder, `everywhere` for every paper on this computer.
+ */
+export type AgentInstructionsFor = 'mine' | 'paper' | 'everywhere';
+export const INSTRUCTIONS_FOR: readonly AgentInstructionsFor[] = ['mine', 'paper', 'everywhere'];
+
 export interface AgentMemoryDto {
   notes: AgentNoteDto[];
-  /** For this paper, and for every paper. */
-  instructions: { paper: string; everywhere: string };
+  instructions: Record<AgentInstructionsFor, string>;
   /** Why the memory could not be read. */
   problem?: string;
 }
@@ -151,6 +157,22 @@ export interface AgentPaperNotesDto {
   folder: string;
   title: string;
   notes: AgentNoteDto[];
+}
+
+/** What of a paper's instructions and notes goes into a file for another computer. */
+export interface AgentMemoryParts {
+  instructions: AgentInstructionsFor[];
+  notes: boolean;
+}
+
+/** Such a file, opened and not yet loaded: what it holds beside what is here. */
+export interface AgentMemoryFileDto {
+  name: string;
+  /** The paper it was saved from. */
+  title: string;
+  savedAt: string;
+  instructions: { where: AgentInstructionsFor; text: string; here: string }[];
+  notes: { text: string; alreadyHere: boolean }[];
 }
 
 /** What the Agent tab asks its host; each call answers when it is done. */
@@ -185,7 +207,22 @@ export interface AgentCalls {
     from: { folder: string; title: string },
     ids: string[],
   ): Promise<{ added: number; alreadyHere: number }>;
-  writeInstructions(where: 'paper' | 'everywhere', text: string): Promise<void>;
+  writeInstructions(where: AgentInstructionsFor, text: string): Promise<void>;
+  /** Ask where, and save the parts there; undefined when the person cancels. */
+  saveMemoryFile(
+    title: string,
+    parts: AgentMemoryParts,
+  ): Promise<{ name: string; inPaper: boolean } | undefined>;
+  /** Ask for such a file and read it; nothing is loaded yet. */
+  openMemoryFile(): Promise<AgentMemoryFileDto | undefined>;
+  /**
+   * Load these parts of the file opened last (notes by their place in it), over what is here.
+   * `title` is this paper's: notes from another keep that one's name.
+   */
+  loadMemoryFile(
+    chosen: { instructions: AgentInstructionsFor[]; notes: number[] },
+    title?: string,
+  ): Promise<void>;
 }
 
 /** The calls by name: the page can run nothing else of the host's agent. */
@@ -216,4 +253,7 @@ export const AGENT_CALLS: readonly (keyof AgentCalls)[] = [
   'papersWithNotes',
   'importNotes',
   'writeInstructions',
+  'saveMemoryFile',
+  'openMemoryFile',
+  'loadMemoryFile',
 ];

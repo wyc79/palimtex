@@ -5,6 +5,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   MAX_NOTES,
   MAX_NOTE_LENGTH,
+  addPaperNotes,
   importPaperNotes,
   initProject,
   readPaperInstructions,
@@ -115,6 +116,27 @@ describe('a paper’s memory', () => {
     expect(fs.readFileSync(path.join(other, 'palimtex', 'agent', 'memory.json'), 'utf8')).toBe(
       before,
     );
+  });
+});
+
+describe('notes kept elsewhere (KF-D68)', () => {
+  it('are added all or none, the ones already here skipped', () => {
+    savePaperNote(paper, { text: 'American spelling', savedBy: person });
+    const result = addPaperNotes(paper, [
+      { text: 'american  spelling', savedBy: agent },
+      { text: 'Eight pages', savedBy: person, from: 'Earlier paper' },
+    ]);
+    expect(result.alreadyHere).toBe(1);
+    expect(result.added).toMatchObject([{ text: 'Eight pages', from: 'Earlier paper' }]);
+    const many = Array.from({ length: MAX_NOTES }, (_, i) => ({
+      text: `Note ${i}`,
+      savedBy: person,
+    }));
+    expect(() => addPaperNotes(paper, many)).toThrow('already has');
+    expect(readPaperNotes(paper).map((note) => note.text)).toEqual([
+      'American spelling',
+      'Eight pages',
+    ]);
   });
 });
 

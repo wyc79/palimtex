@@ -10,10 +10,11 @@ import { fauxAssistantMessage, fauxToolCall, scriptedPi } from './support/script
 import { setUpAgent } from '../src/host/agent.js';
 import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
 import { Uri } from '../src/host/vscode/types.js';
-import type { AgentCalls, AgentStateDto } from '../src/shared/agent.js';
-import { HostMethods, WorkbenchMethods } from '../src/shared/protocol.js';
+import type { AgentCalls, AgentMemoryFileDto, AgentStateDto } from '../src/shared/agent.js';
+import { HostMethods, MainMethods, WorkbenchMethods } from '../src/shared/protocol.js';
 import {
   dialogs,
+  fileDialogs,
   folder,
   hostEnds,
   init,
@@ -21,6 +22,7 @@ import {
   messages,
   notes,
   openedText,
+  picked,
   root,
   services,
   waitForNote,
@@ -305,4 +307,45 @@ describe('the extension on the app layer', () => {
       await services.configuration.section('palimtex').update('agentLaunch', undefined, true);
     }
   }, 40_000);
+
+  it('saves and loads instructions through the system’s dialogs, the private ones outside the paper (KF-D68)', async () => {
+    const pi = scriptedPi({ dataDir: path.join(init.workspaceStoragePath, 'agent') });
+    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, services, pi.engine)!;
+    const call = <T>(name: keyof AgentCalls, ...args: unknown[]) =>
+      workbench.request<T>(HostMethods.agentCall, { call: name, args });
+    const parts = { instructions: ['mine'], notes: false };
+    try {
+      await call('writeInstructions', 'mine', 'Ask me before cutting.');
+      const kept = path.join(init.workspaceStoragePath, 'agent', 'instructions.md');
+      expect(fs.readFileSync(kept, 'utf8')).toBe('Ask me before cutting.\n');
+
+      // Cancelled, then saved: the dialog gets a name, and no folder of the paper's.
+      expect(await call('saveMemoryFile', 'Widgets', parts)).toBeUndefined();
+      picked.file = path.join(root, 'mine.json');
+      expect(await call('saveMemoryFile', 'Widgets', parts)).toEqual({
+        name: 'mine.json',
+        inPaper: false,
+      });
+      const filters = { 'Agent instructions': ['json'] };
+      expect(fileDialogs.at(-1)).toEqual({
+        method: MainMethods.saveDialog,
+        params: { name: 'widgets-agent-instructions.json', filters },
+      });
+
+      await call('writeInstructions', 'mine', '');
+      const file = await call<AgentMemoryFileDto>('openMemoryFile');
+      expect(fileDialogs.at(-1)).toMatchObject({
+        method: MainMethods.openDialog,
+        params: { canSelectFiles: true, canSelectFolders: false, filters },
+      });
+      expect(file.instructions).toEqual([
+        { where: 'mine', text: 'Ask me before cutting.', here: '' },
+      ]);
+      await call('loadMemoryFile', { instructions: ['mine'], notes: [] });
+      expect(agent.memory().instructions.mine).toBe('Ask me before cutting.');
+    } finally {
+      picked.file = undefined;
+      agent.dispose();
+    }
+  });
 });

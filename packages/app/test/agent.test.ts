@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  MAX_NOTES,
   createComment,
   initProject,
   makeOp,
@@ -27,10 +28,11 @@ import {
 } from './support/scripted-pi.js';
 import { AGENT_NAME, createPaperTools, pathHider } from '../src/agent/paper-tools.js';
 import { SIGN_IN_WAYS, failure } from '../src/agent/pi-engine.js';
+import { addedInstructions } from '../src/agent/prompt.js';
 import { AgentService, type AgentSettings } from '../src/agent/service.js';
 import { PaperReader } from '../src/host/paper.js';
 import { projectDocuments } from '../src/host/setup.js';
-import type { AgentItem, AgentStateDto } from '../src/shared/agent.js';
+import type { AgentItem, AgentMemoryParts, AgentStateDto } from '../src/shared/agent.js';
 
 const REPO = fileURLToPath(new URL('../../../', import.meta.url));
 const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-agent-')));
@@ -54,6 +56,10 @@ let cliScript = CLI;
 /** What the person answers when asked to set a paper up for review, and how often they were. */
 let agreesToSetUp = true;
 let askedToSetUp = 0;
+/** The file the person picks in a save or open dialog; none when they cancel. */
+let picked: string | undefined;
+/** The names the save dialog was opened with. */
+let offeredNames: string[] = [];
 
 function newPaper(): string {
   const folder = neverReviewed();
@@ -108,6 +114,11 @@ function newService(): AgentService {
       toTerminal.push(request.id);
       return Promise.resolve();
     },
+    askWhereToSave: (name) => {
+      offeredNames.push(name);
+      return Promise.resolve(picked);
+    },
+    askWhichToOpen: () => Promise.resolve(picked),
     personName: () => 'Ana',
     tellState: (state) => told.push(structuredClone(state)),
     tellItem: (conversation, item) => toldItems.push({ conversation, item }),
@@ -1040,6 +1051,247 @@ describe('the Memory page on a paper never reviewed', () => {
     await expect(service.saveNote('The limit is eight pages.')).rejects.toThrow(/not saved/i);
     await expect(service.writeInstructions('paper', 'British.')).rejects.toThrow(/not saved/i);
     expect(fs.existsSync(path.join(paper, 'palimtex'))).toBe(false);
+  });
+});
+
+describe('KF-D68 "add another level: user only + paper only instruction… export these so another machines can load directly"', () => {
+  const inPaper = (text: string) =>
+    (fs.readdirSync(paper, { recursive: true, withFileTypes: true }) as fs.Dirent[])
+      .filter((entry) => entry.isFile())
+      .some((entry) =>
+        fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8').includes(text),
+      );
+  const instructions = () => service.memory().instructions;
+  const notes = () => service.memory().notes.map(({ text }) => text);
+  const everything = { instructions: ['mine', 'paper', 'everywhere'] as const, notes: true };
+  /** Everything kept for a paper, saved to a file; then another computer, with its own paper. */
+  const savedElsewhere = async (parts: AgentMemoryParts = everything as never) => {
+    await service.writeInstructions('mine', 'Ask me before cutting.');
+    await service.writeInstructions('paper', 'British spelling.');
+    await service.writeInstructions('everywhere', 'Short answers.');
+    await service.saveNote('Eight pages');
+    picked = path.join(temp, `saved-${++count}.json`);
+    const saved = await service.saveMemoryFile('Timing of Widgets', parts);
+    paper = newPaper();
+    pi = scriptedPi({ dataDir: dataDir() });
+    service = newService();
+    return saved;
+  };
+
+  beforeEach(() => {
+    picked = undefined;
+    offeredNames = [];
+  });
+
+  it('original: instructions for this paper that stay on this computer reach the agent, not the folder', async () => {
+    paper = neverReviewed();
+    pi = scriptedPi({ dataDir: dataDir() });
+    service = newService();
+    await service.writeInstructions('mine', 'Never soften my claims.');
+    pi.say(fauxAssistantMessage('Yes.'));
+    service.send('Hello');
+    await settled();
+    expect(pi.requests[0]).toContain('Never soften my claims.');
+    expect(inPaper('Never soften my claims.')).toBe(false);
+    expect(askedToSetUp).toBe(0);
+    service.dispose();
+    service = newService();
+    expect(instructions()).toEqual({ mine: 'Never soften my claims.', paper: '', everywhere: '' });
+
+    paper = newPaper();
+    service = newService();
+    expect(instructions().mine).toBe('');
+  });
+
+  it('v1: the agent is told which are private, and to keep them out of what co-authors read', () => {
+    const told = addedInstructions({
+      mine: 'Never soften my claims.',
+      paper: 'British spelling.',
+      everywhere: 'Short answers.',
+      notes: [],
+    });
+    const at = ['Short answers.', 'British spelling.', 'Never soften my claims.'].map((text) =>
+      told.indexOf(text),
+    );
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(told).toContain('the later ones win');
+    expect(told).toMatch(/never quote them in a note, comment or suggestion/);
+    const shared = addedInstructions({ mine: '', paper: 'British.', everywhere: '', notes: [] });
+    expect(shared).not.toContain('never quote them');
+  });
+
+  it('v2: a file saved on one computer brings everything to another', async () => {
+    expect(await savedElsewhere()).toEqual({ name: path.basename(picked!), inPaper: false });
+    expect(offeredNames).toEqual(['timing-of-widgets-agent-instructions.json']);
+    const file = (await service.openMemoryFile())!;
+    expect(file).toMatchObject({
+      name: path.basename(picked!),
+      title: 'Timing of Widgets',
+      instructions: [
+        { where: 'mine', text: 'Ask me before cutting.', here: '' },
+        { where: 'paper', text: 'British spelling.', here: '' },
+        { where: 'everywhere', text: 'Short answers.', here: '' },
+      ],
+      notes: [{ text: 'Eight pages', alreadyHere: false }],
+    });
+    expect(instructions()).toEqual({ mine: '', paper: '', everywhere: '' });
+    await service.loadMemoryFile({ instructions: ['mine', 'paper', 'everywhere'], notes: [0] });
+    expect(instructions()).toEqual({
+      mine: 'Ask me before cutting.',
+      paper: 'British spelling.',
+      everywhere: 'Short answers.',
+    });
+    expect(service.memory().notes).toMatchObject([
+      { text: 'Eight pages', by: 'you', from: 'Timing of Widgets' },
+    ]);
+
+    // The same paper on another computer: its notes are its own.
+    paper = newPaper();
+    service = newService();
+    await service.openMemoryFile();
+    await service.loadMemoryFile({ instructions: [], notes: [0] }, 'Timing of Widgets');
+    expect(service.memory().notes[0]).not.toHaveProperty('from');
+  });
+
+  it('v3: what is here already is replaced only where the person chose to', async () => {
+    await savedElsewhere();
+    await service.writeInstructions('mine', 'Cut freely.');
+    await service.writeInstructions('everywhere', 'Long answers.');
+    const file = (await service.openMemoryFile())!;
+    expect(file.instructions.map(({ where, here }) => [where, here])).toEqual([
+      ['mine', 'Cut freely.'],
+      ['paper', ''],
+      ['everywhere', 'Long answers.'],
+    ]);
+    await service.loadMemoryFile({ instructions: ['everywhere'], notes: [] });
+    expect(instructions()).toEqual({
+      mine: 'Cut freely.',
+      paper: '',
+      everywhere: 'Short answers.',
+    });
+    expect(notes()).toEqual([]);
+  });
+
+  it('v4: what is the same here is said to be, and notes are not doubled', async () => {
+    await savedElsewhere();
+    await service.writeInstructions('paper', ' British spelling.\n');
+    await service.saveNote('eight  pages');
+    const file = (await service.openMemoryFile())!;
+    expect(file.instructions[1]).toEqual({
+      where: 'paper',
+      text: 'British spelling.',
+      here: 'British spelling.',
+    });
+    expect(file.notes).toEqual([{ text: 'Eight pages', alreadyHere: true }]);
+    await service.loadMemoryFile({ instructions: [], notes: [0] });
+    expect(notes()).toEqual(['eight pages']);
+  });
+
+  it('v5: what changed here after the person looked is not replaced', async () => {
+    await savedElsewhere();
+    await service.writeInstructions('mine', 'Cut freely.');
+    await service.openMemoryFile();
+    await service.writeInstructions('mine', 'Cut nothing.');
+    const load = service.loadMemoryFile({ instructions: ['paper', 'mine'], notes: [0] });
+    await expect(load).rejects.toThrow(/changed here/);
+    expect(instructions()).toEqual({ mine: 'Cut nothing.', paper: '', everywhere: '' });
+    expect(notes()).toEqual([]);
+  });
+
+  it('v6: a file that is not one, damaged, newer or too long says so and changes nothing', async () => {
+    await savedElsewhere();
+    const good = JSON.parse(fs.readFileSync(picked!, 'utf8')) as Record<string, unknown>;
+    const cases: [string, RegExp][] = [
+      ['', /not a file of agent instructions/],
+      ['# Notes\n', /not a file of agent instructions/],
+      ['null', /not a file of agent instructions/],
+      ['{"version":1,"notes":[]}', /not a file of agent instructions/],
+      [fs.readFileSync(picked!, 'utf8').slice(0, -20), /not a file of agent instructions/],
+      [JSON.stringify({ ...good, version: 2 }), /newer PalimTeX/],
+      [JSON.stringify({ ...good, instructions: { mine: 7 } }), /damaged/],
+      [JSON.stringify({ ...good, notes: [{ text: '' }] }), /damaged/],
+      [JSON.stringify({ ...good, notes: 'all' }), /damaged/],
+      [JSON.stringify({ ...good, instructions: { mine: 'x'.repeat(20_001) } }), /at most 20,000/],
+    ];
+    for (const [text, says] of cases) {
+      fs.writeFileSync(picked!, text);
+      await expect(service.openMemoryFile(), text.slice(0, 60)).rejects.toThrow(says);
+      await expect(service.loadMemoryFile({ instructions: ['mine'], notes: [] })).rejects.toThrow(
+        /Choose the file again/,
+      );
+    }
+    picked = path.join(temp, 'gone.json');
+    await expect(service.openMemoryFile()).rejects.toThrow(/cannot be read/);
+    expect(instructions()).toEqual({ mine: '', paper: '', everywhere: '' });
+  });
+
+  it('v7: the file holds what was chosen, and nothing about the person or this computer', async () => {
+    await savedElsewhere({ instructions: ['mine'], notes: false });
+    const text = fs.readFileSync(picked!, 'utf8');
+    expect(JSON.parse(text)).toEqual({
+      palimtex: 'agent-instructions',
+      version: 1,
+      title: 'Timing of Widgets',
+      savedAt: expect.any(String),
+      instructions: { mine: 'Ask me before cutting.' },
+      notes: [],
+    });
+    await savedElsewhere();
+    expect(fs.readFileSync(picked!, 'utf8')).not.toContain(temp);
+    expect(fs.readFileSync(picked!, 'utf8')).not.toContain('Ana');
+  });
+
+  it('v8: on a paper never reviewed only what co-authors share asks to set it up', async () => {
+    await savedElsewhere();
+    paper = neverReviewed();
+    service = newService();
+    askedToSetUp = 0;
+    agreesToSetUp = false;
+    await service.openMemoryFile();
+    const all = service.loadMemoryFile({ instructions: ['mine', 'paper'], notes: [0] });
+    await expect(all).rejects.toThrow(/not saved/i);
+    expect(instructions().mine).toBe('');
+    await service.loadMemoryFile({ instructions: ['mine', 'everywhere'], notes: [] });
+    expect(instructions()).toEqual({
+      mine: 'Ask me before cutting.',
+      paper: '',
+      everywhere: 'Short answers.',
+    });
+    expect(askedToSetUp).toBe(1);
+    expect(fs.existsSync(path.join(paper, 'palimtex'))).toBe(false);
+  });
+
+  it('v9: a dialog that is cancelled saves and loads nothing', async () => {
+    await service.writeInstructions('mine', 'Cut freely.');
+    expect(await service.saveMemoryFile('Widgets', everything as never)).toBeUndefined();
+    expect(await service.openMemoryFile()).toBeUndefined();
+  });
+
+  it('v10: when the notes do not all fit, nothing is loaded at all', async () => {
+    await savedElsewhere();
+    for (let i = 0; i < MAX_NOTES; i++)
+      savePaperNote(paper, { text: `Note ${i}`, savedBy: person });
+    await service.openMemoryFile();
+    const load = service.loadMemoryFile({ instructions: ['mine', 'paper'], notes: [0] });
+    await expect(load).rejects.toThrow(/already has/);
+    expect(instructions()).toEqual({ mine: '', paper: '', everywhere: '' });
+  });
+
+  it('v11: saved inside the paper’s own folder, it says co-authors will see it', async () => {
+    await service.writeInstructions('mine', 'Cut freely.');
+    picked = path.join(paper, 'mine.json');
+    expect(await service.saveMemoryFile('Widgets', everything as never)).toEqual({
+      name: 'mine.json',
+      inPaper: true,
+    });
+  });
+
+  it('v12: instructions too long for every message are refused wherever they are kept', async () => {
+    const long = 'x'.repeat(20_001);
+    for (const where of ['mine', 'paper', 'everywhere'] as const) {
+      await expect(service.writeInstructions(where, long)).rejects.toThrow(/at most 20,000/);
+    }
+    expect(instructions()).toEqual({ mine: '', paper: '', everywhere: '' });
   });
 });
 

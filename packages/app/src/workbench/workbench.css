@@ -1761,6 +1761,28 @@ textarea.field {
   gap: 8px;
 }
 
+.agent-file {
+  display: grid;
+  gap: 8px;
+}
+
+.agent-file-text {
+  display: grid;
+  gap: 4px;
+  margin-left: 24px;
+}
+
+.agent-file-text p {
+  max-height: 160px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--raised);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
 .agent-choice input {
   width: 14px;
   height: 14px;

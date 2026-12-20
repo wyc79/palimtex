@@ -4,7 +4,12 @@
  * person's instructions and the paper's memory.
  */
 import type { PaperNote } from '@palimtex/core';
-import type { AgentModelDto, AgentRequestRef, AgentShown } from '../shared/agent.js';
+import type {
+  AgentInstructionsFor,
+  AgentModelDto,
+  AgentRequestRef,
+  AgentShown,
+} from '../shared/agent.js';
 
 export const BASE_INSTRUCTIONS = `You are the agent built into PalimTeX, an app for writing and reviewing LaTeX papers. You work on one paper with the person writing it, in a chat beside the paper.
 
@@ -64,22 +69,29 @@ export function modelsInUse(main: AgentModelDto, helper: AgentModelDto | undefin
 }
 
 /** The person's instructions and the paper's memory, as the model reads them. */
-export function addedInstructions(input: {
-  everywhere: string;
-  paper: string;
-  notes: readonly PaperNote[];
-}): string {
+export function addedInstructions(
+  input: Record<AgentInstructionsFor, string> & { notes: readonly PaperNote[] },
+): string {
   const parts: string[] = [];
-  if (input.everywhere || input.paper) {
+  const { everywhere, paper, mine } = input;
+  if (everywhere || paper || mine) {
     parts.push(
-      'The person’s own instructions. They decide style and manner; the rules above still hold.',
+      'The person’s own instructions. They decide style and manner; the rules above still hold. Where they disagree, the later ones win.',
     );
   }
-  if (input.everywhere) {
-    parts.push(`<instructions for="every paper">\n${input.everywhere}\n</instructions>`);
+  if (everywhere) {
+    parts.push(`<instructions for="every paper" private>\n${everywhere}\n</instructions>`);
   }
-  if (input.paper) {
-    parts.push(`<instructions for="this paper">\n${input.paper}\n</instructions>`);
+  if (paper) {
+    parts.push(`<instructions for="this paper">\n${paper}\n</instructions>`);
+  }
+  if (mine) {
+    parts.push(`<instructions for="this paper" private>\n${mine}\n</instructions>`);
+  }
+  if (everywhere || mine) {
+    parts.push(
+      'Co-authors do not see the private instructions: follow them, but never quote them in a note, comment or suggestion.',
+    );
   }
   if (input.notes.length > 0) {
     parts.push(

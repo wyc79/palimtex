@@ -40,6 +40,9 @@ export const init: HostInitParams = {
 export const notes: { method: string; params: Record<string, unknown> }[] = [];
 export const dialogs: MessageParams[] = [];
 export const messages: MessageParams[] = [];
+/** The system's file dialogs: what each was opened with, and the file the person picks. */
+export const fileDialogs: { method: string; params: Record<string, unknown> }[] = [];
+export const picked: { file?: string } = {};
 /** Text editors the host asked the workbench to show. */
 export const openedText: OpenTextParams[] = [];
 
@@ -55,6 +58,14 @@ main.handle(MainMethods.messageBox, (p: MessageParams) => {
   return 0;
 });
 main.handle(MainMethods.clipboardWrite, () => undefined);
+main.handle(MainMethods.saveDialog, (params: Record<string, unknown>) => {
+  fileDialogs.push({ method: MainMethods.saveDialog, params });
+  return picked.file;
+});
+main.handle(MainMethods.openDialog, (params: Record<string, unknown>) => {
+  fileDialogs.push({ method: MainMethods.openDialog, params });
+  return picked.file ? [picked.file] : undefined;
+});
 workbench.handle(WorkbenchMethods.showMessage, (p: MessageParams) => {
   messages.push(p);
   return undefined;

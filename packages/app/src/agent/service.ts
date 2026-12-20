@@ -8,10 +8,14 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  addPaperNotes,
   errorMessage,
   findProjectRoot,
   hasProjectConfig,
   importPaperNotes,
+  instructionsText,
+  isContained,
+  isSameNote,
   readPaperInstructions,
   readPaperNotes,
   removePaperNote,
@@ -21,12 +25,16 @@ import {
   type PaperNote,
 } from '@palimtex/core';
 import {
+  INSTRUCTIONS_FOR,
   NO_HELPERS,
   SAME_MODEL,
   type AgentCalls,
   type AgentConversationDto,
+  type AgentInstructionsFor,
   type AgentItem,
   type AgentMemoryDto,
+  type AgentMemoryFileDto,
+  type AgentMemoryParts,
   type AgentModelDto,
   type AgentNoteDto,
   type AgentPaperNotesDto,
@@ -36,10 +44,18 @@ import {
   type AgentStateDto,
   type AgentWaiting,
 } from '../shared/agent.js';
+import { paperFolderName } from '../shared/new-paper.js';
 import { Chat, type Queued, type Round } from './chat.js';
 import { ConversationStore, type Conversation } from './conversations.js';
 import type { AgentEngine, AgentTool } from './engine.js';
 import { createDelegateTool } from './helpers.js';
+import {
+  MAX_MEMORY_FILE_BYTES,
+  memoryFileText,
+  parseMemoryFile,
+  type MemoryFile,
+} from './memory-file.js';
+import { AGENT_NAME } from './paper-tools.js';
 import {
   addedInstructions,
   messagePrompt,
@@ -74,6 +90,9 @@ export interface AgentServiceOptions {
   showItem(root: string, id: string): Promise<boolean>;
   /** Give a recorded request to an agent in the Terminal tab. */
   sendToTerminal(root: string, request: AgentRequestRef): Promise<void>;
+  /** The system's dialogs: where to save a file of this name, and which to open. */
+  askWhereToSave(name: string): Promise<string | undefined>;
+  askWhichToOpen(): Promise<string | undefined>;
   /** The person's name, for the notes they write. */
   personName(): string;
   tellState(state: AgentStateDto): void;
@@ -99,6 +118,8 @@ export class AgentService implements AgentCalls {
   private chat: Chat;
   private engine: Promise<AgentEngine> | undefined;
   private signingIn: SigningIn | undefined;
+  /** The file opened last, and the instructions here the person was shown beside it. */
+  private opened: { file: MemoryFile; here: AgentMemoryDto['instructions'] } | undefined;
   private telling = false;
   private tellAgain = false;
   private disposed = false;
@@ -517,7 +538,11 @@ export class AgentService implements AgentCalls {
   }
 
   memory(): AgentMemoryDto {
-    const instructions = { paper: '', everywhere: readText(this.options.instructionsFile) };
+    const instructions = {
+      mine: readText(this.ownInstructionsFile),
+      paper: '',
+      everywhere: readText(this.options.instructionsFile),
+    };
     try {
       instructions.paper = readPaperInstructions(this.root);
       return { notes: readPaperNotes(this.root).map(noteDto), instructions };
@@ -575,14 +600,106 @@ export class AgentService implements AgentCalls {
     return { added: added.length, alreadyHere };
   }
 
-  async writeInstructions(where: 'paper' | 'everywhere', text: string): Promise<void> {
+  /** The person's instructions for this paper alone: with the app's data, never in its folder. */
+  private get ownInstructionsFile(): string {
+    return path.join(this.options.dataDir, 'instructions.md');
+  }
+
+  async writeInstructions(where: AgentInstructionsFor, text: string): Promise<void> {
+    if (where === 'paper') await this.needSetUp();
+    this.putInstructions(where, text);
+    this.options.tellMemory();
+  }
+
+  private putInstructions(where: AgentInstructionsFor, text: string): void {
     if (where === 'paper') {
-      await this.needSetUp();
       writePaperInstructions(this.root, text);
-    } else {
-      fs.mkdirSync(path.dirname(this.options.instructionsFile), { recursive: true });
-      fs.writeFileSync(this.options.instructionsFile, text.trim() ? `${text.trim()}\n` : '');
+      return;
     }
+    const file = where === 'mine' ? this.ownInstructionsFile : this.options.instructionsFile;
+    const instructions = instructionsText(text);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, instructions ? `${instructions}\n` : '');
+  }
+
+  // To and from another computer (KF-D68, ./memory-file.ts).
+
+  async saveMemoryFile(
+    title: string,
+    parts: AgentMemoryParts,
+  ): Promise<{ name: string; inPaper: boolean } | undefined> {
+    const { instructions } = this.memory();
+    const chosen = parts.instructions.filter((where) => instructions[where]);
+    const text = memoryFileText(
+      title,
+      Object.fromEntries(chosen.map((where) => [where, instructions[where]])),
+      parts.notes ? readPaperNotes(this.root) : [],
+    );
+    const name = paperFolderName(title) || 'paper';
+    const place = await this.options.askWhereToSave(`${name}-agent-instructions.json`);
+    if (!place) return undefined;
+    fs.writeFileSync(place, text);
+    return { name: path.basename(place), inPaper: isContained(this.root, place) };
+  }
+
+  async openMemoryFile(): Promise<AgentMemoryFileDto | undefined> {
+    this.opened = undefined;
+    const place = await this.options.askWhichToOpen();
+    if (!place) return undefined;
+    const file = parseMemoryFile(readMemoryFile(place));
+    const { instructions: here, notes } = this.memory();
+    this.opened = { file, here };
+    return {
+      name: path.basename(place),
+      title: file.title,
+      savedAt: file.savedAt,
+      instructions: INSTRUCTIONS_FOR.flatMap((where) => {
+        const text = file.instructions[where];
+        return text ? [{ where, text, here: here[where] }] : [];
+      }),
+      notes: file.notes.map(({ text }) => ({
+        text,
+        alreadyHere: notes.some((note) => isSameNote(note.text, text)),
+      })),
+    };
+  }
+
+  async loadMemoryFile(
+    chosen: { instructions: AgentInstructionsFor[]; notes: number[] },
+    title?: string,
+  ): Promise<void> {
+    const { opened } = this;
+    if (!opened) throw new Error('That file is no longer open. Choose the file again.');
+    const { file } = opened;
+    const notes = chosen.notes.flatMap((at) => file.notes[at] ?? []);
+    if (notes.length > 0 || chosen.instructions.includes('paper')) await this.needSetUp();
+    // Nothing is replaced that the person was not shown.
+    const now = this.memory().instructions;
+    if (chosen.instructions.some((where) => now[where] !== opened.here[where])) {
+      this.opened = undefined;
+      throw new Error(
+        'Nothing loaded: your instructions changed here meanwhile. Choose the file again.',
+      );
+    }
+    // Notes first: they are refused when there are too many, and then nothing has changed.
+    if (notes.length > 0) {
+      const you = { kind: 'human', name: this.options.personName() } as const;
+      const agent = { kind: 'agent', name: AGENT_NAME } as const;
+      // The same paper on another computer is not another paper.
+      const other = file.title === title ? undefined : file.title;
+      addPaperNotes(
+        this.root,
+        notes.map(({ text, by, from = other }) => ({
+          text,
+          savedBy: by === 'agent' ? agent : you,
+          ...(from ? { from } : {}),
+        })),
+      );
+    }
+    for (const where of chosen.instructions) {
+      this.putInstructions(where, file.instructions[where] ?? now[where]);
+    }
+    this.opened = undefined;
     this.options.tellMemory();
   }
 
@@ -638,6 +755,17 @@ function noteDto(note: PaperNote): AgentNoteDto {
     by: note.savedBy?.kind === 'agent' ? 'agent' : 'you',
     ...(note.from ? { from: note.from } : {}),
   };
+}
+
+function readMemoryFile(place: string): string {
+  let size: number;
+  try {
+    size = fs.statSync(place).size;
+    if (size <= MAX_MEMORY_FILE_BYTES) return fs.readFileSync(place, 'utf8');
+  } catch (error) {
+    throw new Error(`The file cannot be read: ${errorMessage(error)}`);
+  }
+  throw new Error('This file is too large to be one of agent instructions.');
 }
 
 function readText(file: string): string {

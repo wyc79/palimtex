@@ -206,6 +206,7 @@ async function start(): Promise<void> {
         folder: of,
         title: title ?? baseName(of),
       })),
+    paperTitle: () => paper?.documents[0]?.title || baseName(folder?.path ?? ''),
     shown: () => {
       const view = PAPER_VIEWS.find(({ id }) => id === paperViewOf(editors.active));
       const file = place && relPathOf(place);

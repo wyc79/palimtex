@@ -48,6 +48,8 @@ export interface AgentViewDeps {
   pick(placeholder: string, items: QuickItemDto[], accept: (index: number) => void): void;
   /** The other papers opened before. */
   recentPapers(): Promise<{ folder: string; title: string }[]>;
+  /** This paper's title. */
+  paperTitle(): string;
   /** What the person has in front of them. */
   shown(): AgentShown | undefined;
   showTerminal(): void;
@@ -163,7 +165,7 @@ export class AgentView implements SidePage {
       chooseHelper: () => this.chooseHelper(),
       useTerminal: () => void this.useTerminal(),
     });
-    this.memory = new MemoryPage({ call: deps.call, recentPapers: deps.recentPapers });
+    this.memory = new MemoryPage(deps);
     this.body = h(
       'div',
       { class: 'side-body agent', dataset: { part: 'auxbar' } },

@@ -383,6 +383,7 @@ export const WorkbenchMethods = {
 export const MainMethods = {
   messageBox: 'native.messageBox',
   openDialog: 'native.openDialog',
+  saveDialog: 'native.saveDialog',
   openExternal: 'native.openExternal',
   revealInOs: 'native.reveal',
   clipboardRead: 'native.clipboardRead',

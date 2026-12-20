@@ -1,9 +1,17 @@
 /**
- * The Agent tab's Memory page: the person's own instructions (for this paper, and for every
- * paper), and the short notes the agent keeps with this paper, each of which can be changed,
- * deleted, or brought in from another paper.
+ * The Agent tab's Memory page: the person's own instructions (for this paper, theirs alone or
+ * with co-authors, and for every paper), and the short notes the agent keeps with this paper,
+ * each of which can be changed, deleted, or brought in from another paper. Taking it all to
+ * another computer is ./agent-memory-file.ts.
  */
-import type { AgentMemoryDto, AgentNoteDto, AgentPaperNotesDto } from '../shared/agent.js';
+import {
+  INSTRUCTIONS_FOR,
+  type AgentInstructionsFor,
+  type AgentMemoryDto,
+  type AgentNoteDto,
+  type AgentPaperNotesDto,
+} from '../shared/agent.js';
+import { INSTRUCTIONS_LABELS, MemoryFilePart, attempt } from './agent-memory-file.js';
 import type { AgentClient } from './agent-view.js';
 import { h, icon } from './dom.js';
 import { count, dayLabel } from './labels.js';
@@ -11,16 +19,29 @@ import { count, dayLabel } from './labels.js';
 export interface MemoryPageDeps {
   call: AgentClient;
   recentPapers(): Promise<{ folder: string; title: string }[]>;
+  /** This paper's title. */
+  paperTitle(): string;
 }
 
-type Where = 'paper' | 'everywhere';
+const ON_THIS_COMPUTER = 'Stays on this computer.';
+const FIELDS: Record<AgentInstructionsFor, { kept: string; example: string }> = {
+  mine: { kept: ON_THIS_COMPUTER, example: 'ask me before cutting anything' },
+  paper: {
+    kept: 'Kept in the paper’s folder, so co-authors have it too.',
+    example: 'the limit is eight pages; leave the proofs alone',
+  },
+  everywhere: {
+    kept: ON_THIS_COMPUTER,
+    example: 'British spelling; short sentences; explain each change',
+  },
+};
 
 const SAVE_AFTER_MS = 800;
 
 export class MemoryPage {
   readonly element = h('div', { class: 'agent-page agent-memory' });
   private memory: AgentMemoryDto | undefined;
-  private readonly fields: Record<Where, InstructionsField>;
+  private readonly fields: Record<AgentInstructionsFor, InstructionsField>;
   private readonly notes = h('div', { class: 'agent-notes' });
   private readonly add: HTMLInputElement;
   private readonly problem = h('p', { class: 'agent-problem hidden' });
@@ -32,19 +53,17 @@ export class MemoryPage {
   private readonly importPart = h('div', { class: 'agent-import' });
 
   constructor(private readonly deps: MemoryPageDeps) {
-    const save = (where: Where) => (text: string) =>
-      this.attempt(() => deps.call('writeInstructions', where, text));
+    const field = (where: AgentInstructionsFor) =>
+      new InstructionsField(
+        INSTRUCTIONS_LABELS[where],
+        FIELDS[where].kept,
+        `For example: ${FIELDS[where].example}`,
+        (text) => this.attempt(() => deps.call('writeInstructions', where, text)),
+      );
     this.fields = {
-      paper: new InstructionsField(
-        'For this paper',
-        'For example: the limit is eight pages; leave the proofs alone',
-        save('paper'),
-      ),
-      everywhere: new InstructionsField(
-        'For every paper',
-        'For example: British spelling; short sentences; explain each change',
-        save('everywhere'),
-      ),
+      mine: field('mine'),
+      paper: field('paper'),
+      everywhere: field('everywhere'),
     };
     this.add = h('input', {
       class: 'field',
@@ -64,13 +83,17 @@ export class MemoryPage {
         'section',
         { class: 'agent-section' },
         h('h3', {}, 'Your instructions'),
-        this.fields.paper.element,
-        this.fields.everywhere.element,
+        INSTRUCTIONS_FOR.map((where) => this.fields[where].element),
       ),
       h(
         'section',
         { class: 'agent-section' },
         h('h3', {}, 'Notes about this paper'),
+        h(
+          'p',
+          { class: 'agent-row-hint' },
+          'The agent adds one by itself when you tell it something that should last. Kept in the paper’s folder, so co-authors have them too.',
+        ),
         this.notes,
         h(
           'form',
@@ -91,35 +114,28 @@ export class MemoryPage {
         ),
         this.importPart,
       ),
-      h(
-        'p',
-        { class: 'agent-row-hint' },
-        'Notes and this paper’s instructions are kept in its folder, so co-authors who share it have them too. Your instructions for every paper stay on this computer.',
-      ),
+      new MemoryFilePart({
+        call: deps.call,
+        memory: () => this.memory,
+        paperTitle: deps.paperTitle,
+      }).element,
     );
   }
 
   async read(): Promise<void> {
     await this.attempt(async () => {
       this.memory = await this.deps.call('memory');
-      this.fields.paper.set(this.memory.instructions.paper);
-      this.fields.everywhere.set(this.memory.instructions.everywhere);
+      for (const where of INSTRUCTIONS_FOR) {
+        this.fields[where].set(this.memory.instructions[where]);
+      }
       this.draw();
       if (this.memory.problem) throw new Error(this.memory.problem);
     });
   }
 
   /** Do something and show why it did not work, if it did not. */
-  private async attempt(act: () => Promise<unknown>): Promise<boolean> {
-    let problem = '';
-    try {
-      await act();
-    } catch (error) {
-      problem = error instanceof Error ? error.message : String(error);
-    }
-    this.problem.textContent = problem;
-    this.problem.classList.toggle('hidden', !problem);
-    return !problem;
+  private attempt(act: () => Promise<unknown>): Promise<boolean> {
+    return attempt(this.problem, act);
   }
 
   private draw(): void {
@@ -127,13 +143,7 @@ export class MemoryPage {
     this.notes.replaceChildren(
       ...(notes.length > 0
         ? notes.map((note) => (note.id === this.editing ? this.editNote(note) : this.note(note)))
-        : [
-            h(
-              'p',
-              { class: 'muted' },
-              'None yet. The agent adds one when you tell it something that should last, and shows it in the session.',
-            ),
-          ]),
+        : [h('p', { class: 'muted' }, 'None yet.')]),
     );
     this.drawImport();
   }
@@ -317,10 +327,11 @@ class InstructionsField {
 
   constructor(
     label: string,
+    kept: string,
     placeholder: string,
     private readonly save: (text: string) => Promise<boolean>,
   ) {
-    this.field = h('textarea', { class: 'field', rows: 4, placeholder });
+    this.field = h('textarea', { class: 'field', rows: 3, placeholder });
     this.field.addEventListener('input', () => {
       this.status.textContent = '';
       clearTimeout(this.timer);
@@ -331,6 +342,7 @@ class InstructionsField {
       'label',
       { class: 'agent-instructions' },
       h('span', { class: 'agent-instructions-label' }, h('span', {}, label), this.status),
+      h('span', { class: 'agent-row-hint' }, kept),
       this.field,
     );
   }

@@ -220,11 +220,21 @@ export class ProjectWindow {
           defaultPath: p.defaultPath,
           buttonLabel: p.openLabel,
           title: p.title,
-          filters: p.filters
-            ? Object.entries(p.filters).map(([name, extensions]) => ({ name, extensions }))
-            : undefined,
+          filters: dialogFilters(p.filters),
         });
         return result.canceled ? undefined : result.filePaths;
+      },
+    );
+    rpc.handle(
+      MainMethods.saveDialog,
+      async (p: { name: string; filters?: Record<string, string[]>; saveLabel?: string }) => {
+        // The name alone: the system opens the folder the person saved in last.
+        const result = await dialog.showSaveDialog(this.window, {
+          defaultPath: p.name,
+          buttonLabel: p.saveLabel,
+          filters: dialogFilters(p.filters),
+        });
+        return result.canceled ? undefined : result.filePath;
       },
     );
     rpc.handle(MainMethods.openExternal, async (p: { url: string }) => {
@@ -243,3 +253,6 @@ export class ProjectWindow {
     );
   }
 }
+
+const dialogFilters = (filters: Record<string, string[]> | undefined) =>
+  filters && Object.entries(filters).map(([name, extensions]) => ({ name, extensions }));

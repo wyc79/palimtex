@@ -26,6 +26,9 @@ import type { ApiServices } from './vscode/index.js';
 import { hostLog } from './vscode/runtime.js';
 import { ConfigurationTarget } from './vscode/types.js';
 
+/** What the system's dialogs offer for the file that takes instructions to another computer. */
+const MEMORY_FILES = { 'Agent instructions': ['json'] };
+
 /** The person's settings, by what the service calls them. */
 const SETTINGS: Record<keyof AgentSettings, string> = {
   sendTo: 'palimtex.agentLaunch',
@@ -83,6 +86,17 @@ export function setUpAgent(
     showItem: (root, id) => s.commands.execute<boolean>('palimtex.showReviewItem', root, id),
     sendToTerminal: (root, { id, items }) =>
       s.commands.execute('palimtex.launchAgent', root, id, items),
+    askWhereToSave: (name) =>
+      main.request<string | undefined>(MainMethods.saveDialog, { name, filters: MEMORY_FILES }),
+    async askWhichToOpen() {
+      const places = await main.request<string[] | undefined>(MainMethods.openDialog, {
+        canSelectFiles: true,
+        canSelectFolders: false,
+        canSelectMany: false,
+        filters: MEMORY_FILES,
+      });
+      return places?.[0];
+    },
     personName: () => {
       const name = s.configuration.value('palimtex.authorName');
       return (typeof name === 'string' && name.trim()) || os.userInfo().username;

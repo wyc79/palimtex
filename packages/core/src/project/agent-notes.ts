@@ -110,7 +110,11 @@ function noteText(text: string): string {
   return line;
 }
 
-const sameText = (a: string, b: string) => a.toLocaleLowerCase() === b.toLocaleLowerCase();
+/** Whether two notes say the same, whatever their case or spacing. */
+export function isSameNote(a: string, b: string): boolean {
+  const plain = (text: string) => text.replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+  return plain(a) === plain(b);
+}
 
 /** Change the notes with no other PalimTeX process changing them meanwhile. */
 function changeNotes<T>(root: string, change: (notes: PaperNote[]) => T): T {
@@ -131,12 +135,11 @@ function changeNotes<T>(root: string, change: (notes: PaperNote[]) => T): T {
   );
 }
 
-function add(
-  notes: PaperNote[],
-  input: { text: string; savedBy: PaperNote['savedBy']; from?: string },
-): { note: PaperNote; added: boolean } {
+type NewNote = Pick<PaperNote, 'text' | 'savedBy' | 'from'>;
+
+function add(notes: PaperNote[], input: NewNote): { note: PaperNote; added: boolean } {
   const text = noteText(input.text);
-  const known = notes.find((note) => sameText(note.text, text));
+  const known = notes.find((note) => isSameNote(note.text, text));
   if (known) return { note: known, added: false };
   if (notes.length >= MAX_NOTES) {
     throw new AgentNotesError(
@@ -181,6 +184,18 @@ export function removePaperNote(root: string, id: string): void {
   });
 }
 
+/** Add notes kept elsewhere, all of them or none; those this paper already has are skipped. */
+export function addPaperNotes(
+  root: string,
+  inputs: readonly NewNote[],
+): { added: PaperNote[]; alreadyHere: number } {
+  return changeNotes(root, (notes) => {
+    const results = inputs.map((input) => add(notes, input));
+    const added = results.filter((result) => result.added).map((result) => result.note);
+    return { added, alreadyHere: results.length - added.length };
+  });
+}
+
 /**
  * Copy notes from another paper, which is only read. Those this paper already has are skipped.
  * `fromName` is the other paper as the person knows it, kept with each note.
@@ -193,13 +208,22 @@ export function importPaperNotes(
 ): { added: PaperNote[]; alreadyHere: number } {
   const wanted = new Set(ids);
   const others = readPaperNotes(fromRoot).filter((note) => wanted.has(note.id));
-  return changeNotes(root, (notes) => {
-    const results = others.map((note) =>
-      add(notes, { text: note.text, savedBy: note.savedBy, from: fromName }),
+  return addPaperNotes(
+    root,
+    others.map(({ text, savedBy }) => ({ text, savedBy, from: fromName })),
+  );
+}
+
+/** Instructions as they are kept, wherever that is; every message carries them, so not too long. */
+export function instructionsText(text: string): string {
+  const instructions = text.trim();
+  if (instructions.length > MAX_INSTRUCTIONS_LENGTH) {
+    throw new AgentNotesError(
+      'INSTRUCTIONS_TOO_LONG',
+      `Instructions are at most ${MAX_INSTRUCTIONS_LENGTH.toLocaleString('en-US')} characters; these have ${instructions.length.toLocaleString('en-US')}.`,
     );
-    const added = results.filter((result) => result.added).map((result) => result.note);
-    return { added, alreadyHere: results.length - added.length };
-  });
+  }
+  return instructions;
 }
 
 /** The person's instructions for agents on this paper; empty when there are none. */
@@ -214,13 +238,7 @@ export function readPaperInstructions(root: string): string {
 
 /** Keep the person's instructions for this paper; empty ones take the file away. */
 export function writePaperInstructions(root: string, text: string): void {
-  const instructions = text.trim();
-  if (instructions.length > MAX_INSTRUCTIONS_LENGTH) {
-    throw new AgentNotesError(
-      'INSTRUCTIONS_TOO_LONG',
-      `Instructions are at most ${MAX_INSTRUCTIONS_LENGTH.toLocaleString('en-US')} characters; these have ${instructions.length.toLocaleString('en-US')}.`,
-    );
-  }
+  const instructions = instructionsText(text);
   if (!instructions) {
     fs.rmSync(instructionsFile(root), { force: true });
     return;
