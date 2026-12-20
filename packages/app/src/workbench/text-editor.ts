@@ -58,6 +58,7 @@ import {
   type UriDto,
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
+import { formattedMarkdown, picturesChanged, type MarkdownDeps } from './markdown-editor.js';
 
 export interface TextEditorEvents {
   selection(editor: TextEditorView): void;
@@ -95,6 +96,8 @@ export class TextEditorView {
   private pendingSelection: SelectionDto | undefined;
   private disposed = false;
   private readonly highlighting = new Compartment();
+  /** The text as written, or a note shown formatted. */
+  private readonly look = new Compartment();
   private readonly onScheme = () =>
     this.view?.dispatch({
       effects: this.highlighting.reconfigure(latexHighlighting(darkScheme.matches)),
@@ -105,6 +108,8 @@ export class TextEditorView {
     readonly uri: UriDto,
     private readonly host: RpcEndpoint,
     private readonly events: TextEditorEvents,
+    /** Given for a Markdown note: what its pictures and links need (KF D75). */
+    private readonly note?: MarkdownDeps & { plain: boolean },
   ) {
     this.element = document.createElement('div');
     this.element.className = 'text-editor';
@@ -134,8 +139,7 @@ export class TextEditorView {
         extensions: [
           collab({ startVersion: doc.version }),
           sync,
-          lineNumbers(),
-          highlightActiveLineGutter(),
+          this.look.of(this.lookOf(this.note?.plain ?? true)),
           highlightSpecialChars(),
           history(),
           drawSelection(),
@@ -146,7 +150,6 @@ export class TextEditorView {
           bracketMatching(),
           rectangularSelection(),
           crosshairCursor(),
-          highlightActiveLine(),
           highlightSelectionMatches(),
           search({ top: true }),
           EditorView.lineWrapping,
@@ -168,6 +171,24 @@ export class TextEditorView {
       }),
     });
     if (this.pendingSelection) this.select(this.pendingSelection);
+  }
+
+  private lookOf(plain: boolean): Extension {
+    return this.note && !plain
+      ? formattedMarkdown(this.note)
+      : [lineNumbers(), highlightActiveLineGutter(), highlightActiveLine()];
+  }
+
+  /** A note formatted, or as it is in the file. */
+  setPlain(plain: boolean): void {
+    if (!this.note || this.note.plain === plain) return;
+    this.note.plain = plain;
+    this.view?.dispatch({ effects: this.look.reconfigure(this.lookOf(plain)) });
+  }
+
+  /** Pictures of the folder may be other ones now. */
+  refreshPictures(): void {
+    if (this.note) this.view?.dispatch({ effects: picturesChanged.of(null) });
   }
 
   whenReady(): Promise<void> {

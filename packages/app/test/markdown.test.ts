@@ -91,6 +91,11 @@ describe('an agent’s words', () => {
       'quote',
     ]);
     const list = blocks[2] as Extract<(typeof blocks)[number], { kind: 'list' }>;
+    // Three backticks around words of one line are words in code, not a block to the end.
+    expect(parseMarkdown('```a b``` is it\n\nnext').map((block) => block.kind)).toEqual([
+      'paragraph',
+      'paragraph',
+    ]);
     expect(list.start).toBe(1);
     expect(list.items.map((item) => item.map((inner) => inner.kind))).toEqual([
       ['paragraph', 'list'],

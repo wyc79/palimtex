@@ -9,7 +9,7 @@ import { parseEnvOutput } from '../src/platform/posix.js';
 
 vi.mock('electron', () => ({ protocol: {} }));
 
-const { pictureToLookAt, thumbnailSize } = await import('../src/main/thumbnails.js');
+const { pictureToLookAt, pictureToShow, thumbnailSize } = await import('../src/main/thumbnails.js');
 const { injectIntoHead, isInsideRoot, mimeType } = await import('../src/main/protocols.js');
 
 describe('webview files', () => {
@@ -108,6 +108,34 @@ describe('a picture for the agent to look at (KF-D70)', () => {
       mimeType: 'image/png',
     });
     expect(asked).toEqual([]);
+  });
+
+  it('KF-D75, D76: for the person, a picture is the file itself, and a PDF is drawn', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-show-'));
+    try {
+      const sketch = path.join(dir, 'Oven.SVG');
+      fs.writeFileSync(sketch, '<svg xmlns="http://www.w3.org/2000/svg"/>');
+      const whole = drawing();
+      expect(await pictureToShow(file, whole.draw)).toBe(
+        `data:image/png;base64,${fs.readFileSync(file).toString('base64')}`,
+      );
+      expect(await pictureToShow(sketch, whole.draw)).toBe(
+        `data:image/svg+xml;base64,${fs.readFileSync(sketch).toString('base64')}`,
+      );
+      expect(whole.asked).toEqual([]);
+      const pdf = await PDFDocument.create();
+      pdf.addPage([400, 200]);
+      const plot = path.join(dir, 'plot.pdf');
+      fs.writeFileSync(plot, await pdf.save());
+      expect(await pictureToShow(plot, drawing().draw)).toBe(
+        `data:image/png;base64,${Buffer.alloc(10, 'p').toString('base64')}`,
+      );
+      expect(
+        await pictureToShow(plot, () => Promise.reject(new Error('cannot draw'))),
+      ).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('a PDF figure is drawn as large as models see, in its own proportions', async () => {

@@ -20,6 +20,7 @@ import {
   type HostInitParams,
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
+import { findFiles } from './files.js';
 import { PaperReader } from './paper.js';
 import { readWholePaper } from './setup.js';
 import type { ApiServices } from './vscode/index.js';
@@ -67,6 +68,7 @@ export function setUpAgent(
           env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
         },
         readPaper: () => readWholePaper(paper),
+        findFiles: () => findFiles(root, Infinity),
         readPicture: (absFile) =>
           main.request<ToolPicture | undefined>(MainMethods.picture, { path: absFile }),
         onNotesChanged,

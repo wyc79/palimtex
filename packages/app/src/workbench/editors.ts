@@ -1,7 +1,8 @@
 /**
  * The middle of the window: one view at a time (the rules are in views.ts). A view is a source
- * editor (CodeMirror) or a webview (Document View, PDF View, Settings, Review Threads); webview
- * views hold an empty pane that the webview's frame is drawn over. The views behind the one
+ * editor (CodeMirror; a Markdown note formatted), a picture of the folder, or a webview (Document
+ * View, PDF View, Settings, Review Threads); webview views hold an empty pane that the webview's
+ * frame is drawn over. The views behind the one
  * shown keep their place and their unsaved text. The host sees them as the tabs of one group
  * (`tabs.changed`), for `window.tabGroups`, the active editor and each panel's view state.
  */
@@ -21,6 +22,7 @@ import type { RpcEndpoint } from '../shared/rpc.js';
 import type { ContextValue } from '../shared/when.js';
 import type { ContextKeys } from './commands.js';
 import { h } from './dom.js';
+import type { MarkdownDeps } from './markdown-editor.js';
 import { TextEditorView, uriKey } from './text-editor.js';
 import { paperViewOf, staysBehind, viewsToClose } from './views.js';
 import type { WebviewFrames } from './webviews.js';
@@ -46,6 +48,12 @@ export interface EditorAreaDeps {
   host(): RpcEndpoint | undefined;
   /** Ask before closing the last view of a file with unsaved changes. */
   confirmClose(label: string): Promise<'save' | 'discard' | 'cancel'>;
+  /** What a Markdown note shown formatted needs; undefined for any other file. */
+  noteOf(uri: UriDto): MarkdownDeps | undefined;
+  /** The host could not save a file. */
+  notSaved(label: string): void;
+  /** A picture of the folder as a data URL. */
+  picture(uri: UriDto): Promise<string | undefined>;
   focusState(): TabsStateDto['focus'];
   changed(): void;
 }
@@ -55,6 +63,7 @@ export class EditorArea {
   private shown: OpenView | undefined;
   private clock = 0;
   private reportPending = false;
+  private plainNotes = readPlainNotes();
   private readonly viewStates = new Map<string, string>();
   private readonly textEvents = {
     selection: (editor: TextEditorView) => {
@@ -150,7 +159,14 @@ export class EditorArea {
     }
     const host = this.deps.host();
     if (!host) throw new Error('No folder is open');
-    const text = new TextEditorView(params.editorId, params.uri, host, this.textEvents);
+    const note = this.deps.noteOf(params.uri);
+    const text = new TextEditorView(
+      params.editorId,
+      params.uri,
+      host,
+      this.textEvents,
+      note && { ...note, plain: this.plainNotes },
+    );
     const view = this.add({
       id: params.editorId,
       kind: 'text',
@@ -166,6 +182,59 @@ export class EditorArea {
       this.report();
     });
     return { editorId: params.editorId };
+  }
+
+  /** Notes formatted (false), or as they are in their files; kept for every paper. */
+  get notesArePlain(): boolean {
+    return this.plainNotes;
+  }
+
+  showNotesPlain(plain: boolean): void {
+    this.plainNotes = plain;
+    for (const { text } of this.views) text?.setPlain(plain);
+    try {
+      localStorage.setItem(PLAIN_NOTES_KEY, String(plain));
+    } catch {
+      // not kept
+    }
+  }
+
+  /** A picture of the folder, as large as fits; a click shows it at its own size and back. */
+  openPicture(uri: UriDto, label: string): void {
+    const id = `picture:${uriKey(uri)}`;
+    let view = this.view(id);
+    if (!view) {
+      view = this.add({ id, kind: 'picture', label, uri });
+      view.pane.classList.add('picture-pane');
+      view.pane.tabIndex = -1;
+      this.drawPicture(view);
+    }
+    this.show(view, 'active', false);
+  }
+
+  private drawPicture({ pane, uri, label }: OpenView): void {
+    void this.deps.picture(uri!).then((src) => {
+      if (!src) {
+        pane.replaceChildren(h('p', { class: 'muted' }, `${label} cannot be shown here.`));
+        return;
+      }
+      const say = () =>
+        pane.classList.contains('full-size') ? 'Fit in the window' : 'Show at its own size';
+      const image = h('img', { src, alt: label, title: say() });
+      image.addEventListener('click', () => {
+        pane.classList.toggle('full-size');
+        image.title = say();
+      });
+      pane.replaceChildren(image);
+    });
+  }
+
+  /** Pictures changed on disk: the ones open, also in notes, are drawn again. */
+  refreshPictures(): void {
+    for (const view of this.views) {
+      view.text?.refreshPictures();
+      if (view.kind === 'picture') this.drawPicture(view);
+    }
   }
 
   private add(spec: Pick<OpenView, 'id' | 'kind' | 'label' | 'uri' | 'viewType'>): OpenView {
@@ -207,6 +276,7 @@ export class EditorArea {
 
   focus(view: OpenView): void {
     if (view.text) view.text.focus();
+    else if (view.kind === 'picture') view.pane.focus();
     else this.deps.frames.focus(view.id);
   }
 
@@ -246,7 +316,7 @@ export class EditorArea {
     const wasShown = this.shown === view;
     this.remove(view);
     if (view.text) view.text.dispose();
-    else {
+    else if (hasFrame(view)) {
       this.deps.host()?.notify(HostMethods.webviewClosed, { id: view.id });
       this.deps.frames.dispose(view.id);
     }
@@ -305,7 +375,15 @@ export class EditorArea {
   async save(uri?: UriDto): Promise<void> {
     const target = uri ?? this.shown?.uri;
     if (!target) return;
-    await this.deps.host()?.request(HostMethods.docSave, { uri: target });
+    const key = uriKey(target);
+    const saved = await this.deps
+      .host()
+      ?.request<boolean>(HostMethods.docSave, { uri: target })
+      .catch(() => false);
+    const holdsText = (view: OpenView) =>
+      (view.kind === 'text' || view.dirty) && view.uri && uriKey(view.uri) === key;
+    if (saved === false && this.views.some(holdsText))
+      this.deps.notSaved(target.path.split('/').pop() ?? target.path);
   }
 
   async saveAll(): Promise<void> {
@@ -327,7 +405,7 @@ export class EditorArea {
   private flush(): void {
     // Webview frames follow their panes.
     for (const view of this.views) {
-      if (view.kind !== 'text') this.deps.frames.place(view.id, view.pane, view === this.shown);
+      if (hasFrame(view)) this.deps.frames.place(view.id, view.pane, view === this.shown);
     }
     const host = this.deps.host();
     const state: TabsStateDto = {
@@ -337,7 +415,7 @@ export class EditorArea {
     };
     host?.notify(HostMethods.tabsChanged, state);
     for (const view of this.views) {
-      if (view.kind === 'text') continue;
+      if (!hasFrame(view)) continue;
       const visible = view === this.shown;
       const viewState: WebviewViewStateParams = {
         id: view.id,
@@ -352,6 +430,18 @@ export class EditorArea {
     for (const [key, value] of Object.entries(viewContext(this.shown)))
       this.deps.context.set(key, value);
     this.deps.changed();
+  }
+}
+
+/** Drawn by a webview's frame over its pane. */
+const hasFrame = (view: OpenView) => view.kind === 'customEditor' || view.kind === 'webviewPanel';
+
+const PLAIN_NOTES_KEY = 'palimtex.plainNotes';
+function readPlainNotes(): boolean {
+  try {
+    return localStorage.getItem(PLAIN_NOTES_KEY) === 'true';
+  } catch {
+    return false;
   }
 }
 

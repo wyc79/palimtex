@@ -520,6 +520,252 @@ select {
 }
 
 /* ------------------------------------------------------------------------------------------ */
+/* A Markdown note, formatted (KF D75). Lines have no margins: the editor measures them. */
+
+.text-editor .formatted .cm-scroller {
+  font: 15px/24px var(--font);
+  padding-block: 32px 96px;
+}
+
+.text-editor .formatted .cm-content {
+  flex: 0 1 776px;
+  min-width: 0;
+  margin: 0 auto;
+  padding: 0 32px;
+}
+
+.formatted .cm-line {
+  position: relative;
+  padding: 0 0 0 calc(var(--quote, 0) * 16px + var(--item, 0) * 24px);
+}
+
+.md-heading {
+  font-family: var(--serif);
+  font-weight: 600;
+}
+
+.formatted .md-h1 {
+  font-size: 28px;
+  line-height: 40px;
+}
+
+.formatted .md-h2 {
+  padding-top: 8px;
+  font-size: 22px;
+  line-height: 32px;
+}
+
+.formatted .md-h3 {
+  padding-top: 4px;
+  font-size: 18px;
+  line-height: 28px;
+}
+
+.md-strong {
+  font-weight: 600;
+}
+
+.md-em {
+  font-style: italic;
+}
+
+.md-strike {
+  color: var(--text-3);
+  text-decoration: line-through;
+}
+
+.md-code,
+.md-math {
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.md-code {
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: var(--raised);
+}
+
+.md-link {
+  color: var(--accent);
+}
+
+.md-link:hover {
+  text-decoration: underline;
+}
+
+.md-item {
+  text-indent: -24px;
+}
+
+.md-bullet,
+.md-number {
+  display: inline-block;
+  min-width: 24px;
+  text-indent: 0;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.md-bullet {
+  padding-left: 4px;
+}
+
+.md-task {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  margin-left: -4px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px var(--text-3);
+  vertical-align: -2px;
+  cursor: default;
+}
+
+.md-task[aria-checked='true'] {
+  background: var(--text-2);
+  box-shadow: none;
+  color: var(--page);
+}
+
+.md-quote {
+  color: var(--text-2);
+}
+
+.md-quote::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 2px;
+  background: var(--hairline);
+}
+
+.formatted .md-code-first,
+.formatted .md-code-last,
+.formatted .cm-line.md-code {
+  padding: 0 16px;
+  border-radius: 0;
+  background: var(--raised);
+  font: 13px/20px var(--mono);
+}
+
+.formatted .md-code-first {
+  border-radius: 8px 8px 0 0;
+}
+
+.formatted .md-code-last {
+  border-radius: 0 0 8px 8px;
+}
+
+.md-code-first[data-language]::after {
+  content: attr(data-language);
+  position: absolute;
+  top: 4px;
+  right: 12px;
+  font: 12px/16px var(--font);
+  color: var(--text-3);
+}
+
+.formatted .md-front-matter,
+.formatted .md-table-source {
+  font: 13px/20px var(--mono);
+}
+
+.md-front-matter {
+  color: var(--text-3);
+}
+
+.md-rule {
+  background: linear-gradient(var(--hairline), var(--hairline)) center / 100% 1px no-repeat;
+}
+
+.md-picture {
+  display: block;
+  padding-block: 4px;
+  text-indent: 0;
+}
+
+.md-picture.inline {
+  display: inline-block;
+  padding: 0;
+}
+
+.md-picture img {
+  display: block;
+  max-width: 100%;
+  max-height: 560px;
+  border-radius: 6px;
+}
+
+.md-picture.missing {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+}
+
+.md-picture.missing small {
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.md-table {
+  padding-block: 4px;
+}
+
+.md-table table {
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.md-table th,
+.md-table td {
+  min-width: 48px;
+  padding: 6px 16px 6px 0;
+  cursor: text;
+}
+
+.md-table code {
+  font: 13px var(--mono);
+}
+
+.md-table a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+/* A picture of the folder on its own. */
+.picture-pane {
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  overflow: hidden;
+  outline: none;
+}
+
+.picture-pane img {
+  max-width: 100%;
+  max-height: 100%;
+  min-height: 0;
+  cursor: zoom-in;
+}
+
+.picture-pane.full-size {
+  display: block;
+  overflow: auto;
+}
+
+.picture-pane.full-size img {
+  display: block;
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  cursor: zoom-out;
+}
+
+/* ------------------------------------------------------------------------------------------ */
 /* The left side: the paper */
 
 .paper-panel {
@@ -559,7 +805,37 @@ select {
   overflow: hidden;
 }
 
-.paper-sections {
+.paper-panel > .view-switch {
+  margin: 4px 0 8px;
+}
+
+.paper-panel > .view-switch .view-option {
+  flex: 1;
+}
+
+.paper-lists {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.row.folder .icon {
+  color: var(--text-3);
+  transition: transform 160ms var(--ease);
+}
+
+.row.folder[aria-expanded='true'] .icon {
+  transform: rotate(90deg);
+}
+
+/* A file's name starts where its folder's does: past the arrow. */
+.row.file .row-label {
+  margin-left: 22px;
+}
+
+.paper-sections,
+.files-tree {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -567,6 +843,16 @@ select {
   padding: 0 8px 24px;
   scrollbar-width: thin;
   scrollbar-color: var(--hairline) transparent;
+}
+
+.files-tree {
+  padding-top: 12px;
+}
+
+/* What a folder has beyond the files listed; in line with their names. */
+.files-tree .more {
+  margin: 4px 0 8px 22px;
+  color: var(--text-3);
 }
 
 .paper-section {

@@ -32,6 +32,8 @@ import {
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
 import { PaperReader, folderReader } from './paper.js';
+import { HIDDEN, findFiles } from './files.js';
+import { addNotes, createNote, notesFolder } from './notes.js';
 import { CommandRegistry, decodeArg, encodeArg } from './vscode/commands.js';
 import { ConfigurationService } from './vscode/configuration.js';
 import { DocumentRegistry } from './vscode/documents.js';
@@ -149,9 +151,6 @@ export function disposeExtension(
   services.configuration.dispose();
 }
 
-/** Files and folders Go to File leaves out. */
-const HIDDEN = new Set(['.git', '.DS_Store', 'node_modules', '.vscode-test', 'Thumbs.db']);
-
 /** Answer the workbench: open editors, run commands, read the paper, documents, webview events. */
 export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices): void {
   const uri = (dto: UriDto) => uriFromDto(dto);
@@ -182,6 +181,12 @@ export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices
     papers.set(p.root, paper);
     return readWholePaper(paper);
   });
+  workbench.handle(HostMethods.createNote, (p: { root: string; name: string; folder: string }) =>
+    createNote(p.root, p.name, p.folder),
+  );
+  workbench.handle(HostMethods.addNotes, (p: { root: string; files: string[]; folder: string }) =>
+    addNotes(p.root, p.files, p.folder),
+  );
   workbench.handle(HostMethods.resolveView, (p: { viewId: string }) =>
     s.webviews.resolveView(p.viewId),
   );
@@ -239,46 +244,6 @@ export async function readWholePaper(paper: PaperReader): Promise<PaperDto> {
   return paper.read(await projectDocuments(paper.folder, paper.files));
 }
 
-async function listFiles(
-  dir: string,
-): Promise<{ name: string; path: string; isDirectory: boolean }[]> {
-  let entries: fs.Dirent[];
-  try {
-    entries = await fs.promises.readdir(dir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  return entries
-    .filter((entry) => !HIDDEN.has(entry.name) && !entry.name.startsWith('.'))
-    .map((entry) => ({
-      name: entry.name,
-      path: path.join(dir, entry.name),
-      isDirectory: entry.isDirectory(),
-    }))
-    .sort((a, b) =>
-      a.isDirectory === b.isDirectory
-        ? a.name.localeCompare(b.name, undefined, { numeric: true })
-        : a.isDirectory
-          ? -1
-          : 1,
-    );
-}
-
-/** Every file under a folder (Go to File), relative paths, up to a limit. */
-async function findFiles(root: string, limit = 20_000): Promise<string[]> {
-  const found: string[] = [];
-  const walk = async (dir: string, depth: number): Promise<void> => {
-    if (found.length >= limit || depth > 12) return;
-    for (const entry of await listFiles(dir)) {
-      if (found.length >= limit) return;
-      if (entry.isDirectory) await walk(entry.path, depth + 1);
-      else found.push(path.relative(root, entry.path));
-    }
-  };
-  await walk(root, 0);
-  return found;
-}
-
 /**
  * What a window offers to open (KF D54): the folder's LaTeX documents as core finds them (main
  * and supplements first, then other documents; backups, submission copies and standalone
@@ -290,7 +255,7 @@ export async function projectDocuments(
   files: AsyncProjectFileReader = folderReader(root),
 ): Promise<ProjectDocumentsDto> {
   const rank = { main: 0, supplement: 1, other: 2 } as const;
-  const all = await findFiles(root);
+  const { files: all } = await findFiles(root);
   const tex = all.filter((file) => file.endsWith('.tex'));
   await files.prefetch(tex.map((file) => path.join(root, file)));
   const candidates = await files.runText((readText) => scanRootCandidates(root, readText));
@@ -319,7 +284,13 @@ export async function projectDocuments(
     .filter((file) => !isDocument.has(file))
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const notes = await latestFirst(root, ownFiles(all.filter(isMarkdown)));
-  return { documents, texFiles, notes };
+  const mainFolder = path.posix.dirname(documents[0]?.path ?? '');
+  return {
+    documents,
+    texFiles,
+    notes,
+    notesFolder: await notesFolder(root, mainFolder === '.' ? '' : mainFolder),
+  };
 }
 
 async function latestFirst(root: string, files: string[]): Promise<string[]> {

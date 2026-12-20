@@ -16,14 +16,16 @@ Owns the page at palimtex-app://workbench/. The extension's webviews draw Docume
 - `commands.ts`: `ContextKeys` (values for `when`), `CommandService` (local commands first, else the host; `runHost`), `KeybindingService` (the app's bindings from ../shared/keybindings.ts and the extension's, `dispatch`)
 - `layout.ts`: `Layout`: three columns, each with its own header that drags the window: the paper, the middle (`centerTitle`, `centerActions`), the right panel; no title bar, tab bar or status bar, nothing below the document (KF D55); sashes; widths kept in localStorage, both sides shown at every start (`startState`, KF D54), narrower where the middle needs the room (`fittedWidths`)
 - `views.ts`: the rules of the one place in the middle (no DOM, tested, KF D56): which paper view something is (`paperViewOf`), what stays behind the one shown (`staysBehind`) and is opened by the switch (`waitingView`), which hidden views close (`viewsToClose`), where a window opens (`savedView`), `viewName`
-- `editors.ts`: `EditorArea`: every open view (webview panels, source text), one shown; the others stay loaded behind it; unsaved and not-yet-seen marks, asking before closing unsaved files, cycling, a webview panel taken or given without its frame (`adoptWebview`, `releaseWebview`); told to the host as one tab group
+- `editors.ts`: `EditorArea`: every open view (webview panels, source text), one shown; the others stay loaded behind it; a picture on its own; unsaved and not-yet-seen marks, asking before closing unsaved files, cycling, a webview panel taken or given without its frame (`adoptWebview`, `releaseWebview`); told to the host as one tab group
 - `view-header.ts`: `ViewHeader`: the Document, PDF and Source switch (a dot on a view that changed unseen), what is shown, × on anything that is not the paper's, Send to Agent and Settings
-- `open-with.ts`: `OpenWithButton`: beside a Markdown file's name, the app it opens in and a menu of others (KF D61; `openLabel`, `appMenu`)
-- `paper-panel.ts`: `PaperPanel`: the left side: the paper's title and menu, Go to file, its documents, contents (a change bar where suggestions wait, a count of comments), figures, references, versions to compare with, Markdown notes; `fileUri`, `firstPlace`
+- `open-with.ts`: `OpenWithButton`: beside a Markdown file's name, the app it opens in and a menu of others, with Formatted or Plain Markdown here (KF D61, D75; `openLabel`, `appMenu`, `noteMenu`)
+- `paper-panel.ts`: `PaperPanel`: the left side: the paper's title and menu, the Paper and Files switch, Go to file; the paper's list: documents, contents (a change bar where suggestions wait, a count of comments), figures, references, versions to compare with, notes and adding them (KF D76); `fileUri`, `fsPath`, `firstPlace`
+- `files-panel.ts`: `FilesPanel`: the folder as it is (KF D76; `folderTree`); `panelRow`, the rows both lists are made of; `stored.ts`: `readList`, `writeList` (short lists in localStorage); `pictures.ts`: `PictureCache`: figures as data URLs, read once until a file beside them changes
 - `labels.ts`: `baseName`, `shortPath` (a path from the home folder), `dayLabel`, `count` (no DOM, tested)
 - `title-actions.ts`: which title actions show where (no DOM, tested): `headerCommands` (the middle's: Send to Agent, Settings, whatever is shown), `reviewTitleCommands` (less `SHOWN_ELSEWHERE`), `buttonLabel`
 - `webviews.ts`: `WebviewFrames`: one sandboxed iframe per webview, kept in a layer over its placeholder and never moved (moving reloads it); messages queued until loaded; find in a frame
-- `text-editor.ts`: `TextEditorView`: CodeMirror source editor as a collab client of the host's document, LaTeX and BibTeX highlighting following the system theme, selections and reveal; `uriKey`
+- `text-editor.ts`: `TextEditorView`: CodeMirror source editor as a collab client of the host's document, LaTeX and BibTeX highlighting following the system theme, selections and reveal, a Markdown note formatted or plain; `uriKey`
+- `markdown-editor.ts`: `formattedMarkdown`: a note shown formatted while it is written (KF D75), as decorations over the file's own text: marks hidden until the cursor is in them, tables, pictures and boxes drawn; `markdown-structure.ts`: `markdownStructure` (where everything in a note is), `linkTarget` (no DOM, tested); `markdown-keys.ts`: its keys (⌘B, ⌘I, ⌘K, Enter, Tab)
 - `side-panel.ts`: `SidePanel`: the right panel's tabs (`SIDE_TABS`), the shown tab's buttons, its hide button, and the Review and Agent buttons the middle's header has while it is hidden; Output's tab comes with its first use (`titleButtonClick`, `titleButtonPressed`)
 - `review-view.ts`: `ReviewView`: the Review tab, the Review & History webview view
 - `agent-view.ts`: `AgentView`: the Agent tab (KF D60): the conversation, what waits, the message box with its models, the other sessions at work; its other pages `agent-sessions.ts` (`SessionsPage`: open and delete sessions, where Send to Agent goes), `agent-accounts.ts` (`AccountsPage`: models, sign-ins, keys) and `agent-memory.ts` (`MemoryPage`: the person's three kinds of instructions, the paper's notes, notes from another paper; its end `agent-memory-file.ts`, `MemoryFilePart`: saving them to a file and choosing what to load from one, KF D68)
@@ -44,14 +46,14 @@ Imports ../shared only (no Node). Bundled to dist/workbench/workbench.js by ../.
 
 ## Build and test
 
-Pure helpers (`filterItems`, keybindings via ../shared) are tested in ../../test/shared.test.ts; `labels.ts` and `viewName` in ../../test/paper.test.ts; `markdown.ts` in ../../test/markdown.test.ts; which button shows where (`title-actions.ts`), the one place (`views.ts`), the right panel's buttons and where Review Threads opens in ../../test/known-failures.test.ts; the page itself only by starting the app (see ../../AGENTS.md).
+Pure helpers (`filterItems`, keybindings via ../shared) are tested in ../../test/shared.test.ts; `labels.ts` and `viewName` in ../../test/paper.test.ts; `markdown.ts` in ../../test/markdown.test.ts; a formatted note in ../../test/markdown-notes.test.ts; `folderTree` and `pictures.ts` in ../../test/notes.test.ts; which button shows where (`title-actions.ts`), the one place (`views.ts`), the right panel's buttons and where Review Threads opens in ../../test/known-failures.test.ts; the page itself only by starting the app (see ../../AGENTS.md).
 
 ## Rules when changing here
 
 - Never move a webview's iframe in the DOM; change its position with `WebviewFrames.place`.
 - New shortcuts go in ../shared/keybindings.ts's `APP_KEYBINDINGS`, never on a key the extension uses (⌘B is Document View's bold), with a `when` clause where a view owns the key.
 - Every part a person can hide has a button in sight to bring it back (KF D54).
-- One view of the paper at a time, never side by side; nothing opens below it, and anything beside it is a tab of the right panel (KF D55, D56). The left side lists the paper, not the folder's files.
+- One view of the paper at a time, never side by side; nothing opens below it, and anything beside it is a tab of the right panel (KF D55, D56). The left side opens on the paper's list; the folder's files are its other view (KF D76).
 - Spacing is in steps of 4 px, colours and radii (6, 8, 12) are the variables of `workbench.css`; one primary button in the window (Send to Agent).
 - A control shows in one place only; title actions the app shows elsewhere go in `SHOWN_ELSEWHERE`.
 - Use `h` and CSS variables; no UI framework.

@@ -5,7 +5,7 @@
  */
 import { commandLabel, menuGroups, type Contributions } from '../shared/contributions.js';
 import { chordLabel, normalizeChord, type KeyPress } from '../shared/keybindings.js';
-import { isMarkdown } from '../shared/open-with.js';
+import { isMarkdown, isPicture, noteFileName } from '../shared/open-with.js';
 import { PAPER_VIEWS, type PaperView } from '../shared/paper-views.js';
 import {
   HostMethods,
@@ -20,6 +20,7 @@ import {
   type PaperDto,
   type ProgressReportParams,
   type ProgressStartParams,
+  type ProjectFilesDto,
   type QuickInputState,
   type QuickItemDto,
   type RangeDto,
@@ -44,7 +45,8 @@ import { baseName } from './labels.js';
 import { Layout, type PartName } from './layout.js';
 import { Notifications } from './notifications.js';
 import { OutputView } from './output.js';
-import { fileUri, firstPlace, PaperPanel } from './paper-panel.js';
+import { fileUri, firstPlace, fsPath, PaperPanel } from './paper-panel.js';
+import { PictureCache } from './pictures.js';
 import { QuickInputWidget, stripIcons, type QuickController } from './quick-input.js';
 import { ReviewView } from './review-view.js';
 import { SidePanel } from './side-panel.js';
@@ -62,11 +64,14 @@ const APP_COMMANDS: [string, string][] = [
   ['workbench.action.files.save', 'File: Save'],
   ['workbench.action.files.saveAll', 'File: Save All'],
   ['palimtex.app.newPaper', 'File: New Paper…'],
+  ['palimtex.app.newNote', 'File: New Note…'],
+  ['palimtex.app.addNotes', 'File: Add Markdown Files…'],
   ['workbench.action.files.openFolder', 'File: Open Paper…'],
   ['palimtex.app.openHome', 'File: Papers'],
   ['workbench.action.closeActiveEditor', 'File: Close'],
   ['workbench.action.quickOpen', 'Go to File…'],
   ...PAPER_VIEWS.map((view): [string, string] => [view.command, `View: Show ${view.label}`]),
+  ['palimtex.app.plainNotes', 'View: Show Notes Formatted or as Plain Markdown'],
   ['workbench.action.toggleSidebarVisibility', 'View: Show or Hide the Contents'],
   ['workbench.action.toggleAuxiliaryBar', 'View: Show or Hide the Right Panel'],
   ['palimtex.app.toggleAgent', 'View: Show or Hide the Agent'],
@@ -79,6 +84,8 @@ const APP_COMMANDS: [string, string][] = [
   ['actions.find', 'Find'],
   ['workbench.action.reloadWindow', 'Developer: Reload Window'],
 ];
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 const RECENT_COMMANDS_KEY = 'palimtex.recentCommands';
 
@@ -154,9 +161,24 @@ async function start(): Promise<void> {
       });
       return choice === 0 ? 'save' : choice === 1 ? 'discard' : 'cancel';
     },
+    noteOf: (uri) => {
+      const note = relPathOf(uri);
+      if (!note || !isMarkdown(note)) return undefined;
+      return {
+        note,
+        picture: (relPath) => pictures.get(relPath),
+        openFile: (relPath) => openFile(relPath),
+        openWeb: (url) => void window.open(url),
+      };
+    },
+    picture: (uri) => pictures.get(relPathOf(uri) ?? ''),
+    notSaved: (label) =>
+      notifications.error(`${label} could not be saved. Copy what you wrote before closing it.`),
     focusState: () => focus,
     changed: () => updateChrome(),
   });
+  const fsPathOf = (relPath: string) => fsPath(uriOf(relPath));
+  const pictures = new PictureCache(native.picture, fsPathOf);
   const header = new ViewHeader(layout.centerTitle, layout.centerActions, {
     commands,
     context,
@@ -170,6 +192,8 @@ async function start(): Promise<void> {
     appsFor: native.noteApps,
     openWith: native.openNote,
     popupMenu: native.popupMenu,
+    isPlain: () => editors.notesArePlain,
+    showPlain: (plain) => editors.showNotesPlain(plain),
     save: async () => {
       if (editors.active?.dirty) await editors.save();
       return !editors.active?.dirty;
@@ -239,7 +263,7 @@ async function start(): Promise<void> {
   const panel = folder
     ? new PaperPanel({
         folder,
-        uriOf: (relPath) => fileUri(joinPath(folder.path, relPath, platform)),
+        fsPathOf,
         showPlace: (relPath, from, to, view) => showPlace(relPath, from, to, view),
         openFile: (relPath) => openFile(relPath),
         compareWith: (document, against) =>
@@ -247,6 +271,9 @@ async function start(): Promise<void> {
         saveVersion: () => void commands.run('palimtex.addCheckpoint'),
         revealInOs: (relPath) => void commands.run('revealFileInOS', { $uri: uriOf(relPath) }),
         goToFile: () => void commands.run('workbench.action.quickOpen'),
+        files: () => allFiles(),
+        newNote: (folder) => newNote(folder),
+        addNotes: () => void addNotes(),
         paperMenu: (x, y) => void paperMenu(x, y),
         shortcut,
       })
@@ -355,7 +382,7 @@ async function start(): Promise<void> {
         const read = await commands.runHost<PaperDto>(HostMethods.readPaper, { root: folder.path });
         if (!read) break;
         paper = read;
-        panel?.show(read);
+        panel?.setPaper(read);
         startPage?.show(read);
         const title = read.documents[0]?.title;
         if (title) void native.setPaperTitle(title);
@@ -398,11 +425,24 @@ async function start(): Promise<void> {
 
   /** Open a file of the folder: a .tex file in the view the person is in, else its own. */
   function openFile(relPath: string): void {
+    const uri = uriOf(relPath);
+    if (isPicture(relPath)) {
+      editors.openPicture(uri, baseName(relPath));
+      return;
+    }
     const source = paperViewOf(editors.active) === 'source' && /\.tex$/i.test(relPath);
-    void commands.runHost(HostMethods.openEditor, {
-      uri: uriOf(relPath),
-      ...(source ? { viewType: 'default' } : {}),
-    });
+    host
+      ?.request(HostMethods.openEditor, { uri, ...(source ? { viewType: 'default' } : {}) })
+      .catch(async (error) => {
+        // Not text, or gone meanwhile: the person can still see where it is.
+        const choice = await notifications.show({
+          severity: 'info',
+          message: messageOf(error),
+          items: [platform === 'win32' ? 'Show in File Explorer' : 'Show in Finder'],
+          modal: false,
+        });
+        if (choice === 0) void commands.run('revealFileInOS', { $uri: uri });
+      });
   }
 
   /** ⌘W: anything opened over the paper closes; on the paper itself, the window does. */
@@ -603,11 +643,18 @@ async function start(): Promise<void> {
     });
   }
 
-  let fileList: Promise<string[] | undefined> | undefined;
+  let fileList: Promise<ProjectFilesDto | undefined> | undefined;
+  /** The folder's files, read once until files change. */
+  async function allFiles(): Promise<ProjectFilesDto> {
+    const none = { files: [], left: {} };
+    if (!folder || !host) return none;
+    fileList ??= commands.runHost<ProjectFilesDto>(HostMethods.findFiles, { root: folder.path });
+    return (await fileList) ?? none;
+  }
+
   async function showQuickOpen(): Promise<void> {
     if (!folder) return;
-    fileList ??= commands.runHost<string[]>(HostMethods.findFiles, { root: folder.path });
-    const files = (await fileList) ?? [];
+    const { files } = await allFiles();
     const items = files.map((relative) => {
       const index = Math.max(relative.lastIndexOf('/'), relative.lastIndexOf('\\'));
       return {
@@ -624,6 +671,63 @@ async function start(): Promise<void> {
       },
       { matchOnDescription: true },
     );
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Notes added by hand (KF D76)
+
+  function newNote(into = paper?.notesFolder ?? ''): void {
+    if (!folder || !host) return;
+    const rpc = host;
+    const id = `local-${++localQuickId}`;
+    const state = (typed: string, problem?: string): QuickInputState => {
+      const file = noteFileName(typed);
+      return {
+        id,
+        kind: 'input',
+        title: 'New note',
+        placeholder: 'What is it about?',
+        prompt: file ? `Makes ${into ? `${into}/` : ''}${file}` : 'A Markdown file of this paper.',
+        validationMessage: problem,
+      };
+    };
+    const controller: QuickController = {
+      value: (typed) => quick.show(state(typed), controller),
+      accept: (typed) => {
+        if (!noteFileName(typed)) return;
+        rpc
+          .request<string>(HostMethods.createNote, { root: folder.path, name: typed, folder: into })
+          .then(
+            (relPath) => {
+              quick.hide(id);
+              return openNote(relPath);
+            },
+            (error) => quick.show(state(typed, messageOf(error)), controller),
+          );
+      },
+      hide: () => undefined,
+    };
+    quick.show(state(''), controller);
+  }
+
+  /** Open a note just made, with the cursor under its heading. */
+  async function openNote(relPath: string): Promise<void> {
+    await commands.runHost(HostMethods.openEditor, { uri: uriOf(relPath) });
+    const end = { line: Number.MAX_SAFE_INTEGER, character: 0 };
+    const text = editors.active?.text;
+    if (text && relPathOf(text.uri) === relPath) text.select({ anchor: end, active: end });
+  }
+
+  async function addNotes(): Promise<void> {
+    if (!folder) return;
+    const files = await native.chooseNotes();
+    if (files.length === 0) return;
+    const added = await commands.runHost<string[]>(HostMethods.addNotes, {
+      root: folder.path,
+      files,
+      folder: paper?.notesFolder ?? '',
+    });
+    if (added?.[0]) openFile(added[0]);
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -660,6 +764,9 @@ async function start(): Promise<void> {
     'workbench.action.quickOpen': () => showQuickOpen(),
     'workbench.action.toggleSidebarVisibility': toggle('sidebar'),
     'workbench.action.toggleAuxiliaryBar': toggle('auxbar'),
+    'palimtex.app.newNote': () => newNote(),
+    'palimtex.app.addNotes': () => addNotes(),
+    'palimtex.app.plainNotes': () => editors.showNotesPlain(!editors.notesArePlain),
     'workbench.action.nextEditor': () => editors.cycle(1),
     'workbench.action.previousEditor': () => editors.cycle(-1),
     'workbench.action.terminal.new': () => {
@@ -879,6 +986,7 @@ async function start(): Promise<void> {
     rpc.on(WorkbenchMethods.filesChanged, (p: { dirs: string[] }) => {
       fileList = undefined;
       panel?.forgetPictures(p.dirs);
+      if (pictures.forget(p.dirs)) editors.refreshPictures();
       void readPaper();
     });
     rpc.on(WorkbenchMethods.hostLog, (p: { level: string; message: string }) => {

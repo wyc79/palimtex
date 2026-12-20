@@ -33,7 +33,7 @@ export interface SelectionDto {
 // ---------------------------------------------------------------------------------------------
 // Tabs and editor groups (the workbench owns them; the host keeps a copy for `tabGroups`).
 
-export type TabKind = 'customEditor' | 'webviewPanel' | 'text';
+export type TabKind = 'customEditor' | 'webviewPanel' | 'text' | 'picture';
 
 export interface TabDto {
   id: string;
@@ -241,6 +241,7 @@ export interface ProjectDocumentsDto {
   documents: { path: string; role: 'main' | 'supplement' | 'other'; reason: string }[];
   texFiles: string[];
   notes: string[];
+  notesFolder: string;
 }
 
 /** What waits for a person. */
@@ -305,8 +306,17 @@ export interface PaperDto {
   texFiles: string[];
   /** Markdown files, the latest changed first. */
   notes: string[];
+  /** The folder notes are made in, in the opened one; empty for that folder itself. */
+  notesFolder: string;
   /** PalimTeX is set up here: opening a document asks nothing first. */
   setUp: boolean;
+}
+
+/** The files of the opened folder, as paths in it. */
+export interface ProjectFilesDto {
+  files: string[];
+  /** Folders with more files than are listed (KF D80), and how many more. */
+  left: Record<string, number>;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -321,6 +331,9 @@ export const HostMethods = {
   executeCommand: 'commands.execute',
   findFiles: 'files.find',
   readPaper: 'paper.read',
+  /** Make a note, or copy Markdown files in; answered with their paths in the folder. */
+  createNote: 'notes.create',
+  addNotes: 'notes.add',
   docAttach: 'doc.attach',
   docPush: 'doc.push',
   docSave: 'doc.save',
@@ -411,7 +424,9 @@ export const IpcChannels = {
   createPaper: 'paper:create',
   setPaperTitle: 'window:paperTitle',
   thumbnail: 'image:thumbnail',
+  picture: 'image:picture',
   noteApps: 'note:apps',
+  chooseNotes: 'note:choose',
   openNote: 'note:open',
   appInfo: 'app:info',
   setDocumentEdited: 'window:edited',

@@ -20,9 +20,10 @@ export type Block =
   | { kind: 'list'; start?: number; items: Block[][] }
   | { kind: 'table'; rows: Inline[][][] };
 
-const FENCE = /^\s*(`{3,}|~{3,})/;
-const ITEM = /^(\s*)(?:[-*+]|(\d{1,9})[.)])\s+(.*)$/;
-const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+/** How lines are recognised, here and in markdown-structure.ts. */
+export const FENCE = /^\s*(`{3,}(?!.*`)|~{3,})/; // ```code``` in one line is words in code
+export const ITEM = /^(\s*)(?:[-*+]|(\d{1,9})[.)])\s+(.*)$/;
+export const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 
 export function parseMarkdown(text: string): Block[] {
   return parseBlocks(text.split(/\r\n|\n|\r/));
@@ -135,13 +136,25 @@ function listFrom(
   };
 }
 
-function cells(line: string): Inline[][] {
-  return line
-    .trim()
-    .replace(/^\||\|$/g, '')
-    .split(/(?<!\\)\|/)
-    .map((cell) => parseInline(cell.trim().replace(/\\\|/g, '|')));
+const cells = (line: string) =>
+  splitCells(line).map(({ from, to }) => parseInline(cellText(line.slice(from, to))));
+
+/** Where each cell of a table's line is, without the space around it. */
+export function splitCells(line: string): { from: number; to: number }[] {
+  const start = /^\s*\|?/.exec(line)![0].length;
+  const end = Math.max(start, line.length - /(?:(?<!\\)\|)?\s*$/.exec(line)![0].length);
+  const found: { from: number; to: number }[] = [];
+  let from = start;
+  for (const part of line.slice(start, end).split(/(?<!\\)\|/)) {
+    const before = part.length - part.trimStart().length;
+    found.push({ from: from + before, to: from + Math.max(before, part.trimEnd().length) });
+    from += part.length + 1;
+  }
+  return found;
 }
+
+/** A cell as it reads: `\|` is a bar in it. */
+export const cellText = (cell: string) => cell.replace(/\\\|/g, '|');
 
 const INLINE = new RegExp(
   [

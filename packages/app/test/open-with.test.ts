@@ -14,7 +14,7 @@ import { AppStateStore } from '../src/main/app-state.js';
 import { platformFor } from '../src/platform/index.js';
 import { usableApps } from '../src/platform/apps.js';
 import { OTHER_APP, isMarkdown, type InstalledApp } from '../src/shared/open-with.js';
-import { appMenu, openLabel } from '../src/workbench/open-with.js';
+import { appMenu, noteMenu, openLabel } from '../src/workbench/open-with.js';
 
 vi.mock('electron', () => ({ protocol: {} }));
 const { OpenWith } = await import('../src/main/open-with.js');
@@ -66,6 +66,23 @@ describe('KF-D61 "once you open a Markdown, you are able to choose which app you
     expect(opened).toEqual([['notes/reply.md', INK.id]]);
     // After a restart too.
     expect(openLabel(await openWith().appsFor(folder, 'notes/reply.md'))).toBe('Open in Ink');
+  });
+
+  it('its menu says how the note is shown here, then the apps (KF D75)', () => {
+    const shown = (plain: boolean) =>
+      noteMenu([PLAIN, INK], plain).map(
+        (item) => `${item.checked ? '✓ ' : ''}${item.label ?? '—'}`,
+      );
+    expect(shown(false)).toEqual([
+      '✓ Formatted',
+      'Plain Markdown',
+      '—',
+      'Plain',
+      'Ink',
+      '—',
+      'Other…',
+    ]);
+    expect(shown(true).slice(0, 2)).toEqual(['Formatted', '✓ Plain Markdown']);
   });
 
   it('v1: Other… asks for an app; the one picked is offered afterwards, and no pick opens nothing', async () => {

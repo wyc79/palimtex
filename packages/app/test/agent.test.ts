@@ -34,6 +34,7 @@ import { SIGN_IN_WAYS, failure } from '../src/agent/pi-engine.js';
 import { addedInstructions } from '../src/agent/prompt.js';
 import { AgentService, type AgentSettings } from '../src/agent/service.js';
 import { PaperReader } from '../src/host/paper.js';
+import { findFiles } from '../src/host/files.js';
 import { projectDocuments } from '../src/host/setup.js';
 import type { AgentItem, AgentMemoryParts, AgentStateDto } from '../src/shared/agent.js';
 
@@ -111,6 +112,7 @@ function newService(): AgentService {
           const reader = new PaperReader(root);
           return reader.read(await projectDocuments(root, reader.files));
         },
+        findFiles: () => findFiles(root),
         readPicture,
         onNotesChanged,
       }),
@@ -1668,6 +1670,7 @@ describe('the tools', () => {
           const reader = new PaperReader(paper);
           return reader.read(await projectDocuments(paper, reader.files));
         },
+        findFiles: () => findFiles(paper),
         readPicture,
         onNotesChanged: () => undefined,
       }).map((tool) => [tool.name, tool]),
@@ -1711,6 +1714,70 @@ describe('the tools', () => {
     const seen = JSON.parse(text) as { documents: { sections: string[] }[]; files: string[] };
     expect(seen.documents[0]!.sections[0]).toBe('Introduction (sections/introduction.tex)');
     expect(seen.files).toContain('references.bib');
+  });
+
+  describe('KF-D80 "a large overarching repo with the script and pre-processing"', () => {
+    const write = (relPath: string, text: string | Buffer) => {
+      const file = path.join(paper, relPath);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, text);
+    };
+    const script = "rates = load('data/trials')\nplt.savefig('figures/loaf-height.pdf')\n";
+    const seenFiles = async () =>
+      (JSON.parse((await use('paper_overview')).text) as { files: string[] }).files;
+
+    it('original: names the paper and the scripts, however much data comes before them', async () => {
+      for (let i = 0; i < 600; i++) write(`data/trials/t${i}.csv`, 'hour,height\n1,2\n');
+      write('data/ovens.csv', 'oven,hours\nsmall,2\n');
+      write('scripts/plot_height.py', script);
+      const files = await seenFiles();
+      expect(files).toEqual(
+        expect.arrayContaining(['main.tex', 'sections/introduction.tex', 'data/ovens.csv']),
+      );
+      expect(files.indexOf('scripts/plot_height.py')).toBeGreaterThan(files.indexOf('main.tex'));
+      expect(files.filter((file) => file.startsWith('data/trials'))).toEqual([
+        'data/trials/ (600 data files, such as t0.csv)',
+      ]);
+      // What makes a figure is found by the figure's name.
+      const found = await use('search_paper', { words: 'loaf-height' });
+      expect(found.text).toBe("scripts/plot_height.py:2: plt.savefig('figures/loaf-height.pdf')");
+    });
+
+    it('v1: notebooks count as scripts, a Python environment does not', async () => {
+      write('analysis/rise.ipynb', '{"cells":[{"source":["plt.savefig(\'loaf-height.pdf\')"]}]}');
+      write('env/pyvenv.cfg', 'home = /usr/bin');
+      write('env/lib/plotting.py', script);
+      const files = await seenFiles();
+      expect(files).toContain('analysis/rise.ipynb');
+      expect(files.some((file) => file.startsWith('env/'))).toBe(false);
+      expect((await use('search_paper', { words: 'loaf-height' })).text).toMatch(
+        /^analysis\/rise\.ipynb:1: [^\n]*$/,
+      );
+    });
+
+    it('v2: a search says what it could not read', async () => {
+      write('data/all.csv', Buffer.alloc(2_000_001, 'a'));
+      expect((await use('search_paper', { words: 'loaf-height' })).text).toBe(
+        'Found nowhere.\n[Not searched: 1 file, too large or after the first 2000.]',
+      );
+    });
+
+    it('v3: a change to a script is a suggestion, as in the paper', async () => {
+      write('scripts/plot_height.py', script);
+      const result = await use('suggest_edits', {
+        summary: 'Sharper figure',
+        edits: [
+          {
+            file: 'scripts/plot_height.py',
+            original: "loaf-height.pdf')",
+            replacement: "loaf-height.pdf', dpi=300)",
+            reason: 'The figure is blurred.',
+          },
+        ],
+      });
+      expect([result.failed, result.text]).toEqual([undefined, expect.stringContaining('REV-')]);
+      expect(fs.readFileSync(path.join(paper, 'scripts/plot_height.py'), 'utf8')).toBe(script);
+    });
   });
 
   describe('on a paper never reviewed', () => {
@@ -1770,6 +1837,7 @@ describe('the tools', () => {
           setUp: () => new Promise(() => undefined),
           cli: { execPath: process.execPath, script: CLI, env: process.env },
           readPaper: () => Promise.reject(new Error('not read')),
+          findFiles: () => Promise.reject(new Error('not read')),
           readPicture,
           onNotesChanged: () => undefined,
         }).map((tool) => [tool.name, tool]),

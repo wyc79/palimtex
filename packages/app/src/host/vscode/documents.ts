@@ -8,6 +8,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ChangeSet, Text, type ChangeSpec } from '@codemirror/state';
+import { isMarkdown } from '../../shared/open-with.js';
 import type { DocUpdateDto, DocUpdatesParams } from '../../shared/protocol.js';
 import {
   EndOfLine,
@@ -38,7 +39,7 @@ export function languageIdFor(fileName: string): string {
   if (ext === '.tex' || ext === '.sty' || ext === '.cls' || ext === '.ltx') return 'latex';
   if (ext === '.bib') return 'bibtex';
   if (ext === '.json') return 'json';
-  if (ext === '.md') return 'markdown';
+  if (isMarkdown(fileName)) return 'markdown';
   if (ext === '.log') return 'log';
   return 'plaintext';
 }
@@ -286,6 +287,8 @@ export class DocumentRegistry {
       this.opening.delete(key);
       const already = this.docs.get(key);
       if (already) return already;
+      // As VS Code: a document of an app's own, or an archive, is no text to edit.
+      if (raw.includes('\0')) throw new Error(`${path.basename(uri.fsPath)} is not a text file.`);
       const doc = new TextDocumentImpl(UriImpl.file(uri.fsPath), raw, this);
       this.docs.set(key, doc);
       this.watch(doc);

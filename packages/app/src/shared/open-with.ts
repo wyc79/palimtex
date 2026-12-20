@@ -1,7 +1,7 @@
 /**
- * Markdown in an app of the person's choice (KF D61): what the page, the main process and the
- * platform code say to each other about it. A paper's Markdown files are notes: edited here as
- * plain text, or in another app, never reviewed.
+ * What the page, the host, the main process and the platform code say to each other about a
+ * paper's Markdown files and pictures. Markdown files are notes: written here (KF D75), opened
+ * in an app of the person's choice (KF D61) or added by hand (KF D76), never reviewed.
  */
 
 /** An app on this computer that opens a kind of file. */
@@ -16,4 +16,32 @@ export const OTHER_APP = 'other';
 
 export function isMarkdown(file: string): boolean {
   return /\.(md|markdown)$/i.test(file);
+}
+
+/** Pictures the window shows itself; a PDF has its own view. */
+export function isPicture(file: string): boolean {
+  return /\.(png|jpe?g|gif|webp|svg|avif|bmp|tiff?|heic)$/i.test(file);
+}
+
+/** Names Windows keeps for devices, and characters a file name cannot have there. */
+const RESERVED = /^(?:con|prn|aux|nul|com\d|lpt\d)$/i;
+// eslint-disable-next-line no-control-regex
+const NOT_IN_A_NAME = /[\\/:*?"<>|\u0000-\u001f]+/g;
+
+/** What was typed for a note, without `.md` and what no file name can have. */
+export function noteName(typed: string): string {
+  const name = typed
+    .replace(/\.(md|markdown)\s*$/i, '')
+    .replace(NOT_IN_A_NAME, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s.]+|[\s.]+$/g, '')
+    .slice(0, 80)
+    .trim();
+  return RESERVED.test(name) ? `${name} note` : name;
+}
+
+/** The file a note's name makes (KF D76); empty while there is none. */
+export function noteFileName(typed: string): string {
+  const name = noteName(typed);
+  return name && `${name}.md`;
 }

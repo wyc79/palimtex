@@ -156,6 +156,12 @@ export const APP_KEYBINDINGS: readonly { key: string; command: string; when?: st
   { key: 'cmdorctrl+j', command: 'workbench.action.terminal.toggleTerminal' },
   { key: 'cmdorctrl+f', command: 'actions.find' },
   ...PAPER_VIEWS.map(({ key, command }) => ({ key, command })),
+  // Typora's key for the same.
+  {
+    key: 'cmdorctrl+/',
+    command: 'palimtex.app.plainNotes',
+    when: 'editorLangId == markdown',
+  },
   { key: 'ctrl+tab', command: 'workbench.action.nextEditor' },
   { key: 'ctrl+shift+tab', command: 'workbench.action.previousEditor' },
 ];

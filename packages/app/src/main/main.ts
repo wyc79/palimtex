@@ -36,7 +36,7 @@ import {
   registerSchemes,
 } from './protocols.js';
 import { SecretStore } from './secrets.js';
-import { thumbnailSize } from './thumbnails.js';
+import { pictureToShow, thumbnailSize, type Size } from './thumbnails.js';
 import { ProjectWindow } from './window.js';
 
 const REPOSITORY_URL = 'https://github.com/wyc79/palimtex';
@@ -211,21 +211,35 @@ function makePaper(from: ProjectWindow | undefined, title: string): string | und
 /** Twice the size a figure's thumbnail is drawn at, for Retina screens. */
 const THUMBNAIL_SIZE = { width: 96, height: 72 };
 
-/** A small picture of an image inside a window's folder; undefined when there is none. */
-async function thumbnail(
+/** A file of a window's folder drawn for its page; undefined when there is none to draw. */
+async function drawn(
   win: ProjectWindow | undefined,
   relPath: string,
+  draw: (file: string) => Promise<string | undefined>,
 ): Promise<string | undefined> {
   if (!win?.folder) return undefined;
   const file = path.resolve(win.folder, relPath);
   if (!isInsideRoot(win.folder, file, process.platform)) return undefined;
-  try {
-    const size = await thumbnailSize(file, THUMBNAIL_SIZE);
-    const image = await nativeImage.createThumbnailFromPath(file, size);
-    return image.isEmpty() ? undefined : image.toDataURL();
-  } catch {
-    return undefined; // no preview for this kind of file
-  }
+  return draw(file).catch(() => undefined); // not there, or no preview for this kind of file
+}
+
+const drawnBySystem = (file: string, size: Size) => nativeImage.createThumbnailFromPath(file, size);
+
+async function thumbnail(file: string): Promise<string | undefined> {
+  const image = await drawnBySystem(file, await thumbnailSize(file, THUMBNAIL_SIZE));
+  return image.isEmpty() ? undefined : image.toDataURL();
+}
+
+/** Markdown files from anywhere, to copy into a window's paper (KF D76). */
+async function chooseNotes(from: ProjectWindow | undefined): Promise<string[]> {
+  if (!from?.folder) return [];
+  const result = await dialog.showOpenDialog(from.window, {
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }],
+    buttonLabel: 'Add',
+    message: 'Choose Markdown files to copy into this paper',
+  });
+  return result.canceled ? [] : result.filePaths;
 }
 
 /** An app that is not among those listed for a file. */
@@ -346,11 +360,15 @@ function registerIpc(): void {
     if (folder && store.setTitle(folder, title)) rebuildMenu();
   });
   ipcMain.handle(IpcChannels.thumbnail, (event, relPath: string) =>
-    thumbnail(sender(event), relPath),
+    drawn(sender(event), String(relPath), thumbnail),
+  );
+  ipcMain.handle(IpcChannels.picture, (event, relPath: string) =>
+    drawn(sender(event), String(relPath), (file) => pictureToShow(file, drawnBySystem)),
   );
   ipcMain.handle(IpcChannels.noteApps, (event, relPath: string) =>
     openWith.appsFor(sender(event)?.folder, String(relPath)),
   );
+  ipcMain.handle(IpcChannels.chooseNotes, (event) => chooseNotes(sender(event)));
   ipcMain.handle(IpcChannels.openNote, async (event, relPath: string, appId: string) => {
     const win = sender(event);
     try {

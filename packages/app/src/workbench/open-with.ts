@@ -1,6 +1,7 @@
 /**
  * "Open in Typora": beside the name of a Markdown file shown in the middle, the app it was
- * opened in last (else the system's choice), and a menu of the others (KF D61). What was typed
+ * opened in last (else the system's choice), and a menu: formatted or plain here (KF D75), and
+ * the other apps (KF D61). What was typed
  * here is saved first; what the other app saves shows here by itself.
  */
 import { OTHER_APP, type InstalledApp } from '../shared/open-with.js';
@@ -12,6 +13,19 @@ const APPS_LISTED = 8;
 
 export function openLabel(apps: readonly InstalledApp[]): string {
   return apps[0] ? `Open in ${apps[0].name}` : 'Open in another app…';
+}
+
+/** How a note is shown here, in the same menu (KF D75). */
+export const FORMATTED = 'show:formatted';
+export const PLAIN = 'show:plain';
+
+export function noteMenu(apps: readonly InstalledApp[], plain: boolean): MenuItemDto[] {
+  return [
+    { id: FORMATTED, label: 'Formatted', type: 'checkbox', checked: !plain },
+    { id: PLAIN, label: 'Plain Markdown', type: 'checkbox', checked: plain },
+    { type: 'separator' },
+    ...appMenu(apps),
+  ];
 }
 
 export function appMenu(apps: readonly InstalledApp[]): MenuItemDto[] {
@@ -27,6 +41,9 @@ export interface OpenWithDeps {
   /** Why not, when it could not be opened. */
   openWith(relPath: string, app: string): Promise<string | undefined>;
   popupMenu(items: MenuItemDto[], x: number, y: number): Promise<string | undefined>;
+  /** Whether notes are shown as plain text here, and changing it. */
+  isPlain(): boolean;
+  showPlain(plain: boolean): void;
   /** Save what was typed in the file shown; false when it could not be. */
   save(): Promise<boolean>;
   error(message: string): void;
@@ -48,8 +65,8 @@ export class OpenWithButton {
       'button',
       {
         class: 'button small',
-        title: 'Choose another app',
-        'aria-label': 'Choose another app',
+        title: 'Plain Markdown, or another app',
+        'aria-label': 'Plain Markdown, or another app',
         'aria-haspopup': 'menu',
         onclick: () => void this.choose(),
       },
@@ -78,13 +95,14 @@ export class OpenWithButton {
     const label = openLabel(this.apps);
     this.open.textContent = label;
     this.open.title = label;
-    this.others.classList.toggle('hidden', this.apps.length === 0);
   }
 
   private async choose(): Promise<void> {
     const box = this.element.getBoundingClientRect();
-    const app = await this.deps.popupMenu(appMenu(this.apps), box.left, box.bottom + 4);
-    if (app) await this.openIn(app);
+    const { isPlain, showPlain, popupMenu } = this.deps;
+    const chosen = await popupMenu(noteMenu(this.apps, isPlain()), box.left, box.bottom + 4);
+    if (chosen === FORMATTED || chosen === PLAIN) showPlain(chosen === PLAIN);
+    else if (chosen) await this.openIn(chosen);
   }
 
   private async openIn(app: string): Promise<void> {

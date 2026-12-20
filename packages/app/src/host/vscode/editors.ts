@@ -171,6 +171,7 @@ class TabImpl {
   }
   get input(): unknown {
     const uri = this.dto.uri ? uriFromDto(this.dto.uri) : undefined;
+    if (this.dto.kind === 'picture') return undefined;
     if (this.dto.kind === 'text' && uri) return new TabInputText(uri);
     if (this.dto.kind === 'customEditor' && uri)
       return new TabInputCustom(uri, this.dto.viewType ?? '');
@@ -201,6 +202,8 @@ class TabGroupImpl {
 export class EditorService {
   private readonly providers = new Map<string, ProviderEntry>();
   private readonly textEditors = new Map<string, TextEditorImpl>();
+  /** Text editors the workbench has been asked for and has not answered about (KF D79). */
+  private readonly beingOpened = new Set<string>();
   /** Custom editor panels by `viewType|uri`. */
   private readonly customPanels = new Map<string, WebviewPanelImpl>();
   private state: TabsStateDto = { groups: [{ tabs: [] }], activeGroup: 0, focus: 'none' };
@@ -255,7 +258,8 @@ export class EditorService {
     this.state = state;
     const openIds = new Set(state.groups.flatMap((group) => group.tabs.map((tab) => tab.id)));
     for (const [id, editor] of this.textEditors) {
-      if (!openIds.has(id)) {
+      // One the workbench has not answered about yet may be in no tab, or shown by another's.
+      if (!openIds.has(id) && !this.beingOpened.has(id)) {
         this.textEditors.delete(id);
         this.documents.release(editor.document);
       }
@@ -327,9 +331,9 @@ export class EditorService {
     const editor = new TextEditorImpl(editorId, doc, this);
     this.textEditors.set(editorId, editor);
     this.documents.retain(doc);
-    const result = await runtime().workbench.request<{ editorId: string }>(
-      WorkbenchMethods.openText,
-      {
+    this.beingOpened.add(editorId);
+    const result = await runtime()
+      .workbench.request<{ editorId: string }>(WorkbenchMethods.openText, {
         editorId,
         uri: uriToDto(doc.uri),
         title: path.basename(doc.fileName),
@@ -339,8 +343,8 @@ export class EditorService {
         selection: selection
           ? selectionToDto(new Selection(selection.start, selection.end))
           : undefined,
-      },
-    );
+      })
+      .finally(() => this.beingOpened.delete(editorId));
     // The workbench reused a tab already showing the file.
     if (result.editorId !== editorId) {
       this.textEditors.delete(editorId);

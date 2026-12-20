@@ -1,8 +1,10 @@
 /**
  * A figure as a picture: the size to ask the system for it in (KF D74), the figure's own
- * proportions, since at any others the system cuts it; and one for the agent to look at (KF D70).
+ * proportions, since at any others the system cuts it; one for the agent to look at (KF D70),
+ * and one for the person, in a note or on its own (KF D75, D76).
  */
 import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { readFigureInfo } from '@palimtex/core';
 import type { ToolPicture } from '../agent/engine.js';
@@ -28,6 +30,17 @@ const TAKEN_AS_IS: Record<string, string> = {
   gif: 'image/gif',
   webp: 'image/webp',
 };
+
+/** Kinds the window draws itself, at any size. */
+const SHOWN_AS_IS: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(TAKEN_AS_IS).map(([kind, type]) => [`.${kind}`, type])),
+  '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.avif': 'image/avif',
+  '.bmp': 'image/bmp',
+};
+/** Larger files are drawn by the system, smaller. */
+const MAX_SHOWN_BYTES = 40 * 1024 * 1024;
 
 /** What Electron's `nativeImage` gives of a drawn picture. */
 export interface DrawnPicture {
@@ -61,6 +74,18 @@ export async function pictureToLookAt(
   return png.length <= MAX_LOOK_BYTES
     ? { data: png.toString('base64'), mimeType: 'image/png' }
     : { data: drawn.toJPEG(85).toString('base64'), mimeType: 'image/jpeg' };
+}
+
+/** The picture as a data URL for the page: the file itself, else drawn by the system (a PDF). */
+export async function pictureToShow(
+  file: string,
+  draw: (file: string, size: Size) => Promise<DrawnPicture>,
+): Promise<string | undefined> {
+  const type = SHOWN_AS_IS[path.extname(file).toLowerCase()];
+  if (type && (await fs.stat(file)).size <= MAX_SHOWN_BYTES)
+    return `data:${type};base64,${await fs.readFile(file, 'base64')}`;
+  const drawn = await pictureToLookAt(file, draw);
+  return drawn && `data:${drawn.mimeType};base64,${drawn.data}`;
 }
 
 export async function thumbnailSize(file: string, box: Size): Promise<Size> {

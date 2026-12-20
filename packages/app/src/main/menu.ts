@@ -131,6 +131,9 @@ export function buildApplicationMenu(
               : [{ label: 'No Recent Papers', enabled: false }],
         },
         { type: 'separator' },
+        { label: 'New Note…', click: run('palimtex.app.newNote') },
+        { label: 'Add Markdown Files…', click: run('palimtex.app.addNotes') },
+        { type: 'separator' },
         { label: 'Save', accelerator: 'CmdOrCtrl+S', click: run('workbench.action.files.save') },
         {
           label: 'Close',

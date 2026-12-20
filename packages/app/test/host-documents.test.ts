@@ -12,6 +12,9 @@ import { ChangeSet, EditorState, Text } from '@codemirror/state';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ConfigurationService } from '../src/host/vscode/configuration.js';
 import { DocumentRegistry, detectEol } from '../src/host/vscode/documents.js';
+import { EditorService } from '../src/host/vscode/editors.js';
+import { setRuntime, type Runtime } from '../src/host/vscode/runtime.js';
+import { WebviewService } from '../src/host/vscode/webviews.js';
 import {
   ConfigurationTarget,
   Position,
@@ -19,7 +22,7 @@ import {
   Uri,
   WorkspaceEdit,
 } from '../src/host/vscode/types.js';
-import type { DocUpdatesParams } from '../src/shared/protocol.js';
+import type { DocUpdatesParams, OpenTextParams, TabsStateDto } from '../src/shared/protocol.js';
 
 let dir: string;
 let registry: DocumentRegistry;
@@ -174,6 +177,60 @@ describe('documents', () => {
     await registry.revert(doc);
     expect(doc.getText()).toBe('v3\n');
   });
+});
+
+describe('KF-D79 a file opened again while it is open (its typing was no longer saved)', () => {
+  /** The page as it is: one view per file, and its tabs told to the host before or after. */
+  function editorsWith(tellTabs: 'before' | 'after') {
+    const editors = new EditorService(registry, new WebviewService());
+    const open: { id: string; uri: string }[] = [];
+    const tabs = (): TabsStateDto => ({
+      groups: [
+        {
+          tabs: open.map(({ id }) => ({ id, kind: 'text', label: id })),
+          activeTabId: open.at(-1)?.id,
+        },
+      ],
+      activeGroup: 0,
+      focus: 'editor',
+    });
+    const request = async (_method: string, p: OpenTextParams) => {
+      let shown = open.find((view) => view.uri === p.uri.path);
+      if (!shown) open.push((shown = { id: p.editorId, uri: p.uri.path }));
+      if (tellTabs === 'before') editors.tabsChanged(tabs());
+      else setTimeout(() => editors.tabsChanged(tabs()), 0);
+      return { editorId: shown.id };
+    };
+    setRuntime({ workbench: { request }, init: {} } as unknown as Runtime);
+    return {
+      editors,
+      closeAll: () => {
+        open.length = 0;
+        editors.tabsChanged(tabs());
+      },
+    };
+  }
+
+  for (const tellTabs of ['before', 'after'] as const) {
+    it(`stays open and takes its typing (the page tells its tabs ${tellTabs} it answers)`, async () => {
+      const uri = write('notes.md', 'one');
+      const { editors, closeAll } = editorsWith(tellTabs);
+      for (let i = 0; i < 4; i++) {
+        await editors.open(uri);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const doc = registry.get(uri)!;
+      expect(doc?.isClosed).toBe(false);
+      const editor = client(doc.collabVersion, doc.cmText.toJSON());
+      editor.type(3, ' two');
+      expect(registry.push(uri, editor.version(), editor.pending())).toBe(true);
+      expect(await registry.save(doc)).toBe(true);
+      expect(fs.readFileSync(uri.fsPath, 'utf8')).toBe('one two');
+      // Its one view closed, the host lets go of it.
+      closeAll();
+      expect(registry.get(uri)).toBeUndefined();
+    });
+  }
 });
 
 describe('configuration', () => {

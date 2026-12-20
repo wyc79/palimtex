@@ -1,6 +1,6 @@
 /**
- * The left side: the paper, not its folder. Its title (a menu of other papers), Go to File, its
- * documents when it has several, then the document's contents with a change bar beside each
+ * The left side: its title (a menu of other papers), Go to File, and the paper or its folder
+ * (files-panel.ts). The paper, shown first: its documents when it has several, then the document's contents with a change bar beside each
  * section that has suggestions and the number of comments, its figures, its references, the
  * versions it can be compared with, and the folder's Markdown notes. The host reads all of it
  * (`paper.read`); a click shows the place in the view the person is in.
@@ -14,21 +14,30 @@ import type {
   PaperFigureDto,
   PaperPlaceDto,
   PaperVersionDto,
+  ProjectFilesDto,
   UriDto,
 } from '../shared/protocol.js';
 import { native } from './bridge.js';
 import { h, icon, iconButton } from './dom.js';
 import { baseName, count, dayLabel } from './labels.js';
+import { FilesPanel, panelRow, type RowOptions } from './files-panel.js';
+import { PictureCache } from './pictures.js';
+import { readList, writeList } from './stored.js';
 
 export function fileUri(path: string): UriDto {
   const uri = URI.file(path);
   return { scheme: uri.scheme, authority: uri.authority, path: uri.path, query: '', fragment: '' };
 }
 
+/** The path of a file as the system writes it. */
+export function fsPath(uri: UriDto): string {
+  return URI.from(uri).fsPath;
+}
+
 export interface PaperPanelDeps {
   folder: { name: string; path: string };
-  /** A file of the paper from its relative path. */
-  uriOf(relPath: string): UriDto;
+  /** A path of the paper's folder as the system writes it. */
+  fsPathOf(relPath: string): string;
   /** Show a place of the paper, in the view the person is in or the one given. */
   showPlace(relPath: string, from?: number, to?: number, view?: PaperView): void;
   openFile(relPath: string): void;
@@ -36,10 +45,23 @@ export interface PaperPanelDeps {
   saveVersion(): void;
   revealInOs(relPath: string): void;
   goToFile(): void;
+  files(): Promise<ProjectFilesDto>;
+  /** Ask for a name and make a note, in a folder of the paper or where its notes go. */
+  newNote(folder?: string): void;
+  /** Ask for Markdown files and copy them in. */
+  addNotes(): void;
   paperMenu(x: number, y: number): void;
   /** A key's label on this platform. */
   shortcut(key: string): string;
 }
+
+/** The two ways the left side lists a paper (KF D76). */
+const SIDES = [
+  { id: 'paper', label: 'Paper', title: 'The paper: its contents, figures, references and notes' },
+  { id: 'files', label: 'Files', title: 'The folder: every file in it' },
+] as const;
+type Side = (typeof SIDES)[number]['id'];
+const SIDE_KEY = 'palimtex.leftSide';
 
 /** The sections a person folded, kept for every paper. */
 const FOLDED_KEY = 'palimtex.foldedSections';
@@ -52,6 +74,9 @@ export class PaperPanel {
   readonly element: HTMLDivElement;
   private readonly title: HTMLSpanElement;
   private readonly sections: HTMLDivElement;
+  private readonly files: FilesPanel;
+  private readonly sideButtons = new Map<Side, HTMLButtonElement>();
+  private side: Side = readList(SIDE_KEY)[0] === 'files' ? 'files' : 'paper';
   private paper: PaperDto | undefined;
   private document: string | undefined;
   private active: { file: string; from?: number } | undefined;
@@ -59,10 +84,11 @@ export class PaperPanel {
   private unsaved = new Set<string>();
   private readonly folded: Set<string>;
   private readonly unfoldedLists = new Set<string>();
-  private readonly thumbnails = new Map<string, Promise<string | undefined>>();
+  private readonly thumbnails: PictureCache;
 
   constructor(private readonly deps: PaperPanelDeps) {
     this.folded = new Set(readList(FOLDED_KEY));
+    this.thumbnails = new PictureCache(native.thumbnail, deps.fsPathOf);
     this.title = h('span', { class: 'paper-title' }, deps.folder.name);
     const name = h(
       'button',
@@ -79,11 +105,32 @@ export class PaperPanel {
       icon('chevronDown'),
     );
     this.sections = h('div', { class: 'paper-sections' });
-    this.sections.addEventListener('keydown', (event) => this.onKey(event));
+    this.files = new FilesPanel({
+      folder: deps.folder,
+      popupMenu: native.popupMenu,
+      files: () => deps.files(),
+      openFile: (relPath) => deps.openFile(relPath),
+      newNote: (folder) => deps.newNote(folder),
+      fileMenu: (relPath) =>
+        /\.tex$/i.test(relPath) ? this.fileMenu(relPath) : this.revealMenu(relPath),
+    });
+    const lists = h('div', { class: 'paper-lists' }, this.sections, this.files.element);
+    lists.addEventListener('keydown', (event) => this.onKey(event));
+    const sides = h('div', { class: 'view-switch', role: 'group', 'aria-label': 'Left side' });
+    for (const { id, label, title } of SIDES) {
+      const button = h(
+        'button',
+        { class: 'view-option', title, onclick: () => this.show(id) },
+        label,
+      );
+      this.sideButtons.set(id, button);
+      sides.append(button);
+    }
     this.element = h(
       'div',
       { class: 'paper-panel' },
       name,
+      sides,
       h(
         'button',
         { class: 'row go-to-file', title: 'Find any file of the folder', onclick: deps.goToFile },
@@ -91,9 +138,26 @@ export class PaperPanel {
         h('span', { class: 'row-label' }, 'Go to file'),
         h('kbd', {}, deps.shortcut('cmdorctrl+p')),
       ),
-      this.sections,
+      lists,
     );
     this.render();
+    this.show(this.side);
+  }
+
+  /** The paper's own list, or the folder's files. */
+  show(side: Side): void {
+    this.side = side;
+    for (const [id, button] of this.sideButtons)
+      button.setAttribute('aria-pressed', String(id === side));
+    this.sections.classList.toggle('hidden', side !== 'paper');
+    this.files.element.classList.toggle('hidden', side !== 'files');
+    writeList(SIDE_KEY, [side]);
+    if (side === 'files') void this.files.refresh();
+    else this.markActive();
+  }
+
+  private get list(): HTMLElement {
+    return this.side === 'files' ? this.files.element : this.sections;
   }
 
   /** The document whose contents are listed. */
@@ -104,26 +168,25 @@ export class PaperPanel {
     );
   }
 
-  show(paper: PaperDto): void {
+  setPaper(paper: PaperDto): void {
     this.paper = paper;
     this.render();
+    if (this.side === 'files') void this.files.refresh();
   }
 
   focus(): void {
-    this.sections.querySelector<HTMLElement>('.row.active, .row')?.focus();
+    this.list.querySelector<HTMLElement>('.row.active, .row')?.focus();
   }
 
   /** Files changed in these folders: their pictures are drawn again at the next listing. */
   forgetPictures(dirs: readonly string[]): void {
-    for (const image of [...this.thumbnails.keys()]) {
-      const folder = image.split('/').slice(0, -1).join('/');
-      if (dirs.includes(URI.from(this.deps.uriOf(folder)).fsPath)) this.thumbnails.delete(image);
-    }
+    this.thumbnails.forget(dirs);
   }
 
   /** The file shown in the middle (its document's contents are listed), and where in it. */
   setActive(relPath: string | undefined, from?: number): void {
     if (relPath === undefined) return;
+    this.files.setActive(relPath);
     this.markPlace(true);
     if (this.active?.file === relPath && (from === undefined || from === this.active.from)) return;
     this.active = { file: relPath, from };
@@ -143,6 +206,7 @@ export class PaperPanel {
 
   setUnsaved(relPaths: readonly string[]): void {
     this.unsaved = new Set(relPaths);
+    this.files.setUnsaved(this.unsaved);
     for (const row of this.sections.querySelectorAll<HTMLElement>('.row[data-file]'))
       row.classList.toggle('unsaved', this.unsaved.has(row.dataset.file!));
   }
@@ -170,7 +234,7 @@ export class PaperPanel {
             ...(paper.setUp ? [this.versions(document)] : []),
           ]
         : [this.texFiles(paper.texFiles)]),
-      ...(paper.notes.length > 0 ? [this.notes(paper.notes)] : []),
+      this.notes(paper.notes),
     );
     this.sections.scrollTop = scroll;
     this.markActive();
@@ -210,45 +274,8 @@ export class PaperPanel {
     );
   }
 
-  private row(options: {
-    label: string;
-    title?: string;
-    file?: string;
-    from?: number;
-    level?: number;
-    leading?: Element;
-    detail?: string;
-    class?: string;
-    onclick(): void;
-    menu?(): MenuItemDto[];
-    choose?(id: string): void;
-  }): HTMLButtonElement {
-    const row = h(
-      'button',
-      {
-        class: `row ${options.class ?? ''}`.trim(),
-        title: options.title ?? options.label,
-        dataset: {
-          ...(options.file ? { file: options.file } : {}),
-          ...(options.from !== undefined ? { from: String(options.from) } : {}),
-          level: String(Math.min(options.level ?? 0, 3)),
-        },
-        onclick: options.onclick,
-      },
-      options.leading ?? null,
-      h('span', { class: 'row-label' }, options.label),
-      h('span', { class: 'unsaved-dot', title: 'Unsaved changes' }),
-      options.detail ? h('span', { class: 'row-detail' }, options.detail) : null,
-    );
-    if (options.menu) {
-      row.addEventListener('contextmenu', (event) => {
-        event.preventDefault();
-        void native.popupMenu(options.menu!(), event.clientX, event.clientY).then((id) => {
-          if (id) options.choose?.(id);
-        });
-      });
-    }
-    return row;
+  private row(options: RowOptions): HTMLButtonElement {
+    return panelRow(options, native.popupMenu);
   }
 
   private documents(documents: PaperDocumentDto[]): HTMLElement {
@@ -333,12 +360,7 @@ export class PaperPanel {
     const frame = h('span', { class: 'thumbnail' }, icon('image', 14));
     const { image } = figure;
     if (!image) return frame;
-    let loading = this.thumbnails.get(image);
-    if (!loading) {
-      loading = native.thumbnail(image).catch(() => undefined);
-      this.thumbnails.set(image, loading);
-    }
-    void loading.then((url) => {
+    void this.thumbnails.get(image).then((url) => {
       if (url) frame.replaceChildren(h('img', { src: url, alt: '' }));
     });
     return frame;
@@ -361,22 +383,51 @@ export class PaperPanel {
     );
   }
 
-  /** Markdown files: edited as they are, in the middle or in an app of the person's choice. */
+  /** Markdown files: written in the middle or in an app of the person's choice. */
   private notes(files: string[]): HTMLElement {
+    const add = iconButton('plus', 'Add a note', () => void this.addNote(add), 'small');
+    add.setAttribute('aria-haspopup', 'menu');
     const all = this.unfoldedLists.has('notes') || files.length <= NOTES_LISTED + 1;
     const listed = all ? files : files.slice(0, NOTES_LISTED);
-    return this.section('notes', 'Notes', [
-      ...listed.map((file) =>
-        this.row({
-          label: baseName(file),
-          title: file,
-          file,
-          onclick: () => this.deps.openFile(file),
-          ...this.revealMenu(file),
-        }),
-      ),
-      all ? null : this.more('notes', `${files.length - listed.length} more`),
-    ]);
+    return this.section(
+      'notes',
+      'Notes',
+      [
+        ...listed.map((file) =>
+          this.row({
+            label: baseName(file),
+            title: file,
+            file,
+            onclick: () => this.deps.openFile(file),
+            ...this.revealMenu(file),
+          }),
+        ),
+        all ? null : this.more('notes', `${files.length - listed.length} more`),
+        files.length > 0
+          ? null
+          : this.row({
+              label: 'New note…',
+              title: 'Write a Markdown note beside the paper',
+              class: 'quiet',
+              onclick: () => this.deps.newNote(),
+            }),
+      ],
+      add,
+    );
+  }
+
+  private async addNote(button: HTMLElement): Promise<void> {
+    const box = button.getBoundingClientRect();
+    const chosen = await native.popupMenu(
+      [
+        { id: 'new', label: 'New Note…' },
+        { id: 'add', label: 'Add Markdown Files…' },
+      ],
+      box.left,
+      box.bottom + 4,
+    );
+    if (chosen === 'new') this.deps.newNote();
+    else if (chosen === 'add') this.deps.addNotes();
   }
 
   private versions(document: PaperDocumentDto): HTMLElement {
@@ -484,15 +535,15 @@ export class PaperPanel {
       ],
       choose: (id: string) => {
         if (id === 'reveal') this.deps.revealInOs(relPath);
-        else if (id === 'copyPath')
-          void navigator.clipboard.writeText(URI.from(this.deps.uriOf(relPath)).fsPath);
+        else if (id === 'copyPath') void navigator.clipboard.writeText(this.deps.fsPathOf(relPath));
       },
     };
   }
 
   private onKey(event: KeyboardEvent): void {
+    if (this.side === 'files') this.files.onKey(event);
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-    const rows = [...this.sections.querySelectorAll<HTMLElement>('.row, .section-toggle')].filter(
+    const rows = [...this.list.querySelectorAll<HTMLElement>('.row, .section-toggle')].filter(
       (row) => row.offsetParent !== null,
     );
     const index = rows.indexOf(document.activeElement as HTMLElement);
@@ -526,23 +577,4 @@ export function firstPlace(document: PaperDocumentDto): {
   if (!heading || heading.file === document.path || front?.file !== document.path)
     return { file: document.path };
   return { file: heading.file };
-}
-
-function readList(key: string): string[] {
-  try {
-    const value = JSON.parse(localStorage.getItem(key) ?? '[]') as unknown;
-    return Array.isArray(value)
-      ? value.filter((item): item is string => typeof item === 'string')
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeList(key: string, values: string[]): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(values));
-  } catch {
-    // not kept
-  }
 }

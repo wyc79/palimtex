@@ -24,7 +24,8 @@ import {
   toPosix,
   unansweredComments,
 } from '@palimtex/core';
-import type { PaperDto } from '../shared/protocol.js';
+import { fileKind, textFilesInOrder } from '../shared/project-files.js';
+import type { PaperDto, ProjectFilesDto } from '../shared/protocol.js';
 import type { AgentTool, ToolPicture, ToolResult } from './engine.js';
 
 /** Who the agent's comments and suggestions say they are from. */
@@ -35,6 +36,11 @@ const MAX_RESULT_CHARS = 40_000;
 const MAX_FILE_BYTES = 2_000_000;
 const DEFAULT_LINES = 400;
 const MAX_MATCHES = 60;
+/** Files a search reads, the paper's and the scripts first. */
+const MAX_SEARCHED = 2000;
+/** Files the overview names; folders with more data files than this many are summed up. */
+const MAX_NAMED = 500;
+const MAX_DATA_FILES_NAMED = 20;
 const CLI_TIMEOUT_MS = 60_000;
 /** A compile may run latexmk several times. */
 const COMPILE_TIMEOUT_MS = 10 * 60_000;
@@ -48,6 +54,8 @@ export interface PaperToolsOptions {
   setUp(): Promise<boolean>;
   /** The paper as the window's left side lists it. */
   readPaper(): Promise<PaperDto>;
+  /** Every file of the project, however much data there is in it. */
+  findFiles(): Promise<ProjectFilesDto>;
   /** A picture file as a model can take it, made smaller if need be; undefined when it cannot be drawn. */
   readPicture(absFile: string): Promise<ToolPicture | undefined>;
   /** The notes changed (the Memory page shows them). */
@@ -67,12 +75,18 @@ class ToolProblem extends Error {
   }
 }
 
+class TooLarge extends ToolProblem {}
+
 /** A tool here, and whether it looks at the paper's review or needs the paper set up for one. */
 type PaperTool = AgentTool & { review?: 'read' | 'needed' };
 
 export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
   const { root } = options;
   const hidePaths = pathHider(root);
+  const ownFiles = async () => {
+    const { files } = await options.findFiles();
+    return textFilesInOrder(files.map(toPosix).filter(isPaperPath));
+  };
 
   const palimtex = (args: string[], signal: AbortSignal, timeoutMs = CLI_TIMEOUT_MS) =>
     runCli(options, args, signal, timeoutMs);
@@ -138,13 +152,15 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
     {
       name: 'paper_overview',
       description:
-        'The paper at a glance: its documents with title, sections in reading order and the file each is in, figures, bibliographies, and its other text files. Start here when you do not know the paper yet.',
+        'The paper at a glance: its documents with title, sections in reading order and the file each is in, figures, bibliographies, and the project’s text files: the paper’s, then scripts, then data. Start here when you do not know the paper yet.',
       parameters: object({}),
       doing: () => 'Looking through the paper',
       async run() {
         const paper = await options.readPaper();
         return {
-          text: clip(JSON.stringify({ ...overview(paper), files: listTextFiles(root) })),
+          text: clip(
+            JSON.stringify({ ...overview(paper), files: filesAtAGlance(await ownFiles()) }),
+          ),
           done: 'Looked through the paper',
         };
       },
@@ -185,18 +201,23 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
     {
       name: 'search_paper',
       description:
-        'Every place some words occur in the paper’s text files (any case, plain words, not a pattern), with file and line. Use it to find where a claim, number, term, label or citation is repeated.',
+        'Every place some words occur in the project’s text files (any case, plain words, not a pattern), with file and line: the paper’s files first, then scripts, then data. Use it to find where a claim, number, term, label or citation is repeated, or which script makes a figure (by its file name).',
       parameters: object({ words: text('The words to find') }, ['words']),
       doing: (args) => `Searching for “${short(args.words)}”`,
       async run(args) {
         const words = requiredText(args, 'words');
-        const { matches, more } = searchFiles(root, words);
+        const { matches, more, unread } = searchFiles(root, await ownFiles(), words);
+        const text = [
+          ...(matches.length > 0 ? matches : ['Found nowhere.']),
+          ...(more ? ['[There are more; search for something more exact.]'] : []),
+          ...(unread > 0
+            ? [
+                `[Not searched: ${plural(unread, 'file')}, too large or after the first ${MAX_SEARCHED}.]`,
+              ]
+            : []),
+        ];
         return {
-          text: clip(
-            matches.length === 0
-              ? 'Found nowhere.'
-              : `${matches.join('\n')}${more ? '\n[There are more; search for something more exact.]' : ''}`,
-          ),
+          text: clip(text.join('\n')),
           done: `Searched for “${short(words)}”`,
         };
       },
@@ -787,57 +808,60 @@ function existingFile(
 
 function readTextFile(root: string, file: string): string {
   const { relPath, absFile, size } = existingFile(root, file);
-  if (size > MAX_FILE_BYTES) throw new ToolProblem(`${relPath} is too large to read.`);
+  if (size > MAX_FILE_BYTES) throw new TooLarge(`${relPath} is too large to read.`);
   const content = fs.readFileSync(absFile);
   if (content.includes(0)) throw new ToolProblem(`${relPath} is not a text file.`);
   return content.toString('utf8');
 }
 
-const TEXT_FILE = /\.(tex|bib|sty|cls|bst|bbx|cbx|md|txt|csv|tsv|json|ya?ml|py|r|jl|m|do|sql|sh)$/i;
-
-/** The paper's text files, relative, in order of name. */
-function listTextFiles(root: string, limit = 500): string[] {
-  const found: string[] = [];
-  const walk = (dir: string, depth: number) => {
-    if (depth > 8 || found.length >= limit) return;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(path.join(root, dir), { withFileTypes: true });
-    } catch {
-      return;
+/** Text files for the overview: each by name, but a folder full of data in one line. */
+function filesAtAGlance(files: readonly string[]): string[] {
+  const data = new Map<string, string[]>();
+  const named: string[] = [];
+  for (const file of files) {
+    if (fileKind(file) !== 'data') {
+      named.push(file);
+      continue;
     }
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      const relPath = dir ? `${dir}/${entry.name}` : entry.name;
-      if (!isPaperPath(relPath)) continue;
-      if (entry.isDirectory()) walk(relPath, depth + 1);
-      else if (entry.isFile() && TEXT_FILE.test(entry.name) && found.length < limit)
-        found.push(relPath);
-    }
-  };
-  walk('', 0);
-  return found;
+    const folder = path.posix.dirname(file);
+    if (!data.has(folder)) data.set(folder, []);
+    data.get(folder)!.push(file);
+  }
+  for (const [folder, inIt] of data) {
+    if (inIt.length <= MAX_DATA_FILES_NAMED) named.push(...inIt);
+    else named.push(`${folder}/ (${inIt.length} data files, such as ${baseName(inIt[0])})`);
+  }
+  return named.length <= MAX_NAMED
+    ? named
+    : [...named.slice(0, MAX_NAMED), `[${named.length - MAX_NAMED} more files are not listed.]`];
 }
 
-function searchFiles(root: string, words: string): { matches: string[]; more: boolean } {
+function searchFiles(
+  root: string,
+  files: readonly string[],
+  words: string,
+): { matches: string[]; more: boolean; unread: number } {
   const wanted = words.toLocaleLowerCase();
   const matches: string[] = [];
-  for (const file of listTextFiles(root)) {
+  let unread = Math.max(0, files.length - MAX_SEARCHED);
+  for (const file of files.slice(0, MAX_SEARCHED)) {
     let content: string;
     try {
       content = readTextFile(root, file);
-    } catch {
+    } catch (error) {
+      if (error instanceof TooLarge) unread++;
       continue;
     }
     for (const [index, line] of content.split(/\r\n|\n|\r/).entries()) {
       const at = line.toLocaleLowerCase().indexOf(wanted);
       if (at < 0) continue;
-      if (matches.length >= MAX_MATCHES) return { matches, more: true };
+      if (matches.length >= MAX_MATCHES) return { matches, more: true, unread };
       const from = Math.max(0, at - 120);
       const excerpt = line.slice(from, at + words.length + 120).trim();
       matches.push(`${file}:${index + 1}: ${from > 0 ? '…' : ''}${excerpt}`);
     }
   }
-  return { matches, more: false };
+  return { matches, more: false, unread };
 }
 
 function overview(paper: PaperDto) {

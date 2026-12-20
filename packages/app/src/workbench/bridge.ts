@@ -49,9 +49,14 @@ export const native = {
   /** A small picture of an image of the paper (a path in its folder), as a data URL. */
   thumbnail: (relPath: string) =>
     window.palimtex.invoke(IpcChannels.thumbnail, relPath) as Promise<string | undefined>,
+  /** A picture of the folder at its own size (a path in it), as a data URL. */
+  picture: (relPath: string) =>
+    window.palimtex.invoke(IpcChannels.picture, relPath) as Promise<string | undefined>,
   /** The apps that open a Markdown file of the paper, the one used last first. */
   noteApps: (relPath: string) =>
     window.palimtex.invoke(IpcChannels.noteApps, relPath) as Promise<InstalledApp[]>,
+  /** Ask for Markdown files to copy into the paper; none when the person changed their mind. */
+  chooseNotes: () => window.palimtex.invoke(IpcChannels.chooseNotes) as Promise<string[]>,
   openNote: (relPath: string, app: string) =>
     window.palimtex.invoke(IpcChannels.openNote, relPath, app) as Promise<string | undefined>,
   setDocumentEdited: (edited: boolean) =>
