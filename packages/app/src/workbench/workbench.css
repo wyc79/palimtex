@@ -353,6 +353,12 @@ select {
   gap: 4px;
 }
 
+/* How much the next Send to Agent takes (KF D87). */
+.waiting-count {
+  color: color-mix(in srgb, var(--page) 72%, var(--text));
+  font-variant-numeric: tabular-nums;
+}
+
 .view-switch {
   flex: none;
   display: flex;

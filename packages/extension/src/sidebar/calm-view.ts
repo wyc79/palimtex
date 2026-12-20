@@ -1,6 +1,7 @@
 import { drawChange } from '@palimtex/webview-doc';
 import { calmNotice } from './calm-list.js';
 import type { SidebarCommentItem, SidebarRevisionItem } from './protocol.js';
+import { fromArrow, nameFor } from './thread-view.js';
 
 /**
  * Draws the calm list (the desktop app, KF D58): a card at rest is who, the words it is on and
@@ -17,6 +18,8 @@ export interface CardAction {
   className?: string;
   disabled?: boolean;
   run: (button: HTMLButtonElement) => void;
+  /** Other ways to do it, behind an arrow beside its button (the calm list). */
+  others?: { label: string; actions: readonly CardAction[] };
 }
 
 export function actionButton(action: CardAction): HTMLButtonElement {
@@ -120,6 +123,26 @@ export function moreButton(groups: ReadonlyArray<readonly CardAction[]>): HTMLBu
   return button;
 }
 
+const CHEVRON = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5 6 7.5l3-3"/></svg>`;
+
+/** A button with other ways to do the same behind an arrow on its right (KF D86). */
+function splitButton(action: CardAction, others: NonNullable<CardAction['others']>): HTMLElement {
+  const arrow = actionButton({
+    name: 'accept-more',
+    label: '',
+    title: others.label,
+    disabled: action.disabled,
+    run: (button) => openMenu(button, [others.actions]),
+  });
+  arrow.innerHTML = CHEVRON;
+  arrow.setAttribute('aria-label', others.label);
+  arrow.setAttribute('aria-haspopup', 'menu');
+  arrow.setAttribute('aria-expanded', 'false');
+  const split = el('span', 'ptx-sb-split');
+  split.append(actionButton(action), arrow);
+  return split;
+}
+
 /** What a comment on a picture is on (KF D70). */
 export function picturesLine(files: readonly string[] | undefined): string | undefined {
   return files && `${files.length === 1 ? 'Picture' : 'Pictures'}: ${files.join(', ')}`;
@@ -127,13 +150,12 @@ export function picturesLine(files: readonly string[] | undefined): string | und
 
 /** On a card itself; the rest is in its menu. */
 const ON_CARD = ['reply', 'add-comment', 'resolve', 'reopen', 'accept', 'reject', 'close'];
-/** On a card the agent left to the person (KF D71): a reply it is not sent is in the menu. */
+/** On a card the agent left to the person (KF D71). */
 const AFTER_AGENT = ['approve', 'instruct', 'resolve'];
 const AFTER_NOTHING = ['send-to-agent', 'instruct', 'resolve'];
 /** Fuller names than the buttons have room for, and the menu's groups in order. */
 const IN_MENU: Array<Record<string, string | undefined>> = [
   {
-    reply: 'Reply without sending',
     edit: 'Edit',
     'make-todo': 'Make it a to-do',
     supersede: 'Supersede',
@@ -151,7 +173,11 @@ function actionRow(
 ): HTMLElement {
   const row = el('div', 'ptx-sb-actions');
   const shown = onCard.flatMap((name) => actions.filter((action) => action.name === name));
-  row.append(...shown.map(actionButton));
+  row.append(
+    ...shown.map((action) =>
+      action.others ? splitButton(action, action.others) : actionButton(action),
+    ),
+  );
   if (open) {
     const groups = IN_MENU.map((names) =>
       actions
@@ -164,12 +190,18 @@ function actionRow(
 }
 
 /** A card's first line: who (and what kind of thing it is), then its ID. */
-function headLine(who: string, kind: string, id: string, check?: HTMLElement): HTMLElement {
+function headLine(
+  who: string,
+  kind: string,
+  id: string,
+  before: ReadonlyArray<HTMLElement | undefined> = [],
+): HTMLElement {
   const head = el('div', 'ptx-sb-card-head');
-  if (check) head.append(check);
-  head.append(el('strong', '', who));
+  head.append(...before.filter((element) => element !== undefined), el('strong', '', who));
   if (kind) head.append(el('span', 'ptx-sb-kind', kind));
-  head.append(el('span', 'ptx-sb-id', id));
+  const name = el('span', 'ptx-sb-id', id);
+  name.title = `Say ${id} to the agent to mean this one`;
+  head.append(name);
   return head;
 }
 
@@ -177,6 +209,8 @@ const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 export interface CalmCommentParts {
   open: boolean;
+  /** The name of whoever is looking. */
+  me?: string;
   actions: readonly CardAction[];
   /** A to-do's checkbox. */
   check?: HTMLElement;
@@ -194,7 +228,8 @@ export interface CalmCommentParts {
   /** Cards of the pending suggestions that answer it. */
   answers: readonly HTMLElement[];
   answering: readonly SidebarRevisionItem[];
-  /** Whether it has gone to an agent. */
+  /** Where it is, and whether it has gone to an agent: said when it is opened. */
+  place: string;
   sent?: string;
 }
 
@@ -206,12 +241,15 @@ export function drawCalmComment(
 ): void {
   const { open } = parts;
   const kind = c.isHighlight ? 'Highlight' : c.isTodo ? (c.todoLabel ?? 'To-do') : '';
-  card.append(headLine(c.author, kind, c.commentId, parts.check));
+  const byAgent = c.byAgent === true;
+  const who = nameFor(c.author, byAgent, parts.me);
+  card.append(headLine(who, kind, c.commentId, [fromArrow(byAgent), parts.check]));
   const notice = calmNotice(c, parts.answering);
   if (notice) {
     card.append(el('div', `ptx-sb-notice${notice.warn ? ' warn' : ''}`, notice.text));
   }
-  const quote = picturesLine(c.pictures) ?? c.quote ?? c.nearbyText;
+  const page = c.page ? `Page ${c.page}` : undefined;
+  const quote = picturesLine(c.pictures) ?? c.quote ?? c.nearbyText ?? page;
   if (quote) card.append(el('div', 'ptx-sb-quote', oneLine(quote)));
   if (open && parts.candidates) card.append(parts.candidates);
   if (parts.edit) card.append(parts.edit);
@@ -227,8 +265,9 @@ export function drawCalmComment(
   if (offer) card.append(el('div', 'ptx-sb-offer', `If you approve: ${offer}`));
   card.append(...parts.answers);
   if (open) {
-    const where = [c.origin, c.externalSource, parts.sent].filter(Boolean).join(' · ');
-    card.append(el('div', 'ptx-sb-where', where));
+    for (const line of [parts.place, c.externalSource, parts.sent]) {
+      if (line) card.append(el('div', 'ptx-sb-where', line));
+    }
   }
   if (parts.reply) card.append(parts.reply);
   else if (parts.actions.length > 0) {
@@ -240,9 +279,13 @@ export function drawCalmComment(
 export interface CalmRevisionParts {
   open: boolean;
   who: string;
+  byAgent: boolean;
+  me?: string;
   actions: readonly CardAction[];
   /** Its text being edited. */
   edit?: HTMLElement;
+  /** What to do next being written, in place of its buttons (KF D86). */
+  instruct?: HTMLElement;
   /** Where the project's files are loaded from; without it new pictures are only named. */
   projectUri?: string;
 }
@@ -281,10 +324,13 @@ export function drawCalmRevision(
     if (text) card.append(el('div', className, text));
   };
   const decided = rev.decided ?? (rev.decisionReason ? rev.status : undefined);
+  const suggester = nameFor(parts.who, parts.byAgent, parts.me);
   card.append(
     decided
       ? headLine(decided.charAt(0).toUpperCase() + decided.slice(1), '', rev.revisionId)
-      : headLine(parts.who, 'suggests', rev.revisionId),
+      : headLine(suggester, suggester === 'You' ? 'suggest' : 'suggests', rev.revisionId, [
+          fromArrow(parts.byAgent),
+        ]),
   );
   if (rev.conflictReasons?.length) {
     line('ptx-sb-notice warn', `Conflict: ${rev.conflictReasons.join('; ')}`);
@@ -307,8 +353,9 @@ export function drawCalmRevision(
     if (rev.citedHistoryIds.length > 0) {
       line('ptx-sb-where', `Cited history: ${rev.citedHistoryIds.join(', ')}`);
     }
-    line('ptx-sb-where', [rev.relPath, rev.batchId].filter(Boolean).join(' · '));
+    line('ptx-sb-where', rev.relPath);
   }
-  if (parts.actions.length > 0) card.append(actionRow(parts.actions, parts.open));
+  if (parts.instruct) card.append(parts.instruct);
+  else if (parts.actions.length > 0) card.append(actionRow(parts.actions, parts.open));
   if (parts.edit) card.append(parts.edit);
 }

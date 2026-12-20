@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
-  type CalmGroup,
+  type CalmItem,
   calmFilters,
-  calmGroups,
   calmNotice,
+  calmParts,
   calmThread,
+  placeWords,
+  whatHappened,
 } from '../src/sidebar/calm-list.js';
 import type {
   SidebarCommentItem,
@@ -69,35 +71,27 @@ const entry = (
   ...over,
 });
 
-const read = (groups: CalmGroup[]) =>
-  groups.map(({ title, items }) => [
-    title,
-    ...items.map((item) =>
-      'comment' in item
-        ? [item.comment.commentId, ...item.answers.map((r) => r.revisionId)].join(' + ')
-        : item.revision.revisionId,
-    ),
-  ]);
+const read = (items: readonly CalmItem[]) =>
+  items.map((item) =>
+    'comment' in item
+      ? [item.comment.commentId, ...item.answers.map((r) => r.revisionId)].join(' + ')
+      : item.revision.revisionId,
+  );
+
+const listed = (...given: Parameters<typeof calmParts>) =>
+  read(calmParts(...given).flatMap((part) => part.items));
 
 describe('the calm review list (KF D58)', () => {
-  const sections = [
-    { title: 'Findings', ids: ['C002', 'REV-003', 'C001'] },
-    { title: 'Limits', ids: ['REV-001', 'C004'] },
-  ];
+  const sections = [{ ids: ['C002', 'REV-003', 'C001'] }, { ids: ['REV-001', 'C004'] }];
 
   it('lists comments and suggestions together, in the order the paper is read', () => {
     expect(
-      read(
-        calmGroups(
-          sections,
-          [comment('C001'), comment('C002'), comment('C004')],
-          [revision('REV-001'), revision('REV-003')],
-        ),
+      listed(
+        sections,
+        [comment('C001'), comment('C002'), comment('C004')],
+        [revision('REV-001'), revision('REV-003')],
       ),
-    ).toEqual([
-      ['Findings', 'C002', 'REV-003', 'C001'],
-      ['Limits', 'REV-001', 'C004'],
-    ]);
+    ).toEqual(['C002', 'REV-003', 'C001', 'REV-001', 'C004']);
   });
 
   it('shows a suggestion once: with the first listed comment it answers', () => {
@@ -105,13 +99,15 @@ describe('the calm review list (KF D58)', () => {
       revision('REV-001', { commentIds: ['C001', 'C002'] }),
       revision('REV-003', { commentIds: ['C009'] }),
     ];
-    expect(read(calmGroups(sections, [comment('C001'), comment('C002')], answers))).toEqual([
-      ['Findings', 'C002 + REV-001', 'REV-003', 'C001'],
+    expect(listed(sections, [comment('C001'), comment('C002')], answers)).toEqual([
+      'C002 + REV-001',
+      'REV-003',
+      'C001',
     ]);
   });
 
   it('puts what is in no section after them: pages, files, then what is done', () => {
-    const groups = calmGroups(
+    const parts = calmParts(
       sections,
       [
         comment('C010', { canReopen: true, isTodo: true, done: true }),
@@ -123,30 +119,16 @@ describe('the calm review list (KF D58)', () => {
       ],
       [revision('REV-009')],
     );
-    expect(read(groups)).toEqual([
-      ['Findings', 'C001'],
-      ['Page 3', 'C012'],
-      ['Page 12', 'C011'],
-      ['Figures', 'REV-009'],
-      ['refs.bib', 'C013'],
-      ['notes.pdf', 'C014'],
-      ['Done', 'C010'],
+    expect(parts.map((part) => [part.title, read(part.items)])).toEqual([
+      ['Waiting for you', ['C001', 'C012', 'C011', 'REV-009', 'C013', 'C014']],
+      ['Done', ['C010']],
     ]);
   });
 
-  it('names the document when the project has several', () => {
-    const groups = calmGroups(
-      [
-        { title: 'Front matter', document: 'Main', ids: ['C001'] },
-        { title: 'Front matter', document: 'Supplement', ids: ['C002'] },
-      ],
-      [comment('C002'), comment('C001')],
-      [],
-    );
-    expect(read(groups)).toEqual([
-      ['Main · Front matter', 'C001'],
-      ['Supplement · Front matter', 'C002'],
-    ]);
+  it('names the document when the project has several, on the card that is opened', () => {
+    const inSupplement = comment('C002', { origin: 'Supplement · layouts.tex · line 9' });
+    expect(placeWords(inSupplement, true)).toBe('Supplement, layouts.tex, line 9');
+    expect(placeWords(inSupplement, false)).toBe('layouts.tex, line 9');
   });
 
   it('offers only the filters that would list something', () => {
@@ -226,5 +208,151 @@ describe('the calm review list (KF D58)', () => {
     // One drawn elsewhere can still be decided from here.
     expect(ids([], false)).toEqual(['4', 2]);
     expect(calmThread([entry('sent', '1')], [], false)).toEqual({ entries: [], more: 0 });
+  });
+});
+
+describe('KF-D88 "if I replied to an agent’s reply, it should move to the top section … instead of like pile it up"', () => {
+  const sections = [
+    { ids: ['C001', 'C002', 'REV-001', 'C003'] },
+    { ids: ['C004', 'C005', 'C006'] },
+  ];
+  const at = (minute: number) => `2026-12-01T00:0${minute}:00Z`;
+  const unsent = (id: string, minute: number, over: Partial<SidebarCommentItem> = {}) =>
+    comment(id, { createdAt: at(minute), unsentCount: 1, sendState: 'unsent', ...over });
+  const sent = (id: string, after: SidebarThreadEntry[] = [], over = {}) =>
+    comment(id, {
+      sendState: 'waiting',
+      lastRequestId: 'SEND-001',
+      thread: [entry('sent', `${id}-sent`), ...after],
+      ...over,
+    });
+  const agentSays = (id: string, kind: SidebarThreadEntry['kind'] = 'reply') =>
+    entry(kind, id, { who: 'claude', name: 'claude', byAgent: true });
+  const parts = (comments: SidebarCommentItem[], revisions: SidebarRevisionItem[] = []) =>
+    calmParts(sections, comments, revisions).map((part) => [
+      part.turn,
+      part.title,
+      part.count,
+      read(part.items),
+    ]);
+
+  it('original: what goes with the next send is first, the newest at the top, whatever the section', () => {
+    expect(
+      parts([
+        sent('C001', [agentSays('r1')], { agentSaid: { kind: 'waits', entryId: 'r1' } }),
+        unsent('C002', 1),
+        unsent('C003', 0, {
+          // Written first, answered by the person last.
+          thread: [agentSays('r2'), entry('reply', 'r3', { at: at(5) })],
+        }),
+        unsent('C004', 3),
+      ]),
+    ).toEqual([
+      ['send', 'Next to send', 3, ['C003', 'C004', 'C002']],
+      ['person', 'Waiting for you', 1, ['C001']],
+    ]);
+  });
+
+  it('v1: what the agent has and has not answered is last, in the paper’s order', () => {
+    expect(
+      parts(
+        [sent('C005'), sent('C001'), unsent('C002', 1), comment('C004')],
+        [revision('REV-001')],
+      ),
+    ).toEqual([
+      ['send', 'Next to send', 1, ['C002']],
+      ['person', 'Waiting for you', 2, ['REV-001', 'C004']],
+      ['agent', 'With the agent', 2, ['C001', 'C005']],
+    ]);
+  });
+
+  it('v2: once the agent has answered, with words or a change, it waits for the person', () => {
+    const turns = (item: SidebarCommentItem, revisions: SidebarRevisionItem[] = []) =>
+      calmParts(sections, [item], revisions).map((part) => part.turn);
+    expect(turns(sent('C001'))).toEqual(['agent']);
+    // Still working on the rest of the request: this one has its answer already.
+    expect(turns(sent('C001', [agentSays('r1')]))).toEqual(['person']);
+    expect(
+      turns(sent('C001', [agentSays('p1', 'proposed')]), [
+        revision('REV-001', { commentIds: ['C001'] }),
+      ]),
+    ).toEqual(['person']);
+    expect(turns(sent('C001', [], { agentSaid: { kind: 'nothing' } }))).toEqual(['person']);
+    // Sent again after an answer: it is the agent's once more.
+    expect(
+      turns(
+        comment('C001', {
+          sendState: 'waiting',
+          thread: [entry('sent', 's1'), agentSays('r1'), entry('reply', 'r2'), entry('sent', 's2')],
+        }),
+      ),
+    ).toEqual(['agent']);
+    // Resolved or done is nobody's turn.
+    expect(turns(comment('C001', { canReopen: true, sendState: 'waiting' }))).toEqual(['done']);
+  });
+
+  it('v3: a suggestion stays with the comment it answers, also when the person replied to it', () => {
+    expect(
+      parts(
+        [unsent('C001', 2), comment('C002')],
+        [revision('REV-001', { commentIds: ['C002', 'C001'] })],
+      ),
+    ).toEqual([
+      ['send', 'Next to send', 1, ['C001']],
+      ['person', 'Waiting for you', 1, ['C002 + REV-001']],
+    ]);
+    expect(parts([unsent('C001', 2)], [revision('REV-001', { commentIds: ['C001'] })])).toEqual([
+      ['send', 'Next to send', 1, ['C001 + REV-001']],
+    ]);
+  });
+
+  it('v4: what was written in the same moment is in the order it was numbered, newest first', () => {
+    const ids = ['C009', 'C010', 'C002'].map((id) => unsent(id, 1));
+    expect(parts(ids)).toEqual([['send', 'Next to send', 3, ['C010', 'C009', 'C002']]]);
+  });
+
+  it('v5: a comment that takes an accepted suggestion further says so, once', () => {
+    const says = (over: Partial<SidebarCommentItem>) => calmNotice(comment('C008', over))?.text;
+    expect(says({ follows: ['C003'] })).toBe('After an accepted change');
+    expect(says({ follows: ['C003', 'C004'] })).toBe('After an accepted change');
+    expect(says({ follows: ['C003'], anchorStatus: 'orphaned' })).toBe(
+      'Its words are no longer in the paper',
+    );
+  });
+});
+
+describe('KF-D91 "What is a dial, not a keypad, under the waiting for you section? Do not have these" (things whose meaning is not clear)', () => {
+  it('v1: a line about what happened says it in words, without the records’ numbers', () => {
+    const says = (kind: SidebarThreadEntry['kind'], summary: string) =>
+      whatHappened(entry(kind, '1', { summary }));
+    expect(says('sent', 'sent it to the agent in SEND-004')).toBe('sent it to the agent');
+    expect(says('sent', 'sent it and 2 replies to the agent in SEND-012')).toBe(
+      'sent it and 2 replies to the agent',
+    );
+    expect(says('decided', 'accepted REV-003')).toBe('accepted the change');
+    expect(says('decided', 'rejected REV-003')).toBe('rejected the change');
+    expect(says('decided', 'closed as already in the text REV-003')).toBe(
+      'closed the change: already in the text',
+    );
+    expect(says('proposed', 'proposed REV-001 in BATCH-001 (Wording)')).toBe('suggested a change');
+    expect(says('answered', 'answered SEND-004 (summary at the top)')).toBe(
+      'finished without an answer here',
+    );
+    expect(says('status', 'reopened it')).toBe('reopened it');
+  });
+
+  it('v2: a place is the file and line, or the PDF and page, with the document only among several', () => {
+    const place = (origin: string, several = false) =>
+      placeWords(comment('C001', { origin }), several);
+    expect(place('Main · main.tex · line 57')).toBe('main.tex, line 57');
+    expect(place('main.tex · line 57')).toBe('main.tex, line 57');
+    expect(place('Main · article.pdf · p.3')).toBe('article.pdf, page 3');
+    expect(place('Unknown PDF · p.14')).toBe('Unknown PDF, page 14');
+    expect(place('Unknown location')).toBe('Unknown location');
+  });
+
+  it('v3: a request the agent left without an answer is told without its number', () => {
+    const left = comment('C001', { agentSaid: { kind: 'nothing' }, lastRequestId: 'SEND-004' });
+    expect(calmNotice(left)?.text).toBe('The agent finished without an answer here');
   });
 });

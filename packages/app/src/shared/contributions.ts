@@ -87,6 +87,25 @@ export function readContributions(manifest: unknown): Contributions {
   };
 }
 
+/**
+ * Commands the app does without. Make Original accepts all of a Proposed PDF's suggestions at
+ * once; in the app that is done in Review, where each can be read first (KF D90).
+ */
+const NOT_IN_THE_APP: ReadonlySet<string> = new Set(['palimtex.makeProposedOriginal']);
+
+/** The extension's contributions as the app shows them, in its menus and palette. */
+export function appContributions(manifest: unknown): Contributions {
+  const all = readContributions(manifest);
+  const kept = ({ command }: { command?: string }) => !command || !NOT_IN_THE_APP.has(command);
+  return {
+    ...all,
+    commands: all.commands.filter(kept),
+    menus: Object.fromEntries(
+      Object.entries(all.menus).map(([menu, items]) => [menu, items.filter(kept)]),
+    ),
+  };
+}
+
 /** The palette's label for a command: `Category: Title`, or the title alone. */
 export function commandLabel(command: CommandContribution): string {
   return command.category ? `${command.category}: ${command.title}` : command.title;

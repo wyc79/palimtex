@@ -1284,17 +1284,40 @@ body .ptx-sb-calm .ptx-sb-body {
   padding: 4px 8px 32px;
 }
 
+/* Whose move it is: next to send, waiting for the person, with the agent. */
+body .ptx-sb-calm .ptx-sb-part {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+}
+
+body .ptx-sb-calm .ptx-sb-part-title {
+  margin: 0;
+  padding: 24px 12px 4px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+body .ptx-sb-calm .ptx-sb-part:first-child > .ptx-sb-part-title {
+  padding-top: 8px;
+}
+
 body .ptx-sb-calm .ptx-sb-section-title {
   margin: 0;
   padding: 16px 12px 4px;
 }
 
-/* At rest a comment is its words on the panel; only the one opened is a card. */
+/*
+ * At rest a comment is its words on the panel; only the one opened is a card. Words stand in one
+ * column, and the arrows that say whose they are in another on their left (KF D89).
+ */
 body .ptx-sb-calm .ptx-sb-card {
   position: relative;
   flex: none;
   gap: 4px;
-  padding: 8px 12px 12px;
+  padding: 8px 12px 12px 32px;
   background: transparent;
   box-shadow: none;
   cursor: default;
@@ -1315,16 +1338,39 @@ body .ptx-sb-calm .ptx-sb-card:focus-visible {
   outline-offset: -2px;
 }
 
-body .ptx-sb-calm .ptx-sb-card-head {
+body .ptx-sb-calm :is(.ptx-sb-card-head, .ptx-sb-thread-line) {
+  position: relative;
+  display: flex;
+  align-items: baseline;
   justify-content: flex-start;
   gap: 4px;
   min-height: 20px;
+  line-height: 20px;
 }
 
-body .ptx-sb-calm .ptx-sb-card-head strong {
+body .ptx-sb-calm :is(.ptx-sb-card-head, .ptx-sb-thread-line) strong {
   flex: none;
+  max-width: 100%;
   color: var(--text-2);
   font-weight: 500;
+}
+
+body .ptx-sb-calm .ptx-sb-from {
+  position: absolute;
+  top: 2px;
+  left: -20px;
+  width: 16px;
+  height: 16px;
+  color: var(--text-3);
+}
+
+body .ptx-sb-calm .ptx-sb-from svg {
+  display: block;
+}
+
+body .ptx-sb-calm .ptx-sb-from[data-from='agent'],
+body .ptx-sb-calm .ptx-sb-from[data-from='agent'] + strong {
+  color: var(--text);
 }
 
 body :is(.ptx-sb-kind, .ptx-sb-id, .ptx-sb-notice, .ptx-sb-where, .ptx-sb-earlier, .ptx-sb-file) {
@@ -1442,34 +1488,39 @@ body .ptx-sb-calm .ptx-sb-card:not(.active) > .ptx-sb-why {
   -webkit-line-clamp: 2;
 }
 
-/* The newest reply, then the whole conversation: who, then their words. */
+/* The newest reply, then the whole conversation: who and when, then their words. */
 body .ptx-sb-calm .ptx-sb-thread {
-  margin: 0;
-  padding-left: 12px;
-  border-left: 1px solid var(--hairline);
+  margin: 4px 0 0;
+  padding: 0;
+  border: none;
 }
 
 body .ptx-sb-calm .ptx-sb-card:not(.active) > .ptx-sb-thread {
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 4;
+  /* Clips the lines past the fourth, not the arrow beside them. */
+  margin-left: -20px;
+  padding-left: 20px;
 }
 
-body .ptx-sb-calm .ptx-sb-thread-line,
-body .ptx-sb-calm .ptx-sb-thread-line > * {
-  display: inline;
-  margin: 0 4px 0 0;
+body .ptx-sb-calm .ptx-sb-card.active > .ptx-sb-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
-/* At rest a reply runs on from who wrote it. */
-body
-  .ptx-sb-calm
-  .ptx-sb-card:not(.active)
-  > .ptx-sb-thread
-  :is(.ptx-sb-thread-entry, .ptx-sb-thread-line, .ptx-sb-thread-text) {
-  display: inline;
+body .ptx-sb-calm .ptx-sb-thread-entry,
+body .ptx-sb-calm .ptx-sb-thread-text {
+  gap: 4px;
+  margin: 0;
+  padding: 0;
 }
 
-body .ptx-sb-calm .ptx-sb-card:not(.active) > .ptx-sb-thread .ptx-sb-thread-line {
-  margin-right: 4px;
+body .ptx-sb-calm .ptx-sb-thread-time {
+  flex: none;
+  margin: 0 0 0 auto;
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 body .ptx-sb-calm .ptx-sb-thread-badge,
@@ -1478,11 +1529,59 @@ body .ptx-sb-calm .ptx-sb-card:not(.active) > .ptx-sb-thread .ptx-sb-thread-time
   display: none;
 }
 
+/* What happened to it, between the messages: one quiet line each. */
+body
+  .ptx-sb-calm
+  .ptx-sb-thread-entry:is(
+    [data-kind='sent'],
+    [data-kind='answered'],
+    [data-kind='decided'],
+    [data-kind='status']
+  ),
+body
+  .ptx-sb-calm
+  .ptx-sb-thread-entry:is(
+    [data-kind='sent'],
+    [data-kind='answered'],
+    [data-kind='decided'],
+    [data-kind='status']
+  )
+  strong {
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
+}
+
+body
+  .ptx-sb-calm
+  .ptx-sb-thread-entry:is(
+    [data-kind='sent'],
+    [data-kind='answered'],
+    [data-kind='decided'],
+    [data-kind='status']
+  )
+  .ptx-sb-thread-line {
+  flex-wrap: nowrap;
+  min-height: 16px;
+  line-height: 16px;
+}
+
+body .ptx-sb-calm .ptx-sb-thread-summary {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* What can be done shows on the card pointed at, over its ID, so nothing moves. */
 body .ptx-sb-calm .ptx-sb-card .ptx-sb-actions {
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  /* The buttons' own padding parts them; more would not fit the narrowest panel in one row. */
+  gap: 4px 0;
   margin: 0;
 }
 
@@ -1530,10 +1629,10 @@ body .ptx-sb-calm .ptx-sb-card:not(.active):is(:hover, :focus-within) > .ptx-sb-
   pointer-events: auto;
 }
 
-/* A suggestion on the comment it answers. */
+/* A suggestion on the comment it answers, its words and arrow in the comment's columns. */
 body .ptx-sb-calm .ptx-sb-card .ptx-sb-card {
-  margin: 4px 0 0;
-  padding: 8px 12px;
+  margin: 4px -8px 0 -28px;
+  padding: 8px 8px 8px 28px;
   border-radius: 8px;
   background: var(--raised);
   box-shadow: none;
@@ -1547,9 +1646,45 @@ body
   .ptx-sb-calm
   .ptx-sb-card
   .ptx-sb-actions
-  :is([data-action='accept'], [data-action='close'], [data-action='approve'], .ptx-sb-send-card) {
+  :is(
+    [data-action='accept'],
+    [data-action='accept-more'],
+    [data-action='close'],
+    [data-action='approve'],
+    .ptx-sb-send-card,
+    .primary
+  ) {
   background: color-mix(in srgb, var(--text) 12%, transparent);
   color: var(--text);
+}
+
+/* A box to write in is as tall as its words. */
+body .ptx-sb-calm .ptx-sb-inline-editor textarea {
+  min-height: 56px;
+  max-height: 200px;
+  field-sizing: content;
+  resize: none;
+}
+
+/* Accept, and behind the arrow beside it the other ways to (KF D86). */
+body .ptx-sb-split {
+  display: inline-flex;
+  gap: 1px;
+}
+
+body .ptx-sb-calm .ptx-sb-card .ptx-sb-split > :first-child {
+  border-radius: 6px 0 0 6px;
+}
+
+body .ptx-sb-calm .ptx-sb-card .ptx-sb-split > :last-child {
+  width: 24px;
+  padding: 0;
+  border-radius: 0 6px 6px 0;
+}
+
+body .ptx-sb-split svg {
+  display: block;
+  margin: auto;
 }
 
 body .ptx-sb-calm .ptx-sb-suggested-todo {

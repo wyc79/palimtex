@@ -955,9 +955,9 @@ describe("the calm list gets the paper's sections and each suggestion's words (K
     expect(buildSidebarSnapshot(dir, { includeVerify: false }).sections).toBeUndefined();
     const snap = buildSidebarSnapshot(dir, { includeVerify: false, sections: true });
     expect(snap.sections).toEqual([
-      { title: 'Approach', document: 'Main', ids: [approach] },
-      { title: 'Findings', document: 'Main', ids: [revision, late] },
-      { title: 'Supplementary Material', document: 'Supplement', ids: [supplement] },
+      { ids: [approach] },
+      { ids: [revision, late] },
+      { ids: [supplement] },
     ]);
     expect(snap.openComments.map((c) => c.commentId)).toContain(onPage);
   });

@@ -1845,12 +1845,9 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
           case 'pdf.reviewSuggestion':
             // A mark's Accept and Reject: the sidebar's own actions, this suggestion only.
             if (msg.action === 'accept') {
-              await acceptRevisionsFromView(
-                entry.projectRoot,
-                actor,
-                [msg.revisionId],
-                'Accepted on its mark in PDF View',
-              );
+              await acceptRevisionsFromView(entry.projectRoot, actor, [msg.revisionId], {
+                reason: 'Accepted on its mark in PDF View',
+              });
               await this.callbacks.onStateMutated(entry.projectRoot, { resyncDocs: true });
             } else {
               rejectRevision(

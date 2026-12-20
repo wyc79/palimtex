@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { projectDocuments } from '../src/host/setup.js';
-import { readContributions } from '../src/shared/contributions.js';
+import { appContributions, readContributions } from '../src/shared/contributions.js';
 import {
   appKeybindings,
   platformKeybindings,
@@ -41,6 +41,7 @@ import {
   headerCommands,
   reviewTitleCommands,
   SEND_COMMAND,
+  sendTitle,
   SETTINGS_COMMAND,
   THREADS_COMMAND,
 } from '../src/workbench/title-actions.js';
@@ -604,5 +605,34 @@ describe('KF-D61 the middle keeps room for its header (the note’s “Open in�
   it('v9: a hidden side takes no room', () => {
     expect(widths(960, 240, 384, { sidebar: false, auxbar: true })).toEqual([0, 576, 384]);
     expect(widths(960, 240, 384, { sidebar: true, auxbar: false })).toEqual([240, 720, 0]);
+  });
+});
+
+describe('KF-D87 what is approved or answered waits for Send to Agent, so the button says how much waits', () => {
+  it('v3: the count is in the button’s words for whoever only points at it or hears it', () => {
+    expect(sendTitle('Send to Agent', 0)).toBe('Send to Agent');
+    expect(sendTitle('Send to Agent', 1)).toBe('Send to Agent: 1 comment waits to be sent');
+    expect(sendTitle('Send to Agent', 4)).toBe('Send to Agent: 4 comments wait to be sent');
+    // No paper open yet, or a host that says nothing of it.
+    expect(sendTitle('Send to Agent', undefined)).toBe('Send to Agent');
+  });
+});
+
+describe('KF-D90 "there’s no need to still have a make original"', () => {
+  const MAKE_ORIGINAL = 'palimtex.makeProposedOriginal';
+  const ids = (from: { commands: { command: string }[] }) => from.commands.map((c) => c.command);
+
+  it('v1: the app’s menu and palette have no Make Original; VS Code’s palette keeps it', () => {
+    expect(ids(readContributions(manifest))).toContain(MAKE_ORIGINAL);
+    const shown = appContributions(manifest);
+    expect(ids(shown)).not.toContain(MAKE_ORIGINAL);
+    expect(shown.menus.commandPalette?.map((item) => item.command)).not.toContain(MAKE_ORIGINAL);
+    // Nothing else is left out.
+    expect(ids(shown)).toHaveLength(ids(readContributions(manifest)).length - 1);
+    const menu = fs.readFileSync(
+      path.join(REPO, 'packages', 'app', 'src', 'main', 'menu.ts'),
+      'utf8',
+    );
+    expect(menu).not.toContain(MAKE_ORIGINAL);
   });
 });

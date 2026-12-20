@@ -3553,7 +3553,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       return said;
     };
 
-    it('original: Approve records what is approved and sends it to the agent at once', async () => {
+    it('original: Approve records what is approved, and it goes with the next send (KF D87)', async () => {
       const dir = project();
       const id = answered(dir, 'I suggest “cut”.');
       expect(waits(dir, id).ifApproved).toBe('I suggest “cut”.');
@@ -3570,27 +3570,28 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       const state = readCurrentState(dir);
       const reply = state.comments.get(id)!.replies.at(-1)!;
       expect(reply).toMatchObject({ body: 'Approved: I suggest “cut”.', actor: HUMAN });
-      expect(state.agentRequests.get('SEND-002')!.items).toEqual([
-        { commentId: id, replyId: reply.replyId },
-      ]);
-      expect(vscodeState.terminals[0]!.sentText).toEqual([
-        `claude '${agentRequestPrompt('SEND-002')}'`,
-      ]);
       expect(sidebar.posted).toContainEqual({ type: 'sidebar.done', requestId: 'answer-1' });
+      // Nothing goes out by itself.
+      expect([...state.agentRequests.keys()]).toEqual(['SEND-001']);
+      expect(vscodeState.terminals).toEqual([]);
+      expect(snap(dir).unsent.map((item) => [item.commentId, item.replyId])).toEqual([
+        [id, reply.replyId],
+      ]);
       // The word is the person's now: the buttons go, and so does the offer.
-      expect(card(dir, id)).toMatchObject({ sendState: 'waiting' });
+      expect(card(dir, id)).toMatchObject({ sendState: 'unsent', unsentCount: 1 });
       expect(card(dir, id).agentSaid).toBeUndefined();
       expect(card(dir, id).thread!.some((entry) => entry.ifApproved)).toBe(false);
     });
 
-    it('v1: an instruction is sent as the person wrote it', async () => {
+    it('v1: an instruction is kept as the person wrote it, for the next send too', async () => {
       const dir = project();
       const id = answered(dir, 'I suggest “cut”.');
       const sidebar = openSidebar(dir, HUMAN);
       await sidebar.send({ type: 'agent.answer', commentId: id, body: ' Take “reduced”. ' });
       const state = readCurrentState(dir);
       expect(state.comments.get(id)!.replies.at(-1)!.body).toBe('Take “reduced”.');
-      expect(state.agentRequests.get('SEND-002')!.items).toHaveLength(1);
+      expect(state.agentRequests.size).toBe(1);
+      expect(card(dir, id)).toMatchObject({ sendState: 'unsent', unsentCount: 1 });
     });
 
     it('v2: an earlier reply, with no offer in it, can be approved as well', async () => {
@@ -3671,7 +3672,7 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       answerAgentRequest(dir, agent, 'SEND-001', 'Recorded two suggestions.');
       expect(card(dir, id).agentSaid).toEqual({ kind: 'nothing' });
       expect(calmNotice(card(dir, id))).toEqual({
-        text: 'The agent finished SEND-001 without an answer here',
+        text: 'The agent finished without an answer here',
         warn: true,
       });
     });
@@ -3682,6 +3683,154 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       expect(() => replyComment(dir, HUMAN, id, 'Yes', { ifApproved: 'x' })).toThrow(
         'Only an agent says what it will do',
       );
+    });
+  });
+
+  describe('KF-D87 "let’s make approve by default bundle up to the next send to chat … which is not very efficient"', () => {
+    const offerOn = (dir: string, id: string, offer: string) => {
+      replyComment(dir, agent, id, 'I would do this.', { ifApproved: offer });
+      const said = card(dir, id).agentSaid;
+      if (said?.kind !== 'waits') throw new Error('nothing to approve');
+      return said.entryId;
+    };
+
+    it('original: two approvals, an instruction and a new comment go out as one request, and the agent starts once', async () => {
+      const dir = project();
+      const c1 = comment(dir, FINDINGS, 'shortened the slowest station', 'A better word?');
+      const c2 = comment(dir, FINDINGS, 'Error rates by shift', 'Which shifts?');
+      const c3 = comment(dir, FINDINGS, 'second layout', 'Name it.');
+      requestAgent(dir, HUMAN, { items: [c1, c2, c3].map((commentId) => ({ commentId })) });
+      const first = offerOn(dir, c1, 'I suggest “cut”.');
+      const second = offerOn(dir, c2, 'I name both shifts.');
+      offerOn(dir, c3, 'I call it Layout B.');
+      answerAgentRequest(dir, agent, 'SEND-001');
+
+      const sidebar = openSidebar(dir, HUMAN);
+      await sidebar.send({ type: 'agent.answer', commentId: c1, entryId: first });
+      await sidebar.send({ type: 'agent.answer', commentId: c2, entryId: second });
+      await sidebar.send({ type: 'agent.answer', commentId: c3, body: 'Call it the U.' });
+      const c4 = comment(dir, FINDINGS, 'the', 'Too many of these.');
+      expect(readCurrentState(dir).agentRequests.size).toBe(1);
+      expect(vscodeState.terminals).toEqual([]);
+
+      // Send to Agent lists all four, ticked, and sends them together.
+      const unsent = snap(dir).unsent;
+      expect(unsent.map((item) => [item.commentId, item.body])).toEqual([
+        [c1, 'Approved: I suggest “cut”.'],
+        [c2, 'Approved: I name both shifts.'],
+        [c3, 'Call it the U.'],
+        [c4, 'Too many of these.'],
+      ]);
+      await sidebar.send({
+        type: 'agent.send',
+        items: unsent.map(({ commentId, replyId }) => ({
+          commentId,
+          ...(replyId ? { replyId } : {}),
+        })),
+      });
+      expect(readCurrentState(dir).agentRequests.get('SEND-002')!.items).toHaveLength(4);
+      expect(vscodeState.terminals).toHaveLength(1);
+      expect(vscodeState.terminals[0]!.sentText).toEqual([
+        `claude '${agentRequestPrompt('SEND-002')}'`,
+      ]);
+      expect(snap(dir).unsent).toEqual([]);
+    });
+
+    it('v1: what was approved can be said more about before it is sent; both go', async () => {
+      const dir = project();
+      const id = comment(dir, FINDINGS, 'shortened the slowest station', 'A better word?');
+      const entryId = offerOn(dir, id, 'I suggest “cut”.');
+      const sidebar = openSidebar(dir, HUMAN);
+      await sidebar.send({ type: 'agent.answer', commentId: id, entryId });
+      await sidebar.send({ type: 'comment.reply', commentId: id, body: 'And in the title.' });
+      expect(snap(dir).unsent.map((item) => item.body)).toEqual([
+        'Approved: I suggest “cut”.',
+        'And in the title.',
+      ]);
+    });
+
+    it('v2: the snapshot says whose words are whose, and who is looking', () => {
+      const dir = project();
+      const mine = comment(dir, FINDINGS, 'shortened the slowest station', 'A better word?');
+      const theirs = comment(dir, FINDINGS, 'Error rates by shift', 'Drop this?', agent);
+      const shown = buildSidebarSnapshot(dir, { includeVerify: false, me: HUMAN.name });
+      expect(shown.me).toBe(HUMAN.name);
+      const by = (id: string) => shown.openComments.find((c) => c.commentId === id)!.byAgent;
+      expect([by(mine), by(theirs)]).toEqual([undefined, true]);
+    });
+  });
+
+  describe('KF-D86 "make a drop-down arrow on the right side of apply and resolve that can choose to apply and instruct"', () => {
+    const textOf = (dir: string) => fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+
+    it('original: Accept and resolve changes the paper and closes the comment in one press', async () => {
+      const dir = project();
+      const { c1 } = agreedOnBoth(dir);
+      const sidebar = openSidebar(dir, HUMAN);
+      await sidebar.send({
+        type: 'revision.accept',
+        revisionIds: ['REV-001'],
+        resolve: true,
+        requestId: 'accept-1',
+      });
+      expect(textOf(dir)).toContain('cut the slowest station by a third');
+      expect(card(dir, c1)).toMatchObject({ status: 'resolved', canReopen: true });
+      expect(sidebar.posted).toContainEqual({ type: 'sidebar.done', requestId: 'accept-1' });
+      expect(snap(dir).openComments).toHaveLength(1);
+    });
+
+    it('v1: Accept and instruct… leaves a new comment on the new words, for the next send', async () => {
+      const dir = project();
+      const { c1, c2 } = agreedOnBoth(dir);
+      const sidebar = openSidebar(dir, HUMAN);
+      await sidebar.send({
+        type: 'revision.accept',
+        revisionIds: ['REV-001'],
+        resolve: true,
+        instruct: 'Say which station.',
+      });
+      const open = snap(dir).openComments;
+      expect(open.map((c) => c.commentId)).toEqual([c2, 'C003']);
+      expect(open[1]).toMatchObject({
+        body: 'Say which station.',
+        quote: 'cut the slowest station by a third',
+        follows: [c1],
+        sendState: 'unsent',
+      });
+      expect(snap(dir).unsent.map((item) => item.commentId)).toEqual(['C003']);
+      expect(readCurrentState(dir).agentRequests.size).toBe(0);
+      expect(vscodeState.terminals).toEqual([]);
+    });
+
+    it('v2: refused, it says why and changes nothing: no comment, nothing closed', async () => {
+      const dir = project();
+      const { c1 } = agreedOnBoth(dir);
+      const before = textOf(dir).replace('shortened the slowest station', 'removed a station');
+      fs.writeFileSync(path.join(dir, FINDINGS), before);
+      const sidebar = openSidebar(dir, HUMAN);
+      await sidebar.send({
+        type: 'revision.accept',
+        revisionIds: ['REV-001'],
+        resolve: true,
+        instruct: 'Say which station.',
+        requestId: 'accept-2',
+      });
+      expect(lastPosted(sidebar.posted, 'sidebar.error')).toMatchObject({
+        message: expect.stringContaining('conflicting'),
+      });
+      expect(sidebar.posted).toContainEqual({ type: 'sidebar.done', requestId: 'accept-2' });
+      expect(textOf(dir)).toBe(before);
+      expect(readCurrentState(dir).comments.size).toBe(2);
+      expect(card(dir, c1).canReopen).toBe(false);
+    });
+
+    it('v3 (guard): Accept alone keeps the comment open, with Resolve on it, as in VS Code', async () => {
+      const dir = project();
+      const { c1 } = agreedOnBoth(dir);
+      const sidebar = openSidebar(dir, HUMAN);
+      await sidebar.send({ type: 'revision.accept', revisionIds: ['REV-001'] });
+      expect(card(dir, c1)).toMatchObject({ status: 'addressed', canReopen: false });
+      expect(card(dir, c1).thread!.at(-1)).toMatchObject({ kind: 'decided', canResolve: true });
     });
   });
 });
@@ -4872,7 +5021,7 @@ describe('KF-D58 "it still feels a lot every time I\'m viewing the review sectio
     await sidebar.send({ type: 'sidebar.ready' });
     expect(sections()).toBeUndefined();
     await sidebar.send({ type: 'sidebar.ready', sections: true });
-    expect(sections()).toMatchObject([{ title: 'Findings', ids: [id] }]);
+    expect(sections()).toEqual([{ ids: [id] }]);
     await sidebar.send({ type: 'comment.resolve', commentId: id });
     await sidebar.send({ type: 'sidebar.refresh' });
     expect(sections()).toEqual([]);

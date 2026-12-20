@@ -61,6 +61,18 @@ export function buttonLabel(title: string): string {
   return title.replace(/^PalimTeX:\s*/, '').replace(/…$/, '');
 }
 
+/** Send to Agent's tooltip and spoken name: how much waits for it, when something does. */
+export function sendTitle(label: string, waiting: ContextValue): string {
+  const count = waitingCount(waiting);
+  if (count === 0) return label;
+  return `${label}: ${count === 1 ? '1 comment waits' : `${count} comments wait`} to be sent`;
+}
+
+/** `palimtex.unsent` as a number: 0 before the extension has said. */
+export function waitingCount(waiting: ContextValue): number {
+  return typeof waiting === 'number' ? waiting : 0;
+}
+
 function order(group: string | undefined): number {
   const at = group?.split('@')[1];
   return at ? Number(at) : 0;

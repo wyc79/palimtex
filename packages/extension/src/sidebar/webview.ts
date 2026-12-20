@@ -11,7 +11,14 @@ import {
   mergeDrafts,
   parseDrafts,
 } from '@palimtex/webview-doc';
-import { type ListFilter, calmFilters, calmGroups, calmThread } from './calm-list.js';
+import {
+  type ListFilter,
+  calmFilters,
+  calmParts,
+  calmThread,
+  placeWords,
+  turnOf,
+} from './calm-list.js';
 import {
   type CardAction,
   actionButton,
@@ -73,11 +80,18 @@ const cardSelector = (key: CardKey): string => {
 
 /** An open reply, edit or highlight-to-comment box on a card. */
 interface OpenEditor {
-  mode: 'reply' | 'instruct' | 'edit' | 'promote';
+  mode: SidebarDraftBox['mode'];
   card: CardKey;
   commentId: string;
   pdfNote: boolean;
 }
+const EDITOR_MODES: ReadonlySet<OpenEditor['mode']> = new Set([
+  'reply',
+  'instruct',
+  'edit',
+  'promote',
+  'follow',
+]);
 const editorKey = (e: Pick<OpenEditor, 'mode' | 'card'>) => `${e.mode}:${e.card}`;
 const sameBox = (a: SidebarDraftBox, b: SidebarDraftBox) =>
   editorKey(a as OpenEditor) === editorKey(b as OpenEditor);
@@ -86,12 +100,15 @@ const sameBox = (a: SidebarDraftBox, b: SidebarDraftBox) =>
 function parseDraftBox(raw: unknown): OpenEditor | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const { mode, card, commentId, pdfNote } = raw as Record<string, unknown>;
-  if (mode !== 'reply' && mode !== 'instruct' && mode !== 'edit' && mode !== 'promote') {
-    return undefined;
-  }
+  if (!EDITOR_MODES.has(mode as OpenEditor['mode'])) return undefined;
   if (typeof card !== 'string' || !/^(comment|revision|note):./.test(card)) return undefined;
   if (typeof commentId !== 'string') return undefined;
-  return { mode, card: card as CardKey, commentId, pdfNote: pdfNote === true };
+  return {
+    mode: mode as OpenEditor['mode'],
+    card: card as CardKey,
+    commentId,
+    pdfNote: pdfNote === true,
+  };
 }
 
 /**
@@ -162,6 +179,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   let threadFilters: ThreadFilters = { ...NO_THREAD_FILTERS };
   /** The host said Send failed: the list stays open with the note. */
   let sendFailed = false;
+  /** An instruction sent with an accept (KF D86), until the host has done it, and if it failed. */
+  let following: { box: string; request: string; failed: boolean } | null = null;
 
   const root = document.createElement('div');
   root.className = 'ptx-sb';
@@ -420,8 +439,15 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   function renderEditor(editor: OpenEditor, initial: string): HTMLElement {
     const key = editorKey(editor);
     const labels = {
-      reply: { submit: 'Send', placeholder: 'Reply…' },
-      instruct: { submit: 'Send to agent', placeholder: 'What should the agent do?' },
+      // Nothing written here goes out by itself (KF D87).
+      reply: { submit: calm ? 'Reply' : 'Send', placeholder: 'Reply…' },
+      instruct: {
+        submit: 'Add instruction',
+        placeholder: calm
+          ? 'What should the agent do?'
+          : 'What should the agent do? It gets this with your next send.',
+      },
+      follow: { submit: 'Accept and instruct', placeholder: 'What should change next?' },
       edit: { submit: 'Save', placeholder: 'Edit comment…' },
       promote: { submit: 'Convert', placeholder: 'Turn this highlight into a comment…' },
     }[editor.mode];
@@ -451,6 +477,13 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const submit = () => {
       const text = textarea.value.trim();
       if (!text) return;
+      if (editor.mode === 'follow') {
+        // The box stays until the change is in the paper: refused, the words are still here.
+        const revisionId = editor.card.slice('revision:'.length);
+        following = { box: key, request: `accept:${revisionId}`, failed: false };
+        acceptSuggestion(revisionId, { resolve: true, instruct: text }, submitBtn);
+        return;
+      }
       if (editor.mode === 'instruct') {
         answerAgent(editor.commentId, { body: text });
         closeEditor();
@@ -481,7 +514,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     submitBtn.textContent = labels.submit;
     submitBtn.addEventListener('click', submit);
     const dictateBtn = document.createElement('button');
-    dictateBtn.textContent = '🎙 Dictate';
+    dictateBtn.textContent = calm ? 'Dictate' : '🎙 Dictate';
     dictateBtn.title = 'Start OS dictation';
     dictateBtn.addEventListener('click', () => {
       textarea.focus();
@@ -490,7 +523,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const cancelBtn = document.createElement('button');
     cancelBtn.textContent = 'Cancel';
     cancelBtn.addEventListener('click', cancel);
-    actions.append(submitBtn, dictateBtn, cancelBtn);
+    actions.append(submitBtn, ...(calm ? [cancelBtn, dictateBtn] : [dictateBtn, cancelBtn]));
     box.append(textarea, actions, prompt.element);
     return box;
   }
@@ -601,7 +634,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       button,
     );
 
-  /** The person's answer to the agent on a comment, sent to it at once (KF D71). */
+  /** The person's answer to the agent on a comment (KF D71), for the next send (KF D87). */
   const answerAgent = (commentId: string, answer: { entryId?: string; body?: string }) =>
     requestOnce(`answer:${commentId}`, (requestId) => ({
       type: 'agent.answer',
@@ -666,8 +699,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           name: 'approve',
           label: 'Approve',
           title: said.ifApproved
-            ? `Tell the agent to go ahead: ${said.ifApproved}`
-            : 'Tell the agent to go ahead with what it proposes',
+            ? `With your next send, tells the agent to go ahead: ${said.ifApproved}`
+            : 'With your next send, tells the agent to go ahead with what it proposes',
           ...(said.ifApproved ? { className: 'primary' } : {}),
           disabled: answering,
           run: (button) => {
@@ -680,15 +713,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         actions.push({
           name: 'instruct',
           label: 'Instruct…',
-          title: 'Tell the agent what to do here, and send it at once',
+          title: 'Write what the agent should do here; it goes with your next send',
           disabled: answering,
           run: editorFor('instruct'),
         });
       }
-      actions.push(
-        { name: 'reply', label: 'Reply', run: editorFor('reply') },
-        { name: 'edit', label: 'Edit', run: editorFor('edit') },
-      );
+      // After the agent's answer, Instruct… is the reply.
+      if (!said) actions.push({ name: 'reply', label: 'Reply', run: editorFor('reply') });
+      actions.push({ name: 'edit', label: 'Edit', run: editorFor('edit') });
     }
 
     if (!isHistory) {
@@ -707,7 +739,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         actions.push({
           name: 'send-to-agent',
           label: c.unsentCount
-            ? `Send to Agent (${c.unsentCount})`
+            ? calm
+              ? 'Send only this now'
+              : `Send to Agent (${c.unsentCount})`
             : c.agentSaid?.kind === 'nothing'
               ? 'Send again'
               : 'Send to Agent',
@@ -853,8 +887,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
             })
           : undefined;
     const { entries, more } = calmThread(c.thread ?? [], answering, open);
+    const turn = turnOf(c);
     drawCalmComment(card, c, {
       open,
+      ...(snapshot?.me ? { me: snapshot.me } : {}),
       actions,
       ...(c.isTodo ? { check: todoCheck(c, pdfNote) } : {}),
       ...(editing?.mode === 'edit' ? { edit: renderEditor(editing, c.body) } : {}),
@@ -868,14 +904,16 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         foldable: false,
         onToggle: render,
         actions: threadActions(c, pdfNote),
+        calm: { me: snapshot?.me },
       }),
       more,
       answers: answering.map(renderCalmRevision),
       answering,
-      // Its thread says when and in which request.
-      ...(c.sendState === 'unsent'
-        ? { sent: 'Not sent to the agent yet' }
-        : c.sendState === 'waiting'
+      place: placeWords(c, (snapshot?.documents.length ?? 0) > 1),
+      // Its thread says when.
+      ...(turn === 'send'
+        ? { sent: 'Goes with the next send' }
+        : turn === 'agent'
           ? { sent: 'Waiting for the agent' }
           : {}),
     });
@@ -886,7 +924,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   function renderCalmRevision(rev: SidebarRevisionItem): HTMLElement {
     const key: CardKey = `revision:${rev.revisionId}`;
     const editing = amendBox?.revisionId === rev.revisionId;
-    const open = activeCard === key || editing;
+    const instructing = openEditor?.card === key ? openEditor : null;
+    const open = activeCard === key || editing || instructing !== null;
     const batch = snapshot?.pendingBatches.find((b) => b.batchId === rev.batchId);
     const conflicting = rev.status === 'conflicting' || Boolean(rev.conflictReasons?.length);
     const card = document.createElement('div');
@@ -906,8 +945,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     drawCalmRevision(card, rev, {
       open,
       who: batch?.provenance.agentName ?? batch?.provenance.author ?? '',
+      byAgent: batch?.origin.startsWith('agent_') ?? false,
+      ...(snapshot?.me ? { me: snapshot.me } : {}),
       actions: batch ? revisionActions(rev) : placeActions(rev),
       ...(editing ? { edit: amendBox!.element } : {}),
+      ...(instructing && batch ? { instruct: renderEditor(instructing, '') } : {}),
       ...(projectUri ? { projectUri } : {}),
     });
     return card;
@@ -1141,6 +1183,69 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     ];
   }
 
+  /** Accept a suggestion (with its group; it is named first) once, and what else goes with it. */
+  function acceptSuggestion(
+    revisionId: string,
+    also: { resolve?: true; instruct?: string } = {},
+    button?: HTMLButtonElement,
+  ): void {
+    const rev = snapshot?.pendingBatches
+      .flatMap((batch) => batch.revisions)
+      .find((r) => r.revisionId === revisionId);
+    const revisionIds = [...new Set([revisionId, ...(rev?.group ?? [])])];
+    requestOnce(
+      `accept:${revisionId}`,
+      (requestId) => ({ type: 'revision.accept', revisionIds, ...also, requestId }),
+      button,
+    );
+  }
+
+  /**
+   * Accept in the calm list (KF D86): with the comment it answers resolved, when that leaves
+   * nothing to decide on it; behind the arrow, with what to do next, or the comment left open.
+   */
+  function acceptActions(rev: SidebarRevisionItem, group: readonly string[]): CardAction {
+    const pending = (snapshot?.pendingBatches ?? []).flatMap((batch) => batch.revisions);
+    const answers = new Set(
+      pending.filter((r) => group.includes(r.revisionId)).flatMap((r) => r.commentIds),
+    );
+    for (const other of pending) {
+      if (!group.includes(other.revisionId)) other.commentIds.forEach((id) => answers.delete(id));
+    }
+    const resolves = snapshot?.openComments.some((c) => answers.has(c.commentId)) ?? false;
+    const accept = group.length > 1 ? `Accept group (${group.length})` : 'Accept';
+    const disabled = waiting.has(`accept:${rev.revisionId}`);
+    const key: CardKey = `revision:${rev.revisionId}`;
+    return {
+      name: 'accept',
+      label: resolves ? `${accept} and resolve` : accept,
+      ...(resolves ? { title: 'Puts it in the paper and resolves the comment it answers' } : {}),
+      className: 'primary',
+      disabled,
+      run: (button) => acceptSuggestion(rev.revisionId, resolves ? { resolve: true } : {}, button),
+      others: {
+        label: 'More ways to accept',
+        actions: [
+          {
+            name: 'accept-instruct',
+            label: 'Accept and instruct…',
+            title: 'Puts it in the paper, with a new comment saying what to do next',
+            run: () => startEditor({ mode: 'follow', card: key, commentId: '', pdfNote: false }),
+          },
+          ...(resolves
+            ? [
+                {
+                  name: 'accept-only',
+                  label: 'Accept, leave the comment open',
+                  run: () => acceptSuggestion(rev.revisionId),
+                },
+              ]
+            : []),
+        ],
+      },
+    };
+  }
+
   /**
    * What can be done on a pending suggestion's card: Accept and Reject (its whole group's when it
    * is accepted with others), or Close for one already in the file; Edit; where to see it.
@@ -1160,12 +1265,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
             },
           ]
         : [
-            {
-              name: 'accept',
-              label: group.length > 1 ? `Accept group (${group.length})` : 'Accept',
-              className: 'primary',
-              run: () => post({ type: 'revision.accept', revisionIds: group }),
-            },
+            calm
+              ? acceptActions(rev, group)
+              : {
+                  name: 'accept',
+                  label: group.length > 1 ? `Accept group (${group.length})` : 'Accept',
+                  className: 'primary',
+                  run: () => post({ type: 'revision.accept', revisionIds: group }),
+                },
             {
               name: 'reject',
               label: group.length > 1 ? `Reject group (${group.length})` : 'Reject',
@@ -1588,6 +1695,28 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     setTimeout(() => body.querySelector(cardSelector(key))?.classList.remove('ptx-sb-flash'), 1600);
   }
 
+  /**
+   * Keeps what is read in the calm list where it is through a redraw, though cards above it came
+   * or went (KF D88): the first card in view that is still in its part stays. At the very top the
+   * list stays at the top, so a card that moved up is seen there.
+   */
+  function listPlace(): () => void {
+    const cardsNow = () =>
+      [...body.querySelectorAll<HTMLElement>('.ptx-sb-part > .ptx-sb-card')].map((card) => ({
+        id: `${card.parentElement!.dataset.turn}:${card.dataset.commentId ?? card.dataset.revisionId}`,
+        top: card.getBoundingClientRect().top,
+        bottom: card.getBoundingClientRect().bottom,
+      }));
+    if (body.scrollTop === 0) return () => undefined;
+    const edge = body.getBoundingClientRect().top;
+    const inView = cardsNow().filter((card) => card.bottom > edge);
+    return () => {
+      const after = new Map(cardsNow().map((card) => [card.id, card.top]));
+      const kept = inView.find((card) => after.has(card.id));
+      if (kept) body.scrollTop += after.get(kept.id)! - kept.top;
+    };
+  }
+
   function render(): void {
     if (!snapshot) {
       body.innerHTML = '<div class="ptx-sb-empty">Loading PalimTeX review state...</div>';
@@ -1605,6 +1734,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       ? (document.activeElement as HTMLElement)
       : null;
     const amendScroll = body.scrollTop;
+    const keepPlace = calm ? listPlace() : undefined;
     // So does the search in the rounds, whose answer redraws the page.
     const searching = document.activeElement?.classList.contains('ptx-sb-search')
       ? (document.activeElement as HTMLInputElement).selectionStart
@@ -1625,6 +1755,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (threadsPage) renderThreadsPage(snapshot);
     else if (calm) renderCalmBody(snapshot);
     else renderBody(snapshot);
+    keepPlace?.();
     const focusKey = focusEditorKey ?? typingKey;
     focusEditorKey = null;
     const area = focusKey
@@ -1633,10 +1764,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         )
       : null;
     if (area) {
-      area.focus();
-      if (typingAt && focusKey === typingKey) {
+      const goOn = typingAt && focusKey === typingKey;
+      area.focus({ preventScroll: Boolean(goOn) });
+      if (goOn) {
         area.setSelectionRange(typingAt[0]!, typingAt[1]!);
-        body.scrollTop = typingAt[2]!;
+        if (!calm) body.scrollTop = typingAt[2]!;
       } else {
         area.setSelectionRange(area.value.length, area.value.length);
       }
@@ -2118,8 +2250,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   }
 
   /**
-   * The calm list (KF D58): comments and suggestions together in the paper's order, under its
-   * sections; what is empty is not drawn.
+   * The calm list (KF D58): comments and suggestions together, what goes with the next send
+   * first, then what waits for the person and what the agent has in the paper's order (KF D88);
+   * what is empty is not drawn.
    */
   function renderCalmBody(s: SidebarSnapshot): void {
     renderAlerts(s);
@@ -2146,21 +2279,28 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const notesGroup = renderPdfNotes(s);
     if (notesGroup) body.appendChild(notesGroup);
 
-    const groups = calmGroups(s.sections ?? [], listed, revisions);
-    for (const group of groups) {
-      const title = document.createElement('div');
-      title.className = 'ptx-sb-section-title';
-      title.textContent = group.title;
-      body.appendChild(title);
-      for (const item of group.items) {
-        body.appendChild(
+    const parts = calmParts(s.sections ?? [], listed, revisions);
+    for (const part of parts) {
+      const box = document.createElement('section');
+      box.className = 'ptx-sb-part';
+      box.dataset.turn = part.turn;
+      // Named only when there is something to tell apart.
+      if (parts.length > 1 || part.turn !== 'person') {
+        const title = document.createElement('h2');
+        title.className = 'ptx-sb-part-title';
+        title.textContent = `${part.title} (${part.count})`;
+        box.appendChild(title);
+      }
+      for (const item of part.items) {
+        box.appendChild(
           'comment' in item
             ? renderCalmComment(item.comment, item.answers)
             : renderCalmRevision(item.revision),
         );
       }
+      body.appendChild(box);
     }
-    if (groups.length === 0 && !s.pdfNotes?.notes.length) {
+    if (parts.length === 0 && !s.pdfNotes?.notes.length) {
       const empty = document.createElement('div');
       empty.className = 'ptx-sb-empty';
       empty.textContent =
@@ -2397,10 +2537,16 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         // Sent: the list closes (it stays open, note and all, when the host refused it or the
         // person cancelled, KF D45).
         if (key === 'agent.send' && !sendFailed && !msg.kept) sendPanel = null;
+        if (following?.request === key) {
+          const { box, failed } = following;
+          following = null;
+          if (!failed && openEditor && editorKey(openEditor) === box) closeEditor();
+        }
       }
       render();
     } else if (msg.type === 'sidebar.error') {
       if (waiting.has('agent.send')) sendFailed = true;
+      if (following) following.failed = true;
       alertStrip.textContent = msg.message;
       alertStrip.style.display = 'block';
     } else if (msg.type === 'sidebar.sendPanel') {

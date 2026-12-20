@@ -18,7 +18,7 @@ import {
   type WebContents,
 } from 'electron';
 import { appDataFolder, currentPlatform, withPathEntries } from '../platform/index.js';
-import { readContributions, type Contributions } from '../shared/contributions.js';
+import { appContributions, type Contributions } from '../shared/contributions.js';
 import {
   IpcChannels,
   type AppInfo,
@@ -83,7 +83,7 @@ function log(line: string): void {
 
 function readExtensionContributions(): Contributions | undefined {
   try {
-    return readContributions(
+    return appContributions(
       JSON.parse(fs.readFileSync(path.join(extensionPath, 'package.json'), 'utf8')),
     );
   } catch (error) {

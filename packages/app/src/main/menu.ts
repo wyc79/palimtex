@@ -32,7 +32,6 @@ const REVIEW_COMMANDS = [
   'palimtex.addCheckpoint',
   'palimtex.redlineAgainst',
   'palimtex.exportSubmission',
-  'palimtex.makeProposedOriginal',
   '-',
   'palimtex.initializeProject',
   'palimtex.chooseRootDocuments',

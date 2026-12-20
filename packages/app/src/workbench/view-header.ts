@@ -2,7 +2,7 @@
  * The middle's header: the Document, PDF and Source switch, what is shown (a dot while it has
  * unsaved changes; a close button on anything that is not a view of the paper; Add to the paper
  * on a .tex file no document reads, KF D83), and the window's two actions, Settings and Send to
- * Agent (KF D55).
+ * Agent (KF D55), with how much waits to be sent (KF D87).
  */
 import type { Contributions } from '../shared/contributions.js';
 import { PAPER_VIEWS, type PaperView } from '../shared/paper-views.js';
@@ -11,8 +11,17 @@ import type { CommandService, ContextKeys } from './commands.js';
 import { h, iconButton } from './dom.js';
 import type { OpenView } from './editors.js';
 import { baseName } from './labels.js';
-import { buttonLabel, headerCommands, SEND_COMMAND } from './title-actions.js';
+import {
+  buttonLabel,
+  headerCommands,
+  SEND_COMMAND,
+  sendTitle,
+  waitingCount,
+} from './title-actions.js';
 import { paperViewOf, viewName } from './views.js';
+
+/** Set by the extension: the comments and replies the next Send to Agent takes. */
+const UNSENT_KEY = 'palimtex.unsent';
 
 export type UnusedFile = PaperDto['unused'][number];
 
@@ -78,6 +87,9 @@ export class ViewHeader {
     );
     this.actions = h('div', { class: 'header-actions' });
     actions.append(this.actions);
+    deps.context.onChange((key) => {
+      if (key === UNSENT_KEY) this.renderActions();
+    });
   }
 
   /** `unused`: what is shown, when it is a .tex file no document reads. */
@@ -113,21 +125,28 @@ export class ViewHeader {
 
   private renderActions(): void {
     const commands = headerCommands(this.deps.contributions(), this.deps.context.lookup);
-    const key = commands.map((command) => command.command).join(' ');
+    const waiting = this.deps.context.get(UNSENT_KEY);
+    const key = [waitingCount(waiting), ...commands.map((command) => command.command)].join(' ');
     if (key === this.shownActions) return;
     this.shownActions = key;
     this.actions.replaceChildren(
-      ...commands.map(({ command, title }) =>
-        h(
+      ...commands.map(({ command, title }) => {
+        const label = buttonLabel(title);
+        const send = command === SEND_COMMAND;
+        const said = send ? sendTitle(label, waiting) : label;
+        const count = send ? waitingCount(waiting) : 0;
+        return h(
           'button',
           {
-            class: command === SEND_COMMAND ? 'button primary' : 'button quiet',
-            title: buttonLabel(title),
+            class: send ? 'button primary' : 'button quiet',
+            title: said,
+            'aria-label': said,
             onclick: () => void this.deps.commands.run(command),
           },
-          buttonLabel(title),
-        ),
-      ),
+          label,
+          ...(count > 0 ? [h('span', { class: 'waiting-count' }, String(count))] : []),
+        );
+      }),
     );
   }
 }

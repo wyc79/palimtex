@@ -29,7 +29,7 @@ Owns the main process, the preload, the extension host's start-up and the messag
 - `shared/agent.ts`: the Agent tab's data and `AgentCalls`, the only calls the page may make (`AGENT_CALLS`)
 - `shared/protocol.ts`: every message between host, workbench and main: DTOs and the method names (`HostMethods`, `WorkbenchMethods`, `MainMethods`, `IpcChannels`)
 - `shared/rpc.ts`: `RpcEndpoint` (request, notify, handle, on, close) over any ordered transport; `memoryTransportPair` for tests
-- `shared/contributions.ts`: `readContributions` (commands, menus, submenus, keybindings, setting defaults, custom editors, views), `commandLabel`, `menuGroups`
+- `shared/contributions.ts`: `readContributions` (commands, menus, submenus, keybindings, setting defaults, custom editors, views), `appContributions` (less the commands the app does without, D90), `commandLabel`, `menuGroups`
 - `shared/when.ts`: VS Code `when` clauses: parse and evaluate (`whenHolds`)
 - `shared/keybindings.ts`: chords per platform (`normalizeChord`, `chordOf` by key position, `platformKeybindings`, `resolveKeybinding`: last match wins), `chordLabel`, `chordAccelerator`; the app's own shortcuts (`APP_KEYBINDINGS`, `appKeybindings`: Contents is ⇧⌘E, ⌘B is left to Document View, ⌘/ shows a note as plain Markdown)
 - `shared/paper-views.ts`: `PAPER_VIEWS`: Document, PDF and Source with their names, keys (⌘1, ⌘2, ⌘3) and commands, for the switch, the menu and the shortcuts

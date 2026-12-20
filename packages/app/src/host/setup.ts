@@ -13,7 +13,7 @@ import {
   scanRootCandidates,
   type AsyncProjectFileReader,
 } from '@palimtex/core';
-import { readContributions, type Contributions } from '../shared/contributions.js';
+import { appContributions, type Contributions } from '../shared/contributions.js';
 import { isMarkdown } from '../shared/open-with.js';
 import {
   HostMethods,
@@ -62,7 +62,7 @@ export function setUpHost(
 ): HostSetup {
   const manifestPath = path.join(init.extensionPath, 'package.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
-  const contributions = readContributions(manifest);
+  const contributions = appContributions(manifest);
   setRuntime({ workbench, main, init, contributions });
 
   const folder = init.folders[0]?.path;

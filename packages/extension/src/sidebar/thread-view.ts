@@ -1,3 +1,4 @@
+import { whatHappened } from './calm-list.js';
 import type { SidebarThreadEntry } from './protocol.js';
 
 /** What a thread's buttons do: decide a suggestion, resolve the comment. */
@@ -19,10 +20,36 @@ export function entryTime(at: string, now = new Date()): string {
     : `${when.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
 }
 
+const arrowSvg = (path: string) =>
+  `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
+const FROM_AGENT = arrowSvg('M3 8h10M9 4l4 4-4 4');
+const FROM_PERSON = arrowSvg('M13 8H3M7 4 3 8l4 4');
+
+/**
+ * Whose words follow, in the calm list (KF D89): an arrow to the right before the agent's, to the
+ * left before a person's. The name beside it says the same to a screen reader.
+ */
+export function fromArrow(byAgent: boolean): HTMLElement {
+  const arrow = document.createElement('span');
+  arrow.className = 'ptx-sb-from';
+  arrow.dataset.from = byAgent ? 'agent' : 'person';
+  arrow.innerHTML = byAgent ? FROM_AGENT : FROM_PERSON;
+  return arrow;
+}
+
+/** A name as the calm list says it: `You` for whoever is looking. */
+export function nameFor(name: string, byAgent: boolean, me: string | undefined): string {
+  return !byAgent && name === me ? 'You' : name;
+}
+
+/** What someone wrote, not what happened to it. */
+const MESSAGES: ReadonlySet<SidebarThreadEntry['kind']> = new Set(['comment', 'reply', 'proposed']);
+
 function renderEntry(
   commentId: string,
   entry: SidebarThreadEntry,
   actions: ThreadActions,
+  calm: { me?: string } | undefined,
 ): HTMLElement {
   const el = document.createElement('div');
   el.className = `ptx-sb-thread-entry${entry.byAgent ? ' agent' : ''}`;
@@ -32,7 +59,8 @@ function renderEntry(
   const line = document.createElement('div');
   line.className = 'ptx-sb-thread-line';
   const who = document.createElement('strong');
-  who.textContent = entry.who;
+  who.textContent = calm ? nameFor(entry.who, entry.byAgent, calm.me) : entry.who;
+  if (calm && MESSAGES.has(entry.kind)) line.appendChild(fromArrow(entry.byAgent));
   line.appendChild(who);
   if (entry.byAgent) {
     const badge = document.createElement('span');
@@ -42,7 +70,7 @@ function renderEntry(
   }
   const summary = document.createElement('span');
   summary.className = 'ptx-sb-thread-summary';
-  summary.textContent = ` ${entry.summary}`;
+  summary.textContent = ` ${calm ? whatHappened(entry) : entry.summary}`;
   line.appendChild(summary);
   if (entry.kind === 'proposed' && entry.revisionStatus) {
     const status = document.createElement('span');
@@ -124,12 +152,19 @@ function renderEntry(
 /**
  * A comment's thread under its card (KF D31, D35): folded to the newest entry with "N earlier"
  * to unfold it, or every entry when `open` (always on the Review Threads page, `foldable`
- * false). Nothing for a comment with no entries after it.
+ * false). Nothing for a comment with no entries after it. `calm`: as the calm list draws it
+ * (KF D89), `me` the name of whoever is looking.
  */
 export function renderThread(
   commentId: string,
   entries: readonly SidebarThreadEntry[],
-  opts: { open: boolean; foldable: boolean; onToggle: () => void; actions: ThreadActions },
+  opts: {
+    open: boolean;
+    foldable: boolean;
+    onToggle: () => void;
+    actions: ThreadActions;
+    calm?: { me?: string };
+  },
 ): HTMLElement | null {
   if (entries.length === 0) return null;
   const thread = document.createElement('div');
@@ -145,7 +180,7 @@ export function renderThread(
     thread.appendChild(toggle);
   }
   for (const entry of folded ? entries.slice(-1) : entries) {
-    thread.appendChild(renderEntry(commentId, entry, opts.actions));
+    thread.appendChild(renderEntry(commentId, entry, opts.actions, opts.calm));
   }
   return thread;
 }

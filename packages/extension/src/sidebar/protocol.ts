@@ -96,6 +96,8 @@ export interface SidebarCommentItem {
   anchorCandidates?: AnchorCandidate[];
   body: string;
   author: string;
+  /** An agent wrote it. */
+  byAgent?: true;
   relPath?: string;
   from?: number;
   to?: number;
@@ -109,6 +111,8 @@ export interface SidebarCommentItem {
   replies: CommentReply[];
   linkedRevisionIds: string[];
   supersededByCommentId?: string;
+  /** The comments answered by the suggestions it was written on accepting (KF D86). */
+  follows?: string[];
   createdAt: string;
   updatedAt: string;
   canReopen: boolean;
@@ -207,12 +211,8 @@ export interface SidebarBatchItem {
   revisions: SidebarRevisionItem[];
 }
 
-/** A section of a document with what waits in it, in reading order (the calm list's groups). */
+/** A section of a document with what waits in it, in reading order (the calm list's order). */
 export interface SidebarSection {
-  /** The section's words, `Front matter` before the first, or an included file's name. */
-  title: string;
-  /** The document it is in, when the project has several. */
-  document?: string;
   /** Comments, highlights and pending suggestions by ID, in reading order. */
   ids: string[];
 }
@@ -225,6 +225,8 @@ export interface SidebarPdfNotes {
 
 export interface SidebarSnapshot {
   projectRoot: string;
+  /** The name of whoever is looking, as their comments carry it. */
+  me?: string;
   initialized: boolean;
   activeRound: RoundRecord | null;
   rounds: RoundRecord[];
@@ -358,7 +360,17 @@ export type SidebarWebviewToHostMessage =
   | ({ type: 'bulk'; action: BulkReviewAction; ids: string[] } & NoteScope)
   /** OS dictation into the focused reply or edit box. */
   | { type: 'dictate' }
-  | { type: 'revision.accept'; revisionIds: string[]; reason?: string }
+  /**
+   * Accept suggestions. `resolve`: and resolve the comments they answer; with `instruct`, what
+   * the person wants next, as a new comment on the changed words (KF D86).
+   */
+  | ({
+      type: 'revision.accept';
+      revisionIds: string[];
+      reason?: string;
+      resolve?: true;
+      instruct?: string;
+    } & RequestScope)
   | { type: 'revision.reject'; revisionId: string; reason?: string }
   /** Close one whose change is already in the file: no file changes (KF D25). */
   | { type: 'revision.close'; revisionId: string }
@@ -398,7 +410,7 @@ export type SidebarWebviewToHostMessage =
       document?: string;
     } & RequestScope)
   /**
-   * Answer the agent on a comment and send that to it at once (KF D71): the person's words, or
+   * Answer the agent on a comment (KF D71), for the next send (KF D87): the person's words, or
    * without `body` their approval of what it last said (`entryId`, so nothing newer is approved).
    */
   | ({ type: 'agent.answer'; commentId: string; entryId?: string; body?: string } & RequestScope)
@@ -411,9 +423,11 @@ export type SidebarWebviewToHostMessage =
 
 /** The box a draft was typed in: its kind and its card. */
 export interface SidebarDraftBox {
-  mode: 'reply' | 'instruct' | 'edit' | 'promote';
+  /** `follow`: what to do next, written on accepting a suggestion (KF D86). */
+  mode: 'reply' | 'instruct' | 'edit' | 'promote' | 'follow';
   /** `comment:<id>`, `revision:<id>` or `note:<id>`. */
   card: string;
+  /** Empty on a suggestion's card. */
   commentId: string;
   pdfNote: boolean;
 }

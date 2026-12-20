@@ -9,9 +9,10 @@ import type {
 } from './protocol.js';
 
 /**
- * What the calm list shows (the desktop app, KF D58): everything waiting in the paper's order,
- * a suggestion with the comment it answers, and on each card only what is not as usual. No DOM
- * here: `calm-view.ts` draws it.
+ * What the calm list shows (the desktop app, KF D58): what goes with the next send, then what
+ * waits for the person in the paper's order, then what the agent has (KF D88); a suggestion with
+ * the comment it answers, and on each card only what is not as usual, in words, without the
+ * records' own numbers (KF D91). No DOM here: `calm-view.ts` draws it.
  */
 
 /** A filter of the list: one kind of comment, or the suggestions alone. */
@@ -22,67 +23,120 @@ export type CalmItem =
   | { comment: SidebarCommentItem; answers: SidebarRevisionItem[] }
   | { revision: SidebarRevisionItem };
 
-export interface CalmGroup {
-  title: string;
-  items: CalmItem[];
-}
-
 const idOf = (item: CalmItem) =>
   'comment' in item ? item.comment.commentId : item.revision.revisionId;
 
-/** Where something in no section of the paper is listed: done, a PDF's page, or its file. */
-function elsewhere(item: CalmItem): { title: string; order: number } {
-  if ('revision' in item) return { title: item.revision.relPath ?? 'Figures', order: 1e6 };
+/** Where something in no section of the paper is listed: by its PDF's page, or its file. */
+function elsewhere(item: CalmItem): { order: number; file: string } {
+  if ('revision' in item) return { order: 1e6, file: item.revision.relPath ?? '' };
   const c = item.comment;
-  if (c.canReopen) return { title: 'Done', order: 3e6 };
-  if (c.relPath) return { title: c.relPath, order: 1e6 };
-  if (c.externalSource) return { title: c.externalSource, order: 2e6 };
-  return c.page ? { title: `Page ${c.page}`, order: c.page } : { title: 'Elsewhere', order: 2e6 };
+  if (c.relPath) return { order: 1e6, file: c.relPath };
+  if (c.externalSource) return { order: 2e6, file: c.externalSource };
+  return { order: c.page ?? 2e6, file: '' };
+}
+
+/** Whose move it is on a card: it goes with the next send, waits for the person, or is sent. */
+export type CalmTurn = 'send' | 'person' | 'agent' | 'done';
+
+export interface CalmPart {
+  turn: CalmTurn;
+  title: string;
+  count: number;
+  items: CalmItem[];
+}
+
+const TURNS: Array<[CalmTurn, string]> = [
+  ['send', 'Next to send'],
+  ['person', 'Waiting for you'],
+  ['agent', 'With the agent'],
+  ['done', 'Done'],
+];
+
+/** An answer: words or a suggestion. */
+const MESSAGES: ReadonlySet<SidebarThreadEntry['kind']> = new Set(['reply', 'proposed']);
+
+/** Whose move it is on a comment (KF D88). */
+export function turnOf(c: SidebarCommentItem): CalmTurn {
+  if (c.unsentCount) return 'send';
+  if (c.canReopen) return 'done';
+  if (c.sendState !== 'waiting' || c.agentSaid) return 'person';
+  const thread = c.thread ?? [];
+  const sent = thread.map((entry) => entry.kind).lastIndexOf('sent');
+  const answered = thread.slice(sent + 1).some((e) => e.byAgent && MESSAGES.has(e.kind));
+  return answered ? 'person' : 'agent';
+}
+
+/** When the person last wrote on a comment. */
+function lastWritten(c: SidebarCommentItem): string {
+  const replies = (c.thread ?? []).filter((entry) => entry.kind === 'reply' && !entry.byAgent);
+  return replies.at(-1)?.at ?? c.createdAt;
 }
 
 /**
- * The comments and suggestions listed, by the paper's sections in reading order; what is in no
- * section (a point on a PDF's page, a `.bib` entry) after them. A suggestion that answers a
- * listed comment is with the first such comment, and only there.
+ * The list in its parts (KF D88), each only when it has something: what goes with the next send,
+ * newest first; what waits for the person, what the agent has and the to-dos done, in the order
+ * the paper is read.
  */
-export function calmGroups(
+export function calmParts(
   sections: readonly SidebarSection[],
   comments: readonly SidebarCommentItem[],
   revisions: readonly SidebarRevisionItem[],
-): CalmGroup[] {
-  const place = new Map<string, { title: string; order: number; at: number }>();
-  sections.forEach((section, order) => {
-    const title = section.document ? `${section.document} · ${section.title}` : section.title;
-    section.ids.forEach((id, at) => {
-      if (!place.has(id)) place.set(id, { title, order: order - sections.length, at });
-    });
+): CalmPart[] {
+  const items = calmItems(paperOrder(sections), comments, revisions);
+  const turn = (item: CalmItem) => ('comment' in item ? turnOf(item.comment) : 'person');
+  return TURNS.flatMap(([name, title]) => {
+    const mine = items.filter((item) => turn(item) === name);
+    if (mine.length === 0) return [];
+    if (name === 'send') mine.sort(newestFirst);
+    return [{ turn: name, title, count: mine.length, items: mine }];
   });
-  const placeOf = (item: CalmItem) => place.get(idOf(item)) ?? { ...elsewhere(item), at: 0 };
-  const inOrder = (a: CalmItem, b: CalmItem) => {
-    const [x, y] = [placeOf(a), placeOf(b)];
-    return x.order - y.order || x.title.localeCompare(y.title) || x.at - y.at;
-  };
+}
 
+function newestFirst(a: CalmItem, b: CalmItem): number {
+  if (!('comment' in a) || !('comment' in b)) return 0;
+  const [x, y] = [lastWritten(a.comment), lastWritten(b.comment)];
+  return y.localeCompare(x) || idOf(b).localeCompare(idOf(a), undefined, { numeric: true });
+}
+
+/**
+ * The paper's order: its sections as they are read, then what is in no section (a point on a
+ * PDF's page, a `.bib` entry).
+ */
+function paperOrder(sections: readonly SidebarSection[]): (a: CalmItem, b: CalmItem) => number {
+  const read = new Map<string, number>();
+  for (const id of sections.flatMap((section) => section.ids)) {
+    if (!read.has(id)) read.set(id, read.size);
+  }
+  return (a, b) => {
+    const [x, y] = [read.get(idOf(a)), read.get(idOf(b))];
+    if (x !== undefined || y !== undefined) return (x ?? Infinity) - (y ?? Infinity);
+    const [p, q] = [elsewhere(a), elsewhere(b)];
+    return p.order - q.order || p.file.localeCompare(q.file);
+  };
+}
+
+/**
+ * The cards, in the paper's order. A suggestion is with a comment it answers: the first that
+ * waits for the person too, else the first.
+ */
+function calmItems(
+  inOrder: (a: CalmItem, b: CalmItem) => number,
+  comments: readonly SidebarCommentItem[],
+  revisions: readonly SidebarRevisionItem[],
+): CalmItem[] {
   const commentItems = comments
     .map((comment) => ({ comment, answers: [] as SidebarRevisionItem[] }))
     .sort(inOrder);
   const alone: CalmItem[] = [];
   for (const revision of revisions) {
-    const answered = commentItems.find((item) =>
+    const answered = commentItems.filter((item) =>
       revision.commentIds.includes(item.comment.commentId),
     );
-    if (answered) answered.answers.push(revision);
+    const on = answered.find((item) => turnOf(item.comment) === 'person') ?? answered[0];
+    if (on) on.answers.push(revision);
     else alone.push({ revision });
   }
-
-  const groups: Array<CalmGroup & { order: number }> = [];
-  for (const item of [...commentItems, ...alone].sort(inOrder)) {
-    const { title, order } = placeOf(item);
-    const last = groups.at(-1);
-    if (last && last.title === title && last.order === order) last.items.push(item);
-    else groups.push({ title, order, items: [item] });
-  }
-  return groups.map(({ title, items }) => ({ title, items }));
+  return [...commentItems, ...alone].sort(inOrder);
 }
 
 const SURFACE_FILTERS: Array<[SidebarCommentSurface, string]> = [
@@ -140,19 +194,38 @@ export function calmNotice(
   }
   if (c.canReopen) return undefined;
   if (c.agentSaid?.kind === 'nothing') {
-    return warn(`The agent finished ${c.lastRequestId} without an answer here`);
+    return warn('The agent finished without an answer here');
   }
   if (c.status === 'needs_clarification') return { text: 'Asks you a question', warn: false };
   if (c.status === 'proposed' && answers.length === 0) {
     return { text: 'A change is suggested with another comment', warn: false };
   }
   if (c.status === 'addressed') return { text: 'Changed. Resolve it if you agree', warn: false };
+  if (c.follows) return { text: 'After an accepted change', warn: false };
   return undefined;
 }
 
+/** Where an opened comment is: `main.tex, line 57`; the document too when there are several. */
+export function placeWords(c: SidebarCommentItem, severalDocuments: boolean): string {
+  const parts = c.origin.split(' · ').map((part) => part.replace(/^p\.(?=\d)/, 'page '));
+  if (!severalDocuments && parts.length > 2) parts.shift();
+  return parts.join(', ');
+}
+
+/** What an entry that is no message says happened. */
+export function whatHappened(entry: SidebarThreadEntry): string {
+  if (entry.kind === 'proposed') return 'suggested a change';
+  if (entry.kind === 'answered') return 'finished without an answer here';
+  return entry.summary
+    .replace(/ in SEND-\d+$/, '')
+    .replace(/^closed as already in the text REV-\d+$/, 'closed the change: already in the text')
+    .replace(/ REV-\d+$/, ' the change');
+}
+
 /**
- * The part of a comment's thread its card shows. Opened: all of it. At rest: the newest reply,
- * and how many more there are. A suggestion drawn on the card itself is in neither.
+ * The part of a comment's thread its card shows. Opened: all of it, but that the agent finished a
+ * request only where it said nothing (KF D89). At rest: the newest reply, and how many more there
+ * are. A suggestion drawn on the card itself is in neither.
  */
 export function calmThread(
   thread: readonly SidebarThreadEntry[],
@@ -163,7 +236,16 @@ export function calmThread(
   const entries = thread.filter(
     (entry) => !(entry.kind === 'proposed' && entry.revisionId && drawn.has(entry.revisionId)),
   );
-  if (open) return { entries, more: 0 };
+  if (open) {
+    const said = (entry: SidebarThreadEntry, index: number) => {
+      const sent = thread.findIndex((e) => e.kind === 'sent' && e.requestId === entry.requestId);
+      return thread.slice(sent + 1, index).some((e) => e.byAgent && MESSAGES.has(e.kind));
+    };
+    const shown = entries.filter(
+      (entry) => entry.kind !== 'answered' || !said(entry, thread.indexOf(entry)),
+    );
+    return { entries: shown, more: 0 };
+  }
   const replies = entries.filter((entry) => entry.kind === 'reply' || entry.canDecide);
   return { entries: replies.slice(-1), more: Math.max(0, replies.length - 1) };
 }

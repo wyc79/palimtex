@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import {
   type EventActor,
   ReviewError,
+  acceptAndSettle,
   acceptBatch,
   acceptRevisions,
   batchPendingRevisions,
@@ -64,15 +65,20 @@ export async function saveFilesOfSuggestions(
   await saveUnsavedFiles(projectRoot, files);
 }
 
-/** Accept suggestions from a card: their unsaved files are saved first. */
+/**
+ * Accept suggestions from a card: their unsaved files are saved first. With `resolve`, what they
+ * answer is done with too, and `instruct` becomes a new comment on the changed words (KF D86).
+ */
 export async function acceptRevisionsFromView(
   projectRoot: string,
   actor: EventActor,
   revisionIds: string[],
-  reason?: string,
+  opts: { reason?: string; resolve?: boolean; instruct?: string } = {},
 ): Promise<void> {
+  const { resolve, ...rest } = opts;
   await saveFilesOfSuggestions(projectRoot, revisionIds);
-  acceptRevisions(projectRoot, actor, revisionIds, { reason });
+  if (resolve) acceptAndSettle(projectRoot, actor, revisionIds, rest);
+  else acceptRevisions(projectRoot, actor, revisionIds, { reason: rest.reason });
 }
 
 /**

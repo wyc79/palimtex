@@ -276,6 +276,9 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   const statusSpan = document.createElement('span');
   statusSpan.className = 'ptx-pdf-status';
   statusSpan.dataset.info = 'build';
+  /** The app leaves out which version's build it is: the buttons say the one, History the other. */
+  const statusWords = (status: string): string =>
+    calm && /^(Original|Proposed|Redline) · /.test(status) ? '' : status;
 
   const refreshBtn = document.createElement('button');
   refreshBtn.textContent = 'Refresh';
@@ -306,6 +309,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   historyBtn.style.display = 'none';
 
   // On a Proposed PDF: accept its suggestions and make it the newest Original (the host asks).
+  // The app has none: there suggestions are accepted in Review, where each is read (KF D90).
   const makeOriginalBtn = document.createElement('button');
   makeOriginalBtn.className = 'ptx-pdf-make-original';
   makeOriginalBtn.textContent = 'Make Original…';
@@ -349,7 +353,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     modeGroup,
     marksBtn,
     historyBtn,
-    makeOriginalBtn,
+    ...(calm ? [] : [makeOriginalBtn]),
     toolGroup,
     zoomGroup,
     pageInfo,
@@ -2572,7 +2576,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     shell.classList.toggle('ptx-reader-mode', Boolean(msg.readerMode));
     currentMode = msg.mode;
     currentOverlays = msg.overlays;
-    statusSpan.textContent = msg.compileStatus ?? '';
+    statusSpan.textContent = statusWords(msg.compileStatus ?? '');
 
     if (msg.nonFatalError) {
       bannerText.textContent = msg.nonFatalError;
@@ -2628,7 +2632,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       }
       if (msg.mode) currentMode = msg.mode;
       if (msg.availableModes) applyModeAvailability(msg.availableModes, msg.redlineDisabledReason);
-      if (msg.compileStatus !== undefined) statusSpan.textContent = msg.compileStatus;
+      if (msg.compileStatus !== undefined) statusSpan.textContent = statusWords(msg.compileStatus);
       if (msg.nonFatalError) {
         bannerText.textContent = msg.nonFatalError;
         banner.style.display = 'flex';

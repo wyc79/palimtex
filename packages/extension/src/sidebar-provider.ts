@@ -354,10 +354,13 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           readingOrder: Boolean(this.threadsPanel),
           // Only a list grouped by the paper's sections needs them.
           sections: this.listsSections,
+          me: this.callbacks.resolveAuthor().name,
         }),
       ),
     );
     this.shownRoot = root;
+    // How much waits for the next send (the desktop app says it on its Send to Agent button).
+    void vscode.commands.executeCommand('setContext', 'palimtex.unsent', snapshot.unsent.length);
     // The sidebar and the Review Threads page show the same project's list.
     const shownIn: Array<[Surface, vscode.Webview | undefined]> = [
       ['sidebar', this.view?.webview],
@@ -631,7 +634,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           await this.callbacks.locateComment(root, msg.commentId);
           break;
         case 'revision.accept':
-          await acceptRevisionsFromView(root, actor, msg.revisionIds, msg.reason);
+          await acceptRevisionsFromView(root, actor, msg.revisionIds, msg);
+          this.done(webview, requestId);
           await this.callbacks.onStateMutated(root, { resyncDocs: true });
           break;
         case 'revision.reject':
@@ -743,13 +747,10 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             }
             words = approvalWords(said);
           }
-          const reply = replyComment(root, actor, msg.commentId, words).replies.at(-1)!;
-          const request = requestAgent(root, actor, {
-            items: [{ commentId: msg.commentId, replyId: reply.replyId }],
-          });
+          // It goes with everything else not sent yet, when the person sends (KF D87).
+          replyComment(root, actor, msg.commentId, words);
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
-          await launchAgentForRequest(root, request.requestId, request.items.length);
           break;
         }
         case 'threads.open':

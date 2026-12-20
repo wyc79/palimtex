@@ -256,6 +256,7 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
     ...(anchorCandidates.length > 0 ? { anchorCandidates } : {}),
     body: c.body,
     author: c.externalPdfProvenance?.externalAuthor ?? c.author.name,
+    ...(c.author.kind === 'human' ? {} : { byAgent: true }),
     ...(relPath ? { relPath } : {}),
     ...(from !== undefined ? { from } : {}),
     ...(to !== undefined ? { to } : {}),
@@ -269,6 +270,7 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
     replies: c.replies,
     linkedRevisionIds: c.linkedRevisionIds,
     ...(c.supersededByCommentId ? { supersededByCommentId: c.supersededByCommentId } : {}),
+    ...(c.follows?.commentIds.length ? { follows: c.follows.commentIds } : {}),
     createdAt: c.createdAt,
     updatedAt: c.updatedAt,
     canReopen: isClosedComment(c),
@@ -478,7 +480,6 @@ function filesReadBy(projectRoot: string, document: string, readText: ReadText |
 function sectionsWith(
   projectRoot: string,
   roots: readonly ProjectRootConfig[],
-  labelOf: (document: string) => string | undefined,
   places: ReadonlyArray<{ id: string; relPath: string; at: number }>,
   readText: ReadText | undefined,
 ): SidebarSection[] {
@@ -495,18 +496,9 @@ function sectionsWith(
     const groups = groupByContents(entries, left);
     const placed = new Set(groups.flat());
     left = left.filter((place) => !placed.has(place));
-    const document = roots.length > 1 ? labelOf(root.path) : undefined;
-    return groups.flatMap((inEntry, index) =>
-      inEntry.length === 0
-        ? []
-        : [
-            {
-              title: entries[index]!.kind === 'front' ? 'Front matter' : entries[index]!.title,
-              ...(document ? { document } : {}),
-              ids: inEntry.map((place) => place.id),
-            },
-          ],
-    );
+    return groups
+      .filter((inEntry) => inEntry.length > 0)
+      .map((inEntry) => ({ ids: inEntry.map((place) => place.id) }));
   });
 }
 
@@ -550,6 +542,8 @@ export function buildSidebarSnapshot(
     readingOrder?: boolean;
     /** Also the sections with something in them (the calm list): a pass over the documents. */
     sections?: boolean;
+    /** The name of whoever is looking. */
+    me?: string;
   } = {},
 ): SidebarSnapshot {
   let events: PalimtexEvent[] = [];
@@ -686,6 +680,7 @@ export function buildSidebarSnapshot(
 
   return {
     projectRoot,
+    ...(opts.me ? { me: opts.me } : {}),
     initialized: state.initialized || rounds.length > 0 || allComments.length > 0,
     activeRound,
     rounds,
@@ -714,7 +709,6 @@ export function buildSidebarSnapshot(
           sections: sectionsWith(
             projectRoot,
             roots,
-            labelOf,
             [
               ...liveComments.flatMap((c) => {
                 if (isClosedComment(c)) return [];

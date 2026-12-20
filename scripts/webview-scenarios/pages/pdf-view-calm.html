@@ -108,6 +108,62 @@
         await wait(60);
       };
 
+      scenario(
+        'KF-D90: a Proposed PDF has no Make Original… in the app; accepting in Review is what makes its words the paper’s',
+        async () => {
+          window.postMessage(
+            {
+              type: 'pdf.versionState',
+              enabled: true,
+              mode: 'proposed',
+              followLatest: true,
+              displayedBuildId: 'BLD-0007',
+              builds: [],
+              status: {
+                buildId: 'BLD-0007',
+                publishedAt: '2026-12-08T10:00:00.000Z',
+                isLatestForStream: true,
+                matchesCurrentSource: true,
+                artifactAvailability: 'available',
+                suggestions: 3,
+              },
+              textVersions: [],
+            },
+            '*',
+          );
+          await wait(80);
+          const words = [...document.querySelectorAll('.ptx-pdf-toolbar button')]
+            .filter((el) => box(el).width > 0)
+            .map((el) => el.textContent.trim());
+          check(words.includes('History'), `no toolbar for the Proposed PDF: ${words.join(' | ')}`);
+          check(!words.some((text) => /make original/i.test(text)), words.join(' | '));
+        },
+      );
+
+      scenario(
+        'KF-D91 v5: no build number beside the buttons; what is happening is said',
+        async () => {
+          const status = document.querySelector('.ptx-pdf-status[data-info="build"]');
+          const says = async (message) => {
+            window.postMessage(message, '*');
+            await wait(40);
+            return status.textContent;
+          };
+          const state = (compileStatus) => ({
+            type: 'pdf.stateUpdate',
+            overlays: [comment, change, caption],
+            compileStatus,
+          });
+          check((await says(state('Proposed · BLD-000001'))) === '', status.textContent);
+          check((await says(state('Original · article.pdf'))) === '', status.textContent);
+          check((await says(state('Not yet compiled'))) === 'Not yet compiled', status.textContent);
+          const building = { type: 'pdf.compileStatus', mode: 'proposed', status: 'building' };
+          check((await says(building)) === 'Compiling...', status.textContent);
+          await says(state('Proposed · BLD-000002'));
+          check(status.textContent === '', status.textContent);
+        },
+      );
+
       scenario('KF-D58 v13: a mark is under its words, with no label over the paper', () => {
         const [mark, ...more] = pins('C001');
         check(mark && more.length === 0, `${more.length + 1} boxes`);

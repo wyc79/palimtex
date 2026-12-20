@@ -13,6 +13,7 @@ function summaryBox(
   summary: SidebarChangeSummary,
   open: boolean,
   onToggle: () => void,
+  calm: boolean,
 ): HTMLElement {
   const box = document.createElement('div');
   box.className = `ptx-sb-summary${open ? ' open' : ''}`;
@@ -27,7 +28,8 @@ function summaryBox(
   const comments = summary.commentIds.length;
   meta.textContent = [
     summary.who,
-    summary.requestId,
+    // Which request it was says nothing to a person (KF D91).
+    calm ? '' : summary.requestId,
     `${comments} comment${comments === 1 ? '' : 's'}`,
     entryTime(summary.at),
   ]
@@ -67,7 +69,7 @@ export function renderChangeSummaries(
     redraw();
   };
   const newestOpen = folds.open.get(newest!.requestId) ?? !preview;
-  const box = summaryBox(newest!, newestOpen, toggle(newest!, newestOpen));
+  const box = summaryBox(newest!, newestOpen, toggle(newest!, newestOpen), preview);
   if (preview && !folds.open.has(newest!.requestId)) {
     const start = document.createElement('div');
     start.className = 'ptx-sb-summary-text preview';
@@ -89,7 +91,7 @@ export function renderChangeSummaries(
     if (folds.earlier) {
       for (const summary of earlier) {
         const open = folds.open.get(summary.requestId) ?? false;
-        section.appendChild(summaryBox(summary, open, toggle(summary, open)));
+        section.appendChild(summaryBox(summary, open, toggle(summary, open), preview));
       }
     }
   }
