@@ -2019,6 +2019,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
             ...sendMessage(items, requestId),
             ...(note ? { note } : {}),
             ...(panel.scope ? { document: panel.scope } : {}),
+            ...(panel.chat ? { chat: panel.chat } : {}),
           }),
           button,
         );
@@ -2773,6 +2774,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         ...(msg.frontDocument ? { frontDocument: msg.frontDocument } : {}),
         unticked: new Set(),
         note: sendPanel?.note ?? '',
+        ...(calm && msg.chat ? { chat: msg.chat } : {}),
       };
       render();
       body.scrollTop = 0;

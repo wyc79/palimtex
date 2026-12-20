@@ -3,18 +3,23 @@ import * as path from 'node:path';
 import {
   type EventActor,
   type Comment,
+  type PdfPlace,
   type PdfRect,
   type ProjectedState,
   type ProposedChanges,
   type ResolvedPdfTarget,
   type Revision,
   anchorSpan,
+  commentedPdfFile,
   isChangingRevision,
   isClosedComment,
   isDoneTodo,
   isHighlightComment,
   isTodoComment,
   offsetToOneBasedLineCol,
+  picturesNamedIn,
+  picturesOnPdfPage,
+  placeOnSamePicture,
   resolveSourceOffsetsToPdfBoxesAsync,
   suggestedTodoTypeOf,
   todoTypeLabel,
@@ -71,6 +76,10 @@ export interface ResolveOverlaysOptions {
   cache?: Map<string, ResolvedPdfTarget | null>;
   /** A source file's text (VS Code reads it without blocking); default: read from disk. */
   sourceText?: (relPath: string) => Promise<string | undefined>;
+  /** A PDF's bytes, likewise; none when it cannot be read. */
+  pdfBytes?: (absFile: string) => Promise<Uint8Array | undefined>;
+  /** The pictures on the pages looked at before, by PDF and page. */
+  pictures?: Map<string, Promise<PdfRect[]>>;
   /** How long one SyncTeX lookup may take (core's default when absent). */
   synctexTimeoutMs?: number;
   /** SyncTeX of a build ran past the timeout: no more lookups on it this time (and named). */
@@ -190,6 +199,7 @@ export async function resolvePdfOverlaysForState(
     let rects = hashMatches && storedPdf ? storedPdf.rects : undefined;
     let oversized = false;
     let approximate = false;
+    let point = storedPdf?.point;
 
     if ((!rects || rects.length === 0 || !hashMatches) && relPath && from !== undefined) {
       const box = lookupSourceSpan(relPath, from, to);
@@ -208,8 +218,17 @@ export async function resolvePdfOverlaysForState(
 
     if (!page || !rects || rects.length === 0) continue;
 
+    // SyncTeX has a picture's line, but not its size or place: the page itself does (KF D105).
+    if (canLookUp && !hashMatches && isOnPicture(comment, oversized)) {
+      const place = await placeOnPicture(comment, page, rects, opts);
+      if (place) {
+        ({ rects } = place);
+        if (place.point) ({ point } = place);
+        oversized = false;
+      }
+    }
+
     const isPoint = Boolean(storedPdf?.isPoint);
-    const point = storedPdf?.point;
 
     pins.push({
       id: comment.commentId,
@@ -496,6 +515,66 @@ function changeOn(
         }));
     },
   };
+}
+
+/** Whether a comment is on a picture, not on words: `oversized` is how SyncTeX sees a picture. */
+function isOnPicture(comment: Comment, oversized: boolean): boolean {
+  const spot = comment.anchor.historical.pdf;
+  if (spot) return Boolean(spot.isPoint || spot.isRegion || !spot.selectedText);
+  return oversized && picturesNamedIn(anchorSpan(comment.anchor).quote ?? '').length > 0;
+}
+
+/**
+ * Where a comment on a picture is on this PDF's `page`: the same part of it as on the PDF it was
+ * made on. With that PDF gone, the place it had when a picture is still there, else the whole
+ * picture nearest to `found`. Undefined when the comment is on no picture.
+ */
+async function placeOnPicture(
+  comment: Comment,
+  page: number,
+  found: readonly PdfRect[],
+  opts: ResolveOverlaysOptions,
+): Promise<PdfPlace | undefined> {
+  const now = await picturesOn(opts.pdfPath!, opts.pdfBuildHash, page, opts);
+  if (now.length === 0) return undefined;
+  const spot = comment.anchor.historical.pdf;
+  const place = spot && { rects: spot.rects, ...(spot.point ? { point: spot.point } : {}) };
+  const file = spot && commentedPdfFile(opts.projectRoot, spot, opts.state);
+  const before = file ? await picturesOn(file, spot.pdfBuildHash, spot.page, opts) : [];
+  if (place && before.length > 0) return placeOnSamePicture(place, before, now);
+  if (picturesNamedIn(anchorSpan(comment.anchor).quote ?? '').length === 0) return undefined;
+  if (place && spot.page === page && placeOnSamePicture(place, now, now)) return place;
+  const at = found[0]!;
+  const away = (rect: PdfRect) => Math.abs(rect.x - at.x) + Math.abs(rect.y - at.y);
+  const nearest = [...now].sort((a, b) => away(a) - away(b))[0]!;
+  return {
+    rects: [nearest],
+    ...(spot?.point
+      ? { point: { x: nearest.x + nearest.w / 2, y: nearest.y + nearest.h / 2 } }
+      : {}),
+  };
+}
+
+/** The pictures on a page of a PDF, read once; none when it cannot be read. */
+function picturesOn(
+  file: string,
+  hash: string | undefined,
+  page: number,
+  opts: ResolveOverlaysOptions,
+): Promise<PdfRect[]> {
+  const key = `${hash ?? file}::${page}`;
+  const known = opts.pictures?.get(key);
+  if (known) return known;
+  const read = (async () => {
+    try {
+      const bytes = await (opts.pdfBytes?.(file) ?? fs.promises.readFile(file));
+      return bytes ? await picturesOnPdfPage(bytes, page) : [];
+    } catch {
+      return [];
+    }
+  })();
+  opts.pictures?.set(key, read);
+  return read;
 }
 
 /** Whether a comment's pin needs a SyncTeX position: no stored box on this PDF. */

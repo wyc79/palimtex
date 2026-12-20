@@ -5,7 +5,10 @@
  */
 import {
   NO_HELPERS,
+  RUN_EVERYTHING,
   SAME_MODEL,
+  type AgentAllowedRuns,
+  type AgentAlways,
   type AgentConversationDto,
   type AgentItem,
   type AgentSessionState,
@@ -70,7 +73,37 @@ const ASK_TITLES: Record<AgentAsk['what'], Record<AgentAsk['state'], string>> = 
   },
 };
 
-export const askTitle = ({ what, state }: AgentAsk): string => ASK_TITLES[what][state];
+export const askTitle = ({ what, state, allowed }: AgentAsk): string =>
+  allowed && (state === 'running' || state === 'done')
+    ? `${ASK_TITLES[what][state]} without asking`
+    : ASK_TITLES[what][state];
+
+/** What a yes to this run can allow from then on (KF D104). */
+export function alwaysChoices({ similar }: AgentAsk): { id: AgentAlways; label: string }[] {
+  return [
+    { id: 'similar', label: similar ? `Always run ${similar}` : 'Always run this command' },
+    { id: 'everything', label: RUN_EVERYTHING },
+  ];
+}
+
+/** What is allowed, above the message box for as long as it is. */
+export function allowedLabel({ everything, runs }: AgentAllowedRuns): string | undefined {
+  if (everything) return 'Runs everything without asking';
+  if (runs.length > 1) return `Runs ${runs.length} commands without asking`;
+  return runs[0] && `Runs ${runs[0].name} without asking`;
+}
+
+/** Taking it back, one at a time or all at once; without an id, all. */
+export function askAgainChoices({
+  everything,
+  runs,
+}: AgentAllowedRuns): { id?: string; label: string }[] {
+  const single = everything || runs.length < 2 ? [] : runs;
+  return [
+    ...single.map(({ id, name }) => ({ id, label: `Ask again before ${name}` })),
+    { label: 'Ask before every run' },
+  ];
+}
 
 export interface DiffLine {
   kind: 'added' | 'removed' | 'same' | 'gap';

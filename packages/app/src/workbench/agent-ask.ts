@@ -4,7 +4,9 @@
  * conversation that opens. Kept as one element while a command writes, so that its Stop can be
  * pressed.
  */
-import { askTitle, diffLines, type AgentAsk } from './agent-chat.js';
+import type { AgentAlways } from '../shared/agent.js';
+import type { MenuItemDto } from '../shared/protocol.js';
+import { alwaysChoices, askTitle, diffLines, type AgentAsk } from './agent-chat.js';
 import { h, icon } from './dom.js';
 import { parseInline, renderInline } from './markdown.js';
 
@@ -28,8 +30,13 @@ export class AskCard {
   private readonly output = h('pre', {});
 
   constructor(
-    private readonly answer: (yes: boolean) => void,
+    private readonly answer: (yes: boolean, always?: AgentAlways) => void,
     private readonly showItem: (id: string) => void,
+    /** A menu under a button; the id of what was chosen. */
+    private readonly menu: (
+      button: HTMLElement,
+      items: MenuItemDto[],
+    ) => Promise<string | undefined>,
   ) {}
 
   show(item: AgentAsk): void {
@@ -67,12 +74,32 @@ export class AskCard {
         ...(asking
           ? [
               h('button', { class: 'button primary small', onclick: () => this.answer(true) }, yes),
+              item.what === 'run' ? this.always(item) : null,
               h('button', { class: 'button quiet small', onclick: () => this.answer(false) }, no),
             ]
           : [h('button', { class: 'button small', onclick: () => this.answer(false) }, 'Stop')]),
       ),
       ...(asking ? [h('p', { class: 'agent-row-hint' }, hint)] : []),
     ];
+  }
+
+  /** Yes, and for the next ones too. */
+  private always(item: AgentAsk): HTMLElement {
+    const choices = alwaysChoices(item);
+    const button = h(
+      'button',
+      {
+        class: 'button small',
+        title: 'Run it, and choose what runs without asking from now on',
+        onclick: () =>
+          void this.menu(button, choices).then((id) => {
+            const chosen = choices.find((choice) => choice.id === id);
+            if (chosen) this.answer(true, chosen.id);
+          }),
+      },
+      'Always run…',
+    );
+    return button;
   }
 
   /** Afterwards: what was done and what came of it, with everything else a press away. */

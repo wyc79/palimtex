@@ -41,6 +41,22 @@ export interface AgentQuestion {
   parts: { title: string; detail?: string; text: string; diff?: boolean }[];
   /** A skill of this name is installed already and gives way to it. */
   replaces?: boolean;
+  /** The script a run is of, when always allowing it covers whatever comes after its name. */
+  similar?: string;
+  /** Not asked about: the person allowed this run, or every run, before (KF D104). */
+  allowed?: AgentAlways;
+}
+
+/** What a yes to a run allows from then on: the same again, or every run in this paper. */
+export type AgentAlways = 'similar' | 'everything';
+
+/** What the person presses for the second, quoted in the history of what it accepts. */
+export const RUN_EVERYTHING = 'Run everything in this paper without asking';
+
+/** Runs that are not asked about, for this paper and on this computer. */
+export interface AgentAllowedRuns {
+  everything: boolean;
+  runs: { id: string; name: string }[];
 }
 
 /** `no`: the person would rather not. `stopped`: by them, or with the agent. */
@@ -65,10 +81,15 @@ export interface AgentRequestRef {
   items: number;
 }
 
+/** Which session a request goes to: the one it was sent from, or one of its own. */
+export type AgentRequestChat = 'current' | 'new';
+
 /** Something to send once the agent is free, or once somebody has signed in. */
 export interface AgentWaiting {
   id: string;
   text: string;
+  /** Chosen for this request (KF D101), whatever `rounds` says. */
+  chat?: AgentRequestChat;
   request?: AgentRequestRef;
 }
 
@@ -149,6 +170,7 @@ export interface AgentStateDto {
   items: AgentItem[];
   waiting: AgentWaiting[];
   running: boolean;
+  allowedRuns: AgentAllowedRuns;
   /** The sessions besides this one that are at work or have something new. */
   others: AgentConversationDto[];
   /** What a run is doing besides its steps (shortening the conversation, trying again). */
@@ -215,8 +237,13 @@ export interface AgentCalls {
   takeBack(id: string): void;
   sendWaiting(): void;
   stop(): Promise<void>;
-  /** Yes or no to what the agent asked (an `ask` item); no to a command at work stops it. */
-  answer(id: string, yes: boolean): void;
+  /**
+   * Yes or no to what the agent asked (an `ask` item); no to a command at work stops it. With
+   * `always`, a yes to a run holds for the next ones too.
+   */
+  answer(id: string, yes: boolean, always?: AgentAlways): void;
+  /** Ask again before this allowed run (`allowedRuns`), or before every run. */
+  askAgain(id?: string): void;
   newConversation(): void;
   conversations(): AgentConversationDto[];
   openConversation(id: string): void;
@@ -287,6 +314,7 @@ export const AGENT_CALLS: readonly (keyof AgentCalls)[] = [
   'sendWaiting',
   'stop',
   'answer',
+  'askAgain',
   'newConversation',
   'conversations',
   'openConversation',

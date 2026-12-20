@@ -121,7 +121,14 @@ export {
   type SynctexEditMatch,
   type SynctexViewBox,
 } from './synctex.js';
-export { picturesOnPdfPage, picturesUnderComment, type PictureUnderComment } from './pictures.js';
+export {
+  commentedPdfFile,
+  picturesOnPdfPage,
+  picturesUnderComment,
+  placeOnSamePicture,
+  type PdfPlace,
+  type PictureUnderComment,
+} from './pictures.js';
 export {
   applyProjectLayout,
   planProjectLayout,

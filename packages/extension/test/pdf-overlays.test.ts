@@ -2,10 +2,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
+  anchorPdfSelectionToSource,
   createComment,
   initProject,
+  picturesOnPdfPage,
   resolveComment,
   reopenComment,
   makeOp,
@@ -13,11 +15,15 @@ import {
   readCurrentState,
   renderPdf,
   replyComment,
+  type PdfRect,
 } from '@palimtex/core';
 import { resolvePdfOverlaysForState } from '../src/pdf-overlays.js';
 import { notesToComments, notesToOverlays } from '../src/pdf-reader-mode.js';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
+const DESIGN_BRIEF = fileURLToPath(
+  new URL('../../../tests/fixtures/design-brief', import.meta.url),
+);
 const tempDirs: string[] = [];
 
 afterEach(() => {
@@ -315,5 +321,142 @@ describe('KF-D98 "The comment preview is only showing the first message. It\'s n
     const other = pins.find((pin) => pin.id === alone)!;
     expect(other.replies).toBeUndefined();
     expect(other.mine).toBeUndefined();
+  });
+});
+
+describe('KF-D105 "it just shows a yellow banner, but does not show the actual image" (a comment on a picture, on a newer PDF)', () => {
+  const ana = { kind: 'human' as const, name: 'ana' };
+  let dir: string;
+  let grid: PdfRect;
+  let box: string;
+  let spot: string;
+  let onCup: string;
+
+  /** The marks on the paper's PDF built as it is now, and the pictures on their page. */
+  const marksNow = async (latex: (source: string) => string, forget = false) => {
+    const main = path.join(dir, 'main.tex');
+    const source = fs.readFileSync(main, 'utf8');
+    try {
+      fs.writeFileSync(main, latex(source));
+      const build = renderPdf(dir, { mode: 'canonical' });
+      const state = readCurrentState(dir);
+      if (forget)
+        for (const [id, b] of state.pdfBuilds)
+          if (b.pdfSha256 !== build.pdfBuildHash) state.pdfBuilds.delete(id);
+      const pins = await resolvePdfOverlaysForState({
+        projectRoot: dir,
+        compileRoot: build.compileRoot,
+        shadowDir: build.shadowDir,
+        pdfPath: build.pdfPath,
+        synctexPath: build.synctexPath,
+        pdfBuildHash: build.pdfBuildHash,
+        state,
+      });
+      const pin = (id: string) => pins.find((other) => other.id === id)!;
+      const pictures = await picturesOnPdfPage(fs.readFileSync(build.pdfPath!), pin(box).page);
+      return { pin, pictures };
+    } finally {
+      fs.writeFileSync(main, source);
+    }
+  };
+  const partOf = (rect: PdfRect, picture: PdfRect) =>
+    [
+      (rect.x - picture.x) / picture.w,
+      (rect.y - picture.y) / picture.h,
+      rect.w / picture.w,
+      rect.h / picture.h,
+    ].map((share) => Number(share.toFixed(2)));
+
+  beforeAll(async () => {
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-ov-')));
+    fs.cpSync(DESIGN_BRIEF, dir, { recursive: true });
+    initProject(dir, { rootTex: 'main.tex' });
+    const build = renderPdf(dir, { mode: 'canonical' });
+    const [first, ...cups] = await picturesOnPdfPage(fs.readFileSync(build.pdfPath!), 2);
+    grid = first!;
+    const comment = (rect: PdfRect, point: boolean) => {
+      const at = { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
+      const { anchor } = anchorPdfSelectionToSource({
+        projectRoot: dir,
+        pdfPath: build.pdfPath!,
+        synctexPath: build.synctexPath,
+        page: 2,
+        rects: [rect],
+        ...(point ? { isPointSelection: true, point: at } : { isRegionSelection: true }),
+        nearbyText: 'words near it',
+        pdfBuildHash: build.pdfBuildHash,
+        buildId: build.buildId,
+        sourceSnapshotId: build.sourceSnapshotId,
+      });
+      return createComment(dir, ana, {
+        body: 'The same colours here.',
+        anchor: { kind: 'prebuilt', anchor: { ...anchor, anchorId: 'ANC-PENDING' } },
+      }).commentId;
+    };
+    box = comment(
+      { x: grid.x + grid.w * 0.25, y: grid.y + grid.h * 0.2, w: grid.w * 0.2, h: grid.h * 0.6 },
+      false,
+    );
+    spot = comment({ x: grid.x + grid.w / 2 - 6, y: grid.y + grid.h / 2 - 6, w: 12, h: 12 }, true);
+    const cup = cups[2]!;
+    onCup = comment(
+      { x: cup.x + cup.w / 4, y: cup.y + cup.h / 4, w: cup.w / 2, h: cup.h / 2 },
+      false,
+    );
+  }, 120_000);
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('original: the paper built again after a change elsewhere: the mark is on the same part of the picture', async () => {
+    const { pin, pictures } = await marksNow((tex) =>
+      tex.replace('Most kettles hurry', 'Kettles hurry'),
+    );
+    expect(pin(box).rects).toHaveLength(1);
+    expect(partOf(pin(box).rects[0]!, pictures[0]!)).toEqual([0.25, 0.2, 0.2, 0.6]);
+  });
+
+  it('v1: the picture has moved and is drawn smaller: the mark goes with it', async () => {
+    const { pin, pictures } = await marksNow((tex) =>
+      tex
+        .replace('\\section{Details}', '\\section{Details}\n\nOne more line about it.\n')
+        .replace('width=0.72\\textwidth', 'width=0.5\\textwidth'),
+    );
+    expect(pictures[0]!.w).toBeLessThan(grid.w);
+    expect(pictures[0]!.y).toBeGreaterThan(grid.y);
+    expect(partOf(pin(box).rects[0]!, pictures[0]!)).toEqual([0.25, 0.2, 0.2, 0.6]);
+    const { point } = pin(spot);
+    expect(point!.x).toBeCloseTo(pictures[0]!.x + pictures[0]!.w / 2, 0);
+    expect(point!.y).toBeCloseTo(pictures[0]!.y + pictures[0]!.h / 2, 0);
+  });
+
+  it('v2: of pictures in a row, the one it was on', async () => {
+    const { pin, pictures } = await marksNow((tex) =>
+      tex.replace('Most kettles hurry', 'Kettles do hurry'),
+    );
+    expect(partOf(pin(onCup).rects[0]!, pictures[3]!)).toEqual([0.25, 0.25, 0.5, 0.5]);
+  });
+
+  it('v3: a picture added before it on the page: still the one it was on', async () => {
+    const { pin, pictures } = await marksNow((tex) =>
+      tex.replace(
+        '\\section{Details}',
+        '\\section{Details}\n\n\\includegraphics[height=0.4in]{ref/cup-1}\n',
+      ),
+    );
+    const large = pictures.find((picture) => Math.abs(picture.w - grid.w) < 1)!;
+    expect(pictures.indexOf(large)).toBe(1);
+    expect(partOf(pin(box).rects[0]!, large)).toEqual([0.25, 0.2, 0.2, 0.6]);
+  });
+
+  it('v4: the PDF it was made on is gone: the place it was given, else the whole picture', async () => {
+    const same = await marksNow(
+      (tex) => tex.replace('Most kettles hurry', 'Some kettles hurry'),
+      true,
+    );
+    expect(partOf(same.pin(box).rects[0]!, same.pictures[0]!)).toEqual([0.25, 0.2, 0.2, 0.6]);
+    const later = await marksNow(
+      (tex) => tex.replace('\\section{Details}', '\\clearpage\n\\section{Details}'),
+      true,
+    );
+    expect(later.pictures).toContainEqual(later.pin(box).rects[0]);
   });
 });

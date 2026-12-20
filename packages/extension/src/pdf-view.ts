@@ -422,6 +422,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   /** The custom-editor PDF View that last set `palimtex.pdfReaderMode` (the one in front). */
   private contextPanel: ManagedPdfPanel | undefined;
   private readonly overlayCache = new Map<string, ResolvedPdfTarget | null>();
+  /** The pictures on the pages comments on pictures are on, by PDF and page (KF D105). */
+  private readonly picturesOnPages = new Map<string, Promise<PdfRect[]>>();
   /** Builds whose SyncTeX did not answer, and when (their pins skip SyncTeX for a while). */
   private readonly stalledSynctex = new Map<string, number>();
   /** A comment saved twice (Save clicked again while the host was busy) is recorded once. */
@@ -575,9 +577,12 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
 
   /** A source file's text for a pin, read without blocking (none when it does not download). */
   private async sourceText(projectRoot: string, relPath: string): Promise<string | undefined> {
-    const file = path.resolve(projectRoot, relPath);
+    return (await this.bytesOf(projectRoot, path.resolve(projectRoot, relPath)))?.toString('utf8');
+  }
+
+  private async bytesOf(projectRoot: string, file: string): Promise<Buffer | undefined> {
     try {
-      return await projectFiles(projectRoot).run((read) => read(file).data.toString('utf8'));
+      return await projectFiles(projectRoot).run((read) => read(file).data);
     } catch {
       return undefined;
     }
@@ -622,6 +627,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       comments: picked.comments.shown,
       cache: this.overlayCache,
       sourceText: (relPath) => this.sourceText(entry.projectRoot, relPath),
+      pdfBytes: (file) => this.bytesOf(entry.projectRoot, file),
+      pictures: this.picturesOnPages,
       ...(proposed ? { proposed } : {}),
       synctexTimeoutMs: PIN_SYNCTEX_TIMEOUT_MS,
       stalledBuilds: new Set(this.stalledSynctex.keys()),

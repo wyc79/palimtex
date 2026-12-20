@@ -11,8 +11,10 @@ import {
   initProject,
   picturesOnPdfPage,
   picturesUnderComment,
+  proposeRevisions,
   readCurrentState,
   renderPdf,
+  stageAsset,
   type Comment,
   type PdfRect,
 } from '@palimtex/core';
@@ -211,4 +213,41 @@ describe('KF-D70 "I’m not sure which figure or cells you mean"', () => {
     };
     expect(run('comments', 'thread', comment.commentId)).toMatchObject({ picture });
   });
+});
+
+describe('KF-D103 "in the proposed version, I should be able to see the changed image, right?"', () => {
+  it('v8: a suggested picture shows in the Proposed PDF while it waits; the Original keeps the old one', async () => {
+    const paper = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-pictures-')));
+    try {
+      fs.cpSync(FIXTURE, paper, { recursive: true });
+      initProject(paper, { rootTex: 'main.tex' });
+      // The fixture's grid is three times as wide as high; the tall kettle takes its place.
+      const drawn = path.join(paper, 'figures', 'kettle-body.png');
+      const author = { kind: 'agent', name: 'PalimTeX agent' } as const;
+      proposeRevisions(paper, author, {
+        batchName: 'Draw the grid again',
+        origin: 'agent_structured',
+        revisions: [
+          {
+            commentIds: [],
+            explanation: 'Made by build.sh.',
+            assetOps: [stageAsset(paper, drawn, 'figures/stage-grid.png', 'replace_asset')],
+          },
+        ],
+      });
+      const shape = async (mode: 'canonical' | 'redline') => {
+        const { pdfPath } = renderPdf(paper, { mode });
+        const bytes = fs.readFileSync(pdfPath!);
+        const shapes: number[] = [];
+        for (const page of [2, 3])
+          for (const { w, h } of await picturesOnPdfPage(bytes, page).catch(() => []))
+            if (w > 150) shapes.push(Number((w / h).toFixed(1)));
+        return shapes;
+      };
+      expect(await shape('canonical')).toEqual([3]);
+      expect(await shape('redline')).toEqual([0.5]);
+    } finally {
+      fs.rmSync(paper, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

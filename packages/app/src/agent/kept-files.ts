@@ -15,23 +15,50 @@ const { COPYFILE_FICLONE } = fs.constants;
 
 const isFigure = (file: string) => isPicture(file) || /\.(pdf|eps)$/i.test(file);
 
+const nameOf = (file: string): string =>
+  path.posix.basename(file, path.posix.extname(file)).toLowerCase();
+
+const shownPictures = (paper: PaperDto): Set<string> =>
+  new Set(paper.documents.flatMap(({ figures }) => figures.flatMap(({ image }) => image ?? [])));
+
 /**
  * Of the project's files, the paper's: its LaTeX, bibliographies and notes wherever they are, the
- * pictures it shows, and those beside them. The documents' own PDFs are made anew and not kept.
+ * pictures it shows, and those beside them. Not its documents' own PDFs, which are made anew; nor
+ * another format of a picture it shows, which the next step may make that picture from (KF D103).
  */
 export function paperFiles(paper: PaperDto, files: readonly string[]): string[] {
-  const shown = new Set(
-    paper.documents.flatMap(({ figures }) => figures.flatMap(({ image }) => image ?? [])),
-  );
+  const shown = shownPictures(paper);
   const folders = new Set([...shown].map((file) => path.posix.dirname(file)));
   folders.delete('.');
+  const names = new Set([...shown].map(nameOf));
   const own = new Set(paper.documents.map((document) => document.path.replace(/\.tex$/i, '.pdf')));
   return files.filter(
     (file) =>
       fileKind(file) === 'paper' ||
       shown.has(file) ||
-      (isFigure(file) && folders.has(path.posix.dirname(file)) && !own.has(file)),
+      (isFigure(file) &&
+        folders.has(path.posix.dirname(file)) &&
+        !own.has(file) &&
+        !names.has(nameOf(file))),
   );
+}
+
+/** The paper's pictures that still are the old ones though a file of the same name was written. */
+export function oldPictures(
+  paper: PaperDto,
+  written: readonly string[],
+  isWritten: (file: string) => boolean,
+): string[] {
+  const names = new Set(written.map(nameOf));
+  return [...shownPictures(paper)].filter((file) => names.has(nameOf(file)) && !isWritten(file));
+}
+
+/** Which files were written since: those changed, deleted or put in another's place. */
+export function writtenSince(root: string, files: readonly string[]): (file: string) => boolean {
+  const changedAt = (file: string) =>
+    fs.lstatSync(fromProjectRel(root, file), { throwIfNoEntry: false })?.ctimeMs;
+  const before = new Map(files.map((file) => [file, changedAt(file)]));
+  return (file) => changedAt(file) !== before.get(file);
 }
 
 /** A file of the paper that was not as before. */

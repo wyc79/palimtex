@@ -9,6 +9,36 @@ export interface SendPanelState {
   /** Items the person left out (`C003`, or `C003:R002` for a reply). */
   unticked: Set<string>;
   note: string;
+  /** The chat it goes to, where the person can choose (the desktop app, KF D101). */
+  chat?: 'current' | 'new';
+}
+
+const CHATS = [
+  ['current', 'Current session', 'The agent goes on with what it knows from this session'],
+  ['new', 'New session', 'The agent starts afresh, with what you send and the paper'],
+] as const;
+
+/** Where Send sends it: one line, the usual one chosen. */
+function chatChoice(panel: SendPanelState): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'ptx-sb-send-chat';
+  row.setAttribute('role', 'radiogroup');
+  row.setAttribute('aria-label', 'Which session to send to');
+  for (const [value, name, title] of CHATS) {
+    const label = document.createElement('label');
+    label.title = title;
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = 'ptx-sb-send-chat';
+    input.value = value;
+    input.checked = panel.chat === value;
+    input.addEventListener('change', () => {
+      panel.chat = value;
+    });
+    label.append(input, name);
+    row.appendChild(label);
+  }
+  return row;
 }
 
 export const sendItemKey = (item: { commentId: string; replyId?: string }): string =>
@@ -44,7 +74,7 @@ export interface SendPanelHandlers {
 /**
  * Send to Agent's list (KF D31): a dropdown (the whole project, or one document, the one in
  * front first), each new comment and each reply under the comment it answers, all ticked, a
- * note box and Send. The note box is an inline editor box, so typing in it survives a redraw.
+ * note box, which chat when there is a choice, and Send. The note box is an inline editor box, so typing in it survives a redraw.
  */
 export function renderSendPanel(
   snapshot: SidebarSnapshot,
@@ -152,6 +182,8 @@ export function renderSendPanel(
   });
   noteBox.appendChild(note);
   box.appendChild(noteBox);
+
+  if (panel.chat) box.appendChild(chatChoice(panel));
 
   const chosen = chosenSendItems(snapshot, panel);
   const actions = document.createElement('div');

@@ -160,7 +160,7 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 
 **The agent runs commands and uses skills (KF D81, D82, 2026-12-19).** The owner: yes to "some minimal capability of changing … and generating", and to skills, also installed from a link.
 
-- **One command, one yes.** The person reads the exact command, its folder, the reason and the change to the script it needs; one press accepts that change and runs it. No "always allow" yet: a command can do anything the person can, and the agent reads files other people wrote.
+- **One command, one yes.** The person reads the exact command, its folder, the reason and the change to the script it needs; one press accepts that change and runs it. A command can do anything the person can, and the agent reads files other people wrote, so nothing ran without a yes at first; a yes can now be given ahead (D104).
 - **Review stays the one way into the paper.** The paper's own files are copied before a run and put back after it; what changed becomes a suggestion, so a figure is judged beside the present one. Copying was chosen over running in a copy of the project: scripts read data that is large, or lies outside the paper's folder.
 - **Its process group is the command's:** Stop, or the window closing, ends everything it started. The host does this as it exits, after a signal. **For Windows (phase C):** there is no such signal, so the main process must ask the host with a message and wait; `endCommand` uses `taskkill /T` there, not tried yet.
 - **Skills are the agents' shared format** (`SKILL.md`), not one of ours. Other agents' folders are only read, and nothing in them is on until the person turns it on, as every skill's description goes to the model. What the person installs is on at once and lives in the app's data.
@@ -182,5 +182,13 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 - **Everything that opens closes the same way (D95, D97):** one triangle on parts, cards, the summary and Resolved. A card also closes on a click beside it or on another card, never on a click on itself, which is for reading, choosing words and editing. The parts' headings stay on top of the list, so each is one click away from anywhere in it.
 - **One's own words are edited where they stand (D96):** a double click on any message one wrote, sent or not. An edit changes the words and sends nothing again (D49).
 - **A comment is in one place at a time (D98):** open in Review, it has no note over the paper. A note is for a mark pointed at, or for when Review is hidden, and then has the whole conversation, newest first with a triangle.
+
+**Reaching the picture, and fewer questions (KF D100 to D105, 2026-12-20).** The owner accepted a change to a figure's script, ran it, and still saw the old picture.
+
+- **A run is judged by what the paper shows (D103).** Many figures are made in two steps, and the agent stopped after the first. After a run it now reads which files were written and which picture of the paper is still the old one, and goes on to the step that makes it. Only the picture the paper shows is put back and suggested; a drawing in another format beside it stays as the script left it, as the next step works from it.
+- **Permission ahead, in two sizes (D104):** one script with any arguments, or everything in this paper. No third size in between: lists of patterns are for people who write them. It is the person's, so it is kept on their computer and never in the paper's folder, where a co-author or a downloaded paper could set it. What it allows is always in sight above the message box. Review stays the way into the paper under either.
+- **Which session a send goes to (D101)** is asked in the list itself, with what Settings say chosen; the setting stays for those who always want the same.
+- **The PDF keeps the pages near the view (D100)** rather than all of them. One view each way was chosen from measured drawing times: a page drawn before takes 13 to 20 ms.
+- **A place on a picture belongs to the picture (D105),** not to the line that includes it.
 
 **Next:** a round with a real model (the owner signs in), Claude Code and Codex in the same chat; A7's DMG, CI and release workflows, A8 (`test:app` scenarios).

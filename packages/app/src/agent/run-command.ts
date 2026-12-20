@@ -17,6 +17,8 @@ import {
   plural,
   proposeRevisions,
   readCurrentState,
+  reviewSettings,
+  sha256,
   stageAsset,
   supersedeRevisions,
   toPosix,
@@ -25,11 +27,20 @@ import {
   type Revision,
 } from '@palimtex/core';
 import { currentPlatform } from '../platform/index.js';
+import { RUN_EVERYTHING, type AgentAlways } from '../shared/agent.js';
 import { fileKind } from '../shared/project-files.js';
 import type { PaperDto } from '../shared/protocol.js';
+import { similarRun } from './allowed-runs.js';
 import { CommandOutput } from './command-output.js';
 import { CLOSING, type Agreed, type ToolResult } from './engine.js';
-import { isSamePicture, KeptFiles, paperFiles, type ChangedFile } from './kept-files.js';
+import {
+  isSamePicture,
+  KeptFiles,
+  oldPictures,
+  paperFiles,
+  writtenSince,
+  type ChangedFile,
+} from './kept-files.js';
 import {
   AGENT_NAME,
   baseName,
@@ -47,7 +58,7 @@ const MAX_COMMAND_CHARS = 4000;
 const SHOWN_CHARS = 8000;
 const TOLD_CHARS = 16_000;
 const SHOW_EVERY_MS = 150;
-const MAX_NEW_FILES_NAMED = 30;
+const MAX_FILES_NAMED = 30;
 /** Something it left running may hold its output open after it ended. */
 const WAIT_FOR_OUTPUT_MS = 1000;
 
@@ -111,12 +122,14 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
       const why = requiredText(args, 'why').trim();
       const commentIds = idsOf(args.comment_ids);
       const changes = scriptChanges(root, idsOf(args.with_suggestions));
+      const similar = similarRun(root, command, folder);
       const agreed = await person?.ask(
         {
           what: 'run',
           subject: command,
           where: folder,
           why,
+          ...(similar.script ? { similar: similar.name } : {}),
           parts: changes.map(({ id, files, diff }) => ({
             title: files.map(baseName).join(', '),
             detail: id,
@@ -125,6 +138,7 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
           })),
         },
         signal,
+        { run: similar, by: standingYes(root, changes) },
       );
       if (!agreed) {
         return {
@@ -153,7 +167,9 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
       return { text: 'The person stopped it before it ran.', done: 'Stopped' };
     }
     const filesBefore = await options.projectFiles();
-    const kept = new KeptFiles(root, paperFiles(await options.readPaper(), filesBefore));
+    const paper = await options.readPaper();
+    const ofPaper = paperFiles(paper, filesBefore);
+    const kept = new KeptFiles(root, ofPaper);
     const saved = new Set<string>();
     const stopListening = options.onSaved((absFile) =>
       saved.add(toPosix(path.relative(root, absFile))),
@@ -161,8 +177,9 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
     let changed: ChangedFile[] | undefined;
     const putBack = () => (changed ??= kept.putBack(saved));
     try {
-      acceptChanges(changes, command);
+      acceptChanges(changes, command, agreed.allowed);
       const acceptedBefore = acceptedFiles(root);
+      const isWritten = writtenSince(root, filesBefore);
       const ended = await runInShell(command, folder, agreed, putBack);
       // Suggestions the person accepted in Review meanwhile are their own doing too.
       for (const [file, count] of acceptedFiles(root))
@@ -173,7 +190,14 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
       const suggested = worked ? suggestMade(changed ?? [], run) : [];
       const gone = (changed ?? []).filter(({ now }) => !now).map(({ file }) => file);
       const before = new Set(filesBefore);
-      const added = (await options.projectFiles()).filter((file) => !before.has(file));
+      const filesNow = await options.projectFiles();
+      const added = filesNow.filter((file) => !before.has(file));
+      const apart = new Set([...ofPaper, ...saved]);
+      const wrote = filesNow.filter(
+        (file) => before.has(file) && !apart.has(file) && isWritten(file),
+      );
+      // A script may draw only what another step turns into the picture the paper shows (KF D103).
+      const old = worked ? oldPictures(paper, [...wrote, ...added], isWritten) : [];
       const time =
         ended.seconds < 1 ? 'under a second' : plural(Math.round(ended.seconds), 'second');
 
@@ -193,7 +217,13 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
               `What it did to ${changed.map(({ file }) => baseName(file)).join(', ')} was taken back.`,
             ]
           : []),
+        ...(wrote.length > 0 ? [`It wrote ${named(wrote.map(baseName), 5)}.`] : []),
         ...(added.length > 0 ? [`New: ${named(added.map(baseName), 5)}.`] : []),
+        ...(old.length > 0
+          ? [
+              `The paper’s ${named(old.map(baseName), 5)} ${old.length === 1 ? 'is still the old one' : 'are still the old ones'}.`,
+            ]
+          : []),
       ].join(' ');
       agreed.end(stopped.aborted ? 'stopped' : worked ? 'done' : 'failed', forPerson);
 
@@ -223,10 +253,18 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
           : []),
         ...(gone.length > 0 ? [`It deleted ${gone.join(', ')}; put back.`] : []),
         ...(worked && suggested.length === 0 ? ['Nothing in the paper’s own files changed.'] : []),
-        ...(added.length > 0 ? [`New files: ${named(added, MAX_NEW_FILES_NAMED)}.`] : []),
+        ...(wrote.length > 0
+          ? [`It wrote these files of the project: ${named(wrote, MAX_FILES_NAMED)}.`]
+          : []),
+        ...(added.length > 0 ? [`New files: ${named(added, MAX_FILES_NAMED)}.`] : []),
+        ...(old.length > 0
+          ? [
+              `${named(old, MAX_FILES_NAMED)}, which the paper shows, ${old.length === 1 ? 'was' : 'were'} NOT made anew: the person still sees the old picture. Another step makes it from what this run wrote: look for a build script, Makefile or README beside these files (search_paper for their names and endings), and ask for that run now, before you finish.`,
+            ]
+          : []),
         ended.output.startAndEnd(TOLD_CHARS)
-          ? `What it wrote:\n${ended.output.startAndEnd(TOLD_CHARS)}`
-          : 'It wrote nothing.',
+          ? `What it printed:\n${ended.output.startAndEnd(TOLD_CHARS)}`
+          : 'It printed nothing.',
       ].join('\n');
       return { text: hidePaths(forModel), done: 'Ran it', failed: !worked };
     } catch (error) {
@@ -240,7 +278,11 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
   }
 
   /** Accept what the person just saw, if it still is what they saw. */
-  function acceptChanges(changes: readonly ScriptChange[], command: string): void {
+  function acceptChanges(
+    changes: readonly ScriptChange[],
+    command: string,
+    allowed: AgentAlways | undefined,
+  ): void {
     const state = readCurrentState(root);
     const waiting = changes.filter(({ id, diff }) => {
       const revision = state.revisions.get(id);
@@ -255,7 +297,14 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
     if (waiting.length === 0) return;
     acceptRevisions(
       root,
-      { kind: 'human', name: options.personName() },
+      allowed
+        ? {
+            kind: 'agent',
+            name: AGENT_NAME,
+            onBehalfOf: options.personName(),
+            instruction: RUN_EVERYTHING,
+          }
+        : { kind: 'human', name: options.personName() },
       waiting.map(({ id }) => id),
       { reason: `Accepted to run ${short(command, 200)}` },
     );
@@ -327,10 +376,14 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
     changed: readonly ChangedFile[],
     { command, why, commentIds }: { command: string; why: string; commentIds: string[] },
   ): { file: string; id: string; insteadOf: string[] }[] {
-    const made = changed.filter(
-      ({ before, now }) => now !== undefined && !isSamePicture(before, now),
-    );
-    if (made.length === 0) return [];
+    const waiting: { file: string; id: string; insteadOf: string[] }[] = [];
+    const made = changed.filter(({ file, before, now }) => {
+      if (now === undefined || isSamePicture(before, now)) return false;
+      const id = waitingAlready(file, now, commentIds);
+      if (id) waiting.push({ file, id, insteadOf: [] });
+      return !id;
+    });
+    if (made.length === 0) return waiting;
     const author = { kind: 'agent', name: AGENT_NAME } as const;
     const proposal: ProposeRevisionsInput = {
       batchName: short(why, 80),
@@ -363,11 +416,32 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
             proposal,
           )
         : proposeRevisions(root, author, proposal);
-    return made.map(({ file }, index) => ({
+    const suggested = made.map(({ file }, index) => ({
       file,
       id: revisions[index]!.revisionId,
       insteadOf: earlier.filter((own) => own.files.includes(file)).map(({ id }) => id),
     }));
+    return [...suggested, ...waiting];
+  }
+
+  /** The agent's own suggestion of this very picture, for the same comments: it stays (KF D103). */
+  function waitingAlready(
+    file: string,
+    now: string,
+    commentIds: readonly string[],
+  ): string | undefined {
+    const state = readCurrentState(root);
+    const digest = sha256(fs.readFileSync(now));
+    return [...state.revisions.values()].find(
+      (revision) =>
+        revision.status === 'pending' &&
+        state.batches.get(revision.batchId)?.provenance.author === AGENT_NAME &&
+        commentIds.every((id) => revision.commentIds.includes(id)) &&
+        revision.sourceOps.length === 0 &&
+        revision.assetOps.length === 1 &&
+        toPosix(revision.assetOps[0]!.targetRelPath) === file &&
+        revision.assetOps[0]!.sha256 === digest,
+    )?.revisionId;
   }
 
   /** The agent's own suggestions still waiting for the same pictures or words. */
@@ -392,6 +466,15 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
       )
       .map((revision) => ({ id: revision.revisionId, files: filesOf(revision) }));
   }
+}
+
+/**
+ * Which permissions given before are enough for a run. A change to a script is looked at, unless
+ * the person allowed everything and the paper lets an agent accept on their behalf.
+ */
+function standingYes(root: string, changes: readonly ScriptChange[]): AgentAlways[] {
+  if (changes.length === 0) return ['similar', 'everything'];
+  return reviewSettings(root).delegatedDecisions === 'off' ? [] : ['everything'];
 }
 
 /** A suggestion that is to be accepted with a command, as the person is shown it. */
@@ -422,6 +505,11 @@ function scriptChanges(root: string, ids: readonly string[]): ScriptChange[] {
         (file) =>
           fileKind(file) === 'paper' || revision.assetOps.some((op) => op.targetRelPath === file),
       );
+      if (ofPaper.length > 0 && revisions.size > 1) {
+        throw new ToolProblem(
+          `${id} changes ${ofPaper.join(', ')}, which the person decides on in Review, and ${[...revisions.keys()].join(', ')} can only be accepted together. Suggest the same edits again with suggest_edits and replaces: ${JSON.stringify([...revisions.keys()])}, the one to the script without a group, then ask for this run with the script’s new suggestion.`,
+        );
+      }
       if (ofPaper.length > 0) {
         throw new ToolProblem(
           `${id} changes ${ofPaper.join(', ')}, which the person decides on in Review. Only suggestions to scripts and data can be accepted with a command.`,

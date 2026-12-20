@@ -19,6 +19,8 @@ import type { MenuItemDto, QuickItemDto } from '../shared/protocol.js';
 import { AccountsPage } from './agent-accounts.js';
 import { AskCard } from './agent-ask.js';
 import {
+  allowedLabel,
+  askAgainChoices,
   askingSince,
   atWork,
   chatBlocks,
@@ -94,6 +96,7 @@ export class AgentView implements SidePage {
   private readonly composer: HTMLFormElement;
   private readonly input: HTMLTextAreaElement;
   private readonly models: HTMLButtonElement;
+  private readonly allowed: HTMLButtonElement;
   private readonly stop: HTMLButtonElement;
   private readonly send: HTMLButtonElement;
   private readonly signIn: HTMLButtonElement;
@@ -126,6 +129,12 @@ export class AgentView implements SidePage {
       title: 'Choose the agent’s model, and the one its sub-agents use',
       onclick: () => void this.modelsMenu(),
     });
+    this.allowed = h('button', {
+      class: 'button quiet small agent-models agent-allowed',
+      type: 'button',
+      title: 'What the agent runs without asking in this paper; press to have it ask again',
+      onclick: () => void this.allowedMenu(),
+    });
     this.stop = h(
       'button',
       { class: 'button small', type: 'button', onclick: () => this.run('stop') },
@@ -142,14 +151,21 @@ export class AgentView implements SidePage {
         },
       },
       this.input,
-      h('div', { class: 'agent-composer-row' }, this.models, this.stop, this.send),
+      h(
+        'div',
+        { class: 'agent-composer-row' },
+        this.models,
+        h('span', { class: 'agent-head-space' }),
+        this.stop,
+        this.send,
+      ),
     );
     this.signIn = h(
       'button',
       { class: 'button primary', type: 'button', onclick: () => this.open('accounts') },
       'Sign in to go on',
     );
-    this.foot.append(this.waitingList, this.composer, this.signIn);
+    this.foot.append(this.waitingList, this.allowed, this.composer, this.signIn);
     this.scroll.append(this.thread);
     this.scroll.addEventListener('scroll', () => {
       const { scrollHeight, scrollTop, clientHeight } = this.scroll;
@@ -306,6 +322,15 @@ export class AgentView implements SidePage {
     if (chosen === 'model') this.chooseModel();
     else if (chosen === 'helper') this.chooseHelper();
     else if (chosen === 'accounts') this.open('accounts');
+  }
+
+  /** What runs without asking, taken back here. */
+  private async allowedMenu(): Promise<void> {
+    if (!this.state) return;
+    const choices = askAgainChoices(this.state.allowedRuns);
+    const items = choices.map(({ label }, index) => ({ id: String(index), label }));
+    const chosen = await this.menu(this.allowed, items);
+    if (chosen !== undefined) this.run('askAgain', choices[Number(chosen)]?.id);
   }
 
   private menu(button: HTMLElement, items: MenuItemDto[]): Promise<string | undefined> {
@@ -541,7 +566,11 @@ export class AgentView implements SidePage {
         const { item } = block;
         const card =
           this.asks.get(item.id) ??
-          new AskCard((yes) => this.run('answer', item.id, yes), this.showItem);
+          new AskCard(
+            (yes, always) => this.run('answer', item.id, yes, always),
+            this.showItem,
+            (button, items) => this.menu(button, items),
+          );
         card.show(item);
         asks.set(item.id, card);
         return card.element;
@@ -624,9 +653,8 @@ export class AgentView implements SidePage {
       case 'person':
         return h(
           'div',
-          { class: 'agent-person' },
+          { class: 'agent-person', ...(item.request ? { title: item.request.id } : {}) },
           item.text,
-          item.request ? h('span', { class: 'agent-request' }, item.request.id) : null,
         );
       case 'agent':
         return h('div', { class: 'agent-says' }, renderMarkdown(item.text, this.showItem));
@@ -710,6 +738,9 @@ export class AgentView implements SidePage {
     this.composer.classList.toggle('hidden', signedOut);
     this.signIn.classList.toggle('hidden', !signedOut);
     this.models.replaceChildren(h('span', {}, modelsLabel(state)), icon('chevronDown'));
+    const allowed = allowedLabel(state.allowedRuns);
+    this.allowed.classList.toggle('hidden', !allowed || signedOut);
+    this.allowed.replaceChildren(h('span', {}, allowed ?? ''), icon('chevronDown'));
     this.stop.classList.toggle('hidden', !state.running);
     this.waitingList.classList.toggle('hidden', state.waiting.length === 0);
     this.waitingList.replaceChildren(

@@ -1,6 +1,14 @@
 import 'katex/dist/katex.min.css';
 import './styles.css';
-import { GlobalWorkerOptions, type PDFDocumentProxy, TextLayer, getDocument } from 'pdfjs-dist';
+import {
+  GlobalWorkerOptions,
+  type PDFDocumentProxy,
+  type PDFPageProxy,
+  type RenderTask,
+  RenderingCancelledException,
+  TextLayer,
+  getDocument,
+} from 'pdfjs-dist';
 import type { AnchorStatus, PdfRect } from '@palimtex/core';
 import { todoTypeLabel, type PdfTextItem } from '@palimtex/core/browser';
 import {
@@ -66,6 +74,7 @@ import {
   viewportPxPointToPdfPt,
   viewportPxRectToPdfPt,
 } from './selection.js';
+import { laidOutPages, pagesInView, pageWindow } from './page-window.js';
 import { type PageBox, captureScrollAnchor, scrollTopForAnchor } from './scroll-anchor.js';
 import { createHostTransport } from './transport.js';
 import {
@@ -93,6 +102,13 @@ interface RenderedPageState {
   wrapEl: HTMLElement;
   overlayEl: HTMLElement;
   textItems: PdfTextItem[];
+  page: PDFPageProxy;
+  /** Its picture, while it is near the view (KF D100). */
+  canvas?: HTMLCanvasElement;
+  /** The picture being made. */
+  drawing?: RenderTask;
+  /** PDF.js could not draw it: not tried again and again. */
+  failed?: boolean;
 }
 
 interface PendingSelectionState {
@@ -2107,10 +2123,10 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     transport.postMessage({ type: 'pdf.revealCard', id: pin.id, kind: pin.kind, edit: true });
   }
 
-  /** Rendered pages' positions inside the viewport. */
+  /** Rendered pages' positions inside the viewport, which their offsets are measured from. */
   function pageGeometry(): PageBox[] {
     return [...viewport.querySelectorAll<HTMLElement>('.ptx-pdf-page-wrap')].map((el) => ({
-      top: el.offsetTop - viewport.offsetTop,
+      top: el.offsetTop,
       height: el.offsetHeight,
     }));
   }
@@ -2119,9 +2135,99 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   let rendering = false;
   let pendingScrollTo: { page: number; id?: string; rects?: PdfRect[] } | null = null;
 
+  const isDrawn = (page: number) => {
+    const pState = renderedPages.get(page);
+    return Boolean(pState?.canvas || pState?.failed);
+  };
+
+  /** Make one page's picture and put it on the page, whole; not when it is stopped meanwhile. */
+  async function drawPage(pState: RenderedPageState): Promise<void> {
+    const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2));
+    const vp = pState.page.getViewport({ scale: pState.scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.floor(vp.width * dpr);
+    canvas.height = Math.floor(vp.height * dpr);
+    canvas.style.width = `${Math.floor(vp.width)}px`;
+    canvas.style.height = `${Math.floor(vp.height)}px`;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      pState.failed = true;
+      return;
+    }
+    pState.drawing = pState.page.render({
+      canvasContext: ctx,
+      viewport: vp,
+      transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+    });
+    try {
+      await pState.drawing.promise;
+      pState.canvas = canvas;
+      pState.wrapEl.prepend(canvas);
+    } catch (error) {
+      canvas.width = 0;
+      if (!(error instanceof RenderingCancelledException)) pState.failed = true;
+    } finally {
+      pState.drawing = undefined;
+    }
+  }
+
+  /** Give a page's picture up, its memory now and not when the browser gets to it. */
+  function dropPage(pState: RenderedPageState): void {
+    pState.drawing?.cancel();
+    if (!pState.canvas) return;
+    pState.canvas.remove();
+    pState.canvas.width = 0;
+    pState.canvas = undefined;
+  }
+
+  let drawingPages = false;
+
   /**
-   * Render every page off-screen and swap them in at the end, so the old pages stay visible
-   * meanwhile and the reader keeps their place (P4). A newer render abandons this one.
+   * Draw the pages near the view, one after another and the nearest first, and give up those far
+   * from it (KF D100). Runs once: what is near is asked again after each page.
+   */
+  async function drawNearPages(): Promise<void> {
+    // Out of sight (another tab in front) everything stays as it is.
+    if (drawingPages || viewport.clientHeight === 0) return;
+    drawingPages = true;
+    try {
+      for (;;) {
+        const { draw, drop } = nearView();
+        for (const page of drop) dropPage(renderedPages.get(page)!);
+        const next = draw[0] !== undefined && renderedPages.get(draw[0]);
+        if (!next) return;
+        await drawPage(next);
+      }
+    } finally {
+      drawingPages = false;
+    }
+  }
+
+  const nearView = () =>
+    pageWindow(pageGeometry(), { top: viewport.scrollTop, height: viewport.clientHeight }, (page) =>
+      isDrawn(page),
+    );
+
+  let nearTimer: number | undefined;
+  /** The view moved or changed its size. */
+  function viewMoved(): void {
+    nearTimer ??= requestAnimationFrame(() => {
+      nearTimer = undefined;
+      if (viewport.clientHeight === 0) return;
+      // Scrolled past the page being drawn: the one now in view goes first.
+      const wanted = new Set(nearView().draw);
+      for (const [page, pState] of renderedPages)
+        if (pState.drawing && !wanted.has(page)) pState.drawing.cancel();
+      void drawNearPages();
+    });
+  }
+  viewport.addEventListener('scroll', viewMoved);
+  new ResizeObserver(viewMoved).observe(viewport);
+
+  /**
+   * Lay every page out off-screen, with its words, draw those that will be in view, and swap them
+   * all in at the end, so the old pages stay visible meanwhile and the reader keeps their place
+   * (P4). The pages around follow (KF D100). A newer render abandons this one.
    */
   async function renderPdfPages(
     preserveScroll = false,
@@ -2137,8 +2243,6 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     rendering = true;
     const wraps: HTMLElement[] = [];
     const nextPages = new Map<number, RenderedPageState>();
-
-    const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2));
 
     if (followsWidth && viewport.clientWidth > 0) {
       const first = await doc.getPage(1);
@@ -2159,12 +2263,6 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       wrap.style.height = `${Math.floor(vp.height)}px`;
       wrap.style.setProperty('--scale-factor', String(currentScale));
 
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.floor(vp.width * dpr);
-      canvas.height = Math.floor(vp.height * dpr);
-      canvas.style.width = `${Math.floor(vp.width)}px`;
-      canvas.style.height = `${Math.floor(vp.height)}px`;
-
       const textLayerDiv = document.createElement('div');
       textLayerDiv.className = 'textLayer';
       textLayerDiv.style.width = `${Math.floor(vp.width)}px`;
@@ -2173,18 +2271,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       const overlayLayer = document.createElement('div');
       overlayLayer.className = 'ptx-pdf-overlay-layer';
 
-      wrap.append(canvas, textLayerDiv, overlayLayer);
+      wrap.append(textLayerDiv, overlayLayer);
       wraps.push(wrap);
-
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        await page.render({
-          canvasContext: ctx,
-          viewport: vp,
-          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
-        }).promise;
-      }
-      if (superseded()) return;
 
       const textContent = await page.getTextContent();
       if (superseded()) return;
@@ -2228,6 +2316,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         wrapEl: wrap,
         overlayEl: overlayLayer,
         textItems,
+        page,
       };
       nextPages.set(pageNo, pageState);
 
@@ -2483,8 +2572,23 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       });
     }
 
+    // Drawn before they are swapped in: what will be in view.
+    const { paddingTop, rowGap } = getComputedStyle(viewport);
+    const boxes = laidOutPages(
+      wraps.map((wrap) => parseFloat(wrap.style.height)),
+      { top: parseFloat(paddingTop) || 0, gap: parseFloat(rowGap) || 0 },
+    );
+    const top = scrollTarget?.top ?? (anchor ? scrollTopForAnchor(boxes, anchor) : 0);
+    // A view still out of sight is taken to be as high as a page.
+    const height = viewport.clientHeight || (boxes[0]?.height ?? 0);
+    for (const pageNo of pagesInView(boxes, { top, height })) {
+      await drawPage(nextPages.get(pageNo)!);
+      if (superseded()) return;
+    }
+
     // Swap in the new pages and put the reader back where they were.
     viewport.replaceChildren(...wraps);
+    for (const old of renderedPages.values()) dropPage(old);
     renderedPages.clear();
     for (const [pageNo, pageState] of nextPages) renderedPages.set(pageNo, pageState);
     pageInfo.textContent = `${doc.numPages} page(s)`;
@@ -2501,6 +2605,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     const queued = pendingScrollTo;
     pendingScrollTo = null;
     if (queued) scrollToPagePin(queued.page, queued.id, queued.rects);
+    void drawNearPages();
   }
 
   /** Zoom keeping the content under `anchor` (the cursor, else the viewport centre) in place. */

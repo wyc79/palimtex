@@ -9,10 +9,13 @@ import * as path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   acceptRevisions,
+  buildDiffSourceOps,
   createComment,
+  proposeRevisions,
   readCurrentState,
   rejectRevision,
   requestAgent,
+  updateReviewSettings,
 } from '@palimtex/core';
 import {
   fauxAssistantMessage,
@@ -20,11 +23,13 @@ import {
   scriptedPi,
   type ScriptedPi,
 } from './support/scripted-pi.js';
+import { similarRun } from '../src/agent/allowed-runs.js';
 import { CommandOutput } from '../src/agent/command-output.js';
 import { isSamePicture } from '../src/agent/kept-files.js';
+import { BASE_INSTRUCTIONS } from '../src/agent/prompt.js';
 import { AGENT_NAME } from '../src/agent/tool-parts.js';
 import type { AgentService } from '../src/agent/service.js';
-import type { AgentItem, AgentSessionState } from '../src/shared/agent.js';
+import { RUN_EVERYTHING, type AgentItem, type AgentSessionState } from '../src/shared/agent.js';
 import { copyPaper, settled, testService, testTools } from './support/test-agent.js';
 
 type Ask = AgentItem & { kind: 'ask' };
@@ -478,6 +483,404 @@ describe('KF-D81: "drive the code directly": the agent runs a script the person 
     service.send('What is there?');
     await settled(service);
     expect(answered()).toContain('analysis/.venv');
+  });
+});
+
+describe('KF-D103: "in the proposed version, I should be able to see the changed image": a run that did not reach the picture', () => {
+  /** A figure made in two steps: a script draws its source, a build script makes the picture. */
+  function addTwoSteps(): void {
+    fs.mkdirSync(inPaper('figures/source'));
+    fs.writeFileSync(inPaper('figures/source/results.svg'), '<svg>one</svg>\n');
+    fs.writeFileSync(
+      inPaper('analysis/draw.sh'),
+      "printf '<svg>two</svg>\\n' > ../figures/source/results.svg\n",
+    );
+    fs.writeFileSync(
+      inPaper('figures/build.sh'),
+      '(cd ../analysis && sh draw.sh) && cp source/results.svg results.png\n',
+    );
+  }
+
+  it('says that the paper’s picture is still the old one, to the person and to the model', async () => {
+    addTwoSteps();
+    const asked = await runOnce('sh draw.sh', { folder: 'analysis' });
+    expect(asked.result).toBe(
+      'Done in under a second. It wrote results.svg. The paper’s results.png is still the old one.',
+    );
+    expect(answered()).toContain(
+      'It wrote these files of the project: figures/source/results.svg.',
+    );
+    expect(answered()).toContain(
+      'figures/results.png, which the paper shows, was NOT made anew: the person still sees the old picture.',
+    );
+    expect(answered()).toContain('It printed nothing.');
+    expect(answered()).not.toContain('It wrote nothing');
+    // What is not the paper's own stays as the script left it.
+    expect(read('figures/source/results.svg').toString()).toBe('<svg>two</svg>\n');
+  });
+
+  it('v1: the run that makes the picture too says nothing of the sort', async () => {
+    addTwoSteps();
+    const asked = await runOnce('sh build.sh', { folder: 'figures' });
+    expect(asked.result).toBe(
+      'Done in under a second. In Review: results.png, REV-001. It wrote results.svg.',
+    );
+    expect(answered()).not.toContain('NOT made anew');
+    expect(answered()).toContain(
+      'It wrote these files of the project: figures/source/results.svg.',
+    );
+  });
+
+  it('v1b: nor does one that drew the very same picture again', async () => {
+    addTwoSteps();
+    fs.writeFileSync(inPaper('figures/results.png'), '<svg>two</svg>\n');
+    const asked = await runOnce('sh build.sh', { folder: 'figures' });
+    expect(asked.result).toBe('Done in under a second. It wrote results.svg.');
+    expect(answered()).not.toContain('NOT made anew');
+    expect(answered()).toContain('Nothing in the paper’s own files changed.');
+  });
+
+  it('v2: a source made for the first time counts as well', async () => {
+    addTwoSteps();
+    fs.rmSync(inPaper('figures/source/results.svg'));
+    const asked = await runOnce('sh draw.sh', { folder: 'analysis' });
+    expect(asked.result).toBe(
+      'Done in under a second. New: results.svg. The paper’s results.png is still the old one.',
+    );
+    expect(answered()).toContain('figures/results.png, which the paper shows, was NOT made anew');
+  });
+
+  it('v3: other files it wrote are named without a word on pictures; none are not mentioned', async () => {
+    fs.writeFileSync(inPaper('analysis/summary.csv'), 'a,1\n');
+    const asked = await runOnce("printf 'a,2\\n' > summary.csv", { folder: 'analysis' });
+    expect(asked.result).toBe('Done in under a second. It wrote summary.csv.');
+    expect(answered()).toContain('It wrote these files of the project: analysis/summary.csv.');
+    expect(answered()).not.toContain('NOT made anew');
+
+    const second = await runOnce('true');
+    expect(second.result).toBe('Done in under a second.');
+    // Only the first run's answer, still in the conversation, says so.
+    expect(answered().split('It wrote these files')).toHaveLength(2);
+  });
+
+  it('v4: the script changed together with the run is not counted as written by it', async () => {
+    addTwoSteps();
+    pi.say(
+      call('suggest_edits', {
+        summary: 'Style',
+        edits: [
+          {
+            file: 'analysis/style.txt',
+            original: 'results.png',
+            replacement: 'architecture.png',
+            reason: 'Larger labels.',
+          },
+        ],
+      }),
+      run('true', { with_suggestions: ['REV-001'] }),
+      fauxAssistantMessage('Done.'),
+    );
+    service.send('Redraw it, please.');
+    service.answer((await question('asking')).id, true);
+    await settled(service);
+    expect((await asks())[0]!.result).toBe('Done in under a second.');
+  });
+
+  it('v5: a script and the paper’s text suggested in one group can be decided on apart', async () => {
+    const figure = read('figures/results.png');
+    const together = (file: string, original: string, replacement: string) => ({
+      file,
+      original,
+      replacement,
+      reason: 'Larger labels.',
+      group: 'labels',
+    });
+    pi.say(
+      call('suggest_edits', {
+        summary: 'Larger labels',
+        edits: [
+          together('analysis/style.txt', 'results.png', 'architecture.png'),
+          together('sections/results.tex', 'Results', 'Findings'),
+        ],
+      }),
+      run('sh plot.sh', { folder: 'analysis', with_suggestions: ['REV-001'] }),
+      fauxAssistantMessage('Done.'),
+    );
+    service.send('Redraw it, please.');
+    const asked = await question('asking');
+    expect(asked.parts.map(({ detail }) => detail)).toEqual(['REV-001']);
+    service.answer(asked.id, true);
+    await settled(service);
+    expect(suggestion('REV-001')!.status).toBe('accepted');
+    expect(suggestion('REV-002')!.status).toBe('pending');
+    expect(suggestion('REV-003')!.assetOps).toHaveLength(1);
+    expect(read('figures/results.png').equals(figure)).toBe(true);
+  });
+
+  it('v6: for an older group that holds both, the model is told how to go on', async () => {
+    proposeRevisions(
+      paper,
+      { kind: 'agent', name: AGENT_NAME },
+      {
+        batchName: 'Larger labels',
+        origin: 'agent_structured',
+        revisions: [
+          ['analysis/style.txt', 'results.png', 'architecture.png'],
+          ['sections/results.tex', 'Results', 'Findings'],
+        ].map(([file, old, made]) => ({
+          groupId: 'labels',
+          commentIds: [],
+          explanation: 'Larger labels.',
+          sourceOps: buildDiffSourceOps(
+            read(file!).toString(),
+            read(file!).toString().replace(old!, made!),
+            file!,
+          ),
+        })),
+      },
+    );
+    pi.say(
+      run('sh plot.sh', { folder: 'analysis', with_suggestions: ['REV-001'] }),
+      fauxAssistantMessage('Then so.'),
+    );
+    service.send('Redraw it, please.');
+    await settled(service);
+    expect(await asks()).toEqual([]);
+    expect(answered()).toContain('which the person decides on in Review');
+    expect(answered()).toContain('replaces: [\\"REV-001\\",\\"REV-002\\"]');
+    expect(answered()).toContain('without a group');
+  });
+
+  it('v9: a drawing that lies beside the picture is not the paper’s: the next step works with the new one', async () => {
+    fs.writeFileSync(inPaper('figures/results.svg'), '<svg>one</svg>\n');
+    const draw = await runOnce("printf '<svg>two</svg>\\n' > results.svg", { folder: 'figures' });
+    expect(draw.result).toBe(
+      'Done in under a second. It wrote results.svg. The paper’s results.png is still the old one.',
+    );
+    expect(read('figures/results.svg').toString()).toBe('<svg>two</svg>\n');
+    expect([...readCurrentState(paper).revisions.values()]).toEqual([]);
+
+    const convert = await runOnce('cp results.svg results.png', { folder: 'figures' });
+    expect(convert.result).toBe('Done in under a second. In Review: results.png, REV-001.');
+    acceptRevisions(paper, ana, ['REV-001']);
+    expect(read('figures/results.png').toString()).toBe('<svg>two</svg>\n');
+  });
+
+  it('v10: the same picture made again leaves the suggestion that waits as it is', async () => {
+    const command = 'cp figures/architecture.png figures/results.png';
+    await runOnce(command);
+    const again = await runOnce(command);
+    expect(again.result).toBe('Done in under a second. In Review: results.png, REV-001.');
+    expect(answered()).toContain('figures/results.png (REV-001)');
+    expect(readCurrentState(paper).revisions.size).toBe(1);
+    expect(suggestion('REV-001')!.status).toBe('pending');
+
+    // For a comment it did not answer before, it is suggested anew; so is another picture.
+    const comment = createComment(paper, ana, {
+      body: 'Redraw it.',
+      anchor: { relPath: 'sections/results.tex', from: 0, to: 12 },
+    });
+    const answers = await runOnce(command, { comment_ids: [comment.commentId] });
+    expect(answers.result).toContain('results.png, REV-002.');
+    const other = await runOnce('echo other > figures/results.png');
+    expect(other.result).toContain('results.png, REV-003.');
+  });
+
+  it('v7: the instructions ask for the step that makes the picture the paper shows', () => {
+    expect(BASE_INSTRUCTIONS).toContain('the picture the paper shows');
+    expect(BASE_INSTRUCTIONS).toContain('build script');
+  });
+});
+
+describe('KF-D104: "allow all similar runs … Allow all executions": runs allowed ahead of time', () => {
+  /** One round with one run in it that is not asked about. */
+  async function runAllowed(command: string, more: object = {}): Promise<Ask> {
+    pi.say(run(command, more), fauxAssistantMessage('Done.'));
+    service.send('Once more, please.');
+    await settled(service);
+    return (await asks()).at(-1)!;
+  }
+  /** One round with one run the person is asked about, answered as given. */
+  async function runAnswered(
+    command: string,
+    answer: [yes: boolean, always?: 'similar' | 'everything'],
+    more: object = {},
+  ): Promise<Ask> {
+    pi.say(run(command, more), fauxAssistantMessage('Done.'));
+    service.send('Redraw it, please.');
+    const asked = await question('asking');
+    service.answer(asked.id, ...answer);
+    await settled(service);
+    return asked;
+  }
+  const allowed = async () => (await service.state()).allowedRuns;
+  beforeEach(() => fs.writeFileSync(inPaper('analysis/say.sh'), 'echo "$@" >> said.txt\n'));
+
+  it('original: this script always: run again with other words after it, without a question', async () => {
+    const asked = await runAnswered('sh say.sh one', [true, 'similar'], { folder: 'analysis' });
+    expect(asked.similar).toBe('say.sh');
+    expect(await allowed()).toEqual({
+      everything: false,
+      runs: [{ id: 'sh analysis/say.sh', name: 'say.sh' }],
+    });
+
+    // From another folder it is the same script.
+    const second = await runAllowed('sh analysis/say.sh --dpi=300 two');
+    expect(second).toMatchObject({ state: 'done', allowed: 'similar' });
+    expect(read('said.txt').toString()).toBe('--dpi=300 two\n');
+    expect(await asks()).toHaveLength(2);
+  });
+
+  it('v1: another script, or the same with something else behind it, is still asked about', async () => {
+    await runAnswered('sh say.sh one', [true, 'similar'], { folder: 'analysis' });
+    for (const command of ['sh plot.sh', 'sh say.sh two; touch more.txt', 'bash say.sh two']) {
+      await runAnswered(command, [false], { folder: 'analysis' });
+    }
+    expect((await asks()).map(({ state }) => state)).toEqual(['done', 'no', 'no', 'no']);
+    expect(fs.existsSync(inPaper('analysis/more.txt'))).toBe(false);
+  });
+
+  it('v2: a command that is no plain script is allowed as it stands, word for word', async () => {
+    const asked = await runAnswered('echo one && echo two', [true, 'similar']);
+    expect(asked.similar).toBeUndefined();
+    expect((await allowed()).runs).toEqual([
+      { id: expect.any(String) as string, name: 'echo one && echo two' },
+    ]);
+    expect(await runAllowed('echo one && echo two')).toMatchObject({ allowed: 'similar' });
+    await runAnswered('echo one && echo three', [false]);
+  });
+
+  /** A change to the script's settings that the next run needs. */
+  const changeStyle = (id: string, from: string, to: string) =>
+    [
+      call('suggest_edits', {
+        summary: 'Style',
+        edits: [{ file: 'analysis/style.txt', original: from, replacement: to, reason: 'Labels.' }],
+      }),
+      run('sh plot.sh', { folder: 'analysis', with_suggestions: [id] }),
+    ] as const;
+
+  it('v3: a script allowed always is still asked about when the run changes it first', async () => {
+    await runAnswered('sh plot.sh', [true, 'similar'], { folder: 'analysis' });
+    pi.say(
+      ...changeStyle('REV-001', 'results.png', 'architecture.png'),
+      fauxAssistantMessage('Done.'),
+    );
+    service.send('Larger labels.');
+    const asked = await question('asking');
+    expect(asked.parts).toHaveLength(1);
+    service.answer(asked.id, false);
+    await settled(service);
+    expect(suggestion('REV-001')!.status).toBe('pending');
+  });
+
+  it('v4: everything: nothing is asked; a script’s change goes in, the figure waits in Review', async () => {
+    const figure = read('figures/results.png');
+    await runAnswered('true', [true, 'everything']);
+    expect(await allowed()).toEqual({ everything: true, runs: [] });
+    pi.say(
+      ...changeStyle('REV-001', 'results.png', 'architecture.png'),
+      fauxAssistantMessage('Done.'),
+    );
+    service.send('Larger labels.');
+    await settled(service);
+    expect((await asks()).at(-1)).toMatchObject({
+      state: 'done',
+      allowed: 'everything',
+      parts: [{ title: 'style.txt', detail: 'REV-001' }],
+    });
+    // In the history it is the agent's doing, on their behalf, with what they pressed.
+    expect(suggestion('REV-001')).toMatchObject({
+      status: 'accepted',
+      decision: {
+        actor: {
+          kind: 'agent',
+          name: AGENT_NAME,
+          onBehalfOf: 'Ana',
+          instruction: RUN_EVERYTHING,
+        },
+      },
+    });
+    expect(suggestion('REV-002')!.status).toBe('pending');
+    expect(read('figures/results.png').equals(figure)).toBe(true);
+  });
+
+  it('v5: a paper where agents decide nothing is asked about a script’s change all the same', async () => {
+    updateReviewSettings(paper, { delegatedDecisions: 'off' });
+    await runAnswered('true', [true, 'everything']);
+    expect(await runAllowed('true')).toMatchObject({ allowed: 'everything' });
+    pi.say(
+      ...changeStyle('REV-001', 'results.png', 'architecture.png'),
+      fauxAssistantMessage('Done.'),
+    );
+    service.send('Larger labels.');
+    service.answer((await question('asking')).id, true);
+    await settled(service);
+    expect(suggestion('REV-001')!.decision!.actor).toEqual({ kind: 'human', name: 'Ana' });
+  });
+
+  it('v6: kept on this computer over a restart, and never in the paper’s folder', async () => {
+    const files = () => fs.readdirSync(paper, { recursive: true }).map(String).sort();
+    await runAnswered('sh analysis/say.sh', [true, 'similar']);
+    const before = files();
+    await runAnswered('true', [true, 'everything']);
+    expect(files()).toEqual(before);
+
+    service.dispose();
+    service = newService();
+    expect(await allowed()).toMatchObject({ everything: true, runs: [{ name: 'say.sh' }] });
+    expect(await runAllowed('true')).toMatchObject({ allowed: 'everything' });
+  });
+
+  it('v7: taken back, one or all, it asks again', async () => {
+    await runAnswered('sh analysis/say.sh', [true, 'similar']);
+    await runAnswered('true', [true, 'similar']);
+    service.askAgain((await allowed()).runs[0]!.id);
+    await runAnswered('sh analysis/say.sh', [true, 'everything']);
+    expect(await runAllowed('true')).toMatchObject({ state: 'done' });
+    service.askAgain();
+    expect(await allowed()).toEqual({ everything: false, runs: [] });
+    await runAnswered('true', [false]);
+  });
+
+  it('v8: Stop ends a run nobody was asked about, and a skill is asked about always', async () => {
+    await runAnswered('true', [true, 'everything']);
+    pi.say(run('sleep 30'), fauxAssistantMessage('Stopped, then.'));
+    service.send('Again.');
+    service.answer((await question('running')).id, false);
+    await settled(service);
+    expect((await asks()).at(-1)).toMatchObject({ state: 'stopped', allowed: 'everything' });
+  });
+
+  it('v9: what counts as the same script', () => {
+    const similar = (command: string, folder = '') => similarRun(paper, command, folder);
+    const script = { id: 'python3 analysis/fig.py', name: 'fig.py', script: true };
+    fs.writeFileSync(inPaper('analysis/fig.py'), '');
+    expect(similar('python3 analysis/fig.py')).toEqual(script);
+    expect(similar('python3 ./fig.py --out ../figures/a.png 3', 'analysis')).toEqual(script);
+    expect(similar('analysis/plot.sh').id).toBe('analysis/plot.sh');
+    expect(similar('../analysis/plot.sh', 'figures').id).toBe('analysis/plot.sh');
+    expect(similar('../.venv/bin/python fig.py', 'analysis').id).toBe(
+      '.venv/bin/python analysis/fig.py',
+    );
+    for (const other of [
+      'python3 -c print(1) analysis/fig.py',
+      'python3 -m fig',
+      'python3 analysis/fig.py | tee log',
+      'python3 analysis/fig.py $HOME',
+      'python3 analysis/fig.py `id`',
+      'python3 analysis/fig.py\nrm x',
+      'python3 analysis/fig.py --out=/etc/hosts',
+      'python3 analysis/fig.py ../../elsewhere',
+      'PYTHONPATH=x python3 analysis/fig.py',
+      'python3 analysis/missing.py',
+      'python3 ../outside.py',
+      'make figures',
+      'rm analysis/fig.py',
+    ]) {
+      expect(similar(other), other).not.toHaveProperty('script');
+      expect(similar(other).id, other).not.toBe(similar(other, 'analysis').id);
+    }
   });
 });
 

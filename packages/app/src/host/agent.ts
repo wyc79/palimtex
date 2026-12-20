@@ -12,7 +12,12 @@ import type { Credential, CredentialInfo, CredentialStore } from '@earendil-work
 import { createPaperTools } from '../agent/paper-tools.js';
 import { AgentService, type AgentSettings } from '../agent/service.js';
 import type { AgentEngine, ToolPicture } from '../agent/engine.js';
-import { AGENT_CALLS, type AgentCalls, type AgentRequestRef } from '../shared/agent.js';
+import {
+  AGENT_CALLS,
+  type AgentCalls,
+  type AgentRequestChat,
+  type AgentRequestRef,
+} from '../shared/agent.js';
 import {
   HostMethods,
   MainMethods,
@@ -143,10 +148,15 @@ export function setUpAgent(
   });
   // Send to Agent (the extension's `agentLaunch: app`): taken when it is about this paper.
   s.commands.registerBuiltin('palimtex.app.sendToAgent', (given) => {
-    const p = given as { projectRoot: string; requestId: string; itemCount: number };
+    const p = given as {
+      projectRoot: string;
+      requestId: string;
+      itemCount: number;
+      chat?: AgentRequestChat;
+    };
     if (path.resolve(p.projectRoot) !== path.resolve(service.root)) return false;
     const request: AgentRequestRef = { id: p.requestId, items: p.itemCount };
-    service.sendRequest(request);
+    service.sendRequest(request, p.chat);
     void s.commands.execute('palimtex.app.showAgent', true);
     return true;
   });

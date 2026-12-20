@@ -22,10 +22,19 @@ type Line =
   | { ref: string }
   | { item: AgentItem };
 
-/** A conversation is called by its first message. */
-export function shortTitle({ text, request }: { text: string; request?: AgentRequestRef }): string {
-  if (request) return `${request.id}, ${request.items} item${request.items === 1 ? '' : 's'}`;
-  const title = text.replace(/\s+/g, ' ').trim();
+/** What a request is about, in the words of its first comment, when the paper still has it. */
+export type AboutRequest = (request: AgentRequestRef) => string | undefined;
+
+/** A conversation is called by its first message; by what was sent, not its number (KF D101). */
+function shortTitle(
+  { text, request }: { text: string; request?: AgentRequestRef },
+  aboutRequest: AboutRequest,
+): string {
+  const about = request && aboutRequest(request);
+  if (request && !about) {
+    return `${request.id}, ${request.items} item${request.items === 1 ? '' : 's'}`;
+  }
+  const title = (about ?? text).replace(/\s+/g, ' ').trim();
   return title.length > TITLE_LENGTH ? `${title.slice(0, TITLE_LENGTH - 1)}…` : title;
 }
 
@@ -41,15 +50,17 @@ export class Conversation {
     readonly id: string,
     readonly startedAt: string,
     private readonly file: string,
+    private readonly aboutRequest: AboutRequest,
   ) {}
 
-  get title(): string | undefined {
-    const first = this.items.find((item) => item.kind === 'person');
-    return first?.kind === 'person' ? shortTitle(first) : undefined;
-  }
-
-  toDto(): AgentConversationDto {
-    return { id: this.id, startedAt: this.startedAt, ...(this.title ? { title: this.title } : {}) };
+  /** For the list; `unsent` is what it starts with once that has gone out. */
+  toDto(unsent?: AgentWaiting): AgentConversationDto {
+    const first = this.items.find((item) => item.kind === 'person') ?? unsent;
+    return {
+      id: this.id,
+      startedAt: this.startedAt,
+      ...(first ? { title: shortTitle(first, this.aboutRequest) } : {}),
+    };
   }
 
   /** Add an item or change the one with its id; kept on disk unless it is still being said. */
@@ -76,7 +87,7 @@ export class Conversation {
     this.written = true;
   }
 
-  static read(file: string): Conversation | undefined {
+  static read(file: string, aboutRequest: AboutRequest): Conversation | undefined {
     let text: string;
     try {
       text = fs.readFileSync(file, 'utf8');
@@ -92,7 +103,7 @@ export class Conversation {
         continue; // the empty last line, or one cut off when the app was stopped
       }
       if ('conversation' in parsed) {
-        conversation = new Conversation(parsed.conversation, parsed.startedAt, file);
+        conversation = new Conversation(parsed.conversation, parsed.startedAt, file, aboutRequest);
         conversation.written = true;
       } else if (!conversation) {
         return undefined;
@@ -110,7 +121,10 @@ export class ConversationStore {
   private readonly folder: string;
   private readonly waitingFile: string;
 
-  constructor(dir: string) {
+  constructor(
+    dir: string,
+    private readonly aboutRequest: AboutRequest,
+  ) {
     this.folder = path.join(dir, 'conversations');
     this.waitingFile = path.join(dir, 'waiting.json');
   }
@@ -119,7 +133,12 @@ export class ConversationStore {
     const startedAt = new Date().toISOString();
     // Names sort by when they started.
     const id = `${startedAt.replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`;
-    return new Conversation(id, startedAt, path.join(this.folder, `${id}.jsonl`));
+    return new Conversation(
+      id,
+      startedAt,
+      path.join(this.folder, `${id}.jsonl`),
+      this.aboutRequest,
+    );
   }
 
   /** Every conversation, newest first. */
@@ -139,7 +158,7 @@ export class ConversationStore {
 
   open(id: string): Conversation | undefined {
     const file = this.file(id);
-    return file ? Conversation.read(file) : undefined;
+    return file ? Conversation.read(file, this.aboutRequest) : undefined;
   }
 
   remove(id: string): void {

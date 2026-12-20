@@ -375,6 +375,21 @@ process.stdout.write(run.stdout);
     ]);
   });
 
+  it('KF-D101 v5: one request goes to a new conversation, or to this one, whatever the setting', async () => {
+    pi.say(...['One.', 'Two.', 'Three.'].map((answer) => fauxAssistantMessage(answer)));
+    service.send('The limit is eight pages.');
+    await settled();
+    service.sendRequest({ id: 'SEND-011', items: 1 }, 'new');
+    expect(words(await settled())).toEqual(['person: Sent 1 item from Review', 'agent: Two.']);
+    expect(pi.requests[1]).not.toContain('eight pages');
+
+    await service.setRounds('new');
+    service.sendRequest({ id: 'SEND-012', items: 1 }, 'current');
+    await settled();
+    expect(pi.requests[2]).toContain('SEND-011');
+    expect(service.conversations()).toHaveLength(2);
+  });
+
   it('New Session starts over, and an earlier conversation can be opened and continued', async () => {
     pi.say(...['One.', 'Two.', 'Three.'].map((answer) => fauxAssistantMessage(answer)));
     service.send('About the abstract.');
@@ -578,6 +593,46 @@ describe('KF-D67 "if I swap mid session to another session, the previous session
     expect(await othersNow()).toEqual(['SEND-011, 1 item: working']);
     first.release();
     await expect.poll(othersNow).toEqual(['SEND-011, 1 item: finished']);
+  });
+
+  it('KF-D101 v6: a request for this session waits for it, and stays in it over a restart', async () => {
+    const first = held('One.');
+    pi.say(first.reply, fauxAssistantMessage('Two.'));
+    await service.setRounds('new');
+    service.send('The limit is eight pages.');
+    await asked(1);
+    service.sendRequest({ id: 'SEND-011', items: 1 }, 'current');
+    expect((await service.state()).waiting).toMatchObject([{ request: { id: 'SEND-011' } }]);
+    service.dispose();
+
+    service = newService();
+    service.sendWaiting();
+    expect(words(await settled()).slice(-2)).toEqual([
+      'person: Sent 1 item from Review',
+      'agent: Two.',
+    ]);
+    expect(service.conversations()).toHaveLength(1);
+  });
+
+  it('KF-D101 v7: a chat that starts with a request is called by what was sent first', async () => {
+    pi.say(...['One.', 'Two.'].map((answer) => fauxAssistantMessage(answer)));
+    const comment = createComment(paper, person, {
+      body: 'Say what the rate is measured on.',
+      anchor: { relPath: 'sections/introduction.tex', from: 0, to: 12 },
+    });
+    const { replies } = replyComment(paper, person, comment.commentId, 'In one clause, please.');
+    const reply = { commentId: comment.commentId, replyId: replies[0]!.replyId };
+    const send = (items: { commentId: string; replyId?: string }[]) => {
+      const { requestId } = requestAgent(paper, person, { items });
+      service.sendRequest({ id: requestId, items: items.length }, 'new');
+      return settled();
+    };
+    await send([{ commentId: comment.commentId }, reply]);
+    await send([reply]);
+    expect(service.conversations().map(({ title }) => title)).toEqual([
+      'In one clause, please.',
+      'Say what the rate is measured on.',
+    ]);
   });
 
   it('v11: a request that gets its own session out of view does not take the view', async () => {

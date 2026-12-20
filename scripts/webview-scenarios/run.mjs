@@ -42,12 +42,13 @@ function findChrome() {
 /**
  * A two-page PDF: body text, a figure area with no text inside, a caption, and a far paragraph.
  * `moved`: a later build of it, with a line added above page 1's first sentence (served as
- * moved.pdf; KF D21, a draft placed again by its words).
+ * moved.pdf; KF D21, a draft placed again by its words). With more `pages` (long.pdf and
+ * long-moved.pdf) it is a long paper, of which only the pages near the view are drawn (KF D100).
  */
-async function makeScenarioPdf({ moved = false } = {}) {
+async function makeScenarioPdf({ moved = false, pages = 2 } = {}) {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
-  for (let n = 1; n <= 2; n += 1) {
+  for (let n = 1; n <= pages; n += 1) {
     const page = doc.addPage([612, 792]);
     const pushed = moved && n === 1;
     if (pushed)
@@ -143,6 +144,8 @@ async function main() {
   const pdfs = {
     'scenario.pdf': await makeScenarioPdf(),
     'moved.pdf': await makeScenarioPdf({ moved: true }),
+    'long.pdf': await makeScenarioPdf({ pages: 40 }),
+    'long-moved.pdf': await makeScenarioPdf({ pages: 41, moved: true }),
     'lineno.pdf': await makeLinenoPdf(),
   };
   const server = http.createServer((req, res) => {

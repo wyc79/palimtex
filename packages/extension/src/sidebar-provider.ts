@@ -26,7 +26,7 @@ import {
   startRound,
   verifyProject,
 } from '@palimtex/core';
-import { launchAgentForRequest } from './agent-launch.js';
+import { launchAgentForRequest, usualChat } from './agent-launch.js';
 import { type OriginalViews, acceptBeforeSending } from './send-accept.js';
 import { runBulkReview } from './bulk-review.js';
 import {
@@ -188,11 +188,16 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     }
     this.view.show(false);
     await this.render(projectRoot);
-    const msg: SidebarHostToWebviewMessage = {
+    void this.view?.webview.postMessage(this.sendPanelMessage(projectRoot, frontDocument));
+  }
+
+  private sendPanelMessage(root: string, frontDocument?: string): SidebarHostToWebviewMessage {
+    const chat = usualChat(root);
+    return {
       type: 'sidebar.sendPanel',
       ...(frontDocument ? { frontDocument } : {}),
+      ...(chat ? { chat } : {}),
     };
-    void this.view?.webview.postMessage(msg);
   }
 
   /**
@@ -494,11 +499,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           if (send) {
             this.pendingSend = undefined;
             await this.render(send.projectRoot);
-            const open: SidebarHostToWebviewMessage = {
-              type: 'sidebar.sendPanel',
-              ...(send.frontDocument ? { frontDocument: send.frontDocument } : {}),
-            };
-            void webview.postMessage(open);
+            void webview.postMessage(this.sendPanelMessage(send.projectRoot, send.frontDocument));
           }
           if (opened) {
             const reveal: SidebarHostToWebviewMessage = {
@@ -709,11 +710,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
         case 'agent.openSend': {
           await this.render(root);
           const frontDocument = this.callbacks.documentInFront?.(root);
-          const open: SidebarHostToWebviewMessage = {
-            type: 'sidebar.sendPanel',
-            ...(frontDocument ? { frontDocument } : {}),
-          };
-          void webview.postMessage(open);
+          void webview.postMessage(this.sendPanelMessage(root, frontDocument));
           break;
         }
         case 'agent.send': {
@@ -731,7 +728,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           });
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
-          await launchAgentForRequest(root, request.requestId, request.items.length);
+          await launchAgentForRequest(root, request.requestId, request.items.length, msg.chat);
           break;
         }
         case 'agent.answer': {

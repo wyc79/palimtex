@@ -1,0 +1,220 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-pdf.css" />
+    <style>
+      body {
+        width: 1000px;
+        height: 900px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-pdf.js"></script>
+    <script type="module">
+      // Known failure D100 (docs/known-failures.md): "keep only the nearby pages in the PDF view;
+      // would that be laggy though?" A 40-page PDF: the pages near the view are drawn, the others
+      // keep their size, their words and their marks.
+      await wait(200);
+      const bytes = async (name) => {
+        let bin = '';
+        for (const b of new Uint8Array(await (await fetch(name)).arrayBuffer()))
+          bin += String.fromCharCode(b);
+        return btoa(bin);
+      };
+      const load = async (name, hash, overlays = []) => {
+        window.postMessage(
+          {
+            type: 'pdf.load',
+            pdfBase64: await bytes(name),
+            pdfBuildHash: hash.repeat(64),
+            workerUrl: new URL('webview-pdf.worker.mjs', location.href).href,
+            mode: 'canonical',
+            availableModes: ['canonical'],
+            title: 'article.pdf',
+            isRedline: false,
+            overlays,
+          },
+          '*',
+        );
+      };
+      const until = async (what, holds) => {
+        for (let i = 0; i < 200; i += 1) {
+          if (holds()) return;
+          await wait(25);
+        }
+        throw new Error(`not within 5 s: ${what}`);
+      };
+      const viewport = () => document.querySelector('.ptx-pdf-viewport');
+      const pages = () => [...document.querySelectorAll('.ptx-pdf-page-wrap')];
+      const page = (n) => pages()[n - 1];
+      const drawn = () =>
+        pages().flatMap((wrap, i) => (wrap.querySelector('canvas') ? [i + 1] : []));
+      const seen = () => {
+        const view = viewport().getBoundingClientRect();
+        return pages().flatMap((wrap, i) => {
+          const { top, bottom } = wrap.getBoundingClientRect();
+          return bottom > view.top && top < view.bottom ? [i + 1] : [];
+        });
+      };
+      const seenAreDrawn = () => seen().every((n) => drawn().includes(n));
+      /** Ink in a page's picture: its first line of words, 72 pt from the left and the top. */
+      const hasInk = (n) => {
+        const canvas = page(n).querySelector('canvas');
+        const scale = canvas.width / 612;
+        const { data } = canvas
+          .getContext('2d')
+          .getImageData(72 * scale, 60 * scale, 150 * scale, 14 * scale);
+        return data.some((value, i) => i % 4 === 0 && value < 100);
+      };
+      /** Nothing more is drawn or given up. */
+      const atRest = async () => {
+        let last = '';
+        await until('drawing ends', () => {
+          const now = drawn().join();
+          const same = now === last;
+          last = now;
+          return same && seenAreDrawn();
+        });
+        await wait(100);
+      };
+      const pin = (id, n) => ({
+        id,
+        kind: 'comment',
+        page: n,
+        rects: [{ x: 150, y: 172, w: 300, h: 200 }],
+        point: null,
+        label: 'Which stations?',
+        status: 'open',
+        anchorStatus: 'exact',
+        author: 'ana',
+      });
+
+      await load('long.pdf', 'a', [pin('C001', 2), pin('C030', 30)]);
+      await until('the first page', () => drawn().length > 0);
+
+      scenario('KF-D100 original: of forty pages only those near the view are drawn', async () => {
+        await atRest();
+        check(pages().length === 40, `${pages().length} pages`);
+        check(drawn()[0] === 1 && drawn().length <= 4, `drawn: ${drawn()}`);
+        check(hasInk(1), 'page 1 is empty');
+        // The others have their place, their words (to find, select and copy) and their marks.
+        check(page(40).offsetHeight === page(1).offsetHeight, 'page 40 has another size');
+        check(page(40).innerText.includes('Page 40.'), 'page 40 has no words');
+        check(page(30).querySelector('[data-pin-id="C030"]'), 'page 30 has no mark');
+      });
+
+      scenario('KF-D100 v1: read to the end, every page is there, and few are kept', async () => {
+        let most = 0;
+        const blank = [];
+        while (viewport().scrollTop + viewport().clientHeight < viewport().scrollHeight - 1) {
+          viewport().scrollTop += 300;
+          await wait(60);
+          if (!seenAreDrawn()) blank.push(seen().filter((n) => !drawn().includes(n)));
+          most = Math.max(most, drawn().length);
+        }
+        await atRest();
+        check(blank.length === 0, `came into view empty: ${blank.join(' ')}`);
+        check(most <= 6, `${most} pages kept`);
+        check(drawn().at(-1) === 40 && hasInk(40), `at the end: ${drawn()}`);
+        check(!drawn().includes(1), 'page 1 is still kept');
+      });
+
+      scenario('KF-D100 v2: back at once, the page is drawn again in its place', async () => {
+        const top = performance.now();
+        viewport().scrollTop = 0;
+        await until('page 1 again', () => page(1).querySelector('canvas'));
+        const took = performance.now() - top;
+        check(took < 500, `it took ${Math.round(took)} ms`);
+        check(hasInk(1), 'page 1 is empty');
+        await atRest();
+        check(Math.max(...drawn()) <= 4, `drawn: ${drawn()}`);
+      });
+
+      scenario('KF-D100 v3: thrown through the paper, only where it stops is drawn', async () => {
+        const made = new Set();
+        const watch = new MutationObserver((changes) => {
+          for (const change of changes)
+            for (const node of change.addedNodes)
+              if (node.nodeName === 'CANVAS') made.add(pages().indexOf(change.target) + 1);
+        });
+        watch.observe(viewport(), { childList: true, subtree: true });
+        const step = viewport().scrollHeight / 30;
+        for (let i = 0; i < 25; i += 1) {
+          viewport().scrollTop += step;
+          await new Promise(requestAnimationFrame);
+        }
+        await atRest();
+        watch.disconnect();
+        check(seenAreDrawn(), `in view: ${seen()}, drawn: ${drawn()}`);
+        check(drawn().length <= 6, `${drawn().length} kept`);
+        check(made.size < 34, `${made.size} pages were drawn on the way`);
+      });
+
+      scenario('KF-D100 v4: a comment far away is shown on its page, drawn', async () => {
+        viewport().scrollTop = 0;
+        await atRest();
+        window.postMessage({ type: 'pdf.scrollTo', page: 30, commentId: 'C030' }, '*');
+        await until('page 30 in view', () => seen().includes(30) && drawn().includes(30));
+        await wait(600);
+        await atRest();
+        check(hasInk(30), 'page 30 is empty');
+        const mark = page(30).querySelector('[data-pin-id="C030"]').getBoundingClientRect();
+        const view = viewport().getBoundingClientRect();
+        check(mark.top >= view.top && mark.bottom <= view.bottom, 'the mark is not in view');
+      });
+
+      scenario('KF-D100 v5: zoomed, the same place is drawn at the new size', async () => {
+        const before = seen()[0];
+        const width = page(30).offsetWidth;
+        button(document, '+').click();
+        await until('the new size', () => page(30).offsetWidth > width);
+        await atRest();
+        check(seen().includes(before) || seen().includes(before + 1), `now at ${seen()}`);
+        const canvas = page(seen()[0]).querySelector('canvas');
+        check(
+          Math.abs(canvas.getBoundingClientRect().width - page(1).getBoundingClientRect().width) <=
+            1,
+          'the picture does not fill its page',
+        );
+      });
+
+      scenario(
+        'KF-D100 v6: a new build takes the old one’s place with the page being read drawn already',
+        async () => {
+          const first = seen()[0];
+          const states = [];
+          const watch = new MutationObserver(() => {
+            if (pages().length === 41 && states.length === 0)
+              states.push(seenAreDrawn() ? 'drawn' : `empty: ${seen()}`);
+          });
+          watch.observe(viewport(), { childList: true });
+          await load('long-moved.pdf', 'c', [pin('C030', 30)]);
+          await until('41 pages', () => pages().length === 41);
+          await wait(50);
+          watch.disconnect();
+          check(states[0] === 'drawn', states[0] ?? 'not seen');
+          check(seen()[0] === first, `from page ${first} to ${seen()[0]}`);
+          await atRest();
+          check(drawn().length <= 6, `${drawn().length} kept`);
+        },
+      );
+
+      scenario('KF-D100 v7: out of sight nothing is given up, and back it is there', async () => {
+        const before = drawn().join();
+        document.querySelector('#app').style.display = 'none';
+        await wait(150);
+        check(drawn().join() === before, `drawn: ${drawn()}, not ${before}`);
+        document.querySelector('#app').style.display = '';
+        await atRest();
+        check(seenAreDrawn(), 'empty when it shows again');
+      });
+
+      finish();
+    </script>
+  </body>
+</html>

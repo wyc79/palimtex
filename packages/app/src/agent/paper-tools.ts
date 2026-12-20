@@ -418,7 +418,9 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
                   items: { type: 'string' },
                   description: 'The comments it answers (C…)',
                 },
-                group: text('The same word for edits that must be accepted together'),
+                group: text(
+                  'The same word for edits that must be accepted together; scripts are kept apart from the paper’s own files',
+                ),
               },
               ['file', 'original', 'replacement', 'reason'],
             ),
@@ -588,8 +590,9 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
         return {
           commentIds: (Array.isArray(edit.comment_ids) ? edit.comment_ids : []).map(String),
           explanation: typeof edit.reason === 'string' ? edit.reason : undefined,
+          // The paper's files and the scripts apart: a run accepts the scripts alone (KF D103).
           ...(typeof edit.group === 'string' && edit.group
-            ? { groupId: `${call}-${edit.group}` }
+            ? { groupId: `${call}-${edit.group}${fileKind(file) === 'paper' ? '' : '-scripts'}` }
             : {}),
           sourceOps: [
             {

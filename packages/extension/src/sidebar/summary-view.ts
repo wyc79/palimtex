@@ -44,6 +44,11 @@ function summaryBox(
     text.className = 'ptx-sb-summary-text';
     text.textContent = summary.text;
     box.appendChild(text);
+  } else {
+    // Folded, all of it opens it (KF D102); open, its words are there to be selected.
+    box.addEventListener('click', (event) => {
+      if (!head.contains(event.target as Node) && getSelection()?.isCollapsed !== false) onToggle();
+    });
   }
   return box;
 }

@@ -15,6 +15,9 @@ export const AGENT_TERMINAL_NAME = 'PalimTeX agent';
 const CLAUDE_CODE_EXTENSION = 'anthropic.claude-code';
 const CLAUDE_CODE_OPEN_CHAT = 'claude-vscode.editor.open';
 
+/** Which chat a request goes to, when the person chose one in Send to Agent's list (KF D101). */
+export type RequestChat = 'current' | 'new';
+
 /** The desktop app's command that gives a request to its Agent tab (KF D60). */
 const APP_SEND_TO_AGENT = 'palimtex.app.sendToAgent';
 
@@ -41,6 +44,21 @@ function openAgentTerminal(projectRoot: string): vscode.Terminal | undefined {
   }
   agentTerminals.delete(projectRoot);
   return undefined;
+}
+
+/**
+ * The chat a request would go to now, for Send to Agent's list to offer the other one; undefined
+ * where there is no such choice: a new chat each time (Claude Code), or none.
+ */
+export function usualChat(projectRoot: string): RequestChat | undefined {
+  const mode = launchMode();
+  if (mode === 'app') {
+    const rounds = vscode.workspace.getConfiguration('palimtex').get<string>('app.agentRounds');
+    return rounds === 'new' ? 'new' : 'current';
+  }
+  return mode === 'terminal' && openAgentTerminal(path.resolve(projectRoot))
+    ? 'current'
+    : undefined;
 }
 
 /**
@@ -85,6 +103,7 @@ async function sendToAppChat(
   projectRoot: string,
   requestId: string,
   itemCount: number,
+  chat: RequestChat | undefined,
 ): Promise<boolean> {
   try {
     return (
@@ -92,6 +111,7 @@ async function sendToAppChat(
         projectRoot,
         requestId,
         itemCount,
+        ...(chat ? { chat } : {}),
       })) === true
     );
   } catch {
@@ -106,7 +126,7 @@ async function sendToAppChat(
  * `app` (the desktop app's default): its Agent tab, which sends the request itself and shows it;
  * the terminal where there is no such tab. `terminal`: a terminal named "PalimTeX agent" in the project folder runs
  * `palimtex.agentCommand` (default `claude`) with the request's prompt; the project's agent
- * terminal still open gets the prompt typed into it instead. `clipboard`: the prompt is copied,
+ * terminal still open gets the prompt typed into it instead, unless `chat` is `new`. `clipboard`: the prompt is copied,
  * for an agent running elsewhere. `none`: only the request is recorded (`palimtex requests list
  * --open` finds it). Says which it did, and returns it.
  */
@@ -114,6 +134,7 @@ export async function launchAgentForRequest(
   projectRoot: string,
   requestId: string,
   itemCount: number,
+  chat?: RequestChat,
 ): Promise<AgentLaunchMode> {
   const root = path.resolve(projectRoot);
   const prompt = agentRequestPrompt(requestId);
@@ -132,20 +153,20 @@ export async function launchAgentForRequest(
     );
     return mode;
   }
-  if (mode === 'app' && (await sendToAppChat(root, requestId, itemCount))) return mode;
+  if (mode === 'app' && (await sendToAppChat(root, requestId, itemCount, chat))) return mode;
   let why = '';
   if (mode === 'claudeCode') {
-    const chat = await openClaudeCodeChat(root, requestId);
-    if (chat.opened) {
+    const claude = await openClaudeCodeChat(root, requestId);
+    if (claude.opened) {
       void vscode.window.showInformationMessage(
         `PalimTeX: sent ${items} as ${requestId} to a new Claude Code chat. Press Enter there to send it to the agent.`,
       );
       return mode;
     }
-    if (chat.problem)
-      why = ` Claude Code could not open a chat: ${chat.problem.replace(/\.$/, '')}.`;
+    if (claude.problem)
+      why = ` Claude Code could not open a chat: ${claude.problem.replace(/\.$/, '')}.`;
   }
-  const open = openAgentTerminal(root);
+  const open = chat === 'new' ? undefined : openAgentTerminal(root);
   if (open) {
     open.show(true);
     open.sendText(prompt);

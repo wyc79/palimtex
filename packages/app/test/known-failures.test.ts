@@ -20,6 +20,9 @@ import {
 import { PAPER_VIEWS } from '../src/shared/paper-views.js';
 import type { AgentItem, AgentSessionState, AgentStateDto } from '../src/shared/agent.js';
 import {
+  allowedLabel,
+  alwaysChoices,
+  askAgainChoices,
   askTitle,
   askingSince,
   atWork,
@@ -449,8 +452,50 @@ describe('KF-D60 "They all need to have some sort of conversation persistent… 
     items: [],
     waiting: [],
     running: false,
+    allowedRuns: { everything: false, runs: [] },
     others: [],
     ...more,
+  });
+
+  it('KF-D104 v10: the question says what "always" covers, and what is allowed can be taken back', () => {
+    const ask = (more: Partial<AgentAsk>): AgentAsk => ({
+      id: 'q',
+      at,
+      kind: 'ask',
+      what: 'run',
+      state: 'asking',
+      subject: 'sh build.sh',
+      where: 'figures',
+      why: 'Redraws the figure.',
+      parts: [],
+      ...more,
+    });
+    const labels = (choices: { label: string }[]) => choices.map(({ label }) => label);
+    expect(labels(alwaysChoices(ask({ similar: 'build.sh' })))).toEqual([
+      'Always run build.sh',
+      'Run everything in this paper without asking',
+    ]);
+    expect(labels(alwaysChoices(ask({})))[0]).toBe('Always run this command');
+    expect(askTitle(ask({ state: 'done' }))).toBe('Ran');
+    expect(askTitle(ask({ state: 'done', allowed: 'similar' }))).toBe('Ran without asking');
+
+    const runs = [
+      { id: 'sh figures/build.sh', name: 'build.sh' },
+      { id: 'sh draw.sh', name: 'draw.sh' },
+    ];
+    expect(allowedLabel({ everything: false, runs: [] })).toBeUndefined();
+    expect(allowedLabel({ everything: false, runs: runs.slice(0, 1) })).toBe(
+      'Runs build.sh without asking',
+    );
+    expect(allowedLabel({ everything: false, runs })).toBe('Runs 2 commands without asking');
+    expect(allowedLabel({ everything: true, runs })).toBe('Runs everything without asking');
+    expect(askAgainChoices({ everything: false, runs })).toEqual([
+      { id: 'sh figures/build.sh', label: 'Ask again before build.sh' },
+      { id: 'sh draw.sh', label: 'Ask again before draw.sh' },
+      { label: 'Ask before every run' },
+    ]);
+    // One button less to think about when everything runs.
+    expect(labels(askAgainChoices({ everything: true, runs }))).toEqual(['Ask before every run']);
   });
 
   it('KF-D67 v10: a session says when it is from and what it is doing; one that ends is noticed', () => {

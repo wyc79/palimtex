@@ -299,7 +299,8 @@ export type SidebarHostToWebviewMessage =
    * Open Send to Agent's list (the command, a view's title bar, the sidebar's button): the whole
    * project, with the document in front first among the documents it can be narrowed to.
    */
-  | { type: 'sidebar.sendPanel'; frontDocument?: string };
+  /** `chat`: where Send would go, when the person can choose (KF D101). */
+  | { type: 'sidebar.sendPanel'; frontDocument?: string; chat?: 'current' | 'new' };
 
 /** Card actions also taken by a reader-mode PDF's notes: `pdfNote` sends them to that PDF. */
 type NoteScope = { pdfNote?: boolean };
@@ -418,6 +419,7 @@ export type SidebarWebviewToHostMessage =
       note?: string;
       document?: string;
       resolve?: true;
+      chat?: 'current' | 'new';
     } & RequestScope)
   /**
    * Answer the agent on a comment (KF D71), for the next send (KF D87): the person's words, or

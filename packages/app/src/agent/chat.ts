@@ -5,13 +5,14 @@
 import { randomUUID } from 'node:crypto';
 import { errorMessage } from '@palimtex/core';
 import type {
+  AgentAlways,
   AgentConversationDto,
   AgentItem,
-  AgentQuestion,
   AgentSessionState,
   AgentWaiting,
 } from '../shared/agent.js';
-import { shortTitle, type Conversation } from './conversations.js';
+import type { AllowedRuns } from './allowed-runs.js';
+import type { Conversation } from './conversations.js';
 import {
   CLOSING,
   type AgentEngine,
@@ -19,6 +20,7 @@ import {
   type Agreed,
   type EngineEvent,
   type EngineSession,
+  type ToolPerson,
   type ToolResult,
 } from './engine.js';
 import { BASE_INSTRUCTIONS } from './prompt.js';
@@ -44,6 +46,7 @@ export interface ChatDeps {
   tools(engine: AgentEngine): AgentTool[];
   /** The person's instructions and the paper's memory. */
   added(): string;
+  allowedRuns: Pick<AllowedRuns, 'covers' | 'allow'>;
   /** Takes a request that is to begin a conversation of its own. */
   takesOver(chat: Chat, entry: Queued): boolean;
   waitingChanged(): void;
@@ -66,7 +69,7 @@ interface OpenSession {
 /** Something the person was asked: not answered yet, or agreed to and going on. */
 interface Asked {
   going: boolean;
-  answer(yes: boolean): void;
+  answer(yes: boolean, always?: AgentAlways): void;
   end: Agreed['end'];
 }
 
@@ -102,11 +105,8 @@ export class Chat {
   }
 
   toDto(): AgentConversationDto {
-    const dto = this.conversation.toDto();
-    const unsent = this.waiting[0];
-    const title = dto.title ?? (unsent && shortTitle(unsent));
     const { state } = this;
-    return { ...dto, ...(title ? { title } : {}), ...(state ? { state } : {}) };
+    return { ...this.conversation.toDto(this.waiting[0]), ...(state ? { state } : {}) };
   }
 
   add(entry: Queued): void {
@@ -134,8 +134,8 @@ export class Chat {
   }
 
   /** The person's yes or no to what they were asked; no to what goes on stops it. */
-  answer(id: string, yes: boolean): void {
-    this.asked.get(id)?.answer(yes);
+  answer(id: string, yes: boolean, always?: AgentAlways): void {
+    this.asked.get(id)?.answer(yes, always);
   }
 
   /** They go on writing instead of answering. */
@@ -297,9 +297,9 @@ export class Chat {
   ): Promise<ToolResult> {
     let asked = false;
     const result = await tool.run(args, signal, {
-      ask: (question, stopped) => {
+      ask: (...question) => {
         asked = true;
-        return this.ask(question, stopped);
+        return this.ask(...question);
       },
     });
     for (const { end } of [...this.asked.values()]) end('failed', result.shown ?? result.text);
@@ -317,7 +317,7 @@ export class Chat {
     return result;
   }
 
-  private ask(question: AgentQuestion, signal: AbortSignal): Promise<Agreed | undefined> {
+  private ask(...[question, signal, about]: Parameters<ToolPerson['ask']>) {
     const own = new AbortController();
     const stopped = AbortSignal.any([signal, this.closing.signal, own.signal]);
     if (stopped.aborted) return Promise.reject(new Error('Stopped.'));
@@ -329,7 +329,8 @@ export class Chat {
       state: 'asking',
       ...question,
     };
-    return new Promise((resolve, reject) => {
+    const allowed = about && this.deps.allowedRuns.covers(about.run, about.by);
+    return new Promise<Agreed | undefined>((resolve, reject) => {
       const change = (to: Partial<typeof item>) => {
         item = { ...item, ...to };
         this.put(item);
@@ -344,11 +345,29 @@ export class Chat {
         end('stopped', 'Stopped before you answered.');
         reject(new Error('Stopped.'));
       };
+      const start = () => {
+        this.asked.set(id, { going: true, end, answer: (goOn) => !goOn && own.abort() });
+        change({ state: 'running', ...(allowed ? { allowed } : {}) });
+        resolve({
+          stopped,
+          ...(allowed ? { allowed } : {}),
+          output: (output) => {
+            if (!this.asked.has(id)) return;
+            item = { ...item, output };
+            this.putPartial(item);
+          },
+          end,
+        });
+      };
+      if (allowed) {
+        start();
+        return;
+      }
       stopped.addEventListener('abort', stopAsking, { once: true });
       this.asked.set(id, {
         going: false,
         end,
-        answer: (yes) => {
+        answer: (yes, always) => {
           stopped.removeEventListener('abort', stopAsking);
           if (!yes) {
             this.asked.delete(id);
@@ -356,17 +375,8 @@ export class Chat {
             resolve(undefined);
             return;
           }
-          this.asked.set(id, { going: true, end, answer: (goOn) => !goOn && own.abort() });
-          change({ state: 'running' });
-          resolve({
-            stopped,
-            output: (output) => {
-              if (!this.asked.has(id)) return;
-              item = { ...item, output };
-              this.putPartial(item);
-            },
-            end,
-          });
+          if (about && always) this.deps.allowedRuns.allow(about.run, always);
+          start();
         },
       });
       change({});

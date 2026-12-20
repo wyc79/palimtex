@@ -5,10 +5,12 @@
  */
 import type {
   AgentAccountDto,
+  AgentAlways,
   AgentModelDto,
   AgentQuestion,
   AgentSignInWay,
 } from '../shared/agent.js';
+import type { SimilarRun } from './allowed-runs.js';
 
 /** One thing the agent can do. */
 export interface AgentTool {
@@ -29,8 +31,15 @@ export interface AgentTool {
 
 /** The person, for a tool that does nothing without their yes. */
 export interface ToolPerson {
-  /** Undefined when they would rather not; fails when the agent is stopped meanwhile. */
-  ask(question: AgentQuestion, signal: AbortSignal): Promise<Agreed | undefined>;
+  /**
+   * Undefined when they would rather not; fails when the agent is stopped meanwhile. A run that
+   * one of the permissions in `by` covers goes on without being asked about.
+   */
+  ask(
+    question: AgentQuestion,
+    signal: AbortSignal,
+    run?: { run: SimilarRun; by: readonly AgentAlways[] },
+  ): Promise<Agreed | undefined>;
 }
 
 /** Why something is stopped when there is no time left to wait for it. */
@@ -40,6 +49,8 @@ export const CLOSING = 'closing';
 export interface Agreed {
   /** They stopped it, or the agent was stopped; its reason is `CLOSING` when the window closes. */
   readonly stopped: AbortSignal;
+  /** Not asked about now: which permission they gave before. */
+  readonly allowed?: AgentAlways;
   output(text: string): void;
   end(state: 'done' | 'failed' | 'stopped', result: string): void;
 }

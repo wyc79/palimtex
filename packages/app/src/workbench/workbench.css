@@ -1815,9 +1815,16 @@ select {
   flex: 0 1 auto;
   min-width: 0;
   gap: 4px;
-  margin-right: auto;
   padding: 0 4px;
   font-weight: 400;
+}
+
+/* What it runs without asking, on a line of its own: a script's name can be long (KF D104). */
+.agent-allowed {
+  justify-self: start;
+  max-width: 100%;
+  padding-left: 12px;
+  color: var(--text-2);
 }
 
 /* What the agent asks before it does it (KF D81, D82), then one line of the conversation. */

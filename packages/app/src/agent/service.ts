@@ -16,6 +16,7 @@ import {
   instructionsText,
   isContained,
   isSameNote,
+  readCurrentState,
   readPaperInstructions,
   readPaperNotes,
   removePaperNote,
@@ -28,6 +29,7 @@ import {
   INSTRUCTIONS_FOR,
   NO_HELPERS,
   SAME_MODEL,
+  type AgentAlways,
   type AgentCalls,
   type AgentConversationDto,
   type AgentFoundSkill,
@@ -39,6 +41,7 @@ import {
   type AgentModelDto,
   type AgentNoteDto,
   type AgentPaperNotesDto,
+  type AgentRequestChat,
   type AgentRequestRef,
   type AgentShown,
   type AgentSignInDto,
@@ -47,6 +50,7 @@ import {
   type AgentWaiting,
 } from '../shared/agent.js';
 import { paperFolderName } from '../shared/new-paper.js';
+import { AllowedRuns } from './allowed-runs.js';
 import { Chat, type Queued, type Round } from './chat.js';
 import { ConversationStore, type Conversation } from './conversations.js';
 import type { AgentEngine, AgentTool } from './engine.js';
@@ -119,6 +123,7 @@ interface SigningIn {
 
 export class AgentService implements AgentCalls {
   private readonly store: ConversationStore;
+  private readonly requestWords = new Map<string, string>();
   /** The conversations used since the window opened, by id. */
   private readonly chats = new Map<string, Chat>();
   /** The one in view. */
@@ -128,6 +133,7 @@ export class AgentService implements AgentCalls {
   /** The file opened last, and the instructions here the person was shown beside it. */
   private opened: { file: MemoryFile; here: AgentMemoryDto['instructions'] } | undefined;
   private readonly shelf: SkillShelf;
+  private readonly allowedRuns: AllowedRuns;
   /** The skills found behind the link asked about last. */
   private found: FoundSkill[] = [];
   private telling = false;
@@ -135,7 +141,8 @@ export class AgentService implements AgentCalls {
   private disposed = false;
 
   constructor(private readonly options: AgentServiceOptions) {
-    this.store = new ConversationStore(options.dataDir);
+    this.store = new ConversationStore(options.dataDir, ({ id }) => this.firstWords(id));
+    this.allowedRuns = new AllowedRuns(path.join(options.dataDir, 'allowed-runs.json'));
     this.shelf = new SkillShelf({
       ...options.skills,
       root: this.root,
@@ -191,6 +198,7 @@ export class AgentService implements AgentCalls {
       items: this.chat.conversation.items,
       waiting: this.chat.waiting.map(waitingDto),
       running: this.chat.running,
+      allowedRuns: this.allowedRuns.read(),
       others: [...this.chats.values()]
         .filter((chat) => chat !== this.chat && chat.state)
         .map((chat) => chat.toDto()),
@@ -237,20 +245,36 @@ export class AgentService implements AgentCalls {
   }
 
   /** A Send to Agent request, recorded in the paper's history; goes out by itself. */
-  sendRequest(request: AgentRequestRef): void {
+  sendRequest(request: AgentRequestRef, chat?: AgentRequestChat): void {
     const entry = {
       id: randomUUID(),
       text: requestText(request),
       request,
+      ...(chat ? { chat } : {}),
       prompt: requestPrompt(request),
     };
     // One that gets a session of its own does not wait for the session in view.
     if (!(this.chat.running && this.takesOver(this.chat, entry))) this.chat.add(entry);
   }
 
-  /** With a new session for every request, one goes to the conversation only if it is empty. */
+  /** What the first comment or reply of a request says; asked for with every list of sessions. */
+  private firstWords(requestId: string): string | undefined {
+    const known = this.requestWords.get(requestId);
+    if (known) return known;
+    const { agentRequests, comments } = readCurrentState(this.root);
+    const first = agentRequests.get(requestId)?.items[0];
+    const comment = first && comments.get(first.commentId);
+    const words = first?.replyId
+      ? comment?.replies.find(({ replyId }) => replyId === first.replyId)?.body
+      : comment?.body;
+    if (words) this.requestWords.set(requestId, words);
+    return words;
+  }
+
+  /** A request that is to have a new session goes to the conversation only if it is empty. */
   private takesOver(chat: Chat, entry: Queued): boolean {
-    if (!entry.request || this.options.readSettings().rounds !== 'new') return false;
+    if (!entry.request) return false;
+    if ((entry.chat ?? this.options.readSettings().rounds) !== 'new') return false;
     if (chat.conversation.items.length === 0) return false;
     const own = this.chatOf(this.store.start());
     if (chat === this.chat) this.show(own);
@@ -275,8 +299,13 @@ export class AgentService implements AgentCalls {
     await this.chat.stop();
   }
 
-  answer(id: string, yes: boolean): void {
-    for (const chat of this.chats.values()) chat.answer(id, yes);
+  answer(id: string, yes: boolean, always?: AgentAlways): void {
+    for (const chat of this.chats.values()) chat.answer(id, yes, always);
+  }
+
+  askAgain(id?: string): void {
+    this.allowedRuns.askAgain(id);
+    this.tell();
   }
 
   private keepWaiting(): void {
@@ -355,6 +384,7 @@ export class AgentService implements AgentCalls {
       nextRound: () => this.nextRound(),
       tools: (engine) => this.tools(engine),
       added: () => this.added(),
+      allowedRuns: this.allowedRuns,
       takesOver: (from, entry) => this.takesOver(from, entry),
       waitingChanged: () => this.keepWaiting(),
       changed: () => this.tell(),
@@ -792,9 +822,10 @@ function closeLeftovers(conversation: Conversation): void {
   }
 }
 
-const waitingDto = ({ id, text, request }: AgentWaiting): AgentWaiting => ({
+const waitingDto = ({ id, text, request, chat }: AgentWaiting): AgentWaiting => ({
   id,
   text,
+  ...(chat ? { chat } : {}),
   ...(request ? { request } : {}),
 });
 

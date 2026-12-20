@@ -109,6 +109,62 @@ export async function picturesUnderComment(
   }));
 }
 
+/** A place on a page: its box or boxes, and the point when it is one. */
+export interface PdfPlace {
+  rects: PdfRect[];
+  point?: { x: number; y: number };
+}
+
+/** The PDF a comment was made on, if it is still kept (an absolute path). */
+export function commentedPdfFile(
+  root: string,
+  spot: AnchorHistoricalPdf,
+  state: Pick<ProjectedState, 'pdfBuilds'>,
+): string | undefined {
+  return pdfOf(path.resolve(root), spot, state)?.file;
+}
+
+/**
+ * Where a place on a picture is on another PDF of the paper (KF D105): the same part of the same
+ * picture, moved and scaled with it. `before` and `now` are the pictures on its page then and on
+ * the page it is on now. Undefined when it was on none, or there is none now.
+ */
+export function placeOnSamePicture(
+  place: PdfPlace,
+  before: readonly PdfRect[],
+  now: readonly PdfRect[],
+): PdfPlace | undefined {
+  const box = place.point ? { ...place.point, w: 0, h: 0 } : place.rects[0];
+  const was = box && mostCovered(before, box);
+  if (!was) return undefined;
+  // As many as before: the one in the same order. Otherwise the most alike, then the nearest.
+  const unlike = (other: PdfRect) =>
+    Math.abs(other.w - was.w) +
+    Math.abs(other.h - was.h) +
+    (Math.abs(other.x - was.x) + Math.abs(other.y - was.y)) / 10;
+  const is =
+    now.length === before.length
+      ? now[before.indexOf(was)]
+      : [...now].sort((a, b) => unlike(a) - unlike(b))[0];
+  if (!is) return undefined;
+  const [across, down] = [is.w / was.w, is.h / was.h];
+  const x = (at: number) => is.x + (at - was.x) * across;
+  const y = (at: number) => is.y + (at - was.y) * down;
+  return {
+    rects: place.rects.map((rect) =>
+      place.point
+        ? // Around a point: as large as it was.
+          {
+            ...rect,
+            x: x(place.point.x) + rect.x - place.point.x,
+            y: y(place.point.y) + rect.y - place.point.y,
+          }
+        : { x: x(rect.x), y: y(rect.y), w: rect.w * across, h: rect.h * down },
+    ),
+    ...(place.point ? { point: { x: x(place.point.x), y: y(place.point.y) } } : {}),
+  };
+}
+
 interface SourcePictures {
   relPath: string;
   text: string;

@@ -1842,6 +1842,128 @@
         },
       );
 
+      scenario(
+        'KF-D102 "on clicking the summary, it should expand the summary" (not only on its title)',
+        async () => {
+          const about = (requestId, text) => ({
+            requestId,
+            at: '2026-12-01T00:00:00Z',
+            who: 'PalimTeX agent',
+            text,
+            commentIds: ['C001'],
+          });
+          const long = 'The wait is now given as a third in both places. '.repeat(14);
+          await snapshot({
+            openComments: [item('C001')],
+            changeSummaries: [about('SEND-102', long), about('SEND-101', `Earlier. ${long}`)],
+          });
+          const box = (at = 0) => body.querySelectorAll('.ptx-sb-summary')[at];
+          const words = () => box().querySelector('.ptx-sb-summary-text');
+          const opened = (at = 0) => box(at).classList.contains('open');
+          check(!opened(), 'open at rest');
+          check(getComputedStyle(words()).cursor === 'pointer', 'it does not look pressable');
+          words().click();
+          await wait(20);
+          check(opened(), 'a click on its words does not open it');
+
+          // v1: open, its words are to be read and copied: only the title folds it.
+          words().click();
+          await wait(20);
+          check(opened(), 'a click on its words folds it');
+          check(getComputedStyle(words()).cursor !== 'pointer', 'its words look pressable');
+          box().querySelector('.ptx-sb-summary-head').click();
+          await wait(20);
+          check(!opened(), 'the title does not fold it');
+
+          // v2: folded by the person, it has no words: anywhere on what is left opens it.
+          box().click();
+          await wait(20);
+          check(opened(), 'a click beside its title does not open it');
+
+          // v3: words being selected are no click, and an earlier summary opens the same way.
+          box().querySelector('.ptx-sb-summary-head').click();
+          body.querySelector('.ptx-sb-summary-earlier').click();
+          await wait(20);
+          box(1).click();
+          await wait(20);
+          check(opened(1) && !opened(0), 'the earlier one does not open by itself');
+          await snapshot();
+        },
+      );
+
+      scenario('KF-D102 v4: words selected in a folded summary stay selected', async () => {
+        const text = 'The wait is now given as a third in both places. '.repeat(14);
+        await snapshot({
+          openComments: [item('C001')],
+          changeSummaries: [
+            { requestId: 'SEND-103', at: '2026-12-01T00:00:00Z', who: 'x', text, commentIds: [] },
+          ],
+        });
+        const words = body.querySelector('.ptx-sb-summary-text');
+        getSelection().setBaseAndExtent(words.firstChild, 4, words.firstChild, 20);
+        words.click();
+        await wait(20);
+        check(!body.querySelector('.ptx-sb-summary').classList.contains('open'), 'it opened');
+        getSelection().removeAllRanges();
+        await snapshot();
+      });
+
+      scenario(
+        'KF-D101 "send to a new chat … versus send to a current chat": a choice in the list',
+        async () => {
+          await snapshot({
+            openComments: [item('C001')],
+            unsent: [{ commentId: 'C001', author: 'ana', body: 'By how much?', documents: [] }],
+          });
+          const open = async (more) => {
+            window.postMessage({ type: 'sidebar.sendPanel', ...more }, '*');
+            await wait(50);
+          };
+          const chats = () => [...body.querySelectorAll('.ptx-sb-send-chat input')];
+          const chosen = () => chats().find((input) => input.checked)?.value;
+          const send = async () => {
+            body.querySelector('.ptx-sb-send-go').click();
+            await wait(20);
+            const { chat, requestId } = posted('agent.send').at(-1);
+            window.postMessage({ type: 'sidebar.done', requestId }, '*');
+            await wait(50);
+            return chat;
+          };
+          await open({ chat: 'current' });
+          const row = body.querySelector('.ptx-sb-send-chat');
+          check(/Current session\s*New session/.test(row.innerText), row.innerText);
+          check(chosen() === 'current', `${chosen()} is chosen`);
+          const [one, other] = chats().map((input) => input.closest('label'));
+          check(
+            Math.abs(one.getBoundingClientRect().top - other.getBoundingClientRect().top) < 1,
+            'one under the other',
+          );
+          other.click();
+          await wait(20);
+          check(chosen() === 'new', 'New session cannot be chosen');
+          // Drawn again (a tick, an update of the list): the choice stays.
+          await snapshot({
+            openComments: [item('C001')],
+            unsent: [{ commentId: 'C001', author: 'ana', body: 'By how much?', documents: [] }],
+          });
+          check(chosen() === 'new', 'an update lost the choice');
+          check((await send()) === 'new', 'not sent to a new chat');
+
+          // v1: for that send only: the next starts from what Settings say again.
+          await open({ chat: 'current' });
+          check(chosen() === 'current', 'the last choice was kept');
+          check((await send()) === 'current', 'not sent to the current chat');
+          await open({ chat: 'new' });
+          check(chosen() === 'new', 'a new chat each time is not chosen');
+
+          // v2: where there is no chat to go on with, there is nothing to choose.
+          await open({});
+          check(chats().length === 0, 'a choice without a chat');
+          check((await send()) === undefined, 'a chat was named');
+          await snapshot();
+        },
+      );
+
       scenario('KF-D71 v4: a comment nobody answered is as it was', async () => {
         await snapshot({ openComments: [item('C001')] });
         check(names(cardOf('C001')).join() === 'Reply,Resolve', names(cardOf('C001')).join());

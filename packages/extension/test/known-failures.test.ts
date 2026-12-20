@@ -283,6 +283,10 @@ function suggest(dir: string, rel: string, find: string, replacement: string): s
   }).revisions[0]!.revisionId;
 }
 
+/** The last message of a type the sidebar was sent. */
+const lastPosted = (posted: Array<{ type: string }>, type: string) =>
+  posted.filter((msg) => msg.type === type).at(-1) as Record<string, unknown> | undefined;
+
 function comment(dir: string, rel: string, find: string, annotationKind?: 'highlight'): string {
   const text = fs.readFileSync(path.join(dir, rel), 'utf8');
   const at = text.indexOf(find);
@@ -3358,13 +3362,6 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
   const snap = (dir: string) => buildSidebarSnapshot(dir, { includeVerify: false });
   const card = (dir: string, id: string) =>
     [...snap(dir).openComments, ...snap(dir).historicalComments].find((c) => c.commentId === id)!;
-  const lastPosted = <T extends string>(posted: Array<{ type: string }>, type: T) =>
-    posted.filter((msg) => msg.type === type).at(-1) as Extract<
-      (typeof posted)[number],
-      { type: T }
-    > &
-      Record<string, unknown>;
-
   it('original: the person agrees on both cards, Send to Agent lists both replies, and one request starts the agent in a terminal', async () => {
     const dir = project();
     const { c1, c2 } = agreedOnBoth(dir);
@@ -5248,6 +5245,62 @@ describe('KF-D60 "start with the built-in agent" (Send to Agent in the desktop a
     const alone = sendable();
     await alone.sidebar.send({ type: 'agent.send', items: [{ commentId: alone.commentId }] });
     expect(vscodeState.terminals.map((terminal) => terminal.sentText)).toEqual(inTerminal);
+  });
+
+  it('KF-D101 "send to a new chat … versus send to a current chat": the list offers it, and it goes with the request', async () => {
+    const given = appChat(true);
+    const { dir, commentId, sidebar } = sendable();
+    const offered = async () => {
+      await sidebar.send({ type: 'agent.openSend' });
+      return lastPosted(sidebar.posted, 'sidebar.sendPanel')?.chat;
+    };
+    expect(await offered()).toBe('current');
+    await sidebar.provider.openSendPanel(dir);
+    expect(lastPosted(sidebar.posted, 'sidebar.sendPanel')?.chat).toBe('current');
+    vscodeState.settings['app.agentRounds'] = 'new';
+    expect(await offered()).toBe('new');
+
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }], chat: 'current' });
+    expect(given).toEqual([
+      { projectRoot: dir, requestId: 'SEND-001', itemCount: 1, chat: 'current' },
+    ]);
+  });
+
+  it('KF-D101 v3: in the Terminal, New session starts the agent again beside the one at work', async () => {
+    const { commentId, sidebar } = sendable();
+    vscodeState.settings['agentLaunch'] = 'terminal';
+    const offered = async () => {
+      await sidebar.send({ type: 'agent.openSend' });
+      return lastPosted(sidebar.posted, 'sidebar.sendPanel')?.chat;
+    };
+    const send = (chat?: 'current' | 'new') =>
+      sidebar.send({ type: 'agent.send', items: [{ commentId }], ...(chat ? { chat } : {}) });
+    const sent = () => vscodeState.terminals.map((terminal) => terminal.sentText);
+    expect(await offered()).toBeUndefined(); // none is open: there is only a new one
+    await send();
+    expect(await offered()).toBe('current');
+    await send('new');
+    expect(sent()).toEqual([
+      [`claude '${agentRequestPrompt('SEND-001')}'`],
+      [`claude '${agentRequestPrompt('SEND-002')}'`],
+    ]);
+    // From then on the new one is the current one.
+    await send('current');
+    expect(sent()[1]).toEqual([
+      `claude '${agentRequestPrompt('SEND-002')}'`,
+      agentRequestPrompt('SEND-003'),
+    ]);
+  });
+
+  it('KF-D101 v4: with Claude Code’s own chats, the clipboard or nothing there is no such choice', async () => {
+    const { sidebar } = sendable();
+    for (const mode of ['claudeCode', 'clipboard', 'none']) {
+      vscodeState.settings['agentLaunch'] = mode;
+      await sidebar.send({ type: 'agent.openSend' });
+      expect(lastPosted(sidebar.posted, 'sidebar.sendPanel')).toEqual({
+        type: 'sidebar.sendPanel',
+      });
+    }
   });
 
   it('v3: an id in the chat shows its comment or suggestion in the paper, as its card does', async () => {
