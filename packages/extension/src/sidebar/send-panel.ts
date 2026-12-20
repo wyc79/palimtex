@@ -186,7 +186,7 @@ export function renderSendPanel(
   for (const item of items) {
     byComment.set(item.commentId, [...(byComment.get(item.commentId) ?? []), item]);
   }
-  for (const [commentId, group] of byComment) {
+  const commentBlocks = [...byComment].map(([commentId, group]) => {
     const block = document.createElement('div');
     block.className = 'ptx-sb-send-comment';
     block.dataset.commentId = commentId;
@@ -204,20 +204,28 @@ export function renderSendPanel(
     for (const reply of group.filter((item) => item.replyId)) {
       block.appendChild(tick(reply, `Reply · ${reply.author}: ${excerpt(reply.body)}`));
     }
-    list.appendChild(block);
-  }
-  // The person's own changes, for the agent to check their spelling, grammar and facts (KF D116).
-  if (changes.length > 0) {
-    const block = document.createElement('div');
-    block.className = 'ptx-sb-send-comment ptx-sb-send-checks';
-    const heading = document.createElement('div');
-    heading.className = 'ptx-sb-send-context';
-    heading.textContent = 'Your changes, to be checked';
-    block.appendChild(heading);
-    for (const rev of changes) {
-      block.appendChild(tickRow(checkKey(rev.revisionId), changeWords(rev)));
-    }
-    list.appendChild(block);
+    return block;
+  });
+  if (!panel.checks) {
+    list.append(...commentBlocks);
+  } else {
+    // The app: the person's own changes first, for the agent to check their spelling, grammar
+    // and facts (KF D116), then the comments, as the list below has them (KF D117).
+    const group = (title: string, keys: string[], rows: HTMLElement[], className: string) => {
+      if (rows.length === 0) return;
+      const block = document.createElement('div');
+      block.className = `ptx-sb-send-group ${className}`;
+      block.appendChild(groupHead(title, keys, panel, handlers));
+      block.append(...rows);
+      list.appendChild(block);
+    };
+    group(
+      'Your changes, to be checked',
+      changes.map((rev) => checkKey(rev.revisionId)),
+      changes.map((rev) => tickRow(checkKey(rev.revisionId), changeWords(rev))),
+      'ptx-sb-send-checks',
+    );
+    group('Comments', items.map(sendItemKey), commentBlocks, 'ptx-sb-send-comments');
   }
   box.appendChild(list);
 
@@ -252,4 +260,45 @@ export function renderSendPanel(
   actions.append(send, cancel);
   box.appendChild(actions);
   return box;
+}
+
+/**
+ * A group's heading in the app's list (KF D117): its name, and with two or more to tick, All and
+ * None, each off while it would change nothing.
+ */
+function groupHead(
+  title: string,
+  keys: string[],
+  panel: SendPanelState,
+  handlers: SendPanelHandlers,
+): HTMLElement {
+  const head = document.createElement('div');
+  head.className = 'ptx-sb-send-group-head';
+  const name = document.createElement('span');
+  name.className = 'ptx-sb-send-context';
+  name.textContent = title;
+  head.appendChild(name);
+  if (keys.length < 2) return head;
+  const what = title === 'Comments' ? 'comment and reply' : 'change';
+  const ticked = keys.filter((key) => !panel.unticked.has(key)).length;
+  for (const [label, tickAll, said] of [
+    ['All', true, `Tick every ${what} here`],
+    ['None', false, `Untick every ${what} here`],
+  ] as const) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'ptx-sb-send-all';
+    button.textContent = label;
+    button.title = said;
+    button.disabled = tickAll ? ticked === keys.length : ticked === 0;
+    button.addEventListener('click', () => {
+      for (const key of keys) {
+        if (tickAll) panel.unticked.delete(key);
+        else panel.unticked.add(key);
+      }
+      handlers.changed();
+    });
+    head.appendChild(button);
+  }
+  return head;
 }

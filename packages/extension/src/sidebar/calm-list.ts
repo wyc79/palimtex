@@ -48,9 +48,10 @@ export interface CalmPart {
   items: CalmItem[];
 }
 
+/** The person's own changes first, as in Send to Agent's list (KF D117). */
 const TURNS: Array<[CalmTurn, string]> = [
-  ['send', 'Next to send'],
   ['mine', 'Your changes'],
+  ['send', 'Next to send'],
   ['person', 'Waiting for you'],
   ['agent', 'With the agent'],
   ['done', 'Done'],

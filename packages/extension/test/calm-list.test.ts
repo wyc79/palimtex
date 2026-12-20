@@ -516,7 +516,7 @@ describe('KF-D116 "for these deterministic changes … an accept all … a deter
       read(part.items),
     ]);
 
-  it('v15: the person’s own changes have a part of their own after what goes with the next send; the agent’s wait for the person as before', () => {
+  it('v15: the person’s own changes have a part of their own, above what goes with the next send since D117; the agent’s wait for the person as before', () => {
     expect(
       parts(
         [comment('C001', { unsentCount: 1, sendState: 'unsent' })],
@@ -534,8 +534,9 @@ describe('KF-D116 "for these deterministic changes … an accept all … a deter
         ],
       ),
     ).toEqual([
-      ['send', 'Next to send', 1, ['C001']],
+      // Above Next to send since KF D117.
       ['mine', 'Your changes', 3, ['REV-001', 'REV-003', 'REV-004']],
+      ['send', 'Next to send', 1, ['C001']],
       ['person', 'Waiting for you', 1, ['REV-002']],
     ]);
   });
@@ -553,5 +554,14 @@ describe('KF-D116 "for these deterministic changes … an accept all … a deter
       ['mine', 'Your changes', 1, ['REV-002']],
       ['agent', 'With the agent', 1, ['REV-001']],
     ]);
+  });
+
+  it('KF-D117 original: the person’s changes come first, then what waits to be sent, as in Send to Agent', () => {
+    expect(
+      parts(
+        [comment('C001', { unsentCount: 1, sendState: 'unsent' })],
+        [revision('REV-001', { check: { state: 'toSend' } }), revision('REV-002')],
+      ).map(([turn]) => turn),
+    ).toEqual(['mine', 'send', 'person']);
   });
 });

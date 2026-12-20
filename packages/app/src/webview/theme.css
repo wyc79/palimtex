@@ -2246,6 +2246,50 @@ body .ptx-sb-send button.primary {
   color: var(--page);
 }
 
+/* Send to Agent's groups (KF D117): the person's changes, then the comments; All and None at the end of each heading. */
+body .ptx-sb-send-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+body .ptx-sb-send-group + .ptx-sb-send-group {
+  margin-top: 8px;
+}
+
+body .ptx-sb-send-group-head {
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+}
+
+body .ptx-sb-send-group-head .ptx-sb-send-context {
+  flex: 1;
+  font-size: 12px;
+}
+
+body .ptx-sb-send button.ptx-sb-send-all {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+body .ptx-sb-send button.ptx-sb-send-all:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
+}
+
+body .ptx-sb-send button.ptx-sb-send-all:disabled {
+  background: transparent;
+  color: var(--text-3);
+  opacity: 1;
+}
+
 body .ptx-sb-summary {
   border: none;
   border-radius: 12px;

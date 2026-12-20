@@ -2158,7 +2158,7 @@
           ]);
           check(
             listed().join(' / ') ===
-              'Next to send (1) C004 / Your changes (2) REV-005 REV-006 / Waiting for you (1) REV-002',
+              'Your changes (2) REV-005 REV-006 / Next to send (1) C004 / Waiting for you (1) REV-002',
             listed().join(' / '),
           );
           check(!allBack('send') && !allBack('person'), 'an action on another part');
@@ -2211,7 +2211,7 @@
             sections: [{ ids: ['C004', 'REV-007'] }],
           });
           check(
-            listed().join(' / ') === 'Next to send (1) C004 / Your changes (1) REV-007',
+            listed().join(' / ') === 'Your changes (1) REV-007 / Next to send (1) C004',
             listed().join(' / '),
           );
           const card = revisionCard('REV-007');
@@ -2291,6 +2291,83 @@
           await snapshot();
         },
       );
+
+      // Owner, 2026-12-20: "maybe also add a select all/none for comments and changes; like the
+      // order below in the panel, changes first then comment".
+      const groupHeads = () =>
+        [...body.querySelectorAll('.ptx-sb-send-group-head')].map((head) =>
+          head.innerText.replace(/\s+/g, ' ').trim(),
+        );
+      scenario(
+        'KF-D117 v1: Send to Agent lists the person’s changes first, then the comments, each with All and None',
+        async () => {
+          const asked = (id, words) => ({
+            commentId: id,
+            author: 'reviewer',
+            body: words,
+            documents: [MAIN],
+          });
+          await withChanges(
+            [typed('REV-005', { state: 'toSend' }), typed('REV-006', { state: 'toSend' })],
+            {
+              openComments: [unsent('C004'), unsent('C005')],
+              unsent: [asked('C004', 'Why?'), asked('C005', 'Which one?')],
+              sections: [{ ids: ['C004', 'C005', 'REV-005', 'REV-006', 'REV-002'] }],
+            },
+          );
+          window.postMessage({ type: 'sidebar.sendPanel', chat: 'current' }, '*');
+          await wait(50);
+          check(
+            groupHeads().join(' / ') === 'Your changes, to be checked All None / Comments All None',
+            groupHeads().join(' / '),
+          );
+          const groups = () => [...body.querySelectorAll('.ptx-sb-send-group')];
+          const keys = groups().map((group) =>
+            [...group.querySelectorAll('input[type=checkbox]')].map((i) => i.dataset.key).join(),
+          );
+          check(keys.join(' / ') === 'check:REV-005,check:REV-006 / C004,C005', keys.join(' / '));
+          const go = () => body.querySelector('.ptx-sb-send-go');
+          const of = (index, name) => button(groups()[index], name);
+          check(go().textContent === 'Send 4', go().textContent);
+          check(of(0, 'All').disabled && !of(0, 'None').disabled, 'All is not off with all ticked');
+          of(0, 'None').click();
+          await wait(20);
+          check(go().textContent === 'Send 2', go().textContent);
+          check(
+            of(0, 'None').disabled && !of(0, 'All').disabled,
+            'None is not off with none ticked',
+          );
+          of(1, 'None').click();
+          await wait(20);
+          check(go().textContent === 'Send 0' && go().disabled, go().textContent);
+          of(0, 'All').click();
+          await wait(20);
+          check(go().textContent === 'Send 2', go().textContent);
+          clearPosted();
+          go().click();
+          await wait(20);
+          const sentMsg = posted('agent.send').at(-1);
+          check(
+            sentMsg?.checks?.join() === 'REV-005,REV-006' && sentMsg.items.length === 0,
+            JSON.stringify(sentMsg),
+          );
+          window.postMessage({ type: 'sidebar.done', requestId: sentMsg.requestId }, '*');
+          await snapshot();
+        },
+      );
+
+      scenario('KF-D117 v2: a group of one has its heading, and no All or None', async () => {
+        await withChanges([typed('REV-005', { state: 'toSend' })]);
+        window.postMessage({ type: 'sidebar.sendPanel', chat: 'current' }, '*');
+        await wait(50);
+        check(
+          groupHeads().join(' / ') === 'Your changes, to be checked / Comments',
+          groupHeads().join(' / '),
+        );
+        button(body.querySelector('.ptx-sb-send'), 'Cancel').click();
+        await wait(20);
+        check(!body.querySelector('.ptx-sb-send'), 'still open');
+      });
 
       scenario('KF-D71 v4: a comment nobody answered is as it was', async () => {
         await snapshot({ openComments: [item('C001')] });
