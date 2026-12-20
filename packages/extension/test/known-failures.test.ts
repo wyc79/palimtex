@@ -1215,6 +1215,7 @@ describe('KF-D8 "the entire performance now is pretty slow … I click save comm
       webview: (sidebar.panel as { webview: unknown }).webview,
       visible: true,
       show() {},
+      onDidChangeVisibility: () => ({ dispose() {} }),
       onDidDispose: () => ({ dispose() {} }),
     } as never);
     await sidebar.send({ type: 'sidebar.ready' } as never);
@@ -1442,6 +1443,7 @@ describe('KF-D8 "the entire performance now is pretty slow … I click save comm
       webview: (sidebar.panel as { webview: unknown }).webview,
       visible: true,
       show() {},
+      onDidChangeVisibility: () => ({ dispose() {} }),
       onDidDispose: () => ({ dispose() {} }),
     } as never);
     suggest(front, FINDINGS, 'shortened', 'cut');
@@ -2866,6 +2868,7 @@ describe('KF-D27 "when it\'s still ambiguous, let the user choose between the ca
       webview: (sidebar.panel as { webview: unknown }).webview,
       visible: true,
       show() {},
+      onDidChangeVisibility: () => ({ dispose() {} }),
       onDidDispose: () => ({ dispose() {} }),
     } as never);
     await sidebar.send({ type: 'sidebar.ready' } as never);
@@ -3057,6 +3060,7 @@ describe('KF-D30 "clicking a comment in the sidebar always opens the source text
       webview: (sidebar.panel as { webview: unknown }).webview,
       visible: true,
       show() {},
+      onDidChangeVisibility: () => ({ dispose() {} }),
       onDidDispose: () => ({ dispose() {} }),
     } as never);
     await sidebar.send({ type: 'sidebar.ready' } as never);
@@ -4169,6 +4173,63 @@ describe('KF-D49 "if you edit the comment, it will show a nested added comment �
     expect(card.body).toBe('Which shift, exactly?');
     expect(card.thread!.map((entry) => entry.kind)).toEqual(['sent']);
     expect(card.thread![0]!.summary).toBe(`sent it to the agent in ${requestId}`);
+  });
+});
+
+describe('KF-D96 "if I want to edit the second response, I was unable to because it is only showing up in the first one" (the review sidebar)', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const agent = { kind: 'agent' as const, name: 'review-agent' };
+
+  /** A comment sent, answered, then replied to by the person. */
+  function repliedTo(dir: string) {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const from = text.indexOf('Error rates by shift');
+    const id = createComment(dir, HUMAN, {
+      body: 'Which shift?',
+      anchor: { relPath: FINDINGS, from, to: from + 'Error rates by shift'.length },
+    }).commentId;
+    requestAgent(dir, HUMAN, { items: [{ commentId: id }] });
+    replyComment(dir, agent, id, 'Night or day?');
+    replyComment(dir, HUMAN, id, 'This is not done.');
+    return id;
+  }
+  const card = (dir: string, id: string) =>
+    buildSidebarSnapshot(dir, { includeVerify: false }).openComments.find(
+      (c) => c.commentId === id,
+    )!;
+  const said = (dir: string, id: string) =>
+    card(dir, id).thread!.flatMap((entry) => (entry.kind === 'reply' ? [entry.text] : []));
+
+  it('original: Save on a reply changes that reply, and it goes with the next send in its new words', async () => {
+    const dir = project();
+    const id = repliedTo(dir);
+    const reply = card(dir, id).thread!.at(-1)!;
+    expect(reply.replyId).toMatch(/^REP-/);
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({
+      type: 'comment.edit',
+      commentId: id,
+      replyId: reply.replyId,
+      body: 'Not done: both shifts, please.',
+    });
+    expect(card(dir, id).body).toBe('Which shift?');
+    expect(said(dir, id)).toEqual(['Night or day?', 'Not done: both shifts, please.']);
+    const { unsent } = buildSidebarSnapshot(dir, { includeVerify: false });
+    expect(unsent.map((item) => item.body)).toEqual(['Not done: both shifts, please.']);
+  });
+
+  it("v2: the agent's own reply stays as the agent wrote it", async () => {
+    const dir = project();
+    const id = repliedTo(dir);
+    const [theirs] = card(dir, id).thread!.filter((entry) => entry.kind === 'reply');
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({
+      type: 'comment.edit',
+      commentId: id,
+      replyId: theirs!.replyId,
+      body: 'Words it never said.',
+    });
+    expect(said(dir, id)).toEqual(['Night or day?', 'This is not done.']);
   });
 });
 

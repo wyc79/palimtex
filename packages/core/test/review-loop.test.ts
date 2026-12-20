@@ -152,6 +152,48 @@ describe("a comment's thread, built from the event log", () => {
       body: 'Define this term.',
     });
   });
+
+  it('KF-D96 original: so does an edited reply, the comment’s own words left alone; the next send takes the new words', () => {
+    const dir = project();
+    const c = comment(dir, 'Collaborative academic', 'Too long.');
+    requestAgent(dir, person, { items: [{ commentId: c }] });
+    replyComment(dir, agent, c, 'Which part?');
+    const { replies } = replyComment(dir, person, c, 'The first clause');
+    const { replyId } = replies.at(-1)!;
+    editComment(dir, person, c, 'The first clause, and the comma.', { replyId });
+    const thread = commentThread(dir, c)!;
+    expect(kinds(thread)).toEqual(['comment', 'sent', 'reply', 'reply']);
+    expect(thread[0]).toMatchObject({ body: 'Too long.' });
+    expect(thread[3]).toMatchObject({ replyId, body: 'The first clause, and the comma.' });
+    const after = readCurrentState(dir).comments.get(c)!;
+    expect(after.body).toBe('Too long.');
+    expect(after.replies.map((reply) => reply.body)).toEqual([
+      'Which part?',
+      'The first clause, and the comma.',
+    ]);
+    expect(readUnsentAgentItems(dir)).toMatchObject([
+      { commentId: c, replyId, body: 'The first clause, and the comma.' },
+    ]);
+  });
+
+  it('KF-D96 v1: only whoever wrote a reply edits it, and not into nothing', () => {
+    const dir = project();
+    const c = comment(dir, 'Collaborative academic', 'Too long.');
+    const [theirs] = replyComment(dir, agent, c, 'Which part?').replies;
+    const mine = replyComment(dir, person, c, 'The first clause').replies.at(-1)!;
+    const edit = (replyId: string, actor: EventActor, body = 'Other words') =>
+      editComment(dir, actor, c, body, { replyId });
+    expectReviewError(() => edit(theirs!.replyId, person), 'NOT_YOUR_REPLY');
+    expectReviewError(() => edit(mine.replyId, agent), 'NOT_YOUR_REPLY');
+    expectReviewError(() => edit(mine.replyId, { kind: 'human', name: 'robin' }), 'NOT_YOUR_REPLY');
+    expectReviewError(() => edit('REP-none', person), 'REPLY_NOT_FOUND');
+    expectReviewError(() => edit(mine.replyId, person, '  '), 'EMPTY_COMMENT_BODY');
+    expect(
+      readCurrentState(dir)
+        .comments.get(c)!
+        .replies.map((reply) => reply.body),
+    ).toEqual(['Which part?', 'The first clause']);
+  });
 });
 
 describe('Send to Agent: requests and what has not been sent (KF D31)', () => {
@@ -252,7 +294,7 @@ describe('threads from any event log (property)', () => {
   const actors: EventActor[] = [person, agent];
   const COMMENTS = ['C001', 'C002', 'C003'];
   type Step =
-    | { kind: 'reply' | 'edit'; c: number; actor: number }
+    | { kind: 'reply' | 'edit' | 'editReply'; c: number; actor: number }
     | { kind: 'status'; c: number; status: 'resolved' | 'reopened' | 'superseded' }
     | { kind: 'propose'; cs: number[] }
     | { kind: 'decide'; rev: number; decision: 'accepted' | 'rejected' | 'closed' }
@@ -261,7 +303,7 @@ describe('threads from any event log (property)', () => {
     | { kind: 'noise' };
   const step: fc.Arbitrary<Step> = fc.oneof(
     fc.record({
-      kind: fc.constantFrom('reply' as const, 'edit' as const),
+      kind: fc.constantFrom('reply' as const, 'edit' as const, 'editReply' as const),
       c: fc.nat(2),
       actor: fc.nat(1),
     }),
@@ -294,8 +336,9 @@ describe('threads from any event log (property)', () => {
     const revisionComments: string[][] = [];
     const requestComments: string[][] = [];
     const replies = new Map<string, string[]>();
-    /** Each comment's words now: as created, or as last edited. */
+    /** Each comment's and reply's words now: as created, or as last edited. */
     const bodies = new Map<string, string>();
+    const replyBodies = new Map<string, string>();
     const add = (
       type: string,
       actor: EventActor,
@@ -334,10 +377,17 @@ describe('threads from any event log (property)', () => {
         replies.set(COMMENTS[s.c]!, [...(replies.get(COMMENTS[s.c]!) ?? []), replyId]);
         const reply = { replyId, actor: actors[s.actor]!, body: 'r', at: '' };
         add('comment.replied', actors[s.actor]!, { commentId: COMMENTS[s.c], reply }, 1);
+        replyBodies.set(replyId, 'r');
       } else if (s.kind === 'edit') {
         // An edit changes the comment's words, with no entry of its own (KF D49).
         add('comment.edited', actors[s.actor]!, { commentId: COMMENTS[s.c], body: `e${i}` }, 0);
         bodies.set(COMMENTS[s.c]!, `e${i}`);
+      } else if (s.kind === 'editReply') {
+        // Nor has an edit of a reply (KF D96); one nobody wrote changes nothing.
+        const replyId = replies.get(COMMENTS[s.c]!)?.at(-1) ?? 'REP-none';
+        const payload = { commentId: COMMENTS[s.c], replyId, body: `e${i}` };
+        add('comment.reply_edited', actors[s.actor]!, payload, 0);
+        if (replyBodies.has(replyId)) replyBodies.set(replyId, `e${i}`);
       } else if (s.kind === 'status') {
         const type =
           s.status === 'resolved'
@@ -379,17 +429,23 @@ describe('threads from any event log (property)', () => {
         add('pdf.build_pin_changed', person, { buildId: 'BLD-1' }, 0);
       }
     });
-    return { events, expected, bodies };
+    return { events, expected, bodies, replyBodies };
   }
 
-  it('every event appears in the threads once per comment it concerns (an edit none: it changes the comment’s words), each thread in log order', () => {
+  it('every event appears in the threads once per comment it concerns (an edit none: it changes the comment’s or the reply’s words), each thread in log order', () => {
     fc.assert(
       fc.property(fc.array(step, { maxLength: 40 }), (steps) => {
-        const { events, expected, bodies } = buildLog(steps);
-        const threads = buildCommentThreads(events, projectState(events));
+        const { events, expected, bodies, replyBodies } = buildLog(steps);
+        const state = projectState(events);
+        const threads = buildCommentThreads(events, state);
         for (const [commentId, body] of bodies) {
           expect(threads.get(commentId)?.[0]).toMatchObject({ kind: 'comment', body });
+          expect(state.comments.get(commentId)?.body).toBe(body);
         }
+        const replied = [...threads.values()].flat().filter((entry) => entry.kind === 'reply');
+        expect(new Map(replied.map((entry) => [entry.replyId, entry.body]))).toEqual(replyBodies);
+        const kept = [...state.comments.values()].flatMap((comment) => comment.replies);
+        expect(new Map(kept.map((reply) => [reply.replyId, reply.body]))).toEqual(replyBodies);
         const counted = new Map<string, number>();
         for (const thread of threads.values()) {
           const order = thread.map((entry) =>

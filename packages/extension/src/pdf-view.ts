@@ -432,6 +432,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     { ids: Set<string>; agents: Set<string>; timer?: ReturnType<typeof setTimeout> }
   >();
   private agentSettleMs = AGENT_SETTLE_MS;
+  /** Whether the review sidebar is in sight. */
+  private reviewInSight = false;
   readonly buildManager = new ShadowBuildManager((projectRoot, opts) => {
     syncArchiveSettings(projectRoot);
     return renderPdfAsync(projectRoot, opts);
@@ -468,6 +470,19 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       drafts,
       ...(saved.length > 0 ? { saved } : {}),
     };
+    void entry.panel.webview.postMessage(msg);
+  }
+
+  /** The review sidebar came into sight, or went out of it (KF D98). */
+  reviewShown(shown: boolean): void {
+    this.reviewInSight = shown;
+    for (const entry of [...this.projectPanels.values(), ...this.customPanels]) {
+      this.postReviewShown(entry);
+    }
+  }
+
+  private postReviewShown(entry: ManagedPdfPanel): void {
+    const msg: PdfHostToWebviewMessage = { type: 'pdf.reviewShown', shown: this.reviewInSight };
     void entry.panel.webview.postMessage(msg);
   }
 
@@ -603,6 +618,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
       pdfBuildHash: entry.pdfBuildHash,
       isRedline: entry.mode === 'redline',
       state,
+      me: this.callbacks.resolveAuthor().name,
       comments: picked.comments.shown,
       cache: this.overlayCache,
       sourceText: (relPath) => this.sourceText(entry.projectRoot, relPath),
@@ -717,7 +733,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
   ): PdfHostToWebviewMessage {
     const notes = entry.readerNotes ?? [];
     const common = {
-      overlays: notesToOverlays(notes),
+      overlays: notesToOverlays(notes, this.callbacks.resolveAuthor().name),
       mode: 'canonical' as const,
       availableModes: ['canonical'] as PdfMode[],
       readerMode: true,
@@ -801,6 +817,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     try {
       switch (msg.type) {
         case 'pdf.ready':
+          this.postReviewShown(entry);
           await this.refreshReaderNotes(entry);
           await this.postLoad(entry);
           await this.postVersionState(entry);
@@ -1812,6 +1829,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
             if (!entry.standaloneExternal && hasProjectConfig(entry.projectRoot)) {
               this.callbacks.watchProject?.(entry.projectRoot);
             }
+            this.postReviewShown(entry);
             await this.postLoad(entry);
             await this.postVersionState(entry);
             await this.postPendingReveal(entry);

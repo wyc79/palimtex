@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  type EventActor,
   type Comment,
   type PdfRect,
   type ProjectedState,
@@ -19,6 +20,25 @@ import {
   todoTypeLabel,
 } from '@palimtex/core';
 import type { PdfChangeMark, PdfOverlayPin } from '@palimtex/webview-pdf';
+
+/** What was said on a comment, and which of it is by `me` (KF D98). */
+export function pinWords(
+  comment: Pick<Comment, 'author' | 'replies' | 'externalPdfProvenance'>,
+  me?: string,
+): Pick<PdfOverlayPin, 'mine' | 'replies'> {
+  const mine = (actor: EventActor) =>
+    actor.kind === 'human' && actor.name === me ? { mine: true as const } : {};
+  const replies = comment.replies.map(({ actor, body }) => ({
+    author: actor.name,
+    text: body,
+    ...mine(actor),
+  }));
+  return {
+    // One imported from another PDF is by whoever that PDF names.
+    ...(comment.externalPdfProvenance?.externalAuthor ? {} : mine(comment.author)),
+    ...(replies.length > 0 ? { replies } : {}),
+  };
+}
 
 /** A pin's to-do marker (type label, done) or an agent's suggested to-do type. */
 export function todoPinFields(
@@ -43,6 +63,8 @@ export interface ResolveOverlaysOptions {
   pdfBuildHash?: string;
   isRedline?: boolean;
   state: ProjectedState;
+  /** The name of whoever is looking. */
+  me?: string;
   /** The comments to place (this PDF's document's); every comment in `state` when absent. */
   comments?: Iterable<Comment>;
   /** SyncTeX positions found before, by build and source position: only new ones are looked up. */
@@ -200,6 +222,7 @@ export async function resolvePdfOverlaysForState(
       candidateCount: comment.anchor.current.candidateCount,
       label: comment.body,
       author: comment.externalPdfProvenance?.externalAuthor ?? comment.author.name,
+      ...pinWords(comment, opts.me),
       ...(relPath ? { relPath } : {}),
       ...(from !== undefined ? { from } : {}),
       ...(to !== undefined ? { to } : {}),

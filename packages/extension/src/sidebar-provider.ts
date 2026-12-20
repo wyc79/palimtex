@@ -85,6 +85,8 @@ export interface SidebarHostCallbacks {
   pdfNoteAction?: (msg: SidebarPdfNoteMessage) => Promise<void>;
   /** The sidebar shows a project (its first use this session may take a checkpoint). */
   onProjectShown?: (projectRoot: string) => void;
+  /** The sidebar came into sight, or went out of it: hidden, or another view in its place. */
+  onShown?: (shown: boolean) => void;
   /**
    * The document (root `.tex`) of the view in front, VS Code's active editor (KF D30): Send to
    * Agent's list offers it first. PDF View, Document View and the text editor of any of its
@@ -544,7 +546,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           await this.callbacks.onStateMutated(root);
           break;
         case 'comment.edit':
-          editComment(root, actor, msg.commentId, msg.body);
+          editComment(root, actor, msg.commentId, msg.body, { replyId: msg.replyId });
           await this.callbacks.onStateMutated(root);
           break;
         case 'comment.promote':
@@ -775,10 +777,13 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       ),
     );
 
+    this.callbacks.onShown?.(webviewView.visible);
+    webviewView.onDidChangeVisibility(() => this.callbacks.onShown?.(webviewView.visible));
     webviewView.onDidDispose(() => {
       msgDisp.dispose();
       if (this.view === webviewView) {
         this.view = undefined;
+        this.callbacks.onShown?.(false);
       }
     });
 

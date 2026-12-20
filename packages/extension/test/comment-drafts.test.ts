@@ -175,6 +175,7 @@ async function startWindow(
     webview: (sidebar.panel as { webview: unknown }).webview,
     visible: true,
     show() {},
+    onDidChangeVisibility: () => ({ dispose() {} }),
     onDidDispose: () => ({ dispose() {} }),
   } as never);
   await sidebar.send({ type: 'sidebar.ready' } as never);

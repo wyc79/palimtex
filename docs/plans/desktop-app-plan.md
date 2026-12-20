@@ -169,7 +169,7 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 
 **Quitting (KF D85, 2026-12-19).** Save All while the app quits now quits it.
 
-**Rounds, not single messages (KF D86 to D95, 2026-12-19).** The owner: approving should wait for the next send, accepting should finish a comment or start the next one, and what they did last belongs on top, with a sign of who said what.
+**Rounds, not single messages (KF D86 to D99, 2026-12-19).** The owner: approving should wait for the next send, accepting should finish a comment or start the next one, and what they did last belongs on top, with a sign of who said what.
 
 - **One way out to the agent:** Send to Agent. Approve, Instruct…, replies and new comments all collect for it, and it shows how many wait. This holds in VS Code too, as both run the same host. Send only this now stays in a card's More.
 - **The list follows whose move it is**, then the paper: next to send (newest first), waiting for the person (as the paper reads), with the agent. A date order throughout was not chosen: what waits for the person is easiest to go through as the paper reads.
@@ -179,6 +179,8 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 - **The passage once, then two-line messages (D92):** everything on a card is about its passage, so that is on top with the card's number; under it each message is a bold title that says who and whether it was sent, with when, and then its words.
 - **Accepting everything finishes it (D93):** accept all, one set, or Accept and Send also resolve the comments answered; history keeps them. Open stay those another suggestion waits on, and those where the last words are the person's, as resolving would keep those from the agent.
 - **A change says itself what it is (D94):** in a thread, its reason, its words and a green check once accepted; who and when are told when pointed at, and in full on the Review Threads page.
-- **Everything that opens closes the same way (D95):** one triangle on parts, cards, the summary and Resolved. The parts' headings stay on top of the list, so each is one click away from anywhere in it.
+- **Everything that opens closes the same way (D95, D97):** one triangle on parts, cards, the summary and Resolved. A card also closes on a click beside it or on another card, never on a click on itself, which is for reading, choosing words and editing. The parts' headings stay on top of the list, so each is one click away from anywhere in it.
+- **One's own words are edited where they stand (D96):** a double click on any message one wrote, sent or not. An edit changes the words and sends nothing again (D49).
+- **A comment is in one place at a time (D98):** open in Review, it has no note over the paper. A note is for a mark pointed at, or for when Review is hidden, and then has the whole conversation, newest first with a triangle.
 
 **Next:** a round with a real model (the owner signs in), Claude Code and Codex in the same chat; A7's DMG, CI and release workflows, A8 (`test:app` scenarios).

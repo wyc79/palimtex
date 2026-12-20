@@ -22,7 +22,14 @@ import {
   putDraft,
   settleSaving,
 } from '@palimtex/webview-doc';
-import { type ScreenBox, boundsOf, changeWords, peekContent, placeBubble } from './bubble.js';
+import {
+  type ScreenBox,
+  boundsOf,
+  changeWords,
+  peekContent,
+  placeBubble,
+  placeUnfolding,
+} from './bubble.js';
 import { describeBuildFailure } from './build-failure.js';
 import { describeChangeMark } from './change-marks.js';
 import {
@@ -1652,14 +1659,19 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   // Pointed at, a mark says who and what in a note under it (the calm look; else its tooltip).
   const peek = document.createElement('div');
   peek.className = 'ptx-pdf-peek';
-  peek.setAttribute('role', 'tooltip');
+  peek.setAttribute('role', 'note');
   if (calm) {
     shell.append(peek);
     viewport.addEventListener('scroll', () => hidePeek());
     viewport.addEventListener('pointerdown', () => hidePeek());
+    // One that unfolds can be pointed at itself.
+    peek.addEventListener('mouseenter', () => clearTimeout(peekTimer));
+    peek.addEventListener('mouseleave', leavePeek);
   }
   let peekTimer: ReturnType<typeof setTimeout> | undefined;
   let peekFor: string | undefined;
+  /** The review sidebar is in sight: the comment chosen there says itself (KF D98). */
+  let reviewShown = false;
   const marksOf = (id: string) =>
     viewport.querySelectorAll<HTMLElement>(`[data-pin-id="${CSS.escape(id)}"]`);
 
@@ -1667,22 +1679,41 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     clearTimeout(peekTimer);
     if (peekFor) for (const el of marksOf(peekFor)) el.classList.remove('hover');
     peekFor = undefined;
-    peek.classList.remove('shown');
+    peek.classList.remove('shown', 'unfolds');
   }
 
-  function showPeek(pin: PdfOverlayPin): void {
-    const content = peekContent(pin);
+  /** The pointer left the mark or its note: time to come back, or to cross from one to the other. */
+  function leavePeek(): void {
+    clearTimeout(peekTimer);
+    peekTimer = setTimeout(hidePeek, peek.classList.contains('unfolds') ? 300 : 80);
+  }
+
+  function showPeek(pin: PdfOverlayPin, open = false): void {
     const marks = [...marksOf(pin.id)].map((el) => el.getBoundingClientRect());
-    if (content.length === 0 || marks.length === 0 || boxShown() || changeCardFor) return;
-    peek.replaceChildren(...content);
-    peek.classList.add('shown');
-    const { left, top } = placeBubble(
+    if (marks.length === 0 || boxShown() || changeCardFor) return;
+    if (reviewShown && activeFocusId === pin.id) return;
+    const fill = (unfolded: boolean) => {
+      const content = peekContent(pin, {
+        open: unfolded,
+        toggle: () => showPeek(pin, !unfolded),
+      });
+      peek.replaceChildren(...content);
+      peek.classList.toggle('shown', content.length > 0);
+      peek.classList.toggle('unfolds', peek.querySelector('button') !== null);
+      return peek.offsetHeight;
+    };
+    const unfolded = fill(true);
+    const h = fill(open);
+    if (h === 0) return;
+    const { left, top } = placeUnfolding(
       boundsOf(marks.map((r) => ({ x: r.left, y: r.top, w: r.width, h: r.height }))),
-      { w: peek.offsetWidth, h: peek.offsetHeight },
+      { w: peek.offsetWidth, h, unfolded },
       { w: window.innerWidth, h: window.innerHeight },
     );
     peek.style.left = `${left}px`;
     peek.style.top = `${top}px`;
+    // What came last is what was read: the rest is above it.
+    if (open) peek.scrollTop = peek.scrollHeight;
   }
 
   function describePin(el: HTMLElement, pin: PdfOverlayPin): void {
@@ -1699,10 +1730,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       peekTimer = setTimeout(() => showPeek(pin), PEEK_AFTER_MS);
     });
     // Between two lines of one passage the pointer is off its marks for a moment.
-    el.addEventListener('mouseleave', () => {
-      clearTimeout(peekTimer);
-      peekTimer = setTimeout(hidePeek, 80);
-    });
+    el.addEventListener('mouseleave', leavePeek);
   }
 
   function renderPageOverlays(pageNum?: number): void {
@@ -2006,6 +2034,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     activeFocusId = pin.id;
     renderPageOverlays();
     if (ev.detail > 1) return;
+    reviewShown = true; // This brings it up; the host says when it goes again.
     transport.postMessage({ type: 'pdf.revealCard', id: pin.id, kind: pin.kind });
     if (pin.change) showChangeCard(pin, ev);
   }
@@ -2639,6 +2668,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       }
       syncToolbarState();
       renderPageOverlays();
+    } else if (msg.type === 'pdf.reviewShown') {
+      reviewShown = msg.shown;
     } else if (msg.type === 'pdf.versionState') {
       versionState = msg;
       renderVersionState();

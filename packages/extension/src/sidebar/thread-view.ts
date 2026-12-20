@@ -98,11 +98,21 @@ function drawOutcome(el: HTMLElement, entry: CalmEntry, me: string | undefined):
 /** What someone wrote, not what happened to it. */
 const MESSAGES: ReadonlySet<SidebarThreadEntry['kind']> = new Set(['comment', 'reply', 'proposed']);
 
+/** How the calm list draws a thread. */
+export interface CalmThreadLook {
+  /** The name of whoever is looking. */
+  me?: string;
+  /** Told of each reply drawn, for those that are the person's own to edit (KF D96). */
+  own?: (entry: CalmEntry, message: HTMLElement) => void;
+  /** The box a reply is being edited in, in place of its words. */
+  edit?: (entry: CalmEntry) => HTMLElement | undefined;
+}
+
 function renderEntry(
   commentId: string,
   entry: CalmEntry,
   actions: ThreadActions,
-  calm: { me?: string } | undefined,
+  calm: CalmThreadLook | undefined,
 ): HTMLElement {
   const el = document.createElement('div');
   el.className = `ptx-sb-thread-entry${entry.byAgent ? ' agent' : ''}`;
@@ -143,7 +153,10 @@ function renderEntry(
     el.appendChild(arrow);
   }
 
-  if (entry.text) {
+  const edit = entry.kind === 'reply' ? calm?.edit?.(entry) : undefined;
+  if (edit) {
+    el.appendChild(edit);
+  } else if (entry.text) {
     const text = document.createElement('div');
     text.className = 'ptx-sb-thread-text';
     text.textContent = entry.text;
@@ -178,6 +191,7 @@ function renderEntry(
     el.appendChild(row);
   }
   if (calm && entry.kind === 'proposed') drawOutcome(el, entry, calm.me);
+  if (entry.kind === 'reply' && !edit) calm?.own?.(entry, el);
 
   const buttons: HTMLButtonElement[] = [];
   const addButton = (label: string, key: string, run: (button: HTMLButtonElement) => void) => {
@@ -213,7 +227,7 @@ function renderEntry(
  * A comment's thread under its card (KF D31, D35): folded to the newest entry with "N earlier"
  * to unfold it, or every entry when `open` (always on the Review Threads page, `foldable`
  * false). Nothing for a comment with no entries after it. `calm`: as the calm list draws it
- * (KF D89), `me` the name of whoever is looking.
+ * (KF D89).
  */
 export function renderThread(
   commentId: string,
@@ -223,7 +237,7 @@ export function renderThread(
     foldable: boolean;
     onToggle: () => void;
     actions: ThreadActions;
-    calm?: { me?: string };
+    calm?: CalmThreadLook;
   },
 ): HTMLElement | null {
   if (entries.length === 0) return null;

@@ -196,10 +196,14 @@
             started.length === 1 && started[0].sections === true,
             'it did not ask for sections',
           );
-          const names = controls().map((b) => b.textContent);
+          // And a triangle on each card, which opens it and closes it (KF D97).
+          const signs = [...body.querySelectorAll('button.ptx-sb-open')].filter(shown);
+          check(signs.length === body.querySelectorAll('.ptx-sb-card').length, 'the triangles');
+          const others = controls().filter((b) => !signs.includes(b));
+          const names = others.map((b) => b.textContent);
           // The picker, More, the suggested to-do, and on two suggestions Accept, its arrow (KF D86)
           // and Reject.
-          check(controls().length === 9, `controls at rest: ${names.join(' | ')}`);
+          check(others.length === 9, `controls at rest: ${names.join(' | ')}`);
           const text = document.getElementById('app').innerText;
           for (const noise of [
             'Index:',
@@ -1183,37 +1187,104 @@
         },
       );
 
-      scenario('KF-D95 v1: a card clicked again closes, with a triangle that says so', async () => {
-        const sign = () => triangle(own(cardOf('C042'), '.ptx-sb-open')[0]);
-        check(sign() === '▸', `at rest: ${sign()}`);
-        const place = boxOf(cardOf('C042')).top;
-        clearPosted();
-        await click(own(cardOf('C042'), '.ptx-sb-words')[0]);
-        check(cardOf('C042').classList.contains('active') && sign() === '▾', 'not open');
-        const selection = getSelection();
-        selection.selectAllChildren(own(cardOf('C042'), '.ptx-sb-words')[0]);
-        await click(own(cardOf('C042'), '.ptx-sb-words')[0]);
-        check(cardOf('C042').classList.contains('active'), 'words selected to copy closed it');
-        selection.removeAllRanges();
-        await click(own(cardOf('C042'), '.ptx-sb-words')[0]);
-        check(!cardOf('C042').classList.contains('active') && sign() === '▸', 'not closed');
-        check(Math.abs(boxOf(cardOf('C042')).top - place) < 1, 'it moved');
-        check(posted('comment.locate').length === 1, 'the paper was sent there again');
-        cardOf('C042').focus();
-        press(cardOf('C042'), 'Enter');
-        await wait(20);
-        check(cardOf('C042').classList.contains('active'), 'Enter does not open it');
-        // A reply being written keeps it open.
-        button(cardOf('C042'), 'Reply').click();
-        await wait(20);
-        await click(own(cardOf('C042'), '.ptx-sb-words')[0]);
-        check(cardOf('C042').querySelector('textarea'), 'the reply went away');
-        button(cardOf('C042'), 'Cancel').click();
-        await wait(20);
-        press(cardOf('C042'), 'Enter');
-        await wait(20);
-        check(!cardOf('C042').classList.contains('active'), 'Enter does not close it');
-      });
+      const signOf = (card) => own(card, '.ptx-sb-open')[0];
+      const isActive = (id) => cardOf(id).classList.contains('active');
+      scenario(
+        'KF-D95 v1: a card has a triangle that says whether it is open, and closes it',
+        async () => {
+          const sign = () => triangle(signOf(cardOf('C042')));
+          check(sign() === '▸', `at rest: ${sign()}`);
+          const place = boxOf(cardOf('C042')).top;
+          clearPosted();
+          await click(signOf(cardOf('C042')));
+          check(isActive('C042') && sign() === '▾', 'not open');
+          check(posted('comment.locate').length === 1, 'not shown in the paper');
+          check(signOf(cardOf('C042')).getAttribute('aria-expanded') === 'true', 'not said');
+          await click(signOf(cardOf('C042')));
+          check(!isActive('C042') && sign() === '▸', 'not closed');
+          check(Math.abs(boxOf(cardOf('C042')).top - place) < 1, 'it moved');
+          check(posted('comment.locate').length === 1, 'the paper was sent there again');
+          cardOf('C042').focus();
+          press(cardOf('C042'), 'Enter');
+          await wait(20);
+          check(isActive('C042'), 'Enter does not open it');
+          press(cardOf('C042'), 'Enter');
+          await wait(20);
+          check(!isActive('C042'), 'Enter does not close it');
+        },
+      );
+
+      // Owner, 2026-12-19: "make the whole thing fold only when I click the triangle or click out
+      // of it. But when I click on the item itself, it does not fold back."
+      scenario(
+        'KF-D97 original: a click on an open card leaves it open; its triangle or a click elsewhere closes it',
+        async () => {
+          await click(own(cardOf('C042'), '.ptx-sb-words')[0]);
+          for (const part of ['.ptx-sb-words', '.ptx-sb-quote', '.ptx-sb-card-head']) {
+            await click(own(cardOf('C042'), part)[0]);
+            check(isActive('C042'), `a click on ${part} closed it`);
+          }
+          getSelection().selectAllChildren(own(cardOf('C042'), '.ptx-sb-words')[0]);
+          await click(cardOf('C042'));
+          check(isActive('C042'), 'words selected to copy closed it');
+          getSelection().removeAllRanges();
+          await click(own(cardOf('C041'), '.ptx-sb-words')[0]);
+          check(isActive('C041') && !isActive('C042'), 'another card did not take its place');
+          await click(body);
+          check(!isActive('C041'), 'a click beside the cards did not close it');
+        },
+      );
+
+      scenario(
+        'KF-D97 v1: a suggestion opened on an open comment leaves the comment open, and closes by itself',
+        async () => {
+          await snapshot();
+          await open(cardOf('C001'));
+          await click(revisionCard('REV-001').querySelector('.ptx-sb-change'));
+          const opened = () =>
+            [cardOf('C001'), revisionCard('REV-001')].map((c) => c.classList.contains('active'));
+          check(opened().join() === 'true,true', `open: ${opened()}`);
+          await click(signOf(revisionCard('REV-001')));
+          check(opened().join() === 'true,false', `the suggestion closed: ${opened()}`);
+          await click(revisionCard('REV-001').querySelector('.ptx-sb-change'));
+          await click(signOf(cardOf('C001')));
+          check(opened().join() === 'false,false', `the comment closed: ${opened()}`);
+          await snapshot(several());
+        },
+      );
+
+      scenario(
+        'KF-D97 v2: with a reply typed, the triangle asks and a click elsewhere leaves it; an empty box just closes',
+        async () => {
+          const reply = async () => {
+            await open(cardOf('C042'));
+            button(cardOf('C042'), 'Reply').click();
+            await wait(20);
+            return cardOf('C042').querySelector('textarea');
+          };
+          await reply();
+          await click(own(cardOf('C042'), '.ptx-sb-words')[0]);
+          check(cardOf('C042').querySelector('textarea'), 'a click on its card closed the box');
+          await click(body);
+          check(!cardOf('C042').querySelector('textarea') && !isActive('C042'), 'still there');
+
+          const area = await reply();
+          area.value = 'Shorter, please.';
+          area.dispatchEvent(new Event('input', { bubbles: true }));
+          await click(body);
+          await click(own(cardOf('C041'), '.ptx-sb-words')[0]);
+          const typed = () => cardOf('C042').querySelector('textarea')?.value;
+          check(typed() === 'Shorter, please.', `what was typed: ${typed()}`);
+          await click(signOf(cardOf('C042')));
+          check(typed() === 'Shorter, please.', 'the triangle threw it away');
+          const asked = cardOf('C042').querySelector('[role="alertdialog"]');
+          check(asked && shown(asked), 'it did not ask');
+          button(asked, 'Discard').click();
+          await wait(20);
+          check(!isActive('C042'), 'not closed after that');
+          await atRest();
+        },
+      );
 
       scenario(
         'KF-D95 v2: the headings stay on top, under each other, once the summary is scrolled past',
@@ -1278,7 +1349,12 @@
             (body.scrollTop += boxOf(cardOf('C052')).top - boxOf(body).top + 600);
           readOn();
           check(boxOf(cardOf('C052')).top < boxOf(body).top - 500, 'the card is too short');
-          await click(own(cardOf('C052'), '.ptx-sb-thread-text')[10]);
+          const sign = boxOf(signOf(cardOf('C052')));
+          check(
+            document.elementFromPoint(sign.left + 12, sign.top + 10) === signOf(cardOf('C052')),
+            'its triangle is out of reach',
+          );
+          await click(signOf(cardOf('C052')));
           const card = boxOf(cardOf('C052'));
           check(!cardOf('C052').classList.contains('active'), 'not closed');
           check(
@@ -1318,6 +1394,184 @@
           );
           await atRest();
           body.scrollTop = 0;
+          await snapshot();
+        },
+      );
+
+      // Owner, 2026-12-19: "a light blue hue will show up in the comment in the right panel… the
+      // top of the highlight panel is cropped… the upper edge is truncated".
+      scenario(
+        'KF-D99 original: the light on the card a mark points to is whole, under the headings too',
+        async () => {
+          await snapshot(several());
+          await send({ type: 'sidebar.reveal', kind: 'comment', id: 'C043' });
+          const card = cardOf('C043');
+          check(card.classList.contains('ptx-sb-flash'), 'no light');
+          check(
+            Math.abs(boxOf(card).top - boxOf(title('send')).bottom) < 1,
+            'not the card right under a heading',
+          );
+          const rings = getComputedStyle(card).boxShadow.split(/,(?![^(]*\))/);
+          check(rings.length > 0 && /2px/.test(rings[0]), `no ring: ${rings.join()}`);
+          check(
+            rings.every((ring) => ring.includes('inset')),
+            `drawn outside the card, where the heading covers it: ${rings.join()}`,
+          );
+          const list = boxOf(body);
+          check(boxOf(card).left >= list.left && boxOf(card).right <= list.right, 'cut off');
+          // The line that stays on top has a ground of its own, which would cover the light.
+          const first = getComputedStyle(card.firstElementChild).backgroundColor;
+          check(first === 'rgba(0, 0, 0, 0)', `its first line is not lit: ${first}`);
+        },
+      );
+
+      scenario('KF-D99 v1: a card taller than the list is shown from its top', async () => {
+        const thread = Array.from({ length: 24 }, (_, n) =>
+          entry(`r${n}`, 'reply', { text: words }),
+        );
+        const openComments = several().openComments.map((c) =>
+          c.commentId === 'C053' ? { ...c, thread } : c,
+        );
+        await snapshot(several({ openComments }));
+        await send({ type: 'sidebar.reveal', kind: 'comment', id: 'C053' });
+        const top = boxOf(cardOf('C053')).top;
+        check(
+          top >= boxOf(title('person')).bottom - 1 && top < boxOf(body).bottom - 200,
+          `its top is at ${top}, the headings end at ${boxOf(title('person')).bottom}`,
+        );
+        await atRest();
+      });
+
+      // Owner, 2026-12-19: "a subsequent message was made by me, but if I want to edit the second
+      // response, I was unable to because it is only showing up in the first one… So I can double
+      // click a certain comment that I made to edit it directly."
+      const doubleClick = async (find) => {
+        const at = (type, detail) =>
+          find().dispatchEvent(new MouseEvent(type, { bubbles: true, detail }));
+        at('click', 1);
+        await wait(10);
+        // Whatever is under the pointer now, as in a browser.
+        const under = body.querySelector('.ptx-sb-card.active') ?? body;
+        under.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+        under.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+        await wait(20);
+      };
+      const talked = (over = {}) =>
+        item('C036', {
+          body: 'Too wordy.',
+          unsentCount: 1,
+          sendState: 'unsent',
+          thread: [
+            entry('1', 'sent', { sends: ['C036'] }),
+            entry('2', 'reply', {
+              who: 'claude',
+              name: 'claude',
+              byAgent: true,
+              replyId: 'REP-a',
+              text: 'Which cell?',
+            }),
+            entry('3', 'reply', { who: 'alex', name: 'alex', replyId: 'REP-b', text: 'The last.' }),
+            entry('4', 'reply', { replyId: 'REP-c', text: 'This is not done.' }),
+          ],
+          ...over,
+        });
+      const replyOf = (id) =>
+        own(cardOf('C036'), '.ptx-sb-thread-entry[data-kind="reply"]').find((el) =>
+          el.innerText.includes(id),
+        );
+      const boxIn = () => cardOf('C036').querySelector('textarea');
+      const write = (text) => {
+        boxIn().value = text;
+        boxIn().dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      scenario(
+        'KF-D96 v3: a double click on a message of one’s own edits that one, where it stands',
+        async () => {
+          await snapshot({ openComments: [talked()], pendingBatches: [] });
+          await open(cardOf('C036'));
+          clearPosted();
+          await doubleClick(() => replyOf('not done').querySelector('.ptx-sb-thread-text'));
+          check(boxIn()?.value === 'This is not done.', `in the box: ${boxIn()?.value}`);
+          check(boxIn().closest('.ptx-sb-thread-entry').dataset.entryId === '4', 'elsewhere');
+          check(document.activeElement === boxIn(), 'not ready to type in');
+          check(
+            own(cardOf('C036'), '.ptx-sb-words')[0].innerText === 'Too wordy.',
+            'the first too',
+          );
+          write('Not done: the last cell too.');
+          button(cardOf('C036'), 'Save').click();
+          await wait(20);
+          const sent = posted('comment.edit');
+          check(sent.length === 1, `${sent.length} edits`);
+          check(
+            sent[0].replyId === 'REP-c' && sent[0].body === 'Not done: the last cell too.',
+            JSON.stringify(sent[0]),
+          );
+          check(isActive('C036'), 'the card closed');
+
+          await doubleClick(() => own(cardOf('C036'), '.ptx-sb-words')[0]);
+          check(boxIn()?.value === 'Too wordy.', `the first: ${boxIn()?.value}`);
+          write('Too wordy; make it a list.');
+          button(cardOf('C036'), 'Save').click();
+          await wait(20);
+          const first = posted('comment.edit')[1];
+          check(first.replyId === undefined && first.commentId === 'C036', JSON.stringify(first));
+        },
+      );
+
+      scenario(
+        'KF-D96 v4: on a card at rest too, though its first click opens the card and moves the words',
+        async () => {
+          await atRest();
+          check(!isActive('C036'), 'not at rest');
+          await doubleClick(() => replyOf('not done'));
+          check(boxIn()?.value === 'This is not done.', `in the box: ${boxIn()?.value}`);
+          // Nothing changed in it: a click elsewhere is enough.
+          await click(body);
+          check(!boxIn() && !isActive('C036'), 'it stays');
+        },
+      );
+
+      scenario('KF-D96 v5: only the person’s own; More names which one it edits', async () => {
+        await open(cardOf('C036'));
+        for (const theirs of ['Which cell?', 'The last.']) {
+          await doubleClick(() => replyOf(theirs));
+          check(!boxIn(), `it edits “${theirs}”`);
+          check(!replyOf(theirs).title, `it says it can: ${replyOf(theirs).title}`);
+        }
+        check(replyOf('not done').title === 'Double-click to edit', 'nothing says so');
+        button(cardOf('C036'), 'More').click();
+        const edits = menuItems().filter((label) => label.startsWith('Edit'));
+        check(edits.join() === 'Edit your last reply,Edit the comment', edits.join());
+        await choose('Edit your last reply');
+        check(boxIn()?.value === 'This is not done.', `in the box: ${boxIn()?.value}`);
+        button(cardOf('C036'), 'Cancel').click();
+        await wait(20);
+        await snapshot({ openComments: [talked({ thread: [] })], pendingBatches: [] });
+        button(cardOf('C036'), 'More').click();
+        check(menuItems().includes('Edit'), menuItems().join());
+        press(document.activeElement, 'Escape');
+      });
+
+      scenario(
+        'KF-D96 v6: an edit begun is not lost to a double click on another message',
+        async () => {
+          await snapshot({ openComments: [talked()], pendingBatches: [] });
+          await open(cardOf('C036'));
+          await doubleClick(() => replyOf('not done'));
+          write('Not done at all.');
+          await doubleClick(() => own(cardOf('C036'), '.ptx-sb-words')[0]);
+          check(boxIn()?.value === 'Not done at all.', `in the box: ${boxIn()?.value}`);
+          const asked = cardOf('C036').querySelector('[role="alertdialog"]');
+          check(asked && shown(asked), 'it did not ask');
+          button(asked, 'Keep as draft').click();
+          await wait(20);
+          check(boxIn()?.value === 'Too wordy.', `then: ${boxIn()?.value}`);
+          await doubleClick(() => replyOf('not done'));
+          check(boxIn()?.value === 'Not done at all.', `the draft: ${boxIn()?.value}`);
+          button(cardOf('C036'), 'Save').click();
+          await wait(20);
+          await atRest();
           await snapshot();
         },
       );

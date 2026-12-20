@@ -1311,6 +1311,7 @@ export function activate(context: vscode.ExtensionContext): void {
       jumpToSourceOffset(root, relPath, offset, vscode.ViewColumn.Active),
     readPdfNotes: () => pdfManager.activeReaderNotes(),
     onProjectShown: (root) => touchProject(root),
+    onShown: (shown) => pdfManager.reviewShown(shown),
     documentInFront,
     originalViews: pdfManager,
     pdfNoteAction: async (msg) => {

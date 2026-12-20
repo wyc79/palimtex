@@ -151,7 +151,8 @@ const AFTER_NOTHING = ['send-to-agent', 'instruct', 'resolve'];
 /** Fuller names than the buttons have room for, and the menu's groups in order. */
 const IN_MENU: Array<Record<string, string | undefined>> = [
   {
-    edit: 'Edit',
+    'edit-reply': undefined,
+    edit: undefined,
     'make-todo': 'Make it a to-do',
     supersede: 'Supersede',
   },
@@ -191,10 +192,15 @@ function idTag(id: string): HTMLElement {
   return tag;
 }
 
-/** Beside it, whether the card is open: a triangle the stylesheet draws (KF D95). */
-function openSign(): HTMLElement {
-  const sign = el('span', 'ptx-sb-open');
-  sign.setAttribute('aria-hidden', 'true');
+/** Beside it, a triangle the stylesheet draws (KF D95): opens the card, and closes it (KF D97). */
+function openSign(open: boolean, toggle: () => void): HTMLElement {
+  const sign = document.createElement('button');
+  sign.className = 'ptx-sb-open';
+  sign.setAttribute('aria-label', open ? 'Close' : 'Open');
+  sign.setAttribute('aria-expanded', String(open));
+  // On the card itself Enter does the same.
+  sign.tabIndex = -1;
+  sign.addEventListener('click', toggle);
   return sign;
 }
 
@@ -216,6 +222,10 @@ function headLine(
 
 export interface CalmCommentParts {
   open: boolean;
+  /** Opens the card, or closes it: its triangle. */
+  toggle: () => void;
+  /** Told of its title and words when they are the person's own to edit (KF D96). */
+  own?: (message: HTMLElement) => void;
   /** The name of whoever is looking. */
   me?: string;
   actions: readonly CardAction[];
@@ -256,7 +266,7 @@ export function drawCalmComment(
     const on = el('div', 'ptx-sb-on');
     const passage = el('span', 'ptx-sb-quote', quote);
     if (c.quote) passage.title = c.quote;
-    on.append(passage, idTag(c.commentId), openSign());
+    on.append(passage, idTag(c.commentId), openSign(open, parts.toggle));
     card.append(on);
   }
   // What is wrong is wrong with that; anything else unusual is said after the words.
@@ -265,19 +275,18 @@ export function drawCalmComment(
   if (noticed && notice.warn) card.append(noticed);
   if (open && parts.candidates) card.append(parts.candidates);
   const who = messageTitle(nameFor(c.author, byAgent, parts.me), open ? parts.sentAt : undefined);
-  card.append(
-    headLine(
-      who,
-      kind,
-      [fromArrow(byAgent), parts.check],
-      [
-        open ? timeOf(parts.sentAt ?? c.createdAt, true) : undefined,
-        ...(quote ? [] : [idTag(c.commentId), openSign()]),
-      ],
-    ),
+  const title = headLine(
+    who,
+    kind,
+    [fromArrow(byAgent), parts.check],
+    [
+      open ? timeOf(parts.sentAt ?? c.createdAt, true) : undefined,
+      ...(quote ? [] : [idTag(c.commentId), openSign(open, parts.toggle)]),
+    ],
   );
-  if (parts.edit) card.append(parts.edit);
-  else if (c.body) card.append(el('div', 'ptx-sb-words', c.body));
+  const words = parts.edit ?? (c.body ? el('div', 'ptx-sb-words', c.body) : undefined);
+  card.append(title, ...(words ? [words] : []));
+  if (!parts.edit) for (const message of [title, words]) if (message) parts.own?.(message);
   if (noticed && !notice.warn) card.append(noticed);
   if (parts.todo) card.append(parts.todo);
   if (parts.more > 0) {
@@ -303,6 +312,8 @@ export function drawCalmComment(
 
 export interface CalmRevisionParts {
   open: boolean;
+  /** Opens the card, or closes it: its triangle. */
+  toggle: () => void;
   who: string;
   byAgent: boolean;
   me?: string;
@@ -353,7 +364,7 @@ export function drawCalmRevision(
     (by, name: string) => (name === parts.me ? ' by you' : by),
   );
   const suggester = nameFor(parts.who, parts.byAgent, parts.me);
-  const number = [idTag(rev.revisionId), openSign()];
+  const number = [idTag(rev.revisionId), openSign(parts.open, parts.toggle)];
   card.append(
     decided
       ? headLine(decided.charAt(0).toUpperCase() + decided.slice(1), '', [], number)

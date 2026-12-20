@@ -12,6 +12,7 @@ import {
   proposeRevisions,
   readCurrentState,
   renderPdf,
+  replyComment,
 } from '@palimtex/core';
 import { resolvePdfOverlaysForState } from '../src/pdf-overlays.js';
 import { notesToComments, notesToOverlays } from '../src/pdf-reader-mode.js';
@@ -278,5 +279,41 @@ describe('resolved and settled items stay off the PDF (KF D10)', () => {
     expect(state.comments.get(older)?.status).toBe('superseded');
     const drawn = (await resolvePdfOverlaysForState({ projectRoot: dir, state })).map((p) => p.id);
     expect(drawn.sort()).toEqual([open, openTodo, newer, reopened].sort());
+  });
+});
+
+describe('KF-D98 "The comment preview is only showing the first message. It\'s not showing the second"', () => {
+  it('a mark has the replies too, and which words are the person’s own', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-ov-'));
+    tempDirs.push(dir);
+    fs.cpSync(BASIC_PAPER, dir, { recursive: true });
+    initProject(dir);
+    const alice = { kind: 'human' as const, name: 'alice' };
+    const robin = { kind: 'human' as const, name: 'robin' };
+    const pdf = { page: 1, rects: [{ x: 80, y: 400, w: 180, h: 90 }] };
+    const on = (actor: typeof alice, body: string) =>
+      createComment(dir, actor, { body, anchor: { kind: 'pdf_only', pdf } }).commentId;
+    const talked = on(alice, 'Too wordy.');
+    replyComment(dir, { kind: 'agent', name: 'claude' }, talked, 'Which cell?');
+    replyComment(dir, robin, talked, 'The last one.');
+    replyComment(dir, alice, talked, 'This is not done.');
+    const alone = on(robin, 'A title here?');
+    const pins = await resolvePdfOverlaysForState({
+      projectRoot: dir,
+      state: readCurrentState(dir),
+      me: 'alice',
+    });
+    expect(pins.find((pin) => pin.id === talked)).toMatchObject({
+      label: 'Too wordy.',
+      mine: true,
+      replies: [
+        { author: 'claude', text: 'Which cell?' },
+        { author: 'robin', text: 'The last one.' },
+        { author: 'alice', text: 'This is not done.', mine: true },
+      ],
+    });
+    const other = pins.find((pin) => pin.id === alone)!;
+    expect(other.replies).toBeUndefined();
+    expect(other.mine).toBeUndefined();
   });
 });

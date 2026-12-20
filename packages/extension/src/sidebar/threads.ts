@@ -142,7 +142,9 @@ export function sidebarThread(
       summary: summaryOf(entry),
       ...(text ? { text } : {}),
     };
-    if (entry.kind === 'proposed') {
+    if (entry.kind === 'reply') {
+      item.replyId = entry.replyId;
+    } else if (entry.kind === 'proposed') {
       const revision = state.revisions.get(entry.revisionId);
       item.revisionId = entry.revisionId;
       item.revisionStatus = revision?.status ?? entry.status;

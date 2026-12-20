@@ -33,8 +33,8 @@ interface ThreadEntryBase {
 /**
  * One step of a comment's thread (KF D31, D35): built from the event log, nothing stored for it.
  * `sent` and `answered` come from Send to Agent's requests (`agent.requested`,
- * `agent.request_answered`). The `comment` entry has the comment's words now: an edit changes
- * them and is no step of its own (KF D49).
+ * `agent.request_answered`). The `comment` and `reply` entries have the words as they are now: an
+ * edit changes them and is no step of its own (KF D49, D96).
  */
 export type ThreadEntry =
   | (ThreadEntryBase & { kind: 'comment'; body: string; quote?: string })
@@ -81,8 +81,8 @@ export function revisionChanges(revision: Pick<Revision, 'sourceOps'>): ThreadCh
 }
 
 /**
- * Every comment's thread, in the order its events were recorded: the comment (its words as last
- * edited), replies, the suggestions that answer it with what they change and how they were
+ * Every comment's thread, in the order its events were recorded: the comment and its replies
+ * (their words as last edited), the suggestions that answer it with what they change and how they were
  * decided, its status changes, and when it (or a reply on it) was sent to an agent and the agent
  * answered. `state` is the projection of `events` (a suggestion's status now, batch names).
  */
@@ -129,6 +129,12 @@ export function buildCommentThreads(
       if (typeof p.commentId !== 'string' || typeof p.body !== 'string') continue;
       const first = threads.get(p.commentId)?.[0];
       if (first?.kind === 'comment') first.body = p.body;
+    } else if (event.type === 'comment.reply_edited') {
+      if (typeof p.commentId !== 'string' || typeof p.body !== 'string') continue;
+      const reply = threads
+        .get(p.commentId)
+        ?.find((entry) => entry.kind === 'reply' && entry.replyId === p.replyId);
+      if (reply?.kind === 'reply') reply.body = p.body;
     } else if (STATUS_EVENTS.has(event.type)) {
       if (typeof p.commentId !== 'string') continue;
       const status: CommentStatus | undefined =

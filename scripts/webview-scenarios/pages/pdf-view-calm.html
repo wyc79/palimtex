@@ -296,6 +296,124 @@
         },
       );
 
+      // Owner, 2026-12-19: "The comment preview is only showing the first message… if I already
+      // clicked on it, there's no need to show the bubble in the main text… if somehow the panel is
+      // hidden and we show the bubble, should show all the comments… start from the latest and have
+      // the triangle to expand".
+      const overlays = (over = {}) => [
+        { ...comment, mine: true, label: 'Too wordy. Make it a list.', ...over },
+        change,
+        caption,
+      ];
+      const post = async (msg) => {
+        window.postMessage(msg, '*');
+        await wait(60);
+      };
+      const talk = [
+        { author: 'claude', text: 'Which cell?' },
+        { author: 'alex', text: 'The last one. '.repeat(40) },
+        { author: 'reviewer', mine: true, text: 'This is not done.' },
+      ];
+      const markAt = async (block) => {
+        pins('C001')[0].scrollIntoView({ block });
+        await wait(150);
+      };
+      const leave = async (el) => {
+        el.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+        await wait(400);
+      };
+      const point = async () => {
+        pins('C001')[0].dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+        await wait(350);
+        return peek().classList.contains('shown');
+      };
+      scenario(
+        'KF-D98 original: a chosen comment that is open in Review has no bubble over the paper',
+        async () => {
+          await post({ type: 'pdf.stateUpdate', overlays: overlays({ replies: talk }) });
+          await post({ type: 'pdf.reviewShown', shown: true });
+          await markAt('center');
+          check(await point(), 'pointed at only, it says nothing');
+          pins('C001')[0].dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+          await wait(60);
+          check(!peek().classList.contains('shown'), 'it stays after the click');
+          check(!(await point()), 'and comes back');
+          check(posted('pdf.revealCard').at(-1)?.id === 'C001', 'not shown in Review');
+          // Chosen from its card, too.
+          await post({ type: 'pdf.scrollTo', page: 1, rects: comment.rects, commentId: 'C001' });
+          check(!(await point()), 'chosen from its card, it shows');
+        },
+      );
+
+      scenario(
+        'KF-D98 v1: with Review hidden it shows: the newest message, and all of them behind a triangle',
+        async () => {
+          await leave(pins('C001')[0]);
+          await post({ type: 'pdf.reviewShown', shown: false });
+          await markAt('center');
+          check(await point(), 'no bubble');
+          const said = () =>
+            [...peek().querySelectorAll('.ptx-pdf-peek-who')].map((el) => el.textContent).join();
+          check(said() === 'You', `who: ${said()}`);
+          check(/This is not done\./.test(peek().textContent), peek().textContent);
+          check(!/Too wordy/.test(peek().textContent), 'all of it at once');
+          const fold = () => peek().querySelector('button');
+          check(fold().textContent === '3 earlier messages', fold().textContent);
+          check(apart(box(peek()), box(pins('C001')[0])), 'it covers the words');
+          // Crossed to, to click on it.
+          pins('C001')[0].dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+          await wait(100);
+          peek().dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+          await wait(350);
+          check(peek().classList.contains('shown'), 'gone before it could be clicked');
+          check(getComputedStyle(peek()).pointerEvents === 'auto', 'it cannot be clicked');
+          fold().click();
+          check(said() === 'You,claude,alex,You', `who: ${said()}`);
+          check(peek().textContent.includes('The last one. '.repeat(40).trim()), 'cut short');
+          check(fold().getAttribute('aria-expanded') === 'true', 'not said to be open');
+          fold().click();
+          check(said() === 'You', 'it does not fold again');
+          await leave(peek());
+          check(!peek().classList.contains('shown'), 'it stays');
+        },
+      );
+
+      scenario(
+        'KF-D98 v2: unfolded it is whole, off the words and still under the pointer, high or low',
+        async () => {
+          for (const block of ['start', 'center', 'end']) {
+            await markAt(block);
+            await point();
+            const at = box(peek().querySelector('button'));
+            const within = { x: at.left + 10, y: at.top + 6 };
+            peek().querySelector('button').click();
+            const r = box(peek());
+            check(whole(peek()), `cut off at the ${block}: ${JSON.stringify(r)}`);
+            check(apart(r, box(pins('C001')[0])), `it covers the words at the ${block}`);
+            check(
+              within.y >= r.top && within.y <= r.bottom && within.x >= r.left,
+              `it left the pointer at the ${block}`,
+            );
+            const last = [...peek().querySelectorAll('.ptx-pdf-peek-words')].at(-1);
+            check(box(last).bottom <= r.bottom, `the newest is out of sight at the ${block}`);
+            await leave(peek());
+          }
+        },
+      );
+
+      scenario(
+        'KF-D98 v3: one short message has nothing to unfold, and lets clicks through',
+        async () => {
+          await post({ type: 'pdf.stateUpdate', overlays: overlays() });
+          await markAt('center');
+          check(await point(), 'no bubble');
+          check(!peek().querySelector('button'), 'a triangle');
+          check(/^You/.test(peek().textContent), peek().textContent);
+          check(getComputedStyle(peek()).pointerEvents === 'none', 'it is in the way');
+          await leave(pins('C001')[0]);
+        },
+      );
+
       finish();
     </script>
   </body>

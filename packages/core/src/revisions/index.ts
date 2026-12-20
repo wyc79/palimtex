@@ -578,13 +578,15 @@ export function reopenComment(
 }
 
 /**
- * Edit the body text of an existing non-deleted comment.
+ * Edit the words of an existing non-deleted comment, or of one reply on it (`replyId`, KF D96),
+ * which only whoever wrote it may.
  */
 export function editComment(
   root: string,
   actor: EventActor,
   commentId: string,
   body: string,
+  opts: { replyId?: string } = {},
 ): Comment {
   if (!body.trim()) {
     throw new ReviewError('EMPTY_COMMENT_BODY', 'Comment body cannot be empty');
@@ -599,13 +601,18 @@ export function editComment(
       throw new ReviewError('COMMENT_DELETED', `Cannot edit deleted comment: ${commentId}`);
     }
     const at = new Date().toISOString();
-    return [
-      {
-        type: 'comment.edited',
-        at,
-        payload: { commentId, body },
-      },
-    ];
+    const { replyId } = opts;
+    if (replyId === undefined) {
+      return [{ type: 'comment.edited', at, payload: { commentId, body } }];
+    }
+    const reply = existing.replies.find((candidate) => candidate.replyId === replyId);
+    if (!reply) {
+      throw new ReviewError('REPLY_NOT_FOUND', `Reply not found on ${commentId}: ${replyId}`);
+    }
+    if (reply.actor.kind !== actor.kind || reply.actor.name !== actor.name) {
+      throw new ReviewError('NOT_YOUR_REPLY', `Only ${reply.actor.name} may edit this reply`);
+    }
+    return [{ type: 'comment.reply_edited', at, payload: { commentId, replyId, body } }];
   });
 
   return readCurrentState(root).comments.get(commentId)!;

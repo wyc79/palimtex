@@ -63,6 +63,7 @@ export function openSidebar(
   };
   provider.resolveWebviewView({
     webview,
+    onDidChangeVisibility: () => ({ dispose() {} }),
     onDidDispose: () => ({ dispose() {} }),
     show: () => {
       shows += 1;

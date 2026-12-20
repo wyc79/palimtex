@@ -34,6 +34,7 @@ export type EventType =
   | 'comment.superseded'
   | 'comment.reopened'
   | 'comment.edited'
+  | 'comment.reply_edited'
   | 'comment.todo_set'
   | 'comment.reanchored'
   | 'comment.pdf_document_inferred'
@@ -866,6 +867,16 @@ const REDUCERS: Record<string, Reducer> = {
     }
     comment.updatedAt = event.at;
   },
+  'comment.reply_edited': (state, event) => {
+    const { commentId, replyId, body } = event.payload;
+    if (typeof commentId !== 'string' || typeof body !== 'string') return;
+    const comment = state.comments.get(commentId);
+    const at = comment?.replies.findIndex((reply) => reply.replyId === replyId) ?? -1;
+    if (!comment || at < 0) return;
+    // A new entry: the one there belongs to the event that recorded it.
+    comment.replies[at] = { ...comment.replies[at]!, body };
+    comment.updatedAt = event.at;
+  },
   // A person made the comment a to-do, or changed its type (no type clears it).
   'comment.todo_set': (state, event) => {
     const commentId = event.payload.commentId;
@@ -1222,7 +1233,7 @@ function formatEventsAsDiffMarkdown(events: PalimtexEvent[]): string {
         );
       }
       lines.push(`- Body: ${c.body}`);
-    } else if (ev.type === 'comment.edited') {
+    } else if (ev.type === 'comment.edited' || ev.type === 'comment.reply_edited') {
       lines.push(`- Updated body: ${String(ev.payload.body ?? '')}`);
     } else if (ev.type === 'comment.reanchored' && ev.payload.anchor) {
       const a = ev.payload.anchor as Anchor;

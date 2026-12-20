@@ -22,6 +22,8 @@ export type SidebarCommentSurface = 'doc' | 'pdf' | 'pdf_only' | 'external_pdf';
  */
 export interface SidebarThreadEntry {
   entryId: string;
+  /** A reply's own ID, to edit it by (KF D96). */
+  replyId?: string;
   kind: 'comment' | 'reply' | 'proposed' | 'decided' | 'status' | 'sent' | 'answered';
   at: string;
   /** Who: `alice`, `claude`, or `claude on behalf of alice: "accept the rest"`. */
@@ -336,7 +338,8 @@ export type SidebarWebviewToHostMessage =
   | { type: 'pdf.open' }
   | { type: 'pdf.importAnnotations' }
   | ({ type: 'comment.reply'; commentId: string; body: string } & NoteScope)
-  | ({ type: 'comment.edit'; commentId: string; body: string } & NoteScope)
+  /** New words for a comment, or for the person's own reply on it (`replyId`, KF D96). */
+  | ({ type: 'comment.edit'; commentId: string; replyId?: string; body: string } & NoteScope)
   /** Add Comment on a reading highlight: it becomes a comment with this text. */
   | ({ type: 'comment.promote'; commentId: string; body: string } & NoteScope)
   | ({ type: 'comment.resolve'; commentId: string } & NoteScope & RequestScope)
@@ -436,6 +439,8 @@ export interface SidebarDraftBox {
   card: string;
   /** Empty on a suggestion's card. */
   commentId: string;
+  /** `edit`: the reply being edited, when it is not the comment itself (KF D96). */
+  replyId?: string;
   pdfNote: boolean;
 }
 

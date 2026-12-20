@@ -956,6 +956,65 @@ body .ptx-pdf-draft-pin {
   display: flex;
 }
 
+/* With more to say than the newest message, it can be pointed at and unfolded (KF D98). */
+.ptx-pdf-peek.unfolds {
+  overflow-y: auto;
+  box-sizing: border-box;
+  max-height: min(320px, 60vh);
+  pointer-events: auto;
+}
+
+.ptx-pdf-peek > * {
+  flex: none;
+}
+
+/* Scrolled, the way to fold it again stays. */
+.ptx-pdf-peek.unfolds > :first-child {
+  position: sticky;
+  top: -8px;
+  margin-top: -8px;
+  padding: 8px 0 4px;
+  background: var(--card);
+}
+
+body .ptx-pdf-peek .ptx-pdf-peek-fold {
+  min-height: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  cursor: default;
+}
+
+body .ptx-pdf-peek .ptx-pdf-peek-fold:hover {
+  color: var(--text);
+}
+
+.ptx-pdf-peek-fold::before {
+  content: '';
+  display: inline-block;
+  width: 9px;
+  height: 6px;
+  margin-right: 8px;
+  background: currentColor;
+  vertical-align: 1px;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+.ptx-pdf-peek-fold[aria-expanded='false']::before {
+  transform: rotate(-90deg);
+}
+
+.ptx-pdf-peek-words {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.ptx-pdf-peek-words + .ptx-pdf-peek-head {
+  margin-top: 4px;
+}
+
 .ptx-pdf-peek-head {
   display: flex;
   gap: 8px;
@@ -1368,10 +1427,22 @@ body .ptx-sb-calm :is(.ptx-sb-resolved-toggle, .ptx-sb-summary-head > strong)::b
   margin-right: 11px;
 }
 
-body .ptx-sb-calm .ptx-sb-open {
+/* A 24px target in the room of the 12px it takes. */
+body .ptx-sb-calm .ptx-sb-card .ptx-sb-open {
   flex: none;
-  width: 12px;
+  width: 24px;
+  height: 20px;
+  min-height: 0;
+  margin: 0 -6px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  line-height: 20px;
   text-align: center;
+}
+
+body .ptx-sb-calm .ptx-sb-open:hover::before {
+  background: var(--text);
 }
 
 body .ptx-sb-calm .ptx-sb-section-title {
@@ -1400,7 +1471,42 @@ body .ptx-sb-calm .ptx-sb-card:hover {
 body .ptx-sb-calm .ptx-sb-card.active {
   gap: 8px;
   background: var(--card);
-  box-shadow: 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+/*
+ * Read on down an open card, what it is on and its triangle stay above, under the headings held
+ * there: only the triangle closes it, so it is never out of reach (KF D97).
+ */
+body .ptx-sb-calm .ptx-sb-card.active:not(.ptx-sb-card .ptx-sb-card) > :first-child {
+  position: sticky;
+  z-index: 1;
+  top: calc((var(--index, -1) + 1) * 32px);
+  margin: -6px -10px -2px -30px;
+  padding: 6px 10px 2px;
+  border-radius: 10px;
+  background: var(--card);
+}
+
+/* Lit from the paper, its first line lets the light through. */
+body .ptx-sb-calm .ptx-sb-card.active.ptx-sb-flash:not(.ptx-sb-card .ptx-sb-card) > :first-child {
+  background: transparent;
+}
+
+/*
+ * The card a mark on the paper points to lights up for a moment. Its ring is inside the card: one
+ * around it was cut off by the heading held right above (KF D99).
+ */
+body .ptx-sb-calm .ptx-sb-flash {
+  animation-name: ptx-sb-calm-flash;
+}
+
+@keyframes ptx-sb-calm-flash {
+  0%,
+  40% {
+    background: color-mix(in srgb, var(--accent) 24%, var(--card));
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
 }
 
 body .ptx-sb-calm .ptx-sb-card:focus-visible {

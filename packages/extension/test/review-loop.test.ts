@@ -272,6 +272,7 @@ describe('PalimTeX: Send to Agent… (the palette and the views’ title bars)',
         postMessage: async (msg: SidebarHostToWebviewMessage) => posted.push(msg) > 0,
       },
       show() {},
+      onDidChangeVisibility: () => ({ dispose() {} }),
       onDidDispose: () => ({ dispose() {} }),
     } as unknown as vscode.WebviewView);
     await handler!({ type: 'sidebar.ready' });

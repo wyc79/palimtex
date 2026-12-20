@@ -37,6 +37,7 @@ import type {
   SidebarHostToWebviewMessage,
   SidebarRevisionItem,
   SidebarSnapshot,
+  SidebarThreadEntry,
   SidebarWebviewToHostMessage,
 } from './protocol.js';
 import { type SendPanelState, renderSendPanel } from './send-panel.js';
@@ -84,6 +85,8 @@ interface OpenEditor {
   mode: SidebarDraftBox['mode'];
   card: CardKey;
   commentId: string;
+  /** The reply being edited; none for the comment itself (KF D96). */
+  replyId?: string;
   pdfNote: boolean;
 }
 const EDITOR_MODES: ReadonlySet<OpenEditor['mode']> = new Set([
@@ -93,14 +96,15 @@ const EDITOR_MODES: ReadonlySet<OpenEditor['mode']> = new Set([
   'promote',
   'follow',
 ]);
-const editorKey = (e: Pick<OpenEditor, 'mode' | 'card'>) => `${e.mode}:${e.card}`;
+const editorKey = (e: Pick<OpenEditor, 'mode' | 'card' | 'replyId'>) =>
+  [e.mode, e.card, ...(e.replyId ? [e.replyId] : [])].join(':');
 const sameBox = (a: SidebarDraftBox, b: SidebarDraftBox) =>
   editorKey(a as OpenEditor) === editorKey(b as OpenEditor);
 
 /** A stored draft's box read back, or undefined when malformed. */
 function parseDraftBox(raw: unknown): OpenEditor | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
-  const { mode, card, commentId, pdfNote } = raw as Record<string, unknown>;
+  const { mode, card, commentId, replyId, pdfNote } = raw as Record<string, unknown>;
   if (!EDITOR_MODES.has(mode as OpenEditor['mode'])) return undefined;
   if (typeof card !== 'string' || !/^(comment|revision|note):./.test(card)) return undefined;
   if (typeof commentId !== 'string') return undefined;
@@ -108,6 +112,7 @@ function parseDraftBox(raw: unknown): OpenEditor | undefined {
     mode: mode as OpenEditor['mode'],
     card: card as CardKey,
     commentId,
+    ...(typeof replyId === 'string' ? { replyId } : {}),
     pdfNote: pdfNote === true,
   };
 }
@@ -139,6 +144,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   let searchDebounce: ReturnType<typeof setTimeout> | null = null;
   /** The card last revealed (a PDF pin) or clicked: outlined until another is. */
   let activeCard: CardKey | null = null;
+  /** The open comment's card that the open suggestion's is in: both are open (KF D97). */
+  let openAround: CardKey | null = null;
+  /** The open box: whether something was written in it, and what Cancel does, `then` after it. */
+  let openBox: { changed: () => boolean; cancel: (then?: () => void) => void } | null = null;
+  /** The person's own message the last click was on: a double click edits it (KF D96). */
+  let clickedOn: OpenEditor | null = null;
   let openEditor: OpenEditor | null = null;
   /** Unsent reply and edit text, kept across re-renders (every state update rebuilds the list). */
   const drafts = new Map<string, string>();
@@ -268,13 +279,25 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     tabsBar.remove();
     root.prepend(top);
     const close = () => {
-      if (activeCard && !openEditor && !amendBox) closeCard(activeCard);
+      if (amendBox || !leaveBox()) return;
+      if (activeCard) closeCard(openAround ?? activeCard);
     };
     body.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') close();
     });
     body.addEventListener('click', (ev) => {
       if (!(ev.target as HTMLElement).closest('.ptx-sb-card, button, select')) close();
+    });
+    // The first click of a double click can open the card and move its words from under the
+    // pointer: what it was on is what is edited (KF D96).
+    body.addEventListener('click', (ev) => ev.detail < 2 && (clickedOn = null), true);
+    body.addEventListener('dblclick', () => {
+      if (!clickedOn) return;
+      // Something is written in another box: what to do with that is asked first.
+      const box = clickedOn;
+      if (!leaveBox()) return openBox?.cancel(() => startEditor(box));
+      window.getSelection()?.removeAllRanges();
+      startEditor(box);
     });
   }
   mountEl.innerHTML = '';
@@ -411,14 +434,26 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     render();
   }
 
-  function closeEditor(): void {
+  /** The open box gone with what is in it, the list not drawn yet. */
+  function dropEditor(): void {
     if (openEditor) {
       drafts.delete(editorKey(openEditor));
       draftBoxes.delete(editorKey(openEditor));
     }
     openEditor = null;
     storeDrafts();
+  }
+
+  function closeEditor(): void {
+    dropEditor();
     render();
+  }
+
+  /** Leaves the open box, if nothing was written in it: else it stays, and this is false. */
+  function leaveBox(): boolean {
+    if (openEditor && openBox?.changed()) return false;
+    if (openEditor) dropEditor();
+    return true;
   }
 
   /** Close the box; its text stays as a draft (the same box opened again shows it). */
@@ -430,7 +465,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
 
   function startEditor(editor: OpenEditor): void {
     openEditor = editor;
-    if (calm) activeCard = editor.card;
+    if (calm) activate(editor.card);
     focusEditorKey = editorKey(editor);
     render();
   }
@@ -464,16 +499,22 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     });
     // Escape or Cancel with typed words asks first (KF D21).
     const prompt = createDiscardPrompt();
-    const cancel = () => {
+    const changed = () => hasDraftText(textarea.value) && textarea.value !== initial;
+    const cancel = (then?: () => void) => {
+      const and = (close: () => void) => () => {
+        close();
+        then?.();
+      };
       if (prompt.isOpen()) {
         prompt.close();
         textarea.focus();
-      } else if (hasDraftText(textarea.value) && textarea.value !== initial) {
-        prompt.ask(closeEditor, parkEditor, textarea);
+      } else if (changed()) {
+        prompt.ask(and(closeEditor), and(parkEditor), textarea);
       } else {
-        closeEditor();
+        and(closeEditor)();
       }
     };
+    openBox = { changed, cancel };
     const submit = () => {
       const text = textarea.value.trim();
       if (!text) return;
@@ -495,7 +536,13 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           : editor.mode === 'edit'
             ? 'comment.edit'
             : 'comment.promote';
-      post({ type, commentId: editor.commentId, body: text, ...noteScope(editor.pdfNote) });
+      post({
+        type,
+        commentId: editor.commentId,
+        ...(editor.mode === 'edit' && editor.replyId ? { replyId: editor.replyId } : {}),
+        body: text,
+        ...noteScope(editor.pdfNote),
+      });
       closeEditor();
     };
     textarea.addEventListener('keydown', (ev) => {
@@ -522,7 +569,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     });
     const cancelBtn = document.createElement('button');
     cancelBtn.textContent = 'Cancel';
-    cancelBtn.addEventListener('click', cancel);
+    cancelBtn.addEventListener('click', () => cancel());
     actions.append(submitBtn, ...(calm ? [cancelBtn, dictateBtn] : [dictateBtn, cancelBtn]));
     box.append(textarea, actions, prompt.element);
     return box;
@@ -643,6 +690,26 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       requestId,
     }));
 
+  /** A reply of whoever is looking, which they can edit. */
+  const isMine = (entry: SidebarThreadEntry) =>
+    Boolean(entry.replyId) && !entry.byAgent && entry.name === snapshot?.me;
+
+  const editBox = (c: SidebarCommentItem, pdfNote: boolean, replyId?: string): OpenEditor => ({
+    mode: 'edit',
+    card: cardKeyOf(c, pdfNote),
+    commentId: c.commentId,
+    ...(replyId ? { replyId } : {}),
+    pdfNote,
+  });
+
+  /** A message of the person's own: a double click on it edits it where it stands (KF D96). */
+  const editsOnDoubleClick = (message: HTMLElement, box: OpenEditor) => {
+    message.title = 'Double-click to edit';
+    message.addEventListener('click', (ev) => {
+      if (ev.detail < 2 && !(ev.target as HTMLElement).closest('button, input')) clickedOn = box;
+    });
+  };
+
   /** What can be done on a comment's card, in the order its buttons stand; Delete is last. */
   function commentActions(
     c: SidebarCommentItem,
@@ -720,7 +787,19 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       }
       // After the agent's answer, Instruct… is the reply.
       if (!said) actions.push({ name: 'reply', label: 'Reply', run: editorFor('reply') });
-      actions.push({ name: 'edit', label: 'Edit', run: editorFor('edit') });
+      const last = calm ? c.thread?.filter(isMine).at(-1) : undefined;
+      if (last) {
+        actions.push({
+          name: 'edit-reply',
+          label: 'Edit your last reply',
+          run: () => startEditor(editBox(c, pdfNote, last.replyId)),
+        });
+      }
+      actions.push({
+        name: 'edit',
+        label: last ? 'Edit the comment' : 'Edit',
+        run: () => startEditor(editBox(c, pdfNote)),
+      });
     }
 
     if (!isHistory) {
@@ -811,28 +890,39 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     waiting: (waitKey) => waiting.has(waitKey),
   });
 
+  const isOpen = (key: CardKey) =>
+    activeCard === key || openAround === key || openEditor?.card === key;
+
   /**
-   * A click on a card (not its controls), or Enter on it, opens it and shows it in the paper; the
-   * next closes it again (KF D95), but not while something is written on it.
+   * A click on a card (not its controls) opens it and shows it in the paper, and never closes it:
+   * what is on it can be read, selected and double-clicked (KF D97). Its triangle, or Enter on
+   * the card, opens and closes it; returned for the triangle.
    */
-  function opensOnClick(card: HTMLElement, key: CardKey, show: () => void): void {
+  function opensOnClick(card: HTMLElement, key: CardKey, show: () => void): () => void {
+    const open = () => {
+      markActive(key);
+      show();
+    };
     const toggle = () => {
-      if (activeCard !== key) {
-        markActive(key);
-        show();
-      } else if (openEditor?.card !== key) {
+      if (!isOpen(key)) return open();
+      // Something is written on it: what to do with that is asked first.
+      const fold = () => {
         closeCard(key);
         body.querySelector<HTMLElement>(cardSelector(key))?.focus({ preventScroll: true });
-      }
+      };
+      if (openEditor?.card === key && !leaveBox()) openBox?.cancel(fold);
+      else fold();
     };
     card.addEventListener('click', (ev) => {
       const target = ev.target as HTMLElement;
       if (target.closest('button, input, select, textarea, label, .ptx-sb-amend')) return;
       // A suggestion's card on its comment's card: the click is its own.
       if (target.closest('.ptx-sb-card') !== card) return;
-      // Words being selected to copy, not a click.
-      if (!window.getSelection()?.isCollapsed) return;
-      toggle();
+      // The rest of a double click, or words being selected to copy.
+      if (ev.detail > 1 || !window.getSelection()?.isCollapsed) return;
+      if (openEditor?.card === key) return;
+      leaveBox();
+      open();
     });
     card.tabIndex = 0;
     card.addEventListener('keydown', (ev) => {
@@ -840,6 +930,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       ev.preventDefault();
       toggle();
     });
+    return toggle;
   }
 
   /** The calm list's card of a comment, with the pending suggestions that answer it. */
@@ -851,12 +942,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const key = cardKeyOf(c, pdfNote);
     const isHistory = isClosedItem(c);
     const editing = openEditor?.card === key ? openEditor : null;
-    const open = activeCard === key || editing !== null;
+    const open = isOpen(key);
     const card = document.createElement('div');
     card.className = `ptx-sb-card${c.isTodo ? ' ptx-sb-todo' : ''}${c.done ? ' done' : ''}${open ? ' active' : ''}`;
     if (pdfNote) card.dataset.noteId = c.commentId;
     else card.dataset.commentId = c.commentId;
-    opensOnClick(card, key, () =>
+    const toggle = opensOnClick(card, key, () =>
       post({ type: 'comment.locate', commentId: c.commentId, ...noteScope(pdfNote) }),
     );
 
@@ -893,12 +984,18 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
             })
           : undefined;
     const { entries, more, sentAt } = calmThread(c, answering, open);
+    const mine = !c.byAgent && c.author === snapshot?.me && !c.isHighlight;
+    const replyEdited = editing?.mode === 'edit' ? editing.replyId : undefined;
     drawCalmComment(card, c, {
       open,
+      toggle,
+      ...(mine
+        ? { own: (message: HTMLElement) => editsOnDoubleClick(message, editBox(c, pdfNote)) }
+        : {}),
       ...(snapshot?.me ? { me: snapshot.me } : {}),
       actions,
       ...(c.isTodo ? { check: todoCheck(c, pdfNote) } : {}),
-      ...(editing?.mode === 'edit' ? { edit: renderEditor(editing, c.body) } : {}),
+      ...(editing?.mode === 'edit' && !replyEdited ? { edit: renderEditor(editing, c.body) } : {}),
       ...(editing && editing.mode !== 'edit' ? { reply: renderEditor(editing, '') } : {}),
       ...(!pdfNote && !isHistory && c.anchorCandidates?.length
         ? { candidates: renderAnchorCandidates(c, c.anchorCandidates) }
@@ -909,7 +1006,16 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         foldable: false,
         onToggle: render,
         actions: threadActions(c, pdfNote),
-        calm: { me: snapshot?.me },
+        calm: {
+          me: snapshot?.me,
+          own: (entry, message) => {
+            if (isMine(entry)) editsOnDoubleClick(message, editBox(c, pdfNote, entry.replyId));
+          },
+          edit: (entry) =>
+            editing && replyEdited && entry.replyId === replyEdited
+              ? renderEditor(editing, entry.text ?? '')
+              : undefined,
+        },
       }),
       more,
       answers: answering.map(renderCalmRevision),
@@ -925,13 +1031,13 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const key: CardKey = `revision:${rev.revisionId}`;
     const editing = amendBox?.revisionId === rev.revisionId;
     const instructing = openEditor?.card === key ? openEditor : null;
-    const open = activeCard === key || editing || instructing !== null;
+    const open = isOpen(key) || editing;
     const batch = snapshot?.pendingBatches.find((b) => b.batchId === rev.batchId);
     const conflicting = rev.status === 'conflicting' || Boolean(rev.conflictReasons?.length);
     const card = document.createElement('div');
     card.className = `ptx-sb-card${batch ? '' : ' ptx-sb-settled'}${conflicting ? ' conflict' : ''}${open ? ' active' : ''}`;
     card.dataset.revisionId = rev.revisionId;
-    opensOnClick(card, key, () => {
+    const toggle = opensOnClick(card, key, () => {
       if (!rev.relPath) return;
       post({
         type: 'reveal.doc',
@@ -944,6 +1050,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     });
     drawCalmRevision(card, rev, {
       open,
+      toggle,
       who: batch?.provenance.agentName ?? batch?.provenance.author ?? '',
       byAgent: batch?.origin.startsWith('agent_') ?? false,
       ...(snapshot?.me ? { me: snapshot.me } : {}),
@@ -1449,12 +1556,21 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     return card;
   }
 
+  /** The calm list: the card that is open, and the open comment's it is in, if it is in one. */
+  function activate(key: CardKey): void {
+    const around = body
+      .querySelector<HTMLElement>(cardSelector(key))
+      ?.parentElement?.closest<HTMLElement>('.ptx-sb-card.active');
+    openAround = around ? `comment:${around.dataset.commentId}` : null;
+    activeCard = key;
+  }
+
   /** The calm list: open a card where it stands (the one open before closes) and go on from it. */
   function openCard(key: CardKey): void {
     const at = () => body.querySelector<HTMLElement>(cardSelector(key));
     if (activeCard !== key) {
       const before = at()?.getBoundingClientRect().top;
-      activeCard = key;
+      activate(key);
       choosingTodo = null;
       render();
       const now = at()?.getBoundingClientRect().top;
@@ -1468,7 +1584,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const top = () =>
       body.querySelector(cardSelector(key))?.getBoundingClientRect().top ?? underHeadings();
     const before = top();
-    activeCard = null;
+    // A suggestion's card closes by itself; its comment's, with the suggestion's on it.
+    activeCard = key === openAround ? null : openAround;
+    openAround = null;
     choosingTodo = null;
     render();
     const now = top();
@@ -1497,11 +1615,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
    * A part's heading (KF D95): its triangle folds the part, keeping the heading where it is; its
    * name goes back to the part from further down, and folds it when already there.
    */
-  function partTitle(part: CalmPart, index: number): HTMLElement {
+  function partTitle(part: CalmPart): HTMLElement {
     const folded = foldedParts.has(part.turn);
     const title = document.createElement('h2');
     title.className = 'ptx-sb-part-title';
-    title.style.setProperty('--index', String(index));
     const fold = () => {
       const before = title.getBoundingClientRect().top;
       if (!foldedParts.delete(part.turn)) foldedParts.add(part.turn);
@@ -1758,6 +1875,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       key = `comment:${ref.id}`;
     }
     activeCard = key;
+    openAround = null;
     if (ref.edit && ref.kind === 'revision') {
       const rev = s.pendingBatches
         .flatMap((b) => b.revisions)
@@ -1774,7 +1892,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     }
     const el = body.querySelector<HTMLElement>(cardSelector(key));
     if (!el) return;
-    el.scrollIntoView({ block: 'center' });
+    // In the middle; one too tall for that, from its start.
+    const room =
+      body.clientHeight - Number.parseFloat(getComputedStyle(body).scrollPaddingTop || '0');
+    el.scrollIntoView({ block: el.offsetHeight > room ? 'start' : 'center' });
     el.classList.add('ptx-sb-flash');
     setTimeout(() => body.querySelector(cardSelector(key))?.classList.remove('ptx-sb-flash'), 1600);
   }
@@ -2378,12 +2499,15 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const parts = calmParts(s.sections ?? [], listed, revisions);
     // Named only when there is something to tell apart.
     const named = parts.length > 1 || parts[0]?.turn !== 'person';
+    // How many headings are held on top, over the whole list and (`--index`) at each part's own.
     body.style.setProperty('--headings', String(named ? parts.length : 0));
+    body.style.setProperty('--index', String(named ? parts.length - 1 : -1));
     for (const [index, part] of parts.entries()) {
       const box = document.createElement('section');
       box.className = 'ptx-sb-part';
       box.dataset.turn = part.turn;
-      if (named) box.appendChild(partTitle(part, index));
+      if (named) box.style.setProperty('--index', String(index));
+      if (named) box.appendChild(partTitle(part));
       for (const item of named && foldedParts.has(part.turn) ? [] : part.items) {
         box.appendChild(
           'comment' in item
