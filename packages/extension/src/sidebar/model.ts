@@ -13,6 +13,7 @@ import {
   type VerifyReport,
   TODO_TYPES,
   TODO_TYPE_LABELS,
+  picturesNamedIn,
   anchorSpan,
   buildCommentThreads,
   buildTexGraph,
@@ -62,6 +63,7 @@ import type {
   SidebarSnapshot,
 } from './protocol.js';
 import {
+  agentSaidOn,
   sendStateOf,
   sidebarChangeSummaries,
   sidebarThread,
@@ -232,6 +234,8 @@ function anchorBadge(
 
 function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentItem {
   const { relPath, from, to } = anchorSpan(c.anchor);
+  const quote = c.anchor.historical.pdf?.selectedText ?? c.anchor.historical.quote;
+  const pictures = picturesNamedIn(quote ?? '').map((file) => path.posix.basename(file));
   const nearbyText = c.anchor.historical.pdf?.nearbyText;
   const page = c.anchor.current.pdf?.page ?? c.anchor.historical.pdf?.page;
   const surface = classifyCommentSurface(c);
@@ -253,11 +257,7 @@ function toSidebarComment(c: Comment, placement: CardPlacement): SidebarCommentI
     ...(from !== undefined ? { from } : {}),
     ...(to !== undefined ? { to } : {}),
     ...(page !== undefined ? { page } : {}),
-    ...(c.anchor.historical.quote || c.anchor.historical.pdf?.selectedText
-      ? { quote: c.anchor.historical.pdf?.selectedText ?? c.anchor.historical.quote }
-      : nearbyText
-        ? { nearbyText }
-        : {}),
+    ...(pictures.length > 0 ? { pictures } : quote ? { quote } : nearbyText ? { nearbyText } : {}),
     ...(c.externalPdfProvenance
       ? {
           externalSource: `${c.externalPdfProvenance.sourcePdfFileName} (${c.externalPdfProvenance.subtype})`,
@@ -556,10 +556,17 @@ export function buildSidebarSnapshot(
   const threadOf = (c: Comment) => {
     const entries: readonly ThreadEntry[] = threads.get(c.commentId) ?? [];
     const count = unsentCount.get(c.commentId) ?? 0;
+    const said = count === 0 ? agentSaidOn(c, entries, state) : undefined;
+    const thread = sidebarThread(c, entries, state);
+    if (said?.kind === 'waits' && said.ifApproved) {
+      const last = thread.find((entry) => entry.entryId === said.entryId);
+      if (last) last.ifApproved = said.ifApproved;
+    }
     return {
-      thread: sidebarThread(c, entries, state),
+      thread,
       unsentCount: count,
       ...sendStateOf(entries, count),
+      ...(said ? { agentSaid: said } : {}),
     };
   };
 

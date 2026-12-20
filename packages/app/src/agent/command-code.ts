@@ -178,6 +178,7 @@ function asModel(listed: ListedModel): Model<Api>[] {
       api: 'anthropic-messages',
       baseUrl: ADDRESS,
       ...(claude && {
+        input: claude.input,
         reasoning: claude.reasoning,
         thinkingLevelMap: claude.thinkingLevelMap,
         compat: {

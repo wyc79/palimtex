@@ -5,6 +5,7 @@ import { detectLatexPackages } from '../latex/index.js';
 import type { RedlineAgainst } from '../pdf/builds.js';
 import { type PdfTextComparison, comparePdfText } from '../pdf/compare.js';
 import { buildTexProcessEnv } from '../pdf/synctex.js';
+import { resolveFigure } from '../project/figures.js';
 import { buildTexGraph, discoverRootTex } from '../project/index.js';
 import { listProjectRoots } from '../project/roots.js';
 import { createBuildJobDir, removeBuildJobDirAsync } from '../project/scratch.js';
@@ -153,27 +154,6 @@ export interface SubmissionReport {
   warnings: string[];
 }
 
-/** Without an extension `\includegraphics` tries pdfTeX's order; TIFF and others are found to check them. */
-const FIGURE_EXTENSIONS = [
-  '.pdf',
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.eps',
-  '.PDF',
-  '.PNG',
-  '.JPG',
-  '.JPEG',
-  '.EPS',
-  '.tif',
-  '.tiff',
-  '.TIF',
-  '.TIFF',
-  '.gif',
-  '.bmp',
-  '.svg',
-  '.webp',
-];
 const IMAGE_FILE_RE = /\.(pdf|png|jpe?g|eps|tiff?|gif|bmp|svg|webp)$/i;
 
 const cancelled = () => new SubmissionError('CANCELLED', 'Export cancelled.');
@@ -193,38 +173,6 @@ function filesUnder(dir: string): string[] {
     .filter((entry) => entry.isFile())
     .map((entry) => toPosix(path.relative(dir, path.join(entry.parentPath, entry.name))))
     .sort();
-}
-
-/**
- * The file an `\includegraphics` target names in `dir`: as written, through `\graphicspath`, then
- * beside the including file (`\import`), with pdfTeX's extensions when it has none. Given the
- * files a build read (`recorded`), only one of them: a figure in dead code is not one it used.
- */
-function resolveFigure(
-  dir: string,
-  target: string,
-  file: string,
-  graphicsPaths: readonly string[],
-  recorded?: ReadonlySet<string>,
-): { file?: string; exists: boolean } {
-  const wanted = target.replace(/\\/g, '/').replace(/^"(.*)"$/, '$1');
-  const extensions = /\.[A-Za-z0-9]{1,5}$/.test(path.posix.basename(wanted))
-    ? ['']
-    : FIGURE_EXTENSIONS;
-  const found: string[] = [];
-  for (const base of ['', ...graphicsPaths, path.posix.dirname(file)]) {
-    for (const extension of extensions) {
-      const rel = path.posix.normalize(path.posix.join(base, `${wanted}${extension}`));
-      if (rel.startsWith('../') || path.posix.isAbsolute(rel) || found.includes(rel)) continue;
-      if (isFile(path.join(dir, rel))) found.push(rel);
-    }
-  }
-  const used = recorded
-    ? found.find(
-        (rel) => recorded.has(rel) || recorded.has(rel.replace(/\.eps$/i, '-eps-converted-to.pdf')),
-      )
-    : found[0];
-  return { ...(used ? { file: used } : {}), exists: found.length > 0 };
 }
 
 interface OriginalPdf {

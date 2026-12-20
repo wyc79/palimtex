@@ -120,24 +120,42 @@ export function moreButton(groups: ReadonlyArray<readonly CardAction[]>): HTMLBu
   return button;
 }
 
+/** What a comment on a picture is on (KF D70). */
+export function picturesLine(files: readonly string[] | undefined): string | undefined {
+  return files && `${files.length === 1 ? 'Picture' : 'Pictures'}: ${files.join(', ')}`;
+}
+
 /** On a card itself; the rest is in its menu. */
 const ON_CARD = ['reply', 'add-comment', 'resolve', 'reopen', 'accept', 'reject', 'close'];
+/** On a card the agent left to the person (KF D71): a reply it is not sent is in the menu. */
+const AFTER_AGENT = ['approve', 'instruct', 'resolve'];
+const AFTER_NOTHING = ['send-to-agent', 'instruct', 'resolve'];
 /** Fuller names than the buttons have room for, and the menu's groups in order. */
 const IN_MENU: Array<Record<string, string | undefined>> = [
-  { edit: 'Edit', 'make-todo': 'Make it a to-do', supersede: 'Supersede' },
+  {
+    reply: 'Reply without sending',
+    edit: 'Edit',
+    'make-todo': 'Make it a to-do',
+    supersede: 'Supersede',
+  },
   { doc: 'Show in the document', source: 'Show in the LaTeX source', pdf: 'Show in the PDF' },
   { 'send-to-agent': undefined },
   { delete: undefined },
 ];
 
 /** A card's row of buttons: what is done on it all the time, then More. */
-function actionRow(actions: readonly CardAction[], open: boolean): HTMLElement {
+function actionRow(
+  actions: readonly CardAction[],
+  open: boolean,
+  onCard: readonly string[] = ON_CARD,
+): HTMLElement {
   const row = el('div', 'ptx-sb-actions');
-  row.append(...actions.filter((a) => ON_CARD.includes(a.name)).map(actionButton));
+  const shown = onCard.flatMap((name) => actions.filter((action) => action.name === name));
+  row.append(...shown.map(actionButton));
   if (open) {
     const groups = IN_MENU.map((names) =>
       actions
-        .filter((a) => a.name in names)
+        .filter((a) => a.name in names && !shown.includes(a))
         .map((a) => ({ ...a, label: names[a.name] ?? a.label })),
     );
     if (groups.some((group) => group.length > 0)) row.append(moreButton(groups));
@@ -193,7 +211,7 @@ export function drawCalmComment(
   if (notice) {
     card.append(el('div', `ptx-sb-notice${notice.warn ? ' warn' : ''}`, notice.text));
   }
-  const quote = c.quote ?? c.nearbyText;
+  const quote = picturesLine(c.pictures) ?? c.quote ?? c.nearbyText;
   if (quote) card.append(el('div', 'ptx-sb-quote', oneLine(quote)));
   if (open && parts.candidates) card.append(parts.candidates);
   if (parts.edit) card.append(parts.edit);
@@ -204,13 +222,19 @@ export function drawCalmComment(
     card.append(el('div', 'ptx-sb-earlier', replies));
   }
   if (parts.thread) card.append(parts.thread);
+  // In full at rest too: it is what Approve agrees to.
+  const offer = c.agentSaid?.kind === 'waits' ? c.agentSaid.ifApproved : undefined;
+  if (offer) card.append(el('div', 'ptx-sb-offer', `If you approve: ${offer}`));
   card.append(...parts.answers);
   if (open) {
     const where = [c.origin, c.externalSource, parts.sent].filter(Boolean).join(' · ');
     card.append(el('div', 'ptx-sb-where', where));
   }
   if (parts.reply) card.append(parts.reply);
-  else if (parts.actions.length > 0) card.append(actionRow(parts.actions, open));
+  else if (parts.actions.length > 0) {
+    const left = c.agentSaid && (c.agentSaid.kind === 'waits' ? AFTER_AGENT : AFTER_NOTHING);
+    card.append(actionRow(parts.actions, open, left));
+  }
 }
 
 export interface CalmRevisionParts {

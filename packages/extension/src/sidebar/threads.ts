@@ -6,10 +6,14 @@ import {
   type ThreadEntry,
   type UnsentAgentItem,
   describeActor,
+  isClosedComment,
   isDelegatedActor,
   isProposedRevision,
+  isTodoComment,
+  suggestedTodoTypeOf,
 } from '@palimtex/core';
 import type {
+  SidebarAgentSaid,
   SidebarChangeSummary,
   SidebarCommentItem,
   SidebarSendState,
@@ -156,6 +160,50 @@ export function sidebarThread(
     lastAccepted.canResolve = true;
   }
   return shown;
+}
+
+/**
+ * Where an agent left a comment (KF D71): its words came last and no suggestion waits, so it is
+ * for the person to approve or say more; or it finished the request without a word here.
+ */
+export function agentSaidOn(
+  comment: Comment,
+  entries: readonly ThreadEntry[],
+  state: Pick<ProjectedState, 'revisions'>,
+): SidebarAgentSaid | undefined {
+  if (isClosedComment(comment) || comment.status === 'addressed') return undefined;
+  // A task it suggests for the author is the author's to do, not to approve.
+  if (isTodoComment(comment) || suggestedTodoTypeOf(comment)) return undefined;
+  const pending = entries.some(
+    (entry) =>
+      entry.kind === 'proposed' && isProposedRevision(state.revisions.get(entry.revisionId)),
+  );
+  if (pending) return undefined;
+  const newestFirst = [...entries].reverse();
+  const last = newestFirst.find(
+    (entry) => entry.kind !== 'sent' && entry.kind !== 'answered' && entry.kind !== 'status',
+  );
+  if (last && last.actor.kind !== 'human') {
+    return last.kind === 'comment' || last.kind === 'reply'
+      ? {
+          kind: 'waits',
+          entryId: last.entryId,
+          ...(last.kind === 'reply' && last.ifApproved ? { ifApproved: last.ifApproved } : {}),
+        }
+      : undefined;
+  }
+  const sent = newestFirst.find((entry) => entry.kind === 'sent');
+  const finished =
+    sent?.kind === 'sent' &&
+    entries.some((entry) => entry.kind === 'answered' && entry.requestId === sent.requestId);
+  return finished ? { kind: 'nothing' } : undefined;
+}
+
+/** What the person's approval says to the agent, and to whoever reads the thread later. */
+export function approvalWords(said: SidebarAgentSaid & { kind: 'waits' }): string {
+  return said.ifApproved
+    ? `Approved: ${said.ifApproved}`
+    : 'Approved. Go ahead with what you propose.';
 }
 
 /**

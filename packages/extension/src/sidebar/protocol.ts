@@ -33,6 +33,8 @@ export interface SidebarThreadEntry {
   summary: string;
   /** The words: a reply, an edit, a suggestion's explanation, a reason, an agent's note. */
   text?: string;
+  /** What the agent will do when the person approves its reply, while it waits for that (D71). */
+  ifApproved?: string;
   /** A suggestion's change in each place: the text it takes out and the text it puts in. */
   changes?: Array<{ relPath: string; removed: string; inserted: string }>;
   revisionId?: string;
@@ -99,6 +101,8 @@ export interface SidebarCommentItem {
   to?: number;
   page?: number;
   quote?: string;
+  /** The files of the pictures it is on, in place of the code that puts them there (KF D70). */
+  pictures?: string[];
   /** Text near a point or box with no selected text (e.g. a figure's caption). */
   nearbyText?: string;
   externalSource?: string;
@@ -138,7 +142,17 @@ export interface SidebarCommentItem {
   sendState?: SidebarSendState;
   /** The request it was last sent in (`SEND-002`). */
   lastRequestId?: string;
+  /** The agent had the last word and changed nothing, so the person decides (KF D71). */
+  agentSaid?: SidebarAgentSaid;
 }
+
+/**
+ * Where an agent left an open comment it made no suggestion for: it `waits` for the person to
+ * approve or say more (`entryId`: its last words), or it finished the request with `nothing` said
+ * here.
+ */
+export type SidebarAgentSaid =
+  { kind: 'waits'; entryId: string; ifApproved?: string } | { kind: 'nothing' };
 
 export interface SidebarRevisionItem {
   revisionId: string;
@@ -377,6 +391,11 @@ export type SidebarWebviewToHostMessage =
       note?: string;
       document?: string;
     } & RequestScope)
+  /**
+   * Answer the agent on a comment and send that to it at once (KF D71): the person's words, or
+   * without `body` their approval of what it last said (`entryId`, so nothing newer is approved).
+   */
+  | ({ type: 'agent.answer'; commentId: string; entryId?: string; body?: string } & RequestScope)
   /** Open PalimTeX: Review Threads, every thread on one page in the editor area. */
   | { type: 'threads.open' };
 
@@ -386,7 +405,7 @@ export type SidebarWebviewToHostMessage =
 
 /** The box a draft was typed in: its kind and its card. */
 export interface SidebarDraftBox {
-  mode: 'reply' | 'edit' | 'promote';
+  mode: 'reply' | 'instruct' | 'edit' | 'promote';
   /** `comment:<id>`, `revision:<id>` or `note:<id>`. */
   card: string;
   commentId: string;

@@ -38,7 +38,7 @@ interface ThreadEntryBase {
  */
 export type ThreadEntry =
   | (ThreadEntryBase & { kind: 'comment'; body: string; quote?: string })
-  | (ThreadEntryBase & { kind: 'reply'; replyId: string; body: string })
+  | (ThreadEntryBase & { kind: 'reply'; replyId: string; body: string; ifApproved?: string })
   | (ThreadEntryBase & {
       kind: 'proposed';
       revisionId: string;
@@ -122,6 +122,7 @@ export function buildCommentThreads(
         kind: 'reply',
         replyId: reply.replyId,
         body: reply.body,
+        ...(reply.ifApproved ? { ifApproved: reply.ifApproved } : {}),
       });
     } else if (event.type === 'comment.edited') {
       // Editing a comment changes its words, nothing more (KF D49).

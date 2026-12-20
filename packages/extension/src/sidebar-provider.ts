@@ -17,6 +17,7 @@ import {
   makeTodo,
   promoteHighlightToComment,
   readCurrentState,
+  readCommentThreads,
   rejectRevision,
   reopenComment,
   replyComment,
@@ -40,6 +41,7 @@ import { HandledRequests } from './request-ids.js';
 import { CommentDraftStore } from './comment-drafts.js';
 import { timeHandler, timeStep } from './slow-steps.js';
 import { buildSidebarSnapshot } from './sidebar/model.js';
+import { agentSaidOn, approvalWords } from './sidebar/threads.js';
 import type {
   SidebarCardRef,
   SidebarDraftsToWebviewMessage as SidebarDraftsMessage,
@@ -702,6 +704,30 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
             items: msg.items,
             ...(msg.note ? { note: msg.note } : {}),
             ...(msg.document ? { document: msg.document } : {}),
+          });
+          this.done(webview, requestId);
+          await this.callbacks.onStateMutated(root);
+          await launchAgentForRequest(root, request.requestId, request.items.length);
+          break;
+        }
+        case 'agent.answer': {
+          const { state, threads } = readCommentThreads(root);
+          const comment = state.comments.get(msg.commentId);
+          if (!comment) throw new Error(`${msg.commentId} is not there anymore.`);
+          const said = agentSaidOn(comment, threads.get(msg.commentId) ?? [], state);
+          let words = msg.body?.trim();
+          if (!words) {
+            // Only what the person saw is approved.
+            if (said?.kind !== 'waits' || said.entryId !== msg.entryId) {
+              throw new Error(
+                `${msg.commentId} has changed since you looked. Read what is there now, then decide.`,
+              );
+            }
+            words = approvalWords(said);
+          }
+          const reply = replyComment(root, actor, msg.commentId, words).replies.at(-1)!;
+          const request = requestAgent(root, actor, {
+            items: [{ commentId: msg.commentId, replyId: reply.replyId }],
           });
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);

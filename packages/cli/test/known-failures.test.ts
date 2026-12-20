@@ -4824,6 +4824,64 @@ describe('KF-D47, D48 (CLI) "If a PDF is not tracked in palimtex, then its versi
   });
 });
 
+describe('KF-D69, D71 (CLI): an agent finishes a request, and says what it will do when approved', () => {
+  it('a request finished with a comment unanswered warns, and names it', () => {
+    const dir = project({ init: true });
+    const ids = ['slowest station', 'Error rates by shift'].map(
+      (quote) =>
+        data<{ commentId: string }>(
+          cli(
+            dir,
+            ...['comments', 'add', '--file', 'src/sections/findings.tex'],
+            ...['--quote', quote, '--body', 'Which?'],
+          ),
+        ).commentId,
+    );
+    requestAgent(
+      dir,
+      { kind: 'human', name: 'reviewer' },
+      {
+        items: ids.map((commentId) => ({ commentId })),
+      },
+    );
+    data(
+      cli(
+        dir,
+        ...['comments', 'reply', ids[0]!, '--body', 'The one by the door, or both?'],
+        ...['--if-approved', 'I name the one by the door.'],
+        ...['--actor-kind', 'agent', '--author', 'helper'],
+      ),
+    );
+    const { thread } = data<{ thread: { kind: string; ifApproved?: string }[] }>(
+      cli(dir, 'comments', 'thread', ids[0]!),
+    );
+    expect(thread.at(-1)).toMatchObject({
+      kind: 'reply',
+      ifApproved: 'I name the one by the door.',
+    });
+    const done = data<{ unanswered?: string[]; warning?: string }>(
+      cli(dir, 'requests', 'done', 'SEND-001', '--note', 'Both answered.', '--author', 'helper'),
+    );
+    expect(done.unanswered).toEqual([ids[1]]);
+    expect(done.warning).toContain(ids[1]);
+  });
+
+  it('a person has nothing to offer', () => {
+    const dir = project({ init: true });
+    const { commentId } = data<{ commentId: string }>(
+      cli(
+        dir,
+        ...['comments', 'add', '--file', 'src/sections/findings.tex'],
+        ...['--quote', 'slowest station', '--body', 'Which?'],
+      ),
+    );
+    expect(
+      cli(dir, 'comments', 'reply', commentId, '--body', 'Yes', '--if-approved', 'x').json.error
+        ?.code,
+    ).toBe('ONLY_AGENT_OFFERS');
+  });
+});
+
 describe('KF-D60 "you can\'t automatically create new session on every round" (the conversation goes on, so an agent is asked to change what it suggested)', () => {
   const FINDINGS = 'src/sections/findings.tex';
   const ORIGINAL = 'slowest station';

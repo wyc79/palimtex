@@ -58,6 +58,7 @@ import {
 import type { ShadowBuildRunner } from '../src/compile-manager.js';
 import { EventLogTailer } from '../src/event-watcher.js';
 import { describeChanges, projectFiles } from '../src/project-updates.js';
+import { calmNotice } from '../src/sidebar/calm-list.js';
 import { resetVscodeState, vscodeState } from './support/vscode-pdf-host.js';
 
 vi.mock('vscode', async () => (await import('./support/vscode-pdf-host.js')).vscodeModule);
@@ -3532,6 +3533,155 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     });
     expect(readCurrentState(dir).agentRequests.size).toBe(0);
     expect(vscodeState.terminals).toEqual([]);
+  });
+
+  describe('KF-D71 "have an approve with default button, and a further instruction button"', () => {
+    /** A comment sent, and the agent's reply to it; `offer` is what it will do when approved. */
+    function answered(dir: string, offer?: string): string {
+      const id = comment(dir, FINDINGS, 'shortened the slowest station', 'A better word?');
+      requestAgent(dir, HUMAN, { items: [{ commentId: id }] });
+      replyComment(dir, agent, id, '“Cut” or “reduced”? I would take “cut”.', {
+        ...(offer ? { ifApproved: offer } : {}),
+      });
+      answerAgentRequest(dir, agent, 'SEND-001', 'One question.');
+      return id;
+    }
+    const waits = (dir: string, id: string) => {
+      const said = card(dir, id).agentSaid;
+      if (said?.kind !== 'waits') throw new Error(`It says ${JSON.stringify(said)}`);
+      return said;
+    };
+
+    it('original: Approve records what is approved and sends it to the agent at once', async () => {
+      const dir = project();
+      const id = answered(dir, 'I suggest “cut”.');
+      expect(waits(dir, id).ifApproved).toBe('I suggest “cut”.');
+      expect(card(dir, id).thread!.find((e) => e.kind === 'reply')?.ifApproved).toBe(
+        'I suggest “cut”.',
+      );
+      const sidebar = openSidebar(dir, HUMAN);
+      await sidebar.send({
+        type: 'agent.answer',
+        commentId: id,
+        entryId: waits(dir, id).entryId,
+        requestId: 'answer-1',
+      });
+      const state = readCurrentState(dir);
+      const reply = state.comments.get(id)!.replies.at(-1)!;
+      expect(reply).toMatchObject({ body: 'Approved: I suggest “cut”.', actor: HUMAN });
+      expect(state.agentRequests.get('SEND-002')!.items).toEqual([
+        { commentId: id, replyId: reply.replyId },
+      ]);
+      expect(vscodeState.terminals[0]!.sentText).toEqual([
+        `claude '${agentRequestPrompt('SEND-002')}'`,
+      ]);
+      expect(sidebar.posted).toContainEqual({ type: 'sidebar.done', requestId: 'answer-1' });
+      // The word is the person's now: the buttons go, and so does the offer.
+      expect(card(dir, id)).toMatchObject({ sendState: 'waiting' });
+      expect(card(dir, id).agentSaid).toBeUndefined();
+      expect(card(dir, id).thread!.some((entry) => entry.ifApproved)).toBe(false);
+    });
+
+    it('v1: an instruction is sent as the person wrote it', async () => {
+      const dir = project();
+      const id = answered(dir, 'I suggest “cut”.');
+      const sidebar = openSidebar(dir, HUMAN);
+      await sidebar.send({ type: 'agent.answer', commentId: id, body: ' Take “reduced”. ' });
+      const state = readCurrentState(dir);
+      expect(state.comments.get(id)!.replies.at(-1)!.body).toBe('Take “reduced”.');
+      expect(state.agentRequests.get('SEND-002')!.items).toHaveLength(1);
+    });
+
+    it('v2: an earlier reply, with no offer in it, can be approved as well', async () => {
+      const dir = project();
+      const id = answered(dir);
+      expect(waits(dir, id).ifApproved).toBeUndefined();
+      const sidebar = openSidebar(dir, HUMAN);
+      await sidebar.send({
+        type: 'agent.answer',
+        commentId: id,
+        entryId: waits(dir, id).entryId,
+      });
+      expect(readCurrentState(dir).comments.get(id)!.replies.at(-1)!.body).toBe(
+        'Approved. Go ahead with what you propose.',
+      );
+    });
+
+    it('v3: something newer than the person saw is not approved', async () => {
+      const dir = project();
+      const id = answered(dir, 'I suggest “cut”.');
+      const seen = waits(dir, id).entryId;
+      replyComment(dir, agent, id, 'On reflection, delete the sentence.', {
+        ifApproved: 'I suggest deleting it.',
+      });
+      const sidebar = openSidebar(dir, HUMAN);
+      await sidebar.send({ type: 'agent.answer', commentId: id, entryId: seen });
+      expect(lastPosted(sidebar.posted, 'sidebar.error')).toMatchObject({
+        message: `${id} has changed since you looked. Read what is there now, then decide.`,
+      });
+      expect(readCurrentState(dir).agentRequests.size).toBe(1);
+      expect(vscodeState.terminals).toEqual([]);
+    });
+
+    it('KF-D70 v9: a comment on a picture names the picture, not the code that places it', () => {
+      const dir = project();
+      const on = (latex: string) => {
+        fs.appendFileSync(path.join(dir, FINDINGS), `\n${latex}\n`);
+        return card(dir, comment(dir, FINDINGS, latex, 'What is this?'));
+      };
+      const grid = on('\\includegraphics[width=0.7\\textwidth]{plans/stage-grid.png}');
+      expect(grid).toMatchObject({ pictures: ['stage-grid.png'] });
+      expect(grid.quote).toBeUndefined();
+      const row = on('\\includegraphics{cup-1}\\hfill\n\\includegraphics{cup-2}');
+      expect(row.pictures).toEqual(['cup-1', 'cup-2']);
+      const figure = on(
+        '\\begin{figure}[t]\n\\includegraphics{bars}\n\\caption{Time saved.}\n\\end{figure}',
+      );
+      expect(figure.pictures).toEqual(['bars']);
+      const words = on('See \\includegraphics[height=1em]{icon} for help.');
+      expect(words.pictures).toBeUndefined();
+      expect(words.quote).toContain('for help');
+    });
+
+    it('v4: nothing to approve on a suggestion, a settled comment, a task for the author or an unsent reply', () => {
+      const dir = project();
+      const id = answered(dir, 'I suggest “cut”.');
+      replyComment(dir, HUMAN, id, 'Wait, let me think.');
+      expect(card(dir, id).agentSaid).toBeUndefined();
+      suggest(dir, id, 'shortened the slowest station', 'cut the slowest station');
+      expect(card(dir, id).agentSaid).toBeUndefined();
+      const task = createComment(dir, agent, {
+        body: 'Check this number.',
+        suggestedTodoType: 'verify',
+        anchor: { relPath: FINDINGS, from: 0, to: 5 },
+      }).commentId;
+      expect(card(dir, task).agentSaid).toBeUndefined();
+      const asked = comment(dir, FINDINGS, 'Error rates by shift', 'Drop this?', agent);
+      expect(card(dir, asked).agentSaid).toMatchObject({ kind: 'waits' });
+      resolveComment(dir, HUMAN, asked);
+      expect(card(dir, asked).agentSaid).toBeUndefined();
+    });
+
+    it('v5: a request finished with nothing said on the comment says so', () => {
+      const dir = project();
+      const id = comment(dir, FINDINGS, 'shortened the slowest station', 'A better word?');
+      requestAgent(dir, HUMAN, { items: [{ commentId: id }] });
+      expect(card(dir, id).agentSaid).toBeUndefined();
+      answerAgentRequest(dir, agent, 'SEND-001', 'Recorded two suggestions.');
+      expect(card(dir, id).agentSaid).toEqual({ kind: 'nothing' });
+      expect(calmNotice(card(dir, id))).toEqual({
+        text: 'The agent finished SEND-001 without an answer here',
+        warn: true,
+      });
+    });
+
+    it('v6: only an agent says what it will do', () => {
+      const dir = project();
+      const id = comment(dir, FINDINGS, 'shortened the slowest station', 'A better word?');
+      expect(() => replyComment(dir, HUMAN, id, 'Yes', { ifApproved: 'x' })).toThrow(
+        'Only an agent says what it will do',
+      );
+    });
   });
 });
 

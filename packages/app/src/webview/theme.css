@@ -1370,6 +1370,16 @@ body .ptx-sb-why {
   line-height: 16px;
 }
 
+/* What pressing Approve agrees to, over the button. */
+body .ptx-sb-offer {
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+body .ptx-sb-calm .ptx-sb-thread-offer {
+  display: none;
+}
+
 body .ptx-sb-change {
   font-family: var(--serif);
   font-size: 14px;
@@ -1435,7 +1445,10 @@ body .ptx-sb-calm .ptx-sb-card .ptx-sb-actions {
   margin: 0;
 }
 
-body .ptx-sb-calm .ptx-sb-card.active > .ptx-sb-actions:not(:has([data-action='accept'])) {
+body
+  .ptx-sb-calm
+  .ptx-sb-card.active
+  > .ptx-sb-actions:not(:has([data-action='accept'], [data-action='approve'], .ptx-sb-send-card)) {
   margin-left: -8px;
 }
 
@@ -1449,7 +1462,9 @@ body .ptx-sb-calm .ptx-sb-card .ptx-sb-actions button {
 body
   .ptx-sb-calm
   .ptx-sb-card:not(.active)
-  > .ptx-sb-actions:not(:has([data-action='accept'], [data-action='close'])) {
+  > .ptx-sb-actions:not(
+    :has([data-action='accept'], [data-action='close'], [data-action='instruct'])
+  ) {
   position: absolute;
   top: 6px;
   right: 8px;
@@ -1460,7 +1475,9 @@ body
 body
   .ptx-sb-calm
   .ptx-sb-card:not(.active):is(:hover, :focus-within):not(
-    :has(> .ptx-sb-actions :is([data-action='accept'], [data-action='close']))
+    :has(
+      > .ptx-sb-actions :is([data-action='accept'], [data-action='close'], [data-action='instruct'])
+    )
   )
   > .ptx-sb-card-head
   .ptx-sb-id {
@@ -1485,7 +1502,11 @@ body .ptx-sb-calm .ptx-sb-card .ptx-sb-card.active {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 20%, transparent);
 }
 
-body .ptx-sb-calm .ptx-sb-card .ptx-sb-actions :is([data-action='accept'], [data-action='close']) {
+body
+  .ptx-sb-calm
+  .ptx-sb-card
+  .ptx-sb-actions
+  :is([data-action='accept'], [data-action='close'], [data-action='approve'], .ptx-sb-send-card) {
   background: color-mix(in srgb, var(--text) 12%, transparent);
   color: var(--text);
 }

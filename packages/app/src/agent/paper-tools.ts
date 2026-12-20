@@ -16,14 +16,16 @@ import {
   hasProjectConfig,
   isContained,
   plural,
+  readCommentThreads,
   readCurrentState,
   readPaperNotes,
   removePaperNote,
   savePaperNote,
   toPosix,
+  unansweredComments,
 } from '@palimtex/core';
 import type { PaperDto } from '../shared/protocol.js';
-import type { AgentTool, ToolResult } from './engine.js';
+import type { AgentTool, ToolPicture, ToolResult } from './engine.js';
 
 /** Who the agent's comments and suggestions say they are from. */
 export const AGENT_NAME = 'PalimTeX agent';
@@ -46,6 +48,8 @@ export interface PaperToolsOptions {
   setUp(): Promise<boolean>;
   /** The paper as the window's left side lists it. */
   readPaper(): Promise<PaperDto>;
+  /** A picture file as a model can take it, made smaller if need be; undefined when it cannot be drawn. */
+  readPicture(absFile: string): Promise<ToolPicture | undefined>;
   /** The notes changed (the Memory page shows them). */
   onNotesChanged(): void;
 }
@@ -198,6 +202,32 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       },
     },
     {
+      name: 'look_at_picture',
+      description:
+        'See a picture of the paper: a PNG, JPEG or PDF figure. Look before you say anything about what a figure shows. For a comment made on a picture, read_request and read_comment give its file (picture.image) and the place on it the person means (picture.where).',
+      parameters: object({ file: text('Path from the paper’s folder, e.g. figures/plot.png') }, [
+        'file',
+      ]),
+      doing: (args) => `Looking at ${baseName(args.file)}`,
+      async run(args) {
+        const { relPath, absFile } = existingFile(root, requiredText(args, 'file'));
+        if (!PICTURE_FILE.test(relPath)) {
+          throw new ToolProblem(`${relPath} is not a picture. read_file reads text files.`);
+        }
+        const picture = await options.readPicture(absFile);
+        if (!picture) {
+          throw new ToolProblem(
+            `${relPath} could not be drawn here. Do not guess what it shows; say you could not look at it.`,
+          );
+        }
+        return {
+          text: `${relPath}, as it is now.`,
+          picture,
+          done: `Looked at ${baseName(relPath)}`,
+        };
+      },
+    },
+    {
       name: 'open_items',
       review: 'read',
       description:
@@ -265,17 +295,33 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       name: 'reply_to_comment',
       review: 'needed',
       notable: true,
-      description: 'Answer a comment in its thread. The comment stays open for the person.',
-      parameters: object({ comment_id: text('C…'), reply: text('Your answer') }, [
-        'comment_id',
-        'reply',
-      ]),
+      description:
+        'Answer a comment in its thread. The comment stays open for the person, with Approve and Instruct buttons on it. Ask here whatever you need to know about it, and say in if_approved what you will do if they only press Approve.',
+      parameters: object(
+        {
+          comment_id: text('C…'),
+          reply: text('Your answer, or your question with the choices you see'),
+          if_approved: text(
+            'What you will do when they approve: the choice you recommend, in one exact sentence. Give it whenever you propose or ask something; leave it out when nothing is left to do.',
+          ),
+        },
+        ['comment_id', 'reply'],
+      ),
       doing: (args) => `Replying to ${short(args.comment_id)}`,
       async run(args, signal) {
         const id = idOf(args, 'comment_id', /^C\d+$/);
         const reply = requiredText(args, 'reply');
         const result = await record(
-          ['comments', 'reply', id, `--body=${reply}`, ...asAgent()],
+          [
+            'comments',
+            'reply',
+            id,
+            `--body=${reply}`,
+            ...(typeof args.if_approved === 'string' && args.if_approved.trim()
+              ? [`--if-approved=${args.if_approved}`]
+              : []),
+            ...asAgent(),
+          ],
           signal,
         );
         return result.ok
@@ -329,7 +375,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       review: 'needed',
       notable: true,
       description:
-        'Record suggested edits for the person to accept or reject. Nothing in the paper changes. With check, nothing is recorded either: the edits are only checked, or compiled too.',
+        'Record suggested edits for the person to accept or reject. Nothing in the paper changes. With check, nothing is recorded either and the person sees nothing: the edits are only checked, or compiled too, and you must call it again without check to suggest them. It takes any text file of the paper, also a script that draws a figure; you cannot run one, so say that the picture changes only when the person runs it.',
       parameters: object(
         {
           summary: text('What these edits do, in a few words'),
@@ -432,6 +478,14 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       async run(args, signal) {
         const id = idOf(args, 'request_id', /^SEND-\d+$/);
         const summary = requiredText(args, 'summary');
+        const { state, threads } = readCommentThreads(root);
+        const unanswered = unansweredComments(state, threads, id);
+        if (unanswered.length > 0) {
+          throw new ToolProblem(
+            `${id} is not finished: you recorded no suggestion and no reply for ${unanswered.join(', ')}, so the person would find nothing there. Answer each with suggest_edits (without check, its id in comment_ids) or reply_to_comment, then finish.`,
+            `Not finished yet: ${unanswered.join(', ')} ${unanswered.length === 1 ? 'has' : 'have'} no answer.`,
+          );
+        }
         const result = await record(
           ['requests', 'done', id, `--note=${summary}`, ...asAgent()],
           signal,
@@ -551,10 +605,18 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
         check === 'compile' ? COMPILE_TIMEOUT_MS : CLI_TIMEOUT_MS,
       );
       if (check) {
-        return answer(
+        const checked = answer(
           draft,
-          check === 'compile' ? 'Checked suggestions by compiling' : 'Checked suggestions',
+          `Checked ${what}${check === 'compile' ? ' by compiling' : ''}; nothing is suggested yet`,
         );
+        // First, not last: a model read "ok" in the long answer and told the person it had
+        // recorded what it had only checked (KF D69).
+        return checked.failed
+          ? checked
+          : {
+              ...checked,
+              text: `ONLY CHECKED. Nothing is recorded and the person sees no suggestion. If the check below is fine, call suggest_edits again with the same edits and without check.\n${checked.text}`,
+            };
       }
       if (!draft.ok) return answer(draft, `Suggest ${what}`);
       const overlapping = waitingOnSameWords(draft.data);
@@ -699,7 +761,13 @@ function projectFile(root: string, file: string): string {
   return relPath;
 }
 
-function readTextFile(root: string, file: string): string {
+/** What a figure can be; the system draws those a model does not take itself. */
+const PICTURE_FILE = /\.(png|jpe?g|gif|webp|pdf|tiff?|bmp|svg|eps)$/i;
+
+function existingFile(
+  root: string,
+  file: string,
+): { relPath: string; absFile: string; size: number } {
   const relPath = projectFile(root, file);
   const absFile = fromProjectRel(root, relPath);
   let size: number;
@@ -714,6 +782,11 @@ function readTextFile(root: string, file: string): string {
   if (!isContained(fs.realpathSync(root), fs.realpathSync(absFile))) {
     throw new ToolProblem(`${file} is not a file of the paper.`);
   }
+  return { relPath, absFile, size };
+}
+
+function readTextFile(root: string, file: string): string {
+  const { relPath, absFile, size } = existingFile(root, file);
   if (size > MAX_FILE_BYTES) throw new ToolProblem(`${relPath} is too large to read.`);
   const content = fs.readFileSync(absFile);
   if (content.includes(0)) throw new ToolProblem(`${relPath} is not a text file.`);

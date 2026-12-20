@@ -19,9 +19,18 @@ export interface AgentTool {
   run(args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult>;
 }
 
+export interface ToolPicture {
+  /** Its bytes, base64. */
+  data: string;
+  /** `image/png`, `image/jpeg`, `image/gif` or `image/webp`. */
+  mimeType: string;
+}
+
 export interface ToolResult {
   /** For the model. */
   text: string;
+  /** A picture for the model to look at. One that takes none is told so, and the step has failed. */
+  picture?: ToolPicture;
   /** What was done, for the person ("Read intro.tex"). */
   done: string;
   /** Refused or failed: `text` says why, for the model to act on. */

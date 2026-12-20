@@ -9,7 +9,7 @@ import { parseEnvOutput } from '../src/platform/posix.js';
 
 vi.mock('electron', () => ({ protocol: {} }));
 
-const { thumbnailSize } = await import('../src/main/thumbnails.js');
+const { pictureToLookAt, thumbnailSize } = await import('../src/main/thumbnails.js');
 const { injectIntoHead, isInsideRoot, mimeType } = await import('../src/main/protocols.js');
 
 describe('webview files', () => {
@@ -75,6 +75,59 @@ describe("a figure's thumbnail (KF-D74)", () => {
       const file = path.join(dir, 'timeline.pdf');
       fs.writeFileSync(file, await pdf.save());
       expect(await thumbnailSize(file, box)).toEqual({ width: 96, height: 1 });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a picture for the agent to look at (KF-D70)', () => {
+  const file = fileURLToPath(
+    new URL('../../../tests/fixtures/design-brief/figures/stage-grid.png', import.meta.url),
+  );
+  /** The system drawing a picture, with how large a file that makes. */
+  const drawing = (png = 10) => {
+    const asked: { width: number; height: number }[] = [];
+    return {
+      asked,
+      draw: (_file: string, size: { width: number; height: number }) => {
+        asked.push(size);
+        return Promise.resolve({
+          isEmpty: () => false,
+          toPNG: () => Buffer.alloc(png, 'p'),
+          toJPEG: () => Buffer.from('jpeg'),
+        });
+      },
+    };
+  };
+
+  it('a small one is handed over as it is, whatever its name says', async () => {
+    const { asked, draw } = drawing();
+    expect(await pictureToLookAt(file, draw)).toEqual({
+      data: fs.readFileSync(file).toString('base64'),
+      mimeType: 'image/png',
+    });
+    expect(asked).toEqual([]);
+  });
+
+  it('a PDF figure is drawn as large as models see, in its own proportions', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-look-'));
+    try {
+      const pdf = await PDFDocument.create();
+      pdf.addPage([400, 200]);
+      const plot = path.join(dir, 'plot.pdf');
+      fs.writeFileSync(plot, await pdf.save());
+      const small = drawing();
+      expect((await pictureToLookAt(plot, small.draw))?.mimeType).toBe('image/png');
+      expect(small.asked).toEqual([{ width: 1568, height: 784 }]);
+      // Too much for a provider as PNG: as JPEG.
+      expect(await pictureToLookAt(plot, drawing(4 * 1024 * 1024).draw)).toEqual({
+        data: Buffer.from('jpeg').toString('base64'),
+        mimeType: 'image/jpeg',
+      });
+      expect(
+        await pictureToLookAt(plot, () => Promise.reject(new Error('cannot draw'))),
+      ).toBeUndefined();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

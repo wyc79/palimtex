@@ -15,6 +15,8 @@ import {
   answerAgentRequest,
   listAgentRequests,
   readCommentThreads,
+  picturesUnderComment,
+  unansweredComments,
   isEngineOption,
   LockError,
   OpError,
@@ -379,6 +381,28 @@ function briefComment(root: string, c: Comment, revisions: ProjectedState['revis
         }
       : {}),
   };
+}
+
+/**
+ * The picture a PDF comment is on and where on it, for an agent that has only a place on a page
+ * (KF D70): `picture`, or `onePictureOf` when nothing says which of several.
+ */
+async function pictureForCli(root: string, comment: Comment, state: ProjectedState) {
+  const pictures = await picturesUnderComment(root, comment.anchor, state).catch(() => []);
+  const told = pictures.map(({ image, relPath, line, part }) => ({
+    ...(image ? { image } : {}),
+    file: relPath,
+    ...(line ? { line } : {}),
+    ...(part
+      ? {
+          where:
+            part.left === part.right && part.top === part.bottom
+              ? `${part.left}% across from its left edge, ${part.top}% down from its top`
+              : `from ${part.left}% to ${part.right}% across and from ${part.top}% to ${part.bottom}% down, from its top left corner`,
+        }
+      : {}),
+  }));
+  return told.length === 0 ? {} : told.length === 1 ? { picture: told[0] } : { onePictureOf: told };
 }
 
 /** A thread for agents: each entry with who wrote it (`by`, `byKind`) instead of the actor. */
@@ -955,7 +979,7 @@ export function createProgram(): Command {
       "A comment's thread in time order: the comment (its words as last edited), replies, the suggestions answering it (explanation, change, status now), their decisions, status changes, and when it was sent to an agent and answered",
     )
     .action((id: string) =>
-      runAction(() => {
+      runAsyncAction(async () => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         const { state, threads } = readCommentThreads(root);
         const comment = state.comments.get(id);
@@ -965,6 +989,7 @@ export function createProgram(): Command {
         return {
           commentId: id,
           status: comment.status,
+          ...(await pictureForCli(root, comment, state)),
           thread: threadForCli(threads.get(id) ?? []),
         };
       }),
@@ -1006,10 +1031,10 @@ export function createProgram(): Command {
   requestsCmd
     .command('show <id>')
     .description(
-      'One request as one batch: the note, and per comment where it is (file and line or page, quote), its status, and its whole thread with the entries sent in this request marked `new`',
+      'One request as one batch: the note, and per comment where it is (file and line or page, quote; for a comment on a picture in the PDF, its image file, the line showing it and the place on it), its status, and its whole thread with the entries sent in this request marked `new`',
     )
     .action((id: string) =>
-      runAction(() => {
+      runAsyncAction(async () => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         const { state, threads } = readCommentThreads(root);
         const request = state.agentRequests.get(id);
@@ -1026,28 +1051,31 @@ export function createProgram(): Command {
           ...(request.answeredAt
             ? { answeredAt: request.answeredAt, answerNote: request.answerNote }
             : {}),
-          comments: commentIds.map((commentId) => {
-            const comment = state.comments.get(commentId)!;
-            const items = request.items.filter((item) => item.commentId === commentId);
-            const newReplies = new Set(
-              items.flatMap((item) => (item.replyId ? [item.replyId] : [])),
-            );
-            const brief: Partial<ReturnType<typeof briefComment>> = briefComment(
-              root,
-              withLocation(comment),
-              state.revisions,
-            );
-            // The thread has the replies, in order with everything else.
-            delete brief.replies;
-            return {
-              ...brief,
-              thread: threadForCli(
-                threads.get(commentId) ?? [],
-                newReplies,
-                items.some((item) => !item.replyId),
-              ),
-            };
-          }),
+          comments: await Promise.all(
+            commentIds.map(async (commentId) => {
+              const comment = state.comments.get(commentId)!;
+              const items = request.items.filter((item) => item.commentId === commentId);
+              const newReplies = new Set(
+                items.flatMap((item) => (item.replyId ? [item.replyId] : [])),
+              );
+              const brief: Partial<ReturnType<typeof briefComment>> = briefComment(
+                root,
+                withLocation(comment),
+                state.revisions,
+              );
+              // The thread has the replies, in order with everything else.
+              delete brief.replies;
+              return {
+                ...brief,
+                ...(await pictureForCli(root, comment, state)),
+                thread: threadForCli(
+                  threads.get(commentId) ?? [],
+                  newReplies,
+                  items.some((item) => !item.replyId),
+                ),
+              };
+            }),
+          ),
         };
       }),
     );
@@ -1065,7 +1093,23 @@ export function createProgram(): Command {
         if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
           throw new CliError('INVALID_ACTOR', `Invalid --actor-kind: ${opts.actorKind}`);
         }
-        return answerAgentRequest(root, { kind: opts.actorKind, name: opts.author }, id, opts.note);
+        const { state, threads } = readCommentThreads(root);
+        const unanswered = unansweredComments(state, threads, id);
+        const request = answerAgentRequest(
+          root,
+          { kind: opts.actorKind, name: opts.author },
+          id,
+          opts.note,
+        );
+        return {
+          ...request,
+          ...(unanswered.length > 0
+            ? {
+                unanswered,
+                warning: `No reply and no suggestion was recorded for ${unanswered.join(', ')}: the person finds no answer there. Reply or suggest now, and say nothing was recorded rather than that it was.`,
+              }
+            : {}),
+        };
       }),
     );
 
@@ -1174,12 +1218,22 @@ export function createProgram(): Command {
     .description('Reply to a comment')
     .requiredOption('--body <text>', 'Reply body')
     .option('--needs-clarification', 'Mark comment as needs_clarification', false)
+    .option(
+      '--if-approved <text>',
+      'For an agent: what you will do when the person approves, in one sentence; their Approve button sends it back to you',
+    )
     .option('--actor-kind <kind>', 'Actor kind: human or agent', 'human')
     .option('--author <name>', 'Actor name', 'human')
     .action(
       (
         id: string,
-        opts: { body: string; needsClarification: boolean; actorKind: string; author: string },
+        opts: {
+          body: string;
+          needsClarification: boolean;
+          ifApproved?: string;
+          actorKind: string;
+          author: string;
+        },
       ) =>
         runAction(() => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
@@ -1188,6 +1242,7 @@ export function createProgram(): Command {
           }
           return replyComment(root, { kind: opts.actorKind, name: opts.author }, id, opts.body, {
             markNeedsClarification: opts.needsClarification,
+            ...(opts.ifApproved ? { ifApproved: opts.ifApproved } : {}),
           });
         }),
     );

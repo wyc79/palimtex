@@ -11,6 +11,7 @@ import {
   MessageChannelMain,
   clipboard,
   dialog,
+  nativeImage,
   nativeTheme,
   shell,
   utilityProcess,
@@ -25,7 +26,9 @@ import {
 } from '../shared/protocol.js';
 import { RpcEndpoint, type RpcMessage, type RpcTransport } from '../shared/rpc.js';
 import { APP_SCHEME } from '../shared/webview-urls.js';
+import { isInsideRoot } from './protocols.js';
 import type { Secret, SecretStore } from './secrets.js';
+import { pictureToLookAt } from './thumbnails.js';
 
 export interface WindowEnvironment {
   distDir: string;
@@ -242,6 +245,11 @@ export class ProjectWindow {
       else if (p.url.startsWith('file:')) await shell.openPath(fileURLToPath(p.url));
     });
     rpc.handle(MainMethods.revealInOs, (p: { path: string }) => shell.showItemInFolder(p.path));
+    rpc.handle(MainMethods.picture, (p: { path: string }) =>
+      this.folder && isInsideRoot(this.folder, p.path, process.platform)
+        ? pictureToLookAt(p.path, (file, size) => nativeImage.createThumbnailFromPath(file, size))
+        : undefined,
+    );
     rpc.handle(MainMethods.clipboardRead, () => clipboard.readText());
     rpc.handle(MainMethods.clipboardWrite, (p: { text: string }) => clipboard.writeText(p.text));
     const { secrets } = this.env;

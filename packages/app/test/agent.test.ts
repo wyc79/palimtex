@@ -6,13 +6,16 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   MAX_NOTES,
+  answerAgentRequest,
   createComment,
   initProject,
   makeOp,
   proposeRevisions,
   readCurrentState,
   readPaperNotes,
+  replyComment,
   requestAgent,
+  resolveComment,
   savePaperNote,
   writePaperInstructions,
 } from '@palimtex/core';
@@ -58,6 +61,13 @@ let agreesToSetUp = true;
 let askedToSetUp = 0;
 /** The file the person picks in a save or open dialog; none when they cancel. */
 let picked: string | undefined;
+/** A picture as the app's main process gives it (`pictureToLookAt`, main-helpers.test.ts). */
+const readPicture = (file: string) =>
+  Promise.resolve(
+    file.endsWith('.png')
+      ? { data: fs.readFileSync(file).toString('base64'), mimeType: 'image/png' }
+      : undefined,
+  );
 /** The names the save dialog was opened with. */
 let offeredNames: string[] = [];
 
@@ -101,6 +111,7 @@ function newService(): AgentService {
           const reader = new PaperReader(root);
           return reader.read(await projectDocuments(root, reader.files));
         },
+        readPicture,
         onNotesChanged,
       }),
     readSettings: () => settings,
@@ -790,6 +801,192 @@ describe('KF-D66 "there’s no delete session"', () => {
   });
 });
 
+describe('KF-D69: the agent says it suggested edits it only checked', () => {
+  const edits = (id: string) => [
+    {
+      file: 'sections/introduction.tex',
+      original: '\\section{Introduction}',
+      replacement: '\\section{Intro}',
+      reason: 'Shorter, as asked.',
+      comment_ids: [id],
+    },
+  ];
+  /** Two comments sent in one request, and their ids. */
+  function send(): { request: string; first: string; second: string } {
+    const [first, second] = [
+      [9, 21],
+      [30, 40],
+    ].map(
+      ([from, to]) =>
+        createComment(paper, person, {
+          body: 'Shorter, please.',
+          anchor: { relPath: 'sections/introduction.tex', from: from!, to: to! },
+        }).commentId,
+    );
+    const request = requestAgent(paper, person, {
+      items: [{ commentId: first! }, { commentId: second! }],
+    });
+    return { request: request.requestId, first: first!, second: second! };
+  }
+
+  it('original: checked and never recorded, the request is not finished, and it says for which', async () => {
+    const { request, first, second } = send();
+    pi.say(
+      ask('read_request', { request_id: request }),
+      ask('suggest_edits', { summary: 'Shorter', edits: edits(first), check: 'only' }),
+      ask('finish_request', { request_id: request, summary: 'Recorded two suggestions.' }),
+      ask('suggest_edits', { summary: 'Shorter', edits: edits(first) }),
+      ask('finish_request', { request_id: request, summary: 'Recorded two suggestions.' }),
+      ask('reply_to_comment', { comment_id: second, reply: 'It is as short as it gets.' }),
+      ask('finish_request', { request_id: request, summary: 'One suggestion.' }),
+      fauxAssistantMessage('REV-001 is ready for you.'),
+    );
+    service.sendRequest({ id: request, items: 2 });
+    expect(words(await settled())).toEqual([
+      'person: Sent 2 items from Review',
+      'done step: Read SEND-001',
+      'done step: Checked 1 edit; nothing is suggested yet',
+      'failed step: Finishing SEND-001',
+      'done step: Suggested 1 edit: REV-001',
+      'failed step: Finishing SEND-001',
+      'done step: Replied to C002',
+      'done step: Finished SEND-001',
+      'agent: REV-001 is ready for you.',
+    ]);
+    expect(readCurrentState(paper).agentRequests.get(request)?.answerNote).toBe('One suggestion.');
+    // It was told what is missing: both at first, then the one left.
+    expect(pi.requests[3]).toContain(`no suggestion and no reply for ${first}, ${second}`);
+    expect(pi.requests[5]).toContain(`no suggestion and no reply for ${second}`);
+  });
+
+  it('v1: the check’s answer starts with what it is not', async () => {
+    const { first } = send();
+    pi.say(
+      ask('suggest_edits', { summary: 'Shorter', edits: edits(first), check: 'only' }),
+      fauxAssistantMessage('Checked.'),
+    );
+    service.send('Try a shorter title');
+    await settled();
+    expect(pi.requests[1]).toContain('"ONLY CHECKED. Nothing is recorded');
+  });
+
+  it('v2: a comment the person closed meanwhile needs no answer', async () => {
+    const { request, first, second } = send();
+    resolveComment(paper, person, second);
+    pi.say(
+      ask('reply_to_comment', { comment_id: first, reply: 'It is short already.' }),
+      ask('finish_request', { request_id: request, summary: 'Nothing to change.' }),
+      fauxAssistantMessage('Done.'),
+    );
+    service.sendRequest({ id: request, items: 2 });
+    expect(words(await settled())).toContain('done step: Finished SEND-001');
+  });
+
+  it('v3: an answer from an earlier round does not count for this one', async () => {
+    const { request, first } = send();
+    for (const id of [first, 'C002']) {
+      replyComment(paper, { kind: 'agent', name: AGENT_NAME }, id, 'Which one?');
+    }
+    answerAgentRequest(paper, { kind: 'agent', name: AGENT_NAME }, request, 'Asked.');
+    const again = requestAgent(paper, person, { items: [{ commentId: first }] }).requestId;
+    pi.say(
+      ask('finish_request', { request_id: again, summary: 'Done.' }),
+      fauxAssistantMessage('Done.'),
+    );
+    service.sendRequest({ id: again, items: 1 });
+    expect(words(await settled())).toContain(`failed step: Finishing ${again}`);
+    expect(readCurrentState(paper).agentRequests.get(again)?.answeredAt).toBeUndefined();
+  });
+});
+
+describe('KF-D70: the agent looks at the picture a comment is on', () => {
+  it('original: it is shown the figure’s file', async () => {
+    const file = 'figures/results.png';
+    pi.say(ask('look_at_picture', { file }), fauxAssistantMessage('Two bars.'));
+    service.send('What does the figure show?');
+    expect(words(await settled())).toContain('done step: Looked at results.png');
+    const bytes = fs.readFileSync(path.join(paper, file)).toString('base64');
+    expect(pi.requests[1]).toContain(`"type":"image","data":"${bytes}","mimeType":"image/png"`);
+  });
+
+  it('v1: only the paper’s pictures; one that cannot be drawn is not to be guessed', async () => {
+    fs.writeFileSync(path.join(temp, 'private.png'), 'SECRET');
+    fs.writeFileSync(path.join(paper, 'figures/old.eps'), '%!PS');
+    pi.say(
+      ask('look_at_picture', { file: '../private.png' }),
+      ask('look_at_picture', { file: 'main.tex' }),
+      ask('look_at_picture', { file: 'figures/old.eps' }),
+      fauxAssistantMessage('I cannot see it.'),
+    );
+    service.send('Look.');
+    const steps = words(await settled()).filter((line) => line.includes('step'));
+    expect(steps).toEqual([
+      'failed step: Looking at private.png',
+      'failed step: Looking at main.tex',
+      'failed step: Looking at old.eps',
+    ]);
+    expect(pi.requests.at(-1)).toContain('Do not guess what it shows');
+    expect(pi.requests.join()).not.toContain('"type":"image"');
+  });
+
+  it('v2: a model that takes no pictures is told so, and the person is not told it looked', async () => {
+    pi.say(ask('look_at_picture', { file: 'figures/results.png' }), fauxAssistantMessage('No.'));
+    await service.setModel(CHEAP_MODEL);
+    service.send('What does the figure show?');
+    const step = (await settled()).find((item) => item.kind === 'step');
+    expect(step).toMatchObject({
+      state: 'failed',
+      text: 'Looking at results.png',
+      detail: 'Cheap takes no pictures. Choose another model for this.',
+    });
+    expect(pi.requests[1]).toContain('You run on Cheap, which takes no pictures');
+    expect(pi.requests[1]).not.toContain('"type":"image"');
+  });
+});
+
+describe('KF-D71: the agent’s question, answered with one press', () => {
+  it('original: its reply says what it will do, and the person’s approval comes back to it', async () => {
+    const { commentId } = createComment(paper, person, {
+      body: 'A better title?',
+      anchor: { relPath: 'sections/introduction.tex', from: 9, to: 21 },
+    });
+    const request = requestAgent(paper, person, { items: [{ commentId }] });
+    pi.say(
+      ask('reply_to_comment', {
+        comment_id: commentId,
+        reply: '“Background” or “Intro”? I would take “Intro”.',
+        if_approved: 'I suggest “Intro” as the title.',
+      }),
+      ask('finish_request', { request_id: request.requestId, summary: 'One question for you.' }),
+      fauxAssistantMessage('One question in C001.'),
+    );
+    service.sendRequest({ id: request.requestId, items: 1 });
+    await settled();
+    expect(readCurrentState(paper).comments.get(commentId)?.replies[0]).toMatchObject({
+      ifApproved: 'I suggest “Intro” as the title.',
+    });
+
+    const approval = replyComment(
+      paper,
+      person,
+      commentId,
+      'Approved: I suggest “Intro” as the title.',
+    );
+    const second = requestAgent(paper, person, {
+      items: [{ commentId, replyId: approval.replies.at(-1)!.replyId }],
+    });
+    pi.say(
+      ask('read_request', { request_id: second.requestId }),
+      fauxAssistantMessage('Going ahead.'),
+    );
+    service.sendRequest({ id: second.requestId, items: 1 });
+    await settled();
+    const read = pi.requests.at(-1)!;
+    expect(read).toContain('Approved: I suggest “Intro” as the title.');
+    expect(read).toContain('ifApproved');
+  });
+});
+
 describe('sub-agents on a model of their own', () => {
   const jobs = (...titles: string[]) =>
     ask('delegate', {
@@ -840,6 +1037,7 @@ describe('sub-agents on a model of their own', () => {
       'paper_overview',
       'read_file',
       'search_paper',
+      'look_at_picture',
       'open_items',
       'read_request',
       'read_comment',
@@ -1470,6 +1668,7 @@ describe('the tools', () => {
           const reader = new PaperReader(paper);
           return reader.read(await projectDocuments(paper, reader.files));
         },
+        readPicture,
         onNotesChanged: () => undefined,
       }).map((tool) => [tool.name, tool]),
     );
@@ -1571,6 +1770,7 @@ describe('the tools', () => {
           setUp: () => new Promise(() => undefined),
           cli: { execPath: process.execPath, script: CLI, env: process.env },
           readPaper: () => Promise.reject(new Error('not read')),
+          readPicture,
           onNotesChanged: () => undefined,
         }).map((tool) => [tool.name, tool]),
       )

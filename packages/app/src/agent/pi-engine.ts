@@ -460,16 +460,34 @@ function piTool(tool: AgentTool, results: Map<string, ToolResult>): ToolDefiniti
     description: tool.description,
     // TypeBox schemas are JSON Schema objects; ours are written as such.
     parameters: tool.parameters as unknown as ToolDefinition['parameters'],
-    async execute(callId, args, signal) {
-      const result = await tool.run(
+    async execute(callId, args, signal, _onUpdate, { model }) {
+      let result = await tool.run(
         args as Record<string, unknown>,
         signal ?? new AbortController().signal,
       );
+      if (result.picture && model && !model.input.includes('image'))
+        result = unseen(tool.doing(args as Record<string, unknown>), model);
       results.set(callId, result);
       // Pi marks a tool that throws as failed, with the message as its answer.
       if (result.failed) throw new Error(result.text);
-      return { content: [{ type: 'text', text: result.text }], details: undefined };
+      return {
+        content: [
+          { type: 'text', text: result.text },
+          ...(result.picture ? [{ type: 'image' as const, ...result.picture }] : []),
+        ],
+        details: undefined,
+      };
     },
+  };
+}
+
+/** Pi leaves a picture out for a model without eyes; neither it nor the person is to think it looked. */
+function unseen(done: string, { name }: Model<string>): ToolResult {
+  return {
+    text: `You run on ${name}, which takes no pictures, so you were not shown it. Do not guess what it shows. Work from its caption, the text and the script that draws it, and say that you could not look at the picture.`,
+    done,
+    failed: true,
+    shown: `${name} takes no pictures. Choose another model for this.`,
   };
 }
 

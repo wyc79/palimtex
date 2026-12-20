@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEngine, EngineSession } from '../src/agent/engine.js';
 import { scriptedPi } from './support/scripted-pi.js';
+import { commandCodeProvider } from '../src/agent/command-code.js';
 
 const LIST = 'https://api.commandcode.ai/provider/v1/models';
 const listed = (id: string, name: string, endpoints: string[]) => ({
@@ -113,6 +114,12 @@ describe('KF-D63 Command Code', () => {
     expect(asked[0]!.url).toMatch(/^https:\/\/api\.commandcode\.ai\/provider\/v1\/messages(\?|$)/);
     expect(asked[0]!.body.model).toBe('claude-haiku-5-5');
     expect(asked[0]!.headers.get('commandcode-session-id')).toMatch(/^[!-~]{1,256}$/);
+  });
+
+  it('KF-D70 v10: Claude is shown pictures; of the others its list does not say', () => {
+    const models = commandCodeProvider(MODELS).getModels();
+    expect(models.find(({ id }) => id === 'claude-haiku-5-5')!.input).toContain('image');
+    expect(models.find(({ id }) => id === 'invented/one')!.input).toEqual(['text']);
   });
 
   it('v2: every question names its conversation, as it requires from 23 December 2026', async () => {

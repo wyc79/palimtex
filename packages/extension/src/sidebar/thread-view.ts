@@ -63,6 +63,12 @@ function renderEntry(
     text.textContent = entry.text;
     el.appendChild(text);
   }
+  if (entry.ifApproved) {
+    const offer = document.createElement('div');
+    offer.className = 'ptx-sb-thread-offer';
+    offer.textContent = `If you approve: ${entry.ifApproved}`;
+    el.appendChild(offer);
+  }
   for (const change of entry.changes ?? []) {
     const row = document.createElement('div');
     row.className = 'ptx-sb-thread-change';

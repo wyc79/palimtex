@@ -479,6 +479,144 @@
         },
       );
 
+      // What the agent left to the person (owner, 2026-12-19: "maybe an approve with default
+      // button, or a further instruction button").
+      const offered = (over = {}) =>
+        item('C037', {
+          body: 'A better name for this section?',
+          thread: [
+            entry('1', 'sent', { summary: 'sent it to the agent in SEND-004' }),
+            entry('2', 'reply', {
+              who: 'PalimTeX agent',
+              byAgent: true,
+              text: 'Either “Waiting well” or “Patience”. I would take the first. '.repeat(4),
+            }),
+            entry('3', 'answered', { who: 'PalimTeX agent', byAgent: true }),
+          ],
+          unsentCount: 0,
+          sendState: 'answered',
+          lastRequestId: 'SEND-004',
+          agentSaid: {
+            kind: 'waits',
+            entryId: '2',
+            ifApproved: 'I suggest “Waiting well” as the heading.',
+          },
+          ...over,
+        });
+      const names = (card) => own(card, '.ptx-sb-actions button').map((b) => b.textContent);
+
+      scenario(
+        'KF-D71 original: a card the agent left to the person says what Approve does, and sends it once',
+        async () => {
+          await snapshot({ openComments: [offered()] });
+          const card = () => cardOf('C037');
+          const offer = own(card(), '.ptx-sb-offer')[0];
+          check(
+            offer?.textContent === 'If you approve: I suggest “Waiting well” as the heading.',
+            'it does not say what Approve does',
+          );
+          check(offer.scrollHeight <= offer.clientHeight, 'it is cut');
+          const buttons = own(card(), '.ptx-sb-actions')[0];
+          check(getComputedStyle(buttons).opacity === '1', 'the buttons wait for the pointer');
+          check(
+            JSON.stringify(names(card())) === '["Approve","Instruct…","Resolve"]',
+            JSON.stringify(names(card())),
+          );
+          clearPosted();
+          button(card(), 'Approve').click();
+          button(card(), 'Approve')?.click();
+          const sent = posted('agent.answer');
+          check(sent.length === 1, `sent ${sent.length} times`);
+          check(
+            sent[0].commentId === 'C037' && sent[0].entryId === '2' && sent[0].body === undefined,
+            JSON.stringify(sent[0]),
+          );
+        },
+      );
+
+      scenario('KF-D71 v1: Instruct… sends the person’s words to the agent at once', async () => {
+        await snapshot({ openComments: [offered({ commentId: 'C038' })] });
+        button(cardOf('C038'), 'Instruct…').click();
+        await wait(20);
+        const box = cardOf('C038').querySelector('textarea');
+        check(box && document.activeElement === box, 'no box to write in');
+        box.value = 'Take the second, in title case.';
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        clearPosted();
+        button(cardOf('C038'), 'Send to agent').click();
+        const [sent] = posted('agent.answer');
+        check(sent?.body === 'Take the second, in title case.', JSON.stringify(sent));
+        check(posted('comment.reply').length === 0, 'also sent as a reply only');
+      });
+
+      scenario(
+        'KF-D71 v2: an earlier reply without an offer has both buttons too; Reply is in More',
+        async () => {
+          const said = { kind: 'waits', entryId: '2' };
+          await snapshot({ openComments: [offered({ commentId: 'C040', agentSaid: said })] });
+          check(!cardOf('C040').querySelector('.ptx-sb-offer'), 'an offer out of nowhere');
+          check(
+            names(cardOf('C040')).join() === 'Approve,Instruct…,Resolve',
+            names(cardOf('C040')).join(),
+          );
+          await open(cardOf('C040'));
+          own(cardOf('C040'), '[data-action="more"]')[0].click();
+          await choose('Reply without sending');
+          check(cardOf('C040').querySelector('textarea'), 'no reply box');
+          button(cardOf('C040'), 'Cancel').click();
+          await wait(20);
+        },
+      );
+
+      scenario(
+        'KF-D71 v3: a request finished without an answer here says so, and can be sent again',
+        async () => {
+          await snapshot({
+            openComments: [
+              offered({
+                commentId: 'C039',
+                thread: [
+                  entry('1', 'sent', { summary: 'sent it to the agent in SEND-004' }),
+                  entry('3', 'answered', { who: 'PalimTeX agent', byAgent: true }),
+                ],
+                agentSaid: { kind: 'nothing' },
+              }),
+            ],
+          });
+          const card = cardOf('C039');
+          check(
+            card.querySelector('.ptx-sb-notice')?.textContent ===
+              'The agent finished SEND-004 without an answer here',
+            card.querySelector('.ptx-sb-notice')?.textContent,
+          );
+          check(names(card).join() === 'Send again,Instruct…,Resolve', names(card).join());
+          const left = (el) => Math.round(el.getBoundingClientRect().left);
+          const again = button(card, 'Send again');
+          check(
+            left(again) === left(card.querySelector('.ptx-sb-notice')) &&
+              getComputedStyle(again).backgroundColor !== 'rgba(0, 0, 0, 0)',
+            'Send again is out of line with the words above it',
+          );
+          clearPosted();
+          button(card, 'Send again').click();
+          check(
+            JSON.stringify(posted('agent.send')[0]?.items) === '[{"commentId":"C039"}]',
+            JSON.stringify(posted('agent.send')),
+          );
+        },
+      );
+
+      scenario('KF-D70 v9: a comment on a picture names the picture', async () => {
+        await snapshot({ openComments: [item('C001', { quote: undefined, pictures: ['a.png'] })] });
+        const quote = cardOf('C001').querySelector('.ptx-sb-quote');
+        check(quote?.textContent === 'Picture: a.png', quote?.textContent);
+      });
+
+      scenario('KF-D71 v4: a comment nobody answered is as it was', async () => {
+        await snapshot({ openComments: [item('C001')] });
+        check(names(cardOf('C001')).join() === 'Reply,Resolve', names(cardOf('C001')).join());
+      });
+
       finish();
     </script>
   </body>

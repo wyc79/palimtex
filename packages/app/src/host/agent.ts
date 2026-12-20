@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 import type { Credential, CredentialInfo, CredentialStore } from '@earendil-works/pi-ai';
 import { createPaperTools } from '../agent/paper-tools.js';
 import { AgentService, type AgentSettings } from '../agent/service.js';
-import type { AgentEngine } from '../agent/engine.js';
+import type { AgentEngine, ToolPicture } from '../agent/engine.js';
 import { AGENT_CALLS, type AgentCalls, type AgentRequestRef } from '../shared/agent.js';
 import {
   HostMethods,
@@ -67,6 +67,8 @@ export function setUpAgent(
           env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
         },
         readPaper: () => readWholePaper(paper),
+        readPicture: (absFile) =>
+          main.request<ToolPicture | undefined>(MainMethods.picture, { path: absFile }),
         onNotesChanged,
       });
     },

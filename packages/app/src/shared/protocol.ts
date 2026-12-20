@@ -386,6 +386,8 @@ export const MainMethods = {
   saveDialog: 'native.saveDialog',
   openExternal: 'native.openExternal',
   revealInOs: 'native.reveal',
+  /** A picture inside the window's folder, for the agent to look at (`ToolPicture`). */
+  picture: 'native.picture',
   clipboardRead: 'native.clipboardRead',
   clipboardWrite: 'native.clipboardWrite',
   // The agent's sign-ins (../main/secrets.ts): changed between `begin` and `end`.

@@ -18,6 +18,7 @@ import {
   drawCalmComment,
   drawCalmRevision,
   moreButton,
+  picturesLine,
 } from './calm-view.js';
 import type {
   BulkReviewAction,
@@ -72,7 +73,7 @@ const cardSelector = (key: CardKey): string => {
 
 /** An open reply, edit or highlight-to-comment box on a card. */
 interface OpenEditor {
-  mode: 'reply' | 'edit' | 'promote';
+  mode: 'reply' | 'instruct' | 'edit' | 'promote';
   card: CardKey;
   commentId: string;
   pdfNote: boolean;
@@ -85,7 +86,9 @@ const sameBox = (a: SidebarDraftBox, b: SidebarDraftBox) =>
 function parseDraftBox(raw: unknown): OpenEditor | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const { mode, card, commentId, pdfNote } = raw as Record<string, unknown>;
-  if (mode !== 'reply' && mode !== 'edit' && mode !== 'promote') return undefined;
+  if (mode !== 'reply' && mode !== 'instruct' && mode !== 'edit' && mode !== 'promote') {
+    return undefined;
+  }
   if (typeof card !== 'string' || !/^(comment|revision|note):./.test(card)) return undefined;
   if (typeof commentId !== 'string') return undefined;
   return { mode, card: card as CardKey, commentId, pdfNote: pdfNote === true };
@@ -416,6 +419,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const key = editorKey(editor);
     const labels = {
       reply: { submit: 'Send', placeholder: 'Reply…' },
+      instruct: { submit: 'Send to agent', placeholder: 'What should the agent do?' },
       edit: { submit: 'Save', placeholder: 'Edit comment…' },
       promote: { submit: 'Convert', placeholder: 'Turn this highlight into a comment…' },
     }[editor.mode];
@@ -445,6 +449,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const submit = () => {
       const text = textarea.value.trim();
       if (!text) return;
+      if (editor.mode === 'instruct') {
+        answerAgent(editor.commentId, { body: text });
+        closeEditor();
+        return;
+      }
       const type =
         editor.mode === 'reply'
           ? 'comment.reply'
@@ -590,6 +599,15 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       button,
     );
 
+  /** The person's answer to the agent on a comment, sent to it at once (KF D71). */
+  const answerAgent = (commentId: string, answer: { entryId?: string; body?: string }) =>
+    requestOnce(`answer:${commentId}`, (requestId) => ({
+      type: 'agent.answer',
+      commentId,
+      ...answer,
+      requestId,
+    }));
+
   /** What can be done on a comment's card, in the order its buttons stand; Delete is last. */
   function commentActions(
     c: SidebarCommentItem,
@@ -639,6 +657,32 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (c.isHighlight) {
       actions.push({ name: 'add-comment', label: 'Add Comment', run: editorFor('promote') });
     } else {
+      const said = isHistory ? undefined : c.agentSaid;
+      const answering = waiting.has(`answer:${c.commentId}`);
+      if (said?.kind === 'waits') {
+        actions.push({
+          name: 'approve',
+          label: 'Approve',
+          title: said.ifApproved
+            ? `Tell the agent to go ahead: ${said.ifApproved}`
+            : 'Tell the agent to go ahead with what it proposes',
+          ...(said.ifApproved ? { className: 'primary' } : {}),
+          disabled: answering,
+          run: (button) => {
+            button.disabled = true;
+            answerAgent(c.commentId, { entryId: said.entryId });
+          },
+        });
+      }
+      if (said) {
+        actions.push({
+          name: 'instruct',
+          label: 'Instruct…',
+          title: 'Tell the agent what to do here, and send it at once',
+          disabled: answering,
+          run: editorFor('instruct'),
+        });
+      }
       actions.push(
         { name: 'reply', label: 'Reply', run: editorFor('reply') },
         { name: 'edit', label: 'Edit', run: editorFor('edit') },
@@ -660,7 +704,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         const sendKey = `send:${c.commentId}`;
         actions.push({
           name: 'send-to-agent',
-          label: c.unsentCount ? `Send to Agent (${c.unsentCount})` : 'Send to Agent',
+          label: c.unsentCount
+            ? `Send to Agent (${c.unsentCount})`
+            : c.agentSaid?.kind === 'nothing'
+              ? 'Send again'
+              : 'Send to Agent',
           title: c.unsentCount
             ? 'Send what is new on this comment to the agent'
             : 'Send this comment to the agent again',
@@ -921,11 +969,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     origin.textContent = c.origin;
     card.appendChild(origin);
 
-    if (c.quote || c.nearbyText) {
+    const pictures = picturesLine(c.pictures);
+    if (pictures || c.quote || c.nearbyText) {
       const text = (c.quote ?? c.nearbyText)!;
       const q = document.createElement('div');
       q.className = 'ptx-sb-quote';
-      q.textContent = `${c.quote ? '' : 'near '}"${text.slice(0, 110)}${text.length > 110 ? '...' : ''}"`;
+      q.textContent =
+        pictures ??
+        `${c.quote ? '' : 'near '}"${text.slice(0, 110)}${text.length > 110 ? '...' : ''}"`;
       card.appendChild(q);
     }
     if (!pdfNote && !isHistory && c.anchorCandidates && c.anchorCandidates.length > 0) {

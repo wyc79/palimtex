@@ -32,7 +32,7 @@ export interface ScriptedPi {
   readonly asked: string[];
 }
 
-/** The scripted provider's models: the one used when none is chosen, and a cheaper one. */
+/** The scripted provider's models: the one used when none is chosen, and a cheaper one without eyes. */
 export const MAIN_MODEL = 'scripted/main';
 export const CHEAP_MODEL = 'scripted/cheap';
 
@@ -43,7 +43,7 @@ export function scriptedPi(options: { dataDir: string; signedIn?: boolean }): Sc
     tokensPerSecond: 0,
     models: [
       { id: 'main', name: 'Main' },
-      { id: 'cheap', name: 'Cheap' },
+      { id: 'cheap', name: 'Cheap', input: ['text'] },
     ],
   });
   const credentials = new InMemoryCredentialStore();

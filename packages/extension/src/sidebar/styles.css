@@ -577,6 +577,11 @@ body,
   font-size: 10px;
 }
 
+.ptx-sb-thread-offer {
+  margin-top: 2px;
+  opacity: 0.85;
+}
+
 .ptx-sb-thread-text {
   white-space: pre-wrap;
 }

@@ -63,6 +63,33 @@ export function unsentAgentItems(
 }
 
 /**
+ * The comments of a request that no agent has answered since it was sent, by a reply or a
+ * suggestion (KF D69): an agent that only checked its edits could call the request finished, and
+ * the person found nothing. Not those closed or deleted meanwhile.
+ */
+export function unansweredComments(
+  state: Pick<ProjectedState, 'comments' | 'agentRequests'>,
+  threads: ReadonlyMap<string, readonly ThreadEntry[]>,
+  requestId: string,
+): string[] {
+  const items = state.agentRequests.get(requestId)?.items ?? [];
+  return [...new Set(items.map((item) => item.commentId))].filter((commentId) => {
+    const comment = state.comments.get(commentId);
+    if (!comment || isClosedComment(comment)) return false;
+    const thread = threads.get(commentId) ?? [];
+    const sent = thread.findIndex(
+      (entry) => entry.kind === 'sent' && entry.requestId === requestId,
+    );
+    return !thread
+      .slice(sent + 1)
+      .some(
+        (entry) =>
+          entry.actor.kind === 'agent' && (entry.kind === 'reply' || entry.kind === 'proposed'),
+      );
+  });
+}
+
+/**
  * The prompt Send to Agent starts an agent with (or copies) for a request. With `projectFolder`,
  * for an agent that starts in another folder (a Claude Code chat in the window's first folder,
  * KF D53), it names the project's folder and passes it to the CLI.

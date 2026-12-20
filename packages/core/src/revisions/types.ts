@@ -20,6 +20,8 @@ export interface CommentReply {
   replyId: string;
   actor: EventActor;
   body: string;
+  /** What the agent that wrote it will do when the person approves, in one sentence (KF D71). */
+  ifApproved?: string;
   at: string;
 }
 

@@ -469,10 +469,17 @@ export function replyComment(
   actor: EventActor,
   commentId: string,
   body: string,
-  opts: { markNeedsClarification?: boolean } = {},
+  opts: { markNeedsClarification?: boolean; ifApproved?: string } = {},
 ): Comment {
   if (!body.trim()) {
     throw new ReviewError('EMPTY_REPLY_BODY', 'Reply body cannot be empty');
+  }
+  const ifApproved = opts.ifApproved?.trim();
+  if (ifApproved && actor.kind !== 'agent') {
+    throw new ReviewError(
+      'ONLY_AGENT_OFFERS',
+      'Only an agent says what it will do when the person approves.',
+    );
   }
 
   transact(root, actor, (state) => {
@@ -486,6 +493,7 @@ export function replyComment(
       actor,
       body,
       at,
+      ...(ifApproved ? { ifApproved } : {}),
     };
     return [
       {

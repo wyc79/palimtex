@@ -453,6 +453,7 @@ export {
   listAgentRequests,
   readUnsentAgentItems,
   requestAgent,
+  unansweredComments,
   unsentAgentItems,
   type UnsentAgentItem,
 } from './revisions/requests.js';
@@ -652,6 +653,10 @@ export {
   type PdfViewDocument,
   locatePdfPointInSource,
   type PdfSourceLocation,
+  picturesNamedIn,
+  picturesOnPdfPage,
+  picturesUnderComment,
+  type PictureUnderComment,
   applyMaxLineHeightGuard,
   buildTexProcessEnv,
   cleanupPdfArchive,

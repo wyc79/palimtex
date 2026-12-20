@@ -139,6 +139,9 @@ export function calmNotice(
     return { text: `Superseded by ${c.supersededByCommentId}`, warn: false };
   }
   if (c.canReopen) return undefined;
+  if (c.agentSaid?.kind === 'nothing') {
+    return warn(`The agent finished ${c.lastRequestId} without an answer here`);
+  }
   if (c.status === 'needs_clarification') return { text: 'Asks you a question', warn: false };
   if (c.status === 'proposed' && answers.length === 0) {
     return { text: 'A change is suggested with another comment', warn: false };
