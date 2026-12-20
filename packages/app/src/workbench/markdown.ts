@@ -169,7 +169,8 @@ const INLINE = new RegExp(
   'gs',
 );
 
-export function parseInline(text: string): Inline[] {
+/** `notReal`: the review's ids that name nothing, as plain words (KF D113). */
+export function parseInline(text: string, notReal?: ReadonlySet<string>): Inline[] {
   const parts: Inline[] = [];
   const plain = (words: string) => {
     if (words) parts.push({ kind: 'text', text: words });
@@ -188,7 +189,39 @@ export function parseInline(text: string): Inline[] {
     else if (item) parts.push({ kind: 'item', id: item });
   }
   plain(text.slice(at));
-  return parts;
+  return notReal ? asWords(parts, notReal) : parts;
+}
+
+function asWords(parts: readonly Inline[], notReal: ReadonlySet<string>): Inline[] {
+  return parts.map((part) =>
+    part.kind === 'item' && notReal.has(part.id)
+      ? { kind: 'text', text: part.id }
+      : 'children' in part
+        ? { ...part, children: asWords(part.children, notReal) }
+        : part,
+  );
+}
+
+function blockAsWords(block: Block, notReal: ReadonlySet<string>): Block {
+  switch (block.kind) {
+    case 'paragraph':
+    case 'heading':
+      return { ...block, children: asWords(block.children, notReal) };
+    case 'quote':
+      return { ...block, blocks: block.blocks.map((inner) => blockAsWords(inner, notReal)) };
+    case 'list':
+      return {
+        ...block,
+        items: block.items.map((item) => item.map((inner) => blockAsWords(inner, notReal))),
+      };
+    case 'table':
+      return {
+        ...block,
+        rows: block.rows.map((row) => row.map((cell) => asWords(cell, notReal))),
+      };
+    case 'code':
+      return block;
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -196,8 +229,14 @@ export function parseInline(text: string): Inline[] {
 /** What a click on a review id does. */
 export type ShowItem = (id: string) => void;
 
-export function renderMarkdown(text: string, showItem: ShowItem): HTMLElement[] {
-  return parseMarkdown(text).map((block) => renderBlock(block, showItem));
+export function renderMarkdown(
+  text: string,
+  showItem: ShowItem,
+  notReal?: ReadonlySet<string>,
+): HTMLElement[] {
+  return parseMarkdown(text).map((block) =>
+    renderBlock(notReal ? blockAsWords(block, notReal) : block, showItem),
+  );
 }
 
 export function renderInline(parts: readonly Inline[], showItem: ShowItem): (Node | string)[] {

@@ -58,6 +58,8 @@ export interface ChatDeps {
   /** Nothing runs here any more. */
   ended(chat: Chat): void;
   log(message: string): void;
+  /** The review's ids in what the agent said that name nothing (KF D113). */
+  notInReview(text: string): string[];
 }
 
 /** The session open with the engine, and what it was opened for. */
@@ -192,7 +194,11 @@ export class Chat {
     let saying: (AgentItem & { kind: 'agent' }) | undefined;
     const now = () => new Date().toISOString();
     const endSaying = () => {
-      if (saying) this.put({ ...saying, text: saying.text.trim() });
+      if (saying) {
+        const text = saying.text.trim();
+        const notInReview = this.deps.notInReview(text);
+        this.put({ ...saying, text, ...(notInReview.length > 0 ? { notInReview } : {}) });
+      }
       saying = undefined;
     };
     const onEvent = (event: EngineEvent) => {

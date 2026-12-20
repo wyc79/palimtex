@@ -73,6 +73,7 @@ import {
   requestPrompt,
   requestText,
 } from './prompt.js';
+import { idsNotInReview } from './real-names.js';
 import type { FoundSkill } from './skill-install.js';
 import { skillInFolder, SkillShelf, type SkillShelfOptions } from './skills.js';
 import { AGENT_NAME } from './tool-parts.js';
@@ -468,6 +469,7 @@ export class AgentService implements AgentCalls {
         this.tell();
       },
       log: this.options.log,
+      notInReview: (text) => idsNotInReview(this.root, text),
     });
     this.chats.set(conversation.id, chat);
     return chat;

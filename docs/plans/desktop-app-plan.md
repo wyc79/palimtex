@@ -205,4 +205,6 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 
 **The agent's own mistakes (KF D111, D112, 2026-12-20).** What a model gets wrong and is asked to write again is not the person's to read: one quiet line, folded in with what it looked at. What it records for the person is checked where that is possible: a suggestion it names has to exist.
 
+**Names checked against the record, not asked for in the prompt (KF D113, 2026-12-20, asked for by the owner).** A schema checks shape only, so the check is made when a tool is called, in the wrapper every tool goes through: each id and file named in what a recording tool is given has to be in the review or the project. Words taken as written (the paper's, a command) are left alone, and so are names the paper or a person wrote themselves, so a sample called C302 is not refused. The chat cannot be refused as it is written: it marks instead.
+
 **Next:** a round with a real model (the owner signs in), Claude Code and Codex in the same chat; A7's DMG, CI and release workflows, A8 (`test:app` scenarios).

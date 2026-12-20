@@ -391,7 +391,8 @@ describe('KF-D81: "drive the code directly": the agent runs a script the person 
       ),
     ).toEqual([
       expect.stringContaining('which the person decides on in Review'),
-      'There is no suggestion REV-009.',
+      // A suggestion nobody made is the model's mistake (KF D113).
+      'It named REV-009, which does not exist, and was asked to correct that.',
       '../ is not a folder of the project.',
       'There is no folder nowhere.',
       expect.stringContaining('use your other tools'),
@@ -699,6 +700,22 @@ describe('KF-D103: "in the proposed version, I should be able to see the changed
     const run = await runOnce('chmod u+x analysis/plot.sh');
     expect(run.result).toBe('Done in under a second.');
     expect(answered()).not.toContain('It wrote');
+  });
+
+  it('KF-D113 v4: a run may name what it is about to make; a suggestion it names has to exist', async () => {
+    pi.say(
+      run('touch made.csv', { folder: 'analysis', with_suggestions: ['REV-077'] }),
+      run('touch made.csv', { folder: 'analysis', why: 'Writes analysis/made.csv for the table.' }),
+      fauxAssistantMessage('Done.'),
+    );
+    service.send('Redraw it, please.');
+    service.answer((await question('asking')).id, true);
+    await settled(service);
+    expect((await asks()).map((asked) => asked.why)).toEqual([
+      'Writes analysis/made.csv for the table.',
+    ]);
+    expect(pi.requests[1]).toContain('no suggestions in the review: REV-077');
+    expect(fs.existsSync(path.join(paper, 'analysis/made.csv'))).toBe(true);
   });
 
   it('v7: the instructions ask for the step that makes the picture the paper shows', () => {

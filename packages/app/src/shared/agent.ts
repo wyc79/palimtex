@@ -5,7 +5,12 @@
 
 export type AgentItem = { id: string; at: string } & (
   | { kind: 'person'; text: string; request?: AgentRequestRef }
-  | { kind: 'agent'; text: string }
+  | {
+      kind: 'agent';
+      text: string;
+      /** The review's ids it names that are in no review: shown as words, with a note (KF D113). */
+      notInReview?: string[];
+    }
   | {
       kind: 'step';
       tool: string;
@@ -358,3 +363,10 @@ export const AGENT_CALLS: readonly (keyof AgentCalls)[] = [
   'installSkillFolder',
   'removeSkill',
 ];
+
+/** Names in a sentence: `a`, `a and b`, `a, b and c`. */
+export function listed(names: readonly string[]): string {
+  return names.length < 2
+    ? (names[0] ?? '')
+    : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}

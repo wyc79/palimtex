@@ -1622,6 +1622,11 @@ select {
   overflow-wrap: anywhere;
 }
 
+.agent-says-note {
+  margin: 4px 0 0;
+  color: var(--text-3);
+}
+
 .agent-step-detail {
   display: block;
   color: var(--text-3);

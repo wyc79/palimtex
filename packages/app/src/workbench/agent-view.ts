@@ -15,7 +15,7 @@ import type {
   AgentStateDto,
   AgentWaiting,
 } from '../shared/agent.js';
-import { NO_HELPERS, SAME_MODEL } from '../shared/agent.js';
+import { listed, NO_HELPERS, SAME_MODEL } from '../shared/agent.js';
 import type { MenuItemDto, QuickItemDto } from '../shared/protocol.js';
 import { AccountsPage } from './agent-accounts.js';
 import { AskCard } from './agent-ask.js';
@@ -659,7 +659,18 @@ export class AgentView implements SidePage {
           item.text,
         );
       case 'agent':
-        return h('div', { class: 'agent-says' }, renderMarkdown(item.text, this.showItem));
+        return h(
+          'div',
+          { class: 'agent-says' },
+          renderMarkdown(item.text, this.showItem, new Set(item.notInReview)),
+          item.notInReview?.length
+            ? h(
+                'p',
+                { class: 'agent-says-note' },
+                `${listed(item.notInReview)} ${item.notInReview.length === 1 ? 'is' : 'are'} not in the review.`,
+              )
+            : null,
+        );
       case 'step':
         return h(
           'div',

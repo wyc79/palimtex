@@ -27,8 +27,16 @@ export class ToolProblem extends Error {
 /** A refusal of what the model got wrong and has to write again (KF D111, D112). */
 export class ModelSlip extends ToolProblem {}
 
-/** A tool here, and whether it looks at the paper's review or needs the paper set up for one. */
-export type PaperTool = AgentTool & { review?: 'read' | 'needed' };
+/**
+ * A tool here, and whether it looks at the paper's review or needs the paper set up for one.
+ * What one that records says is looked through for names of nothing (KF D113), but for
+ * `asWritten` (words of the paper, a command, a place) and the files `maybeNew` may name.
+ */
+export type PaperTool = AgentTool & {
+  review?: 'read' | 'needed';
+  asWritten?: readonly string[];
+  maybeNew?: readonly string[];
+};
 
 /** A tool whose refusals and errors are its answer, without this computer's paths. */
 export function guarded(tool: AgentTool, hidePaths: (text: string) => string): AgentTool {

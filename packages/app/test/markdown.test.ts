@@ -23,7 +23,7 @@ const shortOf = (parts: Inline[]): string =>
       }
     })
     .join('');
-const inline = (text: string) => shortOf(parseInline(text));
+const inline = (text: string, notReal?: ReadonlySet<string>) => shortOf(parseInline(text, notReal));
 
 describe('an agent’s words', () => {
   it('names comments and suggestions as things to open, and nothing that only looks like one', () => {
@@ -34,6 +34,13 @@ describe('an agent’s words', () => {
       'SEND-001, BATCH-002, C4, XC004, REV-0123a and `C004`',
     );
     expect(inline('**REV-001**: shorter')).toBe('*[REV-001]*: shorter');
+  });
+
+  it('KF-D113 v5: names what is not in the review as plain words', () => {
+    expect(inline('REV-001 and REV-051, see C099.', new Set(['REV-051', 'C099']))).toBe(
+      '[REV-001] and REV-051, see C099.',
+    );
+    expect(inline('**REV-051**', new Set(['REV-051']))).toBe('*REV-051*');
   });
 
   it('leaves LaTeX as it is written', () => {

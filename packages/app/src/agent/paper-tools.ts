@@ -26,6 +26,7 @@ import {
 import { fileKind, textFilesInOrder } from '../shared/project-files.js';
 import type { PaperDto, ProjectFilesDto } from '../shared/protocol.js';
 import type { AgentTool, ToolPicture, ToolResult } from './engine.js';
+import { checkNames, wordsOf } from './real-names.js';
 import { runCommandTool, type RunCommandOptions } from './run-command.js';
 import {
   AGENT_NAME,
@@ -43,7 +44,6 @@ import {
   requiredText,
   short,
   text,
-  ModelSlip,
   ToolProblem,
   whole,
   type PaperTool,
@@ -106,18 +106,6 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
     return runCli(options, args, undefined, CLI_TIMEOUT_MS);
   };
 
-  /** The person looks for every suggestion they are told of: one nobody made is not recorded. */
-  const namesOnlyReal = (...words: unknown[]) => {
-    const { revisions } = readCurrentState(root);
-    const named = words.flatMap((text) => String(text ?? '').match(/\bREV-\d+\b/g) ?? []);
-    const none = [...new Set(named)].filter((id) => !revisions.has(id));
-    if (none.length === 0) return;
-    throw new ModelSlip(
-      `Not recorded. You named what are no suggestions in the review: ${none.join(', ')}. Name only those a tool gave you the id of, say of anything else what it is in words, and call this again.`,
-      `It named ${none.join(' and ')}, which ${none.length === 1 ? 'does' : 'do'} not exist, and was asked to correct that.`,
-    );
-  };
-
   /** A CLI answer as the model reads it. */
   const answer = (result: CliAnswer, done: string): ToolResult =>
     result.ok
@@ -140,7 +128,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
     );
   };
 
-  const tool = ({ review, ...definition }: PaperTool): AgentTool =>
+  const tool = ({ review, asWritten = [], maybeNew = [], ...definition }: PaperTool): AgentTool =>
     guarded(
       {
         ...definition,
@@ -153,6 +141,10 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
               };
             }
             await needSetUp(signal);
+          }
+          // Everything it names in what it records for the person has to be there (KF D113).
+          if (review === 'needed') {
+            await checkNames(root, wordsOf(args, asWritten, maybeNew), projectFiles);
           }
           return definition.run(args, signal, person);
         },
@@ -345,7 +337,6 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       async run(args, signal) {
         const id = idOf(args, 'comment_id', /^C\d+$/);
         const reply = requiredText(args, 'reply');
-        namesOnlyReal(reply, args.if_approved);
         const result = await record(
           [
             'comments',
@@ -367,6 +358,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
     {
       name: 'add_comment',
       review: 'needed',
+      asWritten: ['file', 'quote', 'todo'],
       notable: true,
       description:
         'Put a comment on words of a .tex or .bib file, for a question or something the author should look at.',
@@ -388,7 +380,6 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       async run(args, signal) {
         const file = projectFile(root, requiredText(args, 'file'));
         const comment = requiredText(args, 'comment');
-        namesOnlyReal(comment);
         const todo = typeof args.todo === 'string' ? [`--suggest-todo=${args.todo}`] : [];
         const result = await record(
           [
@@ -410,6 +401,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
     {
       name: 'suggest_edits',
       review: 'needed',
+      asWritten: ['file', 'original', 'replacement', 'before', 'after', 'group', 'check'],
       notable: true,
       description:
         'Record suggested edits for the person to accept or reject. Nothing in the paper changes. With check, nothing is recorded either and the person sees nothing: the edits are only checked, or compiled too, and you must call it again without check to suggest them. It takes any text file of the project, also a script that draws a figure, and makes a new one when file names one that is not there yet and original is empty.',
@@ -525,7 +517,6 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
             `Not finished yet: ${unanswered.join(', ')} ${unanswered.length === 1 ? 'has' : 'have'} no answer.`,
           );
         }
-        namesOnlyReal(summary);
         const result = await record(
           ['requests', 'done', id, `--note=${summary}`, ...asAgent()],
           signal,

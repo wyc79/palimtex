@@ -1799,6 +1799,134 @@ describe('KF-D112 suggestions the agent named and nobody made (REV-051 and REV-0
   });
 });
 
+describe('KF-D113 "check everything that\u2019s getting quoted against real stuff … if it\u2019s not real, get rejected and let the model know"', () => {
+  const intro = () => fs.readFileSync(path.join(paper, 'sections/introduction.tex'), 'utf8');
+  const repliesTo = (commentId: string) =>
+    readCurrentState(paper)
+      .comments.get(commentId)!
+      .replies.map((reply) => reply.body);
+  const refusals = (items: AgentItem[]) =>
+    items.filter((item) => item.kind === 'step' && item.state === 'failed');
+
+  it('original: a comment, send, batch or file named in what is recorded has to exist', async () => {
+    const { commentId, requestId } = sent('Which figure shows it?');
+    const original = intro().slice(9, 21);
+    const good = 'figures/results.png shows it.';
+    pi.say(
+      ask('reply_to_comment', {
+        comment_id: commentId,
+        reply: 'As C099 says, figures/speed.png shows it.',
+      }),
+      ask('reply_to_comment', {
+        comment_id: commentId,
+        reply: good,
+        if_approved: 'I point to it as in SEND-077.',
+      }),
+      ask('remember', { note: 'The figures are drawn by plots/draw.py.' }),
+      ask('suggest_edits', {
+        summary: 'Point to the figure',
+        edits: [
+          {
+            file: 'sections/introduction.tex',
+            original,
+            replacement: `${original} (see the results)`,
+            reason: 'As BATCH-009 did.',
+          },
+        ],
+      }),
+      ask('reply_to_comment', { comment_id: commentId, reply: good }),
+      fauxAssistantMessage('Done.'),
+    );
+    service.sendRequest({ id: requestId, items: 1 });
+    const items = await settled();
+    expect(repliesTo(commentId)).toEqual([good]);
+    expect(readPaperNotes(paper)).toEqual([]);
+    expect(readCurrentState(paper).revisions.size).toBe(0);
+    const told = (call: number) => pi.requests[call]!.split('"toolResult"').at(-1)!;
+    expect(told(1)).toContain('no comments in the review: C099');
+    expect(told(1)).toContain('no files in the project: figures/speed.png');
+    expect(told(2)).toContain('no sends: SEND-077');
+    expect(told(3)).toContain('no files in the project: plots/draw.py');
+    expect(told(4)).toContain('no batches: BATCH-009');
+    expect(refusals(items).map((item) => item.kind === 'step' && item.detail)).toEqual([
+      'It named C099 and figures/speed.png, which do not exist, and was asked to correct that.',
+      'It named SEND-077, which does not exist, and was asked to correct that.',
+      'It named plots/draw.py, which does not exist, and was asked to correct that.',
+      'It named BATCH-009, which does not exist, and was asked to correct that.',
+    ]);
+    expect(refusals(items).every((item) => !('notable' in item))).toBe(true);
+  });
+
+  it('v1: what is not made up goes through: the paper’s and the person’s own words, a file a suggestion makes, the words of a change as they are', async () => {
+    fs.appendFileSync(
+      path.join(paper, 'sections/methods.tex'),
+      '\nSamples C302 and C303 were kept apart.\n',
+    );
+    const { commentId, requestId } = sent('Use the colours of palette.json.');
+    const original = intro().slice(9, 21);
+    pi.say(
+      ask('reply_to_comment', {
+        comment_id: commentId,
+        reply: 'There is no palette.json here, and C302 has no colour of its own. Which colours?',
+      }),
+      ask('suggest_edits', {
+        summary: 'A script for the figure',
+        edits: [
+          {
+            file: 'plots/draw.py',
+            original: '',
+            replacement: 'print("C777 from old.csv")\n',
+            reason: 'plots/draw.py draws the figure.',
+          },
+          {
+            file: 'sections/introduction.tex',
+            original,
+            replacement: `${original} (REV-999 in figure.png)`,
+            reason: 'Names the figure.',
+          },
+        ],
+      }),
+      ask('reply_to_comment', { comment_id: commentId, reply: 'plots/draw.py would draw it.' }),
+      fauxAssistantMessage('Done.'),
+    );
+    service.sendRequest({ id: requestId, items: 1 });
+    const items = await settled();
+    expect(refusals(items)).toEqual([]);
+    expect(repliesTo(commentId)).toHaveLength(2);
+    expect(readCurrentState(paper).revisions.size).toBe(2);
+  });
+
+  it('v2: an id that does not exist where one is asked for is its mistake too, said quietly', async () => {
+    const { commentId, requestId } = sent('Shorter?');
+    pi.say(
+      ask('reply_to_comment', { comment_id: 'C099', reply: 'Yes.' }),
+      ask('reply_to_comment', { comment_id: commentId, reply: 'Yes.' }),
+      fauxAssistantMessage('Done.'),
+    );
+    service.sendRequest({ id: requestId, items: 1 });
+    const items = await settled();
+    expect(refusals(items)).toMatchObject([
+      { detail: 'It named C099, which does not exist, and was asked to correct that.' },
+    ]);
+    expect(repliesTo(commentId)).toEqual(['Yes.']);
+  });
+
+  it('v3: in the chat, what it names that is not in the review is marked, the rest stays as it is', async () => {
+    fs.appendFileSync(path.join(paper, 'sections/methods.tex'), '\nSample C302 was kept.\n');
+    const { commentId } = sent('Shorter?');
+    pi.say(
+      fauxAssistantMessage(`${commentId} is answered by REV-051; C302 and SEND-004 are not.`),
+      fauxAssistantMessage(`Nothing made up about ${commentId}.`),
+    );
+    service.send('What did you do?');
+    const said = (await settled()).filter((item) => item.kind === 'agent');
+    expect(said[0]).toMatchObject({ notInReview: ['REV-051', 'SEND-004'] });
+    service.send('And now?');
+    const [, again] = (await settled()).filter((item) => item.kind === 'agent');
+    expect(again).not.toHaveProperty('notInReview');
+  });
+});
+
 describe('KF-D108 "take all back in case like everything is stuck"', () => {
   /** Taken back in Review, as the button there does. */
   const takeBack = (...commentIds: string[]) =>

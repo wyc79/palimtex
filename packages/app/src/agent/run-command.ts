@@ -90,6 +90,8 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
   return {
     name: 'run_command',
     review: 'needed',
+    asWritten: ['command', 'folder'],
+    maybeNew: ['why'],
     notable: true,
     asks: true,
     description:
