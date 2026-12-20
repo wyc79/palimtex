@@ -454,8 +454,10 @@ export {
   listAgentRequests,
   readUnsentAgentItems,
   requestAgent,
+  takeBackFromAgent,
   unansweredComments,
   unsentAgentItems,
+  type TakenBack,
   type UnsentAgentItem,
 } from './revisions/requests.js';
 export type { AgentRequestItem, AgentRequestRecord } from './revisions/types.js';

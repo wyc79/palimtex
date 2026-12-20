@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { agentRequestPrompt } from '@palimtex/core';
+import { agentRequestPrompt, type TakenBack } from '@palimtex/core';
 
 /**
  * How Send to Agent reaches the agent once its request is recorded (`palimtex.agentLaunch`).
@@ -20,6 +20,10 @@ export type RequestChat = 'current' | 'new';
 
 /** The desktop app's command that gives a request to its Agent tab (KF D60). */
 const APP_SEND_TO_AGENT = 'palimtex.app.sendToAgent';
+/** Whether that tab's agent can take one, the person told why not (KF D106). */
+const APP_AGENT_READY = 'palimtex.app.agentReady';
+/** Tells it what was taken back, so that it does not send it. */
+const APP_TAKEN_BACK = 'palimtex.app.takenBack';
 
 /** The terminal each project's agent was started in, while it is open. */
 const agentTerminals = new Map<string, vscode.Terminal>();
@@ -95,6 +99,34 @@ async function openClaudeCodeChat(
     return { opened: true };
   } catch (err) {
     return { opened: false, problem: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Whether a send can reach an agent, asked before anything is recorded (KF D106): the desktop
+ * app's own agent needs an account, and the app says itself what is missing. Any other agent is
+ * started by the send.
+ */
+export async function canSendToAgent(projectRoot: string): Promise<boolean> {
+  if (launchMode() !== 'app') return true;
+  try {
+    return (await vscode.commands.executeCommand(APP_AGENT_READY, { projectRoot })) !== false;
+  } catch {
+    return true; // no such tab (VS Code): the agent starts in the terminal
+  }
+}
+
+/** Requests the person took comments back from: what the Agent tab still holds goes with them. */
+export async function tellTakenBack(
+  projectRoot: string,
+  taken: readonly TakenBack[],
+): Promise<void> {
+  if (launchMode() !== 'app') return;
+  const requests = taken.map(({ requestId, left }) => ({ id: requestId, items: left }));
+  try {
+    await vscode.commands.executeCommand(APP_TAKEN_BACK, { projectRoot, requests });
+  } catch {
+    // no such tab: the review is all there is to change
   }
 }
 

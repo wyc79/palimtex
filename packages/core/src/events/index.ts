@@ -66,6 +66,7 @@ export type EventType =
   | 'checkpoint.deleted'
   | 'checkpoint.pdf_recorded'
   | 'agent.requested'
+  | 'agent.request_taken_back'
   | 'agent.request_answered';
 
 export interface EventActor {
@@ -701,6 +702,13 @@ const REDUCERS: Record<string, Reducer> = {
       requestedAt: event.at,
       requestedBy: event.actor,
     });
+  },
+  // The person took comments of a request back before the agent answered them (KF D106).
+  'agent.request_taken_back': (state, event) => {
+    const request = state.agentRequests.get(String(event.payload.requestId));
+    const commentIds = event.payload.commentIds;
+    if (!request || !Array.isArray(commentIds)) return;
+    request.items = request.items.filter((item) => !commentIds.includes(item.commentId));
   },
   // The agent said it has finished a request.
   'agent.request_answered': (state, event) => {

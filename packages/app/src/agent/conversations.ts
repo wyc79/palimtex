@@ -129,10 +129,11 @@ export class ConversationStore {
     this.waitingFile = path.join(dir, 'waiting.json');
   }
 
-  start(): Conversation {
+  /** A new one; `again`, the id of one where nothing was said before the app was closed. */
+  start(again?: string): Conversation {
     const startedAt = new Date().toISOString();
     // Names sort by when they started.
-    const id = `${startedAt.replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`;
+    const id = again ?? `${startedAt.replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`;
     return new Conversation(
       id,
       startedAt,

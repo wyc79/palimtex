@@ -71,6 +71,9 @@ function readLoginShellEnv(
 export function posixPlatform(id: NodeJS.Platform): PlatformServices {
   return {
     id,
+    ...(id === 'darwin'
+      ? { signInStoreHint: 'If macOS asks about the Keychain, choose Always Allow.' }
+      : {}),
     async resolveShellEnv(base) {
       // Started from a terminal (`npm run start:app`): its environment is already the shell's.
       if (base.TERM && base.PATH?.includes('/usr/local/bin')) return base;

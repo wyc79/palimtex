@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_NOTES,
   answerAgentRequest,
@@ -12,6 +12,7 @@ import {
   proposeRevisions,
   readCurrentState,
   readPaperNotes,
+  readUnsentAgentItems,
   replyComment,
   requestAgent,
   resolveComment,
@@ -1514,6 +1515,181 @@ describe('KF-D68 "add another level: user only + paper only instruction… expor
       await expect(service.writeInstructions(where, long)).rejects.toThrow(/at most 20,000/);
     }
     expect(instructions()).toEqual({ mine: '', paper: '', everywhere: '' });
+  });
+});
+
+describe('KF-D107 "I actually selected new chat, but it seems like it kind of gets sent to the old chat"', () => {
+  const waitingHere = async () =>
+    (await service.state()).waiting.map((entry) => entry.request?.id ?? entry.text);
+  /** A session with an answer in it, then nobody signed in any more. */
+  async function answeredThenSignedOut(): Promise<string> {
+    pi.say(fauxAssistantMessage('Noted.'));
+    service.send('The limit is eight pages.');
+    await settled();
+    service.dispose();
+    pi = scriptedPi({ dataDir: dataDir(), signedIn: false });
+    service = newService();
+    return shownId();
+  }
+
+  it('original: it has its new session from the press of Send, with nobody signed in too', async () => {
+    const old = await answeredThenSignedOut();
+    service.sendRequest({ id: 'SEND-011', items: 1 }, 'new');
+    await settled();
+    expect(await shownId()).not.toBe(old);
+    expect([await waitingHere(), (await service.state()).items]).toEqual([['SEND-011'], []]);
+    service.openConversation(old);
+    expect(await waitingHere()).toEqual([]);
+  });
+
+  it('v1: the same for a new session each time, as Settings say, and not for the current one', async () => {
+    const old = await answeredThenSignedOut();
+    service.sendRequest({ id: 'SEND-011', items: 1 }, 'current');
+    expect([await shownId(), await waitingHere()]).toEqual([old, ['SEND-011']]);
+    await service.setRounds('new');
+    service.sendRequest({ id: 'SEND-012', items: 1 });
+    expect(await shownId()).not.toBe(old);
+    expect(await waitingHere()).toEqual(['SEND-012']);
+  });
+
+  it('v2: over a restart it is still in its own, in view, and is answered there', async () => {
+    const old = await answeredThenSignedOut();
+    service.sendRequest({ id: 'SEND-011', items: 1 }, 'new');
+    const own = await shownId();
+    expect(own).not.toBe(old);
+    service.dispose();
+    pi = scriptedPi({ dataDir: dataDir() });
+    pi.say(fauxAssistantMessage('On it.'));
+    service = newService();
+    expect([await shownId(), await waitingHere()]).toEqual([own, ['SEND-011']]);
+    service.sendWaiting();
+    expect(words(await settled())).toEqual(['person: Sent 1 item from Review', 'agent: On it.']);
+    expect(pi.requests[0]).not.toContain('eight pages');
+    service.openConversation(old);
+    expect(words((await service.state()).items)).toEqual([
+      'person: The limit is eight pages.',
+      'agent: Noted.',
+    ]);
+  });
+
+  it('v3: a session where something waits is not a new one, though nothing was said in it yet', async () => {
+    await answeredThenSignedOut();
+    service.newConversation();
+    service.send('And a question.');
+    service.sendRequest({ id: 'SEND-011', items: 1 }, 'new');
+    expect(await waitingHere()).toEqual(['SEND-011']);
+    expect((await service.state()).others).toMatchObject([
+      { title: 'And a question.', state: 'waiting' },
+    ]);
+  });
+});
+
+describe('KF-D106 "there\u2019s no agent and no model set… it gets stuck… prompt it explicitly"', () => {
+  beforeEach(() => {
+    service.dispose();
+    pi = scriptedPi({ dataDir: dataDir(), signedIn: false });
+    service = newService();
+  });
+  /** The system stops opening what was saved, as when it no longer trusts the app. */
+  const lock = () => vi.spyOn(pi.credentials, 'read').mockResolvedValue(undefined);
+  /** A comment sent in a request of its own, and whether it is next to send again. */
+  function sent(body: string) {
+    const { commentId } = createComment(paper, person, {
+      body,
+      anchor: { relPath: 'sections/introduction.tex', from: 0, to: 12 },
+    });
+    const { requestId } = requestAgent(paper, person, { items: [{ commentId }] });
+    return { commentId, requestId };
+  }
+  const unsent = () => readUnsentAgentItems(paper).map((item) => item.commentId);
+
+  it('original: with nobody signed in it says so, and nothing once somebody has', async () => {
+    expect(await service.missing()).toMatchObject({
+      why: 'signedOut',
+      text: 'No agent is set up yet.',
+    });
+    expect((await service.state()).missing?.why).toBe('signedOut');
+    await service.signInWithKey('deepseek-key', 'sk-invented');
+    expect(await service.missing()).toBeUndefined();
+    expect((await service.state()).missing).toBeUndefined();
+  });
+
+  it('v12: sign-ins the system will not open are named, not taken for nobody signed in', async () => {
+    await service.signInWithKey('deepseek-key', 'sk-invented');
+    const locked = lock();
+    const state = await service.state();
+    expect(state.accounts).toEqual([
+      { provider: 'deepseek', name: 'DeepSeek API key', method: 'key', locked: true },
+    ]);
+    expect(state.models).toEqual([]);
+    expect(state.missing).toMatchObject({
+      why: 'locked',
+      text: 'PalimTeX could not open your saved sign-in (DeepSeek API key).',
+    });
+    expect(state.missing!.how).toMatch(/still saved.*Quit PalimTeX and open it again/);
+    // What was sent meanwhile goes out once they open, without signing in again.
+    service.send('Hello?');
+    await settled();
+    expect((await service.state()).waiting).toHaveLength(1);
+    locked.mockRestore();
+    expect(await service.missing()).toBeUndefined();
+  });
+
+  it('v17: with only the chosen account’s not opening, the other account is not spent on', async () => {
+    await service.signInWithKey('deepseek-key', 'sk-invented');
+    await service.signInWithKey('anthropic-key', 'sk-invented');
+    await service.setModel('deepseek/deepseek-v4-pro');
+    const read = pi.credentials.read.bind(pi.credentials);
+    vi.spyOn(pi.credentials, 'read').mockImplementation((id) =>
+      id === 'deepseek' ? Promise.resolve(undefined) : read(id),
+    );
+    const state = await service.state();
+    expect(new Set(state.models.map(({ provider }) => provider))).toEqual(new Set(['anthropic']));
+    expect([state.model, state.missing?.why]).toEqual([undefined, 'locked']);
+    await service.setModel('anthropic/claude-opus-5-5'); // unless the person chooses it
+    expect((await service.state()).missing).toBeUndefined();
+  });
+
+  it('v13: an agent that cannot start says why', async () => {
+    service.dispose();
+    service = testService({
+      folder: paper,
+      dataDir: dataDir(),
+      loadEngine: () => Promise.reject(new Error('A file is gone.')),
+    });
+    services.push(service);
+    expect(await service.missing()).toMatchObject({
+      why: 'failed',
+      text: 'The agent could not start: A file is gone.',
+    });
+  });
+
+  it('v14: taken back in the chat, or its session deleted, a request is next to send again', async () => {
+    const [first, second] = [sent('Which manuscripts?'), sent('Shorter.')];
+    service.sendRequest({ id: first.requestId, items: 1 });
+    service.sendRequest({ id: second.requestId, items: 1 }, 'new');
+    await settled();
+    expect(unsent()).toEqual([]);
+    const { waiting, conversation } = await service.state();
+    expect(waiting).toMatchObject([{ request: { id: second.requestId } }]);
+    service.takeBack(waiting[0]!.id);
+    expect(unsent()).toEqual([second.commentId]);
+    const other = service.conversations().find(({ id }) => id !== conversation.id)!;
+    await service.deleteConversation(other.id);
+    expect(unsent()).toEqual([first.commentId, second.commentId]);
+  });
+
+  it('v15: taken back in Review, it is not sent; with some of it left, the rest is', async () => {
+    const [first, second] = [sent('Which manuscripts?'), sent('Shorter.')];
+    service.sendRequest({ id: first.requestId, items: 1 });
+    service.sendRequest({ id: second.requestId, items: 3 });
+    service.takenBack([
+      { id: first.requestId, items: 0 },
+      { id: second.requestId, items: 2 },
+    ]);
+    expect((await service.state()).waiting).toMatchObject([
+      { text: 'Sent 2 items from Review', request: { id: second.requestId, items: 2 } },
+    ]);
   });
 });
 

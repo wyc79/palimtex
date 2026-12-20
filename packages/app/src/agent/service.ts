@@ -21,6 +21,7 @@ import {
   readPaperNotes,
   removePaperNote,
   savePaperNote,
+  takeBackFromAgent,
   updatePaperNote,
   writePaperInstructions,
   type PaperNote,
@@ -38,6 +39,7 @@ import {
   type AgentMemoryDto,
   type AgentMemoryFileDto,
   type AgentMemoryParts,
+  type AgentMissing,
   type AgentModelDto,
   type AgentNoteDto,
   type AgentPaperNotesDto,
@@ -55,6 +57,7 @@ import { Chat, type Queued, type Round } from './chat.js';
 import { ConversationStore, type Conversation } from './conversations.js';
 import type { AgentEngine, AgentTool } from './engine.js';
 import { createDelegateTool } from './helpers.js';
+import { agentMissing } from './missing.js';
 import {
   MAX_MEMORY_FILE_BYTES,
   memoryFileText,
@@ -104,6 +107,8 @@ export interface AgentServiceOptions {
   askWhereToSave(name: string): Promise<string | undefined>;
   askWhichToOpen(): Promise<string | undefined>;
   askWhichFolder(): Promise<string | undefined>;
+  /** What to do when the system asks about the sign-ins it keeps. */
+  signInStoreHint?: string;
   /** The person's name, for the notes they write. */
   personName(): string;
   tellState(state: AgentStateDto): void;
@@ -148,9 +153,17 @@ export class AgentService implements AgentCalls {
       root: this.root,
       onChanged: options.tellMemory,
     });
-    this.chat = this.chatOf(this.store.latest() ?? this.store.start());
-    for (const { conversation, ...entry } of this.store.readWaiting()) {
-      const chat = (conversation && this.findChat(conversation)) || this.chat;
+    const latest = this.store.latest();
+    if (latest) this.chatOf(latest);
+    const waiting = this.store.readWaiting();
+    // One where something waits and nothing was said yet is in no file, and can be the newest.
+    const [newest] = [latest?.id, ...waiting.map(({ conversation }) => conversation)]
+      .filter((id) => id !== undefined)
+      .sort()
+      .reverse();
+    this.chat = newest ? this.chatAgain(newest) : this.chatOf(this.store.start());
+    for (const { conversation, ...entry } of waiting) {
+      const chat = conversation ? this.chatAgain(conversation) : this.chat;
       chat.waiting.push({
         ...entry,
         prompt: entry.request ? requestPrompt(entry.request) : entry.text,
@@ -166,7 +179,14 @@ export class AgentService implements AgentCalls {
   // -------------------------------------------------------------------------------------------
   // What the page shows.
 
-  async state(): Promise<AgentStateDto> {
+  /** Why nothing sent now would be answered; asked before a send is recorded (KF D106). */
+  async missing(): Promise<AgentMissing | undefined> {
+    return (await this.engineState()).missing;
+  }
+
+  private async engineState(): Promise<
+    Pick<AgentStateDto, 'accounts' | 'signInWays' | 'models' | 'model' | 'problem' | 'missing'>
+  > {
     let engine: Pick<AgentStateDto, 'accounts' | 'signInWays' | 'models' | 'model' | 'problem'> = {
       accounts: [],
       signInWays: [],
@@ -175,11 +195,15 @@ export class AgentService implements AgentCalls {
     try {
       const loaded = await this.loadEngine();
       const models = await loaded.models();
+      const accounts = await loaded.accounts();
+      const chosen = this.options.readSettings().model;
+      // Not another account's model, at that account's cost, because this one does not open.
+      const locked = accounts.some((a) => a.locked && chosen?.startsWith(`${a.provider}/`));
       engine = {
-        accounts: await loaded.accounts(),
+        accounts,
         signInWays: [...loaded.signInWays],
         models,
-        model: chosenModel(loaded, models, this.options.readSettings().model),
+        model: locked ? undefined : chosenModel(loaded, models, chosen),
       };
     } catch (error) {
       this.options.log(
@@ -187,6 +211,12 @@ export class AgentService implements AgentCalls {
       );
       engine = { ...engine, problem: `The agent could not start: ${errorMessage(error)}` };
     }
+    const missing = agentMissing(engine, this.options.signInStoreHint);
+    return { ...engine, ...(missing ? { missing } : {}) };
+  }
+
+  async state(): Promise<AgentStateDto> {
+    const engine = await this.engineState();
     // The conversation as it is now, not as it was before the engine answered.
     const settings = this.options.readSettings();
     return {
@@ -253,8 +283,11 @@ export class AgentService implements AgentCalls {
       ...(chat ? { chat } : {}),
       prompt: requestPrompt(request),
     };
-    // One that gets a session of its own does not wait for the session in view.
-    if (!(this.chat.running && this.takesOver(this.chat, entry))) this.chat.add(entry);
+    // Which session it is for is settled now, whoever is signed in and whatever waits in the one
+    // in view (KF D107): the person finds it where they sent it.
+    const fresh = this.chat.conversation.items.length === 0 && this.chat.waiting.length === 0;
+    if (fresh || !this.wantsOwn(entry)) this.chat.add(entry);
+    else this.addToOwn(this.chat, entry);
   }
 
   /** What the first comment or reply of a request says; asked for with every list of sessions. */
@@ -271,21 +304,58 @@ export class AgentService implements AgentCalls {
     return words;
   }
 
-  /** A request that is to have a new session goes to the conversation only if it is empty. */
+  /** A request that is to have a new session stays in the conversation only if it is empty. */
   private takesOver(chat: Chat, entry: Queued): boolean {
-    if (!entry.request) return false;
-    if ((entry.chat ?? this.options.readSettings().rounds) !== 'new') return false;
-    if (chat.conversation.items.length === 0) return false;
-    const own = this.chatOf(this.store.start());
-    if (chat === this.chat) this.show(own);
-    own.add(entry);
+    if (chat.conversation.items.length === 0 || !this.wantsOwn(entry)) return false;
+    this.addToOwn(chat, entry);
     return true;
   }
 
-  /** Take back something not sent yet (a request stays recorded in the review). */
+  private wantsOwn({ request, chat }: Queued): boolean {
+    return request !== undefined && (chat ?? this.options.readSettings().rounds) === 'new';
+  }
+
+  private addToOwn(from: Chat, entry: Queued): void {
+    const own = this.chatOf(this.store.start());
+    if (from === this.chat) this.show(own);
+    own.add(entry);
+  }
+
+  /** Take back something not sent yet; what came from Review is next to send there again. */
   takeBack(id: string): void {
-    for (const chat of this.chats.values())
+    for (const chat of this.chats.values()) {
+      const taken = chat.waiting.filter((entry) => entry.id === id);
+      if (taken.length === 0) continue;
       chat.waiting = chat.waiting.filter((entry) => entry.id !== id);
+      this.backToReview(taken);
+    }
+    this.keepWaiting();
+    this.tell();
+  }
+
+  /** Requests that will not be sent from here: their comments wait for the next send (KF D106). */
+  private backToReview(entries: readonly Queued[]): void {
+    for (const { request } of entries) {
+      if (!request) continue;
+      try {
+        const person = { kind: 'human', name: this.options.personName() } as const;
+        takeBackFromAgent(this.root, person, { requestId: request.id });
+      } catch (error) {
+        this.options.log(`agent: ${request.id} was not taken back: ${errorMessage(error)}`);
+      }
+    }
+  }
+
+  /** The person took comments back in Review: how many of each request's items are left. */
+  takenBack(requests: readonly AgentRequestRef[]): void {
+    const left = new Map(requests.map((request) => [request.id, request]));
+    for (const chat of this.chats.values()) {
+      chat.waiting = chat.waiting.flatMap((entry) => {
+        const request = entry.request && left.get(entry.request.id);
+        if (!request) return [entry];
+        return request.items > 0 ? [{ ...entry, request, text: requestText(request) }] : [];
+      });
+    }
     this.keepWaiting();
     this.tell();
   }
@@ -320,21 +390,11 @@ export class AgentService implements AgentCalls {
   }
 
   private async nextRound(): Promise<Round | undefined> {
-    try {
-      const engine = await this.loadEngine();
-      const models = await engine.models();
-      const id = chosenModel(engine, models, this.options.readSettings().model);
-      const main = models.find((model) => model.id === id);
-      return (
-        main && {
-          engine,
-          model: main.id,
-          inUse: modelsInUse(main, this.helperModel(engine, models)),
-        }
-      );
-    } catch {
-      return undefined; // the state says why
-    }
+    const { models, model } = await this.engineState();
+    const main = models.find(({ id }) => id === model);
+    if (!main) return undefined; // the state's `missing` says why
+    const engine = await this.loadEngine();
+    return { engine, model: main.id, inUse: modelsInUse(main, this.helperModel(engine, models)) };
   }
 
   /** The model sub-agents run on; none when they are turned off. */
@@ -410,6 +470,11 @@ export class AgentService implements AgentCalls {
     return conversation && this.chatOf(conversation);
   }
 
+  /** The conversation of this id, begun again if nothing was said in it before the app closed. */
+  private chatAgain(id: string): Chat {
+    return this.findChat(id) ?? this.chatOf(this.store.start(id));
+  }
+
   /** Bring a conversation into view; the one before goes on with what it does. */
   private show(chat: Chat): void {
     const before = this.chat;
@@ -442,7 +507,9 @@ export class AgentService implements AgentCalls {
     const chat = this.findChat(id);
     if (!chat) return;
     if (chat === this.chat) this.show(this.chatOf(this.store.start()));
+    const unsent = chat.waiting;
     chat.waiting = [];
+    this.backToReview(unsent);
     await chat.stop();
     chat.close();
     this.chats.delete(id);

@@ -33,7 +33,7 @@ interface ThreadEntryBase {
 /**
  * One step of a comment's thread (KF D31, D35): built from the event log, nothing stored for it.
  * `sent` and `answered` come from Send to Agent's requests (`agent.requested`,
- * `agent.request_answered`). The `comment` and `reply` entries have the words as they are now: an
+ * `agent.request_answered`); what was taken back (`agent.request_taken_back`) was never sent. The `comment` and `reply` entries have the words as they are now: an
  * edit changes them and is no step of its own (KF D49, D96).
  */
 export type ThreadEntry =
@@ -197,6 +197,15 @@ export function buildCommentThreads(
           requestId: p.requestId,
           ...(item.replyId ? { replyId: item.replyId } : {}),
         });
+      }
+    } else if (event.type === 'agent.request_taken_back') {
+      for (const commentId of (p.commentIds as string[] | undefined) ?? []) {
+        const thread = threads.get(commentId);
+        if (!thread) continue;
+        threads.set(
+          commentId,
+          thread.filter((entry) => entry.kind !== 'sent' || entry.requestId !== p.requestId),
+        );
       }
     } else if (event.type === 'agent.request_answered') {
       if (typeof p.requestId !== 'string') continue;

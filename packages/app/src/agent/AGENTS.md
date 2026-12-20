@@ -10,8 +10,9 @@ Owns the agent behind the Agent tab. The tab itself is in [workbench](../workben
 
 ## What is where
 
-- `service.ts`: `AgentService` (`AgentCalls`): one per window: the conversations and which is in view, one over every round or a new one each time, or as chosen for one request (KF-D101), deleting one, sign-ins, the models in use, memory; tells the page whole states in order and the words being said in the one in view
+- `service.ts`: `AgentService` (`AgentCalls`): one per window: the conversations and which is in view, one over every round or a new one each time, or as chosen for one request (KF-D101), settled as it is sent (D107), deleting one, what is taken back (D106), sign-ins, the models in use, memory; tells the page whole states in order and the words being said in the one in view
 - `chat.ts`: `Chat`: one conversation at work (KF-D67): its run, what waits in it (kept over a restart and until somebody signs in), its session with the engine, how it ended while out of view; several work side by side
+- `missing.ts`: `agentMissing`: why nothing can be sent now (nobody signed in, sign-ins the system will not open, no model, no start), in words for the dialog and the tab (KF-D106)
 - `conversations.ts`: `ConversationStore`, `Conversation`: each conversation as a JSONL file in the app's data folder, its title (a request's is its first comment's words, KF-D101), what waits
 - `engine.ts`: the interface between PalimTeX and whatever runs the model (`AgentEngine`, `EngineSession`, `EngineEvent`, `AgentTool`, `SignInDialogue`); another agent behind the same chat implements this
 - `pi-engine.ts`: `createPiEngine`: Pi as that engine: nothing but our tools and instructions (no shell, no file writing, no add-ons or instruction files from the paper's folder or the person's own Pi), keys only from PalimTeX, `SIGN_IN_WAYS` (plans, and providers paid per use), PalimTeX's name on every request, own or local models from a models.json in its data folder, `failure` (a provider's error as a sentence); a model that takes no pictures is told so

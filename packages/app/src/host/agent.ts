@@ -25,15 +25,20 @@ import {
   type HostInitParams,
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
+import { currentPlatform } from '../platform/index.js';
 import { findFiles } from './files.js';
 import { PaperReader } from './paper.js';
 import { readWholePaper } from './setup.js';
 import type { ApiServices } from './vscode/index.js';
+import { showMessage } from './vscode/notifications.js';
 import { hostLog } from './vscode/runtime.js';
 import { ConfigurationTarget } from './vscode/types.js';
 
 /** What the system's dialogs offer for the file that takes instructions to another computer. */
 const MEMORY_FILES = { 'Agent instructions': ['json'] };
+
+const TRY_AGAIN = 'Try Again';
+const NOT_SENT = 'Nothing was sent: what you wrote stays under Next to send.';
 
 /** The person's settings, by what the service calls them. */
 const SETTINGS: Record<keyof AgentSettings, string> = {
@@ -134,6 +139,7 @@ export function setUpAgent(
       });
       return places?.[0];
     },
+    signInStoreHint: currentPlatform().signInStoreHint,
     personName,
     tellState: (state) => workbench.notify(WorkbenchMethods.agentState, state),
     tellItem: (conversation, item) =>
@@ -159,6 +165,28 @@ export function setUpAgent(
     service.sendRequest(request, p.chat);
     void s.commands.execute('palimtex.app.showAgent', true);
     return true;
+  });
+  // Asked before a send is recorded: with nobody to take it, the person is told (KF D106).
+  s.commands.registerBuiltin('palimtex.app.agentReady', async (given) => {
+    const { projectRoot } = given as { projectRoot: string };
+    if (path.resolve(projectRoot) !== path.resolve(service.root)) return true;
+    for (;;) {
+      const missing = await service.missing();
+      if (!missing) return true;
+      const again = missing.why === 'locked' || missing.why === 'failed' ? [TRY_AGAIN] : [];
+      const open = missing.why === 'signedOut' ? 'Set Up an Agent' : 'Open the Agent Tab';
+      const detail = [NOT_SENT, missing.how].filter(Boolean).join('\n\n');
+      const buttons = [{ modal: true, detail }, ...again, open];
+      const pressed = await showMessage('warning', missing.text, buttons);
+      if (pressed === TRY_AGAIN) continue;
+      if (pressed === open) void s.commands.execute('palimtex.app.agentAccounts');
+      return false;
+    }
+  });
+  // Comments taken back in Review: what still waits of them here is not sent.
+  s.commands.registerBuiltin('palimtex.app.takenBack', (given) => {
+    const p = given as { projectRoot: string; requests: AgentRequestRef[] };
+    if (path.resolve(p.projectRoot) === path.resolve(service.root)) service.takenBack(p.requests);
   });
   return service;
 }

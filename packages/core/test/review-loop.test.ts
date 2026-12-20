@@ -26,6 +26,7 @@ import {
   replyComment,
   requestAgent,
   resolveComment,
+  takeBackFromAgent,
   type EventActor,
   type PalimtexEvent,
   type ThreadEntry,
@@ -290,6 +291,102 @@ describe('Send to Agent: requests and what has not been sent (KF D31)', () => {
   });
 });
 
+describe('KF-D106 what nobody answered can be taken back from the agent', () => {
+  const openRequests = (dir: string) =>
+    listAgentRequests(readCurrentState(dir), { open: true }).map(({ requestId }) => requestId);
+  const unsent = (dir: string) =>
+    readUnsentAgentItems(dir).map((item) => item.replyId ?? item.commentId);
+
+  it('v1: a request taken back leaves its comment and reply unsent, as before they were sent', () => {
+    const dir = project();
+    const c1 = comment(dir, 'manuscripts', 'Say which manuscripts.');
+    const c2 = comment(dir, 'review', 'Shorter.');
+    replyComment(dir, agent, c1, 'Which part do you mean?');
+    const { replyId } = replyComment(dir, person, c1, 'The second.').replies.at(-1)!;
+    const items = [{ commentId: c1, replyId }, { commentId: c2 }];
+    const { requestId } = requestAgent(dir, person, { items });
+    expect(unsent(dir)).toEqual([]);
+
+    expect(takeBackFromAgent(dir, person, { requestId })).toEqual([
+      { requestId, commentIds: [c1, c2], left: 0 },
+    ]);
+    expect(unsent(dir)).toEqual([replyId, c2]);
+    expect(openRequests(dir)).toEqual([]);
+    for (const id of [c1, c2]) {
+      expect(commentThread(dir, id)!.some((entry) => entry.kind === 'sent')).toBe(false);
+    }
+    // It keeps its number, and the next send has one of its own.
+    expect(listAgentRequests(readCurrentState(dir))).toMatchObject([{ requestId, items: [] }]);
+    expect(requestAgent(dir, person, { items }).requestId).not.toBe(requestId);
+    expect(unsent(dir)).toEqual([]);
+  });
+
+  it('v2: one comment of several is taken back, the others stay with the agent', () => {
+    const dir = project();
+    const c1 = comment(dir, 'manuscripts', 'Say which manuscripts.');
+    const c2 = comment(dir, 'review', 'Shorter.');
+    const { requestId } = requestAgent(dir, person, {
+      items: [{ commentId: c1 }, { commentId: c2 }],
+    });
+    expect(takeBackFromAgent(dir, person, { commentId: c1 })).toEqual([
+      { requestId, commentIds: [c1], left: 1 },
+    ]);
+    expect(unsent(dir)).toEqual([c1]);
+    expect(openRequests(dir)).toEqual([requestId]);
+    expect(readCurrentState(dir).agentRequests.get(requestId)!.items).toEqual([{ commentId: c2 }]);
+  });
+
+  it('v3: sent twice without an answer, it comes back from both', () => {
+    const dir = project();
+    const c1 = comment(dir, 'manuscripts', 'Say which manuscripts.');
+    requestAgent(dir, person, { items: [{ commentId: c1 }] });
+    requestAgent(dir, person, { items: [{ commentId: c1 }] });
+    expect(takeBackFromAgent(dir, person, { commentId: c1 })).toHaveLength(2);
+    expect(unsent(dir)).toEqual([c1]);
+  });
+
+  it('v4: what the agent answered stays answered; an agent takes nothing back', () => {
+    const dir = project();
+    const c1 = comment(dir, 'manuscripts', 'Say which manuscripts.');
+    const c2 = comment(dir, 'review', 'Shorter.');
+    const { requestId } = requestAgent(dir, person, {
+      items: [{ commentId: c1 }, { commentId: c2 }],
+    });
+    replyComment(dir, agent, c1, 'The ones of section 2.');
+    const code = (run: () => unknown) => {
+      try {
+        run();
+      } catch (error) {
+        return (error as ReviewError).code;
+      }
+      return undefined;
+    };
+    const events = () => readEvents(dir).events.length;
+    const before = events();
+    expect(code(() => takeBackFromAgent(dir, agent, { requestId }))).toBe('AGENT_CANNOT_TAKE_BACK');
+    expect(code(() => takeBackFromAgent(dir, person, { commentId: c1 }))).toBe('NOT_WITH_AGENT');
+    expect(code(() => takeBackFromAgent(dir, person, { requestId: 'SEND-099' }))).toBe(
+      'REQUEST_NOT_FOUND',
+    );
+    expect(events()).toBe(before);
+
+    expect(takeBackFromAgent(dir, person, { requestId })).toEqual([
+      { requestId, commentIds: [c2], left: 1 },
+    ]);
+    expect(unsent(dir)).toEqual([c2]);
+    answerAgentRequest(dir, agent, requestId);
+    expect(code(() => takeBackFromAgent(dir, person, { requestId }))).toBe('NOT_WITH_AGENT');
+  });
+
+  it('v5: an agent that finishes a request taken back is told so', () => {
+    const dir = project();
+    const c1 = comment(dir, 'manuscripts', 'Say which manuscripts.');
+    const { requestId } = requestAgent(dir, person, { items: [{ commentId: c1 }] });
+    takeBackFromAgent(dir, person, { requestId });
+    expect(() => answerAgentRequest(dir, agent, requestId)).toThrow(/taken back/);
+  });
+});
+
 describe('threads from any event log (property)', () => {
   const actors: EventActor[] = [person, agent];
   const COMMENTS = ['C001', 'C002', 'C003'];
@@ -300,6 +397,7 @@ describe('threads from any event log (property)', () => {
     | { kind: 'decide'; rev: number; decision: 'accepted' | 'rejected' | 'closed' }
     | { kind: 'request'; items: Array<[number, boolean]> }
     | { kind: 'answer'; request: number }
+    | { kind: 'takeBack'; request: number; c: number }
     | { kind: 'noise' };
   const step: fc.Arbitrary<Step> = fc.oneof(
     fc.record({
@@ -326,6 +424,7 @@ describe('threads from any event log (property)', () => {
       items: fc.array(fc.tuple(fc.nat(2), fc.boolean()), { minLength: 1, maxLength: 3 }),
     }),
     fc.record({ kind: fc.constant('answer' as const), request: fc.nat(3) }),
+    fc.record({ kind: fc.constant('takeBack' as const), request: fc.nat(3), c: fc.nat(2) }),
     fc.constant({ kind: 'noise' as const }),
   );
 
@@ -335,6 +434,8 @@ describe('threads from any event log (property)', () => {
     const expected = new Map<string, number>();
     const revisionComments: string[][] = [];
     const requestComments: string[][] = [];
+    /** Each request's event, and the comments of its items not taken back. */
+    const sentItems: Array<{ eventId: string; with: string[] }> = [];
     const replies = new Map<string, string[]>();
     /** Each comment's and reply's words now: as created, or as last edited. */
     const bodies = new Map<string, string>();
@@ -421,10 +522,22 @@ describe('threads from any event log (property)', () => {
         const requestId = `SEND-${String(requestComments.length + 1).padStart(3, '0')}`;
         requestComments.push([...new Set(items.map((item) => item.commentId))]);
         add('agent.requested', person, { requestId, items }, items.length);
+        const { eventId } = events.at(-1)!;
+        sentItems.push({ eventId, with: items.map((item) => item.commentId) });
       } else if (s.kind === 'answer') {
         const commentIds = requestComments[s.request];
         const requestId = `SEND-${String(s.request + 1).padStart(3, '0')}`;
         add('agent.request_answered', agent, { requestId }, commentIds?.length ?? 0);
+      } else if (s.kind === 'takeBack') {
+        // Taken back, it was never sent: no entry of its own, and none of its sending (KF D106).
+        const requestId = `SEND-${String(s.request + 1).padStart(3, '0')}`;
+        const commentId = COMMENTS[s.c]!;
+        add('agent.request_taken_back', person, { requestId, commentIds: [commentId] }, 0);
+        const sent = sentItems[s.request];
+        if (sent) {
+          sent.with = sent.with.filter((id) => id !== commentId);
+          expected.set(sent.eventId, sent.with.length);
+        }
       } else {
         add('pdf.build_pin_changed', person, { buildId: 'BLD-1' }, 0);
       }

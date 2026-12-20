@@ -5408,3 +5408,104 @@ describe('KF-D81 "it should have some minimal capability of changing and making 
     expect(page().html).toContain('img-src test-source data:;');
   });
 });
+
+describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly instead of like covertly hide it" (Send to Agent in the desktop app)', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const agent = { kind: 'agent' as const, name: 'helper' };
+
+  /** The desktop app's agent: whether it can take a send, and what it was told. */
+  function appAgent(ready: boolean) {
+    const told: Array<[string, unknown]> = [];
+    const command = (name: string, answer: unknown) => ({
+      [`palimtex.app.${name}`]: (given: unknown) => {
+        told.push([name, given]);
+        return answer;
+      },
+    });
+    vscodeState.extensions.set('palimtex.app', {
+      isActive: true,
+      activations: 0,
+      commands: {
+        ...command('agentReady', ready),
+        ...command('sendToAgent', true),
+        ...command('takenBack', undefined),
+      },
+    });
+    return told;
+  }
+  function sendable() {
+    const dir = project();
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    vscodeState.settings['agentLaunch'] = 'app';
+    const commentId = comment(dir, FINDINGS, 'shortened the slowest station');
+    return { dir, commentId, sidebar: openSidebar(dir, HUMAN) };
+  }
+  const unsent = (dir: string) =>
+    buildSidebarSnapshot(dir, { includeVerify: false }).unsent.map((item) => item.commentId);
+
+  it('v7: with nobody to take it nothing is sent or accepted, and the list stays as it was', async () => {
+    const told = appAgent(false);
+    const { dir, commentId, sidebar } = sendable();
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf('the slowest station');
+    proposeRevisions(dir, agent, {
+      batchName: 'Plainer',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, FINDINGS, at, at + 11, 'the longest', 'replace')],
+          explanation: 'Plainer',
+          commentIds: [commentId],
+        },
+      ],
+    });
+    replyComment(dir, HUMAN, commentId, 'Yes, like that.');
+    const before = readEvents(dir).events.length;
+    const listed = unsent(dir);
+    expect(listed).toEqual([commentId]);
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }], requestId: 'ui-1' });
+    expect(told).toEqual([['agentReady', { projectRoot: dir }]]);
+    expect(vscodeState.warnings).toEqual([]); // not asked about the suggestion either
+    expect(readEvents(dir).events).toHaveLength(before);
+    expect(unsent(dir)).toEqual(listed);
+    expect(lastPosted(sidebar.posted, 'sidebar.done')).toMatchObject({
+      requestId: 'ui-1',
+      kept: true,
+    });
+    expect(vscodeState.terminals).toEqual([]);
+  });
+
+  it('v8: an agent elsewhere is not the app\u2019s to ask about', async () => {
+    const told = appAgent(false);
+    const { dir, commentId, sidebar } = sendable();
+    vscodeState.settings['agentLaunch'] = 'terminal';
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
+    expect(told).toEqual([]);
+    expect(unsent(dir)).toEqual([]);
+    expect(vscodeState.terminals).toHaveLength(1);
+  });
+
+  it('v9: a comment nobody answered is taken back on its card, and is next to send again', async () => {
+    const told = appAgent(true);
+    const { dir, commentId, sidebar } = sendable();
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
+    expect(unsent(dir)).toEqual([]);
+    await sidebar.send({ type: 'agent.takeBack', commentId, requestId: 'ui-2' });
+    expect(unsent(dir)).toEqual([commentId]);
+    expect(told.at(-1)).toEqual([
+      'takenBack',
+      { projectRoot: dir, requests: [{ id: 'SEND-001', items: 0 }] },
+    ]);
+    expect(lastPosted(sidebar.posted, 'sidebar.done')).toMatchObject({ requestId: 'ui-2' });
+  });
+
+  it('v10: one the agent has answered meanwhile is not taken back, and the person is told', async () => {
+    appAgent(true);
+    const { dir, commentId, sidebar } = sendable();
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
+    replyComment(dir, agent, commentId, 'Done.');
+    const before = readEvents(dir).events.length;
+    await sidebar.send({ type: 'agent.takeBack', commentId });
+    expect(readEvents(dir).events).toHaveLength(before);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')?.message).toContain('has answered this');
+  });
+});

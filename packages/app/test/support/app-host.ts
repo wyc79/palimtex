@@ -39,6 +39,8 @@ export const init: HostInitParams = {
 /** Everything the host told the workbench, in order. */
 export const notes: { method: string; params: Record<string, unknown> }[] = [];
 export const dialogs: MessageParams[] = [];
+/** What the person presses in the next ones (undefined cancels); the first button otherwise. */
+export const dialogAnswers: (() => number | undefined)[] = [];
 export const messages: MessageParams[] = [];
 /** The system's file dialogs: what each was opened with, and the file the person picks. */
 export const fileDialogs: { method: string; params: Record<string, unknown> }[] = [];
@@ -55,7 +57,8 @@ const main = new RpcEndpoint(mainSide);
 
 main.handle(MainMethods.messageBox, (p: MessageParams) => {
   dialogs.push(p);
-  return 0;
+  const answer = dialogAnswers.shift();
+  return answer ? answer() : 0;
 });
 main.handle(MainMethods.clipboardWrite, () => undefined);
 main.handle(MainMethods.saveDialog, (params: Record<string, unknown>) => {

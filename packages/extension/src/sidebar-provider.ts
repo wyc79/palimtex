@@ -22,11 +22,12 @@ import {
   reopenComment,
   replyComment,
   requestAgent,
+  takeBackFromAgent,
   resolveComment,
   startRound,
   verifyProject,
 } from '@palimtex/core';
-import { launchAgentForRequest, usualChat } from './agent-launch.js';
+import { canSendToAgent, launchAgentForRequest, tellTakenBack, usualChat } from './agent-launch.js';
 import { type OriginalViews, acceptBeforeSending } from './send-accept.js';
 import { runBulkReview } from './bulk-review.js';
 import {
@@ -714,6 +715,11 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
         }
         case 'agent.send': {
+          // Nobody there to take it: the person is told, and nothing else happens (KF D106).
+          if (!(await canSendToAgent(root))) {
+            this.done(webview, requestId, { kept: true });
+            break;
+          }
           // Suggestions pending on what is sent: accepted and made the Original first, when the
           // person says so (KF D45). Cancelled, the list stays open with its note.
           if (!(await acceptBeforeSending(root, actor, msg, this.callbacks.originalViews))) {
@@ -729,6 +735,13 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
           await launchAgentForRequest(root, request.requestId, request.items.length, msg.chat);
+          break;
+        }
+        case 'agent.takeBack': {
+          const taken = takeBackFromAgent(root, actor, { commentId: msg.commentId });
+          await tellTakenBack(root, taken);
+          this.done(webview, requestId);
+          await this.callbacks.onStateMutated(root);
           break;
         }
         case 'agent.answer': {

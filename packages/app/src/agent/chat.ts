@@ -160,7 +160,7 @@ export class Chat {
     try {
       while (this.waiting.length > 0 && !run.stopped) {
         const round = await this.deps.nextRound();
-        if (!round || run.stopped) return; // nobody is signed in: it waits
+        if (!round || run.stopped) return; // it waits, and the state's `missing` says why
         const next = this.waiting.shift();
         if (!next) return;
         this.deps.waitingChanged();

@@ -1769,6 +1769,22 @@ select {
   white-space: nowrap;
 }
 
+.agent-missing {
+  display: grid;
+  gap: 4px;
+  padding: 8px 4px 0;
+}
+
+.agent-missing p {
+  margin: 0;
+}
+
+.agent-missing-buttons {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .agent-composer {
   padding: 8px;
   border-radius: 12px;

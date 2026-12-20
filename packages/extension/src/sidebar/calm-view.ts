@@ -144,7 +144,10 @@ function splitButton(action: CardAction, others: NonNullable<CardAction['others'
 }
 
 /** On a card itself; the rest is in its menu. */
-const ON_CARD = ['reply', 'add-comment', 'resolve', 'reopen', 'accept', 'reject', 'close'];
+const ON_CARD = [
+  ...['reply', 'add-comment', 'take-back', 'resolve', 'reopen'],
+  ...['accept', 'reject', 'close'],
+];
 /** On a card the agent left to the person (KF D71). */
 const AFTER_AGENT = ['approve', 'instruct', 'resolve'];
 const AFTER_NOTHING = ['send-to-agent', 'instruct', 'resolve'];

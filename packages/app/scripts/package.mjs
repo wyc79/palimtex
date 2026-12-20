@@ -33,6 +33,16 @@ function fail(message) {
   process.exit(1);
 }
 
+const arch = process.arch === 'arm64' ? builder.Arch.arm64 : builder.Arch.x64;
+const appDir = path.join(APP_DIR, 'release', arch === builder.Arch.arm64 ? 'mac-arm64' : 'mac');
+
+// macOS can stop trusting an app whose files are replaced while it runs: very likely why the
+// agent's sign-ins in the Keychain no longer opened (KF D106).
+const running = spawnSync('ps', ['-axo', 'command='], { encoding: 'utf8' }).stdout ?? '';
+if (running.split('\n').some((command) => command.startsWith(`${appDir}${path.sep}`))) {
+  fail(`PalimTeX is open from ${appDir}. Quit it, then package again.`);
+}
+
 for (const built of [
   'main.cjs',
   'host.cjs',
@@ -111,7 +121,6 @@ const config = {
   },
 };
 
-const arch = process.arch === 'arm64' ? builder.Arch.arm64 : builder.Arch.x64;
 const artifacts = await builder.build({
   projectDir: APP_DIR,
   targets: builder.Platform.MAC.createTarget(config.mac.target, arch),
@@ -119,6 +128,5 @@ const artifacts = await builder.build({
   publish: 'never',
 });
 fs.rmSync(STAGE, { recursive: true, force: true });
-const appDir = path.join(APP_DIR, 'release', arch === builder.Arch.arm64 ? 'mac-arm64' : 'mac');
 console.log(`PalimTeX.app: ${path.relative(process.cwd(), path.join(appDir, 'PalimTeX.app'))}`);
 for (const file of artifacts) console.log(`artifact: ${path.relative(process.cwd(), file)}`);

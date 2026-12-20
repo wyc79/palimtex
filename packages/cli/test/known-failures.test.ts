@@ -29,6 +29,7 @@ import {
   renderPdfAsync,
   replyComment,
   requestAgent,
+  takeBackFromAgent,
   sha256,
   systemTimeZone,
   transact,
@@ -5072,5 +5073,37 @@ describe('KF-D80 (CLI): a repository with the paper in a subfolder, and a figure
     ]) {
       expect(figures).toContain(words);
     }
+  });
+});
+
+describe('KF-D106 what nobody answered can be taken back from the agent (CLI)', () => {
+  const person = { kind: 'human' as const, name: 'author' };
+  it('v6: an agent finds no request that was taken back, and is told so when it asks for it', () => {
+    const dir = project({ init: true });
+    const commentId = data<{ commentId: string }>(
+      cli(
+        dir,
+        ...[
+          'comments',
+          'add',
+          '--file',
+          'src/sections/findings.tex',
+          '--quote',
+          'Error rates by shift',
+        ],
+        ...['--body', 'Which shift?', '--author', 'author'],
+      ),
+    ).commentId;
+    const { requestId } = requestAgent(dir, person, { items: [{ commentId }] });
+    takeBackFromAgent(dir, person, { commentId });
+    expect(data(cli(dir, 'requests', 'list', '--open'))).toEqual({ requests: [] });
+    expect(data(cli(dir, 'requests', 'list'))).toMatchObject({
+      requests: [{ requestId, takenBack: true, comments: [] }],
+    });
+    expect(data(cli(dir, 'requests', 'show', requestId))).toMatchObject({
+      takenBack: true,
+      comments: [],
+    });
+    expect(cli(dir, 'requests', 'done', requestId).json.error?.code).toBe('REQUEST_TAKEN_BACK');
   });
 });

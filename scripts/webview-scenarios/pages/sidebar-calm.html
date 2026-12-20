@@ -1964,6 +1964,31 @@
         },
       );
 
+      scenario(
+        'KF-D106 v11 "there\u2019s 2 comments that stuck": what is with the agent can be taken back, on its card',
+        async () => {
+          const sent = { sendState: 'waiting', thread: [entry('1', 'sent')] };
+          await snapshot({
+            openComments: [item('C001', sent), offered({ commentId: 'C037' }), unsent('C004')],
+            pendingBatches: [],
+          });
+          check(parts().at(-1) === 'With the agent (1) C001', parts().join(' / '));
+          check(names(cardOf('C001')).join() === 'Reply,Take back,Resolve', 'no Take back');
+          for (const id of ['C037', 'C004']) {
+            check(!names(cardOf(id)).includes('Take back'), `${id} is not with the agent`);
+          }
+          const button = cardOf('C001').querySelector('[data-action="take-back"]');
+          check(/next send/.test(button.title), button.title);
+          button.click();
+          button.click(); // the second press of an impatient hand does nothing more
+          await wait(20);
+          const asked = posted('agent.takeBack');
+          check(asked.length === 1 && asked[0].commentId === 'C001', JSON.stringify(asked));
+          window.postMessage({ type: 'sidebar.done', requestId: asked[0].requestId }, '*');
+          await snapshot();
+        },
+      );
+
       scenario('KF-D71 v4: a comment nobody answered is as it was', async () => {
         await snapshot({ openComments: [item('C001')] });
         check(names(cardOf('C001')).join() === 'Reply,Resolve', names(cardOf('C001')).join());

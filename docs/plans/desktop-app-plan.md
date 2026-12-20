@@ -191,4 +191,12 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 - **The PDF keeps the pages near the view (D100)** rather than all of them. One view each way was chosen from measured drawing times: a page drawn before takes 13 to 20 ms.
 - **A place on a picture belongs to the picture (D105),** not to the line that includes it.
 
+**A send nobody can take (KF D106, D107, 2026-12-20).** The owner sent two comments while macOS would not open the saved sign-ins; they waited without a word and stayed "With the agent".
+
+- **Asked before anything is recorded.** Send to Agent asks the app whether its agent can take a send, and a dialog says why not, with the one button that helps. Nothing is recorded, accepted or closed, and the list stays open.
+- **Saved sign-ins that do not open are not "nobody signed in":** they are named, and said to be still saved, so nobody signs in anew for nothing. Nor is another account used, and paid, in place of the one chosen.
+- **What was sent can be taken back** until it is answered, in Review or in the chat: an event of its own (`agent.request_taken_back`), after which it counts as never sent. Only a person takes back.
+- **The session is settled at the press of Send (D107),** not when the agent gets to it.
+- **The app is not packaged over itself while it is open,** which is very likely what locked the sign-ins.
+
 **Next:** a round with a real model (the owner signs in), Claude Code and Codex in the same chat; A7's DMG, CI and release workflows, A8 (`test:app` scenarios).

@@ -1017,6 +1017,7 @@ export function createProgram(): Command {
             ...(request.note ? { note: request.note } : {}),
             comments: [...new Set(request.items.map((item) => item.commentId))],
             items: request.items.length,
+            ...(request.items.length === 0 ? { takenBack: true } : {}),
             ...(request.answeredAt
               ? {
                   answeredAt: request.answeredAt,
@@ -1046,6 +1047,7 @@ export function createProgram(): Command {
           requestId: request.requestId,
           requestedAt: request.requestedAt,
           requestedBy: request.requestedBy.name,
+          ...(commentIds.length === 0 ? { takenBack: true } : {}),
           ...(request.document ? { document: request.document } : {}),
           ...(request.note ? { note: request.note } : {}),
           ...(request.answeredAt

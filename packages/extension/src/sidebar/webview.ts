@@ -20,6 +20,7 @@ import {
   calmThread,
   picturesLine,
   placeWords,
+  turnOf,
 } from './calm-list.js';
 import {
   type CardAction,
@@ -787,6 +788,21 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       }
       // After the agent's answer, Instruct… is the reply.
       if (!said) actions.push({ name: 'reply', label: 'Reply', run: editorFor('reply') });
+      if (calm && !pdfNote && !isHistory && turnOf(c) === 'agent') {
+        const takeBackKey = `takeBack:${c.commentId}`;
+        actions.push({
+          name: 'take-back',
+          label: 'Take back',
+          title: 'It goes with your next send again, instead of waiting for the agent',
+          disabled: waiting.has(takeBackKey),
+          run: (button) =>
+            requestOnce(
+              takeBackKey,
+              (requestId) => ({ type: 'agent.takeBack', commentId: c.commentId, requestId }),
+              button,
+            ),
+        });
+      }
       const last = calm ? c.thread?.filter(isMine).at(-1) : undefined;
       if (last) {
         actions.push({

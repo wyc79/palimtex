@@ -125,6 +125,15 @@ export interface AgentAccountDto {
   method: 'account' | 'key' | 'local';
   /** The plan chosen as its key was added. */
   plan?: string;
+  /** Saved, but the system will not open it, so it has no models (KF D106). */
+  locked?: boolean;
+}
+
+/** Why the agent can take nothing now, and what the person can do about it (KF D106). */
+export interface AgentMissing {
+  why: 'signedOut' | 'locked' | 'noModel' | 'failed';
+  text: string;
+  how?: string;
 }
 
 /** A sign-in under way in the browser. */
@@ -177,6 +186,8 @@ export interface AgentStateDto {
   status?: string;
   /** Why the agent could not be started, when it could not. */
   problem?: string;
+  /** Why what is sent would wait; undefined when the agent can take it. */
+  missing?: AgentMissing;
 }
 
 /** What the person has in front of them as they write, so "this section" means something. */
@@ -234,6 +245,7 @@ export interface AgentMemoryFileDto {
 export interface AgentCalls {
   state(): Promise<AgentStateDto>;
   send(text: string, shown?: AgentShown): void;
+  /** Not to be sent after all; what came from Review is next to send there again. */
   takeBack(id: string): void;
   sendWaiting(): void;
   stop(): Promise<void>;

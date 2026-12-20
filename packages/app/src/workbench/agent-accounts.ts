@@ -170,8 +170,14 @@ export class AccountsPage {
             'div',
             { class: 'agent-row-text' },
             h('span', {}, account.name),
-            account.method === 'local' || account.plan
-              ? h('span', { class: 'agent-row-hint' }, account.plan ?? 'From models.json')
+            account.locked || account.method === 'local' || account.plan
+              ? h(
+                  'span',
+                  { class: 'agent-row-hint' },
+                  account.locked
+                    ? 'Saved, but PalimTeX could not open it'
+                    : (account.plan ?? 'From models.json'),
+                )
               : null,
           ),
           account.method === 'local'

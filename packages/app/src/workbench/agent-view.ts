@@ -10,6 +10,7 @@ import type {
   AgentCalls,
   AgentConversationDto,
   AgentItem,
+  AgentMissing,
   AgentShown,
   AgentStateDto,
   AgentWaiting,
@@ -99,7 +100,8 @@ export class AgentView implements SidePage {
   private readonly allowed: HTMLButtonElement;
   private readonly stop: HTMLButtonElement;
   private readonly send: HTMLButtonElement;
-  private readonly signIn: HTMLButtonElement;
+  /** Why nothing is sent now, and what solves it, in place of the box to write in. */
+  private readonly missing = h('div', { class: 'agent-missing' });
   private readonly sessions: SessionsPage;
   private readonly accounts: AccountsPage;
   private readonly skills: SkillsPage;
@@ -160,12 +162,7 @@ export class AgentView implements SidePage {
         this.send,
       ),
     );
-    this.signIn = h(
-      'button',
-      { class: 'button primary', type: 'button', onclick: () => this.open('accounts') },
-      'Sign in to go on',
-    );
-    this.foot.append(this.waitingList, this.allowed, this.composer, this.signIn);
+    this.foot.append(this.waitingList, this.allowed, this.composer, this.missing);
     this.scroll.append(this.thread);
     this.scroll.addEventListener('scroll', () => {
       const { scrollHeight, scrollTop, clientHeight } = this.scroll;
@@ -215,10 +212,7 @@ export class AgentView implements SidePage {
     if (!shown) return;
     if (!this.asked) {
       this.asked = true;
-      this.deps.call('state').then(
-        (state) => this.setState(state),
-        (error: unknown) => this.deps.error(errorText(error)),
-      );
+      this.readState();
     }
     if (this.unseen) {
       this.unseen = false;
@@ -226,6 +220,13 @@ export class AgentView implements SidePage {
     }
     this.draw();
     if (focus) this.focus();
+  }
+
+  private readState(): void {
+    this.deps.call('state').then(
+      (state) => this.setState(state),
+      (error: unknown) => this.deps.error(errorText(error)),
+    );
   }
 
   focus(): void {
@@ -397,7 +398,7 @@ export class AgentView implements SidePage {
 
   private drawNow(): void {
     const { state } = this;
-    const signedOut = state !== undefined && !state.problem && state.accounts.length === 0;
+    const signedOut = state?.missing?.why === 'signedOut';
     // Nobody signed in and nothing to read: signing in is all there is to do here.
     const first = signedOut && state.items.length === 0 && this.page === 'chat';
     const page = first ? 'accounts' : this.page;
@@ -413,7 +414,7 @@ export class AgentView implements SidePage {
     if (page === 'accounts' && state) this.accounts.show(state, first);
     if (page === 'chat') {
       this.drawThread();
-      this.drawFoot(signedOut);
+      this.drawFoot();
     }
   }
 
@@ -617,7 +618,8 @@ export class AgentView implements SidePage {
       h(
         'div',
         { class: 'rows' },
-        STARTERS.map((text) =>
+        // Not while nobody is there to answer them.
+        (this.state?.missing ? [] : STARTERS).map((text) =>
           h(
             'button',
             {
@@ -732,20 +734,53 @@ export class AgentView implements SidePage {
     );
   }
 
-  private drawFoot(signedOut: boolean): void {
+  private drawFoot(): void {
     const { state } = this;
     if (!state) return;
-    this.composer.classList.toggle('hidden', signedOut);
-    this.signIn.classList.toggle('hidden', !signedOut);
+    const { missing } = state;
+    this.composer.classList.toggle('hidden', missing !== undefined);
+    this.missing.classList.toggle('hidden', missing === undefined);
+    if (missing) this.drawMissing(missing);
     this.models.replaceChildren(h('span', {}, modelsLabel(state)), icon('chevronDown'));
     const allowed = allowedLabel(state.allowedRuns);
-    this.allowed.classList.toggle('hidden', !allowed || signedOut);
+    this.allowed.classList.toggle('hidden', !allowed || missing !== undefined);
     this.allowed.replaceChildren(h('span', {}, allowed ?? ''), icon('chevronDown'));
     this.stop.classList.toggle('hidden', !state.running);
     this.waitingList.classList.toggle('hidden', state.waiting.length === 0);
     this.waitingList.replaceChildren(
       ...state.waiting.map((entry, index) =>
-        this.drawWaiting(entry, index === 0 && !state.running && !signedOut),
+        this.drawWaiting(entry, index === 0 && !state.running && !missing),
+      ),
+    );
+  }
+
+  /** What was sent does not wait without a word (KF D106). */
+  private drawMissing({ why, text, how }: AgentMissing): void {
+    const accounts = (label: string, primary: boolean) =>
+      h(
+        'button',
+        {
+          class: primary ? 'button primary small' : 'button small',
+          onclick: () => this.open('accounts'),
+        },
+        label,
+      );
+    this.missing.replaceChildren(
+      h('p', {}, text),
+      ...(how ? [h('p', { class: 'muted' }, how)] : []),
+      h(
+        'div',
+        { class: 'agent-missing-buttons' },
+        ...(why === 'locked'
+          ? [
+              h(
+                'button',
+                { class: 'button primary small', onclick: () => this.readState() },
+                'Try again',
+              ),
+              accounts('Accounts', false),
+            ]
+          : [accounts(why === 'signedOut' ? 'Set up an agent' : 'Accounts', true)]),
       ),
     );
   }
@@ -759,7 +794,9 @@ export class AgentView implements SidePage {
         'button',
         {
           class: 'button quiet small',
-          title: 'Do not send this to the agent',
+          title: entry.request
+            ? 'Not to the agent: it is next to send in Review again'
+            : 'Do not send this to the agent',
           onclick: () => this.run('takeBack', entry.id),
         },
         'Take back',

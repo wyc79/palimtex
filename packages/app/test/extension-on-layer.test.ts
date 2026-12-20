@@ -13,6 +13,7 @@ import { Uri } from '../src/host/vscode/types.js';
 import type { AgentCalls, AgentMemoryFileDto, AgentStateDto } from '../src/shared/agent.js';
 import { HostMethods, MainMethods, WorkbenchMethods } from '../src/shared/protocol.js';
 import {
+  dialogAnswers,
   dialogs,
   fileDialogs,
   folder,
@@ -32,7 +33,8 @@ import {
 vi.mock('vscode', async () => (await import('./support/app-host.js')).api);
 
 const extension = await import('../../extension/src/extension.js');
-const { launchAgentForRequest } = await import('../../extension/src/agent-launch.js');
+const { canSendToAgent, launchAgentForRequest } =
+  await import('../../extension/src/agent-launch.js');
 const context = createExtensionContext(init, manifest);
 const PAPER = '\\documentclass{article}\n\\begin{document}\nWords.\n\\end{document}\n';
 
@@ -302,6 +304,60 @@ describe('the extension on the app layer', () => {
       // Another project than this window's paper is not this agent's: the terminal takes it.
       const elsewhere = { projectRoot: root, requestId: 'SEND-009', itemCount: 1 };
       expect(await services.commands.execute('palimtex.app.sendToAgent', elsewhere)).toBe(false);
+    } finally {
+      agent.dispose();
+      await services.configuration.section('palimtex').update('agentLaunch', undefined, true);
+    }
+  }, 40_000);
+
+  it('KF-D106 v16: Send to Agent with nobody there says so in a dialog, whose button sets one up', async () => {
+    const pi = scriptedPi({
+      dataDir: path.join(init.workspaceStoragePath, 'agent'),
+      signedIn: false,
+    });
+    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, services, pi.engine)!;
+    const asked = dialogs.length;
+    const shown = () =>
+      notes.filter(
+        (n) =>
+          n.method === WorkbenchMethods.executeCommand &&
+          n.params.id === 'palimtex.app.agentAccounts',
+      ).length;
+    const before = shown();
+    try {
+      await services.configuration.section('palimtex').update('agentLaunch', 'app', true);
+      dialogAnswers.push(() => undefined);
+      expect(await canSendToAgent(folder)).toBe(false);
+      expect(shown()).toBe(before);
+      expect(dialogs.at(-1)).toMatchObject({
+        modal: true,
+        message: 'No agent is set up yet.',
+        detail: expect.stringContaining('Nothing was sent') as string,
+        items: ['Set Up an Agent'],
+      });
+      expect(await canSendToAgent(folder)).toBe(false); // Set Up an Agent
+      expect(shown()).toBe(before + 1);
+
+      // Signed in, but not opened by the system: tried again from the dialog, it goes on.
+      await agent.signInWithKey('deepseek-key', 'sk-invented');
+      const locked = vi.spyOn(pi.credentials, 'read').mockResolvedValue(undefined);
+      dialogAnswers.push(
+        () => 0, // still not
+        () => {
+          locked.mockRestore();
+          return 0;
+        },
+      );
+      expect(await canSendToAgent(folder)).toBe(true);
+      const tried = dialogs.slice(asked + 2);
+      expect(tried.map(({ items }) => items)).toEqual(
+        Array(2).fill(['Try Again', 'Open the Agent Tab']),
+      );
+      const count = dialogs.length;
+      expect(await canSendToAgent(folder)).toBe(true);
+      expect(await canSendToAgent(root)).toBe(true); // another project is not this agent's
+      expect(dialogs.length).toBe(count);
+      expect(count).toBeGreaterThan(asked);
     } finally {
       agent.dispose();
       await services.configuration.section('palimtex').update('agentLaunch', undefined, true);

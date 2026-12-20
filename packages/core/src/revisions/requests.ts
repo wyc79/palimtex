@@ -76,17 +76,19 @@ export function unansweredComments(
   return [...new Set(items.map((item) => item.commentId))].filter((commentId) => {
     const comment = state.comments.get(commentId);
     if (!comment || isClosedComment(comment)) return false;
-    const thread = threads.get(commentId) ?? [];
-    const sent = thread.findIndex(
-      (entry) => entry.kind === 'sent' && entry.requestId === requestId,
-    );
-    return !thread
-      .slice(sent + 1)
-      .some(
-        (entry) =>
-          entry.actor.kind === 'agent' && (entry.kind === 'reply' || entry.kind === 'proposed'),
-      );
+    return !answeredSince(threads.get(commentId) ?? [], requestId);
   });
+}
+
+/** Whether an agent replied or suggested something on a comment after a request sent it. */
+function answeredSince(thread: readonly ThreadEntry[], requestId: string): boolean {
+  const sent = thread.findIndex((entry) => entry.kind === 'sent' && entry.requestId === requestId);
+  return thread
+    .slice(sent + 1)
+    .some(
+      (entry) =>
+        entry.actor.kind === 'agent' && (entry.kind === 'reply' || entry.kind === 'proposed'),
+    );
 }
 
 /**
@@ -101,13 +103,15 @@ export function agentRequestPrompt(requestId: string, projectFolder?: string): s
   return `Use the palimtex-review skill to answer PalimTeX request ${requestId} in the project at "${projectFolder}" (palimtex --project "${projectFolder}" requests show ${requestId}).`;
 }
 
-/** The project's requests, oldest first; with `open`, those no agent has answered yet. */
+/** The project's requests, oldest first; with `open`, those an agent still has to answer. */
 export function listAgentRequests(
   state: Pick<ProjectedState, 'agentRequests'>,
   opts: { open?: boolean } = {},
 ): AgentRequestRecord[] {
-  return [...state.agentRequests.values()].filter((request) => !opts.open || !request.answeredAt);
+  return [...state.agentRequests.values()].filter((request) => !opts.open || isOpen(request));
 }
+
+const isOpen = (request: AgentRequestRecord) => !request.answeredAt && request.items.length > 0;
 
 /**
  * Send comments and replies to an agent (KF D31): one `agent.requested` event naming them, its
@@ -171,6 +175,55 @@ export function requestAgent(
   return projectState(readEvents(projectRoot).events).agentRequests.get(requestId)!;
 }
 
+/** The comments of one request that were taken back, and how many of its items are left. */
+export interface TakenBack {
+  requestId: string;
+  commentIds: string[];
+  left: number;
+}
+
+/**
+ * Take back what was sent and no agent has answered (KF D106), when nobody is at work on it or
+ * the person thinks better of it: a whole request, or one comment from every request that has it.
+ * Each becomes unsent again, for the next send. Only a person takes back.
+ */
+export function takeBackFromAgent(
+  projectRoot: string,
+  actor: EventActor,
+  what: { requestId: string } | { commentId: string },
+): TakenBack[] {
+  if (actor.kind !== 'human') {
+    throw new ReviewError('AGENT_CANNOT_TAKE_BACK', 'Only a person takes back what was sent.');
+  }
+  const taken: TakenBack[] = [];
+  transact(projectRoot, actor, (state, events) => {
+    const threads = buildCommentThreads(events, state);
+    if ('requestId' in what && !state.agentRequests.has(what.requestId)) {
+      throw new ReviewError('REQUEST_NOT_FOUND', `Request not found: ${what.requestId}`);
+    }
+    for (const request of state.agentRequests.values()) {
+      const { requestId, items } = request;
+      if (!isOpen(request) || ('requestId' in what && what.requestId !== requestId)) continue;
+      const commentIds = [...new Set(items.map((item) => item.commentId))].filter(
+        (id) =>
+          (!('commentId' in what) || what.commentId === id) &&
+          !answeredSince(threads.get(id) ?? [], requestId),
+      );
+      if (commentIds.length === 0) continue;
+      const left = items.filter((item) => !commentIds.includes(item.commentId)).length;
+      taken.push({ requestId, commentIds, left });
+    }
+    if (taken.length === 0) {
+      throw new ReviewError('NOT_WITH_AGENT', 'The agent has answered this, or never had it.');
+    }
+    return taken.map(({ requestId, commentIds }) => ({
+      type: 'agent.request_taken_back' as const,
+      payload: { requestId, commentIds },
+    }));
+  });
+  return taken;
+}
+
 /** The agent has finished a request (`palimtex requests done`): its items' threads say so. */
 export function answerAgentRequest(
   projectRoot: string,
@@ -188,6 +241,12 @@ export function answerAgentRequest(
       throw new ReviewError(
         'REQUEST_ALREADY_ANSWERED',
         `${requestId} was answered at ${request.answeredAt}.`,
+      );
+    }
+    if (request.items.length === 0) {
+      throw new ReviewError(
+        'REQUEST_TAKEN_BACK',
+        `${requestId} was taken back by the person who sent it: there is nothing left to answer.`,
       );
     }
     return [

@@ -74,6 +74,7 @@ export interface AgentRequestItem {
 /** A Send to Agent request (`agent.requested`), and the agent's answer once it has one. */
 export interface AgentRequestRecord {
   requestId: string;
+  /** Without what the person took back (`agent.request_taken_back`); none once that was all of it. */
   items: AgentRequestItem[];
   /** The person's message to the agent. */
   note?: string;

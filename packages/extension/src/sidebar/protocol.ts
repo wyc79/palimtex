@@ -288,7 +288,8 @@ export type SidebarHostToWebviewMessage =
   | { type: 'sidebar.error'; message: string }
   /**
    * A request with an ID is done (or was a repeat, done before): its button can be used again.
-   * `kept`: Send to Agent was cancelled, so its list stays open with its note (KF D45).
+   * `kept`: nothing was sent, as the person cancelled (KF D45) or no agent can take it (KF
+   * D106), so Send to Agent's list stays open with its note.
    */
   | { type: 'sidebar.done'; requestId: string; kept?: boolean }
   /** Show one filter (PalimTeX: Show To-dos). */
@@ -408,6 +409,8 @@ export type SidebarWebviewToHostMessage =
   | { type: 'history.search'; query: string }
   /** Send to Agent… on the sidebar: the host answers with the list and the document in front. */
   | { type: 'agent.openSend' }
+  /** Take a comment back that was sent and nobody has answered: it is next to send again (KF D106). */
+  | ({ type: 'agent.takeBack'; commentId: string } & RequestScope)
   /**
    * Send these comments and replies to an agent in one request (KF D31), with the person's note
    * and the document the list was narrowed to; the agent is then started as set up. `resolve`:

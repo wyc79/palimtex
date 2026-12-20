@@ -292,8 +292,9 @@ class PiEngine implements AgentEngine {
       return way ? [{ provider: way.provider, name: way.name, method }] : [];
     });
     for (const account of accounts) {
-      if (account.provider === COMMAND_CODE)
-        account.plan = planName(await this.options.credentials.read(COMMAND_CODE));
+      const credential = await this.options.credentials.read(account.provider);
+      if (!credential) account.locked = true;
+      else if (account.provider === COMMAND_CODE) account.plan = planName(credential);
     }
     const known = new Set(accounts.map((account) => account.provider));
     for (const provider of this.ownProviders()) {
@@ -326,7 +327,8 @@ class PiEngine implements AgentEngine {
 
   async models(): Promise<AgentModelDto[]> {
     const ofEach = await Promise.all(
-      (await this.accounts()).map(async ({ provider, method }) => {
+      (await this.accounts()).map(async ({ provider, method, locked }) => {
+        if (locked) return [];
         const all = await this.runtime.getAvailable(provider);
         return method === 'local' ? all : this.accountModels.usable(provider, method, all);
       }),

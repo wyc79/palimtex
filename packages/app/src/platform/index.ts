@@ -39,6 +39,8 @@ export interface PlatformServices {
   /** The apps here that open a file, the system's own choice first; none where it cannot say. */
   appsFor(file: string): Promise<InstalledApp[]>;
   openIn(file: string, app: string): Promise<void>;
+  /** What to do when the system asks about the sign-ins it keeps for the app, where it asks. */
+  readonly signInStoreHint?: string;
   /** The system's own "Open with" question, where it has one. */
   askWhichApp?(file: string): Promise<void>;
 }
