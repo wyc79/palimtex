@@ -195,8 +195,10 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 
 - **Asked before anything is recorded.** Send to Agent asks the app whether its agent can take a send, and a dialog says why not, with the one button that helps. Nothing is recorded, accepted or closed, and the list stays open.
 - **Saved sign-ins that do not open are not "nobody signed in":** they are named, and said to be still saved, so nobody signs in anew for nothing. Nor is another account used, and paid, in place of the one chosen.
-- **What was sent can be taken back** until it is answered, in Review or in the chat: an event of its own (`agent.request_taken_back`), after which it counts as never sent. Only a person takes back.
+- **What was sent can be taken back** until it is answered, in Review or in the chat: an event of its own (`agent.request_taken_back`), after which it counts as never sent. Only a person takes back. All of it at once too (D108), and an agent left with nothing to answer stops, or the next send would wait behind one that hangs.
 - **The session is settled at the press of Send (D107),** not when the agent gets to it.
 - **The app is not packaged over itself while it is open,** which is very likely what locked the sign-ins.
+
+**An offer after an accepted change (KF D109, 2026-12-20).** Accepting a suggestion had ended the conversation on its card: the agent's later offer to make the picture anew had no Approve. The accepted change now settles only what was said before it. A run is asked for with the agent's command, which the person answers at once, not offered in a reply, which costs them another send.
 
 **Next:** a round with a real model (the owner signs in), Claude Code and Codex in the same chat; A7's DMG, CI and release workflows, A8 (`test:app` scenarios).

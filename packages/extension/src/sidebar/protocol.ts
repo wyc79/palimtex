@@ -409,8 +409,8 @@ export type SidebarWebviewToHostMessage =
   | { type: 'history.search'; query: string }
   /** Send to Agent… on the sidebar: the host answers with the list and the document in front. */
   | { type: 'agent.openSend' }
-  /** Take a comment back that was sent and nobody has answered: it is next to send again (KF D106). */
-  | ({ type: 'agent.takeBack'; commentId: string } & RequestScope)
+  /** Take back comments sent and not answered (KF D106), or all of them: next to send again. */
+  | ({ type: 'agent.takeBack'; commentIds: string[] } & RequestScope)
   /**
    * Send these comments and replies to an agent in one request (KF D31), with the person's note
    * and the document the list was narrowed to; the agent is then started as set up. `resolve`:

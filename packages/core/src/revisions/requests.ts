@@ -184,13 +184,14 @@ export interface TakenBack {
 
 /**
  * Take back what was sent and no agent has answered (KF D106), when nobody is at work on it or
- * the person thinks better of it: a whole request, or one comment from every request that has it.
- * Each becomes unsent again, for the next send. Only a person takes back.
+ * the person thinks better of it: a whole request, or some comments from every request that has
+ * them (those answered meanwhile stay answered). Each becomes unsent again, for the next send.
+ * Only a person takes back.
  */
 export function takeBackFromAgent(
   projectRoot: string,
   actor: EventActor,
-  what: { requestId: string } | { commentId: string },
+  what: { requestId: string } | { commentIds: readonly string[] },
 ): TakenBack[] {
   if (actor.kind !== 'human') {
     throw new ReviewError('AGENT_CANNOT_TAKE_BACK', 'Only a person takes back what was sent.');
@@ -206,7 +207,7 @@ export function takeBackFromAgent(
       if (!isOpen(request) || ('requestId' in what && what.requestId !== requestId)) continue;
       const commentIds = [...new Set(items.map((item) => item.commentId))].filter(
         (id) =>
-          (!('commentId' in what) || what.commentId === id) &&
+          (!('commentIds' in what) || what.commentIds.includes(id)) &&
           !answeredSince(threads.get(id) ?? [], requestId),
       );
       if (commentIds.length === 0) continue;

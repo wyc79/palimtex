@@ -690,6 +690,12 @@ describe('KF-D103: "in the proposed version, I should be able to see the changed
     expect(BASE_INSTRUCTIONS).toContain('the picture the paper shows');
     expect(BASE_INSTRUCTIONS).toContain('build script');
   });
+
+  it('KF-D109 v5: a run is asked for with the command, not offered in a reply', () => {
+    const reply = testTools(paper, {}).find(({ name }) => name === 'reply_to_comment')!;
+    expect(JSON.stringify(reply.parameters)).toMatch(/if_approved.*run_command/);
+    expect(BASE_INSTRUCTIONS).toContain('only the picture is old');
+  });
 });
 
 describe('KF-D104: "allow all similar runs … Allow all executions": runs allowed ahead of time', () => {

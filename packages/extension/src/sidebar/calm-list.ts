@@ -200,7 +200,10 @@ export function calmNotice(
   if (c.status === 'proposed' && answers.length === 0) {
     return { text: 'A change is suggested with another comment', warn: false };
   }
-  if (c.status === 'addressed') return { text: 'Changed. Resolve it if you agree', warn: false };
+  // Not while something was said since (KF D109).
+  if (c.status === 'addressed' && !c.agentSaid && turnOf(c) === 'person') {
+    return { text: 'Changed. Resolve it if you agree', warn: false };
+  }
   if (c.follows) return { text: 'After an accepted change', warn: false };
   return undefined;
 }

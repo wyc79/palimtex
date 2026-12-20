@@ -16,12 +16,14 @@ import {
   instructionsText,
   isContained,
   isSameNote,
+  readCommentThreads,
   readCurrentState,
   readPaperInstructions,
   readPaperNotes,
   removePaperNote,
   savePaperNote,
   takeBackFromAgent,
+  unansweredComments,
   updatePaperNote,
   writePaperInstructions,
   type PaperNote,
@@ -355,9 +357,17 @@ export class AgentService implements AgentCalls {
         if (!request) return [entry];
         return request.items > 0 ? [{ ...entry, request, text: requestText(request) }] : [];
       });
+      if (chat.request && left.has(chat.request.id)) this.stopIfNothingLeft(chat, chat.request.id);
     }
     this.keepWaiting();
     this.tell();
+  }
+
+  /** An agent that hangs would keep the next send waiting behind what was taken back (KF D108). */
+  private stopIfNothingLeft(chat: Chat, requestId: string): void {
+    const { state, threads } = readCommentThreads(this.root);
+    if (unansweredComments(state, threads, requestId).length > 0) return;
+    void chat.stop().then(() => chat.sendNext());
   }
 
   /** Send what waits (after a restart the person says when). */

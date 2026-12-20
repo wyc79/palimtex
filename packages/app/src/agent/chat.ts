@@ -8,6 +8,7 @@ import type {
   AgentAlways,
   AgentConversationDto,
   AgentItem,
+  AgentRequestRef,
   AgentSessionState,
   AgentWaiting,
 } from '../shared/agent.js';
@@ -79,6 +80,8 @@ export class Chat {
   status: string | undefined;
   /** How the last run ended, until the person has seen it. */
   outcome: 'finished' | 'failed' | undefined;
+  /** The request the agent is at work on, if it is on one. */
+  request: AgentRequestRef | undefined;
   private run: { stopped: boolean } | undefined;
   private runEnded: Promise<void> = Promise.resolve();
   private open: OpenSession | undefined;
@@ -173,10 +176,12 @@ export class Chat {
           ...(next.request ? { request: next.request } : {}),
         });
         this.deps.changed();
+        this.request = next.request;
         await this.runOne(round, next.prompt, run);
       }
     } finally {
       this.run = undefined;
+      this.request = undefined;
       this.status = undefined;
       this.deps.ended(this);
     }

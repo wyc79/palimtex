@@ -33,8 +33,9 @@ interface ThreadEntryBase {
 /**
  * One step of a comment's thread (KF D31, D35): built from the event log, nothing stored for it.
  * `sent` and `answered` come from Send to Agent's requests (`agent.requested`,
- * `agent.request_answered`); what was taken back (`agent.request_taken_back`) was never sent. The `comment` and `reply` entries have the words as they are now: an
- * edit changes them and is no step of its own (KF D49, D96).
+ * `agent.request_answered`); what was taken back (`agent.request_taken_back`) was never sent. The
+ * `comment` and `reply` entries have the words as they are now: an edit changes them and is no step
+ * of its own (KF D49, D96).
  */
 export type ThreadEntry =
   | (ThreadEntryBase & { kind: 'comment'; body: string; quote?: string })

@@ -905,7 +905,7 @@
       const parts = () =>
         [...body.querySelectorAll('.ptx-sb-part')].map((part) =>
           [
-            part.querySelector('.ptx-sb-part-title')?.textContent ?? '',
+            part.querySelector('.ptx-sb-part-name')?.textContent ?? '',
             ...[...part.querySelectorAll('.ptx-sb-card')].map((card) => card.dataset.commentId),
           ].join(' '),
         );
@@ -1983,8 +1983,71 @@
           button.click(); // the second press of an impatient hand does nothing more
           await wait(20);
           const asked = posted('agent.takeBack');
-          check(asked.length === 1 && asked[0].commentId === 'C001', JSON.stringify(asked));
+          check(asked.length === 1 && asked[0].commentIds.join() === 'C001', JSON.stringify(asked));
           window.postMessage({ type: 'sidebar.done', requestId: asked[0].requestId }, '*');
+          await snapshot();
+        },
+      );
+
+      const allBack = (turn) =>
+        body.querySelector(`[data-turn="${turn}"] .ptx-sb-part-title .ptx-sb-part-action`);
+
+      scenario(
+        'KF-D108 v6 "take all back in case like everything is stuck": one press on the heading, once',
+        async () => {
+          const sent = { sendState: 'waiting', thread: [entry('1', 'sent')] };
+          const openComments = [
+            item('C001', sent),
+            offered({ commentId: 'C037' }),
+            unsent('C004'),
+            item('C002', sent),
+          ];
+          await snapshot({ openComments, pendingBatches: [] });
+          check(!allBack('send') && !allBack('person'), 'on a part the agent does not have');
+          const button = allBack('agent');
+          clearPosted();
+          check(button.textContent === 'Take all back' && shown(button), 'no Take all back');
+          check(/next send/.test(button.title), button.title);
+          button.click();
+          button.click();
+          await wait(20);
+          const asked = posted('agent.takeBack');
+          check(
+            asked.length === 1 && asked[0].commentIds.join() === 'C001,C002',
+            JSON.stringify(asked),
+          );
+          await snapshot({ openComments, pendingBatches: [] });
+          check(allBack('agent').disabled, 'pressed again before the host answered');
+          window.postMessage({ type: 'sidebar.done', requestId: asked[0].requestId }, '*');
+          await wait(20);
+          await snapshot({ openComments: [unsent('C001'), unsent('C002')], pendingBatches: [] });
+          check(!allBack('agent') && !allBack('send'), 'left with nothing to take back');
+        },
+      );
+
+      scenario(
+        'KF-D108 v7: Take all back is there with the part folded, and takes what the filter lists',
+        async () => {
+          const sent = { sendState: 'waiting', thread: [entry('1', 'sent')] };
+          await snapshot({
+            openComments: [item('C001', sent), item('C002', { ...sent, isTodo: true })],
+            pendingBatches: [],
+            todoCounts: { open: 1, done: 0, byType: {} },
+          });
+          const fold = () => body.querySelector('[data-turn="agent"] .ptx-sb-part-fold');
+          fold().click();
+          check(parts().at(-1) === 'With the agent (2)', parts().join(' / '));
+          check(shown(allBack('agent')), 'gone with the cards');
+          fold().click();
+          await send({ type: 'sidebar.filter', filter: 'todos' });
+          check(parts().at(-1) === 'With the agent (1) C002', parts().join(' / '));
+          clearPosted();
+          allBack('agent').click();
+          await wait(20);
+          const asked = posted('agent.takeBack');
+          check(asked.length === 1 && asked[0].commentIds.join() === 'C002', JSON.stringify(asked));
+          window.postMessage({ type: 'sidebar.done', requestId: asked[0].requestId }, '*');
+          await send({ type: 'sidebar.filter', filter: 'all' });
           await snapshot();
         },
       );

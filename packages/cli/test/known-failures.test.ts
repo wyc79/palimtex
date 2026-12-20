@@ -5095,7 +5095,7 @@ describe('KF-D106 what nobody answered can be taken back from the agent (CLI)', 
       ),
     ).commentId;
     const { requestId } = requestAgent(dir, person, { items: [{ commentId }] });
-    takeBackFromAgent(dir, person, { commentId });
+    takeBackFromAgent(dir, person, { commentIds: [commentId] });
     expect(data(cli(dir, 'requests', 'list', '--open'))).toEqual({ requests: [] });
     expect(data(cli(dir, 'requests', 'list'))).toMatchObject({
       requests: [{ requestId, takenBack: true, comments: [] }],

@@ -176,14 +176,16 @@ export function sidebarThread(
 
 /**
  * Where an agent left a comment (KF D71): its words came last and no suggestion waits, so it is
- * for the person to approve or say more; or it finished the request without a word here.
+ * for the person to approve or say more; or it finished the request without a word here. An
+ * accepted suggestion settles what was said before it: after it, an offer waits, and whatever
+ * answers the person's further words (KF D109).
  */
 export function agentSaidOn(
   comment: Comment,
   entries: readonly ThreadEntry[],
   state: Pick<ProjectedState, 'revisions'>,
 ): SidebarAgentSaid | undefined {
-  if (isClosedComment(comment) || comment.status === 'addressed') return undefined;
+  if (isClosedComment(comment)) return undefined;
   // A task it suggests for the author is the author's to do, not to approve.
   if (isTodoComment(comment) || suggestedTodoTypeOf(comment)) return undefined;
   const pending = entries.some(
@@ -192,11 +194,23 @@ export function agentSaidOn(
   );
   if (pending) return undefined;
   const newestFirst = [...entries].reverse();
+  const addressed = comment.status === 'addressed';
+  if (addressed) {
+    const accepted = newestFirst.findIndex(
+      (e) => e.kind === 'decided' && e.decision !== 'rejected',
+    );
+    newestFirst.length = Math.max(accepted, 0);
+  }
   const last = newestFirst.find(
     (entry) => entry.kind !== 'sent' && entry.kind !== 'answered' && entry.kind !== 'status',
   );
   if (last && last.actor.kind !== 'human') {
-    return last.kind === 'comment' || last.kind === 'reply'
+    // "Changed, the dashes are gone" needs no approval.
+    const closing =
+      addressed &&
+      !(last.kind === 'reply' && last.ifApproved) &&
+      !newestFirst.some((entry) => entry.kind === 'reply' && entry.actor.kind === 'human');
+    return !closing && (last.kind === 'comment' || last.kind === 'reply')
       ? {
           kind: 'waits',
           entryId: last.entryId,

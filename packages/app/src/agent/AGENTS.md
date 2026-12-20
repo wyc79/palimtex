@@ -10,7 +10,7 @@ Owns the agent behind the Agent tab. The tab itself is in [workbench](../workben
 
 ## What is where
 
-- `service.ts`: `AgentService` (`AgentCalls`): one per window: the conversations and which is in view, one over every round or a new one each time, or as chosen for one request (KF-D101), settled as it is sent (D107), deleting one, what is taken back (D106), sign-ins, the models in use, memory; tells the page whole states in order and the words being said in the one in view
+- `service.ts`: `AgentService` (`AgentCalls`): one per window: the conversations and which is in view, one over every round or a new one each time, or as chosen for one request (KF-D101), settled as it is sent (D107), deleting one, what is taken back (D106; an agent left with nothing to answer stops, D108), sign-ins, the models in use, memory; tells the page whole states in order and the words being said in the one in view
 - `chat.ts`: `Chat`: one conversation at work (KF-D67): its run, what waits in it (kept over a restart and until somebody signs in), its session with the engine, how it ended while out of view; several work side by side
 - `missing.ts`: `agentMissing`: why nothing can be sent now (nobody signed in, sign-ins the system will not open, no model, no start), in words for the dialog and the tab (KF-D106)
 - `conversations.ts`: `ConversationStore`, `Conversation`: each conversation as a JSONL file in the app's data folder, its title (a request's is its first comment's words, KF-D101), what waits

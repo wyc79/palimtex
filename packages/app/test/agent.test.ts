@@ -17,6 +17,7 @@ import {
   requestAgent,
   resolveComment,
   savePaperNote,
+  takeBackFromAgent,
   writePaperInstructions,
 } from '@palimtex/core';
 import {
@@ -1584,6 +1585,17 @@ describe('KF-D107 "I actually selected new chat, but it seems like it kind of ge
   });
 });
 
+/** A comment sent in a request of its own, and whether it is next to send again. */
+function sent(body: string) {
+  const { commentId } = createComment(paper, person, {
+    body,
+    anchor: { relPath: 'sections/introduction.tex', from: 0, to: 12 },
+  });
+  const { requestId } = requestAgent(paper, person, { items: [{ commentId }] });
+  return { commentId, requestId };
+}
+const unsent = () => readUnsentAgentItems(paper).map((item) => item.commentId);
+
 describe('KF-D106 "there\u2019s no agent and no model set… it gets stuck… prompt it explicitly"', () => {
   beforeEach(() => {
     service.dispose();
@@ -1592,16 +1604,6 @@ describe('KF-D106 "there\u2019s no agent and no model set… it gets stuck… pr
   });
   /** The system stops opening what was saved, as when it no longer trusts the app. */
   const lock = () => vi.spyOn(pi.credentials, 'read').mockResolvedValue(undefined);
-  /** A comment sent in a request of its own, and whether it is next to send again. */
-  function sent(body: string) {
-    const { commentId } = createComment(paper, person, {
-      body,
-      anchor: { relPath: 'sections/introduction.tex', from: 0, to: 12 },
-    });
-    const { requestId } = requestAgent(paper, person, { items: [{ commentId }] });
-    return { commentId, requestId };
-  }
-  const unsent = () => readUnsentAgentItems(paper).map((item) => item.commentId);
 
   it('original: with nobody signed in it says so, and nothing once somebody has', async () => {
     expect(await service.missing()).toMatchObject({
@@ -1690,6 +1692,63 @@ describe('KF-D106 "there\u2019s no agent and no model set… it gets stuck… pr
     expect((await service.state()).waiting).toMatchObject([
       { text: 'Sent 2 items from Review', request: { id: second.requestId, items: 2 } },
     ]);
+  });
+});
+
+describe('KF-D108 "take all back in case like everything is stuck"', () => {
+  /** Taken back in Review, as the button there does. */
+  const takeBack = (...commentIds: string[]) =>
+    service.takenBack(
+      takeBackFromAgent(paper, person, { commentIds }).map(({ requestId, left }) => ({
+        id: requestId,
+        items: left,
+      })),
+    );
+
+  it('v3: an agent that hangs on what was taken back stops, and the next send is answered', async () => {
+    const [first, second] = [sent('Which manuscripts?'), sent('Shorter.')];
+    const hangs = held('');
+    pi.say(hangs.reply, fauxAssistantMessage('Here I am.'));
+    service.sendRequest({ id: first.requestId, items: 1 });
+    service.sendRequest({ id: second.requestId, items: 1 });
+    service.send('And the title?');
+    await asked(1);
+    takeBack(first.commentId, second.commentId);
+    expect(words(await settled())).toEqual([
+      'person: Sent 1 item from Review',
+      'notice: Stopped.',
+      'person: And the title?',
+      'agent: Here I am.',
+    ]);
+    expect(unsent()).toEqual([first.commentId, second.commentId]);
+    expect((await service.state()).waiting).toEqual([]);
+  });
+
+  it('v4: with a comment left to answer, the agent goes on', async () => {
+    const [first, second] = [sent('Which manuscripts?'), sent('Shorter.')];
+    const { requestId } = requestAgent(paper, person, {
+      items: [{ commentId: first.commentId }, { commentId: second.commentId }],
+    });
+    const busy = held('Done.');
+    pi.say(busy.reply);
+    service.sendRequest({ id: requestId, items: 2 });
+    await asked(1);
+    takeBack(first.commentId);
+    busy.release();
+    expect(words(await settled())).toEqual(['person: Sent 2 items from Review', 'agent: Done.']);
+  });
+
+  it('v5: what it answered already is no reason to go on', async () => {
+    const [first, second] = [sent('Which manuscripts?'), sent('Shorter.')];
+    const { requestId } = requestAgent(paper, person, {
+      items: [{ commentId: first.commentId }, { commentId: second.commentId }],
+    });
+    pi.say(held('').reply);
+    service.sendRequest({ id: requestId, items: 2 });
+    await asked(1);
+    replyComment(paper, { kind: 'agent', name: 'helper' }, first.commentId, 'Those of 2024.');
+    takeBack(first.commentId, second.commentId);
+    expect(words(await settled()).at(-1)).toBe('notice: Stopped.');
   });
 });
 

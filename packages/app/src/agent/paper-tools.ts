@@ -323,7 +323,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
           comment_id: text('C…'),
           reply: text('Your answer, or your question with the choices you see'),
           if_approved: text(
-            'What you will do when they approve: the choice you recommend, in one exact sentence. Give it whenever you propose or ask something; leave it out when nothing is left to do.',
+            'What you will do when they approve: the choice you recommend, in one exact sentence. Give it whenever you propose or ask something; leave it out when nothing is left to do. Not for running a script: call run_command, which asks them itself, and go on with what it made.',
           ),
         },
         ['comment_id', 'reply'],

@@ -16,6 +16,7 @@ import {
   type PdfBuildRecord,
   type RenderPdfResult,
   acceptBatch,
+  acceptRevisions,
   agentRequestPrompt,
   anchorPdfSelectionToSource,
   answerAgentRequest,
@@ -3687,6 +3688,87 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     });
   });
 
+  describe('KF-D109 "multiple back and forth for this image. How can I make it regenerate?" (no Approve on the card)', () => {
+    /** A comment whose suggestion the person accepted: addressed, waiting to be resolved. */
+    function accepted(dir: string, quote = 'shortened the slowest station') {
+      const id = comment(dir, FINDINGS, quote, 'No dashes, please.');
+      requestAgent(dir, HUMAN, { items: [{ commentId: id }] });
+      const revisionId = suggest(dir, id, quote, 'cut the slowest station');
+      acceptRevisions(dir, HUMAN, [revisionId]);
+      expect(readCurrentState(dir).comments.get(id)!.status).toBe('addressed');
+      return id;
+    }
+    /** The person says more about it and sends that. */
+    function sayMore(dir: string, id: string) {
+      const { replyId } = replyComment(dir, HUMAN, id, 'This is not changed.').replies.at(-1)!;
+      return requestAgent(dir, HUMAN, { items: [{ commentId: id, replyId }] }).requestId;
+    }
+    const OFFER = 'I run figures/build.sh.';
+
+    it('original: what the agent offers after an accepted change can be approved', async () => {
+      const dir = project();
+      const id = accepted(dir);
+      replyComment(dir, agent, id, 'I changed the script.');
+      answerAgentRequest(dir, agent, 'SEND-001', 'Done.');
+      const second = sayMore(dir, id);
+      expect(card(dir, id).agentSaid).toBeUndefined();
+      replyComment(dir, agent, id, 'The picture was never made anew.', { ifApproved: OFFER });
+      answerAgentRequest(dir, agent, second, 'One offer.');
+      const said = card(dir, id).agentSaid;
+      expect(said).toMatchObject({ kind: 'waits', ifApproved: OFFER });
+      const sidebar = openSidebar(dir, HUMAN);
+      const entryId = said?.kind === 'waits' ? said.entryId : undefined;
+      await sidebar.send({ type: 'agent.answer', commentId: id, entryId });
+      expect(snap(dir).unsent.map((item) => item.body)).toEqual([`Approved: ${OFFER}`]);
+      expect(card(dir, id).agentSaid).toBeUndefined();
+    });
+
+    it('v1: an offer right after the accepted change waits too; a closing word does not', () => {
+      const dir = project();
+      const id = accepted(dir);
+      replyComment(dir, agent, id, 'Changed; the dashes are gone.');
+      expect(card(dir, id).agentSaid).toBeUndefined();
+      expect(calmNotice(card(dir, id))?.text).toBe('Changed. Resolve it if you agree');
+      replyComment(dir, agent, id, 'The picture still is the old one.', { ifApproved: OFFER });
+      expect(card(dir, id).agentSaid).toMatchObject({ kind: 'waits', ifApproved: OFFER });
+    });
+
+    it('v2: an offer from before the accepted change is not brought back', () => {
+      const dir = project();
+      const id = comment(dir, FINDINGS, 'shortened the slowest station', 'A better word?');
+      requestAgent(dir, HUMAN, { items: [{ commentId: id }] });
+      replyComment(dir, agent, id, 'I would take “cut”.', { ifApproved: 'I suggest “cut”.' });
+      const quote = 'shortened the slowest station';
+      const revisionId = suggest(dir, id, quote, 'cut the slowest station');
+      acceptRevisions(dir, HUMAN, [revisionId]);
+      answerAgentRequest(dir, agent, 'SEND-001', 'Done.');
+      expect(card(dir, id).agentSaid).toBeUndefined();
+    });
+
+    it('v3: an answer without an offer, or none at all, waits for the person as on any comment', () => {
+      const dir = project();
+      const [first, second] = [accepted(dir), accepted(dir, 'Error rates by shift')];
+      const sends = [sayMore(dir, first), sayMore(dir, second)];
+      replyComment(dir, agent, first, 'I recommend running the build script.');
+      for (const requestId of sends) answerAgentRequest(dir, agent, requestId, 'Done.');
+      expect(card(dir, first).agentSaid).toMatchObject({ kind: 'waits' });
+      expect(card(dir, second).agentSaid).toEqual({ kind: 'nothing' });
+    });
+
+    it('v4: the card does not say “Changed” while the person has said otherwise', () => {
+      const dir = project();
+      const id = accepted(dir);
+      expect(calmNotice(card(dir, id))?.text).toBe('Changed. Resolve it if you agree');
+      replyComment(dir, HUMAN, id, 'This is not changed.');
+      expect(calmNotice(card(dir, id))).toBeUndefined(); // next to send
+      const replyId = readCurrentState(dir).comments.get(id)!.replies.at(-1)!.replyId;
+      requestAgent(dir, HUMAN, { items: [{ commentId: id, replyId }] });
+      expect(calmNotice(card(dir, id))).toBeUndefined(); // with the agent
+      replyComment(dir, agent, id, 'It needs a run.', { ifApproved: OFFER });
+      expect(calmNotice(card(dir, id))).toBeUndefined(); // an offer to approve
+    });
+  });
+
   describe('KF-D87 "let’s make approve by default bundle up to the next send to chat … which is not very efficient"', () => {
     const offerOn = (dir: string, id: string, offer: string) => {
       replyComment(dir, agent, id, 'I would do this.', { ifApproved: offer });
@@ -5489,7 +5571,11 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
     const { dir, commentId, sidebar } = sendable();
     await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
     expect(unsent(dir)).toEqual([]);
-    await sidebar.send({ type: 'agent.takeBack', commentId, requestId: 'ui-2' });
+    await sidebar.send({
+      type: 'agent.takeBack',
+      commentIds: [commentId],
+      requestId: 'ui-2',
+    });
     expect(unsent(dir)).toEqual([commentId]);
     expect(told.at(-1)).toEqual([
       'takenBack',
@@ -5504,8 +5590,34 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
     await sidebar.send({ type: 'agent.send', items: [{ commentId }] });
     replyComment(dir, agent, commentId, 'Done.');
     const before = readEvents(dir).events.length;
-    await sidebar.send({ type: 'agent.takeBack', commentId });
+    await sidebar.send({ type: 'agent.takeBack', commentIds: [commentId] });
     expect(readEvents(dir).events).toHaveLength(before);
     expect(lastPosted(sidebar.posted, 'sidebar.error')?.message).toContain('has answered this');
+  });
+
+  it('KF-D108 v2: all are taken back in one press, and the app hears of every request', async () => {
+    const told = appAgent(true);
+    const { dir, commentId, sidebar } = sendable();
+    const [second, third] = ['second layout', 'Supplementary'].map((quote) =>
+      comment(dir, FINDINGS, quote),
+    );
+    await sidebar.send({ type: 'agent.send', items: [{ commentId }, { commentId: second! }] });
+    await sidebar.send({ type: 'agent.send', items: [{ commentId: third! }] });
+    const commentIds = [commentId, second!, third!];
+    await sidebar.send({ type: 'agent.takeBack', commentIds, requestId: 'ui-3' });
+    expect(unsent(dir)).toEqual(commentIds);
+    expect(told.filter(([name]) => name === 'takenBack')).toEqual([
+      [
+        'takenBack',
+        {
+          projectRoot: dir,
+          requests: [
+            { id: 'SEND-001', items: 0 },
+            { id: 'SEND-002', items: 0 },
+          ],
+        },
+      ],
+    ]);
+    expect(lastPosted(sidebar.posted, 'sidebar.done')).toMatchObject({ requestId: 'ui-3' });
   });
 });

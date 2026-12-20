@@ -798,7 +798,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           run: (button) =>
             requestOnce(
               takeBackKey,
-              (requestId) => ({ type: 'agent.takeBack', commentId: c.commentId, requestId }),
+              (requestId) => ({ type: 'agent.takeBack', commentIds: [c.commentId], requestId }),
               button,
             ),
         });
@@ -1658,7 +1658,25 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       else fold();
     });
     title.append(triangle, name);
+    if (part.turn === 'agent') title.append(takeAllBack(part));
     return title;
+  }
+
+  /** For when nobody is at work on them (KF D108): all the part lists, in one press. */
+  function takeAllBack(part: CalmPart): HTMLElement {
+    const key = 'takeBack:all';
+    const commentIds = part.items.flatMap((item) =>
+      'comment' in item ? [item.comment.commentId] : [],
+    );
+    const button = document.createElement('button');
+    button.className = 'ptx-sb-part-action';
+    button.textContent = 'Take all back';
+    button.title = 'They go with your next send again, instead of waiting for the agent';
+    button.disabled = waiting.has(key);
+    button.addEventListener('click', () =>
+      requestOnce(key, (requestId) => ({ type: 'agent.takeBack', commentIds, requestId }), button),
+    );
+    return button;
   }
 
   /** Mark a card active in place (no re-render, so a click on it still lands). */

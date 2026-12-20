@@ -738,7 +738,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
         }
         case 'agent.takeBack': {
-          const taken = takeBackFromAgent(root, actor, { commentId: msg.commentId });
+          const taken = takeBackFromAgent(root, actor, { commentIds: msg.commentIds });
           await tellTakenBack(root, taken);
           this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);

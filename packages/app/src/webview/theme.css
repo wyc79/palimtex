@@ -1391,6 +1391,23 @@ body .ptx-sb-calm .ptx-sb-part-title .ptx-sb-part-name {
   flex: 1;
 }
 
+/* Over everything the part lists: as the buttons on its cards, its words in line with their ends. */
+body .ptx-sb-calm .ptx-sb-part-title .ptx-sb-part-action {
+  flex: none;
+  height: 24px;
+  margin-right: -8px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+body .ptx-sb-calm .ptx-sb-part-title .ptx-sb-part-action:hover {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
+}
+
 body .ptx-sb-calm .ptx-sb-part-fold:hover::before {
   background: var(--text);
 }

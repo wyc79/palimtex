@@ -328,7 +328,7 @@ describe('KF-D106 what nobody answered can be taken back from the agent', () => 
     const { requestId } = requestAgent(dir, person, {
       items: [{ commentId: c1 }, { commentId: c2 }],
     });
-    expect(takeBackFromAgent(dir, person, { commentId: c1 })).toEqual([
+    expect(takeBackFromAgent(dir, person, { commentIds: [c1] })).toEqual([
       { requestId, commentIds: [c1], left: 1 },
     ]);
     expect(unsent(dir)).toEqual([c1]);
@@ -341,7 +341,7 @@ describe('KF-D106 what nobody answered can be taken back from the agent', () => 
     const c1 = comment(dir, 'manuscripts', 'Say which manuscripts.');
     requestAgent(dir, person, { items: [{ commentId: c1 }] });
     requestAgent(dir, person, { items: [{ commentId: c1 }] });
-    expect(takeBackFromAgent(dir, person, { commentId: c1 })).toHaveLength(2);
+    expect(takeBackFromAgent(dir, person, { commentIds: [c1] })).toHaveLength(2);
     expect(unsent(dir)).toEqual([c1]);
   });
 
@@ -364,7 +364,7 @@ describe('KF-D106 what nobody answered can be taken back from the agent', () => 
     const events = () => readEvents(dir).events.length;
     const before = events();
     expect(code(() => takeBackFromAgent(dir, agent, { requestId }))).toBe('AGENT_CANNOT_TAKE_BACK');
-    expect(code(() => takeBackFromAgent(dir, person, { commentId: c1 }))).toBe('NOT_WITH_AGENT');
+    expect(code(() => takeBackFromAgent(dir, person, { commentIds: [c1] }))).toBe('NOT_WITH_AGENT');
     expect(code(() => takeBackFromAgent(dir, person, { requestId: 'SEND-099' }))).toBe(
       'REQUEST_NOT_FOUND',
     );
@@ -384,6 +384,38 @@ describe('KF-D106 what nobody answered can be taken back from the agent', () => 
     const { requestId } = requestAgent(dir, person, { items: [{ commentId: c1 }] });
     takeBackFromAgent(dir, person, { requestId });
     expect(() => answerAgentRequest(dir, agent, requestId)).toThrow(/taken back/);
+  });
+
+  it('KF-D108 original: all that are named come back at once, whatever sent them, and no other', () => {
+    const dir = project();
+    const c1 = comment(dir, 'manuscripts', 'Say which manuscripts.');
+    const c2 = comment(dir, 'review', 'Shorter.');
+    const c3 = comment(dir, 'review', 'Who reviews?');
+    const other = requestAgent(dir, person, { items: [{ commentId: c3 }] }).requestId;
+    const first = requestAgent(dir, person, { items: [{ commentId: c1 }] }).requestId;
+    const second = requestAgent(dir, person, { items: [{ commentId: c2 }] }).requestId;
+    const before = readEvents(dir).events.length;
+    expect(takeBackFromAgent(dir, person, { commentIds: [c1, c2] })).toEqual([
+      { requestId: first, commentIds: [c1], left: 0 },
+      { requestId: second, commentIds: [c2], left: 0 },
+    ]);
+    expect(readEvents(dir).events).toHaveLength(before + 2);
+    expect(unsent(dir)).toEqual([c1, c2]);
+    expect(openRequests(dir)).toEqual([other]);
+  });
+
+  it('KF-D108 v1: one answered while the person pressed stays answered, the others come back', () => {
+    const dir = project();
+    const c1 = comment(dir, 'manuscripts', 'Say which manuscripts.');
+    const c2 = comment(dir, 'review', 'Shorter.');
+    const { requestId } = requestAgent(dir, person, {
+      items: [{ commentId: c1 }, { commentId: c2 }],
+    });
+    replyComment(dir, agent, c1, 'The ones of section 2.');
+    expect(takeBackFromAgent(dir, person, { commentIds: [c1, c2] })).toEqual([
+      { requestId, commentIds: [c2], left: 1 },
+    ]);
+    expect(unsent(dir)).toEqual([c2]);
   });
 });
 
