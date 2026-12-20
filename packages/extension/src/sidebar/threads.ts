@@ -111,6 +111,14 @@ export function sidebarThread(
     string,
     { entry: SidebarThreadEntry; comment: boolean; replies: number }
   >();
+  const entryOfReply = new Map(
+    entries.flatMap((entry) =>
+      entry.kind === 'reply' ? [[entry.replyId, entry.entryId] as const] : [],
+    ),
+  );
+  /** What a request took: the comment, or a reply by its entry. */
+  const sent = ({ replyId }: { replyId?: string }) =>
+    (replyId ? entryOfReply.get(replyId) : undefined) ?? comment.commentId;
   for (const entry of entries) {
     if (entry.kind === 'comment') continue;
     if (entry.kind === 'sent') {
@@ -119,6 +127,7 @@ export function sidebarThread(
         if (entry.replyId) already.replies += 1;
         else already.comment = true;
         already.entry.summary = sentSummary(entry.requestId, already.comment, already.replies);
+        already.entry.sends!.push(sent(entry));
         continue;
       }
     }
@@ -148,6 +157,7 @@ export function sidebarThread(
     if (entry.kind === 'sent') {
       const record = { entry: item, comment: !entry.replyId, replies: entry.replyId ? 1 : 0 };
       item.summary = sentSummary(entry.requestId, record.comment, record.replies);
+      item.sends = [sent(entry)];
       sentAt.set(entry.requestId, record);
     }
     shown.push(item);

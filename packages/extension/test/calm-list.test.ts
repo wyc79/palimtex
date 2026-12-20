@@ -6,6 +6,7 @@ import {
   calmParts,
   calmThread,
   placeWords,
+  quoteWords,
   whatHappened,
 } from '../src/sidebar/calm-list.js';
 import type {
@@ -199,7 +200,7 @@ describe('the calm review list (KF D58)', () => {
       entry('answered', '5'),
     ];
     const ids = (answers: SidebarRevisionItem[], open: boolean) => {
-      const { entries, more } = calmThread(thread, answers, open);
+      const { entries, more } = calmThread(comment('C001', { thread }), answers, open);
       return [entries.map((e) => e.entryId).join(' '), more];
     };
     // Its suggestion is drawn on the card, so the thread does not repeat it.
@@ -207,7 +208,8 @@ describe('the calm review list (KF D58)', () => {
     expect(ids([revision('REV-001')], true)).toEqual(['1 2 3 5', 0]);
     // One drawn elsewhere can still be decided from here.
     expect(ids([], false)).toEqual(['4', 2]);
-    expect(calmThread([entry('sent', '1')], [], false)).toEqual({ entries: [], more: 0 });
+    const sent = comment('C001', { thread: [entry('sent', '1')] });
+    expect(calmThread(sent, [], false)).toEqual({ entries: [], more: 0 });
   });
 });
 
@@ -354,5 +356,75 @@ describe('KF-D91 "What is a dial, not a keypad, under the waiting for you sectio
   it('v3: a request the agent left without an answer is told without its number', () => {
     const left = comment('C001', { agentSaid: { kind: 'nothing' }, lastRequestId: 'SEND-004' });
     expect(calmNotice(left)?.text).toBe('The agent finished without an answer here');
+  });
+});
+
+describe('KF-D92 "it can be condensed to 2 lines, including the title… there’s no need for another line that says you sent it to the agent"', () => {
+  const at = (minute: number) => `2026-12-01T00:0${minute}:00Z`;
+  const sent = (id: string, minute: number, sends: string[], over = {}) =>
+    entry('sent', id, {
+      at: at(minute),
+      sends,
+      summary: 'sent it to the agent in SEND-001',
+      ...over,
+    });
+  const agent = { who: 'claude', name: 'claude', byAgent: true };
+  const opened = (thread: SidebarThreadEntry[], over: Partial<SidebarCommentItem> = {}) => {
+    const { entries, sentAt } = calmThread(comment('C001', { thread, ...over }), [], true);
+    return {
+      comment: sentAt,
+      thread: entries.map(
+        (e) => `${e.entryId}${e.sentAt ? ` sent ${e.sentAt.slice(14, 16)}` : ''}`,
+      ),
+    };
+  };
+
+  it('original: what was sent says so itself, with when; no line of its own for it', () => {
+    expect(
+      opened([
+        sent('s1', 1, ['C001']),
+        entry('reply', 'r1', agent),
+        entry('reply', 'r2'),
+        sent('s2', 4, ['r2']),
+        entry('reply', 'r3'),
+      ]),
+    ).toEqual({ comment: at(1), thread: ['r1', 'r2 sent 04', 'r3'] });
+    // One send can take both.
+    expect(opened([entry('reply', 'r1'), sent('s1', 2, ['C001', 'r1'])])).toEqual({
+      comment: at(2),
+      thread: ['r1 sent 02'],
+    });
+  });
+
+  it('v4: the comment sent again with something written since takes that along', () => {
+    expect(
+      opened([sent('s1', 1, ['C001']), entry('reply', 'r1'), sent('s2', 3, ['C001'])]),
+    ).toEqual({ comment: at(1), thread: ['r1 sent 03'] });
+    // One left out when sending is not said to be sent.
+    expect(
+      opened([entry('reply', 'r1'), entry('reply', 'r2'), sent('s1', 3, ['C001', 'r2'])]),
+    ).toEqual({ comment: at(3), thread: ['r1', 'r2 sent 03'] });
+  });
+
+  it('v1: sent again, or by somebody else, is still a line: its words do not say it', () => {
+    const again = calmThread(
+      comment('C001', { thread: [sent('s1', 1, ['C001']), sent('s2', 3, ['C001'])] }),
+      [],
+      true,
+    );
+    expect(again.sentAt).toBe(at(1));
+    expect(again.entries.map(whatHappened)).toEqual(['sent it to the agent again']);
+    const byBob = opened([sent('s1', 1, ['C001'], { who: 'bob', name: 'bob' })]);
+    expect(byBob).toEqual({ comment: undefined, thread: ['s1'] });
+  });
+
+  it('v2: what a comment is on, over its messages: its passage, its picture or its page', () => {
+    const on = (over: Partial<SidebarCommentItem>) => quoteWords(comment('C001', over));
+    expect(on({ quote: 'one temperature' })).toBe('“one temperature”');
+    expect(on({ quote: 'one\n  temperature ' })).toBe('“one temperature”');
+    expect(on({ nearbyText: 'Assembly time' })).toBe('“Assembly time”');
+    expect(on({ quote: 'the code', pictures: ['a.png'] })).toBe('Picture: a.png');
+    expect(on({ page: 4 })).toBe('Page 4');
+    expect(on({})).toBeUndefined();
   });
 });

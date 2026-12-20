@@ -212,39 +212,84 @@ export function placeWords(c: SidebarCommentItem, severalDocuments: boolean): st
   return parts.join(', ');
 }
 
+/** What a comment on a picture is on (KF D70). */
+export function picturesLine(files: readonly string[] | undefined): string | undefined {
+  return files && `${files.length === 1 ? 'Picture' : 'Pictures'}: ${files.join(', ')}`;
+}
+
+/** What a comment is on, over all that is said about it (KF D92): its passage, picture or page. */
+export function quoteWords(c: SidebarCommentItem): string | undefined {
+  const quote = (c.quote ?? c.nearbyText)?.replace(/\s+/g, ' ').trim();
+  return picturesLine(c.pictures) ?? (quote ? `“${quote}”` : c.page ? `Page ${c.page}` : undefined);
+}
+
 /** What an entry that is no message says happened. */
 export function whatHappened(entry: SidebarThreadEntry): string {
   if (entry.kind === 'proposed') return 'suggested a change';
   if (entry.kind === 'answered') return 'finished without an answer here';
   return entry.summary
-    .replace(/ in SEND-\d+$/, '')
+    .replace(/ in SEND-\d+/, '')
     .replace(/^closed as already in the text REV-\d+$/, 'closed the change: already in the text')
     .replace(/ REV-\d+$/, ' the change');
 }
 
+/** A thread's entry, with when it was sent to the agent, if it was: its own line says so. */
+export type CalmEntry = SidebarThreadEntry & { sentAt?: string };
+
 /**
- * The part of a comment's thread its card shows. Opened: all of it, but that the agent finished a
- * request only where it said nothing (KF D89). At rest: the newest reply, and how many more there
- * are. A suggestion drawn on the card itself is in neither.
+ * A comment's thread with each send on what it took (KF D92), and when the comment itself was
+ * sent. A send stays an entry of its own only when nothing else says it: somebody else's, or what
+ * had been sent before.
+ */
+function withSends(c: SidebarCommentItem): { thread: CalmEntry[]; sentAt?: string } {
+  const writers = new Map([[c.commentId, c.author]]);
+  const sentAt = new Map<string, string>();
+  const thread = (c.thread ?? []).flatMap((entry): CalmEntry[] => {
+    if (entry.kind === 'reply') writers.set(entry.entryId, entry.name);
+    if (entry.kind !== 'sent' || !entry.sends) return [entry];
+    const own = [...writers].flatMap(([id, name]) => (name === entry.name ? [id] : []));
+    const fresh = own.filter((id) => !sentAt.has(id));
+    // What it named; sending the comment again takes what was written since, too.
+    const named = fresh.filter((id) => entry.sends!.includes(id));
+    const taken = named.length > 0 ? named : fresh;
+    for (const id of taken) sentAt.set(id, entry.at);
+    if (taken.length > 0) return [];
+    return [own.length > 0 ? { ...entry, summary: `${whatHappened(entry)} again` } : entry];
+  });
+  const sent = sentAt.get(c.commentId);
+  return {
+    thread: thread.map((entry) => {
+      const at = sentAt.get(entry.entryId);
+      return at ? { ...entry, sentAt: at } : entry;
+    }),
+    ...(sent ? { sentAt: sent } : {}),
+  };
+}
+
+/**
+ * The part of a comment's thread its card shows, and when the comment was sent. Opened: all of
+ * it, but that the agent finished a request only where it said nothing (KF D89). At rest: the
+ * newest reply, and how many more there are. A suggestion drawn on the card itself is in neither.
  */
 export function calmThread(
-  thread: readonly SidebarThreadEntry[],
+  c: SidebarCommentItem,
   answers: readonly SidebarRevisionItem[],
   open: boolean,
-): { entries: SidebarThreadEntry[]; more: number } {
+): { entries: CalmEntry[]; more: number; sentAt?: string } {
+  const all = c.thread ?? [];
   const drawn = new Set(answers.map((revision) => revision.revisionId));
+  const { thread, sentAt } = withSends(c);
   const entries = thread.filter(
     (entry) => !(entry.kind === 'proposed' && entry.revisionId && drawn.has(entry.revisionId)),
   );
   if (open) {
-    const said = (entry: SidebarThreadEntry, index: number) => {
-      const sent = thread.findIndex((e) => e.kind === 'sent' && e.requestId === entry.requestId);
-      return thread.slice(sent + 1, index).some((e) => e.byAgent && MESSAGES.has(e.kind));
+    const said = (entry: SidebarThreadEntry) => {
+      const sent = all.findIndex((e) => e.kind === 'sent' && e.requestId === entry.requestId);
+      const finished = all.findIndex((e) => e.entryId === entry.entryId);
+      return all.slice(sent + 1, finished).some((e) => e.byAgent && MESSAGES.has(e.kind));
     };
-    const shown = entries.filter(
-      (entry) => entry.kind !== 'answered' || !said(entry, thread.indexOf(entry)),
-    );
-    return { entries: shown, more: 0 };
+    const shown = entries.filter((entry) => entry.kind !== 'answered' || !said(entry));
+    return { entries: shown, more: 0, ...(sentAt ? { sentAt } : {}) };
   }
   const replies = entries.filter((entry) => entry.kind === 'reply' || entry.canDecide);
   return { entries: replies.slice(-1), more: Math.max(0, replies.length - 1) };

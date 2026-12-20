@@ -106,6 +106,8 @@ describe("a comment's thread on its sidebar card", () => {
       ['reply', 'review-agent', 'replied', 'It fell by a third.'],
     ]);
     expect(thread.map((entry) => entry.byAgent)).toEqual([false, false, true]);
+    // What the request took: the comment itself and the reply (KF D92).
+    expect(thread[1]!.sends).toEqual([id, thread[0]!.entryId]);
     // The agent answered after it was sent: nothing is unsent, and it waits for `requests done`.
     expect(cardOf(snap(dir), id)).toMatchObject({
       unsentCount: 0,

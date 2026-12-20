@@ -1349,10 +1349,13 @@ body .ptx-sb-calm :is(.ptx-sb-card-head, .ptx-sb-thread-line) {
 }
 
 body .ptx-sb-calm :is(.ptx-sb-card-head, .ptx-sb-thread-line) strong {
-  flex: none;
-  max-width: 100%;
-  color: var(--text-2);
-  font-weight: 500;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 body .ptx-sb-calm .ptx-sb-from {
@@ -1368,8 +1371,7 @@ body .ptx-sb-calm .ptx-sb-from svg {
   display: block;
 }
 
-body .ptx-sb-calm .ptx-sb-from[data-from='agent'],
-body .ptx-sb-calm .ptx-sb-from[data-from='agent'] + strong {
+body .ptx-sb-calm .ptx-sb-from[data-from='agent'] {
   color: var(--text);
 }
 
@@ -1389,19 +1391,41 @@ body .ptx-sb-notice.warn {
   color: var(--warning);
 }
 
-/* The words it is on: one line, as the paper has them. */
-body .ptx-sb-calm .ptx-sb-quote {
-  padding: 0;
-  border: none;
-  color: var(--text-3);
-  font-style: normal;
+/* The passage it is on, as the paper has it, heads the card over the arrows' column (KF D92). */
+body .ptx-sb-calm .ptx-sb-on {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-left: -20px;
   line-height: 20px;
 }
 
-body .ptx-sb-calm .ptx-sb-card:not(.active) > .ptx-sb-quote {
+body .ptx-sb-calm .ptx-sb-on > .ptx-sb-id {
+  flex: none;
+}
+
+body .ptx-sb-calm .ptx-sb-quote {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
+  padding: 0;
+  border: none;
+  color: var(--text-2);
+  font-style: normal;
+  line-height: 20px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+body .ptx-sb-calm .ptx-sb-card.active > .ptx-sb-on > .ptx-sb-quote {
+  display: -webkit-box;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+body .ptx-sb-calm .ptx-sb-card.active > .ptx-sb-card-head + .ptx-sb-words {
+  margin-top: -4px;
 }
 
 body .ptx-sb-words,
@@ -1523,6 +1547,10 @@ body .ptx-sb-calm .ptx-sb-thread-time {
   font-variant-numeric: tabular-nums;
 }
 
+body .ptx-sb-calm .ptx-sb-thread-time + .ptx-sb-id {
+  margin-left: 4px;
+}
+
 body .ptx-sb-calm .ptx-sb-thread-badge,
 body .ptx-sb-calm .ptx-sb-thread-entry[data-kind='reply'] :is(.ptx-sb-thread-summary, .ptx-sb-pill),
 body .ptx-sb-calm .ptx-sb-card:not(.active) > .ptx-sb-thread .ptx-sb-thread-time {
@@ -1610,6 +1638,15 @@ body
   right: 8px;
   opacity: 0;
   pointer-events: none;
+}
+
+/* Beside the title, under the passage and what is wrong with it. */
+body .ptx-sb-calm .ptx-sb-card:not(.active):has(> .ptx-sb-on) > .ptx-sb-actions {
+  top: 30px;
+}
+
+body .ptx-sb-calm .ptx-sb-card:not(.active):has(> .ptx-sb-on + .ptx-sb-notice) > .ptx-sb-actions {
+  top: 50px;
 }
 
 body

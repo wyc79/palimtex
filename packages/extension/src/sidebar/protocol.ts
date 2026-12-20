@@ -45,6 +45,8 @@ export interface SidebarThreadEntry {
   /** Resolve here: the accepted suggestion's entry while its comment is still addressed (D35). */
   canResolve?: boolean;
   requestId?: string;
+  /** What a request took (`sent` entries): the comment by its ID, replies by their entry's. */
+  sends?: string[];
 }
 
 /** Whether a comment has gone to an agent: something unsent, sent and waiting, or answered. */

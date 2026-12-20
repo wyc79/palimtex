@@ -1,11 +1,11 @@
 import { drawChange } from '@palimtex/webview-doc';
-import { calmNotice } from './calm-list.js';
+import { calmNotice, quoteWords } from './calm-list.js';
 import type { SidebarCommentItem, SidebarRevisionItem } from './protocol.js';
-import { fromArrow, nameFor } from './thread-view.js';
+import { fromArrow, messageTitle, nameFor, timeOf } from './thread-view.js';
 
 /**
- * Draws the calm list (the desktop app, KF D58): a card at rest is who, the words it is on and
- * what it says; opened, it also has its place, its whole thread and everything that can be done.
+ * Draws the calm list (the desktop app, KF D58): a card at rest is the words it is on, who
+ * wrote and what they say; opened, it also has its place, its whole thread and everything that can be done.
  * `webview.ts` decides what is open and what the buttons do.
  */
 
@@ -143,11 +143,6 @@ function splitButton(action: CardAction, others: NonNullable<CardAction['others'
   return split;
 }
 
-/** What a comment on a picture is on (KF D70). */
-export function picturesLine(files: readonly string[] | undefined): string | undefined {
-  return files && `${files.length === 1 ? 'Picture' : 'Pictures'}: ${files.join(', ')}`;
-}
-
 /** On a card itself; the rest is in its menu. */
 const ON_CARD = ['reply', 'add-comment', 'resolve', 'reopen', 'accept', 'reject', 'close'];
 /** On a card the agent left to the person (KF D71). */
@@ -189,23 +184,28 @@ function actionRow(
   return row;
 }
 
-/** A card's first line: who (and what kind of thing it is), then its ID. */
+/** The number to name a card to the agent by. */
+function idTag(id: string): HTMLElement {
+  const tag = el('span', 'ptx-sb-id', id);
+  tag.title = `Say ${id} to the agent to mean this one`;
+  return tag;
+}
+
+/** A message's title: who (and what kind of thing it is), then when, and the card's number. */
 function headLine(
   who: string,
   kind: string,
-  id: string,
-  before: ReadonlyArray<HTMLElement | undefined> = [],
+  before: ReadonlyArray<HTMLElement | undefined>,
+  after: ReadonlyArray<HTMLElement | undefined>,
 ): HTMLElement {
+  const there = (parts: ReadonlyArray<HTMLElement | undefined>) =>
+    parts.filter((element) => element !== undefined);
   const head = el('div', 'ptx-sb-card-head');
-  head.append(...before.filter((element) => element !== undefined), el('strong', '', who));
+  head.append(...there(before), el('strong', '', who));
   if (kind) head.append(el('span', 'ptx-sb-kind', kind));
-  const name = el('span', 'ptx-sb-id', id);
-  name.title = `Say ${id} to the agent to mean this one`;
-  head.append(name);
+  head.append(...there(after));
   return head;
 }
-
-const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 export interface CalmCommentParts {
   open: boolean;
@@ -228,9 +228,10 @@ export interface CalmCommentParts {
   /** Cards of the pending suggestions that answer it. */
   answers: readonly HTMLElement[];
   answering: readonly SidebarRevisionItem[];
-  /** Where it is, and whether it has gone to an agent: said when it is opened. */
+  /** Where it is: said when it is opened. */
   place: string;
-  sent?: string;
+  /** When it was sent, if it was. */
+  sentAt?: string;
 }
 
 /** Fills a comment's card. */
@@ -242,18 +243,35 @@ export function drawCalmComment(
   const { open } = parts;
   const kind = c.isHighlight ? 'Highlight' : c.isTodo ? (c.todoLabel ?? 'To-do') : '';
   const byAgent = c.byAgent === true;
-  const who = nameFor(c.author, byAgent, parts.me);
-  card.append(headLine(who, kind, c.commentId, [fromArrow(byAgent), parts.check]));
-  const notice = calmNotice(c, parts.answering);
-  if (notice) {
-    card.append(el('div', `ptx-sb-notice${notice.warn ? ' warn' : ''}`, notice.text));
+  // What it is on, over everything said about it, with the number of it all (KF D92).
+  const quote = quoteWords(c);
+  if (quote) {
+    const on = el('div', 'ptx-sb-on');
+    const passage = el('span', 'ptx-sb-quote', quote);
+    if (c.quote) passage.title = c.quote;
+    on.append(passage, idTag(c.commentId));
+    card.append(on);
   }
-  const page = c.page ? `Page ${c.page}` : undefined;
-  const quote = picturesLine(c.pictures) ?? c.quote ?? c.nearbyText ?? page;
-  if (quote) card.append(el('div', 'ptx-sb-quote', oneLine(quote)));
+  // What is wrong is wrong with that; anything else unusual is said after the words.
+  const notice = calmNotice(c, parts.answering);
+  const noticed = notice && el('div', `ptx-sb-notice${notice.warn ? ' warn' : ''}`, notice.text);
+  if (noticed && notice.warn) card.append(noticed);
   if (open && parts.candidates) card.append(parts.candidates);
+  const who = messageTitle(nameFor(c.author, byAgent, parts.me), open ? parts.sentAt : undefined);
+  card.append(
+    headLine(
+      who,
+      kind,
+      [fromArrow(byAgent), parts.check],
+      [
+        open ? timeOf(parts.sentAt ?? c.createdAt, true) : undefined,
+        quote ? undefined : idTag(c.commentId),
+      ],
+    ),
+  );
   if (parts.edit) card.append(parts.edit);
   else if (c.body) card.append(el('div', 'ptx-sb-words', c.body));
+  if (noticed && !notice.warn) card.append(noticed);
   if (parts.todo) card.append(parts.todo);
   if (parts.more > 0) {
     const replies = `${parts.more} earlier ${parts.more === 1 ? 'reply' : 'replies'}`;
@@ -265,7 +283,7 @@ export function drawCalmComment(
   if (offer) card.append(el('div', 'ptx-sb-offer', `If you approve: ${offer}`));
   card.append(...parts.answers);
   if (open) {
-    for (const line of [parts.place, c.externalSource, parts.sent]) {
+    for (const line of [parts.place, c.externalSource]) {
       if (line) card.append(el('div', 'ptx-sb-where', line));
     }
   }
@@ -325,12 +343,16 @@ export function drawCalmRevision(
   };
   const decided = rev.decided ?? (rev.decisionReason ? rev.status : undefined);
   const suggester = nameFor(parts.who, parts.byAgent, parts.me);
+  const number = idTag(rev.revisionId);
   card.append(
     decided
-      ? headLine(decided.charAt(0).toUpperCase() + decided.slice(1), '', rev.revisionId)
-      : headLine(suggester, suggester === 'You' ? 'suggest' : 'suggests', rev.revisionId, [
-          fromArrow(parts.byAgent),
-        ]),
+      ? headLine(decided.charAt(0).toUpperCase() + decided.slice(1), '', [], [number])
+      : headLine(
+          suggester,
+          suggester === 'You' ? 'suggest' : 'suggests',
+          [fromArrow(parts.byAgent)],
+          [number],
+        ),
   );
   if (rev.conflictReasons?.length) {
     line('ptx-sb-notice warn', `Conflict: ${rev.conflictReasons.join('; ')}`);

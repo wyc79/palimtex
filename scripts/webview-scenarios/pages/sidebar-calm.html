@@ -337,8 +337,8 @@
           check(lines() === 4, `${lines()} lines at rest`);
           await open(cardOf('C001'));
           // Scrolled down, so the card above can close without this one moving up.
-          body.scrollTop = 200;
-          check(body.scrollTop === 200, `the list is too short: ${body.scrollHeight}`);
+          body.scrollTop = 150;
+          check(body.scrollTop === 150, `the list is too short: ${body.scrollHeight}`);
           const before = cardOf('C002').getBoundingClientRect().top;
           await open(cardOf('C002'));
           check(lines() > 6, `${lines()} lines opened`);
@@ -1096,6 +1096,125 @@
         await snapshot({ openComments: [theirs] });
         check(from(cardOf('C050')) === 'agent', 'the agent’s own comment points the other way');
       });
+
+      // Owner, 2026-12-19, on an opened comment of four lines: "put the quote on the top of this
+      // chunk… everything underneath is related to this quote… then every message will be just 2
+      // lines", the first its title, bold, with the time.
+      const linesOf = (el) =>
+        Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
+      scenario(
+        'KF-D92 original: the passage is on top, once; every message under it is a title and its words',
+        async () => {
+          await atRest();
+          const quoted = { quote: 'one kind and one size', body: 'Which size? Name one.' };
+          const thread = [
+            entry('s1', 'sent', { sends: ['C037'], summary: 'sent it to the agent in SEND-004' }),
+            entry('r1', 'reply', { who: 'claude', name: 'claude', byAgent: true, text: 'Which?' }),
+            entry('r2', 'reply', { text: 'The larger one.' }),
+            entry('s2', 'sent', {
+              sends: ['r2'],
+              summary: 'sent a reply to the agent in SEND-005',
+            }),
+          ];
+          await snapshot({ openComments: [offered({ ...quoted, thread }), unsent('C002')] });
+          const card = () => cardOf('C037');
+          const on = () => own(card(), '.ptx-sb-on')[0];
+          const box = (el) => el.getBoundingClientRect();
+          for (const opened of [false, true]) {
+            if (opened) await open(card());
+            const how = opened ? 'opened' : 'at rest';
+            check(card().firstElementChild === on(), `${how}: the passage is not on top`);
+            const top = on().innerText.replace(/\s+/g, ' ').trim();
+            check(top === '“one kind and one size” C037', `${how}: ${top}`);
+            check(linesOf(on()) === 1, `${how}: the passage takes more than a line`);
+            check(card().innerText.split('one kind and one size').length === 2, 'said twice');
+          }
+          const head = own(card(), '.ptx-sb-card-head')[0];
+          const words = own(card(), '.ptx-sb-words')[0];
+          const replies = own(card(), '.ptx-sb-thread-entry');
+          const messages = [
+            [head, words],
+            ...replies.map((el) =>
+              ['line', 'text'].map((p) => el.querySelector(`.ptx-sb-thread-${p}`)),
+            ),
+          ];
+          const titles = messages.map(([title]) => title.querySelector('strong'));
+          check(
+            titles.map((el) => el.textContent).join() ===
+              'You sent to the agent,claude,You sent to the agent',
+            titles.map((el) => el.textContent).join(),
+          );
+          check(words.textContent === 'Which size? Name one.', words.textContent);
+          for (const [title, text] of messages) {
+            const said = `${title.innerText} / ${text.innerText}`;
+            check(Number(getComputedStyle(title.querySelector('strong')).fontWeight) >= 600, said);
+            check(
+              title.querySelector('.ptx-sb-thread-time').textContent !== '',
+              `no time: ${said}`,
+            );
+            check(linesOf(title) === 1 && linesOf(text) === 1, `more than two lines: ${said}`);
+            check(box(text).top - box(title).bottom <= 4, `set apart: ${said}`);
+          }
+          check(!/sent (it|a reply)/.test(card().innerText), card().innerText);
+          // Not sent yet: only who.
+          await open(cardOf('C002'));
+          const unsentTitle = cardOf('C002').querySelector('strong').textContent;
+          check(unsentTitle === 'You', unsentTitle);
+          await atRest();
+        },
+      );
+
+      scenario(
+        'KF-D92 v3: in the narrowest panel the title is one line, and a long passage one at rest',
+        async () => {
+          const panel = document.querySelector('#app');
+          panel.style.width = '305px';
+          const thread = [
+            entry('s1', 'sent', { sends: ['C037'], summary: 'sent it to the agent' }),
+          ];
+          const quote =
+            'While keeping the memory overhead below the limit of the smallest device. '.repeat(9);
+          await snapshot({ openComments: [offered({ quote, body: 'By how much?', thread })] });
+          const on = () => own(cardOf('C037'), '.ptx-sb-on')[0];
+          check(linesOf(on()) === 1, `the passage takes ${linesOf(on())} lines at rest`);
+          const id = on().querySelector('.ptx-sb-id').getBoundingClientRect();
+          check(id.right <= cardOf('C037').getBoundingClientRect().right, 'its number is cut off');
+          await open(cardOf('C037'));
+          check(linesOf(on()) > 1 && linesOf(on()) <= 3, `${linesOf(on())} lines opened`);
+          const head = own(cardOf('C037'), '.ptx-sb-card-head')[0];
+          check(head.getBoundingClientRect().height <= 20, 'the title takes two lines');
+          const title = head.querySelector('strong');
+          check(title.scrollWidth <= title.clientWidth, 'the title is cut off');
+          // Another day's: the day, and the time when pointed at.
+          const when = head.querySelector('.ptx-sb-thread-time');
+          check(!/\d:\d\d/.test(when.textContent) && /\d:\d\d/.test(when.title), when.textContent);
+          await atRest();
+          panel.style.width = '';
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D92 v5: what can be done shows beside the title, not over the passage or the number',
+        async () => {
+          await snapshot({ openComments: [item('C001', { quote: 'one kind and one size' })] });
+          const card = cardOf('C001');
+          card.focus();
+          const row = own(card, '.ptx-sb-actions')[0];
+          check(shown(row), 'not shown on the card the keyboard is on');
+          const [at, on, head] = [row, '.ptx-sb-on', '.ptx-sb-card-head'].map((el) =>
+            (typeof el === 'string' ? own(card, el)[0] : el).getBoundingClientRect(),
+          );
+          check(at.top >= on.bottom - 2, 'over the passage');
+          check(
+            Math.abs(at.top + at.height / 2 - head.top - head.height / 2) <= 3,
+            'not beside it',
+          );
+          check(shown(own(card, '.ptx-sb-id')[0]), 'the number went away');
+          card.blur();
+          await snapshot();
+        },
+      );
 
       scenario('KF-D71 v4: a comment nobody answered is as it was', async () => {
         await snapshot({ openComments: [item('C001')] });

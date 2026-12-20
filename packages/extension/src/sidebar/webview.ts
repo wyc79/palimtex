@@ -16,8 +16,8 @@ import {
   calmFilters,
   calmParts,
   calmThread,
+  picturesLine,
   placeWords,
-  turnOf,
 } from './calm-list.js';
 import {
   type CardAction,
@@ -25,7 +25,6 @@ import {
   drawCalmComment,
   drawCalmRevision,
   moreButton,
-  picturesLine,
 } from './calm-view.js';
 import type {
   BulkReviewAction,
@@ -886,8 +885,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
                 }),
             })
           : undefined;
-    const { entries, more } = calmThread(c.thread ?? [], answering, open);
-    const turn = turnOf(c);
+    const { entries, more, sentAt } = calmThread(c, answering, open);
     drawCalmComment(card, c, {
       open,
       ...(snapshot?.me ? { me: snapshot.me } : {}),
@@ -910,12 +908,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       answers: answering.map(renderCalmRevision),
       answering,
       place: placeWords(c, (snapshot?.documents.length ?? 0) > 1),
-      // Its thread says when.
-      ...(turn === 'send'
-        ? { sent: 'Goes with the next send' }
-        : turn === 'agent'
-          ? { sent: 'Waiting for the agent' }
-          : {}),
+      ...(sentAt ? { sentAt } : {}),
     });
     return card;
   }

@@ -1,4 +1,4 @@
-import { whatHappened } from './calm-list.js';
+import { type CalmEntry, whatHappened } from './calm-list.js';
 import type { SidebarThreadEntry } from './protocol.js';
 
 /** What a thread's buttons do: decide a suggestion, resolve the comment. */
@@ -10,14 +10,14 @@ export interface ThreadActions {
   waiting(key: string): boolean;
 }
 
-/** When an entry happened: the time today, else the day and time. */
-export function entryTime(at: string, now = new Date()): string {
+/** When an entry happened: the time today, else the day and time (`short`: the day alone). */
+export function entryTime(at: string, now = new Date(), short = false): string {
   const when = new Date(at);
   if (Number.isNaN(when.getTime())) return '';
   const time = when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  return when.toDateString() === now.toDateString()
-    ? time
-    : `${when.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+  if (when.toDateString() === now.toDateString()) return time;
+  const day = when.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return short ? day : `${day}, ${time}`;
 }
 
 const arrowSvg = (path: string) =>
@@ -42,12 +42,26 @@ export function nameFor(name: string, byAgent: boolean, me: string | undefined):
   return !byAgent && name === me ? 'You' : name;
 }
 
+/** The title of what someone wrote: who, and that it went to the agent (KF D92). */
+export function messageTitle(name: string, sentAt: string | undefined): string {
+  return sentAt ? `${name} sent to the agent` : name;
+}
+
+/** When, in full when pointed at; `short`: the time today, else only the day. */
+export function timeOf(at: string, short = false): HTMLElement {
+  const time = document.createElement('span');
+  time.className = 'ptx-sb-thread-time';
+  time.textContent = entryTime(at, new Date(), short);
+  time.title = short ? entryTime(at) : at;
+  return time;
+}
+
 /** What someone wrote, not what happened to it. */
 const MESSAGES: ReadonlySet<SidebarThreadEntry['kind']> = new Set(['comment', 'reply', 'proposed']);
 
 function renderEntry(
   commentId: string,
-  entry: SidebarThreadEntry,
+  entry: CalmEntry,
   actions: ThreadActions,
   calm: { me?: string } | undefined,
 ): HTMLElement {
@@ -59,7 +73,9 @@ function renderEntry(
   const line = document.createElement('div');
   line.className = 'ptx-sb-thread-line';
   const who = document.createElement('strong');
-  who.textContent = calm ? nameFor(entry.who, entry.byAgent, calm.me) : entry.who;
+  who.textContent = calm
+    ? messageTitle(nameFor(entry.who, entry.byAgent, calm.me), entry.sentAt)
+    : entry.who;
   if (calm && MESSAGES.has(entry.kind)) line.appendChild(fromArrow(entry.byAgent));
   line.appendChild(who);
   if (entry.byAgent) {
@@ -78,11 +94,7 @@ function renderEntry(
     status.textContent = entry.revisionStatus;
     line.appendChild(status);
   }
-  const time = document.createElement('span');
-  time.className = 'ptx-sb-thread-time';
-  time.textContent = entryTime(entry.at);
-  time.title = entry.at;
-  line.appendChild(time);
+  line.appendChild(timeOf(entry.sentAt ?? entry.at, calm !== undefined));
   el.appendChild(line);
 
   if (entry.text) {
@@ -157,7 +169,7 @@ function renderEntry(
  */
 export function renderThread(
   commentId: string,
-  entries: readonly SidebarThreadEntry[],
+  entries: readonly CalmEntry[],
   opts: {
     open: boolean;
     foldable: boolean;
