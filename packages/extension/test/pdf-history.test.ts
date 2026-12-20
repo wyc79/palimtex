@@ -56,7 +56,12 @@ function makeProject(): string {
   return root;
 }
 
-function publish(root: string, buildType: PdfBuildType, publishedAt: string): PdfBuildRecord {
+function publish(
+  root: string,
+  buildType: PdfBuildType,
+  publishedAt: string,
+  extra: Partial<Pick<PdfBuildRecord, 'against'>> = {},
+): PdfBuildRecord {
   buildCounter += 1;
   const snapshot = captureSourceSnapshot(root, { rootTex: 'main.tex' });
   const pdfPath = path.join(root, 'compiled', `build-${buildCounter}.pdf`);
@@ -79,6 +84,7 @@ function publish(root: string, buildType: PdfBuildType, publishedAt: string): Pd
       sourceInventoryRootTex: snapshot.inventory.rootTex,
       sourceInputs: snapshot.inventory.inputs,
       pdfPath,
+      ...extra,
     },
   );
 }
@@ -133,6 +139,27 @@ function reasons(root: string, buildId: string): string[] {
   return planPdfArchiveCleanup(root)
     .builds.find((item) => item.buildId === buildId)!
     .reasons.map((reason) => reason.kind);
+}
+
+function suggest(root: string, find: string, replacement: string): string {
+  const text = fs.readFileSync(path.join(root, 'main.tex'), 'utf8');
+  const at = text.indexOf(find);
+  expect(at).toBeGreaterThanOrEqual(0);
+  const batch = proposeRevisions(
+    root,
+    { kind: 'human', name: 'tester' },
+    {
+      batchName: 'Edit main.tex',
+      origin: 'manual_suggesting',
+      revisions: [
+        {
+          sourceOps: [makeOp(text, 'main.tex', at, at + find.length, replacement, 'replace')],
+          explanation: 'test suggestion',
+        },
+      ],
+    },
+  );
+  return batch.revisions[0]!.revisionId;
 }
 
 beforeEach(resetVscodeState);
@@ -1340,25 +1367,6 @@ describe('Redline against this version in PDF View History (B)', () => {
 });
 
 describe('Make Original… on the Proposed PDF', () => {
-  const PERSON = { kind: 'human' as const, name: 'tester' };
-
-  function suggest(root: string, find: string, replacement: string): string {
-    const text = fs.readFileSync(path.join(root, 'main.tex'), 'utf8');
-    const at = text.indexOf(find);
-    expect(at).toBeGreaterThanOrEqual(0);
-    const batch = proposeRevisions(root, PERSON, {
-      batchName: 'Edit main.tex',
-      origin: 'manual_suggesting',
-      revisions: [
-        {
-          sourceOps: [makeOp(text, 'main.tex', at, at + find.length, replacement, 'replace')],
-          explanation: 'test suggestion',
-        },
-      ],
-    });
-    return batch.revisions[0]!.revisionId;
-  }
-
   /** A one-line paper with one suggestion, and its Proposed PDF really built. */
   async function proposedPaper() {
     const root = makeProject();
@@ -1478,5 +1486,121 @@ describe('Make Original… on the Proposed PDF', () => {
     expect(state.revisions.get(revisionId)?.status).toBe('pending');
     expect(state.revisions.get(later)?.status).toBe('pending');
     expect(fs.readFileSync(path.join(root, 'main.tex'), 'utf8')).toContain('\nText.\n');
+  });
+});
+
+describe('KF-D78 "when switching between original and proposed, if both have been already rendered, do not render multiple times"', () => {
+  /** PDF View in a window just opened, on `build`; `runs` are the renders it starts. */
+  async function reopened(root: string, build: PdfBuildRecord) {
+    const runs: { mode?: string; rootTex?: string }[] = [];
+    const manager = makeManager(root, async (_projectRoot, opts) => {
+      runs.push({ mode: opts.mode, rootTex: opts.rootTex });
+      return resultFor(root, publish(root, opts.mode ?? 'proposed', new Date().toISOString()));
+    });
+    await manager.openRenderedPdf(root, resultFor(root, build));
+    const panel = vscodeState.panels[0]!;
+    await panel.send({ type: 'pdf.ready' });
+    const switchTo = async (mode: 'canonical' | 'proposed' | 'redline') => {
+      await panel.send({ type: 'pdf.switchMode', mode });
+      expect(panel.last('pdf.load').mode).toBe(mode);
+      return panel.last('pdf.versionState').displayedBuildId;
+    };
+    return { manager, panel, runs, switchTo };
+  }
+  const edit = (root: string) =>
+    fs.writeFileSync(
+      path.join(root, 'main.tex'),
+      fs.readFileSync(path.join(root, 'main.tex'), 'utf8').replace('Text.', 'Other text.'),
+    );
+
+  it('original: both rendered before the app was opened again: neither is rendered again', async () => {
+    const root = makeProject();
+    const original = publish(root, 'canonical', '2026-12-17T09:00:00.000Z');
+    const proposed = publish(root, 'proposed', '2026-12-19T09:00:00.000Z');
+    const { panel, runs, switchTo } = await reopened(root, proposed);
+    for (let round = 0; round < 3; round++) {
+      expect(await switchTo('canonical')).toBe(original.buildId);
+      expect(await switchTo('proposed')).toBe(proposed.buildId);
+    }
+    expect(runs).toEqual([]);
+    expect(panel.last('pdf.load').pdfUrl).toContain(proposed.artifacts.pdfRelPath);
+    expect(panel.last('pdf.versionState')).toMatchObject({
+      followLatest: true,
+      status: { matchesCurrentSource: true, isLatestForStream: true },
+    });
+    expect(vscodeState.errors).toEqual([]);
+  });
+
+  it('v1: the text changed since the Original was rendered: rendered once, not at every switch', async () => {
+    const root = makeProject();
+    publish(root, 'canonical', '2026-12-17T09:00:00.000Z');
+    edit(root);
+    const proposed = publish(root, 'proposed', '2026-12-19T09:00:00.000Z');
+    const { runs, switchTo } = await reopened(root, proposed);
+    const rendered = await switchTo('canonical');
+    expect(await switchTo('proposed')).toBe(proposed.buildId);
+    expect(await switchTo('canonical')).toBe(rendered);
+    expect(runs.map((run) => run.mode)).toEqual(['canonical']);
+  });
+
+  it('v2: suggestions were made since the Proposed PDF was rendered: it is rendered once', async () => {
+    const root = makeProject();
+    const original = publish(root, 'canonical', '2026-12-17T09:00:00.000Z');
+    const before = publish(root, 'proposed', '2026-12-17T09:01:00.000Z');
+    suggest(root, 'Text.', 'Words.');
+    const { runs, switchTo } = await reopened(root, original);
+    const rendered = await switchTo('proposed');
+    expect(rendered).not.toBe(before.buildId);
+    expect(await switchTo('canonical')).toBe(original.buildId);
+    expect(await switchTo('proposed')).toBe(rendered);
+    expect(runs.map((run) => run.mode)).toEqual(['proposed']);
+  });
+
+  it('v3: an agent rendered a newer one meanwhile: that one is shown', async () => {
+    const root = makeProject();
+    const original = publish(root, 'canonical', '2026-12-17T09:00:00.000Z');
+    const proposed = publish(root, 'proposed', '2026-12-17T09:01:00.000Z');
+    const { runs, switchTo } = await reopened(root, proposed);
+    await switchTo('canonical');
+    const newer = publish(root, 'proposed', '2026-12-19T10:00:00.000Z');
+    expect(await switchTo('proposed')).toBe(newer.buildId);
+    expect(await switchTo('canonical')).toBe(original.buildId);
+    expect(runs).toEqual([]);
+  });
+
+  it('v4: its file is gone: it is rendered', async () => {
+    const root = makeProject();
+    const original = publish(root, 'canonical', '2026-12-17T09:00:00.000Z');
+    const proposed = publish(root, 'proposed', '2026-12-19T09:00:00.000Z');
+    fs.rmSync(archivedPdf(root, original));
+    const { runs, switchTo } = await reopened(root, proposed);
+    await switchTo('canonical');
+    expect(runs.map((run) => run.mode)).toEqual(['canonical']);
+  });
+
+  it('v5: the Original of another document is not shown for this one', async () => {
+    const root = makeProject();
+    const original = publish(root, 'canonical', '2026-12-17T09:00:00.000Z');
+    const proposed = publish(root, 'proposed', '2026-12-19T09:00:00.000Z');
+    const { manager, runs, switchTo } = await reopened(root, proposed);
+    manager.buildManager.setLatestResult(
+      { ...resultFor(root, proposed), mode: 'canonical', rootTex: 'supplement.tex' },
+      root,
+    );
+    expect(await switchTo('canonical')).toBe(original.buildId);
+    expect(runs).toEqual([]);
+  });
+
+  it('v6: a Redline against an earlier version is not the Redline of what is suggested', async () => {
+    const root = makeProject();
+    const proposed = publish(root, 'proposed', '2026-12-19T09:00:00.000Z');
+    const against = publish(root, 'redline', '2026-12-19T09:01:00.000Z', {
+      against: { kind: 'version', label: 'Yesterday', snapshotId: proposed.sourceSnapshotId },
+    });
+    const { panel, runs } = await reopened(root, proposed);
+    suggest(root, 'Text.', 'Words.');
+    await panel.send({ type: 'pdf.switchMode', mode: 'redline' });
+    expect(runs.map((run) => run.mode)).toEqual(['redline']);
+    expect(panel.last('pdf.versionState').displayedBuildId).not.toBe(against.buildId);
   });
 });

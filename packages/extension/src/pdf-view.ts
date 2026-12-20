@@ -1167,24 +1167,62 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     if (!result.cancelled) await this.postVersionState(entry);
   }
 
-  /** Show a mode: its chosen historical build, the cached latest result, or a fresh build. */
-  private async showMode(entry: ManagedPdfPanel, mode: PdfMode): Promise<void> {
+  /** Show a mode: its chosen historical build, else its newest PDF. */
+  private async showMode(
+    entry: ManagedPdfPanel,
+    mode: PdfMode,
+    recorded: 'any' | 'current' = 'current',
+  ): Promise<void> {
     entry.mode = mode;
     // Mode streams keep their own selection: return to a chosen historical build.
     const historicalId = entry.selection?.historicalBuildId(mode);
     const historical = historicalId
       ? readCurrentState(entry.projectRoot).pdfBuilds.get(historicalId)
       : undefined;
-    if (historical) {
-      await this.displayArchivedBuild(entry, historical);
-      return;
-    }
-    const cached = this.buildManager.getLatestResult(entry.projectRoot, mode);
-    if (cached && cached.ok && cached.pdfPath && fs.existsSync(cached.pdfPath)) {
+    if (historical) await this.displayArchivedBuild(entry, historical);
+    else await this.showNewest(entry, recorded);
+  }
+
+  /**
+   * The document's newest PDF in the panel's mode: this session's, or one recorded since (an
+   * agent's render), else the one recorded before. Built only when there is none, or when
+   * `recorded` is `current` and that earlier one no longer shows the files and suggestions as they
+   * are, so switching between PDFs renders nothing twice (KF D78).
+   */
+  private async showNewest(entry: ManagedPdfPanel, recorded: 'any' | 'current'): Promise<void> {
+    const cached = this.sessionResult(entry);
+    const latest = hasProjectConfig(entry.projectRoot)
+      ? this.streamSummaries(entry).find((row) => row.isLatestForStream)
+      : undefined;
+    if (cached && (!latest || !cached.buildId || cached.buildId === latest.build.buildId)) {
+      await this.applyRenderResultToEntry(entry, cached);
+    } else if (
+      latest?.artifactAvailability === 'available' &&
+      (cached ||
+        recorded === 'any' ||
+        (!latest.build.against &&
+          !latest.build.rebuiltFrom &&
+          (await this.isCurrentBuild(entry.projectRoot, latest.build.buildId))))
+    ) {
+      await this.displayArchivedBuild(entry, latest.build);
+    } else if (cached) {
       await this.applyRenderResultToEntry(entry, cached);
     } else {
-      await this.runBuildForEntry(entry, mode);
+      await this.runBuildForEntry(entry, entry.mode);
     }
+  }
+
+  /** This session's last render of the panel's document in its mode, while its PDF is there. */
+  private sessionResult(entry: ManagedPdfPanel): RenderPdfResult | undefined {
+    const result = this.buildManager.getLatestResult(entry.projectRoot, entry.mode);
+    if (!result?.ok || !result.pdfPath || !fs.existsSync(result.pdfPath)) return undefined;
+    // One is kept for each mode, whichever document it is of.
+    const isThisDocument =
+      !entry.compileRoot ||
+      !entry.rootTex ||
+      path.resolve(result.compileRoot, result.rootTex) ===
+        path.resolve(entry.compileRoot, entry.rootTex);
+    return isThisDocument ? result : undefined;
   }
 
   /** Redline only exists while pending changes alter this manuscript. */
@@ -1226,21 +1264,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     ) {
       return;
     }
-    entry.mode = 'canonical';
-    const historicalId = entry.selection?.historicalBuildId('canonical');
-    const cached = this.buildManager.getLatestResult(entry.projectRoot, 'canonical');
-    const latest =
-      !historicalId && !(cached?.ok && cached.pdfPath && fs.existsSync(cached.pdfPath))
-        ? this.streamSummaries(entry).find(
-            (row) => row.isLatestForStream && row.artifactAvailability === 'available',
-          )
-        : undefined;
-    if (latest) {
-      entry.selection?.openLatest('canonical');
-      await this.displayArchivedBuild(entry, latest.build);
-    } else {
-      await this.showMode(entry, 'canonical');
-    }
+    await this.showMode(entry, 'canonical', 'any');
     entry.nonFatalError = NO_REDLINE_NOTICE;
     await this.postStateUpdate(entry);
   }
@@ -1615,27 +1639,10 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     }
   }
 
-  /** Open Latest: the newest compile of this session, else the stream's latest archived build. */
+  /** Open Latest: the newest PDF, out of date or not (the banner says so). */
   private async showLatest(entry: ManagedPdfPanel): Promise<void> {
     entry.selection?.openLatest(entry.mode);
-    const cached = this.buildManager.getLatestResult(entry.projectRoot, entry.mode);
-    const cachedUsable = Boolean(cached?.ok && cached.pdfPath && fs.existsSync(cached.pdfPath));
-    const latest = hasProjectConfig(entry.projectRoot)
-      ? this.streamSummaries(entry).find((row) => row.isLatestForStream)
-      : undefined;
-    if (
-      cached &&
-      cachedUsable &&
-      (!latest || !cached.buildId || cached.buildId === latest.build.buildId)
-    ) {
-      await this.applyRenderResultToEntry(entry, cached);
-    } else if (latest?.artifactAvailability === 'available') {
-      await this.displayArchivedBuild(entry, latest.build);
-    } else if (cached && cachedUsable) {
-      await this.applyRenderResultToEntry(entry, cached);
-    } else {
-      await this.runBuildForEntry(entry, entry.mode);
-    }
+    await this.showNewest(entry, 'any');
   }
 
   private async openBuild(entry: ManagedPdfPanel, buildId: string): Promise<void> {
@@ -2930,18 +2937,24 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     const latestId = state.pdfBuildStreams.get(
       pdfBuildStreamKey(document, 'proposed'),
     )?.latestBuildId;
-    if (!latestId) return undefined;
+    return latestId && (await this.isCurrentBuild(projectRoot, latestId))
+      ? state.pdfBuilds.get(latestId)
+      : undefined;
+  }
+
+  /** Whether a recorded build's PDF is there and shows the files and suggestions as they are. */
+  private async isCurrentBuild(projectRoot: string, buildId: string): Promise<boolean> {
     try {
       const status = await projectFiles(projectRoot).run((readFile) =>
-        getPdfBuildStatus(projectRoot, latestId, { readFile }),
+        getPdfBuildStatus(projectRoot, buildId, { readFile }),
       );
-      return status.matchesCurrentProposal &&
+      return (
+        status.matchesCurrentProposal &&
         status.matchesCurrentSource &&
         status.artifactAvailability === 'available'
-        ? status.build
-        : undefined;
+      );
     } catch {
-      return undefined;
+      return false;
     }
   }
 
