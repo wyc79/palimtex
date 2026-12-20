@@ -3,7 +3,12 @@
  * and the chat know only these types, so an engine can be replaced, and other agents (Claude
  * Code, Codex) can stand behind the same chat.
  */
-import type { AgentAccountDto, AgentModelDto, AgentSignInWay } from '../shared/agent.js';
+import type {
+  AgentAccountDto,
+  AgentModelDto,
+  AgentQuestion,
+  AgentSignInWay,
+} from '../shared/agent.js';
 
 /** One thing the agent can do. */
 export interface AgentTool {
@@ -16,7 +21,27 @@ export interface AgentTool {
   notable?: boolean;
   /** What it is about to do, for the person ("Reading intro.tex"). */
   doing(args: Record<string, unknown>): string;
-  run(args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult>;
+  /** It asks the person first, and is shown as that question instead of a step. */
+  asks?: boolean;
+  /** `person` is there for a tool that `asks`. */
+  run(args: Record<string, unknown>, signal: AbortSignal, person?: ToolPerson): Promise<ToolResult>;
+}
+
+/** The person, for a tool that does nothing without their yes. */
+export interface ToolPerson {
+  /** Undefined when they would rather not; fails when the agent is stopped meanwhile. */
+  ask(question: AgentQuestion, signal: AbortSignal): Promise<Agreed | undefined>;
+}
+
+/** Why something is stopped when there is no time left to wait for it. */
+export const CLOSING = 'closing';
+
+/** What they said yes to, shown as it goes on. */
+export interface Agreed {
+  /** They stopped it, or the agent was stopped; its reason is `CLOSING` when the window closes. */
+  readonly stopped: AbortSignal;
+  output(text: string): void;
+  end(state: 'done' | 'failed' | 'stopped', result: string): void;
 }
 
 export interface ToolPicture {

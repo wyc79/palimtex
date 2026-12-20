@@ -304,6 +304,11 @@ export interface PaperDto {
   documents: PaperDocumentDto[];
   /** .tex files that are no document, listed when there is none. */
   texFiles: string[];
+  /**
+   * .tex files beside the documents that none of them reads, with the suggestion that waits to
+   * change that (KF D83).
+   */
+  unused: { file: string; suggested?: string }[];
   /** Markdown files, the latest changed first. */
   notes: string[];
   /** The folder notes are made in, in the opened one; empty for that folder itself. */
@@ -333,6 +338,7 @@ export const HostMethods = {
   readPaper: 'paper.read',
   /** Make a note, or copy Markdown files in; answered with their paths in the folder. */
   createNote: 'notes.create',
+  createFile: 'files.create',
   addNotes: 'notes.add',
   docAttach: 'doc.attach',
   docPush: 'doc.push',
@@ -431,6 +437,7 @@ export const IpcChannels = {
   appInfo: 'app:info',
   setDocumentEdited: 'window:edited',
   messageBox: 'window:messageBox',
+  closeNotSaved: 'window:closeNotSaved',
   // workbench → main (send)
   connectHost: 'host:connect',
   // main → workbench (events)

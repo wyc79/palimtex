@@ -63,6 +63,8 @@ export const native = {
     window.palimtex.invoke(IpcChannels.setDocumentEdited, edited) as Promise<void>,
   messageBox: (params: MessageBoxParams) =>
     window.palimtex.invoke(IpcChannels.messageBox, params) as Promise<number>,
+  /** Save All as the window closes left a file unsaved: the window stays, and so does the app. */
+  closeNotSaved: () => window.palimtex.invoke(IpcChannels.closeNotSaved) as Promise<void>,
   onMenuCommand: (listener: (command: string) => void) =>
     window.palimtex.on(IpcChannels.menuCommand, (command) => listener(command as string)),
   onHostExited: (listener: (info: { code: number }) => void) =>

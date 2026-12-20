@@ -23,6 +23,8 @@
   --accent: #2d5fa8;
   --error: #dc2626;
   --warning: #a15c07;
+  --added: rgba(22, 128, 61, 0.12);
+  --removed: rgba(220, 38, 38, 0.1);
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.06);
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -42,6 +44,8 @@
     --accent: #8ab0e6;
     --error: #e5484d;
     --warning: #d9a14a;
+    --added: rgba(74, 222, 128, 0.14);
+    --removed: rgba(248, 113, 113, 0.16);
     --shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 1px 2px rgba(0, 0, 0, 0.4);
   }
 }
@@ -1810,7 +1814,163 @@ select {
   font-weight: 400;
 }
 
-/* Accounts, Memory */
+/* What the agent asks before it does it (KF D81, D82), then one line of the conversation. */
+.agent-ask {
+  min-width: 0;
+}
+
+.agent-ask p {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.agent-ask-title {
+  font-weight: 500;
+}
+
+.agent-ask.running .agent-ask-title::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 8px 2px 0;
+  border-radius: 50%;
+  background: var(--text-3);
+  animation: at-work 1.6s ease-in-out infinite;
+}
+
+.agent-ask-subject {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.agent-ask-subject .agent-row-hint {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.agent-ask pre,
+.agent-diff {
+  margin: 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--raised);
+  font: 12px/16px var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.agent-ask-part pre,
+.agent-diff {
+  max-height: 320px;
+  margin-top: 4px;
+  overflow-y: auto;
+}
+
+.agent-ask-part summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+  list-style: none;
+}
+
+.agent-ask-part summary::-webkit-details-marker {
+  display: none;
+}
+
+.agent-ask-part summary:hover {
+  color: var(--text);
+}
+
+.agent-ask-part summary .icon {
+  width: 12px;
+  height: 12px;
+  transition: transform 160ms var(--ease);
+}
+
+.agent-ask-part[open] summary .icon {
+  transform: rotate(90deg);
+}
+
+.agent-diff .added {
+  background: var(--added);
+}
+
+.agent-diff .removed {
+  background: var(--removed);
+}
+
+.agent-diff .same {
+  color: var(--text-3);
+}
+
+.agent-diff .gap {
+  height: 9px;
+  margin: 4px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+
+/* Filled from below: the newest line stays in sight. */
+.agent-ask-output {
+  display: flex;
+  flex-direction: column-reverse;
+  max-height: 160px;
+  border-radius: 8px;
+  background: var(--raised);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline) transparent;
+}
+
+.agent-ask .agent-notice-actions {
+  margin-top: 0;
+}
+
+.agent-ask .agent-looked {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+}
+
+.agent-ask-line {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.agent-ask-line code {
+  font: 12px/16px var(--mono);
+}
+
+/* All of it is in its SKILL.md, opened right under it. */
+.agent-ask-about {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.agent-ask-result {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+}
+
+.agent-ask-more {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+  padding-left: 12px;
+  border-left: 1px solid var(--hairline);
+}
+
+/* Accounts, Skills, Memory */
 
 .agent-page {
   flex: 1;
@@ -1841,6 +2001,7 @@ select {
 
 .agent-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -1989,6 +2150,7 @@ textarea.field {
 
 .agent-notes {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 
@@ -2012,6 +2174,38 @@ textarea.field {
 
 .link:hover {
   color: var(--text);
+}
+
+.agent-skill-groups {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+}
+
+.agent-skill {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.agent-skill .agent-choice {
+  flex: 1;
+  min-width: 0;
+}
+
+.agent-skill-about {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.agent-skill-place {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agent-import {

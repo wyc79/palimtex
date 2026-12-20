@@ -8,11 +8,18 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { findFiles } from '../src/host/files.js';
-import { addNotes, createNote, notesFolder } from '../src/host/notes.js';
+import { addNotes, createFile, createNote, notesFolder } from '../src/host/notes.js';
 import { projectDocuments } from '../src/host/setup.js';
-import { DocumentRegistry } from '../src/host/vscode/documents.js';
+import { DocumentRegistry, languageIdFor } from '../src/host/vscode/documents.js';
 import { Uri } from '../src/host/vscode/types.js';
-import { isPicture, noteFileName, noteName } from '../src/shared/open-with.js';
+import {
+  isPicture,
+  newFileHint,
+  newFilePath,
+  noteFileName,
+  noteName,
+} from '../src/shared/open-with.js';
+import { fileKind } from '../src/shared/project-files.js';
 import { folderTree, type Folder } from '../src/workbench/files-panel.js';
 import { PictureCache } from '../src/workbench/pictures.js';
 
@@ -101,6 +108,95 @@ describe('KF-D76 "add a functionality to like add a MD file on user’s own, lik
     );
     await expect(createNote(paper, 'x', '../elsewhere')).rejects.toThrow('not in this paper');
     await expect(createNote(paper, 'x', 'gone')).rejects.toThrow('could not be made in “gone”');
+  });
+});
+
+describe('KF-D83 "ability to create new files … name it whatever and whatever format"', () => {
+  it('original: the name typed is the file made, empty, and it is in the list at once', async () => {
+    for (const name of ['plot.py', 'limits.tex', 'to do.txt', 'Makefile', 'run.config.yaml']) {
+      expect(await createFile(paper, name, '')).toBe(name);
+      expect(read(name)).toBe('');
+    }
+    expect((await findFiles(paper)).files).toEqual(
+      expect.arrayContaining(['plot.py', 'limits.tex', 'to do.txt', 'Makefile']),
+    );
+  });
+
+  it('v1: a slash makes the folders in between; a folder’s own menu makes it there', async () => {
+    expect(await createFile(paper, 'scripts/plots/rise.py', '')).toBe('scripts/plots/rise.py');
+    expect(await createFile(paper, 'raw\\day 1.csv', 'data')).toBe('data/raw/day 1.csv');
+    expect(read('data/raw/day 1.csv')).toBe('');
+  });
+
+  it('v2: nothing is written over, and the person is told', async () => {
+    write('sections/limits.tex', 'mine');
+    await expect(createFile(paper, 'limits.tex', 'sections')).rejects.toThrow(
+      'There is already a “limits.tex” in “sections”. Choose another name.',
+    );
+    await expect(createFile(paper, 'sections', '')).rejects.toThrow(
+      'There is already a “sections” in the paper’s folder. Choose another name.',
+    );
+    expect(read('sections/limits.tex')).toBe('mine');
+    await expect(createFile(paper, 'main.tex/inside.tex', '')).rejects.toThrow('could not be made');
+  });
+
+  it('v3: a name is kept as typed but for what no system takes; it never leaves the paper', async () => {
+    expect(newFilePath(' my plot.v2.py ')).toBe('my plot.v2.py');
+    expect(newFilePath('图表/图1.py')).toBe('图表/图1.py');
+    expect(newFilePath('a: b?.py')).toBe('a b .py');
+    expect(newFilePath('.latexmkrc')).toBe('.latexmkrc');
+    expect(newFilePath('notes. ')).toBe('notes');
+    expect(newFilePath('con.py')).toBe('con_.py');
+    expect(newFilePath('../../etc/passwd')).toBe('etc/passwd');
+    expect(newFilePath('/tmp/x.py')).toBe('tmp/x.py');
+    // Not named yet.
+    for (const typed of ['', '  ', '...', 'scripts/', '..']) expect(newFilePath(typed)).toBe('');
+    await expect(createFile(paper, 'scripts/', '')).rejects.toThrow('Give the file a name.');
+    await expect(createFile(paper, 'x.py', '../elsewhere')).rejects.toThrow('not in this paper');
+  });
+
+  it('v10: while it is typed, a name with no ending or one no list shows says so', () => {
+    expect(newFileHint('scripts/plot.py')).toBe('');
+    expect(newFileHint('v1.2/plan')).toBe('An ending says what it is: .md, .tex, .py');
+    expect(newFileHint('.latexmkrc')).toBe('Names that start with a dot are not listed here');
+  });
+
+  it('v11: scripts have their colours, by the names VS Code has for them', () => {
+    expect(['a.py', 'b.R', 'c.sh', 'd.yml', 'e.tex', 'f.txt', 'g'].map(languageIdFor)).toEqual([
+      'python',
+      'r',
+      'shellscript',
+      'yaml',
+      'latex',
+      'plaintext',
+      'plaintext',
+    ]);
+  });
+
+  it('v4: an empty picture or PDF would be a broken one, and PalimTeX’s records are its own', async () => {
+    for (const name of ['figure.png', 'paper.pdf']) {
+      await expect(createFile(paper, name, '')).rejects.toThrow(
+        `“${name}” cannot start empty: make it in an app that draws, then put it in this folder.`,
+      );
+    }
+    write('palimtex/config.json', '{}');
+    await expect(createFile(paper, 'palimtex/state/x.txt', '')).rejects.toThrow(
+      'The “palimtex” folder holds PalimTeX’s records. Choose another folder.',
+    );
+    await expect(createFile(paper, 'x.txt', 'palimtex')).rejects.toThrow('PalimTeX’s records');
+    expect(fs.existsSync(path.join(paper, 'palimtex/state'))).toBe(false);
+  });
+
+  it('v5: text of any kind is there for the agent: scripts as scripts, the rest as data', () => {
+    const kinds = (files: string[]) => files.map(fileKind);
+    expect(kinds(['a.tex', 'b.md'])).toEqual(['paper', 'paper']);
+    expect(kinds(['a.py', 'b.js', 'c.ts', 'd.cpp', 'e.h', 'f.lua', 'Makefile'])).toEqual(
+      Array(7).fill('script'),
+    );
+    expect(kinds(['a.txt', 'b.toml', 'c.rst', 'd.xml', 'plan', 'data/README'])).toEqual(
+      Array(6).fill('data'),
+    );
+    expect(kinds(['a.png', 'b.pdf', 'c.zip', 'd.docx'])).toEqual(Array(4).fill(undefined));
   });
 });
 

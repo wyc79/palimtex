@@ -25,6 +25,8 @@ import {
   parseBibtexEntries,
   parseGraphicsPaths,
   readCurrentState,
+  stripCommentsFromText,
+  texFileSuggestion,
   toPosix,
   type ContentsEntry,
   type ProjectedState,
@@ -76,7 +78,37 @@ export class PaperReader {
       documents.push(await this.document(document, absRoot, projectRoot, state));
     }
     const { texFiles, notes, notesFolder } = found;
-    return { documents, texFiles, notes, notesFolder, setUp };
+    const unused = documents.length > 0 ? await this.unused(texFiles, documents, states) : [];
+    return { documents, texFiles, unused, notes, notesFolder, setUp };
+  }
+
+  /** The .tex files no document reads; a document of its own (a drawing, a letter) is none. */
+  private async unused(
+    texFiles: readonly string[],
+    documents: readonly PaperDocumentDto[],
+    states: ReadonlyMap<string, ProjectedState>,
+  ): Promise<PaperDto['unused']> {
+    const read = new Set(documents.flatMap((document) => document.files));
+    const inFolder = (file: string) => path.join(this.folder, ...file.split('/'));
+    const left = await this.files.runText((readText) =>
+      texFiles.filter(
+        (file) =>
+          !read.has(file) &&
+          !/\\document(?:class|style)\b/.test(stripCommentsFromText(readText(inFolder(file)))),
+      ),
+    );
+    return left.map((file) => {
+      const suggested = documents
+        .map((document) => {
+          const projectRoot = this.projectRootOf(inFolder(document.path));
+          const [rootTex, texFile] = [document.path, file].map((relPath) =>
+            toPosix(path.relative(projectRoot, inFolder(relPath))),
+          );
+          return texFileSuggestion(states.get(projectRoot)!, rootTex!, texFile!);
+        })
+        .find(Boolean);
+      return { file, ...(suggested ? { suggested } : {}) };
+    });
   }
 
   /** A document's PalimTeX project: the nearest folder set up for it inside the one opened. */

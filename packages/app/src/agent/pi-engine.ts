@@ -460,6 +460,8 @@ function piTool(tool: AgentTool, results: Map<string, ToolResult>): ToolDefiniti
     description: tool.description,
     // TypeBox schemas are JSON Schema objects; ours are written as such.
     parameters: tool.parameters as unknown as ToolDefinition['parameters'],
+    // One question to the person at a time.
+    ...(tool.asks ? { executionMode: 'sequential' as const } : {}),
     async execute(callId, args, signal, _onUpdate, { model }) {
       let result = await tool.run(
         args as Record<string, unknown>,

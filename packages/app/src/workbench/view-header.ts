@@ -1,15 +1,20 @@
 /**
  * The middle's header: the Document, PDF and Source switch, what is shown (a dot while it has
- * unsaved changes; a close button on anything that is not a view of the paper), and the
- * window's two actions, Settings and Send to Agent (KF D55).
+ * unsaved changes; a close button on anything that is not a view of the paper; Add to the paper
+ * on a .tex file no document reads, KF D83), and the window's two actions, Settings and Send to
+ * Agent (KF D55).
  */
 import type { Contributions } from '../shared/contributions.js';
 import { PAPER_VIEWS, type PaperView } from '../shared/paper-views.js';
+import type { PaperDto } from '../shared/protocol.js';
 import type { CommandService, ContextKeys } from './commands.js';
 import { h, iconButton } from './dom.js';
 import type { OpenView } from './editors.js';
+import { baseName } from './labels.js';
 import { buttonLabel, headerCommands, SEND_COMMAND } from './title-actions.js';
 import { paperViewOf, viewName } from './views.js';
+
+export type UnusedFile = PaperDto['unused'][number];
 
 export interface ViewHeaderDeps {
   commands: CommandService;
@@ -17,6 +22,8 @@ export interface ViewHeaderDeps {
   contributions(): Contributions | undefined;
   choose(view: PaperView): void;
   close(): void;
+  /** Suggest that the paper reads a .tex file, or show the suggestion that waits. */
+  addToPaper(file: UnusedFile): void;
   /** A key's label on this platform. */
   shortcut(key: string): string;
 }
@@ -27,6 +34,8 @@ export class ViewHeader {
   private readonly name: HTMLSpanElement;
   private readonly unsaved: HTMLSpanElement;
   private readonly closeButton: HTMLButtonElement;
+  private readonly addButton: HTMLButtonElement;
+  private unused: UnusedFile | undefined;
   private readonly actions: HTMLDivElement;
   private shownActions = '';
 
@@ -58,15 +67,26 @@ export class ViewHeader {
       () => deps.close(),
       'small hidden',
     );
+    this.addButton = h('button', {
+      class: 'button small add-to-paper hidden',
+      onclick: () => this.unused && deps.addToPaper(this.unused),
+    });
     title.append(
       this.switchElement,
       h('div', { class: 'view-label' }, this.name, this.unsaved, this.closeButton),
+      this.addButton,
     );
     this.actions = h('div', { class: 'header-actions' });
     actions.append(this.actions);
   }
 
-  update(active: OpenView | undefined, unseen: readonly PaperView[], hasPaper: boolean): void {
+  /** `unused`: what is shown, when it is a .tex file no document reads. */
+  update(
+    active: OpenView | undefined,
+    unseen: readonly PaperView[],
+    hasPaper: boolean,
+    unused?: UnusedFile,
+  ): void {
     const shown = paperViewOf(active);
     this.switchElement.classList.toggle('hidden', !hasPaper);
     for (const [view, button] of this.switchButtons) {
@@ -77,6 +97,17 @@ export class ViewHeader {
     this.name.title = active?.uri?.path ?? '';
     this.unsaved.classList.toggle('hidden', !active?.dirty);
     this.closeButton.classList.toggle('hidden', !active || shown !== undefined);
+    this.unused = unused;
+    this.addButton.classList.toggle('hidden', !unused);
+    if (unused) {
+      const name = baseName(unused.file);
+      this.addButton.textContent = unused.suggested
+        ? `${unused.suggested} adds it`
+        : 'Add to the paper';
+      this.addButton.title = unused.suggested
+        ? `Show the suggestion that puts ${name} in the paper`
+        : `The paper does not read ${name} yet. This suggests the line that puts it in.`;
+    }
     this.renderActions();
   }
 

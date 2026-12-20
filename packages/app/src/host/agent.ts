@@ -50,6 +50,10 @@ export function setUpAgent(
   // The extension asks the person, as it does before a first comment.
   const setUp = async (root: string) =>
     (await s.commands.execute<boolean>('palimtex.setUpProject', root)) === true;
+  const personName = () => {
+    const name = s.configuration.value('palimtex.authorName');
+    return (typeof name === 'string' && name.trim()) || os.userInfo().username;
+  };
   const service = new AgentService({
     folder,
     dataDir: path.join(init.workspaceStoragePath, 'agent'),
@@ -72,6 +76,14 @@ export function setUpAgent(
         readPicture: (absFile) =>
           main.request<ToolPicture | undefined>(MainMethods.picture, { path: absFile }),
         onNotesChanged,
+        commands: {
+          env: process.env,
+          personName,
+          onSaved(listener) {
+            const saves = s.documents.onDidSave.event((doc) => listener(doc.uri.fsPath));
+            return () => saves.dispose();
+          },
+        },
       });
     },
     readSettings: () => ({
@@ -92,6 +104,22 @@ export function setUpAgent(
       s.commands.execute('palimtex.launchAgent', root, id, items),
     askWhereToSave: (name) =>
       main.request<string | undefined>(MainMethods.saveDialog, { name, filters: MEMORY_FILES }),
+    skills: {
+      folder: path.join(init.userDataPath, 'agent', 'skills'),
+      settingsFile: path.join(init.userDataPath, 'agent', 'skills.json'),
+      home: os.homedir(),
+      fetch,
+    },
+    async askWhichFolder() {
+      const places = await main.request<string[] | undefined>(MainMethods.openDialog, {
+        canSelectFiles: false,
+        canSelectFolders: true,
+        canSelectMany: false,
+        title: 'Choose the folder of a skill',
+        openLabel: 'Install',
+      });
+      return places?.[0];
+    },
     async askWhichToOpen() {
       const places = await main.request<string[] | undefined>(MainMethods.openDialog, {
         canSelectFiles: true,
@@ -101,10 +129,7 @@ export function setUpAgent(
       });
       return places?.[0];
     },
-    personName: () => {
-      const name = s.configuration.value('palimtex.authorName');
-      return (typeof name === 'string' && name.trim()) || os.userInfo().username;
-    },
+    personName,
     tellState: (state) => workbench.notify(WorkbenchMethods.agentState, state),
     tellItem: (conversation, item) =>
       workbench.notify(WorkbenchMethods.agentItem, { conversation, item }),

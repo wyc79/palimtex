@@ -2,7 +2,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   MAX_NOTES,
@@ -29,16 +28,19 @@ import {
   toolsOffered,
   type ScriptedPi,
 } from './support/scripted-pi.js';
-import { AGENT_NAME, createPaperTools, pathHider } from '../src/agent/paper-tools.js';
+import {
+  CLI,
+  copyPaper,
+  settled as whenSettled,
+  testService,
+  testTools,
+} from './support/test-agent.js';
 import { SIGN_IN_WAYS, failure } from '../src/agent/pi-engine.js';
 import { addedInstructions } from '../src/agent/prompt.js';
-import { AgentService, type AgentSettings } from '../src/agent/service.js';
-import { PaperReader } from '../src/host/paper.js';
-import { findFiles } from '../src/host/files.js';
-import { projectDocuments } from '../src/host/setup.js';
+import type { AgentService, AgentSettings } from '../src/agent/service.js';
+import { AGENT_NAME, pathHider } from '../src/agent/tool-parts.js';
 import type { AgentItem, AgentMemoryParts, AgentStateDto } from '../src/shared/agent.js';
 
-const REPO = fileURLToPath(new URL('../../../', import.meta.url));
 const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-agent-')));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));
 
@@ -54,7 +56,6 @@ let toTerminal: string[] = [];
 let told: AgentStateDto[] = [];
 /** Every item told by itself, with the conversation it is in. */
 let toldItems: { conversation: string; item: AgentItem }[] = [];
-const CLI = path.join(REPO, 'packages', 'cli', 'dist', 'index.js');
 /** The palimtex CLI the agent's tools run. */
 let cliScript = CLI;
 /** What the person answers when asked to set a paper up for review, and how often they were. */
@@ -62,27 +63,11 @@ let agreesToSetUp = true;
 let askedToSetUp = 0;
 /** The file the person picks in a save or open dialog; none when they cancel. */
 let picked: string | undefined;
-/** A picture as the app's main process gives it (`pictureToLookAt`, main-helpers.test.ts). */
-const readPicture = (file: string) =>
-  Promise.resolve(
-    file.endsWith('.png')
-      ? { data: fs.readFileSync(file).toString('base64'), mimeType: 'image/png' }
-      : undefined,
-  );
 /** The names the save dialog was opened with. */
 let offeredNames: string[] = [];
 
-function newPaper(): string {
-  const folder = neverReviewed();
-  initProject(folder, { rootTex: 'main.tex' });
-  return folder;
-}
-
-function neverReviewed(): string {
-  const folder = path.join(temp, `paper-${++count}`);
-  fs.cpSync(path.join(REPO, 'tests', 'fixtures', 'basic-paper'), folder, { recursive: true });
-  return folder;
-}
+const newPaper = () => copyPaper(path.join(temp, `paper-${++count}`), { reviewed: true });
+const neverReviewed = () => copyPaper(path.join(temp, `paper-${++count}`), { reviewed: false });
 
 async function setUp(root: string): Promise<boolean> {
   askedToSetUp++;
@@ -93,66 +78,47 @@ async function setUp(root: string): Promise<boolean> {
 const dataDir = () => path.join(temp, `${path.basename(paper)}-data`);
 
 function newService(): AgentService {
-  const made = new AgentService({
-    folder: paper,
-    dataDir: dataDir(),
-    instructionsFile: path.join(dataDir(), 'everywhere.md'),
-    loadEngine: () => pi.engine(),
-    setUp,
-    createTools: (root, onNotesChanged) =>
-      createPaperTools({
-        root,
-        setUp: () => setUp(root),
-        cli: {
-          execPath: process.execPath,
-          script: cliScript,
-          env: process.env,
-        },
-        readPaper: async () => {
-          const reader = new PaperReader(root);
-          return reader.read(await projectDocuments(root, reader.files));
-        },
-        findFiles: () => findFiles(root),
-        readPicture,
-        onNotesChanged,
-      }),
-    readSettings: () => settings,
-    writeSetting: (key, value) => {
-      settings = { ...settings, [key]: value };
-      return Promise.resolve();
+  const made = testService(
+    { folder: paper, dataDir: dataDir(), loadEngine: () => pi.engine() },
+    {
+      setUp,
+      createTools: (root, onNotesChanged) =>
+        testTools(root, {
+          setUp: () => setUp(root),
+          cli: { execPath: process.execPath, script: cliScript, env: process.env },
+          onNotesChanged,
+        }),
+      readSettings: () => settings,
+      writeSetting: (key, value) => {
+        settings = { ...settings, [key]: value };
+        return Promise.resolve();
+      },
+      sendToTerminal: (_root, request) => {
+        toTerminal.push(request.id);
+        return Promise.resolve();
+      },
+      askWhereToSave: (name) => {
+        offeredNames.push(name);
+        return Promise.resolve(picked);
+      },
+      askWhichToOpen: () => Promise.resolve(picked),
+      tellState: (state) => told.push(structuredClone(state)),
+      tellItem: (conversation, item) => toldItems.push({ conversation, item }),
     },
-    openPage: () => undefined,
-    showItem: () => Promise.resolve(true),
-    sendToTerminal: (_root, request) => {
-      toTerminal.push(request.id);
-      return Promise.resolve();
-    },
-    askWhereToSave: (name) => {
-      offeredNames.push(name);
-      return Promise.resolve(picked);
-    },
-    askWhichToOpen: () => Promise.resolve(picked),
-    personName: () => 'Ana',
-    tellState: (state) => told.push(structuredClone(state)),
-    tellItem: (conversation, item) => toldItems.push({ conversation, item }),
-    tellMemory: () => undefined,
-    log: () => undefined,
-  });
+  );
   services.push(made);
   return made;
 }
 
 /** The conversation once nothing is running or waiting to be sent. */
-async function settled(of = service): Promise<AgentItem[]> {
-  for (;;) {
-    const state = await of.state();
-    if (!state.running) return state.items;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-}
+const settled = (of = service) => whenSettled(of);
 
 const words = (items: AgentItem[]) =>
-  items.map((item) => `${item.kind === 'step' ? `${item.state} step` : item.kind}: ${item.text}`);
+  items.map((item) =>
+    item.kind === 'ask'
+      ? `asked: ${item.subject}`
+      : `${item.kind === 'step' ? `${item.state} step` : item.kind}: ${item.text}`,
+  );
 
 const ask = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
   fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: 'toolUse' });
@@ -1045,6 +1011,7 @@ describe('sub-agents on a model of their own', () => {
       'read_comment',
       'check_paper',
       'search_history',
+      'read_skill',
     ]);
     expect(pi.requests[2]).toMatch(/suggest_edits[^}]*not found/i);
     expect(sources()).toBe(before);
@@ -1657,24 +1624,7 @@ describe('signing in', () => {
 describe('the tools', () => {
   const signal = new AbortController().signal;
   const tools = () =>
-    new Map(
-      createPaperTools({
-        root: paper,
-        setUp: () => setUp(paper),
-        cli: {
-          execPath: process.execPath,
-          script: path.join(REPO, 'packages', 'cli', 'dist', 'index.js'),
-          env: process.env,
-        },
-        readPaper: async () => {
-          const reader = new PaperReader(paper);
-          return reader.read(await projectDocuments(paper, reader.files));
-        },
-        findFiles: () => findFiles(paper),
-        readPicture,
-        onNotesChanged: () => undefined,
-      }).map((tool) => [tool.name, tool]),
-    );
+    new Map(testTools(paper, { setUp: () => setUp(paper) }).map((tool) => [tool.name, tool]));
   const use = (name: string, args: Record<string, unknown> = {}) =>
     tools().get(name)!.run(args, signal);
 
@@ -1714,6 +1664,18 @@ describe('the tools', () => {
     const seen = JSON.parse(text) as { documents: { sections: string[] }[]; files: string[] };
     expect(seen.documents[0]!.sections[0]).toBe('Introduction (sections/introduction.tex)');
     expect(seen.files).toContain('references.bib');
+  });
+
+  it('KF-D83 v8: is told which .tex files are in no document yet, and how one gets in', async () => {
+    const seen = async () => JSON.parse((await use('paper_overview')).text) as object;
+    expect(await seen()).not.toHaveProperty('notInAnyDocument');
+    fs.writeFileSync(path.join(paper, 'sections', 'limits.tex'), '');
+    expect(await seen()).toMatchObject({
+      notInAnyDocument: ['sections/limits.tex'],
+      files: expect.arrayContaining(['sections/limits.tex']) as string[],
+    });
+    const overview = tools().get('paper_overview')!;
+    expect(overview.description).toContain('\\input');
   });
 
   describe('KF-D80 "a large overarching repo with the script and pre-processing"', () => {
@@ -1832,15 +1794,10 @@ describe('the tools', () => {
     it('Stop does not wait for the answer', async () => {
       const stop = new AbortController();
       const waiting = new Map(
-        createPaperTools({
-          root: paper,
-          setUp: () => new Promise(() => undefined),
-          cli: { execPath: process.execPath, script: CLI, env: process.env },
-          readPaper: () => Promise.reject(new Error('not read')),
-          findFiles: () => Promise.reject(new Error('not read')),
-          readPicture,
-          onNotesChanged: () => undefined,
-        }).map((tool) => [tool.name, tool]),
+        testTools(paper, { setUp: () => new Promise(() => undefined) }).map((tool) => [
+          tool.name,
+          tool,
+        ]),
       )
         .get('suggest_edits')!
         .run({ summary: 'Shorter title', edits }, stop.signal);

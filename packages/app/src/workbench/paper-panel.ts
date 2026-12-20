@@ -48,6 +48,8 @@ export interface PaperPanelDeps {
   files(): Promise<ProjectFilesDto>;
   /** Ask for a name and make a note, in a folder of the paper or where its notes go. */
   newNote(folder?: string): void;
+  /** Ask for a name and make an empty file, in a folder of the opened one (KF D83). */
+  newFile(folder?: string): void;
   /** Ask for Markdown files and copy them in. */
   addNotes(): void;
   paperMenu(x: number, y: number): void;
@@ -75,6 +77,7 @@ export class PaperPanel {
   private readonly title: HTMLSpanElement;
   private readonly sections: HTMLDivElement;
   private readonly files: FilesPanel;
+  private readonly newFile: HTMLButtonElement;
   private readonly sideButtons = new Map<Side, HTMLButtonElement>();
   private side: Side = readList(SIDE_KEY)[0] === 'files' ? 'files' : 'paper';
   private paper: PaperDto | undefined;
@@ -111,6 +114,7 @@ export class PaperPanel {
       files: () => deps.files(),
       openFile: (relPath) => deps.openFile(relPath),
       newNote: (folder) => deps.newNote(folder),
+      newFile: (folder) => deps.newFile(folder),
       fileMenu: (relPath) =>
         /\.tex$/i.test(relPath) ? this.fileMenu(relPath) : this.revealMenu(relPath),
     });
@@ -126,6 +130,16 @@ export class PaperPanel {
       this.sideButtons.set(id, button);
       sides.append(button);
     }
+    this.newFile = h(
+      'button',
+      {
+        class: 'row go-to-file',
+        title: 'Make an empty file of any kind in this folder',
+        onclick: () => deps.newFile(),
+      },
+      icon('plus'),
+      h('span', { class: 'row-label' }, 'New file'),
+    );
     this.element = h(
       'div',
       { class: 'paper-panel' },
@@ -138,6 +152,7 @@ export class PaperPanel {
         h('span', { class: 'row-label' }, 'Go to file'),
         h('kbd', {}, deps.shortcut('cmdorctrl+p')),
       ),
+      this.newFile,
       lists,
     );
     this.render();
@@ -151,6 +166,7 @@ export class PaperPanel {
       button.setAttribute('aria-pressed', String(id === side));
     this.sections.classList.toggle('hidden', side !== 'paper');
     this.files.element.classList.toggle('hidden', side !== 'files');
+    this.newFile.classList.toggle('hidden', side !== 'files');
     writeList(SIDE_KEY, [side]);
     if (side === 'files') void this.files.refresh();
     else this.markActive();

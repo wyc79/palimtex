@@ -33,7 +33,7 @@ import {
 import type { RpcEndpoint } from '../shared/rpc.js';
 import { PaperReader, folderReader } from './paper.js';
 import { HIDDEN, findFiles } from './files.js';
-import { addNotes, createNote, notesFolder } from './notes.js';
+import { addNotes, createFile, createNote, notesFolder } from './notes.js';
 import { CommandRegistry, decodeArg, encodeArg } from './vscode/commands.js';
 import { ConfigurationService } from './vscode/configuration.js';
 import { DocumentRegistry } from './vscode/documents.js';
@@ -183,6 +183,9 @@ export function registerWorkbenchHandlers(workbench: RpcEndpoint, s: ApiServices
   });
   workbench.handle(HostMethods.createNote, (p: { root: string; name: string; folder: string }) =>
     createNote(p.root, p.name, p.folder),
+  );
+  workbench.handle(HostMethods.createFile, (p: { root: string; name: string; folder: string }) =>
+    createFile(p.root, p.name, p.folder),
   );
   workbench.handle(HostMethods.addNotes, (p: { root: string; files: string[]; folder: string }) =>
     addNotes(p.root, p.files, p.folder),

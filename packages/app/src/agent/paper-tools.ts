@@ -1,9 +1,9 @@
 /**
  * Everything the built-in agent can do: read the paper's files, and review through the palimtex
  * CLI (the same thin JSON wrapper over core every other agent uses), run in its own process so a
- * compile never holds up the window. No tool runs a command of the model's choosing, writes a
- * file of the paper, accepts, rejects or resolves: the CLI gets only the subcommands below, each
- * value as one `--option=value` argument.
+ * compile never holds up the window. No tool here writes a file of the paper, accepts, rejects or
+ * resolves: the CLI gets only the subcommands below, each value as one `--option=value` argument.
+ * What runs a command of the model's own (./run-command.ts) asks the person each time.
  */
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -11,7 +11,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
-  PROJECT_SKIP_DIRS,
   fromProjectRel,
   hasProjectConfig,
   isContained,
@@ -27,12 +26,28 @@ import {
 import { fileKind, textFilesInOrder } from '../shared/project-files.js';
 import type { PaperDto, ProjectFilesDto } from '../shared/protocol.js';
 import type { AgentTool, ToolPicture, ToolResult } from './engine.js';
+import { runCommandTool, type RunCommandOptions } from './run-command.js';
+import {
+  AGENT_NAME,
+  baseName,
+  clip,
+  guarded,
+  idOf,
+  integer,
+  isPaperPath,
+  listOf,
+  numberedLines,
+  object,
+  pathHider,
+  projectFile,
+  requiredText,
+  short,
+  text,
+  ToolProblem,
+  whole,
+  type PaperTool,
+} from './tool-parts.js';
 
-/** Who the agent's comments and suggestions say they are from. */
-export const AGENT_NAME = 'PalimTeX agent';
-
-/** A tool's answer is cut here: more would crowd out the conversation. */
-const MAX_RESULT_CHARS = 40_000;
 const MAX_FILE_BYTES = 2_000_000;
 const DEFAULT_LINES = 400;
 const MAX_MATCHES = 60;
@@ -60,33 +75,23 @@ export interface PaperToolsOptions {
   readPicture(absFile: string): Promise<ToolPicture | undefined>;
   /** The notes changed (the Memory page shows them). */
   onNotesChanged(): void;
+  /** What running a command needs of the window. */
+  commands: Pick<RunCommandOptions, 'env' | 'personName' | 'onSaved'>;
 }
 
 type CliAnswer =
   { ok: true; data: unknown } | { ok: false; error: { code: string; message: string } };
 
-/** A refusal the model can act on, and what the person reads when that is not for them. */
-class ToolProblem extends Error {
-  constructor(
-    message: string,
-    readonly shown?: string,
-  ) {
-    super(message);
-  }
-}
-
 class TooLarge extends ToolProblem {}
-
-/** A tool here, and whether it looks at the paper's review or needs the paper set up for one. */
-type PaperTool = AgentTool & { review?: 'read' | 'needed' };
 
 export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
   const { root } = options;
   const hidePaths = pathHider(root);
-  const ownFiles = async () => {
+  const projectFiles = async () => {
     const { files } = await options.findFiles();
-    return textFilesInOrder(files.map(toPosix).filter(isPaperPath));
+    return files.map(toPosix).filter(isPaperPath);
   };
+  const ownFiles = async () => textFilesInOrder(await projectFiles());
 
   const palimtex = (args: string[], signal: AbortSignal, timeoutMs = CLI_TIMEOUT_MS) =>
     runCli(options, args, signal, timeoutMs);
@@ -122,44 +127,46 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
     );
   };
 
-  const tool = ({ review, ...definition }: PaperTool): AgentTool => ({
-    ...definition,
-    async run(args, signal) {
-      try {
-        if (review && !hasProjectConfig(root)) {
-          if (review === 'read') {
-            return {
-              text: 'This paper is new to PalimTeX: nothing has been commented on or suggested yet.',
-              done: definition.doing(args),
-            };
+  const tool = ({ review, ...definition }: PaperTool): AgentTool =>
+    guarded(
+      {
+        ...definition,
+        async run(args, signal, person) {
+          if (review && !hasProjectConfig(root)) {
+            if (review === 'read') {
+              return {
+                text: 'This paper is new to PalimTeX: nothing has been commented on or suggested yet.',
+                done: definition.doing(args),
+              };
+            }
+            await needSetUp(signal);
           }
-          await needSetUp(signal);
-        }
-        return await definition.run(args, signal);
-      } catch (error) {
-        if (!(error instanceof Error)) throw error;
-        return {
-          text: hidePaths(error.message),
-          done: definition.doing(args),
-          failed: true,
-          ...(error instanceof ToolProblem && error.shown ? { shown: error.shown } : {}),
-        };
-      }
-    },
-  });
+          return definition.run(args, signal, person);
+        },
+      },
+      hidePaths,
+    );
 
   const tools: PaperTool[] = [
     {
       name: 'paper_overview',
       description:
-        'The paper at a glance: its documents with title, sections in reading order and the file each is in, figures, bibliographies, and the project’s text files: the paper’s, then scripts, then data. Start here when you do not know the paper yet.',
+        'The paper at a glance: its documents with title, sections in reading order and the file each is in, figures, bibliographies, and the project’s text files: the paper’s, then scripts, then data. A .tex file in notInAnyDocument is one the person started that the paper does not show yet: when they want it in, suggest an \\input of it where it belongs. Start here when you do not know the paper yet.',
       parameters: object({}),
       doing: () => 'Looking through the paper',
       async run() {
         const paper = await options.readPaper();
+        const files = await ownFiles();
+        const environments = pythonEnvironments(root, files);
+        const unused = paper.unused.map(({ file }) => file);
         return {
           text: clip(
-            JSON.stringify({ ...overview(paper), files: filesAtAGlance(await ownFiles()) }),
+            JSON.stringify({
+              ...overview(paper),
+              files: filesAtAGlance(files),
+              ...(unused.length > 0 ? { notInAnyDocument: unused } : {}),
+              ...(environments.length > 0 ? { pythonEnvironments: environments } : {}),
+            }),
           ),
           done: 'Looked through the paper',
         };
@@ -179,23 +186,9 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       doing: (args) => `Reading ${baseName(args.file)}`,
       async run(args) {
         const file = requiredText(args, 'file');
-        const lines = readTextFile(root, file).split(/\r\n|\n|\r/);
-        const from = Math.max(1, whole(args.from_line) ?? 1);
         const count = Math.max(1, whole(args.lines) ?? DEFAULT_LINES);
-        if (from > lines.length) {
-          throw new ToolProblem(`${file} has ${lines.length} lines.`);
-        }
-        const shown = lines.slice(from - 1, from - 1 + count);
-        const rest = lines.length - (from - 1 + shown.length);
-        const numbered = shown.map((line, i) => `${from + i}\t${line}`).join('\n');
-        return {
-          text: clip(
-            rest > 0
-              ? `${numbered}\n[${plural(rest, 'more line')}; read on from line ${from + shown.length}]`
-              : numbered,
-          ),
-          done: `Read ${baseName(file)}${from > 1 || rest > 0 ? `, lines ${from} to ${from + shown.length - 1}` : ''}`,
-        };
+        const { text, part } = numberedLines(file, readTextFile(root, file), args.from_line, count);
+        return { text: clip(text), done: `Read ${baseName(file)}${part}` };
       },
     },
     {
@@ -226,12 +219,19 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       name: 'look_at_picture',
       description:
         'See a picture of the paper: a PNG, JPEG or PDF figure. Look before you say anything about what a figure shows. For a comment made on a picture, read_request and read_comment give its file (picture.image) and the place on it the person means (picture.where).',
-      parameters: object({ file: text('Path from the paper’s folder, e.g. figures/plot.png') }, [
-        'file',
-      ]),
+      parameters: object(
+        {
+          file: text('Path from the paper’s folder, e.g. figures/plot.png'),
+          suggestion: text('REV-…: the picture as this suggestion would make it'),
+        },
+        ['file'],
+      ),
       doing: (args) => `Looking at ${baseName(args.file)}`,
       async run(args) {
-        const { relPath, absFile } = existingFile(root, requiredText(args, 'file'));
+        const suggestion = args.suggestion ? idOf(args, 'suggestion', /^REV-\d+$/) : undefined;
+        const { relPath, absFile } = suggestion
+          ? suggestedPicture(root, requiredText(args, 'file'), suggestion)
+          : existingFile(root, requiredText(args, 'file'));
         if (!PICTURE_FILE.test(relPath)) {
           throw new ToolProblem(`${relPath} is not a picture. read_file reads text files.`);
         }
@@ -242,9 +242,9 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
           );
         }
         return {
-          text: `${relPath}, as it is now.`,
+          text: `${relPath}, ${suggestion ? `as ${suggestion} would make it` : 'as it is now'}.`,
           picture,
-          done: `Looked at ${baseName(relPath)}`,
+          done: `Looked at ${baseName(relPath)}${suggestion ? ` as ${suggestion} would make it` : ''}`,
         };
       },
     },
@@ -396,7 +396,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       review: 'needed',
       notable: true,
       description:
-        'Record suggested edits for the person to accept or reject. Nothing in the paper changes. With check, nothing is recorded either and the person sees nothing: the edits are only checked, or compiled too, and you must call it again without check to suggest them. It takes any text file of the paper, also a script that draws a figure; you cannot run one, so say that the picture changes only when the person runs it.',
+        'Record suggested edits for the person to accept or reject. Nothing in the paper changes. With check, nothing is recorded either and the person sees nothing: the edits are only checked, or compiled too, and you must call it again without check to suggest them. It takes any text file of the project, also a script that draws a figure, and makes a new one when file names one that is not there yet and original is empty.',
       parameters: object(
         {
           summary: text('What these edits do, in a few words'),
@@ -551,6 +551,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
         return { text: 'Forgotten.', done: `Forgot: ${note.text}` };
       },
     },
+    runCommandTool({ ...options.commands, root, readPaper: options.readPaper, projectFiles }),
   ];
 
   const suggestedBy = (revisionId: string): string | undefined => {
@@ -735,52 +736,8 @@ function runCli(
   });
 }
 
-/**
- * Paths on this computer taken out of what the model reads: the paper's folder becomes `.` and
- * the home folder `~` (a cloud folder's path can hold the person's name or address).
- */
-export function pathHider(root: string, home = os.homedir()): (text: string) => string {
-  const replacements: [string, string][] = [];
-  const add = (from: string, to: string) => {
-    if (from.length < 2) return;
-    replacements.push([from, to]);
-    const inJson = JSON.stringify(from).slice(1, -1);
-    if (inJson !== from) replacements.push([inJson, to]);
-  };
-  add(realPath(root), '.');
-  add(path.resolve(root), '.');
-  add(realPath(home), '~');
-  add(home, '~');
-  replacements.sort((a, b) => b[0].length - a[0].length);
-  return (text) => replacements.reduce((result, [from, to]) => result.split(from).join(to), text);
-}
-
-function realPath(file: string): string {
-  try {
-    return fs.realpathSync(file);
-  } catch {
-    return file;
-  }
-}
-
 // ---------------------------------------------------------------------------------------------
 // The paper's files.
-
-/** Hidden files and PalimTeX's own records are not the paper. */
-function isPaperPath(relPath: string): boolean {
-  return relPath
-    .split('/')
-    .every((part) => part !== '' && !part.startsWith('.') && !PROJECT_SKIP_DIRS.has(part));
-}
-
-/** A path the model named, as the project writes it; refused when it is not the paper's. */
-function projectFile(root: string, file: string): string {
-  const relPath = toPosix(path.relative(root, path.resolve(root, file)));
-  if (path.isAbsolute(relPath) || relPath.startsWith('..') || !isPaperPath(relPath)) {
-    throw new ToolProblem(`${file} is not a file of the paper.`);
-  }
-  return relPath;
-}
 
 /** What a figure can be; the system draws those a model does not take itself. */
 const PICTURE_FILE = /\.(png|jpe?g|gif|webp|pdf|tiff?|bmp|svg|eps)$/i;
@@ -804,6 +761,38 @@ function existingFile(
     throw new ToolProblem(`${file} is not a file of the paper.`);
   }
   return { relPath, absFile, size };
+}
+
+/** A picture a suggestion brings, kept with the review until it is decided on. */
+function suggestedPicture(
+  root: string,
+  file: string,
+  id: string,
+): { relPath: string; absFile: string } {
+  const relPath = projectFile(root, file);
+  const op = readCurrentState(root)
+    .revisions.get(id)
+    ?.assetOps.find((candidate) => toPosix(candidate.targetRelPath) === relPath);
+  const absFile = op?.stagedRelPath ? fromProjectRel(root, op.stagedRelPath) : undefined;
+  if (!absFile || !fs.existsSync(absFile)) {
+    throw new ToolProblem(`${id} brings no picture ${relPath} that still waits.`);
+  }
+  return { relPath, absFile };
+}
+
+/** The Python environments kept beside the scripts or above them; no list of files names them. */
+function pythonEnvironments(root: string, files: readonly string[]): string[] {
+  const folders = new Set(['.']);
+  for (const file of files) {
+    if (fileKind(file) !== 'script') continue;
+    for (let dir = path.posix.dirname(file); dir !== '.'; dir = path.posix.dirname(dir))
+      folders.add(dir);
+  }
+  return [...folders].flatMap((folder) =>
+    ['.venv', 'venv', 'env']
+      .map((name) => path.posix.join(folder, name))
+      .filter((dir) => fs.existsSync(fromProjectRel(root, `${dir}/pyvenv.cfg`))),
+  );
 }
 
 function readTextFile(root: string, file: string): string {
@@ -901,55 +890,4 @@ function briefSuggestions(data: { revisions?: unknown }): unknown[] {
       to: short(op.replacement, 200),
     })),
   }));
-}
-
-// ---------------------------------------------------------------------------------------------
-// Arguments and schemas.
-
-const text = (description: string) => ({ type: 'string', description });
-const integer = (description: string) => ({ type: 'integer', minimum: 1, description });
-
-function object(properties: Record<string, unknown>, required: string[] = []) {
-  return { type: 'object', properties, required, additionalProperties: false };
-}
-
-function listOf(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is Record<string, unknown> => typeof item === 'object' && !!item)
-    : [];
-}
-
-function requiredText(args: Record<string, unknown>, name: string): string {
-  const value = args[name];
-  if (typeof value !== 'string' || !value.trim()) throw new ToolProblem(`${name} is missing.`);
-  return value;
-}
-
-/** An id of the kind asked for, so nothing else reaches the command line as a word of its own. */
-function idOf(args: Record<string, unknown>, name: string, shape: RegExp): string {
-  const value = requiredText(args, name).trim();
-  if (!shape.test(value)) throw new ToolProblem(`${name} is not an id like that: ${short(value)}`);
-  return value;
-}
-
-function whole(value: unknown): number | undefined {
-  const number = Math.floor(Number(value));
-  return value !== undefined && value !== null && Number.isFinite(number) ? number : undefined;
-}
-
-function baseName(file: unknown): string {
-  return typeof file === 'string' ? (toPosix(file).split('/').at(-1) ?? file) : 'a file';
-}
-
-function short(value: unknown, length = 48): string {
-  const line = String(value ?? '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return line.length > length ? `${line.slice(0, length - 1)}…` : line;
-}
-
-function clip(value: string): string {
-  return value.length > MAX_RESULT_CHARS
-    ? `${value.slice(0, MAX_RESULT_CHARS)}\n[Cut here: ask for less at a time.]`
-    : value;
 }

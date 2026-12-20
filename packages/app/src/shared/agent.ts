@@ -24,7 +24,40 @@ export type AgentItem = { id: string; at: string } & (
       /** What the person can do about it, as a button. */
       action?: 'continue' | 'signIn';
     }
+  | ({ kind: 'ask'; state: AgentAskState; output?: string; result?: string } & AgentQuestion)
 );
+
+/** Something the agent does only once the person says yes (KF D81, D82), and what came of it. */
+export interface AgentQuestion {
+  /** To run a command, or to install a skill. */
+  what: 'run' | 'skill';
+  /** The command exactly as it will be run, or the skill's name. */
+  subject: string;
+  /** The command's folder in the project (empty for its top), or where the skill comes from. */
+  where: string;
+  /** What it is for, in the agent's words, or what the skill says it does. */
+  why: string;
+  /** What saying yes brings with it, each to be opened: changed scripts, the skill's text. */
+  parts: { title: string; detail?: string; text: string; diff?: boolean }[];
+  /** A skill of this name is installed already and gives way to it. */
+  replaces?: boolean;
+}
+
+/** `no`: the person would rather not. `stopped`: by them, or with the agent. */
+export type AgentAskState = 'asking' | 'running' | 'done' | 'failed' | 'stopped' | 'no';
+
+/** A skill the agent can use: a folder with a `SKILL.md` that says how something is done. */
+export interface AgentSkillDto {
+  /** Its folder on this computer. */
+  id: string;
+  name: string;
+  description: string;
+  /** Installed here, another agent's on this computer, or from this paper's folder. */
+  from: 'here' | 'computer' | 'paper';
+  /** The folder it was found in, for the person (`~/.claude/skills`), or the link it came from. */
+  place: string;
+  on: boolean;
+}
 
 /** A Send to Agent request (`SEND-001`) and how many comments and replies it sends. */
 export interface AgentRequestRef {
@@ -93,8 +126,8 @@ export interface AgentConversationDto {
   state?: AgentSessionState;
 }
 
-/** At work, with something not sent yet, or ended since the person last looked. */
-export type AgentSessionState = 'working' | 'waiting' | 'finished' | 'failed';
+/** At work, waiting for the person's yes, with something not sent yet, or ended since they looked. */
+export type AgentSessionState = 'working' | 'asking' | 'waiting' | 'finished' | 'failed';
 
 /** `AgentStateDto.helper` when it is no model of its own. */
 export const SAME_MODEL = 'same';
@@ -182,6 +215,8 @@ export interface AgentCalls {
   takeBack(id: string): void;
   sendWaiting(): void;
   stop(): Promise<void>;
+  /** Yes or no to what the agent asked (an `ask` item); no to a command at work stops it. */
+  answer(id: string, yes: boolean): void;
   newConversation(): void;
   conversations(): AgentConversationDto[];
   openConversation(id: string): void;
@@ -223,6 +258,25 @@ export interface AgentCalls {
     chosen: { instructions: AgentInstructionsFor[]; notes: number[] },
     title?: string,
   ): Promise<void>;
+  skills(): AgentSkillDto[];
+  useSkill(id: string, on: boolean): void;
+  /** Download what a link names and say what it is; nothing is installed yet. */
+  findSkills(link: string): Promise<AgentFoundSkill[]>;
+  /** Install one of those found last. */
+  installSkill(name: string): void;
+  /** Ask for a skill's folder on this computer and install a copy; undefined when cancelled. */
+  installSkillFolder(): Promise<string | undefined>;
+  /** Delete one installed here. */
+  removeSkill(id: string): void;
+}
+
+/** A skill found behind a link, before it is installed. */
+export interface AgentFoundSkill {
+  name: string;
+  description: string;
+  files: string[];
+  /** One of this name is installed already and would be replaced. */
+  replaces: boolean;
 }
 
 /** The calls by name: the page can run nothing else of the host's agent. */
@@ -232,6 +286,7 @@ export const AGENT_CALLS: readonly (keyof AgentCalls)[] = [
   'takeBack',
   'sendWaiting',
   'stop',
+  'answer',
   'newConversation',
   'conversations',
   'openConversation',
@@ -256,4 +311,10 @@ export const AGENT_CALLS: readonly (keyof AgentCalls)[] = [
   'saveMemoryFile',
   'openMemoryFile',
   'loadMemoryFile',
+  'skills',
+  'useSkill',
+  'findSkills',
+  'installSkill',
+  'installSkillFolder',
+  'removeSkill',
 ];

@@ -9,7 +9,9 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
+  acceptRevisions,
   addCheckpoint,
+  connectTexFile,
   createComment,
   initProject,
   makeOp,
@@ -150,6 +152,36 @@ describe('the paper on the left side', () => {
       ['Inside', 1, 0, 1, 'src/main.tex'],
       ['Two', 0, 1, 0, 'src/main.tex'],
     ]);
+  });
+});
+
+describe('KF-D83 "the text you can … have the agent to link to the current main paper"', () => {
+  it('v6: a new .tex file no document reads is said to be one, until it is in the paper', async () => {
+    const folder = fixture('basic-paper', 'unused');
+    expect((await read(folder)).unused).toEqual([]);
+    fs.writeFileSync(path.join(folder, 'sections', 'limits.tex'), '');
+    // A drawing of its own is no section somebody forgot.
+    fs.writeFileSync(
+      path.join(folder, 'figures', 'sketch.tex'),
+      '\\documentclass{standalone}\\begin{document}x\\end{document}',
+    );
+    const limits = 'sections/limits.tex';
+    expect((await read(folder)).unused).toEqual([{ file: limits }]);
+    initProject(folder, { rootTex: 'main.tex' });
+    const { revision } = connectTexFile(folder, HUMAN, { rootTex: 'main.tex', texFile: limits });
+    expect((await read(folder)).unused).toEqual([{ file: limits, suggested: revision.revisionId }]);
+    acceptRevisions(folder, HUMAN, [revision.revisionId]);
+    const paper = await read(folder);
+    expect(paper.unused).toEqual([]);
+    expect(paper.documents[0]!.files).toContain(limits);
+  });
+
+  it('v7: a paper in a folder of a repository counts its files from the opened folder', async () => {
+    const folder = path.join(temp, 'repository');
+    fs.mkdirSync(folder);
+    fixture('two-doc-paper', 'repository/paper');
+    fs.writeFileSync(path.join(folder, 'paper', 'src', 'limits.tex'), '');
+    expect((await read(folder)).unused).toEqual([{ file: 'paper/src/limits.tex' }]);
   });
 });
 

@@ -5,7 +5,13 @@
  */
 import { commandLabel, menuGroups, type Contributions } from '../shared/contributions.js';
 import { chordLabel, normalizeChord, type KeyPress } from '../shared/keybindings.js';
-import { isMarkdown, isPicture, noteFileName } from '../shared/open-with.js';
+import {
+  isMarkdown,
+  isPicture,
+  newFileHint,
+  newFilePath,
+  noteFileName,
+} from '../shared/open-with.js';
 import { PAPER_VIEWS, type PaperView } from '../shared/paper-views.js';
 import {
   HostMethods,
@@ -64,6 +70,7 @@ const APP_COMMANDS: [string, string][] = [
   ['workbench.action.files.save', 'File: Save'],
   ['workbench.action.files.saveAll', 'File: Save All'],
   ['palimtex.app.newPaper', 'File: New Paper…'],
+  ['palimtex.app.newFile', 'File: New File…'],
   ['palimtex.app.newNote', 'File: New Note…'],
   ['palimtex.app.addNotes', 'File: Add Markdown Files…'],
   ['workbench.action.files.openFolder', 'File: Open Paper…'],
@@ -185,6 +192,8 @@ async function start(): Promise<void> {
     contributions: () => contributions,
     choose: (view) => void showPaperView(view),
     close: () => void closeActive(),
+    addToPaper: ({ file }) =>
+      void commands.run('palimtex.addFileToDocument', { $uri: uriOf(file) }),
     shortcut,
   });
 
@@ -273,6 +282,7 @@ async function start(): Promise<void> {
         goToFile: () => void commands.run('workbench.action.quickOpen'),
         files: () => allFiles(),
         newNote: (folder) => newNote(folder),
+        newFile: (folder) => newFile(folder),
         addNotes: () => void addNotes(),
         paperMenu: (x, y) => void paperMenu(x, y),
         shortcut,
@@ -329,8 +339,13 @@ async function start(): Promise<void> {
       .all()
       .filter((open) => open.unseen)
       .flatMap((open) => paperViewOf(open) ?? []);
-    header.update(view, unseen, folder !== undefined && (place !== undefined || Boolean(view)));
     const shownFile = view?.uri && relPathOf(view.uri);
+    header.update(
+      view,
+      unseen,
+      folder !== undefined && (place !== undefined || Boolean(view)),
+      paper?.unused.find(({ file }) => file === shownFile),
+    );
     openWith.show(shownFile && isMarkdown(shownFile) ? shownFile : undefined);
     emptyState.classList.toggle('hidden', view !== undefined);
     document.title = [view?.label, paper?.documents[0]?.title ?? folder?.name ?? 'Papers']
@@ -674,45 +689,78 @@ async function start(): Promise<void> {
   }
 
   // ---------------------------------------------------------------------------------------------
-  // Notes added by hand (KF D76)
+  // Files and notes added by hand (KF D76, D83)
 
   function newNote(into = paper?.notesFolder ?? ''): void {
+    makeNamed(into, {
+      title: 'New note',
+      placeholder: 'What is it about?',
+      prompt: 'A Markdown file of this paper.',
+      method: HostMethods.createNote,
+      fileOf: noteFileName,
+    });
+  }
+
+  function newFile(into = ''): void {
+    makeNamed(into, {
+      title: 'New file',
+      placeholder: 'Its name and ending, such as plot.py or sections/limits.tex',
+      prompt: 'An empty file of any kind. A slash puts it in a folder.',
+      method: HostMethods.createFile,
+      fileOf: newFilePath,
+      about: newFileHint,
+    });
+  }
+
+  /** Ask for a name, saying what it makes while it is typed; make it and open it to write in. */
+  function makeNamed(
+    into: string,
+    what: {
+      title: string;
+      placeholder: string;
+      prompt: string;
+      method: string;
+      fileOf(typed: string): string;
+      about?(file: string): string;
+    },
+  ): void {
     if (!folder || !host) return;
     const rpc = host;
     const id = `local-${++localQuickId}`;
     const state = (typed: string, problem?: string): QuickInputState => {
-      const file = noteFileName(typed);
+      const file = what.fileOf(typed);
+      const makes = `Makes ${into ? `${into}/` : ''}${file}`;
       return {
         id,
         kind: 'input',
-        title: 'New note',
-        placeholder: 'What is it about?',
-        prompt: file ? `Makes ${into ? `${into}/` : ''}${file}` : 'A Markdown file of this paper.',
+        title: what.title,
+        placeholder: what.placeholder,
+        prompt: file ? [makes, what.about?.(file)].filter(Boolean).join('. ') : what.prompt,
         validationMessage: problem,
       };
     };
     const controller: QuickController = {
       value: (typed) => quick.show(state(typed), controller),
       accept: (typed) => {
-        if (!noteFileName(typed)) return;
-        rpc
-          .request<string>(HostMethods.createNote, { root: folder.path, name: typed, folder: into })
-          .then(
-            (relPath) => {
-              quick.hide(id);
-              return openNote(relPath);
-            },
-            (error) => quick.show(state(typed, messageOf(error)), controller),
-          );
+        if (!what.fileOf(typed)) return;
+        rpc.request<string>(what.method, { root: folder.path, name: typed, folder: into }).then(
+          (relPath) => {
+            quick.hide(id);
+            return openMade(relPath);
+          },
+          (error) => quick.show(state(typed, messageOf(error)), controller),
+        );
       },
       hide: () => undefined,
     };
     quick.show(state(''), controller);
   }
 
-  /** Open a note just made, with the cursor under its heading. */
-  async function openNote(relPath: string): Promise<void> {
-    await commands.runHost(HostMethods.openEditor, { uri: uriOf(relPath) });
+  /** Open a file just made as text, with the cursor at its end, and list it at once. */
+  async function openMade(relPath: string): Promise<void> {
+    fileList = undefined;
+    void readPaper();
+    await commands.runHost(HostMethods.openEditor, { uri: uriOf(relPath), viewType: 'default' });
     const end = { line: Number.MAX_SAFE_INTEGER, character: 0 };
     const text = editors.active?.text;
     if (text && relPathOf(text.uri) === relPath) text.select({ anchor: end, active: end });
@@ -764,6 +812,7 @@ async function start(): Promise<void> {
     'workbench.action.quickOpen': () => showQuickOpen(),
     'workbench.action.toggleSidebarVisibility': toggle('sidebar'),
     'workbench.action.toggleAuxiliaryBar': toggle('auxbar'),
+    'palimtex.app.newFile': () => newFile(),
     'palimtex.app.newNote': () => newNote(),
     'palimtex.app.addNotes': () => addNotes(),
     'palimtex.app.plainNotes': () => editors.showNotesPlain(!editors.notesArePlain),
@@ -801,7 +850,7 @@ async function start(): Promise<void> {
       if (editors.dirtyUris().length === 0) {
         closingAfterSave = true;
         window.close();
-      }
+      } else await native.closeNotSaved();
     },
     'actions.find': () => find(),
     'editor.action.webvieweditor.showFind': () => find(),

@@ -30,6 +30,7 @@ import {
   SAME_MODEL,
   type AgentCalls,
   type AgentConversationDto,
+  type AgentFoundSkill,
   type AgentInstructionsFor,
   type AgentItem,
   type AgentMemoryDto,
@@ -41,6 +42,7 @@ import {
   type AgentRequestRef,
   type AgentShown,
   type AgentSignInDto,
+  type AgentSkillDto,
   type AgentStateDto,
   type AgentWaiting,
 } from '../shared/agent.js';
@@ -55,7 +57,6 @@ import {
   parseMemoryFile,
   type MemoryFile,
 } from './memory-file.js';
-import { AGENT_NAME } from './paper-tools.js';
 import {
   addedInstructions,
   messagePrompt,
@@ -63,6 +64,9 @@ import {
   requestPrompt,
   requestText,
 } from './prompt.js';
+import type { FoundSkill } from './skill-install.js';
+import { skillInFolder, SkillShelf, type SkillShelfOptions } from './skills.js';
+import { AGENT_NAME } from './tool-parts.js';
 
 export interface AgentSettings {
   sendTo: 'chat' | 'terminal';
@@ -83,6 +87,8 @@ export interface AgentServiceOptions {
   createTools(root: string, onNotesChanged: () => void): AgentTool[];
   /** Set a paper up for review, asking the person first; false when they would rather not. */
   setUp(root: string): Promise<boolean>;
+  /** Where skills are kept and found: the app's own folder, and the person's home. */
+  skills: Pick<SkillShelfOptions, 'folder' | 'settingsFile' | 'home' | 'fetch'>;
   readSettings(): AgentSettings;
   writeSetting<K extends keyof AgentSettings>(key: K, value: AgentSettings[K]): Promise<void>;
   openPage(url: string): void;
@@ -93,6 +99,7 @@ export interface AgentServiceOptions {
   /** The system's dialogs: where to save a file of this name, and which to open. */
   askWhereToSave(name: string): Promise<string | undefined>;
   askWhichToOpen(): Promise<string | undefined>;
+  askWhichFolder(): Promise<string | undefined>;
   /** The person's name, for the notes they write. */
   personName(): string;
   tellState(state: AgentStateDto): void;
@@ -120,12 +127,20 @@ export class AgentService implements AgentCalls {
   private signingIn: SigningIn | undefined;
   /** The file opened last, and the instructions here the person was shown beside it. */
   private opened: { file: MemoryFile; here: AgentMemoryDto['instructions'] } | undefined;
+  private readonly shelf: SkillShelf;
+  /** The skills found behind the link asked about last. */
+  private found: FoundSkill[] = [];
   private telling = false;
   private tellAgain = false;
   private disposed = false;
 
   constructor(private readonly options: AgentServiceOptions) {
     this.store = new ConversationStore(options.dataDir);
+    this.shelf = new SkillShelf({
+      ...options.skills,
+      root: this.root,
+      onChanged: options.tellMemory,
+    });
     this.chat = this.chatOf(this.store.latest() ?? this.store.start());
     for (const { conversation, ...entry } of this.store.readWaiting()) {
       const chat = (conversation && this.findChat(conversation)) || this.chat;
@@ -217,6 +232,7 @@ export class AgentService implements AgentCalls {
   send(text: string, shown?: AgentShown): void {
     const message = text.trim();
     if (!message) return;
+    this.chat.declineAsked();
     this.chat.add({ id: randomUUID(), text: message, prompt: messagePrompt(message, shown) });
   }
 
@@ -257,6 +273,10 @@ export class AgentService implements AgentCalls {
 
   async stop(): Promise<void> {
     await this.chat.stop();
+  }
+
+  answer(id: string, yes: boolean): void {
+    for (const chat of this.chats.values()) chat.answer(id, yes);
   }
 
   private keepWaiting(): void {
@@ -304,7 +324,10 @@ export class AgentService implements AgentCalls {
 
   /** What the agent can do: handing work to sub-agents too, unless the person turned them off. */
   private tools(engine: AgentEngine): AgentTool[] {
-    this.ownTools ??= this.options.createTools(this.root, () => this.options.tellMemory());
+    this.ownTools ??= [
+      ...this.options.createTools(this.root, () => this.options.tellMemory()),
+      ...this.shelf.tools(),
+    ];
     const own = this.ownTools;
     if (this.options.readSettings().helper === NO_HELPERS) return own;
     this.withHelpers ??= [
@@ -534,7 +557,9 @@ export class AgentService implements AgentCalls {
     } catch {
       // the Memory page says what is wrong with it
     }
-    return addedInstructions({ ...memory.instructions, notes });
+    return [this.shelf.instructions(), addedInstructions({ ...memory.instructions, notes })]
+      .filter(Boolean)
+      .join('\n\n');
   }
 
   memory(): AgentMemoryDto {
@@ -703,6 +728,47 @@ export class AgentService implements AgentCalls {
     this.options.tellMemory();
   }
 
+  // -------------------------------------------------------------------------------------------
+  // Skills (KF D82, ./skills.ts).
+
+  skills(): AgentSkillDto[] {
+    return this.shelf.list();
+  }
+
+  useSkill(id: string, on: boolean): void {
+    this.shelf.use(id, on);
+  }
+
+  async findSkills(link: string): Promise<AgentFoundSkill[]> {
+    this.found = [];
+    const found = await this.shelf.find(link);
+    this.found = found;
+    return found.map(({ name, description, files }) => ({
+      name,
+      description,
+      files: files.map((file) => file.path),
+      replaces: this.shelf.isInstalled(name),
+    }));
+  }
+
+  installSkill(name: string): void {
+    const skill = this.found.find((candidate) => candidate.name === name);
+    if (!skill) throw new Error('That skill is no longer open. Give the link again.');
+    this.shelf.install(skill);
+  }
+
+  async installSkillFolder(): Promise<string | undefined> {
+    const folder = await this.options.askWhichFolder();
+    if (!folder) return undefined;
+    const skill = skillInFolder(folder);
+    this.shelf.install(skill);
+    return skill.name;
+  }
+
+  removeSkill(id: string): void {
+    this.shelf.remove(id);
+  }
+
   /** Notes are kept in the paper's palimtex folder, which setting the paper up makes. */
   private async needSetUp(): Promise<void> {
     if (hasProjectConfig(this.root) || (await this.options.setUp(this.root))) return;
@@ -716,11 +782,13 @@ export class AgentService implements AgentCalls {
   }
 }
 
-/** Steps that were running when the app was closed did not finish. */
+/** What was running or asked when the app was closed did not finish. */
 function closeLeftovers(conversation: Conversation): void {
   for (const item of [...conversation.items]) {
     if (item.kind === 'step' && item.state === 'running')
       conversation.put({ ...item, state: 'failed', detail: 'PalimTeX was closed.' }, false);
+    if (item.kind === 'ask' && (item.state === 'asking' || item.state === 'running'))
+      conversation.put({ ...item, state: 'stopped', result: 'PalimTeX was closed.' }, false);
   }
 }
 

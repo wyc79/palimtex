@@ -34,14 +34,39 @@ export function detectEol(raw: string): Eol {
   return crlf > lf ? '\r\n' : '\n';
 }
 
+/** Other kinds of text, by VS Code's names for them. */
+const LANGUAGE_OF: Record<string, string> = {
+  '.json': 'json',
+  '.log': 'log',
+  '.py': 'python',
+  '.r': 'r',
+  '.jl': 'julia',
+  '.m': 'matlab',
+  '.sh': 'shellscript',
+  '.bash': 'shellscript',
+  '.zsh': 'shellscript',
+  '.js': 'javascript',
+  '.mjs': 'javascript',
+  '.cjs': 'javascript',
+  '.ts': 'typescript',
+  '.c': 'c',
+  '.h': 'c',
+  '.cpp': 'cpp',
+  '.hpp': 'cpp',
+  '.java': 'java',
+  '.lua': 'lua',
+  '.sql': 'sql',
+  '.yaml': 'yaml',
+  '.yml': 'yaml',
+  '.toml': 'toml',
+};
+
 export function languageIdFor(fileName: string): string {
   const ext = path.extname(fileName).toLowerCase();
   if (ext === '.tex' || ext === '.sty' || ext === '.cls' || ext === '.ltx') return 'latex';
   if (ext === '.bib') return 'bibtex';
-  if (ext === '.json') return 'json';
   if (isMarkdown(fileName)) return 'markdown';
-  if (ext === '.log') return 'log';
-  return 'plaintext';
+  return LANGUAGE_OF[ext] ?? 'plaintext';
 }
 
 export interface TextLine {

@@ -27,6 +27,7 @@ import {
 import { RpcEndpoint, type RpcMessage, type RpcTransport } from '../shared/rpc.js';
 import { APP_SCHEME } from '../shared/webview-urls.js';
 import { isInsideRoot } from './protocols.js';
+import type { CloseAnswer } from './quitting.js';
 import type { Secret, SecretStore } from './secrets.js';
 import { pictureToLookAt } from './thumbnails.js';
 
@@ -41,6 +42,8 @@ export interface WindowEnvironment {
   secrets: SecretStore;
   bounds?: { x?: number; y?: number; width: number; height: number };
   onBoundsChanged(bounds: { x: number; y: number; width: number; height: number }): void;
+  /** The answer given for unsaved changes as the window was closing. */
+  onCloseAnswer(answer: CloseAnswer): void;
   log(line: string): void;
 }
 
@@ -129,6 +132,7 @@ export class ProjectWindow {
         cancelId: 2,
         noLink: true,
       });
+      env.onCloseAnswer(choice === 0 ? 'save' : choice === 1 ? 'discard' : 'cancel');
       if (choice === 1) event.preventDefault();
       else if (choice === 0)
         this.window.webContents.send(IpcChannels.menuCommand, 'palimtex.app.saveAllAndClose');

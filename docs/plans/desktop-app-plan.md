@@ -156,6 +156,17 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 
 **Notes and files in the window (KF D75, D76, D79, 2026-12-19).** The owner asked for Typora inside the middle. No app can put another's window in its own, so a note is formatted here: decorations over the file's own text in the editor we have, rather than a converter that writes Markdown back, so a note keeps every character nobody touched. The middle's "one view" and "no file list" rules stay for the paper; the folder's files are a second list on the left, beside the paper's, not a tree under everything.
 
-**A paper inside a large repository (KF D80, 2026-12-19).** The owner's question: set PalimTeX up at the top or in the paper's folder? At the top: core finds the paper in its folder, TeX runs there, staging copies take only the documents' folders and no data is copied, while agents reach the scripts. What had to change were the lists, which a folder of data could fill. The built-in agent still runs nothing: it finds the script, suggests the change in it and says what to run. **Open, for the owner:** a Run button on such a suggestion, with the person approving each command.
+**A paper inside a large repository (KF D80, 2026-12-19).** The owner's question: set PalimTeX up at the top or in the paper's folder? At the top: core finds the paper in its folder, TeX runs there, staging copies take only the documents' folders and no data is copied, while agents reach the scripts. What had to change were the lists, which a folder of data could fill. The built-in agent finds the script and suggests the change in it; running it came next (D81).
+
+**The agent runs commands and uses skills (KF D81, D82, 2026-12-19).** The owner: yes to "some minimal capability of changing … and generating", and to skills, also installed from a link.
+
+- **One command, one yes.** The person reads the exact command, its folder, the reason and the change to the script it needs; one press accepts that change and runs it. No "always allow" yet: a command can do anything the person can, and the agent reads files other people wrote.
+- **Review stays the one way into the paper.** The paper's own files are copied before a run and put back after it; what changed becomes a suggestion, so a figure is judged beside the present one. Copying was chosen over running in a copy of the project: scripts read data that is large, or lies outside the paper's folder.
+- **Its process group is the command's:** Stop, or the window closing, ends everything it started. The host does this as it exits, after a signal. **For Windows (phase C):** there is no such signal, so the main process must ask the host with a message and wait; `endCommand` uses `taskkill /T` there, not tried yet.
+- **Skills are the agents' shared format** (`SKILL.md`), not one of ours. Other agents' folders are only read, and nothing in them is on until the person turns it on, as every skill's description goes to the model. What the person installs is on at once and lives in the app's data.
+
+**New files (KF D83, 2026-12-19).** The owner asked for files of any kind, and for new text to be joined to the paper in the way we think best. A file is made and opened, nothing more. Joining is a suggestion like any other, from a button beside the file's name, since where a section goes is the person's to decide; the agent can do the same when asked.
+
+**Quitting (KF D85, 2026-12-19).** Save All while the app quits now quits it.
 
 **Next:** a round with a real model (the owner signs in), Claude Code and Codex in the same chat; A7's DMG, CI and release workflows, A8 (`test:app` scenarios).

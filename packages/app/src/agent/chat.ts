@@ -7,11 +7,20 @@ import { errorMessage } from '@palimtex/core';
 import type {
   AgentConversationDto,
   AgentItem,
+  AgentQuestion,
   AgentSessionState,
   AgentWaiting,
 } from '../shared/agent.js';
 import { shortTitle, type Conversation } from './conversations.js';
-import type { AgentEngine, AgentTool, EngineEvent, EngineSession } from './engine.js';
+import {
+  CLOSING,
+  type AgentEngine,
+  type AgentTool,
+  type Agreed,
+  type EngineEvent,
+  type EngineSession,
+  type ToolResult,
+} from './engine.js';
 import { BASE_INSTRUCTIONS } from './prompt.js';
 
 /** Streamed words are told to the page at most this often. */
@@ -54,6 +63,13 @@ interface OpenSession {
   session: EngineSession;
 }
 
+/** Something the person was asked: not answered yet, or agreed to and going on. */
+interface Asked {
+  going: boolean;
+  answer(yes: boolean): void;
+  end: Agreed['end'];
+}
+
 export class Chat {
   waiting: Queued[] = [];
   /** What a run is doing besides its steps. */
@@ -66,7 +82,8 @@ export class Chat {
   private inUse = '';
   private tellTimer: ReturnType<typeof setTimeout> | undefined;
   private untold: AgentItem | undefined;
-  private closed = false;
+  private readonly closing = new AbortController();
+  private readonly asked = new Map<string, Asked>();
 
   constructor(
     readonly conversation: Conversation,
@@ -79,6 +96,7 @@ export class Chat {
 
   /** What there is to know of it from another session. */
   get state(): AgentSessionState | undefined {
+    if ([...this.asked.values()].some(({ going }) => !going)) return 'asking';
     if (this.running) return 'working';
     return this.waiting.length > 0 ? 'waiting' : this.outcome;
   }
@@ -99,7 +117,7 @@ export class Chat {
   }
 
   sendNext(): void {
-    if (this.closed || this.run || this.waiting.length === 0) return;
+    if (this.closing.signal.aborted || this.run || this.waiting.length === 0) return;
     const run = { stopped: false };
     this.run = run;
     this.outcome = undefined;
@@ -115,6 +133,16 @@ export class Chat {
     await this.runEnded;
   }
 
+  /** The person's yes or no to what they were asked; no to what goes on stops it. */
+  answer(id: string, yes: boolean): void {
+    this.asked.get(id)?.answer(yes);
+  }
+
+  /** They go on writing instead of answering. */
+  declineAsked(): void {
+    for (const asked of [...this.asked.values()]) if (!asked.going) asked.answer(false);
+  }
+
   closeSession(): void {
     this.open?.session.close();
     this.open = undefined;
@@ -122,7 +150,7 @@ export class Chat {
 
   /** Nothing is sent or told from here on. */
   close(): void {
-    this.closed = true;
+    this.closing.abort(CLOSING);
     clearTimeout(this.tellTimer);
     if (this.run) this.run.stopped = true;
     this.closeSession();
@@ -176,6 +204,7 @@ export class Chat {
         case 'stepStart': {
           endSaying();
           const tool = this.open?.tools.find(({ name }) => name === event.tool);
+          if (tool?.asks) return; // shown as its question
           const step = {
             id: randomUUID(),
             at: now(),
@@ -249,7 +278,9 @@ export class Chat {
     const session = await engine.open({
       ref: this.conversation.ref,
       model,
-      tools,
+      tools: tools.map((tool) =>
+        tool.asks ? { ...tool, run: (args, signal) => this.runAsking(tool, args, signal) } : tool,
+      ),
       instructions: () => ({
         base: BASE_INSTRUCTIONS,
         added: [this.inUse, this.deps.added()].filter(Boolean).join('\n\n'),
@@ -257,6 +288,89 @@ export class Chat {
     });
     this.open = { model, tools, session };
     return session;
+  }
+
+  private async runAsking(
+    tool: AgentTool,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<ToolResult> {
+    let asked = false;
+    const result = await tool.run(args, signal, {
+      ask: (question, stopped) => {
+        asked = true;
+        return this.ask(question, stopped);
+      },
+    });
+    for (const { end } of [...this.asked.values()]) end('failed', result.shown ?? result.text);
+    if (!asked) {
+      this.put({
+        id: randomUUID(),
+        at: new Date().toISOString(),
+        kind: 'step',
+        tool: tool.name,
+        text: result.done,
+        state: result.failed ? 'failed' : 'done',
+        ...(result.failed ? { detail: result.shown ?? result.text } : {}),
+      });
+    }
+    return result;
+  }
+
+  private ask(question: AgentQuestion, signal: AbortSignal): Promise<Agreed | undefined> {
+    const own = new AbortController();
+    const stopped = AbortSignal.any([signal, this.closing.signal, own.signal]);
+    if (stopped.aborted) return Promise.reject(new Error('Stopped.'));
+    const id = randomUUID();
+    let item: AgentItem & { kind: 'ask' } = {
+      id,
+      at: new Date().toISOString(),
+      kind: 'ask',
+      state: 'asking',
+      ...question,
+    };
+    return new Promise((resolve, reject) => {
+      const change = (to: Partial<typeof item>) => {
+        item = { ...item, ...to };
+        this.put(item);
+        this.deps.changed();
+      };
+      const end: Agreed['end'] = (state, result) => {
+        if (!this.asked.delete(id)) return;
+        stopped.removeEventListener('abort', stopAsking);
+        change({ state, result });
+      };
+      const stopAsking = () => {
+        end('stopped', 'Stopped before you answered.');
+        reject(new Error('Stopped.'));
+      };
+      stopped.addEventListener('abort', stopAsking, { once: true });
+      this.asked.set(id, {
+        going: false,
+        end,
+        answer: (yes) => {
+          stopped.removeEventListener('abort', stopAsking);
+          if (!yes) {
+            this.asked.delete(id);
+            change({ state: 'no' });
+            resolve(undefined);
+            return;
+          }
+          this.asked.set(id, { going: true, end, answer: (goOn) => !goOn && own.abort() });
+          change({ state: 'running' });
+          resolve({
+            stopped,
+            output: (output) => {
+              if (!this.asked.has(id)) return;
+              item = { ...item, output };
+              this.putPartial(item);
+            },
+            end,
+          });
+        },
+      });
+      change({});
+    });
   }
 
   private put(item: AgentItem): void {

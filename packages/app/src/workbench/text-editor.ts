@@ -17,9 +17,21 @@ import {
   HighlightStyle,
   indentOnInput,
   StreamLanguage,
+  type StreamParser,
   syntaxHighlighting,
 } from '@codemirror/language';
+import { c, cpp, java } from '@codemirror/legacy-modes/mode/clike';
+import { javascript, json, typescript } from '@codemirror/legacy-modes/mode/javascript';
+import { julia } from '@codemirror/legacy-modes/mode/julia';
+import { lua } from '@codemirror/legacy-modes/mode/lua';
+import { octave } from '@codemirror/legacy-modes/mode/octave';
+import { python } from '@codemirror/legacy-modes/mode/python';
+import { r } from '@codemirror/legacy-modes/mode/r';
+import { shell } from '@codemirror/legacy-modes/mode/shell';
+import { standardSQL } from '@codemirror/legacy-modes/mode/sql';
 import { stex } from '@codemirror/legacy-modes/mode/stex';
+import { toml } from '@codemirror/legacy-modes/mode/toml';
+import { yaml } from '@codemirror/legacy-modes/mode/yaml';
 import { tags } from '@lezer/highlight';
 import {
   highlightSelectionMatches,
@@ -65,8 +77,8 @@ export interface TextEditorEvents {
   save(editor: TextEditorView): void;
 }
 
-/** LaTeX colours, few and from the window's palette: commands, math, comments; the text is plain. */
-function latexHighlighting(dark: boolean): Extension {
+/** Colours of code, few and from the window's palette: commands, math and strings, comments. */
+function codeHighlighting(dark: boolean): Extension {
   const c = dark
     ? { command: '#8ab0e6', comment: '#85858b', math: '#d9a14a', invalid: '#f08a8d' }
     : { command: '#2d5fa8', comment: '#6b6b6b', math: '#a15c07', invalid: '#b91c1c' };
@@ -82,9 +94,25 @@ function latexHighlighting(dark: boolean): Extension {
 
 const darkScheme = window.matchMedia('(prefers-color-scheme: dark)');
 
-const LANGUAGES: Record<string, () => Extension> = {
-  latex: () => StreamLanguage.define(stex),
-  bibtex: () => StreamLanguage.define(stex),
+/** How each kind of file is read for its colours; any other is plain text. */
+const LANGUAGES: Record<string, StreamParser<unknown>> = {
+  latex: stex,
+  bibtex: stex,
+  python,
+  r,
+  julia,
+  matlab: octave,
+  shellscript: shell,
+  javascript,
+  typescript,
+  json,
+  c,
+  cpp,
+  java,
+  lua,
+  sql: standardSQL,
+  yaml,
+  toml,
 };
 
 export class TextEditorView {
@@ -100,7 +128,7 @@ export class TextEditorView {
   private readonly look = new Compartment();
   private readonly onScheme = () =>
     this.view?.dispatch({
-      effects: this.highlighting.reconfigure(latexHighlighting(darkScheme.matches)),
+      effects: this.highlighting.reconfigure(codeHighlighting(darkScheme.matches)),
     });
 
   constructor(
@@ -146,14 +174,14 @@ export class TextEditorView {
           dropCursor(),
           EditorState.allowMultipleSelections.of(true),
           indentOnInput(),
-          this.highlighting.of(latexHighlighting(darkScheme.matches)),
+          this.highlighting.of(codeHighlighting(darkScheme.matches)),
           bracketMatching(),
           rectangularSelection(),
           crosshairCursor(),
           highlightSelectionMatches(),
           search({ top: true }),
           EditorView.lineWrapping,
-          language ? language() : [],
+          language ? StreamLanguage.define(language) : [],
           keymap.of([
             {
               key: 'Mod-s',

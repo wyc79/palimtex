@@ -3,10 +3,14 @@
  * rule 1). Shared code asks `currentPlatform()` and never tests `process.platform` itself for
  * these jobs.
  */
+import type { ChildProcessByStdio } from 'node:child_process';
 import * as path from 'node:path';
+import type { Readable } from 'node:stream';
 import type { InstalledApp } from '../shared/open-with.js';
 import { posixPlatform } from './posix.js';
 import { win32Platform } from './win32.js';
+
+export type RunningCommand = ChildProcessByStdio<null, Readable, Readable>;
 
 export interface PlatformServices {
   readonly id: NodeJS.Platform;
@@ -17,6 +21,10 @@ export interface PlatformServices {
   resolveShellEnv(base: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv>;
   /** The shell the integrated terminal starts, with its arguments. */
   defaultShell(env: NodeJS.ProcessEnv): { file: string; args: string[] };
+  /** Run one command line as the person's terminal would; nothing can be typed into it. */
+  startCommand(command: string, where: { cwd: string; env: NodeJS.ProcessEnv }): RunningCommand;
+  /** End such a command and everything it started; `atOnce` without letting it tidy up. */
+  endCommand(command: RunningCommand, atOnce?: boolean): void;
   /**
    * Folders added to PATH when missing: where TeX distributions put their programs and where
    * command-line agents usually install (`claude`, `codex`).

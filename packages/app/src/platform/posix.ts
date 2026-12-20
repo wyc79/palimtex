@@ -86,6 +86,30 @@ export function posixPlatform(id: NodeJS.Platform): PlatformServices {
       const file = env.SHELL || (id === 'darwin' ? '/bin/zsh' : '/bin/bash');
       return { file, args: id === 'darwin' ? ['-l'] : [] };
     },
+    startCommand(command, where) {
+      const shell = where.env.SHELL ?? '';
+      // A group of its own, so that what it starts ends with it.
+      return spawn(/\/(zsh|bash)$/.test(shell) ? shell : '/bin/sh', ['-c', command], {
+        ...where,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: true,
+      });
+    },
+    endCommand({ pid }, atOnce) {
+      const end = (signal: NodeJS.Signals) => {
+        try {
+          if (pid) process.kill(-pid, signal);
+        } catch {
+          // already gone
+        }
+      };
+      if (atOnce) {
+        end('SIGKILL');
+        return;
+      }
+      end('SIGTERM');
+      setTimeout(() => end('SIGKILL'), 2000).unref();
+    },
     extraPathEntries(env) {
       const home = env.HOME || os.homedir();
       const candidates = [

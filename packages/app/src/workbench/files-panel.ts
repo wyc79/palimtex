@@ -105,6 +105,7 @@ export interface FilesPanelDeps {
   files(): Promise<ProjectFilesDto>;
   openFile(relPath: string): void;
   newNote(folder: string): void;
+  newFile(folder: string): void;
   /** The menu of a file or folder: where it is, its path. */
   fileMenu(relPath: string): Required<Pick<RowOptions, 'menu' | 'choose'>>;
 }
@@ -181,7 +182,7 @@ export class FilesPanel {
               class: 'folder',
               leading: icon('chevronRight', 14),
               onclick: () => this.fold(inner.path, !this.unfolded.has(inner.path)),
-              ...this.folderMenu(inner.path),
+              ...this.menuIn(inner.path, inner.path),
             },
             this.deps.popupMenu,
           ),
@@ -199,7 +200,7 @@ export class FilesPanel {
               file,
               class: 'file',
               onclick: () => this.deps.openFile(file),
-              ...this.deps.fileMenu(file),
+              ...this.menuIn(file, file.split('/').slice(0, -1).join('/')),
             },
             this.deps.popupMenu,
           ),
@@ -215,11 +216,21 @@ export class FilesPanel {
     ];
   }
 
-  private folderMenu(path: string): Pick<RowOptions, 'menu' | 'choose'> {
+  /** A row's menu: making something in its folder, then what its file or folder has. */
+  private menuIn(path: string, folder: string): Pick<RowOptions, 'menu' | 'choose'> {
     const { menu, choose } = this.deps.fileMenu(path);
     return {
-      menu: () => [{ id: 'newNote', label: 'New Note Here…' }, { type: 'separator' }, ...menu()],
-      choose: (id) => (id === 'newNote' ? this.deps.newNote(path) : choose(id)),
+      menu: () => [
+        { id: 'newFile', label: 'New File Here…' },
+        { id: 'newNote', label: 'New Note Here…' },
+        { type: 'separator' },
+        ...menu(),
+      ],
+      choose: (id) => {
+        if (id === 'newFile') this.deps.newFile(folder);
+        else if (id === 'newNote') this.deps.newNote(folder);
+        else choose(id);
+      },
     };
   }
 

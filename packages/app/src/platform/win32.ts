@@ -3,6 +3,7 @@
  * MiKTeX and TeX Live folders are added when PATH lacks them. Not shipped yet (phase C), but
  * kept compiling and unit-tested so the Mac work stays Windows-ready.
  */
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { askWindowsWhichApp, startWith } from './apps.js';
@@ -24,17 +25,33 @@ function texLiveBins(root: string): string[] {
     ]);
 }
 
+const systemFolder = (env: NodeJS.ProcessEnv) =>
+  path.win32.join(env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows', 'System32');
+const powershell = (env: NodeJS.ProcessEnv) =>
+  path.win32.join(systemFolder(env), 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+
 export const win32Platform: PlatformServices = {
   id: 'win32',
   async resolveShellEnv(base) {
     return base;
   },
   defaultShell(env) {
-    const systemRoot = env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows';
-    return {
-      file: path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-      args: ['-NoLogo'],
-    };
+    return { file: powershell(env), args: ['-NoLogo'] };
+  },
+  startCommand(command, where) {
+    return spawn(
+      powershell(where.env),
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command],
+      { ...where, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+    );
+  },
+  endCommand({ pid }) {
+    if (pid === undefined) return;
+    spawnSync(
+      path.win32.join(systemFolder(process.env), 'taskkill.exe'),
+      ['/pid', String(pid), '/T', '/F'],
+      { stdio: 'ignore', windowsHide: true },
+    );
   },
   extraPathEntries(env) {
     const local = env.LOCALAPPDATA ?? '';

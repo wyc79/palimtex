@@ -3,7 +3,8 @@
  * paper. Send to Agent's comments arrive here and go out by themselves; what the agent suggests
  * lands in the paper and in Review. One session goes on over every round until the person starts
  * a new one, and works on while they are in another. Its other pages are Sessions
- * (./agent-sessions.ts), Accounts (./agent-accounts.ts) and Memory (./agent-memory.ts).
+ * (./agent-sessions.ts), Accounts (./agent-accounts.ts), Skills (./agent-skills.ts) and Memory
+ * (./agent-memory.ts).
  */
 import type {
   AgentCalls,
@@ -16,7 +17,9 @@ import type {
 import { NO_HELPERS, SAME_MODEL } from '../shared/agent.js';
 import type { MenuItemDto, QuickItemDto } from '../shared/protocol.js';
 import { AccountsPage } from './agent-accounts.js';
+import { AskCard } from './agent-ask.js';
 import {
+  askingSince,
   atWork,
   chatBlocks,
   endedSince,
@@ -30,6 +33,7 @@ import {
 } from './agent-chat.js';
 import { MemoryPage } from './agent-memory.js';
 import { SessionsPage } from './agent-sessions.js';
+import { SkillsPage } from './agent-skills.js';
 import { h, icon } from './dom.js';
 import { count } from './labels.js';
 import { parseInline, renderInline, renderMarkdown } from './markdown.js';
@@ -58,7 +62,7 @@ export interface AgentViewDeps {
   error(message: string): void;
 }
 
-type Page = 'chat' | 'sessions' | 'accounts' | 'memory';
+type Page = 'chat' | 'sessions' | 'accounts' | 'skills' | 'memory';
 
 /** Things to ask of any paper, for a first session. */
 const STARTERS = [
@@ -77,7 +81,7 @@ export class AgentView implements SidePage {
   private page: Page = 'chat';
   private shown = false;
   private asked = false;
-  /** A run ended while the person was looking at something else. */
+  /** A run ended or asked something while the person was looking at something else. */
   unseen = false;
 
   private readonly head = h('div', { class: 'agent-head' });
@@ -95,8 +99,10 @@ export class AgentView implements SidePage {
   private readonly signIn: HTMLButtonElement;
   private readonly sessions: SessionsPage;
   private readonly accounts: AccountsPage;
+  private readonly skills: SkillsPage;
   private readonly memory: MemoryPage;
   private readonly opened = new Set<string>();
+  private asks = new Map<string, AskCard>();
   private drawn = new Map<string, { signature: string; element: HTMLElement }>();
   private drawing: number | undefined;
   private following = true;
@@ -165,6 +171,7 @@ export class AgentView implements SidePage {
       chooseHelper: () => this.chooseHelper(),
       useTerminal: () => void this.useTerminal(),
     });
+    this.skills = new SkillsPage(deps.call);
     this.memory = new MemoryPage(deps);
     this.body = h(
       'div',
@@ -175,6 +182,7 @@ export class AgentView implements SidePage {
       this.scroll,
       this.sessions.element,
       this.accounts.element,
+      this.skills.element,
       this.memory.element,
       this.foot,
     );
@@ -217,12 +225,12 @@ export class AgentView implements SidePage {
   // What the host tells
 
   setState(state: AgentStateDto): void {
-    const ended = endedSince(this.state, state);
+    const news = endedSince(this.state, state) || askingSince(this.state, state);
     this.asked = true;
     if (state.conversation.id !== this.state?.conversation.id) this.following = true;
     this.state = state;
     if (this.page === 'sessions') this.sessions.show(state);
-    if (ended && !this.shown) this.unseen = true;
+    if (news && !this.shown) this.unseen = true;
     this.deps.changed();
     this.draw();
   }
@@ -239,6 +247,7 @@ export class AgentView implements SidePage {
 
   memoryChanged(): void {
     if (this.page === 'memory') void this.memory.read();
+    if (this.page === 'skills') void this.skills.read();
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -267,6 +276,7 @@ export class AgentView implements SidePage {
   open(page: Page): void {
     this.page = page;
     if (page === 'memory') void this.memory.read();
+    if (page === 'skills') void this.skills.read();
     if (page === 'sessions' && this.state) this.sessions.show(this.state);
     this.draw();
     this.focus();
@@ -372,6 +382,7 @@ export class AgentView implements SidePage {
     this.scroll.classList.toggle('hidden', page !== 'chat');
     this.foot.classList.toggle('hidden', page !== 'chat' || !state || Boolean(state.problem));
     this.accounts.element.classList.toggle('hidden', page !== 'accounts');
+    this.skills.element.classList.toggle('hidden', page !== 'skills');
     this.memory.element.classList.toggle('hidden', page !== 'memory');
     this.sessions.element.classList.toggle('hidden', page !== 'sessions');
     if (page === 'accounts' && state) this.accounts.show(state, first);
@@ -412,6 +423,15 @@ export class AgentView implements SidePage {
         'button',
         {
           class: 'button quiet small',
+          title: 'Instructions for particular jobs that the agent can use',
+          onclick: () => this.open('skills'),
+        },
+        'Skills',
+      ),
+      h(
+        'button',
+        {
+          class: 'button quiet small',
           title: 'Your instructions, and what the agent remembers about this paper',
           onclick: () => this.open('memory'),
         },
@@ -424,9 +444,10 @@ export class AgentView implements SidePage {
               {
                 class: 'button quiet small',
                 title: 'Start an empty session; this one is kept, and goes on if it is working',
+                'aria-label': 'New session',
                 onclick: () => this.newSession(),
               },
-              'New session',
+              'New',
             ),
           ]
         : []),
@@ -514,7 +535,17 @@ export class AgentView implements SidePage {
     }
     const blocks = chatBlocks(state.items);
     const drawn = new Map<string, { signature: string; element: HTMLElement }>();
+    const asks = new Map<string, AskCard>();
     const elements = blocks.map((block, index) => {
+      if (block.kind === 'item' && block.item.kind === 'ask') {
+        const { item } = block;
+        const card =
+          this.asks.get(item.id) ??
+          new AskCard((yes) => this.run('answer', item.id, yes), this.showItem);
+        card.show(item);
+        asks.set(item.id, card);
+        return card.element;
+      }
       const last = index === blocks.length - 1 && !state.running;
       const signature = JSON.stringify([block, last, this.opened.has(block.key)]);
       const before = this.drawn.get(block.key);
@@ -526,6 +557,7 @@ export class AgentView implements SidePage {
       return kept.element;
     });
     this.drawn = drawn;
+    this.asks = asks;
     const working = workingLine(state);
     const wanted = [
       ...elements,
@@ -587,6 +619,8 @@ export class AgentView implements SidePage {
     if (block.kind === 'looked') return this.drawLooked(block);
     const { item } = block;
     switch (item.kind) {
+      case 'ask':
+        throw new Error('A question has a card of its own.');
       case 'person':
         return h(
           'div',

@@ -25,6 +25,7 @@ const INVOKE = new Set<string>([
   IpcChannels.appInfo,
   IpcChannels.setDocumentEdited,
   IpcChannels.messageBox,
+  IpcChannels.closeNotSaved,
 ]);
 
 const EVENTS = new Set<string>([IpcChannels.menuCommand, IpcChannels.hostExited]);

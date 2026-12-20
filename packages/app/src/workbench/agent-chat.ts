@@ -14,6 +14,7 @@ import {
 import { dayLabel } from './labels.js';
 
 export type AgentStep = Extract<AgentItem, { kind: 'step' }>;
+export type AgentAsk = Extract<AgentItem, { kind: 'ask' }>;
 
 export type ChatBlock =
   | { kind: 'item'; key: string; item: AgentItem }
@@ -45,11 +46,60 @@ export function workingLine(state: AgentStateDto): string | undefined {
   if (state.status) return state.status;
   const last = state.items.at(-1);
   if (last?.kind === 'step' && last.state === 'running') return undefined;
+  if (last?.kind === 'ask' && (last.state === 'asking' || last.state === 'running'))
+    return undefined;
   return 'Thinking';
+}
+
+const ASK_TITLES: Record<AgentAsk['what'], Record<AgentAsk['state'], string>> = {
+  run: {
+    asking: 'Run this on your computer?',
+    running: 'Running',
+    done: 'Ran',
+    failed: 'Ran, with an error',
+    stopped: 'Stopped',
+    no: 'Not run',
+  },
+  skill: {
+    asking: 'Install this skill?',
+    running: 'Installing',
+    done: 'Installed',
+    failed: 'Not installed',
+    stopped: 'Not installed',
+    no: 'Not installed',
+  },
+};
+
+export const askTitle = ({ what, state }: AgentAsk): string => ASK_TITLES[what][state];
+
+export interface DiffLine {
+  kind: 'added' | 'removed' | 'same' | 'gap';
+  text: string;
+}
+
+/** A unified diff as lines to show; the names at its top are left out, its ranges are gaps. */
+export function diffLines(diff: string): DiffLine[] {
+  const lines: DiffLine[] = [];
+  let inside = false;
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('Index: ') || (!inside && !line.startsWith('@@'))) {
+      inside = false;
+      continue;
+    }
+    if (line.startsWith('@@')) {
+      if (lines.length > 0) lines.push({ kind: 'gap', text: '' });
+      inside = true;
+    } else if (line && !line.startsWith('\\')) {
+      const kind = line[0] === '+' ? 'added' : line[0] === '-' ? 'removed' : 'same';
+      lines.push({ kind, text: line.slice(1) });
+    }
+  }
+  return lines;
 }
 
 const SESSION_STATES: Record<AgentSessionState, string> = {
   working: 'Working',
+  asking: 'Waiting for your answer',
   waiting: 'Not sent yet',
   finished: 'Finished',
   failed: 'Stopped by a problem',
@@ -76,11 +126,21 @@ export function endedSince(before: AgentStateDto | undefined, now: AgentStateDto
   return before !== undefined && atWork(before).some((id) => !working.has(id));
 }
 
+/** A session that did not wait for the person's answer before and does now. */
+export function askingSince(before: AgentStateDto | undefined, now: AgentStateDto): boolean {
+  const asking = (state: AgentStateDto) =>
+    [state.conversation, ...state.others].filter((session) => session.state === 'asking');
+  const known = new Set(before && asking(before).map(({ id }) => id));
+  return asking(now).some(({ id }) => !known.has(id));
+}
+
 /** The sessions at work, the one in view too. */
 export function atWork(state: AgentStateDto): string[] {
   return [
     ...(state.running ? [state.conversation.id] : []),
-    ...state.others.filter((other) => other.state === 'working').map((other) => other.id),
+    ...state.others
+      .filter((other) => other.state === 'working' || other.state === 'asking')
+      .map((other) => other.id),
   ];
 }
 

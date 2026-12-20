@@ -20,14 +20,18 @@ import {
 import { PAPER_VIEWS } from '../src/shared/paper-views.js';
 import type { AgentItem, AgentSessionState, AgentStateDto } from '../src/shared/agent.js';
 import {
+  askTitle,
+  askingSince,
   atWork,
   chatBlocks,
+  diffLines,
   endedSince,
   helperName,
   lookedLine,
   modelsLabel,
   sessionLine,
   workingLine,
+  type AgentAsk,
   type AgentStep,
 } from '../src/workbench/agent-chat.js';
 import { fittedWidths, startState } from '../src/workbench/layout.js';
@@ -414,6 +418,11 @@ describe('KF-D56 "one at a time; don\'t see all files; one window per paper"', (
 
 /** The rounds themselves are in agent.test.ts; here, what the Agent tab makes of them. */
 describe('KF-D60 "They all need to have some sort of conversation persistent… select the main model and the sub-agent model"', () => {
+  const other = (id: string, now?: AgentSessionState) => ({
+    id,
+    startedAt: new Date().toISOString(),
+    ...(now ? { state: now } : {}),
+  });
   const at = '2026-12-19T09:00:00.000Z';
   const step = (id: string, text: string, more: Partial<AgentStep> = {}): AgentStep => ({
     id,
@@ -444,12 +453,6 @@ describe('KF-D60 "They all need to have some sort of conversation persistent… 
   });
 
   it('KF-D67 v10: a session says when it is from and what it is doing; one that ends is noticed', () => {
-    const today = new Date().toISOString();
-    const other = (id: string, now?: AgentSessionState) => ({
-      id,
-      startedAt: today,
-      ...(now ? { state: now } : {}),
-    });
     expect(sessionLine(other('a'), false)).toBe('Today');
     expect(sessionLine(other('a', 'working'), true)).toBe('Today  ·  Open now  ·  Working');
     expect(sessionLine(other('a', 'waiting'), false)).toBe('Today  ·  Not sent yet');
@@ -505,6 +508,71 @@ describe('KF-D60 "They all need to have some sort of conversation persistent… 
       'off',
       'Small',
     ]);
+  });
+
+  const asked = (to: Partial<AgentAsk>): AgentAsk => ({
+    id: 'q',
+    at,
+    kind: 'ask',
+    what: 'run',
+    state: 'asking',
+    subject: 'python plot.py',
+    where: 'analysis',
+    why: 'Redraws the figure.',
+    parts: [],
+    ...to,
+  });
+
+  it('KF-D81: a question is never hidden among steps, and nothing claims to think meanwhile', () => {
+    const items = [step('b', 'Read SEND-001'), asked({}), step('e', 'Read results.tex')];
+    expect(chatBlocks(items).map(({ kind }) => kind)).toEqual(['looked', 'item', 'looked']);
+    const line = (to: Partial<AgentAsk>) =>
+      workingLine(state({ running: true, items: [asked(to)] }));
+    expect([line({}), line({ state: 'running' }), line({ state: 'done' })]).toEqual([
+      undefined,
+      undefined,
+      'Thinking',
+    ]);
+    expect([askTitle(asked({})), askTitle(asked({ what: 'skill', state: 'no' }))]).toEqual([
+      'Run this on your computer?',
+      'Not installed',
+    ]);
+  });
+
+  it('KF-D81: a session that asks is news, in view or not, once', () => {
+    const quiet = state({ running: true, others: [other('a', 'working')] });
+    const here = state({ conversation: other('c', 'asking'), running: true });
+    const there = state({ running: true, others: [other('a', 'asking')] });
+    expect([askingSince(quiet, here), askingSince(quiet, there)]).toEqual([true, true]);
+    expect([askingSince(there, there), askingSince(undefined, quiet)]).toEqual([false, false]);
+    expect(endedSince(quiet, there)).toBe(false); // it waits, it has not ended
+    expect(sessionLine(other('a', 'asking'), false)).toContain('Waiting for your answer');
+  });
+
+  it('KF-D81: a script’s change reads as lines, without the names a diff begins with', () => {
+    const diff = [
+      'Index: analysis/plot.py',
+      '===================================================================',
+      '--- analysis/plot.py\tcanonical',
+      '+++ analysis/plot.py\tproposed',
+      '@@ -1,2 +1,2 @@',
+      ' import plots',
+      '-size = 8',
+      '+size = 11',
+      '@@ -9,1 +9,2 @@',
+      ' --- end',
+      '+done',
+      '\\ No newline at end of file',
+    ].join('\n');
+    expect(diffLines(diff).map(({ kind, text }) => [kind, text])).toEqual([
+      ['same', 'import plots'],
+      ['removed', 'size = 8'],
+      ['added', 'size = 11'],
+      ['gap', ''],
+      ['same', '--- end'],
+      ['added', 'done'],
+    ]);
+    expect(diffLines(`${diff}\n\n${diff}`)).toHaveLength(13);
   });
 
   it('v4: a panel kept narrower than its four tabs opens wide enough for them', () => {

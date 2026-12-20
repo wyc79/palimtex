@@ -55,6 +55,8 @@ async function start(init: HostInitParams, port: Electron.MessagePortMain): Prom
   registerWorkbenchHandlers(workbench, services);
   const agent = setUpAgent(init, workbench, main, services);
   process.on('exit', () => agent?.dispose());
+  // A closing window ends this process with a signal, which Node alone takes without `exit`.
+  process.on('SIGTERM', () => process.exit());
 
   // Activate once the workbench is listening, so the first messages reach it.
   let activation: Promise<void> | undefined;

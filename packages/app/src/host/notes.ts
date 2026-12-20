@@ -1,10 +1,11 @@
 /**
- * Markdown notes the person adds to a paper by hand (KF D76): a new one under the name they
- * type, or copies of files from elsewhere. Nothing that is there is ever written over.
+ * What the person adds to a paper by hand: a Markdown note under the name they type, copies of
+ * notes from elsewhere (KF D76), an empty file of any kind (KF D83). Nothing that is there is
+ * ever written over.
  */
-import { constants, promises as fs } from 'node:fs';
+import { constants, existsSync, promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import { isMarkdown, noteFileName, noteName } from '../shared/open-with.js';
+import { isMarkdown, isPicture, newFilePath, noteFileName, noteName } from '../shared/open-with.js';
 
 /**
  * Where a paper's notes go: the `notes` folder beside its main document, else the opened
@@ -26,15 +27,45 @@ export async function createNote(root: string, typed: string, folder: string): P
   const file = noteFileName(typed);
   if (!file) throw new Error('Give the note a name.');
   const relPath = inFolder(root, folder, file);
-  const place = folder ? `“${folder}”` : 'the paper’s folder';
+  await writeNew(root, relPath, `# ${noteName(typed)}\n\n`);
+  return relPath;
+}
+
+/** Make an empty file, and the folders typed before its name; its path in the paper. */
+export async function createFile(root: string, typed: string, folder: string): Promise<string> {
+  const file = newFilePath(typed);
+  if (!file) throw new Error('Give the file a name.');
+  const relPath = inFolder(root, folder, file);
+  const name = path.posix.basename(relPath);
+  if (isPicture(name) || /\.pdf$/i.test(name)) {
+    throw new Error(
+      `“${name}” cannot start empty: make it in an app that draws, then put it in this folder.`,
+    );
+  }
+  const folders = path.posix.dirname(relPath).split('/');
+  for (const [index, part] of folders.entries()) {
+    const records = path.join(root, ...folders.slice(0, index + 1));
+    if (part.toLowerCase() === 'palimtex' && existsSync(path.join(records, 'config.json')))
+      throw new Error(`The “${part}” folder holds PalimTeX’s records. Choose another folder.`);
+  }
+  await fs
+    .mkdir(path.dirname(path.join(root, relPath)), { recursive: true })
+    .catch(() => undefined);
+  await writeNew(root, relPath, '');
+  return relPath;
+}
+
+/** Write a file that is not there yet. */
+async function writeNew(root: string, relPath: string, text: string): Promise<void> {
+  const { dir, base } = path.posix.parse(relPath);
+  const place = dir ? `“${dir}”` : 'the paper’s folder';
   try {
-    await fs.writeFile(path.join(root, relPath), `# ${noteName(typed)}\n\n`, { flag: 'wx' });
+    await fs.writeFile(path.join(root, relPath), text, { flag: 'wx' });
   } catch (error) {
     throw (error as NodeJS.ErrnoException).code === 'EEXIST'
-      ? new Error(`There is already a “${file}” in ${place}. Choose another name.`)
-      : new Error(`“${file}” could not be made in ${place}.`);
+      ? new Error(`There is already a “${base}” in ${place}. Choose another name.`)
+      : new Error(`“${base}” could not be made in ${place}.`);
   }
-  return relPath;
 }
 
 /** Copy Markdown files into the paper; their paths in it. One that is in it already stays put. */
