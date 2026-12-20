@@ -3917,6 +3917,43 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     });
   });
 
+  it('KF-D110 v5: "there should also be a reject and instruct": from the card, for the next send', async () => {
+    const dir = project();
+    const { c1, c2 } = agreedOnBoth(dir);
+    const before = textOf(dir);
+    const unsentBefore = snap(dir).unsent.length;
+    const sidebar = openSidebar(dir, HUMAN);
+    await sidebar.send({
+      type: 'revision.rejectAndInstruct',
+      revisionIds: ['REV-001'],
+      instruct: 'Say which station instead.',
+      commentId: c1,
+      requestId: 'reject-1',
+    });
+    expect(sidebar.posted).toContainEqual({ type: 'sidebar.done', requestId: 'reject-1' });
+    expect(textOf(dir)).toBe(before);
+    expect(snap(dir).openComments.map((c) => c.commentId)).toEqual([c1, c2]);
+    expect(card(dir, c1)).toMatchObject({ sendState: 'unsent' });
+    expect(snap(dir).unsent).toHaveLength(unsentBefore + 1);
+    expect(snap(dir).unsent.map((item) => item.body)).toContain('Say which station instead.');
+    expect(snap(dir).pendingBatches.flatMap((b) => b.revisions.map((r) => r.revisionId))).toEqual([
+      'REV-002',
+    ]);
+    expect(vscodeState.terminals).toEqual([]);
+
+    // Turned down after its comment was closed: a new one, which does not say it was accepted.
+    resolveComment(dir, HUMAN, c2);
+    await sidebar.send({
+      type: 'revision.rejectAndInstruct',
+      revisionIds: ['REV-002'],
+      instruct: 'Nor this one.',
+      commentId: c2,
+      requestId: 'reject-2',
+    });
+    const anew = snap(dir).openComments.find((c) => c.body === 'Nor this one.')!;
+    expect([anew.sendState, anew.follows]).toEqual(['unsent', undefined]);
+  });
+
   describe('KF-D93 "the history definitely needs to be kept, but if I accept all, that means I accept and resolve all"', () => {
     const acceptAll = { type: 'bulk', action: 'acceptSuggestions', resolve: true } as const;
     const YES = 'Accept and Resolve';

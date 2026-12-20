@@ -24,6 +24,9 @@ export class ToolProblem extends Error {
   }
 }
 
+/** A refusal of what the model got wrong and has to write again (KF D111, D112). */
+export class ModelSlip extends ToolProblem {}
+
 /** A tool here, and whether it looks at the paper's review or needs the paper set up for one. */
 export type PaperTool = AgentTool & { review?: 'read' | 'needed' };
 
@@ -41,6 +44,7 @@ export function guarded(tool: AgentTool, hidePaths: (text: string) => string): A
           done: tool.doing(args),
           failed: true,
           ...(error instanceof ToolProblem && error.shown ? { shown: error.shown } : {}),
+          ...(error instanceof ModelSlip ? { slip: true } : {}),
         };
       }
     },

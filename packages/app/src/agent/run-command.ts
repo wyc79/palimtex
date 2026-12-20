@@ -196,6 +196,8 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
       const wrote = filesNow.filter(
         (file) => before.has(file) && !apart.has(file) && isWritten(file),
       );
+      const told = new Set([...suggested.map(({ file }) => file), ...gone, ...saved]);
+      const same = worked ? ofPaper.filter((file) => !told.has(file) && isWritten(file)) : [];
       // A script may draw only what another step turns into the picture the paper shows (KF D103).
       const old = worked ? oldPictures(paper, [...wrote, ...added], isWritten) : [];
       const time =
@@ -253,6 +255,11 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
           : []),
         ...(gone.length > 0 ? [`It deleted ${gone.join(', ')}; put back.`] : []),
         ...(worked && suggested.length === 0 ? ['Nothing in the paper’s own files changed.'] : []),
+        ...(same.length > 0
+          ? [
+              `Made anew and the same as before, so there is no suggestion for ${same.length === 1 ? 'it' : 'them'}: ${named(same, MAX_FILES_NAMED)}.`,
+            ]
+          : []),
         ...(wrote.length > 0
           ? [`It wrote these files of the project: ${named(wrote, MAX_FILES_NAMED)}.`]
           : []),

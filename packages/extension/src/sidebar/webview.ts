@@ -96,6 +96,7 @@ const EDITOR_MODES: ReadonlySet<OpenEditor['mode']> = new Set([
   'edit',
   'promote',
   'follow',
+  'instead',
 ]);
 const editorKey = (e: Pick<OpenEditor, 'mode' | 'card' | 'replyId'>) =>
   [e.mode, e.card, ...(e.replyId ? [e.replyId] : [])].join(':');
@@ -194,7 +195,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   let threadFilters: ThreadFilters = { ...NO_THREAD_FILTERS };
   /** The host said Send failed: the list stays open with the note. */
   let sendFailed = false;
-  /** An instruction sent with an accept (KF D86), until the host has done it, and if it failed. */
+  /** An instruction sent with a decision (KF D86, D110), until the host has done it, and if it failed. */
   let following: { box: string; request: string; failed: boolean } | null = null;
 
   const root = document.createElement('div');
@@ -484,6 +485,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           : 'What should the agent do? It gets this with your next send.',
       },
       follow: { submit: 'Accept and instruct', placeholder: 'What should change next?' },
+      instead: { submit: 'Reject and instruct', placeholder: 'What should it do instead?' },
       edit: { submit: 'Save', placeholder: 'Edit comment…' },
       promote: { submit: 'Convert', placeholder: 'Turn this highlight into a comment…' },
     }[editor.mode];
@@ -524,6 +526,23 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         const revisionId = editor.card.slice('revision:'.length);
         following = { box: key, request: `accept:${revisionId}`, failed: false };
         acceptSuggestion(revisionId, { resolve: true, instruct: text }, submitBtn);
+        return;
+      }
+      if (editor.mode === 'instead') {
+        const revisionId = editor.card.slice('revision:'.length);
+        const request = `reject:${revisionId}`;
+        following = { box: key, request, failed: false };
+        requestOnce(
+          request,
+          (requestId) => ({
+            type: 'revision.rejectAndInstruct',
+            revisionIds: groupOf(revisionId),
+            instruct: text,
+            ...(editor.commentId ? { commentId: editor.commentId } : {}),
+            requestId,
+          }),
+          submitBtn,
+        );
         return;
       }
       if (editor.mode === 'instruct') {
@@ -1034,7 +1053,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         },
       }),
       more,
-      answers: answering.map(renderCalmRevision),
+      answers: answering.map((rev) => renderCalmRevision(rev, c.commentId)),
       answering,
       place: placeWords(c, (snapshot?.documents.length ?? 0) > 1),
       ...(sentAt ? { sentAt } : {}),
@@ -1042,8 +1061,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     return card;
   }
 
-  /** The calm list's card of a suggestion, pending or settled. */
-  function renderCalmRevision(rev: SidebarRevisionItem): HTMLElement {
+  /** The calm list's card of a suggestion, pending or settled, and the comment it is under. */
+  function renderCalmRevision(rev: SidebarRevisionItem, commentId = ''): HTMLElement {
     const key: CardKey = `revision:${rev.revisionId}`;
     const editing = amendBox?.revisionId === rev.revisionId;
     const instructing = openEditor?.card === key ? openEditor : null;
@@ -1070,7 +1089,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       who: batch?.provenance.agentName ?? batch?.provenance.author ?? '',
       byAgent: batch?.origin.startsWith('agent_') ?? false,
       ...(snapshot?.me ? { me: snapshot.me } : {}),
-      actions: batch ? revisionActions(rev) : placeActions(rev),
+      actions: batch ? revisionActions(rev, commentId) : placeActions(rev),
       ...(editing ? { edit: amendBox!.element } : {}),
       ...(instructing && batch ? { instruct: renderEditor(instructing, '') } : {}),
       ...(projectUri ? { projectUri } : {}),
@@ -1306,16 +1325,21 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     ];
   }
 
+  /** A pending suggestion, first, and those it goes together with. */
+  function groupOf(revisionId: string): string[] {
+    const rev = snapshot?.pendingBatches
+      .flatMap((batch) => batch.revisions)
+      .find((r) => r.revisionId === revisionId);
+    return [...new Set([revisionId, ...(rev?.group ?? [])])];
+  }
+
   /** Accept a suggestion (with its group; it is named first) once, and what else goes with it. */
   function acceptSuggestion(
     revisionId: string,
     also: { resolve?: true; instruct?: string } = {},
     button?: HTMLButtonElement,
   ): void {
-    const rev = snapshot?.pendingBatches
-      .flatMap((batch) => batch.revisions)
-      .find((r) => r.revisionId === revisionId);
-    const revisionIds = [...new Set([revisionId, ...(rev?.group ?? [])])];
+    const revisionIds = groupOf(revisionId);
     requestOnce(
       `accept:${revisionId}`,
       (requestId) => ({ type: 'revision.accept', revisionIds, ...also, requestId }),
@@ -1339,9 +1363,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
 
   /**
    * Accept in the calm list (KF D86): with the comment it answers resolved, when that leaves
-   * nothing to decide on it; behind the arrow, with what to do next, or the comment left open.
+   * nothing to decide on it. Behind the arrow: with what to do next, rejected with what to do
+   * instead (KF D110), or the comment left open.
    */
-  function acceptActions(rev: SidebarRevisionItem, group: readonly string[]): CardAction {
+  function acceptActions(
+    rev: SidebarRevisionItem,
+    group: readonly string[],
+    commentId: string,
+  ): CardAction {
     const resolves = settlesComment(group);
     const accept = group.length > 1 ? `Accept group (${group.length})` : 'Accept';
     const disabled = waiting.has(`accept:${rev.revisionId}`);
@@ -1354,13 +1383,20 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       disabled,
       run: (button) => acceptSuggestion(rev.revisionId, resolves ? { resolve: true } : {}, button),
       others: {
-        label: 'More ways to accept',
+        label: 'More ways to decide',
         actions: [
           {
             name: 'accept-instruct',
             label: 'Accept and instruct…',
             title: 'Puts it in the paper, with a new comment saying what to do next',
             run: () => startEditor({ mode: 'follow', card: key, commentId: '', pdfNote: false }),
+          },
+          {
+            name: 'reject-instruct',
+            label: 'Reject and instruct…',
+            title:
+              'Leaves the paper as it is, and tells the agent what to do instead with your next send',
+            run: () => startEditor({ mode: 'instead', card: key, commentId, pdfNote: false }),
           },
           ...(resolves
             ? [
@@ -1380,7 +1416,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
    * What can be done on a pending suggestion's card: Accept and Reject (its whole group's when it
    * is accepted with others), or Close for one already in the file; Edit; where to see it.
    */
-  function revisionActions(rev: SidebarRevisionItem): CardAction[] {
+  function revisionActions(rev: SidebarRevisionItem, commentId = ''): CardAction[] {
     const group = rev.group ?? [rev.revisionId];
     const decide: CardAction[] =
       rev.status === 'already_applied'
@@ -1396,7 +1432,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           ]
         : [
             calm
-              ? acceptActions(rev, group)
+              ? acceptActions(rev, group, commentId)
               : {
                   name: 'accept',
                   label: group.length > 1 ? `Accept group (${group.length})` : 'Accept',

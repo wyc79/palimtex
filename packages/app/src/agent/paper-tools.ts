@@ -43,6 +43,7 @@ import {
   requiredText,
   short,
   text,
+  ModelSlip,
   ToolProblem,
   whole,
   type PaperTool,
@@ -103,6 +104,18 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
   const record = (args: string[], signal: AbortSignal) => {
     if (signal.aborted) throw new ToolProblem('Stopped.');
     return runCli(options, args, undefined, CLI_TIMEOUT_MS);
+  };
+
+  /** The person looks for every suggestion they are told of: one nobody made is not recorded. */
+  const namesOnlyReal = (...words: unknown[]) => {
+    const { revisions } = readCurrentState(root);
+    const named = words.flatMap((text) => String(text ?? '').match(/\bREV-\d+\b/g) ?? []);
+    const none = [...new Set(named)].filter((id) => !revisions.has(id));
+    if (none.length === 0) return;
+    throw new ModelSlip(
+      `Not recorded. You named what are no suggestions in the review: ${none.join(', ')}. Name only those a tool gave you the id of, say of anything else what it is in words, and call this again.`,
+      `It named ${none.join(' and ')}, which ${none.length === 1 ? 'does' : 'do'} not exist, and was asked to correct that.`,
+    );
   };
 
   /** A CLI answer as the model reads it. */
@@ -332,6 +345,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       async run(args, signal) {
         const id = idOf(args, 'comment_id', /^C\d+$/);
         const reply = requiredText(args, 'reply');
+        namesOnlyReal(reply, args.if_approved);
         const result = await record(
           [
             'comments',
@@ -373,6 +387,8 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
       doing: (args) => `Commenting on ${baseName(args.file)}`,
       async run(args, signal) {
         const file = projectFile(root, requiredText(args, 'file'));
+        const comment = requiredText(args, 'comment');
+        namesOnlyReal(comment);
         const todo = typeof args.todo === 'string' ? [`--suggest-todo=${args.todo}`] : [];
         const result = await record(
           [
@@ -380,7 +396,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
             'add',
             `--file=${file}`,
             `--quote=${requiredText(args, 'quote')}`,
-            `--body=${requiredText(args, 'comment')}`,
+            `--body=${comment}`,
             ...todo,
             ...asAgent(),
           ],
@@ -509,6 +525,7 @@ export function createPaperTools(options: PaperToolsOptions): AgentTool[] {
             `Not finished yet: ${unanswered.join(', ')} ${unanswered.length === 1 ? 'has' : 'have'} no answer.`,
           );
         }
+        namesOnlyReal(summary);
         const result = await record(
           ['requests', 'done', id, `--note=${summary}`, ...asAgent()],
           signal,

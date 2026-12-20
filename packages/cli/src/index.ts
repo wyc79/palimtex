@@ -75,6 +75,7 @@ import {
   ensureProjectIdentity,
   fail,
   findProjectRoot,
+  followsRejected,
   formatRevisionDiff,
   getPdfArchiveStats,
   getPdfBuildStatus,
@@ -1032,7 +1033,7 @@ export function createProgram(): Command {
   requestsCmd
     .command('show <id>')
     .description(
-      'One request as one batch: the note, and per comment where it is (file and line or page, quote; for a comment on a picture in the PDF, its image file, the line showing it and the place on it), its status, what it `follows` (the suggestions the person accepted as they wrote it, and what they had asked), and its whole thread with the entries sent in this request marked `new`',
+      'One request as one batch: the note, and per comment where it is (file and line or page, quote; for a comment on a picture in the PDF, its image file, the line showing it and the place on it), its status, what it `follows` (the suggestions the person accepted, or rejected, as they wrote it, and what they had asked), and its whole thread with the entries sent in this request marked `new`',
     )
     .action((id: string) =>
       runAsyncAction(async () => {
@@ -1069,7 +1070,8 @@ export function createProgram(): Command {
               delete brief.replies;
               return {
                 ...brief,
-                // What was asked before, and the suggestions accepted for it (KF D86).
+                // What was asked before, and the suggestions accepted for it (KF D86), or turned
+                // down, with these words on what to do instead (KF D110).
                 ...(comment.follows
                   ? {
                       follows: {
@@ -1077,7 +1079,8 @@ export function createProgram(): Command {
                           const asked = state.comments.get(earlier);
                           return asked ? [{ id: earlier, body: asked.body }] : [];
                         }),
-                        accepted: comment.follows.revisionIds,
+                        [followsRejected(state, comment) ? 'rejected' : 'accepted']:
+                          comment.follows.revisionIds,
                       },
                     }
                   : {}),

@@ -227,6 +227,7 @@ export class Chat {
           const step = steps.get(event.callId);
           if (!step) return;
           steps.delete(event.callId);
+          if (event.slip) delete step.notable; // among what it looked at: it goes on by itself
           this.put({
             ...step,
             text: event.done ?? step.text,

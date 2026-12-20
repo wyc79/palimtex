@@ -382,6 +382,16 @@ export type SidebarWebviewToHostMessage =
       instruct?: string;
     } & RequestScope)
   | { type: 'revision.reject'; revisionId: string; reason?: string }
+  /**
+   * Reject suggestions and say what to do instead, in the comment they answer: `commentId`, the
+   * one whose card they are on (KF D110).
+   */
+  | ({
+      type: 'revision.rejectAndInstruct';
+      revisionIds: string[];
+      instruct: string;
+      commentId?: string;
+    } & RequestScope)
   /** Close one whose change is already in the file: no file changes (KF D25). */
   | { type: 'revision.close'; revisionId: string }
   /** Edit on a suggestion card: its one change now puts in `replacement`. */
@@ -438,11 +448,14 @@ export type SidebarWebviewToHostMessage =
 
 /** The box a draft was typed in: its kind and its card. */
 export interface SidebarDraftBox {
-  /** `follow`: what to do next, written on accepting a suggestion (KF D86). */
-  mode: 'reply' | 'instruct' | 'edit' | 'promote' | 'follow';
+  /**
+   * `follow`: what to do next, written on accepting a suggestion (KF D86); `instead`: what to do
+   * instead, on rejecting it (KF D110).
+   */
+  mode: 'reply' | 'instruct' | 'edit' | 'promote' | 'follow' | 'instead';
   /** `comment:<id>`, `revision:<id>` or `note:<id>`. */
   card: string;
-  /** Empty on a suggestion's card. */
+  /** On a suggestion's card, the comment that card is under; empty with none. */
   commentId: string;
   /** `edit`: the reply being edited, when it is not the comment itself (KF D96). */
   replyId?: string;

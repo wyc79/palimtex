@@ -201,4 +201,8 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 
 **An offer after an accepted change (KF D109, 2026-12-20).** Accepting a suggestion had ended the conversation on its card: the agent's later offer to make the picture anew had no Approve. The accepted change now settles only what was said before it. A run is asked for with the agent's command, which the person answers at once, not offered in a reply, which costs them another send.
 
+**Reject and instruct (KF D110, 2026-12-20, asked for by the owner).** The other half of Accept and instruct. Accepting finishes a comment, so what comes next is a new one on the new text; rejecting leaves the paper and the question as they were, so the words go into the same comment, where the agent reads what was turned down and then why. It stands behind the same arrow, not as another button on the card.
+
+**The agent's own mistakes (KF D111, D112, 2026-12-20).** What a model gets wrong and is asked to write again is not the person's to read: one quiet line, folded in with what it looked at. What it records for the person is checked where that is possible: a suggestion it names has to exist.
+
 **Next:** a round with a real model (the owner signs in), Claude Code and Codex in the same chat; A7's DMG, CI and release workflows, A8 (`test:app` scenarios).

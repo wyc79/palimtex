@@ -481,10 +481,13 @@ export {
 } from './transactions/index.js';
 export {
   type FinishedComments,
+  type RejectAndInstructResult,
   type SettleRevisionsResult,
   acceptAndSettle,
   commentsAnsweredBy,
   finishAnsweredComments,
+  followsRejected,
+  rejectAndInstruct,
 } from './transactions/settle.js';
 export {
   SessionError,

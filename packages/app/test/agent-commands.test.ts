@@ -686,6 +686,21 @@ describe('KF-D103: "in the proposed version, I should be able to see the changed
     expect(other.result).toContain('results.png, REV-003.');
   });
 
+  it('KF-D112 v1: pictures made anew that came out the same are named as such to the model, not left out', async () => {
+    const again = 'cat results.png > "$TMPDIR/r" && cat "$TMPDIR/r" > results.png';
+    await runOnce(`${again} && cp results.png architecture.png`, { folder: 'figures' });
+    expect(answered()).toContain('figures/architecture.png (REV-001)');
+    expect(answered()).toContain(
+      'Made anew and the same as before, so there is no suggestion for it: figures/results.png.',
+    );
+  });
+
+  it('KF-D112 v2: a file only touched, as a synced folder does after a change, is not called written', async () => {
+    const run = await runOnce('chmod u+x analysis/plot.sh');
+    expect(run.result).toBe('Done in under a second.');
+    expect(answered()).not.toContain('It wrote');
+  });
+
   it('v7: the instructions ask for the step that makes the picture the paper shows', () => {
     expect(BASE_INSTRUCTIONS).toContain('the picture the paper shows');
     expect(BASE_INSTRUCTIONS).toContain('build script');

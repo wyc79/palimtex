@@ -21,6 +21,7 @@ import {
   describeAnchorLocation,
   documentContents,
   findRootTexForFile,
+  followsRejected,
   fromProjectRel,
   groupByContents,
   isDoneTodo,
@@ -605,7 +606,10 @@ export function buildSidebarSnapshot(
     candidatesOf: anchorCandidatesOf(projectRoot, opts.readText),
     threadOf,
   };
-  const toItem = (c: Comment) => toSidebarComment(c, placement);
+  const toItem = (c: Comment) => {
+    const { follows, ...item } = toSidebarComment(c, placement);
+    return follows && !followsRejected(state, c) ? { ...item, follows } : item;
+  };
   const openComments = allComments.filter((c) => !isClosedComment(c)).map(toItem);
   const historicalComments = allComments.filter(isClosedComment).map(toItem).reverse();
   const highlights = liveComments

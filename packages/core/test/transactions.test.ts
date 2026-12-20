@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  type EventActor,
   ReviewError,
   SimulatedCrashError,
   TransactionError,
@@ -12,6 +13,7 @@ import {
   acceptBatch,
   acceptRevisions,
   checkUnsavedBuffers,
+  commentThread,
   createComment,
   describeDecision,
   detectOverlappingComments,
@@ -21,9 +23,11 @@ import {
   proposeRevisions,
   readCommentThreads,
   readCurrentState,
+  readEvents,
   readUnsentAgentItems,
   recoverIncompleteTransaction,
   referenceExistingAsset,
+  rejectAndInstruct,
   rejectRevision,
   replyComment,
   requestAgent,
@@ -821,5 +825,116 @@ describe('KF-D86 "there should be an apply and resolve and an apply and instruct
       expect(accept(dir, [rev], [going])).toEqual({ finished: [], unanswered: [] });
       expect(statusOf(dir, going)).toBe('addressed');
     });
+  });
+
+  it('KF-D110 original: rejected with words, the paper stays, and they go into the same comment for the next send', () => {
+    const dir = copyBasicPaper();
+    const id = comment(dir, 'requires reconciling');
+    const rev = suggest(dir, [id], [['requires reconciling', 'has to reconcile']]);
+    const before = textOf(dir);
+    const { rejectedRevisionIds, comment: told } = rejectAndInstruct(dir, person, [rev], {
+      instruct: ' Keep “requires”; shorten the rest. ',
+    });
+    expect([rejectedRevisionIds, told.commentId]).toEqual([[rev], id]);
+    expect(textOf(dir)).toBe(before);
+    const state = readCurrentState(dir);
+    expect(state.revisions.get(rev)!.status).toBe('rejected');
+    expect(state.comments.size).toBe(1);
+    expect(state.comments.get(id)!.status).toBe('open');
+    expect(readUnsentAgentItems(dir).map((item) => [item.commentId, item.body])).toEqual([
+      [id, 'Keep “requires”; shorten the rest.'],
+    ]);
+    // The agent reads what was turned down, then why.
+    expect(
+      commentThread(dir, id)!
+        .slice(-2)
+        .map((entry) => entry.kind),
+    ).toEqual(['decided', 'reply']);
+  });
+
+  it('KF-D110 v1: a group goes together, with the words once, on the comment they were written on', () => {
+    const dir = copyBasicPaper();
+    const [one, two] = [comment(dir, 'requires reconciling'), comment(dir, 'memory overhead')];
+    const text = textOf(dir);
+    const { revisions } = proposeRevisions(dir, agent, {
+      batchName: 'Together',
+      revisions: [
+        ['requires reconciling', 'has to reconcile'],
+        ['memory overhead', 'memory use'],
+      ].map(([find, replacement]) => ({
+        groupId: 'G1',
+        commentIds: [one, two],
+        explanation: 'Plainer.',
+        sourceOps: [
+          makeOp(
+            text,
+            INTRO,
+            text.indexOf(find!),
+            text.indexOf(find!) + find!.length,
+            replacement!,
+            'replace',
+          ),
+        ],
+      })),
+    });
+    const ids = revisions.map((r) => r.revisionId);
+    const settled = rejectAndInstruct(dir, person, ids, { instruct: 'No.', commentId: two });
+    expect(settled.rejectedRevisionIds).toEqual(ids);
+    expect(settled.comment.commentId).toBe(two);
+    expect(readUnsentAgentItems(dir).map((item) => item.commentId)).toEqual([two]);
+  });
+
+  it('KF-D110 v2: one nobody asked for, or whose comment is closed, leaves a new comment where it would have been', () => {
+    const dir = copyBasicPaper();
+    const rev = suggest(dir, [], [['requires reconciling', 'has to reconcile']]);
+    const { comment: on } = rejectAndInstruct(dir, person, [rev], { instruct: 'Leave this.' });
+    expect(wordsOf(dir, on.commentId)).toBe('requires reconciling');
+    expect(on).toMatchObject({ status: 'open', follows: { commentIds: [], revisionIds: [rev] } });
+
+    const closed = comment(dir, 'memory overhead');
+    const late = suggest(dir, [closed], [['memory overhead', 'memory use']]);
+    resolveComment(dir, person, closed);
+    const { comment: anew } = rejectAndInstruct(dir, person, [late], { instruct: 'Nor this.' });
+    expect(anew.commentId).not.toBe(closed);
+    expect(wordsOf(dir, anew.commentId)).toBe('overhead');
+
+    // Words it would have put in are nowhere: the sentence they were for.
+    const text = textOf(dir);
+    const at = text.indexOf('explicit human approval');
+    const { revisions } = proposeRevisions(dir, agent, {
+      batchName: 'More',
+      revisions: [
+        {
+          commentIds: [],
+          explanation: 'Says whose.',
+          sourceOps: [makeOp(text, INTRO, at, at, 'their ', 'insert')],
+        },
+      ],
+    });
+    const put = rejectAndInstruct(dir, person, [revisions[0]!.revisionId], { instruct: 'Why?' });
+    expect(wordsOf(dir, put.comment.commentId)).toMatch(/^In this paper, .* approval\.$/);
+  });
+
+  it('KF-D110 v3: what cannot be done is refused before anything changes', () => {
+    const dir = copyBasicPaper();
+    const id = comment(dir, 'requires reconciling');
+    const one = suggest(dir, [id], [['requires reconciling', 'has to reconcile']]);
+    const two = suggest(dir, [id], [['memory overhead', 'memory use']]);
+    rejectRevision(dir, person, two);
+    const before = readEvents(dir).events.length;
+    const refused = (ids: string[], instruct: string, actor: EventActor = person) => {
+      try {
+        rejectAndInstruct(dir, actor, ids, { instruct });
+      } catch (error) {
+        return (error as ReviewError).code;
+      }
+      return undefined;
+    };
+    expect(refused([one], '  ')).toBe('EMPTY_COMMENT_BODY');
+    expect(refused([one, two], 'No.')).toBe('INVALID_REVISION_STATE');
+    expect(refused(['REV-099'], 'No.')).toBe('REVISION_NOT_FOUND');
+    expect(refused([one], 'No.', agent)).toBeDefined();
+    expect(readEvents(dir).events).toHaveLength(before);
+    expect(readCurrentState(dir).revisions.get(one)!.status).toBe('pending');
   });
 });

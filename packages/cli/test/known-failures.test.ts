@@ -26,9 +26,11 @@ import {
   readCurrentState,
   readEvents,
   recordPdfCommentDocuments,
+  rejectAndInstruct,
   renderPdfAsync,
   replyComment,
   requestAgent,
+  resolveComment,
   takeBackFromAgent,
   sha256,
   systemTimeZone,
@@ -4015,6 +4017,31 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
       cli(dir, 'requests', 'show', own),
     ).comments;
     expect(plain).not.toHaveProperty('follows');
+  });
+
+  it('KF-D110 v4: told why a suggestion was turned down: in its comment, or by a new one that names it', () => {
+    const dir = project({ init: true });
+    const words = 'shortened the slowest station';
+    const c1 = add(dir, words, 'By how much?');
+    const r1 = suggest(dir, c1, words, `${words} by a third`);
+    const told = rejectAndInstruct(dir, person, [r1], { instruct: 'Give the minutes.' }).comment;
+    const replyId = told.replies.at(-1)!.replyId;
+    resolveComment(dir, person, add(dir, 'Error rates by shift', 'Which shifts?'));
+    const r2 = suggest(dir, 'C002', 'Error rates by shift', 'Error rates by day');
+    const anew = rejectAndInstruct(dir, person, [r2], { instruct: 'Shifts matter.' }).comment;
+    const { requestId } = requestAgent(dir, person, {
+      items: [{ commentId: c1, replyId }, { commentId: anew.commentId }],
+    });
+    const [first, second] = data<{ comments: Array<Record<string, unknown>> }>(
+      cli(dir, 'requests', 'show', requestId),
+    ).comments;
+    expect(first).toMatchObject({ linkedRevisions: [{ id: r1, status: 'rejected' }] });
+    expect((first!.thread as object[]).slice(-2)).toMatchObject([
+      { kind: 'reply', body: 'Give the minutes.', new: true },
+      { kind: 'sent' },
+    ]);
+    expect(second).toMatchObject({ body: 'Shifts matter.', follows: { rejected: [r2] } });
+    expect(second!.follows).not.toHaveProperty('accepted');
   });
 
   it('v3: an unknown request is refused, and a request is done once', () => {

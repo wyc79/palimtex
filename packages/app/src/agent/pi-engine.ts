@@ -403,7 +403,7 @@ class PiEngine implements AgentEngine {
         : kept && fs.existsSync(kept)
           ? SessionManager.open(kept, sessions, WORKING_FOLDER)
           : SessionManager.create(WORKING_FOLDER, sessions);
-    const results = new Map<string, ToolResult>();
+    const results: StepResults = new Map();
     const { session } = await createAgentSession({
       cwd: WORKING_FOLDER,
       agentDir: this.options.dataDir,
@@ -455,7 +455,10 @@ function onlyOurs(instructions: () => EngineInstructions): ResourceLoader {
   };
 }
 
-function piTool(tool: AgentTool, results: Map<string, ToolResult>): ToolDefinition {
+/** What each tool call came to; undefined while it runs, and no entry when Pi never ran it. */
+type StepResults = Map<string, ToolResult | undefined>;
+
+function piTool(tool: AgentTool, results: StepResults): ToolDefinition {
   return {
     name: tool.name,
     label: tool.name,
@@ -465,6 +468,7 @@ function piTool(tool: AgentTool, results: Map<string, ToolResult>): ToolDefiniti
     // One question to the person at a time.
     ...(tool.asks ? { executionMode: 'sequential' as const } : {}),
     async execute(callId, args, signal, _onUpdate, { model }) {
+      results.set(callId, undefined);
       let result = await tool.run(
         args as Record<string, unknown>,
         signal ?? new AbortController().signal,
@@ -496,9 +500,11 @@ function unseen(done: string, { name }: Model<string>): ToolResult {
 }
 
 class PiSession implements EngineSession {
+  private stopping = false;
+
   constructor(
     private readonly session: AgentSession,
-    private readonly results: Map<string, ToolResult>,
+    private readonly results: StepResults,
   ) {}
 
   get ref(): string {
@@ -506,6 +512,7 @@ class PiSession implements EngineSession {
   }
 
   async run(prompt: string, onEvent: (event: EngineEvent) => void): Promise<EngineOutcome> {
+    this.stopping = false;
     // The instructions and notes may have changed since the last prompt: Pi builds its prompt
     // again when its tools are set, and sends the model only what is different.
     this.session.setActiveToolsByName(this.session.getActiveToolNames());
@@ -547,6 +554,17 @@ class PiSession implements EngineSession {
         };
         break;
       case 'tool_execution_end': {
+        if (event.isError && !this.stopping && !this.results.has(event.toolCallId)) {
+          // Pi refused the call as the model wrote it, and told the model why (KF D111).
+          yield {
+            type: 'stepEnd',
+            callId: event.toolCallId,
+            failed: true,
+            text: 'The model made a mistake in this step and was asked to do it again.',
+            slip: true,
+          };
+          break;
+        }
         const result = this.results.get(event.toolCallId);
         const content = (event.result as { content?: { text?: string }[] } | undefined)?.content;
         yield {
@@ -556,6 +574,7 @@ class PiSession implements EngineSession {
           done: result?.done,
           text:
             result?.shown ?? result?.text ?? content?.map((part) => part.text ?? '').join('') ?? '',
+          ...(result?.slip ? { slip: true } : {}),
         };
         break;
       }
@@ -576,6 +595,7 @@ class PiSession implements EngineSession {
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
     await this.session.abort();
   }
 

@@ -73,6 +73,8 @@ export interface ToolResult {
   failed?: boolean;
   /** Why, for the person, when `text` also tells the model what to do next. */
   shown?: string;
+  /** The model's own mistake, which it is asked to put right: nothing for the person to act on. */
+  slip?: true;
 }
 
 export type EngineEvent =
@@ -81,7 +83,14 @@ export type EngineEvent =
   /** The end of one thing it said. */
   | { type: 'textEnd' }
   | { type: 'stepStart'; callId: string; tool: string; args: Record<string, unknown> }
-  | { type: 'stepEnd'; callId: string; failed: boolean; done?: string; text: string }
+  | {
+      type: 'stepEnd';
+      callId: string;
+      failed: boolean;
+      done?: string;
+      text: string;
+      slip?: true;
+    }
   /** What is happening besides (nothing more when undefined). */
   | { type: 'status'; text?: string };
 

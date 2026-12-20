@@ -790,7 +790,7 @@
           check(a.top === b.top && a.height === b.height, 'the arrow is not beside it');
           check(b.left - a.right >= 0 && b.left - a.right <= 1, `${b.left - a.right}px apart`);
           check(b.width >= 24, `the arrow is ${b.width}px wide`);
-          check(arrow.getAttribute('aria-label') === 'More ways to accept', 'it has no name');
+          check(arrow.getAttribute('aria-label') === 'More ways to decide', 'it has no name');
           clearPosted();
           accept.click();
           button(revisionCard('REV-001'), 'Accept and resolve').click();
@@ -801,7 +801,8 @@
 
           arrowOf('REV-001').click();
           check(
-            menuItems().join() === 'Accept and instruct…,Accept, leave the comment open',
+            menuItems().join() ===
+              'Accept and instruct…,Reject and instruct…,Accept, leave the comment open',
             menuItems().join(),
           );
           const box = menu().getBoundingClientRect();
@@ -896,8 +897,62 @@
           await withSuggestions([revision('REV-003')], []);
           check(labels('REV-003').join() === 'Accept,,Reject', labels('REV-003').join());
           arrowOf('REV-003').click();
-          check(menuItems().join() === 'Accept and instruct…', menuItems().join());
+          check(
+            menuItems().join() === 'Accept and instruct…,Reject and instruct…',
+            menuItems().join(),
+          );
           press(document.activeElement, 'Escape');
+        },
+      );
+
+      scenario(
+        'KF-D110 v6 "there should also be a reject and instruct": behind the same arrow, the words kept until it is done',
+        async () => {
+          await withSuggestions([
+            revision('REV-001', { commentIds: ['C001'], group: ['REV-001', 'REV-002'] }),
+            revision('REV-002', { commentIds: ['C001'], group: ['REV-001', 'REV-002'] }),
+          ]);
+          arrowOf('REV-002').click();
+          await choose('Reject and instruct…');
+          const box = () => revisionCard('REV-002')?.querySelector('textarea');
+          check(box() && document.activeElement === box(), 'no box to write in');
+          check(box().placeholder === 'What should it do instead?', box().placeholder);
+          const submit = () => button(revisionCard('REV-002'), 'Reject and instruct');
+          clearPosted();
+          submit().click();
+          check(posted('revision.rejectAndInstruct').length === 0, 'rejected without words');
+          box().value = 'Name the stage instead.';
+          box().dispatchEvent(new Event('input', { bubbles: true }));
+          submit().click();
+          submit().click();
+          const sent = posted('revision.rejectAndInstruct');
+          check(sent.length === 1, `sent ${sent.length} times`);
+          check(
+            sent[0].revisionIds.join() === 'REV-002,REV-001' &&
+              sent[0].instruct === 'Name the stage instead.' &&
+              sent[0].commentId === 'C001',
+            JSON.stringify(sent[0]),
+          );
+          check(posted('revision.reject').length === 0, 'rejected twice');
+          await send({ type: 'sidebar.error', message: 'REV-002 was decided meanwhile.' });
+          await send({ type: 'sidebar.done', requestId: sent[0].requestId });
+          check(box()?.value === 'Name the stage instead.', 'refused, the words are lost');
+          clearPosted();
+          submit().click();
+          const [again] = posted('revision.rejectAndInstruct');
+          await send({ type: 'sidebar.done', requestId: again.requestId });
+          check(!box(), 'the box stayed after it was rejected');
+          // One no comment asked for has none to name.
+          await withSuggestions([revision('REV-003')], []);
+          arrowOf('REV-003').click();
+          await choose('Reject and instruct…');
+          const own = revisionCard('REV-003').querySelector('textarea');
+          own.value = 'Leave this.';
+          own.dispatchEvent(new Event('input', { bubbles: true }));
+          button(revisionCard('REV-003'), 'Reject and instruct').click();
+          const last = posted('revision.rejectAndInstruct').at(-1);
+          check(!('commentId' in last), JSON.stringify(last));
+          await send({ type: 'sidebar.done', requestId: last.requestId });
         },
       );
 

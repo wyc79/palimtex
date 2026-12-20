@@ -42,6 +42,7 @@ import { addedInstructions } from '../src/agent/prompt.js';
 import type { AgentService, AgentSettings } from '../src/agent/service.js';
 import { AGENT_NAME, pathHider } from '../src/agent/tool-parts.js';
 import type { AgentItem, AgentMemoryParts, AgentStateDto } from '../src/shared/agent.js';
+import { chatBlocks } from '../src/workbench/agent-chat.js';
 
 const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-agent-')));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -1692,6 +1693,109 @@ describe('KF-D106 "there\u2019s no agent and no model set… it gets stuck… pr
     expect((await service.state()).waiting).toMatchObject([
       { text: 'Sent 2 items from Review', request: { id: second.requestId, items: 2 } },
     ]);
+  });
+});
+
+describe('KF-D111 "is this output expected?" (a call the model wrote wrongly, shown as it was refused)', () => {
+  it('original: the chat says in plain words that it was asked again, among what it looked at', async () => {
+    const { commentId } = sent('Which manuscripts?');
+    const reply = { comment_id: commentId, reply: 'Those of 2024.' };
+    pi.say(
+      ask('reply_to_comment', { ...reply, '} ]} (Wait, typo)': 'blah' }),
+      ask('reply_to_comment', reply),
+      fauxAssistantMessage('Done.'),
+    );
+    service.send('Answer it.');
+    const items = await settled();
+    const steps = items.filter((item) => item.kind === 'step');
+    expect(JSON.stringify(items)).not.toMatch(/Validation|typo|blah/);
+    expect(steps).toMatchObject([
+      {
+        state: 'failed',
+        text: `Replying to ${commentId}`,
+        detail: 'The model made a mistake in this step and was asked to do it again.',
+      },
+      { state: 'done', text: `Replied to ${commentId}`, notable: true },
+    ]);
+    expect(steps[0]).not.toHaveProperty('notable');
+    expect(chatBlocks(items).map((block) => block.kind)).toEqual([
+      'item',
+      'looked',
+      'item',
+      'item',
+    ]);
+    // The model still reads what was wrong with it.
+    expect(pi.requests[1]).toContain('unknown field');
+  });
+
+  it('v1: a tool there is not is said the same way', async () => {
+    pi.say(ask('write_file', { file: 'main.tex' }), fauxAssistantMessage('I suggest it instead.'));
+    service.send('Change it.');
+    const step = (await settled()).find((item) => item.kind === 'step');
+    expect(step).toMatchObject({
+      state: 'failed',
+      detail: 'The model made a mistake in this step and was asked to do it again.',
+    });
+  });
+});
+
+describe('KF-D112 suggestions the agent named and nobody made (REV-051 and REV-052 after a run that made one)', () => {
+  it('original: a reply, a comment or a summary naming one is not recorded, and the model is told', async () => {
+    const { commentId, requestId } = sent('Redraw it.');
+    const rev = proposeRevisions(
+      paper,
+      { kind: 'agent', name: 'helper' },
+      {
+        batchName: 'Redraw',
+        revisions: [
+          {
+            commentIds: [commentId],
+            explanation: 'Redrawn.',
+            sourceOps: [
+              makeOp(
+                fs.readFileSync(path.join(paper, 'main.tex'), 'utf8'),
+                'main.tex',
+                0,
+                0,
+                '% ',
+                'insert',
+              ),
+            ],
+          },
+        ],
+      },
+    ).revisions[0]!.revisionId;
+    const good = `The new figure is ${rev}.`;
+    const bad = `${good} The run also made REV-051 and REV-052.`;
+    const quote = fs
+      .readFileSync(path.join(paper, 'sections/introduction.tex'), 'utf8')
+      .slice(9, 21);
+    pi.say(
+      ask('reply_to_comment', { comment_id: commentId, reply: bad }),
+      ask('reply_to_comment', {
+        comment_id: commentId,
+        reply: good,
+        if_approved: 'I drop REV-051.',
+      }),
+      ask('add_comment', { file: 'sections/introduction.tex', quote, comment: bad }),
+      ask('reply_to_comment', { comment_id: commentId, reply: good }),
+      ask('finish_request', { request_id: requestId, summary: bad }),
+      ask('finish_request', { request_id: requestId, summary: good }),
+      fauxAssistantMessage('Done.'),
+    );
+    service.sendRequest({ id: requestId, items: 1 });
+    const items = await settled();
+    const state = readCurrentState(paper);
+    expect(state.comments.size).toBe(1);
+    expect(state.comments.get(commentId)!.replies.map((reply) => reply.body)).toEqual([good]);
+    expect(state.agentRequests.get(requestId)!.answerNote).toBe(good);
+    expect(pi.requests[1]).toContain('no suggestions in the review: REV-051, REV-052');
+    const refused = items.filter((item) => item.kind === 'step' && item.state === 'failed');
+    expect(refused).toHaveLength(4);
+    expect(refused[0]).toMatchObject({
+      detail: 'It named REV-051 and REV-052, which do not exist, and was asked to correct that.',
+    });
+    expect(refused.every((item) => !('notable' in item))).toBe(true);
   });
 });
 

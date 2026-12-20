@@ -18,6 +18,7 @@ import {
   promoteHighlightToComment,
   readCurrentState,
   readCommentThreads,
+  rejectAndInstruct,
   rejectRevision,
   reopenComment,
   replyComment,
@@ -644,6 +645,11 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           break;
         case 'revision.reject':
           rejectRevision(root, actor, msg.revisionId, msg.reason);
+          await this.callbacks.onStateMutated(root);
+          break;
+        case 'revision.rejectAndInstruct':
+          rejectAndInstruct(root, actor, msg.revisionIds, msg);
+          this.done(webview, requestId);
           await this.callbacks.onStateMutated(root);
           break;
         case 'revision.close':

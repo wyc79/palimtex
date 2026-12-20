@@ -53,12 +53,17 @@ export function oldPictures(
   return [...shownPictures(paper)].filter((file) => names.has(nameOf(file)) && !isWritten(file));
 }
 
-/** Which files were written since: those changed, deleted or put in another's place. */
+/**
+ * Which files were written since: those changed, deleted or put in another's place. Not those a
+ * synced folder only marked as sent, which changes their ctime (KF D112).
+ */
 export function writtenSince(root: string, files: readonly string[]): (file: string) => boolean {
-  const changedAt = (file: string) =>
-    fs.lstatSync(fromProjectRel(root, file), { throwIfNoEntry: false })?.ctimeMs;
-  const before = new Map(files.map((file) => [file, changedAt(file)]));
-  return (file) => changedAt(file) !== before.get(file);
+  const asOf = (file: string) => {
+    const stat = fs.lstatSync(fromProjectRel(root, file), { throwIfNoEntry: false, bigint: true });
+    return stat && `${stat.ino} ${stat.size} ${stat.mtimeNs}`;
+  };
+  const before = new Map(files.map((file) => [file, asOf(file)]));
+  return (file) => asOf(file) !== before.get(file);
 }
 
 /** A file of the paper that was not as before. */
