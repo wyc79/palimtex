@@ -11,8 +11,9 @@ import { isChangingRevision, makeOp } from '@palimtex/core/browser';
 import type { Mark, Node as PMNode } from 'prosemirror-model';
 import {
   type ProjectionResult,
+  type InlineRun,
   type ProjectedBlockEntry,
-  headingPrefixLen,
+  inlineRuns,
   serIdxToOrigOffset,
 } from './projection.js';
 import type { EditorMode, WebviewToHostMessage } from './protocol.js';
@@ -228,27 +229,21 @@ function collectBlockInfos(proj: ProjectionResult, liveDoc?: PMNode): ProjectedB
   return blockInfos;
 }
 
-function isInlineTextBlock(node: PMNode): boolean {
-  return (
-    node.type.name === 'paragraph' ||
-    node.type.name === 'heading' ||
-    node.type.name === 'caption_block'
-  );
+/** The run of words holding `rel` (a position counted from the block's own), else the nearest. */
+function runAt(runs: InlineRun[], rel: number): InlineRun {
+  return runs.find((run) => rel <= run.at + run.node.content.size) ?? runs[runs.length - 1]!;
 }
 
 function mapPmPosInBlock(block: ProjectedBlockInfo, pmPos: number, isEnd: boolean): number {
   const { node, entry, end } = block;
-  if (node.type.name === 'figure_block' || node.type.name === 'raw_latex_block') {
-    return isEnd && pmPos >= end ? entry.contentTo : entry.contentFrom;
-  }
-  if (isInlineTextBlock(node)) {
-    const innerStart = block.pos + 1;
-    const prefixLen = node.type.name === 'heading' ? headingPrefixLen(node) : 0;
-    const rel = Math.max(0, Math.min(pmPos - innerStart, node.content.size));
-    const [sIdx] = resolveInlinePairToSerializedIndices(node, prefixLen, rel, rel);
+  const runs = inlineRuns(node);
+  if (runs.length > 0) {
+    const run = runAt(runs, pmPos - block.pos);
+    const rel = pmPos - block.pos - run.at;
+    const [sIdx] = resolveInlinePairToSerializedIndices(run.node, run.serFrom, rel, rel);
     return serIdxToOrigOffset(entry, sIdx);
   }
-  return isEnd ? entry.contentTo : entry.contentFrom;
+  return isEnd && pmPos >= end ? entry.contentTo : entry.contentFrom;
 }
 
 /**
@@ -305,25 +300,27 @@ export function resolveSelectionToSourceRange(
 
   if (startBlock.entry.blockId === endBlock.entry.blockId) {
     const { node, entry, pos } = startBlock;
-    if (isInlineTextBlock(node)) {
-      const innerStart = pos + 1;
-      const prefixLen = node.type.name === 'heading' ? headingPrefixLen(node) : 0;
-      const relFrom = Math.max(0, Math.min(normFrom - innerStart, node.content.size));
-      const relTo = Math.max(relFrom, Math.min(normTo - innerStart, node.content.size));
-      const [sFrom, sTo] = resolveInlinePairToSerializedIndices(node, prefixLen, relFrom, relTo);
-      const from = serIdxToOrigOffset(entry, sFrom);
-      const to = Math.max(from, serIdxToOrigOffset(entry, sTo));
-      return {
-        relPath,
-        from,
-        to,
-        exactText: source.slice(from, to),
-        blockId: entry.blockId,
-      };
+    const runs = inlineRuns(node);
+    let from = entry.contentFrom;
+    let to = entry.contentTo;
+    if (runs.length > 0) {
+      const run = runAt(runs, normFrom - pos);
+      const last = runAt(runs, normTo - pos);
+      if (run === last) {
+        const relFrom = normFrom - pos - run.at;
+        const [sFrom, sTo] = resolveInlinePairToSerializedIndices(
+          run.node,
+          run.serFrom,
+          relFrom,
+          normTo - pos - run.at,
+        );
+        from = serIdxToOrigOffset(entry, sFrom);
+        to = Math.max(from, serIdxToOrigOffset(entry, sTo));
+      } else {
+        from = mapPmPosInBlock(startBlock, normFrom, false);
+        to = Math.max(from, mapPmPosInBlock(startBlock, normTo, true));
+      }
     }
-
-    const from = entry.contentFrom;
-    const to = entry.contentTo;
     return {
       relPath,
       from,
@@ -477,6 +474,10 @@ export function resolveSourceRangeToPmRange(
         normFrom >= b.entry.contentFrom &&
         normFrom <= b.entry.contentTo,
     ) ??
+    // Words that start where a block ends are the next block's (a heading under \clearpage).
+    blockInfos.find(
+      (b) => normTo > normFrom && normFrom >= b.entry.block.from && normFrom < b.entry.block.to,
+    ) ??
     blockInfos.find((b) => normFrom >= b.entry.block.from && normFrom <= b.entry.block.to) ??
     blockInfos.find((b) => normFrom < b.entry.block.from) ??
     blockInfos[blockInfos.length - 1]!;
@@ -496,19 +497,21 @@ export function resolveSourceRangeToPmRange(
     isEnd: boolean,
   ): number => {
     const { node, entry, pos, end } = block;
-    if (isInlineTextBlock(node)) {
-      const prefixLen = node.type.name === 'heading' ? headingPrefixLen(node) : 0;
-      const serIdx = origOffsetToSerIdx(entry, offset, prefixLen);
-      const rel = resolveSerializedIndexToInlinePmOffset(node, prefixLen, serIdx, isEnd);
-      return Math.max(pos + 1, Math.min(pos + 1 + rel, end - 1));
+    const runs = inlineRuns(node);
+    if (runs.length > 0) {
+      const serIdx = origOffsetToSerIdx(entry, offset, runs[0]!.serFrom);
+      const run = runs.find((r) => serIdx <= r.serTo) ?? runs[runs.length - 1]!;
+      const rel = resolveSerializedIndexToInlinePmOffset(run.node, run.serFrom, serIdx, isEnd);
+      return Math.max(pos + 1, Math.min(pos + run.at + rel, end - 1));
     }
     return isEnd && offset >= entry.contentTo ? end : pos;
   };
 
-  if (startBlock.entry.blockId === endBlock.entry.blockId && isInlineTextBlock(startBlock.node)) {
+  if (startBlock === endBlock && inlineRuns(startBlock.node).length > 0) {
     const pmFrom = mapOffsetInBlock(startBlock, normFrom, false);
     const pmTo = Math.max(pmFrom, mapOffsetInBlock(startBlock, normTo, true));
-    return { from: pmFrom, to: pmTo, inline: true };
+    const doc = liveDoc ?? proj.doc;
+    return { from: pmFrom, to: pmTo, inline: doc.resolve(pmFrom).sameParent(doc.resolve(pmTo)) };
   }
 
   const pmFrom = mapOffsetInBlock(startBlock, normFrom, false);

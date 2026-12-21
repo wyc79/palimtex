@@ -76,6 +76,23 @@ const PROSE_WRAPPER_ENVS = new Set([
   'acknowledgments',
   'acknowledgements',
 ]);
+/**
+ * Environments that only lay out what they hold: like the ones above they open into ordinary
+ * blocks, also when their first line carries arguments (`\begin{multicols}{2}`, KF-D72).
+ */
+const LAYOUT_WRAPPER_ENVS = new Set([
+  'multicols',
+  'multicols*',
+  'minipage',
+  'adjustwidth',
+  'spacing',
+  'singlespace',
+  'onehalfspace',
+  'doublespace',
+  'landscape',
+  'sloppypar',
+  'titlepage',
+]);
 
 function splitLinesWithOffsets(source: string): LineSpan[] {
   if (source.length === 0) return [];
@@ -318,7 +335,10 @@ function findDisplayMathEnd(
 function isStandaloneBeginEnv(raw: string, envName: string): boolean {
   const escaped = escapeRegExp(envName);
   const cleaned = stripComments(raw).trim();
-  return new RegExp(`^\\\\begin\\s*\\{${escaped}\\}(?:\\s*\\[[^\\]]*\\])?$`).test(cleaned);
+  const args = LAYOUT_WRAPPER_ENVS.has(envName)
+    ? '(?:\\s*(?:\\[[^\\]]*\\]|\\{[^{}]*\\}))*'
+    : '(?:\\s*\\[[^\\]]*\\])?';
+  return new RegExp(`^\\\\begin\\s*\\{${escaped}\\}${args}$`).test(cleaned);
 }
 
 function isStandaloneEndEnv(raw: string, envName: string): boolean {
@@ -506,7 +526,7 @@ function partitionLineRange(
       const { endIdx: envEnd, malformed } = findMatchingEnvEnd(lines, i, endIdx, envName);
       if (
         !malformed &&
-        PROSE_WRAPPER_ENVS.has(envName) &&
+        (PROSE_WRAPPER_ENVS.has(envName) || LAYOUT_WRAPPER_ENVS.has(envName)) &&
         envEnd > i &&
         isStandaloneBeginEnv(lines[i]!.raw, envName) &&
         isStandaloneEndEnv(lines[envEnd]!.raw, envName)

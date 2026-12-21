@@ -376,15 +376,26 @@ async function openViews(root: string, document: ReturnType<typeof textDocument>
   const sidebar = interactivePanel();
   /** Each `show(preserveFocus)` call on the sidebar view. */
   const sidebarShows: unknown[] = [];
-  (
-    vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
-  ).resolveWebviewView({
+  const onVisibility: Array<() => void> = [];
+  const sidebarView = {
     webview: sidebar.panel.webview,
     visible: true,
     show: (preserveFocus?: boolean) => sidebarShows.push(preserveFocus),
+    onDidChangeVisibility: (listener: () => void) => {
+      onVisibility.push(listener);
+      return { dispose() {} };
+    },
     onDidDispose: () => ({ dispose() {} }),
-  } as never);
-  return { doc, pdf, sidebar, sidebarShows };
+  };
+  (
+    vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
+  ).resolveWebviewView(sidebarView as never);
+  /** The sidebar hidden, or another view in its place. */
+  const setSidebarVisible = (visible: boolean) => {
+    sidebarView.visible = visible;
+    for (const listener of onVisibility) listener();
+  };
+  return { doc, pdf, sidebar, sidebarShows, setSidebarVisible };
 }
 
 beforeEach(() => {
@@ -497,6 +508,7 @@ describe('extension initialization boundary', () => {
           return { dispose() {} };
         },
       },
+      onDidChangeVisibility: () => ({ dispose() {} }),
       onDidDispose: () => ({ dispose() {} }),
     } as unknown as vscode.WebviewView;
     provider.resolveWebviewView(view);
@@ -884,6 +896,7 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
       webview: sidebar.panel.webview,
       visible: true,
       show: () => undefined,
+      onDidChangeVisibility: () => ({ dispose() {} }),
       onDidDispose: () => ({ dispose() {} }),
     } as never);
     const comment = createComment(root, human, {
@@ -966,6 +979,24 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
     ]);
   });
 
+  it('KF-D98: tells the PDF whether Review is in sight, so it knows when to say a comment itself', async () => {
+    const { root, main } = sidebarProject();
+    const views = await openViews(root, main);
+    const told = () =>
+      views.pdf.posted
+        .filter((msg) => msg.type === 'pdf.reviewShown')
+        .map((msg) => (msg as { shown?: boolean }).shown);
+    expect(told().at(-1)).toBe(true);
+    views.setSidebarVisible(false);
+    expect(told().at(-1)).toBe(false);
+    // A view that starts (again) while it is hidden is told so too.
+    const before = told().length;
+    await views.pdf.send({ type: 'pdf.ready' });
+    expect(told().slice(before)).toEqual([false]);
+    views.setSidebarVisible(true);
+    expect(told().at(-1)).toBe(true);
+  });
+
   it('opens the sidebar when it was never shown, and reveals the card once it is ready', async () => {
     const { root } = sidebarProject();
     activate(makeContext(root));
@@ -987,6 +1018,7 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
       webview: sidebar.panel.webview,
       visible: true,
       show: () => {},
+      onDidChangeVisibility: () => ({ dispose() {} }),
       onDidDispose: () => ({ dispose() {} }),
     } as never);
     await sidebar.send({ type: 'sidebar.ready' });
@@ -1138,6 +1170,7 @@ describe('the review sidebar is the single list; PDF pins point to it (owner, 20
     const sidebar = interactivePanel();
     provider.resolveWebviewView({
       webview: sidebar.panel.webview,
+      onDidChangeVisibility: () => ({ dispose() {} }),
       onDidDispose: () => ({ dispose() {} }),
     } as never);
     await sidebar.send({ type: 'dictate' });
@@ -1457,6 +1490,7 @@ describe('checkpoints from activation and the palette (text versions A2)', () =>
       webview: sidebar.panel.webview,
       visible: true,
       show: () => {},
+      onDidChangeVisibility: () => ({ dispose() {} }),
       onDidDispose: () => ({ dispose() {} }),
     } as never);
     await sidebar.send({ type: 'sidebar.ready' });

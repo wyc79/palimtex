@@ -11,8 +11,10 @@ import {
   type SourceOp,
   amendPendingRevision,
   buildLatexProjectIndex,
+  buildManuscriptOutline,
   completeRound,
   consolidateNestedPalimtex,
+  correctedWords,
   createComment,
   createInitialState,
   errorMessage,
@@ -52,6 +54,7 @@ import {
 import { EditorBufferRegistry } from './buffer-sync.js';
 import { VSCODE_BUILD_ACTOR, resolveCompileConfig, useCompileSettings } from './compile-manager.js';
 import {
+  addFileToDocument,
   chooseRootDocuments,
   connectBibliography,
   pickProjectRoots,
@@ -72,7 +75,6 @@ import {
   resolvePendingFigureImages,
   resolveDocumentTableInputs,
 } from './figure-bridge.js';
-import { buildManuscriptOutline } from './outline.js';
 import { PalimtexPdfViewManager } from './pdf-view.js';
 import { readerMessageFor } from './pdf-reader-mode.js';
 import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
@@ -91,6 +93,7 @@ import {
 import { PalimtexSidebarProvider } from './sidebar-provider.js';
 import { type FrontView, commentLocateTarget } from './sidebar/model.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
+import { launchAgentForRequest } from './agent-launch.js';
 import { reconcileExternalTextChange, sourceOpsToLineColEdits } from './workspace-bridge.js';
 import { DailyTextVersionScheduler } from './text-versions.js';
 import { CheckpointService } from './checkpoints.js';
@@ -325,6 +328,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
    * drops a reveal that arrives before its text, so it is sent after the view's first load.
    */
   private readonly pendingReveals = new Map<string, HostToWebviewMessage>();
+  private readonly startModes = new Map<string, EditorMode>();
   private pdfManager?: PalimtexPdfViewManager;
   /** A comment saved twice (Save clicked again while the host was busy) is recorded once. */
   private readonly handled = new HandledRequests();
@@ -382,7 +386,13 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           if (!entry.images || update.full || update.changes.revisions) {
             entry.images = await this.figureImageUris(entry, revisions);
           }
-          return { type: 'state.update', comments, revisions, ...entry.images };
+          return {
+            type: 'state.update',
+            comments,
+            revisions,
+            ...correctionsFor(update.state),
+            ...entry.images,
+          };
         }),
       );
     }
@@ -496,6 +506,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       outline: read.outline,
       comments,
       revisions,
+      ...correctionsFor(state),
       ...entry.images,
       ...(Object.keys(read.inputContents).length > 0 ? { inputContents: read.inputContents } : {}),
       renderOutputDir: resolveProjectRenderFolder(projectRoot),
@@ -533,7 +544,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
   ): Promise<void> {
     const projectRoot = resolveProjectRootForUri(document.uri);
     const relPath = toPosix(path.relative(projectRoot, document.uri.fsPath));
-    let mode: EditorMode = 'suggesting';
+    const key = this.revealKey(projectRoot, relPath);
+    let mode: EditorMode = this.startModes.get(key) ?? 'suggesting';
+    this.startModes.delete(key);
     let viewMode: ViewMode = 'redline';
     let lastKnownText = document.getText();
 
@@ -629,7 +642,6 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             } satisfies DocDraftsMessage);
             await syncDocument();
             record.loaded = true;
-            const key = this.revealKey(projectRoot, relPath);
             const reveal = this.pendingReveals.get(key);
             if (reveal) {
               this.pendingReveals.delete(key);
@@ -1037,6 +1049,11 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     return `${projectRoot}\u0000${relPath}`;
   }
 
+  /** The mode a document not open yet opens in, this once (the desktop app's new papers). */
+  openIn(projectRoot: string, relPath: string, mode: EditorMode): void {
+    this.startModes.set(this.revealKey(projectRoot, relPath), mode);
+  }
+
   async revealInDocumentView(
     projectRoot: string,
     relPath: string,
@@ -1096,6 +1113,22 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
   dispose(): void {
     this.updates.dispose();
   }
+}
+
+/**
+ * The person's own words under the agent's corrections of their changes (KF D118), for Document
+ * View to strike in amber between the paper's words and the agent's.
+ */
+function correctionsFor(state: ProjectedState): {
+  corrections?: Record<string, Record<string, string>>;
+} {
+  const words = correctedWords(state);
+  if (words.size === 0) return {};
+  return {
+    corrections: Object.fromEntries(
+      [...words].map(([id, ops]) => [id, Object.fromEntries(ops)] as const),
+    ),
+  };
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -1302,6 +1335,7 @@ export function activate(context: vscode.ExtensionContext): void {
       jumpToSourceOffset(root, relPath, offset, vscode.ViewColumn.Active),
     readPdfNotes: () => pdfManager.activeReaderNotes(),
     onProjectShown: (root) => touchProject(root),
+    onShown: (shown) => pdfManager.reviewShown(shown),
     documentInFront,
     originalViews: pdfManager,
     pdfNoteAction: async (msg) => {
@@ -1311,13 +1345,15 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       await pdfManager.runReaderNoteAction(readerMessageFor(msg));
     },
+    revealSuggestionInFront: async (root, revisionId) =>
+      frontView(root) === 'pdf' && pdfManager.revealInFront(root, { revisionId }),
     // Clicking a card shows the comment in the view in front (KF D30): PDF View at its pin there,
     // Document View or the text editor at its words; else where it was made.
     locateComment: async (root, commentId) => {
       const comment = readCurrentState(root).comments.get(commentId);
       if (!comment) return;
       const front = frontView(root);
-      if (front === 'pdf' && (await pdfManager.revealCommentInFront(root, commentId))) return;
+      if (front === 'pdf' && (await pdfManager.revealInFront(root, { commentId }))) return;
       const target = commentLocateTarget(root, comment, front);
       if (target?.view === 'doc') {
         await provider.revealInDocumentView(
@@ -1545,6 +1581,12 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
       await sidebarProvider.openThreadsPage(targetRoot);
     }),
+    // The desktop app's History tab (KF D118): registered, not contributed, so not in VS Code's.
+    vscode.commands.registerCommand('palimtex.openHistory', async () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+      await sidebarProvider.openHistoryPage(targetRoot);
+    }),
     vscode.commands.registerCommand('palimtex.makeProposedOriginal', async () => {
       const targetRoot = resolveActiveProjectRoot();
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
@@ -1637,6 +1679,66 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!(await ensureInitialized(targetRoot))) return;
       await pdfManager.openOrCompileProjectPdf(targetRoot, 'proposed');
     }),
+    // A place in the paper, in the view asked for (the desktop app's contents list and its
+    // Document, PDF and Source switch; VS Code has no menu for it). The PDF is the one of the
+    // file's own document, built when it has none.
+    vscode.commands.registerCommand(
+      'palimtex.showPlace',
+      async (
+        uri: vscode.Uri,
+        view: 'document' | 'pdf' | 'source',
+        from?: number,
+        to?: number,
+        mode?: 'editing',
+      ) => {
+        const root = resolveProjectRootForUri(uri);
+        const relPath = toPosix(path.relative(root, uri.fsPath));
+        if (view === 'source') {
+          await jumpToSourceOffset(root, relPath, from ?? 0, vscode.ViewColumn.Active);
+          return;
+        }
+        if (!(await ensureInitialized(root))) return;
+        if (view === 'document') {
+          if (mode === 'editing') provider.openIn(root, relPath, mode);
+          await provider.revealInDocumentView(root, relPath, from, to);
+          return;
+        }
+        const document = rootTexForFile(root, uri.fsPath);
+        if (!document || !(await pdfManager.showDocumentPdf(root, document, relPath, from))) {
+          await vscode.commands.executeCommand('palimtex.renderPdf', uri);
+        }
+      },
+    ),
+    // A comment or suggestion shown in the paper by its id, as clicking its card does, and a
+    // recorded request given to the agent again (the desktop app's agent chat; VS Code has no
+    // menu for either).
+    vscode.commands.registerCommand('palimtex.showReviewItem', (root: string, id: string) =>
+      sidebarProvider.showItem(root, id),
+    ),
+    vscode.commands.registerCommand('palimtex.setUpProject', (root: string) =>
+      ensureInitialized(root),
+    ),
+    // A new .tex file suggested in a document and shown there (the desktop app's Add to the
+    // Paper, KF D83; VS Code has no menu for it).
+    vscode.commands.registerCommand('palimtex.addFileToDocument', async (uri: vscode.Uri) => {
+      const root = resolveProjectRootForUri(uri);
+      if (!(await ensureInitialized(root))) return;
+      try {
+        const actor = { kind: 'human' as const, name: resolveAuthorName() };
+        const id = await addFileToDocument(root, actor, uri.fsPath);
+        if (!id) return;
+        provider.refreshAllForRoot(root);
+        sidebarProvider.refresh(root);
+        await sidebarProvider.showItem(root, id);
+      } catch (error) {
+        void vscode.window.showErrorMessage(`PalimTeX: ${errorMessage(error)}`);
+      }
+    }),
+    vscode.commands.registerCommand(
+      'palimtex.launchAgent',
+      (root: string, requestId: string, itemCount: number) =>
+        launchAgentForRequest(root, requestId, itemCount),
+    ),
     // A document's current text against an earlier version: the document of `uri` (else of the
     // active file) and `against` (else chosen from a list).
     vscode.commands.registerCommand(

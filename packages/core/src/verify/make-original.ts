@@ -319,13 +319,20 @@ export interface AcceptBeforeSending {
  */
 export function planAcceptBeforeSending(
   root: string,
-  request: { items: ReadonlyArray<{ commentId: string }>; document?: string },
+  request: {
+    items: ReadonlyArray<{ commentId: string }>;
+    document?: string;
+    /** The person's changes going to be checked, not accepted (KF D116). */
+    checks?: readonly string[];
+  },
   opts: { readFile?: ProjectFileReader; readText?: (absFile: string) => string } = {},
 ): AcceptBeforeSending[] {
   const absRoot = path.resolve(root);
   const state = readCurrentState(absRoot);
   const pending = activeProposalRevisions(state)
-    .filter((revision) => revision.status === 'pending')
+    .filter(
+      (revision) => revision.status === 'pending' && !request.checks?.includes(revision.revisionId),
+    )
     .sort((a, b) => a.revisionId.localeCompare(b.revisionId));
   if (pending.length === 0) return [];
   const roots = listProjectRoots(absRoot);

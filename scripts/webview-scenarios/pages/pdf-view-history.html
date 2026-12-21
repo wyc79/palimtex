@@ -440,6 +440,40 @@
       );
 
       scenario(
+        'KF-D84: a Proposed PDF with no suggestion in it says it is the same as the Original, and opens History for earlier changes',
+        async () => {
+          const line = document.querySelector('.ptx-pdf-version-banner');
+          window.postMessage(proposedState(), '*');
+          await wait(50);
+          check(!shown(line), `said with 3 suggestions in it: ${line.textContent}`);
+          window.postMessage(
+            {
+              ...proposedState({ suggestions: 0 }),
+              textVersions: [{ date: '2026-12-01', snapshotId: 'SRC-a' }],
+            },
+            '*',
+          );
+          await wait(50);
+          check(
+            shown(line) && line.textContent.includes('the same as the Original'),
+            `not said: ${line.textContent}`,
+          );
+          clearPosted();
+          const open = line.querySelector('button');
+          check(open.textContent === 'See earlier changes', open.textContent);
+          open.click();
+          await wait(50);
+          const history = document.querySelector('.ptx-pdf-history');
+          check(history.style.display === 'flex', 'History did not open');
+          check(history.textContent.includes('Redline against'), 'nothing to compare with');
+          check(posted('pdf.refresh').length === 0, 'the PDF was made again');
+          historyButton().click();
+          await wait(50);
+          check(history.style.display !== 'flex', 'History did not close');
+        },
+      );
+
+      scenario(
         'make original v3: not offered on the Original PDF, nor on an earlier version of the Proposed text',
         async () => {
           window.postMessage(versionState('BLD-0003'), '*');

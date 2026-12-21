@@ -1,0 +1,420 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="app-theme.css" />
+    <link rel="stylesheet" href="webview-pdf.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-pdf.js"></script>
+    <script type="module">
+      // The desktop app's PDF page (known failure D58, owner 2026-12-19: "the comment bubble, how
+      // does that look like from a UI aspect?"), with the app's own stylesheet: marks under the
+      // words with no label over them, a note on the mark pointed at, and a comment box that
+      // covers neither the words nor the window's edge.
+      await wait(200);
+      const buf = new Uint8Array(await (await fetch('scenario.pdf')).arrayBuffer());
+      let bin = '';
+      for (const b of buf) bin += String.fromCharCode(b);
+      const comment = {
+        id: 'C001',
+        kind: 'comment',
+        page: 1,
+        rects: [{ x: 72, y: 62, w: 330, h: 14 }],
+        status: 'open',
+        anchorStatus: 'valid',
+        label: 'Say by how much.',
+        author: 'reviewer',
+        approximate: true,
+        quote: 'shortened the slowest station',
+      };
+      const change = {
+        id: 'REV-001',
+        kind: 'revision',
+        page: 1,
+        rects: [{ x: 72, y: 662, w: 330, h: 14 }],
+        status: 'pending',
+        label: 'Plainer.',
+        approximate: true,
+        quote: 'far below the figure',
+        change: {
+          kind: 'replace',
+          inserted: 'A paragraph far below the figure.',
+          deleted: 'A paragraph well below the figure.',
+          answers: [],
+        },
+      };
+      // The place SyncTeX gives a caption is where its figure was put from.
+      const caption = {
+        ...comment,
+        id: 'C002',
+        label: 'Name the stations.',
+        rects: [{ x: 72, y: 662, w: 330, h: 14 }],
+        quote: 'Assembly time per station',
+      };
+      window.postMessage(
+        {
+          type: 'pdf.load',
+          pdfBase64: btoa(bin),
+          pdfBuildHash: 'hash-1',
+          workerUrl: new URL('webview-pdf.worker.mjs', location.href).href,
+          mode: 'proposed',
+          availableModes: ['canonical', 'proposed'],
+          title: 'article.pdf',
+          overlays: [comment, change, caption],
+        },
+        '*',
+      );
+      for (let i = 0; i < 100; i += 1) {
+        await wait(50);
+        if (document.querySelectorAll('[data-pin-id]').length >= 3) break;
+      }
+      await wait(300);
+      const viewport = document.querySelector('.ptx-pdf-viewport');
+      const pins = (id) => [...document.querySelectorAll(`.ptx-pdf-pin-box[data-pin-id="${id}"]`)];
+      const box = (el) => el.getBoundingClientRect();
+      const popover = document.querySelector('.ptx-pdf-popover');
+      const peek = () => document.querySelector('.ptx-pdf-peek');
+      const boxShown = () => popover.style.display !== 'none' && box(popover).width > 0;
+      const spanWith = (text) =>
+        [...document.querySelectorAll('.textLayer span')].find((s) => s.textContent.includes(text));
+      const whole = (el) => {
+        const r = box(el);
+        return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+      };
+      const apart = (a, b) =>
+        a.bottom <= b.top || b.bottom <= a.top || a.right <= b.left || b.right <= a.left;
+      /** Words selected on the page as by a drag, and the comment box open for them. */
+      const select = async (text) => {
+        const span = spanWith(text);
+        const from = span.firstChild.data.indexOf(text);
+        const range = document.createRange();
+        range.setStart(span.firstChild, from);
+        range.setEnd(span.firstChild, from + text.length);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        const r = range.getBoundingClientRect();
+        const at = (x) => ({ bubbles: true, button: 0, clientX: x, clientY: r.top + 2 });
+        const page = span.closest('.ptx-pdf-page-wrap');
+        page.dispatchEvent(new MouseEvent('mousedown', at(r.left)));
+        page.dispatchEvent(new MouseEvent('mouseup', at(r.right)));
+        await wait(250);
+        return r;
+      };
+      const cancel = async () => {
+        popover.querySelector('[data-action="cancel"]').click();
+        await wait(60);
+      };
+
+      scenario(
+        'KF-D90: a Proposed PDF has no Make Original… in the app; accepting in Review is what makes its words the paper’s',
+        async () => {
+          window.postMessage(
+            {
+              type: 'pdf.versionState',
+              enabled: true,
+              mode: 'proposed',
+              followLatest: true,
+              displayedBuildId: 'BLD-0007',
+              builds: [],
+              status: {
+                buildId: 'BLD-0007',
+                publishedAt: '2026-12-08T10:00:00.000Z',
+                isLatestForStream: true,
+                matchesCurrentSource: true,
+                artifactAvailability: 'available',
+                suggestions: 3,
+              },
+              textVersions: [],
+            },
+            '*',
+          );
+          await wait(80);
+          const words = [...document.querySelectorAll('.ptx-pdf-toolbar button')]
+            .filter((el) => box(el).width > 0)
+            .map((el) => el.textContent.trim());
+          check(words.includes('History'), `no toolbar for the Proposed PDF: ${words.join(' | ')}`);
+          check(!words.some((text) => /make original/i.test(text)), words.join(' | '));
+        },
+      );
+
+      scenario(
+        'KF-D91 v5: no build number beside the buttons; what is happening is said',
+        async () => {
+          const status = document.querySelector('.ptx-pdf-status[data-info="build"]');
+          const says = async (message) => {
+            window.postMessage(message, '*');
+            await wait(40);
+            return status.textContent;
+          };
+          const state = (compileStatus) => ({
+            type: 'pdf.stateUpdate',
+            overlays: [comment, change, caption],
+            compileStatus,
+          });
+          check((await says(state('Proposed · BLD-000001'))) === '', status.textContent);
+          check((await says(state('Original · article.pdf'))) === '', status.textContent);
+          check((await says(state('Not yet compiled'))) === 'Not yet compiled', status.textContent);
+          const building = { type: 'pdf.compileStatus', mode: 'proposed', status: 'building' };
+          check((await says(building)) === 'Compiling...', status.textContent);
+          await says(state('Proposed · BLD-000002'));
+          check(status.textContent === '', status.textContent);
+        },
+      );
+
+      scenario('KF-D58 v13: a mark is under its words, with no label over the paper', () => {
+        const [mark, ...more] = pins('C001');
+        check(mark && more.length === 0, `${more.length + 1} boxes`);
+        check(getComputedStyle(mark).mixBlendMode === 'multiply', 'it covers the ink');
+        const tag = mark.querySelector('.ptx-pdf-pin-tag');
+        check(!tag || getComputedStyle(tag).display === 'none', 'its ID is over the paper');
+      });
+
+      scenario(
+        'KF-D58 v14: a caption is marked at its own words, not where its figure was put',
+        () => {
+          const at = box(pins('C002')[0]);
+          const words = box(spanWith('Assembly time per station'));
+          check(Math.abs(at.top - words.top) < 8, `at ${at.top}, its words at ${words.top}`);
+        },
+      );
+
+      scenario('KF-D58 v15: pointing at a mark says who and what, beside it', async () => {
+        const [mark] = pins('C001');
+        mark.scrollIntoView({ block: 'center' });
+        await wait(100);
+        check(!mark.title, `a system tooltip too: ${mark.title}`);
+        mark.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+        await wait(350);
+        check(peek()?.classList.contains('shown'), 'no note');
+        check(/reviewer/.test(peek().textContent), peek().textContent);
+        check(/Say by how much\./.test(peek().textContent), peek().textContent);
+        check(apart(box(peek()), box(mark)), 'the note covers the words');
+        check(whole(peek()), 'the note is cut off');
+        mark.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+        await wait(200);
+        check(!peek().classList.contains('shown'), 'the note stays');
+      });
+
+      scenario(
+        'KF-D58 v16: the comment box leaves the words in sight and is whole, high or low on the page',
+        async () => {
+          for (const [text, block] of [
+            ['shortened the slowest', 'start'],
+            ['shortened the slowest', 'center'],
+            ['far below the figure', 'end'],
+          ]) {
+            spanWith(text).scrollIntoView({ block });
+            await wait(120);
+            const words = await select(text);
+            check(boxShown(), `no comment box for ${text}`);
+            check(whole(popover), `cut off at the ${block}: ${JSON.stringify(box(popover))}`);
+            check(apart(box(popover), words), `it covers the words at the ${block}`);
+            for (const b of popover.querySelectorAll('button')) {
+              const r = box(b);
+              if (r.width === 0) continue;
+              check(r.right <= box(popover).right && r.left >= box(popover).left, b.textContent);
+            }
+            await cancel();
+          }
+        },
+      );
+
+      scenario('KF-D58 v17: Suggest a change opens the words to edit, still whole', async () => {
+        spanWith('far below the figure').scrollIntoView({ block: 'end' });
+        await wait(120);
+        const words = await select('far below the figure');
+        const section = popover.querySelector('.ptx-pdf-popover-section');
+        check(box(section).height === 0, 'it is open before it is asked for');
+        popover.querySelector('[data-action="suggest-change"]').click();
+        window.postMessage(
+          {
+            type: 'pdf.selectionResolved',
+            requestId: posted('pdf.resolveSelection').at(-1)?.requestId,
+            status: 'valid',
+            relPath: 'article.tex',
+            from: 0,
+            to: 20,
+            rawLatex: 'far below the figure',
+            confidence: 1,
+            buildId: 'BLD-000001',
+            sourceSnapshotId: 'SNAP-1',
+            selectionToken: 'token-1',
+          },
+          '*',
+        );
+        await wait(250);
+        check(box(section).height > 0, 'it did not open');
+        check(whole(popover), `cut off: ${JSON.stringify(box(popover))}`);
+        check(apart(box(popover), words), 'it covers the words');
+        await cancel();
+      });
+
+      scenario(
+        'KF-D58 v18: a chosen comment stays marked on all its lines until the page is clicked',
+        async () => {
+          window.postMessage(
+            { type: 'pdf.scrollTo', page: 1, rects: comment.rects, commentId: 'C001' },
+            '*',
+          );
+          await wait(1900);
+          check(
+            pins('C001').every((p) => p.classList.contains('pulse')),
+            'the mark went after a moment',
+          );
+          document
+            .querySelector('.ptx-pdf-page-wrap')
+            .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+          await wait(60);
+          check(!pins('C001').some((p) => p.classList.contains('pulse')), 'it is still chosen');
+          check(!document.querySelector('.ptx-pdf-handle'), 'its handles stay');
+        },
+      );
+
+      scenario(
+        "KF-D58 v19: a suggestion's card shows the words that change, beside its mark",
+        async () => {
+          const [mark] = pins('REV-001');
+          mark.scrollIntoView({ block: 'end' });
+          await wait(120);
+          const r = box(mark);
+          mark.dispatchEvent(
+            new MouseEvent('click', { bubbles: true, clientX: r.left + 4, clientY: r.top + 4 }),
+          );
+          await wait(80);
+          const card = document.querySelector('.ptx-pdf-change-card');
+          check(box(card).width > 0, 'no card');
+          check(card.querySelector('del')?.textContent === 'well', card.textContent);
+          check(card.querySelector('ins')?.textContent === 'far', card.textContent);
+          check(whole(card), 'the card is cut off');
+          check(apart(box(card), box(mark)), 'the card covers the change');
+          clearPosted();
+          button(card, 'Accept').click();
+          check(posted('pdf.reviewSuggestion')[0]?.revisionId === 'REV-001', 'not accepted');
+        },
+      );
+
+      // Owner, 2026-12-19: "The comment preview is only showing the first message… if I already
+      // clicked on it, there's no need to show the bubble in the main text… if somehow the panel is
+      // hidden and we show the bubble, should show all the comments… start from the latest and have
+      // the triangle to expand".
+      const overlays = (over = {}) => [
+        { ...comment, mine: true, label: 'Too wordy. Make it a list.', ...over },
+        change,
+        caption,
+      ];
+      const post = async (msg) => {
+        window.postMessage(msg, '*');
+        await wait(60);
+      };
+      const talk = [
+        { author: 'claude', text: 'Which cell?' },
+        { author: 'alex', text: 'The last one. '.repeat(40) },
+        { author: 'reviewer', mine: true, text: 'This is not done.' },
+      ];
+      const markAt = async (block) => {
+        pins('C001')[0].scrollIntoView({ block });
+        await wait(150);
+      };
+      const leave = async (el) => {
+        el.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+        await wait(400);
+      };
+      const point = async () => {
+        pins('C001')[0].dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+        await wait(350);
+        return peek().classList.contains('shown');
+      };
+      scenario(
+        'KF-D98 original: a chosen comment that is open in Review has no bubble over the paper',
+        async () => {
+          await post({ type: 'pdf.stateUpdate', overlays: overlays({ replies: talk }) });
+          await post({ type: 'pdf.reviewShown', shown: true });
+          await markAt('center');
+          check(await point(), 'pointed at only, it says nothing');
+          pins('C001')[0].dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+          await wait(60);
+          check(!peek().classList.contains('shown'), 'it stays after the click');
+          check(!(await point()), 'and comes back');
+          check(posted('pdf.revealCard').at(-1)?.id === 'C001', 'not shown in Review');
+          // Chosen from its card, too.
+          await post({ type: 'pdf.scrollTo', page: 1, rects: comment.rects, commentId: 'C001' });
+          check(!(await point()), 'chosen from its card, it shows');
+        },
+      );
+
+      scenario(
+        'KF-D98 v1: with Review hidden it shows: the newest message, and all of them behind a triangle',
+        async () => {
+          await leave(pins('C001')[0]);
+          await post({ type: 'pdf.reviewShown', shown: false });
+          await markAt('center');
+          check(await point(), 'no bubble');
+          const said = () =>
+            [...peek().querySelectorAll('.ptx-pdf-peek-who')].map((el) => el.textContent).join();
+          check(said() === 'You', `who: ${said()}`);
+          check(/This is not done\./.test(peek().textContent), peek().textContent);
+          check(!/Too wordy/.test(peek().textContent), 'all of it at once');
+          const fold = () => peek().querySelector('button');
+          check(fold().textContent === '3 earlier messages', fold().textContent);
+          check(apart(box(peek()), box(pins('C001')[0])), 'it covers the words');
+          // Crossed to, to click on it.
+          pins('C001')[0].dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+          await wait(100);
+          peek().dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+          await wait(350);
+          check(peek().classList.contains('shown'), 'gone before it could be clicked');
+          check(getComputedStyle(peek()).pointerEvents === 'auto', 'it cannot be clicked');
+          fold().click();
+          check(said() === 'You,claude,alex,You', `who: ${said()}`);
+          check(peek().textContent.includes('The last one. '.repeat(40).trim()), 'cut short');
+          check(fold().getAttribute('aria-expanded') === 'true', 'not said to be open');
+          fold().click();
+          check(said() === 'You', 'it does not fold again');
+          await leave(peek());
+          check(!peek().classList.contains('shown'), 'it stays');
+        },
+      );
+
+      scenario(
+        'KF-D98 v2: unfolded it is whole, off the words and still under the pointer, high or low',
+        async () => {
+          for (const block of ['start', 'center', 'end']) {
+            await markAt(block);
+            await point();
+            const at = box(peek().querySelector('button'));
+            const within = { x: at.left + 10, y: at.top + 6 };
+            peek().querySelector('button').click();
+            const r = box(peek());
+            check(whole(peek()), `cut off at the ${block}: ${JSON.stringify(r)}`);
+            check(apart(r, box(pins('C001')[0])), `it covers the words at the ${block}`);
+            check(
+              within.y >= r.top && within.y <= r.bottom && within.x >= r.left,
+              `it left the pointer at the ${block}`,
+            );
+            const last = [...peek().querySelectorAll('.ptx-pdf-peek-words')].at(-1);
+            check(box(last).bottom <= r.bottom, `the newest is out of sight at the ${block}`);
+            await leave(peek());
+          }
+        },
+      );
+
+      scenario(
+        'KF-D98 v3: one short message has nothing to unfold, and lets clicks through',
+        async () => {
+          await post({ type: 'pdf.stateUpdate', overlays: overlays() });
+          await markAt('center');
+          check(await point(), 'no bubble');
+          check(!peek().querySelector('button'), 'a triangle');
+          check(/^You/.test(peek().textContent), peek().textContent);
+          check(getComputedStyle(peek()).pointerEvents === 'none', 'it is in the way');
+          await leave(pins('C001')[0]);
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

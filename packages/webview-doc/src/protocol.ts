@@ -2,6 +2,8 @@ import type {
   AssetOp,
   Comment,
   LatexProjectIndex,
+  OutlineFile,
+  OutlineHeading,
   ProposeRevisionItemInput,
   Revision,
   SourceOp,
@@ -40,17 +42,7 @@ export interface SuggestSyncReply {
   settled: Array<{ revisionId: string; status: 'superseded' | 'rejected' }>;
 }
 
-export interface OutlineHeading {
-  level: number;
-  title: string;
-  from: number;
-  to: number;
-}
-
-export interface OutlineFile {
-  relPath: string;
-  headings: OutlineHeading[];
-}
+export type { OutlineFile, OutlineHeading };
 
 export type HostToWebviewMessage =
   | {
@@ -63,6 +55,11 @@ export type HostToWebviewMessage =
       outline: OutlineFile[];
       comments: Comment[];
       revisions: Revision[];
+      /**
+       * The person's own words under the agent's corrections of their changes (KF D118):
+       * correction id → op id → words, struck in amber before the agent's.
+       */
+      corrections?: Record<string, Record<string, string>>;
       imageUris?: Record<string, string>;
       /** Proposed images that pending suggestions add or replace, by include target. */
       pendingImageUris?: Record<string, string>;
@@ -74,6 +71,11 @@ export type HostToWebviewMessage =
       type: 'state.update';
       comments: Comment[];
       revisions: Revision[];
+      /**
+       * The person's own words under the agent's corrections of their changes (KF D118):
+       * correction id → op id → words, struck in amber before the agent's.
+       */
+      corrections?: Record<string, Record<string, string>>;
       imageUris?: Record<string, string>;
       /** Proposed images that pending suggestions add or replace, by include target. */
       pendingImageUris?: Record<string, string>;

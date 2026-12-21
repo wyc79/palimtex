@@ -269,6 +269,34 @@ describe('ProseMirror schema and lossless LaTeX projection (T2.2)', () => {
     });
   });
 
+  it('KF-D57: a heading with its label on the same line shows its words and keeps the label', () => {
+    for (const [line, words, tail] of [
+      ['\\section{Introduction}\\label{sec:intro}', 'Introduction', '\\label{sec:intro}'],
+      ['\\subsection*{\\emph{Two} kinds} \\label{sec:two}', 'Two kinds', ' \\label{sec:two}'],
+      ['\\section{Plain}', 'Plain', ''],
+    ] as const) {
+      const source = `${line}\nInvented text.\n`;
+      const proj = projectLatexToDoc(source);
+      const heading = proj.doc.child(0);
+      expect(heading.type.name).toBe('heading');
+      expect(heading.textContent).toBe(words);
+      expect(diffProjectedBlocksToSourceOps(source, 'a.tex', proj, proj.doc)).toEqual([]);
+
+      // Words added at the end of the title go inside its braces.
+      const state = EditorState.create({ doc: proj.doc });
+      const added = state.tr.insertText(' again', 1 + heading.content.size).doc;
+      const ops = diffProjectedBlocksToSourceOps(source, 'a.tex', proj, added);
+      expect(applyOps(source, ops)).toBe(
+        source.replace(`}${tail}\nInvented`, ` again}${tail}\nInvented`),
+      );
+
+      // Split in two, the label stays with the first heading and is not defined twice.
+      const split = state.tr.split(3).doc;
+      const splitOps = diffProjectedBlocksToSourceOps(source, 'a.tex', proj, split);
+      expect(applyOps(source, splitOps).split('\\label').length).toBe(tail ? 2 : 1);
+    }
+  });
+
   it('projects abstract body as editable ProseMirror paragraphs and marks atom blocks non-draggable', () => {
     const abstractSample = [
       '\\begin{abstract}',

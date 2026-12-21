@@ -1,0 +1,85 @@
+\documentclass[11pt]{article}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{graphicx,xcolor,booktabs,tabularx,multicol,enumitem}
+\graphicspath{{figures/}}
+\definecolor{muted}{HTML}{6B7280}
+\newcommand{\drawnby}{{\color{muted}\footnotesize Drawn by a script from the author's sketch.\par}}
+\setlength{\parindent}{0pt}
+
+\begin{document}
+
+\section{Overview}
+
+\begin{multicols}{2}
+
+\subsection{What the Kettle Is About}
+
+Slow Kettle is a tabletop kettle about waiting well.
+
+Most kettles hurry. This one shows how far along it is, and lets the person decide when the water is ready.
+
+\columnbreak
+
+\subsection{How the Kettle Is Used}
+
+The person turns one dial. Each quarter turn adds a stage, and a light on the rim shows which stage is running.
+
+\begin{center}
+\includegraphics[width=\columnwidth]{kettle-body}
+
+\drawnby
+\end{center}
+
+\end{multicols}
+
+\clearpage
+\subsection{Design Pillars}
+
+\begin{multicols}{2}
+\begin{description}[leftmargin=0pt]
+	\item[Patience on show.] The rim fills as the water warms, beginning with the first quarter.
+	\item[One dial.] Depth comes from \emph{when} the dial turns, never from more buttons.
+\end{description}
+\end{multicols}
+
+\section{Details}
+
+\subsection{How the Stages Work}
+
+\begin{center}
+\includegraphics[width=0.72\textwidth]{stage-grid}
+
+\drawnby
+\end{center}
+
+\begin{multicols}{2}
+
+\subsubsection{A dial, not a keypad}
+
+Each stage has one temperature and one sound.
+
+\begin{tabularx}{\columnwidth}{@{}lXl@{}}
+\toprule
+\textbf{Stage} & \textbf{Character} & \textbf{Time} \\
+\midrule
+Warm & Quiet, steady & Short \\
+Boil & Loud, quick & Long \\
+\bottomrule
+\end{tabularx}
+
+\subsubsection{Every stage can pause}
+
+A pause keeps the water where it is. The stage that follows need not be the one that was paused.
+
+\begin{center}
+\includegraphics[width=0.24\columnwidth]{ref/cup-1}\hfill
+\includegraphics[width=0.24\columnwidth]{ref/cup-2}\hfill
+\includegraphics[width=0.24\columnwidth]{ref/cup-1}\hfill
+\includegraphics[width=0.24\columnwidth]{ref/cup-2}
+
+{\color{muted}\footnotesize Four cups from the first trial.\par}
+\end{center}
+
+\end{multicols}
+
+\end{document}

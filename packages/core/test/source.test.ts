@@ -90,6 +90,8 @@ const LATEX_FRAGMENTS = [
   '\\input sections/methods.tex % a comment after it\n',
   '\\inputencoding{utf8}\n',
   'Unbalanced { brace line.\n',
+  '\\begin{multicols}{2}\n\\section{Left}\nWords.\n\\end{multicols}\n',
+  '\\begin{minipage}{4cm}\n',
   // Definitions whose bodies open and close environments (KF-D26).
   '\\newenvironment{panel}{\\begin{minipage}{0.9\\linewidth}}{\\end{minipage}}\n',
   '\\newcommand{\\cardstart}[1]{% opens {\n  \\begin{minipage}{#1\\linewidth}%\n}\n',
@@ -163,6 +165,14 @@ describe('LaTeX block partitioner, inline tokenizer, and SourceOp', () => {
     expect(tokens.filter((t) => t.kind === 'math').map((t) => t.raw)).toEqual(['$x+y$', '\\(a\\)']);
   });
 
+  it('an image takes one target: a group after it is the words that follow (KF-D72)', () => {
+    const text = '\\includegraphics[width=2cm]{cup-1} {\\footnotesize Four cups.}';
+    expect(assertTokenInvariants(text)[0]).toMatchObject({
+      kind: 'macro',
+      raw: '\\includegraphics[width=2cm]{cup-1}',
+    });
+  });
+
   it('handles CRLF strings losslessly', () => {
     const crlf = '\\section{Title}\r\n\r\nFirst line.\r\nSecond line.\r\n';
     const blocks = assertPartitionInvariants(crlf);
@@ -193,6 +203,56 @@ describe('LaTeX block partitioner, inline tokenizer, and SourceOp', () => {
     ]);
     expect(nonBlank[0]?.meta).toEqual({ latexCmd: 'begin', envName: 'abstract' });
     expect(nonBlank[4]?.meta).toEqual({ latexCmd: 'end', envName: 'abstract' });
+  });
+
+  it('opens layout environments that take arguments, as multi-column sections (KF-D72)', () => {
+    const tex = fs.readFileSync(path.join(FIXTURES_DIR, 'design-brief', 'main.tex'), 'utf8');
+    const blocks = assertPartitionInvariants(tex);
+    const headings = blocks.filter((b) => b.kind === 'heading').map((b) => b.raw.trim());
+    expect(headings).toEqual([
+      '\\section{Overview}',
+      '\\subsection{What the Kettle Is About}',
+      '\\subsection{How the Kettle Is Used}',
+      '\\subsection{Design Pillars}',
+      '\\section{Details}',
+      '\\subsection{How the Stages Work}',
+      '\\subsubsection{A dial, not a keypad}',
+      '\\subsubsection{Every stage can pause}',
+    ]);
+    expect(blocks.some((b) => b.kind === 'raw' && b.meta.envName === 'multicols')).toBe(false);
+    expect(blocks.filter((b) => b.kind === 'list').map((b) => b.meta.envName)).toEqual([
+      'description',
+    ]);
+
+    // Each layout environment, with the arguments it takes; a comment may end its first line.
+    for (const begin of [
+      '\\begin{multicols}{2}',
+      '\\begin{multicols*}{3}[Two words] % wide',
+      '\\begin{minipage}[t]{0.48\\linewidth}',
+      '\\begin{adjustwidth}{1cm}{}',
+      '\\begin{spacing}{1.2}',
+      '\\begin{landscape}',
+      '\\begin{sloppypar}',
+      '\\begin{titlepage}',
+    ]) {
+      const env = /\{([^}]+)\}/.exec(begin)![1]!;
+      const source = `${begin}\nWords inside.\n\\end{${env}}\n`;
+      expect([begin, assertPartitionInvariants(source).map((b) => b.kind)]).toEqual([
+        begin,
+        ['command', 'paragraph', 'command'],
+      ]);
+    }
+  });
+
+  it('keeps a layout environment whole when its words share a line with it (KF-D72)', () => {
+    for (const source of [
+      '\\begin{minipage}{4cm}Words here.\nMore.\n\\end{minipage}\n',
+      '\\begin{minipage}{4cm}\nWords here.\n\\end{minipage}\\hfill\n',
+      // Arguments stay unread in environments that take none: they may hold the writer's words.
+      '\\begin{quote}{Loud}\nWords here.\n\\end{quote}\n',
+    ]) {
+      expect(assertPartitionInvariants(source)[0]!.kind).toBe('raw');
+    }
   });
 
   it('satisfies fast-check lossless and contiguity properties on random full-unicode strings', () => {

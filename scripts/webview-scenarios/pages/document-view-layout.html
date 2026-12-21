@@ -1,0 +1,276 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="webview-doc.css" />
+    <style>
+      body {
+        width: 1400px;
+        height: 1000px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script type="module" src="webview-doc.js"></script>
+    <script type="module">
+      // Document View of a brief laid out in columns, with images outside figures and a labelled
+      // list (tests/fixtures/design-brief): known failures D72, D73 and D77.
+      await wait(300);
+      const text = await (await fetch('/fixtures/design-brief/main.tex')).text();
+      const files = {
+        'kettle-body': 'kettle-body.png',
+        'stage-grid': 'stage-grid.png',
+        'ref/cup-1': 'ref/cup-1.png',
+        'ref/cup-2': 'ref/cup-2.png',
+      };
+      const imageUris = Object.fromEntries(
+        Object.entries(files).map(([target, file]) => [
+          target,
+          `/fixtures/design-brief/figures/${file}`,
+        ]),
+      );
+      const load = (mode, uris = imageUris) =>
+        window.postMessage(
+          {
+            type: 'document.load',
+            relPath: 'main.tex',
+            text,
+            baseSha256: 'x',
+            mode,
+            viewMode: 'redline',
+            outline: [],
+            comments: [],
+            revisions: [],
+            batches: [],
+            conflicts: [],
+            imageUris: uris,
+            pendingImageUris: {},
+          },
+          '*',
+        );
+      load('suggesting');
+      await wait(600);
+      const editor = document.querySelector('.ProseMirror');
+      const popover = document.querySelector('.palimtex-popover');
+      const images = () => [...editor.querySelectorAll('.palimtex-inline-image img')];
+      const heading = (words) =>
+        [...editor.querySelectorAll('h1,h2,h3,h4')].find((h) => h.textContent === words);
+      const inSight = (el) => {
+        const { top, bottom } = el.getBoundingClientRect();
+        return top >= 0 && bottom <= window.innerHeight;
+      };
+      const reveal = async (from, more = {}) => {
+        window.postMessage({ type: 'reveal.range', relPath: 'main.tex', from, ...more }, '*');
+        await wait(150);
+      };
+
+      scenario(
+        'D72 original: a section in columns is headings and paragraphs, not raw LaTeX',
+        () => {
+          for (const words of ['What the Kettle Is About', 'A dial, not a keypad']) {
+            check(heading(words), `no heading "${words}"`);
+          }
+          const raw = [...editor.querySelectorAll('.palimtex-raw-block pre')]
+            .filter((pre) => getComputedStyle(pre).display !== 'none')
+            .map((pre) => pre.textContent);
+          check(
+            !raw.some((latex) => /multicols|description|includegraphics/.test(latex)),
+            `raw LaTeX left: ${raw.join(' | ')}`,
+          );
+        },
+      );
+
+      scenario('D72 v1: where the columns start and end is said in words', () => {
+        const markers = [...editor.querySelectorAll('.palimtex-env-marker span')].map(
+          (span) => span.textContent,
+        );
+        check(
+          markers.filter((label) => label === '2 columns').length === 3 &&
+            markers.filter((label) => label === 'End of columns').length === 3,
+          `markers: ${markers.join(' | ')}`,
+        );
+      });
+
+      scenario('D72 v2: every image outside a figure is shown, in its own proportions', () => {
+        check(images().length === 6, `${images().length} images`);
+        for (const img of images()) {
+          check(img.complete && img.naturalWidth > 0, `${img.alt} did not load`);
+          const { width, height } = img.getBoundingClientRect();
+          const shown = Math.min(width / img.naturalWidth, height / img.naturalHeight);
+          // object-fit: contain keeps the ratio; the rest of the box is empty.
+          check(getComputedStyle(img).objectFit === 'contain', `${img.alt} may be stretched`);
+          check(shown > 0 && width <= editor.clientWidth, `${img.alt}: ${width}x${height}`);
+        }
+      });
+
+      scenario(
+        'D72 v3: an image is as wide as its share of the line, four fit side by side',
+        () => {
+          const line = editor.querySelector('.palimtex-centred').getBoundingClientRect().width;
+          const wide = images().find((img) => img.alt === 'stage-grid');
+          const share = wide.getBoundingClientRect().width / line;
+          check(Math.abs(share - 0.72) < 0.01, `stage-grid takes ${share} of the line`);
+          const cups = images().filter((img) => img.alt.startsWith('ref/'));
+          const bottoms = new Set(
+            cups.map((img) => Math.round(img.getBoundingClientRect().bottom)),
+          );
+          check(cups.length === 4 && bottoms.size === 1, `cup bottoms: ${[...bottoms]}`);
+        },
+      );
+
+      scenario('D72 v4: centred text is centred', () => {
+        const marker = images()[0].closest('p');
+        check(getComputedStyle(marker).textAlign === 'center', 'the image is not centred');
+        const plain = [...editor.querySelectorAll('p')].find((p) => /tabletop/.test(p.textContent));
+        check(getComputedStyle(plain).textAlign !== 'center', 'ordinary text is centred');
+      });
+
+      scenario('D72 v8: commands that only lay out are small, and a page break is a line', () => {
+        const size = [...editor.querySelectorAll('.palimtex-layout-command')].find(
+          (el) => el.textContent === '\\footnotesize',
+        );
+        check(size, 'no quiet \\footnotesize');
+        check(
+          parseFloat(getComputedStyle(size).fontSize) <
+            parseFloat(getComputedStyle(size.parentElement).fontSize),
+          'as large as the words',
+        );
+        check(
+          [...editor.querySelectorAll('.palimtex-env-marker span')].some(
+            (span) => span.textContent === 'New page',
+          ),
+          'no "New page" line',
+        );
+      });
+
+      scenario('D72 v5: a labelled list shows each label before its words', () => {
+        const items = [...editor.querySelectorAll('li')];
+        check(
+          items.map((li) => li.dataset.label).join('|') === 'Patience on show.|One dial.',
+          `labels: ${items.map((li) => li.dataset.label).join('|')}`,
+        );
+        check(
+          getComputedStyle(items[0], '::before').content.includes('Patience on show.'),
+          'the label is not drawn',
+        );
+      });
+
+      scenario('D72 v6: clicking an image opens the comment box on it', async () => {
+        clearPosted();
+        images()[1].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        await wait(50);
+        check(
+          /Figure: stage-grid/.test(popover.textContent),
+          `label: ${popover.textContent.slice(0, 80)}`,
+        );
+        popover.querySelector('textarea').value = 'Make the labels larger.';
+        button(popover, 'Save Comment').click();
+        const sent = posted('comment.create')[0];
+        const latex = '\\includegraphics[width=0.72\\textwidth]{stage-grid}';
+        check(
+          sent && text.slice(sent.from, sent.to) === latex,
+          `commented: ${sent && text.slice(sent.from, sent.to)}`,
+        );
+        window.postMessage({ type: 'comment.saved', requestId: sent.requestId }, '*');
+        await wait(50);
+      });
+
+      scenario('D72 v7: an image whose file appears later is drawn then', async () => {
+        load('suggesting', {});
+        await wait(300);
+        check(images().length === 0, 'drawn without a file');
+        check(
+          [...editor.querySelectorAll('.palimtex-chip-macro')].some((chip) =>
+            /not found/.test(chip.title),
+          ),
+          'a missing image does not say so',
+        );
+        window.postMessage(
+          {
+            type: 'state.update',
+            comments: [],
+            revisions: [],
+            batches: [],
+            conflicts: [],
+            imageUris,
+          },
+          '*',
+        );
+        await wait(300);
+        check(images().length === 6, `${images().length} images after their files appeared`);
+      });
+
+      scenario('D73 original: a heading chosen in the Contents is brought into view', async () => {
+        document.activeElement?.blur();
+        const last = heading('Every stage can pause');
+        check(!inSight(last), 'the last heading was in view already');
+        await reveal(text.indexOf('\\subsubsection{Every stage can pause}'));
+        check(inSight(last), `heading at ${last.getBoundingClientRect().top}`);
+        check(document.querySelector('.palimtex-focus-box'), 'not outlined');
+      });
+
+      scenario(
+        'D73 v1: back up to the first heading, without the text taking the focus',
+        async () => {
+          await reveal(text.indexOf('\\section{Overview}'));
+          const { top } = heading('Overview').getBoundingClientRect();
+          check(top >= 0 && top < 200, `Overview at ${top}`);
+          check(!editor.contains(document.activeElement), 'the text took the focus');
+        },
+      );
+
+      scenario('D73 v2: a heading near the end, with the cursor left at the start', async () => {
+        editor.focus();
+        await reveal(text.indexOf('\\subsection{How the Stages Work}'));
+        const { top } = heading('How the Stages Work').getBoundingClientRect();
+        check(top >= 0 && top < 200, `heading at ${top}`);
+      });
+
+      scenario(
+        'D73 v4: a heading right under \\clearpage is outlined, not the page break',
+        async () => {
+          await wait(1600); // the last outline is gone
+          await reveal(text.indexOf('\\subsection{Design Pillars}'));
+          const box = document.querySelector('.palimtex-focus-box').getBoundingClientRect();
+          const { top } = heading('Design Pillars').getBoundingClientRect();
+          check(Math.abs(box.top - top) < 6, `outlined at ${box.top}, the heading is at ${top}`);
+        },
+      );
+
+      scenario('D73 v3: front matter shows the top of the file', async () => {
+        await reveal(0);
+        check(inSight(editor.firstElementChild), 'the top of the file is not in view');
+      });
+
+      scenario(
+        'D77 v1: words typed in a tab-indented list are suggested where they are',
+        async () => {
+          load('suggesting');
+          await wait(300);
+          clearPosted();
+          const words = [...editor.querySelectorAll('li p')].at(-1).firstChild;
+          editor.focus();
+          const range = document.createRange();
+          range.setStart(words, 'Depth'.length);
+          range.collapse(true);
+          getSelection().removeAllRanges();
+          getSelection().addRange(range);
+          await wait(50);
+          document.execCommand('insertText', false, 's');
+          await wait(2000);
+          const sync = posted('suggest.sync')[0];
+          const op = sync?.ops[0]?.revisions[0]?.sourceOps[0];
+          check(
+            op && op.from === text.indexOf('Depth comes') + 5 && op.replacement === 's',
+            `suggested: ${JSON.stringify(op ?? sync ?? window.__posted.slice(-3))}`,
+          );
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

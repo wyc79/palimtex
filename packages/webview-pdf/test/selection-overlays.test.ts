@@ -9,6 +9,7 @@ import {
   isPointNearRects,
   makePointAnchorRect,
   mergeLineRects,
+  orderLineBoxes,
   pdfPtPointToViewportPx,
   pinPreview,
   pdfPtRectToViewportPx,
@@ -165,5 +166,19 @@ describe('PDF.js selection extraction and overlay pins (T3.2/T3.4)', () => {
     // Nearby vs distant right-click selection detection
     expect(isPointNearRects({ x: 100, y: 145 }, [{ x: 72, y: 140, w: 90, h: 11 }], 8)).toBe(true);
     expect(isPointNearRects({ x: 300, y: 300 }, [{ x: 72, y: 140, w: 90, h: 11 }], 8)).toBe(false);
+  });
+});
+
+describe("a source line's boxes (KF D58)", () => {
+  const box = (x: number, y: number) => ({ x, y, w: 200, h: 10 });
+
+  it('draws each box once, from the top of the passage, whatever order SyncTeX gave', () => {
+    const boxes = [box(72, 130), box(72, 100), box(72, 115), box(72, 100), box(72, 100)];
+    expect(orderLineBoxes(boxes)).toEqual([box(72, 100), box(72, 115), box(72, 130)]);
+  });
+
+  it('reads a passage over two columns down the first, then the second', () => {
+    const boxes = [box(320, 50), box(72, 700), box(320, 62), box(72, 688)];
+    expect(orderLineBoxes(boxes)).toEqual([box(72, 688), box(72, 700), box(320, 50), box(320, 62)]);
   });
 });

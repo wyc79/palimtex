@@ -8,3 +8,5 @@ export * from './scroll-anchor.js';
 export * from './build-failure.js';
 export * from './change-marks.js';
 export * from './drafts.js';
+export * from './bubble.js';
+export * from './page-window.js';

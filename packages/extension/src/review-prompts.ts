@@ -3,9 +3,11 @@ import * as vscode from 'vscode';
 import {
   type EventActor,
   ReviewError,
+  acceptAndSettle,
   acceptBatch,
   acceptRevisions,
   batchPendingRevisions,
+  finishAnsweredComments,
   getDependencyGroup,
   readCurrentState,
   toPosix,
@@ -64,27 +66,33 @@ export async function saveFilesOfSuggestions(
   await saveUnsavedFiles(projectRoot, files);
 }
 
-/** Accept suggestions from a card: their unsaved files are saved first. */
+/**
+ * Accept suggestions from a card: their unsaved files are saved first. With `resolve`, what they
+ * answer is done with too, and `instruct` becomes a new comment on the changed words (KF D86).
+ */
 export async function acceptRevisionsFromView(
   projectRoot: string,
   actor: EventActor,
   revisionIds: string[],
-  reason?: string,
+  opts: { reason?: string; resolve?: boolean; instruct?: string } = {},
 ): Promise<void> {
+  const { resolve, ...rest } = opts;
   await saveFilesOfSuggestions(projectRoot, revisionIds);
-  acceptRevisions(projectRoot, actor, revisionIds, { reason });
+  if (resolve) acceptAndSettle(projectRoot, actor, revisionIds, rest);
+  else acceptRevisions(projectRoot, actor, revisionIds, { reason: rest.reason });
 }
 
 /**
  * Accept a batch from the sidebar: save the open editors with unsaved changes to the files its
  * pending suggestions change (acceptance refuses unsaved files), then accept it through core.
- * Nothing pending, or a batch that is gone, is said in a short message.
+ * Nothing pending, or a batch that is gone, is said in a short message. With `resolve`, the
+ * comments it answers are resolved too (KF D93).
  */
 export async function acceptBatchFromView(
   projectRoot: string,
   actor: EventActor,
   batchId: string,
-  reason?: string,
+  opts: { reason?: string; resolve?: boolean } = {},
 ): Promise<void> {
   try {
     const files = new Set(
@@ -93,9 +101,9 @@ export async function acceptBatchFromView(
       ),
     );
     await saveUnsavedFiles(projectRoot, files);
-    const { alreadyAppliedRevisionIds: applied } = acceptBatch(projectRoot, actor, batchId, {
-      reason,
-    });
+    const accepted = acceptBatch(projectRoot, actor, batchId, { reason: opts.reason });
+    if (opts.resolve) finishAnsweredComments(projectRoot, actor, accepted.acceptedRevisionIds);
+    const applied = accepted.alreadyAppliedRevisionIds;
     if (applied.length > 0) {
       // Not accepted: their change is already in the file (KF D25).
       void vscode.window.showInformationMessage(

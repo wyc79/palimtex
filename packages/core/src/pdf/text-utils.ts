@@ -1,4 +1,4 @@
-import { findBalanced } from '../latex/commands.js';
+import { type IncludeGraphics, findBalanced, findIncludeGraphics } from '../latex/commands.js';
 import { type Block, partition } from '../source/partition.js';
 import { findAllOccurrences } from '../source/ops.js';
 
@@ -518,11 +518,75 @@ export function findBlockAtLine(sourceText: string, lineOneBased: number): Block
   const offset = starts[clampedLine - 1] ?? 0;
   const blocks = partition(sourceText);
   for (const b of blocks) {
-    if (offset >= b.from && offset <= b.to && b.kind !== 'blank') {
+    // A line that starts where a block ends is the next block's.
+    if (offset >= b.from && (offset < b.to || b.to === sourceText.length) && b.kind !== 'blank') {
       return b;
     }
   }
   return blocks.find((b) => b.from >= offset && b.kind !== 'blank') ?? null;
+}
+
+/**
+ * The pictures of the passage at a line, as offsets into `text`: a figure's, or those of a
+ * paragraph (or of its line) that holds nothing but pictures. Undefined where there are words:
+ * a place in those is not a place on a picture.
+ */
+export function picturesAtLine(
+  text: string,
+  line: number,
+): { from: number; to: number; includes: IncludeGraphics[] } | undefined {
+  const block = findBlockAtLine(text, line);
+  if (!block) return undefined;
+  const within = (from: number, to: number) => {
+    const includes = findIncludeGraphics(text.slice(from, to)).map((include) => ({
+      ...include,
+      from: include.from + from,
+      to: include.to + from,
+      pathFrom: include.pathFrom + from,
+      pathTo: include.pathTo + from,
+    }));
+    return includes.length > 0 ? { from, to, includes } : undefined;
+  };
+  if (block.kind === 'figure') return within(block.from, block.to);
+  const starts = lineStartOffsets(text);
+  const lineFrom = starts[Math.min(Math.max(1, line), starts.length) - 1]!;
+  const spans: [number, number][] = [
+    [block.from, block.to],
+    [lineFrom, starts[Math.min(Math.max(1, line), starts.length)] ?? text.length],
+  ];
+  for (const [from, to] of spans) {
+    if (onlyPictures(text.slice(from, to))) return within(from, to);
+  }
+  return undefined;
+}
+
+/** The pictures LaTeX is about, as it names them: a figure's, or where there is nothing else. */
+export function picturesNamedIn(latex: string): string[] {
+  const isFigure = /^\s*\\begin\s*\{(?:figure|wrapfigure|teaserfigure)\*?\}/.test(latex);
+  return isFigure || onlyPictures(latex)
+    ? findIncludeGraphics(latex).map((include) => include.path)
+    : [];
+}
+
+function onlyPictures(latex: string): boolean {
+  const includes = findIncludeGraphics(latex);
+  let rest = '';
+  let at = 0;
+  for (const include of includes) {
+    rest += latex.slice(at, include.from);
+    at = include.to;
+  }
+  return includes.length > 0 && hasNoWords(rest + latex.slice(at));
+}
+
+/** Whether LaTeX left around pictures only lays them out (`\hfill`, `\hspace{1em}`, `\\[2pt]`). */
+function hasNoWords(latex: string): boolean {
+  const left = latex
+    .replace(/(?<!\\)%.*/g, '')
+    .replace(/\\(?:begin|end)\s*\{[^{}]*\}(?:\[[^\]]*\])?/g, '')
+    .replace(/\\(?:[A-Za-z@]+\*?|.)(?:\s*\[[^\]]*\])?/g, '')
+    .replace(/\{\s*[-+.\d\s]*(?:em|ex|pt|pc|cm|mm|in|bp)?\s*\}/g, '');
+  return !/[\p{L}\p{N}]/u.test(left);
 }
 
 function tokenizeWords(text: string): string[] {

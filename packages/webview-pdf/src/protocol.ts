@@ -15,6 +15,10 @@ export interface PdfOverlayPin {
   candidateCount?: number;
   label: string;
   author?: string;
+  /** The person looking wrote it (KF D98). */
+  mine?: true;
+  /** What was said on it since, oldest first. */
+  replies?: Array<{ author: string; text: string; mine?: true }>;
   relPath?: string;
   from?: number;
   to?: number;
@@ -167,6 +171,8 @@ export type PdfHostToWebviewMessage =
   /** The comment box's save is recorded (or failed, with `error`): the box closes or says why. */
   | { type: 'pdf.commentSaved'; requestId: string; error?: string }
   | PdfDraftsToWebviewMessage
+  /** Whether the review sidebar is in sight: a comment open there needs no bubble (KF D98). */
+  | { type: 'pdf.reviewShown'; shown: boolean }
   | {
       type: 'pdf.versionState';
       /** False for standalone external PDFs and projects without a PDF archive. */

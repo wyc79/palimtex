@@ -1,4 +1,5 @@
 import { changePreview } from './change-marks.js';
+import type { PdfRect } from '@palimtex/core';
 import type { PdfOverlayPin } from './protocol.js';
 
 /**
@@ -14,6 +15,22 @@ export function groupOverlaysByPage(
     map.set(pin.page, list);
   }
   return map;
+}
+
+/**
+ * A source line's boxes as drawn (KF D58): SyncTeX lists the same box once per thing on the line
+ * and in its own order, which darkened some lines and put the pin's label in the middle of the
+ * passage. Each box once, the passage read from its top: down a column, then the next one.
+ */
+export function orderLineBoxes(rects: readonly PdfRect[]): PdfRect[] {
+  const boxes = [...new Map(rects.map((r) => [`${r.x}:${r.y}:${r.w}:${r.h}`, r])).values()];
+  const columns: PdfRect[][] = [];
+  for (const box of [...boxes].sort((a, b) => a.x - b.x)) {
+    const column = columns.find((c) => c.some((r) => box.x < r.x + r.w && r.x < box.x + box.w));
+    if (column) column.push(box);
+    else columns.push([box]);
+  }
+  return columns.flatMap((column) => column.sort((a, b) => a.y - b.y || a.x - b.x));
 }
 
 const PREVIEW_LENGTH = 120;

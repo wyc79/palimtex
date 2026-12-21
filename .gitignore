@@ -15,3 +15,4 @@ coverage/
 .worktrees/
 tests/fixtures/**/*.pdf
 .vscode-test/
+packages/app/release/

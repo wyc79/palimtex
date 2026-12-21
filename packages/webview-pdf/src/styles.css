@@ -165,6 +165,8 @@ body,
 
 .ptx-pdf-page-wrap {
   position: relative;
+  /* Its own size whether it is drawn or not (KF D100). */
+  flex: none;
   background: #ffffff;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
   user-select: text;

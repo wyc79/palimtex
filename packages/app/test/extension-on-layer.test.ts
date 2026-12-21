@@ -1,0 +1,408 @@
+/**
+ * The extension's own source, unchanged, activated on the app's API layer: what the desktop app
+ * runs instead of VS Code. A fake workbench stands in for the window.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createComment, readCurrentState, requestAgent } from '@palimtex/core';
+import { fauxAssistantMessage, fauxToolCall, scriptedPi } from './support/scripted-pi.js';
+import { setUpAgent } from '../src/host/agent.js';
+import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
+import { Uri } from '../src/host/vscode/types.js';
+import type { AgentCalls, AgentMemoryFileDto, AgentStateDto } from '../src/shared/agent.js';
+import { HostMethods, MainMethods, WorkbenchMethods } from '../src/shared/protocol.js';
+import {
+  dialogAnswers,
+  dialogs,
+  fileDialogs,
+  folder,
+  hostEnds,
+  init,
+  manifest,
+  messages,
+  notes,
+  openedText,
+  picked,
+  root,
+  services,
+  waitForNote,
+  workbench,
+} from './support/app-host.js';
+
+vi.mock('vscode', async () => (await import('./support/app-host.js')).api);
+
+const extension = await import('../../extension/src/extension.js');
+const { canSendToAgent, launchAgentForRequest } =
+  await import('../../extension/src/agent-launch.js');
+const context = createExtensionContext(init, manifest);
+const PAPER = '\\documentclass{article}\n\\begin{document}\nWords.\n\\end{document}\n';
+
+beforeAll(async () => {
+  await extension.activate(context as never);
+}, 60_000);
+
+afterAll(() => {
+  disposeExtension(context, extension, services);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('the extension on the app layer', () => {
+  it('registers its commands, views and editors', () => {
+    const commands = services.commands.list();
+    for (const id of ['palimtex.renderPdf', 'palimtex.openDocumentView', 'palimtex.sendToAgent']) {
+      expect(commands).toContain(id);
+    }
+    expect([...services.webviews.viewProviders.keys()]).toContain('palimtex.reviewSidebar');
+    expect(services.editors.defaultViewType(Uri.file(path.join(folder, 'main.tex')))).toBe(
+      'palimtex.documentView',
+    );
+  });
+
+  it('opens a .tex file in Document View after asking to set up the project', async () => {
+    const main = Uri.file(path.join(folder, 'main.tex'));
+    await workbench.request(HostMethods.openEditor, {
+      uri: { scheme: 'file', authority: '', path: main.path, query: '', fragment: '' },
+    });
+    // The project was not set up: the extension asked (a native dialog) and the person agreed.
+    expect(dialogs[0]?.message).toMatch(/not initialized/);
+    expect(dialogs[0]?.items[0]).toBe('Initialize Project');
+    expect(fs.existsSync(path.join(folder, 'palimtex'))).toBe(true);
+
+    const created = await waitForNote(
+      WorkbenchMethods.webviewCreate,
+      (p) => p.viewType === 'palimtex.documentView',
+    );
+    const id = created.id as string;
+    expect(created.placement).toMatchObject({ kind: 'editor' });
+    const options = await waitForNote(WorkbenchMethods.webviewOptions, (p) => p.id === id);
+    expect(options.options).toMatchObject({ enableScripts: true });
+    const page = await waitForNote(WorkbenchMethods.webviewHtml, (p) => p.id === id);
+    // Its script and styles load from the extension's dist/ through the webview's own origin.
+    expect(page.html).toContain(`palimtex-webview://${id}/__res`);
+    expect(page.html).toContain('webview-doc.js');
+    expect(page.roots).toEqual(
+      expect.arrayContaining([path.join(init.extensionPath, 'dist'), folder]),
+    );
+
+    // The page says it is ready; the extension sends it the document.
+    workbench.notify(HostMethods.webviewMessage, { id, message: { type: 'ready' } });
+    const load = await waitForNote(
+      WorkbenchMethods.webviewPost,
+      (p) => p.id === id && (p.message as { type?: string }).type === 'document.load',
+    );
+    expect((load.message as { text: string }).text).toContain('\\input{sections/introduction}');
+  }, 60_000);
+
+  it('shows a file already open in the one view it has, also when asked to open beside (KF-D56)', async () => {
+    const main = Uri.file(path.join(folder, 'main.tex'));
+    const created = () =>
+      notes.filter(
+        (n) =>
+          n.method === WorkbenchMethods.webviewCreate &&
+          n.params.viewType === 'palimtex.documentView',
+      );
+    const before = created().length;
+    const reveals = notes.filter((n) => n.method === WorkbenchMethods.webviewReveal).length;
+    const beside = -2;
+    await workbench.request(HostMethods.executeCommand, {
+      id: 'vscode.openWith',
+      args: [
+        { $uri: { scheme: 'file', authority: '', path: main.path, query: '', fragment: '' } },
+        'palimtex.documentView',
+        beside,
+      ],
+    });
+    await expect
+      .poll(() => notes.filter((n) => n.method === WorkbenchMethods.webviewReveal).length)
+      .toBe(reveals + 1);
+    expect(created()).toHaveLength(before);
+  });
+
+  it('opens a new paper in Editing, any other document in Suggesting (KF-D59 v10)', async () => {
+    const modeOf = async (relPath: string, ...asked: string[]) => {
+      const before = notes.length;
+      const opened = (p: Record<string, unknown>) => p.viewType === 'palimtex.documentView';
+      const uri = Uri.file(path.join(folder, ...relPath.split('/')));
+      const command = workbench.request(HostMethods.executeCommand, {
+        id: 'palimtex.showPlace',
+        args: [
+          { $uri: { scheme: 'file', authority: '', path: uri.path, query: '', fragment: '' } },
+          'document',
+          undefined,
+          undefined,
+          ...asked,
+        ],
+      });
+      await expect
+        .poll(() =>
+          notes
+            .slice(before)
+            .some((n) => n.method === WorkbenchMethods.webviewCreate && opened(n.params)),
+        )
+        .toBe(true);
+      const id = notes
+        .slice(before)
+        .find((n) => n.method === WorkbenchMethods.webviewCreate && opened(n.params))!.params.id;
+      await waitForNote(WorkbenchMethods.webviewHtml, (p) => p.id === id);
+      workbench.notify(HostMethods.webviewMessage, { id, message: { type: 'ready' } });
+      const load = await waitForNote(
+        WorkbenchMethods.webviewPost,
+        (p) => p.id === id && (p.message as { type?: string }).type === 'document.load',
+      );
+      await command;
+      return (load.message as { mode: string }).mode;
+    };
+    expect(await modeOf('sections/methods.tex', 'editing')).toBe('editing');
+    expect(await modeOf('sections/results.tex')).toBe('suggesting');
+  });
+
+  it('opens the source as a text editor on the same document', async () => {
+    const main = Uri.file(path.join(folder, 'main.tex'));
+    await workbench.request(HostMethods.executeCommand, {
+      id: 'palimtex.openRawSource',
+      args: [{ $uri: { scheme: 'file', authority: '', path: main.path, query: '', fragment: '' } }],
+    });
+    const shown = openedText.find((p) => p.uri.path === main.path);
+    expect(shown?.title).toBe('main.tex');
+    // The source editor attaches to the host's copy: the document Document View holds.
+    const attached = await workbench.request<{ lines: string[]; eol: string }>(
+      HostMethods.docAttach,
+      {
+        uri: shown!.uri,
+      },
+    );
+    expect(attached.lines.join(attached.eol)).toBe(fs.readFileSync(main.fsPath, 'utf8'));
+    expect(services.editors.textEditor(shown!.editorId)?.document.uri.fsPath).toBe(main.fsPath);
+  });
+
+  it('starts the agent in a terminal on Send to Agent, then types the next request into it', async () => {
+    // A stand-in agent in a plain shell with an empty home, so no one's own profile runs.
+    const home = path.join(root, 'home');
+    fs.mkdirSync(home, { recursive: true });
+    const saved = { SHELL: process.env.SHELL, HOME: process.env.HOME };
+    Object.assign(process.env, { SHELL: '/bin/sh', HOME: home });
+    try {
+      await services.configuration
+        .section('palimtex')
+        .update('agentCommand', "printf 'agent got: %s\\n'", true);
+
+      // The app's default, set before the person changes anything: the terminal, not a chat box.
+      expect(services.configuration.section('palimtex').get('agentLaunch')).toBe('terminal');
+      expect(await launchAgentForRequest(folder, 'REQ-001', 2)).toBe('terminal');
+      const created = await waitForNote(
+        WorkbenchMethods.terminalCreate,
+        (p) => p.name === 'PalimTeX agent',
+      );
+      expect(created.cwd).toBe(folder);
+      const id = created.id as string;
+      expect(
+        notes.some((n) => n.method === WorkbenchMethods.terminalShow && n.params.id === id),
+      ).toBe(true);
+      const output = () =>
+        notes
+          .filter((n) => n.method === WorkbenchMethods.terminalData && n.params.id === id)
+          .map((n) => n.params.data as string)
+          .join('')
+          // eslint-disable-next-line no-control-regex
+          .replace(/\x1b\[[0-9;?]*[A-Za-z]|\r/g, '');
+      const said = 'agent got: Use the palimtex-review skill to answer PalimTeX request REQ-001';
+      await expect.poll(output, { timeout: 15_000 }).toContain(said);
+      expect(messages.at(-1)?.message).toBe(
+        'PalimTeX: sent 2 items as REQ-001 to the agent in the "PalimTeX agent" terminal.',
+      );
+
+      // The agent's terminal is still open: the next request is typed into it, no second one.
+      await launchAgentForRequest(folder, 'REQ-002', 1);
+      await expect.poll(output, { timeout: 15_000 }).toContain('request REQ-002');
+      expect(notes.filter((n) => n.method === WorkbenchMethods.terminalCreate)).toHaveLength(1);
+    } finally {
+      Object.assign(process.env, saved);
+    }
+  }, 40_000);
+
+  it('asks to set up a paper the agent wants to record something in, once (KF-D60)', async () => {
+    const fresh = path.join(root, 'never-reviewed');
+    fs.mkdirSync(fresh);
+    fs.writeFileSync(path.join(fresh, 'main.tex'), PAPER);
+    const asked = dialogs.length;
+    for (let time = 0; time < 2; time++) {
+      expect(await services.commands.execute('palimtex.setUpProject', fresh)).toBe(true);
+    }
+    expect(dialogs.slice(asked).map((dialog) => dialog.items[0])).toEqual(['Initialize Project']);
+    expect(fs.existsSync(path.join(fresh, 'palimtex', 'config.json'))).toBe(true);
+  });
+
+  it('gives Send to Agent to the Agent tab, whose answer is a suggestion in the review (KF-D60)', async () => {
+    const pi = scriptedPi({ dataDir: path.join(init.workspaceStoragePath, 'agent') });
+    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, services, pi.engine)!;
+    const call = <T>(name: keyof AgentCalls, ...args: unknown[]) =>
+      workbench.request<T>(HostMethods.agentCall, { call: name, args });
+    try {
+      await services.configuration.section('palimtex').update('agentLaunch', 'app', true);
+      const file = 'sections/introduction.tex';
+      const text = fs.readFileSync(path.join(folder, file), 'utf8');
+      const from = text.search(/\b[a-z]{6,}\b/);
+      const word = /^[a-z]+/.exec(text.slice(from))![0];
+      const person = { kind: 'human', name: 'Ana' } as const;
+      const { commentId } = createComment(folder, person, {
+        body: 'A plainer word, please.',
+        anchor: { relPath: file, from, to: from + word.length },
+      });
+      const request = requestAgent(folder, person, { items: [{ commentId }] });
+      const edit = {
+        file,
+        original: text.slice(from, from + 60),
+        replacement: `plainer${text.slice(from + word.length, from + 60)}`,
+        reason: 'A plainer word.',
+        comment_ids: [commentId],
+      };
+      pi.say(
+        fauxAssistantMessage(
+          [fauxToolCall('suggest_edits', { summary: 'Plainer', edits: [edit] })],
+          { stopReason: 'toolUse' },
+        ),
+        // Its ids carry a name in this paper (REV-palimtexagen-001): one it made up is held (KF D114).
+        fauxAssistantMessage('I suggested a plainer word.'),
+      );
+      const terminals = notes.filter((n) => n.method === WorkbenchMethods.terminalCreate).length;
+
+      expect(await launchAgentForRequest(folder, request.requestId, 1)).toBe('app');
+      await expect
+        .poll(async () => (await call<AgentStateDto>('state')).items.at(-1), { timeout: 20_000 })
+        .toMatchObject({ kind: 'agent', text: 'I suggested a plainer word.' });
+      expect(notes).toContainEqual({
+        method: WorkbenchMethods.executeCommand,
+        params: { id: 'palimtex.app.showAgent', args: [true] },
+      });
+      const [revision] = [...readCurrentState(folder).revisions.values()];
+      expect(revision).toMatchObject({ status: 'pending', commentIds: [commentId] });
+      expect(fs.readFileSync(path.join(folder, file), 'utf8')).toBe(text);
+      expect(notes.filter((n) => n.method === WorkbenchMethods.terminalCreate)).toHaveLength(
+        terminals,
+      );
+      // The page heard of it as it happened, the last state after the last word.
+      const told = notes.filter((n) => n.method === WorkbenchMethods.agentState);
+      await expect.poll(() => told.length > 0).toBe(true);
+      const last = () => notes.filter((n) => n.method === WorkbenchMethods.agentState).at(-1);
+      await expect.poll(() => last()?.params.running).toBe(false);
+      const step = notes.filter((n) => n.method === WorkbenchMethods.agentItem);
+      expect(step.map((n) => n.params)).toContainEqual({
+        conversation: (await agent.state()).conversation.id,
+        item: expect.objectContaining({ kind: 'step', notable: true, state: 'done' }),
+      });
+
+      // An id in the chat opens its place in the paper.
+      expect(await call('showItem', revision!.revisionId)).toBe(true);
+      expect(await call('showItem', 'REV-999')).toBe(false);
+      // What the person chooses is kept with their settings; nothing else can be called.
+      await call('setRounds', 'new');
+      const settings = path.join(init.userDataPath, 'settings.json');
+      expect(JSON.parse(fs.readFileSync(settings, 'utf8'))).toMatchObject({
+        'palimtex.app.agentRounds': 'new',
+      });
+      await expect(call('dispose' as never)).rejects.toThrow('The agent has no dispose');
+      // Another project than this window's paper is not this agent's: the terminal takes it.
+      const elsewhere = { projectRoot: root, requestId: 'SEND-009', itemCount: 1 };
+      expect(await services.commands.execute('palimtex.app.sendToAgent', elsewhere)).toBe(false);
+    } finally {
+      agent.dispose();
+      await services.configuration.section('palimtex').update('agentLaunch', undefined, true);
+    }
+  }, 40_000);
+
+  it('KF-D106 v16: Send to Agent with nobody there says so in a dialog, whose button sets one up', async () => {
+    const pi = scriptedPi({
+      dataDir: path.join(init.workspaceStoragePath, 'agent'),
+      signedIn: false,
+    });
+    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, services, pi.engine)!;
+    const asked = dialogs.length;
+    const shown = () =>
+      notes.filter(
+        (n) =>
+          n.method === WorkbenchMethods.executeCommand &&
+          n.params.id === 'palimtex.app.agentAccounts',
+      ).length;
+    const before = shown();
+    try {
+      await services.configuration.section('palimtex').update('agentLaunch', 'app', true);
+      dialogAnswers.push(() => undefined);
+      expect(await canSendToAgent(folder)).toBe(false);
+      expect(shown()).toBe(before);
+      expect(dialogs.at(-1)).toMatchObject({
+        modal: true,
+        message: 'No agent is set up yet.',
+        detail: expect.stringContaining('Nothing was sent') as string,
+        items: ['Set Up an Agent'],
+      });
+      expect(await canSendToAgent(folder)).toBe(false); // Set Up an Agent
+      expect(shown()).toBe(before + 1);
+
+      // Signed in, but not opened by the system: tried again from the dialog, it goes on.
+      await agent.signInWithKey('deepseek-key', 'sk-invented');
+      const locked = vi.spyOn(pi.credentials, 'read').mockResolvedValue(undefined);
+      dialogAnswers.push(
+        () => 0, // still not
+        () => {
+          locked.mockRestore();
+          return 0;
+        },
+      );
+      expect(await canSendToAgent(folder)).toBe(true);
+      const tried = dialogs.slice(asked + 2);
+      expect(tried.map(({ items }) => items)).toEqual(
+        Array(2).fill(['Try Again', 'Open the Agent Tab']),
+      );
+      const count = dialogs.length;
+      expect(await canSendToAgent(folder)).toBe(true);
+      expect(await canSendToAgent(root)).toBe(true); // another project is not this agent's
+      expect(dialogs.length).toBe(count);
+      expect(count).toBeGreaterThan(asked);
+    } finally {
+      agent.dispose();
+      await services.configuration.section('palimtex').update('agentLaunch', undefined, true);
+    }
+  }, 40_000);
+
+  it('saves and loads instructions through the system’s dialogs, the private ones outside the paper (KF-D68)', async () => {
+    const pi = scriptedPi({ dataDir: path.join(init.workspaceStoragePath, 'agent') });
+    const agent = setUpAgent(init, hostEnds.workbench, hostEnds.main, services, pi.engine)!;
+    const call = <T>(name: keyof AgentCalls, ...args: unknown[]) =>
+      workbench.request<T>(HostMethods.agentCall, { call: name, args });
+    const parts = { instructions: ['mine'], notes: false };
+    try {
+      await call('writeInstructions', 'mine', 'Ask me before cutting.');
+      const kept = path.join(init.workspaceStoragePath, 'agent', 'instructions.md');
+      expect(fs.readFileSync(kept, 'utf8')).toBe('Ask me before cutting.\n');
+
+      // Cancelled, then saved: the dialog gets a name, and no folder of the paper's.
+      expect(await call('saveMemoryFile', 'Widgets', parts)).toBeUndefined();
+      picked.file = path.join(root, 'mine.json');
+      expect(await call('saveMemoryFile', 'Widgets', parts)).toEqual({
+        name: 'mine.json',
+        inPaper: false,
+      });
+      const filters = { 'Agent instructions': ['json'] };
+      expect(fileDialogs.at(-1)).toEqual({
+        method: MainMethods.saveDialog,
+        params: { name: 'widgets-agent-instructions.json', filters },
+      });
+
+      await call('writeInstructions', 'mine', '');
+      const file = await call<AgentMemoryFileDto>('openMemoryFile');
+      expect(fileDialogs.at(-1)).toMatchObject({
+        method: MainMethods.openDialog,
+        params: { canSelectFiles: true, canSelectFolders: false, filters },
+      });
+      expect(file.instructions).toEqual([
+        { where: 'mine', text: 'Ask me before cutting.', here: '' },
+      ]);
+      await call('loadMemoryFile', { instructions: ['mine'], notes: [] });
+      expect(agent.memory().instructions.mine).toBe('Ask me before cutting.');
+    } finally {
+      picked.file = undefined;
+      agent.dispose();
+    }
+  });
+});

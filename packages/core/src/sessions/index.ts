@@ -447,7 +447,8 @@ export function getSessionStatus(root: string, sessionId: string): SessionStatus
   };
 }
 
-function buildDiffSourceOps(oldText: string, newText: string, relPath: string): SourceOp[] {
+/** A file's whole new text as edits to the lines that differ. */
+export function buildDiffSourceOps(oldText: string, newText: string, relPath: string): SourceOp[] {
   const chunks = diffLines(oldText, newText);
   const ops: SourceOp[] = [];
   let oldOffset = 0;

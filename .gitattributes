@@ -2,3 +2,5 @@
 * text=auto eol=lf
 *.png binary
 
+# Windows batch files need CRLF line endings on every checkout.
+*.cmd text eol=crlf

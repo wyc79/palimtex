@@ -21,6 +21,7 @@ import {
 } from '../events/index.js';
 import { EXIT_CODES, type ExitCode } from '../index.js';
 import {
+  checkWaitingIn,
   isActionableComment,
   isActiveRevision,
   isAlreadyApplied,
@@ -60,6 +61,7 @@ import type {
   CommentReply,
   CommentStatus,
   ExternalPdfAnnotationProvenance,
+  Restores,
   Revision,
   RevisionBatch,
 } from './types.js';
@@ -74,6 +76,7 @@ export {
   CLOSED_COMMENT_STATUSES,
   PROPOSED_REVISION_STATUSES,
   SETTLED_REVISION_STATUSES,
+  checkWaitingIn,
   isActionableComment,
   isActiveRevision,
   isAlreadyApplied,
@@ -82,6 +85,8 @@ export {
   isHighlightComment,
   isProposedRevision,
   isSettledRevision,
+  restoreOf,
+  type RestoreStatus,
 } from './status.js';
 export {
   type DecisionAction,
@@ -125,6 +130,7 @@ export type {
   CommentStatus,
   ExternalPdfAnnotationProvenance,
   ExternalPdfAnnotationSubtype,
+  Restores,
   Revision,
   RevisionBatch,
   RevisionDecision,
@@ -299,6 +305,10 @@ export interface CreateCommentInput {
   roundId?: string;
   anchor: CreateCommentAnchorInput;
   supersedesCommentIds?: string[];
+  /** The accepted suggestions, and the comments they answered, that it takes further (KF D86). */
+  follows?: Comment['follows'];
+  /** The change it asks the agent to revert, or the suggestion to bring back (KF D118). */
+  restores?: Restores;
   conflictsWithCommentIds?: string[];
   externalPdfProvenance?: ExternalPdfAnnotationProvenance;
   historyMode?: 'single' | 'per-user';
@@ -429,6 +439,8 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
         status: 'open',
         replies: [],
         linkedRevisionIds: [],
+        ...(input.follows ? { follows: input.follows } : {}),
+        ...(input.restores ? { restores: { ...input.restores } } : {}),
         conflictsWithCommentIds: [...conflictsWith],
         ...(input.externalPdfProvenance
           ? { externalPdfProvenance: input.externalPdfProvenance }
@@ -469,10 +481,17 @@ export function replyComment(
   actor: EventActor,
   commentId: string,
   body: string,
-  opts: { markNeedsClarification?: boolean } = {},
+  opts: { markNeedsClarification?: boolean; ifApproved?: string } = {},
 ): Comment {
   if (!body.trim()) {
     throw new ReviewError('EMPTY_REPLY_BODY', 'Reply body cannot be empty');
+  }
+  const ifApproved = opts.ifApproved?.trim();
+  if (ifApproved && actor.kind !== 'agent') {
+    throw new ReviewError(
+      'ONLY_AGENT_OFFERS',
+      'Only an agent says what it will do when the person approves.',
+    );
   }
 
   transact(root, actor, (state) => {
@@ -486,6 +505,7 @@ export function replyComment(
       actor,
       body,
       at,
+      ...(ifApproved ? { ifApproved } : {}),
     };
     return [
       {
@@ -567,13 +587,15 @@ export function reopenComment(
 }
 
 /**
- * Edit the body text of an existing non-deleted comment.
+ * Edit the words of an existing non-deleted comment, or of one reply on it (`replyId`, KF D96),
+ * which only whoever wrote it may.
  */
 export function editComment(
   root: string,
   actor: EventActor,
   commentId: string,
   body: string,
+  opts: { replyId?: string } = {},
 ): Comment {
   if (!body.trim()) {
     throw new ReviewError('EMPTY_COMMENT_BODY', 'Comment body cannot be empty');
@@ -588,13 +610,18 @@ export function editComment(
       throw new ReviewError('COMMENT_DELETED', `Cannot edit deleted comment: ${commentId}`);
     }
     const at = new Date().toISOString();
-    return [
-      {
-        type: 'comment.edited',
-        at,
-        payload: { commentId, body },
-      },
-    ];
+    const { replyId } = opts;
+    if (replyId === undefined) {
+      return [{ type: 'comment.edited', at, payload: { commentId, body } }];
+    }
+    const reply = existing.replies.find((candidate) => candidate.replyId === replyId);
+    if (!reply) {
+      throw new ReviewError('REPLY_NOT_FOUND', `Reply not found on ${commentId}: ${replyId}`);
+    }
+    if (reply.actor.kind !== actor.kind || reply.actor.name !== actor.name) {
+      throw new ReviewError('NOT_YOUR_REPLY', `Only ${reply.actor.name} may edit this reply`);
+    }
+    return [{ type: 'comment.reply_edited', at, payload: { commentId, replyId, body } }];
   });
 
   return readCurrentState(root).comments.get(commentId)!;
@@ -803,6 +830,8 @@ export interface ProposeRevisionItemInput {
   citedHistoryIds?: string[];
   verificationFindings?: string[];
   retainedBuildIds?: string[];
+  /** The change it reverts, or the rejected suggestion it brings back (KF D118). */
+  restores?: Restores;
 }
 
 export interface ProposeRevisionsInput {
@@ -1294,6 +1323,7 @@ function buildProposedDrafts(
       citedHistoryIds: [...(item.citedHistoryIds ?? [])],
       verificationFindings: [...(item.verificationFindings ?? [])],
       retainedBuildIds,
+      ...(item.restores ? { restores: { ...item.restores } } : {}),
       createdAt: at,
       updatedAt: at,
     });
@@ -1492,7 +1522,40 @@ export function closeAppliedRevision(
 }
 
 /**
+ * Refuse to replace suggestions that are not there, are decided already, or, for an agent, that
+ * somebody else made or reworded: what a person or another agent suggested is not its to take back,
+ * but for a change a person sent it to check (KF D116), which it may correct while it waits.
+ */
+function assertMayReplace(
+  state: ProjectedState,
+  actor: EventActor,
+  revisionIds: readonly string[],
+): void {
+  for (const id of revisionIds) {
+    const revision = state.revisions.get(id);
+    if (!revision) {
+      throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${id}`);
+    }
+    if (!isActiveRevision(revision)) {
+      throw new ReviewError(
+        'INVALID_REVISION_STATE',
+        `Cannot supersede revision ${id} in status ${revision.status}`,
+      );
+    }
+    const author = state.batches.get(revision.batchId)?.provenance.author;
+    const sentToCheck = checkWaitingIn(state.agentRequests.values(), id);
+    if (actor.kind === 'agent' && author !== actor.name && !sentToCheck) {
+      throw new ReviewError(
+        'NOT_YOUR_SUGGESTION',
+        `${id} is ${author ?? 'somebody else'}'s suggestion: an agent may replace only its own, or a change the person sent it to check.`,
+      );
+    }
+  }
+}
+
+/**
  * Atomically mark one or more active revisions superseded and propose their consolidated replacement.
+ * An agent may do so only with its own suggestions.
  */
 export function supersedeRevisions(
   root: string,
@@ -1500,48 +1563,69 @@ export function supersedeRevisions(
   oldRevisionIds: string[],
   replacementInput: ProposeRevisionsInput,
   reason?: string,
-): { supersededRevisionIds: string[]; batch: RevisionBatch; revisions: Revision[] } {
+): {
+  supersededRevisionIds: string[];
+  batch: RevisionBatch;
+  revisions: Revision[];
+  round: ProposalRound | null;
+} {
   const uniqueOldIds = [...new Set(oldRevisionIds)];
   if (uniqueOldIds.length === 0) {
     throw new ReviewError('REVISION_NOT_FOUND', 'At least one revisionId is required to supersede');
   }
 
-  let out:
-    { supersededRevisionIds: string[]; batch: RevisionBatch; revisions: Revision[] } | undefined;
+  let out: ReturnType<typeof supersedeRevisions> | undefined;
 
   transact(root, actor, (state) => {
-    for (const oldId of uniqueOldIds) {
-      const oldRev = state.revisions.get(oldId);
-      if (!oldRev) {
-        throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${oldId}`);
-      }
-      if (!isActiveRevision(oldRev)) {
-        throw new ReviewError(
-          'INVALID_REVISION_STATE',
-          `Cannot supersede revision ${oldId} in status ${oldRev.status}`,
-        );
-      }
-    }
-
+    assertMayReplace(state, actor, uniqueOldIds);
     const at = new Date().toISOString();
-    const built = buildProposedDrafts(root, actor, state, replacementInput, at);
+    // A revert or a suggestion brought back, worded anew, is still that (KF D118).
+    const restores = uniqueOldIds.map((id) => state.revisions.get(id)?.restores).find(Boolean);
+    const input: ProposeRevisionsInput = restores
+      ? {
+          ...replacementInput,
+          revisions: replacementInput.revisions.map((item) => ({ restores, ...item })),
+        }
+      : replacementInput;
+    const built = buildProposedDrafts(root, actor, state, input, at);
     out = {
       supersededRevisionIds: uniqueOldIds,
       batch: built.batch,
       revisions: built.revisions,
+      round: proposalRound(state, replacementInput.roundId),
     };
 
+    const correctedBy = built.revisions.map((r) => r.revisionId);
     const supersededDrafts: EventDraft[] = uniqueOldIds.map((oldId) => ({
       type: 'revision.superseded',
       at,
       payload: {
         revisionId: oldId,
-        supersededByRevisionIds: built.revisions.map((r) => r.revisionId),
+        supersededByRevisionIds: correctedBy,
         ...(reason ? { reason } : {}),
       },
     }));
+    // A change the person sent to be checked, corrected by the agent: its answer (KF D116).
+    const checkAnswers: EventDraft[] = uniqueOldIds.flatMap((oldId) => {
+      const request = checkWaitingIn(state.agentRequests.values(), oldId);
+      if (actor.kind !== 'agent' || !request) return [];
+      const note = reason?.trim();
+      return [
+        {
+          type: 'agent.check_answered',
+          at,
+          payload: {
+            requestId: request.requestId,
+            revisionId: oldId,
+            outcome: 'corrected',
+            correctedBy,
+            ...(note ? { note } : {}),
+          },
+        },
+      ];
+    });
 
-    return [...supersededDrafts, ...built.drafts];
+    return [...supersededDrafts, ...built.drafts, ...checkAnswers];
   });
 
   return out!;
@@ -1693,11 +1777,12 @@ function namesComment(body: string, id: string): boolean {
 }
 
 /**
- * Why agent comment `follow` is about comment `about` (anyone's): it sits inside its range, or
- * names its ID. A follow-up question, not a conflicting request. People's comments are never
- * related this way: two people over the same words may disagree.
+ * Why comment `follow` is about comment `about` (anyone's): it takes it further (KF D86), or, for
+ * an agent's, it sits inside its range or names its ID. A follow-up, not a conflicting request.
+ * People's comments are not related by their place: two people over the same words may disagree.
  */
 function relatedBecause(follow: Comment, about: Comment): string | undefined {
+  if (follow.follows?.commentIds.includes(about.commentId)) return `it follows ${about.commentId}`;
   if (follow.author.kind !== 'agent') return undefined;
   if (namesComment(follow.body, about.commentId)) return `it names ${about.commentId}`;
   const f = follow.anchor.current;
@@ -1751,7 +1836,7 @@ export function detectOverlappingComments(comments: Comment[]): BatchConflict[] 
           message: duplicate
             ? `Comments ${a.commentId} and ${b.commentId} on ${ac.relPath} have the same text over overlapping ranges: the same comment saved twice, one answer covers both`
             : why
-              ? `Comment ${follow.commentId} (agent) on ${ac.relPath} is about ${about.commentId}: ${why}. A follow-up, answered with it`
+              ? `Comment ${follow.commentId}${follow.author.kind === 'agent' ? ' (agent)' : ''} on ${ac.relPath} is about ${about.commentId}: ${why}. A follow-up, answered with it`
               : `Overlapping comments ${a.commentId} and ${b.commentId} on ${ac.relPath}`,
         });
       }
@@ -1866,15 +1951,17 @@ export interface ProposalPreview {
 /**
  * Dry run of a proposal: every check `proposeRevisions` makes (comments, round, dependencies,
  * ops against the files, notes agents may not add), then what it would record with its round,
- * its overlaps with suggestions already pending and the invisible characters it adds. Writes
- * nothing and allocates no ID.
+ * its overlaps with suggestions already pending (but for those it would replace, `replaces`) and
+ * the invisible characters it adds. Writes nothing and allocates no ID.
  */
 export function validateProposalInputs(
   root: string,
   actor: EventActor,
   input: ProposeRevisionsInput,
+  replaces: readonly string[] = [],
 ): ProposalPreview {
   const state = readCurrentState(root);
+  assertMayReplace(state, actor, replaces);
   const built = buildProposedDrafts(root, actor, state, input, new Date().toISOString());
   const draftIds = new Map(built.revisions.map((rev, i) => [rev.revisionId, `draft-${i + 1}`]));
   const texts = new Map<string, string | undefined>();
@@ -1903,9 +1990,10 @@ export function validateProposalInputs(
     round: proposalRound(state, input.roundId),
     author: actor.name,
     revisions,
-    conflicts: detectRevisionConflicts([...state.revisions.values(), ...revisions]).filter(
-      (conflict) => conflict.revisionIds.some((id) => drafts.has(id)),
-    ),
+    conflicts: detectRevisionConflicts([
+      ...[...state.revisions.values()].filter((rev) => !replaces.includes(rev.revisionId)),
+      ...revisions,
+    ]).filter((conflict) => conflict.revisionIds.some((id) => drafts.has(id))),
     warnings: findAddedInvisibleCharacters(revisions, textOf),
   };
 }

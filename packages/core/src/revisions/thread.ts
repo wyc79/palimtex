@@ -33,12 +33,13 @@ interface ThreadEntryBase {
 /**
  * One step of a comment's thread (KF D31, D35): built from the event log, nothing stored for it.
  * `sent` and `answered` come from Send to Agent's requests (`agent.requested`,
- * `agent.request_answered`). The `comment` entry has the comment's words now: an edit changes
- * them and is no step of its own (KF D49).
+ * `agent.request_answered`); what was taken back (`agent.request_taken_back`) was never sent. The
+ * `comment` and `reply` entries have the words as they are now: an edit changes them and is no step
+ * of its own (KF D49, D96).
  */
 export type ThreadEntry =
   | (ThreadEntryBase & { kind: 'comment'; body: string; quote?: string })
-  | (ThreadEntryBase & { kind: 'reply'; replyId: string; body: string })
+  | (ThreadEntryBase & { kind: 'reply'; replyId: string; body: string; ifApproved?: string })
   | (ThreadEntryBase & {
       kind: 'proposed';
       revisionId: string;
@@ -71,7 +72,8 @@ const DECISIONS: Record<string, 'accepted' | 'rejected' | 'closed'> = {
 };
 const STATUS_EVENTS = new Set(['comment.status_changed', 'comment.reopened', 'comment.superseded']);
 
-function changesOf(revision: Revision): ThreadChange[] {
+/** What a suggestion changes, place by place. */
+export function revisionChanges(revision: Pick<Revision, 'sourceOps'>): ThreadChange[] {
   return revision.sourceOps.map((op) => ({
     relPath: op.relPath,
     removed: op.expectedOriginal,
@@ -80,8 +82,8 @@ function changesOf(revision: Revision): ThreadChange[] {
 }
 
 /**
- * Every comment's thread, in the order its events were recorded: the comment (its words as last
- * edited), replies, the suggestions that answer it with what they change and how they were
+ * Every comment's thread, in the order its events were recorded: the comment and its replies
+ * (their words as last edited), the suggestions that answer it with what they change and how they were
  * decided, its status changes, and when it (or a reply on it) was sent to an agent and the agent
  * answered. `state` is the projection of `events` (a suggestion's status now, batch names).
  */
@@ -121,12 +123,19 @@ export function buildCommentThreads(
         kind: 'reply',
         replyId: reply.replyId,
         body: reply.body,
+        ...(reply.ifApproved ? { ifApproved: reply.ifApproved } : {}),
       });
     } else if (event.type === 'comment.edited') {
       // Editing a comment changes its words, nothing more (KF D49).
       if (typeof p.commentId !== 'string' || typeof p.body !== 'string') continue;
       const first = threads.get(p.commentId)?.[0];
       if (first?.kind === 'comment') first.body = p.body;
+    } else if (event.type === 'comment.reply_edited') {
+      if (typeof p.commentId !== 'string' || typeof p.body !== 'string') continue;
+      const reply = threads
+        .get(p.commentId)
+        ?.find((entry) => entry.kind === 'reply' && entry.replyId === p.replyId);
+      if (reply?.kind === 'reply') reply.body = p.body;
     } else if (STATUS_EVENTS.has(event.type)) {
       if (typeof p.commentId !== 'string') continue;
       const status: CommentStatus | undefined =
@@ -161,7 +170,7 @@ export function buildCommentThreads(
           batchId: raw.batchId,
           ...(batch ? { batchName: batch.name } : {}),
           explanation: raw.explanation,
-          changes: changesOf(raw),
+          changes: revisionChanges(raw),
           status: revision.status,
         });
       }
@@ -189,6 +198,15 @@ export function buildCommentThreads(
           requestId: p.requestId,
           ...(item.replyId ? { replyId: item.replyId } : {}),
         });
+      }
+    } else if (event.type === 'agent.request_taken_back') {
+      for (const commentId of (p.commentIds as string[] | undefined) ?? []) {
+        const thread = threads.get(commentId);
+        if (!thread) continue;
+        threads.set(
+          commentId,
+          thread.filter((entry) => entry.kind !== 'sent' || entry.requestId !== p.requestId),
+        );
       }
     } else if (event.type === 'agent.request_answered') {
       if (typeof p.requestId !== 'string') continue;

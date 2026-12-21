@@ -32,7 +32,7 @@ export interface PdfHistoryGroup {
 export interface PdfVersionBanner {
   tone: 'none' | 'info' | 'warn' | 'error';
   message: string;
-  action?: 'openLatest' | 'recompile';
+  action?: 'openLatest' | 'recompile' | 'history';
 }
 
 /** Protection reasons that come from review relationships rather than retention policy. */
@@ -216,7 +216,8 @@ export function checkpointRows(
 
 /**
  * One primary banner for the displayed build, by priority: unavailable artifacts, archived
- * (a newer build exists), outdated (sources or proposals changed), then current (no banner).
+ * (a newer build exists), outdated (sources or proposals changed), a Proposed PDF without a
+ * suggestion in it (KF D84), then current (no banner).
  */
 export function describePdfVersionStatus(status: PdfVersionStatus): PdfVersionBanner {
   if (status.artifactAvailability !== 'available') {
@@ -254,6 +255,13 @@ export function describePdfVersionStatus(status: PdfVersionStatus): PdfVersionBa
       tone: 'warn',
       message: 'This PDF is outdated: the source or pending proposals changed since it was built.',
       action: 'recompile',
+    };
+  }
+  if (status.suggestions === 0) {
+    return {
+      tone: 'info',
+      message: 'This PDF has no suggestions in it, so it is the same as the Original.',
+      action: 'history',
     };
   }
   return { tone: 'none', message: '' };

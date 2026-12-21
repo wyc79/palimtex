@@ -318,6 +318,8 @@ export function tokenizeInline(text: string, baseOffset = 0): InlineToken[] {
               break;
             }
             scan = closeBrace + 1;
+            // One target: a group after an image is the words that follow it (KF-D72).
+            if (cmd === 'includegraphics') break;
           } else {
             break;
           }

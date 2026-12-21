@@ -99,6 +99,24 @@ export {
   type RoundRecord,
 } from './events/index.js';
 export {
+  AGENT_NOTES_DIR,
+  AgentNotesError,
+  MAX_INSTRUCTIONS_LENGTH,
+  MAX_NOTES,
+  MAX_NOTE_LENGTH,
+  addPaperNotes,
+  importPaperNotes,
+  instructionsText,
+  isSameNote,
+  readPaperInstructions,
+  readPaperNotes,
+  removePaperNote,
+  savePaperNote,
+  updatePaperNote,
+  writePaperInstructions,
+  type PaperNote,
+} from './project/agent-notes.js';
+export {
   LAYOUT_TIDY_VALUES,
   LEGACY_FILES_DIR,
   OLDER_DEFAULT_RENDER_DIR,
@@ -252,6 +270,14 @@ export {
   type TextVersionFigureChange,
 } from './snapshots/versions.js';
 export { connectBibliographyFiles } from './latex/connect-bib.js';
+export { connectTexFile, texFileSuggestion } from './latex/connect-tex.js';
+export {
+  buildManuscriptOutline,
+  documentContents,
+  documentTitle,
+  groupByContents,
+} from './latex/outline.js';
+export type { ContentsEntry, OutlineFile, OutlineHeading } from './latex/outline.js';
 export {
   PdfNotesError,
   addNativePdfNote,
@@ -284,6 +310,7 @@ export {
 export {
   findRootTexForFile,
   getProjectRootConfig,
+  isBackupLikeDir,
   listProjectRoots,
   rootRoleFromName,
   scanRootCandidates,
@@ -338,6 +365,7 @@ export {
   CLOSED_COMMENT_STATUSES,
   PROPOSED_REVISION_STATUSES,
   SETTLED_REVISION_STATUSES,
+  checkWaitingIn,
   isActionableComment,
   isActiveRevision,
   isAlreadyApplied,
@@ -346,6 +374,8 @@ export {
   isHighlightComment,
   isProposedRevision,
   isSettledRevision,
+  restoreOf,
+  type RestoreStatus,
   type DecisionAction,
   decisionActorProblem,
   describeActor,
@@ -406,6 +436,7 @@ export {
   type ProposeRevisionItemInput,
   type ProposeRevisionsInput,
   type ReanchorCommentInput,
+  type Restores,
   type Revision,
   type RevisionBatch,
   type RevisionDecision,
@@ -417,19 +448,28 @@ export {
   buildCommentThreads,
   commentThread,
   readCommentThreads,
+  revisionChanges,
   type ThreadChange,
   type ThreadEntry,
 } from './revisions/thread.js';
 export {
   agentRequestPrompt,
   answerAgentRequest,
+  answerCheck,
+  changesToCheck,
   listAgentRequests,
   readUnsentAgentItems,
   requestAgent,
+  takeBackFromAgent,
+  unansweredComments,
+  correctionsOf,
+  correctedWords,
+  uncheckedChanges,
   unsentAgentItems,
+  type TakenBack,
   type UnsentAgentItem,
 } from './revisions/requests.js';
-export type { AgentRequestItem, AgentRequestRecord } from './revisions/types.js';
+export type { AgentRequestItem, AgentRequestRecord, CheckAnswer } from './revisions/types.js';
 export {
   SimulatedCrashError,
   TransactionError,
@@ -449,7 +489,22 @@ export {
   type UnsavedBufferCheckResult,
 } from './transactions/index.js';
 export {
+  type FinishedComments,
+  type RejectAndInstructResult,
+  type RestoreChangeResult,
+  type SettleRevisionsResult,
+  acceptAndSettle,
+  commentsAnsweredBy,
+  finishAnsweredComments,
+  followsRejected,
+  canRestoreSimply,
+  rejectAndInstruct,
+  restoreChange,
+  whereChangeIs,
+} from './transactions/settle.js';
+export {
   SessionError,
+  buildDiffSourceOps,
   defaultStagingLocation,
   captureSession,
   discardSession,
@@ -625,6 +680,13 @@ export {
   type PdfViewDocument,
   locatePdfPointInSource,
   type PdfSourceLocation,
+  picturesNamedIn,
+  picturesOnPdfPage,
+  picturesUnderComment,
+  commentedPdfFile,
+  placeOnSamePicture,
+  type PdfPlace,
+  type PictureUnderComment,
   applyMaxLineHeightGuard,
   buildTexProcessEnv,
   cleanupPdfArchive,

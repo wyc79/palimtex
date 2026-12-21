@@ -34,6 +34,7 @@ export type EventType =
   | 'comment.superseded'
   | 'comment.reopened'
   | 'comment.edited'
+  | 'comment.reply_edited'
   | 'comment.todo_set'
   | 'comment.reanchored'
   | 'comment.pdf_document_inferred'
@@ -65,7 +66,9 @@ export type EventType =
   | 'checkpoint.deleted'
   | 'checkpoint.pdf_recorded'
   | 'agent.requested'
-  | 'agent.request_answered';
+  | 'agent.request_taken_back'
+  | 'agent.request_answered'
+  | 'agent.check_answered';
 
 export interface EventActor {
   kind: 'human' | 'agent' | 'system';
@@ -509,6 +512,11 @@ export function verifyChain(events: PalimtexEvent[]): { ok: true } | { ok: false
   return { ok: true };
 }
 
+/** The strings of a payload's list; none for anything else. */
+function stringsOf(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : [];
+}
+
 function parseNumericSuffix(id: unknown, prefix: string): number {
   if (typeof id !== 'string' || !id.startsWith(prefix)) {
     return 0;
@@ -692,6 +700,7 @@ const REDUCERS: Record<string, Reducer> = {
     if (number > state.counters.request) state.counters.request = number;
     const note = event.payload.note;
     const document = event.payload.document;
+    const checks = stringsOf(event.payload.checks);
     state.agentRequests.set(requestId, {
       requestId,
       items: (items as AgentRequestItem[]).map((item) => ({ ...item })),
@@ -699,7 +708,39 @@ const REDUCERS: Record<string, Reducer> = {
       ...(typeof document === 'string' ? { document } : {}),
       requestedAt: event.at,
       requestedBy: event.actor,
+      ...(checks.length > 0 ? { checks } : {}),
     });
+  },
+  // The person took comments of a request back before the agent answered them (KF D106), and
+  // changes of their own sent to be checked (KF D116).
+  'agent.request_taken_back': (state, event) => {
+    const request = state.agentRequests.get(String(event.payload.requestId));
+    const commentIds = event.payload.commentIds;
+    if (!request || !Array.isArray(commentIds)) return;
+    request.items = request.items.filter((item) => !commentIds.includes(item.commentId));
+    const revisionIds = stringsOf(event.payload.revisionIds);
+    if (request.checks && revisionIds.length > 0) {
+      request.checks = request.checks.filter((id) => !revisionIds.includes(id));
+    }
+  },
+  // The agent checked a change the person sent it (KF D116): right as it is, or corrected.
+  'agent.check_answered': (state, event) => {
+    const request = state.agentRequests.get(String(event.payload.requestId));
+    const { revisionId, outcome, note } = event.payload;
+    if (!request || typeof revisionId !== 'string') return;
+    if (outcome !== 'right' && outcome !== 'corrected') return;
+    const correctedBy = stringsOf(event.payload.correctedBy);
+    request.checked = [
+      ...(request.checked ?? []),
+      {
+        revisionId,
+        outcome,
+        ...(correctedBy.length > 0 ? { correctedBy } : {}),
+        ...(typeof note === 'string' && note ? { note } : {}),
+        at: event.at,
+        by: event.actor,
+      },
+    ];
   },
   // The agent said it has finished a request.
   'agent.request_answered': (state, event) => {
@@ -864,6 +905,16 @@ const REDUCERS: Record<string, Reducer> = {
     ) {
       comment.annotationKind = event.payload.annotationKind;
     }
+    comment.updatedAt = event.at;
+  },
+  'comment.reply_edited': (state, event) => {
+    const { commentId, replyId, body } = event.payload;
+    if (typeof commentId !== 'string' || typeof body !== 'string') return;
+    const comment = state.comments.get(commentId);
+    const at = comment?.replies.findIndex((reply) => reply.replyId === replyId) ?? -1;
+    if (!comment || at < 0) return;
+    // A new entry: the one there belongs to the event that recorded it.
+    comment.replies[at] = { ...comment.replies[at]!, body };
     comment.updatedAt = event.at;
   },
   // A person made the comment a to-do, or changed its type (no type clears it).
@@ -1222,7 +1273,7 @@ function formatEventsAsDiffMarkdown(events: PalimtexEvent[]): string {
         );
       }
       lines.push(`- Body: ${c.body}`);
-    } else if (ev.type === 'comment.edited') {
+    } else if (ev.type === 'comment.edited' || ev.type === 'comment.reply_edited') {
       lines.push(`- Updated body: ${String(ev.payload.body ?? '')}`);
     } else if (ev.type === 'comment.reanchored' && ev.payload.anchor) {
       const a = ev.payload.anchor as Anchor;

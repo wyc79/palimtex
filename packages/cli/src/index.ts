@@ -10,11 +10,16 @@ import {
   type ExitCode,
   type EngineOption,
   type HistoryMode,
+  type AgentRequestRecord,
   type ProjectedState,
   type ThreadEntry,
   answerAgentRequest,
+  answerCheck,
   listAgentRequests,
   readCommentThreads,
+  picturesUnderComment,
+  unansweredComments,
+  uncheckedChanges,
   isEngineOption,
   LockError,
   OpError,
@@ -73,6 +78,7 @@ import {
   ensureProjectIdentity,
   fail,
   findProjectRoot,
+  followsRejected,
   formatRevisionDiff,
   getPdfArchiveStats,
   getPdfBuildStatus,
@@ -113,6 +119,8 @@ import {
   recoverRenderFolderMove,
   getPendingRenderFolderMove,
   rejectRevision,
+  restoreChange,
+  type Restores,
   type AcceptRevisionsResult,
   renderPdf,
   reopenComment,
@@ -121,6 +129,7 @@ import {
   searchHistory,
   setPdfBuildPinned,
   startRound,
+  supersedeRevisions,
   startSession,
   transact,
   updatePdfArchiveSettings,
@@ -192,6 +201,7 @@ interface ProposalCommandOptions {
   agent?: string;
   batchName?: string;
   round?: string;
+  replaces?: string;
   compile: boolean;
   root?: string;
   engine: string;
@@ -318,6 +328,14 @@ function collectValues(value: string, previous: string[]): string[] {
   return [...previous, value];
 }
 
+/** The IDs of a comma-separated option. */
+function listedIds(value: string | undefined): string[] {
+  return (value ?? '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+}
+
 /** A path as PalimTeX records it: project-relative, or absolute outside the project. */
 function normalizeProjectPath(root: string, value: string): string {
   const abs = path.resolve(root, value);
@@ -369,6 +387,92 @@ function briefComment(root: string, c: Comment, revisions: ProjectedState['revis
         }
       : {}),
   };
+}
+
+/**
+ * A change the person sent to be checked (KF D116), as `requests show` gives it: where it is, the
+ * text it takes out and puts in, and the agent's answer once given.
+ */
+function changeToCheck(
+  root: string,
+  state: ProjectedState,
+  request: AgentRequestRecord,
+  revisionId: string,
+) {
+  const revision = state.revisions.get(revisionId);
+  const [op] = revision?.sourceOps ?? [];
+  const text = op ? readProjectText(root, op.relPath) : undefined;
+  const answer = request.checked?.find((checked) => checked.revisionId === revisionId);
+  return {
+    id: revisionId,
+    status: revision?.status,
+    ...(op ? { file: op.relPath } : {}),
+    ...(op && text !== undefined ? { line: offsetToLineCol(text, op.from).line + 1 } : {}),
+    ...(op ? { removed: op.expectedOriginal, inserted: op.replacement } : {}),
+    ...((revision?.sourceOps.length ?? 0) > 1
+      ? {
+          otherChanges: revision!.sourceOps.slice(1).map((other) => ({
+            file: other.relPath,
+            removed: other.expectedOriginal,
+            inserted: other.replacement,
+          })),
+        }
+      : {}),
+    ...(revision?.restores ? { restores: restoresForCli(state, revision.restores) } : {}),
+    ...(answer
+      ? {
+          answer: answer.outcome,
+          ...(answer.correctedBy ? { correctedBy: answer.correctedBy } : {}),
+          ...(answer.note ? { note: answer.note } : {}),
+        }
+      : {}),
+  };
+}
+
+/**
+ * What a change or a request puts back (KF D118): `revert` (an accepted change's old words) or
+ * `bring_back` (a rejected suggestion), the change, and what that change did.
+ */
+function restoresForCli(state: ProjectedState, restores: Restores) {
+  const earlier = state.revisions.get(restores.revisionId);
+  const files = earlier?.assetOps.map((asset) => asset.targetRelPath) ?? [];
+  return {
+    kind: restores.kind,
+    change: restores.revisionId,
+    ...(earlier
+      ? {
+          was: earlier.sourceOps.map((op) => ({
+            file: op.relPath,
+            removed: op.expectedOriginal,
+            inserted: op.replacement,
+          })),
+          ...(files.length > 0 ? { files } : {}),
+          ...(earlier.decision ? { decidedAt: earlier.decision.at } : {}),
+        }
+      : {}),
+  };
+}
+
+/**
+ * The picture a PDF comment is on and where on it, for an agent that has only a place on a page
+ * (KF D70): `picture`, or `onePictureOf` when nothing says which of several.
+ */
+async function pictureForCli(root: string, comment: Comment, state: ProjectedState) {
+  const pictures = await picturesUnderComment(root, comment.anchor, state).catch(() => []);
+  const told = pictures.map(({ image, relPath, line, part }) => ({
+    ...(image ? { image } : {}),
+    file: relPath,
+    ...(line ? { line } : {}),
+    ...(part
+      ? {
+          where:
+            part.left === part.right && part.top === part.bottom
+              ? `${part.left}% across from its left edge, ${part.top}% down from its top`
+              : `from ${part.left}% to ${part.right}% across and from ${part.top}% to ${part.bottom}% down, from its top left corner`,
+        }
+      : {}),
+  }));
+  return told.length === 0 ? {} : told.length === 1 ? { picture: told[0] } : { onePictureOf: told };
 }
 
 /** A thread for agents: each entry with who wrote it (`by`, `byKind`) instead of the actor. */
@@ -945,7 +1049,7 @@ export function createProgram(): Command {
       "A comment's thread in time order: the comment (its words as last edited), replies, the suggestions answering it (explanation, change, status now), their decisions, status changes, and when it was sent to an agent and answered",
     )
     .action((id: string) =>
-      runAction(() => {
+      runAsyncAction(async () => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         const { state, threads } = readCommentThreads(root);
         const comment = state.comments.get(id);
@@ -955,6 +1059,7 @@ export function createProgram(): Command {
         return {
           commentId: id,
           status: comment.status,
+          ...(await pictureForCli(root, comment, state)),
           thread: threadForCli(threads.get(id) ?? []),
         };
       }),
@@ -963,7 +1068,7 @@ export function createProgram(): Command {
   const requestsCmd = program
     .command('requests')
     .description(
-      'Requests from the person (Send to Agent in VS Code): the comments and replies they sent, with each thread; answer in each thread, then mark the request done',
+      'Requests from the person (Send to Agent): the comments and replies they sent, with each thread, and changes of their own to be checked; answer in each thread, check each change, then mark the request done',
     );
   requestsCmd
     .command('list')
@@ -982,6 +1087,8 @@ export function createProgram(): Command {
             ...(request.note ? { note: request.note } : {}),
             comments: [...new Set(request.items.map((item) => item.commentId))],
             items: request.items.length,
+            ...(request.checks?.length ? { changesToCheck: request.checks.length } : {}),
+            ...(request.items.length === 0 && !request.checks?.length ? { takenBack: true } : {}),
             ...(request.answeredAt
               ? {
                   answeredAt: request.answeredAt,
@@ -996,10 +1103,10 @@ export function createProgram(): Command {
   requestsCmd
     .command('show <id>')
     .description(
-      'One request as one batch: the note, and per comment where it is (file and line or page, quote), its status, and its whole thread with the entries sent in this request marked `new`',
+      'One request as one batch: the note, and per comment where it is (file and line or page, quote; for a comment on a picture in the PDF, its image file, the line showing it and the place on it), its status, what it `follows` (the suggestions the person accepted, or rejected, as they wrote it, and what they had asked), what it `restores` (a change the person asks you to revert, or a rejected suggestion to bring back, and what that change did), and its whole thread with the entries sent in this request marked `new`; then `changesToCheck`, changes the person made themselves and wants checked (each where it is, the text it takes out and puts in, what it `restores` when it reverts a change or brings one back, and your answer once given)',
     )
     .action((id: string) =>
-      runAction(() => {
+      runAsyncAction(async () => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
         const { state, threads } = readCommentThreads(root);
         const request = state.agentRequests.get(id);
@@ -1007,38 +1114,75 @@ export function createProgram(): Command {
           throw new ReviewError('REQUEST_NOT_FOUND', `Request not found: ${id}`);
         }
         const commentIds = [...new Set(request.items.map((item) => item.commentId))];
+        const checks = request.checks ?? [];
         return {
           requestId: request.requestId,
           requestedAt: request.requestedAt,
           requestedBy: request.requestedBy.name,
+          ...(commentIds.length === 0 && checks.length === 0 ? { takenBack: true } : {}),
           ...(request.document ? { document: request.document } : {}),
           ...(request.note ? { note: request.note } : {}),
           ...(request.answeredAt
             ? { answeredAt: request.answeredAt, answerNote: request.answerNote }
             : {}),
-          comments: commentIds.map((commentId) => {
-            const comment = state.comments.get(commentId)!;
-            const items = request.items.filter((item) => item.commentId === commentId);
-            const newReplies = new Set(
-              items.flatMap((item) => (item.replyId ? [item.replyId] : [])),
-            );
-            const brief: Partial<ReturnType<typeof briefComment>> = briefComment(
-              root,
-              withLocation(comment),
-              state.revisions,
-            );
-            // The thread has the replies, in order with everything else.
-            delete brief.replies;
-            return {
-              ...brief,
-              thread: threadForCli(
-                threads.get(commentId) ?? [],
-                newReplies,
-                items.some((item) => !item.replyId),
-              ),
-            };
-          }),
+          comments: await Promise.all(
+            commentIds.map(async (commentId) => {
+              const comment = state.comments.get(commentId)!;
+              const items = request.items.filter((item) => item.commentId === commentId);
+              const newReplies = new Set(
+                items.flatMap((item) => (item.replyId ? [item.replyId] : [])),
+              );
+              const brief: Partial<ReturnType<typeof briefComment>> = briefComment(
+                root,
+                withLocation(comment),
+                state.revisions,
+              );
+              // The thread has the replies, in order with everything else.
+              delete brief.replies;
+              return {
+                ...brief,
+                // What was asked before, and the suggestions accepted for it (KF D86), or turned
+                // down, with these words on what to do instead (KF D110).
+                ...(comment.follows
+                  ? {
+                      follows: {
+                        comments: comment.follows.commentIds.flatMap((earlier) => {
+                          const asked = state.comments.get(earlier);
+                          return asked ? [{ id: earlier, body: asked.body }] : [];
+                        }),
+                        [followsRejected(state, comment) ? 'rejected' : 'accepted']:
+                          comment.follows.revisionIds,
+                      },
+                    }
+                  : {}),
+                // The person asks for a change to be reverted, or brought back (KF D118).
+                ...(comment.restores ? { restores: restoresForCli(state, comment.restores) } : {}),
+                ...(await pictureForCli(root, comment, state)),
+                thread: threadForCli(
+                  threads.get(commentId) ?? [],
+                  newReplies,
+                  items.some((item) => !item.replyId),
+                ),
+              };
+            }),
+          ),
+          ...(checks.length > 0
+            ? { changesToCheck: checks.map((id) => changeToCheck(root, state, request, id)) }
+            : {}),
         };
+      }),
+    );
+  requestsCmd
+    .command('checked <id> <revisionId>')
+    .description(
+      'Say a change the person sent to be checked is right as it is (spelling, grammar, and it agrees with the rest of the paper). One that is not: propose your wording with --replaces <revisionId> and a reason saying what was wrong',
+    )
+    .option('--note <text>', 'What you checked, for the person')
+    .option('--author <name>', 'Actor name', 'agent')
+    .action((id: string, revisionId: string, opts: { note?: string; author: string }) =>
+      runAction(() => {
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return answerCheck(root, { kind: 'agent', name: opts.author }, id, revisionId, opts.note);
       }),
     );
   requestsCmd
@@ -1055,7 +1199,30 @@ export function createProgram(): Command {
         if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
           throw new CliError('INVALID_ACTOR', `Invalid --actor-kind: ${opts.actorKind}`);
         }
-        return answerAgentRequest(root, { kind: opts.actorKind, name: opts.author }, id, opts.note);
+        const { state, threads } = readCommentThreads(root);
+        const unanswered = unansweredComments(state, threads, id);
+        const unchecked = uncheckedChanges(state, id);
+        const request = answerAgentRequest(
+          root,
+          { kind: opts.actorKind, name: opts.author },
+          id,
+          opts.note,
+        );
+        return {
+          ...request,
+          ...(unanswered.length > 0
+            ? {
+                unanswered,
+                warning: `No reply and no suggestion was recorded for ${unanswered.join(', ')}: the person finds no answer there. Reply or suggest now, and say nothing was recorded rather than that it was.`,
+              }
+            : {}),
+          ...(unchecked.length > 0
+            ? {
+                unchecked,
+                uncheckedWarning: `${unchecked.join(', ')} ${unchecked.length === 1 ? 'was' : 'were'} sent to be checked and ${unchecked.length === 1 ? 'has' : 'have'} no answer: say each is right (requests checked) or put your wording in its place (--replaces).`,
+              }
+            : {}),
+        };
       }),
     );
 
@@ -1164,12 +1331,22 @@ export function createProgram(): Command {
     .description('Reply to a comment')
     .requiredOption('--body <text>', 'Reply body')
     .option('--needs-clarification', 'Mark comment as needs_clarification', false)
+    .option(
+      '--if-approved <text>',
+      'For an agent: what you will do when the person approves, in one sentence; what they approve comes back to you with their next request',
+    )
     .option('--actor-kind <kind>', 'Actor kind: human or agent', 'human')
     .option('--author <name>', 'Actor name', 'human')
     .action(
       (
         id: string,
-        opts: { body: string; needsClarification: boolean; actorKind: string; author: string },
+        opts: {
+          body: string;
+          needsClarification: boolean;
+          ifApproved?: string;
+          actorKind: string;
+          author: string;
+        },
       ) =>
         runAction(() => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
@@ -1178,6 +1355,7 @@ export function createProgram(): Command {
           }
           return replyComment(root, { kind: opts.actorKind, name: opts.author }, id, opts.body, {
             markNeedsClarification: opts.needsClarification,
+            ...(opts.ifApproved ? { ifApproved: opts.ifApproved } : {}),
           });
         }),
     );
@@ -1429,7 +1607,12 @@ export function createProgram(): Command {
       author: opts.author,
       agent: opts.agent,
     });
-    const preview = validateProposalInputs(root, { kind: 'agent', name: input.agentName }, input);
+    const preview = validateProposalInputs(
+      root,
+      { kind: 'agent', name: input.agentName },
+      input,
+      listedIds(opts.replaces),
+    );
     // Compiled as verify --compile compiles: in its scratch build folder, removed afterwards.
     const verify = opts.compile
       ? verifyProject(root, {
@@ -1462,6 +1645,10 @@ export function createProgram(): Command {
       .option('--agent <name>', 'Older name for --author')
       .option('--batch-name <name>', 'Override batch name')
       .option('--round <id>', 'Target round ID (default: the active round, see status)')
+      .option(
+        '--replaces <ids>',
+        'Comma-separated IDs of your own pending suggestions this one takes the place of (they become superseded), instead of a second suggestion on the same words',
+      )
       .option(
         '--compile',
         'With --dry-run (or validate): also compile the proposed text in a scratch folder, as verify --compile does',
@@ -1517,7 +1704,16 @@ export function createProgram(): Command {
         author: opts.author,
         agent: opts.agent,
       });
-      return proposeRevisions(root, { kind: 'agent', name: input.agentName }, input);
+      const actor: EventActor = { kind: 'agent', name: input.agentName };
+      const replaces = listedIds(opts.replaces);
+      if (replaces.length === 0) return proposeRevisions(root, actor, input);
+      const { supersededRevisionIds, ...proposed } = supersedeRevisions(
+        root,
+        actor,
+        replaces,
+        input,
+      );
+      return { ...proposed, replacedRevisionIds: supersededRevisionIds };
     }),
   );
 
@@ -1555,6 +1751,23 @@ export function createProgram(): Command {
       return withCurrentCopies(root, rejectRevision(root, actor, id, opts.reason));
     }),
   );
+
+  revCmd
+    .command('restore <id>')
+    .description(
+      'Bring a change back (the History tab): revert an accepted change, or suggest again a rejected one. Where its words are as it left them, a suggestion of the author’s own that puts it back (`revision`, with `restores`); otherwise a comment of theirs asking for it on where the change is (`comment`), for the next send. Changes no file',
+    )
+    .option('--author <name>', 'Actor name', 'agent')
+    .option('--actor-kind <kind>', 'Actor kind: agent or human', 'agent')
+    .action((id: string, opts: { author: string; actorKind: string }) =>
+      runAction(() => {
+        if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
+          throw new ReviewError('INVALID_ACTOR_KIND', `Invalid actor kind: ${opts.actorKind}`);
+        }
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return restoreChange(root, { kind: opts.actorKind, name: opts.author }, id);
+      }),
+    );
 
   decisionOptions(
     revCmd

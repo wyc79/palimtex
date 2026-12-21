@@ -1,0 +1,1105 @@
+/**
+ * The workbench: the window's own page. It lays out the window, connects to this window's
+ * extension host, and answers the host's requests (show this editor, this message, this quick
+ * pick) with the pieces in this folder. Without a folder it shows the papers opened before.
+ */
+import { commandLabel, menuGroups, type Contributions } from '../shared/contributions.js';
+import { chordLabel, normalizeChord, type KeyPress } from '../shared/keybindings.js';
+import {
+  isMarkdown,
+  isPicture,
+  newFileHint,
+  newFilePath,
+  noteFileName,
+} from '../shared/open-with.js';
+import { PAPER_VIEWS, type PaperView } from '../shared/paper-views.js';
+import {
+  HostMethods,
+  WorkbenchMethods,
+  type AppInfo,
+  type DocUpdatesParams,
+  type GroupTarget,
+  type HostReadyParams,
+  type MenuItemDto,
+  type MessageParams,
+  type OpenTextParams,
+  type PaperDto,
+  type ProgressReportParams,
+  type ProgressStartParams,
+  type ProjectFilesDto,
+  type QuickInputState,
+  type QuickItemDto,
+  type RangeDto,
+  type SelectionDto,
+  type TabsStateDto,
+  type TerminalCreateParams,
+  type UriDto,
+  type WebviewCreateParams,
+  type WebviewHtmlParams,
+  type WebviewOptionsDto,
+} from '../shared/protocol.js';
+import type { AgentItem, AgentStateDto } from '../shared/agent.js';
+import type { RpcEndpoint } from '../shared/rpc.js';
+import { whenHolds, type ContextValue } from '../shared/when.js';
+import { AgentView } from './agent-view.js';
+import { connectHost, native } from './bridge.js';
+import { CommandService, ContextKeys, KeybindingService } from './commands.js';
+import { h } from './dom.js';
+import { EditorArea } from './editors.js';
+import { FindBar } from './find.js';
+import { baseName } from './labels.js';
+import { Layout, type PartName } from './layout.js';
+import { Notifications } from './notifications.js';
+import { OutputView } from './output.js';
+import { fileUri, firstPlace, fsPath, PaperPanel } from './paper-panel.js';
+import { PictureCache } from './pictures.js';
+import { QuickInputWidget, stripIcons, type QuickController } from './quick-input.js';
+import { ReviewView } from './review-view.js';
+import { SidePanel } from './side-panel.js';
+import { Terminals } from './terminals.js';
+import { HISTORY_TAB, PageTab, THREADS_TAB } from './page-tab.js';
+import { uriKey } from './text-editor.js';
+import { OpenWithButton } from './open-with.js';
+import { ViewHeader } from './view-header.js';
+import { paperViewOf, viewName, waitingView, savedView, type LastView } from './views.js';
+import { papersHome, paperStart } from './welcome.js';
+import { WebviewFrames, type WebviewFrame } from './webviews.js';
+
+/** The workbench's own commands that the palette lists. */
+const APP_COMMANDS: [string, string][] = [
+  ['workbench.action.files.save', 'File: Save'],
+  ['workbench.action.files.saveAll', 'File: Save All'],
+  ['palimtex.app.newPaper', 'File: New Paper…'],
+  ['palimtex.app.newFile', 'File: New File…'],
+  ['palimtex.app.newNote', 'File: New Note…'],
+  ['palimtex.app.addNotes', 'File: Add Markdown Files…'],
+  ['workbench.action.files.openFolder', 'File: Open Paper…'],
+  ['palimtex.app.openHome', 'File: Papers'],
+  ['workbench.action.closeActiveEditor', 'File: Close'],
+  ['workbench.action.quickOpen', 'Go to File…'],
+  ...PAPER_VIEWS.map((view): [string, string] => [view.command, `View: Show ${view.label}`]),
+  ['palimtex.app.plainNotes', 'View: Show Notes Formatted or as Plain Markdown'],
+  ['workbench.action.toggleSidebarVisibility', 'View: Show or Hide the Contents'],
+  ['workbench.action.toggleAuxiliaryBar', 'View: Show or Hide the Right Panel'],
+  ['palimtex.app.toggleAgent', 'View: Show or Hide the Agent'],
+  ['palimtex.app.newAgentSession', 'Agent: New Session'],
+  ['palimtex.app.agentMemory', 'Agent: Instructions and Memory'],
+  ['palimtex.app.agentAccounts', 'Agent: Models and Accounts'],
+  ['workbench.action.output.toggleOutput', 'View: Show or Hide Output'],
+  ['workbench.action.terminal.new', 'Terminal: New Terminal'],
+  ['workbench.action.terminal.toggleTerminal', 'View: Show or Hide Terminal'],
+  ['actions.find', 'Find'],
+  ['workbench.action.reloadWindow', 'Developer: Reload Window'],
+];
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+const RECENT_COMMANDS_KEY = 'palimtex.recentCommands';
+
+function pressOf(event: KeyboardEvent): KeyPress {
+  return {
+    key: event.key,
+    code: event.code,
+    metaKey: event.metaKey,
+    ctrlKey: event.ctrlKey,
+    altKey: event.altKey,
+    shiftKey: event.shiftKey,
+  };
+}
+
+async function start(): Promise<void> {
+  const info: AppInfo = await native.appInfo();
+  const platform = info.platform;
+  const layout = new Layout(platform);
+  document.body.append(layout.root);
+  const folder = info.folder ? { name: baseName(info.folder), path: info.folder } : undefined;
+  document.title = folder?.name ?? 'Papers';
+  const isNew = new URLSearchParams(location.search).has('new');
+  const shortcut = (chord: string) => chordLabel(normalizeChord(chord, platform), platform);
+
+  const context = new ContextKeys();
+  const commands = new CommandService();
+  const keybindings = new KeybindingService(platform, context, commands);
+  const notifications = new Notifications(layout.overlay);
+  commands.onError = (message) => notifications.error(message);
+  const quick = new QuickInputWidget(layout.overlay);
+  // Set once the host answers (a window without a folder has neither).
+  let host: RpcEndpoint | undefined = undefined;
+  let contributions: Contributions | undefined = undefined;
+  let focus: TabsStateDto['focus'] = 'none';
+
+  // ---------------------------------------------------------------------------------------------
+  // Parts
+
+  const frames = new WebviewFrames(layout.webviewLayer, {
+    keydown: (_frame, press) => keybindings.dispatch(press),
+    contextmenu: (frame, where) => void webviewMenu(frame, where),
+    focus: (frame) => {
+      if (review.owns(frame.id) || pageTabs.some(([, tab]) => tab.owns(frame.id))) {
+        setFocus('sidebar');
+        return;
+      }
+      setFocus('editor');
+    },
+  });
+  const viewsRoot = h('div', { class: 'views' });
+  const startPage = folder
+    ? paperStart(folder.name, {
+        open: (relPath) => openFile(relPath),
+        goToFile: () => void commands.run('workbench.action.quickOpen'),
+        openFolder: () => void native.openFolder(),
+      })
+    : undefined;
+  const papers = folder ? undefined : papersHome(info, shortcut);
+  const emptyState = (startPage ?? papers)!.element;
+  layout.editorArea.append(viewsRoot, emptyState);
+  const findBar = new FindBar(layout.editorArea);
+  const editors = new EditorArea(viewsRoot, {
+    frames,
+    context,
+    host: () => host,
+    confirmClose: async (label) => {
+      const choice = await native.messageBox({
+        severity: 'warning',
+        message: `Save the changes you made to ${label}?`,
+        detail: 'They are lost if you don’t save them.',
+        buttons: ['Save', 'Don’t Save', 'Cancel'],
+        cancelId: 2,
+      });
+      return choice === 0 ? 'save' : choice === 1 ? 'discard' : 'cancel';
+    },
+    noteOf: (uri) => {
+      const note = relPathOf(uri);
+      if (!note || !isMarkdown(note)) return undefined;
+      return {
+        note,
+        picture: (relPath) => pictures.get(relPath),
+        openFile: (relPath) => openFile(relPath),
+        openWeb: (url) => void window.open(url),
+      };
+    },
+    picture: (uri) => pictures.get(relPathOf(uri) ?? ''),
+    notSaved: (label) =>
+      notifications.error(`${label} could not be saved. Copy what you wrote before closing it.`),
+    focusState: () => focus,
+    changed: () => updateChrome(),
+  });
+  const fsPathOf = (relPath: string) => fsPath(uriOf(relPath));
+  const pictures = new PictureCache(native.picture, fsPathOf);
+  const header = new ViewHeader(layout.centerTitle, layout.centerActions, {
+    commands,
+    context,
+    contributions: () => contributions,
+    choose: (view) => void showPaperView(view),
+    close: () => void closeActive(),
+    addToPaper: ({ file }) =>
+      void commands.run('palimtex.addFileToDocument', { $uri: uriOf(file) }),
+    shortcut,
+  });
+
+  const openWith = new OpenWithButton({
+    appsFor: native.noteApps,
+    openWith: native.openNote,
+    popupMenu: native.popupMenu,
+    isPlain: () => editors.notesArePlain,
+    showPlain: (plain) => editors.showNotesPlain(plain),
+    save: async () => {
+      if (editors.active?.dirty) await editors.save();
+      return !editors.active?.dirty;
+    },
+    error: (message) => notifications.error(message),
+  });
+  layout.centerTitle.append(openWith.element);
+
+  // The right panel: Review, Agent, Threads, History, Terminal and Output in tabs (KF D55, D60,
+  // D118).
+  const side = new SidePanel(
+    layout.auxbar,
+    {
+      isVisible: () => layout.isVisible('auxbar'),
+      setVisible: (visible) => layout.setVisible('auxbar', visible),
+      setMinWidth: (width) => layout.setAuxbarMin(width),
+    },
+    `Hide the right panel (${shortcut('cmdorctrl+alt+b')})`,
+  );
+  const review = new ReviewView(frames, commands, context);
+  const pageDeps = {
+    toEditor: (params: WebviewCreateParams) => editors.adoptWebview(params),
+    fromEditor: (id: string) => editors.releaseWebview(id),
+    revealEditor: (id: string) => editors.reveal(id, undefined, false),
+    inEditor: (id: string) => editors.view(id) !== undefined,
+  };
+  /** The tabs that show one of the extension's pages: Threads and History. */
+  const pageTabs = [
+    ['threads', new PageTab(frames, commands, pageDeps, THREADS_TAB)],
+    ['history', new PageTab(frames, commands, pageDeps, HISTORY_TAB)],
+  ] as const;
+  const pageTabOf = (id: string) => pageTabs.find(([, tab]) => tab.owns(id));
+  const agent = new AgentView({
+    call: (name, ...args) =>
+      host
+        ? host.request(HostMethods.agentCall, { call: name, args })
+        : Promise.reject(new Error('Open a paper first.')),
+    popupMenu: native.popupMenu,
+    pick: (placeholder, items, accept) => showLocalPick(placeholder, items, accept),
+    recentPapers: async () =>
+      (await native.appInfo()).recent.map(({ folder: of, title }) => ({
+        folder: of,
+        title: title ?? baseName(of),
+      })),
+    paperTitle: () => paper?.documents[0]?.title || baseName(folder?.path ?? ''),
+    shown: () => {
+      const view = PAPER_VIEWS.find(({ id }) => id === paperViewOf(editors.active));
+      const file = place && relPathOf(place);
+      return view && file ? { file, view: view.label } : undefined;
+    },
+    showTerminal: () => side.select('terminal', true),
+    changed: () => side.mark('agent', agent.unseen),
+    error: (message) => notifications.error(message),
+  });
+  const terminals = new Terminals(() => host);
+  const output = new OutputView();
+  side.add('review', review);
+  side.add('agent', agent);
+  for (const [name, tab] of pageTabs) side.add(name, tab);
+  side.add('terminal', terminals);
+  side.add('output', output);
+  terminals.onChanged = () => side.refreshToolbar('terminal');
+  output.onChanged = () => side.refreshToolbar('output');
+  // Shown only while the panel is hidden: always a way back (KF D54).
+  layout.centerActions.append(
+    h(
+      'div',
+      { class: 'show-auxbar' },
+      side.titleButton('review', 'Review', 'Show comments, suggestions and history'),
+      side.titleButton('agent', 'Agent', `Show the agent (${shortcut('cmdorctrl+l')})`),
+    ),
+  );
+
+  // The left side: the paper (its contents, figures, references and versions).
+  const panel = folder
+    ? new PaperPanel({
+        folder,
+        fsPathOf,
+        showPlace: (relPath, from, to, view) => showPlace(relPath, from, to, view),
+        openFile: (relPath) => openFile(relPath),
+        compareWith: (document, against) =>
+          void commands.run('palimtex.redlineAgainst', { $uri: uriOf(document) }, against),
+        saveVersion: () => void commands.run('palimtex.addCheckpoint'),
+        revealInOs: (relPath) => void commands.run('revealFileInOS', { $uri: uriOf(relPath) }),
+        goToFile: () => void commands.run('workbench.action.quickOpen'),
+        files: () => allFiles(),
+        newNote: (folder) => newNote(folder),
+        newFile: (folder) => newFile(folder),
+        addNotes: () => void addNotes(),
+        paperMenu: (x, y) => void paperMenu(x, y),
+        shortcut,
+      })
+    : undefined;
+  if (panel) layout.sidebar.append(panel.element);
+
+  if (!folder) {
+    layout.root.classList.add('no-folder');
+    layout.setVisible('sidebar', false);
+    layout.setVisible('auxbar', false);
+  }
+
+  layout.onDidLayout(() => {
+    frames.scheduleLayout();
+    terminals.fit();
+  });
+  layout.onDidChangeVisibility((part: PartName, visible) => {
+    context.set(`${part}Visible`, visible);
+    if (part === 'auxbar') side.visibilityChanged();
+  });
+
+  // ---------------------------------------------------------------------------------------------
+  // Focus and chrome
+
+  function setFocus(next: TabsStateDto['focus']): void {
+    focus = next;
+    context.set('sideBarFocus', next === 'explorer' || next === 'sidebar');
+    context.set('panelFocus', next === 'panel');
+    context.set('terminalFocus', next === 'panel' && terminals.focused());
+    context.set('editorFocus', next === 'editor');
+    context.set('inQuickOpen', next === 'quickInput');
+    editors.report();
+  }
+
+  document.addEventListener('focusin', (event) => {
+    const target = event.target as HTMLElement;
+    if (target.tagName === 'IFRAME') return; // the frame says itself (bootstrap focus message)
+    const part = target.closest<HTMLElement>('[data-part], .quick-input');
+    if (!part) return;
+    if (part.classList.contains('quick-input')) setFocus('quickInput');
+    else if (part.dataset.part === 'sidebar') setFocus('explorer');
+    else if (part.dataset.part === 'panel') setFocus('panel');
+    else if (part.dataset.part === 'auxbar') setFocus('sidebar');
+    else if (part.dataset.part === 'editor') setFocus('editor');
+  });
+
+  let lastEdited = false;
+  function updateChrome(): void {
+    const view = editors.active;
+    const tex = paperViewOf(view);
+    if (tex && tex !== 'pdf' && view?.uri) place = view.uri;
+    const unseen = editors
+      .all()
+      .filter((open) => open.unseen)
+      .flatMap((open) => paperViewOf(open) ?? []);
+    const shownFile = view?.uri && relPathOf(view.uri);
+    header.update(
+      view,
+      unseen,
+      folder !== undefined && (place !== undefined || Boolean(view)),
+      paper?.unused.find(({ file }) => file === shownFile),
+    );
+    openWith.show(shownFile && isMarkdown(shownFile) ? shownFile : undefined);
+    emptyState.classList.toggle('hidden', view !== undefined);
+    document.title = [
+      view && viewName(view.label),
+      paper?.documents[0]?.title ?? folder?.name ?? 'Papers',
+    ]
+      .filter(Boolean)
+      .join(' — ');
+    const dirty = editors.dirtyUris();
+    if (dirty.length > 0 !== lastEdited) {
+      lastEdited = dirty.length > 0;
+      void native.setDocumentEdited(lastEdited);
+    }
+    panel?.setUnsaved(dirty.flatMap((uri) => relPathOf(uri) ?? []));
+    // The PDF is of the .tex file last gone to; Settings or another page is of no place.
+    const shownUri = view?.uri ?? (paperViewOf(view) === 'pdf' ? place : undefined);
+    if (shownUri) panel?.setActive(relPathOf(shownUri), view?.text?.cursor());
+    else panel?.markPlace(false);
+    saveView();
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // The paper, one view at a time
+
+  /** The paper as the left side lists it. */
+  let paper: PaperDto | undefined;
+  /** The .tex file the person is in: what Document and Source show. */
+  let place: UriDto | undefined;
+
+  const uriOf = (relPath: string): UriDto =>
+    fileUri(joinPath(folder?.path ?? '', relPath, platform));
+  /** A file's path in the paper's folder, with `/`; undefined for a file outside it. */
+  function relPathOf(uri: UriDto): string | undefined {
+    const root = folder && `${fileUri(folder.path).path.replace(/\/+$/, '')}/`;
+    return root && uri.scheme === 'file' && uri.path.startsWith(root)
+      ? uri.path.slice(root.length)
+      : undefined;
+  }
+
+  let reading: Promise<void> | undefined;
+  let readAgain = false;
+  /** Read the paper; asked again while it is being read, it is read once more after. */
+  function readPaper(): Promise<void> {
+    if (!folder || !host) return Promise.resolve();
+    if (reading) {
+      readAgain = true;
+      return reading;
+    }
+    reading = (async () => {
+      do {
+        readAgain = false;
+        const read = await commands.runHost<PaperDto>(HostMethods.readPaper, { root: folder.path });
+        if (!read) break;
+        paper = read;
+        panel?.setPaper(read);
+        startPage?.show(read);
+        const title = read.documents[0]?.title;
+        if (title) void native.setPaperTitle(title);
+        updateChrome();
+      } while (readAgain);
+    })().finally(() => {
+      reading = undefined;
+    });
+    return reading;
+  }
+
+  /** Show a place of the paper in a view: the one given, else the one the person is in. */
+  function showPlace(
+    relPath: string,
+    from?: number,
+    to?: number,
+    view?: PaperView,
+    mode?: 'editing',
+  ): void {
+    const target = view ?? paperViewOf(editors.active) ?? lastView?.view ?? 'document';
+    const uri = uriOf(relPath);
+    place = uri;
+    // Only a file was asked for and it is open: its view keeps its place.
+    const open = from === undefined && target !== 'pdf' && editors.paperView(target, uri);
+    if (open) editors.activate(open, true);
+    else void commands.run('palimtex.showPlace', { $uri: uri }, target, from, to, mode);
+  }
+
+  /** The switch: what waits there (its dot), else the same file as Document or Source, or the PDF. */
+  function showPaperView(view: PaperView): void {
+    const waiting = waitingView(editors.all(), view);
+    if (waiting) {
+      editors.activate(waiting, true);
+      return;
+    }
+    const uri = place ?? (paper?.documents[0] && uriOf(firstPlace(paper.documents[0]).file));
+    const relPath = uri && relPathOf(uri);
+    if (relPath) showPlace(relPath, undefined, undefined, view);
+  }
+
+  /** Open a file of the folder: a .tex file in the view the person is in, else its own. */
+  function openFile(relPath: string): void {
+    const uri = uriOf(relPath);
+    if (isPicture(relPath)) {
+      editors.openPicture(uri, baseName(relPath));
+      return;
+    }
+    const source = paperViewOf(editors.active) === 'source' && /\.tex$/i.test(relPath);
+    host
+      ?.request(HostMethods.openEditor, { uri, ...(source ? { viewType: 'default' } : {}) })
+      .catch(async (error) => {
+        // Not text, or gone meanwhile: the person can still see where it is.
+        const choice = await notifications.show({
+          severity: 'info',
+          message: messageOf(error),
+          items: [platform === 'win32' ? 'Show in File Explorer' : 'Show in Finder'],
+          modal: false,
+        });
+        if (choice === 0) void commands.run('revealFileInOS', { $uri: uri });
+      });
+  }
+
+  /** ⌘W: anything opened over the paper closes; on the paper itself, the window does. */
+  async function closeActive(): Promise<void> {
+    const view = editors.active;
+    if (view && !paperViewOf(view)) {
+      await editors.close(view);
+      return;
+    }
+    if (agent.running || terminals.running() > 0) {
+      const choice = await native.messageBox({
+        severity: 'warning',
+        message: agent.running
+          ? 'Close this paper while the agent is working?'
+          : 'Close this paper and end its terminal?',
+        detail: agent.running
+          ? 'It stops. What it has suggested so far is kept.'
+          : 'An agent working in the terminal stops.',
+        buttons: ['Close', 'Cancel'],
+        cancelId: 1,
+      });
+      if (choice !== 0) return;
+    }
+    window.close();
+  }
+
+  /** The paper's name opens this: other papers, each in its own window. */
+  async function paperMenu(x: number, y: number): Promise<void> {
+    if (!folder) return;
+    const { recent } = await native.appInfo();
+    const others = recent.filter((other) => other.folder !== folder.path).slice(0, 8);
+    const chosen = await native.popupMenu(
+      [
+        ...others.map((other, index) => ({
+          id: String(index),
+          label: other.title ?? baseName(other.folder),
+        })),
+        ...(others.length > 0 ? [{ type: 'separator' as const }] : []),
+        { id: 'new', label: 'New Paper…' },
+        { id: 'open', label: 'Open Paper…' },
+        { id: 'home', label: 'Papers' },
+        { type: 'separator' },
+        {
+          id: 'reveal',
+          label: platform === 'win32' ? 'Show in File Explorer' : 'Show in Finder',
+        },
+      ],
+      x,
+      y,
+    );
+    const other = chosen === undefined ? undefined : others[Number(chosen)];
+    if (other) await native.openRecent(other.folder);
+    else if (chosen === 'new') await native.newPaper();
+    else if (chosen === 'open') await native.openFolder();
+    else if (chosen === 'home') await native.openHome();
+    else if (chosen === 'reveal')
+      await commands.run('revealFileInOS', { $uri: fileUri(folder.path) });
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Keyboard, menus, closing
+
+  window.addEventListener('keydown', (event) => {
+    if (event.defaultPrevented || event.isComposing) return;
+    if (!event.metaKey && !event.ctrlKey && !event.altKey && !/^F\d+$/.test(event.key)) return;
+    if (keybindings.dispatch(pressOf(event))) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  });
+
+  native.onMenuCommand((id) => void commands.run(id));
+
+  document.addEventListener('contextmenu', (event) => {
+    if (event.defaultPrevented) return;
+    const target = event.target as HTMLElement;
+    const editable = target.closest('input, textarea, [contenteditable="true"], .cm-content');
+    event.preventDefault();
+    if (!editable) return;
+    void native.popupMenu(
+      [
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { type: 'separator' },
+        { role: 'selectAll' },
+      ],
+      event.clientX,
+      event.clientY,
+    );
+  });
+
+  let closingAfterSave = false;
+  window.addEventListener('beforeunload', (event) => {
+    if (closingAfterSave || editors.dirtyUris().length === 0) return;
+    event.preventDefault();
+    event.returnValue = false;
+  });
+
+  async function webviewMenu(
+    frame: WebviewFrame,
+    where: { x: number; y: number; hasSelection: boolean; editable: boolean },
+  ): Promise<void> {
+    const lookup = (key: string): ContextValue =>
+      key === 'webviewId' ? frame.viewType : context.lookup(key);
+    const holds = (when: string | undefined) => whenHolds(when, lookup);
+    const items: MenuItemDto[] = [];
+    if (where.editable) items.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' });
+    else if (where.hasSelection) items.push({ role: 'copy' });
+    const toItems = (menu: string): MenuItemDto[] =>
+      menuGroups(contributions?.menus[menu] ?? [], holds).flatMap((group, index) => [
+        ...(index > 0 ? [{ type: 'separator' as const }] : []),
+        ...group.flatMap((item): MenuItemDto[] => {
+          if (item.submenu) {
+            const label =
+              contributions?.submenus.find((s) => s.id === item.submenu)?.label ?? item.submenu;
+            return [{ type: 'submenu', label, submenu: toItems(item.submenu) }];
+          }
+          const command = contributions?.commands.find((c) => c.command === item.command);
+          return command ? [{ id: command.command, label: menuTitle(command.title) }] : [];
+        }),
+      ]);
+    const contributed = toItems('webview/context');
+    if (items.length > 0 && contributed.length > 0) items.push({ type: 'separator' });
+    items.push(...contributed);
+    if (items.length === 0) return;
+    const chosen = await native.popupMenu(items, where.x, where.y);
+    if (chosen) await commands.run(chosen);
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Quick input: the host's, the Command Palette, Go to File
+
+  function hostController(id: string): QuickController {
+    const send = (event: Record<string, unknown>) =>
+      host?.notify(HostMethods.quickInputEvent, { id, ...event });
+    return {
+      accept: (value, selected) => send({ type: 'accept', value, selected }),
+      value: (value) => send({ type: 'value', value }),
+      active: (active) => send({ type: 'active', active }),
+      selection: (selected) => send({ type: 'selection', selected }),
+      button: (button) => send({ type: 'button', button }),
+      hide: () => send({ type: 'hide' }),
+    };
+  }
+
+  let localQuickId = 0;
+  function showLocalPick(
+    placeholder: string,
+    items: QuickItemDto[],
+    accept: (index: number) => void,
+    options: { matchOnDescription?: boolean } = {},
+  ): void {
+    const id = `local-${++localQuickId}`;
+    quick.show(
+      { id, kind: 'pick', placeholder, items, matchOnDescription: options.matchOnDescription },
+      {
+        accept: (_value, selected) => {
+          quick.hide(id);
+          const index = selected[0];
+          if (index !== undefined) accept(index);
+        },
+        hide: () => undefined,
+      },
+    );
+  }
+
+  function showCommandPalette(): void {
+    const lookup = context.lookup;
+    const hidden = new Set(
+      (contributions?.menus.commandPalette ?? [])
+        .filter((item) => item.command && !whenHolds(item.when, lookup))
+        .map((item) => item.command!),
+    );
+    const entries: { id: string; label: string }[] = [];
+    for (const command of contributions?.commands ?? []) {
+      if (hidden.has(command.command) || !commands.hostCommands.has(command.command)) continue;
+      entries.push({ id: command.command, label: stripIcons(commandLabel(command)) });
+    }
+    for (const [id, label] of APP_COMMANDS) {
+      if (folder || !id.startsWith('workbench.action.terminal')) entries.push({ id, label });
+    }
+    entries.sort((a, b) => a.label.localeCompare(b.label));
+    const recent = readRecent().filter((id) => entries.some((entry) => entry.id === id));
+    const ordered = [
+      ...recent.map((id) => entries.find((entry) => entry.id === id)!),
+      ...entries.filter((entry) => !recent.includes(entry.id)),
+    ];
+    const items: QuickItemDto[] = ordered.map((entry) => {
+      const chord = keybindings.chordFor(entry.id);
+      return { label: entry.label, description: chord ? chordLabel(chord, platform) : undefined };
+    });
+    showLocalPick('Type the name of a command to run.', items, (index) => {
+      const entry = ordered[index];
+      if (!entry) return;
+      writeRecent(entry.id);
+      void commands.run(entry.id);
+    });
+  }
+
+  let fileList: Promise<ProjectFilesDto | undefined> | undefined;
+  /** The folder's files, read once until files change. */
+  async function allFiles(): Promise<ProjectFilesDto> {
+    const none = { files: [], left: {} };
+    if (!folder || !host) return none;
+    fileList ??= commands.runHost<ProjectFilesDto>(HostMethods.findFiles, { root: folder.path });
+    return (await fileList) ?? none;
+  }
+
+  async function showQuickOpen(): Promise<void> {
+    if (!folder) return;
+    const { files } = await allFiles();
+    const items = files.map((relative) => {
+      const index = Math.max(relative.lastIndexOf('/'), relative.lastIndexOf('\\'));
+      return {
+        label: index >= 0 ? relative.slice(index + 1) : relative,
+        description: index >= 0 ? relative.slice(0, index) : undefined,
+      };
+    });
+    showLocalPick(
+      'Search files by name',
+      items,
+      (index) => {
+        const relative = files[index];
+        if (relative) openFile(relative.split('\\').join('/'));
+      },
+      { matchOnDescription: true },
+    );
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Files and notes added by hand (KF D76, D83)
+
+  function newNote(into = paper?.notesFolder ?? ''): void {
+    makeNamed(into, {
+      title: 'New note',
+      placeholder: 'What is it about?',
+      prompt: 'A Markdown file of this paper.',
+      method: HostMethods.createNote,
+      fileOf: noteFileName,
+    });
+  }
+
+  function newFile(into = ''): void {
+    makeNamed(into, {
+      title: 'New file',
+      placeholder: 'Its name and ending, such as plot.py or sections/limits.tex',
+      prompt: 'An empty file of any kind. A slash puts it in a folder.',
+      method: HostMethods.createFile,
+      fileOf: newFilePath,
+      about: newFileHint,
+    });
+  }
+
+  /** Ask for a name, saying what it makes while it is typed; make it and open it to write in. */
+  function makeNamed(
+    into: string,
+    what: {
+      title: string;
+      placeholder: string;
+      prompt: string;
+      method: string;
+      fileOf(typed: string): string;
+      about?(file: string): string;
+    },
+  ): void {
+    if (!folder || !host) return;
+    const rpc = host;
+    const id = `local-${++localQuickId}`;
+    const state = (typed: string, problem?: string): QuickInputState => {
+      const file = what.fileOf(typed);
+      const makes = `Makes ${into ? `${into}/` : ''}${file}`;
+      return {
+        id,
+        kind: 'input',
+        title: what.title,
+        placeholder: what.placeholder,
+        prompt: file ? [makes, what.about?.(file)].filter(Boolean).join('. ') : what.prompt,
+        validationMessage: problem,
+      };
+    };
+    const controller: QuickController = {
+      value: (typed) => quick.show(state(typed), controller),
+      accept: (typed) => {
+        if (!what.fileOf(typed)) return;
+        rpc.request<string>(what.method, { root: folder.path, name: typed, folder: into }).then(
+          (relPath) => {
+            quick.hide(id);
+            return openMade(relPath);
+          },
+          (error) => quick.show(state(typed, messageOf(error)), controller),
+        );
+      },
+      hide: () => undefined,
+    };
+    quick.show(state(''), controller);
+  }
+
+  /** Open a file just made as text, with the cursor at its end, and list it at once. */
+  async function openMade(relPath: string): Promise<void> {
+    fileList = undefined;
+    void readPaper();
+    await commands.runHost(HostMethods.openEditor, { uri: uriOf(relPath), viewType: 'default' });
+    const end = { line: Number.MAX_SAFE_INTEGER, character: 0 };
+    const text = editors.active?.text;
+    if (text && relPathOf(text.uri) === relPath) text.select({ anchor: end, active: end });
+  }
+
+  async function addNotes(): Promise<void> {
+    if (!folder) return;
+    const files = await native.chooseNotes();
+    if (files.length === 0) return;
+    const added = await commands.runHost<string[]>(HostMethods.addNotes, {
+      root: folder.path,
+      files,
+      folder: paper?.notesFolder ?? '',
+    });
+    if (added?.[0]) openFile(added[0]);
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Find
+
+  function find(): void {
+    const view = editors.active;
+    if (!view) return;
+    if (view.text) {
+      view.text.find();
+      return;
+    }
+    const { id } = view;
+    findBar.open({
+      find: (text, backwards) => frames.find(id, text, backwards),
+      stop: () => frames.stopFind(id),
+      focus: () => frames.focus(id),
+    });
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // The workbench's commands
+
+  const toggle = (part: PartName) => () => layout.toggle(part);
+  const local: Record<string, (...args: unknown[]) => unknown> = {
+    'workbench.action.files.save': () => editors.save(),
+    'workbench.action.files.saveAll': () => editors.saveAll(),
+    'palimtex.app.newPaper': () => (papers ? papers.newPaper() : native.newPaper()),
+    'workbench.action.files.openFolder': () => native.openFolder(),
+    'palimtex.app.openHome': () => native.openHome(),
+    'workbench.action.closeActiveEditor': () => closeActive(),
+    ...Object.fromEntries(PAPER_VIEWS.map((view) => [view.command, () => showPaperView(view.id)])),
+    'workbench.action.showCommands': () => showCommandPalette(),
+    'workbench.action.quickOpen': () => showQuickOpen(),
+    'workbench.action.toggleSidebarVisibility': toggle('sidebar'),
+    'workbench.action.toggleAuxiliaryBar': toggle('auxbar'),
+    'palimtex.app.newFile': () => newFile(),
+    'palimtex.app.newNote': () => newNote(),
+    'palimtex.app.addNotes': () => addNotes(),
+    'palimtex.app.plainNotes': () => editors.showNotesPlain(!editors.notesArePlain),
+    'workbench.action.nextEditor': () => editors.cycle(1),
+    'workbench.action.previousEditor': () => editors.cycle(-1),
+    'workbench.action.terminal.new': () => {
+      host?.notify(HostMethods.terminalNew, {});
+    },
+    'workbench.action.terminal.toggleTerminal': () => side.toggleTab('terminal'),
+    'palimtex.app.toggleAgent': () => side.toggleTab('agent'),
+    'palimtex.app.showAgent': (preserveFocus) => side.select('agent', !preserveFocus),
+    'palimtex.app.newAgentSession': () => {
+      side.select('agent', true);
+      agent.newSession();
+    },
+    'palimtex.app.agentMemory': () => {
+      side.select('agent', true);
+      agent.open('memory');
+    },
+    'palimtex.app.agentAccounts': () => {
+      side.select('agent', true);
+      agent.open('accounts');
+    },
+    'workbench.action.output.toggleOutput': () => side.toggleTab('output'),
+    'workbench.action.reloadWindow': () => location.reload(),
+    'workbench.view.explorer': () => {
+      layout.setVisible('sidebar', true);
+      panel?.focus();
+    },
+    'workbench.view.extension.palimtex': () => showView(review.id ?? '', false),
+    'palimtex.app.showView': (viewId, preserveFocus) =>
+      showView(String(viewId), Boolean(preserveFocus)),
+    'palimtex.app.saveAllAndClose': async () => {
+      await editors.saveAll();
+      if (editors.dirtyUris().length === 0) {
+        closingAfterSave = true;
+        window.close();
+      } else await native.closeNotSaved();
+    },
+    'actions.find': () => find(),
+    'editor.action.webvieweditor.showFind': () => find(),
+  };
+  for (const [id, handler] of Object.entries(local)) commands.register(id, handler);
+  // Scenario runs drive the window through its commands (the page's own world only).
+  (window as unknown as { __palimtexWorkbench: unknown }).__palimtexWorkbench = {
+    run: (id: string, ...args: unknown[]) => commands.run(id, ...args),
+    context: (key: string) => context.get(key),
+  };
+
+  async function showView(viewId: string, preserveFocus: boolean): Promise<void> {
+    if (viewId !== review.id) return;
+    side.select('review', !preserveFocus);
+    await review.resolved();
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // The view a paper was last in
+
+  const viewKey = folder ? `palimtex.editors:${folder.path}` : undefined;
+  let lastView: LastView | undefined;
+  let restoring = true;
+  function saveView(): void {
+    const view = paperViewOf(editors.active);
+    if (!viewKey || restoring || !view || !place) return;
+    if (lastView?.view === view && uriKey(lastView.uri) === uriKey(place)) return;
+    lastView = { view, uri: place };
+    try {
+      localStorage.setItem(viewKey, JSON.stringify(lastView));
+    } catch {
+      // not kept
+    }
+  }
+
+  /** Open on what the paper was last in, else on its first text once it is set up (KF D54). */
+  async function openFirstView(read: Promise<void>): Promise<void> {
+    try {
+      lastView = savedView(JSON.parse(localStorage.getItem(viewKey!) ?? 'null'));
+    } catch {
+      lastView = undefined;
+    }
+    // A paper just made is not the one that was in a folder of this name before.
+    const last = lastView && !isNew && relPathOf(lastView.uri);
+    if (last) {
+      showPlace(last, undefined, undefined, lastView!.view);
+      return;
+    }
+    await read;
+    const document = paper?.documents[0];
+    // A paper just made has nothing to track changes against yet: it opens in Editing (KF D59).
+    const mode = isNew ? 'editing' : undefined;
+    if (document && paper?.setUp && !editors.active)
+      showPlace(firstPlace(document).file, undefined, undefined, 'document', mode);
+  }
+
+  if (!folder) {
+    restoring = false;
+    editors.report();
+    if (isNew) papers?.newPaper();
+    return;
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // The host
+
+  host = await connectHost();
+  commands.host = host;
+  frames.host = host;
+  registerHostHandlers(host);
+  native.onHostExited(({ code }) => {
+    void notifications
+      .show({
+        severity: 'error',
+        message: `PalimTeX’s extension host stopped (exit code ${code}). Reload the window to start it again.`,
+        items: ['Reload Window'],
+        modal: false,
+      })
+      .then((choice) => {
+        if (choice === 0) location.reload();
+      });
+  });
+
+  function registerHostHandlers(rpc: RpcEndpoint): void {
+    rpc.handle(WorkbenchMethods.showMessage, (p: MessageParams) => notifications.show(p));
+    rpc.handle(WorkbenchMethods.openText, (p: OpenTextParams) => editors.openText(p));
+    rpc.handle(WorkbenchMethods.executeCommand, async (p: { id: string; args?: unknown[] }) => {
+      if (!commands.hasLocal(p.id)) throw new Error(`command '${p.id}' not found`);
+      return commands.run(p.id, ...(p.args ?? []));
+    });
+    rpc.on(WorkbenchMethods.webviewCreate, (p: WebviewCreateParams) => {
+      if (p.placement.kind === 'view') {
+        frames.create(p);
+        review.attach(p.id);
+      } else {
+        const claimed = pageTabs.find(([, tab]) => tab.claim(p));
+        if (claimed) side.select(claimed[0], !p.placement.preserveFocus);
+        else editors.openWebview(p);
+      }
+    });
+    rpc.on(WorkbenchMethods.webviewHtml, (p: WebviewHtmlParams) => void frames.setHtml(p));
+    rpc.on(WorkbenchMethods.webviewOptions, (p: { id: string; options: WebviewOptionsDto }) =>
+      frames.setOptions(p.id, p.options),
+    );
+    rpc.on(WorkbenchMethods.webviewTitle, (p: { id: string; title: string }) =>
+      editors.setTitle(p.id, p.title),
+    );
+    rpc.on(WorkbenchMethods.webviewPost, (p: { id: string; message: unknown }) =>
+      frames.post(p.id, p.message),
+    );
+    rpc.on(
+      WorkbenchMethods.webviewReveal,
+      (p: { id: string; group?: GroupTarget; preserveFocus: boolean }) => {
+        const shownIn = pageTabOf(p.id);
+        if (review.owns(p.id)) void showView(review.id ?? '', p.preserveFocus);
+        else if (shownIn) side.select(shownIn[0], !p.preserveFocus);
+        else editors.reveal(p.id, p.group, p.preserveFocus);
+      },
+    );
+    rpc.on(WorkbenchMethods.webviewDispose, (p: { id: string }) => {
+      const inSidePanel = pageTabOf(p.id) !== undefined;
+      for (const [, tab] of pageTabs) tab.disposed(p.id);
+      if (!inSidePanel) editors.disposeWebview(p.id);
+    });
+    rpc.on(WorkbenchMethods.editorSelect, (p: { editorId: string; selections: SelectionDto[] }) => {
+      const selection = p.selections[0];
+      if (selection) editors.view(p.editorId)?.text?.select(selection);
+    });
+    rpc.on(WorkbenchMethods.editorReveal, (p: { editorId: string; range: RangeDto }) =>
+      editors.view(p.editorId)?.text?.reveal(p.range),
+    );
+    rpc.on(WorkbenchMethods.docUpdates, (p: DocUpdatesParams) => {
+      const key = uriKey(p.uri);
+      for (const { text } of editors.all()) {
+        if (text && uriKey(text.uri) === key) text.receive(p);
+      }
+    });
+    rpc.on(WorkbenchMethods.docDirty, (p: { uri: UriDto; dirty: boolean }) =>
+      editors.markDirty(p.uri, p.dirty),
+    );
+    rpc.on(WorkbenchMethods.quickInputShow, (state: QuickInputState) =>
+      quick.show(state, hostController(state.id)),
+    );
+    rpc.on(WorkbenchMethods.quickInputHide, (p: { id: string }) => quick.hide(p.id));
+    rpc.on(WorkbenchMethods.progressStart, (p: ProgressStartParams) =>
+      notifications.progressStart(p, () => rpc.notify(HostMethods.progressCancel, { id: p.id })),
+    );
+    rpc.on(WorkbenchMethods.progressReport, (p: ProgressReportParams) =>
+      notifications.progressReport(p),
+    );
+    rpc.on(WorkbenchMethods.progressEnd, (p: { id: string }) => notifications.progressEnd(p.id));
+    rpc.on(WorkbenchMethods.outputAppend, (p: { name: string; text: string }) =>
+      output.append(p.name, p.text),
+    );
+    rpc.on(WorkbenchMethods.outputReplace, (p: { name: string; text: string }) =>
+      output.replace(p.name, p.text),
+    );
+    rpc.on(WorkbenchMethods.outputShow, (p: { name: string; preserveFocus: boolean }) => {
+      output.show(p.name);
+      side.select('output', !p.preserveFocus);
+    });
+    rpc.on(WorkbenchMethods.terminalCreate, (p: TerminalCreateParams) => terminals.create(p));
+    rpc.on(WorkbenchMethods.terminalData, (p: { id: string; data: string }) =>
+      terminals.data(p.id, p.data),
+    );
+    // A terminal shown (Send to Agent's agent) opens the right panel's Terminal tab (KF D55).
+    rpc.on(WorkbenchMethods.terminalShow, (p: { id: string; preserveFocus: boolean }) => {
+      terminals.showTerminal(p.id, false);
+      side.select('terminal', !p.preserveFocus);
+    });
+    rpc.on(WorkbenchMethods.terminalExit, (p: { id: string; code?: number }) =>
+      terminals.exited(p.id, p.code),
+    );
+    rpc.on(WorkbenchMethods.terminalDispose, (p: { id: string }) => terminals.dispose(p.id));
+    rpc.on(WorkbenchMethods.contextSet, (p: { key: string; value: ContextValue }) =>
+      context.set(p.key, p.value),
+    );
+    rpc.on(WorkbenchMethods.agentState, (state: AgentStateDto) => agent.setState(state));
+    rpc.on(WorkbenchMethods.agentItem, (p: { conversation: string; item: AgentItem }) =>
+      agent.setItem(p.conversation, p.item),
+    );
+    rpc.on(WorkbenchMethods.agentMemory, () => agent.memoryChanged());
+    rpc.on(WorkbenchMethods.filesChanged, (p: { dirs: string[] }) => {
+      fileList = undefined;
+      panel?.forgetPictures(p.dirs);
+      if (pictures.forget(p.dirs)) editors.refreshPictures();
+      void readPaper();
+    });
+    rpc.on(WorkbenchMethods.hostLog, (p: { level: string; message: string }) => {
+      if (p.level === 'error') notifications.error(p.message);
+      else console.log(p.message);
+    });
+  }
+
+  const ready = await host.request<HostReadyParams>(HostMethods.ready);
+  contributions = ready.contributions;
+  commands.hostCommands = new Set(ready.commands);
+  keybindings.addContributions(ready.contributions);
+  review.configure(ready.contributions);
+  side.refreshToolbar('review');
+  for (const name of ['sidebar', 'auxbar'] as const)
+    context.set(`${name}Visible`, layout.isVisible(name));
+  side.visibilityChanged();
+  const read = readPaper();
+  restoring = false;
+  editors.report();
+  await openFirstView(read);
+}
+
+/** A file of the folder from its relative path (always written with `/`). */
+function joinPath(folder: string, relPath: string, platform: NodeJS.Platform): string {
+  const sep = platform === 'win32' ? '\\' : '/';
+  return `${folder.replace(/[\\/]+$/, '')}${sep}${relPath.split('/').join(sep)}`;
+}
+
+function menuTitle(title: string): string {
+  return stripIcons(title.replace(/^PalimTeX:\s*/, ''));
+}
+
+function readRecent(): string[] {
+  try {
+    const value = JSON.parse(localStorage.getItem(RECENT_COMMANDS_KEY) ?? '[]') as unknown;
+    return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeRecent(id: string): void {
+  try {
+    const recent = [id, ...readRecent().filter((other) => other !== id)].slice(0, 5);
+    localStorage.setItem(RECENT_COMMANDS_KEY, JSON.stringify(recent));
+  } catch {
+    // not kept
+  }
+}
+
+start().catch((error: unknown) => {
+  console.error(error);
+  document.body.textContent = `PalimTeX could not start: ${error instanceof Error ? error.message : String(error)}`;
+});

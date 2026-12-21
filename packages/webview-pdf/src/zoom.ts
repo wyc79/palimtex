@@ -29,6 +29,15 @@ export function fitZoom(
   return clampZoom(Math.min(byWidth, (viewport.height - FIT_PADDING) / pagePt.height));
 }
 
+/** The largest zoom a PDF opens at when its host asks for the view's width (a wide window). */
+const MAX_OPEN_ZOOM = 1.5;
+
+/** The zoom at which a page fills the view's width, as a PDF opens in a host that asks for it. */
+export function openZoom(viewportWidth: number, pageWidthPt: number): number {
+  const size = { width: viewportWidth, height: 0 };
+  return Math.min(MAX_OPEN_ZOOM, fitZoom('width', size, { width: pageWidthPt, height: 1 }));
+}
+
 /**
  * New scroll position after zooming so the content under the anchor (the cursor, or
  * the viewport centre) stays where it is.

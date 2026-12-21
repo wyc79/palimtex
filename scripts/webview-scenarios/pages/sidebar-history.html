@@ -1,0 +1,270 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="app-theme.css" />
+    <link rel="stylesheet" href="webview-sidebar.css" />
+    <style>
+      #app {
+        width: 380px;
+      }
+
+      /* The right panel of a small window. */
+      #app .ptx-sb {
+        height: 700px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app" data-mode="history"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="webview-sidebar.js"></script>
+    <script type="module">
+      // History, the desktop app's tab (known failure D118, owner 2026-12-20: "a history tab that
+      // can bring back like changes that I want to redo … can click revert that"): what was
+      // accepted or rejected, newest first under its day, with Revert or Bring back. Invented
+      // content in the two-doc-paper's shape.
+      const FINDINGS = 'src/sections/findings.tex';
+      const now = new Date();
+      const today = new Date(now.getTime() - 60 * 1000).toISOString();
+      const yesterday = new Date(now.getTime() - 26 * 60 * 60 * 1000).toISOString();
+      const longAgo = `${now.getFullYear() - 1}-03-02T10:00:00Z`;
+      const person = { name: 'reviewer', agent: false };
+      const agent = { name: 'helper', agent: true };
+      const item = (revisionId, over = {}) => ({
+        revisionId,
+        outcome: 'accepted',
+        at: today,
+        suggestedBy: person,
+        decidedBy: person,
+        changes: [{ relPath: FINDINGS, removed: 'shortened', inserted: 'cut' }],
+        files: [],
+        place: { relPath: FINDINGS, from: 40, to: 43 },
+        simple: true,
+        ...over,
+      });
+      const history = [
+        item('REV-009'),
+        item('REV-008', {
+          outcome: 'rejected',
+          suggestedBy: agent,
+          changes: [{ relPath: FINDINGS, removed: 'second layout', inserted: 'new layout' }],
+          place: { relPath: FINDINGS, from: 60, to: 73 },
+        }),
+        item('REV-007', {
+          at: yesterday,
+          suggestedBy: { name: 'Robin Vale', agent: false },
+          decidedBy: { name: 'Sam Ortiz', agent: false },
+          changes: [{ relPath: FINDINGS, removed: 'by shift', inserted: 'for each shift' }],
+          simple: false,
+        }),
+        item('REV-006', {
+          at: yesterday,
+          suggestedBy: agent,
+          changes: [],
+          files: ['figures/layout.png'],
+          place: undefined,
+          simple: false,
+        }),
+        item('REV-005', {
+          at: longAgo,
+          restored: { kind: 'revert', state: 'waiting' },
+          simple: false,
+        }),
+        item('REV-004', {
+          at: longAgo,
+          restored: { kind: 'revert', state: 'asked' },
+          simple: false,
+        }),
+        item('REV-003', {
+          at: longAgo,
+          restored: { kind: 'revert', state: 'done' },
+          simple: false,
+        }),
+        item('REV-002', {
+          at: longAgo,
+          outcome: 'rejected',
+          suggestedBy: agent,
+          restored: { kind: 'bring_back', state: 'done' },
+          simple: false,
+        }),
+        item('REV-001', {
+          at: longAgo,
+          restores: { kind: 'revert' },
+        }),
+      ];
+      const base = {
+        projectRoot: '/invented/two-doc-paper',
+        initialized: true,
+        activeRound: null,
+        rounds: [],
+        openComments: [],
+        highlights: [],
+        pendingBatches: [],
+        historicalComments: [],
+        historicalRevisions: [],
+        searchQuery: '',
+        searchHits: [],
+        todoCounts: { open: 0, done: 0 },
+        todoTypes: [],
+        documents: [{ path: 'src/article.tex', label: 'Main', files: [FINDINGS] }],
+        unsent: [],
+        me: 'reviewer',
+      };
+      const show = async (over = {}) => {
+        window.postMessage(
+          { type: 'sidebar.snapshot', snapshot: { ...base, history, ...over } },
+          '*',
+        );
+        await wait(60);
+      };
+      await show();
+      const body = document.querySelector('.ptx-sb-body');
+      const row = (id) => body.querySelector(`.ptx-history-row[data-revision-id="${id}"]`);
+      const title = (id) => row(id).querySelector('.ptx-history-title').textContent;
+      const restoreOf = (id) => row(id).querySelector('.ptx-history-restore');
+      const stateOf = (id) => row(id).querySelector('.ptx-history-state')?.textContent;
+      const days = () => [...body.querySelectorAll('.ptx-history-day')].map((d) => d.textContent);
+
+      scenario(
+        'KF-D118 v20: what was accepted or rejected, newest first under its day, whose and decided by whom',
+        async () => {
+          await show();
+          const ids = [...body.querySelectorAll('.ptx-history-row')].map(
+            (r) => r.dataset.revisionId,
+          );
+          check(ids.join() === history.map((h) => h.revisionId).join(), ids.join());
+          const [first, second, third] = days();
+          check(first === 'Today' && second === 'Yesterday', days().join(' | '));
+          check(days().length === 3 && third.includes('March'), days().join(' | '));
+          check(title('REV-009') === 'Your change, accepted', title('REV-009'));
+          check(title('REV-008') === 'The agent’s suggestion, rejected', title('REV-008'));
+          check(
+            title('REV-007') === 'Robin Vale’s suggestion, accepted by Sam Ortiz',
+            title('REV-007'),
+          );
+          check(title('REV-001') === 'Your revert, accepted', title('REV-001'));
+          const words = row('REV-008').querySelector('.ptx-sb-change');
+          check(
+            words.querySelector('del')?.textContent === 'second' &&
+              words.querySelector('ins')?.textContent === 'new',
+            words.innerHTML,
+          );
+          check(
+            row('REV-006').querySelector('.ptx-history-files')?.textContent ===
+              'File: figures/layout.png',
+            row('REV-006').innerText,
+          );
+          check(
+            getComputedStyle(document.querySelector('.ptx-sb-tabs')).display === 'none',
+            'the sidebar’s tabs on the page',
+          );
+          check(document.body.scrollWidth <= document.body.clientWidth, 'scrolls sideways');
+        },
+      );
+
+      scenario(
+        'KF-D118 v21: Revert and Bring back ask the host once; a change that needs the agent asks it, saying why',
+        async () => {
+          await show();
+          check(restoreOf('REV-009').textContent === 'Revert', restoreOf('REV-009')?.textContent);
+          // Quiet, like a card's other actions: a row is not a form to fill in.
+          check(
+            getComputedStyle(restoreOf('REV-009')).backgroundColor === 'rgba(0, 0, 0, 0)',
+            getComputedStyle(restoreOf('REV-009')).backgroundColor,
+          );
+          check(
+            restoreOf('REV-008').textContent === 'Bring back',
+            restoreOf('REV-008')?.textContent,
+          );
+          check(
+            restoreOf('REV-007').textContent === 'Ask to revert' &&
+              restoreOf('REV-007').title ===
+                'Its words have changed since: ask the agent to revert it',
+            `${restoreOf('REV-007')?.textContent} / ${restoreOf('REV-007')?.title}`,
+          );
+          check(
+            restoreOf('REV-006').title ===
+              'It changed a picture or another file: ask the agent to revert it',
+            restoreOf('REV-006')?.title,
+          );
+          clearPosted();
+          restoreOf('REV-009').click();
+          restoreOf('REV-009').click();
+          await wait(20);
+          const asked = posted('history.restore');
+          check(
+            asked.length === 1 && asked[0].revisionId === 'REV-009' && asked[0].requestId,
+            JSON.stringify(asked),
+          );
+          check(posted('reveal.doc').length === 0, 'the button showed the change too');
+          await show();
+          check(restoreOf('REV-009').disabled, 'usable again before the host answered');
+          window.postMessage({ type: 'sidebar.done', requestId: asked[0].requestId }, '*');
+          await wait(40);
+          check(!restoreOf('REV-009').disabled, 'still waiting after the host answered');
+        },
+      );
+
+      scenario(
+        'KF-D118 v22: once asked, the row says how far it has got, with no button',
+        async () => {
+          await show();
+          check(stateOf('REV-005') === 'Its revert waits in Review', stateOf('REV-005'));
+          check(stateOf('REV-004') === 'Asked the agent to revert it', stateOf('REV-004'));
+          check(stateOf('REV-003') === 'Reverted', stateOf('REV-003'));
+          check(stateOf('REV-002') === 'Brought back', stateOf('REV-002'));
+          check(
+            ['REV-005', 'REV-004', 'REV-003', 'REV-002'].every((id) => !restoreOf(id)),
+            'a button beside what was asked',
+          );
+        },
+      );
+
+      scenario(
+        'KF-D118 v23: a click on a row shows the change in Document View; one with nowhere to show is not offered',
+        async () => {
+          await show();
+          clearPosted();
+          row('REV-008').click();
+          await wait(20);
+          const shown = posted('reveal.doc');
+          check(
+            shown.length === 1 &&
+              shown[0].relPath === FINDINGS &&
+              shown[0].from === 60 &&
+              shown[0].to === 73,
+            JSON.stringify(shown),
+          );
+          check(row('REV-008').title === 'Show it in Document View', row('REV-008').title);
+          clearPosted();
+          row('REV-006').click();
+          await wait(20);
+          check(posted('reveal.doc').length === 0, 'a picture change asked to be shown');
+          check(getComputedStyle(row('REV-006')).cursor !== 'pointer', 'looks clickable');
+        },
+      );
+
+      scenario(
+        'KF-D118 v24: with nothing decided the page says so; a refusal from the host is shown',
+        async () => {
+          await show({ history: [] });
+          check(
+            body.textContent.trim() === 'Nothing accepted or rejected yet.',
+            body.textContent.trim(),
+          );
+          window.postMessage(
+            { type: 'sidebar.error', message: 'REV-009 is being reverted already: REV-010.' },
+            '*',
+          );
+          await wait(20);
+          const strip = document.querySelector('.ptx-sb-alert');
+          check(strip && getComputedStyle(strip).display !== 'none', 'the error not shown');
+          await show();
+        },
+      );
+
+      finish();
+    </script>
+  </body>
+</html>

@@ -88,6 +88,7 @@ export {
   findQuotePassages,
   normalizePdfSelectionText,
   orderColumnAwareItems,
+  picturesNamedIn,
   rejoinHyphenatedWords,
   stripLatexWithOffsetMap,
   type ColumnBand,
@@ -120,6 +121,14 @@ export {
   type SynctexEditMatch,
   type SynctexViewBox,
 } from './synctex.js';
+export {
+  commentedPdfFile,
+  picturesOnPdfPage,
+  picturesUnderComment,
+  placeOnSamePicture,
+  type PdfPlace,
+  type PictureUnderComment,
+} from './pictures.js';
 export {
   applyProjectLayout,
   planProjectLayout,

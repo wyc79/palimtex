@@ -20,6 +20,8 @@ export interface CommentReply {
   replyId: string;
   actor: EventActor;
   body: string;
+  /** What the agent that wrote it will do when the person approves, in one sentence (KF D71). */
+  ifApproved?: string;
   at: string;
 }
 
@@ -52,6 +54,13 @@ export interface Comment {
   replies: CommentReply[];
   linkedRevisionIds: string[];
   supersededByCommentId?: string;
+  /**
+   * What it takes further (KF D86): the suggestions accepted as it was written, and the comments
+   * they answered.
+   */
+  follows?: { commentIds: string[]; revisionIds: string[] };
+  /** The change it asks the agent to revert, or the rejected suggestion to bring back (KF D118). */
+  restores?: Restores;
   conflictsWithCommentIds: string[];
   externalPdfProvenance?: ExternalPdfAnnotationProvenance;
   createdAt: string;
@@ -67,6 +76,7 @@ export interface AgentRequestItem {
 /** A Send to Agent request (`agent.requested`), and the agent's answer once it has one. */
 export interface AgentRequestRecord {
   requestId: string;
+  /** Without what the person took back (`agent.request_taken_back`); none once that was all of it. */
   items: AgentRequestItem[];
   /** The person's message to the agent. */
   note?: string;
@@ -77,6 +87,24 @@ export interface AgentRequestRecord {
   answeredAt?: string;
   answeredBy?: EventActor;
   answerNote?: string;
+  /** The person's own suggestions sent to be checked (KF D116), without those taken back. */
+  checks?: string[];
+  /** What the agent said of each of them it has checked. */
+  checked?: CheckAnswer[];
+}
+
+/**
+ * What the agent said of a suggestion the person sent it to check (`agent.check_answered`, KF
+ * D116): right as it is, or corrected by its own suggestion put in its place.
+ */
+export interface CheckAnswer {
+  revisionId: string;
+  outcome: 'right' | 'corrected';
+  /** The suggestions now in its place, when corrected. */
+  correctedBy?: string[];
+  note?: string;
+  at: string;
+  by: EventActor;
 }
 
 export type AssetOpKind = 'import_new' | 'reference_existing' | 'replace_asset';
@@ -133,6 +161,17 @@ export interface Revision {
   conflictReason?: string;
   /** Why the revision is `already_applied` (e.g. the passage it inserts is already there). */
   appliedReason?: string;
+  /** The accepted change it reverts, or the rejected suggestion it brings back (KF D118). */
+  restores?: Restores;
+}
+
+/**
+ * What a change or a request puts back (KF D118, the History tab): an accepted change's old words
+ * (`revert`), or a suggestion that was rejected (`bring_back`).
+ */
+export interface Restores {
+  revisionId: string;
+  kind: 'revert' | 'bring_back';
 }
 
 export type BatchOrigin =

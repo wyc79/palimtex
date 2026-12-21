@@ -135,6 +135,7 @@ vi.mock('vscode', () => ({
 }));
 
 import {
+  addFileToDocument,
   chooseRootDocuments,
   connectBibliography,
   pickProjectRoots,
@@ -340,5 +341,30 @@ describe('per-document commands (#8, #7)', () => {
     expect(revision!.sourceOps[0]!.replacement).toBe('\\bibliography{refs,other}');
     expect(listProjectRoots(root)[0]!.bib).toEqual(['tex/other.bib']);
     expect(ui.infos[0]).toMatch(/connected 1 \.bib file/);
+  });
+
+  it('KF-D83 v9: a new .tex file is suggested in the document chosen, once, and said where', async () => {
+    const root = setUp();
+    const file = path.join(root, 'tex', 'limits.tex');
+    fs.writeFileSync(file, '');
+    const me = { kind: 'human', name: 'me' } as const;
+    // No answer is no suggestion.
+    ui.answers.push(undefined);
+    expect(await addFileToDocument(root, me, file)).toBeUndefined();
+    ui.answers.push('tex/supp.tex');
+    const id = await addFileToDocument(root, me, file);
+    expect(ui.picks.map((p) => p.title)).toEqual(
+      Array(2).fill('PalimTeX: Add limits.tex to which document?'),
+    );
+    const revision = readCurrentState(root).revisions.get(id!)!;
+    expect(revision.sourceOps[0]).toMatchObject({ relPath: 'tex/supp.tex' });
+    expect(revision.sourceOps[0]!.replacement).toContain('\\input{limits}');
+    expect(ui.infos).toEqual([
+      `PalimTeX: ${id} adds limits.tex to tex/supp.tex. Accept it to have the file in the paper.`,
+    ]);
+    // Asked again, the one that waits: nothing to choose, nothing more to say.
+    expect(await addFileToDocument(root, me, file)).toBe(id);
+    expect(readCurrentState(root).revisions.size).toBe(1);
+    expect([ui.picks.length, ui.infos.length]).toEqual([2, 1]);
   });
 });

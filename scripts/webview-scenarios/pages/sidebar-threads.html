@@ -312,6 +312,11 @@
         },
       );
 
+      scenario('KF-D117 v3: VS Code’s list is as it was: no headings, no All or None', async () => {
+        check(!sendBox().querySelector('.ptx-sb-send-group-head'), 'a heading');
+        check(!button(sendBox(), 'All') && !button(sendBox(), 'None'), 'All or None');
+      });
+
       scenario(
         'D31 v7: an unticked item is left out, the note and the document chosen go with Send, and the list closes when the host is done',
         async () => {

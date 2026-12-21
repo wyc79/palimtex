@@ -1,0 +1,2446 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="app-theme.css" />
+    <link rel="stylesheet" href="webview-sidebar.css" />
+    <style>
+      #app {
+        width: 380px;
+      }
+
+      /* The right panel of a small window. */
+      #app .ptx-sb {
+        height: 600px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="scenario-kit.js"></script>
+    <script src="webview-sidebar.js"></script>
+    <script type="module">
+      // The desktop app's review list (known failure D58, owner 2026-12-19: "it still feels a lot
+      // every time I'm viewing the review section"), with the app's own stylesheet: what matters
+      // at rest, the rest when asked for. VS Code's look is what the other sidebar pages check.
+      const MAIN = 'src/article.tex';
+      const SUPP = 'src/supplement.tex';
+      const FINDINGS = 'src/sections/findings.tex';
+      const entry = (entryId, kind, over = {}) => ({
+        entryId,
+        kind,
+        at: '2026-12-01T00:00:00Z',
+        who: 'reviewer',
+        name: 'reviewer',
+        byAgent: false,
+        summary: kind === 'reply' ? 'replied' : 'did something',
+        ...over,
+      });
+      const item = (id, over = {}) => ({
+        commentId: id,
+        surface: 'doc',
+        status: 'open',
+        anchorStatus: 'valid',
+        anchorLabel: 'Anchored',
+        confidence: 1,
+        body: `${id} says something.`,
+        author: 'reviewer',
+        replies: [],
+        linkedRevisionIds: [],
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+        canReopen: false,
+        canSupersede: true,
+        origin: `Main · ${FINDINGS} · line 2`,
+        relPath: FINDINGS,
+        from: 10,
+        to: 30,
+        quote: 'shortened the slowest station',
+        fromOtherPdf: false,
+        isTodo: false,
+        documents: [MAIN],
+        thread: [],
+        unsentCount: 0,
+        sendState: 'none',
+        ...over,
+      });
+      const revision = (id, over = {}) => ({
+        revisionId: id,
+        batchId: 'BATCH-001',
+        status: 'pending',
+        explanation: 'Says by how much.',
+        commentIds: [],
+        citedHistoryIds: [],
+        verificationFindings: [],
+        relPath: FINDINGS,
+        from: 60,
+        to: 70,
+        diffPreview: 'Index: findings.tex\n====\n- a\n+ b',
+        changes: [
+          {
+            relPath: FINDINGS,
+            removed: 'It shortened the wait by some.',
+            inserted: 'It shortened the wait by a third.',
+          },
+        ],
+        editableText: 'It shortened the wait by a third.',
+        updatedAt: '2026-12-01T00:00:00Z',
+        documents: [MAIN],
+        ...over,
+      });
+      const openComments = [
+        item('C003', { body: 'On a page only.', relPath: undefined, page: 4, surface: 'pdf_only' }),
+        item('C002', {
+          body: 'Which layouts were timed, and for how long? '.repeat(12),
+          suggestedTodoType: 'verify',
+        }),
+        item('C001', {
+          status: 'proposed',
+          body: 'Say by how much.',
+          linkedRevisionIds: ['REV-001'],
+          thread: [
+            entry('1', 'reply', { who: 'claude', byAgent: true, text: 'By a third, in Table 1.' }),
+            entry('2', 'reply', { text: 'Then say a third.' }),
+            entry('3', 'proposed', {
+              who: 'claude',
+              byAgent: true,
+              summary: 'proposed REV-001 in BATCH-001',
+              revisionId: 'REV-001',
+              revisionStatus: 'pending',
+              canDecide: true,
+            }),
+          ],
+        }),
+      ];
+      const base = {
+        projectRoot: '/invented/two-doc-paper',
+        me: 'reviewer',
+        initialized: true,
+        activeRound: null,
+        rounds: [],
+        openComments,
+        highlights: [],
+        pendingBatches: [
+          {
+            batchId: 'BATCH-001',
+            name: 'Numbers',
+            origin: 'agent_structured',
+            provenance: { author: 'claude', createdAt: '2026-12-01T00:00:00Z' },
+            status: 'open',
+            revisions: [
+              revision('REV-001', { commentIds: ['C001'] }),
+              revision('REV-002', { relPath: SUPP, documents: [SUPP] }),
+            ],
+          },
+        ],
+        conflicts: [],
+        unsavedDirtyPaths: [],
+        verifyReport: null,
+        historicalComments: [],
+        historicalRevisions: [],
+        searchQuery: '',
+        searchHits: [],
+        todoCounts: { open: 0, done: 0 },
+        todoTypes: [
+          { id: 'verify', label: 'Verify' },
+          { id: 'write', label: 'Write more' },
+        ],
+        documents: [
+          { path: MAIN, label: 'Main' },
+          { path: SUPP, label: 'Supplement' },
+        ],
+        sections: [{ ids: ['C001', 'C002', 'REV-001'] }, { ids: ['REV-002'] }],
+        unsent: [],
+        changeSummaries: [],
+      };
+      const send = async (msg) => {
+        window.postMessage(msg, '*');
+        await wait(40);
+      };
+      const snapshot = (over = {}) =>
+        send({ type: 'sidebar.snapshot', snapshot: { ...base, ...over } });
+      const started = posted('sidebar.ready');
+      await snapshot();
+      const body = document.querySelector('.ptx-sb-body');
+      const top = document.querySelector('.ptx-sb-top');
+      const cardOf = (id) => body.querySelector(`[data-comment-id="${id}"]`);
+      const revisionCard = (id) => body.querySelector(`[data-revision-id="${id}"]`);
+      const own = (card, selector) =>
+        [...card.querySelectorAll(selector)].filter((el) => el.closest('.ptx-sb-card') === card);
+      const shown = (el) =>
+        el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+        el.getBoundingClientRect().width > 0;
+      const controls = () =>
+        [...document.querySelectorAll('#app :is(button, select, input, textarea)')].filter(shown);
+      const menu = () => document.querySelector('.ptx-sb-menu');
+      const menuItems = () => [...menu().querySelectorAll('button')].map((b) => b.textContent);
+      const choose = async (label) => {
+        button(menu(), label).click();
+        await wait(20);
+      };
+      const open = async (card) => {
+        if (!card.classList.contains('active')) card.querySelector('.ptx-sb-card-head').click();
+        await wait(20);
+      };
+      const atRest = async () => {
+        press(body, 'Escape');
+        await wait(20);
+      };
+      const press = (el, key) =>
+        el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+
+      scenario(
+        'KF-D58 v1: at rest the list is one row and the words; nothing empty is drawn',
+        () => {
+          check(
+            started.length === 1 && started[0].sections === true,
+            'it did not ask for sections',
+          );
+          // And a triangle on each card, which opens it and closes it (KF D97).
+          const signs = [...body.querySelectorAll('button.ptx-sb-open')].filter(shown);
+          check(signs.length === body.querySelectorAll('.ptx-sb-card').length, 'the triangles');
+          const others = controls().filter((b) => !signs.includes(b));
+          const names = others.map((b) => b.textContent);
+          // The picker, More, the suggested to-do, and on two suggestions Accept, its arrow (KF D86)
+          // and Reject.
+          check(others.length === 9, `controls at rest: ${names.join(' | ')}`);
+          const text = document.getElementById('app').innerText;
+          for (const noise of [
+            'Index:',
+            '====',
+            'agent_structured',
+            'Anchored',
+            'proposed',
+            '(0)',
+          ]) {
+            check(!text.includes(noise), `${noise} is shown: ${text}`);
+          }
+          check(!/Doc · open|No Active Round|findings\.tex/.test(text), `noise: ${text}`);
+        },
+      );
+
+      scenario('KF-D58 v2: the list is in the order the paper is read', () => {
+        const order = [...body.querySelectorAll('.ptx-sb-card')].map(
+          (el) => el.dataset.commentId ?? el.dataset.revisionId,
+        );
+        check(order.join(', ') === 'C001, REV-001, C002, REV-002, C003', order.join(', '));
+      });
+
+      // Owner, 2026-12-19, of a section's name over its comments: "What is a dial, not a keypad…
+      // Do not have these" things whose meaning is not clear.
+      const unexplained = (text) =>
+        text.match(/(BATCH|SEND|BLD|SES|ANC)-\d+|Main ·|·/g)?.join(' ') ?? '';
+      scenario(
+        'KF-D91 original: the list has no line nobody explains: only cards under whose move it is',
+        async () => {
+          check(body.querySelectorAll('.ptx-sb-section-title').length === 0, 'a section’s name');
+          const loose = [...body.querySelectorAll('.ptx-sb-part > *')].filter(
+            (el) => !el.matches('.ptx-sb-card, .ptx-sb-part-title'),
+          );
+          check(loose.length === 0, loose.map((el) => el.textContent).join(' | '));
+          check(!unexplained(body.innerText), unexplained(body.innerText));
+          // A point on a page has no words of its own: it says which page.
+          const point = item('C060', { surface: 'pdf_only', page: 4, relPath: undefined });
+          await snapshot({ openComments: [{ ...point, quote: undefined, nearbyText: undefined }] });
+          check(cardOf('C060').innerText.includes('Page 4'), cardOf('C060').innerText);
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D91 v4: nor does a card that is opened, its suggestion or its history',
+        async () => {
+          await snapshot({
+            documents: [{ path: MAIN, label: 'Main' }],
+            openComments: [
+              item('C001', {
+                thread: [
+                  entry('1', 'sent', { summary: 'sent it to the agent in SEND-004' }),
+                  entry('2', 'proposed', {
+                    byAgent: true,
+                    revisionId: 'REV-009',
+                    summary: 'proposed REV-009 in BATCH-002 (Wording)',
+                  }),
+                  entry('3', 'decided', { summary: 'rejected REV-009' }),
+                ],
+              }),
+            ],
+          });
+          for (const [id, card] of [
+            ['C001', () => cardOf('C001')],
+            ['REV-001', () => revisionCard('REV-001')],
+          ]) {
+            await open(card());
+            const text = card().innerText;
+            check(!unexplained(text), `${id}: ${unexplained(text)}`);
+          }
+          await open(cardOf('C001'));
+          const said = cardOf('C001').innerText.replace(/\s+/g, ' ');
+          for (const words of [
+            'You sent it to the agent',
+            'suggested a change',
+            'You rejected the change',
+            `${FINDINGS}, line 2`,
+          ]) {
+            check(said.includes(words), `not “${words}”: ${said}`);
+          }
+          // What is left, a card's own number, says what it is for.
+          const id = cardOf('C001').querySelector('.ptx-sb-id');
+          check(id.title === 'Say C001 to the agent to mean this one', id.title);
+          press(body, 'Escape');
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D58 v3: a suggestion is on the comment it answers, once, as words that change',
+        async () => {
+          check(body.querySelectorAll('[data-revision-id="REV-001"]').length === 1, 'listed twice');
+          check(cardOf('C001').contains(revisionCard('REV-001')), 'not on its comment');
+          const words = revisionCard('REV-001').querySelector('.ptx-sb-change');
+          check(words.textContent === 'It shortened the wait by some. a third.', words.textContent);
+          check(words.querySelector('del').textContent === 'some.', 'struck words');
+          check(words.querySelector('ins').textContent === 'a third.', 'new words');
+          clearPosted();
+          button(revisionCard('REV-001'), 'Accept and resolve').click();
+          const [{ revisionIds, requestId }] = posted('revision.accept');
+          check(revisionIds.join() === 'REV-001', 'not accepted');
+          await send({ type: 'sidebar.done', requestId });
+          check(posted('comment.locate').length === 0, 'a button press also moved the paper');
+        },
+      );
+
+      scenario('KF-D58 v4: a click opens a card where it stands, with the rest of it', async () => {
+        check(!cardOf('C001').innerText.includes('By a third, in Table 1.'), 'earlier reply shown');
+        check(cardOf('C001').innerText.includes('1 earlier reply'), 'earlier reply not counted');
+        const before = cardOf('C001').getBoundingClientRect().top;
+        clearPosted();
+        await open(cardOf('C001'));
+        const card = cardOf('C001');
+        check(posted('comment.locate')[0]?.commentId === 'C001', 'the paper did not follow');
+        check(Math.abs(card.getBoundingClientRect().top - before) < 1, 'the card moved');
+        check(card.innerText.includes('By a third, in Table 1.'), 'the thread is not whole');
+        check(card.innerText.includes(`${FINDINGS}, line 2`), 'its place is not said');
+        check(document.activeElement === card, 'the keyboard is elsewhere');
+        check(
+          own(card, '.ptx-sb-actions button')
+            .map((b) => b.textContent)
+            .join() === 'Reply,Resolve,More',
+          'its buttons',
+        );
+        press(card, 'Escape');
+        await wait(20);
+        check(!cardOf('C001').classList.contains('active'), 'Escape did not close it');
+      });
+
+      scenario(
+        'KF-D58 v5: long words are shortened until the card is opened, below others too',
+        async () => {
+          const words = () => own(cardOf('C002'), '.ptx-sb-words')[0];
+          const lines = () => Math.round(words().getBoundingClientRect().height / 20);
+          check(lines() === 4, `${lines()} lines at rest`);
+          await open(cardOf('C001'));
+          // Scrolled down, so the card above can close without this one moving up.
+          body.scrollTop = 150;
+          check(body.scrollTop === 150, `the list is too short: ${body.scrollHeight}`);
+          const before = cardOf('C002').getBoundingClientRect().top;
+          await open(cardOf('C002'));
+          check(lines() > 6, `${lines()} lines opened`);
+          const moved = cardOf('C002').getBoundingClientRect().top - before;
+          check(Math.abs(moved) < 1, `it moved by ${moved}`);
+          check(!cardOf('C001').classList.contains('active'), 'two cards are open');
+        },
+      );
+
+      scenario(
+        'KF-D58 v6: Reply and Resolve appear on the card pointed at, and nothing moves',
+        async () => {
+          const card = cardOf('C003');
+          const row = own(card, '.ptx-sb-actions')[0];
+          check(!shown(row), 'shown at rest');
+          const height = card.offsetHeight;
+          card.focus();
+          check(shown(row), 'not shown on the card the keyboard is on');
+          check(card.offsetHeight === height, 'the card grew');
+          const at = row.getBoundingClientRect();
+          check(at.right <= card.getBoundingClientRect().right, 'past the card');
+          clearPosted();
+          button(row, 'Resolve').click();
+          check(posted('comment.resolve')[0]?.commentId === 'C003', 'not resolved');
+          const requestId = posted('comment.resolve')[0].requestId;
+          await send({ type: 'sidebar.done', requestId });
+        },
+      );
+
+      scenario("KF-D58 v7: a card's More has the rest, and a menu closes by itself", async () => {
+        await open(cardOf('C002'));
+        const more = () => own(cardOf('C002'), '[data-action="more"]')[0];
+        more().click();
+        check(
+          menuItems().join() ===
+            'Edit,Make it a to-do,Show in the document,Show in the LaTeX source,Show in the PDF,Send to Agent,Delete comment',
+          menuItems().join(),
+        );
+        const box = menu().getBoundingClientRect();
+        check(box.bottom <= innerHeight && box.right <= innerWidth, 'the menu is cut off');
+        check(document.activeElement === menu().querySelector('button'), 'not on the first item');
+        press(document.activeElement, 'ArrowDown');
+        check(document.activeElement.textContent === 'Make it a to-do', 'arrow keys');
+        press(document.activeElement, 'Escape');
+        check(!menu(), 'Escape did not close it');
+        check(cardOf('C002').classList.contains('active'), 'Escape closed the card too');
+        more().click();
+        body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        check(!menu(), 'a press elsewhere did not close it');
+        more().click();
+        clearPosted();
+        await choose('Show in the PDF');
+        check(posted('reveal.pdf')[0]?.commentId === 'C002', 'not shown in the PDF');
+        more().click();
+        await choose('Make it a to-do');
+        const types = cardOf('C002').querySelector('.ptx-sb-todo-type');
+        check(
+          [...types.options].some((o) => o.textContent === 'Write more'),
+          'no types offered',
+        );
+        check(types.value === 'verify', 'the suggested type is not chosen');
+      });
+
+      scenario(
+        'KF-D58 v9: the row narrows the list, with only choices that list something',
+        async () => {
+          const pick = () => top.querySelector('select');
+          const choices = [...pick().options].map((o) => o.textContent);
+          check(
+            choices.join() ===
+              'To review (5),Suggested changes (2),Made in the document (2),On a page, not in the text (1),Main (4),Supplement (1)',
+            choices.join(),
+          );
+          const list = () =>
+            [...body.querySelectorAll('.ptx-sb-card')]
+              .map((el) => el.dataset.commentId ?? el.dataset.revisionId)
+              .join();
+          const take = async (value) => {
+            pick().value = value;
+            pick().dispatchEvent(new Event('change'));
+            await wait(20);
+          };
+          await take('is:suggestions');
+          check(list() === 'REV-001,REV-002', `suggestions: ${list()}`);
+          await take('is:pdf_only');
+          check(list() === 'C003', `on a page: ${list()}`);
+          await take(`in:${SUPP}`);
+          check(list() === 'REV-002', `the supplement: ${list()}`);
+          // A mark clicked on the PDF shows its card, whatever the row says.
+          await send({ type: 'sidebar.reveal', kind: 'comment', id: 'C002' });
+          check(cardOf('C002')?.classList.contains('active'), 'its card is not shown');
+          await send({ type: 'sidebar.reveal', kind: 'revision', id: 'REV-001' });
+          check(
+            revisionCard('REV-001')?.classList.contains('active'),
+            'the suggestion is not shown',
+          );
+          check(pick().value === 'is:all', `the row says ${pick().value}`);
+          await send({ type: 'sidebar.filter', filter: 'todos' });
+          check(pick().selectedOptions[0].textContent === 'To-dos (0)', 'Show To-dos');
+          check(body.innerText.includes('Nothing here to review.'), body.innerText);
+          await take('is:all');
+        },
+      );
+
+      scenario('KF-D58 v10: what is needed now and then is in More, with a way back', async () => {
+        const more = () => button(top, 'More');
+        more().click();
+        check(
+          menuItems().join() ===
+            'Check the paper,Import comments from a PDF…,Search past rounds,Start a review round,Accept and resolve all 2 suggested changes…,Reject all 2 suggested changes…,Resolve all 3 comments,Delete all 3 comments…',
+          menuItems().join(),
+        );
+        clearPosted();
+        await choose('Check the paper');
+        check(posted('verify.run').length === 1, 'not checked');
+        check(body.innerText.includes('Checking the paper…'), body.innerText);
+        const summary = { errors: 0, warnings: 0, filesChecked: 4 };
+        await snapshot({ verifyReport: { ok: true, findings: [], summary } });
+        check(body.innerText.includes('No problems found in 4 files.'), body.innerText);
+        button(top, 'Back to comments').click();
+        await wait(20);
+        check(cardOf('C001'), 'not back at the comments');
+        more().click();
+        await choose('Search past rounds');
+        const search = body.querySelector('.ptx-sb-search');
+        search.focus();
+        search.value = 'station';
+        search.dispatchEvent(new Event('input'));
+        await snapshot({ searchQuery: 'station' });
+        check(document.activeElement?.value === 'station', 'the search lost the keyboard');
+        button(top, 'Back to comments').click();
+        await wait(20);
+        clearPosted();
+        more().click();
+        await choose('Resolve all 3 comments');
+        check(posted('bulk')[0]?.ids.join() === 'C003,C002,C001', 'not all of them');
+      });
+
+      scenario(
+        'KF-D58 v11: a reply and a suggestion being edited keep their place and words',
+        async () => {
+          await open(cardOf('C003'));
+          button(cardOf('C003'), 'Reply').click();
+          await wait(20);
+          const area = () => cardOf('C003').querySelector('textarea');
+          check(document.activeElement === area(), 'the reply is not ready to type');
+          area().value = 'Moved to page 5.';
+          area().dispatchEvent(new Event('input'));
+          await snapshot();
+          check(area()?.value === 'Moved to page 5.', 'an update lost the reply');
+          clearPosted();
+          button(cardOf('C003'), 'Reply').click();
+          check(posted('comment.reply')[0]?.body === 'Moved to page 5.', 'not sent');
+          await wait(20);
+          await open(revisionCard('REV-002'));
+          own(revisionCard('REV-002'), '[data-action="more"]')[0].click();
+          await choose('Edit');
+          check(revisionCard('REV-002').querySelector('.ptx-sb-amend'), 'no Edit box');
+          button(revisionCard('REV-002'), 'Cancel').click();
+          await wait(20);
+        },
+      );
+
+      scenario(
+        'KF-D58 v12: only what is not as usual is said, and the agent’s summary is short',
+        async () => {
+          const text = 'The wait is now given as a third in both places. '.repeat(14);
+          await snapshot({
+            openComments: [
+              item('C001', { status: 'addressed' }),
+              item('C002', { status: 'needs_clarification' }),
+              item('C003', { anchorStatus: 'orphaned', anchorLabel: 'Orphaned' }),
+              item('C004', { isTodo: true, todoLabel: 'Write more' }),
+            ],
+            conflicts: [{ kind: 'related_comments', commentIds: ['C001', 'C002'] }],
+            changeSummaries: [
+              {
+                requestId: 'SEND-002',
+                at: '2026-12-01T00:00:00Z',
+                who: 'claude',
+                text,
+                commentIds: ['C001'],
+              },
+            ],
+          });
+          const said = (id) => cardOf(id).querySelector('.ptx-sb-notice')?.textContent;
+          check(said('C001') === 'Changed. Resolve it if you agree', said('C001'));
+          check(said('C002') === 'Asks you a question', said('C002'));
+          check(said('C003') === 'Its words are no longer in the paper', said('C003'));
+          check(said('C004') === undefined, said('C004'));
+          check(cardOf('C004').querySelector('input[type="checkbox"]'), 'a to-do has no checkbox');
+          check(
+            !document.body.innerText.includes('Attention'),
+            'a related comment raised an alert',
+          );
+          const meta = body.querySelector('.ptx-sb-summary-meta').textContent;
+          check(!meta.includes('SEND-'), `the summary is numbered: ${meta}`);
+          const summary = () => body.querySelector('.ptx-sb-summary-text');
+          const height = summary().getBoundingClientRect().height;
+          check(height < 70, `the summary takes ${height}px`);
+          body.querySelector('.ptx-sb-summary-head').click();
+          await wait(20);
+          check(summary().getBoundingClientRect().height > height * 2, 'it does not open');
+          await snapshot({ openComments: [], pendingBatches: [] });
+          check(body.innerText.startsWith('Nothing to review.'), body.innerText);
+          check(body.children.length === 1, 'something empty is drawn');
+        },
+      );
+
+      // What the agent left to the person (owner, 2026-12-19: "maybe an approve with default
+      // button, or a further instruction button").
+      const offered = (over = {}) =>
+        item('C037', {
+          body: 'A better name for this section?',
+          thread: [
+            entry('1', 'sent', { summary: 'sent it to the agent in SEND-004' }),
+            entry('2', 'reply', {
+              who: 'PalimTeX agent',
+              byAgent: true,
+              text: 'Either “Waiting well” or “Patience”. I would take the first. '.repeat(4),
+            }),
+            entry('3', 'answered', { who: 'PalimTeX agent', byAgent: true }),
+          ],
+          unsentCount: 0,
+          sendState: 'answered',
+          lastRequestId: 'SEND-004',
+          agentSaid: {
+            kind: 'waits',
+            entryId: '2',
+            ifApproved: 'I suggest “Waiting well” as the heading.',
+          },
+          ...over,
+        });
+      const names = (card) => own(card, '.ptx-sb-actions button').map((b) => b.textContent);
+
+      scenario(
+        'KF-D71 original: a card the agent left to the person says what Approve does, and takes it once',
+        async () => {
+          await snapshot({ openComments: [offered()] });
+          const card = () => cardOf('C037');
+          const offer = own(card(), '.ptx-sb-offer')[0];
+          check(
+            offer?.textContent === 'If you approve: I suggest “Waiting well” as the heading.',
+            'it does not say what Approve does',
+          );
+          check(offer.scrollHeight <= offer.clientHeight, 'it is cut');
+          const buttons = own(card(), '.ptx-sb-actions')[0];
+          check(getComputedStyle(buttons).opacity === '1', 'the buttons wait for the pointer');
+          check(
+            JSON.stringify(names(card())) === '["Approve","Instruct…","Resolve"]',
+            JSON.stringify(names(card())),
+          );
+          clearPosted();
+          button(card(), 'Approve').click();
+          button(card(), 'Approve')?.click();
+          const sent = posted('agent.answer');
+          check(sent.length === 1, `sent ${sent.length} times`);
+          check(
+            sent[0].commentId === 'C037' && sent[0].entryId === '2' && sent[0].body === undefined,
+            JSON.stringify(sent[0]),
+          );
+        },
+      );
+
+      scenario('KF-D71 v1: Instruct… keeps the person’s words for the next send', async () => {
+        await snapshot({ openComments: [offered({ commentId: 'C038' })] });
+        button(cardOf('C038'), 'Instruct…').click();
+        await wait(20);
+        const box = cardOf('C038').querySelector('textarea');
+        check(box && document.activeElement === box, 'no box to write in');
+        box.value = 'Take the second, in title case.';
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        clearPosted();
+        button(cardOf('C038'), 'Add instruction').click();
+        const [sent] = posted('agent.answer');
+        check(sent?.body === 'Take the second, in title case.', JSON.stringify(sent));
+        check(posted('comment.reply').length === 0, 'also recorded as a reply');
+        check(posted('agent.send').length === 0, 'sent by itself');
+      });
+
+      scenario(
+        'KF-D71 v2: an earlier reply without an offer has both buttons too, and no second way to reply',
+        async () => {
+          const said = { kind: 'waits', entryId: '2' };
+          await snapshot({ openComments: [offered({ commentId: 'C040', agentSaid: said })] });
+          check(!cardOf('C040').querySelector('.ptx-sb-offer'), 'an offer out of nowhere');
+          check(
+            names(cardOf('C040')).join() === 'Approve,Instruct…,Resolve',
+            names(cardOf('C040')).join(),
+          );
+          await open(cardOf('C040'));
+          own(cardOf('C040'), '[data-action="more"]')[0].click();
+          check(!menuItems().some((label) => label.startsWith('Reply')), menuItems().join());
+          press(document.activeElement, 'Escape');
+          await wait(20);
+        },
+      );
+
+      scenario(
+        'KF-D71 v3: a request finished without an answer here says so, and can be sent again',
+        async () => {
+          await snapshot({
+            openComments: [
+              offered({
+                commentId: 'C039',
+                thread: [
+                  entry('1', 'sent', { summary: 'sent it to the agent in SEND-004' }),
+                  entry('3', 'answered', { who: 'PalimTeX agent', byAgent: true }),
+                ],
+                agentSaid: { kind: 'nothing' },
+              }),
+            ],
+          });
+          const card = cardOf('C039');
+          check(
+            card.querySelector('.ptx-sb-notice')?.textContent ===
+              'The agent finished without an answer here',
+            card.querySelector('.ptx-sb-notice')?.textContent,
+          );
+          check(names(card).join() === 'Send again,Instruct…,Resolve', names(card).join());
+          const left = (el) => Math.round(el.getBoundingClientRect().left);
+          const again = button(card, 'Send again');
+          check(
+            left(again) === left(card.querySelector('.ptx-sb-notice')) &&
+              getComputedStyle(again).backgroundColor !== 'rgba(0, 0, 0, 0)',
+            'Send again is out of line with the words above it',
+          );
+          clearPosted();
+          button(card, 'Send again').click();
+          check(
+            JSON.stringify(posted('agent.send')[0]?.items) === '[{"commentId":"C039"}]',
+            JSON.stringify(posted('agent.send')),
+          );
+        },
+      );
+
+      scenario('KF-D70 v9: a comment on a picture names the picture', async () => {
+        await snapshot({ openComments: [item('C001', { quote: undefined, pictures: ['a.png'] })] });
+        const quote = cardOf('C001').querySelector('.ptx-sb-quote');
+        check(quote?.textContent === 'Picture: a.png', quote?.textContent);
+      });
+
+      scenario(
+        'KF-D81 v14: a suggested picture is drawn beside the one in the paper, larger when opened',
+        async () => {
+          // Two pictures of the invented paper stand in for the one now and the suggested one.
+          const figure = (id, over = {}) =>
+            revision(id, {
+              relPath: undefined,
+              changes: [],
+              explanation: 'Thicker lines.',
+              assetFiles: [{ relPath: 'figures/results.png', kind: 'replace_asset' }],
+              newPictures: [
+                {
+                  relPath: 'figures/results.png',
+                  staged: 'figures/architecture.png',
+                  replaces: true,
+                },
+              ],
+              ...over,
+            });
+          const batch = { ...base.pendingBatches[0] };
+          const show = (revisions, projectUri = '/fixtures/basic-paper') =>
+            send({
+              type: 'sidebar.snapshot',
+              projectUri,
+              snapshot: {
+                ...base,
+                openComments: [],
+                sections: [],
+                pendingBatches: [{ ...batch, revisions }],
+              },
+            });
+          await show([figure('REV-001')]);
+          await wait(200);
+          const pictures = () => [...revisionCard('REV-001').querySelectorAll('figure')];
+          const said = () => pictures().map((el) => el.querySelector('figcaption').textContent);
+          check(said().join() === 'Now,New', said().join());
+          const boxes = pictures().map((el) => el.querySelector('img').getBoundingClientRect());
+          check(
+            pictures().every((el) => el.querySelector('img').naturalWidth > 0),
+            'not loaded',
+          );
+          check(boxes[0].top === boxes[1].top, 'not beside each other');
+          check(boxes[0].height === 112 && boxes[1].height === 112, 'not one height');
+          check(
+            revisionCard('REV-001').innerText.includes('Replaces: figures/results.png'),
+            'not named',
+          );
+          check(
+            revisionCard('REV-001').scrollWidth <= revisionCard('REV-001').clientWidth,
+            'wider than its card',
+          );
+          await open(revisionCard('REV-001'));
+          const opened = pictures().map((el) => el.querySelector('img').getBoundingClientRect());
+          check(opened[0].width > boxes[0].width * 1.8, `opened: ${opened[0].width}px wide`);
+          check(opened[1].top > opened[0].bottom, 'not under each other');
+
+          // One that adds a picture has nothing to be compared with; one that cannot be loaded
+          // is named, as before.
+          const added = { relPath: 'figures/b.png', staged: 'figures/results.png' };
+          const gone = { relPath: 'figures/c.png', staged: 'figures/nowhere.png' };
+          await show([
+            figure('REV-001', { newPictures: [{ ...added, replaces: false }] }),
+            figure('REV-002', { newPictures: [{ ...gone, replaces: false }] }),
+          ]);
+          await wait(200);
+          check(said().join() === 'New', said().join());
+          check(!revisionCard('REV-002').querySelector('figure'), 'a broken picture is drawn');
+          check(revisionCard('REV-002').innerText.includes('figures/results.png'), 'not named');
+        },
+      );
+
+      // Owner, 2026-12-19: "there should be a apply and resolve and a apply and instruct … make a
+      // drop-down arrow on the right side of apply and resolve".
+      const answered = (over = {}) =>
+        item('C001', {
+          status: 'proposed',
+          body: 'Say by how much.',
+          linkedRevisionIds: ['REV-001'],
+          ...over,
+        });
+      const withSuggestions = async (revisions, comments = [answered()]) => {
+        await atRest();
+        await snapshot({
+          openComments: comments,
+          pendingBatches: [{ ...base.pendingBatches[0], revisions }],
+        });
+      };
+      const arrowOf = (id) => own(revisionCard(id), '[data-action="accept-more"]')[0];
+      const labels = (id) =>
+        own(revisionCard(id), '.ptx-sb-actions button').map((b) => b.textContent);
+
+      scenario(
+        'KF-D86 original: Accept and resolve, and beside it an arrow to accept and instruct',
+        async () => {
+          await withSuggestions([revision('REV-001', { commentIds: ['C001'] })]);
+          check(
+            labels('REV-001').join() === 'Accept and resolve,,Reject',
+            labels('REV-001').join(),
+          );
+          const accept = button(revisionCard('REV-001'), 'Accept and resolve');
+          const arrow = arrowOf('REV-001');
+          const [a, b] = [accept.getBoundingClientRect(), arrow.getBoundingClientRect()];
+          check(a.top === b.top && a.height === b.height, 'the arrow is not beside it');
+          check(b.left - a.right >= 0 && b.left - a.right <= 1, `${b.left - a.right}px apart`);
+          check(b.width >= 24, `the arrow is ${b.width}px wide`);
+          check(arrow.getAttribute('aria-label') === 'More ways to decide', 'it has no name');
+          clearPosted();
+          accept.click();
+          button(revisionCard('REV-001'), 'Accept and resolve').click();
+          const sent = posted('revision.accept');
+          check(sent.length === 1, `sent ${sent.length} times`);
+          check(sent[0].resolve === true && !('instruct' in sent[0]), JSON.stringify(sent[0]));
+          await send({ type: 'sidebar.done', requestId: sent[0].requestId });
+
+          arrowOf('REV-001').click();
+          check(
+            menuItems().join() ===
+              'Accept and instruct…,Reject and instruct…,Accept, leave the comment open',
+            menuItems().join(),
+          );
+          const box = menu().getBoundingClientRect();
+          check(box.left >= 0 && box.right <= innerWidth, 'the menu is cut off');
+          clearPosted();
+          await choose('Accept, leave the comment open');
+          const open = posted('revision.accept');
+          check(open.length === 1 && !('resolve' in open[0]), JSON.stringify(open));
+          await send({ type: 'sidebar.done', requestId: open[0].requestId });
+        },
+      );
+
+      scenario(
+        'KF-D86 v9: the instruction is kept until the paper has the change, and shown again if it is refused',
+        async () => {
+          await withSuggestions([revision('REV-001', { commentIds: ['C001'] })]);
+          arrowOf('REV-001').click();
+          press(document.activeElement, 'Enter');
+          document.activeElement.click();
+          await wait(20);
+          const box = () => revisionCard('REV-001')?.querySelector('textarea');
+          check(box() && document.activeElement === box(), 'no box to write in');
+          check(box().placeholder === 'What should change next?', box().placeholder);
+          check(box().scrollHeight <= box().clientHeight, 'the hint is cut off');
+          // In the narrowest panel too (320px, less its scroll bar), they stand in one row.
+          const panel = document.querySelector('#app');
+          panel.style.width = '305px';
+          const tops = ['Accept and instruct', 'Cancel', 'Dictate'].map(
+            (name) => button(revisionCard('REV-001'), name).getBoundingClientRect().top,
+          );
+          panel.style.width = '';
+          check(new Set(tops).size === 1, `the buttons take more than one row: ${tops.join()}`);
+          const add = getComputedStyle(button(revisionCard('REV-001'), 'Accept and instruct'));
+          check(add.backgroundColor !== 'rgba(0, 0, 0, 0)', 'what adds it does not stand out');
+          check(
+            !/[^\x20-\x7e]/.test(button(revisionCard('REV-001'), 'Dictate').textContent),
+            'emoji',
+          );
+          button(revisionCard('REV-001'), 'Accept and instruct').click();
+          check(box(), 'accepted without words');
+          box().value = 'Give the number of stations too.';
+          box().dispatchEvent(new Event('input', { bubbles: true }));
+          clearPosted();
+          box().dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }),
+          );
+          const [sent] = posted('revision.accept');
+          check(
+            sent?.resolve === true &&
+              sent.instruct === 'Give the number of stations too.' &&
+              sent.revisionIds.join() === 'REV-001',
+            JSON.stringify(sent),
+          );
+          check(box()?.value === 'Give the number of stations too.', 'the words are gone early');
+          await send({ type: 'sidebar.error', message: 'REV-001 is conflicting.' });
+          await send({ type: 'sidebar.done', requestId: sent.requestId });
+          check(box()?.value === 'Give the number of stations too.', 'refused, the words are lost');
+          clearPosted();
+          button(revisionCard('REV-001'), 'Accept and instruct').click();
+          const again = posted('revision.accept')[0];
+          await send({ type: 'sidebar.done', requestId: again.requestId });
+          check(!box(), 'the box stayed after it was accepted');
+        },
+      );
+
+      scenario(
+        'KF-D86 v10: it says what it does: several together, another still waiting, no comment',
+        async () => {
+          await withSuggestions([
+            revision('REV-001', { commentIds: ['C001'], group: ['REV-001', 'REV-002'] }),
+            revision('REV-002', { commentIds: ['C001'], group: ['REV-001', 'REV-002'] }),
+          ]);
+          check(
+            labels('REV-002').join() === 'Accept group (2) and resolve,,Reject group (2)',
+            labels('REV-002').join(),
+          );
+          arrowOf('REV-002').click();
+          await choose('Accept, leave the comment open');
+          // The one pressed is named first: the new comment goes on its words.
+          check(
+            posted('revision.accept').at(-1).revisionIds.join() === 'REV-002,REV-001',
+            posted('revision.accept').at(-1).revisionIds.join(),
+          );
+          const { requestId } = posted('revision.accept').at(-1);
+          await send({ type: 'sidebar.done', requestId });
+          // Two different suggestions on one comment: the first accepted does not finish it.
+          await withSuggestions([
+            revision('REV-001', { commentIds: ['C001'] }),
+            revision('REV-002', { commentIds: ['C001'] }),
+          ]);
+          check(labels('REV-001').join() === 'Accept,,Reject', labels('REV-001').join());
+          await withSuggestions([revision('REV-003')], []);
+          check(labels('REV-003').join() === 'Accept,,Reject', labels('REV-003').join());
+          arrowOf('REV-003').click();
+          check(
+            menuItems().join() === 'Accept and instruct…,Reject and instruct…',
+            menuItems().join(),
+          );
+          press(document.activeElement, 'Escape');
+        },
+      );
+
+      scenario(
+        'KF-D110 v6 "there should also be a reject and instruct": behind the same arrow, the words kept until it is done',
+        async () => {
+          await withSuggestions([
+            revision('REV-001', { commentIds: ['C001'], group: ['REV-001', 'REV-002'] }),
+            revision('REV-002', { commentIds: ['C001'], group: ['REV-001', 'REV-002'] }),
+          ]);
+          arrowOf('REV-002').click();
+          await choose('Reject and instruct…');
+          const box = () => revisionCard('REV-002')?.querySelector('textarea');
+          check(box() && document.activeElement === box(), 'no box to write in');
+          check(box().placeholder === 'What should it do instead?', box().placeholder);
+          const submit = () => button(revisionCard('REV-002'), 'Reject and instruct');
+          clearPosted();
+          submit().click();
+          check(posted('revision.rejectAndInstruct').length === 0, 'rejected without words');
+          box().value = 'Name the stage instead.';
+          box().dispatchEvent(new Event('input', { bubbles: true }));
+          submit().click();
+          submit().click();
+          const sent = posted('revision.rejectAndInstruct');
+          check(sent.length === 1, `sent ${sent.length} times`);
+          check(
+            sent[0].revisionIds.join() === 'REV-002,REV-001' &&
+              sent[0].instruct === 'Name the stage instead.' &&
+              sent[0].commentId === 'C001',
+            JSON.stringify(sent[0]),
+          );
+          check(posted('revision.reject').length === 0, 'rejected twice');
+          await send({ type: 'sidebar.error', message: 'REV-002 was decided meanwhile.' });
+          await send({ type: 'sidebar.done', requestId: sent[0].requestId });
+          check(box()?.value === 'Name the stage instead.', 'refused, the words are lost');
+          clearPosted();
+          submit().click();
+          const [again] = posted('revision.rejectAndInstruct');
+          await send({ type: 'sidebar.done', requestId: again.requestId });
+          check(!box(), 'the box stayed after it was rejected');
+          // One no comment asked for has none to name.
+          await withSuggestions([revision('REV-003')], []);
+          arrowOf('REV-003').click();
+          await choose('Reject and instruct…');
+          const own = revisionCard('REV-003').querySelector('textarea');
+          own.value = 'Leave this.';
+          own.dispatchEvent(new Event('input', { bubbles: true }));
+          button(revisionCard('REV-003'), 'Reject and instruct').click();
+          const last = posted('revision.rejectAndInstruct').at(-1);
+          check(!('commentId' in last), JSON.stringify(last));
+          await send({ type: 'sidebar.done', requestId: last.requestId });
+        },
+      );
+
+      // Owner, 2026-12-19: "move the latest iteration up instead of like pile it up".
+      const parts = () =>
+        [...body.querySelectorAll('.ptx-sb-part')].map((part) =>
+          [
+            part.querySelector('.ptx-sb-part-name')?.textContent ?? '',
+            ...[...part.querySelectorAll('.ptx-sb-card')].map((card) => card.dataset.commentId),
+          ].join(' '),
+        );
+      const unsent = (id, over = {}) => item(id, { unsentCount: 1, sendState: 'unsent', ...over });
+
+      // Owner, 2026-12-19: "the history definitely need to keep, but if I accept all, that means I
+      // accept and resolve all".
+      scenario(
+        'KF-D93 original: accepting all of them in More says that it resolves, and does',
+        async () => {
+          const open = async () => {
+            button(top, 'More').click();
+            return menuItems().filter((label) => label.startsWith('Accept'));
+          };
+          await withSuggestions([
+            revision('REV-001', { commentIds: ['C001'] }),
+            revision('REV-002', { commentIds: ['C001'] }),
+          ]);
+          const all = 'Accept and resolve all 2 suggested changes…';
+          check((await open()).join() === all, menuItems().join());
+          const box = menu().getBoundingClientRect();
+          check(box.left >= 0 && box.right <= innerWidth, 'the menu is cut off');
+          clearPosted();
+          await choose(all);
+          const sent = posted('bulk')[0];
+          check(sent?.resolve === true && sent.ids.length === 2, JSON.stringify(sent));
+
+          // Two sets: each says what it does, here only together do they finish the comment.
+          const [first, second] = ['Clearer words', 'Numbers'].map((name, n) => ({
+            ...base.pendingBatches[0],
+            batchId: `BATCH-00${n + 1}`,
+            name,
+            revisions: [revision(`REV-00${n + 1}`, { commentIds: ['C001'] })],
+          }));
+          await snapshot({ openComments: [answered()], pendingBatches: [first, second] });
+          const sets = await open();
+          check(
+            sets.join() === `${all},Accept “Clearer words” (1),Accept “Numbers” (1)`,
+            sets.join(),
+          );
+          clearPosted();
+          await choose('Accept “Numbers” (1)');
+          check(
+            posted('batch.accept')[0]?.resolve === true,
+            JSON.stringify(posted('batch.accept')),
+          );
+
+          // Answering no comment: nothing to resolve, and nothing said about it.
+          await withSuggestions([revision('REV-001')], []);
+          check((await open()).join() === 'Accept the suggested change…', menuItems().join());
+          press(body, 'Escape');
+          await snapshot();
+        },
+      );
+
+      // Owner, 2026-12-19, on fourteen lines of "You accepted the change": "too redundant… just put
+      // a green check after each change. That would be enough.", and on "PalimTeX agent suggested a
+      // change accepted" over each: "the change itself is already prompted by [it], so we don't need
+      // to re-mention it".
+      scenario(
+        'KF-D94 original: an accepted change is its reason, its words and a green check; one Resolve',
+        async () => {
+          const change = (n, over = {}) =>
+            entry(`p${n}`, 'proposed', {
+              who: 'claude',
+              name: 'claude',
+              byAgent: true,
+              revisionId: `REV-00${n}`,
+              revisionStatus: 'accepted',
+              text: `Reason ${n}.`,
+              changes: [{ relPath: FINDINGS, removed: 'a bay', inserted: 'a station' }],
+              ...over,
+            });
+          const decide = (n, over = {}) =>
+            entry(`d${n}`, 'decided', {
+              revisionId: `REV-00${n}`,
+              summary: `accepted REV-00${n}`,
+              ...over,
+            });
+          const thread = [
+            change(1),
+            change(2, {
+              changes: [
+                {
+                  relPath: FINDINGS,
+                  removed: 'the bay where the parts wait '.repeat(6),
+                  inserted: 'the station where the parts wait '.repeat(6),
+                },
+              ],
+            }),
+            change(3, { revisionStatus: 'rejected' }),
+            change(4, { changes: [] }),
+            decide(1),
+            decide(2),
+            decide(3, { summary: 'rejected REV-003', text: 'Bay is right here.' }),
+            decide(4, { canResolve: true }),
+          ];
+          await atRest();
+          await snapshot({ openComments: [offered({ status: 'addressed', thread })] });
+          await open(cardOf('C037'));
+          const card = cardOf('C037');
+          const text = card.innerText.replace(/\s+/g, ' ');
+          check(!text.includes('accepted'), text);
+          check(!/claude|suggested/.test(text), `says again who: ${text}`);
+          check(text.includes('Rejected: Bay is right here.'), text);
+
+          const entries = own(card, '.ptx-sb-thread-entry');
+          const marks = entries.map((el) => [...el.querySelectorAll('.ptx-sb-accepted')]);
+          check(marks.map((m) => m.length).join() === '1,1,0,1', marks.map((m) => m.length).join());
+          const green = getComputedStyle(entries[0].querySelector('ins')).color;
+          for (const [n, mark] of marks.flat().entries()) {
+            check(mark.getAttribute('aria-label') === 'Accepted', 'not said to a screen reader');
+            check(/^You accepted the change, /.test(mark.title), mark.title);
+            check(
+              getComputedStyle(mark).color === green,
+              `its colour is ${getComputedStyle(mark).color}`,
+            );
+            check(mark.getBoundingClientRect().width === 16, `check ${n} is not 16px`);
+          }
+          for (const el of entries.slice(0, 2)) {
+            const row = el.querySelector('.ptx-sb-thread-change').getBoundingClientRect();
+            const mark = el.querySelector('.ptx-sb-accepted').getBoundingClientRect();
+            const words = el.querySelector('ins').getBoundingClientRect();
+            check(mark.right <= row.right && mark.top >= row.top, 'outside its change');
+            check(mark.left >= words.right - 0.5, 'over the words');
+          }
+          // Whose they are: the arrow beside the first, in the column of the others.
+          const arrows = entries.map((el) => el.querySelector('.ptx-sb-from'));
+          check(arrows.map(Boolean).join() === 'true,false,false,false', 'not one arrow');
+          check(arrows[0].dataset.from === 'agent', 'the arrow points the wrong way');
+          check(/^Suggested by claude, /.test(arrows[0].title), arrows[0].title);
+          const above = own(card, '.ptx-sb-card-head .ptx-sb-from')[0].getBoundingClientRect();
+          const arrow = arrows[0].getBoundingClientRect();
+          const reason = entries[0].querySelector('.ptx-sb-thread-text').getBoundingClientRect();
+          check(Math.abs(arrow.left - above.left) < 1, 'the arrow is out of its column');
+          check(arrow.top >= reason.top - 1 && arrow.top < reason.top + 8, 'not beside the reason');
+          const resolves = [...card.querySelectorAll('button')].filter(
+            (b) => b.textContent === 'Resolve',
+          );
+          check(resolves.length === 1, `${resolves.length} buttons to resolve it`);
+          check(
+            resolves[0].classList.contains('primary'),
+            'what is left to do is not the main one',
+          );
+          await atRest();
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D88 original: what goes with the next send is on top, the newest first; what is sent is last',
+        async () => {
+          const replied = (at) => [
+            entry('1', 'sent', { summary: 'sent it to the agent in SEND-001' }),
+            entry('2', 'reply', { who: 'claude', name: 'claude', byAgent: true, text: 'Which?' }),
+            entry('3', 'reply', { text: 'The first.', at }),
+          ];
+          await snapshot({
+            openComments: [
+              item('C001', { sendState: 'waiting', thread: [entry('1', 'sent')] }),
+              unsent('C002', { thread: replied('2026-12-01T00:02:00Z') }),
+              offered({ commentId: 'C037' }),
+              unsent('C004', { thread: replied('2026-12-01T00:03:00Z') }),
+            ],
+            pendingBatches: [],
+          });
+          check(
+            parts().join(' / ') ===
+              'Next to send (2) C004 C002 / Waiting for you (1) C037 / With the agent (1) C001',
+            parts().join(' / '),
+          );
+          // With nothing to tell apart there is nothing to say.
+          await snapshot();
+          check(parts().join(' / ') === ' C001  C002  C003', `[${parts().join(' / ')}]`);
+        },
+      );
+
+      scenario(
+        'KF-D88 v6: approving one card leaves the next one where it was, not the list jumping',
+        async () => {
+          const long = 'Either would do, and the second is shorter. '.repeat(5);
+          const waits = (id) =>
+            offered({
+              commentId: id,
+              body: long,
+              agentSaid: { kind: 'waits', entryId: '2' },
+            });
+          const ids = ['C041', 'C042', 'C043', 'C044', 'C045', 'C046'];
+          await snapshot({ openComments: ids.map(waits), pendingBatches: [], sections: [] });
+          body.scrollTop = 420;
+          check(body.scrollTop === 420, `the list is too short: ${body.scrollHeight}`);
+          const at = (id) => Math.round(cardOf(id).getBoundingClientRect().top);
+          const before = at('C045');
+          await snapshot({
+            openComments: ids.map((id) =>
+              id === 'C044'
+                ? unsent(id, { body: long, thread: [entry('3', 'reply', { text: 'Approved.' })] })
+                : waits(id),
+            ),
+            pendingBatches: [],
+            sections: [],
+          });
+          check(parts()[0] === 'Next to send (1) C044', parts().join(' / '));
+          // C043 stands above C044, so it is what stays; C045 takes the place C044 left.
+          check(
+            at('C043') < before && at('C045') < before,
+            `${at('C043')} ${at('C045')} ${before}`,
+          );
+          check(body.scrollTop > 420, 'the list moved down under the pointer');
+          // At the top of the list it stays there: the card is seen arriving.
+          body.scrollTop = 0;
+          await snapshot({ openComments: ids.map((id) => unsent(id)), pendingBatches: [] });
+          check(body.scrollTop === 0, `scrolled to ${body.scrollTop}`);
+        },
+      );
+
+      // Owner, 2026-12-19: "for each section have a drop down, like the down triangle, that's able to
+      // expand and collapse… if I click, it will just expand, and if I click again, it won't go back…
+      // I want next to send and waiting for you to be sticky on top… so I can still click back".
+      const title = (turn) => body.querySelector(`[data-turn="${turn}"] .ptx-sb-part-title`);
+      const fold = (turn) => title(turn).querySelector('.ptx-sb-part-fold');
+      const name = (turn) => title(turn).querySelector('.ptx-sb-part-name');
+      const boxOf = (el) => el.getBoundingClientRect();
+      const triangle = (el) => {
+        const { width, transform } = getComputedStyle(el, '::before');
+        return width === '9px' ? (transform === 'none' ? '▾' : '▸') : `none, ${width}`;
+      };
+      const words = 'Either would do, and the second is shorter. '.repeat(5);
+      const waits = (id, over = {}) =>
+        offered({
+          commentId: id,
+          body: words,
+          agentSaid: { kind: 'waits', entryId: '2' },
+          ...over,
+        });
+      const several = (over = {}) => ({
+        openComments: [
+          ...['C041', 'C042', 'C043'].map((id) => unsent(id, { body: words })),
+          ...['C051', 'C052', 'C053', 'C054'].map((id) => waits(id)),
+          ...['C061', 'C062', 'C063', 'C064', 'C065', 'C066'].map((id) =>
+            item(id, { body: words, sendState: 'waiting', thread: [entry('s', 'sent')] }),
+          ),
+        ],
+        pendingBatches: [],
+        sections: [],
+        ...over,
+      });
+      const click = async (el) => {
+        el.click();
+        await wait(20);
+      };
+      scenario(
+        'KF-D95 original: each part folds to its heading and back, and stays so while the list changes',
+        async () => {
+          await atRest();
+          const history = {
+            historicalComments: [item('C009', { status: 'resolved', canReopen: true })],
+          };
+          await snapshot(several(history));
+          check(title('send').innerText.trim() === 'Next to send (3)', title('send').innerText);
+          check(triangle(fold('send')) === '▾', `open: ${triangle(fold('send'))}`);
+          check(fold('send').getAttribute('aria-expanded') === 'true', 'not said to be open');
+          await click(fold('send'));
+          check(!cardOf('C041') && cardOf('C051'), 'not only its own cards went');
+          check(title('send').innerText.trim() === 'Next to send (3)', title('send').innerText);
+          check(triangle(fold('send')) === '▸', `folded: ${triangle(fold('send'))}`);
+          check(fold('send').getAttribute('aria-expanded') === 'false', 'not said to be folded');
+          const resolved = body.querySelector('.ptx-sb-resolved-toggle');
+          check(triangle(resolved) === '▸', `Resolved: ${triangle(resolved)}`);
+          check(resolved.textContent.startsWith('Resolved ('), resolved.textContent);
+          await snapshot(several());
+          check(!cardOf('C041'), 'a change in the paper opened it');
+          await click(name('send'));
+          check(cardOf('C041'), 'its name does not open it again');
+          await click(name('send'));
+          check(!cardOf('C041'), 'nor fold it');
+          await click(fold('send'));
+          check(cardOf('C041'), 'the triangle does not open it again');
+        },
+      );
+
+      const signOf = (card) => own(card, '.ptx-sb-open')[0];
+      const isActive = (id) => cardOf(id).classList.contains('active');
+      scenario(
+        'KF-D95 v1: a card has a triangle that says whether it is open, and closes it',
+        async () => {
+          const sign = () => triangle(signOf(cardOf('C042')));
+          check(sign() === '▸', `at rest: ${sign()}`);
+          const place = boxOf(cardOf('C042')).top;
+          clearPosted();
+          await click(signOf(cardOf('C042')));
+          check(isActive('C042') && sign() === '▾', 'not open');
+          check(posted('comment.locate').length === 1, 'not shown in the paper');
+          check(signOf(cardOf('C042')).getAttribute('aria-expanded') === 'true', 'not said');
+          await click(signOf(cardOf('C042')));
+          check(!isActive('C042') && sign() === '▸', 'not closed');
+          check(Math.abs(boxOf(cardOf('C042')).top - place) < 1, 'it moved');
+          check(posted('comment.locate').length === 1, 'the paper was sent there again');
+          cardOf('C042').focus();
+          press(cardOf('C042'), 'Enter');
+          await wait(20);
+          check(isActive('C042'), 'Enter does not open it');
+          press(cardOf('C042'), 'Enter');
+          await wait(20);
+          check(!isActive('C042'), 'Enter does not close it');
+        },
+      );
+
+      // Owner, 2026-12-19: "make the whole thing fold only when I click the triangle or click out
+      // of it. But when I click on the item itself, it does not fold back."
+      scenario(
+        'KF-D97 original: a click on an open card leaves it open; its triangle or a click elsewhere closes it',
+        async () => {
+          await click(own(cardOf('C042'), '.ptx-sb-words')[0]);
+          for (const part of ['.ptx-sb-words', '.ptx-sb-quote', '.ptx-sb-card-head']) {
+            await click(own(cardOf('C042'), part)[0]);
+            check(isActive('C042'), `a click on ${part} closed it`);
+          }
+          getSelection().selectAllChildren(own(cardOf('C042'), '.ptx-sb-words')[0]);
+          await click(cardOf('C042'));
+          check(isActive('C042'), 'words selected to copy closed it');
+          getSelection().removeAllRanges();
+          await click(own(cardOf('C041'), '.ptx-sb-words')[0]);
+          check(isActive('C041') && !isActive('C042'), 'another card did not take its place');
+          await click(body);
+          check(!isActive('C041'), 'a click beside the cards did not close it');
+        },
+      );
+
+      scenario(
+        'KF-D97 v1: a suggestion opened on an open comment leaves the comment open, and closes by itself',
+        async () => {
+          await snapshot();
+          await open(cardOf('C001'));
+          await click(revisionCard('REV-001').querySelector('.ptx-sb-change'));
+          const opened = () =>
+            [cardOf('C001'), revisionCard('REV-001')].map((c) => c.classList.contains('active'));
+          check(opened().join() === 'true,true', `open: ${opened()}`);
+          await click(signOf(revisionCard('REV-001')));
+          check(opened().join() === 'true,false', `the suggestion closed: ${opened()}`);
+          await click(revisionCard('REV-001').querySelector('.ptx-sb-change'));
+          await click(signOf(cardOf('C001')));
+          check(opened().join() === 'false,false', `the comment closed: ${opened()}`);
+          await snapshot(several());
+        },
+      );
+
+      scenario(
+        'KF-D97 v2: with a reply typed, the triangle asks and a click elsewhere leaves it; an empty box just closes',
+        async () => {
+          const reply = async () => {
+            await open(cardOf('C042'));
+            button(cardOf('C042'), 'Reply').click();
+            await wait(20);
+            return cardOf('C042').querySelector('textarea');
+          };
+          await reply();
+          await click(own(cardOf('C042'), '.ptx-sb-words')[0]);
+          check(cardOf('C042').querySelector('textarea'), 'a click on its card closed the box');
+          await click(body);
+          check(!cardOf('C042').querySelector('textarea') && !isActive('C042'), 'still there');
+
+          const area = await reply();
+          area.value = 'Shorter, please.';
+          area.dispatchEvent(new Event('input', { bubbles: true }));
+          await click(body);
+          await click(own(cardOf('C041'), '.ptx-sb-words')[0]);
+          const typed = () => cardOf('C042').querySelector('textarea')?.value;
+          check(typed() === 'Shorter, please.', `what was typed: ${typed()}`);
+          await click(signOf(cardOf('C042')));
+          check(typed() === 'Shorter, please.', 'the triangle threw it away');
+          const asked = cardOf('C042').querySelector('[role="alertdialog"]');
+          check(asked && shown(asked), 'it did not ask');
+          button(asked, 'Discard').click();
+          await wait(20);
+          check(!isActive('C042'), 'not closed after that');
+          await atRest();
+        },
+      );
+
+      scenario(
+        'KF-D95 v2: the headings stay on top, under each other, once the summary is scrolled past',
+        async () => {
+          const changeSummaries = [
+            {
+              requestId: 'SEND-001',
+              who: 'claude',
+              at: '2026-12-01T00:00:00Z',
+              text: 'Shortened the opening.',
+              commentIds: ['C051'],
+            },
+          ];
+          await snapshot(several({ changeSummaries }));
+          body.scrollTop = 0;
+          const edge = boxOf(body).top;
+          const summary = body.querySelector('.ptx-sb-summary');
+          check(boxOf(title('send')).top >= boxOf(summary).bottom, 'over the summary');
+          // Into what the agent has.
+          body.scrollTop += boxOf(cardOf('C062')).top - edge - 100;
+          const tops = ['send', 'person', 'agent'].map((turn) =>
+            Math.round(boxOf(title(turn)).top - edge),
+          );
+          check(tops.join() === '0,32,64', tops.join());
+          check(boxOf(summary).bottom < edge, 'the summary stays too');
+          const at = document.elementFromPoint(
+            boxOf(title('person')).left + 120,
+            boxOf(title('person')).top + 16,
+          );
+          check(title('person').contains(at), 'a card shows through');
+
+          await click(name('send'));
+          check(cardOf('C041'), 'it folded instead of going there');
+          check(
+            Math.abs(boxOf(cardOf('C043')).top - boxOf(title('send')).bottom) < 1,
+            'not at its first card',
+          );
+          await click(name('person'));
+          check(!cardOf('C051'), 'in place, a click on its name does not fold it');
+          await click(name('person'));
+          body.scrollTop += 2000;
+          await click(name('person'));
+          check(
+            Math.abs(boxOf(cardOf('C051')).top - boxOf(title('person')).bottom) < 1,
+            'not back at the second',
+          );
+        },
+      );
+
+      scenario(
+        'KF-D95 v3: closed or folded from far down, what comes next is right there',
+        async () => {
+          const thread = Array.from({ length: 24 }, (_, n) =>
+            entry(`r${n}`, 'reply', { text: words }),
+          );
+          const openComments = several().openComments.map((c) =>
+            c.commentId === 'C052' ? { ...c, thread } : c,
+          );
+          await snapshot(several({ openComments }));
+          await open(cardOf('C052'));
+          const readOn = () =>
+            (body.scrollTop += boxOf(cardOf('C052')).top - boxOf(body).top + 600);
+          readOn();
+          check(boxOf(cardOf('C052')).top < boxOf(body).top - 500, 'the card is too short');
+          const sign = boxOf(signOf(cardOf('C052')));
+          check(
+            document.elementFromPoint(sign.left + 12, sign.top + 10) === signOf(cardOf('C052')),
+            'its triangle is out of reach',
+          );
+          await click(signOf(cardOf('C052')));
+          const card = boxOf(cardOf('C052'));
+          check(!cardOf('C052').classList.contains('active'), 'not closed');
+          check(
+            Math.abs(card.top - boxOf(title('person')).bottom) < 1,
+            `the card is at ${card.top}, the heading ends at ${boxOf(title('person')).bottom}`,
+          );
+          await open(cardOf('C052'));
+          readOn();
+          await click(fold('person'));
+          check(!cardOf('C052'), 'not folded');
+          const next = boxOf(title('agent')).top - boxOf(title('person')).bottom;
+          check(next >= 0 && next <= 16, `the next part is ${next}px below`);
+          check(
+            Math.abs(boxOf(cardOf('C061')).top - boxOf(title('agent')).bottom) < 1,
+            'not at its start',
+          );
+          await click(fold('person'));
+          press(body, 'Escape');
+          await wait(20);
+        },
+      );
+
+      scenario(
+        'KF-D95 v4: a mark clicked on the PDF shows its card, in a folded part too',
+        async () => {
+          await click(fold('agent'));
+          check(!cardOf('C064'), 'not folded');
+          await send({ type: 'sidebar.reveal', kind: 'comment', id: 'C064' });
+          const card = boxOf(cardOf('C064'));
+          check(
+            card.top >= boxOf(title('agent')).bottom && card.top < boxOf(body).bottom,
+            'not in view',
+          );
+          check(
+            fold('agent').getAttribute('aria-expanded') === 'true',
+            'its part still says folded',
+          );
+          await atRest();
+          body.scrollTop = 0;
+          await snapshot();
+        },
+      );
+
+      // Owner, 2026-12-19: "a light blue hue will show up in the comment in the right panel… the
+      // top of the highlight panel is cropped… the upper edge is truncated".
+      scenario(
+        'KF-D99 original: the light on the card a mark points to is whole, under the headings too',
+        async () => {
+          await snapshot(several());
+          await send({ type: 'sidebar.reveal', kind: 'comment', id: 'C043' });
+          const card = cardOf('C043');
+          check(card.classList.contains('ptx-sb-flash'), 'no light');
+          check(
+            Math.abs(boxOf(card).top - boxOf(title('send')).bottom) < 1,
+            'not the card right under a heading',
+          );
+          const rings = getComputedStyle(card).boxShadow.split(/,(?![^(]*\))/);
+          check(rings.length > 0 && /2px/.test(rings[0]), `no ring: ${rings.join()}`);
+          check(
+            rings.every((ring) => ring.includes('inset')),
+            `drawn outside the card, where the heading covers it: ${rings.join()}`,
+          );
+          const list = boxOf(body);
+          check(boxOf(card).left >= list.left && boxOf(card).right <= list.right, 'cut off');
+          // The line that stays on top has a ground of its own, which would cover the light.
+          const first = getComputedStyle(card.firstElementChild).backgroundColor;
+          check(first === 'rgba(0, 0, 0, 0)', `its first line is not lit: ${first}`);
+        },
+      );
+
+      scenario('KF-D99 v1: a card taller than the list is shown from its top', async () => {
+        const thread = Array.from({ length: 24 }, (_, n) =>
+          entry(`r${n}`, 'reply', { text: words }),
+        );
+        const openComments = several().openComments.map((c) =>
+          c.commentId === 'C053' ? { ...c, thread } : c,
+        );
+        await snapshot(several({ openComments }));
+        await send({ type: 'sidebar.reveal', kind: 'comment', id: 'C053' });
+        const top = boxOf(cardOf('C053')).top;
+        check(
+          top >= boxOf(title('person')).bottom - 1 && top < boxOf(body).bottom - 200,
+          `its top is at ${top}, the headings end at ${boxOf(title('person')).bottom}`,
+        );
+        await atRest();
+      });
+
+      // Owner, 2026-12-19: "a subsequent message was made by me, but if I want to edit the second
+      // response, I was unable to because it is only showing up in the first one… So I can double
+      // click a certain comment that I made to edit it directly."
+      const doubleClick = async (find) => {
+        const at = (type, detail) =>
+          find().dispatchEvent(new MouseEvent(type, { bubbles: true, detail }));
+        at('click', 1);
+        await wait(10);
+        // Whatever is under the pointer now, as in a browser.
+        const under = body.querySelector('.ptx-sb-card.active') ?? body;
+        under.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+        under.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+        await wait(20);
+      };
+      const talked = (over = {}) =>
+        item('C036', {
+          body: 'Too wordy.',
+          unsentCount: 1,
+          sendState: 'unsent',
+          thread: [
+            entry('1', 'sent', { sends: ['C036'] }),
+            entry('2', 'reply', {
+              who: 'claude',
+              name: 'claude',
+              byAgent: true,
+              replyId: 'REP-a',
+              text: 'Which cell?',
+            }),
+            entry('3', 'reply', { who: 'alex', name: 'alex', replyId: 'REP-b', text: 'The last.' }),
+            entry('4', 'reply', { replyId: 'REP-c', text: 'This is not done.' }),
+          ],
+          ...over,
+        });
+      const replyOf = (id) =>
+        own(cardOf('C036'), '.ptx-sb-thread-entry[data-kind="reply"]').find((el) =>
+          el.innerText.includes(id),
+        );
+      const boxIn = () => cardOf('C036').querySelector('textarea');
+      const write = (text) => {
+        boxIn().value = text;
+        boxIn().dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      scenario(
+        'KF-D96 v3: a double click on a message of one’s own edits that one, where it stands',
+        async () => {
+          await snapshot({ openComments: [talked()], pendingBatches: [] });
+          await open(cardOf('C036'));
+          clearPosted();
+          await doubleClick(() => replyOf('not done').querySelector('.ptx-sb-thread-text'));
+          check(boxIn()?.value === 'This is not done.', `in the box: ${boxIn()?.value}`);
+          check(boxIn().closest('.ptx-sb-thread-entry').dataset.entryId === '4', 'elsewhere');
+          check(document.activeElement === boxIn(), 'not ready to type in');
+          check(
+            own(cardOf('C036'), '.ptx-sb-words')[0].innerText === 'Too wordy.',
+            'the first too',
+          );
+          write('Not done: the last cell too.');
+          button(cardOf('C036'), 'Save').click();
+          await wait(20);
+          const sent = posted('comment.edit');
+          check(sent.length === 1, `${sent.length} edits`);
+          check(
+            sent[0].replyId === 'REP-c' && sent[0].body === 'Not done: the last cell too.',
+            JSON.stringify(sent[0]),
+          );
+          check(isActive('C036'), 'the card closed');
+
+          await doubleClick(() => own(cardOf('C036'), '.ptx-sb-words')[0]);
+          check(boxIn()?.value === 'Too wordy.', `the first: ${boxIn()?.value}`);
+          write('Too wordy; make it a list.');
+          button(cardOf('C036'), 'Save').click();
+          await wait(20);
+          const first = posted('comment.edit')[1];
+          check(first.replyId === undefined && first.commentId === 'C036', JSON.stringify(first));
+        },
+      );
+
+      scenario(
+        'KF-D96 v4: on a card at rest too, though its first click opens the card and moves the words',
+        async () => {
+          await atRest();
+          check(!isActive('C036'), 'not at rest');
+          await doubleClick(() => replyOf('not done'));
+          check(boxIn()?.value === 'This is not done.', `in the box: ${boxIn()?.value}`);
+          // Nothing changed in it: a click elsewhere is enough.
+          await click(body);
+          check(!boxIn() && !isActive('C036'), 'it stays');
+        },
+      );
+
+      scenario('KF-D96 v5: only the person’s own; More names which one it edits', async () => {
+        await open(cardOf('C036'));
+        for (const theirs of ['Which cell?', 'The last.']) {
+          await doubleClick(() => replyOf(theirs));
+          check(!boxIn(), `it edits “${theirs}”`);
+          check(!replyOf(theirs).title, `it says it can: ${replyOf(theirs).title}`);
+        }
+        check(replyOf('not done').title === 'Double-click to edit', 'nothing says so');
+        button(cardOf('C036'), 'More').click();
+        const edits = menuItems().filter((label) => label.startsWith('Edit'));
+        check(edits.join() === 'Edit your last reply,Edit the comment', edits.join());
+        await choose('Edit your last reply');
+        check(boxIn()?.value === 'This is not done.', `in the box: ${boxIn()?.value}`);
+        button(cardOf('C036'), 'Cancel').click();
+        await wait(20);
+        await snapshot({ openComments: [talked({ thread: [] })], pendingBatches: [] });
+        button(cardOf('C036'), 'More').click();
+        check(menuItems().includes('Edit'), menuItems().join());
+        press(document.activeElement, 'Escape');
+      });
+
+      scenario(
+        'KF-D96 v6: an edit begun is not lost to a double click on another message',
+        async () => {
+          await snapshot({ openComments: [talked()], pendingBatches: [] });
+          await open(cardOf('C036'));
+          await doubleClick(() => replyOf('not done'));
+          write('Not done at all.');
+          await doubleClick(() => own(cardOf('C036'), '.ptx-sb-words')[0]);
+          check(boxIn()?.value === 'Not done at all.', `in the box: ${boxIn()?.value}`);
+          const asked = cardOf('C036').querySelector('[role="alertdialog"]');
+          check(asked && shown(asked), 'it did not ask');
+          button(asked, 'Keep as draft').click();
+          await wait(20);
+          check(boxIn()?.value === 'Too wordy.', `then: ${boxIn()?.value}`);
+          await doubleClick(() => replyOf('not done'));
+          check(boxIn()?.value === 'Not done at all.', `the draft: ${boxIn()?.value}`);
+          button(cardOf('C036'), 'Save').click();
+          await wait(20);
+          await atRest();
+          await snapshot();
+        },
+      );
+
+      // Owner, 2026-12-19: "add like a right arrow … to message that is coming from the agent, add
+      // a left arrow to messages that is coming from user … right now everything is muffled".
+      const from = (el) => el.querySelector('.ptx-sb-from')?.dataset.from;
+      scenario(
+        'KF-D89 original: an arrow says whose words they are, in one column, and the person is You',
+        async () => {
+          await snapshot({
+            openComments: [
+              offered({
+                status: 'proposed',
+                thread: [
+                  entry('1', 'sent', { summary: 'sent it to the agent in SEND-004' }),
+                  entry('2', 'reply', {
+                    who: 'PalimTeX agent',
+                    name: 'PalimTeX agent',
+                    byAgent: true,
+                    text: 'Either would do.',
+                  }),
+                  entry('3', 'answered', {
+                    who: 'PalimTeX agent',
+                    byAgent: true,
+                    summary: 'answered SEND-004',
+                  }),
+                  entry('4', 'reply', { text: 'Then the first.' }),
+                  entry('5', 'reply', { who: 'alex', name: 'alex', text: 'The second, please.' }),
+                ],
+              }),
+            ],
+            pendingBatches: [
+              {
+                ...base.pendingBatches[0],
+                provenance: { ...base.pendingBatches[0].provenance, agentName: 'claude' },
+                revisions: [revision('REV-001', { commentIds: ['C037'] })],
+              },
+            ],
+          });
+          await open(cardOf('C037'));
+          const card = cardOf('C037');
+          const heads = [
+            own(card, '.ptx-sb-card-head')[0],
+            ...own(card, '.ptx-sb-thread-entry[data-kind="reply"] .ptx-sb-thread-line'),
+            own(revisionCard('REV-001'), '.ptx-sb-card-head')[0],
+          ];
+          check(
+            heads.map(from).join() === 'person,agent,person,person,agent',
+            heads.map(from).join(),
+          );
+          check(
+            heads.map((h) => h.querySelector('strong').textContent).join() ===
+              'You,PalimTeX agent,You,alex,claude',
+            heads.map((h) => h.querySelector('strong').textContent).join(),
+          );
+          const left = (el) => Math.round(el.getBoundingClientRect().left * 10) / 10;
+          const arrows = new Set(heads.map((h) => left(h.querySelector('.ptx-sb-from'))));
+          check(arrows.size === 1, `the arrows stand at ${[...arrows].join()}`);
+          const words = [
+            ...heads.map((h) => h.querySelector('strong')),
+            own(card, '.ptx-sb-words')[0],
+            ...own(card, '.ptx-sb-thread-text'),
+            own(revisionCard('REV-001'), '.ptx-sb-change')[0],
+          ];
+          const columns = new Set(words.map(left));
+          check(columns.size === 1, `the words start at ${[...columns].join()}`);
+          check([...columns][0] - [...arrows][0] === 20, 'the arrows are not beside the words');
+          for (const arrow of heads.map((h) => h.querySelector('.ptx-sb-from svg'))) {
+            check(arrow.getBoundingClientRect().width === 16, 'an arrow of another size');
+          }
+          check(card.scrollWidth <= card.clientWidth, 'wider than its card');
+        },
+      );
+
+      scenario('KF-D89 v1: what happened is a quiet line, not a message', async () => {
+        await snapshot({
+          openComments: [
+            offered({
+              thread: [
+                entry('1', 'sent', { summary: 'sent it to the agent in SEND-004' }),
+                entry('2', 'decided', { summary: 'accepted REV-003' }),
+                entry('3', 'status', { summary: 'reopened it' }),
+                entry('4', 'reply', {
+                  who: 'claude',
+                  name: 'claude',
+                  byAgent: true,
+                  text: 'Done.',
+                }),
+                entry('5', 'answered', {
+                  who: 'claude',
+                  byAgent: true,
+                  summary: 'answered SEND-004',
+                }),
+              ],
+            }),
+          ],
+        });
+        await open(cardOf('C037'));
+        const lines = own(cardOf('C037'), '.ptx-sb-thread-entry');
+        const said = lines.map((el) => el.innerText.replace(/\s+/g, ' ').trim());
+        check(said[0].startsWith('You sent it to the agent'), said[0]);
+        check(said[1].startsWith('You accepted the change'), said[1]);
+        // The agent's answer above says it already.
+        check(lines.length === 4, said.join(' | '));
+        for (const log of lines.filter((el) => el.dataset.kind !== 'reply')) {
+          check(!log.querySelector('.ptx-sb-from'), 'a log line has an arrow');
+          check(getComputedStyle(log).fontSize === '12px', 'a log line is as large as a message');
+          const { height } = log.getBoundingClientRect();
+          check(height <= 16, `a log line is ${height}px high`);
+        }
+      });
+
+      scenario('KF-D89 v2: at rest the newest words are told apart too', async () => {
+        await atRest();
+        await snapshot({ openComments: [offered(), unsent('C002')] });
+        const newest = own(cardOf('C037'), '.ptx-sb-thread-entry');
+        check(newest.length === 1 && from(newest[0]) === 'agent', 'no arrow on the newest reply');
+        const who = newest[0].querySelector('strong').getBoundingClientRect();
+        const text = newest[0].querySelector('.ptx-sb-thread-text').getBoundingClientRect();
+        check(text.top >= who.bottom - 1, 'the words run on from the name');
+        check(from(cardOf('C002')) === 'person', 'no arrow on the comment');
+        const theirs = item('C050', { author: 'claude', byAgent: true });
+        await snapshot({ openComments: [theirs] });
+        check(from(cardOf('C050')) === 'agent', 'the agent’s own comment points the other way');
+      });
+
+      scenario('KF-D89 v3: whoever decided a suggestion under Resolved is You too', async () => {
+        const settled = (id, decided) => revision(id, { status: 'accepted', decided });
+        await snapshot({
+          historicalRevisions: [
+            settled('REV-007', 'accepted by reviewer'),
+            settled('REV-008', 'rejected by reviewer: Keep it.'),
+            settled('REV-009', 'accepted by claude on behalf of reviewer: "all of them"'),
+          ],
+        });
+        const toggle = () => body.querySelector('.ptx-sb-resolved-toggle').click();
+        toggle();
+        await wait(20);
+        const said = ['REV-007', 'REV-008', 'REV-009'].map(
+          (id) => revisionCard(id).querySelector('strong').textContent,
+        );
+        check(
+          said.join(' | ') ===
+            'Accepted by you | Rejected by you: Keep it. | Accepted by claude on behalf of reviewer: "all of them"',
+          said.join(' | '),
+        );
+        toggle();
+        await snapshot();
+      });
+
+      // Owner, 2026-12-19, on an opened comment of four lines: "put the quote on the top of this
+      // chunk… everything underneath is related to this quote… then every message will be just 2
+      // lines", the first its title, bold, with the time.
+      const linesOf = (el) =>
+        Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
+      scenario(
+        'KF-D92 original: the passage is on top, once; every message under it is a title and its words',
+        async () => {
+          await atRest();
+          const quoted = { quote: 'one kind and one size', body: 'Which size? Name one.' };
+          const thread = [
+            entry('s1', 'sent', { sends: ['C037'], summary: 'sent it to the agent in SEND-004' }),
+            entry('r1', 'reply', { who: 'claude', name: 'claude', byAgent: true, text: 'Which?' }),
+            entry('r2', 'reply', { text: 'The larger one.' }),
+            entry('s2', 'sent', {
+              sends: ['r2'],
+              summary: 'sent a reply to the agent in SEND-005',
+            }),
+          ];
+          await snapshot({ openComments: [offered({ ...quoted, thread }), unsent('C002')] });
+          const card = () => cardOf('C037');
+          const on = () => own(card(), '.ptx-sb-on')[0];
+          const box = (el) => el.getBoundingClientRect();
+          for (const opened of [false, true]) {
+            if (opened) await open(card());
+            const how = opened ? 'opened' : 'at rest';
+            check(card().firstElementChild === on(), `${how}: the passage is not on top`);
+            const top = on().innerText.replace(/\s+/g, ' ').trim();
+            check(top === '“one kind and one size” C037', `${how}: ${top}`);
+            check(linesOf(on()) === 1, `${how}: the passage takes more than a line`);
+            check(card().innerText.split('one kind and one size').length === 2, 'said twice');
+          }
+          const head = own(card(), '.ptx-sb-card-head')[0];
+          const words = own(card(), '.ptx-sb-words')[0];
+          const replies = own(card(), '.ptx-sb-thread-entry');
+          const messages = [
+            [head, words],
+            ...replies.map((el) =>
+              ['line', 'text'].map((p) => el.querySelector(`.ptx-sb-thread-${p}`)),
+            ),
+          ];
+          const titles = messages.map(([title]) => title.querySelector('strong'));
+          check(
+            titles.map((el) => el.textContent).join() ===
+              'You sent to the agent,claude,You sent to the agent',
+            titles.map((el) => el.textContent).join(),
+          );
+          check(words.textContent === 'Which size? Name one.', words.textContent);
+          for (const [title, text] of messages) {
+            const said = `${title.innerText} / ${text.innerText}`;
+            check(Number(getComputedStyle(title.querySelector('strong')).fontWeight) >= 600, said);
+            check(
+              title.querySelector('.ptx-sb-thread-time').textContent !== '',
+              `no time: ${said}`,
+            );
+            check(linesOf(title) === 1 && linesOf(text) === 1, `more than two lines: ${said}`);
+            check(box(text).top - box(title).bottom <= 4, `set apart: ${said}`);
+          }
+          check(!/sent (it|a reply)/.test(card().innerText), card().innerText);
+          // Not sent yet: only who.
+          await open(cardOf('C002'));
+          const unsentTitle = cardOf('C002').querySelector('strong').textContent;
+          check(unsentTitle === 'You', unsentTitle);
+          await atRest();
+        },
+      );
+
+      scenario(
+        'KF-D92 v3: in the narrowest panel the title is one line, and a long passage one at rest',
+        async () => {
+          const panel = document.querySelector('#app');
+          panel.style.width = '305px';
+          const thread = [
+            entry('s1', 'sent', { sends: ['C037'], summary: 'sent it to the agent' }),
+          ];
+          const quote =
+            'While keeping the memory overhead below the limit of the smallest device. '.repeat(9);
+          await snapshot({ openComments: [offered({ quote, body: 'By how much?', thread })] });
+          const on = () => own(cardOf('C037'), '.ptx-sb-on')[0];
+          check(linesOf(on()) === 1, `the passage takes ${linesOf(on())} lines at rest`);
+          const id = on().querySelector('.ptx-sb-id').getBoundingClientRect();
+          check(id.right <= cardOf('C037').getBoundingClientRect().right, 'its number is cut off');
+          await open(cardOf('C037'));
+          check(linesOf(on()) > 1 && linesOf(on()) <= 3, `${linesOf(on())} lines opened`);
+          const head = own(cardOf('C037'), '.ptx-sb-card-head')[0];
+          check(head.getBoundingClientRect().height <= 20, 'the title takes two lines');
+          const title = head.querySelector('strong');
+          check(title.scrollWidth <= title.clientWidth, 'the title is cut off');
+          // Another day's: the day, and the time when pointed at.
+          const when = head.querySelector('.ptx-sb-thread-time');
+          check(!/\d:\d\d/.test(when.textContent) && /\d:\d\d/.test(when.title), when.textContent);
+          await atRest();
+          panel.style.width = '';
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D92 v5: what can be done shows beside the title, not over the passage or the number',
+        async () => {
+          await snapshot({ openComments: [item('C001', { quote: 'one kind and one size' })] });
+          const card = cardOf('C001');
+          card.focus();
+          const row = own(card, '.ptx-sb-actions')[0];
+          check(shown(row), 'not shown on the card the keyboard is on');
+          const [at, on, head] = [row, '.ptx-sb-on', '.ptx-sb-card-head'].map((el) =>
+            (typeof el === 'string' ? own(card, el)[0] : el).getBoundingClientRect(),
+          );
+          check(at.top >= on.bottom - 2, 'over the passage');
+          check(
+            Math.abs(at.top + at.height / 2 - head.top - head.height / 2) <= 3,
+            'not beside it',
+          );
+          check(shown(own(card, '.ptx-sb-id')[0]), 'the number went away');
+          card.blur();
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D102 "on clicking the summary, it should expand the summary" (not only on its title)',
+        async () => {
+          const about = (requestId, text) => ({
+            requestId,
+            at: '2026-12-01T00:00:00Z',
+            who: 'PalimTeX agent',
+            text,
+            commentIds: ['C001'],
+          });
+          const long = 'The wait is now given as a third in both places. '.repeat(14);
+          await snapshot({
+            openComments: [item('C001')],
+            changeSummaries: [about('SEND-102', long), about('SEND-101', `Earlier. ${long}`)],
+          });
+          const box = (at = 0) => body.querySelectorAll('.ptx-sb-summary')[at];
+          const words = () => box().querySelector('.ptx-sb-summary-text');
+          const opened = (at = 0) => box(at).classList.contains('open');
+          check(!opened(), 'open at rest');
+          check(getComputedStyle(words()).cursor === 'pointer', 'it does not look pressable');
+          words().click();
+          await wait(20);
+          check(opened(), 'a click on its words does not open it');
+
+          // v1: open, its words are to be read and copied: only the title folds it.
+          words().click();
+          await wait(20);
+          check(opened(), 'a click on its words folds it');
+          check(getComputedStyle(words()).cursor !== 'pointer', 'its words look pressable');
+          box().querySelector('.ptx-sb-summary-head').click();
+          await wait(20);
+          check(!opened(), 'the title does not fold it');
+
+          // v2: folded by the person, it has no words: anywhere on what is left opens it.
+          box().click();
+          await wait(20);
+          check(opened(), 'a click beside its title does not open it');
+
+          // v3: words being selected are no click, and an earlier summary opens the same way.
+          box().querySelector('.ptx-sb-summary-head').click();
+          body.querySelector('.ptx-sb-summary-earlier').click();
+          await wait(20);
+          box(1).click();
+          await wait(20);
+          check(opened(1) && !opened(0), 'the earlier one does not open by itself');
+          await snapshot();
+        },
+      );
+
+      scenario('KF-D102 v4: words selected in a folded summary stay selected', async () => {
+        const text = 'The wait is now given as a third in both places. '.repeat(14);
+        await snapshot({
+          openComments: [item('C001')],
+          changeSummaries: [
+            { requestId: 'SEND-103', at: '2026-12-01T00:00:00Z', who: 'x', text, commentIds: [] },
+          ],
+        });
+        const words = body.querySelector('.ptx-sb-summary-text');
+        getSelection().setBaseAndExtent(words.firstChild, 4, words.firstChild, 20);
+        words.click();
+        await wait(20);
+        check(!body.querySelector('.ptx-sb-summary').classList.contains('open'), 'it opened');
+        getSelection().removeAllRanges();
+        await snapshot();
+      });
+
+      scenario(
+        'KF-D101 "send to a new chat … versus send to a current chat": a choice in the list',
+        async () => {
+          await snapshot({
+            openComments: [item('C001')],
+            unsent: [{ commentId: 'C001', author: 'ana', body: 'By how much?', documents: [] }],
+          });
+          const open = async (more) => {
+            window.postMessage({ type: 'sidebar.sendPanel', ...more }, '*');
+            await wait(50);
+          };
+          const chats = () => [...body.querySelectorAll('.ptx-sb-send-chat input')];
+          const chosen = () => chats().find((input) => input.checked)?.value;
+          const send = async () => {
+            body.querySelector('.ptx-sb-send-go').click();
+            await wait(20);
+            const { chat, requestId } = posted('agent.send').at(-1);
+            window.postMessage({ type: 'sidebar.done', requestId }, '*');
+            await wait(50);
+            return chat;
+          };
+          await open({ chat: 'current' });
+          const row = body.querySelector('.ptx-sb-send-chat');
+          check(/Current session\s*New session/.test(row.innerText), row.innerText);
+          check(chosen() === 'current', `${chosen()} is chosen`);
+          const [one, other] = chats().map((input) => input.closest('label'));
+          check(
+            Math.abs(one.getBoundingClientRect().top - other.getBoundingClientRect().top) < 1,
+            'one under the other',
+          );
+          other.click();
+          await wait(20);
+          check(chosen() === 'new', 'New session cannot be chosen');
+          // Drawn again (a tick, an update of the list): the choice stays.
+          await snapshot({
+            openComments: [item('C001')],
+            unsent: [{ commentId: 'C001', author: 'ana', body: 'By how much?', documents: [] }],
+          });
+          check(chosen() === 'new', 'an update lost the choice');
+          check((await send()) === 'new', 'not sent to a new chat');
+
+          // v1: for that send only: the next starts from what Settings say again.
+          await open({ chat: 'current' });
+          check(chosen() === 'current', 'the last choice was kept');
+          check((await send()) === 'current', 'not sent to the current chat');
+          await open({ chat: 'new' });
+          check(chosen() === 'new', 'a new chat each time is not chosen');
+
+          // v2: where there is no chat to go on with, there is nothing to choose.
+          await open({});
+          check(chats().length === 0, 'a choice without a chat');
+          check((await send()) === undefined, 'a chat was named');
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D106 v11 "there\u2019s 2 comments that stuck": what is with the agent can be taken back, on its card',
+        async () => {
+          const sent = { sendState: 'waiting', thread: [entry('1', 'sent')] };
+          await snapshot({
+            openComments: [item('C001', sent), offered({ commentId: 'C037' }), unsent('C004')],
+            pendingBatches: [],
+          });
+          check(parts().at(-1) === 'With the agent (1) C001', parts().join(' / '));
+          check(names(cardOf('C001')).join() === 'Reply,Take back,Resolve', 'no Take back');
+          for (const id of ['C037', 'C004']) {
+            check(!names(cardOf(id)).includes('Take back'), `${id} is not with the agent`);
+          }
+          const button = cardOf('C001').querySelector('[data-action="take-back"]');
+          check(/next send/.test(button.title), button.title);
+          button.click();
+          button.click(); // the second press of an impatient hand does nothing more
+          await wait(20);
+          const asked = posted('agent.takeBack');
+          check(asked.length === 1 && asked[0].commentIds.join() === 'C001', JSON.stringify(asked));
+          window.postMessage({ type: 'sidebar.done', requestId: asked[0].requestId }, '*');
+          await snapshot();
+        },
+      );
+
+      const allBack = (turn) =>
+        body.querySelector(`[data-turn="${turn}"] .ptx-sb-part-title .ptx-sb-part-action`);
+
+      scenario(
+        'KF-D108 v6 "take all back in case like everything is stuck": one press on the heading, once',
+        async () => {
+          const sent = { sendState: 'waiting', thread: [entry('1', 'sent')] };
+          const openComments = [
+            item('C001', sent),
+            offered({ commentId: 'C037' }),
+            unsent('C004'),
+            item('C002', sent),
+          ];
+          await snapshot({ openComments, pendingBatches: [] });
+          check(!allBack('send') && !allBack('person'), 'on a part the agent does not have');
+          const button = allBack('agent');
+          clearPosted();
+          check(button.textContent === 'Take all back' && shown(button), 'no Take all back');
+          check(/next send/.test(button.title), button.title);
+          button.click();
+          button.click();
+          await wait(20);
+          const asked = posted('agent.takeBack');
+          check(
+            asked.length === 1 && asked[0].commentIds.join() === 'C001,C002',
+            JSON.stringify(asked),
+          );
+          await snapshot({ openComments, pendingBatches: [] });
+          check(allBack('agent').disabled, 'pressed again before the host answered');
+          window.postMessage({ type: 'sidebar.done', requestId: asked[0].requestId }, '*');
+          await wait(20);
+          await snapshot({ openComments: [unsent('C001'), unsent('C002')], pendingBatches: [] });
+          check(!allBack('agent') && !allBack('send'), 'left with nothing to take back');
+        },
+      );
+
+      scenario(
+        'KF-D108 v7: Take all back is there with the part folded, and takes what the filter lists',
+        async () => {
+          const sent = { sendState: 'waiting', thread: [entry('1', 'sent')] };
+          await snapshot({
+            openComments: [item('C001', sent), item('C002', { ...sent, isTodo: true })],
+            pendingBatches: [],
+            todoCounts: { open: 1, done: 0, byType: {} },
+          });
+          const fold = () => body.querySelector('[data-turn="agent"] .ptx-sb-part-fold');
+          fold().click();
+          check(parts().at(-1) === 'With the agent (2)', parts().join(' / '));
+          check(shown(allBack('agent')), 'gone with the cards');
+          fold().click();
+          await send({ type: 'sidebar.filter', filter: 'todos' });
+          check(parts().at(-1) === 'With the agent (1) C002', parts().join(' / '));
+          clearPosted();
+          allBack('agent').click();
+          await wait(20);
+          const asked = posted('agent.takeBack');
+          check(asked.length === 1 && asked[0].commentIds.join() === 'C002', JSON.stringify(asked));
+          window.postMessage({ type: 'sidebar.done', requestId: asked[0].requestId }, '*');
+          await send({ type: 'sidebar.filter', filter: 'all' });
+          await snapshot();
+        },
+      );
+
+      // Owner, 2026-12-20: "for these deterministic changes, I think maybe it's better to have a
+      // accept all … a deterministic changes section too … when a person send this to agent, that
+      // means they need the agent to grammar check and cross validation".
+      const typed = (id, check, over = {}) =>
+        revision(id, {
+          batchId: 'BATCH-002',
+          check,
+          changes: [{ relPath: FINDINGS, removed: '', inserted: `words of ${id}` }],
+          editableText: undefined,
+          explanation: 'Suggested insert in findings.tex',
+          ...over,
+        });
+      const typedBatch = (revisions) => ({
+        batchId: 'BATCH-002',
+        name: 'Typed',
+        origin: 'manual_suggesting',
+        provenance: { author: 'reviewer', createdAt: '2026-12-01T00:00:00Z' },
+        status: 'open',
+        revisions,
+      });
+      const agents = {
+        ...base.pendingBatches[0],
+        revisions: [revision('REV-002', { relPath: SUPP, documents: [SUPP] })],
+      };
+      const withChanges = (revisions, over = {}) =>
+        snapshot({
+          openComments: [unsent('C004')],
+          unsent: [{ commentId: 'C004', author: 'reviewer', body: 'Why?', documents: [MAIN] }],
+          pendingBatches: [typedBatch(revisions), agents],
+          sections: [{ ids: ['C004', ...revisions.map((r) => r.revisionId), 'REV-002'] }],
+          ...over,
+        });
+      const listed = () =>
+        [...body.querySelectorAll('.ptx-sb-part')].map((part) =>
+          [
+            part.querySelector('.ptx-sb-part-name')?.textContent ?? '',
+            ...[...part.querySelectorAll('.ptx-sb-card')].map(
+              (card) => card.dataset.commentId ?? card.dataset.revisionId,
+            ),
+          ].join(' '),
+        );
+
+      scenario(
+        'KF-D116 v20: the person’s own changes have a part of their own, with Accept all on it',
+        async () => {
+          await withChanges([
+            typed('REV-005', { state: 'toSend' }),
+            typed('REV-006', { state: 'right', note: 'Reads well.' }),
+          ]);
+          check(
+            listed().join(' / ') ===
+              'Your changes (2) REV-005 REV-006 / Next to send (1) C004 / Waiting for you (1) REV-002',
+            listed().join(' / '),
+          );
+          check(!allBack('send') && !allBack('person'), 'an action on another part');
+          const accept = allBack('mine');
+          check(accept.textContent === 'Accept all' && shown(accept), 'no Accept all');
+          check(
+            revisionCard('REV-005')
+              .querySelector('.ptx-sb-card-head')
+              .innerText.replace(/\s+/g, ' ')
+              .startsWith('You suggest'),
+            revisionCard('REV-005').innerText,
+          );
+          check(
+            revisionCard('REV-006').innerText.includes('Checked by the agent: Reads well.'),
+            revisionCard('REV-006').innerText,
+          );
+          clearPosted();
+          accept.click();
+          await wait(20);
+          const asked = posted('bulk').at(-1);
+          check(
+            asked?.action === 'acceptSuggestions' && asked.ids.join() === 'REV-005,REV-006',
+            JSON.stringify(asked),
+          );
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D116 v21: the agent’s correction stays the person’s change, with their words struck and why',
+        async () => {
+          await withChanges([], {
+            pendingBatches: [
+              {
+                ...agents,
+                batchId: 'BATCH-003',
+                revisions: [
+                  typed(
+                    'REV-007',
+                    {
+                      state: 'corrected',
+                      note: 'Spelling.',
+                      was: [{ relPath: FINDINGS, removed: '', inserted: 'wrods of REV-005' }],
+                    },
+                    { batchId: 'BATCH-003' },
+                  ),
+                ],
+              },
+            ],
+            sections: [{ ids: ['C004', 'REV-007'] }],
+          });
+          check(
+            listed().join(' / ') === 'Your changes (1) REV-007 / Next to send (1) C004',
+            listed().join(' / '),
+          );
+          const card = revisionCard('REV-007');
+          check(
+            card
+              .querySelector('.ptx-sb-card-head')
+              .innerText.replace(/\s+/g, ' ')
+              .startsWith('You suggest'),
+            card.innerText,
+          );
+          const was = card.querySelector('.ptx-sb-was');
+          check(
+            was && was.innerText === 'You wrote wrods of REV-005' && was.querySelector('del'),
+            was?.innerText,
+          );
+          check(card.innerText.includes('Corrected by the agent: Spelling.'), card.innerText);
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D118 v19: the agent’s correction is one change: the paper’s words struck, the person’s struck in amber, then the agent’s',
+        async () => {
+          await withChanges([], {
+            pendingBatches: [
+              {
+                ...agents,
+                batchId: 'BATCH-003',
+                revisions: [
+                  typed(
+                    'REV-008',
+                    {
+                      state: 'corrected',
+                      note: 'The paper says pre-orchestrated elsewhere.',
+                      was: [
+                        { relPath: FINDINGS, removed: 'hand-written', inserted: 'pre-written' },
+                      ],
+                      yours: ['the pre-written plan'],
+                    },
+                    {
+                      batchId: 'BATCH-003',
+                      changes: [
+                        {
+                          relPath: FINDINGS,
+                          removed: 'the hand-written plan',
+                          inserted: 'the pre-orchestrated plan',
+                        },
+                      ],
+                    },
+                  ),
+                ],
+              },
+            ],
+            sections: [{ ids: ['C004', 'REV-008'] }],
+          });
+          const card = revisionCard('REV-008');
+          const words = card.querySelector('.ptx-sb-change');
+          const pieces = [...words.children].map((piece) =>
+            [piece.tagName.toLowerCase(), piece.className, piece.textContent].join(':'),
+          );
+          check(
+            pieces.join(' | ') ===
+              'span::the | del::hand-written | del:ptx-was:pre-written | ins::pre-orchestrated | span::plan',
+            pieces.join(' | '),
+          );
+          check(!card.querySelector('.ptx-sb-was'), 'the person’s words said apart too');
+          const colour = (selector) => getComputedStyle(words.querySelector(selector)).color;
+          check(
+            colour('del.ptx-was') !== colour('del:not(.ptx-was)') &&
+              colour('del.ptx-was') !== colour('ins'),
+            `${colour('del.ptx-was')} / ${colour('del:not(.ptx-was)')} / ${colour('ins')}`,
+          );
+          check(
+            words.querySelector('del.ptx-was').title === 'Your words, which the agent replaced',
+            words.querySelector('del.ptx-was').title,
+          );
+          check(
+            card.innerText.includes(
+              'Corrected by the agent: The paper says pre-orchestrated elsewhere.',
+            ),
+            card.innerText,
+          );
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D116 v22: Send to Agent lists the person’s changes to be checked, ticked, and sends those left ticked',
+        async () => {
+          await withChanges([
+            typed('REV-005', { state: 'toSend' }),
+            typed('REV-006', { state: 'right' }),
+          ]);
+          window.postMessage({ type: 'sidebar.sendPanel', chat: 'current' }, '*');
+          await wait(50);
+          const box = body.querySelector('.ptx-sb-send-checks');
+          check(
+            box?.innerText.replace(/\s+/g, ' ').trim() ===
+              'Your changes, to be checked Add “words of REV-005”',
+            box?.innerText,
+          );
+          const go = () => body.querySelector('.ptx-sb-send-go');
+          check(go().textContent === 'Send 2', go().textContent);
+          const tickOf = () => box.querySelector('input[data-key="check:REV-005"]');
+          check(tickOf().checked, 'not ticked');
+          tickOf().click();
+          await wait(20);
+          check(go().textContent === 'Send 1', go().textContent);
+          body.querySelector('.ptx-sb-send-checks input').click();
+          await wait(20);
+          clearPosted();
+          go().click();
+          await wait(20);
+          const sentMsg = posted('agent.send').at(-1);
+          check(
+            sentMsg?.checks?.join() === 'REV-005' && sentMsg.items[0]?.commentId === 'C004',
+            JSON.stringify(sentMsg),
+          );
+          window.postMessage({ type: 'sidebar.done', requestId: sentMsg.requestId }, '*');
+          await snapshot();
+        },
+      );
+
+      scenario(
+        'KF-D116 v23: a change with the agent is in With the agent, and Take all back takes it too',
+        async () => {
+          const sent = { sendState: 'waiting', thread: [entry('1', 'sent')] };
+          await withChanges([typed('REV-005', { state: 'sent' })], {
+            openComments: [item('C001', sent)],
+            unsent: [],
+            sections: [{ ids: ['C001', 'REV-005', 'REV-002'] }],
+          });
+          check(listed().at(-1) === 'With the agent (2) C001 REV-005', listed().join(' / '));
+          clearPosted();
+          allBack('agent').click();
+          await wait(20);
+          const asked = posted('agent.takeBack').at(-1);
+          check(
+            asked?.commentIds.join() === 'C001' && asked.revisionIds?.join() === 'REV-005',
+            JSON.stringify(asked),
+          );
+          window.postMessage({ type: 'sidebar.done', requestId: asked.requestId }, '*');
+          await snapshot();
+        },
+      );
+
+      // Owner, 2026-12-20: "maybe also add a select all/none for comments and changes; like the
+      // order below in the panel, changes first then comment".
+      const groupHeads = () =>
+        [...body.querySelectorAll('.ptx-sb-send-group-head')].map((head) =>
+          head.innerText.replace(/\s+/g, ' ').trim(),
+        );
+      scenario(
+        'KF-D117 v1: Send to Agent lists the person’s changes first, then the comments, each with All and None',
+        async () => {
+          const asked = (id, words) => ({
+            commentId: id,
+            author: 'reviewer',
+            body: words,
+            documents: [MAIN],
+          });
+          await withChanges(
+            [typed('REV-005', { state: 'toSend' }), typed('REV-006', { state: 'toSend' })],
+            {
+              openComments: [unsent('C004'), unsent('C005')],
+              unsent: [asked('C004', 'Why?'), asked('C005', 'Which one?')],
+              sections: [{ ids: ['C004', 'C005', 'REV-005', 'REV-006', 'REV-002'] }],
+            },
+          );
+          window.postMessage({ type: 'sidebar.sendPanel', chat: 'current' }, '*');
+          await wait(50);
+          check(
+            groupHeads().join(' / ') === 'Your changes, to be checked All None / Comments All None',
+            groupHeads().join(' / '),
+          );
+          const groups = () => [...body.querySelectorAll('.ptx-sb-send-group')];
+          const keys = groups().map((group) =>
+            [...group.querySelectorAll('input[type=checkbox]')].map((i) => i.dataset.key).join(),
+          );
+          check(keys.join(' / ') === 'check:REV-005,check:REV-006 / C004,C005', keys.join(' / '));
+          const go = () => body.querySelector('.ptx-sb-send-go');
+          const of = (index, name) => button(groups()[index], name);
+          check(go().textContent === 'Send 4', go().textContent);
+          check(of(0, 'All').disabled && !of(0, 'None').disabled, 'All is not off with all ticked');
+          of(0, 'None').click();
+          await wait(20);
+          check(go().textContent === 'Send 2', go().textContent);
+          check(
+            of(0, 'None').disabled && !of(0, 'All').disabled,
+            'None is not off with none ticked',
+          );
+          of(1, 'None').click();
+          await wait(20);
+          check(go().textContent === 'Send 0' && go().disabled, go().textContent);
+          of(0, 'All').click();
+          await wait(20);
+          check(go().textContent === 'Send 2', go().textContent);
+          clearPosted();
+          go().click();
+          await wait(20);
+          const sentMsg = posted('agent.send').at(-1);
+          check(
+            sentMsg?.checks?.join() === 'REV-005,REV-006' && sentMsg.items.length === 0,
+            JSON.stringify(sentMsg),
+          );
+          window.postMessage({ type: 'sidebar.done', requestId: sentMsg.requestId }, '*');
+          await snapshot();
+        },
+      );
+
+      scenario('KF-D117 v2: a group of one has its heading, and no All or None', async () => {
+        await withChanges([typed('REV-005', { state: 'toSend' })]);
+        window.postMessage({ type: 'sidebar.sendPanel', chat: 'current' }, '*');
+        await wait(50);
+        check(
+          groupHeads().join(' / ') === 'Your changes, to be checked / Comments',
+          groupHeads().join(' / '),
+        );
+        button(body.querySelector('.ptx-sb-send'), 'Cancel').click();
+        await wait(20);
+        check(!body.querySelector('.ptx-sb-send'), 'still open');
+      });
+
+      scenario('KF-D71 v4: a comment nobody answered is as it was', async () => {
+        await snapshot({ openComments: [item('C001')] });
+        check(names(cardOf('C001')).join() === 'Reply,Resolve', names(cardOf('C001')).join());
+      });
+
+      finish();
+    </script>
+  </body>
+</html>

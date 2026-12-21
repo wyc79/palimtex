@@ -13,6 +13,7 @@ function summaryBox(
   summary: SidebarChangeSummary,
   open: boolean,
   onToggle: () => void,
+  calm: boolean,
 ): HTMLElement {
   const box = document.createElement('div');
   box.className = `ptx-sb-summary${open ? ' open' : ''}`;
@@ -21,13 +22,14 @@ function summaryBox(
   head.className = 'ptx-sb-summary-head';
   head.setAttribute('aria-expanded', String(open));
   const title = document.createElement('strong');
-  title.textContent = `${open ? '▾' : '▸'} Summary of the agent’s changes`;
+  title.textContent = `${calm ? '' : open ? '▾ ' : '▸ '}Summary of the agent’s changes`;
   const meta = document.createElement('span');
   meta.className = 'ptx-sb-summary-meta';
   const comments = summary.commentIds.length;
   meta.textContent = [
     summary.who,
-    summary.requestId,
+    // Which request it was says nothing to a person (KF D91).
+    calm ? '' : summary.requestId,
     `${comments} comment${comments === 1 ? '' : 's'}`,
     entryTime(summary.at),
   ]
@@ -42,6 +44,11 @@ function summaryBox(
     text.className = 'ptx-sb-summary-text';
     text.textContent = summary.text;
     box.appendChild(text);
+  } else {
+    // Folded, all of it opens it (KF D102); open, its words are there to be selected.
+    box.addEventListener('click', (event) => {
+      if (!head.contains(event.target as Node) && getSelection()?.isCollapsed !== false) onToggle();
+    });
   }
   return box;
 }
@@ -49,13 +56,14 @@ function summaryBox(
 /**
  * The agent's summaries of its changes (KF D52), first in the list: what it said it did when it
  * finished each request, to read. Not a comment: no pin, reply, edit or resolve. The newest is
- * open until folded; earlier ones are listed folded behind "N earlier summaries". Nothing when
- * no agent has written one.
+ * open until folded (`preview`: its first lines until opened or folded, the calm list); earlier
+ * ones are listed folded behind "N earlier summaries". Nothing when no agent has written one.
  */
 export function renderChangeSummaries(
   summaries: readonly SidebarChangeSummary[],
   folds: SummaryFolds,
   redraw: () => void,
+  preview = false,
 ): HTMLElement | null {
   if (summaries.length === 0) return null;
   const section = document.createElement('section');
@@ -65,8 +73,15 @@ export function renderChangeSummaries(
     folds.open.set(summary.requestId, !open);
     redraw();
   };
-  const newestOpen = folds.open.get(newest!.requestId) ?? true;
-  section.appendChild(summaryBox(newest!, newestOpen, toggle(newest!, newestOpen)));
+  const newestOpen = folds.open.get(newest!.requestId) ?? !preview;
+  const box = summaryBox(newest!, newestOpen, toggle(newest!, newestOpen), preview);
+  if (preview && !folds.open.has(newest!.requestId)) {
+    const start = document.createElement('div');
+    start.className = 'ptx-sb-summary-text preview';
+    start.textContent = newest!.text;
+    box.appendChild(start);
+  }
+  section.appendChild(box);
   if (earlier.length > 0) {
     const more = document.createElement('button');
     more.className = 'ptx-sb-summary-earlier';
@@ -81,7 +96,7 @@ export function renderChangeSummaries(
     if (folds.earlier) {
       for (const summary of earlier) {
         const open = folds.open.get(summary.requestId) ?? false;
-        section.appendChild(summaryBox(summary, open, toggle(summary, open)));
+        section.appendChild(summaryBox(summary, open, toggle(summary, open), preview));
       }
     }
   }

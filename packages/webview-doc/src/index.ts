@@ -13,6 +13,14 @@ export {
 } from './protocol.js';
 export { palimtexSchema } from './schema.js';
 export {
+  environmentLabel,
+  inlineImage,
+  isGap,
+  isLayoutCommand,
+  layoutDecorations,
+  markOf,
+} from './layout.js';
+export {
   diffProjectedBlocksToSourceOps,
   inlineTokensToPMNodes,
   projectLatexToDoc,
@@ -129,6 +137,14 @@ export {
   type CommandPluginMetaState,
   type RevalidateAnchorResult,
 } from './command-composition.js';
+export {
+  changeParts,
+  correctionParts,
+  drawChange,
+  drawCorrection,
+  type ChangePart,
+} from './change-words.js';
+export { hasCalmLook } from './look.js';
 export {
   CUSTOM_TODO_TYPE,
   createTodoToggle,

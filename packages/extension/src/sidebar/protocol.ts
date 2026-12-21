@@ -22,6 +22,8 @@ export type SidebarCommentSurface = 'doc' | 'pdf' | 'pdf_only' | 'external_pdf';
  */
 export interface SidebarThreadEntry {
   entryId: string;
+  /** A reply's own ID, to edit it by (KF D96). */
+  replyId?: string;
   kind: 'comment' | 'reply' | 'proposed' | 'decided' | 'status' | 'sent' | 'answered';
   at: string;
   /** Who: `alice`, `claude`, or `claude on behalf of alice: "accept the rest"`. */
@@ -33,6 +35,8 @@ export interface SidebarThreadEntry {
   summary: string;
   /** The words: a reply, an edit, a suggestion's explanation, a reason, an agent's note. */
   text?: string;
+  /** What the agent will do when the person approves its reply, while it waits for that (D71). */
+  ifApproved?: string;
   /** A suggestion's change in each place: the text it takes out and the text it puts in. */
   changes?: Array<{ relPath: string; removed: string; inserted: string }>;
   revisionId?: string;
@@ -43,6 +47,8 @@ export interface SidebarThreadEntry {
   /** Resolve here: the accepted suggestion's entry while its comment is still addressed (D35). */
   canResolve?: boolean;
   requestId?: string;
+  /** What a request took (`sent` entries): the comment by its ID, replies by their entry's. */
+  sends?: string[];
 }
 
 /** Whether a comment has gone to an agent: something unsent, sent and waiting, or answered. */
@@ -94,17 +100,23 @@ export interface SidebarCommentItem {
   anchorCandidates?: AnchorCandidate[];
   body: string;
   author: string;
+  /** An agent wrote it. */
+  byAgent?: true;
   relPath?: string;
   from?: number;
   to?: number;
   page?: number;
   quote?: string;
+  /** The files of the pictures it is on, in place of the code that puts them there (KF D70). */
+  pictures?: string[];
   /** Text near a point or box with no selected text (e.g. a figure's caption). */
   nearbyText?: string;
   externalSource?: string;
   replies: CommentReply[];
   linkedRevisionIds: string[];
   supersededByCommentId?: string;
+  /** The comments answered by the suggestions it was written on accepting (KF D86). */
+  follows?: string[];
   createdAt: string;
   updatedAt: string;
   canReopen: boolean;
@@ -138,7 +150,17 @@ export interface SidebarCommentItem {
   sendState?: SidebarSendState;
   /** The request it was last sent in (`SEND-002`). */
   lastRequestId?: string;
+  /** The agent had the last word and changed nothing, so the person decides (KF D71). */
+  agentSaid?: SidebarAgentSaid;
 }
+
+/**
+ * Where an agent left an open comment it made no suggestion for: it `waits` for the person to
+ * approve or say more (`entryId`: its last words), or it finished the request with `nothing` said
+ * here.
+ */
+export type SidebarAgentSaid =
+  { kind: 'waits'; entryId: string; ifApproved?: string } | { kind: 'nothing' };
 
 export interface SidebarRevisionItem {
   revisionId: string;
@@ -154,8 +176,15 @@ export interface SidebarRevisionItem {
   from?: number;
   to?: number;
   diffPreview: string;
+  /** Its change in each place: the text it takes out and the text it puts in. */
+  changes: Array<{ relPath: string; removed: string; inserted: string }>;
   /** Figure/binary files this revision adds or replaces (shown on the card, P3). */
   assetFiles?: Array<{ relPath: string; kind: string }>;
+  /**
+   * The pictures a waiting one puts in, to draw on its card: where each would go, the stored copy
+   * of it (both from the project's folder), and whether a picture is there now (KF D81).
+   */
+  newPictures?: Array<{ relPath: string; staged: string; replaces: boolean }>;
   decisionReason?: string;
   decisionActor?: string;
   /**
@@ -174,6 +203,24 @@ export interface SidebarRevisionItem {
   editableText?: string;
   /** The documents that read the files it changes (all of them for one changing no file). */
   documents: string[];
+  /** A change of the person's own and its check by the agent (KF D116). */
+  check?: SidebarCheck;
+}
+
+/**
+ * Where a change the person made themselves is with its check (KF D116): `toSend`, not sent to
+ * be checked yet; `sent`, with the agent; `right`, it found it right as it is; `corrected`, this
+ * is the agent's wording put in the place of the person's (`was`).
+ */
+export interface SidebarCheck {
+  state: 'toSend' | 'sent' | 'right' | 'corrected';
+  note?: string;
+  was?: Array<{ relPath: string; removed: string; inserted: string }>;
+  /**
+   * The person's words under each of the correction's changes (KF D118), in `changes` order, to
+   * strike in amber between the paper's and the agent's; null where their change is not inside.
+   */
+  yours?: Array<string | null>;
 }
 
 export interface SidebarBatchItem {
@@ -186,6 +233,12 @@ export interface SidebarBatchItem {
   revisions: SidebarRevisionItem[];
 }
 
+/** A section of a document with what waits in it, in reading order (the calm list's order). */
+export interface SidebarSection {
+  /** Comments, highlights and pending suggestions by ID, in reading order. */
+  ids: string[];
+}
+
 /** The notes stored inside the reader-mode PDF shown in PDF View (not in the review log). */
 export interface SidebarPdfNotes {
   fileName: string;
@@ -194,6 +247,8 @@ export interface SidebarPdfNotes {
 
 export interface SidebarSnapshot {
   projectRoot: string;
+  /** The name of whoever is looking, as their comments carry it. */
+  me?: string;
   initialized: boolean;
   activeRound: RoundRecord | null;
   rounds: RoundRecord[];
@@ -219,12 +274,38 @@ export interface SidebarSnapshot {
    * `buildTexGraph`), the page's order; the sidebar alone does not read them.
    */
   documents: Array<{ path: string; label: string; files?: string[] }>;
+  /** The paper's sections with something to review, when the view asked for them. */
+  sections?: SidebarSection[];
   /** While a reader-mode PDF is the active PDF View: its own notes (`Notes in <file>`). */
   pdfNotes?: SidebarPdfNotes;
   /** What people wrote that no agent has had yet, comment by comment (Send to Agent, KF D31). */
   unsent: SidebarUnsentItem[];
   /** Each finished request's summary of the agent's changes, newest first (KF D52). */
   changeSummaries: SidebarChangeSummary[];
+  /** While the History page is open: what the paper took and turned down, newest first (KF D118). */
+  history?: SidebarHistoryItem[];
+}
+
+/** A change the paper took or turned down, as the History tab lists it (KF D118). */
+export interface SidebarHistoryItem {
+  revisionId: string;
+  /** Accepted (or closed as already in the file), or rejected. */
+  outcome: 'accepted' | 'rejected';
+  /** When it was decided. */
+  at: string;
+  suggestedBy: { name: string; agent: boolean };
+  decidedBy: { name: string; agent: boolean };
+  changes: Array<{ relPath: string; removed: string; inserted: string }>;
+  /** Pictures and other files it put in or replaced. */
+  files: string[];
+  /** Where its words are now (accepted) or would go (rejected), to show it. */
+  place?: { relPath: string; from: number; to: number };
+  /** What it put back itself: an earlier change reverted, or a suggestion brought back. */
+  restores?: { kind: 'revert' | 'bring_back' };
+  /** Bringing it back is as simple as typing it: its words are as it left them. */
+  simple: boolean;
+  /** How far bringing it back has got, once asked for. */
+  restored?: { kind: 'revert' | 'bring_back'; state: 'waiting' | 'asked' | 'done' };
 }
 
 export type SidebarFilter = 'all' | SidebarCommentSurface | 'todos' | 'other_pdf' | 'highlights';
@@ -244,11 +325,13 @@ export interface SidebarCardRef {
 
 export type SidebarHostToWebviewMessage =
   | SidebarDraftsToWebviewMessage
-  | { type: 'sidebar.snapshot'; snapshot: SidebarSnapshot }
+  /** `projectUri`: the project's folder as this webview loads files from it. */
+  | { type: 'sidebar.snapshot'; snapshot: SidebarSnapshot; projectUri?: string }
   | { type: 'sidebar.error'; message: string }
   /**
    * A request with an ID is done (or was a repeat, done before): its button can be used again.
-   * `kept`: Send to Agent was cancelled, so its list stays open with its note (KF D45).
+   * `kept`: nothing was sent, as the person cancelled (KF D45) or no agent can take it (KF
+   * D106), so Send to Agent's list stays open with its note.
    */
   | { type: 'sidebar.done'; requestId: string; kept?: boolean }
   /** Show one filter (PalimTeX: Show To-dos). */
@@ -259,7 +342,8 @@ export type SidebarHostToWebviewMessage =
    * Open Send to Agent's list (the command, a view's title bar, the sidebar's button): the whole
    * project, with the document in front first among the documents it can be narrowed to.
    */
-  | { type: 'sidebar.sendPanel'; frontDocument?: string };
+  /** `chat`: where Send would go, when the person can choose (KF D101). */
+  | { type: 'sidebar.sendPanel'; frontDocument?: string; chat?: 'current' | 'new' };
 
 /** Card actions also taken by a reader-mode PDF's notes: `pdfNote` sends them to that PDF. */
 type NoteScope = { pdfNote?: boolean };
@@ -288,7 +372,8 @@ export type SidebarPdfNoteMessage = Extract<SidebarWebviewToHostMessage, { type:
 type RequestScope = { requestId?: string };
 
 export type SidebarWebviewToHostMessage =
-  | { type: 'sidebar.ready' }
+  /** `sections`: the view lists by the paper's sections (the calm look), so it is sent them. */
+  | { type: 'sidebar.ready'; sections?: true }
   | SidebarDraftsToHostMessage
   | { type: 'sidebar.refresh'; searchQuery?: string }
   | ({ type: 'round.start'; name?: string } & RequestScope)
@@ -297,7 +382,8 @@ export type SidebarWebviewToHostMessage =
   | { type: 'pdf.open' }
   | { type: 'pdf.importAnnotations' }
   | ({ type: 'comment.reply'; commentId: string; body: string } & NoteScope)
-  | ({ type: 'comment.edit'; commentId: string; body: string } & NoteScope)
+  /** New words for a comment, or for the person's own reply on it (`replyId`, KF D96). */
+  | ({ type: 'comment.edit'; commentId: string; replyId?: string; body: string } & NoteScope)
   /** Add Comment on a reading highlight: it becomes a comment with this text. */
   | ({ type: 'comment.promote'; commentId: string; body: string } & NoteScope)
   | ({ type: 'comment.resolve'; commentId: string } & NoteScope & RequestScope)
@@ -319,17 +405,40 @@ export type SidebarWebviewToHostMessage =
     } & RequestScope)
   /** Clicking a card: open or reveal the view at its anchor. */
   | ({ type: 'comment.locate'; commentId: string } & NoteScope)
-  /** Resolve all / Delete all / Accept all / Reject all over the cards listed. */
-  | ({ type: 'bulk'; action: BulkReviewAction; ids: string[] } & NoteScope)
+  /**
+   * Resolve all / Delete all / Accept all / Reject all over the cards listed. Accept all with
+   * `resolve`: and resolve the comments the suggestions answer (KF D93).
+   */
+  | ({ type: 'bulk'; action: BulkReviewAction; ids: string[]; resolve?: true } & NoteScope)
   /** OS dictation into the focused reply or edit box. */
   | { type: 'dictate' }
-  | { type: 'revision.accept'; revisionIds: string[]; reason?: string }
+  /**
+   * Accept suggestions. `resolve`: and resolve the comments they answer; with `instruct`, what
+   * the person wants next, as a new comment on the changed words (KF D86).
+   */
+  | ({
+      type: 'revision.accept';
+      revisionIds: string[];
+      reason?: string;
+      resolve?: true;
+      instruct?: string;
+    } & RequestScope)
   | { type: 'revision.reject'; revisionId: string; reason?: string }
+  /**
+   * Reject suggestions and say what to do instead, in the comment they answer: `commentId`, the
+   * one whose card they are on (KF D110).
+   */
+  | ({
+      type: 'revision.rejectAndInstruct';
+      revisionIds: string[];
+      instruct: string;
+      commentId?: string;
+    } & RequestScope)
   /** Close one whose change is already in the file: no file changes (KF D25). */
   | { type: 'revision.close'; revisionId: string }
   /** Edit on a suggestion card: its one change now puts in `replacement`. */
   | { type: 'revision.amend'; revisionId: string; replacement: string; explanation?: string }
-  | { type: 'batch.accept'; batchId: string; reason?: string }
+  | { type: 'batch.accept'; batchId: string; reason?: string; resolve?: true }
   | {
       type: 'reveal.doc';
       relPath: string;
@@ -337,6 +446,8 @@ export type SidebarWebviewToHostMessage =
       to?: number;
       commentId?: string;
       revisionId?: string;
+      /** A suggestion's card clicked in the calm list: on the PDF View in front, if one is. */
+      inFront?: true;
     }
   | {
       type: 'reveal.pdf';
@@ -348,18 +459,32 @@ export type SidebarWebviewToHostMessage =
     }
   | { type: 'jump.source'; relPath: string; offset?: number }
   | { type: 'history.search'; query: string }
+  /** History's Revert or Bring back (KF D118): a change of the person's own, or their request. */
+  | ({ type: 'history.restore'; revisionId: string } & RequestScope)
   /** Send to Agent… on the sidebar: the host answers with the list and the document in front. */
   | { type: 'agent.openSend' }
+  /** Take back comments sent and not answered (KF D106), or all of them: next to send again. */
+  | ({ type: 'agent.takeBack'; commentIds: string[]; revisionIds?: string[] } & RequestScope)
   /**
    * Send these comments and replies to an agent in one request (KF D31), with the person's note
-   * and the document the list was narrowed to; the agent is then started as set up.
+   * and the document the list was narrowed to; the agent is then started as set up. `resolve`:
+   * suggestions accepted on the way resolve the other comments they answer (KF D93).
    */
   | ({
       type: 'agent.send';
       items: Array<{ commentId: string; replyId?: string }>;
+      /** The person's own changes, to be checked (KF D116). */
+      checks?: string[];
       note?: string;
       document?: string;
+      resolve?: true;
+      chat?: 'current' | 'new';
     } & RequestScope)
+  /**
+   * Answer the agent on a comment (KF D71), for the next send (KF D87): the person's words, or
+   * without `body` their approval of what it last said (`entryId`, so nothing newer is approved).
+   */
+  | ({ type: 'agent.answer'; commentId: string; entryId?: string; body?: string } & RequestScope)
   /** Open PalimTeX: Review Threads, every thread on one page in the editor area. */
   | { type: 'threads.open' };
 
@@ -369,10 +494,17 @@ export type SidebarWebviewToHostMessage =
 
 /** The box a draft was typed in: its kind and its card. */
 export interface SidebarDraftBox {
-  mode: 'reply' | 'edit' | 'promote';
+  /**
+   * `follow`: what to do next, written on accepting a suggestion (KF D86); `instead`: what to do
+   * instead, on rejecting it (KF D110).
+   */
+  mode: 'reply' | 'instruct' | 'edit' | 'promote' | 'follow' | 'instead';
   /** `comment:<id>`, `revision:<id>` or `note:<id>`. */
   card: string;
+  /** On a suggestion's card, the comment that card is under; empty with none. */
   commentId: string;
+  /** `edit`: the reply being edited, when it is not the comment itself (KF D96). */
+  replyId?: string;
   pdfNote: boolean;
 }
 

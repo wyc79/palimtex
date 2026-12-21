@@ -3,7 +3,9 @@ import {
   type Revision,
   acceptRevisions,
   checkRevisionsAgainstDisk,
+  commentsAnsweredBy,
   deleteComment,
+  finishAnsweredComments,
   isActionableComment,
   isActiveRevision,
   isAlreadyApplied,
@@ -21,6 +23,8 @@ export interface BulkReviewRequest {
   action: BulkReviewAction;
   /** The comment or revision IDs the view lists; items that no longer apply are skipped. */
   ids: readonly string[];
+  /** Accept all: and resolve the comments the suggestions answer (KF D93). */
+  resolve?: true;
 }
 
 /** Asks the person to confirm; resolves to `true` to go ahead. */
@@ -95,20 +99,34 @@ export async function runBulkReview(
     const skipped = ids.filter((id) => fresh.revisions.get(id)?.status === 'conflicting').length;
     // Already in the file (KF D25): nothing to write; closed on their cards instead.
     const applied = ids.filter((id) => isAlreadyApplied(fresh.revisions.get(id))).length;
+    const n = targets.length;
+    const { finished, unanswered } = request.resolve
+      ? commentsAnsweredBy(projectRoot, targets)
+      : { finished: [], unanswered: [] };
+    const comments = finished.length === 1 ? 'comment' : `${finished.length} comments`;
+    const resolving =
+      finished.length > 0
+        ? ` and resolve the ${comments} ${n === 1 ? 'it answers' : 'they answer'}`
+        : '';
     const ok = await confirm(
-      `Accept ${plural(targets.length, 'suggestion')}?`,
+      `Accept ${plural(n, 'suggestion')}${resolving}?`,
       'This writes the changes into your .tex files (suggestions they depend on are accepted too).' +
         (skipped > 0
           ? ` ${plural(skipped, 'conflicting suggestion')} ${skipped === 1 ? 'is' : 'are'} skipped: reject ${skipped === 1 ? 'it' : 'them'} or suggest the change again.`
           : '') +
         (applied > 0
           ? ` ${plural(applied, 'suggestion')} already in the file ${applied === 1 ? 'is' : 'are'} skipped: close ${applied === 1 ? 'it' : 'them'} on ${applied === 1 ? 'its card' : 'their cards'}.`
+          : '') +
+        (resolving ? ' Resolved comments are kept under Resolved, at the end of the list.' : '') +
+        (unanswered.length > 0
+          ? ` ${unanswered.join(', ')} ${unanswered.length === 1 ? 'stays' : 'stay'} open: the agent has not answered what you wrote there.`
           : ''),
-      'Accept',
+      resolving ? 'Accept and Resolve' : 'Accept',
     );
     if (!ok) return 0;
-    acceptRevisions(projectRoot, actor, targets);
-    return targets.length;
+    const { acceptedRevisionIds } = acceptRevisions(projectRoot, actor, targets);
+    if (request.resolve) finishAnsweredComments(projectRoot, actor, acceptedRevisionIds);
+    return n;
   }
 
   // Reject all clears whole batches: conflicting suggestions too, and the batch's changes to

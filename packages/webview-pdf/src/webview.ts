@@ -1,6 +1,14 @@
 import 'katex/dist/katex.min.css';
 import './styles.css';
-import { GlobalWorkerOptions, type PDFDocumentProxy, TextLayer, getDocument } from 'pdfjs-dist';
+import {
+  GlobalWorkerOptions,
+  type PDFDocumentProxy,
+  type PDFPageProxy,
+  type RenderTask,
+  RenderingCancelledException,
+  TextLayer,
+  getDocument,
+} from 'pdfjs-dist';
 import type { AnchorStatus, PdfRect } from '@palimtex/core';
 import { todoTypeLabel, type PdfTextItem } from '@palimtex/core/browser';
 import {
@@ -12,6 +20,7 @@ import {
   dropDraft,
   findDraft,
   forgetSaved,
+  hasCalmLook,
   hasDraftText,
   keepEditHistoryInTextFields,
   markOpenDraft,
@@ -21,6 +30,14 @@ import {
   putDraft,
   settleSaving,
 } from '@palimtex/webview-doc';
+import {
+  type ScreenBox,
+  boundsOf,
+  changeWords,
+  peekContent,
+  placeBubble,
+  placeUnfolding,
+} from './bubble.js';
 import { describeBuildFailure } from './build-failure.js';
 import { describeChangeMark } from './change-marks.js';
 import {
@@ -32,7 +49,7 @@ import {
   relocatePdfDraftAnchor,
   samePdfDraftAnchor,
 } from './drafts.js';
-import { groupOverlaysByPage, pinPreview } from './overlays.js';
+import { groupOverlaysByPage, orderLineBoxes, pinPreview } from './overlays.js';
 import type {
   PdfBuildFailure,
   PdfHostToWebviewMessage,
@@ -48,6 +65,7 @@ import {
   findNearbyPdfText,
   isPointNearRects,
   makePointAnchorRect,
+  findQuoteOnPage,
   narrowRectsToQuote,
   pdfPtPointToViewportPx,
   pickRightClickSelection,
@@ -56,9 +74,18 @@ import {
   viewportPxPointToPdfPt,
   viewportPxRectToPdfPt,
 } from './selection.js';
+import { laidOutPages, pagesInView, pageWindow } from './page-window.js';
 import { type PageBox, captureScrollAnchor, scrollTopForAnchor } from './scroll-anchor.js';
 import { createHostTransport } from './transport.js';
-import { DEFAULT_ZOOM, clampZoom, fitZoom, stepZoom, wheelZoom, zoomScrollTarget } from './zoom.js';
+import {
+  DEFAULT_ZOOM,
+  clampZoom,
+  fitZoom,
+  openZoom,
+  stepZoom,
+  wheelZoom,
+  zoomScrollTarget,
+} from './zoom.js';
 import {
   describeMakeOriginal,
   describePdfVersionStatus,
@@ -75,6 +102,13 @@ interface RenderedPageState {
   wrapEl: HTMLElement;
   overlayEl: HTMLElement;
   textItems: PdfTextItem[];
+  page: PDFPageProxy;
+  /** Its picture, while it is near the view (KF D100). */
+  canvas?: HTMLCanvasElement;
+  /** The picture being made. */
+  drawing?: RenderTask;
+  /** PDF.js could not draw it: not tried again and again. */
+  failed?: boolean;
 }
 
 interface PendingSelectionState {
@@ -121,6 +155,9 @@ interface DraggingHandleState {
   previewText?: string;
 }
 
+/** How long a mark is pointed at before its note shows. */
+const PEEK_AFTER_MS = 220;
+
 /** Pointer travel (CSS px) below which a press on a handle is a click or a slip, not a drag. */
 const HANDLE_SLIP_PX = 3;
 
@@ -146,6 +183,14 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   let currentMode: PdfMode = 'proposed';
   let currentTool: PdfSelectionTool = 'text';
   let currentScale = DEFAULT_ZOOM;
+  // A host whose stylesheet says `--ptx-pdf-open-zoom: fit-width` (the app) has PDFs open at the
+  // view's width and keep to it until the person zooms; VS Code opens them at DEFAULT_ZOOM.
+  const opensAtWidth =
+    getComputedStyle(document.documentElement).getPropertyValue('--ptx-pdf-open-zoom').trim() ===
+    'fit-width';
+  let followsWidth = opensAtWidth;
+  /** The app's look: marks say who and what when pointed at, and the comment box opens short. */
+  const calm = hasCalmLook();
   let currentPdfBuildHash: string | undefined;
   let currentOverlays: PdfOverlayPin[] = [];
   /** The pin last clicked or located: drawn pulsing, with drag handles on a comment. */
@@ -187,9 +232,12 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   const toolbar = document.createElement('div');
   toolbar.className = 'ptx-pdf-toolbar';
+  // `data-action` and `data-group` name the controls for a host that styles the page (the
+  // desktop app's theme).
 
   const modeGroup = document.createElement('div');
   modeGroup.className = 'ptx-pdf-group ptx-source-only';
+  modeGroup.dataset.group = 'mode';
   const modeButtons = new Map<PdfMode, HTMLButtonElement>();
   for (const [m, label] of [
     ['canonical', 'Original'],
@@ -207,16 +255,20 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   const toolGroup = document.createElement('div');
   toolGroup.className = 'ptx-pdf-group';
+  toolGroup.dataset.group = 'tool';
   const textToolBtn = document.createElement('button');
   textToolBtn.textContent = 'Text';
+  textToolBtn.dataset.action = 'tool-text';
   textToolBtn.title = 'Column-aware text selection (hold Shift + drag for region box)';
   const regionToolBtn = document.createElement('button');
   regionToolBtn.textContent = 'Region Box';
+  regionToolBtn.dataset.action = 'tool-region';
   regionToolBtn.title = 'Draw rectangular box on figures, tables, or equations';
   toolGroup.append(textToolBtn, regionToolBtn);
 
   const zoomGroup = document.createElement('div');
   zoomGroup.className = 'ptx-pdf-group';
+  zoomGroup.dataset.group = 'zoom';
   const zoomOutBtn = document.createElement('button');
   zoomOutBtn.textContent = '−';
   zoomOutBtn.title = 'Zoom out (−, or Ctrl/Cmd + scroll)';
@@ -228,14 +280,17 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   zoomInBtn.title = 'Zoom in (+, or Ctrl/Cmd + scroll / pinch)';
   const zoomFitWidthBtn = document.createElement('button');
   zoomFitWidthBtn.textContent = '↔';
+  zoomFitWidthBtn.dataset.action = 'fit-width';
   zoomFitWidthBtn.title = 'Fit width';
   const zoomFitPageBtn = document.createElement('button');
   zoomFitPageBtn.textContent = '⤢';
+  zoomFitPageBtn.dataset.action = 'fit-page';
   zoomFitPageBtn.title = 'Fit page';
   zoomGroup.append(zoomOutBtn, zoomResetBtn, zoomInBtn, zoomFitWidthBtn, zoomFitPageBtn);
 
   const pageInfo = document.createElement('span');
   pageInfo.className = 'ptx-pdf-status';
+  pageInfo.dataset.info = 'pages';
   pageInfo.textContent = 'No PDF loaded';
 
   const spacer = document.createElement('div');
@@ -243,21 +298,30 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
 
   const statusSpan = document.createElement('span');
   statusSpan.className = 'ptx-pdf-status';
+  statusSpan.dataset.info = 'build';
+  /** The app leaves out which version's build it is: the buttons say the one, History the other. */
+  const statusWords = (status: string): string =>
+    calm && /^(Original|Proposed|Redline) · /.test(status) ? '' : status;
 
   const refreshBtn = document.createElement('button');
   refreshBtn.textContent = 'Refresh';
+  refreshBtn.dataset.action = 'refresh';
+  refreshBtn.title = 'Show the newest PDF';
   refreshBtn.addEventListener('click', () => {
     transport.postMessage({ type: 'pdf.refresh' });
   });
 
   const importAnnotsBtn = document.createElement('button');
   importAnnotsBtn.textContent = 'Import PDF Notes';
+  importAnnotsBtn.dataset.action = 'import-notes';
   importAnnotsBtn.addEventListener('click', () => {
     transport.postMessage({ type: 'pdf.importAnnotations' });
   });
 
   const externalBtn = document.createElement('button');
   externalBtn.textContent = 'System Preview';
+  externalBtn.dataset.action = 'external';
+  externalBtn.title = 'Open this PDF in the system viewer';
   externalBtn.addEventListener('click', () => {
     transport.postMessage({ type: 'pdf.openExternal' });
   });
@@ -268,6 +332,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   historyBtn.style.display = 'none';
 
   // On a Proposed PDF: accept its suggestions and make it the newest Original (the host asks).
+  // The app has none: there suggestions are accepted in Review, where each is read (KF D90).
   const makeOriginalBtn = document.createElement('button');
   makeOriginalBtn.className = 'ptx-pdf-make-original';
   makeOriginalBtn.textContent = 'Make Original…';
@@ -311,7 +376,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     modeGroup,
     marksBtn,
     historyBtn,
-    makeOriginalBtn,
+    ...(calm ? [] : [makeOriginalBtn]),
     toolGroup,
     zoomGroup,
     pageInfo,
@@ -443,17 +508,21 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   const popCommentActions = document.createElement('div');
   popCommentActions.className = 'ptx-pdf-popover-actions';
   const popHighlightBtn = document.createElement('button');
+  popHighlightBtn.dataset.action = 'highlight';
   popHighlightBtn.type = 'button';
   popHighlightBtn.className = 'ptx-pdf-highlight-btn';
   popHighlightBtn.textContent = 'Highlight';
   popHighlightBtn.title = 'Save a persistent reading highlight (no comment required)';
   const popCancel = document.createElement('button');
+  popCancel.dataset.action = 'cancel';
   popCancel.textContent = 'Cancel';
   const popSubmit = document.createElement('button');
+  popSubmit.dataset.action = 'comment';
   popSubmit.className = 'primary';
   popSubmit.textContent = 'Comment';
   const popDictateBtn = document.createElement('button');
   popDictateBtn.type = 'button';
+  popDictateBtn.dataset.action = 'dictate';
   popDictateBtn.textContent = '🎙 Dictate';
   popDictateBtn.title = 'Start OS dictation in the comment box (macOS: Fn Fn / Windows: Win+H)';
   popDictateBtn.addEventListener('click', () => {
@@ -492,6 +561,27 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     popReplaceEditorHost,
     popReplaceActions,
   );
+  // In the calm look the box is for a comment; the words' own text to change opens under it.
+  const popSuggestBtn = document.createElement('button');
+  popSuggestBtn.type = 'button';
+  popSuggestBtn.className = 'ptx-source-only';
+  popSuggestBtn.dataset.action = 'suggest-change';
+  popSuggestBtn.textContent = 'Suggest a change';
+  const setSuggesting = (open: boolean) => {
+    popover.classList.toggle('ptx-suggesting', open);
+    popSuggestBtn.setAttribute('aria-expanded', String(open));
+  };
+  popSuggestBtn.addEventListener('click', () => {
+    const open = !popover.classList.contains('ptx-suggesting');
+    setSuggesting(open);
+    if (open) replaceEditor.focus();
+    else popTextarea.focus();
+  });
+  if (calm) {
+    popTextarea.placeholder = 'Comment, or ask the agent';
+    popDictateBtn.textContent = 'Dictate';
+    popReplaceBtn.textContent = 'Suggest change';
+  }
 
   // One comment box for comments and to-dos: the To-do switch saves it as a to-do.
   const popTodo = createTodoToggle();
@@ -520,6 +610,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     popCommentActions,
     popReplaceSection,
   );
+  if (calm) {
+    // What else the selection is for in one row, then Cancel and Comment.
+    const tools = document.createElement('div');
+    tools.className = 'ptx-pdf-popover-actions ptx-pdf-popover-tools';
+    tools.append(popTodo.element, popHighlightBtn, popSuggestBtn, popDictateBtn);
+    popCommentActions.before(tools);
+  }
 
   // Comment drafts (KF D21): text typed in the box is never thrown away without asking. It is
   // kept per selection in the view's saved state and by the host (`pdf.draftsChanged`), drawn
@@ -751,9 +848,14 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   // PDF context menu (the native webview menu is replaced on pages)
   const contextMenu = document.createElement('div');
   contextMenu.className = 'ptx-pdf-context-menu';
-  function addContextMenuItem(label: string, onClick: () => void): HTMLButtonElement {
+  function addContextMenuItem(
+    action: string,
+    label: string,
+    onClick: () => void,
+  ): HTMLButtonElement {
     const btn = document.createElement('button');
     btn.type = 'button';
+    btn.dataset.action = action;
     btn.textContent = label;
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -781,13 +883,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     }
   };
   // Source-only controls are hidden in reader mode (PDFs PalimTeX does not build, #11).
-  addContextMenuItem('Show in Document View', () => locateFromMenu('doc')).classList.add(
+  addContextMenuItem('show-doc', 'Show in Document View', () =>
+    locateFromMenu('doc'),
+  ).classList.add('ptx-source-only');
+  addContextMenuItem('show-source', 'Show in Source', () => locateFromMenu('source')).classList.add(
     'ptx-source-only',
   );
-  addContextMenuItem('Show in Source', () => locateFromMenu('source')).classList.add(
-    'ptx-source-only',
-  );
-  addContextMenuItem('Find…', () => {
+  addContextMenuItem('find', 'Find…', () => {
     hideContextMenu();
     transport.postMessage({ type: 'pdf.find' });
   });
@@ -796,13 +898,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     hideContextMenu();
     zoomTo(scale(currentScale), at ? { clientX: at.clientX, clientY: at.clientY } : undefined);
   };
-  addContextMenuItem('Zoom In', () => zoomFromMenu((s) => stepZoom(s, 1)));
-  addContextMenuItem('Zoom Out', () => zoomFromMenu((s) => stepZoom(s, -1)));
-  addContextMenuItem('Fit Width', () => {
+  addContextMenuItem('zoom-in', 'Zoom In', () => zoomFromMenu((s) => stepZoom(s, 1)));
+  addContextMenuItem('zoom-out', 'Zoom Out', () => zoomFromMenu((s) => stepZoom(s, -1)));
+  addContextMenuItem('menu-fit-width', 'Fit Width', () => {
     hideContextMenu();
     zoomToFit('width');
   });
-  addContextMenuItem('Fit Page', () => {
+  addContextMenuItem('menu-fit-page', 'Fit Page', () => {
     hideContextMenu();
     zoomToFit('page');
   });
@@ -861,11 +963,11 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     });
   });
   // A PDF PalimTeX did not build belongs to no project's versions: none in reader mode.
-  addContextMenuItem('Add Checkpoint…', () => {
+  addContextMenuItem('checkpoint', 'Add Checkpoint…', () => {
     hideContextMenu();
     transport.postMessage({ type: 'pdf.addCheckpoint' });
   }).classList.add('ptx-source-only');
-  addContextMenuItem('PalimTeX Settings…', () => {
+  addContextMenuItem('settings', 'PalimTeX Settings…', () => {
     hideContextMenu();
     transport.postMessage({ type: 'pdf.openSettings' });
   });
@@ -921,6 +1023,16 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   viewport.addEventListener('scroll', hideContextMenu);
   // The next click ends a place shown for a moment (KF D10).
   viewport.addEventListener('pointerdown', clearRevealBox);
+  if (calm) {
+    // A click on the page away from any mark lets go of the one chosen, its handles with it.
+    viewport.addEventListener('click', (ev) => {
+      if (!activeFocusId || (ev.target as HTMLElement).closest('[data-pin-id], .ptx-pdf-handle')) {
+        return;
+      }
+      activeFocusId = null;
+      renderPageOverlays();
+    });
+  }
 
   shell.append(toolbar, versionBanner, banner, workspace, popover, contextMenu, historyPanel);
   versionBanner.after(failureBanner);
@@ -1144,8 +1256,16 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     versionBannerText.textContent = status.message;
     versionBannerAction.style.display = status.action ? '' : 'none';
     versionBannerAction.textContent =
-      status.action === 'openLatest' ? 'Open Latest PDF' : 'Recompile PDF';
+      status.action === 'openLatest'
+        ? 'Open Latest PDF'
+        : status.action === 'history'
+          ? 'See earlier changes'
+          : 'Recompile PDF';
     versionBannerAction.onclick = () => {
+      if (status.action === 'history') {
+        setHistoryOpen(true);
+        return;
+      }
       transport.postMessage(
         status.action === 'openLatest' ? { type: 'pdf.openLatest' } : { type: 'pdf.refresh' },
       );
@@ -1361,6 +1481,38 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     });
   }
 
+  /** Where a selection, a drawn box or a point is on screen now. */
+  function wordsOnScreen(
+    sel: Pick<PendingSelectionState, 'page' | 'rects' | 'isPointSelection' | 'point'>,
+  ): ScreenBox | undefined {
+    const pState = renderedPages.get(sel.page);
+    const rects =
+      sel.isPointSelection && sel.point
+        ? [{ x: sel.point.x - 6, y: sel.point.y - 6, w: 12, h: 12 }]
+        : sel.rects;
+    if (!pState || rects.length === 0) return undefined;
+    const page = pState.wrapEl.getBoundingClientRect();
+    const box = boundsOf(rects.map((rect) => pdfPtRectToViewportPx(rect, pState.scale)));
+    return { ...box, x: page.left + box.x, y: page.top + box.y };
+  }
+
+  /** What the open box is about, on screen when it opened. */
+  let boxWords: ScreenBox | null = null;
+  /** Whole inside the view beside its words, again when it grows (its editor loads later). */
+  function placeBox(): void {
+    if (!boxWords) return;
+    const { left, top } = placeBubble(
+      boxWords,
+      { w: popover.offsetWidth, h: popover.offsetHeight },
+      { w: window.innerWidth, h: window.innerHeight },
+    );
+    popover.style.left = `${left}px`;
+    popover.style.top = `${top}px`;
+  }
+  new ResizeObserver(() => {
+    if (boxShown()) placeBox();
+  }).observe(popover);
+
   function showPopover(
     clientX: number,
     clientY: number,
@@ -1389,11 +1541,11 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     popHighlightBtn.style.display =
       !sel.isRegionSelection && !sel.isPointSelection ? 'inline-block' : 'none';
     popReplaceSection.style.display = sel.isPointSelection ? 'none' : 'flex';
-    const left = Math.min(window.innerWidth - 376, Math.max(12, clientX + 10));
-    const top = Math.min(window.innerHeight - 360, Math.max(12, clientY + 12));
-    popover.style.left = `${left}px`;
-    popover.style.top = `${top}px`;
+    setSuggesting(false);
+    // Under the words, not over them; with no page to measure, at the cursor.
+    boxWords = wordsOnScreen(sel) ?? { x: clientX, y: clientY, w: 1, h: 1 };
     popover.style.display = 'flex';
+    placeBox();
     renderPageOverlays(sel.page);
     if (!sel.isPointSelection) {
       requestResolveForPending();
@@ -1520,8 +1672,90 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     };
   }
 
+  // Pointed at, a mark says who and what in a note under it (the calm look; else its tooltip).
+  const peek = document.createElement('div');
+  peek.className = 'ptx-pdf-peek';
+  peek.setAttribute('role', 'note');
+  if (calm) {
+    shell.append(peek);
+    viewport.addEventListener('scroll', () => hidePeek());
+    viewport.addEventListener('pointerdown', () => hidePeek());
+    // One that unfolds can be pointed at itself.
+    peek.addEventListener('mouseenter', () => clearTimeout(peekTimer));
+    peek.addEventListener('mouseleave', leavePeek);
+  }
+  let peekTimer: ReturnType<typeof setTimeout> | undefined;
+  let peekFor: string | undefined;
+  /** The review sidebar is in sight: the comment chosen there says itself (KF D98). */
+  let reviewShown = false;
+  const marksOf = (id: string) =>
+    viewport.querySelectorAll<HTMLElement>(`[data-pin-id="${CSS.escape(id)}"]`);
+
+  function hidePeek(): void {
+    clearTimeout(peekTimer);
+    if (peekFor) for (const el of marksOf(peekFor)) el.classList.remove('hover');
+    peekFor = undefined;
+    peek.classList.remove('shown', 'unfolds');
+  }
+
+  /** The pointer left the mark or its note: time to come back, or to cross from one to the other. */
+  function leavePeek(): void {
+    clearTimeout(peekTimer);
+    peekTimer = setTimeout(hidePeek, peek.classList.contains('unfolds') ? 300 : 80);
+  }
+
+  function showPeek(pin: PdfOverlayPin, open = false): void {
+    const marks = [...marksOf(pin.id)].map((el) => el.getBoundingClientRect());
+    if (marks.length === 0 || boxShown() || changeCardFor) return;
+    if (reviewShown && activeFocusId === pin.id) return;
+    const fill = (unfolded: boolean) => {
+      const content = peekContent(pin, {
+        open: unfolded,
+        toggle: () => showPeek(pin, !unfolded),
+      });
+      peek.replaceChildren(...content);
+      peek.classList.toggle('shown', content.length > 0);
+      peek.classList.toggle('unfolds', peek.querySelector('button') !== null);
+      return peek.offsetHeight;
+    };
+    const unfolded = fill(true);
+    const h = fill(open);
+    if (h === 0) return;
+    const { left, top } = placeUnfolding(
+      boundsOf(marks.map((r) => ({ x: r.left, y: r.top, w: r.width, h: r.height }))),
+      { w: peek.offsetWidth, h, unfolded },
+      { w: window.innerWidth, h: window.innerHeight },
+    );
+    peek.style.left = `${left}px`;
+    peek.style.top = `${top}px`;
+    // What came last is what was read: the rest is above it.
+    if (open) peek.scrollTop = peek.scrollHeight;
+  }
+
+  function describePin(el: HTMLElement, pin: PdfOverlayPin): void {
+    if (!calm) {
+      el.title = pinPreview(pin);
+      return;
+    }
+    el.setAttribute('aria-label', pinPreview(pin));
+    el.addEventListener('mouseenter', () => {
+      if (peekFor === pin.id) return clearTimeout(peekTimer);
+      hidePeek();
+      peekFor = pin.id;
+      for (const mark of marksOf(pin.id)) mark.classList.add('hover');
+      peekTimer = setTimeout(() => showPeek(pin), PEEK_AFTER_MS);
+    });
+    // Between two lines of one passage the pointer is off its marks for a moment.
+    el.addEventListener('mouseleave', leavePeek);
+  }
+
   function renderPageOverlays(pageNum?: number): void {
+    hidePeek();
     const grouped = groupOverlaysByPage(currentOverlays);
+    // A comment answered by a change marked on the PDF: the change's mark stands for both.
+    const answered = new Set(
+      currentOverlays.flatMap((pin) => (pin.change?.answers ?? []).map((a) => a.commentId)),
+    );
     const pages =
       pageNum !== undefined
         ? [renderedPages.get(pageNum)].filter(Boolean)
@@ -1550,7 +1784,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           dot.className = `ptx-pdf-point-pin${activeFocusId === pin.id ? ' pulse' : ''}${todoPinClass(pin)}`;
           dot.style.left = `${ptPx.x}px`;
           dot.style.top = `${ptPx.y}px`;
-          dot.title = pinPreview(pin);
+          describePin(dot, pin);
           const tag = document.createElement('span');
           tag.className = 'ptx-pdf-pin-tag';
           tag.textContent = pinTagText(pin);
@@ -1571,11 +1805,12 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
           if (activeFocusId === pin.id) {
             box.classList.add('pulse');
           }
+          if (pin.kind === 'comment' && answered.has(pin.id)) box.classList.add('answered');
           box.style.left = `${px.x}px`;
           box.style.top = `${px.y}px`;
           box.style.width = `${Math.max(8, px.w)}px`;
           box.style.height = `${Math.max(8, px.h)}px`;
-          box.title = pinPreview(pin);
+          describePin(box, pin);
           if (idx === 0 && pin.kind !== 'highlight') {
             const tag = document.createElement('span');
             tag.className = 'ptx-pdf-pin-tag';
@@ -1760,12 +1995,15 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
    * sentence does not cover the whole paragraph. Exact PDF selections are drawn as stored.
    */
   function preciseRects(pin: PdfOverlayPin, pState: RenderedPageState): PdfRect[] {
-    if (!pin.approximate || !pin.quote) return pin.rects;
+    if (!pin.approximate) return pin.rects;
+    if (!pin.quote) return orderLineBoxes(pin.rects);
     const key = `${pin.page}|${pin.quote}|${JSON.stringify(pin.rects)}`;
     let rects = preciseRectCache.get(key);
     if (!rects) {
       rects =
-        narrowRectsToQuote(pState.textItems, pState.pageWidthPt, pin.rects, pin.quote) ?? pin.rects;
+        narrowRectsToQuote(pState.textItems, pState.pageWidthPt, pin.rects, pin.quote) ??
+        findQuoteOnPage(pState.textItems, pState.pageWidthPt, pin.quote) ??
+        orderLineBoxes(pin.rects);
       preciseRectCache.set(key, rects);
     }
     return rects;
@@ -1781,7 +2019,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   }
 
   /**
-   * Show a pin on its page and pulse it (a card clicked in the sidebar, or Show in PDF). An item
+   * Show a pin on its page and mark it (a card clicked in the sidebar, or Show in PDF). An item
    * with no pin (resolved, or a settled suggestion), or any while the marks are hidden (KF D50),
    * has its place outlined for a moment instead.
    */
@@ -1799,11 +2037,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       ? pState.overlayEl.querySelector<HTMLElement>(`[data-pin-id="${CSS.escape(id)}"]`)
       : null;
     const outline = pState.overlayEl.querySelector<HTMLElement>('.ptx-pdf-reveal-box');
+    // The pin stays marked, every line of it, until another is (`activeFocusId`).
     (pinEl ?? outline ?? pState.wrapEl).scrollIntoView({ behavior: 'smooth', block: 'center' });
-    if (pinEl) {
-      pinEl.classList.add('pulse');
-      setTimeout(() => pinEl.classList.remove('pulse'), 1500);
-    }
     if (revealBox) revealTimer = setTimeout(clearRevealBox, 2000);
   }
 
@@ -1815,6 +2050,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     activeFocusId = pin.id;
     renderPageOverlays();
     if (ev.detail > 1) return;
+    reviewShown = true; // This brings it up; the host says when it goes again.
     transport.postMessage({ type: 'pdf.revealCard', id: pin.id, kind: pin.kind });
     if (pin.change) showChangeCard(pin, ev);
   }
@@ -1826,9 +2062,10 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     changeCardFor = pin.id;
     changeCard.replaceChildren();
     const title = document.createElement('strong');
-    title.textContent = card.title;
+    title.textContent = calm ? pin.label.trim() || 'Suggested change' : card.title;
     changeCard.append(title);
-    for (const line of card.lines) {
+    if (calm && pin.change) changeCard.append(changeWords(pin.change));
+    for (const line of calm ? [] : card.lines) {
       const row = document.createElement('div');
       row.className = 'ptx-pdf-change-line';
       row.textContent = line;
@@ -1848,6 +2085,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     ] as const) {
       const button = document.createElement('button');
       button.textContent = label;
+      button.dataset.action = action;
       button.addEventListener('click', () => {
         transport.postMessage({ type: 'pdf.reviewSuggestion', revisionId: pin.id, action });
         hideChangeCard();
@@ -1856,6 +2094,17 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     }
     changeCard.append(actions);
     changeCard.style.display = 'flex';
+    if (calm) {
+      const marks = [...marksOf(pin.id)].map((el) => el.getBoundingClientRect());
+      const at = placeBubble(
+        boundsOf(marks.map((r) => ({ x: r.left, y: r.top, w: r.width, h: r.height }))),
+        { w: changeCard.offsetWidth, h: changeCard.offsetHeight },
+        { w: window.innerWidth, h: window.innerHeight },
+      );
+      changeCard.style.left = `${at.left}px`;
+      changeCard.style.top = `${at.top}px`;
+      return;
+    }
     const left = Math.min(ev.clientX + 8, window.innerWidth - changeCard.offsetWidth - 8);
     const top = Math.min(ev.clientY + 8, window.innerHeight - changeCard.offsetHeight - 8);
     changeCard.style.left = `${Math.max(8, left)}px`;
@@ -1874,10 +2123,10 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     transport.postMessage({ type: 'pdf.revealCard', id: pin.id, kind: pin.kind, edit: true });
   }
 
-  /** Rendered pages' positions inside the viewport. */
+  /** Rendered pages' positions inside the viewport, which their offsets are measured from. */
   function pageGeometry(): PageBox[] {
     return [...viewport.querySelectorAll<HTMLElement>('.ptx-pdf-page-wrap')].map((el) => ({
-      top: el.offsetTop - viewport.offsetTop,
+      top: el.offsetTop,
       height: el.offsetHeight,
     }));
   }
@@ -1886,9 +2135,99 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   let rendering = false;
   let pendingScrollTo: { page: number; id?: string; rects?: PdfRect[] } | null = null;
 
+  const isDrawn = (page: number) => {
+    const pState = renderedPages.get(page);
+    return Boolean(pState?.canvas || pState?.failed);
+  };
+
+  /** Make one page's picture and put it on the page, whole; not when it is stopped meanwhile. */
+  async function drawPage(pState: RenderedPageState): Promise<void> {
+    const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2));
+    const vp = pState.page.getViewport({ scale: pState.scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.floor(vp.width * dpr);
+    canvas.height = Math.floor(vp.height * dpr);
+    canvas.style.width = `${Math.floor(vp.width)}px`;
+    canvas.style.height = `${Math.floor(vp.height)}px`;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      pState.failed = true;
+      return;
+    }
+    pState.drawing = pState.page.render({
+      canvasContext: ctx,
+      viewport: vp,
+      transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+    });
+    try {
+      await pState.drawing.promise;
+      pState.canvas = canvas;
+      pState.wrapEl.prepend(canvas);
+    } catch (error) {
+      canvas.width = 0;
+      if (!(error instanceof RenderingCancelledException)) pState.failed = true;
+    } finally {
+      pState.drawing = undefined;
+    }
+  }
+
+  /** Give a page's picture up, its memory now and not when the browser gets to it. */
+  function dropPage(pState: RenderedPageState): void {
+    pState.drawing?.cancel();
+    if (!pState.canvas) return;
+    pState.canvas.remove();
+    pState.canvas.width = 0;
+    pState.canvas = undefined;
+  }
+
+  let drawingPages = false;
+
   /**
-   * Render every page off-screen and swap them in at the end, so the old pages stay visible
-   * meanwhile and the reader keeps their place (P4). A newer render abandons this one.
+   * Draw the pages near the view, one after another and the nearest first, and give up those far
+   * from it (KF D100). Runs once: what is near is asked again after each page.
+   */
+  async function drawNearPages(): Promise<void> {
+    // Out of sight (another tab in front) everything stays as it is.
+    if (drawingPages || viewport.clientHeight === 0) return;
+    drawingPages = true;
+    try {
+      for (;;) {
+        const { draw, drop } = nearView();
+        for (const page of drop) dropPage(renderedPages.get(page)!);
+        const next = draw[0] !== undefined && renderedPages.get(draw[0]);
+        if (!next) return;
+        await drawPage(next);
+      }
+    } finally {
+      drawingPages = false;
+    }
+  }
+
+  const nearView = () =>
+    pageWindow(pageGeometry(), { top: viewport.scrollTop, height: viewport.clientHeight }, (page) =>
+      isDrawn(page),
+    );
+
+  let nearTimer: number | undefined;
+  /** The view moved or changed its size. */
+  function viewMoved(): void {
+    nearTimer ??= requestAnimationFrame(() => {
+      nearTimer = undefined;
+      if (viewport.clientHeight === 0) return;
+      // Scrolled past the page being drawn: the one now in view goes first.
+      const wanted = new Set(nearView().draw);
+      for (const [page, pState] of renderedPages)
+        if (pState.drawing && !wanted.has(page)) pState.drawing.cancel();
+      void drawNearPages();
+    });
+  }
+  viewport.addEventListener('scroll', viewMoved);
+  new ResizeObserver(viewMoved).observe(viewport);
+
+  /**
+   * Lay every page out off-screen, with its words, draw those that will be in view, and swap them
+   * all in at the end, so the old pages stay visible meanwhile and the reader keeps their place
+   * (P4). The pages around follow (KF D100). A newer render abandons this one.
    */
   async function renderPdfPages(
     preserveScroll = false,
@@ -1905,7 +2244,12 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     const wraps: HTMLElement[] = [];
     const nextPages = new Map<number, RenderedPageState>();
 
-    const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2));
+    if (followsWidth && viewport.clientWidth > 0) {
+      const first = await doc.getPage(1);
+      if (superseded()) return;
+      currentScale = openZoom(viewport.clientWidth, first.getViewport({ scale: 1 }).width);
+      syncToolbarState();
+    }
 
     for (let pageNo = 1; pageNo <= doc.numPages; pageNo++) {
       const page = await doc.getPage(pageNo);
@@ -1919,12 +2263,6 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       wrap.style.height = `${Math.floor(vp.height)}px`;
       wrap.style.setProperty('--scale-factor', String(currentScale));
 
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.floor(vp.width * dpr);
-      canvas.height = Math.floor(vp.height * dpr);
-      canvas.style.width = `${Math.floor(vp.width)}px`;
-      canvas.style.height = `${Math.floor(vp.height)}px`;
-
       const textLayerDiv = document.createElement('div');
       textLayerDiv.className = 'textLayer';
       textLayerDiv.style.width = `${Math.floor(vp.width)}px`;
@@ -1933,18 +2271,8 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       const overlayLayer = document.createElement('div');
       overlayLayer.className = 'ptx-pdf-overlay-layer';
 
-      wrap.append(canvas, textLayerDiv, overlayLayer);
+      wrap.append(textLayerDiv, overlayLayer);
       wraps.push(wrap);
-
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        await page.render({
-          canvasContext: ctx,
-          viewport: vp,
-          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
-        }).promise;
-      }
-      if (superseded()) return;
 
       const textContent = await page.getTextContent();
       if (superseded()) return;
@@ -1988,6 +2316,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
         wrapEl: wrap,
         overlayEl: overlayLayer,
         textItems,
+        page,
       };
       nextPages.set(pageNo, pageState);
 
@@ -2243,8 +2572,23 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       });
     }
 
+    // Drawn before they are swapped in: what will be in view.
+    const { paddingTop, rowGap } = getComputedStyle(viewport);
+    const boxes = laidOutPages(
+      wraps.map((wrap) => parseFloat(wrap.style.height)),
+      { top: parseFloat(paddingTop) || 0, gap: parseFloat(rowGap) || 0 },
+    );
+    const top = scrollTarget?.top ?? (anchor ? scrollTopForAnchor(boxes, anchor) : 0);
+    // A view still out of sight is taken to be as high as a page.
+    const height = viewport.clientHeight || (boxes[0]?.height ?? 0);
+    for (const pageNo of pagesInView(boxes, { top, height })) {
+      await drawPage(nextPages.get(pageNo)!);
+      if (superseded()) return;
+    }
+
     // Swap in the new pages and put the reader back where they were.
     viewport.replaceChildren(...wraps);
+    for (const old of renderedPages.values()) dropPage(old);
     renderedPages.clear();
     for (const [pageNo, pageState] of nextPages) renderedPages.set(pageNo, pageState);
     pageInfo.textContent = `${doc.numPages} page(s)`;
@@ -2261,11 +2605,13 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     const queued = pendingScrollTo;
     pendingScrollTo = null;
     if (queued) scrollToPagePin(queued.page, queued.id, queued.rects);
+    void drawNearPages();
   }
 
   /** Zoom keeping the content under `anchor` (the cursor, else the viewport centre) in place. */
   function zoomTo(nextScale: number, anchor?: { clientX: number; clientY: number }): void {
     const scale = clampZoom(nextScale);
+    followsWidth = false;
     if (!currentPdfDoc || scale === currentScale) return;
     const box = viewport.getBoundingClientRect();
     const target = zoomScrollTarget({
@@ -2296,8 +2642,24 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
   zoomOutBtn.addEventListener('click', () => zoomTo(stepZoom(currentScale, -1)));
   zoomResetBtn.addEventListener('click', () => zoomTo(DEFAULT_ZOOM));
   zoomInBtn.addEventListener('click', () => zoomTo(stepZoom(currentScale, 1)));
-  zoomFitWidthBtn.addEventListener('click', () => zoomToFit('width'));
+  zoomFitWidthBtn.addEventListener('click', () => {
+    zoomToFit('width');
+    followsWidth = opensAtWidth;
+  });
   zoomFitPageBtn.addEventListener('click', () => zoomToFit('page'));
+
+  if (opensAtWidth) {
+    let width = viewport.offsetWidth;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    new ResizeObserver(() => {
+      if (viewport.offsetWidth === width) return;
+      width = viewport.offsetWidth;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (followsWidth) void renderPdfPages(true);
+      }, 120);
+    }).observe(viewport);
+  }
 
   // Ctrl/Cmd + scroll, and trackpad pinch (delivered as Ctrl + wheel), zoom at the cursor.
   let wheelScale: number | null = null;
@@ -2348,7 +2710,7 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
     shell.classList.toggle('ptx-reader-mode', Boolean(msg.readerMode));
     currentMode = msg.mode;
     currentOverlays = msg.overlays;
-    statusSpan.textContent = msg.compileStatus ?? '';
+    statusSpan.textContent = statusWords(msg.compileStatus ?? '');
 
     if (msg.nonFatalError) {
       bannerText.textContent = msg.nonFatalError;
@@ -2404,13 +2766,15 @@ export function mountPdfWebview(mountEl: HTMLElement): void {
       }
       if (msg.mode) currentMode = msg.mode;
       if (msg.availableModes) applyModeAvailability(msg.availableModes, msg.redlineDisabledReason);
-      if (msg.compileStatus !== undefined) statusSpan.textContent = msg.compileStatus;
+      if (msg.compileStatus !== undefined) statusSpan.textContent = statusWords(msg.compileStatus);
       if (msg.nonFatalError) {
         bannerText.textContent = msg.nonFatalError;
         banner.style.display = 'flex';
       }
       syncToolbarState();
       renderPageOverlays();
+    } else if (msg.type === 'pdf.reviewShown') {
+      reviewShown = msg.shown;
     } else if (msg.type === 'pdf.versionState') {
       versionState = msg;
       renderVersionState();

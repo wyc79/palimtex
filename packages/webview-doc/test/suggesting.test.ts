@@ -1189,3 +1189,88 @@ describe('one typed word, one suggestion, however late the host answers (D9)', (
     );
   });
 });
+
+describe('KF-D118 the agent’s correction of a change the person typed, in Document View', () => {
+  const relPath = 'sections/methods.tex';
+  const source = fs.readFileSync(path.join(BASIC_PAPER, relPath), 'utf8');
+  const at = source.indexOf('contiguous');
+  const op = makeOp(source, relPath, at, at + 'contiguous'.length, 'ordered', 'replace');
+  const correction: Revision = {
+    revisionId: 'REV-002',
+    batchId: 'BATCH-002',
+    commentIds: [],
+    dependsOnRevisionIds: [],
+    sourceOps: [op],
+    assetOps: [],
+    status: 'pending',
+    explanation: 'The paper says ordered elsewhere',
+    citedHistoryIds: [],
+    verificationFindings: [],
+    createdAt: '2026-12-20T10:00:00.000Z',
+    updatedAt: '2026-12-20T10:00:00.000Z',
+  };
+  const corrections = { 'REV-002': { [op.opId]: 'contigous' } };
+  const keys = (viewMode: 'redline' | 'clean_proposed') => {
+    const proj = projectLatexToDoc(source);
+    return buildSuggestionDecorations(
+      proj.doc,
+      [correction],
+      viewMode,
+      proj,
+      relPath,
+      [],
+      null,
+      null,
+      null,
+      undefined,
+      undefined,
+      undefined,
+      corrections,
+    )
+      .decorationSet.find()
+      .filter((d) => d.from === d.to)
+      .map((d) => d.spec as { key: string; side: number })
+      .sort((a, b) => a.side - b.side)
+      .map((spec) => spec.key);
+  };
+
+  it('v17: the person’s words are struck in amber before the agent’s, in Redline only', () => {
+    expect(keys('redline')).toEqual([
+      `redline-was-REV-002-${op.opId}`,
+      `redline-ins-REV-002-${op.opId}`,
+    ]);
+    expect(keys('clean_proposed')).toEqual([`clean-ins-REV-002-${op.opId}`]);
+  });
+
+  it('v25: in Suggesting mode, where the change is drawn in the text, the person’s words come before the agent’s', () => {
+    const proj = projectLatexToDoc(source);
+    const { doc, hydratedRevisionIds } = hydrateInlineRevisionsIntoDoc(source, relPath, proj, [
+      correction,
+    ]);
+    expect([...hydratedRevisionIds]).toEqual(['REV-002']);
+    const widgets = buildSuggestionDecorations(
+      doc,
+      [correction],
+      'redline',
+      proj,
+      relPath,
+      [],
+      null,
+      null,
+      null,
+      undefined,
+      hydratedRevisionIds,
+      undefined,
+      corrections,
+    )
+      .decorationSet.find()
+      .filter((d) => d.from === d.to);
+    expect(widgets.map((d) => (d.spec as { key: string }).key)).toEqual([
+      `inline-was-REV-002-${op.opId}`,
+    ]);
+    // Right after the paper's words struck, where the agent's begin.
+    const at = widgets[0]!.from;
+    expect(doc.textBetween(at, at + 'ordered'.length)).toBe('ordered');
+    expect(doc.textBetween(at - 'contiguous'.length, at)).toBe('contiguous');
+  });
+});

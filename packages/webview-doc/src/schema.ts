@@ -1,5 +1,26 @@
 import { Schema } from 'prosemirror-model';
 
+/** How an item typed in the editor is written, unless its neighbours are written otherwise. */
+const NEW_ITEM_LEAD = '\n  \\item ';
+
+/** A list's source around its items; null for a list made in the editor. */
+const listSourceAttrs = {
+  env: { default: '' },
+  open: { default: null },
+  close: { default: null },
+};
+
+/** An item's label in plain words: `\textbf{Name.}` shows as `Name.`. */
+function labelText(latex: string): string {
+  return latex
+    .replace(/\\(?:textbullet|bullet)\b|\$\\bullet\$/g, '\u2022')
+    .replace(/\\[A-Za-z]+\*?\s*/g, '')
+    .replace(/\\([^A-Za-z])/g, '$1')
+    .replace(/[{}$]/g, '')
+    .replace(/~/g, ' ')
+    .trim();
+}
+
 export const palimtexSchema = new Schema({
   nodes: {
     doc: {
@@ -26,6 +47,8 @@ export const palimtexSchema = new Schema({
         level: { default: 1 },
         latexCmd: { default: 'section' },
         starred: { default: false },
+        /** Source after the closing brace: a `\label` on the same line. */
+        tail: { default: '' },
         blockId: { default: '' },
         sourceFrom: { default: -1 },
         sourceTo: { default: -1 },
@@ -48,12 +71,17 @@ export const palimtexSchema = new Schema({
       content: 'list_item+',
       attrs: {
         blockId: { default: '' },
+        ...listSourceAttrs,
         sourceFrom: { default: -1 },
         sourceTo: { default: -1 },
       },
       parseDOM: [{ tag: 'ul' }],
-      toDOM() {
-        return ['ul', 0];
+      toDOM(node) {
+        return [
+          'ul',
+          node.attrs.env === 'description' ? { class: 'palimtex-labelled-list' } : {},
+          0,
+        ];
       },
     },
     ordered_list: {
@@ -61,6 +89,7 @@ export const palimtexSchema = new Schema({
       content: 'list_item+',
       attrs: {
         blockId: { default: '' },
+        ...listSourceAttrs,
         sourceFrom: { default: -1 },
         sourceTo: { default: -1 },
       },
@@ -72,9 +101,16 @@ export const palimtexSchema = new Schema({
     list_item: {
       content: 'paragraph+',
       defining: true,
+      attrs: {
+        /** The source before its words: line break, indentation, `\item` and its label. */
+        lead: { default: NEW_ITEM_LEAD },
+        /** The words in `\item[…]`, null without one. */
+        label: { default: null },
+      },
       parseDOM: [{ tag: 'li' }],
-      toDOM() {
-        return ['li', 0];
+      toDOM(node) {
+        const label = node.attrs.label === null ? null : labelText(String(node.attrs.label));
+        return ['li', label === null ? {} : { 'data-label': label }, 0];
       },
     },
     figure_block: {

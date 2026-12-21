@@ -1,6 +1,6 @@
 import type { Comment, NativePdfNote } from '@palimtex/core';
 import type { PdfOverlayPin, PdfWebviewToHostMessage } from '@palimtex/webview-pdf';
-import { todoPinFields } from './pdf-overlays.js';
+import { pinWords, todoPinFields } from './pdf-overlays.js';
 import type { SidebarPdfNoteMessage } from './sidebar/protocol.js';
 
 /**
@@ -59,7 +59,7 @@ export function notesToComments(notes: readonly NativePdfNote[]): Comment[] {
   });
 }
 
-export function notesToOverlays(notes: readonly NativePdfNote[]): PdfOverlayPin[] {
+export function notesToOverlays(notes: readonly NativePdfNote[], me?: string): PdfOverlayPin[] {
   const comments = new Map(notesToComments(notes).map((c) => [c.commentId, c]));
   // A resolved note is listed in the sidebar, not drawn (KF D10).
   return notes
@@ -77,6 +77,7 @@ export function notesToOverlays(notes: readonly NativePdfNote[]): PdfOverlayPin[
       anchorStatus: 'pdf_only' as const,
       label: note.contents,
       ...(note.author ? { author: note.author } : {}),
+      ...pinWords(comments.get(note.id)!, me),
       ...(note.kind === 'note'
         ? {
             isPoint: true,

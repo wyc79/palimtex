@@ -177,6 +177,9 @@ palimtex/
 5. **T5.5 Version-Aware PDF History:** Preserve immutable source snapshots and canonical/proposed/redline PDF archives with retention, recovery, current pointers, and historical anchor provenance. Since 2026-12-08 (status Q85) one project shape: every recorded PDF in `palimtex/build/archive/<day>/<build>/`, the render folder `rendered_pdfs/` with only each document's newest PDFs, and `palimtex layout check`/`apply` (Tidy Project Folders) bringing older folders into it. Since status Q86, Send to Agent offers to make the pending suggestions the Original before sending: the newest Proposed PDF when it still matches, else a compile. Every acceptance places comments made on a Proposed PDF on the words it added. Since status Q87, a PDF outside any project keeps its record and earlier versions in this computer's user folder, and is found again after a move or rename. Reader mode has no Send to Agent (the owner's decision of 2026-12-08): without the source an agent could only answer in the notes, so review with an agent happens in a project, where an annotated PDF of one's own paper comes in through Import External PDF Annotations.
 6. **T5.6 Explicit Initialization & Windows Hardening:** Keep extension installation/activation side-effect-free; provide `palimtex init`, **PalimTeX: Initialize Current Project**, and first-view consent; guard stateful extension entry points; and tolerate transient Windows atomic-rename contention without weakening publication locks.
 
+### Milestone 6 (from 2026-12-16): Desktop App, Mac First, Windows-Ready
+A standalone app that runs the extension unchanged on its own VS Code API layer, then agents with persistent chat (built-in Pi, Claude Code, Codex, terminal), then Windows. Decisions, phases and progress: [desktop-app-plan.md](desktop-app-plan.md).
+
 ---
 
 ## 4. Explicit Scope Boundaries

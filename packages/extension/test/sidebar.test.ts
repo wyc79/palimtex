@@ -899,3 +899,83 @@ describe("an agent's follow-up comment is named related, not counted as a confli
     expect(card?.conflictReasons).toBeUndefined();
   });
 });
+
+describe("the calm list gets the paper's sections and each suggestion's words (KF D58)", () => {
+  const human = { kind: 'human' as const, name: 'alice' };
+  function paper() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-sidebar-calm-'));
+    tempDirs.push(dir);
+    fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+    initProject(dir, { rootTex: 'src/article.tex' });
+    setProjectRoots(dir, [
+      { path: 'src/article.tex', role: 'main' },
+      { path: 'src/supplement.tex', role: 'supplement' },
+    ]);
+    const on = (relPath: string, words: string) => {
+      const text = fs.readFileSync(path.join(dir, relPath), 'utf8');
+      const from = text.indexOf(words);
+      expect(from, `${words} in ${relPath}`).toBeGreaterThanOrEqual(0);
+      return { text, relPath, from, to: from + words.length };
+    };
+    const comment = (relPath: string, words: string) => {
+      const { from, to } = on(relPath, words);
+      return createComment(dir, human, { body: 'A remark.', anchor: { relPath, from, to } })
+        .commentId;
+    };
+    const suggest = (relPath: string, words: string, instead: string) => {
+      const { text, from, to } = on(relPath, words);
+      return proposeRevisions(dir, human, {
+        batchName: 'Wording',
+        origin: 'manual_suggesting',
+        revisions: [
+          {
+            sourceOps: [makeOp(text, relPath, from, to, instead, 'replace')],
+            explanation: 'Plainer.',
+          },
+        ],
+      }).revisions[0]!.revisionId;
+    };
+    return { dir, comment, suggest };
+  }
+  const FINDINGS = 'src/sections/findings.tex';
+
+  it('lists what waits by section, in reading order, only when the view asks', () => {
+    const { dir, comment, suggest } = paper();
+    const supplement = comment('src/supplement.tex', 'Supplementary Material');
+    const late = comment(FINDINGS, 'shortened the slowest station');
+    const revision = suggest(FINDINGS, 'Findings', 'What we found');
+    const approach = comment('src/sections/approach.tex', 'Approach');
+    const resolved = comment('src/sections/approach.tex', 'Approach');
+    resolveComment(dir, human, resolved);
+    const onPage = createComment(dir, human, {
+      body: 'The margin.',
+      anchor: { kind: 'pdf_only', pdf: { page: 1, rects: [{ x: 1, y: 1, w: 9, h: 9 }] } },
+    }).commentId;
+
+    expect(buildSidebarSnapshot(dir, { includeVerify: false }).sections).toBeUndefined();
+    const snap = buildSidebarSnapshot(dir, { includeVerify: false, sections: true });
+    expect(snap.sections).toEqual([
+      { ids: [approach] },
+      { ids: [revision, late] },
+      { ids: [supplement] },
+    ]);
+    expect(snap.openComments.map((c) => c.commentId)).toContain(onPage);
+  });
+
+  it('gives each suggestion the text it takes out and puts in, pending or settled', () => {
+    const { dir, suggest } = paper();
+    const id = suggest(FINDINGS, 'shortened the slowest station', 'cut the slowest station');
+    const changes = [
+      {
+        relPath: FINDINGS,
+        removed: 'shortened the slowest station',
+        inserted: 'cut the slowest station',
+      },
+    ];
+    const pending = buildSidebarSnapshot(dir, { includeVerify: false }).pendingBatches;
+    expect(pending.flatMap((b) => b.revisions)).toMatchObject([{ revisionId: id, changes }]);
+    rejectRevision(dir, human, id, 'Keep it');
+    const settled = buildSidebarSnapshot(dir, { includeVerify: false }).historicalRevisions;
+    expect(settled).toMatchObject([{ revisionId: id, changes }]);
+  });
+});

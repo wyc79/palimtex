@@ -12,6 +12,9 @@ import { PDFDocument } from 'pdf-lib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type Anchor,
+  acceptAndSettle,
+  acceptRevisions,
+  amendPendingRevision,
   anchorPdfSelectionToSource,
   captureSourceSnapshot,
   createComment,
@@ -19,13 +22,19 @@ import {
   formatProjectLayout,
   initProject,
   localRenderStamp,
+  makeOp,
   projectLayout,
+  proposeRevisions,
   publishPdfBuild,
+  readCurrentState,
   readEvents,
   recordPdfCommentDocuments,
+  rejectAndInstruct,
   renderPdfAsync,
   replyComment,
   requestAgent,
+  resolveComment,
+  takeBackFromAgent,
   sha256,
   systemTimeZone,
   transact,
@@ -3983,6 +3992,61 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     expect(refused.json.error?.code).toBeTruthy();
   });
 
+  it('KF-D86 v8: a comment that takes an accepted suggestion further tells the agent which, and what was asked before', () => {
+    const dir = project({ init: true });
+    const c1 = add(dir, 'shortened the slowest station', 'By how much?');
+    const r1 = suggest(
+      dir,
+      c1,
+      'shortened the slowest station',
+      'shortened the slowest station by a third',
+    );
+    const { followUp } = acceptAndSettle(dir, person, [r1], { instruct: 'Name the table too.' });
+    const { requestId } = requestAgent(dir, person, {
+      items: [{ commentId: followUp!.commentId }],
+    });
+    const [shown] = data<{ comments: Array<Record<string, unknown>> }>(
+      cli(dir, 'requests', 'show', requestId),
+    ).comments;
+    expect(shown).toMatchObject({
+      id: followUp!.commentId,
+      body: 'Name the table too.',
+      quote: 'by a third',
+      follows: { comments: [{ id: c1, body: 'By how much?' }], accepted: [r1] },
+    });
+    // One that follows nothing says nothing of it.
+    const own = requestAgent(dir, person, { items: [{ commentId: c1 }] }).requestId;
+    const [plain] = data<{ comments: Array<Record<string, unknown>> }>(
+      cli(dir, 'requests', 'show', own),
+    ).comments;
+    expect(plain).not.toHaveProperty('follows');
+  });
+
+  it('KF-D110 v4: told why a suggestion was turned down: in its comment, or by a new one that names it', () => {
+    const dir = project({ init: true });
+    const words = 'shortened the slowest station';
+    const c1 = add(dir, words, 'By how much?');
+    const r1 = suggest(dir, c1, words, `${words} by a third`);
+    const told = rejectAndInstruct(dir, person, [r1], { instruct: 'Give the minutes.' }).comment;
+    const replyId = told.replies.at(-1)!.replyId;
+    resolveComment(dir, person, add(dir, 'Error rates by shift', 'Which shifts?'));
+    const r2 = suggest(dir, 'C002', 'Error rates by shift', 'Error rates by day');
+    const anew = rejectAndInstruct(dir, person, [r2], { instruct: 'Shifts matter.' }).comment;
+    const { requestId } = requestAgent(dir, person, {
+      items: [{ commentId: c1, replyId }, { commentId: anew.commentId }],
+    });
+    const [first, second] = data<{ comments: Array<Record<string, unknown>> }>(
+      cli(dir, 'requests', 'show', requestId),
+    ).comments;
+    expect(first).toMatchObject({ linkedRevisions: [{ id: r1, status: 'rejected' }] });
+    expect((first!.thread as object[]).slice(-2)).toMatchObject([
+      { kind: 'reply', body: 'Give the minutes.', new: true },
+      { kind: 'sent' },
+    ]);
+    expect(second).toMatchObject({ body: 'Shifts matter.', follows: { rejected: [r2] } });
+    expect(second!.follows).not.toHaveProperty('accepted');
+  });
+
   it('v3: an unknown request is refused, and a request is done once', () => {
     const dir = project({ init: true });
     const { requestId } = agreedOnBoth(dir);
@@ -4819,5 +4883,428 @@ describe('KF-D47, D48 (CLI) "If a PDF is not tracked in palimtex, then its versi
     fs.copyFileSync(pdf, inside);
     expect((await notesIn(machine, proj, inside)).machineRecord).toBeUndefined();
     expect(fs.existsSync(path.join(machine, 'pdfs'))).toBe(false);
+  });
+});
+
+describe('KF-D69, D71 (CLI): an agent finishes a request, and says what it will do when approved', () => {
+  it('a request finished with a comment unanswered warns, and names it', () => {
+    const dir = project({ init: true });
+    const ids = ['slowest station', 'Error rates by shift'].map(
+      (quote) =>
+        data<{ commentId: string }>(
+          cli(
+            dir,
+            ...['comments', 'add', '--file', 'src/sections/findings.tex'],
+            ...['--quote', quote, '--body', 'Which?'],
+          ),
+        ).commentId,
+    );
+    requestAgent(
+      dir,
+      { kind: 'human', name: 'reviewer' },
+      {
+        items: ids.map((commentId) => ({ commentId })),
+      },
+    );
+    data(
+      cli(
+        dir,
+        ...['comments', 'reply', ids[0]!, '--body', 'The one by the door, or both?'],
+        ...['--if-approved', 'I name the one by the door.'],
+        ...['--actor-kind', 'agent', '--author', 'helper'],
+      ),
+    );
+    const { thread } = data<{ thread: { kind: string; ifApproved?: string }[] }>(
+      cli(dir, 'comments', 'thread', ids[0]!),
+    );
+    expect(thread.at(-1)).toMatchObject({
+      kind: 'reply',
+      ifApproved: 'I name the one by the door.',
+    });
+    const done = data<{ unanswered?: string[]; warning?: string }>(
+      cli(dir, 'requests', 'done', 'SEND-001', '--note', 'Both answered.', '--author', 'helper'),
+    );
+    expect(done.unanswered).toEqual([ids[1]]);
+    expect(done.warning).toContain(ids[1]);
+  });
+
+  it('a person has nothing to offer', () => {
+    const dir = project({ init: true });
+    const { commentId } = data<{ commentId: string }>(
+      cli(
+        dir,
+        ...['comments', 'add', '--file', 'src/sections/findings.tex'],
+        ...['--quote', 'slowest station', '--body', 'Which?'],
+      ),
+    );
+    expect(
+      cli(dir, 'comments', 'reply', commentId, '--body', 'Yes', '--if-approved', 'x').json.error
+        ?.code,
+    ).toBe('ONLY_AGENT_OFFERS');
+  });
+});
+
+describe('KF-D60 "you can\'t automatically create new session on every round" (the conversation goes on, so an agent is asked to change what it suggested)', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const ORIGINAL = 'slowest station';
+  type Proposed = { revisions: { revisionId: string }[]; replacedRevisionIds?: string[] };
+  type Listed = { revisions: { revisionId: string; status: string; commentIds: string[] }[] };
+
+  function suggest(dir: string, author: string, replacement: string, ...extra: string[]) {
+    const file = path.join(dir, '..', `${path.basename(dir)}-proposal.json`);
+    tempDirs.push(file);
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        revisions: [
+          {
+            explanation: replacement,
+            sourceOps: [{ relPath: FINDINGS, expectedOriginal: ORIGINAL, replacement }],
+          },
+        ],
+      }),
+    );
+    return cli(dir, 'revisions', 'propose', '--file', file, '--author', author, ...extra);
+  }
+  const statuses = (dir: string) =>
+    Object.fromEntries(
+      data<Listed>(cli(dir, 'revisions', 'list', '--all')).revisions.map((revision) => [
+        revision.revisionId,
+        revision.status,
+      ]),
+    );
+  const overlaps = (dir: string) =>
+    data<{ conflicts: { conflictingRevisions: unknown[] } }>(cli(dir, 'status')).conflicts
+      .conflictingRevisions;
+
+  it('v1: --replaces puts a new suggestion in the place of the agent’s own, in one step', () => {
+    const dir = project({ init: true });
+    data(suggest(dir, 'helper', 'station that takes the longest'));
+    const next = data<Proposed>(suggest(dir, 'helper', 'busiest station', '--replaces', 'REV-001'));
+    expect(next.replacedRevisionIds).toEqual(['REV-001']);
+    expect(statuses(dir)).toEqual({ 'REV-001': 'superseded', 'REV-002': 'pending' });
+    expect(overlaps(dir)).toEqual([]);
+  });
+
+  it('v2: without it both wait on the same words, as before; one more replaces both', () => {
+    const dir = project({ init: true });
+    data(suggest(dir, 'helper', 'station that takes the longest'));
+    data(suggest(dir, 'helper', 'busiest station'));
+    expect(overlaps(dir)).toHaveLength(1);
+    data(suggest(dir, 'helper', 'last station', '--replaces', 'REV-001,REV-002'));
+    expect(statuses(dir)).toEqual({
+      'REV-001': 'superseded',
+      'REV-002': 'superseded',
+      'REV-003': 'pending',
+    });
+  });
+
+  it('v3: another agent’s suggestion, one a person reworded, a settled one and an unknown one are refused, and nothing is recorded', () => {
+    const dir = project({ init: true });
+    data(suggest(dir, 'someone-else', 'station that takes the longest'));
+    const other = suggest(dir, 'helper', 'busiest station', '--replaces', 'REV-001');
+    expect(other.json.error).toMatchObject({ code: 'NOT_YOUR_SUGGESTION' });
+    expect(other.json.error?.message).toContain('someone-else');
+
+    const own = project({ init: true });
+    data(suggest(own, 'helper', 'station that takes the longest'));
+    const { sourceOps } = readCurrentState(own).revisions.get('REV-001')!;
+    amendPendingRevision(own, { kind: 'human', name: 'Ana' }, 'REV-001', {
+      sourceOps: [{ ...sourceOps[0]!, replacement: 'station that takes longest' }],
+    });
+    expect(
+      suggest(own, 'helper', 'busiest station', '--replaces', 'REV-002').json.error,
+    ).toMatchObject({ code: 'NOT_YOUR_SUGGESTION' });
+    expect(
+      suggest(own, 'helper', 'busiest station', '--replaces', 'REV-001').json.error,
+    ).toMatchObject({ code: 'INVALID_REVISION_STATE' });
+    expect(
+      suggest(own, 'helper', 'busiest station', '--replaces', 'REV-009').json.error,
+    ).toMatchObject({ code: 'REVISION_NOT_FOUND' });
+    expect(statuses(dir)).toEqual({ 'REV-001': 'pending' });
+    expect(statuses(own)).toEqual({ 'REV-001': 'superseded', 'REV-002': 'pending' });
+  });
+
+  it('v4: a dry run with --replaces reports no overlap with what it would replace, and records nothing', () => {
+    const dir = project({ init: true });
+    data(suggest(dir, 'helper', 'station that takes the longest'));
+    const draft = (...extra: string[]) =>
+      data<{ conflicts: unknown[] }>(
+        suggest(dir, 'helper', 'busiest station', '--dry-run', ...extra),
+      );
+    expect(draft().conflicts).toHaveLength(1);
+    expect(draft('--replaces', 'REV-001').conflicts).toEqual([]);
+    expect(
+      suggest(dir, 'someone-else', 'busiest station', '--dry-run', '--replaces', 'REV-001').json
+        .error,
+    ).toMatchObject({ code: 'NOT_YOUR_SUGGESTION' });
+    expect(statuses(dir)).toEqual({ 'REV-001': 'pending' });
+  });
+});
+
+describe('KF-D80 (CLI): a repository with the paper in a subfolder, and a figure one of its scripts makes', () => {
+  function repository(): string {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-repository-'));
+    tempDirs.push(repo);
+    const write = (rel: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+      fs.writeFileSync(path.join(repo, rel), text);
+    };
+    write(
+      'paper/main.tex',
+      '\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\nLoaves rise.\n\\includegraphics{figures/height.png}\n\\end{document}\n',
+    );
+    write('paper/figures/height.png', 'the picture as it was');
+    write('scripts/plot_height.py', "plt.savefig('paper/figures/height.png')\n");
+    for (let i = 0; i < 30; i++) write(`data/trial${i}.csv`, 'hour,height\n1,2\n');
+    data(cli(repo, 'init'));
+    return repo;
+  }
+
+  it('original: set up at the top, it finds the paper, and a staging copy takes only the paper', () => {
+    const repo = repository();
+    const roots = data<{ roots: { path: string }[] }>(cli(repo, 'roots', 'list')).roots;
+    expect(roots.map((root) => root.path)).toEqual(['paper/main.tex']);
+    const { stagingDir, fileCount } = data<{ stagingDir: string; fileCount: number }>(
+      cli(repo, 'session', 'start', '--name', 'Figure', '--instruction', 'Redraw it'),
+    );
+    expect([fs.readdirSync(stagingDir), fileCount]).toEqual([['paper'], 2]);
+  });
+
+  it('v1: a picture drawn anew is a suggestion, and the paper keeps its own until it is accepted', () => {
+    const repo = repository();
+    const picture = path.join(repo, 'paper', 'figures', 'height.png');
+    const { stagingDir, session } = data<{ stagingDir: string; session: { sessionId: string } }>(
+      cli(repo, 'session', 'start', '--name', 'Figure', '--instruction', 'Redraw it'),
+    );
+    fs.writeFileSync(path.join(stagingDir, 'paper', 'figures', 'height.png'), 'the new picture');
+    data(
+      cli(
+        repo,
+        ...['session', 'capture', session.sessionId, '--agent', 'helper'],
+        ...['--instruction', 'Redraw it'],
+      ),
+    );
+    expect(fs.readFileSync(picture, 'utf8')).toBe('the picture as it was');
+    data(cli(repo, 'revisions', 'accept', 'REV-001', '--human-confirm'));
+    expect(fs.readFileSync(picture, 'utf8')).toBe('the new picture');
+  });
+
+  it('v2: the skill says how: find the script, suggest the change there, never run it over the figure', () => {
+    const figures = /\*\*A figure, or a number an analysis computes:\*\*[^\n]*/.exec(
+      skillText('SKILL.md'),
+    )?.[0];
+    for (const words of [
+      'search the whole project',
+      'revisions propose',
+      'never over the project’s figure',
+      'session start',
+      'Never write in a number you worked out yourself',
+    ]) {
+      expect(figures).toContain(words);
+    }
+  });
+});
+
+describe('KF-D106 what nobody answered can be taken back from the agent (CLI)', () => {
+  const person = { kind: 'human' as const, name: 'author' };
+  it('v6: an agent finds no request that was taken back, and is told so when it asks for it', () => {
+    const dir = project({ init: true });
+    const commentId = data<{ commentId: string }>(
+      cli(
+        dir,
+        ...[
+          'comments',
+          'add',
+          '--file',
+          'src/sections/findings.tex',
+          '--quote',
+          'Error rates by shift',
+        ],
+        ...['--body', 'Which shift?', '--author', 'author'],
+      ),
+    ).commentId;
+    const { requestId } = requestAgent(dir, person, { items: [{ commentId }] });
+    takeBackFromAgent(dir, person, { commentIds: [commentId] });
+    expect(data(cli(dir, 'requests', 'list', '--open'))).toEqual({ requests: [] });
+    expect(data(cli(dir, 'requests', 'list'))).toMatchObject({
+      requests: [{ requestId, takenBack: true, comments: [] }],
+    });
+    expect(data(cli(dir, 'requests', 'show', requestId))).toMatchObject({
+      takenBack: true,
+      comments: [],
+    });
+    expect(cli(dir, 'requests', 'done', requestId).json.error?.code).toBe('REQUEST_TAKEN_BACK');
+  });
+});
+
+describe('KF-D116 "when a person send this to agent, that means they need the agent to grammar check and cross validation" (CLI)', () => {
+  const person = { kind: 'human' as const, name: 'author' };
+  const FINDINGS = 'src/sections/findings.tex';
+  /** A change the person typed (Suggesting), on no comment. */
+  function typed(dir: string, find: string, replacement: string) {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf(find);
+    return proposeRevisions(dir, person, {
+      revisions: [
+        {
+          explanation: 'Typed',
+          sourceOps: [makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace')],
+        },
+      ],
+    }).revisions[0]!.revisionId;
+  }
+  /** The agent's wording, in the place of `replaces`. */
+  function correct(dir: string, replaces: string, original: string, replacement: string) {
+    const file = path.join(dir, '..', `${path.basename(dir)}-correction.json`);
+    tempDirs.push(file);
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        revisions: [
+          {
+            explanation: 'Spelling',
+            sourceOps: [{ relPath: FINDINGS, expectedOriginal: original, replacement }],
+          },
+        ],
+      }),
+    );
+    return cli(
+      dir,
+      'revisions',
+      'propose',
+      '--file',
+      file,
+      '--author',
+      'helper',
+      ...['--replaces', replaces],
+    );
+  }
+
+  it('v9: the agent reads the changes it is to check, says one is right and puts its wording in the place of the other', () => {
+    const dir = project({ init: true });
+    const right = typed(dir, 'Error rates by shift', 'Error rates for each shift');
+    const wrong = typed(dir, 'slowest station', 'slowst station');
+    const { requestId } = requestAgent(dir, person, { items: [], checks: [right, wrong] });
+    expect(data(cli(dir, 'requests', 'list', '--open'))).toMatchObject({
+      requests: [{ requestId, comments: [], changesToCheck: 2 }],
+    });
+    const shown = data<Record<string, unknown>>(cli(dir, 'requests', 'show', requestId));
+    expect(shown).not.toHaveProperty('takenBack');
+    expect(shown).toMatchObject({
+      comments: [],
+      changesToCheck: [
+        {
+          id: right,
+          status: 'pending',
+          file: FINDINGS,
+          line: 3,
+          removed: 'Error rates by shift',
+          inserted: 'Error rates for each shift',
+        },
+        {
+          id: wrong,
+          file: FINDINGS,
+          line: 2,
+          removed: 'slowest station',
+          inserted: 'slowst station',
+        },
+      ],
+    });
+
+    expect(
+      data(cli(dir, 'requests', 'checked', requestId, right, '--note', 'Reads well.')),
+    ).toMatchObject({ checked: [{ revisionId: right, outcome: 'right', note: 'Reads well.' }] });
+    expect(data(cli(dir, 'requests', 'done', requestId))).toMatchObject({ unchecked: [wrong] });
+  });
+
+  it('v10: corrected in its place, it is answered; one the person did not send is not the agent’s to replace', () => {
+    const dir = project({ init: true });
+    const wrong = typed(dir, 'slowest station', 'slowst station');
+    const notSent = typed(dir, 'Error rates by shift', 'Error rate by shift');
+    const { requestId } = requestAgent(dir, person, { items: [], checks: [wrong] });
+    const replaced = correct(dir, notSent, 'Error rates by shift', 'Error rate per shift');
+    expect(replaced.json.error?.code).toBe('NOT_YOUR_SUGGESTION');
+    const corrected = data<{ revisions: { revisionId: string }[] }>(
+      correct(dir, wrong, 'slowest station', 'slowest step'),
+    ).revisions[0]!.revisionId;
+    expect(data(cli(dir, 'requests', 'show', requestId))).toMatchObject({
+      changesToCheck: [
+        { id: wrong, status: 'superseded', answer: 'corrected', correctedBy: [corrected] },
+      ],
+    });
+    expect(cli(dir, 'requests', 'checked', requestId, notSent).json.error?.code).toBe(
+      'NOT_SENT_FOR_CHECK',
+    );
+    expect(data(cli(dir, 'requests', 'done', requestId))).not.toHaveProperty('unchecked');
+  });
+});
+
+describe('KF-D118 "a history tab that can bring back changes … if it’s a simple revert, it’s a simple revert" (CLI)', () => {
+  const person = { kind: 'human' as const, name: 'author' };
+  const helper = { kind: 'agent' as const, name: 'helper' };
+  const FINDINGS = 'src/sections/findings.tex';
+  function accepted(dir: string, find: string, replacement: string) {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf(find);
+    const id = proposeRevisions(dir, helper, {
+      revisions: [
+        {
+          explanation: 'Wording',
+          sourceOps: [makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace')],
+        },
+      ],
+    }).revisions[0]!.revisionId;
+    acceptRevisions(dir, person, [id]);
+    return id;
+  }
+
+  it('v8: a revert with its words in place is the person’s change, and the agent checking it is told what it reverts', () => {
+    const dir = project({ init: true });
+    const id = accepted(dir, 'slowest station', 'slowest step');
+    const restored = data<{ kind: string; revision: { revisionId: string; restores: unknown } }>(
+      cli(dir, 'revisions', 'restore', id, '--author', 'author', '--actor-kind', 'human'),
+    );
+    expect(restored.kind).toBe('revert');
+    expect(restored.revision.restores).toEqual({ revisionId: id, kind: 'revert' });
+    const revert = restored.revision.revisionId;
+    const { requestId } = requestAgent(dir, person, { items: [], checks: [revert] });
+    expect(data(cli(dir, 'requests', 'show', requestId))).toMatchObject({
+      changesToCheck: [
+        {
+          id: revert,
+          removed: 'step',
+          inserted: 'station',
+          restores: {
+            kind: 'revert',
+            change: id,
+            was: [{ file: FINDINGS, removed: 'slowest station', inserted: 'slowest step' }],
+          },
+        },
+      ],
+    });
+  });
+
+  it('v9: one whose words changed since is the person’s request, and the agent is told which change to revert', () => {
+    const dir = project({ init: true });
+    const id = accepted(dir, 'slowest station', 'slowest step');
+    accepted(dir, 'slowest step', 'slowest stage');
+    const restored = data<{ kind: string; comment: { commentId: string } }>(
+      cli(dir, 'revisions', 'restore', id, '--author', 'author', '--actor-kind', 'human'),
+    );
+    const { commentId } = restored.comment;
+    const { requestId } = requestAgent(dir, person, { items: [{ commentId }] });
+    expect(data(cli(dir, 'requests', 'show', requestId))).toMatchObject({
+      comments: [
+        {
+          id: commentId,
+          restores: { kind: 'revert', change: id, was: [{ removed: 'slowest station' }] },
+        },
+      ],
+    });
+    expect(
+      cli(dir, 'revisions', 'restore', id, '--author', 'author', '--actor-kind', 'human').json.error
+        ?.code,
+    ).toBe('ALREADY_RESTORING');
   });
 });

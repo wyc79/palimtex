@@ -1,0 +1,2539 @@
+/*
+ * How the extension's pages look in the app. First the colours and fonts VS Code would give them
+ * (as CSS variables) in the window's own graphite, light and dark, following the system: the
+ * same values as ../workbench/workbench.css. Then VS Code's default webview styles. Then the
+ * app's changes to each page, by the `data-action` names the pages give their controls: they
+ * restyle and hide, and VS Code shows the pages as before. This file comes before each page's
+ * own stylesheet, so its rules start with `body` to win.
+ */
+:root {
+  color-scheme: light dark;
+  --page: #ffffff;
+  --side: #fafafa;
+  --card: #ffffff;
+  --raised: #f4f4f5;
+  --hover: rgba(23, 23, 23, 0.05);
+  --chosen: rgba(23, 23, 23, 0.07);
+  --text: #171717;
+  --text-2: #525252;
+  --text-3: #6b6b6b;
+  --hairline: rgba(23, 23, 23, 0.09);
+  --accent: #2d5fa8;
+  --accent-soft: rgba(45, 95, 168, 0.12);
+  --added: #166534;
+  --added-soft: rgba(22, 163, 74, 0.14);
+  --removed: #b91c1c;
+  --removed-soft: rgba(220, 38, 38, 0.1);
+  --marked: rgba(234, 179, 8, 0.28);
+  --warning: #a15c07;
+  --warning-soft: rgba(202, 138, 4, 0.12);
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.06);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --serif: ui-serif, 'New York', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
+
+  --vscode-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --vscode-font-size: 13px;
+  --vscode-font-weight: normal;
+  --vscode-editor-font-family: ui-monospace, 'SF Mono', Menlo, 'Cascadia Mono', Consolas, monospace;
+  --vscode-editor-font-size: 13px;
+  --vscode-editor-font-weight: normal;
+
+  --vscode-foreground: var(--text);
+  --vscode-descriptionForeground: var(--text-3);
+  --vscode-errorForeground: var(--removed);
+  --vscode-focusBorder: var(--accent);
+  --vscode-editor-background: var(--page);
+  --vscode-editor-foreground: var(--text);
+  --vscode-editorWidget-background: var(--card);
+  --vscode-editorWidget-border: var(--hairline);
+  --vscode-editor-selectionBackground: var(--accent-soft);
+  --vscode-panel-border: var(--hairline);
+  --vscode-input-background: var(--raised);
+  --vscode-input-foreground: var(--text);
+  --vscode-input-border: transparent;
+  --vscode-input-placeholderForeground: var(--text-3);
+  --vscode-inputValidation-errorBackground: var(--removed-soft);
+  --vscode-inputValidation-errorBorder: transparent;
+  --vscode-inputValidation-errorForeground: var(--text);
+  --vscode-inputValidation-warningBackground: var(--warning-soft);
+  --vscode-inputValidation-warningBorder: transparent;
+  --vscode-inputValidation-infoBackground: var(--accent-soft);
+  --vscode-inputValidation-infoBorder: transparent;
+  --vscode-button-background: var(--text);
+  --vscode-button-foreground: var(--page);
+  --vscode-button-hoverBackground: var(--text);
+  --vscode-button-secondaryBackground: var(--raised);
+  --vscode-button-secondaryForeground: var(--text);
+  --vscode-button-secondaryHoverBackground: var(--chosen);
+  --vscode-textLink-foreground: var(--accent);
+  --vscode-textBlockQuote-background: transparent;
+  --vscode-textPreformat-foreground: var(--text);
+  --vscode-badge-background: var(--raised);
+  --vscode-badge-foreground: var(--text-2);
+  --vscode-list-activeSelectionBackground: var(--chosen);
+  --vscode-list-activeSelectionForeground: var(--text);
+  --vscode-list-hoverBackground: var(--hover);
+  --vscode-toolbar-hoverBackground: var(--hover);
+  --vscode-sideBar-background: var(--side);
+  --vscode-sideBar-foreground: var(--text);
+  --vscode-menu-background: var(--card);
+  --vscode-menu-foreground: var(--text);
+  --vscode-menu-selectionBackground: var(--chosen);
+  --vscode-menu-selectionForeground: var(--text);
+  --vscode-charts-green: var(--accent);
+  --vscode-gitDecoration-addedResourceForeground: var(--added);
+  --vscode-gitDecoration-deletedResourceForeground: var(--removed);
+  --vscode-scrollbarSlider-background: rgba(128, 128, 128, 0.32);
+  --vscode-scrollbarSlider-hoverBackground: rgba(128, 128, 128, 0.56);
+  --vscode-widget-shadow: rgba(0, 0, 0, 0.12);
+
+  /* Read by PDF View: a PDF opens at the view's width. */
+  --ptx-pdf-open-zoom: fit-width;
+  /* Read by PDF View and the review list: what matters at rest, the rest when asked for. */
+  --ptx-look: calm;
+
+  --icon-undo: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3'/%3E%3C/svg%3E");
+  --icon-redo: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3'/%3E%3C/svg%3E");
+  --icon-refresh: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 12a8 8 0 1 1-2.3-5.7L20 8.5M20 4v4.5h-4.5'/%3E%3C/svg%3E");
+  --icon-external: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5'/%3E%3C/svg%3E");
+  --icon-text: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 4h1.5A1.5 1.5 0 0 1 12 5.5 1.5 1.5 0 0 1 13.5 4H15M12 5.5v13M9 20h1.5a1.5 1.5 0 0 0 1.5-1.5 1.5 1.5 0 0 0 1.5 1.5H15'/%3E%3C/svg%3E");
+  --icon-region: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 8V5a1 1 0 0 1 1-1h3M11 4h2M16 4h3a1 1 0 0 1 1 1v3M20 11v2M20 16v3a1 1 0 0 1-1 1h-3M13 20h-2M8 20H5a1 1 0 0 1-1-1v-3M4 13v-2'/%3E%3C/svg%3E");
+  --icon-fit-width: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4'/%3E%3C/svg%3E");
+  --icon-fit-page: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 4h6v6M20 4l-6 6M10 20H4v-6M4 20l6-6'/%3E%3C/svg%3E");
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #141415;
+    --side: #0f0f10;
+    --card: #19191b;
+    --raised: #232325;
+    --hover: rgba(237, 237, 237, 0.05);
+    --chosen: rgba(237, 237, 237, 0.08);
+    --text: #ededed;
+    --text-2: #a1a1a6;
+    --text-3: #85858b;
+    --hairline: rgba(237, 237, 237, 0.08);
+    --accent: #8ab0e6;
+    --accent-soft: rgba(138, 176, 230, 0.18);
+    --added: #6ed3a3;
+    --added-soft: rgba(76, 195, 138, 0.16);
+    --removed: #f08a8d;
+    --removed-soft: rgba(229, 72, 77, 0.16);
+    --marked: rgba(234, 179, 8, 0.24);
+    --warning: #d9a14a;
+    --warning-soft: rgba(217, 161, 74, 0.14);
+    --shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 1px 2px rgba(0, 0, 0, 0.4);
+    --vscode-widget-shadow: rgba(0, 0, 0, 0.36);
+  }
+}
+
+/* VS Code's default webview styles (pages are written against them). */
+html {
+  scrollbar-color: var(--vscode-scrollbarSlider-background) transparent;
+}
+
+body {
+  background-color: transparent;
+  color: var(--vscode-editor-foreground);
+  font-family: var(--vscode-font-family);
+  font-weight: var(--vscode-font-weight);
+  font-size: var(--vscode-font-size);
+  margin: 0;
+  padding: 0 20px;
+}
+
+img,
+video {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+a,
+a code {
+  color: var(--vscode-textLink-foreground);
+}
+
+code {
+  font-family: var(--vscode-editor-font-family);
+  color: var(--vscode-textPreformat-foreground);
+}
+
+blockquote {
+  background: var(--vscode-textBlockQuote-background);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--vscode-scrollbarSlider-background);
+  background-clip: content-box;
+  border: 2px solid transparent;
+  border-radius: 5px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--vscode-scrollbarSlider-hoverBackground);
+}
+
+::-webkit-scrollbar-corner {
+  background-color: transparent;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Every page: controls, menus, boxes */
+
+body button,
+body select,
+body input,
+body textarea {
+  font: inherit;
+}
+
+body :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+body ::selection {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+body .palimtex-toolbar :is(button, select),
+body .ptx-pdf-toolbar button,
+body .ptx-sb button,
+body .palimtex-popover button,
+body .palimtex-figure-dialog :is(button, select),
+body .palimtex-figure-actions button,
+body .palimtex-picker-actions button,
+body .ptx-pdf-popover-actions button,
+body .ptx-pdf-change-actions button,
+body .ptx-pdf-failure button,
+body .ptx-pdf-history button,
+body .ptx-pdf-version-banner button,
+body .ptx-field button,
+body .ptx-row button,
+body .ptx-checkpoints button {
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: default;
+  white-space: nowrap;
+  transition:
+    background-color 140ms var(--ease),
+    color 140ms var(--ease);
+}
+
+body .palimtex-toolbar button:hover,
+body .ptx-pdf-toolbar button:hover,
+body .ptx-sb button:hover,
+body .palimtex-popover button:hover {
+  filter: none;
+  background: color-mix(in srgb, var(--text) 10%, var(--page));
+  color: var(--text);
+}
+
+body .palimtex-popover button.primary,
+body .palimtex-figure-dialog button.primary,
+body .palimtex-figure-actions button.primary,
+body .palimtex-picker-actions button.primary,
+body .ptx-pdf-popover-actions button.primary,
+body .ptx-pdf-change-actions button:first-child {
+  background: var(--text);
+  color: var(--page);
+}
+
+body button:disabled {
+  opacity: 0.5;
+}
+
+/* A control drawn as a line icon; its words stay for the tooltip and screen readers. */
+body
+  :is(.palimtex-toolbar, .ptx-pdf-toolbar)
+  button:is(
+    [data-action='undo'],
+    [data-action='redo'],
+    [data-action='refresh'],
+    [data-action='external'],
+    [data-action='tool-text'],
+    [data-action='tool-region'],
+    [data-action='fit-width'],
+    [data-action='fit-page']
+  ) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  padding: 0;
+  font-size: 0;
+}
+
+body
+  :is(
+    [data-action='undo'],
+    [data-action='redo'],
+    [data-action='refresh'],
+    [data-action='external'],
+    [data-action='tool-text'],
+    [data-action='tool-region'],
+    [data-action='fit-width'],
+    [data-action='fit-page']
+  )::before {
+  content: '';
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  mask: var(--icon) center / 16px no-repeat;
+}
+
+[data-action='undo'] {
+  --icon: var(--icon-undo);
+}
+
+[data-action='redo'] {
+  --icon: var(--icon-redo);
+}
+
+.ptx-pdf-toolbar [data-action='refresh'] {
+  --icon: var(--icon-refresh);
+}
+
+[data-action='external'] {
+  --icon: var(--icon-external);
+}
+
+[data-action='tool-text'] {
+  --icon: var(--icon-text);
+}
+
+[data-action='tool-region'] {
+  --icon: var(--icon-region);
+}
+
+[data-action='fit-width'] {
+  --icon: var(--icon-fit-width);
+}
+
+[data-action='fit-page'] {
+  --icon: var(--icon-fit-page);
+}
+
+body
+  :is(
+    .palimtex-popover,
+    .palimtex-figure-dialog,
+    .palimtex-cmd-menu,
+    .palimtex-picker,
+    .ptx-pdf-popover,
+    .ptx-pdf-change-card,
+    .ptx-pdf-history
+  ) {
+  border: none;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    var(--shadow);
+}
+
+body .ptx-pdf-context-menu {
+  padding: 4px;
+  border: none;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    var(--shadow);
+}
+
+body .ptx-pdf-context-menu button {
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: default;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Document View: one quiet row of tools, then the text as a page */
+
+body :is(.palimtex-toolbar, .ptx-pdf-toolbar) {
+  gap: 4px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--page);
+}
+
+body :is(.palimtex-toolbar, .ptx-pdf-toolbar) button {
+  background: transparent;
+  color: var(--text-2);
+}
+
+/* The left side chooses the file, the header shows the source, Settings has the folder. */
+.palimtex-toolbar :is([data-action='file'], [data-action='raw'], [data-action='folder']) {
+  display: none;
+}
+
+body .palimtex-toolbar [data-action='mode'] {
+  margin-right: 4px;
+}
+
+body
+  .palimtex-toolbar
+  :is([data-action='bold'], [data-action='italic'], [data-action='underline']) {
+  width: 28px;
+  padding: 0;
+}
+
+body .palimtex-toolbar :is([data-action='bold'], [data-action='undo'], [data-action='figure']) {
+  margin-left: 8px;
+}
+
+body .palimtex-toolbar button.palimtex-btn-primary {
+  background: var(--raised);
+  color: var(--text);
+}
+
+body .palimtex-editor-pane {
+  padding: 32px 32px 120px;
+}
+
+body .palimtex-editor .ProseMirror {
+  max-width: 680px;
+  font-family: var(--serif);
+  font-size: 16px;
+  line-height: 1.65;
+}
+
+body .palimtex-editor .ProseMirror :is(h1, h2, h3) {
+  margin: 1.6em 0 0.4em;
+  padding: 0;
+  border: none;
+  font-weight: 600;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+
+body .palimtex-editor .ProseMirror > :first-child {
+  margin-top: 0;
+}
+
+body .palimtex-editor .ProseMirror h1 {
+  font-size: 24px;
+}
+
+body .palimtex-editor .ProseMirror h2 {
+  font-size: 19px;
+}
+
+body .palimtex-editor .ProseMirror h3 {
+  font-size: 16px;
+}
+
+/* Blocks of LaTeX: set back from the text; Edit in Source waits until the block is pointed at. */
+body
+  :is(
+    .palimtex-raw-block,
+    .palimtex-figure-card,
+    .palimtex-collapsed-block,
+    .palimtex-include-card
+  ) {
+  position: relative;
+  margin: 12px 0;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  font-family: var(--vscode-font-family);
+  line-height: 20px;
+}
+
+body :is(.palimtex-raw-header, .palimtex-collapsed-head, .palimtex-env-marker) {
+  font-family: var(--vscode-font-family);
+  font-size: 12px;
+  opacity: 1;
+  color: var(--text-3);
+}
+
+body
+  :is(.palimtex-raw-header, .palimtex-include-card, .palimtex-collapsed-block, .palimtex-env-marker)
+  button {
+  padding: 2px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 20px;
+  cursor: default;
+  transition:
+    background-color 140ms var(--ease),
+    opacity 140ms var(--ease);
+}
+
+body
+  :is(.palimtex-raw-header, .palimtex-include-card, .palimtex-collapsed-block, .palimtex-env-marker)
+  button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* What a block can do waits until it is pointed at or reached with the keyboard. */
+body :is([data-action='edit-source'], .palimtex-raw-header-actions) {
+  opacity: 0;
+}
+
+body
+  :is(
+    .palimtex-raw-block,
+    .palimtex-figure-card,
+    .palimtex-collapsed-block,
+    .palimtex-include-card,
+    .palimtex-env-marker
+  ):is(:hover, :focus-within)
+  :is([data-action='edit-source'], .palimtex-raw-header-actions) {
+  opacity: 1;
+}
+
+/* A single command (\maketitle): one line, without its name over it. */
+body .palimtex-raw-block:has(> .palimtex-raw-header + pre) {
+  margin: 4px 0;
+  box-shadow: none;
+  color: var(--text-3);
+}
+
+body .palimtex-raw-block:has(> .palimtex-raw-header + pre) .palimtex-raw-header {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  margin: 0;
+}
+
+body .palimtex-raw-block:has(> .palimtex-raw-header + pre) .palimtex-raw-header > span {
+  display: none;
+}
+
+body .palimtex-raw-block:has(> .palimtex-raw-header + pre):hover {
+  background: var(--hover);
+}
+
+body .palimtex-raw-header {
+  gap: 4px;
+}
+
+body .palimtex-raw-header > :first-child {
+  flex: 1;
+  font-weight: 500;
+}
+
+body :is(.palimtex-raw-block, .palimtex-collapsed-block) pre {
+  font-size: 12px;
+  line-height: 20px;
+}
+
+body .palimtex-collapsed-block {
+  margin: 4px 0;
+  padding: 4px;
+  box-shadow: none;
+}
+
+body .palimtex-collapsed-block pre {
+  padding: 8px 8px 4px;
+}
+
+/* An included file, as a line of contents. */
+body .palimtex-include-card {
+  margin: 4px 0;
+  padding: 6px 8px 6px 4px;
+}
+
+body .palimtex-include-card .palimtex-include-link {
+  flex: 1;
+  padding: 4px 8px !important;
+  color: var(--text) !important;
+  font-weight: 500;
+}
+
+body .palimtex-include-card:hover {
+  background: var(--hover);
+}
+
+body .palimtex-include-card .palimtex-include-link:hover {
+  background: transparent;
+  text-decoration: none;
+}
+
+body .palimtex-env-marker {
+  margin: 20px 0 4px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+/* Centred text is shown centred: no line has to say so. */
+body .palimtex-env-marker[data-env='center'] {
+  display: none;
+}
+
+body .palimtex-env-marker::before {
+  display: none;
+}
+
+body .palimtex-env-marker::after {
+  background: var(--hairline);
+}
+
+body .palimtex-comment-note {
+  border-left: 2px solid var(--hairline);
+  color: var(--text-3);
+  font-family: var(--vscode-font-family);
+}
+
+body .palimtex-caption-block {
+  margin: -8px 0 12px;
+  padding: 8px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 14px;
+}
+
+body .palimtex-caption-block::before {
+  content: 'Caption';
+  padding: 0;
+  background: none;
+  color: var(--text-3);
+  font: 500 12px/20px var(--vscode-font-family);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+body .palimtex-figure-preview {
+  border: none;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+body .palimtex-figure-grid :is(input, textarea) {
+  padding: 4px 8px;
+  font-size: 13px;
+  line-height: 20px;
+  border: none;
+  border-radius: 8px;
+  background: var(--raised);
+}
+
+body .palimtex-math-block {
+  background: transparent;
+}
+
+body .palimtex-math-raw-editor {
+  border: none;
+  border-radius: 8px;
+  background: var(--raised);
+}
+
+body
+  :is(
+    .palimtex-chip-math,
+    .palimtex-chip-cite,
+    .palimtex-chip-ref,
+    .palimtex-chip-label,
+    .palimtex-chip-macro,
+    .palimtex-chip-escape
+  ) {
+  border: none;
+  border-radius: 4px;
+  background: var(--raised);
+}
+
+body .palimtex-chip-math {
+  background: transparent;
+  padding: 0 2px;
+  font-size: 1em;
+}
+
+body :is(.palimtex-chip-cite, .palimtex-chip-ref) {
+  padding: 0 2px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 1em;
+}
+
+/* Tracked changes: ink that reads on either ground. */
+body .palimtex-rev-ins {
+  background: var(--added-soft);
+  color: var(--added);
+  border-bottom: 1px solid currentColor;
+  font-weight: inherit;
+}
+
+body .palimtex-rev-del {
+  background: var(--removed-soft);
+  color: var(--removed);
+}
+
+/* The person's own words the agent's correction replaced (KF D118): struck, in amber. */
+body .palimtex-rev-was {
+  background: var(--warning-soft);
+  color: var(--warning);
+  text-decoration-color: color-mix(in srgb, var(--warning) 60%, transparent);
+}
+
+body .palimtex-rev-eq-head {
+  color: var(--added);
+}
+
+body .palimtex-comment-highlight {
+  border-radius: 2px;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* PDF View: the page is the one bright sheet; zoom floats over its corner */
+
+body .ptx-pdf-toolbar [data-action='import-notes'] {
+  display: none;
+}
+
+body .ptx-pdf-group[data-group='mode'] {
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--raised);
+}
+
+body .ptx-pdf-group[data-group='mode'] button {
+  height: 24px;
+}
+
+body .ptx-pdf-toolbar button.active {
+  background: var(--chosen);
+  color: var(--text);
+}
+
+body .ptx-pdf-group[data-group='mode'] button.active {
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--hairline);
+}
+
+body .ptx-pdf-group[data-group='tool'] {
+  margin-left: 4px;
+}
+
+body .ptx-pdf-group[data-group='zoom'] {
+  position: absolute;
+  right: 24px;
+  bottom: 16px;
+  z-index: 20;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    var(--shadow);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The page count is in the status's way; the build's name and progress give way to the tools. */
+body .ptx-pdf-status[data-info='pages'],
+body .ptx-pdf-spacer {
+  display: none;
+}
+
+body .ptx-pdf-status[data-info='build'] {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 4px;
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body .ptx-pdf-viewport {
+  padding: 24px 16px 72px;
+  gap: 24px;
+  background: var(--side);
+  scrollbar-gutter: stable;
+}
+
+body .ptx-pdf-page-wrap {
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    0 4px 16px rgba(0, 0, 0, 0.08);
+}
+
+/*
+ * Marks on the page as a highlighter leaves them: colour under the ink (multiplied, so the words
+ * stay black), a line under what was commented, and no label over the text; pointed at, a mark
+ * says who and what in a note beside it (KF D58). The page is white in both looks.
+ */
+body .ptx-pdf-page-wrap {
+  isolation: isolate;
+}
+
+body .ptx-pdf-overlay-layer {
+  z-index: auto;
+}
+
+body .ptx-pdf-pin-box {
+  box-sizing: content-box;
+  margin: -1px 0 0 -1px;
+  padding: 1px 1px 2px;
+  z-index: 3;
+  border: none;
+  border-radius: 1px;
+  mix-blend-mode: multiply;
+  /* PDF.js gives a line's height from its font's size, above the letters. */
+  clip-path: inset(2px 0 0);
+  cursor: default;
+  transition: background-color 140ms var(--ease);
+}
+
+body .ptx-pdf-pin-box .ptx-pdf-pin-tag,
+body .ptx-pdf-point-pin .ptx-pdf-pin-tag {
+  display: none;
+}
+
+body .ptx-pdf-pin-box.comment {
+  border: none;
+  border-bottom: 1.5px solid #d9a51f;
+  background: #fdf1cb;
+}
+
+body .ptx-pdf-pin-box.comment.ambiguous {
+  border: none;
+  border-bottom: 1.5px dashed #c2740c;
+  background: #fdf1cb;
+}
+
+/* A box drawn on the page (a figure, a formula): its outline, the picture left alone. */
+body .ptx-pdf-pin-box.comment.pdf_only {
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: 0 0 0 1.5px #d9a51f;
+  clip-path: none;
+}
+
+/* Two marks on the same words read as a third colour: the change that answers it is enough. */
+body .ptx-pdf-pin-box.comment.answered:not(.hover, .pulse) {
+  border-bottom-color: transparent;
+  background: transparent;
+}
+
+body .ptx-pdf-pin-box.comment.todo {
+  border-bottom: 1.5px solid #5b7fb5;
+  background: #e6eefa;
+}
+
+body .ptx-pdf-pin-box.highlight {
+  background: #fff3a8;
+}
+
+body .ptx-pdf-pin-box.revision,
+body .ptx-pdf-pin-box.revision:is(.change-insert, .change-replace) {
+  border: none;
+  border-bottom: 1.5px solid #4aa873;
+  background: #def3e6;
+}
+
+body .ptx-pdf-pin-box.revision.change-delete {
+  border: none;
+  background: #d65a5a;
+  clip-path: none;
+}
+
+body .ptx-pdf-pin-box.comment:is(.hover, .pulse):not(.pdf_only) {
+  background: #fbe196;
+}
+
+body .ptx-pdf-pin-box.comment.pdf_only:is(.hover, .pulse) {
+  background: rgba(251, 225, 150, 0.35);
+}
+
+body .ptx-pdf-pin-box.comment.todo:is(.hover, .pulse) {
+  background: #cdddf5;
+}
+
+body .ptx-pdf-pin-box.highlight:is(.hover, .pulse) {
+  background: #ffe95c;
+}
+
+body .ptx-pdf-pin-box.revision:is(.hover, .pulse):not(.change-delete) {
+  background: #bfe7cf;
+}
+
+body .ptx-pdf-pin-box.pulse:not(.pdf_only) {
+  box-shadow: none;
+}
+
+body .ptx-pdf-point-pin {
+  width: 12px;
+  height: 12px;
+  border: 2px solid #ffffff;
+  background: #d9a51f;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.16);
+  cursor: default;
+}
+
+body .ptx-pdf-point-pin.todo {
+  border-radius: 4px;
+  background: #5b7fb5;
+}
+
+body .ptx-pdf-point-pin:is(.hover, .pulse) {
+  box-shadow: 0 0 0 4px rgba(217, 165, 31, 0.32);
+}
+
+/* What is being selected now, and its two ends to drag. */
+body .ptx-pdf-draft-highlight {
+  border: none;
+  border-radius: 1px;
+  background: rgba(45, 95, 168, 0.2);
+}
+
+body .ptx-pdf-draft-highlight.region,
+body .ptx-pdf-drag-box {
+  border: none;
+  border-radius: 4px;
+  background: rgba(45, 95, 168, 0.08);
+  box-shadow: 0 0 0 1.5px #2d5fa8;
+}
+
+body .ptx-pdf-handle {
+  width: 2px;
+  background: #2d5fa8;
+}
+
+body .ptx-pdf-handle::before {
+  left: -3px;
+  width: 8px;
+  height: 8px;
+  border: none;
+  background: #2d5fa8;
+}
+
+body .ptx-pdf-point-pin.draft {
+  background: #2d5fa8;
+}
+
+body .ptx-pdf-draft-pin {
+  padding: 2px 8px;
+  border: none;
+  border-radius: 6px;
+  background: #2d5fa8;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* The note under a mark pointed at. */
+.ptx-pdf-peek {
+  position: fixed;
+  z-index: 25;
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 320px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    var(--shadow);
+  font-size: 13px;
+  line-height: 20px;
+  pointer-events: none;
+}
+
+.ptx-pdf-peek.shown {
+  display: flex;
+}
+
+/* With more to say than the newest message, it can be pointed at and unfolded (KF D98). */
+.ptx-pdf-peek.unfolds {
+  overflow-y: auto;
+  box-sizing: border-box;
+  max-height: min(320px, 60vh);
+  pointer-events: auto;
+}
+
+.ptx-pdf-peek > * {
+  flex: none;
+}
+
+/* Scrolled, the way to fold it again stays. */
+.ptx-pdf-peek.unfolds > :first-child {
+  position: sticky;
+  top: -8px;
+  margin-top: -8px;
+  padding: 8px 0 4px;
+  background: var(--card);
+}
+
+body .ptx-pdf-peek .ptx-pdf-peek-fold {
+  min-height: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  cursor: default;
+}
+
+body .ptx-pdf-peek .ptx-pdf-peek-fold:hover {
+  color: var(--text);
+}
+
+.ptx-pdf-peek-fold::before {
+  content: '';
+  display: inline-block;
+  width: 9px;
+  height: 6px;
+  margin-right: 8px;
+  background: currentColor;
+  vertical-align: 1px;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+.ptx-pdf-peek-fold[aria-expanded='false']::before {
+  transform: rotate(-90deg);
+}
+
+.ptx-pdf-peek-words {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.ptx-pdf-peek-words + .ptx-pdf-peek-head {
+  margin-top: 4px;
+}
+
+.ptx-pdf-peek-head {
+  display: flex;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.ptx-pdf-peek-who {
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.ptx-pdf-peek-id {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.ptx-pdf-change-words {
+  font-family: var(--serif);
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+body :is(.ptx-pdf-change-words, .ptx-sb-change) del {
+  color: var(--removed);
+  text-decoration-color: color-mix(in srgb, var(--removed) 60%, transparent);
+}
+
+body :is(.ptx-pdf-change-words, .ptx-sb-change) ins {
+  color: var(--added);
+  text-decoration: none;
+}
+
+.ptx-pdf-change-words + .ptx-pdf-peek-words {
+  color: var(--text-2);
+}
+
+/* The comment box: your words, then one row of what else the selection is for. */
+body .ptx-pdf-popover {
+  width: 368px;
+  padding: 12px;
+  gap: 8px;
+}
+
+/* The selection is marked on the page; its heading and quote would say it again. */
+body .ptx-pdf-popover > strong,
+body .ptx-pdf-popover-quote {
+  display: none;
+}
+
+body .ptx-pdf-popover textarea {
+  min-height: 64px;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  resize: none;
+  field-sizing: content;
+  max-height: 200px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+body .ptx-pdf-popover-tools {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+body .ptx-pdf-popover .palimtex-todo-toggle {
+  min-height: 28px;
+  margin-right: 4px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+body .ptx-pdf-popover-actions {
+  align-items: center;
+  gap: 4px;
+}
+
+body .ptx-pdf-popover-actions button:not(.primary) {
+  margin: 0;
+  padding: 0 8px;
+  background: transparent !important;
+  color: var(--text-2);
+}
+
+body .ptx-pdf-popover-actions button:not(.primary):hover {
+  background: var(--hover) !important;
+  color: var(--text);
+}
+
+/* The words' own text to change, under the box when asked for; what is wrong stays in sight. */
+body .ptx-pdf-popover-section {
+  border-color: var(--hairline);
+}
+
+body .ptx-pdf-popover:not(.ptx-suggesting) .ptx-pdf-popover-section {
+  display: none !important;
+}
+
+body .ptx-pdf-popover-section-head strong {
+  display: none;
+}
+
+body .ptx-pdf-mode-toggle {
+  order: 1;
+  margin-left: auto;
+  padding: 0 8px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  cursor: default;
+}
+
+body .ptx-pdf-popover .ptx-doc-snippet-editor {
+  border: none;
+  border-radius: 8px;
+  background: var(--raised);
+}
+
+body .ptx-pdf-popover .ptx-doc-snippet-editor .ProseMirror {
+  padding: 8px 12px;
+  font-family: var(--serif);
+  font-size: 14px;
+}
+
+/* A suggestion clicked on the page. */
+body .ptx-pdf-change-card {
+  width: 320px;
+  gap: 8px;
+  padding: 12px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+body .ptx-pdf-change-card strong {
+  font-weight: 500;
+}
+
+body .ptx-pdf-change-answer {
+  opacity: 1;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+body .ptx-pdf-change-actions {
+  gap: 4px;
+}
+
+body .ptx-pdf-change-actions button:not(:first-child) {
+  background: transparent;
+  color: var(--text-2);
+}
+
+/* The zoom control and the header have these. */
+.ptx-pdf-context-menu
+  :is(
+    [data-action='zoom-in'],
+    [data-action='zoom-out'],
+    [data-action='menu-fit-width'],
+    [data-action='menu-fit-page'],
+    [data-action='settings']
+  ) {
+  display: none;
+}
+
+body .ptx-pdf-context-menu :is([data-action='show-doc'], [data-action='find']) {
+  position: relative;
+  margin-top: 9px;
+}
+
+body .ptx-pdf-context-menu :is([data-action='show-doc'], [data-action='find'])::before {
+  content: '';
+  position: absolute;
+  inset: -5px 8px auto;
+  height: 1px;
+  background: var(--hairline);
+}
+
+/* PDF.js measures text with a canvas it leaves in the page, which gave it a second scrollbar. */
+body .hiddenCanvasElement {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Review: one row, then what waits in the paper's order (KF D58) */
+
+/*
+ * Send to Agent is above the document and Review Threads is a tab of the right panel, so the
+ * page's own buttons for them are never shown (KF D55).
+ */
+.ptx-sb-send-open,
+.ptx-sb-threads-open {
+  display: none !important;
+}
+
+.ptx-sb-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 12px 0;
+}
+
+.ptx-sb-pick-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.ptx-sb-pick-wrap::after {
+  content: '';
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 5px;
+  height: 5px;
+  border: solid var(--text-3);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+body .ptx-sb-pick {
+  appearance: none;
+  field-sizing: content;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 24px 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+}
+
+body .ptx-sb-pick:hover {
+  background: var(--hover);
+}
+
+body .ptx-sb-top button {
+  background: transparent;
+  color: var(--text-2);
+}
+
+body .ptx-sb-top button:is(:hover, [aria-expanded='true']) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.ptx-sb-menu {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-width: 200px;
+  max-width: calc(100vw - 16px);
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    var(--shadow);
+}
+
+body .ptx-sb-menu button {
+  justify-content: flex-start;
+  height: 28px;
+  padding: 0 8px;
+  overflow: hidden;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body .ptx-sb-menu button:is(:hover, :focus-visible) {
+  outline: none;
+  background: var(--chosen);
+}
+
+body .ptx-sb-menu button:disabled {
+  color: var(--text-3);
+}
+
+body .ptx-sb-menu button:is([data-action='delete'], [data-action='delete-all']) {
+  color: var(--removed);
+}
+
+.ptx-sb-menu-line {
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--hairline);
+}
+
+body .ptx-sb-alert {
+  margin: 4px 12px 0;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+body .ptx-sb-calm .ptx-sb-body {
+  gap: 0;
+  /* None on top: what is scrolled past would show over the headings held there. */
+  padding: 0 8px 32px;
+  scroll-padding-top: calc(var(--headings, 0) * 32px);
+}
+
+/*
+ * Whose move it is: next to send, waiting for the person, with the agent. Scrolled past, their
+ * headings stay on top, one under the other (KF D95): the list holds them, not their own part.
+ */
+body .ptx-sb-calm .ptx-sb-part {
+  display: contents;
+}
+
+body .ptx-sb-calm .ptx-sb-part-title {
+  position: sticky;
+  top: calc(var(--index) * 32px);
+  z-index: 2;
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 32px;
+  margin: 16px -8px 0;
+  padding: 0 20px 0 14px;
+  background: var(--side);
+}
+
+body .ptx-sb-calm .ptx-sb-part:first-child > .ptx-sb-part-title {
+  margin-top: 0;
+}
+
+body .ptx-sb-calm .ptx-sb-part-title button {
+  height: 28px;
+  padding: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+}
+
+body .ptx-sb-calm .ptx-sb-part-title .ptx-sb-part-fold {
+  flex: none;
+  width: 24px;
+  margin-right: 2px;
+  text-align: center;
+}
+
+body .ptx-sb-calm .ptx-sb-part-title .ptx-sb-part-name {
+  flex: 1;
+}
+
+/* Over everything the part lists: as the buttons on its cards, its words in line with their ends. */
+body .ptx-sb-calm .ptx-sb-part-title .ptx-sb-part-action {
+  flex: none;
+  height: 24px;
+  margin-right: -8px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+body .ptx-sb-calm .ptx-sb-part-title .ptx-sb-part-action:hover {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
+}
+
+body .ptx-sb-calm .ptx-sb-part-fold:hover::before {
+  background: var(--text);
+}
+
+/* Folded or open: one triangle for a part, a card, the summary and Resolved (KF D95). */
+body
+  .ptx-sb-calm
+  :is(
+    .ptx-sb-part-fold,
+    .ptx-sb-open,
+    .ptx-sb-resolved-toggle,
+    .ptx-sb-summary-head > strong
+  )::before {
+  content: '';
+  display: inline-block;
+  width: 9px;
+  height: 6px;
+  background: var(--text-3);
+  vertical-align: 1px;
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+body .ptx-sb-calm [aria-expanded='false']:is(.ptx-sb-part-fold, .ptx-sb-resolved-toggle)::before,
+body .ptx-sb-calm .ptx-sb-summary-head[aria-expanded='false'] > strong::before,
+body .ptx-sb-calm .ptx-sb-open::before {
+  transform: rotate(-90deg);
+}
+
+body .ptx-sb-calm .ptx-sb-card.active > * > .ptx-sb-open::before {
+  transform: none;
+}
+
+body .ptx-sb-calm :is(.ptx-sb-resolved-toggle, .ptx-sb-summary-head > strong)::before {
+  margin-right: 11px;
+}
+
+/* A 24px target in the room of the 12px it takes. */
+body .ptx-sb-calm .ptx-sb-card .ptx-sb-open {
+  flex: none;
+  width: 24px;
+  height: 20px;
+  min-height: 0;
+  margin: 0 -6px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  line-height: 20px;
+  text-align: center;
+}
+
+body .ptx-sb-calm .ptx-sb-open:hover::before {
+  background: var(--text);
+}
+
+body .ptx-sb-calm .ptx-sb-section-title {
+  margin: 0;
+  padding: 16px 12px 4px;
+}
+
+/*
+ * At rest a comment is its words on the panel; only the one opened is a card. Words stand in one
+ * column, and the arrows that say whose they are in another on their left (KF D89).
+ */
+body .ptx-sb-calm .ptx-sb-card {
+  position: relative;
+  flex: none;
+  gap: 4px;
+  padding: 8px 12px 12px 32px;
+  background: transparent;
+  box-shadow: none;
+  cursor: default;
+}
+
+body .ptx-sb-calm .ptx-sb-card:hover {
+  background: var(--hover);
+}
+
+body .ptx-sb-calm .ptx-sb-card.active {
+  gap: 8px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+/*
+ * Read on down an open card, what it is on and its triangle stay above, under the headings held
+ * there: only the triangle closes it, so it is never out of reach (KF D97).
+ */
+body .ptx-sb-calm .ptx-sb-card.active:not(.ptx-sb-card .ptx-sb-card) > :first-child {
+  position: sticky;
+  z-index: 1;
+  top: calc((var(--index, -1) + 1) * 32px);
+  margin: -6px -10px -2px -30px;
+  padding: 6px 10px 2px;
+  border-radius: 10px;
+  background: var(--card);
+}
+
+/* Lit from the paper, its first line lets the light through. */
+body .ptx-sb-calm .ptx-sb-card.active.ptx-sb-flash:not(.ptx-sb-card .ptx-sb-card) > :first-child {
+  background: transparent;
+}
+
+/*
+ * The card a mark on the paper points to lights up for a moment. Its ring is inside the card: one
+ * around it was cut off by the heading held right above (KF D99).
+ */
+body .ptx-sb-calm .ptx-sb-flash {
+  animation-name: ptx-sb-calm-flash;
+}
+
+@keyframes ptx-sb-calm-flash {
+  0%,
+  40% {
+    background: color-mix(in srgb, var(--accent) 24%, var(--card));
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+}
+
+body .ptx-sb-calm .ptx-sb-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+body .ptx-sb-calm :is(.ptx-sb-card-head, .ptx-sb-thread-line) {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 4px;
+  min-height: 20px;
+  line-height: 20px;
+}
+
+body .ptx-sb-calm :is(.ptx-sb-card-head, .ptx-sb-thread-line) strong {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body .ptx-sb-calm .ptx-sb-from {
+  position: absolute;
+  top: 2px;
+  left: -20px;
+  width: 16px;
+  height: 16px;
+  color: var(--text-3);
+}
+
+body .ptx-sb-calm .ptx-sb-from svg {
+  display: block;
+}
+
+body .ptx-sb-calm .ptx-sb-from[data-from='agent'] {
+  color: var(--text);
+}
+
+body :is(.ptx-sb-kind, .ptx-sb-id, .ptx-sb-notice, .ptx-sb-where, .ptx-sb-earlier, .ptx-sb-file) {
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+body .ptx-sb-id {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+body .ptx-sb-notice.warn {
+  color: var(--warning);
+}
+
+/* The passage it is on, as the paper has it, heads the card over the arrows' column (KF D92). */
+body .ptx-sb-calm .ptx-sb-on {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-left: -20px;
+  line-height: 20px;
+}
+
+body .ptx-sb-calm .ptx-sb-on > .ptx-sb-id {
+  flex: none;
+}
+
+body .ptx-sb-calm .ptx-sb-quote {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: none;
+  color: var(--text-2);
+  font-style: normal;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body .ptx-sb-calm .ptx-sb-card.active > .ptx-sb-on > .ptx-sb-quote {
+  display: -webkit-box;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+body .ptx-sb-calm .ptx-sb-card.active > .ptx-sb-card-head + .ptx-sb-words {
+  margin-top: -4px;
+}
+
+body .ptx-sb-words,
+body .ptx-sb-calm .ptx-sb-thread-text {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+body .ptx-sb-why {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* A suggested picture beside the one it replaces: one height at rest, whole when opened. */
+body .ptx-sb-pictures {
+  display: flex;
+  gap: 8px;
+}
+
+body .ptx-sb-pictures figure {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+/* A figure is drawn for white paper, also in a dark window. */
+body .ptx-sb-pictures img {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  height: 112px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  object-fit: contain;
+}
+
+body .ptx-sb-pictures figcaption {
+  margin-top: 4px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+body .ptx-sb-card.active .ptx-sb-pictures {
+  flex-direction: column;
+}
+
+body .ptx-sb-card.active .ptx-sb-pictures img {
+  height: auto;
+  max-height: 320px;
+}
+
+/* What pressing Approve agrees to, over the button. */
+body .ptx-sb-offer {
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+body .ptx-sb-calm .ptx-sb-thread-offer {
+  display: none;
+}
+
+body .ptx-sb-change {
+  font-family: var(--serif);
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+body :is(.ptx-pdf-change-words, .ptx-sb-change) del.ptx-was {
+  color: var(--warning);
+  text-decoration-color: color-mix(in srgb, var(--warning) 60%, transparent);
+}
+
+/* What the person wrote, where their words could not be placed in the agent's (KF D116). */
+body .ptx-sb-change.ptx-sb-was del {
+  color: var(--text-3);
+  text-decoration-color: var(--text-3);
+}
+
+body .ptx-sb-was-who {
+  color: var(--text-3);
+  font-family: var(--vscode-font-family);
+  font-size: 12px;
+}
+
+body
+  .ptx-sb-calm
+  .ptx-sb-card:not(.active)
+  > :is(.ptx-sb-words, .ptx-sb-why, .ptx-sb-change, .ptx-sb-thread) {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+body .ptx-sb-calm .ptx-sb-card:not(.active) > .ptx-sb-why {
+  -webkit-line-clamp: 2;
+}
+
+/* The newest reply, then the whole conversation: who and when, then their words. */
+body .ptx-sb-calm .ptx-sb-thread {
+  margin: 4px 0 0;
+  padding: 0;
+  border: none;
+}
+
+body .ptx-sb-calm .ptx-sb-card:not(.active) > .ptx-sb-thread {
+  -webkit-line-clamp: 4;
+  /* Clips the lines past the fourth, not the arrow beside them. */
+  margin-left: -20px;
+  padding-left: 20px;
+}
+
+body .ptx-sb-calm .ptx-sb-card.active > .ptx-sb-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+body .ptx-sb-calm .ptx-sb-thread-entry,
+body .ptx-sb-calm .ptx-sb-thread-text {
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+}
+
+body .ptx-sb-calm .ptx-sb-thread-time {
+  flex: none;
+  margin: 0 0 0 auto;
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+body .ptx-sb-calm .ptx-sb-thread-time + .ptx-sb-id {
+  margin-left: 4px;
+}
+
+body .ptx-sb-calm .ptx-sb-thread-badge,
+body .ptx-sb-calm .ptx-sb-thread-entry[data-kind='reply'] :is(.ptx-sb-thread-summary, .ptx-sb-pill),
+body .ptx-sb-calm .ptx-sb-card:not(.active) > .ptx-sb-thread .ptx-sb-thread-time {
+  display: none;
+}
+
+/* A change that was suggested: whose beside it, and a check when it went in (KF D94). */
+body .ptx-sb-calm :is(.ptx-sb-thread-entry, .ptx-sb-thread-change) {
+  position: relative;
+}
+
+body .ptx-sb-calm .ptx-sb-from:has(+ .ptx-sb-thread-change) {
+  top: 10px;
+}
+
+body .ptx-sb-calm .ptx-sb-accepted {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  margin-left: 4px;
+  color: var(--added);
+  vertical-align: -3px;
+}
+
+body .ptx-sb-calm .ptx-sb-thread-change:has(> .ptx-sb-accepted) {
+  padding-right: 32px;
+}
+
+body .ptx-sb-calm .ptx-sb-thread-change > .ptx-sb-accepted {
+  position: absolute;
+  top: 9px;
+  right: 8px;
+}
+
+body .ptx-sb-calm .ptx-sb-thread-outcome {
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+/* What happened to it, between the messages: one quiet line each. */
+body
+  .ptx-sb-calm
+  .ptx-sb-thread-entry:is(
+    [data-kind='sent'],
+    [data-kind='answered'],
+    [data-kind='decided'],
+    [data-kind='status']
+  ),
+body
+  .ptx-sb-calm
+  .ptx-sb-thread-entry:is(
+    [data-kind='sent'],
+    [data-kind='answered'],
+    [data-kind='decided'],
+    [data-kind='status']
+  )
+  strong {
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
+}
+
+body
+  .ptx-sb-calm
+  .ptx-sb-thread-entry:is(
+    [data-kind='sent'],
+    [data-kind='answered'],
+    [data-kind='decided'],
+    [data-kind='status']
+  )
+  .ptx-sb-thread-line {
+  flex-wrap: nowrap;
+  min-height: 16px;
+  line-height: 16px;
+}
+
+body .ptx-sb-calm .ptx-sb-thread-summary {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* What can be done shows on the card pointed at, over its ID, so nothing moves. */
+body .ptx-sb-calm .ptx-sb-card .ptx-sb-actions {
+  flex-wrap: wrap;
+  align-items: center;
+  /* The buttons' own padding parts them; more would not fit the narrowest panel in one row. */
+  gap: 4px 0;
+  margin: 0;
+}
+
+body
+  .ptx-sb-calm
+  .ptx-sb-card.active
+  > .ptx-sb-actions:not(:has([data-action='accept'], [data-action='approve'], .ptx-sb-send-card)) {
+  margin-left: -8px;
+}
+
+body .ptx-sb-calm .ptx-sb-card .ptx-sb-actions button {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+body
+  .ptx-sb-calm
+  .ptx-sb-card:not(.active)
+  > .ptx-sb-actions:not(
+    :has([data-action='accept'], [data-action='close'], [data-action='instruct'])
+  ) {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Beside the title, under the passage and what is wrong with it. */
+body .ptx-sb-calm .ptx-sb-card:not(.active):has(> .ptx-sb-on) > .ptx-sb-actions {
+  top: 30px;
+}
+
+body .ptx-sb-calm .ptx-sb-card:not(.active):has(> .ptx-sb-on + .ptx-sb-notice) > .ptx-sb-actions {
+  top: 50px;
+}
+
+body
+  .ptx-sb-calm
+  .ptx-sb-card:not(.active):is(:hover, :focus-within):not(
+    :has(
+      > .ptx-sb-actions :is([data-action='accept'], [data-action='close'], [data-action='instruct'])
+    )
+  )
+  > .ptx-sb-card-head
+  :is(.ptx-sb-id, .ptx-sb-open) {
+  visibility: hidden;
+}
+
+body .ptx-sb-calm .ptx-sb-card:not(.active):is(:hover, :focus-within) > .ptx-sb-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* A suggestion on the comment it answers, its words and arrow in the comment's columns. */
+body .ptx-sb-calm .ptx-sb-card .ptx-sb-card {
+  margin: 4px -8px 0 -28px;
+  padding: 8px 8px 8px 28px;
+  border-radius: 8px;
+  background: var(--raised);
+  box-shadow: none;
+}
+
+body .ptx-sb-calm .ptx-sb-card .ptx-sb-card.active {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 20%, transparent);
+}
+
+body
+  .ptx-sb-calm
+  .ptx-sb-card
+  .ptx-sb-actions
+  :is(
+    [data-action='accept'],
+    [data-action='accept-more'],
+    [data-action='close'],
+    [data-action='approve'],
+    .ptx-sb-send-card,
+    .primary
+  ) {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+  color: var(--text);
+}
+
+/* A box to write in is as tall as its words. */
+body .ptx-sb-calm .ptx-sb-inline-editor textarea {
+  min-height: 56px;
+  max-height: 200px;
+  field-sizing: content;
+  resize: none;
+}
+
+/* Accept, and behind the arrow beside it the other ways to (KF D86). */
+body .ptx-sb-split {
+  display: inline-flex;
+  gap: 1px;
+}
+
+body .ptx-sb-calm .ptx-sb-card .ptx-sb-split > :first-child {
+  border-radius: 6px 0 0 6px;
+}
+
+body .ptx-sb-calm .ptx-sb-card .ptx-sb-split > :last-child {
+  width: 24px;
+  padding: 0;
+  border-radius: 0 6px 6px 0;
+}
+
+body .ptx-sb-split svg {
+  display: block;
+  margin: auto;
+}
+
+body .ptx-sb-calm .ptx-sb-suggested-todo {
+  align-self: flex-start;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+body .ptx-sb-calm .ptx-sb-resolved {
+  display: flex;
+  flex-direction: column;
+  margin-top: 16px;
+}
+
+body .ptx-sb-calm .ptx-sb-resolved-toggle {
+  align-self: flex-start;
+  padding: 0 12px;
+}
+
+body .ptx-sb-calm .ptx-sb-empty {
+  padding: 16px 12px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* A long summary gives the list its place back until it is opened. */
+body .ptx-sb-calm .ptx-sb-summaries {
+  padding: 4px;
+}
+
+.ptx-sb-summary-text.preview {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-bottom: 12px;
+  padding-bottom: 0 !important;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+/* Review Threads, the send list and what the cards share */
+
+body .ptx-sb-body {
+  gap: 8px;
+  padding: 12px 12px 32px;
+}
+
+body .ptx-sb-section-head {
+  min-height: 28px;
+  margin-top: 8px;
+  padding-left: 4px;
+}
+
+body .ptx-sb-section-title,
+body .ptx-sb-resolved-toggle {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+body .ptx-sb-section-head button,
+body .ptx-sb .ptx-sb-resolved-toggle {
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+body .ptx-sb-card {
+  gap: 8px;
+  padding: 12px;
+  border: none;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  line-height: 20px;
+}
+
+body .ptx-sb-card.active {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 28%, transparent);
+}
+
+body .ptx-sb-card.conflict {
+  box-shadow: inset 0 0 0 1px var(--warning);
+}
+
+/* A suggestion inside its batch: no card in a card. */
+body .ptx-sb-card .ptx-sb-card {
+  margin: 0 -12px;
+  padding: 12px 12px 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: inset 0 1px 0 var(--hairline);
+}
+
+body .ptx-sb-card .ptx-sb-card.active {
+  box-shadow:
+    inset 0 1px 0 var(--hairline),
+    inset 2px 0 0 var(--accent);
+}
+
+body .ptx-sb-card-head {
+  gap: 8px;
+  font-size: 12px;
+}
+
+body .ptx-sb-card-head strong {
+  flex: 1;
+  font-weight: 600;
+}
+
+body :is(.ptx-sb-pill, .ptx-sb-anchor) {
+  padding: 0;
+  border: none;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+body
+  :is(
+    .ptx-sb-pill.warn,
+    .ptx-sb-conflict,
+    .ptx-sb-anchor.ambiguous,
+    .ptx-sb-anchor.orphaned,
+    .ptx-sb-anchor.deleted
+  ) {
+  color: var(--warning);
+}
+
+body
+  :is(
+    .ptx-sb-meta,
+    .ptx-sb-origin,
+    .ptx-sb-thread-line,
+    .ptx-sb-thread-time,
+    .ptx-sb-quote,
+    .ptx-sb-empty,
+    .ptx-sb-conflict
+  ) {
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+body :is(.ptx-sb-pill.warn, .ptx-sb-conflict) {
+  color: var(--warning);
+}
+
+body .ptx-sb-quote {
+  padding-left: 8px;
+  border-left: 2px solid var(--marked);
+  font-family: var(--serif);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+body .ptx-sb-thread {
+  gap: 8px;
+  margin: 0;
+  padding-left: 12px;
+  border-left: 1px solid var(--hairline);
+}
+
+body .ptx-sb-thread-line strong {
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+body :is(.ptx-sb-diff, .ptx-sb-thread-change) {
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+body .ptx-sb-card .ptx-sb-actions {
+  align-items: center;
+  margin-left: -8px;
+}
+
+body .ptx-sb-card .ptx-sb-actions button {
+  background: transparent;
+  color: var(--text-2);
+}
+
+body .ptx-sb-card button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+body .ptx-sb-card .ptx-sb-actions [data-action='accept'],
+body .ptx-sb-card button[data-action='accept-batch'],
+body .ptx-sb-inline-editor button.primary,
+body .ptx-sb-amend button.primary,
+body .ptx-sb-send button.primary {
+  background: var(--raised);
+  color: var(--text);
+}
+
+body .ptx-sb-card .ptx-sb-actions:has([data-action='accept']) {
+  margin-left: 0;
+}
+
+/* Where else to see it, and rarer changes, on the card the person is at. */
+body
+  .ptx-sb-card:is([data-comment-id], [data-revision-id]):not(.active, :focus-within)
+  :is([data-action='doc'], [data-action='source'], [data-action='pdf'], [data-action='edit']),
+body .ptx-sb-card:not(.active, :focus-within) .ptx-sb-make-todo:not(.suggested) {
+  display: none;
+}
+
+body .ptx-sb .ptx-sb-trash-btn {
+  margin-left: auto;
+  width: 28px;
+  padding: 0;
+  opacity: 1;
+  color: var(--text-3);
+}
+
+body .ptx-sb .ptx-sb-trash-btn:hover {
+  background: var(--removed-soft);
+  color: var(--removed);
+}
+
+body .ptx-sb-make-todo :is(select, input) {
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 13px;
+}
+
+body .ptx-sb-make-todo.suggested {
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+}
+
+body .ptx-sb-todo {
+  border-left: none;
+}
+
+body
+  :is(
+    .ptx-sb-inline-editor textarea,
+    .ptx-sb-search,
+    .ptx-sb-amend-explanation,
+    .ptx-doc-snippet-editor,
+    .ptx-sb-send-note textarea
+  ) {
+  padding: 8px;
+  border: none;
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 13px;
+}
+
+body .ptx-sb-resolved {
+  margin-top: 8px;
+  padding-top: 0;
+  border: none;
+}
+
+body .ptx-sb-send {
+  gap: 8px;
+  padding: 12px;
+  border: none;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+body .ptx-sb-send button.primary {
+  background: var(--text);
+  color: var(--page);
+}
+
+/* Send to Agent's groups (KF D117): the person's changes, then the comments; All and None at the end of each heading. */
+body .ptx-sb-send-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+body .ptx-sb-send-group + .ptx-sb-send-group {
+  margin-top: 8px;
+}
+
+body .ptx-sb-send-group-head {
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+}
+
+body .ptx-sb-send-group-head .ptx-sb-send-context {
+  flex: 1;
+  font-size: 12px;
+}
+
+body .ptx-sb-send button.ptx-sb-send-all {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+body .ptx-sb-send button.ptx-sb-send-all:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
+}
+
+body .ptx-sb-send button.ptx-sb-send-all:disabled {
+  background: transparent;
+  color: var(--text-3);
+  opacity: 1;
+}
+
+body .ptx-sb-summary {
+  border: none;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+body .ptx-sb-summaries .ptx-sb-summary-head {
+  height: auto;
+  padding: 8px 12px;
+  background: transparent;
+  white-space: normal;
+}
+
+body .ptx-sb-summary-text {
+  padding: 0 12px 12px;
+}
+
+body .ptx-sb button:is(.ptx-sb-thread-toggle, .ptx-sb-summary-earlier) {
+  height: 24px;
+  padding: 0 4px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+}
+
+body .ptx-sb-pdf-notes {
+  gap: 8px;
+  padding: 0;
+  border: none;
+}
+
+body .ptx-threads-page {
+  background: transparent;
+}
+
+/* History (KF D118): what was accepted or rejected, under its day; Revert or Bring back. */
+body .ptx-history-page {
+  background: transparent;
+}
+
+body .ptx-history-page .ptx-sb-body {
+  gap: 0;
+  padding: 4px 0 32px;
+}
+
+body .ptx-history-day {
+  padding: 16px 12px 4px;
+}
+
+body .ptx-history-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  border-radius: 8px;
+}
+
+body .ptx-history-row.ptx-history-shows {
+  cursor: pointer;
+}
+
+body .ptx-history-row.ptx-history-shows:hover {
+  background: var(--hover);
+}
+
+body .ptx-history-row:focus-visible {
+  outline: 2px solid var(--accent-soft);
+  outline-offset: -2px;
+}
+
+body .ptx-history-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+body .ptx-history-title {
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+body .ptx-history-head .ptx-sb-thread-time {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+body .ptx-history-files,
+body .ptx-history-state {
+  color: var(--text-3);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+body .ptx-history-foot {
+  display: flex;
+  margin-left: -8px;
+}
+
+body .ptx-sb .ptx-history-restore {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+body .ptx-sb .ptx-history-restore:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+body .ptx-threads-head h2 {
+  margin: 8px 0 12px;
+  font: 500 28px/36px var(--serif);
+}
+
+/* In the right panel the tab says it. */
+@media (max-width: 640px) {
+  body .ptx-threads-head h2 {
+    display: none;
+  }
+
+  body .ptx-threads-page .ptx-sb-body {
+    padding-top: 4px;
+  }
+}
+
+body .ptx-threads-filters {
+  gap: 8px 16px;
+}
+
+body .ptx-threads-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+body .ptx-threads-filter select {
+  height: 28px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 13px;
+}
+
+body .ptx-threads-document {
+  margin: 16px 0 0;
+  font-weight: 600;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Settings */
+
+body:has(.ptx-field) #app {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 32px 32px 64px;
+  line-height: 20px;
+}
+
+body:has(.ptx-field) h1 {
+  font: 500 28px/36px var(--serif);
+}
+
+body:has(.ptx-field) h2 {
+  margin: 48px 0 4px;
+  padding: 0;
+  border: none;
+  font: 500 20px/28px var(--serif);
+}
+
+body:has(.ptx-field) h3 {
+  margin: 32px 0 8px;
+}
+
+body :is(.ptx-field, .ptx-row) {
+  margin: 16px 0;
+}
+
+body .ptx-hint {
+  margin: 4px 0 8px;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+body :is(.ptx-documents, .ptx-checkpoints) :is(th, td) {
+  padding: 8px 8px 8px 0;
+  border-color: var(--hairline);
+  vertical-align: middle;
+}
+
+body :is(.ptx-documents, .ptx-checkpoints) th {
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+body:has(.ptx-field) :is(button, select, input[type='text'], input[type='number']) {
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 13px;
+}
+
+body:has(.ptx-field) button:hover:not(:disabled) {
+  background: var(--chosen);
+}
+
+body .ptx-profile {
+  padding: 12px;
+  border: none;
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
+}

@@ -5,26 +5,46 @@ import {
   type DocSnippetEditor,
   createDiscardPrompt,
   createDocSnippetEditor,
+  hasCalmLook,
   hasDraftText,
   keepEditHistoryInTextFields,
   mergeDrafts,
   parseDrafts,
 } from '@palimtex/webview-doc';
+import {
+  type CalmPart,
+  type CalmTurn,
+  type ListFilter,
+  calmFilters,
+  calmParts,
+  calmThread,
+  picturesLine,
+  placeWords,
+  turnOf,
+} from './calm-list.js';
+import {
+  type CardAction,
+  actionButton,
+  drawCalmComment,
+  drawCalmRevision,
+  moreButton,
+} from './calm-view.js';
 import type {
   BulkReviewAction,
   SidebarCardRef,
   SidebarCommentItem,
   SidebarCommentSurface,
   SidebarDraftBox,
-  SidebarFilter,
   SidebarHostToWebviewMessage,
   SidebarRevisionItem,
   SidebarSnapshot,
+  SidebarThreadEntry,
   SidebarWebviewToHostMessage,
 } from './protocol.js';
 import { type SendPanelState, renderSendPanel } from './send-panel.js';
+import { renderHistoryPage } from './history-page.js';
 import { type SummaryFolds, renderChangeSummaries } from './summary-view.js';
-import { renderThread } from './thread-view.js';
+import { type ThreadActions, renderThread } from './thread-view.js';
 import {
   NO_THREAD_FILTERS,
   type ThreadFilters,
@@ -64,23 +84,40 @@ const cardSelector = (key: CardKey): string => {
 
 /** An open reply, edit or highlight-to-comment box on a card. */
 interface OpenEditor {
-  mode: 'reply' | 'edit' | 'promote';
+  mode: SidebarDraftBox['mode'];
   card: CardKey;
   commentId: string;
+  /** The reply being edited; none for the comment itself (KF D96). */
+  replyId?: string;
   pdfNote: boolean;
 }
-const editorKey = (e: Pick<OpenEditor, 'mode' | 'card'>) => `${e.mode}:${e.card}`;
+const EDITOR_MODES: ReadonlySet<OpenEditor['mode']> = new Set([
+  'reply',
+  'instruct',
+  'edit',
+  'promote',
+  'follow',
+  'instead',
+]);
+const editorKey = (e: Pick<OpenEditor, 'mode' | 'card' | 'replyId'>) =>
+  [e.mode, e.card, ...(e.replyId ? [e.replyId] : [])].join(':');
 const sameBox = (a: SidebarDraftBox, b: SidebarDraftBox) =>
   editorKey(a as OpenEditor) === editorKey(b as OpenEditor);
 
 /** A stored draft's box read back, or undefined when malformed. */
 function parseDraftBox(raw: unknown): OpenEditor | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
-  const { mode, card, commentId, pdfNote } = raw as Record<string, unknown>;
-  if (mode !== 'reply' && mode !== 'edit' && mode !== 'promote') return undefined;
+  const { mode, card, commentId, replyId, pdfNote } = raw as Record<string, unknown>;
+  if (!EDITOR_MODES.has(mode as OpenEditor['mode'])) return undefined;
   if (typeof card !== 'string' || !/^(comment|revision|note):./.test(card)) return undefined;
   if (typeof commentId !== 'string') return undefined;
-  return { mode, card: card as CardKey, commentId, pdfNote: pdfNote === true };
+  return {
+    mode: mode as OpenEditor['mode'],
+    card: card as CardKey,
+    commentId,
+    ...(typeof replyId === 'string' ? { replyId } : {}),
+    pdfNote: pdfNote === true,
+  };
 }
 
 /**
@@ -97,15 +134,27 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : undefined;
   /** PalimTeX: Review Threads, every thread on one page in the editor area (request 4). */
   const threadsPage = mountEl.dataset.mode === 'threads';
+  /** History, the desktop app's tab (KF D118): what was accepted or rejected, to put back. */
+  const historyPage = mountEl.dataset.mode === 'history';
+  /** The calm list (the desktop app, KF D58): one quiet row, cards that open when clicked. */
+  const calm = !threadsPage && !historyPage && hasCalmLook();
   let snapshot: SidebarSnapshot | null = null;
+  /** Where its project's files are loaded from (a suggestion's pictures). */
+  let projectUri: string | undefined;
   let activeTab: SidebarTab = 'open';
-  let surfaceFilter: SidebarFilter = 'all';
+  let surfaceFilter: ListFilter = 'all';
   /** One document's comments only ('' lists every document's). */
   let documentFilter = '';
   let searchQuery = '';
   let searchDebounce: ReturnType<typeof setTimeout> | null = null;
   /** The card last revealed (a PDF pin) or clicked: outlined until another is. */
   let activeCard: CardKey | null = null;
+  /** The open comment's card that the open suggestion's is in: both are open (KF D97). */
+  let openAround: CardKey | null = null;
+  /** The open box: whether something was written in it, and what Cancel does, `then` after it. */
+  let openBox: { changed: () => boolean; cancel: (then?: () => void) => void } | null = null;
+  /** The person's own message the last click was on: a double click edits it (KF D96). */
+  let clickedOn: OpenEditor | null = null;
   let openEditor: OpenEditor | null = null;
   /** Unsent reply and edit text, kept across re-renders (every state update rebuilds the list). */
   const drafts = new Map<string, string>();
@@ -133,6 +182,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   let focusAmend = false;
   /** The Resolved group at the end of the list is unfolded (folded until asked, KF D10). */
   let resolvedOpen = false;
+  /** The calm list's parts folded to their headings (KF D95). */
+  const foldedParts = new Set<CalmTurn>();
+  /** The calm list: the card whose to-do types are offered (Make it a to-do in its menu). */
+  let choosingTodo: CardKey | null = null;
+  /** The calm list: Check the paper was asked and has not answered yet. */
+  let checking = false;
   /** Comments whose thread is unfolded (a card shows the newest entry until asked). */
   const openThreads = new Set<string>();
   /** The agent's change summaries folded or opened, kept through redraws (KF D52). */
@@ -143,6 +198,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   let threadFilters: ThreadFilters = { ...NO_THREAD_FILTERS };
   /** The host said Send failed: the list stays open with the note. */
   let sendFailed = false;
+  /** An instruction sent with a decision (KF D86, D110), until the host has done it, and if it failed. */
+  let following: { box: string; request: string; failed: boolean } | null = null;
 
   const root = document.createElement('div');
   root.className = 'ptx-sb';
@@ -161,20 +218,24 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   const actionBar = document.createElement('div');
   actionBar.className = 'ptx-sb-actions';
   const pdfBtn = document.createElement('button');
+  pdfBtn.dataset.action = 'pdf-view';
   pdfBtn.textContent = 'PDF View';
   pdfBtn.addEventListener('click', () => vscode?.postMessage({ type: 'pdf.open' }));
 
   const importPdfBtn = document.createElement('button');
+  importPdfBtn.dataset.action = 'import-pdf';
   importPdfBtn.textContent = 'Import PDF';
   importPdfBtn.addEventListener('click', () =>
     vscode?.postMessage({ type: 'pdf.importAnnotations' }),
   );
 
   const verifyBtn = document.createElement('button');
+  verifyBtn.dataset.action = 'verify';
   verifyBtn.textContent = 'Verify';
   verifyBtn.addEventListener('click', () => vscode?.postMessage({ type: 'verify.run' }));
 
   const refreshBtn = document.createElement('button');
+  refreshBtn.dataset.action = 'refresh';
   refreshBtn.textContent = '↻';
   refreshBtn.title = 'Refresh sidebar state';
   refreshBtn.addEventListener('click', () =>
@@ -213,6 +274,41 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     root.classList.add('ptx-threads-page');
     header.style.display = 'none';
     tabsBar.style.display = 'none';
+  }
+  if (historyPage) {
+    root.classList.add('ptx-history-page');
+    header.style.display = 'none';
+    tabsBar.style.display = 'none';
+  }
+  /** The calm list's one row over the cards: what is listed, and what else there is. */
+  const top = document.createElement('div');
+  top.className = 'ptx-sb-top';
+  if (calm) {
+    root.classList.add('ptx-sb-calm');
+    header.remove();
+    tabsBar.remove();
+    root.prepend(top);
+    const close = () => {
+      if (amendBox || !leaveBox()) return;
+      if (activeCard) closeCard(openAround ?? activeCard);
+    };
+    body.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') close();
+    });
+    body.addEventListener('click', (ev) => {
+      if (!(ev.target as HTMLElement).closest('.ptx-sb-card, button, select')) close();
+    });
+    // The first click of a double click can open the card and move its words from under the
+    // pointer: what it was on is what is edited (KF D96).
+    body.addEventListener('click', (ev) => ev.detail < 2 && (clickedOn = null), true);
+    body.addEventListener('dblclick', () => {
+      if (!clickedOn) return;
+      // Something is written in another box: what to do with that is asked first.
+      const box = clickedOn;
+      if (!leaveBox()) return openBox?.cancel(() => startEditor(box));
+      window.getSelection()?.removeAllRanges();
+      startEditor(box);
+    });
   }
   mountEl.innerHTML = '';
   mountEl.appendChild(root);
@@ -270,6 +366,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     });
     const make = document.createElement('button');
     make.textContent = 'Make To-do';
+    make.dataset.action = 'make-todo';
     if (c.suggestedTodoType) {
       make.className = 'primary';
       const label = snapshot?.todoTypes.find((t) => t.id === c.suggestedTodoType)?.label;
@@ -347,14 +444,26 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     render();
   }
 
-  function closeEditor(): void {
+  /** The open box gone with what is in it, the list not drawn yet. */
+  function dropEditor(): void {
     if (openEditor) {
       drafts.delete(editorKey(openEditor));
       draftBoxes.delete(editorKey(openEditor));
     }
     openEditor = null;
     storeDrafts();
+  }
+
+  function closeEditor(): void {
+    dropEditor();
     render();
+  }
+
+  /** Leaves the open box, if nothing was written in it: else it stays, and this is false. */
+  function leaveBox(): boolean {
+    if (openEditor && openBox?.changed()) return false;
+    if (openEditor) dropEditor();
+    return true;
   }
 
   /** Close the box; its text stays as a draft (the same box opened again shows it). */
@@ -366,6 +475,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
 
   function startEditor(editor: OpenEditor): void {
     openEditor = editor;
+    if (calm) activate(editor.card);
     focusEditorKey = editorKey(editor);
     render();
   }
@@ -374,7 +484,16 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   function renderEditor(editor: OpenEditor, initial: string): HTMLElement {
     const key = editorKey(editor);
     const labels = {
-      reply: { submit: 'Send', placeholder: 'Reply…' },
+      // Nothing written here goes out by itself (KF D87).
+      reply: { submit: calm ? 'Reply' : 'Send', placeholder: 'Reply…' },
+      instruct: {
+        submit: 'Add instruction',
+        placeholder: calm
+          ? 'What should the agent do?'
+          : 'What should the agent do? It gets this with your next send.',
+      },
+      follow: { submit: 'Accept and instruct', placeholder: 'What should change next?' },
+      instead: { submit: 'Reject and instruct', placeholder: 'What should it do instead?' },
       edit: { submit: 'Save', placeholder: 'Edit comment…' },
       promote: { submit: 'Convert', placeholder: 'Turn this highlight into a comment…' },
     }[editor.mode];
@@ -391,26 +510,67 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     });
     // Escape or Cancel with typed words asks first (KF D21).
     const prompt = createDiscardPrompt();
-    const cancel = () => {
+    const changed = () => hasDraftText(textarea.value) && textarea.value !== initial;
+    const cancel = (then?: () => void) => {
+      const and = (close: () => void) => () => {
+        close();
+        then?.();
+      };
       if (prompt.isOpen()) {
         prompt.close();
         textarea.focus();
-      } else if (hasDraftText(textarea.value) && textarea.value !== initial) {
-        prompt.ask(closeEditor, parkEditor, textarea);
+      } else if (changed()) {
+        prompt.ask(and(closeEditor), and(parkEditor), textarea);
       } else {
-        closeEditor();
+        and(closeEditor)();
       }
     };
+    openBox = { changed, cancel };
     const submit = () => {
       const text = textarea.value.trim();
       if (!text) return;
+      if (editor.mode === 'follow') {
+        // The box stays until the change is in the paper: refused, the words are still here.
+        const revisionId = editor.card.slice('revision:'.length);
+        following = { box: key, request: `accept:${revisionId}`, failed: false };
+        acceptSuggestion(revisionId, { resolve: true, instruct: text }, submitBtn);
+        return;
+      }
+      if (editor.mode === 'instead') {
+        const revisionId = editor.card.slice('revision:'.length);
+        const request = `reject:${revisionId}`;
+        following = { box: key, request, failed: false };
+        requestOnce(
+          request,
+          (requestId) => ({
+            type: 'revision.rejectAndInstruct',
+            revisionIds: groupOf(revisionId),
+            instruct: text,
+            ...(editor.commentId ? { commentId: editor.commentId } : {}),
+            requestId,
+          }),
+          submitBtn,
+        );
+        return;
+      }
+      if (editor.mode === 'instruct') {
+        answerAgent(editor.commentId, { body: text });
+        closeEditor();
+        return;
+      }
       const type =
         editor.mode === 'reply'
           ? 'comment.reply'
           : editor.mode === 'edit'
             ? 'comment.edit'
             : 'comment.promote';
-      post({ type, commentId: editor.commentId, body: text, ...noteScope(editor.pdfNote) });
+      post({
+        type,
+        commentId: editor.commentId,
+        ...(editor.mode === 'edit' && editor.replyId ? { replyId: editor.replyId } : {}),
+        body: text,
+        ...noteScope(editor.pdfNote),
+      });
       closeEditor();
     };
     textarea.addEventListener('keydown', (ev) => {
@@ -429,7 +589,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     submitBtn.textContent = labels.submit;
     submitBtn.addEventListener('click', submit);
     const dictateBtn = document.createElement('button');
-    dictateBtn.textContent = '🎙 Dictate';
+    dictateBtn.textContent = calm ? 'Dictate' : '🎙 Dictate';
     dictateBtn.title = 'Start OS dictation';
     dictateBtn.addEventListener('click', () => {
       textarea.focus();
@@ -437,19 +597,16 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     });
     const cancelBtn = document.createElement('button');
     cancelBtn.textContent = 'Cancel';
-    cancelBtn.addEventListener('click', cancel);
-    actions.append(submitBtn, dictateBtn, cancelBtn);
+    cancelBtn.addEventListener('click', () => cancel());
+    actions.append(submitBtn, ...(calm ? [cancelBtn, dictateBtn] : [dictateBtn, cancelBtn]));
     box.append(textarea, actions, prompt.element);
     return box;
   }
 
-  function trashButton(title: string, onClick: () => void): HTMLButtonElement {
-    const btn = document.createElement('button');
-    btn.className = 'ptx-sb-trash-btn';
+  function trashButton(action: CardAction): HTMLButtonElement {
+    const btn = actionButton({ ...action, title: action.label, className: 'ptx-sb-trash-btn' });
     btn.innerHTML = TRASH_SVG;
-    btn.setAttribute('aria-label', title);
-    btn.title = title;
-    btn.addEventListener('click', onClick);
+    btn.setAttribute('aria-label', action.label);
     return btn;
   }
 
@@ -504,10 +661,6 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     return box;
   }
 
-  /**
-   * A comment, to-do or highlight card. `pdfNote`: a note stored in the reader-mode PDF on
-   * screen, whose actions go to that PDF and which has no source to show.
-   */
   /** Whether a comment has gone to an agent, as its card's meta line says it. */
   function sendStateText(c: SidebarCommentItem): string | undefined {
     switch (c.sendState) {
@@ -522,13 +675,447 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     }
   }
 
+  /** A to-do's checkbox: done resolves it, undone reopens it. */
+  function todoCheck(c: SidebarCommentItem, pdfNote: boolean): HTMLInputElement {
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.className = 'ptx-sb-todo-check';
+    check.checked = Boolean(c.done);
+    check.title = c.done ? 'Done: uncheck to reopen' : 'Mark done';
+    check.setAttribute('aria-label', check.title);
+    check.addEventListener('change', () => {
+      post({
+        type: check.checked ? 'comment.resolve' : 'comment.reopen',
+        commentId: c.commentId,
+        ...noteScope(pdfNote),
+      });
+    });
+    return check;
+  }
+
+  const cardKeyOf = (c: SidebarCommentItem, pdfNote: boolean): CardKey =>
+    pdfNote ? `note:${c.commentId}` : `comment:${c.commentId}`;
+
+  /** One Resolve request per card, from its button or its thread's accepted entry (D35). */
+  const resolveOnce = (c: SidebarCommentItem, pdfNote: boolean, button: HTMLButtonElement) =>
+    requestOnce(
+      `resolve:${cardKeyOf(c, pdfNote)}`,
+      (requestId) => ({
+        type: 'comment.resolve',
+        commentId: c.commentId,
+        requestId,
+        ...noteScope(pdfNote),
+      }),
+      button,
+    );
+
+  /** The person's answer to the agent on a comment (KF D71), for the next send (KF D87). */
+  const answerAgent = (commentId: string, answer: { entryId?: string; body?: string }) =>
+    requestOnce(`answer:${commentId}`, (requestId) => ({
+      type: 'agent.answer',
+      commentId,
+      ...answer,
+      requestId,
+    }));
+
+  /** A reply of whoever is looking, which they can edit. */
+  const isMine = (entry: SidebarThreadEntry) =>
+    Boolean(entry.replyId) && !entry.byAgent && entry.name === snapshot?.me;
+
+  const editBox = (c: SidebarCommentItem, pdfNote: boolean, replyId?: string): OpenEditor => ({
+    mode: 'edit',
+    card: cardKeyOf(c, pdfNote),
+    commentId: c.commentId,
+    ...(replyId ? { replyId } : {}),
+    pdfNote,
+  });
+
+  /** A message of the person's own: a double click on it edits it where it stands (KF D96). */
+  const editsOnDoubleClick = (message: HTMLElement, box: OpenEditor) => {
+    message.title = 'Double-click to edit';
+    message.addEventListener('click', (ev) => {
+      if (ev.detail < 2 && !(ev.target as HTMLElement).closest('button, input')) clickedOn = box;
+    });
+  };
+
+  /** What can be done on a comment's card, in the order its buttons stand; Delete is last. */
+  function commentActions(
+    c: SidebarCommentItem,
+    isHistory: boolean,
+    pdfNote: boolean,
+  ): CardAction[] {
+    const key = cardKeyOf(c, pdfNote);
+    const actions: CardAction[] = [];
+    if (!pdfNote && c.relPath) {
+      const relPath = c.relPath;
+      actions.push(
+        {
+          name: 'doc',
+          label: 'Doc',
+          run: () =>
+            post({
+              type: 'reveal.doc',
+              relPath,
+              from: c.from,
+              to: c.to,
+              commentId: c.commentId,
+            }),
+        },
+        {
+          name: 'source',
+          label: 'Source',
+          run: () => post({ type: 'jump.source', relPath, offset: c.from }),
+        },
+      );
+    }
+    if (!pdfNote && (c.page || c.relPath)) {
+      actions.push({
+        name: 'pdf',
+        label: 'PDF',
+        run: () =>
+          post({
+            type: 'reveal.pdf',
+            relPath: c.relPath,
+            offset: c.from,
+            page: c.page,
+            commentId: c.commentId,
+          }),
+      });
+    }
+    const editorFor = (mode: OpenEditor['mode']) => () =>
+      startEditor({ mode, card: key, commentId: c.commentId, pdfNote });
+    if (c.isHighlight) {
+      actions.push({ name: 'add-comment', label: 'Add Comment', run: editorFor('promote') });
+    } else {
+      const said = isHistory ? undefined : c.agentSaid;
+      const answering = waiting.has(`answer:${c.commentId}`);
+      if (said?.kind === 'waits') {
+        actions.push({
+          name: 'approve',
+          label: 'Approve',
+          title: said.ifApproved
+            ? `With your next send, tells the agent to go ahead: ${said.ifApproved}`
+            : 'With your next send, tells the agent to go ahead with what it proposes',
+          ...(said.ifApproved ? { className: 'primary' } : {}),
+          disabled: answering,
+          run: (button) => {
+            button.disabled = true;
+            answerAgent(c.commentId, { entryId: said.entryId });
+          },
+        });
+      }
+      if (said) {
+        actions.push({
+          name: 'instruct',
+          label: 'Instruct…',
+          title: 'Write what the agent should do here; it goes with your next send',
+          disabled: answering,
+          run: editorFor('instruct'),
+        });
+      }
+      // After the agent's answer, Instruct… is the reply.
+      if (!said) actions.push({ name: 'reply', label: 'Reply', run: editorFor('reply') });
+      if (calm && !pdfNote && !isHistory && turnOf(c) === 'agent') {
+        const takeBackKey = `takeBack:${c.commentId}`;
+        actions.push({
+          name: 'take-back',
+          label: 'Take back',
+          title: 'It goes with your next send again, instead of waiting for the agent',
+          disabled: waiting.has(takeBackKey),
+          run: (button) =>
+            requestOnce(
+              takeBackKey,
+              (requestId) => ({ type: 'agent.takeBack', commentIds: [c.commentId], requestId }),
+              button,
+            ),
+        });
+      }
+      const last = calm ? c.thread?.filter(isMine).at(-1) : undefined;
+      if (last) {
+        actions.push({
+          name: 'edit-reply',
+          label: 'Edit your last reply',
+          run: () => startEditor(editBox(c, pdfNote, last.replyId)),
+        });
+      }
+      actions.push({
+        name: 'edit',
+        label: last ? 'Edit the comment' : 'Edit',
+        run: () => startEditor(editBox(c, pdfNote)),
+      });
+    }
+
+    if (!isHistory) {
+      // A to-do is marked done with its checkbox; a highlight has nothing to resolve.
+      if (!c.isTodo && !c.isHighlight) {
+        actions.push({
+          name: 'resolve',
+          label: 'Resolve',
+          // All it asked for is in the paper: the one thing left to do (KF D35).
+          ...(calm && c.thread?.some((entry) => entry.canResolve) ? { className: 'primary' } : {}),
+          disabled: waiting.has(`resolve:${key}`),
+          run: (button) => resolveOnce(c, pdfNote, button),
+        });
+      }
+      // Send to Agent: its unsent comment and replies, else the comment itself (KF D31).
+      if (!pdfNote && !c.isHighlight && c.thread) {
+        const sendKey = `send:${c.commentId}`;
+        actions.push({
+          name: 'send-to-agent',
+          label: c.unsentCount
+            ? calm
+              ? 'Send only this now'
+              : `Send to Agent (${c.unsentCount})`
+            : c.agentSaid?.kind === 'nothing'
+              ? 'Send again'
+              : 'Send to Agent',
+          title: c.unsentCount
+            ? 'Send what is new on this comment to the agent'
+            : 'Send this comment to the agent again',
+          className: 'ptx-sb-send-card',
+          disabled: waiting.has(sendKey),
+          run: (button) => {
+            const unsent = (snapshot?.unsent ?? []).filter(
+              (item) => item.commentId === c.commentId,
+            );
+            const items = unsent.length > 0 ? unsent : [{ commentId: c.commentId }];
+            requestOnce(sendKey, (requestId) => sendMessage(items, requestId), button);
+          },
+        });
+      }
+    } else if (!c.isTodo) {
+      if (c.canReopen) {
+        actions.push({
+          name: 'reopen',
+          label: 'Reopen',
+          run: () =>
+            post({ type: 'comment.reopen', commentId: c.commentId, ...noteScope(pdfNote) }),
+        });
+      }
+      if (c.canSupersede && !pdfNote) {
+        actions.push({
+          name: 'supersede',
+          label: 'Supersede',
+          run: () => post({ type: 'comment.supersede', commentId: c.commentId }),
+        });
+      }
+    }
+    if (c.status !== 'deleted') {
+      const deleteKey = `delete:${key}`;
+      actions.push({
+        name: 'delete',
+        label: c.isHighlight ? 'Delete highlight' : 'Delete comment',
+        disabled: waiting.has(deleteKey),
+        run: (button) =>
+          requestOnce(
+            deleteKey,
+            (requestId) => ({
+              type: 'comment.delete',
+              commentId: c.commentId,
+              requestId,
+              ...noteScope(pdfNote),
+            }),
+            button,
+          ),
+      });
+    }
+    return actions;
+  }
+
+  /** What a thread's own buttons do: decide a suggestion, or resolve its comment. */
+  const threadActions = (c: SidebarCommentItem, pdfNote: boolean): ThreadActions => ({
+    accept: (revisionId) => post({ type: 'revision.accept', revisionIds: [revisionId] }),
+    reject: (revisionId) => post({ type: 'revision.reject', revisionId }),
+    resolve: (button) => {
+      resolveOnce(c, pdfNote, button);
+      render(); // The card's own Resolve waits with it.
+    },
+    waiting: (waitKey) => waiting.has(waitKey),
+  });
+
+  const isOpen = (key: CardKey) =>
+    activeCard === key || openAround === key || openEditor?.card === key;
+
+  /**
+   * A click on a card (not its controls) opens it and shows it in the paper, and never closes it:
+   * what is on it can be read, selected and double-clicked (KF D97). Its triangle, or Enter on
+   * the card, opens and closes it; returned for the triangle.
+   */
+  function opensOnClick(card: HTMLElement, key: CardKey, show: () => void): () => void {
+    const open = () => {
+      markActive(key);
+      show();
+    };
+    const toggle = () => {
+      if (!isOpen(key)) return open();
+      // Something is written on it: what to do with that is asked first.
+      const fold = () => {
+        closeCard(key);
+        body.querySelector<HTMLElement>(cardSelector(key))?.focus({ preventScroll: true });
+      };
+      if (openEditor?.card === key && !leaveBox()) openBox?.cancel(fold);
+      else fold();
+    };
+    card.addEventListener('click', (ev) => {
+      const target = ev.target as HTMLElement;
+      if (target.closest('button, input, select, textarea, label, .ptx-sb-amend')) return;
+      // A suggestion's card on its comment's card: the click is its own.
+      if (target.closest('.ptx-sb-card') !== card) return;
+      // The rest of a double click, or words being selected to copy.
+      if (ev.detail > 1 || !window.getSelection()?.isCollapsed) return;
+      if (openEditor?.card === key) return;
+      leaveBox();
+      open();
+    });
+    card.tabIndex = 0;
+    card.addEventListener('keydown', (ev) => {
+      if (ev.target !== card || (ev.key !== 'Enter' && ev.key !== ' ')) return;
+      ev.preventDefault();
+      toggle();
+    });
+    return toggle;
+  }
+
+  /** The calm list's card of a comment, with the pending suggestions that answer it. */
+  function renderCalmComment(
+    c: SidebarCommentItem,
+    answering: readonly SidebarRevisionItem[],
+    pdfNote = false,
+  ): HTMLElement {
+    const key = cardKeyOf(c, pdfNote);
+    const isHistory = isClosedItem(c);
+    const editing = openEditor?.card === key ? openEditor : null;
+    const open = isOpen(key);
+    const card = document.createElement('div');
+    card.className = `ptx-sb-card${c.isTodo ? ' ptx-sb-todo' : ''}${c.done ? ' done' : ''}${open ? ' active' : ''}`;
+    if (pdfNote) card.dataset.noteId = c.commentId;
+    else card.dataset.commentId = c.commentId;
+    const toggle = opensOnClick(card, key, () =>
+      post({ type: 'comment.locate', commentId: c.commentId, ...noteScope(pdfNote) }),
+    );
+
+    const canBeTodo = !isHistory && !c.isTodo && !c.isHighlight;
+    const actions = commentActions(c, isHistory, pdfNote);
+    if (canBeTodo) {
+      actions.push({
+        name: 'make-todo',
+        label: 'Make To-do',
+        run: () => {
+          choosingTodo = key;
+          render();
+        },
+      });
+    }
+    const todoLabel = (id: string) => snapshot?.todoTypes.find((t) => t.id === id)?.label ?? id;
+    const todo = !canBeTodo
+      ? undefined
+      : open && choosingTodo === key
+        ? renderMakeTodo(c, pdfNote)
+        : c.suggestedTodoType
+          ? actionButton({
+              name: 'make-todo',
+              label: `Make it a to-do: ${todoLabel(c.suggestedTodoType)}`,
+              title: `${c.author} suggests a to-do`,
+              className: 'ptx-sb-suggested-todo',
+              run: () =>
+                post({
+                  type: 'comment.makeTodo',
+                  commentId: c.commentId,
+                  todoType: c.suggestedTodoType,
+                  ...noteScope(pdfNote),
+                }),
+            })
+          : undefined;
+    const { entries, more, sentAt } = calmThread(c, answering, open);
+    const mine = !c.byAgent && c.author === snapshot?.me && !c.isHighlight;
+    const replyEdited = editing?.mode === 'edit' ? editing.replyId : undefined;
+    drawCalmComment(card, c, {
+      open,
+      toggle,
+      ...(mine
+        ? { own: (message: HTMLElement) => editsOnDoubleClick(message, editBox(c, pdfNote)) }
+        : {}),
+      ...(snapshot?.me ? { me: snapshot.me } : {}),
+      actions,
+      ...(c.isTodo ? { check: todoCheck(c, pdfNote) } : {}),
+      ...(editing?.mode === 'edit' && !replyEdited ? { edit: renderEditor(editing, c.body) } : {}),
+      ...(editing && editing.mode !== 'edit' ? { reply: renderEditor(editing, '') } : {}),
+      ...(!pdfNote && !isHistory && c.anchorCandidates?.length
+        ? { candidates: renderAnchorCandidates(c, c.anchorCandidates) }
+        : {}),
+      ...(todo ? { todo } : {}),
+      thread: renderThread(c.commentId, entries, {
+        open: true,
+        foldable: false,
+        onToggle: render,
+        actions: threadActions(c, pdfNote),
+        calm: {
+          me: snapshot?.me,
+          own: (entry, message) => {
+            if (isMine(entry)) editsOnDoubleClick(message, editBox(c, pdfNote, entry.replyId));
+          },
+          edit: (entry) =>
+            editing && replyEdited && entry.replyId === replyEdited
+              ? renderEditor(editing, entry.text ?? '')
+              : undefined,
+        },
+      }),
+      more,
+      answers: answering.map((rev) => renderCalmRevision(rev, c.commentId)),
+      answering,
+      place: placeWords(c, (snapshot?.documents.length ?? 0) > 1),
+      ...(sentAt ? { sentAt } : {}),
+    });
+    return card;
+  }
+
+  /** The calm list's card of a suggestion, pending or settled, and the comment it is under. */
+  function renderCalmRevision(rev: SidebarRevisionItem, commentId = ''): HTMLElement {
+    const key: CardKey = `revision:${rev.revisionId}`;
+    const editing = amendBox?.revisionId === rev.revisionId;
+    const instructing = openEditor?.card === key ? openEditor : null;
+    const open = isOpen(key) || editing;
+    const batch = snapshot?.pendingBatches.find((b) => b.batchId === rev.batchId);
+    const conflicting = rev.status === 'conflicting' || Boolean(rev.conflictReasons?.length);
+    const card = document.createElement('div');
+    card.className = `ptx-sb-card${batch ? '' : ' ptx-sb-settled'}${conflicting ? ' conflict' : ''}${open ? ' active' : ''}`;
+    card.dataset.revisionId = rev.revisionId;
+    const toggle = opensOnClick(card, key, () => {
+      if (!rev.relPath) return;
+      post({
+        type: 'reveal.doc',
+        relPath: rev.relPath,
+        from: rev.from,
+        to: rev.to,
+        revisionId: rev.revisionId,
+        inFront: true,
+      });
+    });
+    drawCalmRevision(card, rev, {
+      open,
+      toggle,
+      who: batch?.provenance.agentName ?? batch?.provenance.author ?? '',
+      byAgent: batch?.origin.startsWith('agent_') ?? false,
+      ...(snapshot?.me ? { me: snapshot.me } : {}),
+      actions: batch ? revisionActions(rev, commentId) : placeActions(rev),
+      ...(editing ? { edit: amendBox!.element } : {}),
+      ...(instructing && batch ? { instruct: renderEditor(instructing, '') } : {}),
+      ...(projectUri ? { projectUri } : {}),
+    });
+    return card;
+  }
+
+  /**
+   * A comment, to-do or highlight card. `pdfNote`: a note stored in the reader-mode PDF on
+   * screen, whose actions go to that PDF and which has no source to show.
+   */
   function renderCommentCard(
     c: SidebarCommentItem,
     isHistory: boolean,
     pdfNote = false,
   ): HTMLElement {
-    const key: CardKey = pdfNote ? `note:${c.commentId}` : `comment:${c.commentId}`;
-    const scope = noteScope(pdfNote);
+    if (calm) return renderCalmComment(c, [], pdfNote);
+    const key = cardKeyOf(c, pdfNote);
     const card = document.createElement('div');
     card.className = `ptx-sb-card${c.isTodo ? ' ptx-sb-todo' : ''}${c.done ? ' done' : ''}${activeCard === key ? ' active' : ''}`;
     if (pdfNote) card.dataset.noteId = c.commentId;
@@ -538,7 +1125,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     card.addEventListener('click', (ev) => {
       if ((ev.target as HTMLElement).closest('button, input, select, textarea, label')) return;
       markActive(key);
-      post({ type: 'comment.locate', commentId: c.commentId, ...scope });
+      post({ type: 'comment.locate', commentId: c.commentId, ...noteScope(pdfNote) });
     });
 
     const head = document.createElement('div');
@@ -546,19 +1133,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     const title = document.createElement('strong');
     title.textContent = `${c.commentId} · ${c.author}`;
     if (c.isTodo) {
-      const check = document.createElement('input');
-      check.type = 'checkbox';
-      check.className = 'ptx-sb-todo-check';
-      check.checked = Boolean(c.done);
-      check.title = c.done ? 'Done: uncheck to reopen' : 'Mark done';
-      check.setAttribute('aria-label', check.title);
-      check.addEventListener('change', () => {
-        post({
-          type: check.checked ? 'comment.resolve' : 'comment.reopen',
-          commentId: c.commentId,
-          ...scope,
-        });
-      });
+      const check = todoCheck(c, pdfNote);
       const titleWrap = document.createElement('span');
       titleWrap.className = 'ptx-sb-todo-title';
       titleWrap.append(check, title);
@@ -589,11 +1164,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     origin.textContent = c.origin;
     card.appendChild(origin);
 
-    if (c.quote || c.nearbyText) {
+    const pictures = picturesLine(c.pictures);
+    if (pictures || c.quote || c.nearbyText) {
       const text = (c.quote ?? c.nearbyText)!;
       const q = document.createElement('div');
       q.className = 'ptx-sb-quote';
-      q.textContent = `${c.quote ? '' : 'near '}"${text.slice(0, 110)}${text.length > 110 ? '...' : ''}"`;
+      q.textContent =
+        pictures ??
+        `${c.quote ? '' : 'near '}"${text.slice(0, 110)}${text.length > 110 ? '...' : ''}"`;
       card.appendChild(q);
     }
     if (!pdfNote && !isHistory && c.anchorCandidates && c.anchorCandidates.length > 0) {
@@ -626,14 +1204,6 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       .join(' · ');
     if (meta.textContent) card.appendChild(meta);
 
-    const resolveKey = `resolve:${key}`;
-    // One Resolve request per card, from its button or its thread's accepted entry (D35).
-    const resolveOnce = (button: HTMLButtonElement) =>
-      requestOnce(
-        resolveKey,
-        (requestId) => ({ type: 'comment.resolve', commentId: c.commentId, requestId, ...scope }),
-        button,
-      );
     // Its thread (KF D31, D35): the newest entry, the earlier ones folded (all on the page).
     const threadEl = renderThread(c.commentId, c.thread ?? [], {
       open: threadsPage || openThreads.has(c.commentId),
@@ -643,116 +1213,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         else openThreads.add(c.commentId);
         render();
       },
-      actions: {
-        accept: (revisionId) => post({ type: 'revision.accept', revisionIds: [revisionId] }),
-        reject: (revisionId) => post({ type: 'revision.reject', revisionId }),
-        resolve: (button) => {
-          resolveOnce(button);
-          render(); // The card's own Resolve waits with it.
-        },
-        waiting: (waitKey) => waiting.has(waitKey),
-      },
+      actions: threadActions(c, pdfNote),
     });
     if (threadEl) card.appendChild(threadEl);
 
     const actions = document.createElement('div');
     actions.className = 'ptx-sb-actions';
-    const addButton = (label: string, onClick: () => void) => {
-      const btn = document.createElement('button');
-      btn.textContent = label;
-      btn.addEventListener('click', onClick);
-      actions.appendChild(btn);
-      return btn;
-    };
-
-    if (!pdfNote && c.relPath) {
-      addButton('Doc', () =>
-        post({
-          type: 'reveal.doc',
-          relPath: c.relPath!,
-          from: c.from,
-          to: c.to,
-          commentId: c.commentId,
-        }),
-      );
-      addButton('Source', () => post({ type: 'jump.source', relPath: c.relPath!, offset: c.from }));
-    }
-    if (!pdfNote && (c.page || c.relPath)) {
-      addButton('PDF', () =>
-        post({
-          type: 'reveal.pdf',
-          relPath: c.relPath,
-          offset: c.from,
-          page: c.page,
-          commentId: c.commentId,
-        }),
-      );
-    }
-    const editorFor = (mode: OpenEditor['mode']) =>
-      startEditor({ mode, card: key, commentId: c.commentId, pdfNote });
-    if (c.isHighlight) {
-      addButton('Add Comment', () => editorFor('promote'));
-    } else {
-      addButton('Reply', () => editorFor('reply'));
-      addButton('Edit', () => editorFor('edit'));
-    }
-
-    if (!isHistory) {
-      // A to-do is marked done with its checkbox; a highlight has nothing to resolve.
-      if (!c.isTodo && !c.isHighlight) {
-        const resolveBtn = addButton('Resolve', () => resolveOnce(resolveBtn));
-        resolveBtn.disabled = waiting.has(resolveKey);
-      }
-      // Send to Agent: its unsent comment and replies, else the comment itself (KF D31).
-      if (!pdfNote && !c.isHighlight && c.thread) {
-        const sendKey = `send:${c.commentId}`;
-        const sendCardBtn = addButton(
-          c.unsentCount ? `Send to Agent (${c.unsentCount})` : 'Send to Agent',
-          () => {
-            const unsent = (snapshot?.unsent ?? []).filter(
-              (item) => item.commentId === c.commentId,
-            );
-            const items =
-              unsent.length > 0
-                ? unsent.map((item) => ({
-                    commentId: item.commentId,
-                    ...(item.replyId ? { replyId: item.replyId } : {}),
-                  }))
-                : [{ commentId: c.commentId }];
-            requestOnce(
-              sendKey,
-              (requestId) => ({ type: 'agent.send', items, requestId }),
-              sendCardBtn,
-            );
-          },
-        );
-        sendCardBtn.classList.add('ptx-sb-send-card');
-        sendCardBtn.title = c.unsentCount
-          ? 'Send what is new on this comment to the agent'
-          : 'Send this comment to the agent again';
-        sendCardBtn.disabled = waiting.has(sendKey);
-      }
-    } else if (!c.isTodo) {
-      if (c.canReopen) {
-        addButton('Reopen', () =>
-          post({ type: 'comment.reopen', commentId: c.commentId, ...scope }),
-        );
-      }
-      if (c.canSupersede && !pdfNote) {
-        addButton('Supersede', () => post({ type: 'comment.supersede', commentId: c.commentId }));
-      }
-    }
-    if (c.status !== 'deleted') {
-      const deleteKey = `delete:${key}`;
-      const trash = trashButton(c.isHighlight ? 'Delete highlight' : 'Delete comment', () =>
-        requestOnce(
-          deleteKey,
-          (requestId) => ({ type: 'comment.delete', commentId: c.commentId, requestId, ...scope }),
-          trash,
-        ),
-      );
-      trash.disabled = waiting.has(deleteKey);
-      actions.appendChild(trash);
+    for (const action of commentActions(c, isHistory, pdfNote)) {
+      actions.append(action.name === 'delete' ? trashButton(action) : actionButton(action));
     }
 
     card.appendChild(actions);
@@ -842,6 +1310,167 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     focusAmend = true;
   }
 
+  /** Where a suggestion can be seen: Document View, its LaTeX source, the PDF. */
+  function placeActions(rev: SidebarRevisionItem): CardAction[] {
+    const { relPath, revisionId, from, to } = rev;
+    if (!relPath) return [];
+    return [
+      {
+        name: 'doc',
+        label: 'Doc',
+        run: () => post({ type: 'reveal.doc', relPath, from, to, revisionId }),
+      },
+      {
+        name: 'source',
+        label: 'Source',
+        run: () => post({ type: 'jump.source', relPath, offset: from }),
+      },
+      {
+        name: 'pdf',
+        label: 'PDF',
+        run: () => post({ type: 'reveal.pdf', relPath, offset: from, revisionId }),
+      },
+    ];
+  }
+
+  /** A pending suggestion, first, and those it goes together with. */
+  function groupOf(revisionId: string): string[] {
+    const rev = snapshot?.pendingBatches
+      .flatMap((batch) => batch.revisions)
+      .find((r) => r.revisionId === revisionId);
+    return [...new Set([revisionId, ...(rev?.group ?? [])])];
+  }
+
+  /** Accept a suggestion (with its group; it is named first) once, and what else goes with it. */
+  function acceptSuggestion(
+    revisionId: string,
+    also: { resolve?: true; instruct?: string } = {},
+    button?: HTMLButtonElement,
+  ): void {
+    const revisionIds = groupOf(revisionId);
+    requestOnce(
+      `accept:${revisionId}`,
+      (requestId) => ({ type: 'revision.accept', revisionIds, ...also, requestId }),
+      button,
+    );
+  }
+
+  /** Whether accepting these suggestions leaves nothing to decide on a comment they answer. */
+  function settlesComment(revisionIds: readonly string[]): boolean {
+    const pending = (snapshot?.pendingBatches ?? []).flatMap((batch) => batch.revisions);
+    const answers = new Set(
+      pending.filter((r) => revisionIds.includes(r.revisionId)).flatMap((r) => r.commentIds),
+    );
+    for (const other of pending) {
+      if (!revisionIds.includes(other.revisionId)) {
+        other.commentIds.forEach((id) => answers.delete(id));
+      }
+    }
+    return snapshot?.openComments.some((c) => answers.has(c.commentId)) ?? false;
+  }
+
+  /**
+   * Accept in the calm list (KF D86): with the comment it answers resolved, when that leaves
+   * nothing to decide on it. Behind the arrow: with what to do next, rejected with what to do
+   * instead (KF D110), or the comment left open.
+   */
+  function acceptActions(
+    rev: SidebarRevisionItem,
+    group: readonly string[],
+    commentId: string,
+  ): CardAction {
+    const resolves = settlesComment(group);
+    const accept = group.length > 1 ? `Accept group (${group.length})` : 'Accept';
+    const disabled = waiting.has(`accept:${rev.revisionId}`);
+    const key: CardKey = `revision:${rev.revisionId}`;
+    return {
+      name: 'accept',
+      label: resolves ? `${accept} and resolve` : accept,
+      ...(resolves ? { title: 'Puts it in the paper and resolves the comment it answers' } : {}),
+      className: 'primary',
+      disabled,
+      run: (button) => acceptSuggestion(rev.revisionId, resolves ? { resolve: true } : {}, button),
+      others: {
+        label: 'More ways to decide',
+        actions: [
+          {
+            name: 'accept-instruct',
+            label: 'Accept and instruct…',
+            title: 'Puts it in the paper, with a new comment saying what to do next',
+            run: () => startEditor({ mode: 'follow', card: key, commentId: '', pdfNote: false }),
+          },
+          {
+            name: 'reject-instruct',
+            label: 'Reject and instruct…',
+            title:
+              'Leaves the paper as it is, and tells the agent what to do instead with your next send',
+            run: () => startEditor({ mode: 'instead', card: key, commentId, pdfNote: false }),
+          },
+          ...(resolves
+            ? [
+                {
+                  name: 'accept-only',
+                  label: 'Accept, leave the comment open',
+                  run: () => acceptSuggestion(rev.revisionId),
+                },
+              ]
+            : []),
+        ],
+      },
+    };
+  }
+
+  /**
+   * What can be done on a pending suggestion's card: Accept and Reject (its whole group's when it
+   * is accepted with others), or Close for one already in the file; Edit; where to see it.
+   */
+  function revisionActions(rev: SidebarRevisionItem, commentId = ''): CardAction[] {
+    const group = rev.group ?? [rev.revisionId];
+    const decide: CardAction[] =
+      rev.status === 'already_applied'
+        ? [
+            {
+              // Its change is already in the file (KF D25): one click closes it.
+              name: 'close',
+              label: 'Close',
+              title: 'Its change is already in the file: close it, changing nothing',
+              className: 'primary',
+              run: () => post({ type: 'revision.close', revisionId: rev.revisionId }),
+            },
+          ]
+        : [
+            calm
+              ? acceptActions(rev, group, commentId)
+              : {
+                  name: 'accept',
+                  label: group.length > 1 ? `Accept group (${group.length})` : 'Accept',
+                  className: 'primary',
+                  run: () => post({ type: 'revision.accept', revisionIds: group }),
+                },
+            {
+              name: 'reject',
+              label: group.length > 1 ? `Reject group (${group.length})` : 'Reject',
+              run: () => {
+                for (const revisionId of group) post({ type: 'revision.reject', revisionId });
+              },
+            },
+          ];
+    const editing = amendBox?.revisionId === rev.revisionId;
+    const edit: CardAction = {
+      name: 'edit',
+      label: editing ? 'Close Edit' : 'Edit',
+      run: () => {
+        if (amendBox?.revisionId === rev.revisionId) {
+          closeAmend();
+        } else {
+          openAmend(rev);
+          render();
+        }
+      },
+    };
+    return [...decide, ...(rev.editableText !== undefined ? [edit] : []), ...placeActions(rev)];
+  }
+
   /**
    * A pending suggestion's card: what it changes and why, Accept and Reject (for its whole group
    * when it is accepted with others), Edit, and where to see it.
@@ -908,81 +1537,17 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       pre.textContent = rev.diffPreview;
       rBox.appendChild(pre);
     }
-    const rActs = document.createElement('div');
-    rActs.className = 'ptx-sb-actions';
     if (rev.status === 'already_applied') {
-      // Its change is already in the file (KF D25): nothing to accept; one click closes it.
       const note = document.createElement('div');
       note.className = 'ptx-sb-meta';
       note.textContent = `Already in the file: ${rev.appliedReason ?? 'its change is there.'}`;
       rBox.insertBefore(note, rBox.querySelector('pre.ptx-sb-diff'));
-      const close = document.createElement('button');
-      close.className = 'primary';
-      close.textContent = 'Close';
-      close.title = 'Its change is already in the file: close it, changing nothing';
-      close.addEventListener('click', () => {
-        post({ type: 'revision.close', revisionId: rev.revisionId });
-      });
-      rActs.appendChild(close);
     }
-    const group = rev.group ?? [rev.revisionId];
-    const acc = document.createElement('button');
-    acc.className = 'primary';
-    acc.textContent = group.length > 1 ? `Accept group (${group.length})` : 'Accept';
-    acc.addEventListener('click', () => {
-      post({ type: 'revision.accept', revisionIds: group });
-    });
-    const rej = document.createElement('button');
-    rej.textContent = group.length > 1 ? `Reject group (${group.length})` : 'Reject';
-    rej.addEventListener('click', () => {
-      for (const revisionId of group) post({ type: 'revision.reject', revisionId });
-    });
-    if (rev.status !== 'already_applied') rActs.append(acc, rej);
-    const editing = amendBox?.revisionId === rev.revisionId;
-    if (rev.editableText !== undefined) {
-      const editB = document.createElement('button');
-      editB.textContent = editing ? 'Close Edit' : 'Edit';
-      editB.addEventListener('click', () => {
-        if (amendBox?.revisionId === rev.revisionId) {
-          closeAmend();
-        } else {
-          openAmend(rev);
-          render();
-        }
-      });
-      rActs.appendChild(editB);
-    }
-    if (rev.relPath) {
-      const docB = document.createElement('button');
-      docB.textContent = 'Doc';
-      docB.addEventListener('click', () => {
-        post({
-          type: 'reveal.doc',
-          relPath: rev.relPath!,
-          from: rev.from,
-          to: rev.to,
-          revisionId: rev.revisionId,
-        });
-      });
-      const srcB = document.createElement('button');
-      srcB.textContent = 'Source';
-      srcB.addEventListener('click', () => {
-        post({ type: 'jump.source', relPath: rev.relPath!, offset: rev.from });
-      });
-      const pdfB = document.createElement('button');
-      pdfB.textContent = 'PDF';
-      pdfB.addEventListener('click', () => {
-        post({
-          type: 'reveal.pdf',
-          relPath: rev.relPath,
-          offset: rev.from,
-          revisionId: rev.revisionId,
-        });
-      });
-      rActs.append(docB, srcB, pdfB);
-    }
+    const rActs = document.createElement('div');
+    rActs.className = 'ptx-sb-actions';
+    rActs.append(...revisionActions(rev).map(actionButton));
     rBox.appendChild(rActs);
-    if (editing) rBox.appendChild(amendBox!.element);
+    if (amendBox?.revisionId === rev.revisionId) rBox.appendChild(amendBox.element);
     return rBox;
   }
 
@@ -991,6 +1556,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
    * Clicking it shows the change where it was in Document View, for a moment (KF D10).
    */
   function renderSettledRevisionCard(rev: SidebarRevisionItem): HTMLElement {
+    if (calm) return renderCalmRevision(rev);
     const revKey: CardKey = `revision:${rev.revisionId}`;
     const card = document.createElement('div');
     card.className = `ptx-sb-card ptx-sb-settled${activeCard === revKey ? ' active' : ''}`;
@@ -1043,27 +1609,154 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     if (rev.relPath) {
       const actions = document.createElement('div');
       actions.className = 'ptx-sb-actions';
-      const docB = document.createElement('button');
-      docB.textContent = 'Doc';
-      docB.addEventListener('click', showInDoc);
-      const pdfB = document.createElement('button');
-      pdfB.textContent = 'PDF';
-      pdfB.addEventListener('click', () =>
-        post({
-          type: 'reveal.pdf',
-          relPath: rev.relPath,
-          offset: rev.from,
-          revisionId: rev.revisionId,
-        }),
-      );
-      actions.append(docB, pdfB);
+      const places = placeActions(rev).filter((action) => action.name !== 'source');
+      actions.append(...places.map(actionButton));
       card.appendChild(actions);
     }
     return card;
   }
 
+  /** The calm list: the card that is open, and the open comment's it is in, if it is in one. */
+  function activate(key: CardKey): void {
+    const around = body
+      .querySelector<HTMLElement>(cardSelector(key))
+      ?.parentElement?.closest<HTMLElement>('.ptx-sb-card.active');
+    openAround = around ? `comment:${around.dataset.commentId}` : null;
+    activeCard = key;
+  }
+
+  /** The calm list: open a card where it stands (the one open before closes) and go on from it. */
+  function openCard(key: CardKey): void {
+    const at = () => body.querySelector<HTMLElement>(cardSelector(key));
+    if (activeCard !== key) {
+      const before = at()?.getBoundingClientRect().top;
+      activate(key);
+      choosingTodo = null;
+      render();
+      const now = at()?.getBoundingClientRect().top;
+      if (before !== undefined && now !== undefined) body.scrollTop += now - before;
+    }
+    at()?.focus({ preventScroll: true });
+  }
+
+  /** Closes a card where it stands, or just under the headings when it began above them. */
+  function closeCard(key: CardKey): void {
+    const top = () =>
+      body.querySelector(cardSelector(key))?.getBoundingClientRect().top ?? underHeadings();
+    const before = top();
+    // A suggestion's card closes by itself; its comment's, with the suggestion's on it.
+    activeCard = key === openAround ? null : openAround;
+    openAround = null;
+    choosingTodo = null;
+    render();
+    const now = top();
+    body.scrollTop += now - Math.max(before, underHeadings());
+  }
+
+  /** How far a part's heading is held below its own place, as the list is scrolled past it. */
+  function heldBelow(title: HTMLElement): number {
+    const held = title.getBoundingClientRect().top;
+    title.style.position = 'static';
+    const own = title.getBoundingClientRect().top;
+    title.style.position = '';
+    return held - own;
+  }
+
+  /** Where the list can be seen from: under the headings held on top of it. */
+  function underHeadings(): number {
+    const held = [...body.querySelectorAll<HTMLElement>('.ptx-sb-part-title')].filter(
+      (title) => heldBelow(title) > 0,
+    );
+    const bottoms = held.map((title) => title.getBoundingClientRect().bottom);
+    return Math.max(body.getBoundingClientRect().top, ...bottoms);
+  }
+
+  /**
+   * A part's heading (KF D95): its triangle folds the part, keeping the heading where it is; its
+   * name goes back to the part from further down, and folds it when already there.
+   */
+  function partTitle(part: CalmPart): HTMLElement {
+    const folded = foldedParts.has(part.turn);
+    const title = document.createElement('h2');
+    title.className = 'ptx-sb-part-title';
+    const fold = () => {
+      const before = title.getBoundingClientRect().top;
+      if (!foldedParts.delete(part.turn)) foldedParts.add(part.turn);
+      render();
+      const now = body.querySelector<HTMLElement>(
+        `[data-turn="${part.turn}"] > .ptx-sb-part-title`,
+      )!;
+      body.scrollTop += now.getBoundingClientRect().top - heldBelow(now) - before;
+    };
+    const triangle = document.createElement('button');
+    triangle.className = 'ptx-sb-part-fold';
+    triangle.setAttribute('aria-label', `${folded ? 'Show' : 'Fold'} ${part.title}`);
+    triangle.setAttribute('aria-expanded', String(!folded));
+    triangle.addEventListener('click', fold);
+    const name = document.createElement('button');
+    name.className = 'ptx-sb-part-name';
+    name.textContent = `${part.title} (${part.count})`;
+    name.addEventListener('click', () => {
+      const past = heldBelow(title);
+      if (past > 0.5 && !folded) body.scrollTop -= past;
+      else fold();
+    });
+    title.append(triangle, name);
+    if (part.turn === 'agent') title.append(takeAllBack(part));
+    if (part.turn === 'mine') title.append(acceptAllMine(part));
+    return title;
+  }
+
+  /** The person's own changes, all accepted in one press, asked first (KF D116). */
+  function acceptAllMine(part: CalmPart): HTMLElement {
+    const ids = part.items.flatMap((item) =>
+      'revision' in item && item.revision.status === 'pending' ? [item.revision.revisionId] : [],
+    );
+    const button = document.createElement('button');
+    button.className = 'ptx-sb-part-action';
+    button.dataset.action = 'accept-mine';
+    button.textContent = 'Accept all';
+    button.title = 'Make these changes of yours part of the paper';
+    button.disabled = ids.length === 0;
+    button.addEventListener('click', bulk('acceptSuggestions', ids));
+    return button;
+  }
+
+  /** For when nobody is at work on them (KF D108): all the part lists, in one press. */
+  function takeAllBack(part: CalmPart): HTMLElement {
+    const key = 'takeBack:all';
+    const commentIds = part.items.flatMap((item) =>
+      'comment' in item ? [item.comment.commentId] : [],
+    );
+    const revisionIds = part.items.flatMap((item) =>
+      'revision' in item ? [item.revision.revisionId] : [],
+    );
+    const button = document.createElement('button');
+    button.className = 'ptx-sb-part-action';
+    button.textContent = 'Take all back';
+    button.title = 'They go with your next send again, instead of waiting for the agent';
+    button.disabled = waiting.has(key);
+    button.addEventListener('click', () =>
+      requestOnce(
+        key,
+        (requestId) => ({
+          type: 'agent.takeBack',
+          commentIds,
+          ...(revisionIds.length > 0 ? { revisionIds } : {}),
+          requestId,
+        }),
+        button,
+      ),
+    );
+    return button;
+  }
+
   /** Mark a card active in place (no re-render, so a click on it still lands). */
   function markActive(key: CardKey): void {
+    if (calm) {
+      openCard(key);
+      return;
+    }
     activeCard = key;
     for (const el of body.querySelectorAll<HTMLElement>('.ptx-sb-card.active')) {
       el.classList.remove('active');
@@ -1095,7 +1788,14 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   const bulk =
     (action: BulkReviewAction, ids: string[], pdfNote = false) =>
     () =>
-      post({ type: 'bulk', action, ids, ...noteScope(pdfNote) });
+      post({
+        type: 'bulk',
+        action,
+        ids,
+        // In the app, accepting everything finishes what it answers too (KF D93).
+        ...(calm && action === 'acceptSuggestions' ? { resolve: true } : {}),
+        ...noteScope(pdfNote),
+      });
 
   /** Resolve all and Delete all over the comments a list shows (highlights: Delete all only). */
   function commentBulkActions(listed: SidebarCommentItem[], pdfNote = false, highlights = false) {
@@ -1126,7 +1826,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     group.className = 'ptx-sb-pdf-notes';
     const { fileName, notes } = s.pdfNotes;
     group.appendChild(
-      sectionHead(`Notes in ${fileName} (${notes.length})`, commentBulkActions(notes, true)),
+      sectionHead(
+        `Notes in ${fileName} (${notes.length})`,
+        calm ? [] : commentBulkActions(notes, true), // In the calm list's menu.
+      ),
     );
     const note = document.createElement('div');
     note.className = 'ptx-sb-meta';
@@ -1141,7 +1844,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     !documentFilter || c.documents.includes(documentFilter);
 
   /** The comments one filter lists: to-dos open and done, From another PDF, or highlights. */
-  function filteredComments(s: SidebarSnapshot, filter = surfaceFilter): SidebarCommentItem[] {
+  function filteredComments(
+    s: SidebarSnapshot,
+    filter: ListFilter = surfaceFilter,
+  ): SidebarCommentItem[] {
     const listed =
       filter === 'all'
         ? s.openComments
@@ -1165,7 +1871,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
    */
   function resolvedItems(
     s: SidebarSnapshot,
-    filter = surfaceFilter,
+    filter: ListFilter = surfaceFilter,
   ): Array<{ comment: SidebarCommentItem } | { revision: SidebarRevisionItem }> {
     const closed = s.historicalComments.filter((c) =>
       filter === 'all'
@@ -1178,7 +1884,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     );
     const items = [
       ...closed.filter(inDocument).map((comment) => ({ comment, at: comment.updatedAt })),
-      ...s.historicalRevisions
+      // The calm list's filter is for all it shows; VS Code's is for the comments only.
+      ...(calm && filter !== 'all' && filter !== 'suggestions' ? [] : s.historicalRevisions)
         .filter((r) => !documentFilter || (r.documents ?? []).includes(documentFilter))
         .map((revision) => ({ revision, at: revision.updatedAt })),
     ];
@@ -1194,7 +1901,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     group.className = 'ptx-sb-resolved';
     const toggle = document.createElement('button');
     toggle.className = 'ptx-sb-resolved-toggle';
-    toggle.textContent = `${resolvedOpen ? '▾' : '▸'} Resolved (${items.length})`;
+    // The calm list's triangle is its stylesheet's, as on the parts (KF D95).
+    toggle.textContent = `${calm ? '' : resolvedOpen ? '▾ ' : '▸ '}Resolved (${items.length})`;
     toggle.title = resolvedOpen
       ? 'Fold the resolved comments and settled suggestions'
       : 'Show the resolved comments and settled suggestions';
@@ -1247,6 +1955,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         documentFilter = '';
       }
       if (settled) resolvedOpen = true;
+      if (calm && surfaceFilter !== 'suggestions') surfaceFilter = 'all';
     } else {
       const find = (list: SidebarCommentItem[]) => list.find((c) => c.commentId === ref.id);
       const highlight = find(s.highlights);
@@ -1267,9 +1976,12 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         }
         resolvedOpen = true;
       }
+      // The calm list is narrowed by kind or by document, in one choice.
+      if (calm && surfaceFilter !== 'all') documentFilter = '';
       key = `comment:${ref.id}`;
     }
     activeCard = key;
+    openAround = null;
     if (ref.edit && ref.kind === 'revision') {
       const rev = s.pendingBatches
         .flatMap((b) => b.revisions)
@@ -1280,11 +1992,40 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       focusEditorKey = editorKey(openEditor);
     }
     render();
+    if (foldedParts.size > 0 && !body.querySelector(cardSelector(key))) {
+      foldedParts.clear();
+      render();
+    }
     const el = body.querySelector<HTMLElement>(cardSelector(key));
     if (!el) return;
-    el.scrollIntoView({ block: 'center' });
+    // In the middle; one too tall for that, from its start.
+    const room =
+      body.clientHeight - Number.parseFloat(getComputedStyle(body).scrollPaddingTop || '0');
+    el.scrollIntoView({ block: el.offsetHeight > room ? 'start' : 'center' });
     el.classList.add('ptx-sb-flash');
     setTimeout(() => body.querySelector(cardSelector(key))?.classList.remove('ptx-sb-flash'), 1600);
+  }
+
+  /**
+   * Keeps what is read in the calm list where it is through a redraw, though cards above it came
+   * or went (KF D88): the first card in view that is still in its part stays. At the very top the
+   * list stays at the top, so a card that moved up is seen there.
+   */
+  function listPlace(): () => void {
+    const cardsNow = () =>
+      [...body.querySelectorAll<HTMLElement>('.ptx-sb-part > .ptx-sb-card')].map((card) => ({
+        id: `${card.parentElement!.dataset.turn}:${card.dataset.commentId ?? card.dataset.revisionId}`,
+        top: card.getBoundingClientRect().top,
+        bottom: card.getBoundingClientRect().bottom,
+      }));
+    if (body.scrollTop === 0) return () => undefined;
+    const edge = body.getBoundingClientRect().top;
+    const inView = cardsNow().filter((card) => card.bottom > edge);
+    return () => {
+      const after = new Map(cardsNow().map((card) => [card.id, card.top]));
+      const kept = inView.find((card) => after.has(card.id));
+      if (kept) body.scrollTop += after.get(kept.id)! - kept.top;
+    };
   }
 
   function render(): void {
@@ -1304,6 +2045,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       ? (document.activeElement as HTMLElement)
       : null;
     const amendScroll = body.scrollTop;
+    const keepPlace = calm ? listPlace() : undefined;
+    // So does the search in the rounds, whose answer redraws the page.
+    const searching = document.activeElement?.classList.contains('ptx-sb-search')
+      ? (document.activeElement as HTMLInputElement).selectionStart
+      : null;
     if (
       amendBox &&
       !snapshot.pendingBatches.some((b) =>
@@ -1318,7 +2064,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       documentFilter = '';
     }
     if (threadsPage) renderThreadsPage(snapshot);
+    else if (historyPage) renderChangeHistory(snapshot);
+    else if (calm) renderCalmBody(snapshot);
     else renderBody(snapshot);
+    keepPlace?.();
     const focusKey = focusEditorKey ?? typingKey;
     focusEditorKey = null;
     const area = focusKey
@@ -1327,10 +2076,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         )
       : null;
     if (area) {
-      area.focus();
-      if (typingAt && focusKey === typingKey) {
+      const goOn = typingAt && focusKey === typingKey;
+      area.focus({ preventScroll: Boolean(goOn) });
+      if (goOn) {
         area.setSelectionRange(typingAt[0]!, typingAt[1]!);
-        body.scrollTop = typingAt[2]!;
+        if (!calm) body.scrollTop = typingAt[2]!;
       } else {
         area.setSelectionRange(area.value.length, area.value.length);
       }
@@ -1340,26 +2090,44 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       if (!focusAmend) body.scrollTop = amendScroll;
     }
     focusAmend = false;
+    if (searching !== null) {
+      const search = body.querySelector<HTMLInputElement>('.ptx-sb-search');
+      search?.focus();
+      search?.setSelectionRange(searching, searching);
+    }
+  }
+
+  /** Sends these to the agent; in the app, what is accepted on the way is finished (KF D93). */
+  function sendMessage(
+    items: ReadonlyArray<{ commentId: string; replyId?: string }>,
+    requestId: string,
+  ): Extract<SidebarWebviewToHostMessage, { type: 'agent.send' }> {
+    return {
+      type: 'agent.send',
+      items: items.map(({ commentId, replyId }) => ({
+        commentId,
+        ...(replyId ? { replyId } : {}),
+      })),
+      ...(hasCalmLook() ? { resolve: true } : {}),
+      requestId,
+    };
   }
 
   /** Send to Agent's list at the top of the open list (KF D31). */
   function renderSendBox(s: SidebarSnapshot, panel: SendPanelState): HTMLElement {
     return renderSendPanel(s, panel, {
       changed: render,
-      send: (items, button) => {
+      send: (items, checks, button) => {
         sendFailed = false;
         const note = panel.note.trim();
         requestOnce(
           'agent.send',
           (requestId) => ({
-            type: 'agent.send',
-            items: items.map((item) => ({
-              commentId: item.commentId,
-              ...(item.replyId ? { replyId: item.replyId } : {}),
-            })),
+            ...sendMessage(items, requestId),
+            ...(checks.length > 0 ? { checks } : {}),
             ...(note ? { note } : {}),
             ...(panel.scope ? { document: panel.scope } : {}),
-            requestId,
+            ...(panel.chat ? { chat: panel.chat } : {}),
           }),
           button,
         );
@@ -1398,6 +2166,20 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     });
     row.appendChild(select);
     return row;
+  }
+
+  /** The History page (KF D118): Revert and Bring back, a click shows the change. */
+  function renderChangeHistory(shown: SidebarSnapshot): void {
+    renderHistoryPage(body, shown.history ?? [], shown.me, {
+      restore: (item, button) =>
+        requestOnce(
+          `restore:${item.revisionId}`,
+          (requestId) => ({ type: 'history.restore', revisionId: item.revisionId, requestId }),
+          button,
+        ),
+      show: (item) => item.place && post({ type: 'reveal.doc', ...item.place }),
+      waiting: (revisionId) => waiting.has(`restore:${revisionId}`),
+    });
   }
 
   /**
@@ -1502,33 +2284,18 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     }
   }
 
-  function renderBody(snapshot: SidebarSnapshot): void {
-    roundLabel.textContent = snapshot.activeRound
-      ? `${snapshot.activeRound.roundId}${snapshot.activeRound.name ? ` · ${snapshot.activeRound.name}` : ''}`
-      : 'No Active Round';
-    roundActionBtn.textContent = snapshot.activeRound ? 'Complete Round' : 'Start Round';
-    roundActionBtn.className = snapshot.activeRound ? '' : 'primary';
-    roundActionBtn.disabled = !snapshot.activeRound && waiting.has('round.start');
-    roundActionBtn.onclick = () => {
-      if (snapshot?.activeRound) {
-        vscode?.postMessage({ type: 'round.complete', roundId: snapshot.activeRound.roundId });
-      } else {
-        requestOnce(
-          'round.start',
-          (requestId) => ({ type: 'round.start', requestId }),
-          roundActionBtn,
-        );
-      }
-    };
-
+  /** What needs attention, over the list. */
+  function renderAlerts(s: SidebarSnapshot): void {
     const alerts: string[] = [];
+    const count = (n: number, one: string, several = `${one}s`) =>
+      `${n} ${n === 1 ? one : several}`;
     // The same comment saved twice is a duplicate to tidy up, not a conflict (KF D13); an
     // agent's follow-up on a comment is related to it, not a conflict either (KF D28).
-    const duplicates = snapshot.conflicts.filter((c) => c.kind === 'duplicate_comments');
-    const related = snapshot.conflicts.filter((c) => c.kind === 'related_comments');
-    const conflictCount = snapshot.conflicts.length - duplicates.length - related.length;
+    const duplicates = s.conflicts.filter((c) => c.kind === 'duplicate_comments');
+    const related = s.conflicts.filter((c) => c.kind === 'related_comments');
+    const conflictCount = s.conflicts.length - duplicates.length - related.length;
     if (conflictCount > 0) {
-      alerts.push(`${conflictCount} conflict(s)`);
+      alerts.push(calm ? count(conflictCount, 'conflict') : `${conflictCount} conflict(s)`);
     }
     if (duplicates.length > 0) {
       const pairs = duplicates.map((c) => c.commentIds.join(' and ')).join(', ');
@@ -1536,23 +2303,365 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         `${duplicates.length} duplicate comment${duplicates.length === 1 ? '' : 's'} (${pairs})`,
       );
     }
-    if (related.length > 0) {
+    // Nothing to act on, so not over the calm list.
+    if (related.length > 0 && !calm) {
       const pairs = related.map((c) => c.commentIds.join(' and ')).join(', ');
       alerts.push(`${related.length} related comment${related.length === 1 ? '' : 's'} (${pairs})`);
     }
-    if (snapshot.unsavedDirtyPaths.length > 0) {
-      alerts.push(`${snapshot.unsavedDirtyPaths.length} unsaved buffer(s)`);
+    if (s.unsavedDirtyPaths.length > 0) {
+      const unsaved = s.unsavedDirtyPaths.length;
+      alerts.push(calm ? `${count(unsaved, 'file')} not saved` : `${unsaved} unsaved buffer(s)`);
     }
-    const errCount = snapshot.verifyReport?.summary.errors ?? 0;
+    const errCount = s.verifyReport?.summary.errors ?? 0;
     if (errCount > 0) {
-      alerts.push(`${errCount} verification error(s)`);
+      alerts.push(
+        calm
+          ? `The last check found ${count(errCount, 'error')}`
+          : `${errCount} verification error(s)`,
+      );
     }
     if (alerts.length > 0) {
-      alertStrip.textContent = `Attention: ${alerts.join(' · ')}`;
+      alertStrip.textContent = `${calm ? '' : 'Attention: '}${alerts.join(' · ')}`;
       alertStrip.style.display = 'block';
     } else {
       alertStrip.style.display = 'none';
     }
+  }
+
+  /** The pending batches with the suggestions of the chosen document only. */
+  function listedBatches(s: SidebarSnapshot): SidebarSnapshot['pendingBatches'] {
+    return s.pendingBatches
+      .map((b) => ({
+        ...b,
+        revisions: b.revisions.filter(
+          (r) => !documentFilter || (r.documents ?? []).includes(documentFilter),
+        ),
+      }))
+      .filter((b) => b.revisions.length > 0);
+  }
+
+  /** The last verify report: how it went, then each finding with its file. */
+  function renderVerify(s: SidebarSnapshot): void {
+    const rep = s.verifyReport;
+    const summary = document.createElement('div');
+    summary.className = 'ptx-sb-card';
+    summary.textContent = checking
+      ? 'Checking the paper…'
+      : rep
+        ? calm && rep.ok && rep.findings.length === 0
+          ? `No problems found in ${rep.summary.filesChecked} files.`
+          : `${rep.ok ? 'PASS' : 'ISSUES FOUND'} · ${rep.summary.filesChecked} file(s), ${rep.summary.errors} error(s), ${rep.summary.warnings} warning(s)`
+        : 'Verification has not run yet.';
+    body.appendChild(summary);
+
+    for (const f of rep?.findings ?? []) {
+      const card = document.createElement('div');
+      card.className = 'ptx-sb-card';
+      const head = document.createElement('div');
+      head.className = 'ptx-sb-card-head';
+      const code = document.createElement('strong');
+      code.textContent = f.code;
+      const sev = document.createElement('span');
+      sev.className = `ptx-sb-pill${f.severity === 'error' ? ' warn' : ''}`;
+      sev.textContent = f.severity;
+      head.append(code, sev);
+      const msg = document.createElement('div');
+      msg.textContent = f.message;
+      card.append(head, msg);
+      if (f.relPath) {
+        const acts = document.createElement('div');
+        acts.className = 'ptx-sb-actions';
+        const srcB = document.createElement('button');
+        srcB.textContent = f.relPath;
+        srcB.dataset.action = 'open-file';
+        srcB.addEventListener('click', () => {
+          vscode?.postMessage({ type: 'jump.source', relPath: f.relPath!, offset: 0 });
+        });
+        acts.appendChild(srcB);
+        card.appendChild(acts);
+      }
+      body.appendChild(card);
+    }
+  }
+
+  /** Search over everything settled, and the rounds. */
+  function renderHistory(s: SidebarSnapshot): void {
+    const searchInput = document.createElement('input');
+    searchInput.className = 'ptx-sb-search';
+    searchInput.placeholder = 'Search rounds, comments, rejected revisions...';
+    searchInput.value = searchQuery;
+    searchInput.addEventListener('input', () => {
+      searchQuery = searchInput.value;
+      if (searchDebounce) clearTimeout(searchDebounce);
+      searchDebounce = setTimeout(() => {
+        vscode?.postMessage({ type: 'history.search', query: searchQuery });
+      }, 180);
+    });
+    body.appendChild(searchInput);
+
+    if (s.searchHits.length > 0) {
+      const hTitle = document.createElement('div');
+      hTitle.className = 'ptx-sb-section-title';
+      hTitle.textContent = `Search Matches (${s.searchHits.length})`;
+      body.appendChild(hTitle);
+      for (const hit of s.searchHits) {
+        const card = document.createElement('div');
+        card.className = 'ptx-sb-card';
+        const head = document.createElement('div');
+        head.className = 'ptx-sb-card-head';
+        const id = document.createElement('strong');
+        id.textContent = `${hit.id} (${hit.kind})`;
+        const st = document.createElement('span');
+        st.className = 'ptx-sb-pill';
+        st.textContent = hit.status;
+        head.append(id, st);
+        const snip = document.createElement('div');
+        snip.textContent = hit.snippet;
+        card.append(head, snip);
+        body.appendChild(card);
+      }
+    }
+
+    const rTitle = document.createElement('div');
+    rTitle.className = 'ptx-sb-section-title';
+    rTitle.textContent = `Rounds (${s.rounds.length})`;
+    body.appendChild(rTitle);
+    for (const rnd of [...s.rounds].reverse()) {
+      const card = document.createElement('div');
+      card.className = 'ptx-sb-card';
+      card.textContent = `${rnd.roundId}${rnd.name ? ` · ${rnd.name}` : ''} (${rnd.status})`;
+      body.appendChild(card);
+    }
+  }
+
+  /** Start a round, or complete the active one. */
+  const changeRound = (s: SidebarSnapshot, button: HTMLButtonElement) => {
+    if (s.activeRound) post({ type: 'round.complete', roundId: s.activeRound.roundId });
+    else requestOnce('round.start', (requestId) => ({ type: 'round.start', requestId }), button);
+  };
+
+  /** The calm list's More: what acts on everything listed, and what is needed now and then. */
+  function calmMenu(
+    s: SidebarSnapshot,
+    listed: SidebarCommentItem[],
+    batches: SidebarSnapshot['pendingBatches'],
+  ): CardAction[][] {
+    const round = s.activeRound;
+    const all = (n: number, what: string) =>
+      `${n === 1 ? 'the' : `all ${n}`} ${what}${n === 1 ? '' : 's'}`;
+    const bulkActions = (items: SidebarCommentItem[], what: string, pdfNote: boolean) => {
+      const ids = items.map((c) => c.commentId);
+      const open = items.filter((c) => !c.canReopen && !c.isHighlight).map((c) => c.commentId);
+      return [
+        ...(open.length > 0
+          ? [
+              {
+                name: 'resolve-all',
+                label: `Resolve ${all(open.length, what)}`,
+                run: bulk('resolveComments', open, pdfNote),
+              },
+            ]
+          : []),
+        ...(ids.length > 0
+          ? [
+              {
+                name: 'delete-all',
+                label: `Delete ${all(ids.length, what)}…`,
+                run: bulk('deleteComments', ids, pdfNote),
+              },
+            ]
+          : []),
+      ];
+    };
+    const suggestions = batches.flatMap((b) => b.revisions.map((rev) => rev.revisionId));
+    const changes = all(suggestions.length, 'suggested change');
+    const acceptWords = (ids: string[]) => (settlesComment(ids) ? 'Accept and resolve' : 'Accept');
+    return [
+      [
+        {
+          name: 'verify',
+          label: 'Check the paper',
+          run: () => {
+            checking = true;
+            activeTab = 'verify';
+            post({ type: 'verify.run' });
+            render();
+          },
+        },
+        {
+          name: 'import-pdf',
+          label: 'Import comments from a PDF…',
+          run: () => post({ type: 'pdf.importAnnotations' }),
+        },
+        {
+          name: 'history',
+          label: 'Search past rounds',
+          run: () => {
+            activeTab = 'history';
+            render();
+          },
+        },
+        {
+          name: 'round',
+          label: round
+            ? `Complete round ${round.roundId}${round.name ? ` · ${round.name}` : ''}`
+            : 'Start a review round',
+          disabled: !round && waiting.has('round.start'),
+          run: (button) => changeRound(s, button),
+        },
+      ],
+      suggestions.length === 0
+        ? []
+        : [
+            {
+              name: 'accept-all',
+              label: `${acceptWords(suggestions)} ${changes}…`,
+              run: bulk('acceptSuggestions', suggestions),
+            },
+            // One set of an agent's changes at a time, when there are several.
+            ...(batches.length > 1 ? batches : []).map((batch) => ({
+              name: 'accept-batch',
+              label: `${acceptWords(batch.revisions.map((rev) => rev.revisionId))} “${batch.name}” (${batch.revisions.length})`,
+              run: () => post({ type: 'batch.accept', batchId: batch.batchId, resolve: true }),
+            })),
+            {
+              name: 'reject-all',
+              label: `Reject ${changes}…`,
+              run: bulk('rejectSuggestions', suggestions),
+            },
+          ],
+      bulkActions(listed, surfaceFilter === 'highlights' ? 'highlight' : 'comment', false),
+      bulkActions(s.pdfNotes?.notes ?? [], 'note in the PDF', true),
+    ];
+  }
+
+  /** The calm list's top row: what is listed, in one choice, and More; or the way back to it. */
+  function renderTop(s: SidebarSnapshot, menu: CardAction[][]): void {
+    const choosing = top.contains(document.activeElement);
+    if (activeTab !== 'open') {
+      const back = actionButton({
+        name: 'back',
+        label: 'Back to comments',
+        run: () => {
+          activeTab = 'open';
+          render();
+        },
+      });
+      top.replaceChildren(back);
+      if (choosing) back.focus();
+      return;
+    }
+    const select = document.createElement('select');
+    select.className = 'ptx-sb-pick';
+    select.setAttribute('aria-label', 'What to list');
+    const add = (to: HTMLElement, value: string, label: string, n: number) => {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = `${label} (${n})`;
+      to.appendChild(option);
+    };
+    for (const { filter, label, count } of calmFilters(s, surfaceFilter)) {
+      add(select, `is:${filter}`, label, count);
+    }
+    if (s.documents.length > 1) {
+      const documents = document.createElement('optgroup');
+      documents.label = 'In one document';
+      const pending = s.pendingBatches.flatMap((b) => b.revisions);
+      for (const { path, label } of s.documents) {
+        const inIt = [...s.openComments, ...pending].filter((i) => i.documents?.includes(path));
+        add(documents, `in:${path}`, label, inIt.length);
+      }
+      select.appendChild(documents);
+    }
+    select.value = documentFilter ? `in:${documentFilter}` : `is:${surfaceFilter}`;
+    select.addEventListener('change', () => {
+      const [kind, value] = [select.value.slice(0, 2), select.value.slice(3)];
+      documentFilter = kind === 'in' ? value : '';
+      surfaceFilter = kind === 'in' ? 'all' : (value as ListFilter);
+      render();
+      body.scrollTop = 0;
+    });
+    const pick = document.createElement('span');
+    pick.className = 'ptx-sb-pick-wrap';
+    pick.append(select);
+    const more = moreButton(menu);
+    top.replaceChildren(pick, more);
+    if (choosing) select.focus();
+  }
+
+  /**
+   * The calm list (KF D58): comments and suggestions together, what goes with the next send
+   * first, then what waits for the person and what the agent has in the paper's order (KF D88);
+   * what is empty is not drawn.
+   */
+  function renderCalmBody(s: SidebarSnapshot): void {
+    renderAlerts(s);
+    const listed = filteredComments(s);
+    const batches = listedBatches(s);
+    const ids = new Set(listed.map((c) => c.commentId));
+    // Narrowed to one kind of comment, only the suggestions that answer those.
+    const revisions = batches
+      .flatMap((b) => b.revisions)
+      .filter(
+        (rev) =>
+          surfaceFilter === 'all' ||
+          surfaceFilter === 'suggestions' ||
+          rev.commentIds.some((id) => ids.has(id)),
+      );
+    renderTop(s, calmMenu(s, listed, batches));
+    body.innerHTML = '';
+    if (activeTab === 'verify') return renderVerify(s);
+    if (activeTab === 'history') return renderHistory(s);
+
+    if (sendPanel) body.appendChild(renderSendBox(s, sendPanel));
+    const summaries = renderChangeSummaries(s.changeSummaries ?? [], summaryFolds, render, true);
+    if (summaries) body.appendChild(summaries);
+    const notesGroup = renderPdfNotes(s);
+    if (notesGroup) body.appendChild(notesGroup);
+
+    const parts = calmParts(s.sections ?? [], listed, revisions);
+    // Named only when there is something to tell apart.
+    const named = parts.length > 1 || parts[0]?.turn !== 'person';
+    // How many headings are held on top, over the whole list and (`--index`) at each part's own.
+    body.style.setProperty('--headings', String(named ? parts.length : 0));
+    body.style.setProperty('--index', String(named ? parts.length - 1 : -1));
+    for (const [index, part] of parts.entries()) {
+      const box = document.createElement('section');
+      box.className = 'ptx-sb-part';
+      box.dataset.turn = part.turn;
+      if (named) box.style.setProperty('--index', String(index));
+      if (named) box.appendChild(partTitle(part));
+      for (const item of named && foldedParts.has(part.turn) ? [] : part.items) {
+        box.appendChild(
+          'comment' in item
+            ? renderCalmComment(item.comment, item.answers)
+            : renderCalmRevision(item.revision),
+        );
+      }
+      body.appendChild(box);
+    }
+    if (parts.length === 0 && !s.pdfNotes?.notes.length) {
+      const empty = document.createElement('div');
+      empty.className = 'ptx-sb-empty';
+      empty.textContent =
+        surfaceFilter === 'all' && !documentFilter
+          ? 'Nothing to review. Select words in the paper to comment on them.'
+          : 'Nothing here to review.';
+      body.appendChild(empty);
+    }
+    if (resolvedItems(s).length > 0) body.appendChild(renderResolvedGroup(s));
+  }
+
+  function renderBody(snapshot: SidebarSnapshot): void {
+    roundLabel.textContent = snapshot.activeRound
+      ? `${snapshot.activeRound.roundId}${snapshot.activeRound.name ? ` · ${snapshot.activeRound.name}` : ''}`
+      : 'No Active Round';
+    roundActionBtn.textContent = snapshot.activeRound ? 'Complete Round' : 'Start Round';
+    roundActionBtn.className = snapshot.activeRound ? '' : 'primary';
+    roundActionBtn.disabled = !snapshot.activeRound && waiting.has('round.start');
+    roundActionBtn.onclick = () => changeRound(snapshot, roundActionBtn);
+
+    renderAlerts(snapshot);
 
     const pendingRevCount = snapshot.pendingBatches.reduce((n, b) => n + b.revisions.length, 0);
     tabOpenBtn.textContent = `Open (${snapshot.openComments.length}/${pendingRevCount})`;
@@ -1586,7 +2695,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         ...(snapshot.highlights.length > 0
           ? [['highlights', `Highlights (${snapshot.highlights.length})`]]
           : []),
-      ] as Array<[SidebarFilter, string]>) {
+      ] as Array<[ListFilter, string]>) {
         const b = document.createElement('button');
         b.textContent = label;
         b.dataset.filter = key;
@@ -1663,14 +2772,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       }
 
       // With a document chosen, its suggestions only (Accept all / Reject all cover those).
-      const batches = snapshot.pendingBatches
-        .map((b) => ({
-          ...b,
-          revisions: b.revisions.filter(
-            (r) => !documentFilter || (r.documents ?? []).includes(documentFilter),
-          ),
-        }))
-        .filter((b) => b.revisions.length > 0);
+      const batches = listedBatches(snapshot);
       const revisionIds = batches.flatMap((b) => b.revisions.map((r) => r.revisionId));
       body.appendChild(
         sectionHead(
@@ -1708,6 +2810,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
           const acceptBatchBtn = document.createElement('button');
           acceptBatchBtn.className = 'primary';
           acceptBatchBtn.textContent = 'Accept Batch';
+          acceptBatchBtn.dataset.action = 'accept-batch';
           acceptBatchBtn.addEventListener('click', () => {
             post({ type: 'batch.accept', batchId: batch.batchId });
           });
@@ -1726,88 +2829,9 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       // Resolved comments and settled suggestions: one folded group, last (KF D10).
       body.appendChild(renderResolvedGroup(snapshot));
     } else if (activeTab === 'verify') {
-      const rep = snapshot.verifyReport;
-      const summary = document.createElement('div');
-      summary.className = 'ptx-sb-card';
-      summary.textContent = rep
-        ? `${rep.ok ? 'PASS' : 'ISSUES FOUND'} · ${rep.summary.filesChecked} file(s), ${rep.summary.errors} error(s), ${rep.summary.warnings} warning(s)`
-        : 'Verification has not run yet.';
-      body.appendChild(summary);
-
-      for (const f of rep?.findings ?? []) {
-        const card = document.createElement('div');
-        card.className = 'ptx-sb-card';
-        const head = document.createElement('div');
-        head.className = 'ptx-sb-card-head';
-        const code = document.createElement('strong');
-        code.textContent = f.code;
-        const sev = document.createElement('span');
-        sev.className = `ptx-sb-pill${f.severity === 'error' ? ' warn' : ''}`;
-        sev.textContent = f.severity;
-        head.append(code, sev);
-        const msg = document.createElement('div');
-        msg.textContent = f.message;
-        card.append(head, msg);
-        if (f.relPath) {
-          const acts = document.createElement('div');
-          acts.className = 'ptx-sb-actions';
-          const srcB = document.createElement('button');
-          srcB.textContent = f.relPath;
-          srcB.addEventListener('click', () => {
-            vscode?.postMessage({ type: 'jump.source', relPath: f.relPath!, offset: 0 });
-          });
-          acts.appendChild(srcB);
-          card.appendChild(acts);
-        }
-        body.appendChild(card);
-      }
+      renderVerify(snapshot);
     } else {
-      const searchInput = document.createElement('input');
-      searchInput.className = 'ptx-sb-search';
-      searchInput.placeholder = 'Search rounds, comments, rejected revisions...';
-      searchInput.value = searchQuery;
-      searchInput.addEventListener('input', () => {
-        searchQuery = searchInput.value;
-        if (searchDebounce) clearTimeout(searchDebounce);
-        searchDebounce = setTimeout(() => {
-          vscode?.postMessage({ type: 'history.search', query: searchQuery });
-        }, 180);
-      });
-      body.appendChild(searchInput);
-
-      if (snapshot.searchHits.length > 0) {
-        const hTitle = document.createElement('div');
-        hTitle.className = 'ptx-sb-section-title';
-        hTitle.textContent = `Search Matches (${snapshot.searchHits.length})`;
-        body.appendChild(hTitle);
-        for (const hit of snapshot.searchHits) {
-          const card = document.createElement('div');
-          card.className = 'ptx-sb-card';
-          const head = document.createElement('div');
-          head.className = 'ptx-sb-card-head';
-          const id = document.createElement('strong');
-          id.textContent = `${hit.id} (${hit.kind})`;
-          const st = document.createElement('span');
-          st.className = 'ptx-sb-pill';
-          st.textContent = hit.status;
-          head.append(id, st);
-          const snip = document.createElement('div');
-          snip.textContent = hit.snippet;
-          card.append(head, snip);
-          body.appendChild(card);
-        }
-      }
-
-      const rTitle = document.createElement('div');
-      rTitle.className = 'ptx-sb-section-title';
-      rTitle.textContent = `Rounds (${snapshot.rounds.length})`;
-      body.appendChild(rTitle);
-      for (const rnd of [...snapshot.rounds].reverse()) {
-        const card = document.createElement('div');
-        card.className = 'ptx-sb-card';
-        card.textContent = `${rnd.roundId}${rnd.name ? ` · ${rnd.name}` : ''} (${rnd.status})`;
-        body.appendChild(card);
-      }
+      renderHistory(snapshot);
       // Resolved comments and settled suggestions are the open list's Resolved group (KF D10).
     }
   }
@@ -1832,6 +2856,8 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       takeHostDrafts(msg.projectRoot, msg.drafts);
     } else if (msg.type === 'sidebar.snapshot') {
       snapshot = msg.snapshot;
+      projectUri = msg.projectUri;
+      if (snapshot.verifyReport) checking = false;
       // Another project's list with no drafts sent for it: its drafts start empty.
       if (snapshot.projectRoot && snapshot.projectRoot !== draftsProject) {
         takeHostDrafts(snapshot.projectRoot, []);
@@ -1851,10 +2877,16 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         // Sent: the list closes (it stays open, note and all, when the host refused it or the
         // person cancelled, KF D45).
         if (key === 'agent.send' && !sendFailed && !msg.kept) sendPanel = null;
+        if (following?.request === key) {
+          const { box, failed } = following;
+          following = null;
+          if (!failed && openEditor && editorKey(openEditor) === box) closeEditor();
+        }
       }
       render();
     } else if (msg.type === 'sidebar.error') {
       if (waiting.has('agent.send')) sendFailed = true;
+      if (following) following.failed = true;
       alertStrip.textContent = msg.message;
       alertStrip.style.display = 'block';
     } else if (msg.type === 'sidebar.sendPanel') {
@@ -1864,18 +2896,21 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
         ...(msg.frontDocument ? { frontDocument: msg.frontDocument } : {}),
         unticked: new Set(),
         note: sendPanel?.note ?? '',
+        ...(calm && msg.chat ? { chat: msg.chat } : {}),
+        ...(calm ? { checks: true as const } : {}),
       };
       render();
       body.scrollTop = 0;
     } else if (msg.type === 'sidebar.filter') {
       activeTab = 'open';
       surfaceFilter = msg.filter;
+      if (calm) documentFilter = '';
       render();
     }
   });
 
   render();
-  vscode?.postMessage({ type: 'sidebar.ready' });
+  post({ type: 'sidebar.ready', ...(calm ? { sections: true } : {}) });
 }
 
 if (typeof document !== 'undefined') {

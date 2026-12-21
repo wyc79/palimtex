@@ -577,6 +577,11 @@ body,
   font-size: 10px;
 }
 
+.ptx-sb-thread-offer {
+  margin-top: 2px;
+  opacity: 0.85;
+}
+
 .ptx-sb-thread-text {
   white-space: pre-wrap;
 }
@@ -636,6 +641,22 @@ body,
   color: var(--vscode-descriptionForeground, #9ca3af);
 }
 
+.ptx-sb-send-chat {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.ptx-sb-send-chat label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ptx-sb-send-chat input {
+  margin: 0;
+}
+
 .ptx-sb-send-note textarea {
   width: 100%;
   box-sizing: border-box;
@@ -678,6 +699,11 @@ body,
   border-left: 3px solid var(--vscode-textLink-foreground, #3794ff);
   border-radius: 3px;
   background: var(--vscode-textBlockQuote-background, rgba(128, 128, 128, 0.1));
+}
+
+/* Folded, a press anywhere on it opens it (KF D102). */
+.ptx-sb-summary:not(.open) {
+  cursor: pointer;
 }
 
 .ptx-sb-summary-head {

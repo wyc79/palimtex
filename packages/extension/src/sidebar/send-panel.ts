@@ -1,4 +1,4 @@
-import type { SidebarSnapshot, SidebarUnsentItem } from './protocol.js';
+import type { SidebarRevisionItem, SidebarSnapshot, SidebarUnsentItem } from './protocol.js';
 
 /** Send to Agent's list while it is open in the sidebar. */
 export interface SendPanelState {
@@ -9,6 +9,38 @@ export interface SendPanelState {
   /** Items the person left out (`C003`, or `C003:R002` for a reply). */
   unticked: Set<string>;
   note: string;
+  /** The chat it goes to, where the person can choose (the desktop app, KF D101). */
+  chat?: 'current' | 'new';
+  /** The person's own changes are listed too, to be checked (the desktop app, KF D116). */
+  checks?: true;
+}
+
+const CHATS = [
+  ['current', 'Current session', 'The agent goes on with what it knows from this session'],
+  ['new', 'New session', 'The agent starts afresh, with what you send and the paper'],
+] as const;
+
+/** Where Send sends it: one line, the usual one chosen. */
+function chatChoice(panel: SendPanelState): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'ptx-sb-send-chat';
+  row.setAttribute('role', 'radiogroup');
+  row.setAttribute('aria-label', 'Which session to send to');
+  for (const [value, name, title] of CHATS) {
+    const label = document.createElement('label');
+    label.title = title;
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = 'ptx-sb-send-chat';
+    input.value = value;
+    input.checked = panel.chat === value;
+    input.addEventListener('change', () => {
+      panel.chat = value;
+    });
+    label.append(input, name);
+    row.appendChild(label);
+  }
+  return row;
 }
 
 export const sendItemKey = (item: { commentId: string; replyId?: string }): string =>
@@ -17,6 +49,39 @@ export const sendItemKey = (item: { commentId: string; replyId?: string }): stri
 /** The unsent items of the whole project (`scope` ''), or of one document. */
 export function sendItemsInScope(snapshot: SidebarSnapshot, scope: string): SidebarUnsentItem[] {
   return snapshot.unsent.filter((item) => !scope || item.documents.includes(scope));
+}
+
+const checkKey = (revisionId: string) => `check:${revisionId}`;
+
+/** The person's own changes not sent to be checked yet (KF D116), of the whole project or one document. */
+export function changesToSend(snapshot: SidebarSnapshot, scope = ''): SidebarRevisionItem[] {
+  return snapshot.pendingBatches
+    .flatMap((batch) => batch.revisions)
+    .filter((rev) => rev.check?.state === 'toSend' && (!scope || rev.documents.includes(scope)));
+}
+
+/** Those the panel lists: in its scope, where the person's changes are sent too (the app). */
+export function changesInScope(
+  snapshot: SidebarSnapshot,
+  panel: SendPanelState,
+): SidebarRevisionItem[] {
+  return panel.checks ? changesToSend(snapshot, panel.scope) : [];
+}
+
+/** The changes Send sends to be checked: those in scope still ticked. */
+export function chosenChecks(snapshot: SidebarSnapshot, panel: SendPanelState): string[] {
+  return changesInScope(snapshot, panel)
+    .map((rev) => rev.revisionId)
+    .filter((id) => !panel.unticked.has(checkKey(id)));
+}
+
+/** A change in a few words: what it puts in, or what it takes out. */
+function changeWords(rev: SidebarRevisionItem): string {
+  const [change] = rev.changes;
+  if (!change) return rev.explanation;
+  if (!change.inserted) return `Delete “${excerpt(change.removed, 60)}”`;
+  if (!change.removed) return `Add “${excerpt(change.inserted, 70)}”`;
+  return `“${excerpt(change.removed, 30)}” to “${excerpt(change.inserted, 50)}”`;
 }
 
 /** What Send sends: the items in scope still ticked. */
@@ -35,7 +100,7 @@ const excerpt = (text: string, max = 90) =>
 export interface SendPanelHandlers {
   /** The list changed (scope, a tick): draw it again. */
   changed(): void;
-  send(items: SidebarUnsentItem[], button: HTMLButtonElement): void;
+  send(items: SidebarUnsentItem[], checks: string[], button: HTMLButtonElement): void;
   cancel(): void;
   /** Send is waiting for the host. */
   waiting: boolean;
@@ -44,7 +109,7 @@ export interface SendPanelHandlers {
 /**
  * Send to Agent's list (KF D31): a dropdown (the whole project, or one document, the one in
  * front first), each new comment and each reply under the comment it answers, all ticked, a
- * note box and Send. The note box is an inline editor box, so typing in it survives a redraw.
+ * note box, which chat when there is a choice, and Send. The note box is an inline editor box, so typing in it survives a redraw.
  */
 export function renderSendPanel(
   snapshot: SidebarSnapshot,
@@ -86,9 +151,10 @@ export function renderSendPanel(
   box.appendChild(head);
 
   const items = sendItemsInScope(snapshot, panel.scope);
+  const changes = changesInScope(snapshot, panel);
   const list = document.createElement('div');
   list.className = 'ptx-sb-send-list';
-  if (items.length === 0) {
+  if (items.length === 0 && changes.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'ptx-sb-empty';
     empty.textContent = 'Nothing new to send: the agent has had every comment and reply here.';
@@ -97,16 +163,16 @@ export function renderSendPanel(
   const comments = new Map(
     [...snapshot.openComments, ...snapshot.historicalComments].map((c) => [c.commentId, c]),
   );
-  const tick = (item: SidebarUnsentItem, label: string) => {
+  const tickRow = (key: string, label: string, className = 'ptx-sb-send-item') => {
     const row = document.createElement('label');
-    row.className = `ptx-sb-send-item${item.replyId ? ' reply' : ''}`;
+    row.className = className;
     const check = document.createElement('input');
     check.type = 'checkbox';
-    check.dataset.key = sendItemKey(item);
-    check.checked = !panel.unticked.has(sendItemKey(item));
+    check.dataset.key = key;
+    check.checked = !panel.unticked.has(key);
     check.addEventListener('change', () => {
-      if (check.checked) panel.unticked.delete(sendItemKey(item));
-      else panel.unticked.add(sendItemKey(item));
+      if (check.checked) panel.unticked.delete(key);
+      else panel.unticked.add(key);
       handlers.changed();
     });
     const text = document.createElement('span');
@@ -114,11 +180,13 @@ export function renderSendPanel(
     row.append(check, text);
     return row;
   };
+  const tick = (item: SidebarUnsentItem, label: string) =>
+    tickRow(sendItemKey(item), label, `ptx-sb-send-item${item.replyId ? ' reply' : ''}`);
   const byComment = new Map<string, SidebarUnsentItem[]>();
   for (const item of items) {
     byComment.set(item.commentId, [...(byComment.get(item.commentId) ?? []), item]);
   }
-  for (const [commentId, group] of byComment) {
+  const commentBlocks = [...byComment].map(([commentId, group]) => {
     const block = document.createElement('div');
     block.className = 'ptx-sb-send-comment';
     block.dataset.commentId = commentId;
@@ -136,7 +204,28 @@ export function renderSendPanel(
     for (const reply of group.filter((item) => item.replyId)) {
       block.appendChild(tick(reply, `Reply · ${reply.author}: ${excerpt(reply.body)}`));
     }
-    list.appendChild(block);
+    return block;
+  });
+  if (!panel.checks) {
+    list.append(...commentBlocks);
+  } else {
+    // The app: the person's own changes first, for the agent to check their spelling, grammar
+    // and facts (KF D116), then the comments, as the list below has them (KF D117).
+    const group = (title: string, keys: string[], rows: HTMLElement[], className: string) => {
+      if (rows.length === 0) return;
+      const block = document.createElement('div');
+      block.className = `ptx-sb-send-group ${className}`;
+      block.appendChild(groupHead(title, keys, panel, handlers));
+      block.append(...rows);
+      list.appendChild(block);
+    };
+    group(
+      'Your changes, to be checked',
+      changes.map((rev) => checkKey(rev.revisionId)),
+      changes.map((rev) => tickRow(checkKey(rev.revisionId), changeWords(rev))),
+      'ptx-sb-send-checks',
+    );
+    group('Comments', items.map(sendItemKey), commentBlocks, 'ptx-sb-send-comments');
   }
   box.appendChild(list);
 
@@ -153,18 +242,63 @@ export function renderSendPanel(
   noteBox.appendChild(note);
   box.appendChild(noteBox);
 
-  const chosen = chosenSendItems(snapshot, panel);
+  if (panel.chat) box.appendChild(chatChoice(panel));
+
+  const count = chosenSendItems(snapshot, panel).length + chosenChecks(snapshot, panel).length;
   const actions = document.createElement('div');
   actions.className = 'ptx-sb-actions';
   const send = document.createElement('button');
   send.className = 'primary ptx-sb-send-go';
-  send.textContent = `Send ${chosen.length}`;
-  send.disabled = chosen.length === 0 || handlers.waiting;
-  send.addEventListener('click', () => handlers.send(chosenSendItems(snapshot, panel), send));
+  send.textContent = `Send ${count}`;
+  send.disabled = count === 0 || handlers.waiting;
+  send.addEventListener('click', () =>
+    handlers.send(chosenSendItems(snapshot, panel), chosenChecks(snapshot, panel), send),
+  );
   const cancel = document.createElement('button');
   cancel.textContent = 'Cancel';
   cancel.addEventListener('click', () => handlers.cancel());
   actions.append(send, cancel);
   box.appendChild(actions);
   return box;
+}
+
+/**
+ * A group's heading in the app's list (KF D117): its name, and with two or more to tick, All and
+ * None, each off while it would change nothing.
+ */
+function groupHead(
+  title: string,
+  keys: string[],
+  panel: SendPanelState,
+  handlers: SendPanelHandlers,
+): HTMLElement {
+  const head = document.createElement('div');
+  head.className = 'ptx-sb-send-group-head';
+  const name = document.createElement('span');
+  name.className = 'ptx-sb-send-context';
+  name.textContent = title;
+  head.appendChild(name);
+  if (keys.length < 2) return head;
+  const what = title === 'Comments' ? 'comment and reply' : 'change';
+  const ticked = keys.filter((key) => !panel.unticked.has(key)).length;
+  for (const [label, tickAll, said] of [
+    ['All', true, `Tick every ${what} here`],
+    ['None', false, `Untick every ${what} here`],
+  ] as const) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'ptx-sb-send-all';
+    button.textContent = label;
+    button.title = said;
+    button.disabled = tickAll ? ticked === keys.length : ticked === 0;
+    button.addEventListener('click', () => {
+      for (const key of keys) {
+        if (tickAll) panel.unticked.delete(key);
+        else panel.unticked.add(key);
+      }
+      handlers.changed();
+    });
+    head.appendChild(button);
+  }
+  return head;
 }

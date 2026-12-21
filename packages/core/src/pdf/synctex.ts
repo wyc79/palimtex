@@ -27,6 +27,7 @@ import {
   alignQuoteWithinLines,
   findBlockAtLine,
   normalizePdfSelectionText,
+  picturesAtLine,
 } from './text-utils.js';
 import { readFileInsideRoot, toPosix } from '../util/paths.js';
 
@@ -472,7 +473,7 @@ export function mapSynctexInputToProjectRelPath(
  * The project file a SyncTeX hit points into. Inputs inside `palimtex/build/…` came from a
  * shadow build next to the PDF, unless the caller names the shadow folder.
  */
-function projectPathForSynctexHit(
+export function projectPathForSynctexHit(
   absRoot: string,
   compileRoot: string | undefined,
   shadowDir: string | undefined,
@@ -581,10 +582,10 @@ export interface AnchorPdfSelectionResult {
   matchedLine?: number;
 }
 
-function readSelectionSource(
+export function readSelectionSource(
   projectRoot: string,
   relPath: string,
-  opts: AnchorPdfSelectionOptions,
+  opts: Pick<AnchorPdfSelectionOptions, 'readText' | 'sourceSnapshotId' | 'buildId'>,
 ): string | null {
   const readText = opts.readText ?? ((file: string) => fs.readFileSync(file, 'utf8'));
   if (opts.sourceSnapshotId) {
@@ -713,6 +714,18 @@ function withBuildAssociation(
 }
 
 /**
+ * What a spot with no words chosen is on, at the line SyncTeX names: the figure or raw block, or
+ * the pictures of a passage that holds nothing else (all of them when there are several, since
+ * SyncTeX does not say which, KF D70). Undefined where there are words.
+ */
+function spanUnderSpot(text: string, line: number): { from: number; to: number } | undefined {
+  const block = findBlockAtLine(text, line);
+  if (block && (block.kind === 'figure' || block.kind === 'raw')) return block;
+  const includes = picturesAtLine(text, line)?.includes;
+  return includes && { from: includes[0]!.from, to: includes.at(-1)!.to };
+}
+
+/**
  * Resolve a PDF text or rectangular region selection into a shared `Anchor`
  * with explicit uncertainty (`valid`, `source_block`, `ambiguous`, or `pdf_only`).
  */
@@ -774,7 +787,7 @@ export function anchorPdfSelectionToSource(
     };
   }
 
-  // Point-based comment: only snap to a single enclosing figure/raw block if SyncTeX cleanly hits one;
+  // Point-based comment: only snap to a figure/raw block or picture if SyncTeX cleanly hits one;
   // otherwise keep a valid PDF-only point anchor without inventing a source span.
   if (opts.isPointSelection && anchorPoint) {
     if (opts.pdfPath && fs.existsSync(opts.pdfPath)) {
@@ -796,8 +809,8 @@ export function anchorPdfSelectionToSource(
         if (rp) {
           const sourceText = readSelectionSource(absRoot, rp, opts);
           if (sourceText === null) return { anchor: createPdfOnlyAnchor('ANC-PENDING', pdfMeta) };
-          const blk = findBlockAtLine(sourceText, m.line);
-          if (blk && (blk.kind === 'figure' || blk.kind === 'raw')) {
+          const blk = spanUnderSpot(sourceText, m.line);
+          if (blk) {
             const sectionId = findEnclosingSectionId(sourceText, blk.from);
             const anchor = createPdfAnchor('ANC-PENDING', 'pdf_region', pdfMeta, {
               relPath: rp,
@@ -857,8 +870,8 @@ export function anchorPdfSelectionToSource(
       if (!rp) return null;
       const sourceText = readSelectionSource(absRoot, rp, opts);
       if (sourceText === null) return null;
-      const blk = findBlockAtLine(sourceText, m.line);
-      if (blk && (blk.kind === 'figure' || blk.kind === 'raw')) {
+      const blk = spanUnderSpot(sourceText, m.line);
+      if (blk) {
         return { relPath: rp, line: m.line, sourceText, blk };
       }
       return null;
