@@ -25,7 +25,7 @@ Owns the agent behind the Agent tab. The tab itself is in [workbench](../workben
 - `skills.ts`: `SkillShelf` (KF-D82): skills installed here, other agents' and the paper's own (only read), which are on, the tools that read, find and install them; `skillParts`, `skillInFolder`. `skill-install.ts`: what is behind a link, read into memory (`parseSkillLink`, `findSkills`, `readTar`). `skill-file.ts`: the head of a SKILL.md (`skillHead`, `skillFolderName`)
 - `helpers.ts`: `createDelegateTool`: sub-agents: up to four reading jobs side by side on the model chosen for them, with the looking tools only, nothing kept
 - `memory-file.ts`: the file that takes instructions and notes to another computer (KF-D68): `memoryFileText`, `parseMemoryFile` (what is wrong with a file, in plain words); the service asks where, compares and loads
-- `prompt.ts`: what it is told: `BASE_INSTRUCTIONS` (the palimtex-review skill's rules for an agent with tools instead of a shell), `HELPER_INSTRUCTIONS`, the models at work (`modelsInUse`, KF-D65), the person's instructions and notes (`addedInstructions`), a request's prompt
+- `prompt.ts`: what it is told: `BASE_INSTRUCTIONS` (the palimtex-review skill's rules for an agent with tools instead of a shell), `HELPER_INSTRUCTIONS`, the models at work (`modelsInUse`, KF-D65), the person's instructions and notes (`addedInstructions`), a request's prompt; a change or comment that puts an earlier one back (`restores`, KF-D118)
 
 ## Depends on / used by
 

@@ -1264,7 +1264,7 @@ select {
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* The right panel: Review, Agent, Threads, Terminal, Output in tabs (KF D55) */
+/* The right panel: Review, Agent, Threads, History, Terminal, Output in tabs (KF D55, D118) */
 
 .side-panel {
   flex: 1;
@@ -1274,6 +1274,7 @@ select {
 }
 
 .side-tabs {
+  flex: 1;
   display: flex;
   gap: 2px;
   min-width: 0;
@@ -1309,13 +1310,18 @@ select {
   position: relative;
 }
 
+/* The shown tab's own buttons, in a row of their own under the tabs (KF D118). */
 .side-toolbar {
-  flex: 1;
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
-  min-width: 0;
+  padding: 0 12px 4px;
+}
+
+.side-toolbar:empty {
+  display: none;
 }
 
 .side-bodies {

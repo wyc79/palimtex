@@ -1,6 +1,6 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { changeParts } from '@palimtex/webview-doc';
+import { changeParts, correctionParts } from '@palimtex/webview-doc';
 
 const read = (removed: string, inserted: string) =>
   changeParts(removed, inserted).map((part) => `${part.kind}: ${part.text}`);
@@ -49,6 +49,47 @@ describe('a change as a person reads it (KF D58)', () => {
             .join(' ');
         expect(text(['same', 'del'])).toBe(before.join(' '));
         expect(text(['same', 'ins'])).toBe(after.join(' '));
+      }),
+    );
+  });
+});
+
+describe('KF-D118 the agent’s correction of a change the person typed, as one change', () => {
+  const read3 = (removed: string, yours: string, inserted: string) =>
+    correctionParts(removed, yours, inserted).map((part) => `${part.kind}: ${part.text}`);
+
+  it('v15: the paper’s words struck, the person’s struck in amber, then the agent’s', () => {
+    expect(
+      read3('the hand-written plan', 'the pre-written plan', 'the pre-orchestrated plan'),
+    ).toEqual([
+      'same: the',
+      'del: hand-written',
+      'was: pre-written',
+      'ins: pre-orchestrated',
+      'same: plan',
+    ]);
+    // Words the person put in where there were none.
+    expect(read3('the plan', 'the written plan', 'the agreed plan')).toEqual([
+      'same: the',
+      'was: written',
+      'ins: agreed',
+      'same: plan',
+    ]);
+  });
+
+  it('v16: keeps every word of each of the three, sharing only what all three share', () => {
+    const word = fc.constantFrom('a', 'b', 'layout', 'station');
+    fc.assert(
+      fc.property(fc.array(word), fc.array(word), fc.array(word), (paper, yours, agents) => {
+        const parts = correctionParts(paper.join(' '), yours.join(' '), agents.join(' '), Infinity);
+        const text = (kind: string) =>
+          parts
+            .filter((part) => part.kind === 'same' || part.kind === kind)
+            .map((part) => part.text)
+            .join(' ');
+        expect(text('del')).toBe(paper.join(' '));
+        expect(text('was')).toBe(yours.join(' '));
+        expect(text('ins')).toBe(agents.join(' '));
       }),
     );
   });

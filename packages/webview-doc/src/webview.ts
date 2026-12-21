@@ -1207,6 +1207,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
   let currentProj: ProjectionResult = projectLatexToDoc('');
   let currentComments: Comment[] = [];
   let currentRevisions: Revision[] = [];
+  /** The person's words under the agent's corrections, struck in amber (KF D118). */
+  let currentCorrections: Record<string, Record<string, string>> = {};
   let currentImageUris: Record<string, string> = {};
   let currentPendingImageUris: Record<string, string> = {};
   /**
@@ -2150,6 +2152,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
             renderSuggestionContent,
             hydratedRevisionIds,
             resolveFigureImage,
+            currentCorrections,
           ).decorationSet;
         },
         apply(tr, oldSet, _oldState, newState) {
@@ -2167,6 +2170,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
               renderSuggestionContent,
               hydratedRevisionIds,
               resolveFigureImage,
+              currentCorrections,
             ).decorationSet;
           }
           return oldSet.map(tr.mapping, tr.doc);
@@ -3197,6 +3201,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentViewMode = msg.viewMode;
         currentComments = msg.comments;
         currentRevisions = syncTracker.overlay(msg.revisions);
+        currentCorrections = msg.corrections ?? {};
         setImageMaps(msg.imageUris ?? {}, msg.pendingImageUris ?? {});
         currentInputContents = msg.inputContents ?? {};
         if (msg.latexIndex) {
@@ -3255,6 +3260,7 @@ export function mountDocumentWebview(container: HTMLElement): void {
         currentComments = msg.comments;
         // A state older than a sync reply already in keeps that reply's suggestions (D9).
         currentRevisions = syncTracker.overlay(msg.revisions);
+        currentCorrections = msg.corrections ?? {};
         setImageMaps(msg.imageUris, msg.pendingImageUris);
         if (msg.latexIndex) {
           currentLatexIndex = msg.latexIndex;

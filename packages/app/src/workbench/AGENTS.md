@@ -31,7 +31,7 @@ Owns the page at palimtex-app://workbench/. The extension's webviews draw Docume
 - `agent-view.ts`: `AgentView`: the Agent tab (KF D60): the conversation, what waits, the message box with its models or why nothing can be sent (KF D106), what runs without asking above it (KF D104), the other sessions at work; its other pages `agent-sessions.ts` (`SessionsPage`: open and delete sessions, where Send to Agent goes), `agent-accounts.ts` (`AccountsPage`: models, sign-ins, keys), `agent-skills.ts` (`SkillsPage`: skills on or off, installed from a link, KF D82) and `agent-memory.ts` (`MemoryPage`: the person's three kinds of instructions, the paper's notes, notes from another paper; its end `agent-memory-file.ts`, `MemoryFilePart`: saving them to a file and choosing what to load from one, KF D68)
 - `agent-ask.ts`: `AskCard`: what the agent asks before it runs a command or installs a skill, what comes with it, Always run… (KF D104), Stop (KF D81)
 - `agent-chat.ts`: how a conversation is laid out and its models named, `typedUpTo` (an answer typed out within a second, KF D114) (no DOM, tested); `markdown.ts`: an agent's words as elements, never as HTML (`parseMarkdown`, `renderMarkdown`; ids open what they name, of either history, KF D115, but those in no review, which are words, KF D113)
-- `threads-view.ts`: `ThreadsView`: the Threads tab: Review Threads drawn in the right panel or moved to the center and back without reloading, where it was last put kept (`threadsPlace`)
+- `page-tab.ts`: `PageTab`: a tab showing an extension page, Threads (`THREADS_TAB`) or History (`HISTORY_TAB`, D118), drawn in the right panel or moved to the center and back without reloading, where it was last put kept (`pagePlace`)
 - `terminals.ts`: `Terminals`: the Terminal tab: xterm views of the host's terminals (opened lazily, fitted to the tab)
 - `output.ts`: `OutputView`: the Output tab: the output channels
 - `quick-input.ts`: `QuickInputWidget` for the host's quick picks and input boxes and the page's own; `filterItems`, `matchScore`, `stripIcons`
@@ -47,7 +47,7 @@ Imports ../shared only (no Node). Bundled to dist/workbench/workbench.js by ../.
 
 ## Build and test
 
-Pure helpers (`filterItems`, keybindings via ../shared) are tested in ../../test/shared.test.ts; `labels.ts` and `viewName` in ../../test/paper.test.ts; `markdown.ts` in ../../test/markdown.test.ts; a formatted note in ../../test/markdown-notes.test.ts; `folderTree` and `pictures.ts` in ../../test/notes.test.ts; which button shows where (`title-actions.ts`), the one place (`views.ts`), the right panel's buttons and where Review Threads opens in ../../test/known-failures.test.ts; the page itself only by starting the app (see ../../AGENTS.md).
+Pure helpers (`filterItems`, keybindings via ../shared) are tested in ../../test/shared.test.ts; `labels.ts` and `viewName` in ../../test/paper.test.ts; `markdown.ts` in ../../test/markdown.test.ts; a formatted note in ../../test/markdown-notes.test.ts; `folderTree` and `pictures.ts` in ../../test/notes.test.ts; which button shows where (`title-actions.ts`), the one place (`views.ts`), the right panel's buttons and where Review Threads and History open in ../../test/known-failures.test.ts; the page itself only by starting the app (see ../../AGENTS.md).
 
 ## Rules when changing here
 

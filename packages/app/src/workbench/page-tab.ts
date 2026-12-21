@@ -1,27 +1,47 @@
 /**
- * The right panel's Threads tab: the extension's Review Threads page (a webview panel,
- * `palimtex.reviewThreads`) shown in the right panel instead of over the document, unless the
- * person moved it to the center; where it was last put is kept (KF D55). Moving it changes
- * only where its frame is drawn, so the page keeps its filters and scroll.
+ * A right panel tab that shows one of the extension's pages (a webview panel): Threads, the
+ * Review Threads page (KF D55), and History, what was accepted or rejected (KF D118). The page
+ * is drawn in the right panel instead of over the document, unless the person moved it to the
+ * center; where it was last put is kept. Moving it changes only where its frame is drawn, so the
+ * page keeps its filters and scroll.
  */
 import { HostMethods, type WebviewCreateParams } from '../shared/protocol.js';
 import type { CommandService } from './commands.js';
 import { h } from './dom.js';
 import type { SidePage } from './side-panel.js';
-import { THREADS_COMMAND } from './title-actions.js';
+import { HISTORY_COMMAND, THREADS_COMMAND } from './title-actions.js';
 import type { WebviewFrames } from './webviews.js';
 
-export const THREADS_VIEW_TYPE = 'palimtex.reviewThreads';
-const WHERE_KEY = 'palimtex.threadsWhere';
+/** Which page a tab shows: its view type, the command that opens it, its name, where it is kept. */
+export interface PageTabKind {
+  viewType: string;
+  command: string;
+  name: string;
+  whereKey: string;
+}
 
-export type ThreadsPlace = 'side' | 'editor';
+export const THREADS_TAB: PageTabKind = {
+  viewType: 'palimtex.reviewThreads',
+  command: THREADS_COMMAND,
+  name: 'Review Threads',
+  whereKey: 'palimtex.threadsWhere',
+};
 
-/** Where Review Threads opens: the right panel unless the person last moved it to the center. */
-export function threadsPlace(saved: string | null | undefined): ThreadsPlace {
+export const HISTORY_TAB: PageTabKind = {
+  viewType: 'palimtex.history',
+  command: HISTORY_COMMAND,
+  name: 'History',
+  whereKey: 'palimtex.historyWhere',
+};
+
+export type PagePlace = 'side' | 'editor';
+
+/** Where a page opens: the right panel unless the person last moved it to the center. */
+export function pagePlace(saved: string | null | undefined): PagePlace {
   return saved === 'editor' ? 'editor' : 'side';
 }
 
-export interface ThreadsDeps {
+export interface PageTabDeps {
   /** Give the page a tab in the editor area (its frame already exists). */
   toEditor(params: WebviewCreateParams): void;
   /** Take the page's editor tab away, keeping its frame; false when it has none. */
@@ -32,7 +52,7 @@ export interface ThreadsDeps {
   inEditor(id: string): boolean;
 }
 
-export class ThreadsView implements SidePage {
+export class PageTab implements SidePage {
   readonly body: HTMLDivElement;
   private readonly pane: HTMLDivElement;
   private readonly note: HTMLDivElement;
@@ -46,7 +66,8 @@ export class ThreadsView implements SidePage {
   constructor(
     private readonly frames: WebviewFrames,
     private readonly commands: CommandService,
-    private readonly deps: ThreadsDeps,
+    private readonly deps: PageTabDeps,
+    private readonly kind: PageTabKind,
   ) {
     this.pane = h('div', { class: 'side-body webview-pane', dataset: { part: 'auxbar' } });
     this.note = h('div', { class: 'side-note hidden' });
@@ -57,7 +78,7 @@ export class ThreadsView implements SidePage {
         'button',
         {
           class: 'button quiet small',
-          title: 'Show Review Threads over the document instead (it opens there from now on)',
+          title: `Show ${kind.name} over the document instead (it opens there from now on)`,
           onclick: () => this.moveToEditor(),
         },
         'Open in center',
@@ -66,28 +87,28 @@ export class ThreadsView implements SidePage {
     this.body = h('div', { class: 'side-stack' }, this.actions, this.pane, this.note);
   }
 
-  where(): ThreadsPlace {
+  where(): PagePlace {
     try {
-      return threadsPlace(localStorage.getItem(WHERE_KEY));
+      return pagePlace(localStorage.getItem(this.kind.whereKey));
     } catch {
       return 'side';
     }
   }
 
-  private setWhere(place: ThreadsPlace): void {
+  private setWhere(place: PagePlace): void {
     try {
-      localStorage.setItem(WHERE_KEY, place);
+      localStorage.setItem(this.kind.whereKey, place);
     } catch {
       // not kept
     }
   }
 
   /**
-   * The host created a webview panel: true when it is Review Threads and goes here (its frame
+   * The host created a webview panel: true when it is this tab's page and goes here (its frame
    * is created and drawn in this tab); false leaves it to the editor area.
    */
   claim(params: WebviewCreateParams): boolean {
-    if (params.viewType !== THREADS_VIEW_TYPE) return false;
+    if (params.viewType !== this.kind.viewType) return false;
     this.pageId = params.id;
     if (this.where() === 'editor') {
       this.here = false;
@@ -106,7 +127,7 @@ export class ThreadsView implements SidePage {
     return this.here && this.pageId === id;
   }
 
-  /** Its button is a row of its own: beside the four tabs there is no room for words. */
+  /** Its button is a row of its own: beside the tabs there is no room for words. */
   toolbar(): HTMLElement[] {
     return [];
   }
@@ -118,7 +139,7 @@ export class ThreadsView implements SidePage {
       // Shown with no page yet: the person wants it here.
       this.setWhere('side');
       this.opening = true;
-      void this.commands.run(THREADS_COMMAND).finally(() => {
+      void this.commands.run(this.kind.command).finally(() => {
         this.opening = false;
         this.render();
       });
@@ -183,7 +204,7 @@ export class ThreadsView implements SidePage {
     const id = this.pageId;
     if (id && this.deps.inEditor(id)) {
       return [
-        h('p', {}, 'Review Threads is open in the center.'),
+        h('p', {}, `${this.kind.name} is open in the center.`),
         h(
           'div',
           { class: 'side-note-actions' },
@@ -192,6 +213,6 @@ export class ThreadsView implements SidePage {
         ),
       ];
     }
-    return [h('p', { class: 'muted' }, this.opening ? 'Opening Review Threads…' : '')];
+    return [h('p', { class: 'muted' }, this.opening ? `Opening ${this.kind.name}…` : '')];
   }
 }

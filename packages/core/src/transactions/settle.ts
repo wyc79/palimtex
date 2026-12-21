@@ -11,14 +11,16 @@ import {
   createComment,
   isActionableComment,
   isActiveRevision,
+  proposeRevisions,
   readCurrentState,
   rejectRevision,
   replyComment,
   resolveComment,
+  restoreOf,
 } from '../revisions/index.js';
 import { readCommentThreads } from '../revisions/thread.js';
-import type { Comment, Revision } from '../revisions/types.js';
-import type { SourceOp } from '../source/ops.js';
+import type { Comment, Restores, Revision } from '../revisions/types.js';
+import { type SourceOp, type SourceOpKind, makeOp, rebaseOp } from '../source/ops.js';
 import { readFileInsideRoot } from '../util/paths.js';
 import { type AcceptRevisionsResult, acceptRevisions } from './index.js';
 
@@ -214,6 +216,206 @@ export function rejectAndInstruct(
       })
     : replyComment(root, actor, told!.commentId, words);
   return { rejectedRevisionIds, comment };
+}
+
+export interface RestoreChangeResult {
+  kind: Restores['kind'];
+  /** The change that puts it back, the actor's own: where its words are as it left them. */
+  revision?: Revision;
+  /** Otherwise the actor's request to the agent, on where the change is: next to send. */
+  comment?: Comment;
+}
+
+/**
+ * Bring a change back from History (KF D118): revert an accepted change, or suggest again one
+ * that was rejected. Where its words are still as it left them, it is as if the actor typed it: a
+ * change of their own (the person's Your changes), marked with what it restores. Where they have
+ * changed since, or it changed a picture or another file, the actor's request on where it is,
+ * for the agent with the next send. One already being brought back, or brought back, is refused.
+ */
+export function restoreChange(
+  root: string,
+  actor: EventActor,
+  revisionId: string,
+): RestoreChangeResult {
+  const state = readCurrentState(root);
+  const rev = state.revisions.get(revisionId);
+  if (!rev) throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${revisionId}`);
+  const kind: Restores['kind'] | undefined =
+    rev.status === 'rejected'
+      ? 'bring_back'
+      : rev.status === 'accepted' || rev.status === 'closed_as_applied'
+        ? 'revert'
+        : undefined;
+  if (!kind) {
+    throw new ReviewError(
+      'NOT_RESTORABLE',
+      `${revisionId} is ${rev.status}: only an accepted change can be reverted, or a rejected suggestion brought back.`,
+    );
+  }
+  const doing = kind === 'revert' ? 'reverted' : 'brought back';
+  const now = restoreOf(state, revisionId);
+  if (now?.state === 'done') {
+    throw new ReviewError(
+      'ALREADY_RESTORED',
+      `${revisionId} was ${doing} already, by ${now.revisionId}: bring that one back instead.`,
+    );
+  }
+  if (now) {
+    throw new ReviewError(
+      'ALREADY_RESTORING',
+      `${revisionId} is being ${doing} already: ${now.revisionId ?? now.commentId}.`,
+    );
+  }
+  const restores: Restores = { revisionId, kind };
+  const ops = rev.assetOps.length === 0 ? opsPuttingBack(root, rev, kind) : undefined;
+  if (ops) {
+    const [revision] = proposeRevisions(root, actor, {
+      batchName: kind === 'revert' ? 'Revert' : 'Bring back',
+      revisions: [
+        {
+          explanation:
+            kind === 'revert' ? 'Reverts an accepted change' : 'Brings back a rejected suggestion',
+          sourceOps: ops,
+          restores,
+        },
+      ],
+    }).revisions;
+    return { kind, revision: revision! };
+  }
+  const answered = commentsOf(state, [revisionId]);
+  let anchor: CreateCommentAnchorInput;
+  try {
+    anchor =
+      kind === 'revert' ? placeAfter(root, [rev], answered) : placeInstead(root, [rev], answered);
+  } catch (error) {
+    if ((error as ReviewError).code !== 'NOWHERE_TO_COMMENT') throw error;
+    throw new ReviewError(
+      'NOWHERE_TO_COMMENT',
+      `There is nowhere in the paper to put the request to the agent: ${revisionId}'s words and the files it changed are not in it.`,
+    );
+  }
+  const comment = createComment(root, actor, { body: askedWords(rev, kind), anchor, restores });
+  return { kind, comment };
+}
+
+/**
+ * Whether bringing a decided change back is as simple as typing it (KF D118): text only, and its
+ * words where they were left. Otherwise `restoreChange` asks the agent.
+ */
+export function canRestoreSimply(root: string, rev: Revision): boolean {
+  const kind = rev.status === 'rejected' ? 'bring_back' : 'revert';
+  return rev.assetOps.length === 0 && opsPuttingBack(root, rev, kind) !== undefined;
+}
+
+/**
+ * Where a decided change is in the paper now (KF D118, to show it from History): the words it put
+ * in, the words a rejected one would have changed, the picture, or the sentence where it was.
+ */
+export function whereChangeIs(
+  root: string,
+  rev: Revision,
+): { relPath: string; from: number; to: number } | undefined {
+  try {
+    const place =
+      rev.status === 'rejected' ? placeInstead(root, [rev], []) : placeAfter(root, [rev], []);
+    return 'relPath' in place && place.kind !== 'pdf_region'
+      ? { relPath: place.relPath, from: place.from, to: place.to }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The ops that put a change back where its words are as it left them, cut to the words that
+ * differ; undefined when any is not.
+ */
+function opsPuttingBack(
+  root: string,
+  rev: Revision,
+  kind: Restores['kind'],
+): SourceOp[] | undefined {
+  if (rev.sourceOps.length === 0) return undefined;
+  const ops: SourceOp[] = [];
+  for (const op of rev.sourceOps) {
+    const read = readFileInsideRoot(root, op.relPath);
+    if (!('text' in read)) return undefined;
+    const [there, back] = changeSides(op, kind);
+    const from = kind === 'revert' ? whereNow(op, rev.sourceOps) : op.from;
+    const probe = {
+      ...op,
+      from,
+      to: from + there.length,
+      expectedOriginal: there,
+      replacement: back,
+    };
+    const found = rebaseOp(read.text, probe);
+    if ((found.status !== 'valid' && found.status !== 'rebased') || !found.op) return undefined;
+    const [head, tail] = sameEnds(there, back);
+    const [gone, put] = [
+      there.slice(head, there.length - tail),
+      back.slice(head, back.length - tail),
+    ];
+    if (!gone && !put) continue;
+    const at = found.op.from + head;
+    ops.push(makeOp(read.text, op.relPath, at, at + gone.length, put, opKind(gone, put)));
+  }
+  return ops.length > 0 ? ops : undefined;
+}
+
+/** What a change has in the file now if it is as it left it, and what goes there instead. */
+function changeSides(op: SourceOp, kind: Restores['kind']): [string, string] {
+  return kind === 'revert'
+    ? [op.replacement, op.expectedOriginal]
+    : [op.expectedOriginal, op.replacement];
+}
+
+function opKind(gone: string, put: string): SourceOpKind {
+  return !gone ? 'insert' : !put ? 'delete' : 'replace';
+}
+
+/** How much the start and the end of `a` and `b` have in common, in whole words. */
+function sameEnds(a: string, b: string): [number, number] {
+  const edge = (text: string, at: number) =>
+    at === 0 || at === text.length || /\s/.test(text[at - 1]!) || /\s/.test(text[at]!);
+  const shorter = Math.min(a.length, b.length);
+  let head = 0;
+  while (head < shorter && a[head] === b[head]) head += 1;
+  while (head > 0 && !(edge(a, head) && edge(b, head))) head -= 1;
+  let tail = 0;
+  while (tail < shorter - head && a.at(-1 - tail) === b.at(-1 - tail)) tail += 1;
+  while (tail > 0 && !(edge(a, a.length - tail) && edge(b, b.length - tail))) tail -= 1;
+  return [head, tail];
+}
+
+/** The person's request, in words: what to put back, and why the agent is asked. */
+function askedWords(rev: Revision, kind: Restores['kind']): string {
+  const quote = (words: string) => {
+    const one = words.replace(/\s+/g, ' ').trim();
+    return `“${one.length > 60 ? `${one.slice(0, 59)}…` : one}”`;
+  };
+  const what = rev.sourceOps.slice(0, 1).map((op) => {
+    const [there, back] = changeSides(op, kind);
+    const [head, tail] = sameEnds(there, back);
+    const [gone, put] = [
+      there.slice(head, there.length - tail),
+      back.slice(head, back.length - tail),
+    ];
+    if (!gone.trim()) return `${kind === 'revert' ? 'put back' : 'add'} ${quote(put)}`;
+    if (!put.trim()) return `take out ${quote(gone)}`;
+    return `${quote(gone)} ${kind === 'revert' ? 'back to' : 'to'} ${quote(put)}`;
+  })[0];
+  const files = rev.assetOps.map((asset) => asset.targetRelPath).join(', ');
+  if (files) {
+    const also = what ? ` (and ${what})` : '';
+    return kind === 'revert'
+      ? `Revert this change to ${files}${also}. It changed a file other than text, so the agent puts it back.`
+      : `Bring back this suggestion for ${files}${also}. It changes a file other than text, so the agent puts it in.`;
+  }
+  return kind === 'revert'
+    ? `Revert this change: ${what}. Its words have changed since, so it cannot simply be undone.`
+    : `Bring back this suggestion: ${what}. Its words have changed since, so it cannot simply be put in.`;
 }
 
 /** Whether the suggestions this comment was written on were turned down rather than accepted. */

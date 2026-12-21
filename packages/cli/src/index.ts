@@ -119,6 +119,8 @@ import {
   recoverRenderFolderMove,
   getPendingRenderFolderMove,
   rejectRevision,
+  restoreChange,
+  type Restores,
   type AcceptRevisionsResult,
   renderPdf,
   reopenComment,
@@ -416,11 +418,36 @@ function changeToCheck(
           })),
         }
       : {}),
+    ...(revision?.restores ? { restores: restoresForCli(state, revision.restores) } : {}),
     ...(answer
       ? {
           answer: answer.outcome,
           ...(answer.correctedBy ? { correctedBy: answer.correctedBy } : {}),
           ...(answer.note ? { note: answer.note } : {}),
+        }
+      : {}),
+  };
+}
+
+/**
+ * What a change or a request puts back (KF D118): `revert` (an accepted change's old words) or
+ * `bring_back` (a rejected suggestion), the change, and what that change did.
+ */
+function restoresForCli(state: ProjectedState, restores: Restores) {
+  const earlier = state.revisions.get(restores.revisionId);
+  const files = earlier?.assetOps.map((asset) => asset.targetRelPath) ?? [];
+  return {
+    kind: restores.kind,
+    change: restores.revisionId,
+    ...(earlier
+      ? {
+          was: earlier.sourceOps.map((op) => ({
+            file: op.relPath,
+            removed: op.expectedOriginal,
+            inserted: op.replacement,
+          })),
+          ...(files.length > 0 ? { files } : {}),
+          ...(earlier.decision ? { decidedAt: earlier.decision.at } : {}),
         }
       : {}),
   };
@@ -1076,7 +1103,7 @@ export function createProgram(): Command {
   requestsCmd
     .command('show <id>')
     .description(
-      'One request as one batch: the note, and per comment where it is (file and line or page, quote; for a comment on a picture in the PDF, its image file, the line showing it and the place on it), its status, what it `follows` (the suggestions the person accepted, or rejected, as they wrote it, and what they had asked), and its whole thread with the entries sent in this request marked `new`; then `changesToCheck`, changes the person made themselves and wants checked (each where it is, the text it takes out and puts in, and your answer once given)',
+      'One request as one batch: the note, and per comment where it is (file and line or page, quote; for a comment on a picture in the PDF, its image file, the line showing it and the place on it), its status, what it `follows` (the suggestions the person accepted, or rejected, as they wrote it, and what they had asked), what it `restores` (a change the person asks you to revert, or a rejected suggestion to bring back, and what that change did), and its whole thread with the entries sent in this request marked `new`; then `changesToCheck`, changes the person made themselves and wants checked (each where it is, the text it takes out and puts in, what it `restores` when it reverts a change or brings one back, and your answer once given)',
     )
     .action((id: string) =>
       runAsyncAction(async () => {
@@ -1128,6 +1155,8 @@ export function createProgram(): Command {
                       },
                     }
                   : {}),
+                // The person asks for a change to be reverted, or brought back (KF D118).
+                ...(comment.restores ? { restores: restoresForCli(state, comment.restores) } : {}),
                 ...(await pictureForCli(root, comment, state)),
                 thread: threadForCli(
                   threads.get(commentId) ?? [],
@@ -1722,6 +1751,23 @@ export function createProgram(): Command {
       return withCurrentCopies(root, rejectRevision(root, actor, id, opts.reason));
     }),
   );
+
+  revCmd
+    .command('restore <id>')
+    .description(
+      'Bring a change back (the History tab): revert an accepted change, or suggest again a rejected one. Where its words are as it left them, a suggestion of the author’s own that puts it back (`revision`, with `restores`); otherwise a comment of theirs asking for it on where the change is (`comment`), for the next send. Changes no file',
+    )
+    .option('--author <name>', 'Actor name', 'agent')
+    .option('--actor-kind <kind>', 'Actor kind: agent or human', 'agent')
+    .action((id: string, opts: { author: string; actorKind: string }) =>
+      runAction(() => {
+        if (opts.actorKind !== 'human' && opts.actorKind !== 'agent') {
+          throw new ReviewError('INVALID_ACTOR_KIND', `Invalid actor kind: ${opts.actorKind}`);
+        }
+        const root = resolveProjectRoot(program.opts().project as string | undefined);
+        return restoreChange(root, { kind: opts.actorKind, name: opts.author }, id);
+      }),
+    );
 
   decisionOptions(
     revCmd

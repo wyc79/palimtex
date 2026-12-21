@@ -1,13 +1,13 @@
 /**
- * The right panel: one place, in tabs, for everything beside the document (KF D55): Review &
- * History, the Agent (KF D60), Review Threads, the Terminal for other agents, and Output, whose
- * tab is there once something asked for it. Its header has the tabs, the shown tab's buttons
+ * The right panel: one place, in tabs, for everything beside the document (KF D55): Review, the
+ * Agent (KF D60), Review Threads, History (KF D118), the Terminal for other agents, and Output,
+ * whose tab is there once something asked for it. Its header has the tabs, the shown tab's buttons
  * and a button that hides the panel; while it is hidden, the middle's header has Review and
  * Agent buttons that bring it back on their tab. A window starts on Review.
  */
 import { h, iconButton } from './dom.js';
 
-export type SideTab = 'review' | 'agent' | 'threads' | 'terminal' | 'output';
+export type SideTab = 'review' | 'agent' | 'threads' | 'history' | 'terminal' | 'output';
 
 export const SIDE_TABS: readonly {
   id: SideTab;
@@ -16,9 +16,14 @@ export const SIDE_TABS: readonly {
   /** Not in the row until it is first shown: a log few people open. */
   onDemand?: boolean;
 }[] = [
-  { id: 'review', label: 'Review', title: 'Review & History: comments, suggestions, versions' },
+  { id: 'review', label: 'Review', title: 'Review: comments, suggestions and your changes' },
   { id: 'agent', label: 'Agent', title: 'Agent: answers what you send it, and questions' },
   { id: 'threads', label: 'Threads', title: 'Review Threads: every comment thread on one page' },
+  {
+    id: 'history',
+    label: 'History',
+    title: 'History: changes accepted or rejected, to revert or bring back',
+  },
   { id: 'terminal', label: 'Terminal', title: 'Terminal: for Claude Code, Codex or another agent' },
   { id: 'output', label: 'Output', title: 'Output: PalimTeX’s log', onDemand: true },
 ];
@@ -51,6 +56,8 @@ export interface SidePage {
 export interface SidePanelDeps {
   isVisible(): boolean;
   setVisible(visible: boolean): void;
+  /** How wide the panel must be for every tab in its row to be seen (KF D118). */
+  setMinWidth(width: number): void;
 }
 
 export class SidePanel {
@@ -61,6 +68,7 @@ export class SidePanel {
   private readonly tabButtons = new Map<SideTab, HTMLButtonElement>();
   private readonly titleButtons = new Map<SideTab, HTMLButtonElement>();
   private readonly toolbarElement: HTMLDivElement;
+  private readonly strip: HTMLDivElement;
   private readonly bodies: HTMLDivElement;
 
   constructor(
@@ -69,6 +77,7 @@ export class SidePanel {
     hideTitle: string,
   ) {
     const strip = h('div', { class: 'side-tabs', role: 'tablist' });
+    this.strip = strip;
     for (const tab of SIDE_TABS) {
       const button = h(
         'button',
@@ -83,6 +92,7 @@ export class SidePanel {
       this.tabButtons.set(tab.id, button);
       strip.append(button);
     }
+    // The shown tab's own buttons have a row under the tabs: beside them, a tab was drawn over.
     this.toolbarElement = h('div', { class: 'side-toolbar' });
     this.bodies = h('div', { class: 'side-bodies' });
     this.element = h(
@@ -92,13 +102,14 @@ export class SidePanel {
         'div',
         { class: 'column-header' },
         strip,
-        this.toolbarElement,
         iconButton('panelRight', hideTitle, () => this.deps.setVisible(false)),
       ),
+      this.toolbarElement,
       this.bodies,
     );
     parent.append(this.element);
     this.update();
+    void document.fonts?.ready.then(() => this.measure());
   }
 
   add(tab: SideTab, page: SidePage): void {
@@ -135,6 +146,20 @@ export class SidePanel {
   /** The layout showed or hid the panel. */
   visibilityChanged(): void {
     this.sync(false);
+    this.measure();
+  }
+
+  /** Tells the layout how wide the tab row is, with the header around it, once drawn. */
+  private measure(): void {
+    requestAnimationFrame(() => {
+      const shown = [...this.tabButtons.values()].filter((b) => b.offsetWidth > 0);
+      const first = shown[0];
+      const last = shown.at(-1);
+      const header = this.strip.parentElement;
+      if (!first || !last || !header) return;
+      const tabs = last.offsetLeft + last.offsetWidth - first.offsetLeft;
+      this.deps.setMinWidth(tabs + header.clientWidth - this.strip.clientWidth);
+    });
   }
 
   /** The shown tab's buttons changed. */
@@ -186,6 +211,7 @@ export class SidePanel {
       page.body.classList.toggle('hidden', tab !== this.current);
     this.toolbarElement.replaceChildren(...(this.pages.get(this.current)?.toolbar() ?? []));
     this.updateButtons();
+    this.measure();
   }
 
   private updateButtons(): void {

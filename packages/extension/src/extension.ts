@@ -14,6 +14,7 @@ import {
   buildManuscriptOutline,
   completeRound,
   consolidateNestedPalimtex,
+  correctedWords,
   createComment,
   createInitialState,
   errorMessage,
@@ -385,7 +386,13 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           if (!entry.images || update.full || update.changes.revisions) {
             entry.images = await this.figureImageUris(entry, revisions);
           }
-          return { type: 'state.update', comments, revisions, ...entry.images };
+          return {
+            type: 'state.update',
+            comments,
+            revisions,
+            ...correctionsFor(update.state),
+            ...entry.images,
+          };
         }),
       );
     }
@@ -499,6 +506,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       outline: read.outline,
       comments,
       revisions,
+      ...correctionsFor(state),
       ...entry.images,
       ...(Object.keys(read.inputContents).length > 0 ? { inputContents: read.inputContents } : {}),
       renderOutputDir: resolveProjectRenderFolder(projectRoot),
@@ -1107,6 +1115,22 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
   }
 }
 
+/**
+ * The person's own words under the agent's corrections of their changes (KF D118), for Document
+ * View to strike in amber between the paper's words and the agent's.
+ */
+function correctionsFor(state: ProjectedState): {
+  corrections?: Record<string, Record<string, string>>;
+} {
+  const words = correctedWords(state);
+  if (words.size === 0) return {};
+  return {
+    corrections: Object.fromEntries(
+      [...words].map(([id, ops]) => [id, Object.fromEntries(ops)] as const),
+    ),
+  };
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   // PDF View's builds read the palimtex.engine setting through the build manager.
   useCompileSettings(vscode.workspace);
@@ -1556,6 +1580,12 @@ export function activate(context: vscode.ExtensionContext): void {
       const targetRoot = resolveActiveProjectRoot();
       if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
       await sidebarProvider.openThreadsPage(targetRoot);
+    }),
+    // The desktop app's History tab (KF D118): registered, not contributed, so not in VS Code's.
+    vscode.commands.registerCommand('palimtex.openHistory', async () => {
+      const targetRoot = resolveActiveProjectRoot();
+      if (!targetRoot || !(await ensureInitialized(targetRoot))) return;
+      await sidebarProvider.openHistoryPage(targetRoot);
     }),
     vscode.commands.registerCommand('palimtex.makeProposedOriginal', async () => {
       const targetRoot = resolveActiveProjectRoot();

@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_NOTES,
+  acceptRevisions,
   answerAgentRequest,
   createComment,
   initProject,
@@ -15,6 +16,7 @@ import {
   readUnsentAgentItems,
   replyComment,
   requestAgent,
+  restoreChange,
   resolveComment,
   savePaperNote,
   takeBackFromAgent,
@@ -2154,6 +2156,46 @@ describe('KF-D116 "when a person send this to agent, that means they need the ag
     const state = readCurrentState(paper);
     expect(state.revisions.get(wrong)!.status).toBe('superseded');
     expect([...state.revisions.values()].filter((r) => r.status === 'pending')).toHaveLength(1);
+  });
+});
+
+describe('KF-D118 a change brought back from History', () => {
+  it('v10: a revert sent to be checked reaches the agent with what it reverts, and the agent is told what that asks of it', async () => {
+    const INTRO = 'sections/introduction.tex';
+    const text = fs.readFileSync(path.join(paper, INTRO), 'utf8');
+    const at = text.indexOf('evaluated manuscripts');
+    const id = proposeRevisions(
+      paper,
+      { kind: 'agent', name: 'helper' },
+      {
+        revisions: [
+          {
+            explanation: 'Wording',
+            sourceOps: [makeOp(text, INTRO, at, at + 21, 'manuscripts we evaluated', 'replace')],
+          },
+        ],
+      },
+    ).revisions[0]!.revisionId;
+    acceptRevisions(paper, person, [id]);
+    const revert = restoreChange(paper, person, id).revision!.revisionId;
+    const { requestId } = requestAgent(paper, person, { items: [], checks: [revert] });
+    pi.say(
+      ask('read_request', { request_id: requestId }),
+      ask('change_is_right', { request_id: requestId, suggestion: revert }),
+      ask('finish_request', { request_id: requestId, summary: 'The revert reads well.' }),
+      fauxAssistantMessage('Checked the revert.'),
+    );
+    service.sendRequest({ id: requestId, items: 1 });
+    await settled();
+    expect(pi.requests[0]).toContain('A change or a comment with restores puts back');
+    const { messages } = JSON.parse(pi.requests[1]!) as {
+      messages: { content: { text?: string }[] }[];
+    };
+    const told = messages.at(-1)!.content[0]!.text!;
+    expect(told).toMatch(/"restores":\s*\{\s*"kind":\s*"revert",\s*"change":\s*"REV-\d+"/);
+    expect(readCurrentState(paper).agentRequests.get(requestId)!.checked).toMatchObject([
+      { revisionId: revert, outcome: 'right' },
+    ]);
   });
 });
 

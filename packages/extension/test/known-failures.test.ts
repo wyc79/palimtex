@@ -5710,6 +5710,8 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
       state: 'corrected',
       note: 'Spelling, and the figure calls it a design.',
       was: [{ relPath: FINDINGS, removed: 'second layout', inserted: 'secnd layout' }],
+      // Their words under the agent's, struck in amber on the card (changed with KF D118).
+      yours: ['secnd layout'],
     });
   });
 
@@ -5739,6 +5741,137 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
     await sidebar.send({ type: 'sidebar.refresh' } as never);
     expect(vscodeState.contexts.get('palimtex.unsent')).toBe(0);
     expect(vscodeState.contexts.get('palimtex.toCheck')).toBe(1);
+  });
+
+  /** The History page, as the app's History tab shows it: its newest list. */
+  async function historyPage(sidebar: ReturnType<typeof openSidebar>, dir: string) {
+    await sidebar.provider.openHistoryPage(dir);
+    const page = vscodeState.panels.at(-1)!;
+    const list = () => {
+      const posted = page.posted as unknown as Array<{ type: string; snapshot?: SidebarSnapshot }>;
+      return posted.filter((msg) => msg.type === 'sidebar.snapshot').at(-1)!.snapshot!.history!;
+    };
+    return { page, list, send: (msg: unknown) => page.send(msg as never) };
+  }
+
+  it('KF-D118 v11: the History page lists what was accepted and rejected, newest first, with who and where', async () => {
+    appAgent(true);
+    const { dir, sidebar } = sendable();
+    const mine = typed(dir, 'Error rates by shift', 'Error rates for each shift');
+    acceptRevisions(dir, HUMAN, [mine]);
+    const agents = typed(dir, 'second layout', 'new layout', agent);
+    rejectRevision(dir, HUMAN, agents);
+    // Until the page is open, the list is not worked out.
+    await sidebar.send({ type: 'sidebar.ready' } as never);
+    const shown = sidebar.posted.filter((msg) => msg.type === 'sidebar.snapshot').at(-1);
+    expect((shown as { snapshot: SidebarSnapshot }).snapshot.history).toBeUndefined();
+    const { page, list } = await historyPage(sidebar, dir);
+    expect((page.panel as { webview: { html: string } }).webview.html).toContain(
+      'data-mode="history"',
+    );
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf('for each shift'); // the words it put in
+    expect(list()).toEqual([
+      expect.objectContaining({
+        revisionId: agents,
+        outcome: 'rejected',
+        suggestedBy: { name: agent.name, agent: true },
+        decidedBy: { name: HUMAN.name, agent: false },
+        changes: [{ relPath: FINDINGS, removed: 'second layout', inserted: 'new layout' }],
+        simple: true,
+      }),
+      expect.objectContaining({
+        revisionId: mine,
+        outcome: 'accepted',
+        suggestedBy: { name: HUMAN.name, agent: false },
+        place: { relPath: FINDINGS, from: at, to: at + 'for each'.length },
+        simple: true,
+      }),
+    ]);
+  });
+
+  it('KF-D118 v12: Revert on the page is the person’s own change, to be checked, and the row says it waits', async () => {
+    appAgent(true);
+    const { dir, sidebar } = sendable();
+    const mine = typed(dir, 'Error rates by shift', 'Error rates for each shift');
+    acceptRevisions(dir, HUMAN, [mine]);
+    const { list, send } = await historyPage(sidebar, dir);
+    await send({ type: 'history.restore', revisionId: mine, requestId: 'ui-7' });
+    await sidebar.send({ type: 'sidebar.refresh' } as never);
+    const revert = [...readCurrentState(dir).revisions.values()].find((rev) => rev.restores)!;
+    expect(revert.restores).toEqual({ revisionId: mine, kind: 'revert' });
+    expect(checkOf(dir, revert.revisionId)).toEqual({ state: 'toSend' });
+    expect(list().find((item) => item.revisionId === mine)).toMatchObject({
+      simple: false,
+      restored: { kind: 'revert', state: 'waiting' },
+    });
+    // Asked again, it is refused with words.
+    await send({ type: 'history.restore', revisionId: mine });
+    const pagePosted = vscodeState.panels.at(-1)!.posted as unknown as Array<{
+      type: string;
+      message?: string;
+    }>;
+    expect(lastPosted(pagePosted, 'sidebar.done')).toMatchObject({ requestId: 'ui-7' });
+    expect(lastPosted(pagePosted, 'sidebar.error')?.message).toContain('reverted already');
+  });
+
+  it('KF-D118 v18: Document View is given the person’s words under the agent’s correction', async () => {
+    const { dir } = sendable();
+    const wrong = typed(dir, 'second layout', 'secnd layout');
+    const { requestId } = requestAgent(dir, HUMAN, { items: [], checks: [wrong] });
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf('second layout');
+    const [correction] = supersedeRevisions(
+      dir,
+      agent,
+      [wrong],
+      {
+        revisions: [
+          {
+            sourceOps: [makeOp(text, FINDINGS, at, at + 13, 'second design', 'replace')],
+            explanation: 'Spelling, and the figure calls it a design.',
+          },
+        ],
+      },
+      'Spelling',
+    ).revisions;
+    expect(requestId).toBe('SEND-001');
+    const context = { extensionUri: vscode.Uri.file(path.join(dir, 'ext')), subscriptions: [] };
+    activate(context as unknown as vscode.ExtensionContext);
+    contexts.push(context);
+    const create = (
+      vscode.window as unknown as { createWebviewPanel: (...a: unknown[]) => unknown }
+    ).createWebviewPanel;
+    const file = path.join(dir, FINDINGS);
+    create('palimtex.documentView', 'findings.tex', {}, {});
+    const doc = vscodeState.panels.at(-1)!;
+    await (
+      vscodeState.customEditors.get('palimtex.documentView') as vscode.CustomTextEditorProvider
+    ).resolveCustomTextEditor(
+      {
+        uri: vscode.Uri.file(file),
+        fileName: file,
+        isDirty: false,
+        getText: () => fs.readFileSync(file, 'utf8'),
+        save: async () => true,
+      } as never,
+      doc.panel as never,
+      {} as never,
+    );
+    await doc.send({ type: 'ready' } as never);
+    await vi.waitFor(() => expect(lastPosted(doc.posted, 'document.load')).toBeDefined());
+    expect(lastPosted(doc.posted, 'document.load')!.corrections).toEqual({
+      [correction!.revisionId]: { [correction!.sourceOps[0]!.opId]: 'secnd layout' },
+    });
+  });
+
+  it('KF-D118 v13: VS Code keeps its menus: History opens from the app only', () => {
+    const manifest = JSON.parse(
+      fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+    ) as { contributes: { commands: Array<{ command: string }> } };
+    expect(manifest.contributes.commands.map((c) => c.command)).not.toContain(
+      'palimtex.openHistory',
+    );
   });
 
   it('KF-D108 v2: all are taken back in one press, and the app hears of every request', async () => {

@@ -681,6 +681,13 @@ body .palimtex-rev-del {
   color: var(--removed);
 }
 
+/* The person's own words the agent's correction replaced (KF D118): struck, in amber. */
+body .palimtex-rev-was {
+  background: var(--warning-soft);
+  color: var(--warning);
+  text-decoration-color: color-mix(in srgb, var(--warning) 60%, transparent);
+}
+
 body .palimtex-rev-eq-head {
   color: var(--added);
 }
@@ -1691,7 +1698,12 @@ body .ptx-sb-change {
   overflow-wrap: anywhere;
 }
 
-/* What the person wrote, where the agent put its corrected wording (KF D116). */
+body :is(.ptx-pdf-change-words, .ptx-sb-change) del.ptx-was {
+  color: var(--warning);
+  text-decoration-color: color-mix(in srgb, var(--warning) 60%, transparent);
+}
+
+/* What the person wrote, where their words could not be placed in the agent's (KF D116). */
 body .ptx-sb-change.ptx-sb-was del {
   color: var(--text-3);
   text-decoration-color: var(--text-3);
@@ -2324,6 +2336,87 @@ body .ptx-sb-pdf-notes {
 
 body .ptx-threads-page {
   background: transparent;
+}
+
+/* History (KF D118): what was accepted or rejected, under its day; Revert or Bring back. */
+body .ptx-history-page {
+  background: transparent;
+}
+
+body .ptx-history-page .ptx-sb-body {
+  gap: 0;
+  padding: 4px 0 32px;
+}
+
+body .ptx-history-day {
+  padding: 16px 12px 4px;
+}
+
+body .ptx-history-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  border-radius: 8px;
+}
+
+body .ptx-history-row.ptx-history-shows {
+  cursor: pointer;
+}
+
+body .ptx-history-row.ptx-history-shows:hover {
+  background: var(--hover);
+}
+
+body .ptx-history-row:focus-visible {
+  outline: 2px solid var(--accent-soft);
+  outline-offset: -2px;
+}
+
+body .ptx-history-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+body .ptx-history-title {
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+body .ptx-history-head .ptx-sb-thread-time {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+body .ptx-history-files,
+body .ptx-history-state {
+  color: var(--text-3);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+body .ptx-history-foot {
+  display: flex;
+  margin-left: -8px;
+}
+
+body .ptx-sb .ptx-history-restore {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+body .ptx-sb .ptx-history-restore:hover {
+  background: var(--hover);
+  color: var(--text);
 }
 
 body .ptx-threads-head h2 {

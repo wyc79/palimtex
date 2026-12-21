@@ -161,6 +161,51 @@ export function changesToCheck(
 }
 
 /**
+ * The agent's corrections of changes people sent to be checked (KF D116, D118): each correction's
+ * id, and the change of the person's it took the place of.
+ */
+export function correctionsOf(
+  state: Pick<ProjectedState, 'agentRequests' | 'revisions'>,
+): Map<string, Revision> {
+  const corrections = new Map<string, Revision>();
+  for (const request of state.agentRequests.values()) {
+    for (const answer of request.checked ?? []) {
+      const theirs = state.revisions.get(answer.revisionId);
+      if (answer.outcome !== 'corrected' || !theirs) continue;
+      for (const by of answer.correctedBy ?? []) corrections.set(by, theirs);
+    }
+  }
+  return corrections;
+}
+
+/**
+ * The person's own words under each change of the agent's corrections (KF D118), to strike in
+ * amber between the paper's words and the agent's: correction id → op id → what that op's range
+ * would read with the person's change. An op the person's change does not fall inside has none.
+ */
+export function correctedWords(
+  state: Pick<ProjectedState, 'agentRequests' | 'revisions'>,
+): Map<string, Map<string, string>> {
+  const words = new Map<string, Map<string, string>>();
+  for (const [id, theirs] of correctionsOf(state)) {
+    const ops = new Map<string, string>();
+    for (const op of state.revisions.get(id)?.sourceOps ?? []) {
+      const inside = theirs.sourceOps
+        .filter((t) => t.relPath === op.relPath && t.from >= op.from && t.to <= op.to)
+        .sort((a, b) => b.from - a.from);
+      if (inside.length === 0) continue;
+      let text = op.expectedOriginal;
+      for (const t of inside) {
+        text = text.slice(0, t.from - op.from) + t.replacement + text.slice(t.to - op.from);
+      }
+      ops.set(op.opId, text);
+    }
+    if (ops.size > 0) words.set(id, ops);
+  }
+  return words;
+}
+
+/**
  * The changes of a request the agent has not checked yet (KF D116): neither said right nor put
  * its own wording in their place. Not those the person decided meanwhile.
  */

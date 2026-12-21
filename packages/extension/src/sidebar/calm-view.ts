@@ -1,4 +1,4 @@
-import { drawChange } from '@palimtex/webview-doc';
+import { drawChange, drawCorrection } from '@palimtex/webview-doc';
 import { calmNotice, quoteWords } from './calm-list.js';
 import type { SidebarCommentItem, SidebarRevisionItem } from './protocol.js';
 import { fromArrow, messageTitle, nameFor, timeOf } from './thread-view.js';
@@ -387,18 +387,25 @@ export function drawCalmRevision(
   if (rev.status === 'already_applied') {
     line('ptx-sb-notice', `Already in the file: ${rev.appliedReason ?? 'its change is there.'}`);
   }
-  for (const change of rev.changes ?? []) {
+  // The agent's correction is one change: the paper's words, the person's in amber, its own
+  // (KF D118).
+  const yours = corrected ? check.yours : undefined;
+  (rev.changes ?? []).forEach((change, index) => {
     const words = el('div', 'ptx-sb-change');
-    drawChange(words, change.removed, change.inserted, parts.open ? undefined : 240);
+    const theirs = yours?.[index];
+    const most = parts.open ? undefined : 240;
+    if (theirs != null) drawCorrection(words, change.removed, theirs, change.inserted, most);
+    else drawChange(words, change.removed, change.inserted, most);
     card.append(words);
-  }
+  });
   const replaces = decided ? 'Replaced' : 'Replaces';
   for (const file of rev.assetFiles ?? []) {
     line('ptx-sb-file', `${file.kind === 'import_new' ? 'New' : replaces}: ${file.relPath}`);
   }
   if (parts.projectUri) card.append(...drawPictures(rev, parts.projectUri));
   if (corrected) {
-    for (const was of check.was ?? []) {
+    // Where the person's words could not be placed in the agent's, they are said apart.
+    for (const was of yours?.some((words) => words != null) ? [] : (check.was ?? [])) {
       const yours = el('div', 'ptx-sb-change ptx-sb-was');
       const words = document.createElement('del');
       words.textContent = was.inserted || was.removed;

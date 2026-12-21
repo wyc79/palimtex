@@ -23,6 +23,7 @@ import {
   reopenComment,
   replyComment,
   requestAgent,
+  restoreChange,
   takeBackFromAgent,
   resolveComment,
   startRound,
@@ -103,8 +104,18 @@ export interface SidebarHostCallbacks {
   originalViews?: OriginalViews;
 }
 
-/** Where a message came from: the sidebar, or the Review Threads page in the editor area. */
-type Surface = 'sidebar' | 'threads';
+/**
+ * Where a message came from: the sidebar, the Review Threads page in the editor area, or the
+ * History page (the desktop app's History tab, KF D118).
+ */
+type Surface = 'sidebar' | 'threads' | 'history';
+
+/** The pages besides the sidebar: each a panel of its own on the same list. */
+const PAGES = {
+  threads: { viewType: 'palimtex.reviewThreads', title: 'PalimTeX: Review Threads' },
+  history: { viewType: 'palimtex.history', title: 'PalimTeX: History' },
+} as const;
+type Page = keyof typeof PAGES;
 
 const isPdfNoteMessage = (msg: SidebarWebviewToHostMessage): msg is SidebarPdfNoteMessage =>
   'pdfNote' in msg && msg.pdfNote === true;
@@ -129,8 +140,11 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   /** Unsent reply and edit text per project (KF D21), and the project last given to each view. */
   private readonly commentDrafts: CommentDraftStore;
   private readonly draftsRoot = new Map<Surface, string>();
-  /** PalimTeX: Review Threads, every thread of the project shown on one page (request 4). */
-  private threadsPanel: vscode.WebviewPanel | undefined;
+  /**
+   * The pages besides the sidebar: Review Threads, every thread of the project on one page
+   * (request 4), and History, what the paper took and turned down (KF D118).
+   */
+  private readonly pages = new Map<Page, vscode.WebviewPanel>();
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -162,7 +176,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src ${webview.cspSource} data:; img-src ${webview.cspSource} data:;" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="stylesheet" href="${styleUri.toString()}" />
-  <title>${surface === 'threads' ? 'PalimTeX: Review Threads' : 'PalimTeX Review'}</title>
+  <title>${surface === 'sidebar' ? 'PalimTeX Review' : PAGES[surface].title}</title>
 </head>
 <body>
   <div id="app" data-mode="${surface}"></div>
@@ -207,15 +221,28 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
    * PalimTeX: Review Threads: one page in the editor area listing every comment thread of the
    * project in full, with filters, acting through the sidebar's own handlers (request 4).
    */
-  async openThreadsPage(projectRoot: string): Promise<void> {
-    if (this.threadsPanel) {
-      this.threadsPanel.reveal();
+  openThreadsPage(projectRoot: string): Promise<void> {
+    return this.openPage('threads', projectRoot);
+  }
+
+  /**
+   * History (the desktop app's History tab, KF D118): what the paper took and turned down, newest
+   * first, each with Revert or Bring back. Not a command of VS Code's.
+   */
+  openHistoryPage(projectRoot: string): Promise<void> {
+    return this.openPage('history', projectRoot);
+  }
+
+  private async openPage(page: Page, projectRoot: string): Promise<void> {
+    const open = this.pages.get(page);
+    if (open) {
+      open.reveal();
       await this.render(projectRoot);
       return;
     }
     const panel = vscode.window.createWebviewPanel(
-      'palimtex.reviewThreads',
-      'PalimTeX: Review Threads',
+      PAGES[page].viewType,
+      PAGES[page].title,
       vscode.ViewColumn.Active,
       {
         enableScripts: true,
@@ -223,18 +250,16 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
         localResourceRoots: this.resourceRoots(),
       },
     );
-    this.threadsPanel = panel;
-    this.draftsRoot.delete('threads');
+    this.pages.set(page, panel);
+    this.draftsRoot.delete(page);
     const msgDisp = panel.webview.onDidReceiveMessage((msg: SidebarWebviewToHostMessage) =>
-      timeHandler(`review threads ${msg.type}`, () =>
-        this.handleMessage(panel.webview, msg, 'threads'),
-      ),
+      timeHandler(`${page} page ${msg.type}`, () => this.handleMessage(panel.webview, msg, page)),
     );
     panel.onDidDispose(() => {
       msgDisp.dispose();
-      if (this.threadsPanel === panel) this.threadsPanel = undefined;
+      if (this.pages.get(page) === panel) this.pages.delete(page);
     });
-    panel.webview.html = this.buildHtml(panel.webview, 'threads');
+    panel.webview.html = this.buildHtml(panel.webview, page);
     await this.render(projectRoot);
   }
 
@@ -344,7 +369,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private async renderNow(projectRoot?: string, update?: ProjectUpdate): Promise<void> {
-    if (!this.view && !this.threadsPanel) return;
+    if (!this.view && this.pages.size === 0) return;
     const root = projectRoot ?? this.callbacks.resolveProjectRoot();
     if (!root) return;
     const pdfNotes = this.callbacks.readPdfNotes?.();
@@ -361,10 +386,12 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           ...(fromUpdate ? { state: fromUpdate.state } : {}),
           readText,
           // Only the Review Threads page orders files as their document reads them.
-          readingOrder: Boolean(this.threadsPanel),
+          readingOrder: this.pages.has('threads'),
           // Only a list grouped by the paper's sections needs them.
           sections: this.listsSections,
           me: this.callbacks.resolveAuthor().name,
+          // Only the History page lists what was decided, and where it is now.
+          history: this.pages.has('history'),
         }),
       ),
     );
@@ -380,7 +407,8 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     // The sidebar and the Review Threads page show the same project's list.
     const shownIn: Array<[Surface, vscode.Webview | undefined]> = [
       ['sidebar', this.view?.webview],
-      ['threads', this.threadsPanel?.webview],
+      ['threads', this.pages.get('threads')?.webview],
+      ['history', this.pages.get('history')?.webview],
     ];
     for (const [surface, webview] of shownIn) {
       if (!webview) continue;
@@ -458,7 +486,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
     }
     // The page acts on the project it lists (the sidebar's); the sidebar on the one in front.
     const root =
-      surface === 'threads'
+      surface !== 'sidebar'
         ? (this.shownRoot ?? this.callbacks.resolveProjectRoot())
         : this.callbacks.resolveProjectRoot();
     if (!root) {
@@ -486,7 +514,7 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
           if (msg.type === 'sidebar.ready' && surface === 'sidebar') {
             this.listsSections = msg.sections === true;
           }
-          if (surface === 'threads') {
+          if (surface !== 'sidebar') {
             await this.render(root);
             break;
           }
@@ -720,6 +748,12 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
         case 'history.search':
           this.currentSearchQuery = msg.query;
           await this.render(root);
+          break;
+        case 'history.restore':
+          // A change of the person's own, or their request to the agent (KF D118).
+          restoreChange(root, actor, msg.revisionId);
+          this.done(webview, requestId);
+          await this.callbacks.onStateMutated(root);
           break;
         case 'agent.openSend': {
           await this.render(root);

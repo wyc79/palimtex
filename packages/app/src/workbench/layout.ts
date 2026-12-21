@@ -40,6 +40,8 @@ export class Layout {
   /** Quick input, notifications and menus, above the webviews. */
   readonly overlay: HTMLDivElement;
   private readonly state: LayoutState;
+  /** The right panel's narrowest: its tabs all in sight (KF D118). */
+  private auxbarMin = MIN.auxbar;
   private readonly listeners = new Set<() => void>();
   private readonly visibilityListeners = new Set<(part: PartName, visible: boolean) => void>();
 
@@ -127,6 +129,14 @@ export class Layout {
     for (const listener of this.listeners) listener();
   }
 
+  /** The right panel is never narrower than this, nor than `MIN.auxbar` (its tabs, KF D118). */
+  setAuxbarMin(width: number): void {
+    const min = Math.max(MIN.auxbar, Math.ceil(width));
+    if (min === this.auxbarMin) return;
+    this.auxbarMin = min;
+    this.apply();
+  }
+
   private apply(): void {
     const { visible } = this.state;
     this.root.classList.toggle('hide-sidebar', !visible.sidebar);
@@ -165,7 +175,11 @@ export class Layout {
           );
         } else {
           const max = total.width - initial.sidebar - MIN.editor;
-          this.state.auxbarWidth = clamp(initial.auxbar - (event.clientX - start), MIN.auxbar, max);
+          this.state.auxbarWidth = clamp(
+            initial.auxbar - (event.clientX - start),
+            this.auxbarMin,
+            max,
+          );
         }
         this.apply();
       };
@@ -191,7 +205,11 @@ export class Layout {
 
   private widths(): Record<PartName, number> {
     // Before the page is laid out its width is 0: the widths as they were kept.
-    return fittedWidths(this.root.getBoundingClientRect().width || Infinity, this.state);
+    return fittedWidths(
+      this.root.getBoundingClientRect().width || Infinity,
+      this.state,
+      this.auxbarMin,
+    );
   }
 }
 
@@ -201,15 +219,20 @@ function clamp(value: number, min: number, max: number): number {
 
 /**
  * The sides' widths in a window this wide (a hidden one has none): where there is no room for
- * the widths kept, the right panel gives way to the middle, then the left side.
+ * the widths kept, the right panel gives way to the middle, then the left side; the right panel
+ * not below `auxbarMin`, what its tabs need (KF D118).
  */
-export function fittedWidths(total: number, state: LayoutState): Record<PartName, number> {
+export function fittedWidths(
+  total: number,
+  state: LayoutState,
+  auxbarMin = MIN.auxbar,
+): Record<PartName, number> {
   const { visible } = state;
   const sidebar = visible.sidebar ? state.sidebarWidth : 0;
   const auxbar = visible.auxbar ? state.auxbarWidth : 0;
   const fit = (width: number, other: number, min: number) =>
     width === 0 ? 0 : Math.max(min, Math.min(width, total - MIN.editor - other));
-  const fittedAuxbar = fit(auxbar, sidebar, MIN.auxbar);
+  const fittedAuxbar = fit(auxbar, sidebar, auxbarMin);
   return { sidebar: fit(sidebar, fittedAuxbar, MIN.sidebar), auxbar: fittedAuxbar };
 }
 

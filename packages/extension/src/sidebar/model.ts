@@ -17,7 +17,9 @@ import {
   anchorSpan,
   buildCommentThreads,
   buildTexGraph,
+  canRestoreSimply,
   changesToCheck,
+  correctedWords,
   checkUnsavedBuffers,
   describeAnchorLocation,
   documentContents,
@@ -34,6 +36,7 @@ import {
   offsetToLineCol,
   projectState,
   readEvents,
+  restoreOf,
   revisionChanges,
   suggestedTodoTypeOf,
   todoTypeLabel,
@@ -53,6 +56,7 @@ import {
   selectCommentsForPdf,
   unsentAgentItems,
   verifyProject,
+  whereChangeIs,
 } from '@palimtex/core';
 import { type RevisionCardModel, buildRevisionCards } from '@palimtex/webview-doc';
 import type {
@@ -60,6 +64,7 @@ import type {
   SidebarCheck,
   SidebarCommentItem,
   SidebarCommentSurface,
+  SidebarHistoryItem,
   SidebarPdfNotes,
   SidebarRevisionItem,
   SidebarSection,
@@ -535,10 +540,49 @@ function toPdfNotes(pdfNotes: { fileName: string; comments: readonly Comment[] }
  * Where each change of the person's own stands with its check, and the agent's corrections of
  * them, with what the person had written (KF D116). Only the person's own sends count.
  */
+/**
+ * What the paper took and turned down, newest first (the History page, KF D118): each change with
+ * who suggested and decided it, where it is now, whether bringing it back is as simple as typing
+ * it, and how far that has got once asked for.
+ */
+export function historyOf(projectRoot: string, state: ProjectedState): SidebarHistoryItem[] {
+  const items: SidebarHistoryItem[] = [];
+  for (const rev of state.revisions.values()) {
+    const outcome =
+      rev.status === 'rejected'
+        ? 'rejected'
+        : rev.status === 'accepted' || rev.status === 'closed_as_applied'
+          ? 'accepted'
+          : undefined;
+    if (!outcome || !rev.decision) continue;
+    const batch = state.batches.get(rev.batchId);
+    const restored = restoreOf(state, rev.revisionId);
+    const place = whereChangeIs(projectRoot, rev);
+    items.push({
+      revisionId: rev.revisionId,
+      outcome,
+      at: rev.decision.at,
+      suggestedBy: {
+        name: batch?.provenance.author ?? '',
+        agent: batch?.origin.startsWith('agent_') ?? false,
+      },
+      decidedBy: { name: rev.decision.actor.name, agent: rev.decision.actor.kind === 'agent' },
+      changes: revisionChanges(rev),
+      files: rev.assetOps.map((asset) => asset.targetRelPath),
+      ...(place ? { place } : {}),
+      ...(rev.restores ? { restores: { kind: rev.restores.kind } } : {}),
+      simple: !restored && canRestoreSimply(projectRoot, rev),
+      ...(restored ? { restored: { kind: restored.kind, state: restored.state } } : {}),
+    });
+  }
+  return items.sort((a, b) => b.at.localeCompare(a.at));
+}
+
 function checksOf(state: ProjectedState, me: string | undefined): Map<string, SidebarCheck> {
   const checks = new Map<string, SidebarCheck>();
   if (!me) return checks;
   for (const id of changesToCheck(state, me)) checks.set(id, { state: 'toSend' });
+  const words = correctedWords(state);
   for (const request of state.agentRequests.values()) {
     if (request.requestedBy.name !== me) continue;
     for (const id of request.checks ?? []) {
@@ -554,7 +598,14 @@ function checksOf(state: ProjectedState, me: string | undefined): Map<string, Si
       }
       const was = state.revisions.get(id);
       for (const by of answer.correctedBy ?? []) {
-        checks.set(by, { state: 'corrected', ...note, was: was ? revisionChanges(was) : [] });
+        const under = words.get(by);
+        const yours = state.revisions.get(by)?.sourceOps.map((op) => under?.get(op.opId) ?? null);
+        checks.set(by, {
+          state: 'corrected',
+          ...note,
+          was: was ? revisionChanges(was) : [],
+          ...(under && yours ? { yours } : {}),
+        });
       }
     }
   }
@@ -577,6 +628,8 @@ export function buildSidebarSnapshot(
     sections?: boolean;
     /** The name of whoever is looking. */
     me?: string;
+    /** What the paper took and turned down (the History page, KF D118): reads the files. */
+    history?: boolean;
   } = {},
 ): SidebarSnapshot {
   let events: PalimtexEvent[] = [];
@@ -775,5 +828,6 @@ export function buildSidebarSnapshot(
       return comment ? placement.documentsOf(comment) : [];
     }),
     changeSummaries: sidebarChangeSummaries(state.agentRequests.values()),
+    ...(opts.history ? { history: historyOf(projectRoot, state) } : {}),
   };
 }

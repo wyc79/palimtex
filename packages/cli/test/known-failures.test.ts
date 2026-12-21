@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   type Anchor,
   acceptAndSettle,
+  acceptRevisions,
   amendPendingRevision,
   anchorPdfSelectionToSource,
   captureSourceSnapshot,
@@ -5236,5 +5237,74 @@ describe('KF-D116 "when a person send this to agent, that means they need the ag
       'NOT_SENT_FOR_CHECK',
     );
     expect(data(cli(dir, 'requests', 'done', requestId))).not.toHaveProperty('unchecked');
+  });
+});
+
+describe('KF-D118 "a history tab that can bring back changes … if it’s a simple revert, it’s a simple revert" (CLI)', () => {
+  const person = { kind: 'human' as const, name: 'author' };
+  const helper = { kind: 'agent' as const, name: 'helper' };
+  const FINDINGS = 'src/sections/findings.tex';
+  function accepted(dir: string, find: string, replacement: string) {
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf(find);
+    const id = proposeRevisions(dir, helper, {
+      revisions: [
+        {
+          explanation: 'Wording',
+          sourceOps: [makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace')],
+        },
+      ],
+    }).revisions[0]!.revisionId;
+    acceptRevisions(dir, person, [id]);
+    return id;
+  }
+
+  it('v8: a revert with its words in place is the person’s change, and the agent checking it is told what it reverts', () => {
+    const dir = project({ init: true });
+    const id = accepted(dir, 'slowest station', 'slowest step');
+    const restored = data<{ kind: string; revision: { revisionId: string; restores: unknown } }>(
+      cli(dir, 'revisions', 'restore', id, '--author', 'author', '--actor-kind', 'human'),
+    );
+    expect(restored.kind).toBe('revert');
+    expect(restored.revision.restores).toEqual({ revisionId: id, kind: 'revert' });
+    const revert = restored.revision.revisionId;
+    const { requestId } = requestAgent(dir, person, { items: [], checks: [revert] });
+    expect(data(cli(dir, 'requests', 'show', requestId))).toMatchObject({
+      changesToCheck: [
+        {
+          id: revert,
+          removed: 'step',
+          inserted: 'station',
+          restores: {
+            kind: 'revert',
+            change: id,
+            was: [{ file: FINDINGS, removed: 'slowest station', inserted: 'slowest step' }],
+          },
+        },
+      ],
+    });
+  });
+
+  it('v9: one whose words changed since is the person’s request, and the agent is told which change to revert', () => {
+    const dir = project({ init: true });
+    const id = accepted(dir, 'slowest station', 'slowest step');
+    accepted(dir, 'slowest step', 'slowest stage');
+    const restored = data<{ kind: string; comment: { commentId: string } }>(
+      cli(dir, 'revisions', 'restore', id, '--author', 'author', '--actor-kind', 'human'),
+    );
+    const { commentId } = restored.comment;
+    const { requestId } = requestAgent(dir, person, { items: [{ commentId }] });
+    expect(data(cli(dir, 'requests', 'show', requestId))).toMatchObject({
+      comments: [
+        {
+          id: commentId,
+          restores: { kind: 'revert', change: id, was: [{ removed: 'slowest station' }] },
+        },
+      ],
+    });
+    expect(
+      cli(dir, 'revisions', 'restore', id, '--author', 'author', '--actor-kind', 'human').json.error
+        ?.code,
+    ).toBe('ALREADY_RESTORING');
   });
 });

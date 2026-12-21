@@ -2233,6 +2233,72 @@
       );
 
       scenario(
+        'KF-D118 v19: the agent’s correction is one change: the paper’s words struck, the person’s struck in amber, then the agent’s',
+        async () => {
+          await withChanges([], {
+            pendingBatches: [
+              {
+                ...agents,
+                batchId: 'BATCH-003',
+                revisions: [
+                  typed(
+                    'REV-008',
+                    {
+                      state: 'corrected',
+                      note: 'The paper says pre-orchestrated elsewhere.',
+                      was: [
+                        { relPath: FINDINGS, removed: 'hand-written', inserted: 'pre-written' },
+                      ],
+                      yours: ['the pre-written plan'],
+                    },
+                    {
+                      batchId: 'BATCH-003',
+                      changes: [
+                        {
+                          relPath: FINDINGS,
+                          removed: 'the hand-written plan',
+                          inserted: 'the pre-orchestrated plan',
+                        },
+                      ],
+                    },
+                  ),
+                ],
+              },
+            ],
+            sections: [{ ids: ['C004', 'REV-008'] }],
+          });
+          const card = revisionCard('REV-008');
+          const words = card.querySelector('.ptx-sb-change');
+          const pieces = [...words.children].map((piece) =>
+            [piece.tagName.toLowerCase(), piece.className, piece.textContent].join(':'),
+          );
+          check(
+            pieces.join(' | ') ===
+              'span::the | del::hand-written | del:ptx-was:pre-written | ins::pre-orchestrated | span::plan',
+            pieces.join(' | '),
+          );
+          check(!card.querySelector('.ptx-sb-was'), 'the person’s words said apart too');
+          const colour = (selector) => getComputedStyle(words.querySelector(selector)).color;
+          check(
+            colour('del.ptx-was') !== colour('del:not(.ptx-was)') &&
+              colour('del.ptx-was') !== colour('ins'),
+            `${colour('del.ptx-was')} / ${colour('del:not(.ptx-was)')} / ${colour('ins')}`,
+          );
+          check(
+            words.querySelector('del.ptx-was').title === 'Your words, which the agent replaced',
+            words.querySelector('del.ptx-was').title,
+          );
+          check(
+            card.innerText.includes(
+              'Corrected by the agent: The paper says pre-orchestrated elsewhere.',
+            ),
+            card.innerText,
+          );
+          await snapshot();
+        },
+      );
+
+      scenario(
         'KF-D116 v22: Send to Agent lists the person’s changes to be checked, ticked, and sends those left ticked',
         async () => {
           await withChanges([

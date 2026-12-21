@@ -59,6 +59,8 @@ export interface Comment {
    * they answered.
    */
   follows?: { commentIds: string[]; revisionIds: string[] };
+  /** The change it asks the agent to revert, or the rejected suggestion to bring back (KF D118). */
+  restores?: Restores;
   conflictsWithCommentIds: string[];
   externalPdfProvenance?: ExternalPdfAnnotationProvenance;
   createdAt: string;
@@ -159,6 +161,17 @@ export interface Revision {
   conflictReason?: string;
   /** Why the revision is `already_applied` (e.g. the passage it inserts is already there). */
   appliedReason?: string;
+  /** The accepted change it reverts, or the rejected suggestion it brings back (KF D118). */
+  restores?: Restores;
+}
+
+/**
+ * What a change or a request puts back (KF D118, the History tab): an accepted change's old words
+ * (`revert`), or a suggestion that was rejected (`bring_back`).
+ */
+export interface Restores {
+  revisionId: string;
+  kind: 'revert' | 'bring_back';
 }
 
 export type BatchOrigin =

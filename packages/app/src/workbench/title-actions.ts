@@ -11,6 +11,8 @@ import { whenHolds } from '../shared/when.js';
 export const SEND_COMMAND = 'palimtex.sendToAgent';
 export const SETTINGS_COMMAND = 'palimtex.openSettings';
 export const THREADS_COMMAND = 'palimtex.openReviewThreads';
+/** History's page (KF D118): registered by the extension, in no VS Code menu. */
+export const HISTORY_COMMAND = 'palimtex.openHistory';
 
 /** The Review view's title actions the app shows elsewhere. */
 export const SHOWN_ELSEWHERE: ReadonlySet<string> = new Set([

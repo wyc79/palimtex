@@ -65,6 +65,8 @@ export {
   isHighlightComment,
   isProposedRevision,
   isSettledRevision,
+  restoreOf,
+  type RestoreStatus,
 } from './revisions/status.js';
 export {
   type DecisionAction,

@@ -4,8 +4,11 @@
  */
 import type {
   AgentRequestRecord,
+  Comment,
   CommentAnnotationKind,
   CommentStatus,
+  Restores,
+  Revision,
   RevisionStatus,
 } from './types.js';
 
@@ -102,4 +105,62 @@ export function isActionableComment(c: {
   status: string;
 }): boolean {
   return !isHighlightComment(c) && !isClosedComment(c) && c.status !== 'deleted';
+}
+
+/** How far bringing back a change from History has got (KF D118). */
+export interface RestoreStatus {
+  kind: Restores['kind'];
+  /**
+   * `waiting`: a change that puts it back waits to be accepted; `asked`: the person's request is
+   * with the agent, or next to send; `done`: put back.
+   */
+  state: 'waiting' | 'asked' | 'done';
+  /** The change that puts it back. */
+  revisionId?: string;
+  /** The person's request to the agent. */
+  commentId?: string;
+}
+
+const PUT_IN: ReadonlySet<RevisionStatus> = new Set(['accepted', 'closed_as_applied']);
+const RANK: Record<RestoreStatus['state'], number> = { asked: 1, waiting: 2, done: 3 };
+
+/**
+ * Where the change `revisionId` is being reverted or brought back, if anywhere: by a change that
+ * puts it back (its own, or the agent's answer to the person's request), or by the request alone.
+ * One turned down or taken away does not count, so it can be asked for again.
+ */
+export function restoreOf(
+  state: {
+    revisions: ReadonlyMap<string, Revision>;
+    comments: ReadonlyMap<string, Comment>;
+  },
+  revisionId: string,
+): RestoreStatus | undefined {
+  let found: RestoreStatus | undefined;
+  const take = (next: RestoreStatus) => {
+    if (!found || RANK[next.state] > RANK[found.state]) found = next;
+  };
+  const byChange = (kind: Restores['kind'], rev: Revision | undefined, commentId?: string) => {
+    if (!rev) return false;
+    const at = commentId ? { commentId } : {};
+    if (PUT_IN.has(rev.status)) take({ kind, state: 'done', revisionId: rev.revisionId, ...at });
+    else if (ACTIVE_REVISION_STATUSES.has(rev.status)) {
+      take({ kind, state: 'waiting', revisionId: rev.revisionId, ...at });
+    } else return false;
+    return true;
+  };
+  for (const rev of state.revisions.values()) {
+    if (rev.restores?.revisionId === revisionId) byChange(rev.restores.kind, rev);
+  }
+  for (const comment of state.comments.values()) {
+    if (comment.restores?.revisionId !== revisionId) continue;
+    const { kind } = comment.restores;
+    const answered = comment.linkedRevisionIds.map((id) =>
+      byChange(kind, state.revisions.get(id), comment.commentId),
+    );
+    if (!answered.some(Boolean) && isActionableComment(comment)) {
+      take({ kind, state: 'asked', commentId: comment.commentId });
+    }
+  }
+  return found;
 }

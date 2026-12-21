@@ -40,7 +40,7 @@ import {
 } from '../src/workbench/agent-chat.js';
 import { fittedWidths, startState } from '../src/workbench/layout.js';
 import { SIDE_TABS, titleButtonClick, titleButtonPressed } from '../src/workbench/side-panel.js';
-import { threadsPlace } from '../src/workbench/threads-view.js';
+import { HISTORY_TAB, THREADS_TAB, pagePlace } from '../src/workbench/page-tab.js';
 import {
   headerCommands,
   reviewTitleCommands,
@@ -235,11 +235,13 @@ describe('KF-D55 "Only keep one Send to Agent… the terminal fractures the spac
     }
   });
 
-  it('v2: the right panel is in tabs: Review, Agent (D60), Threads, Terminal, Output; nothing opens below the document', () => {
+  it('v2: the right panel is in tabs: Review, Agent (D60), Threads, History (D118), Terminal, Output; nothing opens below the document', () => {
+    // History joined with KF D118.
     expect(SIDE_TABS.map((tab) => tab.id)).toEqual([
       'review',
       'agent',
       'threads',
+      'history',
       'terminal',
       'output',
     ]);
@@ -275,11 +277,11 @@ describe('KF-D55 "Only keep one Send to Agent… the terminal fractures the spac
   });
 
   it('v5: Review Threads opens in the right panel unless the person last moved it to the center', () => {
-    expect(threadsPlace(null)).toBe('side');
-    expect(threadsPlace(undefined)).toBe('side');
-    expect(threadsPlace('side')).toBe('side');
-    expect(threadsPlace('editor')).toBe('editor');
-    expect(threadsPlace('something else')).toBe('side');
+    expect(pagePlace(null)).toBe('side');
+    expect(pagePlace(undefined)).toBe('side');
+    expect(pagePlace('side')).toBe('side');
+    expect(pagePlace('editor')).toBe('editor');
+    expect(pagePlace('something else')).toBe('side');
   });
 
   it("v6: the right panel keeps the extension's other title actions", () => {
@@ -701,6 +703,44 @@ describe('KF-D116 the person’s own changes go with Send to Agent to be checked
     expect(sendTitle('Send to Agent', 3, 1)).toBe(
       'Send to Agent: 3 comments and 1 change of yours wait to be sent',
     );
+  });
+});
+
+describe('KF-D118 "a history tab … put the tab on the right panel, I think, next to agents and threads"', () => {
+  it('v26: History sits after Threads and opens the extension’s History page there', () => {
+    const ids = SIDE_TABS.map((tab) => tab.id);
+    expect(ids.indexOf('history')).toBe(ids.indexOf('threads') + 1);
+    const tab = SIDE_TABS.find((t) => t.id === 'history')!;
+    expect([tab.label, tab.title]).toEqual([
+      'History',
+      'History: changes accepted or rejected, to revert or bring back',
+    ]);
+    // Nothing under two names: the Review tab is no longer "Review & History".
+    expect(SIDE_TABS.filter((t) => /history/i.test(t.title)).map((t) => t.id)).toEqual(['history']);
+    const extension = fs.readFileSync(
+      fileURLToPath(new URL('../../extension/src/extension.ts', import.meta.url)),
+      'utf8',
+    );
+    const provider = fs.readFileSync(
+      fileURLToPath(new URL('../../extension/src/sidebar-provider.ts', import.meta.url)),
+      'utf8',
+    );
+    expect(extension).toContain(`'${HISTORY_TAB.command}'`);
+    expect(provider).toContain(`viewType: '${HISTORY_TAB.viewType}'`);
+  });
+
+  it('v27: where History was last put is kept apart from where Threads was', () => {
+    expect(HISTORY_TAB.whereKey).not.toBe(THREADS_TAB.whereKey);
+    expect(THREADS_TAB.whereKey).toBe('palimtex.threadsWhere');
+  });
+
+  it('v28: the right panel is never so narrow that a tab is out of sight', () => {
+    const kept = startState({ auxbarWidth: 320 });
+    expect(fittedWidths(1249, kept).auxbar).toBe(320);
+    // Five tabs that need 381 pixels, with the header around them.
+    expect(fittedWidths(1249, kept, 381).auxbar).toBe(381);
+    // In a window too narrow for all, the left side gives way first, and the tabs stay in sight.
+    expect(fittedWidths(900, kept, 381)).toEqual({ sidebar: 200, auxbar: 381 });
   });
 });
 

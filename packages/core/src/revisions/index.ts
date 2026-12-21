@@ -61,6 +61,7 @@ import type {
   CommentReply,
   CommentStatus,
   ExternalPdfAnnotationProvenance,
+  Restores,
   Revision,
   RevisionBatch,
 } from './types.js';
@@ -84,6 +85,8 @@ export {
   isHighlightComment,
   isProposedRevision,
   isSettledRevision,
+  restoreOf,
+  type RestoreStatus,
 } from './status.js';
 export {
   type DecisionAction,
@@ -127,6 +130,7 @@ export type {
   CommentStatus,
   ExternalPdfAnnotationProvenance,
   ExternalPdfAnnotationSubtype,
+  Restores,
   Revision,
   RevisionBatch,
   RevisionDecision,
@@ -303,6 +307,8 @@ export interface CreateCommentInput {
   supersedesCommentIds?: string[];
   /** The accepted suggestions, and the comments they answered, that it takes further (KF D86). */
   follows?: Comment['follows'];
+  /** The change it asks the agent to revert, or the suggestion to bring back (KF D118). */
+  restores?: Restores;
   conflictsWithCommentIds?: string[];
   externalPdfProvenance?: ExternalPdfAnnotationProvenance;
   historyMode?: 'single' | 'per-user';
@@ -434,6 +440,7 @@ export function createComment(root: string, actor: EventActor, input: CreateComm
         replies: [],
         linkedRevisionIds: [],
         ...(input.follows ? { follows: input.follows } : {}),
+        ...(input.restores ? { restores: { ...input.restores } } : {}),
         conflictsWithCommentIds: [...conflictsWith],
         ...(input.externalPdfProvenance
           ? { externalPdfProvenance: input.externalPdfProvenance }
@@ -823,6 +830,8 @@ export interface ProposeRevisionItemInput {
   citedHistoryIds?: string[];
   verificationFindings?: string[];
   retainedBuildIds?: string[];
+  /** The change it reverts, or the rejected suggestion it brings back (KF D118). */
+  restores?: Restores;
 }
 
 export interface ProposeRevisionsInput {
@@ -1314,6 +1323,7 @@ function buildProposedDrafts(
       citedHistoryIds: [...(item.citedHistoryIds ?? [])],
       verificationFindings: [...(item.verificationFindings ?? [])],
       retainedBuildIds,
+      ...(item.restores ? { restores: { ...item.restores } } : {}),
       createdAt: at,
       updatedAt: at,
     });
@@ -1569,7 +1579,15 @@ export function supersedeRevisions(
   transact(root, actor, (state) => {
     assertMayReplace(state, actor, uniqueOldIds);
     const at = new Date().toISOString();
-    const built = buildProposedDrafts(root, actor, state, replacementInput, at);
+    // A revert or a suggestion brought back, worded anew, is still that (KF D118).
+    const restores = uniqueOldIds.map((id) => state.revisions.get(id)?.restores).find(Boolean);
+    const input: ProposeRevisionsInput = restores
+      ? {
+          ...replacementInput,
+          revisions: replacementInput.revisions.map((item) => ({ restores, ...item })),
+        }
+      : replacementInput;
+    const built = buildProposedDrafts(root, actor, state, input, at);
     out = {
       supersededRevisionIds: uniqueOldIds,
       batch: built.batch,

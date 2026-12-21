@@ -14,6 +14,7 @@ import {
   buildCommentThreads,
   changesToCheck,
   commentThread,
+  correctedWords,
   createComment,
   editComment,
   initProject,
@@ -28,6 +29,9 @@ import {
   replyComment,
   requestAgent,
   resolveComment,
+  restoreChange,
+  restoreOf,
+  stageAsset,
   supersedeRevisions,
   takeBackFromAgent,
   uncheckedChanges,
@@ -617,6 +621,230 @@ describe('KF-D116 a person’s own changes sent to the agent to be checked', () 
     typed(dir, 'memory overhead', 'memory use', { kind: 'human', name: 'bob' });
     propose(dir, c, 'round-trip fidelity', 'fidelity');
     expect(toCheck(dir)).toEqual([]);
+  });
+});
+
+describe('KF-D118 a change brought back from History: reverted, or a rejected one suggested again', () => {
+  /** A suggestion of the agent's on the introduction's words. */
+  function suggest(dir: string, find: string, replacement: string, actor = agent) {
+    const text = read(dir, INTRO);
+    const at = text.indexOf(find);
+    expect(at).toBeGreaterThanOrEqual(0);
+    return proposeRevisions(dir, actor, {
+      revisions: [
+        {
+          explanation: 'Wording',
+          sourceOps: [makeOp(text, INTRO, at, at + find.length, replacement, 'replace')],
+        },
+      ],
+    }).revisions[0]!.revisionId;
+  }
+  const accept = (dir: string, id: string) => acceptRevisions(dir, person, [id]);
+  const code = (run: () => unknown) => {
+    try {
+      run();
+    } catch (error) {
+      return (error as ReviewError).code;
+    }
+    return 'none';
+  };
+
+  it('original: an accepted change whose words are still there is reverted as a change of the person’s own', () => {
+    const dir = project();
+    const id = suggest(dir, 'requires reconciling', 'demands reconciling');
+    accept(dir, id);
+    const done = restoreChange(dir, person, id);
+    expect(done.kind).toBe('revert');
+    expect(done.comment).toBeUndefined();
+    const revert = done.revision!;
+    expect(revert.restores).toEqual({ revisionId: id, kind: 'revert' });
+    expect(revert.sourceOps.map((op) => [op.expectedOriginal, op.replacement])).toEqual([
+      ['demands', 'requires'],
+    ]);
+    // Like anything the person types: theirs, to accept, and to send to be checked.
+    const state = readCurrentState(dir);
+    expect(state.batches.get(revert.batchId)?.provenance.author).toBe('alice');
+    expect(changesToCheck(state, 'alice')).toEqual([revert.revisionId]);
+    expect(restoreOf(state, id)).toMatchObject({ state: 'waiting', revisionId: revert.revisionId });
+    accept(dir, revert.revisionId);
+    expect(read(dir, INTRO)).toContain('requires reconciling');
+    expect(restoreOf(readCurrentState(dir), id)).toMatchObject({ state: 'done' });
+  });
+
+  it('v1: words changed again since go to the agent, as the person’s request on where they are', () => {
+    const dir = project();
+    const id = suggest(dir, 'requires reconciling', 'demands reconciling');
+    accept(dir, id);
+    accept(dir, suggest(dir, 'demands reconciling', 'calls for reconciling'));
+    const done = restoreChange(dir, person, id);
+    expect(done.revision).toBeUndefined();
+    const asked = done.comment!;
+    expect(asked.restores).toEqual({ revisionId: id, kind: 'revert' });
+    expect(asked.author).toEqual(person);
+    expect(asked.body).toBe(
+      'Revert this change: “demands” back to “requires”. Its words have changed since, so it cannot simply be undone.',
+    );
+    expect(read(dir, INTRO).slice(asked.anchor.current.from, asked.anchor.current.to)).toContain(
+      'calls for reconciling',
+    );
+    // In Next to send, like any comment not sent yet.
+    expect(readUnsentAgentItems(dir).map((item) => item.commentId)).toEqual([asked.commentId]);
+    expect(restoreOf(readCurrentState(dir), id)).toMatchObject({
+      state: 'asked',
+      commentId: asked.commentId,
+    });
+  });
+
+  it('v2: a rejected suggestion is brought back as the person’s own change, while its words are there', () => {
+    const dir = project();
+    const id = suggest(dir, 'requires reconciling', 'demands reconciling');
+    rejectRevision(dir, person, id);
+    const done = restoreChange(dir, person, id);
+    expect(done.kind).toBe('bring_back');
+    expect(done.revision!.restores).toEqual({ revisionId: id, kind: 'bring_back' });
+    expect(done.revision!.sourceOps.map((op) => [op.expectedOriginal, op.replacement])).toEqual([
+      ['requires', 'demands'],
+    ]);
+  });
+
+  it('v3: a rejected suggestion whose words have changed since goes to the agent', () => {
+    const dir = project();
+    const id = suggest(dir, 'requires reconciling', 'demands reconciling');
+    rejectRevision(dir, person, id);
+    accept(dir, suggest(dir, 'requires reconciling', 'calls for reconciling'));
+    const asked = restoreChange(dir, person, id).comment!;
+    expect(asked.restores).toEqual({ revisionId: id, kind: 'bring_back' });
+    expect(asked.body).toBe(
+      'Bring back this suggestion: “requires” to “demands”. Its words have changed since, so it cannot simply be put in.',
+    );
+  });
+
+  it('v4: a picture exchanged goes to the agent, on where the paper shows it', () => {
+    const dir = project();
+    const png = path.join(dir, '..', `redrawn-${Date.now()}.png`);
+    fs.writeFileSync(png, fs.readFileSync(path.join(dir, 'figures/results.png')));
+    tempDirs.push(png);
+    const id = proposeRevisions(dir, agent, {
+      revisions: [
+        {
+          explanation: 'Thicker lines',
+          sourceOps: [],
+          assetOps: [stageAsset(dir, png, 'figures/architecture.png', 'replace_asset')],
+        },
+      ],
+    }).revisions[0]!.revisionId;
+    accept(dir, id);
+    const asked = restoreChange(dir, person, id).comment!;
+    expect(asked.body).toBe(
+      'Revert this change to figures/architecture.png. It changed a file other than text, so the agent puts it back.',
+    );
+    expect(read(dir, INTRO).slice(asked.anchor.current.from, asked.anchor.current.to)).toBe(
+      '\\includegraphics[width=\\linewidth]{architecture}',
+    );
+  });
+
+  it('v5: refused: what is still waiting, what is already being brought back, and what was', () => {
+    const dir = project();
+    const waiting = suggest(dir, 'requires reconciling', 'demands reconciling');
+    expect(code(() => restoreChange(dir, person, waiting))).toBe('NOT_RESTORABLE');
+    expect(code(() => restoreChange(dir, person, 'REV-999'))).toBe('REVISION_NOT_FOUND');
+    accept(dir, waiting);
+    const revert = restoreChange(dir, person, waiting).revision!;
+    expect(code(() => restoreChange(dir, person, waiting))).toBe('ALREADY_RESTORING');
+    // Turned down, it can be asked for again; accepted, it is done.
+    rejectRevision(dir, person, revert.revisionId);
+    expect(restoreOf(readCurrentState(dir), waiting)).toBeUndefined();
+    accept(dir, restoreChange(dir, person, waiting).revision!.revisionId);
+    expect(code(() => restoreChange(dir, person, waiting))).toBe('ALREADY_RESTORED');
+  });
+
+  it('v6: a revert the agent corrects after a check is still the revert', () => {
+    const dir = project();
+    const id = suggest(dir, 'requires reconciling', 'demands reconciling');
+    accept(dir, id);
+    const revert = restoreChange(dir, person, id).revision!.revisionId;
+    requestAgent(dir, person, { items: [], checks: [revert] });
+    const text = read(dir, INTRO);
+    const at = text.indexOf('demands');
+    const [corrected] = supersedeRevisions(
+      dir,
+      agent,
+      [revert],
+      {
+        revisions: [
+          {
+            explanation: 'Keeps the verb the paper uses elsewhere',
+            sourceOps: [makeOp(text, INTRO, at, at + 7, 'needs', 'replace')],
+          },
+        ],
+      },
+      'Consistency',
+    ).revisions;
+    expect(corrected!.restores).toEqual({ revisionId: id, kind: 'revert' });
+    expect(restoreOf(readCurrentState(dir), id)).toMatchObject({
+      state: 'waiting',
+      revisionId: corrected!.revisionId,
+    });
+  });
+
+  it('v7: words put in are taken out again, and words taken out put back', () => {
+    const dir = project();
+    const added = suggest(dir, 'In this paper', 'In this short paper');
+    accept(dir, added);
+    const text = read(dir, INTRO);
+    const at = text.indexOf('all evaluated manuscripts');
+    const removed = proposeRevisions(dir, agent, {
+      revisions: [
+        {
+          explanation: 'Shorter',
+          sourceOps: [
+            makeOp(
+              text,
+              INTRO,
+              at,
+              at + 'all evaluated manuscripts'.length,
+              'manuscripts',
+              'replace',
+            ),
+          ],
+        },
+      ],
+    }).revisions[0]!.revisionId;
+    accept(dir, removed);
+    accept(dir, restoreChange(dir, person, added).revision!.revisionId);
+    accept(dir, restoreChange(dir, person, removed).revision!.revisionId);
+    expect(read(dir, INTRO)).toBe(fs.readFileSync(path.join(BASIC_PAPER, INTRO), 'utf8'));
+  });
+
+  it('v14: the person’s own words under the agent’s correction, to strike beside its wording', () => {
+    const dir = project();
+    const text = read(dir, INTRO);
+    const at = text.indexOf('requires reconciling');
+    const mine = suggest(dir, 'requires', 'needs', person);
+    suggest(dir, 'In this paper', 'In this short paper');
+    requestAgent(dir, person, { items: [], checks: [mine] });
+    const [corrected] = supersedeRevisions(
+      dir,
+      agent,
+      [mine],
+      {
+        revisions: [
+          {
+            explanation: 'The paper says calls for elsewhere',
+            sourceOps: [
+              makeOp(text, INTRO, at, at + 20, 'calls for reconciling', 'replace'),
+              makeOp(text, INTRO, 0, 0, '% checked\n', 'insert'),
+            ],
+          },
+        ],
+      },
+      'Consistency',
+    ).revisions;
+    const words = correctedWords(readCurrentState(dir));
+    expect([...words.keys()]).toEqual([corrected!.revisionId]);
+    const [first, second] = corrected!.sourceOps;
+    expect(words.get(corrected!.revisionId)!.get(first!.opId)).toBe('needs reconciling');
+    expect(words.get(corrected!.revisionId)!.has(second!.opId)).toBe(false);
   });
 });
 

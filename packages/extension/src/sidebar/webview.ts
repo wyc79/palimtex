@@ -42,6 +42,7 @@ import type {
   SidebarWebviewToHostMessage,
 } from './protocol.js';
 import { type SendPanelState, renderSendPanel } from './send-panel.js';
+import { renderHistoryPage } from './history-page.js';
 import { type SummaryFolds, renderChangeSummaries } from './summary-view.js';
 import { type ThreadActions, renderThread } from './thread-view.js';
 import {
@@ -133,8 +134,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : undefined;
   /** PalimTeX: Review Threads, every thread on one page in the editor area (request 4). */
   const threadsPage = mountEl.dataset.mode === 'threads';
+  /** History, the desktop app's tab (KF D118): what was accepted or rejected, to put back. */
+  const historyPage = mountEl.dataset.mode === 'history';
   /** The calm list (the desktop app, KF D58): one quiet row, cards that open when clicked. */
-  const calm = !threadsPage && hasCalmLook();
+  const calm = !threadsPage && !historyPage && hasCalmLook();
   let snapshot: SidebarSnapshot | null = null;
   /** Where its project's files are loaded from (a suggestion's pictures). */
   let projectUri: string | undefined;
@@ -269,6 +272,11 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   if (threadsPage) {
     // The page lists threads only: its own title and filters replace the tabs and toolbar.
     root.classList.add('ptx-threads-page');
+    header.style.display = 'none';
+    tabsBar.style.display = 'none';
+  }
+  if (historyPage) {
+    root.classList.add('ptx-history-page');
     header.style.display = 'none';
     tabsBar.style.display = 'none';
   }
@@ -2056,6 +2064,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
       documentFilter = '';
     }
     if (threadsPage) renderThreadsPage(snapshot);
+    else if (historyPage) renderChangeHistory(snapshot);
     else if (calm) renderCalmBody(snapshot);
     else renderBody(snapshot);
     keepPlace?.();
@@ -2157,6 +2166,20 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     });
     row.appendChild(select);
     return row;
+  }
+
+  /** The History page (KF D118): Revert and Bring back, a click shows the change. */
+  function renderChangeHistory(shown: SidebarSnapshot): void {
+    renderHistoryPage(body, shown.history ?? [], shown.me, {
+      restore: (item, button) =>
+        requestOnce(
+          `restore:${item.revisionId}`,
+          (requestId) => ({ type: 'history.restore', revisionId: item.revisionId, requestId }),
+          button,
+        ),
+      show: (item) => item.place && post({ type: 'reveal.doc', ...item.place }),
+      waiting: (revisionId) => waiting.has(`restore:${revisionId}`),
+    });
   }
 
   /**

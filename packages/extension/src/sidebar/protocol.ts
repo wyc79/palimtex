@@ -216,6 +216,11 @@ export interface SidebarCheck {
   state: 'toSend' | 'sent' | 'right' | 'corrected';
   note?: string;
   was?: Array<{ relPath: string; removed: string; inserted: string }>;
+  /**
+   * The person's words under each of the correction's changes (KF D118), in `changes` order, to
+   * strike in amber between the paper's and the agent's; null where their change is not inside.
+   */
+  yours?: Array<string | null>;
 }
 
 export interface SidebarBatchItem {
@@ -277,6 +282,30 @@ export interface SidebarSnapshot {
   unsent: SidebarUnsentItem[];
   /** Each finished request's summary of the agent's changes, newest first (KF D52). */
   changeSummaries: SidebarChangeSummary[];
+  /** While the History page is open: what the paper took and turned down, newest first (KF D118). */
+  history?: SidebarHistoryItem[];
+}
+
+/** A change the paper took or turned down, as the History tab lists it (KF D118). */
+export interface SidebarHistoryItem {
+  revisionId: string;
+  /** Accepted (or closed as already in the file), or rejected. */
+  outcome: 'accepted' | 'rejected';
+  /** When it was decided. */
+  at: string;
+  suggestedBy: { name: string; agent: boolean };
+  decidedBy: { name: string; agent: boolean };
+  changes: Array<{ relPath: string; removed: string; inserted: string }>;
+  /** Pictures and other files it put in or replaced. */
+  files: string[];
+  /** Where its words are now (accepted) or would go (rejected), to show it. */
+  place?: { relPath: string; from: number; to: number };
+  /** What it put back itself: an earlier change reverted, or a suggestion brought back. */
+  restores?: { kind: 'revert' | 'bring_back' };
+  /** Bringing it back is as simple as typing it: its words are as it left them. */
+  simple: boolean;
+  /** How far bringing it back has got, once asked for. */
+  restored?: { kind: 'revert' | 'bring_back'; state: 'waiting' | 'asked' | 'done' };
 }
 
 export type SidebarFilter = 'all' | SidebarCommentSurface | 'todos' | 'other_pdf' | 'highlights';
@@ -430,6 +459,8 @@ export type SidebarWebviewToHostMessage =
     }
   | { type: 'jump.source'; relPath: string; offset?: number }
   | { type: 'history.search'; query: string }
+  /** History's Revert or Bring back (KF D118): a change of the person's own, or their request. */
+  | ({ type: 'history.restore'; revisionId: string } & RequestScope)
   /** Send to Agent… on the sidebar: the host answers with the list and the document in front. */
   | { type: 'agent.openSend' }
   /** Take back comments sent and not answered (KF D106), or all of them: next to send again. */

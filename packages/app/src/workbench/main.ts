@@ -57,7 +57,7 @@ import { QuickInputWidget, stripIcons, type QuickController } from './quick-inpu
 import { ReviewView } from './review-view.js';
 import { SidePanel } from './side-panel.js';
 import { Terminals } from './terminals.js';
-import { ThreadsView } from './threads-view.js';
+import { HISTORY_TAB, PageTab, THREADS_TAB } from './page-tab.js';
 import { uriKey } from './text-editor.js';
 import { OpenWithButton } from './open-with.js';
 import { ViewHeader } from './view-header.js';
@@ -135,7 +135,7 @@ async function start(): Promise<void> {
     keydown: (_frame, press) => keybindings.dispatch(press),
     contextmenu: (frame, where) => void webviewMenu(frame, where),
     focus: (frame) => {
-      if (review.owns(frame.id) || threads.owns(frame.id)) {
+      if (review.owns(frame.id) || pageTabs.some(([, tab]) => tab.owns(frame.id))) {
         setFocus('sidebar');
         return;
       }
@@ -211,22 +211,30 @@ async function start(): Promise<void> {
   });
   layout.centerTitle.append(openWith.element);
 
-  // The right panel: Review, Agent, Threads, Terminal and Output in tabs (KF D55, D60).
+  // The right panel: Review, Agent, Threads, History, Terminal and Output in tabs (KF D55, D60,
+  // D118).
   const side = new SidePanel(
     layout.auxbar,
     {
       isVisible: () => layout.isVisible('auxbar'),
       setVisible: (visible) => layout.setVisible('auxbar', visible),
+      setMinWidth: (width) => layout.setAuxbarMin(width),
     },
     `Hide the right panel (${shortcut('cmdorctrl+alt+b')})`,
   );
   const review = new ReviewView(frames, commands, context);
-  const threads = new ThreadsView(frames, commands, {
-    toEditor: (params) => editors.adoptWebview(params),
-    fromEditor: (id) => editors.releaseWebview(id),
-    revealEditor: (id) => editors.reveal(id, undefined, false),
-    inEditor: (id) => editors.view(id) !== undefined,
-  });
+  const pageDeps = {
+    toEditor: (params: WebviewCreateParams) => editors.adoptWebview(params),
+    fromEditor: (id: string) => editors.releaseWebview(id),
+    revealEditor: (id: string) => editors.reveal(id, undefined, false),
+    inEditor: (id: string) => editors.view(id) !== undefined,
+  };
+  /** The tabs that show one of the extension's pages: Threads and History. */
+  const pageTabs = [
+    ['threads', new PageTab(frames, commands, pageDeps, THREADS_TAB)],
+    ['history', new PageTab(frames, commands, pageDeps, HISTORY_TAB)],
+  ] as const;
+  const pageTabOf = (id: string) => pageTabs.find(([, tab]) => tab.owns(id));
   const agent = new AgentView({
     call: (name, ...args) =>
       host
@@ -253,7 +261,7 @@ async function start(): Promise<void> {
   const output = new OutputView();
   side.add('review', review);
   side.add('agent', agent);
-  side.add('threads', threads);
+  for (const [name, tab] of pageTabs) side.add(name, tab);
   side.add('terminal', terminals);
   side.add('output', output);
   terminals.onChanged = () => side.refreshToolbar('terminal');
@@ -948,10 +956,10 @@ async function start(): Promise<void> {
       if (p.placement.kind === 'view') {
         frames.create(p);
         review.attach(p.id);
-      } else if (threads.claim(p)) {
-        side.select('threads', !p.placement.preserveFocus);
       } else {
-        editors.openWebview(p);
+        const claimed = pageTabs.find(([, tab]) => tab.claim(p));
+        if (claimed) side.select(claimed[0], !p.placement.preserveFocus);
+        else editors.openWebview(p);
       }
     });
     rpc.on(WorkbenchMethods.webviewHtml, (p: WebviewHtmlParams) => void frames.setHtml(p));
@@ -967,14 +975,15 @@ async function start(): Promise<void> {
     rpc.on(
       WorkbenchMethods.webviewReveal,
       (p: { id: string; group?: GroupTarget; preserveFocus: boolean }) => {
+        const shownIn = pageTabOf(p.id);
         if (review.owns(p.id)) void showView(review.id ?? '', p.preserveFocus);
-        else if (threads.owns(p.id)) side.select('threads', !p.preserveFocus);
+        else if (shownIn) side.select(shownIn[0], !p.preserveFocus);
         else editors.reveal(p.id, p.group, p.preserveFocus);
       },
     );
     rpc.on(WorkbenchMethods.webviewDispose, (p: { id: string }) => {
-      const inSidePanel = threads.owns(p.id);
-      threads.disposed(p.id);
+      const inSidePanel = pageTabOf(p.id) !== undefined;
+      for (const [, tab] of pageTabs) tab.disposed(p.id);
       if (!inSidePanel) editors.disposeWebview(p.id);
     });
     rpc.on(WorkbenchMethods.editorSelect, (p: { editorId: string; selections: SelectionDto[] }) => {

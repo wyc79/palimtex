@@ -184,6 +184,67 @@ function createInsertionWidget(
   return span;
 }
 
+/**
+ * The person's own words the agent's correction replaced (KF D118), struck in amber between the
+ * paper's words and the agent's.
+ */
+function createWasWidget(
+  revisionId: string,
+  text: string,
+  renderSuggestionContent?: SuggestionContentRenderer,
+): HTMLElement {
+  const span = document.createElement('span');
+  span.className = 'palimtex-rev-was';
+  span.dataset.revisionId = revisionId;
+  span.title = 'Your words, which the agent replaced';
+  if (renderSuggestionContent) renderSuggestionContent(span, text, false);
+  else span.textContent = text;
+  return span;
+}
+
+/**
+ * The person's words before the agent's correction where Suggesting mode drew it inline as marks
+ * (KF D118): each change's words put in (else taken out), in order, take the words of its op.
+ */
+function hydratedWasWidgets(
+  doc: PMNode,
+  rev: Revision,
+  relPath: string | undefined,
+  yours: Readonly<Record<string, string>>,
+  renderSuggestionContent?: SuggestionContentRenderer,
+): Decoration[] {
+  const runs = { pending_insert: [] as number[][], pending_delete: [] as number[][] };
+  doc.descendants((node, pos) => {
+    if (!node.isText) return;
+    for (const mark of node.marks) {
+      const kind = mark.type.name;
+      if (kind !== 'pending_insert' && kind !== 'pending_delete') continue;
+      if (mark.attrs.revisionId !== rev.revisionId) continue;
+      const last = runs[kind].at(-1);
+      if (last && last[1] === pos) last[1] = pos + node.nodeSize;
+      else runs[kind].push([pos, pos + node.nodeSize]);
+    }
+  });
+  const decorations: Decoration[] = [];
+  const ops = rev.sourceOps
+    .filter((op) => !relPath || op.relPath === relPath)
+    .sort((a, b) => a.from - b.from);
+  for (const op of ops) {
+    const put = op.replacement.length > 0 ? runs.pending_insert.shift() : undefined;
+    const taken = op.to > op.from ? runs.pending_delete.shift() : undefined;
+    const at = put?.[0] ?? taken?.[1];
+    const words = yours[op.opId];
+    if (!words || at === undefined) continue;
+    decorations.push(
+      Decoration.widget(at, () => createWasWidget(rev.revisionId, words, renderSuggestionContent), {
+        side: -1,
+        key: `inline-was-${rev.revisionId}-${op.opId}`,
+      }),
+    );
+  }
+  return decorations;
+}
+
 /** The margin marker of a to-do: a box beside the line where its words start. */
 function todoMarker(pos: number, commentId: string, title: string): Decoration {
   return Decoration.widget(
@@ -226,6 +287,7 @@ export function buildSuggestionDecorations(
   renderSuggestionContent?: SuggestionContentRenderer,
   hydratedRevisionIds?: ReadonlySet<string>,
   resolveFigureImage?: (rawTarget: string) => string | undefined,
+  corrections?: Readonly<Record<string, Readonly<Record<string, string>>>>,
 ): { decorationSet: DecorationSet; structuralBadges: StructuralBadgeSpec[] } {
   const decorations: Decoration[] = [];
   const structuralBadges: StructuralBadgeSpec[] = [];
@@ -267,7 +329,13 @@ export function buildSuggestionDecorations(
   });
 
   for (const rev of pending) {
-    if (hydratedRevisionIds?.has(rev.revisionId)) continue;
+    if (hydratedRevisionIds?.has(rev.revisionId)) {
+      const yours = corrections?.[rev.revisionId];
+      if (yours && viewMode !== 'clean_proposed') {
+        decorations.push(...hydratedWasWidgets(doc, rev, relPath, yours, renderSuggestionContent));
+      }
+      continue;
+    }
     const isConflict = rev.status === 'conflicting';
     for (const op of rev.sourceOps) {
       if (relPath && op.relPath !== relPath) continue;
@@ -403,6 +471,16 @@ export function buildSuggestionDecorations(
                 'data-revision-id': rev.revisionId,
                 title: rev.explanation ? `${rev.revisionId}: ${rev.explanation}` : rev.revisionId,
               }),
+            );
+          }
+          const yours = corrections?.[rev.revisionId]?.[op.opId];
+          if (yours) {
+            decorations.push(
+              Decoration.widget(
+                mapped.to,
+                () => createWasWidget(rev.revisionId, yours, renderSuggestionContent),
+                { side: 0, key: `redline-was-${rev.revisionId}-${op.opId}` },
+              ),
             );
           }
           if (op.replacement.length > 0) {

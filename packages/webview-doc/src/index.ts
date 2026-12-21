@@ -137,7 +137,13 @@ export {
   type CommandPluginMetaState,
   type RevalidateAnchorResult,
 } from './command-composition.js';
-export { changeParts, drawChange, type ChangePart } from './change-words.js';
+export {
+  changeParts,
+  correctionParts,
+  drawChange,
+  drawCorrection,
+  type ChangePart,
+} from './change-words.js';
 export { hasCalmLook } from './look.js';
 export {
   CUSTOM_TODO_TYPE,
