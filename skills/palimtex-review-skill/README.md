@@ -14,7 +14,7 @@ Companion Agent Skill for local-first LaTeX manuscript review and Track Changes 
 
 ```zsh
 # Option A: Agent Skills installer
-npx skills add <owner>/palimtex --skill palimtex-review
+npx skills add wyc79/palimtex --skill palimtex-review
 
 # Option B: From this repository: copy it into ~/.claude/skills, ~/.agents/skills and
 # ~/.codex/skills (those that exist), or the skills folders named
@@ -45,11 +45,11 @@ Any Agent Skills runtime with shell access to `palimtex` (including Claude Code,
 ## Dependencies & Permissions
 
 - **Runtime:** Node.js `>= 20` and `palimtex` CLI (or `node packages/cli/dist/index.js`). Optional `latexmk` (`TeX Live` / `MacTeX`) when `--compile` shadow verification or `palimtex render` is used.
-- **Filesystem permissions:** Read canonical `.tex`/`.bib`/images; read/write only `palimtex/` metadata/state and isolated `palimtex/sessions/` staging directories. Never run `accept --human-confirm`; accept or reject only on the person's quoted instruction (`--actor-kind agent --on-behalf-of <person> --instruction "<their words>"`).
+- **Filesystem permissions:** Read canonical `.tex`/`.bib`/images; read/write only `palimtex/` metadata/state and isolated `palimtex/staging/sessions/` staging directories. Never run `accept --human-confirm`; accept or reject only on the person's quoted instruction (`--actor-kind agent --on-behalf-of <person> --instruction "<their words>"`).
 
 ## Known Limitations
 
-- Agents never pass `--human-confirm`: final acceptance into canonical `.tex` is the person's, in VS Code Document View, with explicit CLI acceptance, or by telling the agent in so many words (recorded as the agent on the person's behalf, with the words quoted; a project can turn this off with `"review": {"delegatedDecisions": "off"}` in `palimtex/config.json`).
+- Agents never pass `--human-confirm`: final acceptance into canonical `.tex` is the person's, in PalimTeX Document View (desktop app or VS Code), with explicit CLI acceptance, or by telling the agent in so many words (recorded as the agent on the person's behalf, with the words quoted; a project can turn this off with `"review": {"delegatedDecisions": "off"}` in `palimtex/config.json`).
 - Running live multi-model agent comparisons (no-skill baseline vs current skill across external runtimes) calls external model APIs (`claude`, `codex`, `promptfoo`, or `waza`); deterministic CLI and grader checks in `evals/grade.mjs` run offline with zero network calls.
 
 ## Evaluation Summary (`Standard` Depth)

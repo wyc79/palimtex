@@ -1,4 +1,6 @@
-# PalimTeX M1 Quickstart (Try It on an Existing LaTeX Paper)
+# PalimTeX CLI Quickstart (M1 Headless Workflow)
+
+> **Looking for the Mac desktop app or VS Code extension?** See the [README](../README.md) for the `app-v0.1.1` Mac preview download and full setup guide. This quickstart covers the headless `palimtex` CLI workflow on an existing LaTeX paper.
 
 Milestone 1 delivers the full headless `@palimtex/core` review engine and `palimtex` CLI. You can test it on any existing multi-file LaTeX manuscript right now without touching your paper's Git history or canonical `.tex`/`.bib`/figure files until you explicitly approve changes.
 
@@ -10,7 +12,7 @@ From the `palimtex` repository root:
 npm install
 npm run build
 # Optional: make `palimtex` available globally on your PATH
-npm link -w packages/cli
+npm link -w @palimtex/cli
 ```
 
 *(Without `npm link`, run `node /path/to/palimtex/packages/cli/dist/index.js ...`.)*
@@ -75,4 +77,4 @@ palimtex revisions reject REV-002 --reason "Keep original phrasing"
 
 ## 6. Clean Removal
 
-To stop trying PalimTeX on a project at any time, delete the `palimtex/` subdirectory.
+To stop trying PalimTeX on a project at any time, delete the `palimtex/` subdirectory (and `rendered_pdfs/` if you rendered PDFs into it).

@@ -1,31 +1,81 @@
 # PalimTeX
 
-Local-first dual-surface LaTeX manuscript review and editing system—combining a **VS Code Document View** (Markdown-like prose rendering, Word-style Track Changes, inline math/figures/tables, and shadow PDF compilation), a headless **`palimtex` CLI**, and the **`palimtex-review`** companion Agent Skill over one shared TypeScript review core (`@palimtex/core`).
+Local-first LaTeX manuscript review and editing system—combining the **PalimTeX desktop app for Mac** (preview `app-v0.1.1`), a **VS Code extension** (Document View, PDF View, Unified Review Sidebar, Review Threads, and Settings), a headless **`palimtex` CLI**, and the **`palimtex-review`** companion Agent Skill over one shared TypeScript review core (`@palimtex/core`).
 
-> **Note:** PalimTeX is not yet published on the VS Code Marketplace. Install it directly from this GitHub repository using any of the options below.
+Your manuscript stays in its own folder on disk. Canonical `.tex`, `.bib`, and image files are never changed by commenting, Suggesting mode typing, or agent proposals until you explicitly accept a change (or edit directly in Editing mode, or explicitly instruct an agent to accept on your behalf).
 
 ---
 
 ## Features at a Glance
 
-- **Visual LaTeX Document View in VS Code:** Unwraps prose environments (`abstract`, `quote`, theorems, etc.) cleanly, renders equations via KaTeX, previews HTML tables and inline **Figure Cards** (with expandable captions and image previews), and provides click-to-jump `\input` cards and raw `.tex` navigation.
-- **Word-Style Track Changes & Modes:** Switch between **Suggesting** (inline strikethrough/insertion redlines), **Editing** (direct canonical edits), and **Reviewing** (read-only), or toggle **Redline** vs. **Clean Proposed**.
-- **Shadow PDF Rendering:** Click **Render PDF** in Document View (or run `palimtex render`) to compile a timestamped PDF (`<name>_YYYYMMDD-HHmmss.pdf`) into `rendered_pdfs/` (or any folder selected from Explorer / the toolbar **`Folder...`** button) with your pending revisions and unsaved buffer edits applied—without dirtying or mutating canonical `.tex` files.
-- **Safe Human-in-the-Loop AI Workflow (`palimtex` CLI + `palimtex-review` Skill):** Agents can inspect comment batches, flag contradictions, cross-check prior round decisions/rejections, post anchored inline comments directly beside passages, and propose revisions via structured JSON or isolated staging sessions—never mutating canonical `.tex`, `.bib`, or image files until you click **Accept**.
+- **Standalone Mac Desktop App (Preview):** One window per paper with a calm, paper-first layout—documents, contents, figures, references, versions, notes, and folder files on the left; **Document**, **PDF**, or **Source** in the middle; **Review**, **Agent**, **Threads**, **History**, **Terminal**, and on-demand **Output** tabs on the right. Runs the shared core and unchanged extension UI inside Electron with a bundled `palimtex` CLI.
+- **Visual Document View:** Unwraps prose environments cleanly, renders equations via KaTeX, previews HTML tables and inline **Figure Cards** (with expandable captions and image previews), handles layout environments and labelled lists, and provides click-to-jump `\input` cards and raw `.tex` navigation.
+- **Built-in PDF View:** PDF.js viewer with column-aware text selection (filtering margin line numbers and rejoining hyphenated words across line breaks), rectangular region selection for figures/tables/equations, bidirectional SyncTeX navigation, change marks on Proposed PDFs (hover to preview, click for Accept/Reject), **Hide Marks** / **Show Marks**, version history, and **Reader Mode** for PDFs PalimTeX did not build (saving standard PDF annotations with machine-level version backups outside the project).
+- **Track Changes, Comments, To-dos & History:** Switch between **Suggesting**, **Editing**, and **Reviewing** modes, or toggle **Redline** vs. **Clean Proposed**. Comment boxes keep unsent text as drafts (`✎ Draft` pins) across clicks, tab switches, closes, and reloads; undo, redo, and copy stay inside comment boxes. In the desktop app, your own typed suggestions sit apart under **Your changes** (with **Accept all** and agent grammar/consistency checking), and the **History** tab lists accepted and rejected changes with **Revert** and **Bring back**.
+- **Safe Human-in-the-Loop AI:**
+  - **Built-in agent (Desktop App):** Runs on Pi (`@earendil-works/pi-coding-agent`, pinned `1.10.0`) with PalimTeX's own tools over the `palimtex` CLI—it can only read, comment, reply, suggest, and ask before running commands or installing skills. Supports persistent per-paper conversations, parallel sessions, read-only sub-agents on a separate model, instructions and paper memory, ID validation against the review record, and system-encrypted sign-ins/keys (macOS Keychain).
+  - **External agents (VS Code, Terminal, or headless):** Click **Send to Agent** (opens a new Claude Code chat in VS Code by default, or uses a terminal/clipboard) or drive any coding agent (Claude Code, Codex, Gemini CLI, Antigravity) with the `palimtex` CLI and `palimtex-review` skill—even with the UI closed.
+- **Builds, Versions & Submission Packaging:** Automatic TeX engine selection (`pdflatex` / `xelatex` / `lualatex` from config, `% !TEX program`, `latexmkrc`, or preamble packages such as `fontspec`, with automatic retry on XeLaTeX), content-addressed daily text versions, named **Checkpoints** (plus automatic return checkpoints after days away), **Redline Against Earlier Version** (including `git:<ref>` and BibTeX reference diffs), and **Export Submission Copy** with venue profiles, figure checks, and page/word proofs against the Original PDF.
+- **One Clean Project Shape:** `rendered_pdfs/` holds only each document's newest PDFs (`<doc>.pdf`, plus `<doc>_proposed.pdf` and `<doc>_redline.pdf` while suggestions are pending), and `palimtex/` holds every record, history stream, snapshot, build archive, and staged asset.
 
 ---
 
-## Prerequisites
+## Option 1 — Download PalimTeX for Mac (Preview)
+
+Download the latest preview build from GitHub Releases:
+
+- **Release:** [PalimTeX for Mac 0.1.1 (preview)](https://github.com/wyc79/palimtex/releases/tag/app-v0.1.1) ([all releases](https://github.com/wyc79/palimtex/releases))
+- **File:** `PalimTeX-0.1.1-mac-arm64.zip` (`122.68 MiB`)
+- **SHA-256:** `4862fa23ed4e596a9615a872df266424b32c8d4f8fa113d713de9a2c9134e5f0`
+- **Compatibility:** Apple silicon Macs only. The app declares macOS 13 or later; it has been built and checked on macOS 26 (not yet tested on older macOS versions).
+
+### Installing the Mac App
+
+1. Download `PalimTeX-0.1.1-mac-arm64.zip`, unzip it, and move **`PalimTeX.app`** to `/Applications`.
+2. Because this preview is ad-hoc signed and not yet notarized by Apple, **the first time you open it**, Control-click (or right-click) `PalimTeX.app` → **Open** → **Open**. If macOS only offers to move it to the Bin, open **System Settings → Privacy & Security** and click **Open Anyway** next to PalimTeX.
+3. When macOS asks for access to the **Keychain** (where PalimTeX keeps agent sign-ins and API keys encrypted), choose **Allow** / **Always Allow**. Each new preview build asks again because the app is not Developer ID signed yet.
+4. *(For rendering PDFs)* Install a TeX distribution that includes `latexmk`: download **MacTeX** from [tug.org/mactex](https://tug.org/mactex/) and run its installer, then quit and reopen PalimTeX. Without TeX installed, you can still review and edit text, and PalimTeX reminds you in the first window at every start and in **Settings**.
+
+Optional: verify the download checksum before unzipping:
+
+```bash
+shasum -a 256 PalimTeX-0.1.1-mac-arm64.zip
+```
+
+### Using the Mac App
+
+- **Papers home (`Cmd+Shift+N`):** Click **New paper** (`Cmd+N`) to create a fresh project folder (`main.tex` and `references.bib`, already initialized for review, opened in Editing mode) or **Open paper** (`Cmd+O`) to open an existing LaTeX folder. Each paper opens in its own window.
+- **Left panel (`Cmd+Shift+E`):** Switch between **Paper** (documents, section contents with change bars and comment counts, figures, references, versions, and Markdown notes) and **Files** (the project folder, with New File). Use **`Cmd+P`** for Go to File and **`Cmd+Shift+P`** for the Command Palette.
+- **Middle view (one at a time):** **Document** (`Cmd+1`), **PDF** (`Cmd+2`), and **Source** (`Cmd+3`). Markdown notes open formatted in place (`Cmd+/` switches to plain Markdown, or open them in an external editor such as Typora).
+- **Right panel (`Cmd+Option+B`):**
+  - **Review:** Open items grouped into **Your changes** (your typed suggestions, with **Accept all**), **Next to send**, **Waiting for you**, and **With the agent** (with **Take back** / **Take all back**), plus folded **Resolved** items and **More** (Verify, bulk actions).
+  - **Agent (`Cmd+L`):** Built-in chat (Pi). Open accounts/models to sign in with a **ChatGPT** plan or **OpenRouter**, or add an API key (**OpenCode Go**, **Command Code**, **Claude**, **OpenAI**, **Gemini**, **DeepSeek**, **Mistral**, plus **xAI**, **Moonshot AI**, **MiniMax**, and **OpenCode Zen** under more providers). Custom or local servers can be configured in `~/Library/Application Support/PalimTeX/desktop/agent/models.json`. The **Memory** page manages private and shared instructions, paper notes, and import/export between computers; **Skills** manages local or link-installed `SKILL.md` skills; **Sessions** switches, configures, or deletes conversations.
+  - **Threads:** Every comment thread on one filterable page (can move to the middle and back).
+  - **History:** Accepted and rejected changes grouped by day, with **Revert** or **Bring back**.
+  - **Terminal (`Cmd+J`):** Integrated shell for running Claude Code, Codex, Gemini CLI, or any other command-line tool. The bundled `palimtex` CLI is placed first on its `PATH`.
+  - **Output:** Appears when logs are opened.
+- **Top bar above the document:** **Send to Agent** (shows the count of waiting comments and your own changes; sends them together and lists **Your changes** first) and **Settings** (`Cmd+,`).
+
+### Not Yet in Preview `0.1.1`
+
+- Windows builds and Intel Mac builds (the codebase is kept Windows-ready, but installers are not shipped yet).
+- Claude Code and Codex inside the built-in **Agent** chat tab (use them in the **Terminal** tab for now).
+- Automatic updates and Apple notarization / Developer ID signing.
+
+---
+
+## Option 2 — Build from Source (Desktop App, VS Code Extension, CLI, Skill)
+
+> **Note:** The VS Code extension is not yet published on the VS Code Marketplace. Build and install it from this repository using the steps below.
+
+### Prerequisites
 
 - **Node.js `>= 20`** and `npm`
-- **VS Code `>= 1.90`** (also works in Cursor, Antigravity, or VSCodium)
-- **TeX distribution with `latexmk`** (optional — needed for **Render PDF** and `palimtex verify --compile`, e.g., MacTeX / TeX Live / MiKTeX)
+- **VS Code `>= 1.90`** *(if using the VS Code extension; also works in Cursor, Antigravity, or VSCodium)*
+- **TeX distribution with `latexmk`**, `latexdiff`, and `synctex` *(optional — needed for PDF rendering, Redline PDFs, and `palimtex verify --compile`, e.g., MacTeX / TeX Live / MiKTeX)*
+- **poppler `pdftotext`** *(optional for everyday use; needed by Export Submission Copy's word-level proof and by `npm run check`)*
 
----
-
-## Step 1 — Download & Build from GitHub
-
-Clone the repository (or click **Code → Download ZIP** on GitHub and extract it):
+### Step 1 — Clone & Build
 
 ```bash
 git clone https://github.com/wyc79/palimtex.git
@@ -34,37 +84,51 @@ npm install
 npm run build
 ```
 
-This builds `@palimtex/core`, `@palimtex/cli`, `@palimtex/webview-doc`, and the bundled VS Code extension under `packages/extension/dist/`.
+This builds `@palimtex/core`, `@palimtex/cli`, `@palimtex/webview-doc`, `@palimtex/webview-pdf`, and the bundled VS Code extension under `packages/extension/dist/`.
 
----
+### Step 2 — Run or Package the Desktop App
 
-## Step 2 — Install the VS Code Extension (No Marketplace Needed)
+```bash
+# Build and launch the desktop app on a paper folder (or omit the folder for Papers home)
+npm run build:app
+npm run start:app -- /path/to/your-latex-paper
+
+# Package packages/app/release/mac-<arch>/PalimTeX.app (ad-hoc signed, no downloads)
+npm run package:app
+
+# Also build DMG and zip release artifacts (downloads dmgbuild on first run)
+npm run package:app -- --dmg
+```
+
+Quit any running copy launched from `packages/app/release/` before re-packaging.
+
+### Step 3 — Install the VS Code Extension (No Marketplace Needed)
 
 Pick whichever installation method fits your workflow:
 
-### Option A — Build & Install a `.vsix` Package (Recommended)
+#### A — Build & Install a `.vsix` Package (Recommended)
 
-From the repo root, build a self-contained `.vsix` file (uses `@vscode/vsce` via `npx`) and install it permanently into VS Code:
+From the repo root, build `palimtex.vsix` (uses `@vscode/vsce` via `npx`) and install it into VS Code:
 
 ```bash
 npm run package:vsix
 code --install-extension palimtex.vsix
 ```
 
-On Windows PowerShell, the equivalent install command is:
+On Windows PowerShell:
 
 ```powershell
 npm run package:vsix
 code --install-extension .\palimtex.vsix --force
 ```
 
-- **Install via UI instead of CLI:** Open VS Code → **Extensions** (`Cmd+Shift+X` / `Ctrl+Shift+X`) → **`...` (Views and More Actions)** → **Install from VSIX...** → select `palimtex.vsix` from this repo.
-- **macOS `code` command missing?** Open VS Code Command Palette (`Cmd+Shift+P`) → run **`Shell Command: Install 'code' command in PATH`**, or call `"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"` directly.
-- Installing or activating the extension does **not** create files in the workspace. Project state is created only after one of the explicit initialization choices below.
+- **Install via UI:** Open VS Code → **Extensions** (`Cmd+Shift+X` / `Ctrl+Shift+X`) → **`...`** → **Install from VSIX...** → select `palimtex.vsix`.
+- **macOS `code` command missing?** Open Command Palette (`Cmd+Shift+P`) → **`Shell Command: Install 'code' command in PATH`**, or call `"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"` directly.
+- Installing or activating the extension does **not** create files in the workspace. Project state is created only after explicit initialization.
 
-### Option B — Offline Permanent Install into VS Code Extensions Folder (No `vsce` / No Network)
+#### B — Offline Permanent Copy (No `vsce` / No Network)
 
-If `npx @vscode/vsce` cannot run in an offline environment, copy the built extension directly into your VS Code extensions directory:
+Copy the built extension directly into your VS Code extensions directory:
 
 **macOS / Linux:**
 
@@ -72,6 +136,7 @@ If `npx @vscode/vsce` cannot run in an offline environment, copy the built exten
 EXT_DIR="$HOME/.vscode/extensions/palimtex.palimtex-0.1.0"
 mkdir -p "$EXT_DIR"
 cp packages/extension/package.json "$EXT_DIR/"
+cp -R packages/extension/media "$EXT_DIR/"
 cp -R packages/extension/dist "$EXT_DIR/"
 ```
 
@@ -81,137 +146,142 @@ cp -R packages/extension/dist "$EXT_DIR/"
 $ExtDir = "$env:USERPROFILE\.vscode\extensions\palimtex.palimtex-0.1.0"
 New-Item -ItemType Directory -Force -Path $ExtDir | Out-Null
 Copy-Item packages\extension\package.json $ExtDir\
+Copy-Item -Recurse -Force packages\extension\media $ExtDir\
 Copy-Item -Recurse -Force packages\extension\dist $ExtDir\
 ```
 
-Then run **`Developer: Reload Window`** (`Cmd+Shift+P` / `Ctrl+Shift+P`) in VS Code. *(If using Cursor/Antigravity, replace `.vscode/extensions` with `.cursor/extensions` or `.antigravity/extensions`.)*
+Then run **`Developer: Reload Window`** (`Cmd+Shift+P` / `Ctrl+Shift+P`) in VS Code. *(If using Cursor or Antigravity, replace `.vscode/extensions` with `.cursor/extensions` or `.antigravity/extensions`.)*
 
-### Option C — Run Directly Without Installing (`--extensionDevelopmentPath`)
-
-Useful if you want to test PalimTeX immediately without installing anything permanently into your editor profile:
+#### C — Run Directly Without Installing (`--extensionDevelopmentPath`)
 
 ```bash
 code --extensionDevelopmentPath="$PWD/packages/extension" /path/to/your-latex-paper
 ```
 
-**Keep a window on one build (refresh after each update):** Option C runs whatever `packages/extension/dist` holds, so the next `npm run build` changes the extension under a window that is already open. To avoid that, run a frozen copy and refresh it after each update:
+To keep an open window pinned to a frozen build while you continue building the repo:
 
 ```bash
 npm run refresh:extension -- /path/to/your-latex-paper
 ```
 
-This builds, copies the built extension to `.worktrees/stable-extension-<commit>` (`<commit>-modified` when the checkout has uncommitted changes), and opens the paper in a new VS Code window running that copy. It uses `code` from your PATH, or else the copy inside the VS Code app (`/Applications/Visual Studio Code.app` or `~/Applications`), so the shell command need not be installed; set `PALIMTEX_CODE` to another editor's command line (Cursor, VSCodium) to use that instead. Without a folder it prints the launch command. It also lists older copies; delete one once no window runs it.
+This builds, copies the shipped files to `.worktrees/stable-extension-<commit>` (`-modified` with uncommitted changes), and launches VS Code (falling back from `code` on `PATH` to the VS Code app's own binary; set `PALIMTEX_CODE` for another editor).
 
----
+### Step 4 — Install the `palimtex` CLI (Optional, Standalone)
 
-## Step 3 — Install the `palimtex` CLI (Optional, for Terminal & AI Agents)
-
-Link `@palimtex/cli` globally so `palimtex` is available anywhere in your shell:
+The Mac desktop app already ships `palimtex` inside its integrated Terminal. For external terminals and coding agents:
 
 ```bash
 npm link -w @palimtex/cli
 palimtex --help
 ```
 
-Or run it directly from the repo without linking globally:
+Or run it directly without linking globally:
 
 ```bash
 node /path/to/palimtex/packages/cli/dist/index.js --help
 ```
 
----
+### Step 5 — Install the `palimtex-review` Agent Skill (Optional)
 
-## Step 4 — Install the `palimtex-review` Agent Skill (Optional)
-
-Install the companion skill (structured per [`wyc79/skill-skill`](https://github.com/wyc79/skill-skill)) into your coding agent's global skills folder:
+The built-in desktop agent already includes these rules. For external coding agents (Claude Code, Codex, Gemini CLI, Antigravity):
 
 ```bash
-# Generic Agents / Codex / Antigravity
-mkdir -p ~/.agents/skills
-cp -R skills/palimtex-review-skill/palimtex-review ~/.agents/skills/palimtex-review
+# Copies into ~/.claude/skills, ~/.agents/skills, and ~/.codex/skills (those that exist)
+npm run install:skill
 
-# Claude Code
-mkdir -p ~/.claude/skills
-cp -R skills/palimtex-review-skill/palimtex-review ~/.claude/skills/palimtex-review
+# Or target specific skills folders
+npm run install:skill -- ~/.agents/skills
 ```
 
-Or install via the Agent Skills CLI once hosted on GitHub:
+Or via the Agent Skills CLI:
 
 ```bash
 npx skills add wyc79/palimtex --skill palimtex-review
 ```
 
-For always-on zero-mutation paper guardrails inside a manuscript repository, append [skills/palimtex-review-skill/palimtex-review/assets/AGENTS-template.md](skills/palimtex-review-skill/palimtex-review/assets/AGENTS-template.md) to that paper's `AGENTS.md`.
+Re-run `npm run install:skill` after updating the repo so agents read the newest skill copy. For always-on zero-mutation guardrails inside a manuscript repository, append [skills/palimtex-review-skill/palimtex-review/assets/AGENTS-template.md](skills/palimtex-review-skill/palimtex-review/assets/AGENTS-template.md) to that paper's `AGENTS.md`.
 
 ---
 
-## Quick Start
+## Quick Start (Manuscript Workflow)
 
-1. **Initialize review tracking once per manuscript:** Open the manuscript folder in VS Code and run **`PalimTeX: Initialize Current Project`** from the Command Palette, or initialize from a terminal:
-   ```bash
-   cd /path/to/your-latex-paper
-   palimtex init --start-round "Round 1"
-   ```
-   You can also skip this step and open a `.tex` or `.pdf` with PalimTeX; the first PalimTeX view asks whether to **Initialize Project** or choose **Not Now**. Choosing **Not Now** creates nothing.
-2. **Open any `.tex` file in VS Code:** Right-click the `.tex` file in Explorer → **Open With...** → **PalimTeX Document View** (or run **`PalimTeX: Open in Document View`** from the Command Palette).
-3. **Edit, review & comment:**
-   - Select text in Document View to attach a **Comment** (type or click **🎙 Dictate** for OS Dictation). Double-click any open comment card to edit it, click **`×`** to delete, or click a highlight and drag its **start/end handles** to resize the range.
-   - **Unsent comments are kept as drafts.** Text typed in a comment box (Document View or PDF View) or in a sidebar reply or edit box stays when you click elsewhere, copy from another app, switch tabs, close the view or reload the window. A **✎ Draft** pin marks where each kept draft is; click it, or select the same words again, to go on typing. **Escape** or **Cancel** on a box with typed text asks **Discard what you typed?** (**Discard** / **Keep as draft**). Saving the comment clears its draft.
-   - Inside these boxes, **Cmd/Ctrl+C, V, X** copy, paste and cut, and **Cmd/Ctrl+Z** and **Cmd+Shift+Z** (Ctrl+Y or Ctrl+Shift+Z on Windows and Linux) undo and redo the typing, never the document. In PDF View, **Cmd/Ctrl+C** right after selecting words copies those words.
-   - Type directly in **Suggesting** mode for Word-style inline Track Changes.
-   - Click **Render PDF** (or run **`PalimTeX: Render PDF`**) to compile a timestamped PDF into `rendered_pdfs/` with pending edits applied. Right-click any folder in Explorer → **`PalimTeX: Set Render Output Folder`** (or click **`Folder...`** in Document View) to change the default output location.
-   - Each build picks its TeX engine from the document: a `% !TEX program = xelatex` line, a latexmkrc, or packages such as fontspec (also in files the root `\input`s) mean XeLaTeX or LuaLaTeX, else pdfLaTeX. To choose one yourself, set **`palimtex.engine`** in VS Code Settings or run `palimtex roots engine <file.tex> xelatex`.
-   - When a build fails, PDF View says which build failed (Original, Proposed or Redline), the engine and how it was chosen, and the first LaTeX error with its file and line. The last good PDF stays on screen, labelled (for example *Showing Original from 22:30 — Proposed build failed*). **Retry with XeLaTeX** (offered after a pdfLaTeX build) builds that PDF once more with XeLaTeX, as the `palimtex.engine` setting would (set it to `xelatex` to keep it); **Open log** opens the failed build's LaTeX log (kept in `palimtex/build/latest/`).
-   - PDF View on a document's Original shows each new Original build of that document as soon as it is recorded, from PDF View, Render PDF, the `palimtex` CLI or an agent, and keeps your page; an older build opened from **History** stays until you choose **Open Latest**. A copy opened from the Explorer (the render folder's `<document>.pdf`, or `<document>.pdf` in an older `rendered_pdfs/` folder) follows the same way, and an older copy that a later build left behind opens on that build and says so.
-   - When an agent proposes suggestions (for example with `palimtex revisions propose`), PDF View opens beside your editor, without taking focus, on the Proposed PDF with each change marked: new or replaced text highlighted, and a mark in the margin where text was deleted (on every page the deleted text covered). Hover a mark to see what changed; click it for a small card with the suggestion's REV id, the comments it answers, and **Accept** and **Reject** for that suggestion alone. PDF View builds the Proposed PDF once for the batch, or shows the agent's own `palimtex render --mode proposed` build when it matches. Your own Suggesting edits never start a build. Set `palimtex.showAgentChanges` to `notify` to be asked first, or `off`. **Original**, **Proposed** and **Redline** switch views and keep your page.
-4. **Accept / Reject revisions:** Review cards in the right rail and click **Accept** or **Reject** (human acceptance is required before canonical `.tex` files change).
-5. **Collaborating on Google Drive, Box, or Git:**
-   - PalimTeX keeps one overarching `palimtex/` folder at the workspace root and writes per-collaborator timestamped streams under `palimtex/history/users/<actor>.jsonl` alongside human-readable Markdown diffs in `<actor>.diff.md` (with collision-free IDs such as `C-alice-001` / `REV-bob-001`). Set your name in VS Code Settings via `palimtex.authorName`.
-   - If older edits created nested `palimtex/` subfolders (e.g. inside `latex_source/`), run **`PalimTeX: Consolidate Nested palimtex Folders`** (or `palimtex consolidate`) to merge them into the single workspace root store.
-   - In a Google Drive, OneDrive or Dropbox folder, make the project folder **available offline** (see [Projects in Synced Folders](#projects-in-synced-folders)).
-
-Initialization creates `palimtex/config.json`, a generated `palimtex/.gitignore`, and local `history/`, `state/`, and `staging/` directories. A newly generated, untracked store with no reviews can be discarded safely; after using PalimTeX, inspect it first because it may contain comments, revisions, sessions, or PDF history you want to keep.
+1. **Initialize review tracking once per manuscript:**
+   - In the desktop app, **New paper** initializes automatically; opening an existing folder prompts you before creating `palimtex/`.
+   - In VS Code, run **`PalimTeX: Initialize Current Project`** from the Command Palette (or open a `.tex`/`.pdf` and choose **Initialize Project** when prompted; choosing **Not Now** creates nothing).
+   - From a terminal:
+     ```bash
+     cd /path/to/your-latex-paper
+     palimtex init --start-round "Round 1"
+     ```
+   Initialization creates `palimtex/` (`config.json`, generated `.gitignore`, `history/`, `agent/`, `snapshots/`, `build/`, `staging/`, `state/`). Rendered PDFs live in `rendered_pdfs/` by default. Projects from older versions can be tidied with **`PalimTeX: Tidy Project Folders`** or `palimtex layout check` / `palimtex layout apply`.
+2. **Open a paper:** Open a `.tex` file in **Document View** (in VS Code: right-click → **Open With...** → **PalimTeX Document View**, or run **`PalimTeX: Open in Document View`**).
+3. **Edit, comment & add to-dos:**
+   - Select text in Document View or PDF View (or drag a box over a figure/table/equation in PDF View) to leave a **Comment** or toggle **To-do** (`Verify`, `Add evidence`, `Write more`, or custom). Unsent text is saved as a draft (`✎ Draft` pin) until you save or discard it.
+   - Inside comment, reply, and edit boxes, **Cmd/Ctrl+C, V, X** and **Cmd/Ctrl+Z / Shift+Z** (or **Ctrl+Y** on Windows/Linux) stay inside the box and never undo the document. Right after selecting PDF words, **Cmd/Ctrl+C** copies them.
+   - Type directly in **Suggesting** mode for inline Track Changes without mutating canonical `.tex`. Double-click any message you wrote (replies too) to edit it in place.
+4. **Render, compare & export PDFs:**
+   - Click **Render PDF** (or run `palimtex render`) to build into `rendered_pdfs/` (`<doc>.pdf`, plus `<doc>_proposed.pdf` and `<doc>_redline.pdf` while suggestions are pending). Every recorded build's PDF and SyncTeX live in `palimtex/build/archive/<day>/<build>/`.
+   - Each build chooses its TeX engine automatically (`palimtex/config.json`, `% !TEX program`, `latexmkrc`, or preamble packages such as `fontspec`, retrying once with XeLaTeX if needed). Override with `palimtex.engine` or `palimtex roots engine <file.tex> xelatex`.
+   - When a build fails, PDF View names the build, engine, and first LaTeX error, keeps the last good PDF on screen, and offers **Retry with XeLaTeX** (after pdfLaTeX) and **Open log**.
+   - **Checkpoints** (`PalimTeX: Add Checkpoint…`, `palimtex checkpoint add`) keep named snapshots and PDFs; **Redline Against Earlier Version…** (`palimtex render --mode redline --against <earlier>`) compares against a checkpoint, daily version, build, folder, `.tex` file, or `git:<ref>` (including BibTeX reference changes); **Export Submission Copy…** (`palimtex export --profile <name>`) writes a venue-ready copy under `submission/<profile>-<date>/` with figure checks and a proof against the Original PDF.
+   - **Hide Marks** in PDF View hides all overlays until **Show Marks**. In VS Code, **Make Original…** on a matching Proposed PDF accepts its suggestions and promotes that PDF directly (in the desktop app, accept suggestions in **Review** instead).
+   - Opening a PDF outside any project opens **Reader Mode**: notes are saved inside the PDF as standard annotations, with earlier versions kept in your computer's PalimTeX app data folder (`~/Library/Application Support/PalimTeX/pdfs/` on macOS).
+5. **Send to Agent & accept/reject safely:**
+   - Click **Send to Agent** (or open a card's menu) to send unsent comments, replies, approvals, and—in the desktop app—**Your changes** to be checked.
+   - In **Review**, use **Accept**, **Accept and resolve**, **Accept and instruct…**, **Reject**, or **Reject and instruct…** (behind the arrow beside **Accept**). Canonical `.tex` files change only when you accept (or explicitly instruct an agent to accept on your behalf, recorded with your quoted words unless `review.delegatedDecisions` is `"off"`).
+6. **Collaborating on Google Drive, OneDrive, Dropbox, or Git:**
+   - PalimTeX keeps one `palimtex/` store at the workspace root and writes per-collaborator history streams under `palimtex/history/users/<actor>.jsonl` with Markdown diffs in `<actor>.diff.md` (collision-free IDs such as `C-alice-001` / `REV-bob-001`). Set your name via `palimtex.authorName`.
+   - Use **`PalimTeX: Consolidate Nested palimtex Folders`** (or `palimtex consolidate`) to merge older nested stores.
+   - In synced folders, mark the project **available offline** (see below).
 
 ---
 
 ## Projects in Synced Folders
 
-PalimTeX works in a folder that Google Drive, OneDrive or Dropbox syncs, but **make the project folder available offline** first:
+PalimTeX works in folders synced by Google Drive, OneDrive, or Dropbox, **as long as the project folder is kept available offline**:
 
-- **Google Drive for desktop:** right-click the project folder → **Offline access** → **Available offline**. Alternatively, switch Drive to **Mirror files** in its preferences, which keeps all of My Drive on the computer.
+- **Google Drive for desktop:** right-click the project folder → **Offline access** → **Available offline** (or switch Drive to **Mirror files**).
 - **OneDrive:** right-click the folder → **Always keep on this device**.
 - **Dropbox:** right-click the folder → **Make available offline**.
 
-**Why:** by default these apps *stream* files. They keep only a placeholder on disk until something opens the file, and they upload each new file soon after it is written.
+**Why:** Streaming cloud apps leave placeholders on disk and upload files right after writes, which can stall reads and writes for seconds.
 
-PalimTeX reads every source file of a document to build it and to place comments, and it writes its history and PDFs into `palimtex/`. While the sync app downloads or uploads, it can hold up that read or write for seconds, which looks like PalimTeX hanging.
-
-**What PalimTeX already handles:**
-
-- Builds of a synced project compile in the system temp folder.
-- A file that will not download is skipped and named.
-- Document View, PDF View and the sidebar wait only for the file they need.
-
-A few steps still wait for the disk: recording a comment or suggestion, saving a finished build's PDF, and accepting a suggestion. When one takes over a second, the **PalimTeX** output panel shows a line such as `slow: Document View comment.create 3.0 s`. If those lines appear often, check that the folder is still available offline.
+**What PalimTeX handles:** Builds of synced projects compile in the system temp folder, cloud-only placeholder files that will not download are skipped and named, and Document View, PDF View, and the sidebar wait only for the files they need. Steps that still wait on disk (recording a comment or suggestion, saving a finished build's PDF, accepting a suggestion) log `slow: <step> <N> s` in the **PalimTeX** output panel when they exceed one second.
 
 ---
 
 ## Repository Layout
 
-- `packages/core/` — Pure headless TypeScript core (`@palimtex/core`): event log, lossless block/inline scanner, OT/rebase ops, anchors, revisions, staging transactions, history search, verifier, and shadow PDF compiler.
-- `packages/cli/` — Headless CLI (`@palimtex/cli`) with structured JSON output envelopes.
-- `packages/webview-doc/` — ProseMirror + KaTeX visual Document View surface (`@palimtex/webview-doc`).
-- `packages/extension/` — VS Code Extension Host (`@palimtex/extension`) and `esbuild` bundler / `.vsix` packager.
-- `skills/palimtex-review-skill/` — Installable `palimtex-review` Agent Skill + eval suite (`requirements.md`, `evals.json`, `trigger_queries.json`, `grade.mjs`).
-- `docs/` — [System Design](docs/architecture/system-design.md), [MVP Roadmap](docs/plans/mvp-plan.md), and [Live Status](docs/status.md).
+Each code folder carries a concise `AGENTS.md` catalogue indexed in the root [AGENTS.md](AGENTS.md).
+
+- `packages/core/` — Pure headless TypeScript core (`@palimtex/core`): event log, project discovery & layout, lossless block/inline scanner, OT/rebase ops, anchors, revisions, staging sessions & WAL transactions, history, verifier, PDF builds/archive/notes, snapshots, and submission export.
+- `packages/cli/` — Headless `palimtex` CLI (`@palimtex/cli`) printing JSON envelopes (`--pretty` to indent; `--json` accepted and ignored).
+- `packages/webview-doc/` — ProseMirror + KaTeX Document View webview (`@palimtex/webview-doc`).
+- `packages/webview-pdf/` — PDF.js PDF View webview (`@palimtex/webview-pdf`).
+- `packages/extension/` — VS Code Extension Host (`@palimtex/extension`), Review Sidebar, Review Threads, History, Settings page, `esbuild` bundler, and `.vsix` packager.
+- `packages/app/` — Electron desktop app (`@palimtex/app`, Mac first, Windows-ready) running the unchanged extension on its own VS Code API layer, with the paper-first workbench and built-in Pi agent.
+- `skills/palimtex-review-skill/` — Installable `palimtex-review` Agent Skill (`install.mjs`), standalone references, and 20-case + 20-trigger eval suite.
+- `scripts/webview-scenarios/` — Headless Chrome scenarios for the bundled webviews.
+- `scripts/vscode-scenarios/` — Built extension scenarios run inside a real VS Code.
+- `tests/fixtures/` — Invented LaTeX projects used by the test suites.
+- `docs/` — [System Design](docs/architecture/system-design.md), [MVP Roadmap](docs/plans/mvp-plan.md), [Desktop App Plan](docs/plans/desktop-app-plan.md), [Known Failures](docs/known-failures.md), [M1 CLI Quickstart](docs/quickstart-m1.md), and [Live Status](docs/status.md).
 
 ## Development & Verification
 
 ```bash
-npm run check   # TypeScript typecheck + ESLint + Prettier check + Vitest suite
-npm run build   # Build all workspaces + extension bundles
-npm run format  # Format files with Prettier
+npm run check          # TypeScript typecheck + ESLint + Prettier check + Vitest suite
+npm run build          # Build core, CLI, both webviews, and extension bundles
+npm run build:app      # Build repo + desktop app (@palimtex/app)
+npm run start:app -- /path/to/paper   # Build app and launch it
+npm run package:app    # Package PalimTeX.app (-- --dmg for DMG and zip)
+npm run package:vsix   # Package palimtex.vsix
+npm run install:skill  # Install/update palimtex-review skill locally
+npm run test:webview   # Run headless Chrome webview scenarios (after npm run build; needs Chrome)
+npm run test:vscode    # Run real VS Code scenarios (after npm run build; needs display + latexmk)
+npm run format         # Format files with Prettier
 ```
+
+`npm run check` compiles fixtures with TeX Live (`latexmk`, BibTeX, `biber`, `latexdiff`, `synctex`) and requires poppler's `pdftotext` on `PATH` for the submission export proof tests.
 
 ## License
 
