@@ -447,6 +447,25 @@
         },
       );
 
+      scenario(
+        'KF-D119 v8: TeX missing (the app only): the warning sits under the title and its button asks for the download page',
+        async () => {
+          clearPosted();
+          show(baseState());
+          check(!app.querySelector('.ptx-tex'), 'a warning without the app saying TeX is missing');
+          show({ ...baseState(), tex: { name: 'MacTeX', url: 'https://tug.org/mactex/' } });
+          const notice = app.querySelector('.ptx-tex');
+          check(notice?.previousElementSibling?.tagName === 'H1', 'not right under the title');
+          check(
+            notice.textContent.includes('PDFs cannot be rendered: TeX is not installed') &&
+              notice.textContent.includes('latexmk, which comes with MacTeX'),
+            notice.textContent,
+          );
+          button(notice, 'Download MacTeX').click();
+          check(posted('settings.openTexDownload').length === 1, 'download not asked for');
+        },
+      );
+
       await finish();
     </script>
   </body>

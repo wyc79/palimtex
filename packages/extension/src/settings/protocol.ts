@@ -76,6 +76,11 @@ export interface SettingsState {
     /** History storage for projects set up from now on. */
     historyMode: 'per-user' | 'single';
   };
+  /**
+   * TeX is not installed, so PDFs cannot be rendered: what to install and where to get it. Only
+   * the desktop app says (KF D119); VS Code's page never has it.
+   */
+  tex?: { name: string; url: string };
   /** Why the last change was not saved. */
   error?: string;
   /** What the last action did. */
@@ -108,4 +113,6 @@ export type SettingsWebviewToHostMessage =
   | { type: 'settings.exportSubmission'; profile: string }
   | { type: 'settings.changeRenderFolder' }
   | { type: 'settings.personal'; key: PersonalSettingKey; value: string | boolean }
-  | { type: 'settings.openVsCodeSettings' };
+  | { type: 'settings.openVsCodeSettings' }
+  /** Open the page where TeX is downloaded (`tex.url`). */
+  | { type: 'settings.openTexDownload' };

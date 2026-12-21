@@ -41,6 +41,10 @@ const ui = vi.hoisted(() => ({
   executed: [] as string[],
   /** Each command's arguments (a file or folder as its path). */
   executedArgs: [] as unknown[][],
+  /** The desktop app, when the page runs in it: its answer to whether TeX is missing. */
+  app: undefined as { tex?: { name: string; url: string } } | undefined,
+  /** Pages opened in the browser. */
+  opened: [] as string[],
 }));
 
 const archive = vi.hoisted(() => ({
@@ -70,8 +74,15 @@ vi.mock('vscode', () => {
     ThemeIcon: class {},
     Uri: {
       file: uri,
+      parse: (value: string) => ({ fsPath: value, toString: () => value }),
       joinPath: (base: { fsPath: string }, ...parts: string[]) =>
         uri([base.fsPath, ...parts].join('/')),
+    },
+    env: {
+      openExternal: async (target: { toString(): string }) => {
+        ui.opened.push(target.toString());
+        return true;
+      },
     },
     workspace: {
       getConfiguration: () => ({
@@ -131,6 +142,11 @@ vi.mock('vscode', () => {
     },
     commands: {
       executeCommand: async (command: string, ...args: unknown[]) => {
+        // The desktop app's command; VS Code has none, and says so as it does.
+        if (command === 'palimtex.app.texMissing') {
+          if (!ui.app) throw new Error(`command '${command}' not found`);
+          return ui.app.tex;
+        }
         ui.executed.push(command);
         ui.executedArgs.push(args.map((arg) => (arg as { fsPath?: string })?.fsPath ?? arg));
       },
@@ -154,6 +170,8 @@ beforeEach(() => {
   ui.warningAnswers.length = 0;
   ui.executed.length = 0;
   ui.executedArgs.length = 0;
+  ui.app = undefined;
+  ui.opened.length = 0;
 });
 afterEach(() => {
   while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
@@ -535,5 +553,37 @@ describe('Submission profiles on the Settings page (Export Submission Copy)', ()
     await send({ type: 'settings.exportSubmission', profile: 'default' });
     expect(ui.executed).toEqual(['palimtex.exportSubmission']);
     expect(ui.executedArgs).toEqual([[dir, 'default']]);
+  });
+});
+
+describe('KF-D119 "TeX is missing" on the Settings page', () => {
+  const MACTEX = { name: 'MacTeX', url: 'https://tug.org/mactex/' };
+
+  it('KF-D119 v4: in the desktop app without TeX, it says so and its button opens the download page', async () => {
+    ui.app = { tex: MACTEX };
+    const { state, send } = await open(project());
+    await vi.waitFor(() => expect(state().tex).toEqual(MACTEX));
+    await send({ type: 'settings.openTexDownload' });
+    expect(ui.opened).toEqual(['https://tug.org/mactex/']);
+    // It stays after another change, as long as TeX is missing.
+    await send({ type: 'settings.personal', key: 'authorName', value: 'A. Reviewer' });
+    expect(state().tex).toEqual(MACTEX);
+  });
+
+  it('KF-D119 v5: with TeX installed the app has nothing to say, and the button opens nothing', async () => {
+    ui.app = {};
+    const { state, send } = await open(project());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(state().tex).toBeUndefined();
+    await send({ type: 'settings.openTexDownload' });
+    expect(ui.opened).toEqual([]);
+  });
+
+  it('KF-D119 v6: VS Code has no such command: its page is as before', async () => {
+    const { state } = await open(project());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(state().tex).toBeUndefined();
+    expect(state().error).toBeUndefined();
+    expect(ui.executed).not.toContain('palimtex.app.texMissing');
   });
 });

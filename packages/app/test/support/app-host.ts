@@ -61,6 +61,11 @@ main.handle(MainMethods.messageBox, (p: MessageParams) => {
   return answer ? answer() : 0;
 });
 main.handle(MainMethods.clipboardWrite, () => undefined);
+/** Pages the host asked the main process to open in the browser. */
+export const opened: string[] = [];
+main.handle(MainMethods.openExternal, (p: { url: string }) => {
+  opened.push(p.url);
+});
 main.handle(MainMethods.saveDialog, (params: Record<string, unknown>) => {
   fileDialogs.push({ method: MainMethods.saveDialog, params });
   return picked.file;

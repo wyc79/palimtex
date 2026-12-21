@@ -13,6 +13,7 @@ import {
   scanRootCandidates,
   type AsyncProjectFileReader,
 } from '@palimtex/core';
+import { currentPlatform, texMissing } from '../platform/index.js';
 import { appContributions, type Contributions } from '../shared/contributions.js';
 import { isMarkdown } from '../shared/open-with.js';
 import {
@@ -89,6 +90,10 @@ export function setUpHost(
   };
   const api = createVscodeApi(services);
   registerBuiltinCommands(services);
+  // Asked by the extension's Settings page: where to get TeX while it is missing (KF D119).
+  services.commands.registerBuiltin('palimtex.app.texMissing', () =>
+    texMissing(process.env, currentPlatform()),
+  );
   return { services, api, contributions, manifest };
 }
 

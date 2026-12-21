@@ -10,7 +10,7 @@ Owns the page at palimtex-app://workbench/. The extension's webviews draw Docume
 
 ## What is where
 
-- `main.ts`: entry: connects to the host, builds every part, handles each `WorkbenchMethods` request and notification, focus context keys, the window title and edited dot, menus' commands, the command palette (recent first) and Go to File, right-click menus; going to a place in the view shown (`showPlace`, `showPaperView`, the extension's `palimtex.showPlace`), ⌘W (what is over the paper, else the window), the view kept per folder, the test hook `window.__palimtexWorkbench`
+- `main.ts`: entry: connects to the host, builds every part, handles each `WorkbenchMethods` request and notification, focus context keys, the window title and edited dot, menus' commands, the command palette (recent first) and Go to File, right-click menus; going to a place in the view shown (`showPlace`, `showPaperView`, the extension's `palimtex.showPlace`), ⌘W (what is over the paper, else the window), the view kept per folder, the warning that TeX is missing (KF D119), the test hook `window.__palimtexWorkbench`
 - `bridge.ts`: `native` (the preload's `window.palimtex`) and `connectHost` (the host's port as an RPC endpoint)
 - `dom.ts`: `h` (element builder), `icon` and `iconButton` (line icons drawn here, 16 px, stroke 1.5; an icon button always has its name)
 - `commands.ts`: `ContextKeys` (values for `when`), `CommandService` (local commands first, else the host; `runHost`), `KeybindingService` (the app's bindings from ../shared/keybindings.ts and the extension's, `dispatch`)

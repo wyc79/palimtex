@@ -6,6 +6,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createComment, readCurrentState, requestAgent } from '@palimtex/core';
+import { currentPlatform } from '../src/platform/index.js';
 import { fauxAssistantMessage, fauxToolCall, scriptedPi } from './support/scripted-pi.js';
 import { setUpAgent } from '../src/host/agent.js';
 import { createExtensionContext, disposeExtension } from '../src/host/setup.js';
@@ -22,6 +23,7 @@ import {
   manifest,
   messages,
   notes,
+  opened,
   openedText,
   picked,
   root,
@@ -403,6 +405,42 @@ describe('the extension on the app layer', () => {
     } finally {
       picked.file = undefined;
       agent.dispose();
+    }
+  });
+
+  it('KF-D119 v7: Settings in the app says TeX is missing, and its button opens where to get it', async () => {
+    const before = process.env.PATH;
+    const download = currentPlatform().texDownload;
+    // The window's PATH as it was read at start, without TeX.
+    process.env.PATH = path.join(root, 'no-programs');
+    try {
+      expect(await services.commands.execute('palimtex.app.texMissing')).toEqual(download);
+      await services.commands.execute('palimtex.openSettings');
+      const created = await waitForNote(
+        WorkbenchMethods.webviewCreate,
+        (p) => p.viewType === 'palimtex.settings',
+      );
+      const id = created.id as string;
+      workbench.notify(HostMethods.webviewMessage, { id, message: { type: 'settings.ready' } });
+      const shown = await waitForNote(
+        WorkbenchMethods.webviewPost,
+        (p) => p.id === id && (p.message as { state?: { tex?: unknown } }).state?.tex !== undefined,
+      );
+      expect((shown.message as { state: { tex: unknown } }).state.tex).toEqual(download);
+      workbench.notify(HostMethods.webviewMessage, {
+        id,
+        message: { type: 'settings.openTexDownload' },
+      });
+      await vi.waitFor(() => expect(opened).toEqual([download.url]));
+
+      // Installed, and the app started again: latexmk is on PATH, and nothing is said.
+      const bin = path.join(root, 'tex-bin');
+      fs.mkdirSync(bin, { recursive: true });
+      fs.writeFileSync(path.join(bin, 'latexmk'), '#!/bin/sh\n', { mode: 0o755 });
+      process.env.PATH = bin;
+      expect(await services.commands.execute('palimtex.app.texMissing')).toBeUndefined();
+    } finally {
+      process.env.PATH = before;
     }
   });
 });
