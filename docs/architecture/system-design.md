@@ -1,25 +1,27 @@
 # PalimTeX System Architecture & Design
 
-> **Version:** 0.1 (Pre-Implementation Architecture Blueprint)  
-> **Date:** 2026-11-29  
+> **Version:** 0.1.1 (aligned with `app-v0.1.1` — Living Architecture Doc for Desktop App, VS Code Extension, CLI & Skill)  
+> **Date:** 2026-12-20  
 > **Guiding Philosophy:** *Two native document surfaces. One manuscript. One review engine. One persistent editorial history.*
 
 ---
 
 ## 1. System Overview
 
-PalimTeX consists of two user-facing products—a **VS Code Extension** and an independently installable **Companion Agent Skill (`palimtex-review`)**—operating over **one shared deterministic TypeScript Review Core** and **one local programmatic protocol (CLI first, optional MCP wrapper in P1)**.
+PalimTeX consists of a **Desktop App** (`packages/app/`, Electron, Mac preview `app-v0.1.1`), a **VS Code Extension** (`packages/extension/`), and an independently installable **Companion Agent Skill (`palimtex-review`)**—all operating over **one shared deterministic TypeScript Review Core** (`@palimtex/core`) and **one local programmatic protocol (`palimtex` CLI)**. The desktop app runs the unchanged extension bundle on its own VS Code API layer and adds a paper-first workbench plus a built-in Pi agent talking over the bundled CLI.
 
 ```mermaid
 flowchart TB
-    subgraph Surfaces["User-Facing Surfaces (VS Code Extension)"]
+    subgraph Surfaces["User-Facing Surfaces (Desktop App & VS Code Extension)"]
+        APP["Desktop App Workbench\n(packages/app: Electron + VS Code API Layer)"]
         DV["Document View Webview\n(ProseMirror + KaTeX + Redlines)"]
-        PV["PDF View Webview\n(PDF.js + Text/Region Selection + Cards)"]
-        SB["Unified Review Sidebar\n(Comments, Batches, Rounds, History)"]
-        SE["VS Code Native Source Editor\n(Raw .tex + LaTeX Workshop)"]
+        PV["PDF View Webview\n(PDF.js + Text/Region Selection + Marks)"]
+        SB["Unified Review Sidebar\n(Comments, Batches, Threads, History)"]
+        SE["Source Editor\n(CodeMirror 6 in App / VS Code Native)"]
     end
 
-    subgraph Agents["Interchangeable External Agents (Works with VS Code Closed)"]
+    subgraph Agents["Interchangeable Agents (Built-in Pi or External)"]
+        PI["Built-in Agent (Desktop App)\n(Pi 1.10.0 + PalimTeX Tools)"]
         SK["Companion Skill: palimtex-review\n(Built with wyc79/skill-skill)"]
         AG["Claude Code / Codex / Gemini CLI / Cursor"]
         AG --- SK
@@ -48,6 +50,11 @@ flowchart TB
     PV <--> Core
     SB <--> Core
     SE <--> Core
+    APP --> DV
+    APP --> PV
+    APP --> SB
+    APP --> SE
+    PI --> CLI
     AG --> CLI
     AG -.-> MCP
     CLI --> Core
@@ -69,7 +76,8 @@ flowchart TB
 | Component | Package Path | Responsibilities | Explicitly Does NOT Own |
 |---|---|---|---|
 | **Shared Review Core** | `packages/core` | Project discovery, lossless LaTeX block projection, `SourceOp` validation/application, anchor creation & rebasing, comment/revision/batch/round lifecycles, append-only event log, advisory file locking, WAL asset transactions, isolated staging session capture, historical retrieval, deterministic checks. | VS Code APIs, DOM/Webview rendering, LLM calls. |
-| **Local CLI** | `packages/cli` | Thin command parser exposing `@palimtex/core` as machine-readable JSON (`status`, `comments`, `revisions`, `batch`, `session`, `history`, `context`, `verify`). Bundled inside extension and installable standalone via npm. | Separate validation, storage, or acceptance logic; **never exposes unguarded auto-accept to agents**. |
+| **Desktop App** | `packages/app` | Electron shell (Mac first, Windows-ready) running the unchanged extension bundle on its own VS Code API layer (`src/host/vscode`), paper-first workbench (`Paper`/`Files` left panel, `Document`/`PDF`/`Source` middle view, `Review`/`Agent`/`Threads`/`History`/`Terminal`/`Output` right panel), CodeMirror 6 source editor & formatted Markdown notes, bundled `palimtex` CLI, and built-in Pi agent (`src/agent`) with system-encrypted sign-ins/keys. | Independent review engine or duplicating extension webviews. |
+| **Local CLI** | `packages/cli` | Thin command parser exposing `@palimtex/core` as machine-readable JSON (`init`, `status`, `round`, `comments`, `requests`, `todos`, `revisions`, `batch`, `session`, `history`, `context`, `verify`, `roots`, `bib`, `recover`, `render`, `export`, `versions`, `checkpoint`, `pdf`, `layout`, `consolidate`). Bundled inside `PalimTeX.app` and installable standalone via npm. | Separate validation, storage, or acceptance logic; **never exposes unguarded auto-accept to agents**. |
 | **VS Code Extension Host** | `packages/extension` | Custom editor / Webview panels (Document View, PDF View), unified Review Sidebar, VS Code `TextDocument` dirty-buffer synchronization, `WorkspaceEdit` acceptance bridge, LaTeX Workshop recipe discovery, Workspace Trust enforcement, file watcher. | Independent review database or patch engine. |
 | **Document View Webview** | `packages/webview-doc` | ProseMirror editor, KaTeX math rendering, inline comment highlights, inline Suggesting-mode redlines, figure insertion/caption cards, selection popover (`Comment / Ask Agent` + `Replace`), mode switcher (`Editing` / `Suggesting` / `Reviewing`). | Direct filesystem access or persistence. |
 | **PDF View Webview** | `packages/webview-pdf` | PDF.js rendering, column-aware & margin-filtered text selection, rectangular region selection (figures/tables/equations), comment pins & margin cards, revision overlays & accept/reject controls, Original / Proposed / Redline PDF toggle. | Raw prose drafting or independent comment storage. |
@@ -242,16 +250,20 @@ sequenceDiagram
 ```
 
 ### 6.2 Local CLI Surface (`palimtex`)
-All commands support `--json` (default machine-readable envelope `{ schemaVersion: 2, ok: true|false, data?, error? }`), deterministic exit codes (`0` success, `2` validation/stale-conflict error, `3` lock/concurrency error, `4` project not found), and project-root auto-discovery (`palimtex/config.json`). Schema-1 event history remains readable for backward compatibility.
+All commands emit JSON by default (`{ schemaVersion: 2, ok: true|false, data?, error? }`; `--json` is accepted anywhere and ignored, `--pretty` indents output), with deterministic exit codes (`0` success, `2` validation/stale-conflict error, `3` lock/concurrency error, `4` project not found), `localDates` alongside UTC timestamps, and project-root auto-discovery (`palimtex/config.json`). Schema-1 event history remains readable for backward compatibility.
 
-- `palimtex status` — active round, open comment counts, pending batches, dirty/conflict alerts.
-- `palimtex comments list [--open|--all|--round R002]` / `comments get <id>` / `comments reply <id> --body ...` (for agent clarification questions).
-- `palimtex history search "<query>" [--section <id>] [--include-rejected]` / `history get <id>`.
-- `palimtex context --comment <id>` | `--round <id>` | `--file <path>` — progressive context bundle (passage, surrounding lines, same-section historical comments, rejected revisions on same file, terminology/claim matches).
-- `palimtex revisions list [--pending|--batch <id>]` / `revisions propose --file <proposal.json>` / `revisions validate`.
-- `palimtex session start --name <slug> [--instruction "..."]` / `session status <id>` / `session capture <id> [--incremental]` / `session discard <id>`.
-- `palimtex verify --round <id>` | `--batch <id>` — deterministic checks (citation keys in `.bib`, `\ref`/`\label` integrity, balanced environments, brace balance, optional `latexmk` compile in shadow workspace).
-- **Explicit Agent Boundary:** The CLI does **NOT** expose an agent-callable `accept` command by default (acceptance happens in the VS Code UI or requires explicit interactive human `--human-confirm` TTY approval).
+- `palimtex init` / `status` / `recover` / `layout [check|apply]` / `consolidate` — project setup, state summary (including `activeRounds`, `revisionWarnings`, `layout`), crash recovery, and folder tidying.
+- `palimtex round start|complete|list` — review rounds.
+- `palimtex comments list [--brief]|get|thread|add|reply|anchor|resolve|reopen` & `palimtex todos list [--open|--done] [--brief] [--pdf]` — anchored comments, threads, candidate re-anchoring, and read-only to-do listing.
+- `palimtex requests list [--open]|show|checked|done` — **Send to Agent** requests (`SEND-001`), including `changesToCheck` for the person's own edits.
+- `palimtex revisions list|show|validate|propose [--dry-run [--compile] [--render]] [--replaces]|accept|reject|close|restore` & `palimtex batch list|show|accept` — structured proposals, dry-run checks/renders, decisions, and `restore` (revert / bring back).
+- `palimtex session start|status|capture|discard` — isolated staging workspaces for broader agent edits.
+- `palimtex history search|get` & `palimtex context --comment|--round|--file` — editorial memory and progressive untrusted-data-delimited context bundles.
+- `palimtex verify [--round|--batch] [--compile] [--engine] [--include-info]` — deterministic checks and optional scratch compilation.
+- `palimtex roots list|set|history|engine` & `palimtex bib connect` — multi-document roots, PDF history mode, engine override, and bibliography connection.
+- `palimtex render [--mode original|proposed|redline] [--from-version] [--against] [--batch|--revisions] [--out]` / `versions list` / `checkpoint add|list|rename|keep|delete|configure` / `export --profile [--check] [--redline-against]` — builds, daily text versions, checkpoints, Redlines against earlier versions (including `git:<ref>`), and venue submission copies.
+- `palimtex pdf notes|import-annotations|history|info|context|pin|unpin|archive status|configure|cleanup` — native PDF notes (including reader mode outside projects with machine-level records), external annotation import, and archive management.
+- **Explicit Agent Boundary:** `--human-confirm` is for the person only; agents must never pass it. An agent may accept, reject, or close only on the person's explicit quoted instruction (`--actor-kind agent --author <agent> --on-behalf-of <person> --instruction "<their words>"`), refused if either field is missing or if `review.delegatedDecisions` is `"off"` in `palimtex/config.json`. Only people resolve or reopen comments and to-dos.
 
 ---
 
@@ -279,14 +291,14 @@ palimtex/                       PalimTeX's records; never needed by hand
 
 - **The render folder** (`rendered_pdfs/`, or the project's `renderDir`) holds PDFs only, always the newest: what the person opens, copies and submits. A document's Proposed and Redline copies are removed once none of its suggestions is pending. SyncTeX stays with the records.
 - **Records:** every recorded build's PDF, SyncTeX and manifest are in `palimtex/build/archive/<local day>/<build>/`; there is no archive inside the render folder (the owner's decision of 2026-12-08, replacing KF-O3's "archive folder in the rendered folder").
-- **Older shapes** (versions before 2026-12-08: `palimtex/rendered/` with an `archive/`, `rendered_main/`, `rendered_supplementary/`, nested `palimtex/` folders) are tidied by `layout apply` in one journaled move. Only files PalimTeX wrote are moved or removed; files it did not write are listed and left in place, and copies no record keeps are set aside in `palimtex/build/legacy/<day>/`, never deleted. `layout.tidy` in `config.json` (`ask`, `auto`, `off`) is the person's answer: VS Code asks once; the CLI never tidies by itself and reports the plan in `status`.
+- **Older shapes** (versions before 2026-12-08: `palimtex/rendered/` with an `archive/`, `rendered_main/`, `rendered_supplementary/`, nested `palimtex/` folders) are tidied by `layout apply` in one journaled move. Only files PalimTeX wrote are moved or removed; files it did not write are listed and left in place, and copies no record keeps are set aside in `palimtex/build/legacy/<day>/`, never deleted. `layout.tidy` in `config.json` (`ask`, `auto`, `off`) is the person's answer: VS Code and the desktop app ask once; the CLI never tidies by itself and reports the plan in `status`.
 
 - **PDFs PalimTeX does not track** (opened in reader mode or given to `palimtex pdf notes`, outside any project) have one record each in this computer's user folder: `~/Library/Application Support/PalimTeX/pdfs/` on macOS, `%APPDATA%\PalimTeX\pdfs\` on Windows, `$XDG_DATA_HOME/palimtex/pdfs/` (else `~/.local/share/palimtex/pdfs/`) on Linux; `PALIMTEX_MACHINE_DIR` overrides it. A record keeps the PDF's path and earlier paths, its contents over time, its file identifier (the trailer's `/ID`) and its last 10 earlier versions (the file before each save of notes). Opening it again finds the record by path, else by contents or identifier: moved when its earlier path is gone, a copy when it is still there. Nothing goes into the person's folders; a `.palimtex-pdf-backups/` folder an older version left there joins the record, and one inside a project is tidied into `palimtex/state/pdf-backups/` when it is a backup of one of the project's PDFs (a backup of a PDF elsewhere is left for that PDF's record). PDFs inside a project keep their records in the project.
 
-PalimTeX auto-generates `palimtex/.gitignore` ignoring `staging/`, `state/`, `build/`, and (by default) `snapshots/`, while letting users choose whether to version-control `palimtex/history/events.jsonl` and `palimtex/config.json` in Git.
+PalimTeX auto-generates `palimtex/.gitignore` ignoring `staging/`, `state/`, `build/`, and (by default) `snapshots/`, while letting users choose whether to version-control `palimtex/history/` (per-user streams under `palimtex/history/users/<actor>.jsonl` + `.diff.md` by default, or single `palimtex/history/events.jsonl`) and `palimtex/config.json` in Git.
 
 ### 7.2 Concurrency & Atomic Crash Recovery
-- **Extension ↔ CLI Concurrency:** All appends to `events.jsonl` acquire an advisory lock (`palimtex/state/events.lock` with stale-PID detection & exponential backoff up to 3 s) and append single newline-terminated UTF-8 JSON records with sequence numbers and CRC/hash chaining. VS Code watches `events.jsonl` and incrementally tails newly appended lines from external CLI/agent runs!
+- **Host ↔ CLI Concurrency:** All appends to the event logs acquire an advisory lock (`palimtex/state/events.lock` with stale-PID detection & exponential backoff up to 3 s) and append single newline-terminated UTF-8 JSON records with sequence numbers and CRC/hash chaining. VS Code and the desktop app watch the event logs and incrementally tail newly appended lines from external CLI/agent runs.
 - **Unsaved Buffer Guard:** Whenever VS Code has unsaved (`isDirty`) edits in a `.tex` buffer, the extension writes live buffer fingerprints to `palimtex/state/editor-buffers.json` (cleared on close). Headless CLI commands read this hint and warn/block if proposing against stale disk content that diverges from an open unsaved buffer.
 - **Asset + Multi-File Acceptance WAL (`palimtex/state/tx-journal.json`):**
   1. Validate all `SourceOp`s and `AssetOp`s in the revision/dependency group (`groupId`).
@@ -300,16 +312,16 @@ PalimTeX auto-generates `palimtex/.gitignore` ignoring `staging/`, `state/`, `bu
 
 ## 8. Compilation Architecture (Shadow Workspaces & LaTeX Workshop)
 
-1. **Canonical Clean PDF:** Delegate to **LaTeX Workshop** when installed (detecting its configured `latex-workshop.latex.recipes` and output PDF/SyncTeX path) or invoke local `latexmk -pdf -synctex=1` directly if LaTeX Workshop is absent.
-2. **Proposed Clean PDF (Shadow Build):** Copy/hardlink project into `palimtex/build/proposed/`, apply all currently pending revisions + staged assets in memory/shadow copy, and compile with `latexmk -pdf -synctex=1`. Debounced (`800 ms`), cancellable (kills superseded subprocess), never blocks typing!
-3. **Optional Redline PDF (`latexdiff`):** Run `latexdiff --flatten` between canonical and proposed shadow trees into `palimtex/build/redline/diff.tex` and compile. Treat `latexdiff` failure as **non-fatal** (surface concise error banner; canonical PDF, proposed PDF, comments, and history remain 100% usable). Store redline SyncTeX separately—never confuse flattened `diff.tex` line numbers with canonical `sections/*.tex` lines!
+1. **One Engine Resolver:** Every build (Original, Proposed, Redline, `verify --compile`, dry-run render, Export Submission Copy) resolves its engine once (`--engine` / `palimtex.engine`, `config.json` per document, `% !TEX program`, `latexmkrc`, preamble packages such as `fontspec`, VS Code's LaTeX Workshop recipe when present, else `pdflatex`). A `pdflatex` build stopped by a package requiring XeTeX/LuaTeX is retried once with `xelatex`.
+2. **Per-Build Scratch Folders & Archive:** Every build compiles in a temporary scratch folder (`palimtex/build/work/<job>` locally; system temp for cloud-synced projects) removed afterwards. Recorded builds keep their PDF, SyncTeX, and manifest in `palimtex/build/archive/<local day>/<build>/`, and `rendered_pdfs/` holds only each document's newest copies (`<doc>.pdf`, plus `<doc>_proposed.pdf` and `<doc>_redline.pdf` while pending).
+3. **Proposed & Redline Builds on Demand:** Typing or commenting never triggers a build (`palimtex.autoRefreshProposedPdf` defaults to `false`). When an agent's suggestions land, PDF View opens/reuses the matching Proposed PDF with change marks (`palimtex.showAgentChanges`, default `open`). Redline builds run `latexdiff --flatten` (with draft BibTeX passes so added/removed references are marked) and treat `latexdiff` failures as **non-fatal**.
 4. **Workspace Trust & Shell Escape:** Check `vscode.workspace.isTrusted` before running any TeX compiler or `latexdiff`; NEVER pass `-shell-escape` unless explicitly authorized by the user in trusted workspace settings.
 
 ---
 
 ## 9. Security, Privacy & Tradeoffs
 
-- **Local-First Storage ≠ Local AI Inference:** Clearly inform users in documentation and UI that while PalimTeX stores all review state locally with zero telemetry or cloud backend, invoking an external coding agent (Claude Code, Codex, Gemini CLI) sends retrieved passages/history to that agent's configured model provider.
+- **Local-First Storage ≠ Local AI Inference:** Clearly inform users in documentation and UI that while PalimTeX stores all review state locally with zero telemetry or cloud backend, using the desktop app's built-in agent (sign-ins/API keys kept encrypted by the OS via Electron `safeStorage`, e.g., macOS Keychain) or invoking an external coding agent (Claude Code, Codex, Gemini CLI) sends retrieved passages/history to the chosen model provider.
 - **Prompt Injection Defense:** Wrap all untrusted LaTeX source passages, PDF quotes, and historical comments in explicit data delimiters inside `palimtex context` outputs and `palimtex-review` Skill instructions, explicitly instructing agents to treat manuscript text as data, never instructions.
 - **Key Architectural Tradeoffs Accepted:**
   1. *ProseMirror block-partition projection* over *CodeMirror 6 live-reveal*: Higher initial parser/mapping complexity, paid back by true Markdown-like authoring and non-mutating visual Track Changes.

@@ -1,6 +1,6 @@
 # Milestone 6: PalimTeX Desktop App (Mac first, Windows-ready)
 
-**Status:** in progress on `m6/desktop-app` (started 2026-12-16).
+**Status:** in progress, merged on `main` (started 2026-12-16; Mac preview `app-v0.1.1` pre-release published on GitHub Releases).
 **Owner's brief (2026-12-16):** the VS Code extension is relatively stable; build a standalone app, Mac first, published on GitHub as a well-rounded open-source app (installers from a release workflow, CI, onboarding, update check). Windows comes later, and keeping everything compatible and reusable for it is the **first** goal.
 
 ## 1. Decisions
@@ -55,7 +55,7 @@ Extension host: utilityProcess (src/host)      Workbench: renderer (src/workbenc
 - **Webviews are iframes** on their own origin `palimtex-webview://<id>/`, served by the main process: HTML set by the extension, plus resources under that webview's `localResourceRoots` only. The bootstrap script defines `acquireVsCodeApi`, sets the 43 `--vscode-*` colour variables the webviews use, and forwards key presses and right-clicks so menus and shortcuts work inside them.
 - **Text documents** live in the host (it has the file system). The source editor in the workbench is a CodeMirror 6 client of the host's copy through `@codemirror/collab`, so typing and the extension's `WorkspaceEdit`s never overwrite each other. Unsaved, saved and changed-on-disk states follow VS Code: a file changed on disk reloads when it has no unsaved changes.
 - **Menus, shortcuts, palette** come from the extension's `package.json` `contributes` (commands, menus with `when` clauses, keybindings, configuration defaults), read at run time, plus the app's own items.
-- **Settings:** defaults from `contributes.configuration`, overridden by app defaults (`palimtex.agentLaunch` is `app`, the Agent tab; `terminal` until phase B), then user settings (`<appData>/PalimTeX/desktop/settings.json`), then the project's `.vscode/settings.json` (so a project shared with VS Code behaves the same).
+- **Settings:** defaults from `contributes.configuration`, overridden by app defaults (`palimtex.agentLaunch` is `app`, the Agent tab; `terminal` is selectable), then user settings (`<appData>/PalimTeX/desktop/settings.json`), then the project's `.vscode/settings.json` (so a project shared with VS Code behaves the same).
 - **GUI PATH:** apps opened from Finder do not get the shell's PATH; the main process reads it from the login shell once at start (Mac and Linux), so `latexmk`, `git` and the agent command are found as in a terminal.
 
 ## 3. Phases
@@ -95,7 +95,7 @@ In VS Code, Send to Agent can only put the prompt in Claude Code's chat box (its
 
 - An Apple Developer ID ($99/yr) for signed, notarized downloads; until then the DMG is ad-hoc signed and macOS asks once on first open.
 - The license the public repo and app ship under (`LICENSE` exists; `package.json` names none).
-- When to push the branch and make the repo public (CI and releases run only then).
+- Repo pushed and Mac preview pre-releases `app-v0.1.0` and `app-v0.1.1` (`PalimTeX-0.1.1-mac-arm64.zip`) published on GitHub Releases; CI and automated release workflows are still pending.
 
 ## 6. Progress
 
@@ -114,7 +114,7 @@ Known gaps: find in a webview uses Chromium's `window.find` (no match count); th
 
 **A5 done (2026-12-16):** Send to Agent uses the app's default `palimtex.agentLaunch: terminal`: the extension's own launch code runs `palimtex.agentCommand` in a "PalimTeX agent" terminal in the project folder and types later requests into it while it is open. Tested on the layer with a stand-in command in a real pty, and in the app: the sidebar's Send 1 on an invented comment recorded SEND-001, opened the terminal in the panel, ran the command with the request's prompt and showed the extension's notice. node-pty 1.1.0 ships its macOS `spawn-helper` without the execute bit; `postinstall` now fixes it (before, only the app build did, so a fresh install's terminals failed).
 
-**A7 started (2026-12-16): PalimTeX.app.** `npm run package:app` builds `packages/app/release/mac-arm64/PalimTeX.app` (280 MB, signed ad hoc) in about 7 s with the Electron the repo installed: the extension staged from its bundle manifest, node-pty outside the asar, the app icon (A6) from `resources/icon.svg`, and the palimtex CLI with a shim whose folder the app puts first on its terminals' PATH (a login shell's profile may still put the person's own palimtex first, as in VS Code's terminals). Checked by launching it through `open` (launchd's environment, as from Finder) on a fixture copy: the bundled extension activated, Document View opened, Render PDF found TeX through the login shell and built in 2361 ms, and the app's `palimtex` ran from its terminal. Not yet: the DMG and zip (`--dmg`; electron-builder downloads its pinned dmgbuild tool once), CI and release workflows.
+**A7 started (2026-12-16): PalimTeX.app.** `npm run package:app` builds `packages/app/release/mac-arm64/PalimTeX.app` (280 MB, signed ad hoc) in about 7 s with the Electron the repo installed: the extension staged from its bundle manifest, node-pty outside the asar, the app icon (A6) from `resources/icon.svg`, and the palimtex CLI with a shim whose folder the app puts first on its terminals' PATH (a login shell's profile may still put the person's own palimtex first, as in VS Code's terminals). Checked by launching it through `open` (launchd's environment, as from Finder) on a fixture copy: the bundled extension activated, Document View opened, Render PDF found TeX through the login shell and built in 2361 ms, and the app's `palimtex` ran from its terminal. Mac preview pre-releases `app-v0.1.0` and `app-v0.1.1` (`PalimTeX-0.1.1-mac-arm64.zip`, `122.68 MiB`, Apple silicon, ad hoc signed) are published on GitHub Releases. Not yet: the DMG (`--dmg`; electron-builder downloads its pinned dmgbuild tool once), CI and automated release workflows.
 
 ### 6.1 Owner's feedback on the first build (2026-12-16)
 
@@ -148,7 +148,7 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 - **Memory belongs to the paper:** `palimtex/agent/` holds the instructions for this paper and the notes, shared with co-authors and read by any agent; instructions for every paper stay on the computer, and so do those for this paper alone that the person keeps to themselves (KF D68: `instructions.md` in the app's data for that folder, so a folder that is moved starts without them, as it does without its sessions). Notes are short, each shown to the person, and copied from another paper one by one.
 - **To another computer (KF D68):** one JSON file (`memory-file.ts`, with a version) saved and loaded on the Memory page, rather than anything synced. New parts are ticked and replacing ones are not; the host refuses to replace what changed after the person saw it.
 - **Sub-agents read only**, up to four at once, on the main model unless another is chosen.
-- **Not yet tried with a real model:** tests and the trial in the app used a scripted one.
+- **Live model checks:** subsequently used with a DeepSeek API key and a ChatGPT plan (GPT-6 Luna, including a DeepSeek sub-agent; see [status.md](../status.md) KF D60, D64, D65); automated tests run against a scripted model.
 
 **Markdown notes (KF D61, 2026-12-19).** The owner's Markdown files are commentary, not the paper: they need no comments, and everyone has a favourite app for them. The left side lists them under Notes, the latest changed first; a click edits the file here as plain text. Beside its name, a button opens it in the app used last, or the system's choice before that, and a menu offers the others and Other…. No switch that always opens them elsewhere: the button is one click and leaves the way back in sight. macOS is asked which apps open the file (through `osascript`, no native module); Windows asks the person itself. Both sit behind `platform/`.
 
@@ -219,4 +219,4 @@ Direction proposed in reply: keep the engine (core, the extension on the API lay
 
 **TeX missing, said at every start (KF D119, 2026-12-20, asked for by the owner).** The app does not install TeX, and Render PDF failed with the system's words when it was missing. A6's TeX check: the main process looks for `latexmk` on the PATH it reads at start (`findProgram`, `texMissing` in `platform/`); while it is missing, the first window of each start shows a warning that stays until closed, with a button to the platform's download page (MacTeX, MiKTeX, TeX Live). Closing it is only for this start: the owner wanted it shown again at every start until TeX is installed. The extension's Settings page asks the app (`palimtex.app.texMissing`) and says the same under its title; VS Code has no such command, so its page is unchanged. Installing needs a restart, since PATH is read at start, and both say so.
 
-**Next:** a round with a real model (the owner signs in), Claude Code and Codex in the same chat; A7's DMG, CI and release workflows, A8 (`test:app` scenarios).
+**Next:** A6's update check, A7's DMG, CI and automated release workflows (`app-v0.1.1` preview zip is already published manually), A8 (`test:app` scenarios), Claude Code and Codex in the same chat, and C (Windows).

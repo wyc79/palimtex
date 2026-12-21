@@ -1,6 +1,6 @@
 # PalimTeX: Standalone Desktop Application, VS Code Extension, and Shared Core Architecture Plan
 
-**Status:** Proposed Architectural Plan (Read-Only Investigation Complete; Implementation Not Started)  
+**Status:** Historical Proposal (2026-11-29) — superseded as an implementation plan by [desktop-app-plan.md](desktop-app-plan.md). `@palimtex/webview-pdf` is implemented, and the desktop app shipped as an Electron app running the unchanged extension on a VS Code API layer (Mac preview `app-v0.1.1` published on GitHub Releases). Kept below for historical context.  
 **Target Scope:** Multi-distribution evolution into **PalimTeX Desktop**, **PalimTeX Extension** (VS Code & Open VSX-compatible IDEs), and **PalimTeX CLI + Companion Skill**  
 **Primary Architectural Principle:** *One implementation, multiple application hosts, progressively loaded capabilities.*
 
