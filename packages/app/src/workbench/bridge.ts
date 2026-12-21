@@ -9,6 +9,7 @@ import {
   type AppInfo,
   type MenuItemDto,
   type MessageBoxParams,
+  type TexDownload,
 } from '../shared/protocol.js';
 import { RpcEndpoint, type RpcMessage } from '../shared/rpc.js';
 
@@ -26,6 +27,10 @@ declare global {
 
 export const native = {
   appInfo: () => window.palimtex.invoke(IpcChannels.appInfo) as Promise<AppInfo>,
+  /** Where to get TeX, for the first window of a start while it is not installed (KF D119). */
+  texNotice: () =>
+    window.palimtex.invoke(IpcChannels.texNotice) as Promise<TexDownload | undefined>,
+  openTexDownload: () => window.palimtex.invoke(IpcChannels.openTexDownload) as Promise<void>,
   setWebviewContent: (id: string, html: string, roots: string[], state: unknown) =>
     window.palimtex.invoke(IpcChannels.webviewContent, id, html, roots, state) as Promise<void>,
   releaseWebview: (id: string) =>

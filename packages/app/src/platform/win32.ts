@@ -69,6 +69,7 @@ export const win32Platform: PlatformServices = {
       }
     });
   },
+  texDownload: { name: 'MiKTeX', url: 'https://miktex.org/download' },
   titleBarOptions() {
     return {
       titleBarStyle: 'hidden',

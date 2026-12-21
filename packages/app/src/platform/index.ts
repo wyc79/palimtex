@@ -6,7 +6,9 @@
 import type { ChildProcessByStdio } from 'node:child_process';
 import * as path from 'node:path';
 import type { Readable } from 'node:stream';
+import * as fs from 'node:fs';
 import type { InstalledApp } from '../shared/open-with.js';
+import type { TexDownload } from '../shared/protocol.js';
 import { posixPlatform } from './posix.js';
 import { win32Platform } from './win32.js';
 
@@ -30,6 +32,8 @@ export interface PlatformServices {
    * command-line agents usually install (`claude`, `codex`).
    */
   extraPathEntries(env: NodeJS.ProcessEnv): string[];
+  /** The TeX distribution to install here when `latexmk` is missing (KF D119). */
+  readonly texDownload: TexDownload;
   /** BrowserWindow options for the title bar (Mac traffic lights inset, Windows overlay). */
   titleBarOptions(): {
     titleBarStyle: 'hiddenInset' | 'hidden' | 'default';
@@ -72,4 +76,40 @@ export function withPathEntries(
   const parts = (env[key] ?? '').split(delimiter).filter((part) => part && !first.includes(part));
   const missing = entries.filter((entry) => !parts.includes(entry) && !first.includes(entry));
   return { ...env, [key]: [...first, ...parts, ...missing].join(delimiter) };
+}
+
+/**
+ * The file a command name runs, looked up on PATH as a shell would: an executable file on
+ * macOS and Linux, a file with one of PATHEXT's endings on Windows; none when it is not there.
+ */
+export function findProgram(
+  name: string,
+  env: NodeJS.ProcessEnv,
+  id: NodeJS.Platform = process.platform,
+): string | undefined {
+  const key = Object.keys(env).find((each) => each.toUpperCase() === 'PATH') ?? 'PATH';
+  const endings =
+    id === 'win32' ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : [''];
+  for (const dir of (env[key] ?? '').split(id === 'win32' ? ';' : ':')) {
+    if (!dir) continue;
+    for (const ending of endings) {
+      const file = path.join(dir, name + ending);
+      try {
+        if (!fs.statSync(file).isFile()) continue;
+        if (id !== 'win32') fs.accessSync(file, fs.constants.X_OK);
+        return file;
+      } catch {
+        // not here
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Where to get TeX when PATH has no `latexmk`, which renders PDFs (KF D119); else none. */
+export function texMissing(
+  env: NodeJS.ProcessEnv,
+  platform: PlatformServices,
+): TexDownload | undefined {
+  return findProgram('latexmk', env, platform.id) ? undefined : platform.texDownload;
 }

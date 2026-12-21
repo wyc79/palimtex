@@ -23,6 +23,8 @@ const INVOKE = new Set<string>([
   IpcChannels.chooseNotes,
   IpcChannels.openNote,
   IpcChannels.appInfo,
+  IpcChannels.texNotice,
+  IpcChannels.openTexDownload,
   IpcChannels.setDocumentEdited,
   IpcChannels.messageBox,
   IpcChannels.closeNotSaved,

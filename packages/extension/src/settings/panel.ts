@@ -58,6 +58,22 @@ const PERSONAL_CHOICES: Partial<Record<PersonalSettingKey, readonly string[]>> =
   historyMode: ['per-user', 'single'],
 };
 
+/** The desktop app's answer to whether TeX is missing (KF D119); VS Code has no such command. */
+const APP_TEX_MISSING = 'palimtex.app.texMissing';
+
+async function texMissingInApp(): Promise<SettingsState['tex']> {
+  try {
+    const tex = await vscode.commands.executeCommand<SettingsState['tex'] | undefined>(
+      APP_TEX_MISSING,
+    );
+    return tex && typeof tex.name === 'string' && typeof tex.url === 'string'
+      ? { name: tex.name, url: tex.url }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const openPanels = new Map<string, vscode.WebviewPanel>();
 /** Shows an open Settings page's state again (e.g. a checkpoint's PDF was built meanwhile). */
 const refreshers = new Map<string, () => void>();
@@ -194,6 +210,7 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
 
   let error: string | undefined;
   let notice: string | undefined;
+  let tex: SettingsState['tex'];
   const post = () => {
     let state: SettingsState;
     try {
@@ -204,7 +221,12 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
     }
     void panel.webview.postMessage({
       type: 'settings.state',
-      state: { ...state, ...(error ? { error } : {}), ...(notice ? { notice } : {}) },
+      state: {
+        ...state,
+        ...(tex ? { tex } : {}),
+        ...(error ? { error } : {}),
+        ...(notice ? { notice } : {}),
+      },
     });
   };
 
@@ -335,6 +357,9 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
       case 'settings.openVsCodeSettings':
         await vscode.commands.executeCommand('workbench.action.openSettings', 'palimtex');
         return;
+      case 'settings.openTexDownload':
+        if (tex) await vscode.env.openExternal(vscode.Uri.parse(tex.url));
+        return;
     }
   };
 
@@ -352,6 +377,10 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
     if (event.affectsConfiguration('palimtex')) post();
   });
   refreshers.set(projectRoot, post);
+  void texMissingInApp().then((missing) => {
+    tex = missing;
+    if (missing && openPanels.get(projectRoot) === panel) post();
+  });
   panel.onDidDispose(() => {
     openPanels.delete(projectRoot);
     refreshers.delete(projectRoot);

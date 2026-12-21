@@ -13,17 +13,19 @@ import {
   ipcMain,
   nativeImage,
   safeStorage,
+  shell,
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
   type WebContents,
 } from 'electron';
-import { appDataFolder, currentPlatform, withPathEntries } from '../platform/index.js';
+import { appDataFolder, currentPlatform, texMissing, withPathEntries } from '../platform/index.js';
 import { appContributions, type Contributions } from '../shared/contributions.js';
 import {
   IpcChannels,
   type AppInfo,
   type MenuItemDto,
   type MessageBoxParams,
+  type TexDownload,
 } from '../shared/protocol.js';
 import { AppStateStore } from './app-state.js';
 import { buildApplicationMenu } from './menu.js';
@@ -69,6 +71,10 @@ let store: AppStateStore;
 let openWith: OpenWith;
 let shellEnv: NodeJS.ProcessEnv = process.env;
 let contributions: Contributions | undefined;
+/** Where to get TeX, while `latexmk` is not on PATH (KF D119); looked for once, at start. */
+let texToInstall: TexDownload | undefined;
+/** The first window of each start says so; Settings says so as long as it is missing. */
+let texNoticeGiven = false;
 
 function log(line: string): void {
   const stamped = `${new Date().toISOString()} ${line}`;
@@ -320,6 +326,14 @@ function registerIpc(): void {
     home: app.getPath('home'),
     newPapersIn: newPapersIn(),
   }));
+  ipcMain.handle(IpcChannels.texNotice, (): TexDownload | undefined => {
+    if (!texToInstall || texNoticeGiven) return undefined;
+    texNoticeGiven = true;
+    return texToInstall;
+  });
+  ipcMain.handle(IpcChannels.openTexDownload, async () => {
+    if (texToInstall) await shell.openExternal(texToInstall.url);
+  });
   ipcMain.on(IpcChannels.connectHost, (event) => windowOf(event.sender)?.connectHost());
   ipcMain.handle(
     IpcChannels.webviewContent,
@@ -448,6 +462,8 @@ if (!app.requestSingleInstanceLock()) {
       cliBin,
     );
     process.env.PATH = shellEnv.PATH;
+    texToInstall = texMissing(shellEnv, platform);
+    if (texToInstall) log('latexmk is not on PATH: PDFs cannot be rendered');
     log(
       `PalimTeX ${app.getVersion()} started (${process.platform}, extension at ${extensionPath})`,
     );

@@ -584,9 +584,26 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     );
   };
 
+  /** TeX is missing, so PDFs cannot be rendered, with where to get it (the app only, KF D119). */
+  const texNotice = (tex: NonNullable<SettingsState['tex']>): HTMLElement => {
+    const download = el('button', { type: 'button', textContent: `Download ${tex.name}` });
+    download.dataset.action = 'download-tex';
+    download.addEventListener('click', () => send({ type: 'settings.openTexDownload' }));
+    return el(
+      'div',
+      { className: 'ptx-tex' },
+      el('strong', { textContent: 'PDFs cannot be rendered: TeX is not installed' }),
+      el('p', {
+        textContent: `PalimTeX renders PDFs with latexmk, which comes with ${tex.name}. After installing it, quit and reopen PalimTeX.`,
+      }),
+      el('div', { className: 'ptx-row' }, download),
+    );
+  };
+
   const render = (state: SettingsState) => {
     mountEl.replaceChildren(
       el('h1', { textContent: `PalimTeX Settings · ${state.projectName}` }),
+      ...(state.tex ? [texNotice(state.tex)] : []),
       el('p', { className: 'ptx-hint', textContent: 'Changes apply immediately.' }),
       ...(state.error ? [el('div', { className: 'ptx-error', textContent: state.error })] : []),
       ...(state.notice ? [el('div', { className: 'ptx-notice', textContent: state.notice })] : []),

@@ -435,6 +435,8 @@ export const IpcChannels = {
   chooseNotes: 'note:choose',
   openNote: 'note:open',
   appInfo: 'app:info',
+  texNotice: 'app:texNotice',
+  openTexDownload: 'app:openTexDownload',
   setDocumentEdited: 'window:edited',
   messageBox: 'window:messageBox',
   closeNotSaved: 'window:closeNotSaved',
@@ -463,6 +465,16 @@ export interface AppInfo {
   home: string;
   /** Where a new paper's folder is made unless another is chosen. */
   newPapersIn: string;
+}
+
+/**
+ * Where to get the TeX distribution that renders PDFs (`latexmk` comes with it), told while
+ * it is not installed (KF D119).
+ */
+export interface TexDownload {
+  /** What to install: MacTeX, MiKTeX, TeX Live. */
+  name: string;
+  url: string;
 }
 
 /** A paper opened before, as the Papers page and the menus list it. */

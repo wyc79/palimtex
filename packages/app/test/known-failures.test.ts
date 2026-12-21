@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { projectDocuments } from '../src/host/setup.js';
+import { findProgram, platformFor, texMissing } from '../src/platform/index.js';
 import { appContributions, readContributions } from '../src/shared/contributions.js';
 import {
   appKeybindings,
@@ -760,5 +761,59 @@ describe('KF-D90 "there’s no need to still have a make original"', () => {
       'utf8',
     );
     expect(menu).not.toContain(MAKE_ORIGINAL);
+  });
+});
+
+describe('KF-D119 "PDFs need TeX, which is not installed": said at every start and in Settings', () => {
+  const made: string[] = [];
+  afterAll(() => {
+    for (const dir of made) fs.rmSync(dir, { recursive: true, force: true });
+  });
+  function folderWith(files: Record<string, number | 'folder'>): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-tex-'));
+    made.push(dir);
+    for (const [name, mode] of Object.entries(files)) {
+      if (mode === 'folder') fs.mkdirSync(path.join(dir, name));
+      else fs.writeFileSync(path.join(dir, name), '#!/bin/sh\n', { mode });
+    }
+    return dir;
+  }
+
+  it('KF-D119 v1: latexmk is found as a terminal finds it: a program on PATH, not a plain file or a folder', () => {
+    const plain = folderWith({ latexmk: 0o644 });
+    const folder = folderWith({ latexmk: 'folder' });
+    const tex = folderWith({ latexmk: 0o755 });
+    const darwin = platformFor('darwin');
+    expect(findProgram('latexmk', { PATH: [plain, folder].join(':') }, 'darwin')).toBeUndefined();
+    expect(findProgram('latexmk', { PATH: [plain, folder, tex].join(':') }, 'darwin')).toBe(
+      path.join(tex, 'latexmk'),
+    );
+    expect(texMissing({ PATH: tex }, darwin)).toBeUndefined();
+    expect(texMissing({ PATH: '' }, darwin)).toEqual({
+      name: 'MacTeX',
+      url: 'https://tug.org/mactex/',
+    });
+    expect(texMissing({}, darwin)).toBeDefined();
+  });
+
+  it('KF-D119 v2: on Windows a program has one of PATHEXT’s endings, and PATH is split at semicolons', () => {
+    const tex = folderWith({ 'latexmk.EXE': 0o644 });
+    const win32 = platformFor('win32');
+    expect(
+      findProgram('latexmk', { Path: `C:\\nothing;${tex}`, PATHEXT: '.COM;.EXE' }, 'win32'),
+    ).toBe(path.join(tex, 'latexmk.EXE'));
+    expect(texMissing({ Path: tex, PATHEXT: '.BAT' }, win32)).toEqual({
+      name: 'MiKTeX',
+      url: 'https://miktex.org/download',
+    });
+  });
+
+  it('KF-D119 v3: each system says what to install: MacTeX, MiKTeX, TeX Live', () => {
+    expect(platformFor('darwin').texDownload.name).toBe('MacTeX');
+    expect(platformFor('win32').texDownload.name).toBe('MiKTeX');
+    expect(platformFor('linux').texDownload).toEqual({
+      name: 'TeX Live',
+      url: 'https://tug.org/texlive/',
+    });
   });
 });

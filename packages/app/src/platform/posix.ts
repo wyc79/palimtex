@@ -130,6 +130,10 @@ export function posixPlatform(id: NodeJS.Platform): PlatformServices {
         }
       });
     },
+    texDownload:
+      id === 'darwin'
+        ? { name: 'MacTeX', url: 'https://tug.org/mactex/' }
+        : { name: 'TeX Live', url: 'https://tug.org/texlive/' },
     titleBarOptions() {
       return id === 'darwin'
         ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 19 } }

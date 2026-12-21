@@ -122,6 +122,18 @@ async function start(): Promise<void> {
   const keybindings = new KeybindingService(platform, context, commands);
   const notifications = new Notifications(layout.overlay);
   commands.onError = (message) => notifications.error(message);
+  // Every start while TeX is missing, once: it stays until closed (KF D119).
+  void native.texNotice().then(async (tex) => {
+    if (!tex) return;
+    const pressed = await notifications.show({
+      severity: 'warning',
+      message: 'PDFs cannot be rendered: TeX is not installed',
+      detail: `PalimTeX renders PDFs with latexmk, which comes with ${tex.name}. Reading, reviewing and editing work without it. After installing it, quit and reopen PalimTeX.`,
+      items: [`Download ${tex.name}`],
+      modal: false,
+    });
+    if (pressed === 0) await native.openTexDownload();
+  });
   const quick = new QuickInputWidget(layout.overlay);
   // Set once the host answers (a window without a folder has neither).
   let host: RpcEndpoint | undefined = undefined;
