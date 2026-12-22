@@ -3518,6 +3518,27 @@ describe('KF-D31 "agree with the two proposed changes" … the agent had to gues
     ]);
   });
 
+  it('KF-D123 v3: comments deleted from their cards are not listed to send, for the whole project or a document, and none comes back when its suggestion is accepted', async () => {
+    const dir = project();
+    const c1 = comment(dir, FINDINGS, 'Error rates by shift', 'Which shifts?');
+    const c2 = comment(dir, SUPP, 'Error rate by shift.', 'Name the shifts here too.');
+    const c3 = comment(dir, FINDINGS, 'shortened the slowest station', 'By how much?');
+    const rev = suggest(
+      dir,
+      c3,
+      'shortened the slowest station',
+      'cut the slowest station by a third',
+    );
+    const kept = comment(dir, SUPP, 'Error rate', 'Rate per what?');
+    const sidebar = openSidebar(dir, HUMAN, { documentInFront: () => SUPP });
+    expect(snap(dir).unsent.map((item) => item.commentId)).toEqual([c1, c2, kept]);
+    for (const commentId of [c1, c2, c3]) await sidebar.send({ type: 'comment.delete', commentId });
+    await sidebar.send({ type: 'revision.accept', revisionIds: [rev] });
+    expect(fs.readFileSync(path.join(dir, FINDINGS), 'utf8')).toContain('by a third');
+    expect(snap(dir).unsent).toMatchObject([{ commentId: kept, documents: [SUPP] }]);
+    expect(snap(dir).openComments.map((c) => c.commentId)).toEqual([kept]);
+  });
+
   it("v5: an agent's own comment, a reading highlight and a resolved comment are not listed; an agent cannot send", async () => {
     const dir = project();
     comment(dir, FINDINGS, 'shortened the slowest station', 'Consider giving the number.', agent);
