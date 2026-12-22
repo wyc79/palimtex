@@ -2358,6 +2358,8 @@ export function mountDocumentWebview(container: HTMLElement): void {
             if (
               typeof cFrom === 'number' &&
               typeof cTo === 'number' &&
+              // Its words are gone: an empty range marks nothing (KF D120).
+              cTo > cFrom &&
               cTo > cellFrom &&
               cFrom < cellTo
             ) {

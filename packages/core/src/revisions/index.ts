@@ -3,6 +3,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createPatch } from 'diff';
 import {
+  carryAnchor,
+  followAnchor,
+  type TextStep,
   createPdfAnchor,
   createPdfOnlyAnchor,
   createSourceAnchor,
@@ -28,6 +31,7 @@ import {
   isChangingRevision,
   isClosedComment,
   isProposedRevision,
+  isSettledRevision,
 } from './status.js';
 import { type DecisionAction, decisionActorProblem, isDelegatedActor } from './decisions.js';
 import { reviewSettings } from '../project/index.js';
@@ -65,7 +69,12 @@ import type {
   Revision,
   RevisionBatch,
 } from './types.js';
-import { resolveInsideRoot as resolveInside, stagedAssetPath, toPosix } from '../util/paths.js';
+import {
+  readFileInsideRoot,
+  resolveInsideRoot as resolveInside,
+  stagedAssetPath,
+  toPosix,
+} from '../util/paths.js';
 
 const resolveInsideRoot = (root: string, relPath: string) =>
   resolveInside(root, relPath, (message) => new ReviewError('PATH_OUTSIDE_ROOT', message));
@@ -1137,6 +1146,8 @@ export interface RevisionDiskCheck {
   alreadyApplied: Array<{ revisionId: string; reason: string }>;
   /** Already applied revisions whose change was taken out of the file again: pending again. */
   reactivatedRevisionIds: string[];
+  /** Open comments now on their words again, or whose words are gone; absent when none (KF D120). */
+  followedCommentIds?: string[];
 }
 
 const noDiskChanges = (): RevisionDiskCheck => ({
@@ -1157,6 +1168,11 @@ export interface RevisionDiskCheckOptions {
    * read, until the file is checked after saving. A text equal to the saved file is the file.
    */
   unsavedTexts?: Readonly<Record<string, string>>;
+  /**
+   * Reads a project file as text (VS Code passes its kept reader, which reads a file that has not
+   * downloaded as empty: nothing on such a file is judged).
+   */
+  readText?: (absFile: string) => string;
 }
 
 function planDiskCheck(
@@ -1172,7 +1188,8 @@ function planDiskCheck(
   const savedText = (relPath: string) => {
     if (!saved.has(relPath)) {
       const abs = resolveInsideRoot(absRoot, relPath);
-      saved.set(relPath, fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined);
+      const readText = opts.readText ?? ((file: string) => fs.readFileSync(file, 'utf8'));
+      saved.set(relPath, fs.existsSync(abs) ? readText(abs) : undefined);
     }
     return saved.get(relPath);
   };
@@ -1196,6 +1213,7 @@ function planDiskCheck(
     if (rev.dependsOnRevisionIds.some((id) => isChangingRevision(state.revisions.get(id)))) {
       continue;
     }
+    if (opts.readText && rev.sourceOps.some((op) => textOf(op.relPath) === '')) continue;
     let fit = fitRevisionOps(rev.sourceOps, textOf);
     // Its text is there, but not a figure it brings: closing would leave the figure out.
     if ('applied' in fit && rev.assetOps.some((aop) => aop.kind !== 'reference_existing')) {
@@ -1235,7 +1253,88 @@ function planDiskCheck(
       result.rebasedRevisionIds.push(rev.revisionId);
     }
   }
+  const open = [...state.comments.values()].filter((comment) => {
+    const { relPath } = comment.anchor.current;
+    if (!relPath || !isOpenComment(comment)) return false;
+    return (!wanted || wanted.has(toPosix(relPath))) && !isUnsaved(relPath);
+  });
+  const followed = placeComments(absRoot, open, opts).flatMap((placed, i) =>
+    followedDraft(open[i]!, placed.anchor),
+  );
+  drafts.push(...followed);
+  if (followed.length > 0) {
+    result.followedCommentIds = followed.map(({ payload }) => payload.commentId as string);
+  }
   return { drafts, result };
+}
+
+/**
+ * Comments as they are to be shown: each on its words in its file as it is now (an unsaved text
+ * of it, when given), whether or not that is recorded (KF D120). Records nothing. One whose file
+ * cannot be read, or reads as empty (not downloaded: its text is not gone), stays where it is.
+ */
+export function placeComments(
+  root: string,
+  comments: Iterable<Comment>,
+  opts: Pick<RevisionDiskCheckOptions, 'unsavedTexts' | 'readText'> = {},
+): Comment[] {
+  const texts = new Map(Object.entries(opts.unsavedTexts ?? {}));
+  const textOf = (relPath: string) => {
+    if (!texts.has(relPath)) {
+      const read = readFileInsideRoot(root, relPath, opts.readText);
+      texts.set(relPath, 'text' in read ? read.text : '');
+    }
+    return texts.get(relPath);
+  };
+  return [...comments].map((comment) => {
+    const { relPath, status, confidence } = comment.anchor.current;
+    const text = relPath && textOf(toPosix(relPath));
+    const anchor = text ? followAnchor(comment.anchor, text) : comment.anchor;
+    if (anchor === comment.anchor) return comment;
+    // Nothing is left to do about a closed one, so not that its words are gone either.
+    const current = isClosedComment(comment)
+      ? { ...anchor.current, status, confidence }
+      : anchor.current;
+    return { ...comment, anchor: { ...anchor, current } };
+  });
+}
+
+function isOpenComment(comment: Comment): boolean {
+  return comment.status !== 'deleted' && !isClosedComment(comment);
+}
+
+/** The event that moves a comment with its text (nothing its author did); none when it stays. */
+function followedDraft(comment: Comment, { anchorId, kind, current }: Anchor): EventDraft[] {
+  if (current === comment.anchor.current) return [];
+  return [
+    {
+      type: 'comment.reanchored',
+      payload: {
+        commentId: comment.commentId,
+        // Its history is on the comment, and never changes.
+        anchor: { anchorId, kind, historical: {}, current } satisfies Anchor,
+        carried: true,
+      },
+    },
+  ];
+}
+
+/**
+ * The open comments on files an acceptance changes, carried through its changes (KF D120):
+ * `steps` and the text before them, by project-relative file.
+ */
+export function carryCommentsThrough(
+  state: ProjectedState,
+  steps: ReadonlyMap<string, readonly TextStep[]>,
+  textBefore: ReadonlyMap<string, string>,
+): EventDraft[] {
+  return [...state.comments.values()].filter(isOpenComment).flatMap((comment) => {
+    const relPath = comment.anchor.current.relPath && toPosix(comment.anchor.current.relPath);
+    const made = relPath ? steps.get(relPath) : undefined;
+    const before = relPath ? textBefore.get(relPath) : undefined;
+    if (!made || before === undefined) return [];
+    return followedDraft(comment, carryAnchor(comment.anchor, before, made));
+  });
 }
 
 const SYSTEM_ACTOR: EventActor = { kind: 'system', name: 'palimtex' };
@@ -1245,8 +1344,9 @@ const SYSTEM_ACTOR: EventActor = { kind: 'system', name: 'palimtex' };
  * place or left looking `pending` after its text changed: one whose text only moved follows it
  * (`revision.rebased`); one whose change is already there is `already_applied`, and pending again
  * once it is taken out (`revision.reactivated`); one that no longer fits is marked `conflicting`
- * with the reason. Used on opening, before accepting and on live editor edits (with
- * `unsavedTexts`). Writes nothing when every suggestion still fits. `relPaths` limits the check
+ * with the reason. Open comments on them follow their words too (`comment.reanchored`, KF D120).
+ * Used on opening, before accepting and on live editor edits (with `unsavedTexts`). Writes nothing
+ * when every suggestion still fits and every comment is on its words. `relPaths` limits the check
  * to those files.
  */
 export function checkRevisionsAgainstDisk(
@@ -1802,7 +1902,8 @@ export function detectOverlappingComments(comments: Comment[]): BatchConflict[] 
       isActionableComment(c) &&
       c.anchor.current.relPath !== undefined &&
       c.anchor.current.from !== undefined &&
-      c.anchor.current.to !== undefined,
+      c.anchor.current.to !== undefined &&
+      c.anchor.current.to > c.anchor.current.from,
   );
   const conflicts: BatchConflict[] = [];
 
@@ -1848,7 +1949,8 @@ export function detectOverlappingComments(comments: Comment[]): BatchConflict[] 
 
 /**
  * Return the full atomic dependency group (same `groupId` + transitive `dependsOnRevisionIds`)
- * in topological order (dependencies before dependents).
+ * in topological order (dependencies before dependents). Settled members of the group are listed,
+ * but bring nothing along; what accepting takes is `revisionsToAccept`.
  */
 export function getDependencyGroup(state: ProjectedState, revisionId: string): Revision[] {
   const seed = state.revisions.get(revisionId);
@@ -1874,6 +1976,7 @@ export function getDependencyGroup(state: ProjectedState, revisionId: string): R
     if (!rev) {
       throw new ReviewError('REVISION_NOT_FOUND', `Revision not found: ${id}`);
     }
+    if (id !== revisionId && isSettledRevision(rev)) continue;
     if (rev.groupId) {
       for (const candidate of state.revisions.values()) {
         if (candidate.groupId === rev.groupId && !groupMembers.has(candidate.revisionId)) {
@@ -1923,6 +2026,26 @@ export function getDependencyGroup(state: ProjectedState, revisionId: string): R
   }
 
   return ordered;
+}
+
+/**
+ * What accepting `revisionIds` takes: each with its dependency group, less the members already
+ * settled (replaced by the person's edit of them, rejected, accepted, closed), which must not hold
+ * the rest back (KF D121). One asked for by name stays, for the caller to refuse.
+ */
+export function revisionsToAccept(
+  state: ProjectedState,
+  revisionIds: readonly string[],
+): Revision[] {
+  const wanted = new Map<string, Revision>();
+  for (const id of revisionIds) {
+    for (const rev of getDependencyGroup(state, id)) {
+      if (!isSettledRevision(rev) || revisionIds.includes(rev.revisionId)) {
+        wanted.set(rev.revisionId, rev);
+      }
+    }
+  }
+  return [...wanted.values()];
 }
 
 /** A draft revision as a dry run returns it: each op with its 1-based line in the file. */

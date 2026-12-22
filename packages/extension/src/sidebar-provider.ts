@@ -472,7 +472,11 @@ export class PalimtexSidebarProvider implements vscode.WebviewViewProvider {
       return;
     }
     const fail = (message: string) => {
-      void webview.postMessage({ type: 'sidebar.error', message });
+      void webview.postMessage({
+        type: 'sidebar.error',
+        message,
+        ...(requestId === undefined ? {} : { requestId }),
+      } satisfies SidebarHostToWebviewMessage);
       this.done(webview, requestId);
     };
     if (isPdfNoteMessage(msg)) {

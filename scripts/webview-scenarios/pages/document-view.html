@@ -360,6 +360,64 @@
         },
       );
 
+      scenario(
+        'KF-D120 v14: a comment whose words are gone marks nothing, in the text or in a table',
+        async () => {
+          const table = [
+            'Stations timed over one week.',
+            '',
+            '\\begin{table}',
+            '\\begin{tabular}{ll}',
+            'Station & Minutes \\\\',
+            'Press & Forty \\\\',
+            '\\end{tabular}',
+            '\\end{table}',
+            '',
+          ].join('\n');
+          const on = (id, find, current) => {
+            const from = table.indexOf(find);
+            const at = { relPath: 'main.tex', from, to: from + find.length, quote: find };
+            const comment = mkComment(id, 'details', 'About it');
+            comment.anchor = {
+              ...comment.anchor,
+              historical: at,
+              current: { ...at, status: 'valid', confidence: 1, ...current },
+            };
+            return comment;
+          };
+          const lost = (find, into) => {
+            const at = table.indexOf(find) + into;
+            return { from: at, to: at, status: 'orphaned', confidence: 0 };
+          };
+          window.postMessage(
+            {
+              type: 'document.load',
+              relPath: 'main.tex',
+              text: table,
+              baseSha256: 'x',
+              mode: 'suggesting',
+              viewMode: 'redline',
+              outline: [],
+              comments: [
+                on('C201', 'Press'),
+                on('C202', 'Forty', lost('Forty', 2)),
+                on('C203', 'over one week', lost('over one week', 3)),
+              ],
+              revisions: [],
+              batches: [],
+              conflicts: [],
+            },
+            '*',
+          );
+          await wait(500);
+          const cells = [...document.querySelectorAll('.palimtex-table-cell-commented')].map(
+            (cell) => cell.textContent.trim(),
+          );
+          check(cells.join() === 'Press', `cells marked: ${JSON.stringify(cells)}`);
+          check(!editor.querySelector('[data-comment-id="C203"]'), 'words marked in the text');
+        },
+      );
+
       await finish();
     </script>
   </body>

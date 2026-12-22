@@ -944,7 +944,8 @@ const REDUCERS: Record<string, Reducer> = {
       kind: rawAnchor.kind,
       current: rawAnchor.current,
     });
-    comment.updatedAt = event.at;
+    // Moved with its text (KF D120), not by anyone: it was not touched.
+    if (event.payload.carried !== true) comment.updatedAt = event.at;
     state.anchors.set(comment.anchor.anchorId, comment.anchor);
   },
   // Which document's PDF an older PDF comment is on, found later (its history stays as made).
@@ -1280,6 +1281,7 @@ function formatEventsAsDiffMarkdown(events: PalimtexEvent[]): string {
       lines.push(
         `- New range: \`${a.current.relPath ?? ''}\` (${a.current.from ?? ''}..${a.current.to ?? ''})`,
       );
+      if (ev.payload.carried) lines.push('- Moved with the text it is on');
       if (a.historical.quote) {
         lines.push(`- Quote: \`${a.historical.quote.replace(/\r?\n/g, ' ')}\``);
       }

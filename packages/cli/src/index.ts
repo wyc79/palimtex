@@ -36,6 +36,7 @@ import {
   TransactionError,
   acceptBatch,
   acceptRevisions,
+  anchorSpan,
   closeAppliedRevision,
   describeDecision,
   cleanupPdfArchive,
@@ -112,6 +113,7 @@ import {
   ok,
   projectState,
   planPdfArchiveCleanup,
+  placeComments,
   proposeRevisions,
   readCurrentState,
   readEvents,
@@ -998,7 +1000,7 @@ export function createProgram(): Command {
         runAction(() => {
           const root = resolveProjectRoot(program.opts().project as string | undefined);
           const state = readCurrentState(root);
-          let list = [...state.comments.values()];
+          let list = placeComments(root, state.comments.values());
           const onlyOpen = opts.all ? false : (opts.open ?? true);
           if (!opts.includeHighlights) {
             list = list.filter((c) => !isHighlightComment(c));
@@ -1010,7 +1012,7 @@ export function createProgram(): Command {
             list = list.filter((c) => c.roundId === opts.round);
           }
           if (opts.file) {
-            list = list.filter((c) => c.anchor.historical.relPath === opts.file);
+            list = list.filter((c) => anchorSpan(c.anchor).relPath === opts.file);
           }
           let located = list.map(withLocation);
           if (opts.pdf) {
@@ -1034,12 +1036,12 @@ export function createProgram(): Command {
     .action((id: string) =>
       runAction(() => {
         const root = resolveProjectRoot(program.opts().project as string | undefined);
-        const state = readCurrentState(root);
-        const comment = state.comments.get(id);
-        if (!comment) {
+        const recorded = readCurrentState(root).comments.get(id);
+        if (!recorded) {
           throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${id}`);
         }
-        return withLocation(comment);
+        const [comment] = placeComments(root, [recorded]);
+        return withLocation(comment!);
       }),
     );
 
@@ -1127,7 +1129,7 @@ export function createProgram(): Command {
             : {}),
           comments: await Promise.all(
             commentIds.map(async (commentId) => {
-              const comment = state.comments.get(commentId)!;
+              const [comment] = placeComments(root, [state.comments.get(commentId)!]) as [Comment];
               const items = request.items.filter((item) => item.commentId === commentId);
               const newReplies = new Set(
                 items.flatMap((item) => (item.replyId ? [item.replyId] : [])),
@@ -1478,8 +1480,9 @@ export function createProgram(): Command {
         if (root) {
           const state = readCurrentState(root);
           revisions = state.revisions;
-          todos = [...state.comments.values()].filter(
-            (c) => isTodoComment(c) && c.status !== 'deleted',
+          todos = placeComments(
+            root,
+            [...state.comments.values()].filter((c) => isTodoComment(c) && c.status !== 'deleted'),
           );
           if (pdfPath) {
             const match = resolvePdfDocument(root, { pdfPath, pdfSha256, searchFolders: true });

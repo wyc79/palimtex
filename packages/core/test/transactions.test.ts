@@ -12,19 +12,27 @@ import {
   acceptAndSettle,
   acceptBatch,
   acceptRevisions,
+  applyOps,
+  carryAnchor,
+  checkRevisionsAgainstDisk,
   checkUnsavedBuffers,
+  closeAppliedRevision,
   commentThread,
   createComment,
+  createSourceAnchor,
   describeDecision,
   detectOverlappingComments,
   finishAnsweredComments,
+  followAnchor,
   initProject,
   makeOp,
+  makeTodo,
   proposeRevisions,
   readCommentThreads,
   readCurrentState,
   readEvents,
   readUnsentAgentItems,
+  reanchorComment,
   recoverIncompleteTransaction,
   referenceExistingAsset,
   rejectAndInstruct,
@@ -33,8 +41,10 @@ import {
   requestAgent,
   resolveComment,
   reviewSettings,
+  revisionsToAccept,
   sha256,
   stageAsset,
+  supersedeRevisions,
   updateReviewSettings,
 } from '@palimtex/core';
 
@@ -936,5 +946,351 @@ describe('KF-D86 "there should be an apply and resolve and an apply and instruct
     expect(refused([one], 'No.', agent)).toBeDefined();
     expect(readEvents(dir).events).toHaveLength(before);
     expect(readCurrentState(dir).revisions.get(one)!.status).toBe('pending');
+  });
+});
+
+describe('KF-D120 "my comments will drift after accepting additions or deletions above my comments"', () => {
+  const INTRO = 'sections/introduction.tex';
+  const person = { kind: 'human' as const, name: 'alice' };
+  const agent = { kind: 'agent' as const, name: 'claude' };
+  const textOf = (dir: string) => fs.readFileSync(path.join(dir, INTRO), 'utf8');
+
+  /** A comment on `quote` (its `nth` time in the file). */
+  function comment(dir: string, quote: string, nth = 0): string {
+    const text = textOf(dir);
+    let from = text.indexOf(quote);
+    for (let i = 0; i < nth; i += 1) from = text.indexOf(quote, from + 1);
+    expect(from).toBeGreaterThanOrEqual(0);
+    return createComment(dir, person, {
+      body: 'Say it more plainly.',
+      anchor: { relPath: INTRO, from, to: from + quote.length },
+    }).commentId;
+  }
+  /** One suggestion of `edits`: `find` becomes `replacement` (put in before it for `insert`). */
+  function suggest(
+    dir: string,
+    edits: Array<[find: string, replacement: string, kind?: 'insert' | 'delete' | 'replace']>,
+    commentIds: string[] = [],
+  ): string {
+    const text = textOf(dir);
+    return proposeRevisions(dir, agent, {
+      batchName: 'Plainer words',
+      revisions: [
+        {
+          commentIds,
+          explanation: 'Plainer.',
+          sourceOps: edits.map(([find, replacement, kind = 'replace']) => {
+            const at = text.indexOf(find);
+            expect(at).toBeGreaterThanOrEqual(0);
+            return makeOp(
+              text,
+              INTRO,
+              at,
+              kind === 'insert' ? at : at + find.length,
+              replacement,
+              kind,
+            );
+          }),
+        },
+      ],
+    }).revisions[0]!.revisionId;
+  }
+  const current = (dir: string, id: string) =>
+    readCurrentState(dir).comments.get(id)!.anchor.current;
+  /** The paper's words a comment is on now, as every view marks them. */
+  const wordsOf = (dir: string, id: string) => {
+    const { from, to } = current(dir, id);
+    return textOf(dir).slice(from, to);
+  };
+
+  const FIRST = 'Collaborative academic writing';
+  const LATER = 'keeping memory overhead below';
+
+  it('original: words added above a comment, then words deleted above it: it stays on its words', () => {
+    const dir = copyBasicPaper();
+    const id = comment(dir, LATER);
+    acceptRevisions(dir, person, [suggest(dir, [[FIRST, 'In every group we asked, ', 'insert']])]);
+    expect(textOf(dir)).toContain('In every group we asked, Collaborative');
+    expect(wordsOf(dir, id)).toBe(LATER);
+    acceptRevisions(dir, person, [
+      suggest(dir, [['with deterministic source preservation ', '', 'delete']]),
+    ]);
+    expect(wordsOf(dir, id)).toBe(LATER);
+    const { prefix, suffix, status } = current(dir, id);
+    const at = textOf(dir).indexOf(LATER);
+    expect(prefix).toBe(textOf(dir).slice(at - 40, at));
+    expect(suffix).toBe(textOf(dir).slice(at + LATER.length, at + LATER.length + 40));
+    expect(status).toBe('valid');
+  });
+
+  it('original: an agent’s comment set as a to-do stays on its words too, untouched otherwise', () => {
+    const dir = copyBasicPaper();
+    const from = textOf(dir).indexOf(LATER);
+    const { commentId } = createComment(dir, agent, {
+      body: 'Check this against the measurements.',
+      suggestedTodoType: 'verify',
+      anchor: { relPath: INTRO, from, to: from + LATER.length },
+    });
+    makeTodo(dir, person, commentId);
+    const before = readCurrentState(dir).comments.get(commentId)!;
+    acceptRevisions(dir, person, [suggest(dir, [[FIRST, 'Nowadays, ', 'insert']])]);
+    expect(wordsOf(dir, commentId)).toBe(LATER);
+    const after = readCurrentState(dir).comments.get(commentId)!;
+    // Its text moved; nobody edited or re-anchored it.
+    expect({ ...after, anchor: undefined }).toEqual({ ...before, anchor: undefined });
+    expect(after.anchor.historical).toEqual(before.anchor.historical);
+  });
+
+  it('v1: its own answer accepted, with others left open below: each is on its words', () => {
+    const dir = copyBasicPaper();
+    const answered = comment(dir, 'requires reconciling direct prose authoring');
+    const below = comment(dir, 'explicit human approval');
+    const last = comment(dir, LATER);
+    acceptRevisions(dir, person, [
+      suggest(dir, [['requires reconciling direct', 'means bringing together direct']], [answered]),
+    ]);
+    expect(wordsOf(dir, answered)).toBe('means bringing together direct prose authoring');
+    expect([wordsOf(dir, below), wordsOf(dir, last)]).toEqual(['explicit human approval', LATER]);
+  });
+
+  it('v2: a suggestion rewriting a longer stretch around a comment keeps it on what is left of its words', () => {
+    const dir = copyBasicPaper();
+    const inside = comment(dir, 'editorial proposals');
+    const kept = comment(dir, 'canonical source files');
+    acceptRevisions(dir, person, [
+      suggest(dir, [
+        [
+          'an architecture that separates editorial proposals from canonical source files until explicit human approval',
+          'a design that keeps editorial suggestions apart from canonical source files until a person approves them',
+        ],
+      ]),
+    ]);
+    expect(wordsOf(dir, inside)).toBe('editorial suggestions');
+    expect(wordsOf(dir, kept)).toBe('canonical source files');
+  });
+
+  it('v3: words that are in the file twice: the comment stays on the ones it was made on', () => {
+    const dir = copyBasicPaper();
+    // "source" is in the first paragraph twice.
+    const first = comment(dir, 'source');
+    const second = comment(dir, 'source', 1);
+    acceptRevisions(dir, person, [
+      suggest(dir, [
+        [FIRST, 'With a shared source, ', 'insert'],
+        ['deterministic ', '', 'delete'],
+      ]),
+    ]);
+    const text = textOf(dir);
+    expect(current(dir, first).from).toBe(text.indexOf('source preservation'));
+    expect(current(dir, second).from).toBe(text.indexOf('source files'));
+  });
+
+  it('v4: its words deleted: it marks nothing, keeps what they were, and finds them if they come back', () => {
+    const dir = copyBasicPaper();
+    const id = comment(dir, 'under simulated editing sessions');
+    const before = textOf(dir);
+    acceptRevisions(dir, person, [
+      suggest(dir, [['under simulated editing sessions ', '', 'delete']]),
+    ]);
+    expect(current(dir, id)).toMatchObject({
+      status: 'orphaned',
+      quote: 'under simulated editing sessions',
+    });
+    expect(wordsOf(dir, id)).toBe('');
+    fs.writeFileSync(path.join(dir, INTRO), before);
+    checkRevisionsAgainstDisk(dir);
+    expect(wordsOf(dir, id)).toBe('under simulated editing sessions');
+  });
+
+  it('v5: a comment moved by hand follows from where it was put, not from where it was made', () => {
+    const dir = copyBasicPaper();
+    const id = comment(dir, 'explicit human approval');
+    const from = textOf(dir).indexOf(LATER);
+    reanchorComment(dir, person, id, { relPath: INTRO, from, to: from + LATER.length });
+    acceptRevisions(dir, person, [suggest(dir, [[FIRST, 'Nowadays, ', 'insert']])]);
+    expect(wordsOf(dir, id)).toBe(LATER);
+  });
+
+  it('v6: comments that had already drifted are put back on their words when the files are checked', () => {
+    const dir = copyBasicPaper();
+    const id = comment(dir, LATER);
+    const closed = comment(dir, 'explicit human approval');
+    resolveComment(dir, person, closed);
+    // As an older version left it: the file changed, the comment's place not.
+    fs.writeFileSync(path.join(dir, INTRO), `% An invented note typed at the top.\n${textOf(dir)}`);
+    expect(wordsOf(dir, id)).not.toBe(LATER);
+    expect(checkRevisionsAgainstDisk(dir).followedCommentIds).toEqual([id]);
+    expect(wordsOf(dir, id)).toBe(LATER);
+    // Once: nothing more to write the next time.
+    const count = readEvents(dir).events.length;
+    expect(checkRevisionsAgainstDisk(dir).followedCommentIds).toBeUndefined();
+    expect(readEvents(dir).events).toHaveLength(count);
+  });
+
+  it('v7: a file read as empty (a synced file not on this computer) changes nothing', () => {
+    const dir = copyBasicPaper();
+    const id = comment(dir, LATER);
+    const waiting = suggest(dir, [[FIRST, 'Writing together']]);
+    const before = current(dir, id);
+    const count = readEvents(dir).events.length;
+    checkRevisionsAgainstDisk(dir, { readText: () => '' });
+    expect(readCurrentState(dir).revisions.get(waiting)!.status).toBe('pending');
+    expect(current(dir, id)).toEqual(before);
+    expect(readEvents(dir).events).toHaveLength(count);
+  });
+
+  it('v15: a comment from an early version, whose place was kept without its words, follows them too', () => {
+    const dir = copyBasicPaper();
+    const text = textOf(dir);
+    const from = text.indexOf(LATER);
+    const made = createSourceAnchor('ANC-0001', INTRO, text, from, from + LATER.length);
+    const { relPath, to, status, confidence } = made.current;
+    const place = { relPath, from, to, status, confidence };
+    const added = `% An invented note.\n${text}`;
+    const followed = followAnchor({ ...made, current: place }, added);
+    expect(added.slice(followed.current.from, followed.current.to)).toBe(LATER);
+    expect(followed.current.quote).toBe(LATER);
+    // Moved by hand back then: which words it was put on is not known, so it is left alone.
+    const moved = { ...made, current: { ...place, from: from + 3, to: from + 9 } };
+    expect(followAnchor(moved, added)).toBe(moved);
+  });
+
+  it('v8: whatever is accepted, a comment whose words the changes leave alone is still on them', () => {
+    const paper = copyBasicPaper();
+    const words = [...textOf(paper).matchAll(/[a-z]{4,}/g)].map((m) => [
+      m.index,
+      m.index + m[0].length,
+    ]) as Array<[number, number]>;
+    fc.assert(
+      fc.property(
+        fc.uniqueArray(fc.nat(words.length - 1), { minLength: 2, maxLength: 8 }),
+        fc.array(fc.constantFrom('', 'plain', 'plain words', 'source'), {
+          minLength: 8,
+          maxLength: 8,
+        }),
+        (picked, replacements) => {
+          const text = textOf(paper);
+          const [mine, ...others] = picked.map((i) => words[i]!);
+          const made = createSourceAnchor('ANC-0001', INTRO, text, ...mine!);
+          const ops = others.map(([from, to], i) =>
+            makeOp(text, INTRO, from, to, replacements[i]!, 'replace'),
+          );
+          const textAfter = applyOps(text, ops);
+          const { current: now } = carryAnchor(made, text, [{ ops, textAfter }]);
+          const shift = ops
+            .filter((op) => op.to <= mine![0])
+            .reduce((sum, op) => sum + op.replacement.length - (op.to - op.from), 0);
+          expect([now.from, now.to]).toEqual([mine![0] + shift, mine![1] + shift]);
+          expect(textAfter.slice(now.from, now.to)).toBe(text.slice(...mine!));
+        },
+      ),
+    );
+  });
+});
+
+describe('KF-D121 "at some point I’m unable to approve any comments at all"', () => {
+  const INTRO = 'sections/introduction.tex';
+  const person = { kind: 'human' as const, name: 'alice' };
+  const agent = { kind: 'agent' as const, name: 'claude' };
+  const textOf = (dir: string) => fs.readFileSync(path.join(dir, INTRO), 'utf8');
+  const EDITS: Array<[string, string]> = [
+    ['Collaborative academic writing', 'Writing together'],
+    ['separates editorial proposals', 'keeps suggestions apart'],
+    ['simulated editing sessions', 'simulated edits'],
+  ];
+  const opFor = (dir: string, [find, replacement]: [string, string]) => {
+    const at = textOf(dir).indexOf(find);
+    return makeOp(textOf(dir), INTRO, at, at + find.length, replacement, 'replace');
+  };
+  /** Three suggestions the agent wants accepted together. */
+  function group(dir: string): [string, string, string] {
+    return proposeRevisions(dir, agent, {
+      batchName: 'One idea',
+      revisions: EDITS.map((edit) => ({
+        groupId: 'one-idea',
+        explanation: 'Belongs together.',
+        sourceOps: [opFor(dir, edit)],
+      })),
+    }).revisions.map((r) => r.revisionId) as [string, string, string];
+  }
+  const statusOf = (dir: string, id: string) => readCurrentState(dir).revisions.get(id)!.status;
+
+  it('original: one of a group edited by the person: the rest can still be accepted, and the edit too', () => {
+    const dir = copyBasicPaper();
+    const [first, second, third] = group(dir);
+    const [mine] = supersedeRevisions(dir, person, [second], {
+      batchName: 'My edits',
+      origin: 'manual_suggesting',
+      revisions: [
+        {
+          explanation: 'My words',
+          sourceOps: [opFor(dir, [EDITS[1]![0], 'holds suggestions apart'])],
+        },
+      ],
+    }).revisions;
+    const state = readCurrentState(dir);
+    expect(revisionsToAccept(state, [first]).map((r) => r.revisionId)).toEqual([first, third]);
+    expect(acceptRevisions(dir, person, [first]).acceptedRevisionIds).toEqual([first, third]);
+    expect(statusOf(dir, mine!.revisionId)).toBe('pending');
+    acceptRevisions(dir, person, [mine!.revisionId]);
+    expect(textOf(dir)).toContain('Writing together');
+    expect(textOf(dir)).toContain('holds suggestions apart');
+    expect(textOf(dir)).toContain('simulated edits');
+  });
+
+  it('v1: one of a group rejected: the rest can still be accepted', () => {
+    const dir = copyBasicPaper();
+    const [first, second, third] = group(dir);
+    rejectRevision(dir, person, second);
+    expect(acceptRevisions(dir, person, [third]).acceptedRevisionIds).toEqual([first, third]);
+    expect(textOf(dir)).toContain(EDITS[1]![0]);
+  });
+
+  it('v2 (guard): one of a group that no longer fits still holds the rest back, and says so', () => {
+    const dir = copyBasicPaper();
+    const [first, second] = group(dir);
+    fs.writeFileSync(path.join(dir, INTRO), textOf(dir).replace(EDITS[1]![0], 'keeps edits away'));
+    expect(() => acceptRevisions(dir, person, [first])).toThrow(`${second} is conflicting`);
+    expect(statusOf(dir, first)).toBe('pending');
+  });
+
+  it('v3 (guard): a suggestion decided already still cannot be accepted by its own name', () => {
+    const dir = copyBasicPaper();
+    const [first, second] = group(dir);
+    rejectRevision(dir, person, second);
+    expect(() => acceptRevisions(dir, person, [second])).toThrow(
+      `${second} was already rejected, so it cannot be accepted. Nothing was changed.`,
+    );
+    expect(statusOf(dir, first)).toBe('pending');
+  });
+
+  it('v5: one of a group typed into the paper by hand and closed: the rest can still be accepted', () => {
+    const dir = copyBasicPaper();
+    const [first, second, third] = group(dir);
+    fs.writeFileSync(path.join(dir, INTRO), textOf(dir).replace(...EDITS[1]!));
+    checkRevisionsAgainstDisk(dir);
+    closeAppliedRevision(dir, person, second);
+    expect(statusOf(dir, second)).toBe('closed_as_applied');
+    expect(acceptRevisions(dir, person, [first]).acceptedRevisionIds).toEqual([first, third]);
+  });
+
+  it('v6: what only the replaced one was built on is not accepted along with the rest', () => {
+    const dir = copyBasicPaper();
+    const [base] = proposeRevisions(dir, agent, {
+      batchName: 'Another idea',
+      revisions: [{ explanation: 'Apart.', sourceOps: [opFor(dir, EDITS[2]!)] }],
+    }).revisions;
+    const [first, second] = proposeRevisions(dir, agent, {
+      batchName: 'One idea',
+      revisions: EDITS.slice(0, 2).map((edit, i) => ({
+        groupId: 'one-idea',
+        explanation: 'Belongs together.',
+        dependsOnRevisionIds: i === 1 ? [base!.revisionId] : [],
+        sourceOps: [opFor(dir, edit)],
+      })),
+    }).revisions.map((r) => r.revisionId) as [string, string];
+    rejectRevision(dir, person, second);
+    expect(acceptRevisions(dir, person, [first]).acceptedRevisionIds).toEqual([first]);
+    expect(statusOf(dir, base!.revisionId)).toBe('pending');
   });
 });

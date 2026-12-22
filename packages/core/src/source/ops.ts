@@ -156,6 +156,31 @@ export function transformOp(
   return relocate(textAfter, op, from, to);
 }
 
+/**
+ * A position in a text mapped through ops applied to it together (sorted, in its coordinates):
+ * text inserted at the position goes before it (`side: 'after'`) or after it (`'before'`).
+ */
+export function mapThroughOps(
+  position: number,
+  ops: ReadonlyArray<Pick<SourceOp, 'from' | 'to' | 'replacement'>>,
+  side: 'before' | 'after',
+): number {
+  let shift = 0;
+  for (const op of ops) {
+    const before =
+      op.to < position || (op.to === position && (side === 'after' || op.from < op.to));
+    if (before) {
+      shift += op.replacement.length - (op.to - op.from);
+    } else if (op.from < position) {
+      // Inside a later change: its edge on the same side.
+      return op.from + shift + (side === 'after' ? op.replacement.length : 0);
+    } else {
+      break;
+    }
+  }
+  return position + shift;
+}
+
 export function applyOps(text: string, ops: SourceOp[]): string {
   if (ops.length === 0) return text;
 

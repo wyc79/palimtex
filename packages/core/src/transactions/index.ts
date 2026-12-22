@@ -13,14 +13,15 @@ import {
   type Revision,
   ReviewError,
   assertMayDecide,
+  carryCommentsThrough,
   checkRevisionsAgainstDisk,
   fitRevisionOps,
-  getDependencyGroup,
   isActiveRevision,
   isAlreadyApplied,
   isChangingRevision,
   isProposedRevision,
   readCurrentState,
+  revisionsToAccept,
 } from '../revisions/index.js';
 import { placeCommentsOnAcceptedText } from '../pdf/anchor-candidates.js';
 import { type AppliedRevisionOps, applyRevisionOps } from '../pdf/proposed-changes.js';
@@ -64,6 +65,15 @@ export class SimulatedCrashError extends Error {
     this.step = step;
   }
 }
+
+/** Why a suggestion decided already cannot be accepted, in the words a person is shown. */
+const NOT_WAITING: Partial<Record<Revision['status'], string>> = {
+  accepted: 'was already accepted',
+  rejected: 'was already rejected',
+  superseded: 'was replaced by a newer suggestion',
+  closed_as_applied: 'was already closed, as its change is in the file',
+  draft: 'is still being written',
+};
 
 export interface UnsavedBufferCheckResult {
   blocked: boolean;
@@ -408,20 +418,11 @@ export function acceptRevisions(
   if (fs.existsSync(journalPath(root))) {
     throw new TransactionError(
       'INCOMPLETE_TRANSACTION',
-      'An incomplete tx-journal.json exists; run recoverIncompleteTransaction() first.',
+      'An earlier accept was cut off before it finished, so nothing can be accepted yet. Run “palimtex recover” in a terminal (it puts the files that accept was changing back as they were before it), then accept again.',
     );
   }
 
-  const expand = (): Revision[] => {
-    const state = readCurrentState(root);
-    const expandedMap = new Map<string, Revision>();
-    for (const id of revisionIds) {
-      for (const rev of getDependencyGroup(state, id)) {
-        if (!expandedMap.has(rev.revisionId)) expandedMap.set(rev.revisionId, rev);
-      }
-    }
-    return [...expandedMap.values()];
-  };
+  const expand = () => revisionsToAccept(readCurrentState(root), revisionIds);
   // Check the suggestions against the files as they are now: one whose text moved follows it;
   // one whose text, or the text around an insertion, changed is marked conflicting instead of
   // being applied to the wrong place.
@@ -447,7 +448,7 @@ export function acceptRevisions(
     if (rev.status !== 'pending') {
       throw new TransactionError(
         'INVALID_REVISION_STATE',
-        `Revision ${rev.revisionId} is ${rev.status}, expected pending.`,
+        `${rev.revisionId} ${NOT_WAITING[rev.status] ?? `is ${rev.status}`}, so it cannot be accepted. Nothing was changed.`,
       );
     }
   }
@@ -462,7 +463,7 @@ export function acceptRevisions(
   if (bufferCheck.blocked) {
     throw new TransactionError(
       'BLOCKED_UNSAVED_BUFFER',
-      `Blocked by unsaved editor buffer(s): ${bufferCheck.dirtyPaths.join(', ')}`,
+      `${bufferCheck.dirtyPaths.join(', ')} ${bufferCheck.dirtyPaths.length === 1 ? 'has' : 'have'} changes that are not saved yet. Nothing was changed; save, then accept again.`,
     );
   }
 
@@ -639,8 +640,9 @@ export function acceptRevisions(
       expandedRevisions,
       stepsByFile,
       patchedByFile,
-    ).map((draft) => ({ ...draft, at }));
-    return [...accepted, ...carried];
+    );
+    const comments = carryCommentsThrough(liveState, stepsByFile, textBefore);
+    return [...accepted, ...[...carried, ...comments].map((draft) => ({ ...draft, at }))];
   });
 
   journal.state = 'committed';

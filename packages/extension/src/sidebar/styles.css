@@ -75,6 +75,17 @@ body,
   border-bottom: 1px solid var(--vscode-inputValidation-warningBorder, #d97706);
 }
 
+/* Why a card's button did nothing, on that card. */
+.ptx-sb-refused {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--vscode-inputValidation-errorBorder, #dc2626);
+  border-radius: 4px;
+  background: var(--vscode-inputValidation-errorBackground, rgba(220, 38, 38, 0.15));
+  color: var(--vscode-inputValidation-errorForeground, inherit);
+  overflow-wrap: anywhere;
+}
+
 .ptx-sb-tabs {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

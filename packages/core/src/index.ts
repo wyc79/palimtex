@@ -323,12 +323,14 @@ export {
 } from './project/roots.js';
 export {
   anchorFromLineRange,
+  carryAnchor,
   createPdfAnchor,
   createPdfOnlyAnchor,
   anchorSpan,
   createSourceAnchor,
   describeAnchorLocation,
   findEnclosingSectionId,
+  followAnchor,
   normalizeLegacyAnchor,
   rebaseAnchor,
   withPdfDocument,
@@ -343,6 +345,7 @@ export {
   type AnchorKind,
   type AnchorStatus,
   type PdfRect,
+  type TextStep,
 } from './anchors/index.js';
 export {
   ReviewError,
@@ -360,6 +363,7 @@ export {
   fitRevisionOps,
   formatRevisionDiff,
   getDependencyGroup,
+  revisionsToAccept,
   ACTIVE_REVISION_STATUSES,
   CHANGING_REVISION_STATUSES,
   CLOSED_COMMENT_STATUSES,
@@ -367,6 +371,7 @@ export {
   SETTLED_REVISION_STATUSES,
   checkWaitingIn,
   isActionableComment,
+  placeComments,
   isActiveRevision,
   isAlreadyApplied,
   isChangingRevision,

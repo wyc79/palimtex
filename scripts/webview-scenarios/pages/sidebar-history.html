@@ -26,8 +26,10 @@
       // content in the two-doc-paper's shape.
       const FINDINGS = 'src/sections/findings.tex';
       const now = new Date();
-      const today = new Date(now.getTime() - 60 * 1000).toISOString();
-      const yesterday = new Date(now.getTime() - 26 * 60 * 60 * 1000).toISOString();
+      const today = now.toISOString();
+      // The day before, whatever the hour now: 26 hours ago is two days back until 2 in the morning.
+      const dayBefore = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12);
+      const yesterday = dayBefore.toISOString();
       const longAgo = `${now.getFullYear() - 1}-03-02T10:00:00Z`;
       const person = { name: 'reviewer', agent: false };
       const agent = { name: 'helper', agent: true };

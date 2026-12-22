@@ -5308,3 +5308,47 @@ describe('KF-D118 "a history tab that can bring back changes … if it’s a sim
     ).toBe('ALREADY_RESTORING');
   });
 });
+
+describe('KF-D120 "my comments will drift after accepting additions or deletions above my comments" (CLI)', () => {
+  const person = { kind: 'human' as const, name: 'author' };
+  const FINDINGS = 'src/sections/findings.tex';
+  const WORDS = 'Error rates by shift';
+  interface Listed {
+    id: string;
+    line: number;
+    quote: string;
+  }
+
+  it('v13: an agent is told the line a comment’s words are on now, after the text above it changed', () => {
+    const dir = project({ init: true });
+    const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+    const at = text.indexOf(WORDS);
+    const on = (body: string) =>
+      createComment(dir, person, {
+        body,
+        anchor: { relPath: FINDINGS, from: at, to: at + WORDS.length },
+      }).commentId;
+    const [open, resolved] = [on('Per shift or per week?'), on('Name the table.')];
+    resolveComment(dir, person, resolved);
+    const { requestId } = requestAgent(dir, person, { items: [{ commentId: open }] });
+    // Lines added above it by another editor: nothing has recorded the move.
+    edit(dir, FINDINGS, (before) => `% An invented note.\n% A second one.\n${before}`);
+    const events = readEvents(dir).events.length;
+
+    const { comments } = data<{ comments: Listed[] }>(
+      cli(dir, 'comments', 'list', '--all', '--brief', '--file', FINDINGS),
+    );
+    expect(comments.map(({ id, line, quote }) => [id, line, quote])).toEqual([
+      [open, 5, WORDS],
+      [resolved, 5, WORDS],
+    ]);
+    const shown = data<{ comments: Listed[] }>(cli(dir, 'requests', 'show', requestId));
+    expect(shown.comments[0]).toMatchObject({ id: open, line: 5, quote: WORDS });
+    const one = data<{ location: { source: { from: number } } }>(cli(dir, 'comments', 'get', open));
+    expect(one.location.source.from).toBe(
+      fs.readFileSync(path.join(dir, FINDINGS), 'utf8').indexOf(WORDS),
+    );
+    // Listing stays read-only.
+    expect(readEvents(dir).events).toHaveLength(events);
+  });
+});
