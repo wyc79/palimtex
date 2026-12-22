@@ -230,3 +230,14 @@ describe('refresh-stable-copy (npm run refresh:extension)', () => {
     expect(fs.existsSync(path.join(repo, '.worktrees'))).toBe(false);
   });
 });
+
+describe('the README a VSIX ships', () => {
+  it('has no SVG picture: the packager refuses to build a VSIX with one', () => {
+    const readme = fs.readFileSync(new URL('../../../README.md', import.meta.url), 'utf8');
+    const pictures = [...readme.matchAll(/<img[^>]*\bsrc="([^"]+)"|!\[[^\]]*\]\(([^)\s]+)/g)].map(
+      (match) => (match[1] ?? match[2])!,
+    );
+    expect(pictures.length).toBeGreaterThan(0);
+    expect(pictures.filter((src) => /\.svg\b/i.test(src))).toEqual([]);
+  });
+});
