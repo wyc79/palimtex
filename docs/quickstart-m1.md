@@ -1,6 +1,6 @@
 # PalimTeX CLI Quickstart (M1 Headless Workflow)
 
-> **Looking for the Mac desktop app or VS Code extension?** See the [README](../README.md) for the `app-v0.1.1` Mac preview download and full setup guide. This quickstart covers the headless `palimtex` CLI workflow on an existing LaTeX paper.
+> **Looking for the Mac desktop app or VS Code extension?** See the [README](../README.md) for the `app-v0.1.2` Mac preview download and full setup guide. This quickstart covers the headless `palimtex` CLI workflow on an existing LaTeX paper.
 
 Milestone 1 delivers the full headless `@palimtex/core` review engine and `palimtex` CLI. You can test it on any existing multi-file LaTeX manuscript right now without touching your paper's Git history or canonical `.tex`/`.bib`/figure files until you explicitly approve changes.
 

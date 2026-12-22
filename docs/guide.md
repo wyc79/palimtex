@@ -4,7 +4,7 @@ Detailed setup, workflow, and development reference moved out of the main [READM
 
 ---
 
-## Mac Desktop App (`app-v0.1.1` preview)
+## Mac Desktop App (`app-v0.1.2` preview)
 
 - **Papers home (`Cmd+Shift+N`):** **New paper** (`Cmd+N`) creates a project folder (`main.tex` and `references.bib`, initialized for review, opened in Editing mode); **Open paper** (`Cmd+O`) opens an existing LaTeX folder. Each paper opens in its own window.
 - **Left panel (`Cmd+Shift+E`):** Switch between **Paper** (documents, contents with change bars and comment counts, figures, references, versions, and Markdown notes) and **Files** (the project folder, with New File). Use **`Cmd+P`** for Go to File and **`Cmd+Shift+P`** for the Command Palette.

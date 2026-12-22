@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wyc79/palimtex/releases/tag/app-v0.1.1"><strong>Download PalimTeX for Mac 0.1.1 (preview)</strong></a>
+  <a href="https://github.com/wyc79/palimtex/releases/tag/app-v0.1.2"><strong>Download PalimTeX for Mac 0.1.2 (preview)</strong></a>
   ·
   <a href="docs/guide.md">User &amp; Developer Guide</a>
   ·
@@ -28,17 +28,17 @@ PalimTeX lets you review and revise a LaTeX paper like a modern document instead
 2. **Send to Agent** — Send waiting comments and your own changes to the built-in **Agent** (Pi, with your own account or API key) or an external agent (Claude Code, Codex, Gemini CLI, Antigravity) using the `palimtex` CLI.
 3. **You decide** — Proposed edits arrive as inline red/green suggestions in the text and underlined marks on the PDF. **Accept**, **Reject**, **Accept and resolve**, or **Reject and instruct…**—nothing in your `.tex`, `.bib`, or image files changes until you approve it.
 
-## Install for Mac (Preview `app-v0.1.1`)
+## Install for Mac (Preview `app-v0.1.2`)
 
-1. Download **`PalimTeX-0.1.1-mac-arm64.zip`** (`122.68 MiB`, Apple silicon) from [GitHub Releases](https://github.com/wyc79/palimtex/releases/tag/app-v0.1.1), unzip, and move **`PalimTeX.app`** to `/Applications`.
+1. Download **`PalimTeX-0.1.2-mac-arm64.zip`** (`122.70 MiB`, Apple silicon) from [GitHub Releases](https://github.com/wyc79/palimtex/releases/tag/app-v0.1.2), unzip, and move **`PalimTeX.app`** to `/Applications`.
 2. **First launch:** Control-click (or right-click) `PalimTeX.app` → **Open** → **Open** (or **System Settings → Privacy & Security → Open Anyway**).
 3. Allow **Keychain** access when prompted so macOS can store agent sign-ins and API keys encrypted.
 4. *(For rendering PDFs)* Install **MacTeX** from [tug.org/mactex](https://tug.org/mactex/), then quit and reopen PalimTeX. Without TeX installed, text review and editing still work, and PalimTeX reminds you at start and in **Settings**.
 
 <details>
-<summary>Checksum, compatibility &amp; what’s not yet in 0.1.1</summary>
+<summary>Checksum, compatibility &amp; what’s not yet in 0.1.2</summary>
 
-- **SHA-256 (`PalimTeX-0.1.1-mac-arm64.zip`):** `4862fa23ed4e596a9615a872df266424b32c8d4f8fa113d713de9a2c9134e5f0`
+- **SHA-256 (`PalimTeX-0.1.2-mac-arm64.zip`):** `84a665600c3b195b5232b333122ff4e2fdd579146ca9f506520d6a1dc8d721d7`
 - **macOS:** Declares macOS 13+; built and checked on macOS 26 (Apple silicon). Not yet notarized or tested on older macOS.
 - **Not yet included:** Windows and Intel Mac builds, Claude Code / Codex inside the built-in **Agent** chat tab (use the **Terminal** tab for now), automatic updates, and Developer ID signing.
 
@@ -56,7 +56,7 @@ PalimTeX lets you review and revise a LaTeX paper like a modern document instead
 
 | Component | Description | Setup |
 |---|---|---|
-| **Mac Desktop App** (`packages/app`) | Standalone Electron app: one window per paper, Document / PDF / Source, Review, built-in Pi Agent, Threads, History, Terminal, and bundled `palimtex` CLI. | [Releases](https://github.com/wyc79/palimtex/releases/tag/app-v0.1.1) · [Guide](docs/guide.md#mac-desktop-app-app-v011-preview) |
+| **Mac Desktop App** (`packages/app`) | Standalone Electron app: one window per paper, Document / PDF / Source, Review, built-in Pi Agent, Threads, History, Terminal, and bundled `palimtex` CLI. | [Releases](https://github.com/wyc79/palimtex/releases/tag/app-v0.1.2) · [Guide](docs/guide.md#mac-desktop-app-app-v011-preview) |
 | **VS Code Extension** (`packages/extension`) | Same Document View, PDF View, Review Sidebar, Threads, and Settings inside VS Code, Cursor, Antigravity, or VSCodium. *(Not yet on Marketplace.)* | [Guide](docs/guide.md#install-the-vs-code-extension-no-marketplace-needed) |
 | **`palimtex` CLI** (`packages/cli`) | Headless JSON CLI for comments, proposals, staging sessions, renders, checkpoints, Redline comparisons, and venue submission exports. | [Guide](docs/guide.md#install-the-standalone-palimtex-cli--palimtex-review-skill) · [CLI Quickstart](docs/quickstart-m1.md) |
 | **`palimtex-review` Skill** (`skills/palimtex-review-skill`) | Companion Agent Skill enforcing safe, zero-mutation review workflows for external coding agents. | [Skill README](skills/palimtex-review-skill/README.md) |

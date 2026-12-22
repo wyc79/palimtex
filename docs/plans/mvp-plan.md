@@ -1,6 +1,6 @@
 # PalimTeX MVP Implementation Plan
 
-> **Version:** 0.1.1 (aligned with `app-v0.1.1` — M1–M4 Complete; M5 In Progress; M6 Desktop App Mac preview published)
+> **Version:** 0.1.2 (aligned with `app-v0.1.2` — M1–M4 Complete; M5 In Progress; M6 Desktop App Mac preview published)
 > **Date:** 2026-11-29  
 > **Target Audience:** Any coding agent or engineer picking up this repository with zero prior conversation context. Read [system-design.md](../architecture/system-design.md), [technical-feasibility.md](../research/technical-feasibility.md), and [competitive-analysis.md](../research/competitive-analysis.md) before executing Phase 1.
 
@@ -178,7 +178,7 @@ palimtex/
 6. **T5.6 Explicit Initialization & Windows Hardening:** Keep extension installation/activation side-effect-free; provide `palimtex init`, **PalimTeX: Initialize Current Project**, and first-view consent; guard stateful extension entry points; and tolerate transient Windows atomic-rename contention without weakening publication locks.
 
 ### Milestone 6 (from 2026-12-16): Desktop App, Mac First, Windows-Ready
-A standalone app that runs the extension unchanged on its own VS Code API layer, then agents with persistent chat (built-in Pi, Claude Code, Codex, terminal), then Windows. Mac preview `app-v0.1.1` (`PalimTeX-0.1.1-mac-arm64.zip`) is published as a pre-release on GitHub Releases. Decisions, phases and progress: [desktop-app-plan.md](desktop-app-plan.md).
+A standalone app that runs the extension unchanged on its own VS Code API layer, then agents with persistent chat (built-in Pi, Claude Code, Codex, terminal), then Windows. Mac preview `app-v0.1.2` (`PalimTeX-0.1.2-mac-arm64.zip`) is published as a pre-release on GitHub Releases. Decisions, phases and progress: [desktop-app-plan.md](desktop-app-plan.md).
 
 ---
 
