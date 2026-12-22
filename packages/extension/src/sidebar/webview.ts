@@ -91,6 +91,27 @@ interface OpenEditor {
   replyId?: string;
   pdfNote: boolean;
 }
+/** What a refused request did not do, by the first part of its key (KF D122). */
+const REFUSED_WORDS: Record<string, string> = {
+  accept: 'Not accepted.',
+  reject: 'Not rejected.',
+  resolve: 'Not resolved.',
+  delete: 'Not deleted.',
+  restore: 'Not put back.',
+};
+
+/** Messages of someone reading or typing: why something was refused stays on screen. */
+const LOOKING: ReadonlySet<SidebarWebviewToHostMessage['type']> = new Set([
+  'sidebar.ready',
+  'sidebar.refresh',
+  'sidebar.draftsChanged',
+  'comment.locate',
+  'reveal.doc',
+  'reveal.pdf',
+  'jump.source',
+  'dictate',
+] as const);
+
 const EDITOR_MODES: ReadonlySet<OpenEditor['mode']> = new Set([
   'reply',
   'instruct',
@@ -313,7 +334,38 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
   mountEl.innerHTML = '';
   mountEl.appendChild(root);
 
-  const post = (msg: SidebarWebviewToHostMessage) => vscode?.postMessage(msg);
+  /** Why the host refused the last thing asked of it, and what that was (KF D122). */
+  let refused: { message: string; request?: string } | null = null;
+  /** Said on the card whose button was pressed, else over the list; until something else is done. */
+  const sayRefusal = () => {
+    body.querySelector('.ptx-sb-refused')?.remove();
+    if (!refused) return;
+    const [action = '', ...rest] = refused.request?.split(':') ?? [];
+    const id = CSS.escape(rest.at(-1) ?? '');
+    const card =
+      id && body.querySelector(`[data-revision-id="${id}"], .ptx-sb-card[data-comment-id="${id}"]`);
+    if (!card) {
+      alertStrip.textContent = refused.message;
+      alertStrip.style.display = 'block';
+      return;
+    }
+    const note = document.createElement('div');
+    note.className = 'ptx-sb-refused';
+    note.setAttribute('role', 'alert');
+    const what = document.createElement('strong');
+    what.textContent = REFUSED_WORDS[action] ?? 'Not done.';
+    note.append(what, ` ${refused.message}`);
+    card.append(note);
+  };
+  const post = (msg: SidebarWebviewToHostMessage) => {
+    // Looking around or typing is not an answer to it: it stays.
+    if (refused && !LOOKING.has(msg.type)) {
+      refused = null;
+      sayRefusal();
+      if (snapshot) renderAlerts(snapshot);
+    }
+    vscode?.postMessage(msg);
+  };
   /**
    * Clicks the host has not answered yet, by what they act on (`delete:C001`, `round.start`):
    * their buttons wait, and a click again meanwhile sends nothing (a repeated click made a second
@@ -2067,6 +2119,7 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     else if (historyPage) renderChangeHistory(snapshot);
     else if (calm) renderCalmBody(snapshot);
     else renderBody(snapshot);
+    sayRefusal();
     keepPlace?.();
     const focusKey = focusEditorKey ?? typingKey;
     focusEditorKey = null;
@@ -2887,8 +2940,10 @@ export function mountSidebarWebview(mountEl: HTMLElement): void {
     } else if (msg.type === 'sidebar.error') {
       if (waiting.has('agent.send')) sendFailed = true;
       if (following) following.failed = true;
-      alertStrip.textContent = msg.message;
-      alertStrip.style.display = 'block';
+      const request = [...waiting].find(([, requestId]) => requestId === msg.requestId)?.[0];
+      refused = { message: msg.message, ...(request ? { request } : {}) };
+      sayRefusal();
+      body.querySelector('.ptx-sb-refused')?.scrollIntoView({ block: 'nearest' });
     } else if (msg.type === 'sidebar.sendPanel') {
       activeTab = 'open';
       sendPanel = {

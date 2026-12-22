@@ -327,7 +327,8 @@ export type SidebarHostToWebviewMessage =
   | SidebarDraftsToWebviewMessage
   /** `projectUri`: the project's folder as this webview loads files from it. */
   | { type: 'sidebar.snapshot'; snapshot: SidebarSnapshot; projectUri?: string }
-  | { type: 'sidebar.error'; message: string }
+  /** Why something asked for was not done; `requestId`: the request, so its card says it. */
+  | { type: 'sidebar.error'; message: string; requestId?: string }
   /**
    * A request with an ID is done (or was a repeat, done before): its button can be used again.
    * `kept`: nothing was sent, as the person cancelled (KF D45) or no agent can take it (KF

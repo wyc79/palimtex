@@ -8,8 +8,8 @@ import {
   acceptRevisions,
   batchPendingRevisions,
   finishAnsweredComments,
-  getDependencyGroup,
   readCurrentState,
+  revisionsToAccept,
   toPosix,
 } from '@palimtex/core';
 import type { BulkReviewConfirm } from './bulk-review.js';
@@ -56,13 +56,12 @@ export async function saveFilesOfSuggestions(
   revisionIds: readonly string[],
 ): Promise<void> {
   const state = readCurrentState(projectRoot);
-  const files = new Set<string>();
-  for (const id of revisionIds) {
-    if (!state.revisions.has(id)) continue;
-    for (const revision of getDependencyGroup(state, id)) {
-      for (const op of revision.sourceOps) files.add(toPosix(op.relPath));
-    }
-  }
+  const known = revisionIds.filter((id) => state.revisions.has(id));
+  const files = new Set(
+    revisionsToAccept(state, known).flatMap((revision) =>
+      revision.sourceOps.map((op) => toPosix(op.relPath)),
+    ),
+  );
   await saveUnsavedFiles(projectRoot, files);
 }
 

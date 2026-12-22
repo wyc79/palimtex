@@ -1,4 +1,10 @@
-import { locateTextAnchor } from '../source/ops.js';
+import { diffWordsWithSpace } from 'diff';
+import {
+  type SourceOp,
+  findAllOccurrences,
+  locateTextAnchor,
+  mapThroughOps,
+} from '../source/ops.js';
 import { partition } from '../source/partition.js';
 import { sha256 } from '../util/hash.js';
 import { anchorSpan } from './span.js';
@@ -91,6 +97,13 @@ export interface Anchor {
   current: AnchorCurrent;
 }
 
+/** How much of the text on each side of its words an anchor keeps. */
+const CONTEXT = 40;
+/** How much of it must still be there for the words to be taken as in place. */
+const NEAR = 16;
+/** The confidence of words found again with the same text around them. */
+const FOUND = 0.95;
+
 /**
  * Find the nearest enclosing section heading/label preceding `offset` in a `.tex` file.
  */
@@ -125,8 +138,8 @@ export function createSourceAnchor(
   const clampedFrom = Math.max(0, Math.min(from, text.length));
   const clampedTo = Math.max(clampedFrom, Math.min(to, text.length));
   const quote = text.slice(clampedFrom, clampedTo);
-  const prefix = text.slice(Math.max(0, clampedFrom - 40), clampedFrom);
-  const suffix = text.slice(clampedTo, Math.min(text.length, clampedTo + 40));
+  const prefix = text.slice(Math.max(0, clampedFrom - CONTEXT), clampedFrom);
+  const suffix = text.slice(clampedTo, Math.min(text.length, clampedTo + CONTEXT));
   const sectionId = opts.sectionId ?? findEnclosingSectionId(text, clampedFrom);
 
   return {
@@ -279,7 +292,9 @@ export function createPdfAnchor(
 }
 
 /**
- * Rebase `anchor.current` against `liveText` without ever mutating `anchor.historical`.
+ * Rebase `anchor.current` against `liveText` without ever mutating `anchor.historical`: from the
+ * words it was last placed on (followed through an accepted change, or moved by hand), else those
+ * it was made on.
  */
 export function rebaseAnchor(anchor: Anchor, liveText: string | null): Anchor {
   if (anchor.kind === 'pdf_only') {
@@ -301,7 +316,7 @@ export function rebaseAnchor(anchor: Anchor, liveText: string | null): Anchor {
     };
   }
 
-  const { from, to, quote, prefix, suffix, relPath } = anchor.historical;
+  const { from, to, quote, prefix, suffix, relPath } = lastPlace(anchor);
   if (from === undefined || to === undefined || quote === undefined) {
     return {
       ...anchor,
@@ -355,6 +370,241 @@ export function rebaseAnchor(anchor: Anchor, liveText: string | null): Anchor {
       candidateCount: 0,
     },
   };
+}
+
+/** The words an anchor was last placed on, with those around them; else those it was made on. */
+function lastPlace(anchor: Anchor): Omit<AnchorHistorical, 'pdf'> {
+  const { current, historical } = anchor;
+  const { from, to, relPath = historical.relPath } = current;
+  if (from === undefined || to === undefined) return historical;
+  if (current.quote !== undefined) return { ...current, from, to, relPath };
+  // Early versions kept the words once: they are the ones here when they are as long.
+  return historical.quote?.length === to - from && relPath === historical.relPath
+    ? { ...historical, from, to }
+    : historical;
+}
+
+/** `anchor` on `from..to` of `text`: only its current place changes. */
+function placedOn(
+  anchor: Anchor,
+  text: string,
+  from: number,
+  to: number,
+  how: Pick<AnchorCurrent, 'status' | 'confidence'>,
+): Anchor {
+  return {
+    ...anchor,
+    current: {
+      ...anchor.current,
+      from,
+      to,
+      ...how,
+      candidateCount: 1,
+      baseSha256: sha256(text),
+      quote: text.slice(from, to),
+      prefix: text.slice(Math.max(0, from - CONTEXT), from),
+      suffix: text.slice(to, to + CONTEXT),
+    },
+  };
+}
+
+/**
+ * `anchor` when its words are gone from `text`: nothing is marked (an empty range), `at` says
+ * about where they were, and the words themselves are kept, to be found if they come back.
+ */
+function lostAt(anchor: Anchor, at: number): Anchor {
+  const { quote, prefix, suffix } = lastPlace(anchor);
+  return {
+    ...anchor,
+    current: {
+      ...anchor.current,
+      from: at,
+      to: at,
+      quote,
+      prefix,
+      suffix,
+      status: 'orphaned',
+      confidence: 0,
+      candidateCount: 0,
+    },
+  };
+}
+
+/** Whether an anchor has words of its own in the source to follow (not a PDF-only one). */
+function hasPlace(anchor: Anchor): boolean {
+  const { kind, current } = anchor;
+  if (kind === 'pdf_only' || current.status === 'pdf_only' || current.from === undefined) {
+    return false;
+  }
+  const { from, to, quote } = lastPlace(anchor);
+  return Boolean(quote) && from === current.from && to === current.to;
+}
+
+/**
+ * Where an anchor's words are in its file's text as it is now, however it was changed: the same
+ * anchor when they are where it says, moved with them when they moved, on what is now between the
+ * text that was around them when they were rewritten, else lost (`orphaned`, an empty range). One
+ * with no place in the source yet stays as it is: a person chooses, or accepting places it.
+ */
+export function followAnchor(anchor: Anchor, text: string): Anchor {
+  if (!hasPlace(anchor)) return anchor;
+  const {
+    from,
+    to,
+    quote,
+    prefix = '',
+    suffix = '',
+  } = lastPlace(anchor) as AnchorHistorical & {
+    from: number;
+    to: number;
+    quote: string;
+  };
+  const { confidence } = anchor.current;
+  const near = (start: number, end: number) =>
+    text.slice(Math.max(0, start - NEAR), start).endsWith(prefix.slice(-NEAR)) &&
+    text.slice(end, end + NEAR).startsWith(suffix.slice(0, NEAR));
+  const inPlace = text.slice(from, to) === quote;
+  if (inPlace && near(from, to)) return anchor;
+
+  const hits = findAllOccurrences(text, quote);
+  const best = closestInContext(text, hits, quote.length, prefix, suffix, from);
+  const lost = anchor.current.status === 'orphaned';
+  if (best) {
+    const { at } = best;
+    // Found with its surroundings, it is as sure of its words as it was; else it says less sure.
+    const how =
+      !lost && (at === from || best.confidence === FOUND)
+        ? { status: anchor.current.status, confidence }
+        : {
+            status: 'rebased' as const,
+            confidence: lost ? best.confidence : Math.min(confidence, best.confidence),
+          };
+    return placedOn(anchor, text, at, at + quote.length, how);
+  }
+  if (lost) return anchor;
+  const before = onlyPlaceOf(text, prefix);
+  const after = onlyPlaceOf(text, suffix);
+  if (hits.length === 0 && before !== undefined && after !== undefined) {
+    const start = before + prefix.length;
+    const [first, last] = trimmed(text, start, after);
+    if (first < last && last - first <= 2 * quote.length + 200) {
+      return placedOn(anchor, text, first, last, { status: 'rebased', confidence: 0.5 });
+    }
+  }
+  return lostAt(
+    anchor,
+    before !== undefined ? before + prefix.length : (after ?? Math.min(from, text.length)),
+  );
+}
+
+/** One step of a change to a file: ops made on its text together, and the text after them. */
+export interface TextStep {
+  ops: readonly SourceOp[];
+  textAfter: string;
+}
+
+/**
+ * `anchor` carried through changes made to its file's text (`steps`, as `applyRevisionOps` made
+ * them, on `textBefore`): moved by what changed before it, and on the new words where its own
+ * changed. Exact where `followAnchor`, which only sees the text after, has to look for words.
+ */
+export function carryAnchor(
+  anchor: Anchor,
+  textBefore: string,
+  steps: readonly TextStep[],
+): Anchor {
+  const start = followAnchor(anchor, textBefore);
+  const textAfter = steps.at(-1)?.textAfter;
+  if (!hasPlace(start) || start.current.status === 'orphaned' || textAfter === undefined) {
+    return textAfter === undefined ? start : followAnchor(start, textAfter);
+  }
+  let { from, to } = start.current as { from: number; to: number };
+  for (const step of steps) {
+    const ops = [...step.ops]
+      .sort((a, b) => a.from - b.from || a.to - b.to)
+      .flatMap((op) => (op.from < to && op.to > from ? changedWords(op) : [op]));
+    // A change over its edge takes the edge with it; one beside it, or put in there, does not.
+    const cut = (at: number) => ops.some((op) => op.from < at && at < op.to);
+    const [nextFrom, nextTo] = [
+      mapThroughOps(from, ops, cut(from) ? 'before' : 'after'),
+      mapThroughOps(to, ops, cut(to) ? 'after' : 'before'),
+    ];
+    [from, to] = [nextFrom, Math.max(nextFrom, nextTo)];
+  }
+  const { status, confidence } = start.current;
+  if (textAfter.slice(from, to) !== lastPlace(start).quote)
+    [from, to] = trimmed(textAfter, from, to);
+  return from < to
+    ? placedOn(start, textAfter, from, to, { status, confidence })
+    : lostAt(start, from);
+}
+
+/** A replacement as the words that differ, so what stays the same in it keeps its place. */
+function changedWords(op: SourceOp): Array<Pick<SourceOp, 'from' | 'to' | 'replacement'>> {
+  if (!op.expectedOriginal || !op.replacement) return [op];
+  const changes: Array<{ from: number; to: number; replacement: string }> = [];
+  let at = op.from;
+  let open = false;
+  for (const part of diffWordsWithSpace(op.expectedOriginal, op.replacement)) {
+    if (!part.added && !part.removed) {
+      at += part.value.length;
+      open = false;
+      continue;
+    }
+    if (!open) changes.push({ from: at, to: at, replacement: '' });
+    open = true;
+    const change = changes.at(-1)!;
+    if (part.removed) change.to = at += part.value.length;
+    else change.replacement += part.value;
+  }
+  return changes;
+}
+
+/** `from..to` without the white space at its ends. */
+function trimmed(text: string, from: number, to: number): [number, number] {
+  let [first, last] = [from, to];
+  while (first < last && /\s/.test(text[first]!)) first += 1;
+  while (last > first && /\s/.test(text[last - 1]!)) last -= 1;
+  return [first, last];
+}
+
+/** Where `words` are in `text`, when that is one place and they are enough to tell. */
+function onlyPlaceOf(text: string, words: string): number | undefined {
+  if (words.trim().length < NEAR) return undefined;
+  const hits = findAllOccurrences(text, words);
+  return hits.length === 1 ? hits[0] : undefined;
+}
+
+/**
+ * Of the places a quote is found, the one with the most of the same text around it, the nearest
+ * to where it was among equals. A short quote needs some of that text: a word alone says little.
+ */
+function closestInContext(
+  text: string,
+  hits: readonly number[],
+  length: number,
+  prefix: string,
+  suffix: string,
+  was: number,
+): { at: number; confidence: number } | undefined {
+  let best: { at: number; same: number } | undefined;
+  for (const at of hits) {
+    let left = 0;
+    while (left < prefix.length && text[at - 1 - left] === prefix.at(-1 - left)) left += 1;
+    let right = 0;
+    while (right < suffix.length && text[at + length + right] === suffix[right]) right += 1;
+    const same = left + right;
+    if (
+      !best ||
+      same > best.same ||
+      (same === best.same && Math.abs(at - was) < Math.abs(best.at - was))
+    ) {
+      best = { at, same };
+    }
+  }
+  if (!best || (length < NEAR && best.same < NEAR / 2)) return undefined;
+  const confidence = best.same >= NEAR ? FOUND : hits.length === 1 ? 0.7 : 0.5;
+  return { at: best.at, confidence };
 }
 
 /**

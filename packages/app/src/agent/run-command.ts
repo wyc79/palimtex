@@ -12,12 +12,12 @@ import {
   errorMessage,
   formatRevisionDiff,
   fromProjectRel,
-  getDependencyGroup,
   isContained,
   plural,
   proposeRevisions,
   readCurrentState,
   reviewSettings,
+  revisionsToAccept,
   sha256,
   stageAsset,
   supersedeRevisions,
@@ -496,12 +496,10 @@ interface ScriptChange {
 function scriptChanges(root: string, ids: readonly string[]): ScriptChange[] {
   if (ids.length === 0) return [];
   const state = readCurrentState(root);
-  const revisions = new Map<string, Revision>();
   for (const id of ids) {
     if (!state.revisions.has(id)) throw new ToolProblem(`There is no suggestion ${id}.`);
-    for (const revision of getDependencyGroup(state, id))
-      revisions.set(revision.revisionId, revision);
   }
+  const revisions = new Map(revisionsToAccept(state, ids).map((rev) => [rev.revisionId, rev]));
   return [...revisions.values()]
     .filter((revision) => revision.status !== 'accepted')
     .map((revision) => {

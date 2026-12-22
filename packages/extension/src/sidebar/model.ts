@@ -34,6 +34,7 @@ import {
   listProjectRoots,
   needsAnchorChoice,
   offsetToLineCol,
+  placeComments,
   projectState,
   readEvents,
   restoreOf,
@@ -671,7 +672,12 @@ export function buildSidebarSnapshot(
   const activeRound =
     (state.activeRoundId ? state.rounds.get(state.activeRoundId) : undefined) ?? null;
 
-  const liveComments = [...state.comments.values()].filter((c) => c.status !== 'deleted');
+  // Each on its words as its file is now, resolved ones too (KF D120).
+  const liveComments = placeComments(
+    projectRoot,
+    [...state.comments.values()].filter((c) => c.status !== 'deleted'),
+    opts.readText ? { readText: opts.readText } : {},
+  );
   const allComments = liveComments.filter((c) => !isHighlightComment(c));
   const roots = readRoots(projectRoot);
   const labelOf = documentLabels(roots);

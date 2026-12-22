@@ -119,6 +119,7 @@ erDiagram
   - `historical`: immutable creation snapshot `{ relPath, fileId, baseSha256, from, to, quote, prefix (40 chars), suffix (40 chars), sectionId, astPath, pdf?: { page, rects[], pdfBuildHash, selectedText } }`.
   - `current`: rebased live projection `{ relPath, from, to, status: "valid" | "rebased" | "ambiguous" | "orphaned" | "deleted" | "pdf_only", confidence: number, candidateCount?: number, pdf?: { page, rects[], pdfBuildHash } }`.
   - **Key invariant:** Historical anchor coordinates are NEVER overwritten when rebasing; only `current` updates.
+  - **Following the text (KF D120):** acceptance carries every open comment on the files it changes through its edits (`carryAnchor`) in the same transaction; checking the files finds moved words again (`followAnchor`). Both are recorded as `comment.reanchored` with `carried: true`, which does not count as someone touching the comment. Resolved comments are placed when shown (`placeComments`), not recorded.
 
 - **Source Operation (`SourceOp`):**
   - `{ opId, relPath, baseSha256, from, to, expectedOriginal, replacement, contextPrefix, contextSuffix, kind: "insert" | "delete" | "replace" | "paragraph_split" | "paragraph_merge" | "format" | "figure_insert" }`.

@@ -1,4 +1,4 @@
-import { rebaseAnchor } from '../anchors/index.js';
+import { anchorSpan, rebaseAnchor } from '../anchors/index.js';
 import type { EventActor } from '../events/index.js';
 import { findIncludeGraphics } from '../latex/commands.js';
 import { graphicsTargetMatches } from '../latex/index.js';
@@ -137,6 +137,8 @@ export function acceptAndSettle(
     }
   }
 
+  // With the words they were on: accepting leaves each on what is left of those (KF D120).
+  const { comments: before } = readCurrentState(root);
   const accepted = acceptRevisions(root, actor, revisionIds, { reason: opts.reason });
 
   const state = readCurrentState(root);
@@ -153,7 +155,11 @@ export function acceptAndSettle(
   const followUp = words
     ? createComment(root, actor, {
         body: words,
-        anchor: placeAfter(root, settled, answered),
+        anchor: placeAfter(
+          root,
+          settled,
+          answered.map((comment) => before.get(comment.commentId) ?? comment),
+        ),
         follows: {
           commentIds: answered.map((comment) => comment.commentId),
           revisionIds: settled.map((rev) => rev.revisionId),
@@ -490,7 +496,7 @@ function placeAfter(
 /** What the first of these comments whose words are still in the text is on. */
 function whereCommentsAre(root: string, comments: readonly Comment[]): Passage | undefined {
   for (const { anchor } of comments) {
-    const { relPath } = anchor.historical;
+    const { relPath } = anchorSpan(anchor);
     if (!relPath) continue;
     const { from, to } = rebaseAnchor(anchor, textInProject(root, relPath)).current;
     if (from !== undefined && to !== undefined && from < to) return { relPath, from, to };

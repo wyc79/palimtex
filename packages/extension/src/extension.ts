@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
+  type Comment,
   type HistoryMode,
   type ProjectedState,
   type RenderPdfResult,
@@ -26,6 +27,7 @@ import {
   isActiveRevision,
   isProposedRevision,
   offsetToLineCol,
+  placeComments,
   proposeRevisions,
   readCurrentState,
   checkRevisionsAgainstDisk,
@@ -371,7 +373,6 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
 
   /** One update of the project's Document Views: comments and suggestions, or the whole text. */
   async applyUpdate(update: ProjectUpdate): Promise<void> {
-    const comments = [...update.state.comments.values()];
     const revisions = [...update.state.revisions.values()];
     const posts: Promise<void>[] = [];
     for (const entry of this.webviews) {
@@ -388,7 +389,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
           }
           return {
             type: 'state.update',
-            comments,
+            comments: commentsShownIn(entry, update.state),
             revisions,
             ...correctionsFor(update.state),
             ...entry.images,
@@ -457,7 +458,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     } catch {
       state = createInitialState();
     }
-    const comments = [...state.comments.values()];
+    const comments = commentsShownIn(entry, state);
     const revisions = [...state.revisions.values()];
     const files = projectFiles(projectRoot);
     if (!knownState) await files.revalidate();
@@ -1131,6 +1132,32 @@ function correctionsFor(state: ProjectedState): {
   };
 }
 
+/** The text of the project's files open with unsaved changes, by project-relative path. */
+function unsavedTextsOf(projectRoot: string): Record<string, string> {
+  return Object.fromEntries(
+    vscode.workspace.textDocuments
+      .filter((document) => document.uri.scheme === 'file' && document.isDirty)
+      .map((document) => [
+        toPosix(path.relative(projectRoot, document.uri.fsPath)),
+        document.getText(),
+      ]),
+  );
+}
+
+/**
+ * A project's comments for one Document View: those on its file placed in its text as it is now,
+ * also while it is not saved, so none is marked on other words (KF D120).
+ */
+function commentsShownIn(entry: DocumentViewEntry, state: ProjectedState): Comment[] {
+  const { projectRoot, relPath, document } = entry;
+  const unsavedTexts = { [relPath]: document.getText() };
+  return [...state.comments.values()].flatMap((comment) =>
+    comment.anchor.current.relPath === relPath
+      ? placeComments(projectRoot, [comment], { unsavedTexts })
+      : [comment],
+  );
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   // PDF View's builds read the palimtex.engine setting through the build manager.
   useCompileSettings(vscode.workspace);
@@ -1190,10 +1217,34 @@ export function activate(context: vscode.ExtensionContext): void {
       void updates.request(root);
     },
   });
-  // The first use of a set-up project this session: its checkpoints and its folders.
+  const followedRoots = new Set<string>();
+  const followFiles = async (root: string): Promise<void> => {
+    const key = rootKey(root);
+    if (followedRoots.has(key) || !hasProjectConfig(root)) return;
+    followedRoots.add(key);
+    try {
+      const files = projectFiles(root);
+      await files.revalidate();
+      const { followedCommentIds } = await files.runText((readText) =>
+        checkRevisionsAgainstDisk(root, {
+          readText,
+          unsavedTexts: unsavedTextsOf(root),
+          actor: { kind: 'system', name: 'vscode-extension' },
+        }),
+      );
+      if (followedCommentIds) await updates.request(root);
+    } catch (error) {
+      palimtexOutputChannel().appendLine(
+        `PalimTeX could not check the comments of ${root} against its files: ${errorMessage(error)}`,
+      );
+    }
+  };
+  // The first use of a set-up project this session: its checkpoints, its folders, and its open
+  // comments back on their words where files changed while nothing kept them there (KF D120).
   const touchProject = (root: string): void => {
     checkpoints.touch(root);
     void layoutTidier.touch(root);
+    void followFiles(root);
   };
   const ensureInitialized = async (root: string): Promise<boolean> => {
     try {
@@ -1350,7 +1401,10 @@ export function activate(context: vscode.ExtensionContext): void {
     // Clicking a card shows the comment in the view in front (KF D30): PDF View at its pin there,
     // Document View or the text editor at its words; else where it was made.
     locateComment: async (root, commentId) => {
-      const comment = readCurrentState(root).comments.get(commentId);
+      const recorded = readCurrentState(root).comments.get(commentId);
+      if (!recorded) return;
+      // Where its words are now, a resolved one's too, whose place is not kept up (KF D120).
+      const [comment] = placeComments(root, [recorded], { unsavedTexts: unsavedTextsOf(root) });
       if (!comment) return;
       const front = frontView(root);
       if (front === 'pdf' && (await pdfManager.revealInFront(root, { commentId }))) return;

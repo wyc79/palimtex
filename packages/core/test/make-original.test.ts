@@ -406,8 +406,22 @@ describe('a comment made on the Proposed PDF on words only in a suggestion, once
     // The findings' suggestion accepted: only the comment on its words moves.
     makeProposedPdfOriginal(dir, ACTOR, proposedId);
     expect(commentOf(dir, onAdded).anchor.current.status).toBe('valid');
-    expect(reanchorings(dir, onKept)).toEqual([]);
-    expect(commentOf(dir, onKept).anchor).toEqual(keptBefore);
+    // The other is on the words it was made on, further down by what was added above them: moved
+    // along with them once, not placed by anyone (KF D120; at its old place it was on others).
+    const added = TO.length - FROM.length;
+    const { from, to } = keptBefore.current as { from: number; to: number };
+    expect(textAt(dir, onKept)).toBe('Error rates by shift');
+    expect(commentOf(dir, onKept).anchor).toEqual({
+      ...keptBefore,
+      current: {
+        ...keptBefore.current,
+        from: from + added,
+        to: to + added,
+        prefix: read(dir, FINDINGS).slice(from + added - 40, from + added),
+        baseSha256: sha256(read(dir, FINDINGS)),
+      },
+    });
+    expect(reanchorings(dir, onKept).map((event) => event.payload.carried)).toEqual([true]);
   }, 60000);
 
   it('v4: the words added in two places: the person is offered both, and choosing one places it', async () => {

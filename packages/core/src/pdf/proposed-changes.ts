@@ -4,7 +4,7 @@ import { type ProjectedState, projectState, readEvents } from '../events/index.j
 import { FileNotReadYet, buildTexGraph } from '../project/index.js';
 import { isProposedRevision } from '../revisions/status.js';
 import type { Revision } from '../revisions/types.js';
-import { type SourceOp, applyOps, validateOp } from '../source/ops.js';
+import { type SourceOp, applyOps, mapThroughOps, validateOp } from '../source/ops.js';
 import { isContained, toPosix } from '../util/paths.js';
 
 /**
@@ -143,27 +143,6 @@ export interface ProposedChanges {
   spans: ProposedChangeSpan[];
   /** Each changed file's Proposed text, by project-relative path. */
   proposedText: Map<string, string>;
-}
-
-/**
- * A position in a text mapped through ops applied to it together (sorted, in its coordinates):
- * text inserted at the position goes before it (`side: 'after'`) or after it (`'before'`).
- */
-function mapThroughOps(position: number, ops: readonly SourceOp[], side: 'before' | 'after') {
-  let shift = 0;
-  for (const op of ops) {
-    const before =
-      op.to < position || (op.to === position && (side === 'after' || op.from < op.to));
-    if (before) {
-      shift += op.replacement.length - (op.to - op.from);
-    } else if (op.from < position) {
-      // Inside a later change: its edge on the same side.
-      return op.from + shift + (side === 'after' ? op.replacement.length : 0);
-    } else {
-      break;
-    }
-  }
-  return position + shift;
 }
 
 /**

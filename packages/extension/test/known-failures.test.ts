@@ -5900,3 +5900,238 @@ describe('KF-D106 "if there\u2019s no agent available, prompt it explicitly inst
     expect(lastPosted(sidebar.posted, 'sidebar.done')).toMatchObject({ requestId: 'ui-3' });
   });
 });
+
+describe('KF-D120 "my comments will drift after accepting additions or deletions above my comments" (Document View and the review list)', () => {
+  const FINDINGS = 'src/sections/findings.tex';
+  const WORDS = 'Error rates by shift';
+  const agent = { kind: 'agent' as const, name: 'claude' };
+  type Shown = { comments: Comment[]; text: string };
+  const file = (dir: string) => path.join(dir, FINDINGS);
+  const saved = (dir: string) => fs.readFileSync(file(dir), 'utf8');
+
+  function suggest(
+    dir: string,
+    edits: Array<[find: string, replacement: string]>,
+    groupId?: string,
+  ) {
+    const text = saved(dir);
+    return proposeRevisions(dir, agent, {
+      batchName: 'Plainer words',
+      revisions: edits.map(([find, replacement]) => {
+        const at = text.indexOf(find);
+        return {
+          ...(groupId ? { groupId } : {}),
+          explanation: 'Plainer.',
+          sourceOps: [makeOp(text, FINDINGS, at, at + find.length, replacement, 'replace')],
+        };
+      }),
+    }).revisions.map((rev) => rev.revisionId);
+  }
+
+  /** The extension on the project, Document View and the review list open, as the owner has them. */
+  async function open(dir: string) {
+    vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
+    const context = {
+      extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
+      subscriptions: [] as Array<{ dispose(): unknown }>,
+    };
+    activate(context as unknown as vscode.ExtensionContext);
+    contexts.push(context);
+    const create = (
+      vscode.window as unknown as { createWebviewPanel: (...a: unknown[]) => unknown }
+    ).createWebviewPanel;
+    let typed: string | undefined;
+    const document = {
+      uri: vscode.Uri.file(file(dir)),
+      fileName: file(dir),
+      get isDirty() {
+        return typed !== undefined;
+      },
+      getText: () => typed ?? saved(dir),
+      save: async () => {
+        if (typed !== undefined) fs.writeFileSync(file(dir), typed);
+        typed = undefined;
+        return true;
+      },
+    };
+    create('palimtex.documentView', 'findings.tex', {}, {});
+    const doc = vscodeState.panels.at(-1)!;
+    await (
+      vscodeState.customEditors.get('palimtex.documentView') as vscode.CustomTextEditorProvider
+    ).resolveCustomTextEditor(document as never, doc.panel as never, {} as never);
+    await doc.send({ type: 'ready' } as never);
+    create('palimtex.reviewSidebar', 'Review', {}, {});
+    const sidebar = vscodeState.panels.at(-1)!;
+    (
+      vscodeState.viewProviders.get('palimtex.reviewSidebar') as PalimtexSidebarProvider
+    ).resolveWebviewView({
+      webview: (sidebar.panel as { webview: unknown }).webview,
+      visible: true,
+      show() {},
+      onDidChangeVisibility: () => ({ dispose() {} }),
+      onDidDispose: () => ({ dispose() {} }),
+    } as never);
+    await sidebar.send({ type: 'sidebar.ready' } as never);
+    const shown = () => {
+      const { text } = lastPosted(doc.posted, 'document.load') as unknown as Shown;
+      const last = doc.posted.filter((msg) => 'comments' in msg).at(-1) as unknown as Shown;
+      return { text, comments: last.comments };
+    };
+    /** The words Document View marks for a comment, in the text it shows. */
+    const marked = (id: string) => {
+      const { text, comments } = shown();
+      const { from, to } = comments.find((c) => c.commentId === id)!.anchor.current;
+      return text.slice(from, to);
+    };
+    const listed = (id: string) => {
+      const { snapshot } = lastPosted(sidebar.posted, 'sidebar.snapshot') as unknown as {
+        snapshot: SidebarSnapshot;
+      };
+      return [...snapshot.openComments, ...snapshot.historicalComments].find(
+        (c) => c.commentId === id,
+      )!;
+    };
+    const type = (text: string) => {
+      typed = text;
+      for (const listener of vscodeState.changeListeners) listener({ document });
+    };
+    await vi.waitFor(() => expect(lastPosted(doc.posted, 'document.load')).toBeDefined());
+    await vi.waitFor(() => expect(lastPosted(sidebar.posted, 'sidebar.snapshot')).toBeDefined());
+    return { doc, sidebar, marked, listed, shown, type, document };
+  }
+
+  it('v9: accepted from the review list, the comment below is marked on its words, and its card says its line', async () => {
+    const dir = project();
+    const id = comment(dir, FINDINGS, WORDS);
+    const [rev] = suggest(dir, [
+      ['The second layout', 'We tried four layouts.\nOf these, the second layout'],
+    ]);
+    const { sidebar, marked, listed, shown } = await open(dir);
+    expect(listed(id).origin).toContain('line 3');
+    await sidebar.send({ type: 'revision.accept', revisionIds: [rev!] } as never);
+    await vi.waitFor(() => expect(shown().text).toContain('We tried four layouts.'));
+    expect(marked(id)).toBe(WORDS);
+    await vi.waitFor(() => expect(listed(id).origin).toContain('line 4'));
+    const { from, to } = listed(id);
+    expect(saved(dir).slice(from, to)).toBe(WORDS);
+  });
+
+  it('v10: words typed above a comment: it is marked on its words before the file is saved, and after', async () => {
+    const dir = project();
+    const id = comment(dir, FINDINGS, WORDS);
+    const { marked, shown, type, document } = await open(dir);
+    const events = readEvents(dir).events.length;
+    type(saved(dir).replace('The second layout', 'By then the second layout'));
+    await vi.waitFor(() => expect(shown().text).toContain('By then'));
+    expect(marked(id)).toBe(WORDS);
+    // Nothing recorded for a text that is not the file's yet.
+    expect(readEvents(dir).events).toHaveLength(events);
+    await document.save();
+    for (const listener of vscodeState.saveListeners) listener(document);
+    const { from, to } = readCurrentState(dir).comments.get(id)!.anchor.current;
+    expect(saved(dir).slice(from, to)).toBe(WORDS);
+  });
+
+  it('v11: comments an earlier version left on other words are back on theirs when the project is opened, also in files not open', async () => {
+    const dir = project();
+    const other = 'src/sections/approach.tex';
+    const here = comment(dir, FINDINGS, WORDS);
+    const there = comment(dir, other, 'settings are listed');
+    for (const rel of [FINDINGS, other]) {
+      const text = fs.readFileSync(path.join(dir, rel), 'utf8');
+      fs.writeFileSync(path.join(dir, rel), `% An invented note typed at the top.\n${text}`);
+    }
+    const { marked } = await open(dir);
+    expect(marked(here)).toBe(WORDS);
+    await vi.waitFor(() => {
+      const { from, to } = readCurrentState(dir).comments.get(there)!.anchor.current;
+      expect(fs.readFileSync(path.join(dir, other), 'utf8').slice(from, to)).toBe(
+        'settings are listed',
+      );
+    });
+  });
+
+  it('v12: a resolved comment’s card still leads to its words after the text above it changed', async () => {
+    const dir = project();
+    const id = comment(dir, FINDINGS, WORDS);
+    resolveComment(dir, HUMAN, id);
+    const [rev] = suggest(dir, [['The second layout', 'Of the four, the second layout']]);
+    const { doc, sidebar, listed, shown } = await open(dir);
+    await sidebar.send({ type: 'revision.accept', revisionIds: [rev!] } as never);
+    await vi.waitFor(() => expect(shown().text).toContain('Of the four'));
+    await sidebar.send({ type: 'comment.locate', commentId: id } as never);
+    await vi.waitFor(() => expect(lastPosted(doc.posted, 'reveal.range')).toBeDefined());
+    const { from, to } = lastPosted(doc.posted, 'reveal.range') as { from: number; to: number };
+    expect(saved(dir).slice(from, to)).toBe(WORDS);
+    await vi.waitFor(() => expect(listed(id).from).toBe(from));
+    // Nothing is left to do about it, so nothing is recorded for it either.
+    const moves = readEvents(dir).events.filter((event) => event.type === 'comment.reanchored');
+    expect(moves).toEqual([]);
+  });
+
+  it('KF-D121 v4: one of a group edited in Document View: “Accept group” on the others accepts them', async () => {
+    const dir = project();
+    const [first, second, third] = suggest(
+      dir,
+      [
+        ['The second layout', 'Layout two'],
+        ['the slowest station', 'the longest station'],
+        ['are reported in', 'are in'],
+      ],
+      'one-idea',
+    ) as [string, string, string];
+    const { doc, sidebar } = await open(dir);
+    const text = saved(dir);
+    const at = text.indexOf('the slowest station');
+    await doc.send({
+      type: 'suggest.sync',
+      syncId: 'sync-1',
+      ops: [
+        {
+          action: 'supersede',
+          oldRevisionIds: [second],
+          batchName: 'My edits',
+          reason: 'Edited',
+          revisions: [
+            {
+              explanation: 'My words',
+              sourceOps: [makeOp(text, FINDINGS, at, at + 19, 'the busiest station', 'replace')],
+            },
+          ],
+        },
+      ],
+    } as never);
+    const cards = () =>
+      (
+        lastPosted(sidebar.posted, 'sidebar.snapshot') as unknown as { snapshot: SidebarSnapshot }
+      ).snapshot.pendingBatches.flatMap((batch) => batch.revisions);
+    await vi.waitFor(() =>
+      expect(cards().find((rev) => rev.revisionId === first)?.group).toEqual([first, third]),
+    );
+    await sidebar.send({
+      type: 'revision.accept',
+      revisionIds: [first, third],
+      requestId: 'accept-1',
+    } as never);
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+    expect(saved(dir)).toContain('Layout two shortened the slowest station');
+    expect(saved(dir)).toContain('are in Supplementary Figure S2');
+  });
+
+  it('KF-D122 v2: an Accept refused says which one it was and why, in plain words', async () => {
+    const dir = project();
+    const [first] = suggest(dir, [['The second layout', 'Layout two']]) as [string];
+    const { sidebar } = await open(dir);
+    const accept = (requestId: string) =>
+      sidebar.send({ type: 'revision.accept', revisionIds: [first], requestId } as never);
+    await accept('accept-1');
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toBeUndefined();
+    // Pressed on a list drawn before that: decided already.
+    await accept('accept-2');
+    expect(lastPosted(sidebar.posted, 'sidebar.error')).toEqual({
+      type: 'sidebar.error',
+      requestId: 'accept-2',
+      message: `${first} was already accepted, so it cannot be accepted. Nothing was changed.`,
+    });
+  });
+});

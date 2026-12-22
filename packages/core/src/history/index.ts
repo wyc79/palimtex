@@ -465,7 +465,7 @@ function rebaseOnLiveFile(
   root: string,
   anchor: Anchor,
 ): { currentText: string | null; readError?: InsideRootReadError; rebasedAnchor: Anchor } {
-  const relPath = anchor.historical.relPath ?? anchor.current.relPath;
+  const { relPath } = anchorSpan(anchor);
   const read = relPath ? readFileInsideRoot(root, relPath) : undefined;
   const currentText = read && 'text' in read ? read.text : null;
   const readError = read && 'error' in read ? { readError: read.error } : {};
@@ -646,7 +646,7 @@ export function validateAnchoredReplacement(
     );
   }
   if (live.readError) {
-    const relPath = anchor.historical.relPath ?? anchor.current.relPath;
+    const { relPath } = anchorSpan(anchor);
     return refuse(
       READ_REFUSALS[live.readError],
       live.readError === 'outside'
@@ -752,7 +752,7 @@ export function buildContextBundle(
     if (!comment) {
       throw new ReviewError('COMMENT_NOT_FOUND', `Comment not found: ${target.commentId}`);
     }
-    const relPath = comment.anchor.historical.relPath;
+    const { relPath } = anchorSpan(comment.anchor);
     const sectionId = comment.anchor.historical.sectionId;
     const liveText = readLiveFile(root, relPath);
     const rebasedAnchor = rebaseAnchor(comment.anchor, liveText);

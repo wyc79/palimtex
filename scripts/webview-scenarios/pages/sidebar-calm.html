@@ -868,6 +868,65 @@
         },
       );
 
+      const strip = () => {
+        const alert = document.querySelector('.ptx-sb-alert');
+        return getComputedStyle(alert).display === 'none' ? '' : alert.textContent;
+      };
+      const refusalOn = (id) => own(revisionCard(id), '.ptx-sb-refused')[0]?.textContent ?? '';
+
+      scenario(
+        'KF-D122 "maybe show error message explicitly": refused, the card says why, until something else is done',
+        async () => {
+          const two = () => [
+            revision('REV-001', { commentIds: ['C001'] }),
+            revision('REV-002', { from: 40, to: 46 }),
+          ];
+          await withSuggestions(two());
+          const message = 'REV-001 is conflicting: its words were changed. Nothing was changed.';
+          clearPosted();
+          button(revisionCard('REV-001'), 'Accept and resolve').click();
+          const [{ requestId }] = posted('revision.accept');
+          // As the host answers: why, that it is done with it, and the list as it is now.
+          await send({ type: 'sidebar.error', message, requestId });
+          await send({ type: 'sidebar.done', requestId });
+          const said = `Not accepted. ${message}`;
+          check(refusalOn('REV-001') === said, `after the answer: "${refusalOn('REV-001')}"`);
+          await withSuggestions(two());
+          check(refusalOn('REV-001') === said, `drawn again: "${refusalOn('REV-001')}"`);
+          check(refusalOn('REV-002') === '', `on the other card: "${refusalOn('REV-002')}"`);
+          check(strip() === '', `over the list too: "${strip()}"`);
+          const note = own(revisionCard('REV-001'), '.ptx-sb-refused')[0];
+          const [box, list] = [note.getBoundingClientRect(), note.closest('.ptx-sb-body')];
+          const seen = list.getBoundingClientRect();
+          check(box.height > 0 && box.top >= seen.top && box.bottom <= seen.bottom, 'out of sight');
+          check(note.getAttribute('role') === 'alert', 'not read out');
+          check(!button(revisionCard('REV-001'), 'Accept and resolve').disabled, 'still waiting');
+          // Looking at the paper is not an answer to it.
+          revisionCard('REV-001').click();
+          await wait(20);
+          check(refusalOn('REV-001') === said, `after a click on it: "${refusalOn('REV-001')}"`);
+          // Pressed again: the old answer goes at once, and a good one says nothing.
+          button(revisionCard('REV-001'), 'Accept and resolve').click();
+          check(refusalOn('REV-001') === '', `asked again: "${refusalOn('REV-001')}"`);
+          const again = posted('revision.accept').at(-1).requestId;
+          await send({ type: 'sidebar.done', requestId: again });
+          check(refusalOn('REV-001') === '', `accepted: "${refusalOn('REV-001')}"`);
+        },
+      );
+
+      scenario('KF-D122 v1: refused, with no card to say it on: said over the list', async () => {
+        await withSuggestions([revision('REV-001', { commentIds: ['C001'] })]);
+        const message = 'Nothing is waiting in it any more.';
+        await send({ type: 'sidebar.error', message });
+        check(strip() === message, `after the answer: "${strip()}"`);
+        await withSuggestions([revision('REV-001', { commentIds: ['C001'] })]);
+        check(strip() === message, `after the list is drawn again: "${strip()}"`);
+        button(revisionCard('REV-001'), 'Accept and resolve').click();
+        check(strip() === '', `after something else was done: "${strip()}"`);
+        const { requestId } = posted('revision.accept').at(-1);
+        await send({ type: 'sidebar.done', requestId });
+      });
+
       scenario(
         'KF-D86 v10: it says what it does: several together, another still waiting, no comment',
         async () => {
