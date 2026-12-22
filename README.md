@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="packages/app/resources/icon.svg" width="80" alt="PalimTeX icon" />
+  <img src="packages/app/resources/icon.png" width="80" alt="PalimTeX icon" />
 </p>
 
 <h1 align="center">PalimTeX</h1>
