@@ -4,7 +4,7 @@ Guidance for AI agents (and people) working in this repo.
 
 ## What this is
 
-PalimTeX is a local-first, dual-surface LaTeX review and editing system—combining the **PalimTeX desktop app** (`packages/app/`, Electron, Mac preview `app-v0.1.1`), a **VS Code extension** (Document View + PDF View + Unified Review Sidebar + Review Threads + History), a headless local CLI (`palimtex`), and a companion agent skill (`palimtex-review`) over one shared TypeScript review core (`@palimtex/core`). All work follows the phased roadmap in [docs/plans/mvp-plan.md](docs/plans/mvp-plan.md), the desktop app plan in [docs/plans/desktop-app-plan.md](docs/plans/desktop-app-plan.md), the architecture in [docs/architecture/system-design.md](docs/architecture/system-design.md), and the research baselines under [docs/research/](docs/research/). Check [docs/status.md](docs/status.md) for live milestone and task progress.
+PalimTeX is a local-first, dual-surface LaTeX review and editing system—combining the **PalimTeX desktop app** (`packages/app/`, Electron, Mac preview `app-v0.1.2`), a **VS Code extension** (Document View + PDF View + Unified Review Sidebar + Review Threads + History), a headless local CLI (`palimtex`), and a companion agent skill (`palimtex-review`) over one shared TypeScript review core (`@palimtex/core`). All work follows the phased roadmap in [docs/plans/mvp-plan.md](docs/plans/mvp-plan.md), the desktop app plan in [docs/plans/desktop-app-plan.md](docs/plans/desktop-app-plan.md), the architecture in [docs/architecture/system-design.md](docs/architecture/system-design.md), and the research baselines under [docs/research/](docs/research/). Check [docs/status.md](docs/status.md) for live milestone and task progress.
 
 ## Layout: folder catalogues
 
