@@ -16,6 +16,7 @@ import {
   commentThread,
   correctedWords,
   createComment,
+  deleteComment,
   editComment,
   initProject,
   listAgentRequests,
@@ -34,6 +35,7 @@ import {
   stageAsset,
   supersedeRevisions,
   takeBackFromAgent,
+  unansweredComments,
   uncheckedChanges,
   type EventActor,
   type PalimtexEvent,
@@ -296,6 +298,56 @@ describe('Send to Agent: requests and what has not been sent (KF D31)', () => {
       () => answerAgentRequest(dir, agent, request.requestId),
       'REQUEST_ALREADY_ANSWERED',
     );
+  });
+});
+
+describe('KF-D123 "there still shows 18 comments … probably like old comments, somehow still marked as active"', () => {
+  it('original: a deleted comment is not listed to send, nor is a reply on it', () => {
+    const dir = project();
+    const kept = comment(dir, 'manuscripts', 'Say which manuscripts.');
+    const alone = comment(dir, 'review', 'Shorter.');
+    const replied = comment(dir, 'Collaborative academic', 'Too long a start.');
+    replyComment(dir, agent, replied, 'Which part?');
+    replyComment(dir, person, replied, 'The first clause.');
+    expect(unsentKeys(dir)).toEqual([kept, alone, `${replied}/reply`]);
+    deleteComment(dir, person, alone);
+    deleteComment(dir, person, replied);
+    expect(unsentKeys(dir)).toEqual([kept]);
+  });
+
+  it('v1: one deleted while it is with the agent needs no answer', () => {
+    const dir = project();
+    const c1 = comment(dir, 'manuscripts', 'Say which manuscripts.');
+    const c2 = comment(dir, 'review', 'Shorter.');
+    const { requestId } = requestAgent(dir, person, {
+      items: [{ commentId: c1 }, { commentId: c2 }],
+    });
+    const unanswered = () => {
+      const { events } = readEvents(dir);
+      const state = projectState(events);
+      return unansweredComments(state, buildCommentThreads(events, state), requestId);
+    };
+    expect(unanswered()).toEqual([c1, c2]);
+    deleteComment(dir, person, c1);
+    expect(unanswered()).toEqual([c2]);
+  });
+
+  it.each([
+    ['accepted', (dir: string, id: string) => void acceptRevisions(dir, person, [id])],
+    ['rejected', (dir: string, id: string) => void rejectRevision(dir, person, id)],
+  ])('v2: one deleted stays deleted when the suggestion answering it is %s', (_how, decide) => {
+    const dir = project();
+    const c = comment(dir, 'deterministic source preservation', 'Define this.');
+    const revisionId = propose(
+      dir,
+      c,
+      'deterministic source preservation',
+      'exact source preservation',
+    ).revisions[0]!.revisionId;
+    deleteComment(dir, person, c);
+    decide(dir, revisionId);
+    expect(readCurrentState(dir).comments.get(c)!.status).toBe('deleted');
+    expect(unsentKeys(dir)).toEqual([]);
   });
 });
 

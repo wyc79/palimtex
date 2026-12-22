@@ -7,7 +7,12 @@ import {
   transact,
 } from '../events/index.js';
 import { ReviewError } from './index.js';
-import { checkWaitingIn, isActiveRevision, isClosedComment, isHighlightComment } from './status.js';
+import {
+  checkWaitingIn,
+  isActionableComment,
+  isActiveRevision,
+  isClosedComment,
+} from './status.js';
 import { type ThreadEntry, buildCommentThreads } from './thread.js';
 import type { AgentRequestItem, AgentRequestRecord, Revision } from './types.js';
 
@@ -21,8 +26,9 @@ export interface UnsentAgentItem extends AgentRequestItem {
 
 /**
  * What a person wrote that has not gone to an agent (KF D31): each comment and reply by a person
- * on an open comment (not a highlight) that no request lists and no agent has answered since (an
- * agent's reply or suggestion after it in the thread). In thread order, comment by comment.
+ * on an open comment (not a highlight, not deleted: KF D123) that no request lists and no agent
+ * has answered since (an agent's reply or suggestion after it in the thread). In thread order,
+ * comment by comment.
  */
 export function unsentAgentItems(
   state: Pick<ProjectedState, 'comments'>,
@@ -32,7 +38,7 @@ export function unsentAgentItems(
   const unsent: UnsentAgentItem[] = [];
   for (const comment of state.comments.values()) {
     if (commentIds && !commentIds.has(comment.commentId)) continue;
-    if (isClosedComment(comment) || isHighlightComment(comment)) continue;
+    if (!isActionableComment(comment)) continue;
     const thread = threads.get(comment.commentId) ?? [];
     const sent = new Set(
       thread.flatMap((entry) => (entry.kind === 'sent' ? [entry.replyId ?? ''] : [])),
@@ -75,7 +81,7 @@ export function unansweredComments(
   const items = state.agentRequests.get(requestId)?.items ?? [];
   return [...new Set(items.map((item) => item.commentId))].filter((commentId) => {
     const comment = state.comments.get(commentId);
-    if (!comment || isClosedComment(comment)) return false;
+    if (!comment || comment.status === 'deleted' || isClosedComment(comment)) return false;
     return !answeredSince(threads.get(commentId) ?? [], requestId);
   });
 }

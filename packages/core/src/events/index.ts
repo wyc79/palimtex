@@ -553,7 +553,8 @@ function recomputeBatchStatus(state: ProjectedState, batchId: string): void {
 }
 
 function syncCommentStatusFromRevisions(state: ProjectedState, comment: Comment, at: string): void {
-  if (isClosedComment(comment)) {
+  // One deleted stays deleted, whatever is decided on the suggestions answering it (KF D123).
+  if (isClosedComment(comment) || comment.status === 'deleted') {
     return;
   }
   const linked = comment.linkedRevisionIds
