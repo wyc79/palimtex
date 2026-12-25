@@ -556,8 +556,9 @@ function recomputeBatchStatus(state: ProjectedState, batchId: string): void {
  * Suggestions their author took back with undo (`takenBack`, KF D133): as if never made. Neither
  * one nor what it replaced (typing goes on by replacing the suggestion so far) is in the state any
  * more, so no reader of the review lists, counts or searches it; only the log keeps it, and its
- * number, which is not given again. One that anybody accepted or rejected is not among `takenBack`,
- * and one another suggestion depends on stays in the state as rejected, with all it replaced.
+ * number, which is not given again. One that anybody decided on is not among `takenBack`, and a
+ * decision on an earlier version stands (`revision.superseded`); one another suggestion depends on
+ * stays in the state as rejected, with all it replaced.
  */
 function forgetTakenBack(state: ProjectedState, takenBack: readonly string[]): void {
   const replacedBy = (rev: Revision) => rev.decision?.supersededBy ?? [];
@@ -635,6 +636,13 @@ function syncCommentStatusFromRevisions(state: ProjectedState, comment: Comment,
 }
 
 type Reducer = (state: ProjectedState, event: PalimtexEvent) => void;
+
+/**
+ * Whether somebody accepted, rejected or closed it, maybe on another copy: then its author's
+ * typing on, or taking it back, before that reached them changes nothing about it (KF D133).
+ */
+const isDecided = ({ status }: Revision): boolean =>
+  status === 'accepted' || status === 'rejected' || status === 'closed_as_applied';
 
 const REDUCERS: Record<string, Reducer> = {
   'project.initialized': (state, event) => {
@@ -1090,12 +1098,7 @@ const REDUCERS: Record<string, Reducer> = {
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
     if (!rev) return;
-    // Accepted by a co-author before this came: its words are in the paper.
-    if (
-      event.payload.takenBack === true &&
-      (rev.status === 'accepted' || rev.status === 'closed_as_applied')
-    )
-      return;
+    if (event.payload.takenBack === true && isDecided(rev)) return;
     rev.status = 'rejected';
     rev.updatedAt = event.at;
     rev.decision = {
@@ -1116,7 +1119,7 @@ const REDUCERS: Record<string, Reducer> = {
     const revisionId = event.payload.revisionId;
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
-    if (!rev) return;
+    if (!rev || isDecided(rev)) return;
     rev.status = 'superseded';
     rev.updatedAt = event.at;
     const supersededBy = stringsOf(event.payload.supersededByRevisionIds);
@@ -1268,12 +1271,13 @@ export function projectState(events: PalimtexEvent[]): ProjectedState {
   const state = createInitialState();
   const takenBack = new Set<string>();
   const decided = new Set<string>();
+  const decisions = new Set(['revision.accepted', 'revision.rejected', 'revision.closed']);
   for (const event of events) {
     const reducer = REDUCERS[event.type];
     if (reducer) {
       reducer(state, event);
     }
-    if (event.type === 'revision.rejected' || event.type === 'revision.accepted') {
+    if (decisions.has(event.type)) {
       const { revisionId, takenBack: isTakenBack } = event.payload;
       if (typeof revisionId === 'string')
         (isTakenBack === true ? takenBack : decided).add(revisionId);

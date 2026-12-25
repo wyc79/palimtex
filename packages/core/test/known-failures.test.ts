@@ -54,6 +54,8 @@ import {
   acceptRevisions,
   activeProposalRevisions,
   answerCheck,
+  checkRevisionsAgainstDisk,
+  closeAppliedRevision,
   changesToCheck,
   detectRevisionConflicts,
   projectState,
@@ -1007,6 +1009,70 @@ describe('KF-D133 a suggestion taken back with ⌘Z is as if never made, for eve
     ])
       expect(projectState([...events, ...order]).revisions.get(mine)?.status).toBe('rejected');
     expect(projectState([...events, undone]).revisions.size).toBe(0);
+  });
+
+  it('v88: what a co-author decided stands, whatever its author did before hearing of it', async () => {
+    const bo: EventActor = { kind: 'human', name: 'bo' };
+    const FIND = 'Error rates by shift';
+    /** A shared folder: each person's log is theirs alone, and comes to the other one later. */
+    const users = (dir: string) => path.join(dir, 'palimtex', 'history', 'users');
+    const sync = (from: string, to: string) => {
+      for (const name of fs.readdirSync(users(from))) {
+        const [there, here] = [path.join(users(from), name), path.join(users(to), name)];
+        if (!fs.existsSync(here) || fs.statSync(here).size < fs.statSync(there).size)
+          fs.copyFileSync(there, here);
+      }
+    };
+    const decide: Record<string, (dir: string, id: string) => void> = {
+      accepted: (dir, id) => void acceptRevisions(dir, bo, [id]),
+      rejected: (dir, id) => void rejectRevision(dir, bo, id, 'The old words are right'),
+      closed_as_applied: (dir, id) => {
+        const file = path.join(dir, FINDINGS);
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(FIND, 'Zircon rates'));
+        checkRevisionsAgainstDisk(dir, {
+          relPaths: [FINDINGS],
+          actor: { kind: 'system', name: 'check' },
+        });
+        closeAppliedRevision(dir, bo, id);
+      },
+    };
+    for (const [outcome, decideOn] of Object.entries(decide)) {
+      for (const isTypedOn of [false, true]) {
+        for (const isBoFirst of [true, false]) {
+          const dir = project();
+          initProject(dir, { rootTex: MAIN, historyMode: 'per-user' });
+          const others = typed(dir, 'second layout', 'new layout', bo);
+          const mine = typed(dir, FIND, 'Zircon rates');
+          const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-core-'));
+          tempDirs.push(copy);
+          fs.cpSync(dir, copy, { recursive: true });
+          const takeBack = () => {
+            const last = isTypedOn ? typedOn(dir, mine, FIND, 'Zircon rates by weekday') : mine;
+            rejectRevision(dir, ana, last, 'Taken back', { takenBack: true });
+          };
+          const acts = [() => decideOn(copy, mine), takeBack];
+          for (const act of isBoFirst ? acts : acts.reverse()) {
+            act();
+            // Which came first is told by the clock.
+            await new Promise((resolve) => setTimeout(resolve, 3));
+          }
+          sync(dir, copy);
+          sync(copy, dir);
+          for (const one of [dir, copy]) {
+            const { revisions } = readCurrentState(one);
+            expect([...revisions.keys()]).toEqual([others, mine]);
+            expect(revisions.get(mine)).toMatchObject({
+              status: outcome,
+              decision: {
+                outcome,
+                actor: bo,
+                ...(outcome === 'rejected' ? { reason: 'The old words are right' } : {}),
+              },
+            });
+          }
+        }
+      }
+    }
   });
 
   it('v70: a comment it answered is open again, with nothing of it in the thread or for an agent', () => {
