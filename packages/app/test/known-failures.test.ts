@@ -1,14 +1,15 @@
 /**
  * Known failures reported in the desktop app (docs/known-failures.md), replayed headlessly:
  * the window's start layout, its shortcuts, what an empty window offers to open, which buttons
- * show where, and the one place in the middle. The header's buttons, the right panel's tabs
- * and the left side's clicks are checked in the real app (no DOM here).
+ * show where, the one place in the middle, and where the left side's lists are scrolled to
+ * (on a stand-in page, support/fake-page.ts). The header's buttons and the right panel's tabs
+ * are checked in the real app (no DOM here).
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectDocuments } from '../src/host/setup.js';
 import { findProgram, platformFor, texMissing } from '../src/platform/index.js';
 import { appContributions, readContributions } from '../src/shared/contributions.js';
@@ -19,6 +20,9 @@ import {
   type KeyPress,
 } from '../src/shared/keybindings.js';
 import { PAPER_VIEWS } from '../src/shared/paper-views.js';
+import type { PaperDocumentDto, PaperDto } from '../src/shared/protocol.js';
+import { PaperPanel, type PaperPanelDeps } from '../src/workbench/paper-panel.js';
+import { fakeGlobals, type FakeElement } from './support/fake-page.js';
 import type { AgentItem, AgentSessionState, AgentStateDto } from '../src/shared/agent.js';
 import {
   allowedLabel,
@@ -815,5 +819,204 @@ describe('KF-D119 "PDFs need TeX, which is not installed": said at every start a
       name: 'TeX Live',
       url: 'https://tug.org/texlive/',
     });
+  });
+});
+
+describe('KF-D125 "scrolled down in the left side, it returns to the section being read"', () => {
+  beforeEach(() => {
+    for (const [name, value] of Object.entries(fakeGlobals())) vi.stubGlobal(name, value);
+  });
+  afterEach(() => void vi.unstubAllGlobals());
+
+  const SECTIONS = 30;
+  const FILES = Array.from({ length: SECTIONS }, (_, i) => `parts/part${10 + i}.tex`);
+
+  /** A long document. `added`: characters now above every section but the first. */
+  function document(name: string, { added = 0, comments = 0, title = 'Section' } = {}) {
+    const file = `${name}.tex`;
+    return {
+      path: file,
+      role: name === 'main' ? 'main' : 'supplement',
+      files: [file],
+      contents: Array.from({ length: SECTIONS }, (_, i) => ({
+        kind: 'heading',
+        title: `${title} ${i}`,
+        level: 0,
+        file,
+        from: i * 100 + (i > 0 ? added : 0),
+        to: i * 100 + 99 + added,
+        suggestions: 0,
+        comments: i === 3 ? comments : 0,
+      })),
+      figures: [],
+      bibliographies: [],
+      versions: [],
+    } satisfies PaperDocumentDto;
+  }
+
+  function paper(documents: PaperDocumentDto[] = [document('main')]): PaperDto {
+    return { documents, texFiles: [], unused: [], notes: [], notesFolder: '', setUp: false };
+  }
+
+  function side() {
+    const deps: PaperPanelDeps = {
+      folder: { name: 'paper', path: '/paper' },
+      fsPathOf: (relPath) => `/paper/${relPath}`,
+      showPlace: () => {},
+      openFile: () => {},
+      compareWith: () => {},
+      saveVersion: () => {},
+      revealInOs: () => {},
+      goToFile: () => {},
+      files: () => Promise.resolve({ files: FILES, left: {} }),
+      newNote: () => {},
+      newFile: () => {},
+      addNotes: () => {},
+      paperMenu: () => {},
+      shortcut: (key) => key,
+    };
+    const panel = new PaperPanel(deps);
+    const element = panel.element as unknown as FakeElement;
+    const list = element.querySelector('.paper-sections')!;
+    const tree = element.querySelector('.files-tree')!;
+    const rows = () => list.querySelectorAll('.row[data-from]');
+    const active = () => list.querySelector('.row.active')!;
+    return { panel, list, tree, rows, active };
+  }
+
+  /** The paper open in Source, the cursor in section 15, which the list shows. */
+  function reading() {
+    const left = side();
+    left.panel.setPaper(paper());
+    left.panel.setActive('main.tex', 1510);
+    return left;
+  }
+
+  it('v1 original: scrolled to the top, a file of the paper changes: the list stays at the top', () => {
+    const { panel, list, active } = reading();
+    list.scrollTop = 0;
+    panel.setPaper(paper());
+    expect(list.scrollTop).toBe(0);
+    expect(active().textContent).toContain('Section 15');
+  });
+
+  it('v2: scrolled below the section being read, the redraw leaves the list there', () => {
+    const { panel, list } = reading();
+    list.scrollTop = 500;
+    panel.setPaper(paper());
+    expect(list.scrollTop).toBe(500);
+  });
+
+  it('v3: several redraws in a row, comments coming and going, never move it', () => {
+    const { panel, list } = reading();
+    list.scrollTop = 40;
+    for (const comments of [1, 2, 0, 3]) panel.setPaper(paper([document('main', { comments })]));
+    panel.setActive('main.tex', 1510);
+    expect(list.scrollTop).toBe(40);
+  });
+
+  it('v4: going to another section, by reading on or by choosing it, brings it into sight', () => {
+    const { panel, list, rows, active } = reading();
+    list.scrollTop = 0;
+    panel.setActive('main.tex', 1610);
+    expect(active().textContent).toContain('Section 16');
+    expect(list.inSight(active())).toBe(true);
+
+    rows()[25]!.click();
+    panel.setActive('main.tex', 2500);
+    expect(active().textContent).toContain('Section 25');
+    expect(list.inSight(active())).toBe(true);
+  });
+
+  it('v5: when the paper opens, the section being read is in sight', () => {
+    const late = side();
+    late.panel.setActive('main.tex', 1510);
+    late.panel.setPaper(paper());
+    expect(late.list.inSight(late.active())).toBe(true);
+
+    const early = side();
+    early.panel.setPaper(paper());
+    early.panel.setActive('main.tex', 2010);
+    expect(early.list.inSight(early.active())).toBe(true);
+  });
+
+  it('v6: typing on in the same section leaves the list where it was put', () => {
+    const { panel, list } = reading();
+    list.scrollTop = 0;
+    for (const cursor of [1511, 1512, 1540]) panel.setActive('main.tex', cursor);
+    expect(list.scrollTop).toBe(0);
+  });
+
+  it('v7: text added above the section, moving it and the cursor along, does not move the list', () => {
+    const { panel, list, active } = reading();
+    list.scrollTop = 0;
+    panel.setPaper(paper([document('main', { added: 300 })]));
+    panel.setActive('main.tex', 1810);
+    expect(active().textContent).toContain('Section 15');
+    expect(list.scrollTop).toBe(0);
+  });
+
+  it('v8: the section being read is renamed; the list still stays', () => {
+    const { panel, list } = reading();
+    list.scrollTop = 0;
+    panel.setPaper(paper([document('main', { title: 'Part' })]));
+    panel.setActive('main.tex', 1512);
+    expect(list.scrollTop).toBe(0);
+  });
+
+  it('v9: another document of the paper is gone to: its section is brought into sight', () => {
+    const two = () => paper([document('main'), document('appendix')]);
+    const { panel, list, active } = side();
+    panel.setPaper(two());
+    panel.setActive('main.tex', 10);
+    panel.setActive('appendix.tex', 2010);
+    expect(active().textContent).toContain('Section 20');
+    expect(list.inSight(active())).toBe(true);
+    list.scrollTop = 0;
+    panel.setPaper(two());
+    expect(list.scrollTop).toBe(0);
+  });
+
+  it('v10: the list is left for Files or Settings and come back to: it is where it was', () => {
+    const { panel, list } = reading();
+    list.scrollTop = 0;
+    panel.markPlace(false);
+    panel.markPlace(true);
+    panel.show('files');
+    panel.setPaper(paper());
+    panel.show('paper');
+    expect(list.scrollTop).toBe(0);
+  });
+
+  it('v11: a section gone to while Files is shown is in sight back on the paper', () => {
+    const { panel, list, active } = reading();
+    list.scrollTop = 0;
+    panel.show('files');
+    panel.setActive('main.tex', 2510);
+    panel.show('paper');
+    expect(list.inSight(active())).toBe(true);
+    expect(list.scrollTop).toBeGreaterThan(0);
+  });
+
+  it('v12: the Files list stays where it was put when the folder changes or a folder is folded', async () => {
+    const { panel, tree } = side();
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+    panel.setPaper(paper());
+    panel.show('files');
+    await settled();
+    panel.setActive(FILES[20]!);
+    const open = tree.querySelector('.row.active')!;
+    expect(tree.inSight(open)).toBe(true);
+
+    tree.scrollTop = 0;
+    panel.setPaper(paper());
+    await settled();
+    expect(tree.scrollTop).toBe(0);
+    tree.querySelector('[data-folder="parts"]')!.click();
+    tree.querySelector('[data-folder="parts"]')!.click();
+    expect(tree.scrollTop).toBe(0);
+
+    panel.setActive(FILES[25]!);
+    expect(tree.inSight(tree.querySelector('.row.active')!)).toBe(true);
   });
 });

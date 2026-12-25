@@ -84,6 +84,8 @@ export class PaperPanel {
   private document: string | undefined;
   private active: { file: string; from?: number } | undefined;
   private placeMarked = true;
+  /** The section the list was last scrolled to; it is scrolled only for another one (KF D125). */
+  private shownSection: string | undefined;
   private unsaved = new Set<string>();
   private readonly folded: Set<string>;
   private readonly unfoldedLists = new Set<string>();
@@ -209,6 +211,7 @@ export class PaperPanel {
     const owner = this.paper?.documents.find((document) => document.files.includes(relPath));
     if (owner && owner.path !== this.current?.path) {
       this.document = owner.path;
+      this.shownSection = undefined;
       this.render();
     } else this.markActive();
   }
@@ -253,7 +256,7 @@ export class PaperPanel {
       this.notes(paper.notes),
     );
     this.sections.scrollTop = scroll;
-    this.markActive();
+    this.markActive(true);
     this.setUnsaved([...this.unsaved]);
   }
 
@@ -567,8 +570,12 @@ export class PaperPanel {
     event.preventDefault();
   }
 
-  /** The contents row of the file shown: the place last gone to, else the file's first. */
-  private markActive(): void {
+  /**
+   * Marks the contents row of the file shown (the place last gone to, else the file's first) and
+   * brings it into sight when it is another section than before. A list drawn again stays where
+   * the person put it, unless no section has been brought into sight yet.
+   */
+  private markActive(redrawn = false): void {
     const { active } = this;
     const rows = [...this.sections.querySelectorAll<HTMLElement>('.row[data-file]')];
     const inFile =
@@ -578,8 +585,29 @@ export class PaperPanel {
       [...inFile].reverse().find((candidate) => Number(candidate.dataset.from ?? 0) <= at) ??
       inFile[0];
     for (const other of rows) other.classList.toggle('active', other === row);
-    if (row) row.scrollIntoView({ block: 'nearest' });
+    if (!row || this.side !== 'paper') return;
+    const section = sectionKey(row, inFile);
+    if (section === this.shownSection) return;
+    if (redrawn && this.shownSection !== undefined) {
+      // Offsets lag behind typing, so a redraw may mark a neighbour; only a section that is no
+      // longer listed (renamed, removed) gives way to the one marked now.
+      if (!rows.some((other) => sectionKey(other, inFile) === this.shownSection))
+        this.shownSection = section;
+      return;
+    }
+    this.shownSection = section;
+    row.scrollIntoView({ block: 'nearest' });
   }
+}
+
+/**
+ * A section that stays the same while text is added above it: its file, its name, and which of
+ * that name it is.
+ */
+function sectionKey(row: HTMLElement, inFile: readonly HTMLElement[]): string {
+  const name = (other: HTMLElement) => other.querySelector('.row-label')?.textContent ?? '';
+  const namesakes = inFile.filter((other) => name(other) === name(row));
+  return JSON.stringify([row.dataset.file, name(row), namesakes.indexOf(row)]);
 }
 
 /** Where a document opens: its first place with a heading (a main file is often only \inputs). */

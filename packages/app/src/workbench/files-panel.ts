@@ -116,6 +116,8 @@ export class FilesPanel {
   private readonly unfolded: Set<string>;
   private readonly unfoldedKey: string;
   private active: string | undefined;
+  /** The file in the middle is another one and its row has not been in sight yet (KF D125). */
+  private toReveal = false;
   private unsaved = new Set<string>();
 
   constructor(private readonly deps: FilesPanelDeps) {
@@ -134,6 +136,7 @@ export class FilesPanel {
   setActive(relPath: string | undefined): void {
     if (relPath === this.active) return;
     this.active = relPath;
+    this.toReveal = true;
     const parts = relPath?.split('/').slice(0, -1) ?? [];
     const folders = parts.map((_, index) => parts.slice(0, index + 1).join('/'));
     if (folders.every((folder) => this.unfolded.has(folder))) {
@@ -255,8 +258,10 @@ export class FilesPanel {
     for (const row of this.element.querySelectorAll<HTMLElement>('.row[data-file]')) {
       const active = row.dataset.file === this.active;
       row.classList.toggle('unsaved', this.unsaved.has(row.dataset.file!));
-      if (active && !row.classList.contains('active') && row.offsetParent)
+      if (active && this.toReveal && row.offsetParent) {
+        this.toReveal = false;
         row.scrollIntoView({ block: 'nearest' });
+      }
       row.classList.toggle('active', active);
     }
   }
