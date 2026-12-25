@@ -387,7 +387,10 @@ describe('a file of the paper that is no .tex or .bib', () => {
       // Suggested while the file was UTF-8, and saved in another form since.
       const now = files[file];
       fs.writeFileSync(path.join(dir, file), now.toString('latin1'));
-      const [rev] = proposeRevisions(dir, agent, input).revisions;
+      const better = staged(dir, file, Buffer.from(`${now.toString('latin1')}% more\n`));
+      const [rev] = proposeRevisions(dir, agent, {
+        revisions: [{ assetOps: [better], explanation: 'drawn anew' }],
+      }).revisions;
       fs.writeFileSync(path.join(dir, file), now);
       refused(dir, [file], () => acceptRevisions(dir, person, [rev!.revisionId]));
     });
@@ -488,7 +491,7 @@ describe('a word with a letter nobody could read', () => {
     fs.writeFileSync(path.join(dir, 'plain.tex'), old);
     for (const [from, to] of [
       ['Une autre', 'Une seule'],
-      [old, `Une seule ligne.\nUn mot ${LOST} là.\n`],
+      [old.replace('Une autre', 'Une seule'), `Une seule ligne.\nUn mot ${LOST} là.\n`],
       ['tr\uFFFDs', 'très'],
     ] as const) {
       const { revisions } = propose(dir, [opOn(dir, 'plain.tex', from, to)]);
@@ -669,17 +672,15 @@ describe('a byte-order mark at the start of a file', () => {
 
   it('is not written twice, however the new first words are given', () => {
     const { dir, files } = start();
-    const text = textOf(dir, 'main.tex');
     const first = '\\documentclass{article}';
-    const given = [
+    for (const op of [
       { expectedOriginal: first, replacement: '\uFEFF\\documentclass{report}' },
       { from: 0, to: 0, expectedOriginal: '', replacement: '\uFEFF% A note\n' },
-    ];
-    const ids = given.map((op) => {
-      const placed = placeProposalOp(text, { relPath: 'main.tex', ...op });
-      return propose(dir, [placed]).revisions[0]!.revisionId;
-    });
-    for (const id of ids) acceptRevisions(dir, person, [id]);
+    ]) {
+      const placed = placeProposalOp(textOf(dir, 'main.tex'), { relPath: 'main.tex', ...op });
+      const [rev] = propose(dir, [placed]).revisions;
+      acceptRevisions(dir, person, [rev!.revisionId]);
+    }
     const now = bytes(dir, 'main.tex');
     expect(now.lastIndexOf(MARK)).toBe(0);
     expect(now).toEqual(

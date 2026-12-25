@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import {
   acceptRevisions,
   assertLettersKept,
+  assertUtf8Files,
   buildDiffSourceOps,
   decodePaperText,
   errorMessage,
@@ -462,16 +463,16 @@ export function runCommandTool(options: RunCommandOptions): PaperTool {
     if (fileKind(file) !== 'paper') {
       return { assetOps: [stageAsset(root, now, file, 'replace_asset')] };
     }
-    const was = decodePaperText(fs.readFileSync(before));
+    assertUtf8Files(root, [file]);
     const is = decodePaperText(fs.readFileSync(now));
-    const change = { sourceOps: buildDiffSourceOps(was.text, is.text, file) };
-    // The file as it was first: where that is not UTF-8, it is why the command could not keep it.
-    assertLettersKept(root, [change]);
     if (!is.exact) {
       throw new ToolProblem(
         `The command saved ${file} as something other than UTF-8, so its accented letters cannot be read. A command that writes a file of the paper has to write UTF-8.`,
       );
     }
+    const was = decodePaperText(fs.readFileSync(before));
+    const change = { sourceOps: buildDiffSourceOps(was.text, is.text, file) };
+    assertLettersKept(root, [change]);
     return change.sourceOps.length > 0 ? change : undefined;
   }
 
