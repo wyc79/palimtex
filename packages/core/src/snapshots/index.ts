@@ -446,12 +446,27 @@ function validateManifest(value: unknown, expectedId: string): SourceSnapshotMan
     : null;
 }
 
+/**
+ * The manifest of `snapshotId`, null when the text is not it. The ID is the hash of what the
+ * manifest lists, so one that is returned lists every file of the version.
+ */
+export function parseSnapshotManifest(
+  text: string,
+  snapshotId: string,
+): SourceSnapshotManifest | null {
+  try {
+    return validateManifest(JSON.parse(text), snapshotId);
+  } catch {
+    return null;
+  }
+}
+
 export function getSourceSnapshot(root: string, snapshotId: string): SourceSnapshotManifest | null {
   if (!/^SRC-[a-f0-9]{64}$/.test(snapshotId)) return null;
   const manifestPath = path.join(root, 'palimtex', 'snapshots', snapshotId, 'manifest.json');
   if (!fs.existsSync(manifestPath)) return null;
   try {
-    return validateManifest(JSON.parse(fs.readFileSync(manifestPath, 'utf8')), snapshotId);
+    return parseSnapshotManifest(fs.readFileSync(manifestPath, 'utf8'), snapshotId);
   } catch {
     return null;
   }

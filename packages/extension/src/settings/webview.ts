@@ -203,13 +203,14 @@ export function mountSettingsWebview(mountEl: HTMLElement): void {
     const stored = `${plural(keptBuilds, 'PDF')} · ${formatBytes(keptBytes)}`;
     if (countError) return `${stored} · what can be removed could not be checked: ${countError}`;
     if (counting) return `${stored} · checking what can be removed…`;
-    const { removableBuilds = 0, removableBytes = 0, removableOther } = counts;
+    const { removableBuilds = 0, removableBytes = 0, removableOther, notChecked } = counts;
     return (
       stored +
       (removableBuilds > 0
         ? ` · ${removableBuilds} removable (${formatBytes(removableBytes)})`
         : ' · none removable') +
-      (removableOther ? ` · also ${removableOther}` : '')
+      (removableOther ? ` · also ${removableOther}` : '') +
+      (notChecked ? `. ${notChecked}` : '')
     );
   };
 

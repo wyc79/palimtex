@@ -5,12 +5,13 @@ import { listProjectRoots } from '../project/roots.js';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import {
   type FileSteps,
-  existsLook,
+  type UnreadFile,
+  answerLooks,
+  isNotThere,
   oneLook,
-  readDirLook,
+  readDirIfThereLook,
   readTextLook,
   runFileSteps,
-  tryLooks,
 } from '../util/file-steps.js';
 import { errorMessage, localDateKey, shiftDateKey } from '../util/format.js';
 import { isContained, rootStorageKey, toPosix } from '../util/paths.js';
@@ -104,42 +105,56 @@ function parsePointer(text: string, date: string): DailyTextVersion | null {
 
 /** Stored daily versions, newest day first; only `rootTex`'s when given. */
 export function listDailyTextVersions(root: string, rootTex?: string): DailyTextVersion[] {
-  return runFileSteps(dailyTextVersionSteps(root, rootTex));
+  return runFileSteps(dailyTextVersionSteps(root, rootTex)).versions;
 }
 
-/** {@link listDailyTextVersions} as file steps (a caller that must not block runs them so). */
+/** A day's record that could not be read: only its day is known, from its name. */
+export interface UnreadDailyVersion extends UnreadFile {
+  date: string;
+  /** No later day of the same document is stored. */
+  newest: boolean;
+}
+
+/**
+ * {@link listDailyTextVersions} as file steps (a caller that must not block runs them so), and the
+ * records that could not be read.
+ */
 export function* dailyTextVersionSteps(
   root: string,
   rootTex?: string,
-): FileSteps<DailyTextVersion[]> {
+): FileSteps<{ versions: DailyTextVersion[]; unread: UnreadDailyVersion[] }> {
   const dir = dailyVersionsDir(root);
-  if (!(yield* oneLook(existsLook(dir)))) return [];
   const wanted = rootTex === undefined ? undefined : normalizeRootTex(rootTex);
   const folders = wanted
     ? [rootStorageKey(wanted)]
-    : (yield* oneLook(readDirLook(dir)))
+    : (yield* oneLook(readDirIfThereLook(dir)))
         .filter((entry) => entry.isDirectory())
         .map((entry) => entry.name);
   const versions: DailyTextVersion[] = [];
+  const unread: UnreadDailyVersion[] = [];
   for (const folder of folders) {
     const folderPath = path.join(dir, folder);
-    if (!(yield* oneLook(existsLook(folderPath)))) continue;
-    const dates = (yield* oneLook(readDirLook(folderPath)))
+    const dates = (yield* oneLook(readDirIfThereLook(folderPath)))
       .filter(({ name }) => name.endsWith('.json'))
       .map(({ name }) => name.replace(/\.json$/, ''))
       .filter((date) => DATE_KEY.test(date));
-    const texts = yield* tryLooks(
-      dates.map((date) => readTextLook(path.join(folderPath, `${date}.json`))),
-    );
+    const fileOf = (date: string) => path.join(folderPath, `${date}.json`);
+    const answers = yield* answerLooks(dates.map((date) => readTextLook(fileOf(date))));
     for (const [index, date] of dates.entries()) {
-      const text = texts[index];
-      const pointer = text === undefined ? null : parsePointer(text, date);
-      if (pointer && (wanted === undefined || pointer.rootTex === wanted)) versions.push(pointer);
+      const answer = answers[index]!;
+      const pointer = 'value' in answer ? parsePointer(answer.value, date) : null;
+      if (!pointer) {
+        unread.push({
+          file: fileOf(date),
+          date,
+          newest: dates.every((other) => other <= date),
+          ...('error' in answer ? { error: answer.error } : {}),
+        });
+      } else if (wanted === undefined || pointer.rootTex === wanted) versions.push(pointer);
     }
   }
-  return versions.sort(
-    (a, b) => b.date.localeCompare(a.date) || a.rootTex.localeCompare(b.rootTex),
-  );
+  versions.sort((a, b) => b.date.localeCompare(a.date) || a.rootTex.localeCompare(b.rootTex));
+  return { versions, unread };
 }
 
 /** Remove one daily version's pointer (its snapshot goes with the next cleanup if unused). */
@@ -272,6 +287,16 @@ export function stalledFileError(
     file,
     `${toPosix(path.relative(root, file))} did not download within ${Math.round(stallMs / 1000)} s`,
   );
+}
+
+/** Why a record could not be read, in plain words; without an error, what it holds is no record. */
+export function whyUnread({ error }: UnreadFile): string {
+  if (error === undefined) return 'damaged';
+  if (isNotThere(error)) return 'not on this computer';
+  if (isCloudPlaceholderError(error)) return 'not downloaded';
+  const { code } = error as NodeJS.ErrnoException;
+  if (code === 'EACCES' || code === 'EPERM') return 'no permission';
+  return code ? `read error ${code}` : 'read error';
 }
 
 /** What a reader does with a file that stalled or is cloud-only. */
@@ -490,6 +515,17 @@ export async function recordDailyTextVersionsAsync(
   return results;
 }
 
+const firstDayKept = (days: number, now: Date) => shiftDateKey(localDateKey(now), -(days - 1));
+
+/** Whether cleanup keeps the version of a day whose record could not be read (the same rule). */
+export function keepsUnreadDailyVersion(
+  { date, newest }: UnreadDailyVersion,
+  days: number,
+  now: Date,
+): boolean {
+  return days > 0 && (newest || date >= firstDayKept(days, now));
+}
+
 /**
  * Which daily versions cleanup keeps: those of the last `days` local days, and each document's
  * newest (so an untouched document keeps its last version). With `days` 0, none.
@@ -500,7 +536,7 @@ export function partitionDailyTextVersions(
   now: Date,
 ): { kept: DailyTextVersion[]; expired: DailyTextVersion[] } {
   if (days <= 0) return { kept: [], expired: [...versions] };
-  const firstKeptDay = shiftDateKey(localDateKey(now), -(days - 1));
+  const firstKeptDay = firstDayKept(days, now);
   const newest = new Map<string, string>();
   for (const version of versions) {
     if ((newest.get(version.rootTex) ?? '') < version.date) {

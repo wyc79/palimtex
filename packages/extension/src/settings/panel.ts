@@ -10,6 +10,7 @@ import {
   ensureProjectIdentity,
   errorMessage,
   deleteCheckpoint,
+  describeNotChecked,
   keepCheckpoint,
   listCheckpoints,
   listProjectRoots,
@@ -33,6 +34,7 @@ import {
   type ArchiveVsCodeRule,
   cleanUpArchiveNow,
   describeOtherLeftovers,
+  logNotChecked,
   syncArchiveSettings,
 } from '../archive-settings.js';
 import { chooseRenderFolder } from '../render-folder.js';
@@ -332,8 +334,8 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
     await timeHandler('Settings page counting stored PDFs', async () => {
       let stored: SettingsArchiveCounts = {};
       try {
-        const { events } = readEvents(projectRoot);
-        const log = { events, state: projectState(events) };
+        const read = readEvents(projectRoot);
+        const log = { ...read, state: projectState(read.events) };
         countedPdfs = storedPdfsOf(log.state);
         const plan = await planPdfArchiveCleanupAsync(projectRoot, {
           log,
@@ -349,7 +351,9 @@ export function openSettingsPanel(projectRoot: string, deps: SettingsPanelDeps):
           removableBuilds: plan.eligibleBuilds.length,
           removableBytes: plan.eligibleBytes,
           removableOther: describeOtherLeftovers(plan, rules!),
+          ...(plan.notChecked ? { notChecked: describeNotChecked(plan.notChecked) } : {}),
         });
+        if (!run.signal.aborted) logNotChecked(plan.notChecked);
       } catch (err) {
         await put({ ...stored, countError: countProblem(err, stallMs) });
       }

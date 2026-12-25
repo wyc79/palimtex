@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { EXIT_CODES } from '../index.js';
 import {
   type EventActor,
+  type EventLogRead,
   type PalimtexEvent,
   type ProjectedState,
   nextId,
@@ -17,7 +19,10 @@ import {
   type PalimtexConfig,
   FileNotReadYet,
   PROJECT_SKIP_DIRS,
+  ProjectError,
   ensureProjectIdentity,
+  hasProjectConfig,
+  holdsStoredVersions,
 } from '../project/index.js';
 import { computeProposalFingerprint } from '../revisions/index.js';
 import {
@@ -32,6 +37,7 @@ import {
   computeSourceSnapshotIdentity,
   computeSourceStateHashForInputs,
   getSourceSnapshot,
+  parseSnapshotManifest,
   type BuildInputEntry,
   type ProjectFileReader,
 } from '../snapshots/index.js';
@@ -40,9 +46,11 @@ import { checkpointHoldings } from '../snapshots/checkpoints.js';
 import {
   dailyTextVersionSteps,
   dailyVersionsDir,
+  keepsUnreadDailyVersion,
   partitionDailyTextVersions,
   removeDailyTextVersion,
   stalledFileError,
+  whyUnread,
 } from '../snapshots/daily.js';
 import {
   activeProposalRevisions,
@@ -57,14 +65,16 @@ import {
   projectRenderDir,
 } from './render-folder.js';
 import { OLDER_DEFAULT_RENDER_DIR } from '../project/layout.js';
-import { errorMessage, localDateKey, shiftDateKey } from '../util/format.js';
+import { errorMessage, listed, localDateKey, plural, shiftDateKey } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { renameWithWindowsRetrySync, writeFileAtomicSync } from '../util/atomic-file.js';
 import {
   type FileSteps,
-  existsLook,
+  type UnreadFile,
+  answerLooks,
+  isNotThere,
   oneLook,
-  readDirLook,
+  readDirIfThereLook,
   readTextLook,
   runFileSteps,
   runFileStepsAsync,
@@ -156,7 +166,9 @@ export interface PdfBuildProtectionReason {
     | 'revision'
     | 'review_evidence'
     | 'viewer_lease'
-    | 'checkpoint';
+    | 'checkpoint'
+    /** What may name it could not be read (`PdfArchiveCleanupPlan.notChecked`). */
+    | 'not_checked';
   relationshipId?: string;
 }
 
@@ -200,6 +212,23 @@ export interface ViewerLeaseOptions {
   now?: string;
 }
 
+/**
+ * A record that says what is in use and could not be read, or is damaged. It may name anything, so
+ * cleanup keeps everything it could name.
+ */
+export interface CleanupNotChecked {
+  /**
+   * `history`: the event log; `open_pdf`: a viewer's record of the PDF it shows; `current_pdf`:
+   * which PDF of a document is the current one; `daily_version`: a day's text version;
+   * `stored_version`: the list of files of a version; `stored_file`: a stored file itself.
+   */
+  what: 'history' | 'open_pdf' | 'current_pdf' | 'daily_version' | 'stored_version' | 'stored_file';
+  /** The file or folder, project-relative (for the log: not shown to people). */
+  path: string;
+  /** Why, in plain words. */
+  why: string;
+}
+
 export interface PdfArchiveCleanupItem {
   buildId: string;
   bytes: number;
@@ -225,6 +254,8 @@ export interface PdfArchiveCleanupPlan {
   /** Stored files (blobs) no snapshot in use names, past their hour, and their size on disk. */
   unusedBlobs?: number;
   unusedBlobBytes?: number;
+  /** What could not be read, when anything: what it may name is not counted, and is kept. */
+  notChecked?: CleanupNotChecked[];
 }
 
 export interface PdfArchiveCleanupOptions {
@@ -249,6 +280,8 @@ export interface PdfArchiveCleanupResult {
   removedWorkBytes: number;
   skippedBuilds: PdfArchiveCleanupItem[];
   forcedImpact: PdfArchiveCleanupItem[];
+  /** What could not be read, when anything: what it may name was kept. */
+  notChecked?: CleanupNotChecked[];
 }
 
 export interface PdfArchiveStats {
@@ -369,35 +402,36 @@ export function readPdfBuildPointer(
   buildType: PdfBuildType,
 ): PdfBuildPointer | null {
   const [pointer] = runFileSteps(buildPointerSteps(path.resolve(root), [{ rootTex, buildType }]));
-  return pointer ?? null;
+  return pointer && !('file' in pointer) ? pointer : null;
 }
 
-/** The current PDF recorded for each document and build type; null where there is none. */
+/** The current PDF recorded for each document and build type, or that it could not be read. */
 function* buildPointerSteps(
   root: string,
   streams: Array<{ rootTex: string; buildType: PdfBuildType }>,
-): FileSteps<Array<PdfBuildPointer | null>> {
-  const texts = yield* tryLooks(
-    streams.map(({ rootTex, buildType }) => readTextLook(pointerPath(root, rootTex, buildType))),
-  );
-  return streams.map(({ rootTex, buildType }, index) =>
-    parseBuildPointer(texts[index], rootTex, buildType),
-  );
+): FileSteps<Array<PdfBuildPointer | UnreadFile>> {
+  const files = streams.map(({ rootTex, buildType }) => pointerPath(root, rootTex, buildType));
+  const answers = yield* answerLooks(files.map(readTextLook));
+  return streams.map(({ rootTex, buildType }, index) => {
+    const answer = answers[index]!;
+    if ('error' in answer) return { file: files[index]!, error: answer.error };
+    return parseBuildPointer(answer.value, rootTex, buildType) ?? { file: files[index]! };
+  });
 }
 
 function parseBuildPointer(
-  text: string | undefined,
+  text: string,
   rootTex: string,
   buildType: PdfBuildType,
 ): PdfBuildPointer | null {
-  if (text === undefined) return null;
   try {
     const pointer = JSON.parse(text) as PdfBuildPointer;
     if (
       pointer.schemaVersion !== ARCHIVE_SCHEMA_VERSION ||
       pointer.streamKey !== pdfBuildStreamKey(rootTex, buildType) ||
       pointer.buildType !== buildType ||
-      pointer.rootTex !== toPosix(path.normalize(rootTex))
+      pointer.rootTex !== toPosix(path.normalize(rootTex)) ||
+      typeof pointer.buildId !== 'string'
     ) {
       return null;
     }
@@ -1071,34 +1105,49 @@ function viewerLeasePath(root: string, leaseId: string): string {
   return path.join(viewerLeaseDir(root), `${leaseId}.json`);
 }
 
-function readViewerLeases(root: string): ViewerLease[] {
+/** The PDFs open in viewers, and the records of that which could not be read. */
+interface ViewerLeases {
+  leases: ViewerLease[];
+  unread: UnreadFile[];
+}
+
+function readViewerLeases(root: string): ViewerLeases {
   return runFileSteps(viewerLeaseSteps(root));
 }
 
-function* viewerLeaseSteps(root: string): FileSteps<ViewerLease[]> {
+function* viewerLeaseSteps(root: string): FileSteps<ViewerLeases> {
   const dir = viewerLeaseDir(root);
-  if (!(yield* oneLook(existsLook(dir)))) return [];
-  const names = (yield* oneLook(readDirLook(dir)))
-    .map((entry) => entry.name)
-    .filter((name) => /^[0-9a-f-]{36}\.json$/i.test(name));
+  const files = (yield* oneLook(readDirIfThereLook(dir)))
+    .filter(({ name }) => /^[0-9a-f-]{36}\.json$/i.test(name))
+    .map(({ name }) => path.join(dir, name));
   const leases: ViewerLease[] = [];
-  for (const text of yield* tryLooks(names.map((name) => readTextLook(path.join(dir, name))))) {
-    if (text === undefined) continue;
-    try {
-      const parsed = JSON.parse(text) as ViewerLease;
-      if (
-        parsed.schemaVersion === ARCHIVE_SCHEMA_VERSION &&
-        typeof parsed.leaseId === 'string' &&
-        typeof parsed.buildId === 'string' &&
-        Number.isFinite(Date.parse(parsed.expiresAt))
-      ) {
-        leases.push(parsed);
-      }
-    } catch {
-      // Ignore corrupt derived lease files.
+  const unread: UnreadFile[] = [];
+  for (const [index, answer] of (yield* answerLooks(files.map(readTextLook))).entries()) {
+    const file = files[index]!;
+    if ('value' in answer) {
+      const lease = parseViewerLease(answer.value);
+      if (lease) leases.push(lease);
+      else unread.push({ file });
+    } else if (!isNotThere(answer.error)) {
+      // One that is gone was given back meanwhile.
+      unread.push({ file, error: answer.error });
     }
   }
-  return leases;
+  return { leases, unread };
+}
+
+function parseViewerLease(text: string): ViewerLease | null {
+  try {
+    const parsed = JSON.parse(text) as ViewerLease;
+    return parsed.schemaVersion === ARCHIVE_SCHEMA_VERSION &&
+      typeof parsed.leaseId === 'string' &&
+      typeof parsed.buildId === 'string' &&
+      Number.isFinite(Date.parse(parsed.expiresAt))
+      ? parsed
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 function writeViewerLease(root: string, lease: ViewerLease): void {
@@ -1416,14 +1465,121 @@ function computeMaterializedProposalIdentity(
   }
 }
 
+const notChecked = (
+  root: string,
+  what: CleanupNotChecked['what'],
+  unread: UnreadFile,
+): CleanupNotChecked => ({
+  what,
+  path: projectRelative(root, unread.file),
+  why: whyUnread(unread),
+});
+
+const NOT_CHECKED_WORDS: Record<CleanupNotChecked['what'], (count: number) => string> = {
+  history: () => "the project's history",
+  open_pdf: () => 'which PDFs are open',
+  current_pdf: () => 'which PDF is the current one',
+  daily_version: (count) => plural(count, 'daily text version'),
+  stored_version: (count) => plural(count, 'stored version'),
+  stored_file: (count) => plural(count, 'stored file'),
+};
+
+/**
+ * What a cleanup could not check, and why, as a sentence for people; empty when it checked
+ * everything. The files are in `path`, for the log.
+ */
+export function describeNotChecked(items: readonly CleanupNotChecked[] = []): string {
+  const parts = (Object.keys(NOT_CHECKED_WORDS) as Array<CleanupNotChecked['what']>).flatMap(
+    (what) => {
+      const same = items.filter((item) => item.what === what);
+      const why = [...new Set(same.map((item) => item.why))].join(', ');
+      return same.length > 0 ? [`${NOT_CHECKED_WORDS[what](same.length)} (${why})`] : [];
+    },
+  );
+  return parts.length > 0
+    ? `Could not check ${listed(parts)}, so everything that may still be needed was kept.`
+    : '';
+}
+
+/**
+ * The project's settings with the rules for what cleanup keeps. Fails when they are not there or
+ * damaged, rather than go by the default rules in their place.
+ */
+function keepRules(root: string): PalimtexConfig & { retention: ArchiveRetentionSettings } {
+  const refuse = (why: string) =>
+    new ProjectError(
+      'invalid_config',
+      `The rules for what to keep could not be read (palimtex/config.json ${why}), so nothing was removed.`,
+      [],
+      EXIT_CODES.VALIDATION,
+    );
+  if (!hasProjectConfig(root) && holdsStoredVersions(root)) throw refuse('is not there');
+  const config = ensureProjectIdentity(root);
+  const retention = config.retention!;
+  for (const key of ['recentBuilds', 'dailyCanonicalDays', 'dailyTextVersionDays'] as const) {
+    if (!Number.isInteger(retention[key]) || retention[key] < 0) {
+      throw refuse(`has no whole number for ${key}`);
+    }
+  }
+  return { ...config, retention };
+}
+
+/** A build's folder in the archive: `BLD-000001`, or `BLD-<person>-000001`. */
+const BUILD_FOLDER = /^BLD-(?:[a-z0-9]+-)?\d+$/i;
+
+/**
+ * Whether the history is all there, as far as can be told: its last entry is whole, none was left
+ * out, and it names every PDF in the archive. An older copy of it (not synced yet, another git
+ * branch) would show PDFs and versions as unused that the missing part keeps.
+ */
+function* historyNotChecked(
+  root: string,
+  state: ProjectedState,
+  { truncatedTail, leftOut }: EventLogRead,
+): FileSteps<CleanupNotChecked[]> {
+  const history = { what: 'history' as const, path: 'palimtex/history' };
+  if (truncatedTail) return [{ ...history, why: 'cut short' }];
+  if (leftOut) return [{ ...history, why: 'different entries with the same number' }];
+  const recorded = new Set(
+    [...state.pdfBuilds.values()].map((build) =>
+      path.dirname(fromProjectRel(root, build.artifacts.manifestRelPath)),
+    ),
+  );
+  const days = (yield* oneLook(readDirIfThereLook(archiveRoot(root))))
+    .filter((entry) => entry.isDirectory() && isDateDirectory(entry.name))
+    .map((entry) => path.join(archiveRoot(root), entry.name));
+  for (const [index, answer] of (yield* answerLooks(days.map(readDirIfThereLook))).entries()) {
+    const day = days[index]!;
+    if ('error' in answer) return [notChecked(root, 'history', { file: day, error: answer.error })];
+    const unknown = answer.value.find(
+      ({ name }) =>
+        BUILD_FOLDER.test(name) &&
+        !recorded.has(path.join(day, name)) &&
+        // Else its publication stopped half-way, which the history does say.
+        (state.pdfBuilds.has(name) || !state.pdfBuildReservations.has(name)),
+    );
+    if (unknown) {
+      return [
+        {
+          ...history,
+          path: projectRelative(root, path.join(day, unknown.name)),
+          why: 'it does not name every stored PDF',
+        },
+      ];
+    }
+  }
+  return [];
+}
+
 function buildPdfArchiveCleanupPlan(
   absRoot: string,
   now: string,
   state: ProjectedState,
   events: PalimtexEvent[],
   config: PalimtexConfig,
-  leases: ViewerLease[],
+  leases: ViewerLeases,
   leftoverWorkFolders: LeftoverBuildFolder[],
+  history: CleanupNotChecked[] = [],
 ): PdfArchiveCleanupPlan {
   return runFileSteps(
     buildCleanupPlanSteps(
@@ -1435,20 +1591,25 @@ function buildPdfArchiveCleanupPlan(
       leases,
       leftoverWorkFolders,
       runFileSteps(artifactByteSteps(absRoot, [...state.pdfBuilds.values()])),
+      history,
     ),
   );
 }
 
-/** Which builds the keep rules protect, and why; `bytes`: each build's size on disk. */
+/**
+ * Which builds the keep rules protect, and why; `bytes`: each build's size on disk; `history`:
+ * what of the history could not be checked. A build that something unread may name is kept.
+ */
 function* buildCleanupPlanSteps(
   absRoot: string,
   now: string,
   state: ProjectedState,
   events: PalimtexEvent[],
   config: PalimtexConfig,
-  leases: ViewerLease[],
+  { leases, unread }: ViewerLeases,
   leftoverWorkFolders: LeftoverBuildFolder[],
   bytes: Map<string, number>,
+  history: CleanupNotChecked[],
 ): FileSteps<PdfArchiveCleanupPlan> {
   const nowMs = Date.parse(now);
   const builds = [...state.pdfBuilds.values()];
@@ -1523,12 +1684,37 @@ function* buildCleanupPlanSteps(
     rootTex: build.projectRootTex ?? build.rootTex,
     buildType: build.buildType,
   });
-  const documents = new Map(builds.map((build) => [JSON.stringify(documentOf(build)), build]));
+  const keyOf = (build: PdfBuildRecord) => JSON.stringify(documentOf(build));
+  const documents = new Map(builds.map((build) => [keyOf(build), build]));
   const pointers = yield* buildPointerSteps(absRoot, [...documents.values()].map(documentOf));
-  const currentOf = new Map([...documents.keys()].map((key, i) => [key, pointers[i]?.buildId]));
+  const currentOf = new Map<string, string>();
+  const unreadCurrent = new Map<string, UnreadFile>();
+  for (const [index, key] of [...documents.keys()].entries()) {
+    const pointer = pointers[index]!;
+    if (!('file' in pointer)) currentOf.set(key, pointer.buildId);
+    else if (!isNotThere(pointer.error)) unreadCurrent.set(key, pointer);
+    else {
+      // None recorded: it is the document's newest PDF, or with that one's file gone an older one
+      // that is still there.
+      const { streamKey } = documents.get(key)!;
+      const newest = newestRetained(builds, streamKey);
+      if (newest && !(yield* pdfIsThere(absRoot, newest))) {
+        const files = builds
+          .filter(
+            (build) => build.streamKey === streamKey && build.artifactLifecycle === 'retained',
+          )
+          .flatMap(({ artifacts }) => artifacts.pdfRelPath ?? [])
+          .map((relPath) => fromProjectRel(absRoot, relPath));
+        const found = yield* answerLooks(files.map(statLook));
+        if (found.some((answer) => 'value' in answer || !isNotThere(answer.error))) {
+          unreadCurrent.set(key, pointer);
+        }
+      }
+    }
+  }
   for (const build of builds) {
     if (build.pinned) addReason(reasons, build.buildId, { kind: 'pinned' });
-    if (currentOf.get(JSON.stringify(documentOf(build))) === build.buildId) {
+    if (currentOf.get(keyOf(build)) === build.buildId) {
       addReason(reasons, build.buildId, { kind: 'current_pointer' });
     }
   }
@@ -1580,6 +1766,18 @@ function* buildCleanupPlanSteps(
     }
   }
 
+  for (const build of builds) {
+    if (reasons.get(build.buildId)!.length > 0) continue;
+    if (history.length > 0 || unread.length > 0 || unreadCurrent.has(keyOf(build))) {
+      addReason(reasons, build.buildId, { kind: 'not_checked' });
+    }
+  }
+  const unchecked = [
+    ...history,
+    ...unread.map((file) => notChecked(absRoot, 'open_pdf', file)),
+    ...[...unreadCurrent.values()].map((file) => notChecked(absRoot, 'current_pdf', file)),
+  ];
+
   const items = builds
     .map((build) => {
       const buildReasons = reasons.get(build.buildId)!;
@@ -1600,7 +1798,29 @@ function* buildCleanupPlanSteps(
     eligibleBytes: eligibleBuilds.reduce((sum, item) => sum + item.bytes, 0),
     leftoverWorkFolders,
     leftoverWorkBytes: leftoverWorkFolders.reduce((sum, folder) => sum + folder.bytes, 0),
+    ...(unchecked.length > 0 ? { notChecked: unchecked } : {}),
   };
+}
+
+/** The newest PDF kept of a stream. */
+function newestRetained(
+  builds: readonly PdfBuildRecord[],
+  streamKey: string,
+): PdfBuildRecord | undefined {
+  return newestStreamBuild(
+    builds
+      .filter((build) => build.streamKey === streamKey && build.artifactLifecycle === 'retained')
+      .sort(
+        (a, b) => b.publishedAt.localeCompare(a.publishedAt) || b.buildId.localeCompare(a.buildId),
+      ),
+  );
+}
+
+function* pdfIsThere(root: string, build: PdfBuildRecord): FileSteps<boolean> {
+  const { pdfRelPath } = build.artifacts;
+  if (!pdfRelPath) return false;
+  const [stat] = yield* tryLooks([statLook(fromProjectRel(root, pdfRelPath))]);
+  return stat !== undefined;
 }
 
 export function planPdfArchiveCleanup(
@@ -1619,7 +1839,7 @@ interface StoredPdfs {
 interface CleanupPlanOptions {
   now?: string;
   /** The event log as the caller has read it (default: read here). */
-  log?: { events: PalimtexEvent[]; state: ProjectedState };
+  log?: EventLogRead & { state: ProjectedState };
   /** Told how many PDFs are kept and their size, before what can be removed is worked out. */
   onStored?: (stored: StoredPdfs) => void;
 }
@@ -1647,8 +1867,9 @@ function* cleanupPlanSteps(
   options: CleanupPlanOptions,
 ): FileSteps<PdfArchiveCleanupPlan> {
   const now = normalizeNow(options.now);
-  const config = ensureProjectIdentity(absRoot);
-  const events = options.log?.events ?? readEvents(absRoot).events;
+  const config = keepRules(absRoot);
+  const log = options.log ?? readEvents(absRoot);
+  const { events } = log;
   const state = options.log?.state ?? projectState(events);
   const builds = [...state.pdfBuilds.values()];
   const bytes = yield* artifactByteSteps(absRoot, builds);
@@ -1665,18 +1886,14 @@ function* cleanupPlanSteps(
     yield* viewerLeaseSteps(absRoot),
     yield* leftoverBuildFolderSteps(absRoot),
     bytes,
+    yield* historyNotChecked(absRoot, state, log),
   );
-  const usage = yield* snapshotsInUse(
-    absRoot,
-    state,
-    new Set(plan.protectedBuilds.map((item) => item.buildId)),
-    config.retention!,
-    now,
-  );
-  const unused = yield* unusedSnapshotStorage(absRoot, usage.needed, now);
+  const usage = yield* snapshotsInUse(absRoot, state, plan, config.retention, now);
+  const unused = yield* unusedSnapshotStorage(absRoot, usage, now);
   const unusedBlobs = unused.blobs.filter((blob) => blob.sha256);
   return {
     ...plan,
+    ...(unused.notChecked.length > 0 ? { notChecked: unused.notChecked } : {}),
     unusedSnapshots: unused.snapshotIds.length,
     expiredDailyVersions: usage.daily.expired.length,
     unusedBlobs: unusedBlobs.length,
@@ -1777,59 +1994,74 @@ interface SnapshotCleanup {
   removedBlobBytes: number;
 }
 
-/** The blob digests a manifest names (read without its checks, so one that fails them keeps its blobs). */
-function manifestBlobDigests(manifestText: string | undefined): string[] {
-  if (manifestText === undefined) return [];
-  try {
-    const manifest = JSON.parse(manifestText) as {
-      files?: Array<{ sha256?: unknown }>;
-      binaryFiles?: Array<{ sha256?: unknown }>;
-    };
-    return [...(manifest.files ?? []), ...(manifest.binaryFiles ?? [])]
-      .map((file) => file.sha256)
-      .filter((digest): digest is string => typeof digest === 'string');
-  } catch {
-    return [];
-  }
-}
-
 /** The snapshot folders stored (`palimtex/snapshots/SRC-…`). */
 function* storedSnapshotIds(root: string): FileSteps<string[]> {
-  const dir = path.join(root, 'palimtex', 'snapshots');
-  if (!(yield* oneLook(existsLook(dir)))) return [];
-  return (yield* oneLook(readDirLook(dir)))
+  return (yield* oneLook(readDirIfThereLook(path.join(root, 'palimtex', 'snapshots'))))
     .filter((entry) => entry.isDirectory() && /^SRC-[a-f0-9]{64}$/.test(entry.name))
     .map((entry) => entry.name);
 }
 
 /**
- * What in palimtex/snapshots nothing needs: the snapshot folders not in `needed`, and the blobs
- * (and interrupted temporary writes) no needed manifest names, once past their hour. The plan
- * counts these; cleanup removes them.
+ * What in palimtex/snapshots nothing needs: the snapshot folders not in use, and the blobs no
+ * manifest in use names, once past their hour (and interrupted temporary writes). The plan counts
+ * these; cleanup removes them. A folder is among them only when every record that could name one
+ * was read, a blob only when every manifest in use was read as well; what could not is added to
+ * `notChecked`.
  */
 function* unusedSnapshotStorage(
   root: string,
-  needed: Set<string>,
+  { needed, goneWithPdf, notChecked: unread }: SnapshotUse,
   now: string,
-): FileSteps<{ snapshotIds: string[]; blobs: BlobEntry[] }> {
-  const snapshotsDir = path.join(root, 'palimtex', 'snapshots');
+): FileSteps<{ snapshotIds: string[]; blobs: BlobEntry[]; notChecked: CleanupNotChecked[] }> {
+  const old = (blob: BlobEntry) => Date.parse(now) - blob.mtimeMs > BLOB_GRACE_MS;
+  const { blobs, temporary, unread: unreadBlobs } = yield* blobListSteps(root);
+  if (unread.length > 0) {
+    return { snapshotIds: [], blobs: temporary.filter(old), notChecked: unread };
+  }
   const stored = yield* storedSnapshotIds(root);
-  const snapshotIds = stored.filter((snapshotId) => !needed.has(snapshotId));
-  const manifests = yield* tryLooks(
-    stored
-      .filter((snapshotId) => needed.has(snapshotId))
-      .map((snapshotId) => readTextLook(path.join(snapshotsDir, snapshotId, 'manifest.json'))),
+  const inUse = [...needed].sort();
+  const files = inUse.map((snapshotId) =>
+    path.join(root, 'palimtex', 'snapshots', snapshotId, 'manifest.json'),
   );
-  const referenced = new Set(manifests.flatMap(manifestBlobDigests));
-  const nowMs = Date.parse(now);
-  const { blobs, temporary } = yield* blobListSteps(root);
+  const referenced = new Set<string>();
+  const unreadManifests: UnreadFile[] = [];
+  for (const [index, answer] of (yield* answerLooks(files.map(readTextLook))).entries()) {
+    const file = files[index]!;
+    const snapshotId = inUse[index]!;
+    const manifest =
+      'value' in answer ? parseSnapshotManifest(answer.value, snapshotId) : undefined;
+    if (!manifest) {
+      if (goneWithPdf.has(snapshotId) && !stored.includes(snapshotId)) continue;
+      unreadManifests.push('error' in answer ? { file, error: answer.error } : { file });
+      continue;
+    }
+    for (const { sha256: digest } of [...manifest.files, ...(manifest.binaryFiles ?? [])]) {
+      referenced.add(digest);
+    }
+  }
+  const unused =
+    unreadManifests.length > 0 ? [] : blobs.filter((blob) => !referenced.has(blob.sha256));
   return {
-    snapshotIds: snapshotIds.sort(),
-    blobs: [...blobs, ...temporary].filter(
-      (blob) =>
-        !(blob.sha256 && referenced.has(blob.sha256)) && nowMs - blob.mtimeMs > BLOB_GRACE_MS,
-    ),
+    snapshotIds: stored.filter((snapshotId) => !needed.has(snapshotId)).sort(),
+    blobs: [...unused, ...temporary].filter(old),
+    notChecked: [
+      ...unreadManifests.map((file) => notChecked(root, 'stored_version', file)),
+      ...unreadBlobs.map((file) => notChecked(root, 'stored_file', file)),
+    ],
   };
+}
+
+interface SnapshotUse {
+  needed: Set<string>;
+  /**
+   * Those of them that only PDFs already removed name, because a comment, a suggestion or a pin is
+   * about such a PDF. The cleanup that removed the PDF may have removed the version with it, so one
+   * that has no folder is not missing.
+   */
+  goneWithPdf: Set<string>;
+  daily: ReturnType<typeof partitionDailyTextVersions>;
+  /** Records that could not be read and may name any other snapshot. */
+  notChecked: CleanupNotChecked[];
 }
 
 /**
@@ -1839,30 +2071,45 @@ function* unusedSnapshotStorage(
 function* snapshotsInUse(
   root: string,
   state: ProjectedState,
-  protectedBuildIds: Set<string>,
+  plan: PdfArchiveCleanupPlan,
   retention: ArchiveRetentionSettings,
   now: string,
-): FileSteps<{ needed: Set<string>; daily: ReturnType<typeof partitionDailyTextVersions> }> {
+): FileSteps<SnapshotUse> {
   const needed = new Set<string>();
+  const goneWithPdf = new Set<string>();
+  const protectedBuildIds = new Set(plan.protectedBuilds.map((item) => item.buildId));
   for (const build of state.pdfBuilds.values()) {
-    if (build.artifactLifecycle === 'retained' || protectedBuildIds.has(build.buildId)) {
-      for (const snapshotId of [
-        build.sourceSnapshotId,
-        build.canonicalParentSnapshotId,
-        build.proposedParentSnapshotId,
-      ]) {
-        if (snapshotId) needed.add(snapshotId);
-      }
+    const retained = build.artifactLifecycle === 'retained';
+    if (!retained && !protectedBuildIds.has(build.buildId)) continue;
+    const into = retained ? needed : goneWithPdf;
+    for (const snapshotId of [
+      build.sourceSnapshotId,
+      build.canonicalParentSnapshotId,
+      build.proposedParentSnapshotId,
+    ]) {
+      if (snapshotId) into.add(snapshotId);
     }
   }
-  const daily = partitionDailyTextVersions(
-    yield* dailyTextVersionSteps(root),
-    retention.dailyTextVersionDays,
-    new Date(now),
-  );
+  const days = retention.dailyTextVersionDays;
+  const { versions, unread } = yield* dailyTextVersionSteps(root);
+  const daily = partitionDailyTextVersions(versions, days, new Date(now));
   for (const version of daily.kept) needed.add(version.snapshotId);
   for (const snapshotId of checkpointHoldings(state).snapshotIds) needed.add(snapshotId);
-  return { needed, daily };
+  for (const snapshotId of goneWithPdf) {
+    if (needed.has(snapshotId)) goneWithPdf.delete(snapshotId);
+    else needed.add(snapshotId);
+  }
+  return {
+    needed,
+    goneWithPdf,
+    daily,
+    notChecked: [
+      ...(plan.notChecked ?? []),
+      ...unread
+        .filter((version) => keepsUnreadDailyVersion(version, days, new Date(now)))
+        .map((version) => notChecked(root, 'daily_version', version)),
+    ],
+  };
 }
 
 /**
@@ -1871,16 +2118,17 @@ function* snapshotsInUse(
  */
 function cleanOrphanedSnapshots(
   root: string,
-  protectedBuildIds: Set<string>,
+  plan: PdfArchiveCleanupPlan,
   now: string,
   retention: ArchiveRetentionSettings,
-): SnapshotCleanup {
+): SnapshotCleanup & { notChecked: CleanupNotChecked[] } {
   const state = projectState(readEvents(root).events);
-  const result: SnapshotCleanup = {
-    removedSnapshotIds: [],
-    removedDailyVersions: [],
+  const result = {
+    removedSnapshotIds: [] as string[],
+    removedDailyVersions: [] as SnapshotCleanup['removedDailyVersions'],
     removedBlobs: 0,
     removedBlobBytes: 0,
+    notChecked: plan.notChecked ?? [],
   };
   const snapshotsDir = path.join(root, 'palimtex', 'snapshots');
   if (!fs.existsSync(snapshotsDir)) return result;
@@ -1894,15 +2142,14 @@ function cleanOrphanedSnapshots(
   return withEventLock(
     root,
     () => {
-      const { needed, daily } = runFileSteps(
-        snapshotsInUse(root, state, protectedBuildIds, retention, now),
-      );
-      for (const version of daily.expired) {
+      const usage = runFileSteps(snapshotsInUse(root, state, plan, retention, now));
+      for (const version of usage.daily.expired) {
         removeDailyTextVersion(root, version);
         result.removedDailyVersions.push({ rootTex: version.rootTex, date: version.date });
       }
 
-      const unused = runFileSteps(unusedSnapshotStorage(root, needed, now));
+      const unused = runFileSteps(unusedSnapshotStorage(root, usage, now));
+      result.notChecked = unused.notChecked;
       for (const snapshotId of unused.snapshotIds) {
         const target = path.join(snapshotsDir, snapshotId);
         const realTarget = fs.realpathSync(target);
@@ -1955,6 +2202,7 @@ export function cleanupPdfArchive(
       const forcedImpact: PdfArchiveCleanupItem[] = [];
       let removedBytes = 0;
       let plan!: PdfArchiveCleanupPlan;
+      let historyRead = false;
       const removals: Array<{
         buildId: string;
         archiveDir: string;
@@ -1964,16 +2212,18 @@ export function cleanupPdfArchive(
 
       const leftovers = listLeftoverBuildFolders(absRoot);
       transact(absRoot, actor, (state) => {
-        const events = readEvents(absRoot).events;
+        const log = readEvents(absRoot);
         plan = buildPdfArchiveCleanupPlan(
           absRoot,
           now,
           state,
-          events,
-          ensureProjectIdentity(absRoot),
+          log.events,
+          keepRules(absRoot),
           readViewerLeases(absRoot),
           leftovers,
+          runFileSteps(historyNotChecked(absRoot, state, log)),
         );
+        historyRead = !plan.notChecked?.some((item) => item.what === 'history');
         const planById = new Map(plan.builds.map((item) => [item.buildId, item]));
         const drafts: Array<{
           type: 'pdf.build_artifacts_removed';
@@ -1985,9 +2235,10 @@ export function cleanupPdfArchive(
           const item = planById.get(buildId);
           const build = state.pdfBuilds.get(buildId);
           if (!item || !build || build.artifactLifecycle !== 'retained') continue;
-          // Not even forced: a checkpoint's PDF goes only once the checkpoint is deleted.
-          const ofCheckpoint = item.reasons.some((reason) => reason.kind === 'checkpoint');
-          if (!item.eligible && (!force.has(buildId) || ofCheckpoint)) {
+          // Not even forced: a checkpoint's PDF goes only once the checkpoint is deleted, and
+          // only the history says which PDFs are a checkpoint's.
+          const mayGo = historyRead && !item.reasons.some((reason) => reason.kind === 'checkpoint');
+          if (!item.eligible && (!force.has(buildId) || !mayGo)) {
             skippedBuilds.push(item);
             continue;
           }
@@ -2023,46 +2274,44 @@ export function cleanupPdfArchive(
       }
 
       const state = projectState(readEvents(absRoot).events);
+      const unreadPaths = new Set(plan.notChecked?.map((item) => item.path));
       for (const stream of state.pdfBuildStreams.values()) {
-        const latest = newestStreamBuild(
-          [...state.pdfBuilds.values()]
-            .filter(
-              (build) =>
-                build.streamKey === stream.streamKey && build.artifactLifecycle === 'retained',
-            )
-            .sort(
-              (a, b) =>
-                b.publishedAt.localeCompare(a.publishedAt) || b.buildId.localeCompare(a.buildId),
-            ),
-        );
         const target = pointerPath(absRoot, stream.rootTex, stream.buildType);
-        if (latest) writePointer(absRoot, latest);
-        else fs.rmSync(target, { force: true });
+        // Not without the whole history, nor over a record that may still name an older PDF.
+        if (!historyRead || unreadPaths.has(projectRelative(absRoot, target))) continue;
+        const latest = newestRetained([...state.pdfBuilds.values()], stream.streamKey);
+        if (!latest) fs.rmSync(target, { force: true });
+        // With the newest PDF's file gone, the record names an older one that is there.
+        else if (runFileSteps(pdfIsThere(absRoot, latest))) writePointer(absRoot, latest);
       }
       let snapshotCleanup!: SnapshotCleanup;
+      let unchecked: CleanupNotChecked[] = [];
       transact(absRoot, actor, (lockedState) => {
-        const events = readEvents(absRoot).events;
+        const log = readEvents(absRoot);
+        const config = keepRules(absRoot);
         const snapshotPlan = buildPdfArchiveCleanupPlan(
           absRoot,
           now,
           lockedState,
-          events,
-          ensureProjectIdentity(absRoot),
+          log.events,
+          config,
           readViewerLeases(absRoot),
           [],
+          runFileSteps(historyNotChecked(absRoot, lockedState, log)),
         );
-        const protectedIds = new Set(snapshotPlan.protectedBuilds.map((item) => item.buildId));
-        snapshotCleanup = cleanOrphanedSnapshots(
-          absRoot,
-          protectedIds,
-          now,
-          ensureProjectIdentity(absRoot).retention!,
-        );
+        const cleaned = cleanOrphanedSnapshots(absRoot, snapshotPlan, now, config.retention);
+        ({ notChecked: unchecked, ...snapshotCleanup } = cleaned);
         return [];
       });
       // Scratch folders builds left behind; checked again here, so a build started meanwhile
       // keeps its folder.
       const removedWork = removeLeftoverBuildFolders(absRoot);
+      // Also what could be read again by the time it was looked at once more.
+      const byPath = new Map(
+        [...(initialPlan.notChecked ?? []), ...(plan.notChecked ?? []), ...unchecked].map(
+          (item) => [item.path, item],
+        ),
+      );
       return {
         plan,
         removedBuildIds: removedBuildIds.sort(),
@@ -2072,6 +2321,7 @@ export function cleanupPdfArchive(
         removedWorkBytes: removedWork.reduce((sum, folder) => sum + folder.bytes, 0),
         skippedBuilds,
         forcedImpact,
+        ...(byPath.size > 0 ? { notChecked: [...byPath.values()] } : {}),
       };
     },
     { lockName: 'build-publish.lock', timeoutMs: 10_000 },

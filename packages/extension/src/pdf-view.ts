@@ -117,7 +117,7 @@ import {
   saveFilesOfSuggestions,
   startDictation,
 } from './review-prompts.js';
-import { cleanUpArchiveNow, syncArchiveSettings } from './archive-settings.js';
+import { cleanUpArchiveNow, logNotChecked, syncArchiveSettings } from './archive-settings.js';
 import type { SidebarCardRef } from './sidebar/protocol.js';
 import { buildProjectSetupRequiredHtml } from './project-initialization.js';
 import { palimtexOutputChannel, withRenderProgress } from './render-progress.js';
@@ -446,9 +446,11 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
     projectRoot: '',
     places: [],
   };
-  readonly buildManager = new ShadowBuildManager((projectRoot, opts) => {
+  readonly buildManager = new ShadowBuildManager(async (projectRoot, opts) => {
     syncArchiveSettings(projectRoot);
-    return renderPdfAsync(projectRoot, opts);
+    const result = await renderPdfAsync(projectRoot, opts);
+    logNotChecked(result.archiveCleanup?.notChecked);
+    return result;
   });
 
   private readonly commentDrafts: CommentDraftStore;
@@ -2358,6 +2360,7 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
         ? ` ${applied.join(', ')} ${applied.length === 1 ? 'was' : 'were'} already in the file and not accepted: close ${applied.length === 1 ? 'it' : 'them'} on ${applied.length === 1 ? 'its card' : 'their cards'}.`
         : '';
     if (result.render) {
+      logNotChecked(result.render.archiveCleanup?.notChecked);
       this.buildManager.setLatestResult(result.render, root);
       this.ensureResourceRoots(entry, result.render.pdfPath);
       entry.selection?.openLatest('canonical');

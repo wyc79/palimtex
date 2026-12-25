@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PDFArray, PDFDocument, PDFName, PDFString } from 'pdf-lib';
 import {
+  addCheckpoint,
   addNativePdfNote,
   anchorPdfSelectionToSource,
   captureSourceSnapshot,
@@ -18,8 +19,10 @@ import {
   recordDailyTextVersions,
   renderPdf,
   resolveComment,
+  restoreSnapshotFiles,
   setProjectRoots,
   sha256,
+  updateCheckpointSettings,
 } from '@palimtex/core';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
@@ -1100,6 +1103,101 @@ describe('text versions (A1)', () => {
     expect(
       runCli(['--project', dir, 'pdf', 'archive', 'configure', '--text-days', '-1']).status,
     ).toBe(2);
+  });
+});
+
+describe('pdf archive cleanup while a kept version cannot be read', () => {
+  const MAIN = 'src/article.tex';
+  const SECTION = path.join('sections', 'approach.tex');
+  const OLD = 'Text that only the kept version has.';
+
+  function paper(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-cleanup-cli-'));
+    tempDirs.push(dir);
+    fs.cpSync(TWO_DOC_PAPER, dir, { recursive: true });
+    initProject(dir, { rootTex: MAIN });
+    setProjectRoots(dir, [{ path: MAIN, role: 'main' }]);
+    // No automatic checkpoint of the text of days ago: it would keep that text too.
+    updateCheckpointSettings(dir, { automaticAfterDays: 0 });
+    fs.appendFileSync(path.join(dir, 'src', SECTION), `\n${OLD}\n`);
+    return dir;
+  }
+  const build = (dir: string) => {
+    const compileRoot = path.join(dir, 'src');
+    const snapshot = captureSourceSnapshot(dir, { compileRoot, rootTex: 'article.tex' });
+    const pdfPath = path.join(compileRoot, 'compiled.pdf');
+    fs.writeFileSync(pdfPath, '%PDF-1.4\ncompiled\n%%EOF\n');
+    const at = new Date().toISOString();
+    return publishPdfBuild(
+      dir,
+      { kind: 'system', name: 'cli-test' },
+      {
+        rootTex: 'article.tex',
+        buildType: 'canonical',
+        compiledAt: at,
+        publishedAt: at,
+        sourceSnapshotId: snapshot.manifest.snapshotId,
+        sourceStateHash: snapshot.inventory.sourceStateHash,
+        compileRootRelPath: 'src',
+        pdfPath,
+      },
+    );
+  };
+  const KEPT: Record<string, (dir: string) => string> = {
+    'daily text version': (dir) => {
+      const now = new Date(Date.now() - 3 * 24 * 3_600_000);
+      return recordDailyTextVersions(dir, { rootTex: MAIN, now })[0]!.snapshotId!;
+    },
+    checkpoint: (dir) =>
+      addCheckpoint(dir, { kind: 'human', name: 'reviewer' }, { name: 'Sent out' }).documents[0]!
+        .snapshotId,
+    'stored build': (dir) => build(dir).sourceSnapshotId,
+  };
+  const UNREAD: Record<string, { why: string; damage: (file: string) => void }> = {
+    missing: { why: 'not on this computer', damage: (file) => fs.rmSync(file) },
+    'without permission': { why: 'no permission', damage: (file) => fs.chmodSync(file, 0o000) },
+    'cut short': {
+      why: 'damaged',
+      damage: (file) => fs.truncateSync(file, fs.statSync(file).size >> 1),
+    },
+  };
+
+  it.each(Object.keys(KEPT))('%s: its text is there again afterwards', (kind) => {
+    const dir = paper();
+    const snapshotId = KEPT[kind]!(dir);
+    const section = path.join(dir, 'src', SECTION);
+    fs.writeFileSync(section, fs.readFileSync(section, 'utf8').replace(OLD, 'Newer text.'));
+    recordDailyTextVersions(dir, { rootTex: MAIN });
+    build(dir);
+    // Past the hour in which a stored file is left alone.
+    const blobs = path.join(dir, 'palimtex', 'snapshots', 'blobs');
+    const old = new Date(Date.now() - 2 * 3_600_000);
+    const files = fs.readdirSync(blobs).sort();
+    for (const name of files) fs.utimesSync(path.join(blobs, name), old, old);
+
+    const rel = `palimtex/snapshots/${snapshotId}/manifest.json`;
+    const manifest = path.join(dir, ...rel.split('/'));
+    const whole = fs.readFileSync(manifest);
+    for (const [name, { why, damage }] of Object.entries(UNREAD)) {
+      damage(manifest);
+      const notChecked = [{ what: 'stored_version', path: rel, why }];
+      const planned = runCli(['--project', dir, 'pdf', 'archive', 'cleanup', '--dry-run']);
+      expect(planned.json.data, name).toMatchObject({ unusedBlobs: 0, notChecked });
+      const cleaned = runCli(['--project', dir, 'pdf', 'archive', 'cleanup']);
+      expect(cleaned.status, name).toBe(0);
+      expect(cleaned.json.data, name).toMatchObject({ removedBlobs: 0, notChecked });
+      expect(fs.readdirSync(blobs).sort(), name).toEqual(files);
+      fs.rmSync(manifest, { force: true });
+      fs.writeFileSync(manifest, whole);
+    }
+
+    const target = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-restored-cli-'));
+    tempDirs.push(target);
+    expect(restoreSnapshotFiles(dir, snapshotId, target).unreadable).toEqual([]);
+    expect(fs.readFileSync(path.join(target, SECTION), 'utf8')).toContain(OLD);
+    const after = runCli(['--project', dir, 'pdf', 'archive', 'cleanup']);
+    expect(after.json.data).not.toHaveProperty('notChecked');
+    expect(fs.readdirSync(blobs).sort()).toEqual(files);
   });
 });
 

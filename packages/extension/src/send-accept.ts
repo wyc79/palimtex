@@ -12,6 +12,7 @@ import {
   plural,
   readCurrentState,
 } from '@palimtex/core';
+import { logNotChecked } from './archive-settings.js';
 import { projectFiles } from './project-updates.js';
 import { saveFilesOfSuggestions } from './review-prompts.js';
 
@@ -123,6 +124,7 @@ async function makeDocumentOriginal(
         }),
       );
       if (result.render) {
+        logNotChecked(result.render.archiveCleanup?.notChecked);
         await views?.showOriginal(projectRoot, doc.document, result.render);
       } else {
         await views?.compileOriginal(projectRoot, doc.document);

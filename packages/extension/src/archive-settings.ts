@@ -1,15 +1,19 @@
 import * as vscode from 'vscode';
 import {
   type ArchiveRetentionSettings,
+  type CleanupNotChecked,
   type EventActor,
   type PdfArchiveCleanupPlan,
   cleanupPdfArchive,
+  describeNotChecked,
   ensureProjectIdentity,
   formatBytes,
+  listed,
   planPdfArchiveCleanup,
   plural,
   updatePdfArchiveSettings,
 } from '@palimtex/core';
+import { palimtexOutputChannel } from './render-progress.js';
 
 /** Archive rules a VS Code setting can override (daily text versions are project-only). */
 export type ArchiveVsCodeRule = 'recentBuilds' | 'dailyCanonicalDays' | 'cleanup';
@@ -94,10 +98,6 @@ const CLEANUP_WORDS: Record<ArchiveCleanupSurface, CleanupWords> = {
   },
 };
 
-/** "a", "a and b", "a, b and c". */
-const listed = (items: string[]) =>
-  items.length < 2 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
-
 const withSize = (what: string, bytes: number) =>
   bytes > 0 ? `${what} (${formatBytes(bytes)})` : what;
 
@@ -160,6 +160,24 @@ export function describeOtherLeftovers(
   return listed(otherLeftovers(plan, retention).map((item) => item.what));
 }
 
+const NOT_CHECKED_LOGGED = 10;
+
+/** Names in the PalimTeX log the files a cleanup, or its count, could not check. */
+export function logNotChecked(items: readonly CleanupNotChecked[] = []): void {
+  const lines = items
+    .slice(0, NOT_CHECKED_LOGGED)
+    .map(({ path, why }) => `Cleanup could not check ${path}: ${why}`);
+  if (items.length > lines.length) lines.push(`… and ${items.length - lines.length} more`);
+  for (const line of lines) palimtexOutputChannel().appendLine(line);
+}
+
+/** What a cleanup could not check, for its notice; the log gets the files. */
+function notCheckedNotice(items: readonly CleanupNotChecked[] | undefined): string {
+  logNotChecked(items);
+  const said = describeNotChecked(items);
+  return said && `${said} The PalimTeX log names the files.`;
+}
+
 /**
  * Clean Up Now: copy explicit VS Code archive settings into the project, ask once (modal) when
  * there is something to remove, then clean up. Returns the notice to show, and whether any
@@ -175,7 +193,8 @@ export async function cleanUpArchiveNow(
   const plan = planPdfArchiveCleanup(projectRoot);
   const others = otherLeftovers(plan, retention);
   if (plan.eligibleBuilds.length === 0 && others.length === 0) {
-    return { notice: words.nothing(plan.builds.length), cleaned: false };
+    const notice = [words.nothing(plan.builds.length), notCheckedNotice(plan.notChecked)];
+    return { notice: notice.filter(Boolean).join(' '), cleaned: false };
   }
   const also = others.map(({ what, why }) => `Also removes ${what}: ${why}`).join(' ');
   const prompt =
@@ -213,7 +232,7 @@ export async function cleanUpArchiveNow(
       ),
     ].filter(Boolean),
   );
-  const notices = [
+  const removed = [
     plan.eligibleBuilds.length > 0
       ? words.removed(
           result.removedBuildIds.length,
@@ -222,9 +241,10 @@ export async function cleanUpArchiveNow(
         )
       : '',
     removedOther ? words.removedOther(removedOther) : '',
+  ].filter(Boolean);
+  const notice = [
+    ...(removed.length > 0 ? removed : [words.nothing(plan.builds.length)]),
+    notCheckedNotice(result.notChecked),
   ];
-  return {
-    notice: notices.filter(Boolean).join(' ') || words.nothing(plan.builds.length),
-    cleaned: true,
-  };
+  return { notice: notice.filter(Boolean).join(' '), cleaned: true };
 }

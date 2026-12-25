@@ -520,6 +520,41 @@ describe('PalimTeX Settings page', () => {
     expect(state().archive.removableOther).toBe('');
   });
 
+  it('a stored version that cannot be read is kept, and the count and Clean Up Now say so', async () => {
+    const dir = project();
+    const supplement = path.join(dir, 'src', 'supplement.tex');
+    recordDailyTextVersions(dir, { rootTex: SUPP, now: new Date(2026, 10, 20, 9) });
+    const [kept] = listDailyTextVersions(dir, SUPP);
+    fs.appendFileSync(supplement, '\n% later\n');
+    publishCopy(dir);
+    publishCopy(dir);
+    const manifest = path.join(dir, 'palimtex', 'snapshots', kept!.snapshotId, 'manifest.json');
+    fs.chmodSync(manifest, 0o000);
+
+    const { state, send, count } = await open(dir);
+    await count();
+    const said =
+      'Could not check 1 stored version (no permission), so everything that may still be needed was kept.';
+    expect(state().archive).toMatchObject({ removableBuilds: 1, notChecked: said });
+    // The page names no file; the log does.
+    const logged = `Cleanup could not check palimtex/snapshots/${kept!.snapshotId}/manifest.json: no permission`;
+    expect(ui.output.filter((line) => line === logged)).toHaveLength(1);
+
+    ui.warningAnswers.push('Remove');
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toMatch(/^Removed 1 PDF \(\d+ KB\)\. Could not check/);
+    expect(state().notice).toContain(`${said} The PalimTeX log names the files.`);
+    // Nothing left that can go: said too, not only "Nothing to remove."
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toBe(`Nothing to remove. ${said} The PalimTeX log names the files.`);
+
+    fs.chmodSync(manifest, 0o644);
+    await send({ type: 'settings.cleanUpNow' });
+    expect(state().notice).toBe('Nothing to remove.');
+    expect(state().archive).not.toHaveProperty('notChecked');
+    expect(getSourceSnapshot(dir, kept!.snapshotId)).not.toBeNull();
+  });
+
   it('your own settings go to VS Code settings for you, not into the project', async () => {
     const dir = project();
     const { state, send } = await open(dir);

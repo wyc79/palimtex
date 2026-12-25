@@ -736,6 +736,16 @@ export function hasProjectConfig(root: string): boolean {
   return fs.existsSync(path.join(path.resolve(root), 'palimtex', 'config.json'));
 }
 
+/**
+ * Whether the project keeps PDFs or daily text versions. It had a config then: neither is ever
+ * stored without one.
+ */
+export function holdsStoredVersions(root: string): boolean {
+  return ['build/archive', 'snapshots/daily'].some((dir) =>
+    fs.existsSync(path.join(path.resolve(root), 'palimtex', dir)),
+  );
+}
+
 /** The project's palimtex/config.json, or undefined when the project has none. */
 export function readProjectConfig(root: string): PalimtexConfig | undefined {
   const file = path.join(path.resolve(root), 'palimtex', 'config.json');
@@ -877,6 +887,11 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
     compileMode: 'latexmk',
     ...(opts.historyMode ? { historyMode: opts.historyMode } : {}),
     renderDir: DEFAULT_RENDER_DIR,
+    // The rules it had for what to keep are lost: nothing is removed by itself under the default
+    // ones until the person turns that on again.
+    ...(holdsStoredVersions(absDir)
+      ? { retention: { ...DEFAULT_RETENTION, cleanup: 'manual' as const } }
+      : {}),
   };
   fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
 

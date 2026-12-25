@@ -388,15 +388,7 @@ function parseJsonlEventsFile(filePath: string): {
   events: PalimtexEvent[];
   truncatedTail: boolean;
 } {
-  if (!fs.existsSync(filePath)) {
-    return { events: [], truncatedTail: false };
-  }
-
   const raw = fs.readFileSync(filePath, 'utf8');
-  if (raw.length === 0) {
-    return { events: [], truncatedTail: false };
-  }
-
   const endsWithNewline = raw.endsWith('\n');
   const lines = raw.split('\n');
   if (endsWithNewline) {
@@ -404,7 +396,9 @@ function parseJsonlEventsFile(filePath: string): {
   }
 
   const events: PalimtexEvent[] = [];
-  let truncatedTail = false;
+  // The file is made with its first entry, and every entry is written with its line end. So one
+  // that is empty, or does not end with a line end, is cut short, whatever its last line holds.
+  const truncatedTail = !endsWithNewline;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -419,10 +413,7 @@ function parseJsonlEventsFile(filePath: string): {
       }
       events.push(parsed);
     } catch (err) {
-      if (isLastLine && !endsWithNewline) {
-        truncatedTail = true;
-        break;
-      }
+      if (isLastLine && truncatedTail) break;
       throw new EventLogError(
         'CORRUPT_EVENT_LOG',
         `Failed to parse event log line ${i + 1}: ${(err as Error).message}`,
@@ -433,31 +424,54 @@ function parseJsonlEventsFile(filePath: string): {
   return { events, truncatedTail };
 }
 
+/** `read()`, or `none` when there is no such file or folder; any other failure fails. */
+function ifThere<T>(read: () => T, none: T): T {
+  try {
+    return read();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return none;
+    throw error;
+  }
+}
+
+export interface EventLogRead {
+  events: PalimtexEvent[];
+  /** A file of the log is cut short: entries may be missing. */
+  truncatedTail: boolean;
+  /** Entries left out of `events` because another one has their ID (a conflict copy). */
+  leftOut: boolean;
+}
+
 /**
  * Read `palimtex/history/events.jsonl` plus all per-user stream files in
- * `palimtex/history/users/*.jsonl` (including cloud-sync conflict copies).
+ * `palimtex/history/users/*.jsonl` (including cloud-sync conflict copies). Fails when one that is
+ * there cannot be read: what it holds is never left out as if nothing had happened.
  */
-export function readEvents(root: string): { events: PalimtexEvent[]; truncatedTail: boolean } {
-  const legacyRes = parseJsonlEventsFile(eventsFilePath(root));
+export function readEvents(root: string): EventLogRead {
+  const legacyRes = ifThere(() => parseJsonlEventsFile(eventsFilePath(root)), {
+    events: [],
+    truncatedTail: false,
+  });
   const uDir = usersHistoryDir(root);
-  const userFiles = fs.existsSync(uDir)
-    ? fs
-        .readdirSync(uDir)
-        .filter((f) => f.endsWith('.jsonl'))
-        .sort()
-    : [];
+  const userFiles = ifThere(() => fs.readdirSync(uDir), [])
+    .filter((f) => f.endsWith('.jsonl'))
+    .sort();
 
   if (userFiles.length === 0) {
-    return legacyRes;
+    return { ...legacyRes, leftOut: false };
   }
 
   let truncatedTail = legacyRes.truncatedTail;
+  let leftOut = false;
   const dedup = new Map<string, PalimtexEvent>();
   const addAll = (items: PalimtexEvent[]) => {
     for (const ev of items) {
       const key = ev.eventId || ev.hash;
-      if (!dedup.has(key)) {
+      const same = dedup.get(key);
+      if (!same) {
         dedup.set(key, ev);
+      } else if (same.hash !== ev.hash) {
+        leftOut = true;
       }
     }
   };
@@ -478,7 +492,7 @@ export function readEvents(root: string): { events: PalimtexEvent[]; truncatedTa
     return a.eventId.localeCompare(b.eventId);
   });
 
-  return { events: merged, truncatedTail };
+  return { events: merged, truncatedTail, leftOut };
 }
 
 /**

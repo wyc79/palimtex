@@ -52,6 +52,8 @@ export interface SettingsArchiveCounts {
    * uses), in words; empty when nothing.
    */
   removableOther?: string;
+  /** What could not be read and is therefore kept, as a sentence; absent when nothing. */
+  notChecked?: string;
 }
 
 export interface SettingsState {

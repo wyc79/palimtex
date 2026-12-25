@@ -15,7 +15,7 @@ import { acceptRevisions } from '../transactions/index.js';
 import { errorMessage, plural } from '../util/format.js';
 import { sha256 } from '../util/hash.js';
 import { fromProjectRel, toPosix } from '../util/paths.js';
-import { type RenderPdfResult, cleanUpArchiveAfterRender } from './index.js';
+import { type RenderPdfResult, archiveCleanupNote, cleanUpArchiveAfterRender } from './index.js';
 
 export interface MakeOriginalOptions {
   /**
@@ -263,7 +263,8 @@ export function makeProposedPdfOriginal(
     notes.push(`Archive cleanup skipped: ${errorMessage(error)}`);
   }
   const outputDir = path.dirname(archivedPdfPath);
-  const warningsSummary = notes.join('\n');
+  const cleanupNote = archiveCleanupNote(archiveCleanup);
+  const warningsSummary = [...notes, ...(cleanupNote ? [cleanupNote] : [])].join('\n');
   return {
     ...decided,
     render: {

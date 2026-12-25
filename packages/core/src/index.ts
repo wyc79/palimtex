@@ -62,6 +62,7 @@ export { canonicalJson } from './util/canonical-json.js';
 export {
   errorMessage,
   formatBytes,
+  listed,
   localClock,
   localDateKey,
   localTimeZone,
@@ -696,6 +697,7 @@ export {
   applyMaxLineHeightGuard,
   buildTexProcessEnv,
   cleanupPdfArchive,
+  describeNotChecked,
   detectColumnBands,
   expandLigatures,
   filterLinenoMarginItems,
@@ -778,6 +780,7 @@ export {
   type ParseExternalPdfAnnotationsOptions,
   type ParsedExternalAnnotation,
   type PdfArchiveManifest,
+  type CleanupNotChecked,
   type PdfArchiveCleanupItem,
   type PdfArchiveCleanupOptions,
   type PdfArchiveCleanupPlan,

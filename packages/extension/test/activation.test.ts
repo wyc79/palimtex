@@ -1510,6 +1510,41 @@ describe('Render PDF progress and Cancel (KF-D4 "Rendering canonical PDF (…)�
     );
   });
 
+  it('what the cleanup after a render could not check goes to the log, not on screen', async () => {
+    const { root, main } = renderProject();
+    const day = (n: number) => `palimtex/snapshots/daily/main/2026-11-${n}.json`;
+    vi.mocked(renderPdfAsync).mockImplementationOnce(async () => ({
+      ok: true,
+      hasWarnings: false,
+      compileRoot: root,
+      rootTex: 'main.tex',
+      mode: 'proposed',
+      engine: 'pdflatex',
+      outputDir: root,
+      outDir: root,
+      exitCode: 0,
+      durationMs: 5,
+      logTail: '',
+      archiveCleanup: {
+        removedBuildIds: [],
+        removedBytes: 0,
+        notChecked: Array.from({ length: 12 }, (_, i) => ({
+          what: 'daily_version' as const,
+          path: day(10 + i),
+          why: 'not downloaded',
+        })),
+      },
+    }));
+
+    await vscodeState.commands.get('palimtex.renderPdf')!(main.uri);
+
+    const logged = vscodeState.outputLines.filter((line) => /could not check|more$/.test(line));
+    expect(logged).toHaveLength(11);
+    expect(logged[0]).toBe(`Cleanup could not check ${day(10)}: not downloaded`);
+    expect(logged.at(-1)).toBe('… and 2 more');
+    expect([...vscodeState.infos, ...vscodeState.errors].join('\n')).not.toMatch(/check|snapshots/);
+  });
+
   it('says why a render stopped before TeX ran, naming the file whose copy stalled', async () => {
     const { main } = renderProject();
     vi.mocked(renderPdfAsync).mockImplementationOnce(async () => {

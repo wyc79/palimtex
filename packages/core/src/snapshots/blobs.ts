@@ -4,10 +4,10 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { writeFileAtomicSync } from '../util/atomic-file.js';
 import {
   type FileSteps,
-  allLooks,
-  existsLook,
+  type UnreadFile,
+  answerLooks,
   oneLook,
-  readDirLook,
+  readDirIfThereLook,
   statIfThereLook,
 } from '../util/file-steps.js';
 import { sha256 } from '../util/hash.js';
@@ -108,19 +108,27 @@ export interface BlobEntry {
 
 /**
  * Every blob in the store (size on disk and modification time), and leftover temp files; as file
- * steps, which cleanup runs at once and VS Code's count without blocking.
+ * steps, which cleanup runs at once and VS Code's count without blocking. `unread`: files whose
+ * age could not be asked.
  */
 export function* blobListSteps(
   root: string,
-): FileSteps<{ blobs: BlobEntry[]; temporary: BlobEntry[] }> {
+): FileSteps<{ blobs: BlobEntry[]; temporary: BlobEntry[]; unread: UnreadFile[] }> {
   const dir = blobsDir(root);
   const blobs: BlobEntry[] = [];
   const temporary: BlobEntry[] = [];
-  if (!(yield* oneLook(existsLook(dir)))) return { blobs, temporary };
-  const files = (yield* oneLook(readDirLook(dir))).filter((entry) => entry.isFile());
-  const stats = yield* allLooks(files.map((entry) => statIfThereLook(path.join(dir, entry.name))));
+  const unread: UnreadFile[] = [];
+  const files = (yield* oneLook(readDirIfThereLook(dir))).filter((entry) => entry.isFile());
+  const stats = yield* answerLooks(
+    files.map((entry) => statIfThereLook(path.join(dir, entry.name))),
+  );
   for (const [index, entry] of files.entries()) {
-    const stat = stats[index];
+    const answer = stats[index]!;
+    if ('error' in answer) {
+      unread.push({ file: path.join(dir, entry.name), error: answer.error });
+      continue;
+    }
+    const stat = answer.value;
     // Removed meanwhile (a cleanup, while this one does not block).
     if (!stat) continue;
     const match = BLOB_NAME.exec(entry.name);
@@ -133,5 +141,5 @@ export function* blobListSteps(
     if (match) blobs.push(item);
     else if (/\.tmp-\d+-[a-f0-9]{8}$/.test(entry.name)) temporary.push(item);
   }
-  return { blobs, temporary };
+  return { blobs, temporary, unread };
 }

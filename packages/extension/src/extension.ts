@@ -65,7 +65,7 @@ import {
   setDocumentPdfHistory,
 } from './root-documents.js';
 import { startDictation } from './review-prompts.js';
-import { syncArchiveSettings } from './archive-settings.js';
+import { logNotChecked, syncArchiveSettings } from './archive-settings.js';
 import { openSettingsPanel, recountSettingsPanel, refreshSettingsPanel } from './settings/panel.js';
 import { type ProjectUpdate, ProjectUpdates, projectFiles } from './project-updates.js';
 import { HandledRequests } from './request-ids.js';
@@ -252,6 +252,7 @@ async function renderPdfForUri(
   if (result.warningsSummary) {
     outChannel.appendLine(`Warnings / BibTeX notes:\n${result.warningsSummary}`);
   }
+  logNotChecked(result.archiveCleanup?.notChecked);
   if (!result.ok && result.logTail) {
     outChannel.appendLine(result.logTail);
   }

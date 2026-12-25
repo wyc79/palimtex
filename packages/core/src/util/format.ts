@@ -10,6 +10,10 @@ export function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
 }
 
+/** "a", "a and b", "a, b and c" (browser-safe). */
+export const listed = (items: readonly string[]): string =>
+  items.length < 2 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+
 /** The message of a thrown value: an Error's message, else the value as text (browser-safe). */
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
