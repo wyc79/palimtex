@@ -639,10 +639,11 @@ type Reducer = (state: ProjectedState, event: PalimtexEvent) => void;
 
 /**
  * Whether somebody accepted, rejected or closed it, maybe on another copy: then its author's
- * typing on, or taking it back, before that reached them changes nothing about it (KF D133).
+ * typing on, or taking it back, before that reached them changes nothing about it, nor does what
+ * their copy found in the file (KF D133).
  */
-const isDecided = ({ status }: Revision): boolean =>
-  status === 'accepted' || status === 'rejected' || status === 'closed_as_applied';
+const isDecided = ({ decision }: Revision): boolean =>
+  decision !== undefined && decision.outcome !== 'superseded';
 
 const REDUCERS: Record<string, Reducer> = {
   'project.initialized': (state, event) => {
@@ -1142,7 +1143,7 @@ const REDUCERS: Record<string, Reducer> = {
     const revisionId = event.payload.revisionId;
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
-    if (!rev) return;
+    if (!rev || isDecided(rev)) return;
     rev.status = 'conflicting';
     rev.conflictReason =
       typeof event.payload.reason === 'string' ? event.payload.reason : undefined;
@@ -1154,7 +1155,7 @@ const REDUCERS: Record<string, Reducer> = {
     const revisionId = event.payload.revisionId;
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
-    if (!rev) return;
+    if (!rev || isDecided(rev)) return;
     rev.status = 'already_applied';
     rev.appliedReason = typeof event.payload.reason === 'string' ? event.payload.reason : undefined;
     delete rev.conflictReason;
@@ -1166,7 +1167,7 @@ const REDUCERS: Record<string, Reducer> = {
     const { revisionId, sourceOps } = event.payload;
     if (typeof revisionId !== 'string') return;
     const rev = state.revisions.get(revisionId);
-    if (!rev) return;
+    if (!rev || isDecided(rev)) return;
     rev.status = 'pending';
     if (Array.isArray(sourceOps)) rev.sourceOps = sourceOps as Revision['sourceOps'];
     delete rev.appliedReason;

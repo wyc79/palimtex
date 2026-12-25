@@ -1011,8 +1011,9 @@ describe('KF-D133 a suggestion taken back with ⌘Z is as if never made, for eve
     expect(projectState([...events, undone]).revisions.size).toBe(0);
   });
 
-  it('v88: what a co-author decided stands, whatever its author did before hearing of it', async () => {
+  describe('on another copy', () => {
     const bo: EventActor = { kind: 'human', name: 'bo' };
+    const check: EventActor = { kind: 'system', name: 'check' };
     const FIND = 'Error rates by shift';
     /** A shared folder: each person's log is theirs alone, and comes to the other one later. */
     const users = (dir: string) => path.join(dir, 'palimtex', 'history', 'users');
@@ -1023,56 +1024,84 @@ describe('KF-D133 a suggestion taken back with ⌘Z is as if never made, for eve
           fs.copyFileSync(there, here);
       }
     };
+    /** The file has other words there now, saved, and PalimTeX looks at it. */
+    const change = (dir: string, by: string) => {
+      const file = path.join(dir, FINDINGS);
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(FIND, by));
+      checkRevisionsAgainstDisk(dir, { relPaths: [FINDINGS], actor: check });
+    };
     const decide: Record<string, (dir: string, id: string) => void> = {
       accepted: (dir, id) => void acceptRevisions(dir, bo, [id]),
       rejected: (dir, id) => void rejectRevision(dir, bo, id, 'The old words are right'),
       closed_as_applied: (dir, id) => {
-        const file = path.join(dir, FINDINGS);
-        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(FIND, 'Zircon rates'));
-        checkRevisionsAgainstDisk(dir, {
-          relPaths: [FINDINGS],
-          actor: { kind: 'system', name: 'check' },
-        });
+        change(dir, 'Zircon rates');
         closeAppliedRevision(dir, bo, id);
       },
     };
-    for (const [outcome, decideOn] of Object.entries(decide)) {
-      for (const isTypedOn of [false, true]) {
-        for (const isBoFirst of [true, false]) {
-          const dir = project();
-          initProject(dir, { rootTex: MAIN, historyMode: 'per-user' });
-          const others = typed(dir, 'second layout', 'new layout', bo);
-          const mine = typed(dir, FIND, 'Zircon rates');
-          const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-core-'));
-          tempDirs.push(copy);
-          fs.cpSync(dir, copy, { recursive: true });
-          const takeBack = () => {
-            const last = isTypedOn ? typedOn(dir, mine, FIND, 'Zircon rates by weekday') : mine;
-            rejectRevision(dir, ana, last, 'Taken back', { takenBack: true });
-          };
-          const acts = [() => decideOn(copy, mine), takeBack];
-          for (const act of isBoFirst ? acts : acts.reverse()) {
-            act();
-            // Which came first is told by the clock.
-            await new Promise((resolve) => setTimeout(resolve, 3));
-          }
-          sync(dir, copy);
-          sync(copy, dir);
-          for (const one of [dir, copy]) {
-            const { revisions } = readCurrentState(one);
-            expect([...revisions.keys()]).toEqual([others, mine]);
-            expect(revisions.get(mine)).toMatchObject({
-              status: outcome,
-              decision: {
-                outcome,
-                actor: bo,
-                ...(outcome === 'rejected' ? { reason: 'The old words are right' } : {}),
-              },
-            });
-          }
-        }
+    /** Ana suggests, bo decides on it, and she does something before hearing of it. */
+    const stands = async (
+      outcome: string,
+      { isTypedOn, isBoFirst }: { isTypedOn: boolean; isBoFirst: boolean },
+      meanwhile: (dir: string) => void = () => {},
+    ) => {
+      const dir = project();
+      initProject(dir, { rootTex: MAIN, historyMode: 'per-user' });
+      const others = typed(dir, 'second layout', 'new layout', bo);
+      const mine = typed(dir, FIND, 'Zircon rates');
+      const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-kf-core-'));
+      tempDirs.push(copy);
+      fs.cpSync(dir, copy, { recursive: true });
+      const takeBack = () => {
+        meanwhile(dir);
+        const last = isTypedOn ? typedOn(dir, mine, FIND, 'Zircon rates by weekday') : mine;
+        rejectRevision(dir, ana, last, 'Taken back', { takenBack: true });
+      };
+      const acts = [() => decide[outcome]!(copy, mine), takeBack];
+      for (const act of isBoFirst ? acts : acts.reverse()) {
+        act();
+        // Which came first is told by the clock.
+        await new Promise((resolve) => setTimeout(resolve, 3));
       }
-    }
+      sync(dir, copy);
+      sync(copy, dir);
+      for (const one of [dir, copy]) {
+        const { revisions } = readCurrentState(one);
+        expect([...revisions.keys()]).toEqual([others, mine]);
+        expect(revisions.get(mine)).toMatchObject({
+          status: outcome,
+          decision: {
+            outcome,
+            actor: bo,
+            ...(outcome === 'rejected' ? { reason: 'The old words are right' } : {}),
+          },
+        });
+      }
+    };
+
+    it('v88: what a co-author decided stands, whatever its author did before hearing of it', async () => {
+      for (const outcome of Object.keys(decide))
+        for (const isTypedOn of [false, true])
+          for (const isBoFirst of [true, false]) await stands(outcome, { isTypedOn, isBoFirst });
+    });
+
+    it('v94: so it does when the author’s copy found other words there, or its own, before she took it back', async () => {
+      // A letter typed into it in Source, and struck again: neither is saved.
+      const typedInSource = (dir: string) => {
+        const text = fs.readFileSync(path.join(dir, FINDINGS), 'utf8');
+        for (const now of [text.replace('Error rates', 'Errox rates'), text])
+          checkRevisionsAgainstDisk(dir, {
+            relPaths: [FINDINGS],
+            unsavedTexts: { [FINDINGS]: now },
+            actor: check,
+          });
+      };
+      for (const outcome of Object.keys(decide)) {
+        for (const isTypedOn of [false, true])
+          await stands(outcome, { isTypedOn, isBoFirst: true }, typedInSource);
+        for (const words of ['Error counts by shift', 'Zircon rates'])
+          await stands(outcome, { isTypedOn: false, isBoFirst: true }, (dir) => change(dir, words));
+      }
+    });
   });
 
   it('v70: a comment it answered is open again, with nothing of it in the thread or for an agent', () => {
