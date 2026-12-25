@@ -53,6 +53,7 @@ import {
   encodeAs,
   everyFile,
   mainTex,
+  savedAsUtf8,
   spliced,
   writePaper,
 } from './support/encodings.js';
@@ -358,8 +359,6 @@ describe('a file of the paper that is no .tex or .bib', () => {
     initProject(dir);
     return { dir, files };
   };
-  /** What an editor that takes every file for UTF-8 saves: the letters it could not read are gone. */
-  const readAsUtf8 = (now: Buffer) => Buffer.from(now.toString('utf8'), 'utf8');
   const staged = (dir: string, file: string, now: Buffer) => {
     const other = path.join(tempDir(), path.basename(file));
     fs.writeFileSync(other, now);
@@ -371,7 +370,7 @@ describe('a file of the paper that is no .tex or .bib', () => {
       const { dir, files } = start();
       const { session, stagingDir } = startSession(dir, agent, { staging: 'project' });
       const before = files[file];
-      for (const now of [readAsUtf8(before), Buffer.from(before.toString('latin1'), 'utf8')]) {
+      for (const now of [savedAsUtf8(before), Buffer.from(before.toString('latin1'), 'utf8')]) {
         fs.writeFileSync(path.join(stagingDir, file), now);
         refused(dir, [file], () => captureSession(dir, agent, session.sessionId));
       }
@@ -380,7 +379,7 @@ describe('a file of the paper that is no .tex or .bib', () => {
 
     it(`${file}: nothing is put in its place, when it is suggested or when it is accepted`, () => {
       const { dir, files } = start();
-      const lost = readAsUtf8(files[file]);
+      const lost = savedAsUtf8(files[file]);
       const input = {
         revisions: [{ assetOps: [staged(dir, file, lost)], explanation: 'drawn anew' }],
       };
@@ -500,6 +499,68 @@ describe('a word with a letter nobody could read', () => {
       acceptRevisions(dir, person, [revisions[0]!.revisionId]);
     }
     expect(textOf(dir, 'plain.tex')).toBe('Une seule ligne.\nUn mot très bon là.\n');
+  });
+
+  /** A paper with one broken word in each of two files. */
+  const broken = () => {
+    const dir = start();
+    fs.writeFileSync(path.join(dir, 'plain.tex'), `Un mot ${LOST} ici.\nUne autre ligne.\n`);
+    fs.writeFileSync(path.join(dir, 'results.tex'), 'Un caf\uFFFD noir.\nLa fin.\n');
+    return dir;
+  };
+
+  it('one the paper already has moves to another file, by one change or by two accepted together', () => {
+    for (const together of [true, false]) {
+      const dir = broken();
+      const moves = [
+        opOn(dir, 'plain.tex', `Un mot ${LOST} ici.\n`, ''),
+        opOn(dir, 'results.tex', 'La fin.', `Un mot ${LOST} ici.`),
+      ];
+      const input = together
+        ? [{ sourceOps: moves, explanation: 'x' }]
+        : moves.map((op) => ({ sourceOps: [op], explanation: 'x' }));
+      const { revisions } = proposeRevisions(dir, agent, { revisions: input });
+      acceptRevisions(
+        dir,
+        person,
+        revisions.map((rev) => rev.revisionId),
+      );
+      expect(textOf(dir, 'plain.tex')).toBe('Une autre ligne.\n');
+      expect(textOf(dir, 'results.tex')).toBe(`Un caf\uFFFD noir.\nUn mot ${LOST} ici.\n`);
+    }
+  });
+
+  it('one the paper already has does not make room for another, nor for a second of itself', () => {
+    const dir = broken();
+    for (const ops of [
+      // A different broken word in its place, there or in another file.
+      [opOn(dir, 'results.tex', 'caf\uFFFD noir', LOST)],
+      [opOn(dir, 'results.tex', 'caf\uFFFD', 'thé'), opOn(dir, 'plain.tex', 'Une autre', LOST)],
+      // Kept by one edit, and copied by another.
+      [
+        opOn(dir, 'plain.tex', `Un mot ${LOST} ici`, `Le mot ${LOST} là`),
+        opOn(dir, 'results.tex', 'La fin.', LOST),
+      ],
+      [opOn(dir, 'plain.tex', LOST, `${LOST}, ${LOST}`)],
+    ]) {
+      refusedWord(dir, () => propose(dir, ops));
+    }
+  });
+
+  it('one that was put right comes back with a revert, and no other broken word with it', () => {
+    const dir = broken();
+    const [rev] = propose(dir, [opOn(dir, 'plain.tex', 'tr\uFFFDs', 'très')]).revisions;
+    acceptRevisions(dir, person, [rev!.revisionId]);
+    const back = restoreChange(dir, person, rev!.revisionId).revision!;
+    // The same words, suggested by anyone and not as a revert, are refused.
+    refusedWord(dir, () => propose(dir, [opOn(dir, 'plain.tex', 'très bon', LOST)]));
+    refusedWord(dir, () =>
+      amendPendingRevision(dir, person, back.revisionId, {
+        sourceOps: [opOn(dir, 'plain.tex', 'très bon', `${LOST}, tr\uFFFDs`)],
+      }),
+    );
+    acceptBatch(dir, person, back.batchId);
+    expect(textOf(dir, 'plain.tex')).toBe(`Un mot ${LOST} ici.\nUne autre ligne.\n`);
   });
 });
 
@@ -643,6 +704,84 @@ describe('accented letters in a file that has none, of a paper in another encodi
       opOn(dir, 'plain.tex', 'plain words', 'déjà'),
       opOn(dir, 'plot.py', 'plain words', 'déjà'),
     ]);
+  });
+
+  /** The UTF-8 paper with these lines for its inputenc line. */
+  const saying = (lines: string, files: Record<string, string> = {}) =>
+    start('utf8', (at) => {
+      save(
+        at,
+        'main.tex',
+        mainTex('utf8').replace('\\usepackage[utf8]{inputenc}', () => lines),
+      );
+      for (const [file, text] of Object.entries(files)) save(at, file, text);
+    });
+  const latin1 = '\\usepackage[latin1]{inputenc}';
+  const utf8 = '\\usepackage[utf8]{inputenc}';
+
+  it('follow the inputenc line TeX runs, wherever it is, and no other', () => {
+    const goIn: Array<[string, string, Record<string, string>?]> = [
+      ['only in a comment', `% ${latin1}`],
+      ['in verbatim text', `\\begin{verbatim}\n${latin1}\n\\end{verbatim}`],
+      ['in \\verb', `\\newcommand{\\how}{\\verb|${latin1}|}`],
+      ['in a part left out', `\\iffalse\n\\ifx a b\\fi\n${latin1}\n\\fi`],
+      ['in a file a part left out reads', '\\iffalse\\input{old}\\fi', { 'old.tex': latin1 }],
+      ['after another, which counts', `${utf8}\n${latin1}`],
+      ['not the last of its options', '\\usepackage[latin1,utf8]{inputenc}'],
+    ];
+    for (const [what, lines, files] of goIn) {
+      const dir = saying(lines, files);
+      const [rev] = proposeRevisions(dir, agent, accents(dir)).revisions;
+      acceptRevisions(dir, person, [rev!.revisionId]);
+      expect(textOf(dir, 'plain.tex'), what).toContain('déjà');
+    }
+    const refusedThere: Array<[string, RegExp, Record<string, string>?]> = [
+      [`${latin1}\n${utf8}`, /main\.tex says \\usepackage\[latin1\]/],
+      ['\\usepackage[utf8,latin1]{inputenc}', /main\.tex says \\usepackage\[utf8,latin1\]/],
+      [`\\iffalse\n${utf8}\n\\else\n${latin1}\n\\fi`, /main\.tex says .*latin1/],
+      ['\\input{setup}', /setup\.tex says .*latin1/, { 'setup.tex': latin1 }],
+      ['\\usepackage{own}', /own\.sty says .*latin1/, { 'own.sty': latin1 }],
+    ];
+    for (const [lines, why, files] of refusedThere) {
+      const dir = saying(lines, files);
+      refusedLetters(dir, why, () => proposeRevisions(dir, agent, accents(dir)));
+    }
+    const dir = start('utf8', (at) => {
+      save(at, 'main.tex', mainTex('utf8').replace(`${utf8}\n`, '').replace('{article}', '{own}'));
+      save(at, 'own.cls', `\\LoadClass{article}\n\\RequirePackage[latin1]{inputenc}\n`);
+    });
+    refusedLetters(dir, /own\.cls says \\RequirePackage\[latin1\]\{inputenc\}.*would come/, () =>
+      proposeRevisions(dir, agent, accents(dir)),
+    );
+  });
+
+  it('go in under XeLaTeX and LuaLaTeX, where the paper says it uses one', () => {
+    for (const engine of ['xelatex', 'lualatex'] as const) {
+      const byComment = saying(latin1);
+      const text = textOf(byComment, 'main.tex');
+      save(byComment, 'main.tex', `% !TeX program = ${engine}\n${text}`);
+      propose(byComment, [opOn(byComment, 'plain.tex', 'plain words', 'mots déjà vus')]);
+      const bySetting = saying(latin1);
+      setProjectRoots(bySetting, [{ path: 'main.tex', role: 'main', engine }]);
+      proposeRevisions(bySetting, agent, accents(bySetting));
+    }
+    const dir = saying(latin1);
+    setProjectRoots(dir, [{ path: 'main.tex', role: 'main', engine: 'pdflatex' }]);
+    refusedLetters(dir, /would come out wrong/, () => proposeRevisions(dir, agent, accents(dir)));
+  });
+
+  it('are refused with “could”, not “would”, where something else changes the encoding', () => {
+    for (const line of [
+      '\\AtBeginDocument{\\inputencoding{utf8}}',
+      '\\PassOptionsToPackage{utf8}{inputenc}',
+      '\\usepackage{luainputenc}',
+      '\\UseRawInputEncoding',
+    ]) {
+      const dir = saying(`${latin1}\n${line}`);
+      refusedLetters(dir, /letters that are not plain ASCII could come out wrong/, () =>
+        proposeRevisions(dir, agent, accents(dir)),
+      );
+    }
   });
 
   it('are judged by the document that reads the file', () => {

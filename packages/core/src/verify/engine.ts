@@ -1,9 +1,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { DOCUMENT_CLASS_RE, PACKAGE_RE } from '../project/encodings.js';
-import { findTexIncludes, resolveTexGraphPath } from '../project/index.js';
+import { preambleLoads } from '../project/preamble.js';
 import { getProjectRootConfig } from '../project/roots.js';
-import { blankCommentsInText } from '../project/strip-comments.js';
+import { blankCommentsInText, blankConditionals } from '../project/strip-comments.js';
 import { readPaperText } from '../util/paper-text.js';
 import { toPosix } from '../util/paths.js';
 import {
@@ -170,6 +169,19 @@ function magicCommentEngine(
 }
 
 /**
+ * The engine the project's settings or the root file's magic comment say, if they do. What a build
+ * finds out besides (a latexmkrc, the packages, a recipe) is `resolveLatexEngine`'s.
+ */
+export function statedEngine(
+  projectRoot: string,
+  rootTex: string,
+  rootText: string,
+): LatexEngine | undefined {
+  const configured = configuredEngine(projectRoot, rootTex);
+  return configured === 'auto' ? magicCommentEngine(rootText)?.engine : configured;
+}
+
+/**
  * latexmk's own rc file in the compile folder (`latexmkrc`, else `.latexmkrc`, as latexmk picks):
  * `$pdf_mode = 5` is xelatex, 4 lualatex, 1 pdflatex (the last assignment counts); with pdf mode
  * 1 or none, a `$pdflatex` command that runs xelatex or lualatex names that engine.
@@ -235,36 +247,10 @@ function packageEngineOf(pkg: string): LatexEngine | undefined {
 }
 
 /**
- * Engine tests (`\ifxetex`, `\iftutex`, `\ifPDFTeX`, …) with their branches blanked: a document
+ * Engine tests (`\ifxetex`, `\iftutex`, `\ifPDFTeX`, …), whose branches are left out: a document
  * that loads fontspec only when it already runs under XeTeX or LuaTeX also builds with pdfLaTeX.
- * Nested conditionals are counted for TeX's own `\if…` tests; offsets are kept.
  */
 const ENGINE_TEST_RE = /\\if(?:xetex|XeTeX|luatex|LuaTeX|pdftex|PDFTeX|tutex|TUTeX)(?![A-Za-z@])/g;
-const NESTED_IF_RE =
-  /\\(?:if(?:x|num|dim|odd|vmode|hmode|mmode|inner|void|hbox|vbox|eof|true|false|case|cat|defined|csname|fontchar|incsname|xetex|XeTeX|luatex|LuaTeX|pdftex|PDFTeX|tutex|TUTeX)|fi)(?![A-Za-z@])/g;
-
-function blankEngineConditionals(text: string): string {
-  let out = text;
-  for (const opener of text.matchAll(ENGINE_TEST_RE)) {
-    let depth = 1;
-    NESTED_IF_RE.lastIndex = opener.index + opener[0].length;
-    let end = text.length;
-    for (let token = NESTED_IF_RE.exec(text); token; token = NESTED_IF_RE.exec(text)) {
-      depth += token[0] === '\\fi' ? -1 : 1;
-      if (depth === 0) {
-        end = token.index + token[0].length;
-        break;
-      }
-    }
-    out =
-      out.slice(0, opener.index) +
-      out.slice(opener.index, end).replace(/[^\n]/g, ' ') +
-      out.slice(end);
-  }
-  return out;
-}
-
-const BEGIN_DOCUMENT_RE = /\\begin\s*\{document\}/;
 
 interface PackageHit {
   engine: LatexEngine;
@@ -274,65 +260,20 @@ interface PackageHit {
 }
 
 /**
- * The packages the document loads before `\begin{document}`: the root file's preamble, followed
- * through `\input` (braced or not, `.tex` implied), `\include`, `\subfile`, `\import` and
- * `\subimport` in the order TeX reads them, and into local `.sty` and `.cls` files of the compile
- * folder; comments and engine-test branches left out; each file once (cycles end there). A
- * LuaLaTeX-only package decides over a XeLaTeX one (fontspec runs under both).
+ * The first package of the preamble (`preambleLoads`) that needs an engine of its own; comments
+ * and engine-test branches left out. A LuaLaTeX-only package decides over a XeLaTeX one (fontspec
+ * runs under both).
  */
 function packageEngine(
   compileDir: string,
   rootTex: string,
   read: (absPath: string) => string | undefined,
 ): PackageHit | undefined {
-  const visited = new Set<string>();
-  const hits: PackageHit[] = [];
-  /** Returns true once `\begin{document}` is reached. */
-  const visit = (relFile: string, wholeFile: boolean): boolean => {
-    const rel = toPosix(path.posix.normalize(relFile));
-    if (visited.has(rel) || rel.startsWith('../')) return false;
-    visited.add(rel);
-    const raw = read(path.join(compileDir, ...rel.split('/')));
-    if (raw === undefined) return false;
-    const text = blankEngineConditionals(blankCommentsInText(raw));
-    const begin = wholeFile ? -1 : text.search(BEGIN_DOCUMENT_RE);
-    const end = begin < 0 ? text.length : begin;
-    const lineAt = (offset: number) => text.slice(0, offset).split('\n').length;
-    type Step = { at: number; run: () => boolean };
-    const steps: Step[] = [];
-    for (const match of text.slice(0, end).matchAll(PACKAGE_RE)) {
-      for (const pkg of match[1]!
-        .split(',')
-        .map((name) => name.trim())
-        .filter(Boolean)) {
-        steps.push({
-          at: match.index,
-          run: () => {
-            const engine = packageEngineOf(pkg);
-            if (engine) hits.push({ engine, pkg, file: rel, line: lineAt(match.index) });
-            return visit(`${pkg}.sty`, true);
-          },
-        });
-      }
-    }
-    for (const match of text.slice(0, end).matchAll(DOCUMENT_CLASS_RE)) {
-      const cls = match[1]!.trim();
-      if (cls) steps.push({ at: match.index, run: () => visit(`${cls}.cls`, true) });
-    }
-    for (const include of findTexIncludes(raw)) {
-      if (include.from >= end || text.slice(include.from, include.to).trim() === '') continue;
-      steps.push({
-        at: include.from,
-        run: () => visit(resolveTexGraphPath(compileDir, '.', rel, include.target), wholeFile),
-      });
-    }
-    steps.sort((a, b) => a.at - b.at);
-    for (const step of steps) {
-      if (step.run()) return true;
-    }
-    return begin >= 0;
-  };
-  visit(rootTex, false);
+  const live = (text: string) => blankConditionals(blankCommentsInText(text), ENGINE_TEST_RE);
+  const hits = preambleLoads(compileDir, rootTex, read, live).flatMap((load): PackageHit[] => {
+    const engine = packageEngineOf(load.name);
+    return engine ? [{ engine, pkg: load.name, file: load.file, line: load.line }] : [];
+  });
   return hits.find((hit) => hit.engine === 'lualatex') ?? hits[0];
 }
 

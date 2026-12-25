@@ -7,7 +7,7 @@ import { isUtf8 } from 'node:buffer';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT_CODES, type ExitCode } from '../index.js';
-import { BYTE_ORDER_MARK, withoutMark } from './encoding.js';
+import { BYTE_ORDER_MARK, UNREAD, withoutMark } from './encoding.js';
 
 export interface PaperText {
   /** The text, without the byte-order mark some programs begin a file with. */
@@ -26,6 +26,27 @@ export function decodePaperText(bytes: Buffer): PaperText {
 
 export function isUtf8Text(bytes: Buffer): boolean {
   return isUtf8(bytes) && !bytes.includes(0);
+}
+
+const UNREAD_BYTES = Buffer.from(UNREAD, 'utf8');
+
+function countUnread(bytes: Buffer): number {
+  let count = 0;
+  for (let at = bytes.indexOf(UNREAD_BYTES); at >= 0; at = bytes.indexOf(UNREAD_BYTES, at + 3)) {
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * How many letters `after` lost where `before` (nothing, for a new file) had them. A program that
+ * takes a file for UTF-8 when it is not saves valid UTF-8 with the replacement character for all
+ * it could not read, whatever the file was: a UTF-16 table keeps its zero bytes, a picture stops
+ * being one. Proper bytes that are no UTF-8, and text without that character, have lost none.
+ */
+export function lostLetters(before: Buffer | undefined, after: Buffer): number {
+  if (!after.includes(UNREAD_BYTES) || !isUtf8(after)) return 0;
+  return Math.max(0, countUnread(after) - (before ? countUnread(before) : 0));
 }
 
 /** The bytes of a text, with the byte-order mark where the file had one. */

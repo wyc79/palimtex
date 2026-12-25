@@ -42,6 +42,22 @@ export function encodeAs(encoding: Encoding, text: string): Buffer {
   }
 }
 
+/** The four ways UTF-16 is written: which byte of each letter comes first, and with a mark or not. */
+export const UTF16_FORMS = [
+  { name: 'little-endian with a mark', bigEndian: false, marked: true },
+  { name: 'little-endian', bigEndian: false, marked: false },
+  { name: 'big-endian with a mark', bigEndian: true, marked: true },
+  { name: 'big-endian', bigEndian: true, marked: false },
+] as const;
+
+export function encodeUtf16(text: string, form: (typeof UTF16_FORMS)[number]): Buffer {
+  const bytes = Buffer.from(form.marked ? `\uFEFF${text}` : text, 'utf16le');
+  return form.bigEndian ? bytes.swap16() : bytes;
+}
+
+/** What an editor that takes every file for UTF-8 saves: what it could not read is gone. */
+export const savedAsUtf8 = (bytes: Buffer): Buffer => Buffer.from(bytes.toString('utf8'), 'utf8');
+
 const INPUTENC: Record<Encoding, string> = {
   utf8: 'utf8',
   'utf8-marked': 'utf8',

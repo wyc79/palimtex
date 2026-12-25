@@ -725,7 +725,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             if (record.otherEncoding && isAscii(document.getText())) {
               try {
                 for (const op of msg.ops as SourceOp[]) {
-                  assertLettersBelong(record.otherEncoding, relPath, op.replacement);
+                  assertLettersBelong(record.otherEncoding, { relPath, after: op.replacement });
                 }
               } catch (error) {
                 await syncDocument();

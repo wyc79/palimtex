@@ -17,7 +17,13 @@ import {
   readCurrentState,
   refuseAddedNoteMarkers,
 } from '../revisions/index.js';
-import { assertWordsFit, isPictureFile, paperTextTest, textChange } from '../revisions/letters.js';
+import {
+  assertWholeFilesKept,
+  assertWordsFit,
+  isTakenWhole,
+  paperTextTest,
+  textChange,
+} from '../revisions/letters.js';
 import { type SourceOp, applyOps, makeOp } from '../source/ops.js';
 import { isTextInputFile } from '../snapshots/index.js';
 import { stageAsset } from '../transactions/index.js';
@@ -28,6 +34,7 @@ import {
   SAVE_AS_UTF8,
   assertUtf8Files,
   decodePaperText,
+  isUtf8Text,
   notUtf8Reason,
 } from '../util/paper-text.js';
 import { toPosix } from '../util/paths.js';
@@ -144,7 +151,7 @@ function isIgnoredArtifact(relPosix: string): boolean {
  * text would not give back its bytes, such as a table saved as Latin-1.
  */
 function isBinaryContent(filePath: string, buf: Buffer): boolean {
-  if (isPictureFile(filePath)) return true;
+  if (isTakenWhole(filePath)) return true;
   return !isTextInputFile(filePath) && !decodePaperText(buf).exact;
 }
 
@@ -164,9 +171,9 @@ function onlyMarkDiffers(baseline: SessionBaseline, rel: string, buf: Buffer): b
 }
 
 /**
- * Refuse to capture a change to a text file of the paper that is not UTF-8, in the paper or as the
- * session's copy is saved now, and to another file the session made UTF-8 of: its letters would be
- * lost, if they are not already. Nothing is captured.
+ * Refuse to capture what would damage letters: a change to a text file of the paper that is not
+ * UTF-8, in the paper or as the session's copy is saved now, and any file taken whole that lost
+ * letters on the way (`assertWholeFilesKept`). Nothing is captured.
  */
 function assertCapturable(
   absRoot: string,
@@ -175,42 +182,35 @@ function assertCapturable(
   diff: SessionStatusDiff,
 ): void {
   const isPaperText = paperTextTest(absRoot);
-  const whole = diff.modifiedBinary.filter((rel) => !isPictureFile(rel) && !isPaperText(rel));
-  const changed = [
+  const inCopy = (rel: string) => fs.readFileSync(path.join(stagingDir, rel));
+  const nothing = 'Nothing was captured.';
+  const notUtf8 = (files: readonly string[]) =>
+    `${notUtf8Reason(files)} ${nothing} Put ${files.join(', ')} back as ${files.length === 1 ? 'it was' : 'they were'} in the session’s copy to capture the rest. ${SAVE_AS_UTF8}`;
+  const newNotUtf8 = (files: readonly string[]) =>
+    `The session’s copy of ${files.join(', ')} is not saved as UTF-8, so its accented letters cannot be read. ${nothing} Please save it as UTF-8 and capture again.`;
+
+  const asText = [
     ...diff.modifiedText,
     ...diff.addedText,
     ...diff.deletedText,
     ...diff.modifiedBinary.filter(isPaperText),
     ...diff.addedBinary.filter(isTextInputFile),
   ];
-  const madeUtf8 = whole.filter(
-    (rel) =>
-      !baselineIsUtf8(baseline, rel) &&
-      decodePaperText(fs.readFileSync(path.join(stagingDir, rel))).exact,
+  const inPaper = asText.filter(
+    (rel) => baseline.manifest[rel] !== undefined && !baselineIsUtf8(baseline, rel),
   );
-  const inPaper = [
-    ...changed.filter(
-      (rel) => baseline.manifest[rel] !== undefined && !baselineIsUtf8(baseline, rel),
-    ),
-    ...madeUtf8,
-  ];
-  if (inPaper.length > 0) {
-    throw new NotUtf8Error(
-      inPaper,
-      `${notUtf8Reason(inPaper)} Nothing was captured. Put ${inPaper.join(', ')} back as ${inPaper.length === 1 ? 'it was' : 'they were'} in the session’s copy to capture the rest. ${SAVE_AS_UTF8}`,
-    );
-  }
-  assertUtf8Files(absRoot, changed);
-  const inCopy = changed.filter((rel) => {
-    const abs = path.join(stagingDir, rel);
-    return fs.existsSync(abs) && !decodePaperText(fs.readFileSync(abs)).exact;
+  if (inPaper.length > 0) throw new NotUtf8Error(inPaper, notUtf8(inPaper));
+  assertUtf8Files(absRoot, asText);
+  const gone = new Set(diff.deletedText);
+  const saved = asText.filter((rel) => !gone.has(rel) && !isUtf8Text(inCopy(rel)));
+  if (saved.length > 0) throw new NotUtf8Error(saved, newNotUtf8(saved));
+
+  const whole = [...diff.modifiedBinary, ...diff.addedBinary].map((file) => {
+    const place = path.join(absRoot, file);
+    const before = fs.existsSync(place) ? { before: fs.readFileSync(place) } : {};
+    return { file, after: inCopy(file), ...before };
   });
-  if (inCopy.length > 0) {
-    throw new NotUtf8Error(
-      inCopy,
-      `The session’s copy of ${inCopy.join(', ')} is not saved as UTF-8, so its accented letters cannot be read. Nothing was captured. Please save it as UTF-8 and capture again.`,
-    );
-  }
+  assertWholeFilesKept(whole, isPaperText, { nothing, notUtf8, newNotUtf8 });
 }
 
 function copyFileCoW(src: string, dst: string, binary: boolean): void {

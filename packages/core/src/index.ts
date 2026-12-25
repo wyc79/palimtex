@@ -316,11 +316,15 @@ export {
   type UntrackedPdfRecord,
   type UntrackedPdfSeen,
 } from './pdf/untracked-pdfs.js';
-export { listNotUtf8Files, otherEncodingOf, type OtherEncoding } from './project/encodings.js';
+export { documentTexts, listNotUtf8Files, type DocumentTexts } from './project/encodings.js';
 export {
   assertLettersBelong,
   assertLettersKept,
+  assertWholeFilesKept,
   isAscii,
+  otherEncodingOf,
+  paperTextTest,
+  type OtherEncoding,
   type PaperChange,
 } from './revisions/letters.js';
 export {

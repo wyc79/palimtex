@@ -4,33 +4,38 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type OtherEncoding, documentTexts, otherEncodingOf } from '../project/encodings.js';
+import { type DocumentTexts, type InputEncoding, documentTexts } from '../project/encodings.js';
 import { FileNotReadYet } from '../project/index.js';
 import { isTextInputFile } from '../snapshots/index.js';
 import type { SourceOp } from '../source/ops.js';
 import { UNREAD } from '../util/encoding.js';
+import { plural } from '../util/format.js';
 import {
   CONVERT_THE_PAPER,
   NotUtf8Error,
   decodePaperText,
   isUtf8Text,
+  lostLetters,
+  readPaperText,
 } from '../util/paper-text.js';
 import { stagedAssetPath, toPosix } from '../util/paths.js';
-import { ReviewError } from './index.js';
-import type { AssetOp } from './types.js';
+import { statedEngine } from '../verify/engine.js';
+import { ReviewError, readCurrentState } from './index.js';
+import type { AssetOp, Restores } from './types.js';
 
 /** A change as a proposal or a recorded suggestion gives it. */
 export interface PaperChange {
   sourceOps?: readonly SourceOp[];
   assetOps?: readonly AssetOp[];
+  restores?: Restores;
 }
 
 /** Reads a project file; one that does not block throws `FileNotReadYet` first. */
 type ReadBytes = (absFile: string) => { data: Buffer };
 const fromDisk: ReadBytes = (absFile) => ({ data: fs.readFileSync(absFile) });
 
-/** Pictures and archives: always exchanged whole, whatever is in them. */
-const PICTURE_EXTENSIONS: ReadonlySet<string> = new Set([
+/** Pictures and archives without text to read: a session never shows them line by line. */
+const TAKEN_WHOLE: ReadonlySet<string> = new Set([
   '.png',
   '.jpg',
   '.jpeg',
@@ -44,8 +49,12 @@ const PICTURE_EXTENSIONS: ReadonlySet<string> = new Set([
   '.zip',
   '.gz',
 ]);
-export const isPictureFile = (file: string): boolean =>
-  PICTURE_EXTENSIONS.has(path.extname(file).toLowerCase());
+const extensionOf = (file: string) => path.extname(file).toLowerCase();
+export const isTakenWhole = (file: string): boolean => TAKEN_WHOLE.has(extensionOf(file));
+
+/** Pictures, in whatever form each is saved: one may be made anew in another. */
+const isPictureFile = (file: string): boolean =>
+  isTakenWhole(file) || ['.svg', '.ps'].includes(extensionOf(file));
 
 /**
  * Whether a file is the paper's text: LaTeX, bibliography and style files by their ending, and
@@ -82,6 +91,8 @@ interface TextChange {
   relPath: string;
   before: string;
   after: string;
+  /** For a revert: the text the change it takes back took out. */
+  putsBack?: readonly string[];
 }
 
 export const textChange = (op: SourceOp): TextChange => ({
@@ -93,36 +104,75 @@ export const textChange = (op: SourceOp): TextChange => ({
 const BROKEN_WORD_RE = /[\p{L}\p{M}\p{N}\uFFFD]*\uFFFD[\p{L}\p{M}\p{N}\uFFFD]*/gu;
 const brokenWords = (text: string): string[] =>
   text.includes(UNREAD) ? (text.match(BROKEN_WORD_RE) ?? []) : [];
-const countUnread = (text: string) => text.split(UNREAD).length - 1;
 
 /**
  * Refuse changes that put in a word with a letter that could not be read, as one copied from a
- * file read in the wrong encoding has. One already in the paper may stay, move or go.
+ * file read in the wrong encoding has. One already in the paper may stay, move or go: as often as
+ * the changes take it out, or keep it in the words they are about, they may put it in.
  */
 function assertNoBrokenWords(
   changes: readonly TextChange[],
   nothing = 'Nothing was changed.',
 ): void {
   if (!changes.some(({ after }) => after.includes(UNREAD))) return;
-  const there = changes.flatMap(({ before }) => brokenWords(before));
-  for (const { relPath, before, after } of changes) {
-    if (countUnread(after) <= countUnread(before)) continue;
+  const there = changes.flatMap(({ before, putsBack = [] }) =>
+    [before, ...putsBack].flatMap(brokenWords),
+  );
+  for (const { relPath, after } of changes) {
     for (const word of brokenWords(after)) {
       const at = there.indexOf(word);
-      if (at >= 0) {
-        there.splice(at, 1);
-        continue;
+      if (at < 0) {
+        throw new ReviewError(
+          'LETTER_NOT_READABLE',
+          `The new text for ${relPath} has “${word}”, a word with a letter that could not be read, so the paper would get a broken word. ${nothing} Write the word with its own letters and suggest the change again.`,
+        );
       }
-      throw new ReviewError(
-        'LETTER_NOT_READABLE',
-        `The new text for ${relPath} has “${word}”, a word with a letter that could not be read, so the paper would get a broken word. ${nothing} Write the word with its own letters and suggest the change again.`,
-      );
+      there.splice(at, 1);
     }
   }
 }
 
-const ACCENTED_WORD_RE = /[\p{L}\p{M}\p{N}]*[^\0-\x7f][\p{L}\p{M}\p{N}]*/u;
+const ACCENTED_WORD_RE = /[\p{L}\p{M}\p{N}]*[^\0-\x7f][\p{L}\p{M}\p{N}]*/gu;
 export const isAscii = (text: string): boolean => !/[^\0-\x7f]/.test(text);
+
+/** Why accented letters written as UTF-8 come out wrong in a document's PDF, or could. */
+export type OtherEncoding = InputEncoding | { notUtf8: string[] };
+
+/**
+ * Why new accented letters do not belong in `relPath`, a file that has none yet: a document that
+ * reads it says its files are in another encoding, or does not say and another file of it is not
+ * UTF-8. A file no document reads (a new one) is judged as part of every document. Undefined when
+ * they do belong: also under XeLaTeX and LuaLaTeX, where the document says it uses one, as those
+ * read UTF-8 whatever the line says.
+ */
+export function otherEncodingOf(
+  projectRoot: string,
+  relPath: string,
+  readers: { isUtf8?: (absFile: string) => boolean; readText?: (absFile: string) => string } = {},
+): OtherEncoding | undefined {
+  const absRoot = path.resolve(projectRoot);
+  const { isUtf8 = (absFile) => isUtf8Text(fs.readFileSync(absFile)), readText = readPaperText } =
+    readers;
+  const why = ({ rootTex, inputenc, texts }: DocumentTexts): OtherEncoding | undefined => {
+    if (inputenc?.utf8) return undefined;
+    const notUtf8 = inputenc
+      ? []
+      : texts.filter((file) => {
+          const abs = path.join(absRoot, file);
+          return file !== relPath && isFile(abs) && !isUtf8(abs);
+        });
+    if (!inputenc && notUtf8.length === 0) return undefined;
+    const engine = statedEngine(absRoot, rootTex, readText(path.join(absRoot, rootTex)));
+    return engine && engine !== 'pdflatex' ? undefined : (inputenc ?? { notUtf8 });
+  };
+  const documents = documentTexts(absRoot, readers.readText);
+  const reading = documents.filter(
+    ({ texts, styles }) => texts.includes(relPath) || styles.includes(relPath),
+  );
+  const reasons = (reading.length > 0 ? reading : documents).map(why);
+  const some = reasons.find((reason) => reason !== undefined);
+  return reading.length > 0 || reasons.every((reason) => reason !== undefined) ? some : undefined;
+}
 
 /**
  * Refuse accented letters in a file that has none yet, of a paper that is in another encoding
@@ -130,18 +180,18 @@ export const isAscii = (text: string): boolean => !/[^\0-\x7f]/.test(text);
  */
 export function assertLettersBelong(
   why: OtherEncoding,
-  relPath: string,
-  after: string,
+  { relPath, after, putsBack = [] }: Omit<TextChange, 'before'>,
   nothing = 'Nothing was changed.',
 ): void {
-  const word = ACCENTED_WORD_RE.exec(after)?.[0];
+  const words: string[] = after.match(ACCENTED_WORD_RE) ?? [];
+  const word = words.find((it) => !putsBack.some((text) => text.includes(it)));
   if (word === undefined) return;
-  // Without an inputenc line it is up to the LaTeX that builds the paper.
   const [reason, come] =
     'line' in why
-      ? [`${why.file} says ${why.line}`, 'would come']
+      ? [`${why.file} says ${why.line}`, why.certain ? 'would come' : 'could come']
       : [
           `${why.notUtf8.join(', ')} of the same paper ${why.notUtf8.length === 1 ? 'is' : 'are'} not saved as UTF-8`,
+          // Without an inputenc line it is up to the LaTeX that builds the paper.
           'could come',
         ];
   throw new ReviewError(
@@ -162,7 +212,8 @@ function assertNewLettersBelong(
   const readText = (absFile: string) => decodePaperText(readFile(absFile).data).text;
   /** By file with no accented letter yet: why none belongs there, if so. */
   const reasons = new Map<string, OtherEncoding | undefined>();
-  for (const { relPath, after } of changes) {
+  for (const change of changes) {
+    const { relPath, after } = change;
     if (isAscii(after) || !isPaperText(relPath)) continue;
     if (!reasons.has(relPath)) {
       const abs = path.resolve(root, relPath);
@@ -170,7 +221,7 @@ function assertNewLettersBelong(
       reasons.set(relPath, hasNone ? whyNotIn(root, relPath, { isUtf8, readText }) : undefined);
     }
     const why = reasons.get(relPath);
-    if (why) assertLettersBelong(why, relPath, after, nothing);
+    if (why) assertLettersBelong(why, change, nothing);
   }
 }
 
@@ -202,12 +253,67 @@ export function assertWordsFit(
   );
 }
 
+/** A file put whole in the place of another, or a new one (no `before`). */
+export interface WholeFile {
+  file: string;
+  before?: Buffer;
+  after: Buffer;
+}
+
 /**
- * Refuse, before anything is recorded or written, a change that would damage letters. A file put
- * whole in the place of another counts too: a text file of the paper is UTF-8 before and after,
- * and no other file that was not becomes UTF-8. A program that read it as UTF-8 and saved it has
- * lost every letter it could not read, and nobody is shown that. `readFile` reads the project's
- * files (default: from disk).
+ * Refuse files that would lose letters by being put whole in the place of others (the one rule for
+ * every file, whichever way it comes: proposed, captured, made by a command, or accepted):
+ *
+ * - whatever it is, a picture too, it does not come with letters nobody could read (`lostLetters`);
+ * - a text file of the paper is UTF-8 before and after;
+ * - any other text that was not UTF-8 does not become UTF-8, which is how a program saves what it
+ *   misread. A picture may be made anew in another form.
+ */
+export function assertWholeFilesKept(
+  files: readonly WholeFile[],
+  isPaperText: (relPath: string) => boolean,
+  words: {
+    nothing?: string;
+    /** Said of the paper's files that are not UTF-8, in place of `NotUtf8Error`'s own words. */
+    notUtf8?: (files: readonly string[]) => string;
+    newNotUtf8?: (files: readonly string[]) => string;
+  } = {},
+): void {
+  const { nothing = 'Nothing was changed.' } = words;
+  const changed = files.filter(({ file, before }) => before && !isPictureFile(file));
+  const isText = ({ file }: WholeFile) => isPaperText(file);
+  const named = (list: readonly WholeFile[]) => list.map(({ file }) => file).sort();
+  const notUtf8 = named(
+    changed.filter(
+      (it) => !isUtf8Text(it.before!) && (isUtf8Text(it.after) || lostSome(it) || isText(it)),
+    ),
+  );
+  if (notUtf8.length > 0) throw new NotUtf8Error(notUtf8, words.notUtf8?.(notUtf8));
+  const newNotUtf8 = named(changed.filter((it) => isText(it) && !isUtf8Text(it.after)));
+  if (newNotUtf8.length > 0) {
+    throw new NotUtf8Error(
+      newNotUtf8,
+      words.newNotUtf8?.(newNotUtf8) ??
+        `The new version of ${newNotUtf8.join(', ')} is not saved as UTF-8, so its accented letters cannot be read. ${nothing} Save it as UTF-8 and suggest it again.`,
+    );
+  }
+  for (const { file, before, after } of files) {
+    const lost = lostLetters(before, after);
+    if (lost === 0) continue;
+    const parts = isPictureFile(file) ? plural(lost, 'part') : plural(lost, 'letter');
+    throw new ReviewError(
+      'LETTER_NOT_READABLE',
+      `The new ${file} has ${parts} replaced by “${UNREAD}”: a program took it for UTF-8 text when it was not, and saved it so. ${nothing} Make it again from the original, with a program that keeps the form it is saved in.`,
+    );
+  }
+}
+
+const lostSome = ({ before, after }: WholeFile) => lostLetters(before, after) > 0;
+
+/**
+ * Refuse, before anything is recorded or written, a change that would damage letters: in the words
+ * it puts in (`assertWordsFit`), in a file it changes that is not UTF-8, or in one it brings whole
+ * (`assertWholeFilesKept`). `readFile` reads the project's files (default: from disk).
  */
 export function assertLettersKept(
   root: string,
@@ -215,41 +321,44 @@ export function assertLettersKept(
   readFile: ReadBytes = fromDisk,
 ): void {
   const texts: TextChange[] = [];
+  const whole: WholeFile[] = [];
   const isPaperText = paperTextTest(root, readFile);
   const notUtf8 = new Set<string>();
-  const newNotUtf8 = new Set<string>();
   const inPaper = (relPath: string) => {
     const abs = path.resolve(root, relPath);
     return isFile(abs) ? readFile(abs).data : undefined;
   };
-  for (const { sourceOps = [], assetOps = [] } of changes) {
+  for (const { sourceOps = [], assetOps = [], restores } of changes) {
+    const putsBack = restores?.kind === 'revert' ? wordsTakenOut(root, restores.revisionId) : [];
     for (const op of sourceOps) {
       const bytes = inPaper(op.relPath);
-      if (bytes && !decodePaperText(bytes).exact) notUtf8.add(toPosix(op.relPath));
-      texts.push(textChange(op));
+      if (bytes && !isUtf8Text(bytes)) notUtf8.add(toPosix(op.relPath));
+      texts.push({ ...textChange(op), putsBack });
     }
     for (const op of assetOps) {
-      if (op.kind === 'reference_existing' || isPictureFile(op.targetRelPath)) continue;
-      const before = inPaper(op.targetRelPath);
+      if (op.kind === 'reference_existing') continue;
       const staged = op.stagedRelPath && stagedAssetPath(root, op.stagedRelPath);
-      const after = staged && isFile(staged) ? fs.readFileSync(staged) : undefined;
-      if (!before || !after) continue; // A new file is taken as it is.
-      const [was, is] = [decodePaperText(before), decodePaperText(after)];
+      if (!staged || !isFile(staged)) continue; // Accepting says that it is gone.
       const file = toPosix(op.targetRelPath);
-      if (!was.exact && (is.exact || isPaperText(file))) notUtf8.add(file);
-      else if (was.exact && !is.exact && isPaperText(file)) newNotUtf8.add(file);
-      else if (was.exact && is.exact) {
-        texts.push({ relPath: file, before: was.text, after: is.text });
-      }
+      const before = inPaper(file);
+      const after = fs.readFileSync(staged);
+      whole.push({ file, after, ...(before ? { before } : {}) });
+      if (isPictureFile(file) || !isUtf8Text(after)) continue;
+      if (before && !isUtf8Text(before)) continue;
+      texts.push({
+        relPath: file,
+        before: before ? decodePaperText(before).text : '',
+        after: decodePaperText(after).text,
+      });
     }
   }
   if (notUtf8.size > 0) throw new NotUtf8Error([...notUtf8].sort());
-  if (newNotUtf8.size > 0) {
-    const files = [...newNotUtf8].sort();
-    throw new NotUtf8Error(
-      files,
-      `The new version of ${files.join(', ')} is not saved as UTF-8, so its accented letters cannot be read. Nothing was changed. Save it as UTF-8 and suggest it again.`,
-    );
-  }
+  assertWholeFilesKept(whole, isPaperText);
   assertWordsFit(root, texts, { readFile, isPaperText });
+}
+
+/** What an accepted change took out: a revert may put it back, a broken word too. */
+function wordsTakenOut(root: string, revisionId: string): string[] {
+  const reverted = readCurrentState(root).revisions.get(revisionId);
+  return reverted?.sourceOps.map((op) => op.expectedOriginal) ?? [];
 }

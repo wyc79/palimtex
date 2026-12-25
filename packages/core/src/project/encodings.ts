@@ -3,18 +3,17 @@ import * as path from 'node:path';
 import { isUtf8Text, readPaperText } from '../util/paper-text.js';
 import { toPosix } from '../util/paths.js';
 import { FileNotReadYet, buildTexGraph } from './index.js';
+import { DOCUMENT_CLASS_RE, PACKAGE_RE, namesIn, preambleLoads } from './preamble.js';
 import { listProjectRoots } from './roots.js';
-import { stripCommentsFromText } from './strip-comments.js';
+import { blankDeadText, stripCommentsFromText } from './strip-comments.js';
 
-export const PACKAGE_RE = /\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\]\s*)?\{([^}]*)\}/g;
-export const DOCUMENT_CLASS_RE = /\\documentclass\s*(?:\[[^\]]*\]\s*)?\{([^}]*)\}/g;
-const LOAD_CLASS_RE = /\\LoadClass(?:WithOptions)?\s*(?:\[[^\]]*\]\s*)?\{([^}]*)\}/g;
-const BIBLIOGRAPHY_STYLE_RE = /\\bibliographystyle\s*\{([^}]*)\}/g;
+const LOAD_CLASS_RE = /\\LoadClass(?:WithOptions)?\s*(?:\[[^\]]*\]\s*)?\{(?<names>[^}]*)\}/g;
+const BIBLIOGRAPHY_STYLE_RE = /\\bibliographystyle\s*\{(?<names>[^}]*)\}/g;
+/** What can change the encoding again, or name it another way: who knows what TeX then does. */
+const ENCODING_CHANGED_RE =
+  /\\inputencoding(?![A-Za-z])|\\PassOptionsToPackage\s*\{[^}]*\}\s*\{\s*inputen[cx]\s*\}|\\UseRawInputEncoding|\{\s*luainputenc\s*\}/;
 
-const INPUTENC_RE =
-  /\\(?:usepackage|RequirePackage)\s*\[([^\]]*)\]\s*\{(?:[^}]*,)?\s*inputen[cx]\s*(?:,[^}]*)?\}/g;
-
-/** The files a TeX text without comments loads by name from its document's folder, if they are there. */
+/** The files a TeX text (comments left out) loads by name from its document's folder. */
 function stylesNamedIn(uncommented: string): string[] {
   return (
     [
@@ -25,13 +24,43 @@ function stylesNamedIn(uncommented: string): string[] {
     ] as const
   ).flatMap(([command, extension]) =>
     [...uncommented.matchAll(command)].flatMap((match) =>
-      match[1]!
-        .split(',')
-        .map((name) => name.trim())
-        .filter(Boolean)
-        .map((name) => `${name}${extension}`),
+      namesIn(match).map((name) => `${name}${extension}`),
     ),
   );
+}
+
+/** The line that names the encoding of a document's files, as TeX takes it. */
+export interface InputEncoding {
+  line: string;
+  /** Where it is, project-relative. */
+  file: string;
+  utf8: boolean;
+  /** Nothing else in the document changes the encoding, or names it another way. */
+  certain: boolean;
+}
+
+/**
+ * TeX's own rules: the first load of `inputenc` in the preamble counts, and of several options the
+ * last. A line it does not run (a comment, verbatim text, `\iffalse`) is none.
+ */
+function inputEncodingOf(
+  folder: string,
+  rootTex: string,
+  read: (absFile: string) => string | undefined,
+  certain: boolean,
+): InputEncoding | undefined {
+  for (const { name, options, command, file } of preambleLoads(
+    folder,
+    rootTex,
+    read,
+    blankDeadText,
+  )) {
+    const encoding = options?.split(',').at(-1)?.trim();
+    if (encoding && /^inputen[cx]$/.test(name)) {
+      return { line: command, file, utf8: /^utf-?8x?$/i.test(encoding), certain };
+    }
+  }
+  return undefined;
 }
 
 /** What one document reads as text, project-relative. */
@@ -41,8 +70,7 @@ export interface DocumentTexts {
   texts: string[];
   /** The project's own class, package and bibliography style files it loads. */
   styles: string[];
-  /** The line that names the encoding of its files, and where it is; one that says UTF-8 wins. */
-  inputenc?: { line: string; file: string; utf8: boolean };
+  inputenc?: InputEncoding;
 }
 
 /** What a document reads, by the reader that served it and the project (see `documentTexts`). */
@@ -73,8 +101,7 @@ function readDocumentTexts(
   rootTex: string,
   readText: (absFile: string) => string,
 ): DocumentTexts {
-  const read = (relPath: string): string | undefined => {
-    const abs = path.join(absRoot, relPath);
+  const read = (abs: string): string | undefined => {
     try {
       return fs.statSync(abs).isFile() ? readText(abs) : undefined;
     } catch (error) {
@@ -86,29 +113,30 @@ function readDocumentTexts(
   const files = graph.files.map((file) => file.relPath);
   const folder = path.posix.dirname(toPosix(rootTex));
   const styles = new Set<string>();
-  const encodings: Array<{ line: string; file: string; utf8: boolean }> = [];
-  const follow = (file: string, text: string | undefined) => {
+  let certain = true;
+  const follow = (text: string | undefined) => {
     if (text === undefined) return;
     const uncommented = stripCommentsFromText(text);
-    for (const [line, options] of uncommented.matchAll(INPUTENC_RE)) {
-      encodings.push({ line, file, utf8: /\butf-?8x?\b/i.test(options!) });
-    }
+    if (ENCODING_CHANGED_RE.test(uncommented)) certain = false;
     for (const name of stylesNamedIn(uncommented)) {
       const style = path.posix.normalize(path.posix.join(folder, name));
       if (style.startsWith('../') || styles.has(style)) continue;
-      const own = read(style);
+      const own = read(path.join(absRoot, style));
       if (own === undefined) continue; // TeX Live's
       styles.add(style);
-      follow(style, own);
+      follow(own);
     }
   };
-  for (const file of files) follow(file, read(file));
-  const inputenc = encodings.find(({ utf8 }) => utf8) ?? encodings[0];
+  for (const file of files) follow(read(path.join(absRoot, file)));
+  const root = path.posix.basename(toPosix(rootTex));
+  const inputenc = inputEncodingOf(path.join(absRoot, folder), root, read, certain);
   return {
     rootTex,
     texts: [...files, ...graph.bibFiles],
     styles: [...styles],
-    ...(inputenc ? { inputenc } : {}),
+    ...(inputenc
+      ? { inputenc: { ...inputenc, file: path.posix.join(folder, inputenc.file) } }
+      : {}),
   };
 }
 
@@ -143,37 +171,4 @@ export function listNotUtf8Files(
       return false;
     }
   });
-}
-
-/** Why accented letters written as UTF-8 would come out wrong in a document's PDF. */
-export type OtherEncoding = { line: string; file: string } | { notUtf8: string[] };
-
-/**
- * Why new accented letters do not belong in `relPath`, a file that has none yet: a document that
- * reads it says its files are in another encoding, or does not say and another file of it is not
- * UTF-8. A file no document reads (a new one) is judged as part of every document. Undefined when
- * they do belong.
- */
-export function otherEncodingOf(
-  projectRoot: string,
-  relPath: string,
-  readers: { isUtf8?: (absFile: string) => boolean; readText?: (absFile: string) => string } = {},
-): OtherEncoding | undefined {
-  const absRoot = path.resolve(projectRoot);
-  const isUtf8 = readers.isUtf8 ?? isUtf8OnDisk;
-  const documents = documentTexts(absRoot, readers.readText);
-  const why = ({ inputenc, texts }: DocumentTexts): OtherEncoding | undefined => {
-    if (inputenc) return inputenc.utf8 ? undefined : inputenc;
-    const notUtf8 = texts.filter((file) => {
-      const abs = path.join(absRoot, file);
-      return file !== relPath && fs.existsSync(abs) && !isUtf8(abs);
-    });
-    return notUtf8.length > 0 ? { notUtf8 } : undefined;
-  };
-  const reading = documents.filter(
-    ({ texts, styles }) => texts.includes(relPath) || styles.includes(relPath),
-  );
-  const reasons = (reading.length > 0 ? reading : documents).map(why);
-  const some = reasons.find((reason) => reason !== undefined);
-  return reading.length > 0 || reasons.every((reason) => reason !== undefined) ? some : undefined;
 }
