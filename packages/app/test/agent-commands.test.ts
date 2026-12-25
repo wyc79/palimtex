@@ -11,6 +11,7 @@ import {
   acceptRevisions,
   buildDiffSourceOps,
   createComment,
+  ensureProjectIdentity,
   proposeRevisions,
   readCurrentState,
   rejectRevision,
@@ -856,6 +857,38 @@ describe('KF-D104: "allow all similar runs … Allow all executions": runs allow
     await settled(service);
     expect(suggestion('REV-001')!.decision!.actor).toEqual({ kind: 'human', name: 'Ana' });
   });
+
+  it.each([
+    ['cannot be opened', (file: string) => fs.chmodSync(file, 0o000)],
+    ['are cut short', (file: string) => fs.truncateSync(file, 30)],
+    [
+      'were lost and made again',
+      (file: string) => {
+        fs.rmSync(file);
+        ensureProjectIdentity(paper);
+      },
+    ],
+  ])(
+    'v5, settings that %s: a script’s change is asked about, and only a yes accepts it',
+    async (_what, damage) => {
+      await runAnswered('true', [true, 'everything']);
+      const [suggests, runs] = changeStyle('REV-001', 'results.png', 'architecture.png');
+      pi.say(suggests, fauxAssistantMessage('Suggested.'));
+      service.send('Larger labels.');
+      await settled(service);
+      damage(inPaper('palimtex/config.json'));
+
+      pi.say(runs, fauxAssistantMessage('Then not.'));
+      service.send('Run it.');
+      const asked = await question('asking');
+      expect(asked.parts).toHaveLength(1);
+      expect(suggestion('REV-001')!.status).toBe('pending');
+      expect(read('analysis/style.txt').toString()).toBe('results.png\n');
+      service.answer(asked.id, true);
+      await settled(service);
+      expect(suggestion('REV-001')!.decision!.actor).toEqual({ kind: 'human', name: 'Ana' });
+    },
+  );
 
   it('v6: kept on this computer over a restart, and never in the paper’s folder', async () => {
     const files = () => fs.readdirSync(paper, { recursive: true }).map(String).sort();

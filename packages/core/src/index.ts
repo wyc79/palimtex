@@ -146,6 +146,7 @@ export {
   initProject,
   readProjectConfig,
   updateLayoutSettings,
+  delegatedDecisionRule,
   reviewSettings,
   stripComments,
   stripCommentsFromText,

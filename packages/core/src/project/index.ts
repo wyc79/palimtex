@@ -167,15 +167,80 @@ export interface ReviewSettings {
 
 const DEFAULT_REVIEW: ReviewSettings = { delegatedDecisions: 'allowed' };
 
-/** A project's review settings, defaults filled in, without writing the config. */
-export function reviewSettings(root: string): ReviewSettings {
-  let config: PalimtexConfig | undefined;
+/**
+ * Why the settings of a paper that has a history do not say whether agents may decide: the file
+ * cannot be opened, is no settings (cut short, say), is gone, has another word there, or says
+ * nothing where it was `off` when last seen here, as a copy from before does.
+ */
+export type DecisionRuleProblem = 'unreadable' | 'damaged' | 'gone' | 'not-understood' | 'older';
+export type DelegatedDecisionRule = ReviewSettings['delegatedDecisions'] | DecisionRuleProblem;
+
+/**
+ * Whether agents may decide when the person asks them to, as the paper's settings state it now,
+ * or why that cannot be told. A paper without a history has nothing to decide: the default. Notes
+ * what they say, to know an older copy of them later.
+ */
+export function delegatedDecisionRule(root: string): DelegatedDecisionRule {
+  const absRoot = path.resolve(root);
+  const inHistory = (problem: DecisionRuleProblem) =>
+    hasHistory(absRoot) ? problem : DEFAULT_REVIEW.delegatedDecisions;
+  let text: string;
   try {
-    config = readProjectConfig(root);
-  } catch {
-    config = undefined; // An unreadable config keeps the defaults; other commands report it.
+    text = fs.readFileSync(path.join(absRoot, 'palimtex', 'config.json'), 'utf8');
+  } catch (error) {
+    return inHistory((error as NodeJS.ErrnoException).code === 'ENOENT' ? 'gone' : 'unreadable');
   }
-  return { ...DEFAULT_REVIEW, ...config?.review };
+  let config: Partial<PalimtexConfig> | null;
+  try {
+    config = JSON.parse(text) as Partial<PalimtexConfig> | null;
+  } catch {
+    return inHistory('damaged');
+  }
+  if (typeof config !== 'object' || config === null || Array.isArray(config)) {
+    return inHistory('damaged');
+  }
+  const rule = config.review === null ? null : config.review?.delegatedDecisions;
+  if (rule === 'allowed' || rule === 'off') {
+    noteDecisionRule(absRoot, rule);
+    return rule;
+  }
+  if (rule !== undefined) return inHistory('not-understood');
+  return fs.existsSync(decisionsOffNote(absRoot)) ? inHistory('older') : 'allowed';
+}
+
+/** A project's review settings; `off` too while the paper's rule cannot be told. */
+export function reviewSettings(root: string): ReviewSettings {
+  return { delegatedDecisions: delegatedDecisionRule(root) === 'allowed' ? 'allowed' : 'off' };
+}
+
+/** Whether anything is in the paper's history; one that cannot be read has something in it. */
+function hasHistory(absRoot: string): boolean {
+  try {
+    return readEvents(absRoot).events.length > 0;
+  } catch {
+    return true;
+  }
+}
+
+/** In `palimtex/state/`, which git leaves out: the settings in this folder have said `off`. */
+const decisionsOffNote = (absRoot: string): string =>
+  path.join(absRoot, 'palimtex', 'state', 'agents-may-not-decide');
+
+/**
+ * Note that the settings say `off`, or that a person has said `allowed` since. Settings that say
+ * nothing leave the note: turning it off is always written down, so they are from before.
+ */
+function noteDecisionRule(absRoot: string, rule?: ReviewSettings['delegatedDecisions']): void {
+  const note = decisionsOffNote(absRoot);
+  try {
+    if (rule === 'allowed') fs.rmSync(note, { force: true });
+    if (rule === 'off' && !fs.existsSync(note)) {
+      fs.mkdirSync(path.dirname(note), { recursive: true });
+      fs.writeFileSync(note, '');
+    }
+  } catch {
+    // A folder that cannot be written to: an older copy of the settings is not noticed there.
+  }
 }
 
 /** Change a project's review settings (people do, on the Settings page or in the config). */
@@ -222,6 +287,7 @@ export function updateReviewSettings(
         ...config,
         review: next,
       });
+      noteDecisionRule(absRoot, next.delegatedDecisions);
       return next;
     },
     { lockName: 'build-publish.lock', timeoutMs: 10_000 },
@@ -783,6 +849,7 @@ export function ensureProjectIdentity(root: string): PalimtexConfig {
   if (JSON.stringify(migrated) !== JSON.stringify(existing)) {
     writeConfigAtomic(configPath, migrated);
   }
+  noteDecisionRule(absRoot, migrated.review?.delegatedDecisions);
   return migrated;
 }
 
@@ -874,6 +941,8 @@ export function initProject(dir: string, opts: InitProjectOptions = {}): InitPro
     schemaVersion: SCHEMA_VERSION,
     rootTex,
     gitPolicy,
+    // The settings of a paper that has a history were lost, and with them whether agents may decide.
+    ...(hasHistory(absDir) ? { review: { delegatedDecisions: 'off' } } : {}),
     compileMode: 'latexmk',
     ...(opts.historyMode ? { historyMode: opts.historyMode } : {}),
     renderDir: DEFAULT_RENDER_DIR,

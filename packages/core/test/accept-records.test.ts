@@ -1,6 +1,7 @@
 /**
- * The record an accept keeps while it works, which `palimtex recover` goes by, when it is older than
- * the paper, damaged or another paper's: no text of the paper may be lost to it.
+ * The two records that decide whether a paper's text may be changed, when they are missing,
+ * damaged, an older copy or another paper's: the record an accept keeps while it works
+ * (`palimtex recover` undoes one that stopped half way), and the paper's rule on agents' decisions.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -11,21 +12,27 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   type EventActor,
   type RecoveryResult,
+  ReviewError,
   SimulatedCrashError,
   TransactionError,
+  acceptAndSettle,
   acceptBatch,
   acceptRevisions,
   checkRevisionsAgainstDisk,
   closeAppliedRevision,
+  ensureProjectIdentity,
   initProject,
   makeOp,
   proposeRevisions,
   readCurrentState,
   recoverIncompleteTransaction,
+  rejectAndInstruct,
   rejectRevision,
+  reviewSettings,
   sha256,
   stageAsset,
   transact,
+  updateReviewSettings,
 } from '@palimtex/core';
 
 const BASIC_PAPER = fileURLToPath(new URL('../../../tests/fixtures/basic-paper', import.meta.url));
@@ -749,5 +756,170 @@ describe('recovery over any run of accepts, edits and records put back', () => {
     // Both ends were reached, by the first two runs at least.
     expect(undone).toBeGreaterThan(0);
     expect(leftAlone).toBeGreaterThan(0);
+  });
+});
+
+describe("the paper's rule on agents' decisions, when its settings cannot be read as they stand", () => {
+  const DELEGATED: EventActor = {
+    ...AGENT,
+    onBehalfOf: 'alice',
+    instruction: 'accept the rest directly',
+  };
+  const settingsFile = (dir: string) => path.join(dir, 'palimtex', 'config.json');
+
+  /** What can have happened to the settings of a paper that turned agents' decisions off. */
+  const DAMAGE: Record<string, (file: string) => void> = {
+    'cannot be opened': (file) => fs.chmodSync(file, 0o000),
+    'cut short': (file) => fs.truncateSync(file, fs.statSync(file).size - 20),
+    emptied: (file) => fs.truncateSync(file, 0),
+    'not settings at all': (file) => fs.writeFileSync(file, 'null'),
+    'in conflict after a merge': (file) =>
+      fs.writeFileSync(file, `<<<<<<< ours\n${fs.readFileSync(file, 'utf8')}=======\n>>>>>>>\n`),
+    gone: (file) => fs.rmSync(file),
+    'a folder in its place': (file) => {
+      fs.rmSync(file);
+      fs.mkdirSync(file);
+    },
+    'a word it does not know': (file) =>
+      fs.writeFileSync(
+        file,
+        fs
+          .readFileSync(file, 'utf8')
+          .replace('"delegatedDecisions": "off"', '"delegatedDecisions": "no"'),
+      ),
+    'gone, and made again by the next command': (file) => {
+      fs.rmSync(file);
+      ensureProjectIdentity(path.dirname(path.dirname(file)));
+      expect(fs.existsSync(file)).toBe(true);
+    },
+  };
+
+  const refusal = (run: () => unknown) => {
+    try {
+      run();
+    } catch (error) {
+      expect(error).toBeInstanceOf(ReviewError);
+      const { code, message, exitCode } = error as ReviewError;
+      expect(exitCode).toBe(2);
+      expect(message).toContain('alice decides in the review sidebar, or with --human-confirm.');
+      return code;
+    }
+    return 'done';
+  };
+
+  for (const [what, damage] of Object.entries(DAMAGE)) {
+    it(`${what}: agents accept, reject and close nothing; the person does`, () => {
+      const { dir, batchId, ids } = newPaper();
+      const older = fs.readFileSync(settingsFile(dir), 'utf8');
+      expect(older).not.toContain('delegatedDecisions');
+      // One of them is in the file already, so it could be closed.
+      fs.writeFileSync(
+        path.join(dir, INTRO),
+        read(dir, INTRO).replace('explicit human approval', 'direct human approval'),
+      );
+      checkRevisionsAgainstDisk(dir);
+      updateReviewSettings(dir, { delegatedDecisions: 'off' });
+      const now = paperFiles(dir);
+      damage(settingsFile(dir));
+
+      const code = what.includes('made again')
+        ? 'DELEGATED_DECISIONS_OFF'
+        : 'DELEGATED_DECISIONS_UNKNOWN';
+      const [applied, second, third] = ids as [string, string, string];
+      const tries = {
+        accept: () => acceptRevisions(dir, DELEGATED, [second]),
+        'accept and settle': () => acceptAndSettle(dir, DELEGATED, [second]),
+        'batch accept': () => acceptBatch(dir, DELEGATED, batchId),
+        reject: () => rejectRevision(dir, DELEGATED, second),
+        'reject and instruct': () =>
+          rejectAndInstruct(dir, DELEGATED, [second], { instruct: 'Another picture' }),
+        close: () => closeAppliedRevision(dir, DELEGATED, applied),
+      };
+      for (const [name, run] of Object.entries(tries))
+        expect([name, refusal(run)]).toEqual([name, code]);
+      expect(reviewSettings(dir)).toEqual({ delegatedDecisions: 'off' });
+      expect(paperFiles(dir)).toEqual(now);
+      expect(ids.map((id) => statusOf(dir, id))).toEqual(['already_applied', 'pending', 'pending']);
+
+      expect(acceptRevisions(dir, PERSON, [second]).acceptedRevisionIds).toEqual([second]);
+      expect(rejectRevision(dir, PERSON, third).status).toBe('rejected');
+      expect(closeAppliedRevision(dir, PERSON, applied).status).toBe('closed_as_applied');
+      if (fs.existsSync(settingsFile(dir))) fs.chmodSync(settingsFile(dir), 0o644);
+    });
+  }
+
+  it('an older copy from before they were turned off, once this computer has seen it off', () => {
+    for (const seenOff of [
+      (dir: string) => updateReviewSettings(dir, { delegatedDecisions: 'off' }),
+      // Written into the file by hand, or by a co-author, and seen by any command.
+      (dir: string) => {
+        const settings = JSON.parse(fs.readFileSync(settingsFile(dir), 'utf8')) as object;
+        fs.writeFileSync(
+          settingsFile(dir),
+          JSON.stringify({ ...settings, review: { delegatedDecisions: 'off' } }),
+        );
+        ensureProjectIdentity(dir);
+      },
+    ]) {
+      const { dir, ids } = newPaper();
+      ensureProjectIdentity(dir);
+      const older = fs.readFileSync(settingsFile(dir));
+      seenOff(dir);
+      fs.writeFileSync(settingsFile(dir), older);
+      const now = paperFiles(dir);
+      const accept = () => acceptRevisions(dir, DELEGATED, [ids[0]!]);
+      expect(refusal(accept)).toBe('DELEGATED_DECISIONS_UNKNOWN');
+      // Whatever other commands do with the settings meanwhile.
+      ensureProjectIdentity(dir);
+      expect(refusal(accept)).toBe('DELEGATED_DECISIONS_UNKNOWN');
+      expect(paperFiles(dir)).toEqual(now);
+      // A person says so: agents decide again.
+      updateReviewSettings(dir, { delegatedDecisions: 'allowed' });
+      expect(accept().acceptedRevisionIds).toEqual([ids[0]!]);
+    }
+  });
+
+  it('says what is wrong and what to do, for each', () => {
+    const said = (damage: (file: string) => void) => {
+      const { dir, ids } = newPaper();
+      updateReviewSettings(dir, { delegatedDecisions: 'off' });
+      damage(settingsFile(dir));
+      try {
+        acceptRevisions(dir, DELEGATED, [ids[0]!]);
+      } catch (error) {
+        return (error as Error).message;
+      } finally {
+        if (fs.existsSync(settingsFile(dir))) fs.chmodSync(settingsFile(dir), 0o644);
+      }
+      return 'accepted';
+    };
+    expect(said(DAMAGE['cannot be opened']!)).toMatch(/its settings cannot be read/);
+    expect(said(DAMAGE['cut short']!)).toMatch(/its settings are damaged or cut short/);
+    expect(said(DAMAGE.gone!)).toMatch(/its settings are gone/);
+    expect(said(DAMAGE['a word it does not know']!)).toMatch(/neither "allowed" nor "off"/);
+    expect(said(DAMAGE['gone, and made again by the next command']!)).toMatch(
+      /made lost settings again/,
+    );
+    for (const damage of Object.values(DAMAGE)) expect(said(damage)).not.toMatch(/REV-|BATCH-/);
+  });
+
+  it('a paper whose settings are whole, or that has no settings and no history yet, is as before', () => {
+    const { dir, ids } = newPaper();
+    ensureProjectIdentity(dir);
+    const settings = fs.readFileSync(settingsFile(dir), 'utf8');
+    expect(settings).not.toContain('"review"');
+    expect(reviewSettings(dir)).toEqual({ delegatedDecisions: 'allowed' });
+    const state = fs.readdirSync(stateDir(dir));
+    expect(acceptRevisions(dir, DELEGATED, [ids[0]!]).acceptedRevisionIds).toEqual([ids[0]!]);
+    expect(fs.readFileSync(settingsFile(dir), 'utf8')).toBe(settings);
+    expect(fs.readdirSync(stateDir(dir)).filter((name) => !state.includes(name))).toEqual([
+      'tx-backups',
+    ]);
+
+    const fresh = tempDir('palimtex-accept-record-');
+    fs.cpSync(BASIC_PAPER, fresh, { recursive: true });
+    expect(reviewSettings(fresh)).toEqual({ delegatedDecisions: 'allowed' });
+    expect(initProject(fresh).config).not.toHaveProperty('review');
+    expect(reviewSettings(fresh)).toEqual({ delegatedDecisions: 'allowed' });
   });
 });

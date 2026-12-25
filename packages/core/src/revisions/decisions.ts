@@ -1,9 +1,10 @@
 /**
  * Who may settle a suggestion (accept, reject, or close one already applied) and how a decision
  * reads (KF D24). Browser-safe (re-exported by `@palimtex/core/browser`): no `node:` imports. The
- * project's own setting (`review.delegatedDecisions`) is checked by `assertMayDecide`.
+ * project's own setting (`review.delegatedDecisions`) is read by `assertMayDecide`.
  */
 import type { EventActor } from '../events/index.js';
+import type { DelegatedDecisionRule } from '../project/index.js';
 import type { RevisionDecision } from './types.js';
 
 export type DecisionAction = 'accept' | 'reject' | 'close';
@@ -58,6 +59,50 @@ export function decisionActorProblem(
     };
   }
   return undefined;
+}
+
+/** What is wrong with the settings, and what makes agents decide again. */
+const RULE_PROBLEMS = {
+  unreadable: [
+    'its settings cannot be read (palimtex/config.json)',
+    'Agents may again once the file can be read.',
+  ],
+  damaged: [
+    'its settings are damaged or cut short (palimtex/config.json)',
+    'Agents may again once a whole copy of the file is back.',
+  ],
+  gone: ['its settings are gone (palimtex/config.json)', 'Agents may again once the file is back.'],
+  'not-understood': [
+    'review.delegatedDecisions in palimtex/config.json is neither "allowed" nor "off"',
+    'Agents may again once a person sets it to "allowed".',
+  ],
+  older: [
+    'its settings said "off" before and now say nothing, as an older copy does (palimtex/config.json)',
+    'Agents may again once a person sets review.delegatedDecisions there to "allowed".',
+  ],
+} as const;
+
+/**
+ * Why an agent may not decide for `person` under the paper's rule (code and message), or undefined
+ * when it may.
+ */
+export function decisionRuleProblem(
+  rule: DelegatedDecisionRule,
+  person: string,
+): { code: string; message: string } | undefined {
+  if (rule === 'allowed') return undefined;
+  const decides = `${person} decides in the review sidebar, or with --human-confirm.`;
+  if (rule === 'off') {
+    return {
+      code: 'DELEGATED_DECISIONS_OFF',
+      message: `This project has turned off decisions agents make on a person's behalf (review.delegatedDecisions is "off" in palimtex/config.json): ${decides} If nobody turned them off, PalimTeX did when it made lost settings again: a person can set it to "allowed".`,
+    };
+  }
+  const [wrong, next] = RULE_PROBLEMS[rule];
+  return {
+    code: 'DELEGATED_DECISIONS_UNKNOWN',
+    message: `It cannot be told whether agents may decide in this paper: ${wrong}. Nothing was changed: ${decides} ${next}`,
+  };
 }
 
 /** `alice`, `claude (agent)`, or `claude on behalf of alice: "accept the rest directly"`. */

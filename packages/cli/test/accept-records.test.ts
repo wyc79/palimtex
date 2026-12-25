@@ -1,7 +1,8 @@
 /**
  * The records that decide whether a paper's text may be changed, through the real command line:
  * `palimtex recover` with the record of an accept that stopped half way, one put back by a sync or
- * a backup, and one cut short.
+ * a backup, and one cut short; and an agent's accept or reject when the paper's settings, which say
+ * whether agents may, cannot be read as they stand.
  */
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -273,6 +274,69 @@ describe('palimtex recover', () => {
     }
     const now = paperFiles(dir);
     expect(data(cli(dir, 'recover'))).toMatchObject({ reason: 'not-of-this-paper' });
+    expect(paperFiles(dir)).toEqual(now);
+  });
+});
+
+describe("an agent's decision when the paper's settings cannot be read as they stand", () => {
+  const AS_AGENT = [
+    ...['--actor-kind', 'agent', '--author', 'review-agent', '--on-behalf-of', 'sam'],
+    ...['--instruction', 'accept the rest directly'],
+  ];
+  const settingsFile = (dir: string) => path.join(dir, 'palimtex', 'config.json');
+
+  /** A paper that has turned agents' decisions off, and its settings from before. */
+  function agentsOff() {
+    const made = paper();
+    data(cli(made.dir, 'status'));
+    const older = fs.readFileSync(settingsFile(made.dir), 'utf8');
+    fs.writeFileSync(
+      settingsFile(made.dir),
+      JSON.stringify({ ...(JSON.parse(older) as object), review: { delegatedDecisions: 'off' } }),
+    );
+    const refused = cli(made.dir, 'batch', 'accept', made.batchId, ...AS_AGENT);
+    expect(refused.json.error?.code).toBe('DELEGATED_DECISIONS_OFF');
+    return { ...made, older };
+  }
+
+  it('is refused, for accept, reject and a batch; the person still decides', () => {
+    const states: Record<string, (file: string, older: string) => void> = {
+      'cannot be read': (file) => fs.chmodSync(file, 0o000),
+      'are damaged or cut short': (file) => fs.truncateSync(file, 60),
+      'are gone': (file) => fs.rmSync(file),
+      'now say nothing': (file, older) => fs.writeFileSync(file, older),
+    };
+    for (const [why, damage] of Object.entries(states)) {
+      const { dir, batchId, ids, older } = agentsOff();
+      const now = paperFiles(dir);
+      damage(settingsFile(dir), older);
+      for (const command of [
+        ['batch', 'accept', batchId],
+        ['revisions', 'accept', ids[0]!],
+        ['revisions', 'reject', ids[1]!],
+      ]) {
+        const refused = cli(dir, ...command, ...AS_AGENT);
+        expect(refused.status).toBe(2);
+        expect(refused.json.error?.code).toBe('DELEGATED_DECISIONS_UNKNOWN');
+        expect(refused.json.error?.message).toContain(why);
+        expect(refused.json.error?.message).toContain('sam decides in the review sidebar');
+      }
+      expect(paperFiles(dir)).toEqual(now);
+      data(cli(dir, 'batch', 'accept', batchId, '--human-confirm', '--author', 'sam'));
+      expect(read(dir, INTRO)).toContain('direct human approval');
+      if (fs.existsSync(settingsFile(dir))) fs.chmodSync(settingsFile(dir), 0o644);
+    }
+  });
+
+  it('is refused after another command has made the lost settings again', () => {
+    const { dir, batchId } = agentsOff();
+    const now = paperFiles(dir);
+    fs.rmSync(settingsFile(dir));
+    data(cli(dir, 'status'));
+    expect(fs.existsSync(settingsFile(dir))).toBe(true);
+    const refused = cli(dir, 'batch', 'accept', batchId, ...AS_AGENT);
+    expect(refused.json.error?.code).toBe('DELEGATED_DECISIONS_OFF');
+    expect(refused.json.error?.message).toContain('made lost settings again');
     expect(paperFiles(dir)).toEqual(now);
   });
 });
