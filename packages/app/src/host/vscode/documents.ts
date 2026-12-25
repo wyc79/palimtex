@@ -29,11 +29,14 @@ import {
   isExact,
   isMissing,
   isStill,
+  isWrittenLate,
   onceAnswered,
+  onceWrittenLate,
   quietFor,
   readTextFile,
   writeTextFile,
   type FileText,
+  type Landed,
   type Written,
 } from './text-file.js';
 import { hostLog } from './runtime.js';
@@ -751,6 +754,9 @@ export class DocumentRegistry {
   private async write(doc: TextDocumentImpl, nth: number, unasked: boolean): Promise<boolean> {
     let until = Date.now() + CHANGING_MS;
     let mayKeep = true;
+    // Of a save the drive takes late, the file can have anything until that is over.
+    const late = isWrittenLate(doc.fileName);
+    if (late) await onceWrittenLate(doc.fileName, late);
     while (!doc.isClosed) {
       // The text as it is now: what is typed from here on is for the next save.
       const text = doc.getText();
@@ -791,6 +797,7 @@ export class DocumentRegistry {
           doc.isLossy ? last.bytes : bytesOf(text, hasMark(last)),
           isThere ? last : undefined,
           this.pause,
+          (landed) => this.wasWrittenLate(doc, landed),
         );
         if (lost) await this.tellLost(doc, lost);
         if (!file && Date.now() > until) throw new StillChangingError();
@@ -805,6 +812,19 @@ export class DocumentRegistry {
       return true;
     }
     return false;
+  }
+
+  /** A write that was said to have failed is over. */
+  private wasWrittenLate(doc: TextDocumentImpl, landed: Landed): void {
+    const name = path.basename(doc.fileName);
+    if (landed)
+      this.clients?.tell?.(
+        doc.uri,
+        landed === 'whole'
+          ? `${name} was saved after all: the drive took it late, and the file now has the text you tried to save. If another program changed the file in between, that change may be gone.`
+          : `The drive took what you tried to save in ${name} late, after another program had changed the file. It may now have parts of both texts, or end too early. Look at it before you go on.`,
+      );
+    void this.reloadIfChanged(doc);
   }
 
   /** Before a save: what the file has now, taken where nothing is unsaved. False: it is gone. */
@@ -956,7 +976,8 @@ export class DocumentRegistry {
   }
 
   private async reload(doc: TextDocumentImpl): Promise<void> {
-    if (doc.isClosed) return;
+    // While a late write goes on, the file can have anything of it; it is looked at after that.
+    if (doc.isClosed || isWrittenLate(doc.fileName)) return;
     // A save that waits asks a silent drive itself, and once is enough.
     if (doc.unanswered && doc.saving > 0) return;
     try {

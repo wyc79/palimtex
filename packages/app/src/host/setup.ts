@@ -10,7 +10,6 @@ import * as path from 'node:path';
 import {
   PROJECT_SKIP_DIRS,
   isBackupLikeDir,
-  scanRootCandidates,
   toPosix,
   type AsyncProjectFileReader,
 } from '@palimtex/core';
@@ -36,7 +35,7 @@ import {
 } from '../shared/protocol.js';
 import type { RpcEndpoint } from '../shared/rpc.js';
 import { movePlace } from '../shared/text-edits.js';
-import { PaperReader, folderReader } from './paper.js';
+import { PaperReader, folderReader, listedDocuments } from './paper.js';
 import { HIDDEN, findFiles } from './files.js';
 import { isOtherTextKept, keepOtherText } from './other-text.js';
 import { addNotes, createFile, createNote, notesFolder } from './notes.js';
@@ -95,10 +94,10 @@ export function setUpHost(
       workbench.notify(WorkbenchMethods.docDirty, { uri: uriToDto(uri), dirty }),
     saving: (uri, saving) =>
       workbench.notify(WorkbenchMethods.docSaving, { uri: uriToDto(uri), saving }),
-    keepsText: (uri) => isOtherTextKept(uri.fsPath),
+    keepsText: (uri) => isOtherTextKept(uri.fsPath, folder),
     whoseText: (uri, kept) =>
       workbench.request<WhoseText>(WorkbenchMethods.docWhoseText, { uri: uriToDto(uri), kept }),
-    keepText: (uri, bytes, whose) => keepOtherText(uri.fsPath, bytes, whose),
+    keepText: (uri, bytes, whose) => keepOtherText(uri.fsPath, folder, bytes, whose),
     readOnly: (uri, why) =>
       workbench.notify(WorkbenchMethods.docReadOnly, { uri: uriToDto(uri), why }),
     tell: (_uri, words) => tellOnce('warning', words),
@@ -324,10 +323,7 @@ export async function projectDocuments(
   const rank = { main: 0, supplement: 1, other: 2 } as const;
   const { files: all } = await findFiles(root);
   const tex = all.filter((file) => file.endsWith('.tex'));
-  await files.prefetch(tex.map((file) => path.join(root, file)));
-  const candidates = await files.runText((readText) => scanRootCandidates(root, readText));
-  const documents = candidates
-    .filter((c) => c.suggestedRole !== 'ignore' || c.reason === 'other document')
+  const documents = (await listedDocuments(root, tex, files))
     .map((c) => ({
       path: c.path,
       role: c.suggestedRole === 'ignore' ? ('other' as const) : c.suggestedRole,

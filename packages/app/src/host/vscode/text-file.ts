@@ -166,18 +166,25 @@ export interface Written {
 }
 
 /**
+ * What a write is in the file after all that was said to have failed: all of the text, or a part of
+ * it, over what another program wrote meanwhile. Undefined: nothing of it.
+ */
+export type Landed = 'whole' | 'mixed' | undefined;
+
+/**
  * Write a file whole, if it is still as it was `seen` (undefined: not there). A symbolic link stays
- * one.
+ * one. `onLate`: the drive took longer than the save could wait, and this is what came of it.
  */
 export async function writeTextFile(
   file: string,
   bytes: Buffer,
   seen: FileText | undefined,
   pause: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  onLate: (landed: Landed) => void = () => {},
 ): Promise<Written> {
   if (seen && !isExact(seen)) throw new NotUtf8Error(file);
   try {
-    return await write(file, bytes, seen, pause);
+    return await write(file, bytes, seen, pause, onLate);
   } catch (error) {
     // Deleted since it was seen: that is a change too.
     if (seen && isMissing(error)) return {};
@@ -190,6 +197,7 @@ async function write(
   bytes: Buffer,
   seen: FileText | undefined,
   pause: (ms: number) => Promise<void>,
+  onLate: (landed: Landed) => void,
 ): Promise<Written> {
   const target = await inTime('look', file, () =>
     seen ? fs.promises.realpath(file) : placeOfMissing(file),
@@ -222,13 +230,7 @@ async function write(
     }
   }
   hostLog(`${path.basename(file)} is written in place, not replaced as a whole (${why})`);
-  const put = await inTime(
-    'write',
-    file,
-    (isLate) => writeInPlace(target, bytes, seen!, isLate),
-    WRITE_MS,
-  );
-  return { file: put };
+  return { file: await putInPlace(file, target, bytes, seen!, onLate) };
 }
 
 /** Where a file that is not there is made: what a symbolic link leads to, not the link itself. */
@@ -427,41 +429,112 @@ async function settledBytes(
   }
 }
 
+/** Files being written in place that were said not to be saved, until that is over. */
+const writtenLate = new Map<string, Promise<void>>();
+
+/** Once a write said to have failed is over: until then the file can have anything of it. */
+export const isWrittenLate = (file: string): Promise<void> | undefined => writtenLate.get(file);
+/** The same for a save that waits for it, as long as a write may take. */
+export const onceWrittenLate = (file: string, late: Promise<void>): Promise<void> =>
+  watched(late, WRITE_MS, () => new DriveSilentError(file));
+
+/** {@link writeInPlace} for a limited time; `onLate` hears how it went on when it took longer. */
+async function putInPlace(
+  file: string,
+  target: string,
+  bytes: Buffer,
+  seen: FileText,
+  onLate: (landed: Landed) => void,
+): Promise<FileText | undefined> {
+  let writing: ReturnType<typeof writeInPlace> | undefined;
+  try {
+    const { written } = await inTime(
+      'write',
+      file,
+      (isLate) => (writing = writeInPlace(target, bytes, seen, isLate)),
+      WRITE_MS,
+    );
+    return written;
+  } catch (error) {
+    if (error instanceof DriveSilentError && writing) {
+      const over = writing
+        .catch((): { landed?: Landed } => ({}))
+        .then(({ landed }) => {
+          writtenLate.delete(file);
+          onLate(landed);
+        });
+      writtenLate.set(file, over);
+    }
+    throw error;
+  }
+}
+
 /**
  * Where the file cannot be replaced: never emptied first, and put back when the write fails. Once
- * it is said that the file was not saved (`isLate`) nothing more of it is written, and what is
- * there is put back only if nobody else has written since.
+ * it is said that the file was not saved (`isLate`), a text that is all in the file is finished,
+ * as it may be taken for the saved one by then; a half is taken back. What others have written
+ * since is left as it is, but a write on its way lands where it was sent.
  */
 async function writeInPlace(
   target: string,
   bytes: Buffer,
   seen: FileText,
   isLate: () => boolean,
-): Promise<FileText | undefined> {
+): Promise<{ written?: FileText; landed?: Landed }> {
   const file = await fs.promises.open(target, 'r+');
-  /** How much of `all` is in the file. */
-  let at = 0;
-  const put = async (all: Buffer, isOver = () => false) => {
-    const step = () => {
-      if (isOver()) throw new DriveSilentError(target);
-    };
-    for (at = 0; at < all.length;) {
-      step();
+  const put = async (all: Buffer, onPart: (at: number) => void = () => {}) => {
+    for (let at = 0; at < all.length; onPart(at))
       at += (await file.write(all, at, all.length - at, at)).bytesWritten;
-    }
-    step();
-    await file.truncate(all.length);
+  };
+  /** What the drive has done: how much it says it wrote, cut to its length, and flushed. */
+  let [at, isCut, isFlushed] = [0, false, false];
+  const goOn = () => {
+    if (isLate()) throw new DriveSilentError(target);
+  };
+  const putBack = async () => {
+    await put(seen.bytes);
+    await file.truncate(seen.bytes.length);
     await file.sync();
   };
   try {
-    if (isLate() || !isSame(markOf(fs.statSync(target)), seen.mark)) return undefined;
-    await put(bytes, isLate).catch(async (error: unknown) => {
-      const half = Buffer.concat([bytes.subarray(0, at), seen.bytes.subarray(at)]);
-      const now = await file.readFile().catch(() => undefined);
-      if (now?.equals(half) || now?.equals(bytes)) await put(seen.bytes);
-      throw error;
-    });
-    return fileText(bytes, markOf(await file.stat()), true);
+    if (isLate() || !isSame(markOf(fs.statSync(target)), seen.mark)) return {};
+    try {
+      await put(bytes, (part) => {
+        at = part;
+        goOn();
+      });
+      // Not cut where it need not be: late, it would cut what somebody else has written since.
+      if (seen.bytes.length > bytes.length) {
+        await file.truncate(bytes.length);
+        isCut = true;
+      }
+      await file.sync();
+      isFlushed = true;
+      goOn();
+      return { written: fileText(bytes, markOf(await file.stat()), true) };
+    } catch (error) {
+      if (!isLate()) {
+        await putBack();
+        throw error;
+      }
+    }
+    const now = await file.readFile();
+    if (now.equals(seen.bytes)) return {};
+    // Found by what is there: a write that failed does not say how much of it landed.
+    let ours = 0;
+    while (ours < bytes.length && now[ours] === bytes[ours]) ours++;
+    const isOnlyOurs = now.subarray(ours).equals(seen.bytes.subarray(ours));
+    if (now.equals(bytes) || (isOnlyOurs && ours === bytes.length)) {
+      const isLonger = now.length > bytes.length;
+      if (isLonger) await file.truncate(bytes.length);
+      if (isLonger || !isFlushed) await file.sync();
+      return { landed: 'whole' };
+    }
+    if (isOnlyOurs) {
+      await putBack();
+      return {};
+    }
+    return isCut || (at > 0 && ours >= at) ? { landed: 'mixed' } : {};
   } finally {
     await file.close();
   }

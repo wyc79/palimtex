@@ -173,6 +173,8 @@ export class HeldWindow {
     const saves = keys.map((key) => this.files.current(key)!);
     const anyway = await this.ask(keys.map(baseName));
     this.asked = 'kept';
+    // The window stays, so nothing is given up any more, a file given up before this one either.
+    if (!anyway) this.givenUp.clear();
     if (!anyway || !this.waits) return;
     for (const save of saves) this.givenUp.add(save);
     this.end();

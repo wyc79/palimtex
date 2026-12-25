@@ -9,7 +9,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { SAVE_DRAFT_PREFIX } from '@palimtex/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearOldDrafts, readTextFile, writeTextFile } from '../src/host/vscode/text-file.js';
+import {
+  clearOldDrafts,
+  isWrittenLate,
+  readTextFile,
+  writeTextFile,
+} from '../src/host/vscode/text-file.js';
 
 const TEXT = 'Invented words of a paper.\n'.repeat(8000);
 const NEXT = `More of them. ${TEXT}`;
@@ -282,57 +287,93 @@ describe('a file being saved', () => {
     }
   });
 
-  it('in place, on a drive that answers too late: nothing more is written, and nobody’s newer text is touched', async () => {
+  it('in place, when a part is in the file and the drive then fails, has the old text again', async () => {
+    fs.chmodSync(dir, 0o555);
+    const { open } = fs.promises;
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      vi.spyOn(handle, 'write').mockImplementationOnce(async () => {
+        // Nobody says how much of it has landed.
+        fs.writeSync(handle.fd, NEXT, 0);
+        fs.ftruncateSync(handle.fd, 30);
+        throw Object.assign(new Error('EIO: i/o error, write'), { code: 'EIO' });
+      });
+      return handle;
+    });
+    await expect(save()).rejects.toThrow('EIO');
+    expect(onDisk()).toBe(TEXT);
+  });
+
+  it('in place, on a drive that answers too late: what is in the file whole stays, a half goes, and nobody’s newer text is touched', async () => {
     const realTimeout = setTimeout;
     const { open } = fs.promises;
     const LATER = 'Theirs, written later.\n';
+    const SHORT = 'Short.\n';
+    const LONG = `${TEXT}And more.\n`;
     fs.chmodSync(dir, 0o555);
-    for (const [place, theirs, has] of [
-      ['opened', undefined, TEXT],
-      ['opened', LATER, LATER],
+    for (const { late, ours = SHORT, theirs, has, told, cuts = 0 } of [
+      { late: 'opening', has: TEXT },
+      { late: 'opening', theirs: LATER, has: LATER },
       // A half that has landed is taken back, but not from under somebody else’s text.
-      ['half written', undefined, TEXT],
-      ['half written', LATER, LATER],
-      ['whole, not cut yet', undefined, TEXT],
-      ['whole, not cut yet', LATER, LATER],
-    ] as const) {
+      { late: 'after half of it', has: TEXT, cuts: 1 },
+      { late: 'after half of it', theirs: LATER, has: LATER },
+      // All of it in the file, it is finished: taken back, it could be lost.
+      { late: 'after all of it', has: SHORT, told: 'whole', cuts: 1 },
+      { late: 'after all of it', ours: LONG, has: LONG, told: 'whole' },
+      { late: 'after all of it', theirs: LATER, has: LATER },
+      { late: 'after all of it', ours: LONG, theirs: LATER, has: LATER },
+      // Already on its way as they write, it lands over theirs.
+      { late: 'landing', theirs: LATER, has: `${SHORT}${LATER.slice(7)}`, told: 'mixed' },
+      { late: 'landing', ours: LONG, theirs: LATER, has: LONG, told: 'whole' },
+      { late: 'the cut', theirs: LATER, has: LATER.slice(0, 7), told: 'mixed', cuts: 1 },
+    ]) {
       fs.writeFileSync(file, TEXT);
       const seen = await readTextFile(file);
       let answer = () => {};
-      const late = new Promise<void>((resolve) => (answer = resolve));
+      const answered = new Promise<void>((resolve) => (answer = resolve));
       let isHeld = false;
-      const held = () => ((isHeld = true), late);
-      let closed: () => void;
-      const over = new Promise<void>((resolve) => (closed = resolve));
+      const held = () => ((isHeld = true), answered);
+      let cut = 0;
       vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
         const handle = await open(...args);
-        if (place === 'opened') await held();
-        const { close } = handle;
+        if (late === 'opening') await held();
         vi.spyOn(handle, 'write').mockImplementationOnce((async (all: Buffer) => {
-          const part = place === 'half written' ? all.length >> 1 : all.length;
+          if (late === 'landing') await held();
+          const part = late === 'after half of it' ? all.length >> 1 : all.length;
           fs.writeSync(handle.fd, all, 0, part, 0);
-          await held();
+          if (late.startsWith('after')) await held();
           return { bytesWritten: part, buffer: all };
         }) as never);
-        vi.spyOn(handle, 'close').mockImplementation(async () => {
-          await close.call(handle);
-          closed();
+        vi.spyOn(handle, 'truncate').mockImplementation(async (length) => {
+          cut++;
+          if (late === 'the cut') await held();
+          fs.ftruncateSync(handle.fd, length);
         });
         return handle;
       });
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      // Shorter than what was there, so that a half shows.
-      const saving = writeTextFile(file, Buffer.from('Short.\n'), seen);
+      const over = vi.fn();
+      const saving = writeTextFile(file, Buffer.from(ours), seen, undefined, over);
       const refused = expect(saving).rejects.toThrow('does not answer');
       while (!isHeld) await new Promise((next) => realTimeout(next, 1));
+      expect(isWrittenLate(file)).toBeUndefined();
       vi.advanceTimersByTime(31_000);
       await refused;
       vi.useRealTimers();
+      expect(over).not.toHaveBeenCalled();
       if (theirs) fs.writeFileSync(file, theirs);
+      const isOver = isWrittenLate(file);
       answer();
-      await over;
-      expect([place, onDisk()]).toEqual([place, has]);
-      if (place === 'opened' && !theirs) expect(fs.statSync(file).mtimeMs).toBe(seen.mark.mtimeMs);
+      await isOver;
+      expect([late, theirs, onDisk(), over.mock.calls, cut]).toEqual([
+        late,
+        theirs,
+        has,
+        [[told]],
+        cuts,
+      ]);
+      expect(isWrittenLate(file)).toBeUndefined();
+      if (late === 'opening' && !theirs) expect(fs.statSync(file).mtimeMs).toBe(seen.mark.mtimeMs);
       vi.restoreAllMocks();
       vi.spyOn(console, 'log').mockReturnValue();
     }

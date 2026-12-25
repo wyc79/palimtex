@@ -885,6 +885,69 @@ describe('a file closed, or a drive that does not answer, while it is saved: the
     }
   });
 
+  for (const [what, isLonger] of [
+    ['longer', true],
+    ['shorter', false],
+  ] as const)
+    it(`said not to be saved, and saved again just as it reaches the file after all: the words stay, there and here, a ${what} text`, async () => {
+      const messages: string[] = [];
+      rpc.handle(WorkbenchMethods.showMessage, (p: MessageParams) => void messages.push(p.message));
+      const { open } = fs.promises;
+      for (const step of [50, 300]) {
+        fs.writeFileSync(file, SAVED);
+        fs.chmodSync(folder, 0o555);
+        const { doc, insert, remove } = await opened();
+        /** The drive is silent in the middle of a write, and slow from then on. */
+        let answer = () => {};
+        let isHeld = false;
+        const slowly = async <T>(act: () => Promise<T>) => {
+          await new Promise((resolve) => setTimeout(resolve, step));
+          return act();
+        };
+        vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+          const handle = await open(...args);
+          if (args[1] !== 'r+' || isHeld) return handle;
+          for (const name of ['write', 'truncate', 'sync', 'stat', 'readFile'] as const) {
+            const act = handle[name].bind(handle) as (...args: unknown[]) => Promise<unknown>;
+            vi.spyOn(handle, name).mockImplementation((async (...args: unknown[]) => {
+              if (isHeld) return slowly(() => act(...args));
+              isHeld = true;
+              await new Promise<void>((resolve) => (answer = resolve));
+              return act(...args);
+            }) as never);
+          }
+          return handle;
+        });
+        if (isLonger) await insert('Mine. ');
+        else await remove('Invented '.length);
+        const typed = doc.getText();
+        const realTimeout = setTimeout;
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const uri = uriToDto(doc.uri);
+        const refused = rpc.request(HostMethods.docSave, { uri });
+        while (!isHeld) await new Promise((next) => realTimeout(next, 1));
+        vi.advanceTimersByTime(31_000);
+        expect(await refused).toBeUndefined();
+        vi.useRealTimers();
+        expect([onDisk(), doc.isDirty]).toEqual([SAVED, true]);
+        answer();
+        await vi.waitFor(() => expect(onDisk()).not.toBe(SAVED), { interval: 1 });
+        expect(await rpc.request(HostMethods.docSave, { uri })).toBe(true);
+        // All that is still to come of it has come, and is noticed.
+        await new Promise((resolve) => setTimeout(resolve, 6 * step));
+        await host.documents.reloadIfChanged(doc);
+        expect([onDisk(), doc.getText(), doc.isDirty]).toEqual([typed, typed, false]);
+        expect(messages.splice(0)).toEqual([
+          'main.tex was not saved: the drive it is on does not answer. Your text is still here. Save again once the drive is back.',
+          'main.tex was saved after all: the drive took it late, and the file now has the text you tried to save. If another program changed the file in between, that change may be gone.',
+        ]);
+        fs.chmodSync(folder, 0o755);
+        await rpc.request(HostMethods.docRevert, { uri });
+        host.documents.release(doc);
+        vi.restoreAllMocks();
+      }
+    }, 30_000);
+
   it('is saved behind a read that never ends, as nobody else changed it', async () => {
     const { doc, insert } = await opened();
     await insert('Mine. ');
@@ -1203,6 +1266,135 @@ describe('the text not chosen is kept: the host', () => {
       expect(versions()).toEqual([]);
     }, 60_000);
 
+  /** Everything asked about this file never comes. */
+  function silent(relPath: string) {
+    const never = path.join(folder, ...relPath.split('/'));
+    for (const name of ['stat', 'open', 'readFile'] as const) {
+      const real = fs.promises[name].bind(fs.promises) as (...args: unknown[]) => unknown;
+      vi.spyOn(fs.promises, name).mockImplementation(((target: string, ...more: unknown[]) =>
+        path.basename(String(target)) === path.basename(never)
+          ? new Promise(() => {})
+          : real(target, ...more)) as never);
+    }
+  }
+  const withFigure = paper.replace('Invented words.', '\\includegraphics{plot.png}\n$&');
+
+  it('a figure whose size and date never come does not hold up the question, nor what the person answers', async () => {
+    fs.writeFileSync(path.join(folder, 'plot.png'), 'not looked at');
+    const { doc, asked } = await twoTexts('mine', 'mine');
+    fs.writeFileSync(file, withFigure);
+    silent('plot.png');
+    const start = performance.now();
+    const saves = [host.documents.save(doc), host.documents.save(doc)];
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    // Which documents it is in is not told by their figures.
+    expect(performance.now() - start).toBeLessThan(2_000);
+    expect(await Promise.all(saves)).toEqual([true, true]);
+    expect(performance.now() - start).toBeLessThan(8_000);
+    expect([asked.map(({ kept }) => kept), onDisk()]).toEqual([[true, false], mine]);
+    expect(versions()).toEqual([]);
+  }, 60_000);
+
+  it('a chapter whose size and date never come: asked within seconds, told that it is not kept, and each button works', async () => {
+    fs.writeFileSync(path.join(folder, 'chapter.tex'), 'Invented too.\n');
+    const { doc, asked, insert } = await twoTexts('later', 'mine', 'theirs');
+    fs.writeFileSync(file, `\\input{chapter}\n${theirs}`);
+    silent('chapter.tex');
+    const start = performance.now();
+    expect(await host.documents.save(doc)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(6_000);
+    expect(await host.documents.save(doc)).toBe(true);
+    expect(onDisk()).toBe(mine);
+    await insert('More. ');
+    fs.writeFileSync(file, `\\input{chapter}\n${theirs}`);
+    expect(await host.documents.save(doc)).toBe(true);
+    expect(doc.getText()).toBe(`\\input{chapter}\n${theirs}`);
+    expect(asked.map(({ kept }) => kept)).toEqual([false, false, false]);
+  }, 60_000);
+
+  /** The window is on this folder instead. */
+  function windowOn(dir: string) {
+    host.dispose();
+    const [hostEnd, pageEnd] = memoryTransportPair();
+    host = windowHost(dir, hostEnd);
+    rpc = new RpcEndpoint(pageEnd);
+  }
+  /** The names under Compare with, whichever document the left side has there. */
+  const listed = async (dir: string) => {
+    const read = await rpc.request<PaperDto>(HostMethods.readPaper, { root: dir });
+    return read.documents.flatMap(({ versions: them }) => them.map(({ name }) => name));
+  };
+  for (const [what, make] of Object.entries<() => { window: string; at: string; kept: boolean }>({
+    'in a window on a folder inside the project that is set up': () => {
+      initProject(folder, { rootTex: 'src/main.tex' });
+      return { window: 'src', at: 'src/main.tex', kept: false };
+    },
+    'in a project inside another one that has the same document': () => {
+      initProject(folder, { rootTex: 'src/main.tex' });
+      initProject(path.join(folder, 'src'), { rootTex: 'main.tex' });
+      return { window: 'src', at: 'src/main.tex', kept: true };
+    },
+    'of another paper beside the one in the window': () => {
+      initProject(path.join(folder, 'src'), { rootTex: 'main.tex' });
+      fs.mkdirSync(path.join(folder, 'other'));
+      return { window: 'other', at: 'src/main.tex', kept: false };
+    },
+    'of the second of two papers in the window, which its left side leaves out': () => {
+      fs.cpSync(path.join(folder, 'src'), path.join(folder, 'another'), { recursive: true });
+      initProject(path.join(folder, 'another'), { rootTex: 'main.tex' });
+      initProject(path.join(folder, 'src'), { rootTex: 'main.tex' });
+      return { window: '', at: 'src/main.tex', kept: false };
+    },
+    'of the first of them': () => {
+      fs.cpSync(path.join(folder, 'src'), path.join(folder, 'another'), { recursive: true });
+      initProject(path.join(folder, 'another'), { rootTex: 'main.tex' });
+      initProject(path.join(folder, 'src'), { rootTex: 'main.tex' });
+      return { window: '', at: 'another/main.tex', kept: true };
+    },
+  }))
+    it(`a file ${what}: listed under Compare with exactly when the question says so, and stored nowhere else`, async () => {
+      fs.rmSync(file);
+      fs.mkdirSync(path.join(folder, 'src'));
+      fs.writeFileSync(path.join(folder, 'src', 'main.tex'), paper);
+      const { window, at, kept } = make();
+      const dir = path.join(folder, window);
+      windowOn(dir);
+      file = path.join(folder, at);
+      const { doc, insert } = await opened();
+      const asked: boolean[] = [];
+      rpc.handle(WorkbenchMethods.docWhoseText, (p: { kept: boolean }): WhoseText => {
+        asked.push(p.kept);
+        return 'mine';
+      });
+      await insert('Mine. ');
+      fs.writeFileSync(file, theirs);
+      expect(await host.documents.save(doc)).toBe(true);
+      expect([onDisk(), asked]).toEqual([mine, [kept]]);
+      expect(await listed(dir)).toEqual(
+        kept ? [expect.stringContaining('main.tex as another program wrote it')] : [],
+      );
+      const everywhere = ['', 'src', 'other', 'another'].flatMap((each) => {
+        const project = path.join(folder, each);
+        return fs.existsSync(path.join(project, 'palimtex')) ? listCheckpoints(project) : [];
+      });
+      expect(everywhere).toHaveLength(kept ? 1 : 0);
+    });
+
+  it('of a file named with emoji only, whose name is not cut within one', async () => {
+    file = path.join(folder, `a${'\u{1F600}'.repeat(61)}.tex`);
+    fs.writeFileSync(file, paper);
+    const rootTex = path.basename(file);
+    initProject(folder, { rootTex });
+    const { doc, insert } = await opened();
+    answering('mine');
+    await insert('Mine. ');
+    fs.writeFileSync(file, theirs);
+    expect(await host.documents.save(doc)).toBe(true);
+    const [{ name } = { name: '' }] = listCheckpoints(folder, { rootTex });
+    expect(name).toMatch(/^a\u{1F600}+\u2026\u{1F600}+\.tex as another program wrote it, /u);
+    expect(name).not.toMatch(/\p{Surrogate}/u);
+  });
+
   it('also of a file with a very long name', async () => {
     file = path.join(folder, `${'long name '.repeat(17)}.tex`);
     fs.writeFileSync(file, paper);
@@ -1333,6 +1525,41 @@ describe('the text not chosen is kept: the host', () => {
       expect(isSetUp ? versions().map(({ text }) => text) : []).toEqual(names);
     });
   }
+
+  it('what came in the very moment of a save, twice, and is in no file: both are kept, and it is told once', async () => {
+    fs.writeFileSync(file, paper);
+    initProject(folder, { rootTex: 'main.tex' });
+    const messages: string[] = [];
+    rpc.handle(WorkbenchMethods.showMessage, (p: MessageParams) => void messages.push(p.message));
+    const { doc, insert } = await opened();
+    answering('later');
+    await insert('Mine. ');
+    const over = asItMoves(
+      () => fs.writeFileSync(file, theirs),
+      () => fs.writeFileSync(file, second),
+    );
+    const third = `% Theirs, a third time\n${paper}`;
+    const { writeFile } = fs.promises;
+    let drafts = 0;
+    vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (...args) => {
+      await writeFile(...args);
+      if (isDraft(String(args[0])) && ++drafts === 3) fs.writeFileSync(file, third);
+    });
+    try {
+      expect(await host.documents.save(doc)).toBe(false);
+    } finally {
+      over();
+    }
+    expect([onDisk(), doc.getText()]).toEqual([third, mine]);
+    expect(messages).toEqual([
+      `${LOST}, but is kept as an earlier version of the paper, listed under Compare with.`,
+    ]);
+    expect(
+      versions()
+        .map(({ text }) => text)
+        .sort(),
+    ).toEqual([theirs, second].sort());
+  });
 
   it('not where PalimTeX is not set up: the question says so, and nothing is made there', async () => {
     const { doc, insert } = await opened();
@@ -1477,6 +1704,19 @@ describe('a file that is somewhere else, or gone: the host', () => {
       expect([doc.getText(), doc.isDirty]).toEqual(['Whole again.\n', false]);
     });
   }
+
+  it('typed to what another program wrote, that is the last whole text: given up once the file is gone, it is there', async () => {
+    const { doc, insert } = await opened();
+    await insert('Mine. ');
+    fs.writeFileSync(file, `More. Mine. ${SAVED}`);
+    await host.documents.reloadIfChanged(doc);
+    await insert('More. ');
+    expect(doc.isDirty).toBe(false);
+    await insert('And more. ');
+    fs.rmSync(file);
+    await rpc.request(HostMethods.docRevert, { uri: uriToDto(doc.uri) });
+    expect(doc.getText()).toBe(`More. Mine. ${SAVED}`);
+  });
 
   it('replaced in two steps by another program, it is not unsaved in between', async () => {
     const { doc } = await opened();
@@ -1842,6 +2082,29 @@ describe('a window closed while a file is being saved: the page', () => {
     answer(true);
     await pass(0);
     expect([closed(), held.closing([A])]).toEqual([2, 'closes']);
+  });
+
+  it('kept waiting for a second file, no longer gives up the first: what was typed in it since is asked about', async () => {
+    const [A, B] = ['file:///paper/a.tex', 'file:///paper/b.tex'];
+    const { files, held, asked, closed, answer } = closing();
+    files.mark(A, true); // hangs
+    held.closing([A]);
+    await pass(5000);
+    answer(true);
+    await pass(0);
+    // b.tex is being saved by then, and hangs too.
+    files.mark(B, true);
+    expect(held.closing([A, B])).toBe('waits');
+    await pass(5000);
+    answer(false);
+    await pass(0);
+    // The person types on in a.tex; b.tex is saved.
+    files.mark(B, false);
+    await pass(0);
+    expect(closed()).toBe(1);
+    expect(held.closing([A])).toBe('waits');
+    await pass(5000);
+    expect(asked).toEqual([['a.tex'], ['b.tex'], ['a.tex']]);
   });
 
   it('waits only for the other file beside one given up, and asks about none without a name', async () => {
@@ -2280,6 +2543,9 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
     const either = new Set<string>();
     /** In no text any more by the doing of others: there or not from then on. */
     const dropped = new Set<string>();
+    /** Erased here, and in a text of another program that is still to come in: once it is back with
+     * that text, it is the person's again and has to stay. */
+    const returning = new Set<string>();
     let givingUp = 0;
     let written = 0;
     /** The text is the file's again, but for what is still on its way from Source. */
@@ -2425,7 +2691,7 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
         // yet: the word may come back with it, as when it is erased first (`theyWrote`).
         const there = inFile() ?? '';
         const isTheirText = marksOf(there).some((mark) => !doc.savedContent.includes(mark));
-        if (isTheirText && inLf(there).includes(word)) dropped.add(word);
+        if (isTheirText && inLf(there).includes(word)) returning.add(word);
         if (givingUp > 0) either.add(word);
       },
       save: () => void save(),
@@ -2603,6 +2869,11 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
           await quiet();
           look();
           if (!source?.unsent()) erasing.clear();
+          for (const word of returning) {
+            if (erasing.has(word) || !source?.text().includes(word)) continue;
+            returning.delete(word);
+            kept.add(word);
+          }
         }
         // Nothing else happens, so time passes.
         const [limit] = limits;
@@ -2672,6 +2943,8 @@ describe('saving, typing, reloading and giving up, in any order on a slow drive'
       windows.mine.dispose();
       windows.mine = undefined;
     }
+    // So that nothing is left to clear up after many orders, which would take long.
+    fs.rmSync(run, { recursive: true, force: true });
     return { before, kept, either: new Set([...either, ...dropped]), frames };
   }
 
