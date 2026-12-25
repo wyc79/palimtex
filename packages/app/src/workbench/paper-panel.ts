@@ -249,6 +249,12 @@ export class PaperPanel {
       this.active.from = offsetAfter(this.active.from, updates);
   }
 
+  /** A file is saved as it is now: its places are where it has them. */
+  saved(relPath: string): void {
+    for (const { contents, figures } of this.paper?.documents ?? [])
+      for (const place of [...contents, ...figures]) if (place.file === relPath) delete place.saved;
+  }
+
   /** Whether the middle shows the paper, so whether its row is marked. */
   markPlace(marked: boolean): void {
     if (marked === this.placeMarked) return;

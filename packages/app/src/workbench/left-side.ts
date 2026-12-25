@@ -37,9 +37,11 @@ export function connectLeftSide(deps: LeftSideDeps): void {
     if (p.saved) readPaper();
     editors.receive(p);
   });
-  rpc.on(WorkbenchMethods.docDirty, (p: { uri: UriDto; dirty: boolean }) =>
-    editors.markDirty(p.uri, p.dirty),
-  );
+  rpc.on(WorkbenchMethods.docDirty, (p: { uri: UriDto; dirty: boolean }) => {
+    const relPath = relPathOf(p.uri);
+    if (relPath && !p.dirty) panel.saved(relPath);
+    editors.markDirty(p.uri, p.dirty);
+  });
   layout.onDidChangeVisibility((part, visible) => {
     if (part === 'sidebar' && visible) panel.reveal();
   });

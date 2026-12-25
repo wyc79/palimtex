@@ -1726,4 +1726,49 @@ describe('KF-D125 "scrolled down in the left side, it returns to the section bei
     onDisk(SAVED);
     expect(await readsFor(() => registry.reloadIfChanged(doc))).toBe(1);
   });
+
+  it('v37: the cursor on a heading stays on it when text is put in right before it on disk', async () => {
+    const heading = '\\section{Section 16}';
+    const changes: Record<string, (text: string) => string> = {
+      'a paragraph at the end of 15': (text) =>
+        text.replace(heading, `An invented paragraph.\n\n${heading}`),
+      'a section before it': (text) =>
+        text.replace(heading, `\\section{Section between}\nIts words.\n\n${heading}`),
+      'the last line of 15 longer, and a section': (text) =>
+        text.replace(`part 15.\n\n${heading}`, `part 15, and more.\n\n${section(99)}${heading}`),
+      'the section before it taken out': (text) => text.replace(section(15), ''),
+      'a word in 15': (text) => text.replace('of part 15.', 'of the part 15.'),
+    };
+    const found: Record<string, unknown[]> = {};
+    for (const [name, change] of Object.entries(changes)) {
+      const { goTo, find, onDisk, registry, doc, exchange, read, text, cursor, active, list } =
+        await atTheEndOf15();
+      // As a section chosen in the list for Source leaves it.
+      goTo(find(heading));
+      list.scrollTop = 0;
+      onDisk(change(SAVED));
+      await registry.reloadIfChanged(doc);
+      await exchange();
+      await read();
+      expect(text()).toBe(change(SAVED));
+      found[name] = [text().slice(cursor(), cursor() + heading.length), active().textContent];
+      expect(list.scrollTop, name).toBe(0);
+    }
+    const right = [heading, 'Section 16'];
+    expect(found).toEqual(Object.fromEntries(Object.keys(changes).map((name) => [name, right])));
+  });
+
+  it('v38: right after a save the PDF gets a place where the file now has it, read again or not', async () => {
+    const { goTo, find, type, exchange, save, choose } = await atTheEndOf15();
+    goTo(find('of part 3.', true));
+    type(LONG);
+    await exchange();
+    await save(false);
+    expect(choose('Section 25', 'pdf')).toBe(find('\\section{Section 25}'));
+    // And changed again without saving, where the saved file has it.
+    type(LONG);
+    await exchange();
+    expect(choose('Section 25', 'pdf')).toBe(find('\\section{Section 25}') - LONG.length);
+    expect(choose('Section 25', 'source')).toBe(find('\\section{Section 25}'));
+  });
 });
