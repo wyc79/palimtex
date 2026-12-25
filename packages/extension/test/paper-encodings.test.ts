@@ -84,7 +84,7 @@ const last = (panel: RecordingPanel, type: string) =>
 const statusOf = (dir: string, id: string) => readCurrentState(dir).revisions.get(id)?.status;
 
 /** The extension on the paper, its results file in Document View and the review list beside it. */
-async function open(dir: string, opts: { dirty?: boolean } = {}) {
+async function open(dir: string, opts: { dirty?: boolean; file?: string } = {}) {
   vscodeState.workspaceFolders = [{ uri: { fsPath: dir } }];
   const context = {
     extensionUri: vscode.Uri.file(path.join(dir, 'ext')),
@@ -94,7 +94,7 @@ async function open(dir: string, opts: { dirty?: boolean } = {}) {
   contexts.push(context);
   const create = (vscode.window as unknown as { createWebviewPanel: (...a: unknown[]) => unknown })
     .createWebviewPanel;
-  const file = path.join(dir, FILE);
+  const file = path.join(dir, opts.file ?? FILE);
   const save = vi.fn(async () => true);
   const document = {
     uri: vscode.Uri.file(file),
@@ -180,6 +180,38 @@ describe('Document View on a file that is not UTF-8', () => {
     }
     expect(applyEdit).not.toHaveBeenCalled();
     expect(everyFile(dir)).toEqual(before);
+  });
+
+  it('an accented letter typed into a plain file of such a paper is refused, other text is not', async () => {
+    const { dir } = paper('latin1');
+    const { doc, text } = await open(dir, { file: 'plain.tex' });
+    const applyEdit = vi.spyOn(vscode.workspace, 'applyEdit');
+    const type = (words: string) =>
+      doc.send({
+        type: 'edit.applyOps',
+        ops: [makeOp(text(), 'plain.tex', 0, 0, words, 'insert')],
+      } as never);
+    await type('Plain. ');
+    expect(applyEdit).toHaveBeenCalledTimes(1);
+    const loads = () => doc.posted.filter((msg) => (msg.type as string) === 'document.load').length;
+    const before = loads();
+    await type('Déjà. ');
+    expect(applyEdit).toHaveBeenCalledTimes(1);
+    expect(vscodeState.errors).toEqual([
+      expect.stringMatching(/“Déjà” cannot go into plain\.tex: main\.tex says .*\[latin1\]/),
+    ]);
+    // The view shows the file's text again, without the letters it could not take.
+    expect(loads()).toBe(before + 1);
+  });
+
+  it('an accented letter typed into a plain file of a UTF-8 paper goes in', async () => {
+    const { dir } = paper('utf8');
+    const { doc, text } = await open(dir, { file: 'plain.tex' });
+    const applyEdit = vi.spyOn(vscode.workspace, 'applyEdit');
+    const op = makeOp(text(), 'plain.tex', 0, 0, 'Déjà. ', 'insert');
+    await doc.send({ type: 'edit.applyOps', ops: [op] } as never);
+    expect(applyEdit).toHaveBeenCalledTimes(1);
+    expect(vscodeState.errors).toEqual([]);
   });
 
   it('keeps comments made on it, and does not save text typed in another editor for them', async () => {

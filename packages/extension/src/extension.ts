@@ -25,11 +25,15 @@ import {
   findProjectRoot,
   findRootTexForFile,
   hasProjectConfig,
+  assertLettersBelong,
   isActiveRevision,
+  isAscii,
   isProposedRevision,
   NotUtf8Error,
+  type OtherEncoding,
   notUtf8Notice,
   offsetToLineCol,
+  otherEncodingOf,
   placeComments,
   proposeRevisions,
   readCurrentState,
@@ -327,6 +331,8 @@ interface DocumentViewEntry {
   loaded?: boolean;
   /** Why its file can only be read and commented on (not UTF-8), as of the last load. */
   readOnly?: string;
+  /** Why accented letters do not belong in its file, which has none yet, as of the last load. */
+  otherEncoding?: OtherEncoding;
 }
 
 /**
@@ -340,6 +346,21 @@ async function whyReadOnly(
 ): Promise<string | undefined> {
   try {
     return (await files.run(() => files.isUtf8(absFile))) ? undefined : notUtf8Notice([relPath]);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Why accented letters do not belong in a file that has none yet (core's `otherEncodingOf`). */
+async function whyAsciiOnly(
+  files: AsyncProjectFileReader,
+  projectRoot: string,
+  relPath: string,
+): Promise<OtherEncoding | undefined> {
+  try {
+    return await files.runText((readText) =>
+      otherEncodingOf(projectRoot, relPath, { isUtf8: files.isUtf8, readText }),
+    );
   } catch {
     return undefined;
   }
@@ -490,6 +511,9 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     const files = projectFiles(projectRoot);
     if (!knownState) await files.revalidate();
     entry.readOnly = await whyReadOnly(files, document.uri.fsPath, relPath);
+    entry.otherEncoding = isAscii(text)
+      ? await whyAsciiOnly(files, projectRoot, relPath)
+      : undefined;
     const read = await files.runText((readText) =>
       timeStep('Document View load', () => {
         let outline: ReturnType<typeof buildManuscriptOutline> = [];
@@ -698,6 +722,16 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
           case 'edit.applyOps': {
             if (record.readOnly) await refuseChange();
+            if (record.otherEncoding && isAscii(document.getText())) {
+              try {
+                for (const op of msg.ops as SourceOp[]) {
+                  assertLettersBelong(record.otherEncoding, relPath, op.replacement);
+                }
+              } catch (error) {
+                await syncDocument();
+                throw error;
+              }
+            }
             const edits = sourceOpsToLineColEdits(document.getText(), msg.ops as SourceOp[]);
             const wsEdit = new vscode.WorkspaceEdit();
             for (const edit of edits) {
