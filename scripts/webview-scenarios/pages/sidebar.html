@@ -231,6 +231,35 @@
         },
       );
 
+      scenario(
+        'not UTF-8 v2: files that cannot be changed are named over the list in one line, with why on hover',
+        async () => {
+          const strip = document.querySelector('.ptx-sb-alert');
+          const show = async (over) => {
+            window.postMessage(
+              { type: 'sidebar.snapshot', snapshot: { ...snapshot, ...over } },
+              '*',
+            );
+            await wait(50);
+          };
+          const why = 'src/article.tex is not saved as UTF-8, so PalimTeX can show it.';
+          await show({ notUtf8: { files: ['src/article.tex'], why } });
+          check(
+            strip.textContent ===
+              'Attention: src/article.tex can be read and commented on, not changed: not saved as UTF-8',
+            strip.textContent,
+          );
+          check(strip.title === why, strip.title);
+          await show({ notUtf8: { files: ['a.tex', 'b.tex', 'c.bib'], why } });
+          check(strip.textContent.includes('3 files can be read'), strip.textContent);
+          await show({});
+          check(
+            strip.offsetHeight === 0 && strip.title === '',
+            `still there: ${strip.textContent}`,
+          );
+        },
+      );
+
       await finish();
     </script>
   </body>

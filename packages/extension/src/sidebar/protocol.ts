@@ -260,6 +260,8 @@ export interface SidebarSnapshot {
   pendingBatches: SidebarBatchItem[];
   conflicts: BatchConflict[];
   unsavedDirtyPaths: string[];
+  /** The paper's files that can be read and commented on and not changed; absent when none. */
+  notUtf8?: { files: string[]; why: string };
   verifyReport: VerifyReport | null;
   /** Resolved and superseded comments (done to-dos too): the Resolved group (KF D10). */
   historicalComments: SidebarCommentItem[];

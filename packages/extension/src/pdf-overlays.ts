@@ -20,6 +20,7 @@ import {
   picturesNamedIn,
   picturesOnPdfPage,
   placeOnSamePicture,
+  readPaperText,
   resolveSourceOffsetsToPdfBoxesAsync,
   suggestedTodoTypeOf,
   todoTypeLabel,
@@ -680,7 +681,7 @@ const sourceTextOf = (opts: ResolveOverlaysOptions, relPath: string): Promise<st
 function readSource(projectRoot: string, relPath: string): string | undefined {
   const abs = path.resolve(projectRoot, relPath);
   try {
-    return fs.readFileSync(abs, 'utf8');
+    return readPaperText(abs);
   } catch {
     return undefined;
   }

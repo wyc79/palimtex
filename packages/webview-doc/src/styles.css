@@ -75,6 +75,22 @@ html,
   color: var(--vscode-editor-foreground, inherit);
 }
 
+/* A file that can be read and commented on, not changed: a quiet line, not a warning. */
+.palimtex-read-only-note {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  color: var(--vscode-descriptionForeground, inherit);
+  font-size: 12px;
+}
+
+.palimtex-read-only-note[hidden] {
+  display: none;
+}
+
 /* The document takes the whole view (its comments and suggestions are in the review sidebar). */
 .palimtex-workspace {
   display: grid;

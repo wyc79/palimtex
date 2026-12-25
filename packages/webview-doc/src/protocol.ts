@@ -65,6 +65,11 @@ export type HostToWebviewMessage =
       relPath: string;
       text: string;
       baseSha256: string;
+      /**
+       * The file can be read and commented on and not changed (it is not UTF-8): why, and what the
+       * person can do, in words. Reviewing is then the only mode, whatever `mode` says.
+       */
+      readOnly?: string;
       mode: EditorMode;
       viewMode: ViewMode;
       outline: OutlineFile[];

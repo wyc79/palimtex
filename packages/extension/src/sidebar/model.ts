@@ -1,4 +1,3 @@
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   type AnchorCandidate,
@@ -33,10 +32,12 @@ import {
   listCommentAnchorCandidates,
   listProjectRoots,
   needsAnchorChoice,
+  notUtf8Notice,
   offsetToLineCol,
   placeComments,
   projectState,
   readEvents,
+  readPaperText,
   restoreOf,
   revisionChanges,
   suggestedTodoTypeOf,
@@ -139,7 +140,7 @@ function originLabeller(
     if (!texts.has(relPath)) {
       try {
         const file = fromProjectRel(projectRoot, relPath);
-        texts.set(relPath, readText ? readText(file) : fs.readFileSync(file, 'utf8'));
+        texts.set(relPath, (readText ?? readPaperText)(file));
       } catch (error) {
         if (error instanceof FileNotReadYet) throw error;
         texts.set(relPath, undefined);
@@ -638,6 +639,8 @@ export function buildSidebarSnapshot(
     me?: string;
     /** What the paper took and turned down (the History page, KF D118): reads the files. */
     history?: boolean;
+    /** The paper's files that are not UTF-8 (core's `listNotUtf8Files`): read, never changed. */
+    notUtf8Files?: readonly string[];
   } = {},
 ): SidebarSnapshot {
   let events: PalimtexEvent[] = [];
@@ -800,6 +803,9 @@ export function buildSidebarSnapshot(
     pendingBatches,
     conflicts,
     unsavedDirtyPaths: unsaved.dirtyPaths,
+    ...(opts.notUtf8Files?.length
+      ? { notUtf8: { files: [...opts.notUtf8Files], why: notUtf8Notice(opts.notUtf8Files) } }
+      : {}),
     verifyReport,
     historicalComments,
     historicalRevisions,

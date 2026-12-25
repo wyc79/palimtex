@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
+  type AsyncProjectFileReader,
   type Comment,
   type HistoryMode,
   type ProjectedState,
@@ -26,6 +27,8 @@ import {
   hasProjectConfig,
   isActiveRevision,
   isProposedRevision,
+  NotUtf8Error,
+  notUtf8Notice,
   offsetToLineCol,
   placeComments,
   proposeRevisions,
@@ -322,6 +325,24 @@ interface DocumentViewEntry {
   posting: Promise<void>;
   /** The webview said ready and its text was sent: it can act on a reveal. */
   loaded?: boolean;
+  /** Why its file can only be read and commented on (not UTF-8), as of the last load. */
+  readOnly?: string;
+}
+
+/**
+ * Why a file can be read and commented on and not changed, or undefined for one that can be. A
+ * file that does not download now is not judged; accepting looks at it again.
+ */
+async function whyReadOnly(
+  files: AsyncProjectFileReader,
+  absFile: string,
+  relPath: string,
+): Promise<string | undefined> {
+  try {
+    return (await files.run(() => files.isUtf8(absFile))) ? undefined : notUtf8Notice([relPath]);
+  } catch {
+    return undefined;
+  }
 }
 
 class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider {
@@ -468,6 +489,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
     const revisions = [...state.revisions.values()];
     const files = projectFiles(projectRoot);
     if (!knownState) await files.revalidate();
+    entry.readOnly = await whyReadOnly(files, document.uri.fsPath, relPath);
     const read = await files.runText((readText) =>
       timeStep('Document View load', () => {
         let outline: ReturnType<typeof buildManuscriptOutline> = [];
@@ -517,6 +539,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       ...entry.images,
       ...(Object.keys(read.inputContents).length > 0 ? { inputContents: read.inputContents } : {}),
       renderOutputDir: resolveProjectRenderFolder(projectRoot),
+      ...(entry.readOnly ? { readOnly: entry.readOnly } : {}),
       ...(read.latexIndex ? { latexIndex: read.latexIndex } : {}),
     };
   }
@@ -635,6 +658,11 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
       timeHandler(`Document View ${msg.type}`, () => handle(msg)),
     );
     const draftScope = `docview:${document.uri.fsPath}`;
+    /** Refuse a change to a file whose letters it would damage, and show the text as it is. */
+    const refuseChange = async (): Promise<never> => {
+      await syncDocument();
+      throw new NotUtf8Error([relPath]);
+    };
     const handle = async (msg: WebviewToHostMessage): Promise<void> => {
       const actor = { kind: 'human' as const, name: resolveAuthorName() };
       try {
@@ -669,6 +697,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             record.viewMode = msg.viewMode;
             break;
           case 'edit.applyOps': {
+            if (record.readOnly) await refuseChange();
             const edits = sourceOpsToLineColEdits(document.getText(), msg.ops as SourceOp[]);
             const wsEdit = new vscode.WorkspaceEdit();
             for (const edit of edits) {
@@ -792,6 +821,12 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
               document.isDirty &&
               toPosix(path.relative(projectRoot, document.uri.fsPath)) === msg.relPath
             ) {
+              // Typed in another editor: how that text is to be saved is the person's to say.
+              if (record.readOnly) {
+                throw new Error(
+                  `${relPath} has changes that are not saved, and it is not saved as UTF-8, so PalimTeX does not save it for you. Save it, then move the comment again.`,
+                );
+              }
               await document.save();
             }
             reanchorComment(projectRoot, actor, msg.commentId, {
@@ -902,6 +937,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
           }
           case 'figure.insertExisting': {
+            if (record.readOnly) await refuseChange();
             if (mode === 'editing' && document.isDirty) await document.save();
             insertFigureTransaction(projectRoot, mode, actor, {
               relPath: msg.relPath,
@@ -917,6 +953,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
           }
           case 'figure.dropImage': {
+            if (record.readOnly) await refuseChange();
             if (mode === 'editing' && document.isDirty) await document.save();
             insertFigureTransaction(projectRoot, mode, actor, {
               relPath: msg.relPath,
@@ -932,6 +969,7 @@ class PalimtexDocumentEditorProvider implements vscode.CustomTextEditorProvider 
             break;
           }
           case 'figure.updateCard': {
+            if (record.readOnly) await refuseChange();
             const op = makeUpdateFigureOp(
               document.getText(),
               msg.relPath,
@@ -1248,6 +1286,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const { followedCommentIds } = await files.runText((readText) =>
         checkRevisionsAgainstDisk(root, {
           readText,
+          isUtf8: files.isUtf8,
           unsavedTexts: unsavedTextsOf(root),
           actor: { kind: 'system', name: 'vscode-extension' },
         }),

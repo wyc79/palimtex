@@ -418,6 +418,72 @@
         },
       );
 
+      scenario(
+        'not UTF-8 v1: a file that can only be read says why once, takes comments and no typing, and can be changed again once it is UTF-8',
+        async () => {
+          const why = 'main.tex is not saved as UTF-8, so PalimTeX can show it.';
+          const load = async (over) => {
+            window.postMessage(
+              {
+                type: 'document.load',
+                relPath: 'main.tex',
+                text: 'The caf\ufffd stayed open all night.\n',
+                baseSha256: 'x',
+                mode: 'suggesting',
+                viewMode: 'redline',
+                outline: [],
+                comments: [],
+                revisions: [],
+                ...over,
+              },
+              '*',
+            );
+            await wait(400);
+          };
+          const note = document.querySelector('.palimtex-read-only-note');
+          const mode = document.querySelector('[data-action="mode"]');
+          const figure = document.querySelector('[data-action="figure"]');
+          const shown = () => note.offsetHeight > 0;
+          const type = async () => {
+            const words = editor.querySelector('p').firstChild;
+            editor.focus();
+            getSelection().setBaseAndExtent(words, 4, words, 8);
+            document.execCommand('insertText', false, 'bar');
+            await wait(1200);
+          };
+          check(!shown(), 'a note on a file that can be changed');
+
+          await load({ readOnly: why });
+          check(shown() && note.textContent.includes(why), `note: ${note.textContent}`);
+          check(mode.value === 'reviewing' && mode.disabled, `mode: ${mode.value}`);
+          check(figure.disabled, '+ Figure can be pressed');
+          clearPosted();
+          await type();
+          const sent = window.__posted.map((m) => m.type).filter((t) => /^(edit|suggest)/.test(t));
+          check(sent.length === 0, `sent: ${sent}`);
+          check(editor.textContent.includes('stayed open'), editor.textContent);
+          check(editor.querySelector('p').textContent.startsWith('The caf\ufffd'), 'text changed');
+          // From a caret first, as a person's selection starts.
+          const words = editor.querySelector('p').firstChild;
+          getSelection().setBaseAndExtent(words, 9, words, 9);
+          await wait(60);
+          getSelection().setBaseAndExtent(words, 9, words, 20);
+          await wait(200);
+          const box = document.querySelector('.palimtex-popover textarea');
+          check(box?.offsetHeight > 0, 'no comment box for the words selected');
+
+          button(note, 'Dismiss').click();
+          await load({ readOnly: why });
+          check(!shown(), 'the note came back with the next load');
+
+          await load({ text: 'The caf\u00e9 stayed open all night.\n' });
+          check(!shown() && mode.value === 'suggesting' && !mode.disabled, `mode: ${mode.value}`);
+          clearPosted();
+          await type();
+          check(posted('suggest.sync').length > 0, 'typing suggests nothing');
+        },
+      );
+
       await finish();
     </script>
   </body>

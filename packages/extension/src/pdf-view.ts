@@ -73,6 +73,7 @@ import {
   listCheckpoints,
   type CheckpointSummary,
   computeProposalFingerprint,
+  decodePaperText,
   readFileWatched,
   FileNotReadYet,
   runSynctexEditAsync,
@@ -621,7 +622,8 @@ export class PalimtexPdfViewManager implements vscode.CustomReadonlyEditorProvid
 
   /** A source file's text for a pin, read without blocking (none when it does not download). */
   private async sourceText(projectRoot: string, relPath: string): Promise<string | undefined> {
-    return (await this.bytesOf(projectRoot, path.resolve(projectRoot, relPath)))?.toString('utf8');
+    const bytes = await this.bytesOf(projectRoot, path.resolve(projectRoot, relPath));
+    return bytes && decodePaperText(bytes).text;
   }
 
   private async bytesOf(projectRoot: string, file: string): Promise<Buffer | undefined> {
