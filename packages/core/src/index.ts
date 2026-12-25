@@ -250,6 +250,7 @@ export {
   describeAutomaticCheckpoint,
   getCheckpoint,
   keepCheckpoint,
+  keepFileText,
   listCheckpoints,
   pendingCheckpointPdfs,
   recordCheckpointPdf,

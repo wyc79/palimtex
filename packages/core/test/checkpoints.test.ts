@@ -19,6 +19,7 @@ import {
   getSourceSnapshot,
   initProject,
   keepCheckpoint,
+  keepFileText,
   listCheckpoints,
   listDailyTextVersions,
   listTextVersions,
@@ -27,12 +28,14 @@ import {
   publishPdfBuild,
   readCurrentState,
   readEvents,
+  readSnapshotFile,
   readSnapshotSource,
   recordCheckpointPdf,
   recordDailyTextVersions,
   renameCheckpoint,
   renderPdf,
   resolveTextVersion,
+  restoreSnapshotFiles,
   setPdfBuildPinned,
   setProjectRoots,
   takeAutomaticCheckpoint,
@@ -644,5 +647,69 @@ describe('building the PDFs a checkpoint still needs (decisions 2 and 4)', () =>
       ['Fourth', MAIN],
       ['Fourth', SUPP],
     ]);
+  });
+});
+
+describe('a text of one file that is about to be written over or dropped is kept', () => {
+  const OTHER = Buffer.from('\uFEFFAnother program’s words, é.\r\n');
+  const NAME = 'kept text';
+  const introduction = (dir: string) => path.join(dir, 'src', 'sections', 'introduction.tex');
+
+  it('as a version of the documents the file is in, found by name and given back byte for byte', async () => {
+    const dir = twoDocProject();
+    const before = fs.readFileSync(introduction(dir));
+    const kept = await keepFileText(dir, SYSTEM, {
+      file: introduction(dir),
+      data: OTHER,
+      name: NAME,
+    });
+    expect(kept.documents.map(({ rootTex }) => rootTex)).toEqual([MAIN]);
+    // The files are as they were; only the version has the text.
+    expect(fs.readFileSync(introduction(dir))).toEqual(before);
+    const { snapshotId } = resolveTextVersion(dir, MAIN, NAME);
+    const back = fs.mkdtempSync(path.join(os.tmpdir(), 'palimtex-checkpoints-'));
+    tempDirs.push(back);
+    const { unreadable } = restoreSnapshotFiles(dir, snapshotId, back);
+    expect(unreadable).toEqual([]);
+    expect(fs.readFileSync(path.join(back, 'sections', 'introduction.tex'))).toEqual(OTHER);
+    expect(fs.readFileSync(path.join(back, 'article.tex'))).toEqual(
+      fs.readFileSync(path.join(dir, MAIN)),
+    );
+    // No PDF is made of it by itself, and a cleanup leaves it.
+    expect(pendingCheckpointPdfs(dir)).toEqual([]);
+    cleanupPdfArchive(dir, SYSTEM, { now: new Date(Date.now() + 90 * 86_400_000).toISOString() });
+    expect(readSnapshotFile(dir, snapshotId, 'sections/introduction.tex')).toEqual(OTHER);
+  });
+
+  it('by itself, for a file in no document, and when another file cannot be read now', async () => {
+    const dir = twoDocProject();
+    fs.writeFileSync(path.join(dir, 'notes.md'), 'A note.\n');
+    const note = await keepFileText(dir, SYSTEM, {
+      file: path.join(dir, 'notes.md'),
+      data: OTHER,
+      name: NAME,
+    });
+    const alone = note.documents[0]!;
+    expect([note.documents.length, alone.rootTex]).toEqual([1, 'notes.md']);
+    expect(readSnapshotFile(dir, alone.snapshotId, 'notes.md')).toEqual(OTHER);
+    fs.rmSync(path.join(dir, MAIN));
+    fs.symlinkSync('/nowhere/article.tex', path.join(dir, MAIN));
+    const again = await keepFileText(dir, SYSTEM, {
+      file: introduction(dir),
+      data: OTHER,
+      name: NAME,
+    });
+    expect([again.name, again.documents[0]!.rootTex]).toEqual([
+      `${NAME} (2)`,
+      'src/sections/introduction.tex',
+    ]);
+    expect(readSnapshotFile(dir, again.documents[0]!.snapshotId, 'introduction.tex')).toEqual(
+      OTHER,
+    );
+    // What is not in the project is refused, and nothing is kept.
+    await expect(
+      keepFileText(dir, SYSTEM, { file: '/elsewhere/a.tex', data: OTHER, name: 'x' }),
+    ).rejects.toThrow('not in the project');
+    expect(listCheckpoints(dir)).toHaveLength(2);
   });
 });

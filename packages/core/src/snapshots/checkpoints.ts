@@ -25,7 +25,7 @@ import { errorMessage, plural } from '../util/format.js';
 import type { RenderPdfOptions, RenderPdfResult } from '../verify/index.js';
 import { fromProjectRel, isContained, toPosix } from '../util/paths.js';
 import { localDateKey } from '../util/format.js';
-import { type DailyTextVersion, listDailyTextVersions } from './daily.js';
+import { AsyncProjectFileReader, type DailyTextVersion, listDailyTextVersions } from './daily.js';
 import {
   type ProjectFileReader,
   captureSourceSnapshot,
@@ -350,6 +350,8 @@ export interface NewCheckpointInput {
   name: string;
   note?: string;
   documents: ReadonlyArray<{ rootTex: string; snapshotId: string }>;
+  /** Why no PDF is to be built for it; one that is kept already is still used. */
+  withoutPdf?: string;
   now?: Date;
 }
 
@@ -368,7 +370,11 @@ export function createCheckpoint(
   let checkpointId = '';
   transact(absRoot, actor, (state) => {
     const name = checkName(state, input.name);
-    const documents = newDocuments(absRoot, state, input.documents);
+    const documents = newDocuments(absRoot, state, input.documents).map((document) =>
+      input.withoutPdf && !document.buildId
+        ? { ...document, pdfError: input.withoutPdf }
+        : document,
+    );
     checkpointId = nextId(state, 'checkpoint');
     const checkpoint: CheckpointRecord = {
       checkpointId,
@@ -398,6 +404,86 @@ export function addCheckpoint(
     snapshotId: captureDocumentVersion(absRoot, rootTex),
   }));
   return createCheckpoint(absRoot, actor, { ...input, documents });
+}
+
+/**
+ * Keep a text of one file that is about to be written over or dropped, as a checkpoint: the desktop
+ * app asks which of two texts a file gets, and the other one stays here. It is a version of every
+ * document the file is in, with this text in its place; of a file in no document, or beside files
+ * that cannot be read now, it is the file alone. Reads without blocking; no PDF is built for it.
+ */
+export async function keepFileText(
+  root: string,
+  actor: EventActor,
+  input: { file: string; data: Buffer; name: string; now?: Date; stallMs?: number },
+): Promise<CheckpointSummary> {
+  const absRoot = path.resolve(root);
+  const file = path.resolve(input.file);
+  if (!isContained(absRoot, file)) {
+    throw new CheckpointError('CHECKPOINT_DOCUMENT_MISSING', `${file} is not in the project.`);
+  }
+  let documents: Array<{ rootTex: string; snapshotId: string }>;
+  try {
+    documents = await captureWithText(absRoot, file, input.data, input.stallMs);
+  } catch {
+    documents = []; // a figure that is not on this computer, say
+  }
+  if (documents.length === 0) {
+    const name = path.basename(file);
+    const { manifest } = captureSourceSnapshot(absRoot, {
+      rootTex: name,
+      contents: new Map([[name, input.data]]),
+    });
+    documents = [
+      { rootTex: toPosix(path.relative(absRoot, file)), snapshotId: manifest.snapshotId },
+    ];
+  }
+  const create = (name: string) =>
+    createCheckpoint(absRoot, actor, {
+      name,
+      documents,
+      withoutPdf: 'No PDF is made of a text that was only kept.',
+      ...(input.now ? { now: input.now } : {}),
+    });
+  for (let nth = 2; ; nth++) {
+    try {
+      return create(nth === 2 ? input.name : `${input.name} (${nth - 1})`);
+    } catch (error) {
+      const isTaken = error instanceof CheckpointError && error.code === 'CHECKPOINT_NAME_TAKEN';
+      if (!isTaken || nth > 100) throw error;
+    }
+  }
+}
+
+/** Each document `file` is in, as it would be with `data` in its place. */
+async function captureWithText(
+  root: string,
+  file: string,
+  data: Buffer,
+  stallMs?: number,
+): Promise<Array<{ rootTex: string; snapshotId: string }>> {
+  const real = fs.realpathSync(file);
+  const reader = new AsyncProjectFileReader(root, stallMs);
+  const documents: Array<{ rootTex: string; snapshotId: string }> = [];
+  for (const rootTex of checkpointDocuments(root)) {
+    const absTex = path.resolve(root, rootTex);
+    const snapshotId = await reader.run((readFile) => {
+      const inputs = {
+        compileRoot: path.dirname(absTex),
+        rootTex: path.basename(absTex),
+        reuseHashes: true,
+        readFile,
+        overlay: (realPath: string) => (realPath === real ? data : undefined),
+      };
+      const { inventory } = computeSourceSnapshotIdentity(root, inputs);
+      const relPath = toPosix(path.relative(inputs.compileRoot, file));
+      return inventory.inputs.some(({ logicalPath }) => logicalPath === relPath)
+        ? captureSourceSnapshot(root, inputs).manifest.snapshotId
+        : undefined;
+    });
+    if (snapshotId) documents.push({ rootTex, snapshotId });
+  }
+  return documents;
 }
 
 /**

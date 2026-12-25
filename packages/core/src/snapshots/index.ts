@@ -131,6 +131,13 @@ export interface CaptureSourceSnapshotOptions {
    * pass a reader that serves files already read without blocking (and throws for one not read yet).
    */
   readFile?: ProjectFileReader;
+  /**
+   * The content of an input (by its real path) as it is in a text that is not on disk; undefined
+   * for the file as it is.
+   */
+  overlay?: (realPath: string) => Buffer | undefined;
+  /** Exactly these files, by their paths in the compile root; nothing is read from disk. */
+  contents?: ReadonlyMap<string, Buffer>;
 }
 
 /**
@@ -337,6 +344,7 @@ function bufferFilesystemInput(
   rawPath: string,
   reuseHashes: boolean,
   readFile: ProjectFileReader,
+  overlay?: (realPath: string) => Buffer | undefined,
 ): { input?: BufferedInput; external?: ExternalSnapshotInput } {
   const absolutePath = path.isAbsolute(rawPath)
     ? path.normalize(rawPath)
@@ -356,18 +364,30 @@ function bufferFilesystemInput(
     return { external: { logicalPath, available: false } };
   }
 
+  const replaced = overlay?.(realPath);
+  if (replaced) return { input: bufferContent(logicalPath, replaced) };
   const hashed = hashInput(realPath, reuseHashes, readFile);
-  const extension = path.extname(logicalPath).toLowerCase();
   return {
     input: {
       logicalPath,
       sha256: hashed.sha256,
       bytes: hashed.bytes,
-      kind: NAVIGABLE_EXTENSIONS.has(extension) ? 'navigable' : 'binary',
+      kind: kindOfInput(logicalPath),
       load: hashed.load,
     },
   };
 }
+
+const kindOfInput = (logicalPath: string) =>
+  NAVIGABLE_EXTENSIONS.has(path.extname(logicalPath).toLowerCase()) ? 'navigable' : 'binary';
+
+const bufferContent = (logicalPath: string, data: Buffer): BufferedInput => ({
+  logicalPath,
+  sha256: sha256(data),
+  bytes: data.length,
+  kind: kindOfInput(logicalPath),
+  load: () => data,
+});
 
 function bufferGeneratedInput(input: GeneratedSourceInput, realCompileRoot: string): BufferedInput {
   const relPath = normalizeRelativePath(input.relPath);
@@ -573,6 +593,13 @@ function prepareSnapshotInputs(
       `Snapshot root must be relative and contained in the compile root: ${requestedRootTex}`,
     );
   }
+  if (options.contents) {
+    return preparedInputs(
+      absProjectRoot,
+      normalizedRootTex,
+      [...options.contents].map(([relPath, data]) => bufferContent(relPath, data)),
+    );
+  }
   const rootPath = path.resolve(compileRoot, normalizedRootTex);
   if (
     !isContained(compileRoot, rootPath) ||
@@ -601,7 +628,7 @@ function prepareSnapshotInputs(
         rootTex,
       ]
     : [
-        ...fallbackInputs(compileRoot, rootTex, options.readFile ?? readFromDisk),
+        ...fallbackInputs(compileRoot, rootTex, readThrough(options)),
         ...(options.synctexInputPaths ?? []),
       ];
 
@@ -615,6 +642,7 @@ function prepareSnapshotInputs(
       rawInput,
       options.reuseHashes === true,
       options.readFile ?? readFromDisk,
+      options.overlay,
     );
     if (input) bufferedByLogicalPath.set(input.logicalPath, input);
     if (external) externalByLogicalPath.set(external.logicalPath, external);
@@ -628,12 +656,33 @@ function prepareSnapshotInputs(
     if (rootTex === originalRelPath) snapshotRootTex = input.logicalPath;
   }
 
-  const bufferedInputs = [...bufferedByLogicalPath.values()].sort((a, b) =>
-    a.logicalPath.localeCompare(b.logicalPath),
+  return preparedInputs(
+    absProjectRoot,
+    snapshotRootTex,
+    [...bufferedByLogicalPath.values()],
+    [...externalByLogicalPath.values()],
+    recorderUsed,
   );
-  const externalInputs = [...externalByLogicalPath.values()].sort((a, b) =>
-    a.logicalPath.localeCompare(b.logicalPath),
-  );
+}
+
+/** The files as a text that is not on disk has them, for finding what they include. */
+function readThrough({ readFile = readFromDisk, overlay }: CaptureSourceSnapshotOptions) {
+  if (!overlay) return readFile;
+  return (absPath: string) => {
+    const replaced = overlay(fs.realpathSync(absPath));
+    return replaced ? { data: replaced } : readFile(absPath);
+  };
+}
+
+function preparedInputs(
+  absProjectRoot: string,
+  snapshotRootTex: string,
+  buffered: readonly BufferedInput[],
+  external: readonly ExternalSnapshotInput[] = [],
+  recorderUsed = false,
+): PreparedSnapshotInputs {
+  const bufferedInputs = [...buffered].sort((a, b) => a.logicalPath.localeCompare(b.logicalPath));
+  const externalInputs = [...external].sort((a, b) => a.logicalPath.localeCompare(b.logicalPath));
   const inventoryEntries: BuildInputEntry[] = bufferedInputs.map((input) => ({
     logicalPath: input.logicalPath,
     sha256: input.sha256,
