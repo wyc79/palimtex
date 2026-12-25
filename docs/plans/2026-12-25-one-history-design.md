@@ -19,6 +19,8 @@ Each has my answer. The design below assumes these answers; where yours differs,
 | 7 | The `.diff.md` file beside each person's history: keep writing it? | Stop for new files. No code reads it, it is a second copy of every comment's words, and git already shows the new lines of the history file. If you read them, say so and they stay. |
 | 8 | When? | Steps 1 to 3 in 0.2: they are the two queued faults ("comments vanish from view", "a history cut short is broken by the next write"), fixed the lasting way. Steps 4 to 8 after the cleanup fix and the holding folder are merged. Step 9 not before 0.3. |
 
+**Answers so far.** Question 3 (owner, 2026-12-25): "I'm the only person on 0.1 probably." So papers made with 0.1 must still open and lose nothing, and the note to co-authors on 0.1 can stay small.
+
 ## The recommendation in short
 
 Keep **one history, in two parts with one shape, one writer and one reader**:
